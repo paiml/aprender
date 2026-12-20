@@ -29,8 +29,8 @@ fn parse_effects_rejects_empty_unknown_duplicate_raw_and_pure_mix() {
 }
 
 #[test]
-fn expand_total_and_effects_enforce_soundness_and_mutual_consistency() {
-    // Valid #[total] and #[effects(pure)] in both orders
+fn expand_total_and_effects_emit_markers_and_check_attr_consistency() {
+    // Valid #[total] and #[effects(pure)] in both orders, plus foreign-crate #[other_crate::effects(io)] ignored
     let ok1 = expand_total(
         quote! {},
         quote! { #[effects(pure)] fn f(x: u32) -> u32 { x + 1 } },
@@ -39,6 +39,12 @@ fn expand_total_and_effects_enforce_soundness_and_mutual_consistency() {
     assert!(
         ok1.contains("pv:total") && !ok1.contains("compile_error"),
         "{ok1}"
+    );
+    let ok_foreign =
+        expand_total(quote! {}, quote! { #[other_crate::effects(io)] fn f() {} }).to_string();
+    assert!(
+        ok_foreign.contains("pv:total") && !ok_foreign.contains("compile_error"),
+        "foreign crate attribute must not be treated as ours: {ok_foreign}"
     );
 
     let ok2 = expand_effects(

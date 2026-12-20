@@ -3,7 +3,7 @@
 //!
 //! Enforces compile-time signature/effect-set validity and mutual consistency between `#[total]`
 //! and `#[effects(...)]` in both attribute orders. Does NOT inspect function bodies or call
-//! graphs (body/effect-closure checking is deferred to the `pv lint` static scanner).
+//! graphs (body/effect-closure checking is not yet implemented; tracked in #8079 / PV-ENT-06c).
 
 use std::collections::BTreeSet;
 
@@ -17,7 +17,8 @@ const ALLOWED_EFFECTS: &[&str] = &["pure", "alloc", "io", "gpu_launch", "ffi"];
 
 #[rustfmt::skip]
 fn attr_last_ident_eq(a: &Attribute, name: &str) -> bool {
-    a.path().segments.last().is_some_and(|s| s.ident.to_string().trim_start_matches("r#") == name)
+    let segs: Vec<String> = a.path().segments.iter().map(|s| s.ident.to_string().trim_start_matches("r#").to_string()).collect();
+    matches!(segs.as_slice(), [n] if n == name) || matches!(segs.as_slice(), [p, n] if p == "provable_contracts_macros" && n == name)
 }
 
 #[rustfmt::skip]
