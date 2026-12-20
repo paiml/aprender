@@ -1,4 +1,3 @@
-
 /// Inference server subcommands (plan/run).
 ///
 /// `apr serve plan` computes VRAM budget, throughput estimates, and contract
@@ -114,6 +113,12 @@ pub enum ServeCommands {
         /// GH-286: Max context/sequence length for KV cache. Lower = less RSS.
         #[arg(long, default_value = "4096")]
         context_length: usize,
+        /// FUJ-15: Single-host tensor parallelism (`auto` or GPU count >= 1).
+        #[arg(long, value_name = "auto|N")]
+        tp: Option<FreeText>,
+        /// FUJ-15: Distributed pipeline cluster peers (`host1:port,host2:port`).
+        #[arg(long, value_name = "PEERS")]
+        cluster: Option<FreeText>,
         /// GH-286: Skip FP8 weight cache warmup. Saves ~1.5 GB RSS.
         #[arg(long)]
         no_fp8_cache: bool,
@@ -164,6 +169,8 @@ impl std::fmt::Debug for ServeCommands {
                 backend,
                 otlp_endpoint,
                 context_length,
+                tp,
+                cluster,
                 no_fp8_cache,
                 ollama_compat,
                 api_key,
@@ -185,6 +192,8 @@ impl std::fmt::Debug for ServeCommands {
                 .field("backend", backend)
                 .field("otlp_endpoint", otlp_endpoint)
                 .field("context_length", context_length)
+                .field("tp", tp)
+                .field("cluster", cluster)
                 .field("no_fp8_cache", no_fp8_cache)
                 .field("ollama_compat", ollama_compat)
                 .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))
