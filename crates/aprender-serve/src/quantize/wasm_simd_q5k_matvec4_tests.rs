@@ -5,6 +5,17 @@ use crate::quantize::dequant::dequantize_q5_k;
 /// execute line-for-line on native host CI tests against independent `dequantize_q5_k`.
 #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod wasm_shim {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static LOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn reset_loads() {
+        LOAD_COUNT.store(0, Ordering::Relaxed);
+    }
+    pub(crate) fn load_count() -> usize {
+        LOAD_COUNT.load(Ordering::Relaxed)
+    }
+
     #[allow(non_camel_case_types)]
     #[derive(Copy, Clone)]
     pub(crate) struct v128(pub [u8; 16]);
@@ -20,6 +31,7 @@ pub(super) mod wasm_shim {
         v128(b)
     }
     pub(crate) unsafe fn v128_load(p: *const v128) -> v128 {
+        LOAD_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut b = [0u8; 16];
         // SAFETY: Caller guarantees 16 readable bytes at `p` (unaligned allowed in wasm32).
         unsafe { core::ptr::copy_nonoverlapping(p.cast::<u8>(), b.as_mut_ptr(), 16) };
@@ -157,36 +169,51 @@ fn build_q5k_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
     w
 }
 
-#[test]
-fn imp_simd_q5k_matvec4_executes_natively_and_matches_dequantize_q5_k() {
-    let (in_d, out_d, nsb) = (512, 5, 2);
+fn assert_q5k_matvec4_matches(in_d: usize, out_d: usize) {
+    let nsb = in_d / QK_K;
     let rb = nsb * Q5K_SB_BYTES;
     let w = build_q5k_fixture(out_d, nsb);
     let act: Vec<f32> = (0..in_d)
         .map(|i| (((i * 23 + 7) % 101) as f32 - 50.0) * 0.03125)
         .collect();
-    // Execute the exact SIMD128 kernel (`imp::matvec4` -> `sb_step` -> `dot16`) natively
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    wasm_shim::reset_loads();
     let mut out_simd = vec![1234.5f32; out_d];
     imp::matvec4(&w, &act, &mut out_simd, (nsb, out_d)).expect("simd ok");
-    // Also exercise the public entry point
+    // Exact v128_load count per 4-row block per super-block: 4*2 (qh) + 4*(16 act + 8 ql) = 104.
+    // Kills `od & !3 -> 0`, `od & !7`, and `od & !1`.
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    assert_eq!(wasm_shim::load_count(), (out_d / 4) * nsb * 104);
+
     let mut out_pub = vec![1234.5f32; out_d];
     fused_q5k_matvec4_into(&w, &act, in_d, out_d, &mut out_pub).expect("pub ok");
-
     for r in 0..out_d {
         let deq = dequantize_q5_k(&w[r * rb..(r + 1) * rb]).expect("dequant ok");
         let expected: f32 = deq.iter().zip(&act).map(|(x, y)| x * y).sum();
         assert!(
             (out_simd[r] - expected).abs() < 1e-2,
-            "SIMD row {r}: got {}, expected {expected}",
+            "SIMD out_d={out_d} row {r}: got {}, expected {expected}",
             out_simd[r]
         );
         assert!(
             (out_pub[r] - expected).abs() < 1e-2,
-            "pub row {r}: got {}, expected {expected}",
+            "pub out_d={out_d} row {r}: got {}, expected {expected}",
             out_pub[r]
         );
     }
-    // Public entry point rejects mismatched out_d and short/long out with valid w/act
+}
+
+#[test]
+fn imp_simd_q5k_matvec4_executes_natively_and_matches_dequantize_q5_k() {
+    // out_d=8 (2 full 4-row blocks, kills hoisted acc reset), out_d=10 (2 blocks + 2 tail, kills
+    // od & !1 / !7 / 0), out_d=7 (1 block + 3 tail), out_d=5 (1 block + 1 tail).
+    for out_d in [8, 10, 7, 6, 5] {
+        assert_q5k_matvec4_matches(512, out_d);
+    }
+    let (in_d, out_d) = (512, 5);
+    let w = build_q5k_fixture(out_d, in_d / QK_K);
+    let act = vec![0.25f32; in_d];
+    let mut out_pub = vec![0.0f32; out_d];
     assert!(fused_q5k_matvec4_into(&w, &act, in_d, out_d + 1, &mut out_pub).is_err());
     let mut short_out = vec![0.0f32; out_d - 1];
     assert!(fused_q5k_matvec4_into(&w, &act, in_d, out_d, &mut short_out).is_err());
