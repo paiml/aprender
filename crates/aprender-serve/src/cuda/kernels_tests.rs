@@ -449,18 +449,20 @@ fn test_kernel_name_and_ptx_qwen4_ple() {
     let kernels = CudaKernels::new();
     let gv = KernelType::Qwen4PleGateVal { c: 2, h: 2048 };
     assert_eq!(kernels.kernel_name(&gv), "qwen4_ple_gate_val");
-    assert!(kernels
-        .generate_ptx(&gv)
-        .contains(".visible .entry qwen4_ple_gate_val("));
+    assert_eq!(
+        kernels.generate_ptx(&gv),
+        Qwen4PleGateValKernel::new(2, 2048).emit_ptx()
+    );
     let conv = KernelType::Qwen4PleDilatedConv1d {
         ch: 4096,
         k: 4,
         dil: 2,
     };
     assert_eq!(kernels.kernel_name(&conv), "qwen4_ple_dilated_conv1d");
-    assert!(kernels
-        .generate_ptx(&conv)
-        .contains(".visible .entry qwen4_ple_dilated_conv1d("));
+    assert_eq!(
+        kernels.generate_ptx(&conv),
+        Qwen4PleDilatedConv1dKernel::new(4096, 4, 2).emit_ptx()
+    );
 }
 
 include!("kernels_tests_kernel_name.rs");
