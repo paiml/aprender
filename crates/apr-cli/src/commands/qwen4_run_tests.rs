@@ -880,6 +880,63 @@ fn assert_pending_utf8_drain_and_eos_cases(
     assert_eq!(ev4.len(), 1);
     assert_eq!(ev4[0]["text"], "a\u{FFFD}");
     assert_eq!(txt4, "a\u{FFFD}");
+
+    assert_nonempty_pending_head_drains(dir, build_gguf, default_vocab, prompt, p_toks, pr2, &seq2);
+}
+
+#[cfg(feature = "inference")]
+fn assert_nonempty_pending_head_drains(
+    dir: &Path,
+    build_gguf: &dyn Fn(&[&str], Option<u32>) -> Vec<u8>,
+    default_vocab: &[&str; 16],
+    prompt: &str,
+    p_toks: &[u32],
+    pr2: &str,
+    seq2: &[u32],
+) {
+    // R5 Case 1: else-branch drain with non-empty stored delta "a" (kills &s -> "")
+    let mut ve = *default_vocab;
+    ve[p_toks[0] as usize] = "a\u{FFFD}";
+    ve[p_toks[1] as usize] = "b";
+    let pe = dir.join("tiny-qwen4-r5-else-head.gguf");
+    std::fs::write(&pe, build_gguf(&ve, None)).expect("write r5 else head gguf");
+    let (te, txte, eve) = run_stream_evts(&pe, prompt, 3);
+    assert_eq!(te.len(), 3);
+    assert_eq!(eve.len(), 3);
+    assert_eq!(
+        eve[0]["text"], "a",
+        "else-branch drain must emit stored head 'a': {eve:?}"
+    );
+    assert_eq!(eve[1]["text"], "\u{FFFD}b");
+    let ce: String = eve
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ce, txte);
+
+    // R5 Case 2: tail-block drain with non-empty stored delta "a" before EOS (kills &s -> "")
+    let mut vt = *default_vocab;
+    vt[seq2[0] as usize] = "a\u{FFFD}";
+    if seq2[1] != seq2[0] {
+        vt[seq2[1] as usize] = "<0xE4>";
+    }
+    let pt = dir.join("tiny-qwen4-r5-tail-head.gguf");
+    std::fs::write(&pt, build_gguf(&vt, Some(seq2[2]))).expect("write r5 tail head gguf");
+    let (tt, txtt, evt) = run_stream_evts(&pt, pr2, 4);
+    assert_eq!(tt, vec![seq2[0], seq2[1]]);
+    assert_eq!(evt.len(), 2);
+    assert_eq!(
+        evt[0]["text"], "a",
+        "tail-block drain must emit stored head 'a': {evt:?}"
+    );
+    if seq2[1] != seq2[0] {
+        assert_eq!(evt[1]["text"], "\u{FFFD}\u{FFFD}");
+    }
+    let ct: String = evt
+        .iter()
+        .map(|e| e["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ct, txtt);
 }
 
 #[cfg(feature = "inference")]
