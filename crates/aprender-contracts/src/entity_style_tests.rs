@@ -577,7 +577,7 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
 #[test]
 fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
     use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
-    assert_eq!(EntityStyle::ALL.len(), 10);
+    assert_eq!(EntityStyle::ALL.len(), 11);
     assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
     assert_eq!(EntityStyle::Readme.as_str(), "readme");
     assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));
@@ -864,6 +864,112 @@ fn pv_ent_11a_shader_style_validation_anti_theater_and_lint_gate() {
     std::fs::write(
         &bad_path,
         "metadata:\n  id: sh-bad\n  version: \"1.0.0\"\n  kind: shader\nworkgroup: {}\nbindings: []\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
+    )
+    .expect("write");
+    let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
+}
+
+#[test]
+fn pv_ent_12_style_finetune_recipe_validation_anti_theater_and_lint_gate() {
+    assert!(EntityStyle::ALL.contains(&EntityStyle::FinetuneRecipe));
+    assert_eq!(EntityStyle::FinetuneRecipe.as_str(), "finetune-recipe");
+    assert_eq!(
+        EntityStyle::parse("finetune-recipe"),
+        Some(EntityStyle::FinetuneRecipe)
+    );
+    assert_eq!(
+        EntityStyle::parse(" finetune-recipe "),
+        Some(EntityStyle::FinetuneRecipe)
+    );
+    assert_eq!(
+        EntityStyle::FinetuneRecipe.required_sections(),
+        &[
+            "metadata",
+            "vram_budget",
+            "hyperparams",
+            "falsification_tests"
+        ]
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: finetune-recipe\n"),
+        Some(EntityStyle::FinetuneRecipe)
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: \" finetune-recipe \"\n"),
+        Some(EntityStyle::FinetuneRecipe)
+    );
+
+    let valid = "metadata:\n  id: qlora-v1\n  version: \"1.0.0\"\n  description: \"qlora\"\n  kind: finetune-recipe\nvram_budget:\n  target_vram_mib: 24576\nhyperparams:\n  lora_rank: 16\n  seed: 42\nfalsification_tests:\n  - id: F-FT-1\n    prediction: vram overrun fails\n";
+    let ok = validate_entity_yaml(EntityStyle::FinetuneRecipe, valid);
+    assert!(
+        ok.passed,
+        "valid finetune-recipe contract must pass: {ok:?}"
+    );
+
+    let upper = valid.replace("kind: finetune-recipe", "kind: FINETUNE-RECIPE");
+    assert!(!validate_entity_yaml(EntityStyle::FinetuneRecipe, &upper).passed);
+
+    for (label, sec, body) in [
+        (
+            "missing vram_budget",
+            "vram_budget",
+            valid.replace("vram_budget:\n  target_vram_mib: 24576\n", ""),
+        ),
+        (
+            "missing hyperparams",
+            "hyperparams",
+            valid.replace("hyperparams:\n  lora_rank: 16\n  seed: 42\n", ""),
+        ),
+        (
+            "missing falsification_tests",
+            "falsification_tests",
+            valid.replace(
+                "falsification_tests:\n  - id: F-FT-1\n    prediction: vram overrun fails\n",
+                "",
+            ),
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::FinetuneRecipe, &body);
+        assert!(!r.passed, "{label} must fail");
+        assert!(
+            r.missing_sections.iter().any(|s| s == sec),
+            "{label}: expected missing `{sec}`, got {:?}",
+            r.missing_sections
+        );
+    }
+
+    // Anti-theater: empty {} / [] / placeholder rejected
+    for bad in [
+        valid.replace(
+            "vram_budget:\n  target_vram_mib: 24576\n",
+            "vram_budget: {}\n",
+        ),
+        valid.replace(
+            "hyperparams:\n  lora_rank: 16\n  seed: 42\n",
+            "hyperparams: []\n",
+        ),
+        valid.replace("vram overrun fails", "replace with invariant"),
+    ] {
+        assert!(!validate_entity_yaml(EntityStyle::FinetuneRecipe, &bad).passed);
+    }
+
+    // Live `pv lint` Gate 1 exercises EntityStyle::FinetuneRecipe (both positive and negative)
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ok_path = dir.path().join("ft-ok-v1.yaml");
+    std::fs::write(&ok_path, valid).expect("write");
+    let rep_ok = crate::lint::run_lint(&crate::lint::LintConfig::new(&ok_path, None, 0.0));
+    assert!(
+        !rep_ok.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "valid finetune-recipe must emit 0 PV-ENT-002 findings: {:?}",
+        rep_ok.findings
+    );
+
+    let bad_path = dir.path().join("ft-bad-v1.yaml");
+    std::fs::write(
+        &bad_path,
+        "metadata:\n  id: ft-bad\n  version: \"1.0.0\"\n  kind: finetune-recipe\nvram_budget: {}\nhyperparams: []\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
     )
     .expect("write");
     let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));

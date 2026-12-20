@@ -303,6 +303,22 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::parse(EntityStyle::Shader.as_str()),
         Some(EntityKind::Shader)
     );
+    assert_eq!(
+        EntityKind::from(EntityStyle::FinetuneRecipe),
+        EntityKind::FinetuneRecipe
+    );
+    assert_eq!(
+        EntityStyle::FinetuneRecipe.domain(),
+        EntityDomain::MlLifecycle
+    );
+    assert_eq!(
+        EntityStyle::FinetuneRecipe.tier(),
+        VerifierTier::Tier1Static
+    );
+    assert_eq!(
+        EntityKind::parse(EntityStyle::FinetuneRecipe.as_str()),
+        Some(EntityKind::FinetuneRecipe)
+    );
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),
