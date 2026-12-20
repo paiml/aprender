@@ -166,3 +166,26 @@ fn web_entrypoint_calls_wasm_capabilities_safely() {
         "deleted call must fail check"
     );
 }
+
+#[test]
+fn build_wasm_script_generates_web_pkg_for_index_html() {
+    let script = include_str!("../build-wasm.sh");
+    let active: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let joined = active.join("\n");
+    assert!(
+        joined.contains("cargo build")
+            && joined.contains("--target wasm32-unknown-unknown")
+            && joined.contains("-p aprender-wasm-showcase"),
+        "build-wasm.sh must build aprender-wasm-showcase for wasm32-unknown-unknown"
+    );
+    assert!(
+        joined.contains("wasm-bindgen --target web --out-dir")
+            && joined.contains("/web/pkg")
+            && joined.contains("aprender_wasm_showcase.wasm"),
+        "build-wasm.sh must emit web/pkg/aprender_wasm_showcase.js via wasm-bindgen"
+    );
+}
