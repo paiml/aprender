@@ -22,21 +22,22 @@ check_main_sha() {
     printf 'FAIL main-sha: no green ci.yml gate job for %s\n' "$sha" >&2; return 1
 }
 check_tools_toml() {
-    local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 bad=0 tool ver pin
+    local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 pmat_n=0 bashrs_n=0 bad=0 tool ver pin
     [ -f "$tf" ] || { printf 'FAIL tools: missing %s\n' "$tf" >&2; return 1; }
     pmat_pin=$(read_pin pmat "$tf"); bashrs_pin=$(read_pin bashrs "$tf")
     [[ $pmat_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $bashrs_pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'FAIL tools: bad pins\n' >&2; return 1; }
     for b in "${REPO_ROOT}"/scripts/*baseline*.txt; do
         [ -f "$b" ] || continue
         total=$((total + 1))
+        grep -qE '^#[[:space:]]*tool_version=|^[[:space:]]*pmat_version:' "$b" || { printf 'FAIL tools: headerless baseline %s\n' "$b" >&2; bad=1; continue; }
         read -r tool ver < <(awk '/^#[[:space:]]*tool_version=(pmat|bashrs)[[:space:]]+[0-9]/{sub(/^#[[:space:]]*tool_version=/,""); print $1, $2; exit}' "$b") || true
         [ -n "${tool:-}" ] || continue
-        pin="$pmat_pin"; [ "$tool" = "bashrs" ] && pin="$bashrs_pin"
+        if [ "$tool" = "pmat" ]; then pin="$pmat_pin"; pmat_n=$((pmat_n + 1)); else pin="$bashrs_pin"; bashrs_n=$((bashrs_n + 1)); fi
         [ "$ver" = "$pin" ] || { printf 'FAIL tools: %s %s=%s != %s\n' "$b" "$tool" "$ver" "$pin" >&2; bad=1; }
     done
-    [ "$total" -gt 0 ] || { printf 'FAIL tools: 0 baseline files (anti-vacuity)\n' >&2; return 1; }
+    [ "$total" -gt 0 ] && [ "$pmat_n" -gt 0 ] && [ "$bashrs_n" -gt 0 ] || { printf 'FAIL tools: vacuous baselines (total=%s pmat=%s bashrs=%s)\n' "$total" "$pmat_n" "$bashrs_n" >&2; return 1; }
     [ "$bad" -eq 0 ] || return 1
-    printf 'ok   tools: pmat=%s bashrs=%s (%s baselines)\n' "$pmat_pin" "$bashrs_pin" "$total"
+    printf 'ok   tools: pmat=%s (%s) bashrs=%s (%s) across %s baselines\n' "$pmat_pin" "$pmat_n" "$bashrs_pin" "$bashrs_n" "$total"
 }
 check_version_and_crates_io() {
     local ver=$1 last_tag=$2 last_ver code
@@ -76,18 +77,24 @@ self_test() {
     mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
     cat > "$td/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-case "$*" in
-  *"workflows/ci.yml/runs?branch=main&head_sha="*) [ "${FX_CI:-ok}" = "ok" ] && echo "101" || true ;;
-  *"actions/runs/101/jobs"*) echo "${FX_GATE:-1}" ;;
-  *"apr-present-demos/actions/workflows"*"runs"*) echo "${FX_DEMOS_RUN:-success}" ;;
-  *"apr-present-demos/actions/workflows"*) echo "${FX_DEMOS_WF:-active}" ;;
+ep="$2"; jq_expr=""
+while [ "$#" -gt 0 ]; do [ "$1" = "--jq" ] && jq_expr="$2"; shift; done
+case "$ep" in
+  *"workflows/ci.yml/runs?branch=main&head_sha="*) json="{\"workflow_runs\":[{\"id\":100,\"conclusion\":\"failure\"},{\"id\":101,\"conclusion\":\"${FX_CI:-success}\"}]}" ;;
+  *"actions/runs/100/jobs"*) json='{"jobs":[{"name":"gate","conclusion":"success"}]}' ;;
+  *"actions/runs/101/jobs"*) json="{\"jobs\":[{\"name\":\"lint\",\"conclusion\":\"success\"},{\"name\":\"gate\",\"conclusion\":\"${FX_GATE:-success}\"}]}" ;;
+  *"apr-present-demos/actions/workflows"*"runs"*) json="{\"workflow_runs\":[{\"conclusion\":\"${FX_DEMOS_RUN:-success}\"}]}" ;;
+  *"apr-present-demos/actions/workflows"*) json="{\"workflows\":[{\"path\":\".github/workflows/pages.yml\",\"state\":\"active\"},{\"path\":\".github/workflows/ci.yml\",\"state\":\"${FX_DEMOS_WF:-active}\"}]}" ;;
+  *) exit 1 ;;
 esac
+printf '%s\n' "$json" | jq -r "$jq_expr"
 STUB
     printf '#!/usr/bin/env bash\nprintf "%%s" "${FX_CRATES:-404}"\n' > "$td/bin/curl"
     chmod +x "$td/bin/gh" "$td/bin/curl"
     git -C "$td/repo" -c core.hooksPath=/dev/null init -q
     printf '[pmat]\nversion = "3.44.0"\n[bashrs]\nversion = "7.4.2"\n' > "$td/repo/tools.toml"
-    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/a_baseline.txt"
+    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
     git -C "$td/repo" tag v0.82.0
@@ -101,14 +108,20 @@ STUB
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
     assert_rc 0 "green train + present-demos" 0.83.0
-    FX_CI=red assert_rc 1 "red main CI fails" 0.83.0
-    FX_GATE=0 assert_rc 1 "missing gate job fails" 0.83.0
+    FX_CI=failure assert_rc 1 "red main CI fails" 0.83.0
+    FX_GATE=failure assert_rc 1 "failed gate job fails" 0.83.0
     assert_rc 1 "version <= last tag fails" 0.82.0
+    assert_rc 1 "0.9.0 < v0.82.0 numeric semver fails" 0.9.0
     FX_CRATES=200 assert_rc 1 "already on crates.io fails" 0.83.0
     FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.83.0
-    printf '# tool_version=pmat 3.43.0\n0\n' > "$td/repo/scripts/a_baseline.txt"
+    printf '# tool_version=pmat 3.43.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     assert_rc 1 "tools.toml baseline drift fails" 0.83.0
-    rm -f "$td/repo/scripts/a_baseline.txt"
+    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
+    printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"
+    assert_rc 1 "headerless baseline fails" 0.83.0
+    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt"
+    assert_rc 1 "bashrs-only (missing pmat) fails" 0.83.0
+    rm -f "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "zero baselines fails (anti-vacuity)" 0.83.0
     [ "$fails" -eq 0 ] && printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
     return "$fails"
