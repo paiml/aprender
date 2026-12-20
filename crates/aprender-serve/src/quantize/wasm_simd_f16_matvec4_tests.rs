@@ -153,7 +153,9 @@ fn validate_f16_matvec4_rejects_bad_shapes_and_overflow() {
     assert!(validate_f16_matvec4([62, 8, 4], 8, 4).is_err());
     assert!(validate_f16_matvec4([66, 8, 4], 8, 4).is_err());
     assert!(validate_f16_matvec4([64, 7, 4], 8, 4).is_err());
+    assert!(validate_f16_matvec4([64, 9, 4], 8, 4).is_err());
     assert!(validate_f16_matvec4([64, 8, 3], 8, 4).is_err());
+    assert!(validate_f16_matvec4([64, 8, 5], 8, 4).is_err());
     // Pin 1st checked_mul (`out_d * in_d`) overflow against wrapping_mul.
     let half = 1usize << (usize::BITS / 2);
     assert!(validate_f16_matvec4([0, half, half], half, half).is_err());
@@ -181,6 +183,16 @@ fn validate_f16_matvec4_rejects_bad_shapes_and_overflow() {
     ));
     assert!(matches!(
         f16_f32_matvec4_into(&[0u8; 32], &x8[..7], (8, 2), &mut out2),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    let x9 = [1.0f32; 9];
+    assert!(matches!(
+        f16_f32_matvec4_into(&[0u8; 32], &x9, (8, 2), &mut out2),
+        Err(RealizarError::InvalidShape { .. })
+    ));
+    let mut out3 = [0.0f32; 3];
+    assert!(matches!(
+        f16_f32_matvec4_into(&[0u8; 32], &x8, (8, 2), &mut out3),
         Err(RealizarError::InvalidShape { .. })
     ));
 }
