@@ -148,11 +148,6 @@ impl Qwen4CpuRunner {
     /// Returns the underlying split-GGUF tensor reader.
     #[rustfmt::skip]
     pub fn reader(&self) -> &Qwen4SplitReader { &self.reader }
-    /// Returns the last GPU reset error recorded by [`Self::reset`], if any.
-    #[must_use]
-    pub fn last_gpu_reset_error(&self) -> Option<&str> {
-        self.last_gpu_reset_error.as_deref()
-    }
     /// Resets per-request recurrent, KV-cache, and PLE decode state to cold zeros.
     #[rustfmt::skip]
     pub fn reset(&mut self) {
@@ -348,6 +343,7 @@ impl Qwen4CpuRunner {
     /// Runs one token through all trunk layers and returns `(logits, trunk_streams)`.
     #[rustfmt::skip]
     pub fn forward_token_with_streams(&mut self, token_id: u32) -> OpResult<(Vec<f32>, Vec<f32>)> {
+        if let Some(e) = &self.last_gpu_reset_error { return Err(format!("prior GPU reset failed: {e}")); }
         if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state();

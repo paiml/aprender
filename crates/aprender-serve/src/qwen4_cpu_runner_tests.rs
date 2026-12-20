@@ -578,13 +578,26 @@ fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
         .expect_err("non-finite gdn output must fail closed");
     assert!(gdn_nan.contains("non-finite"), "{gdn_nan}");
     assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
-    // Projection-length guard pin (kills deleting `qkvz.len() != rows + vr || ba.len() != 2 * nv`).
-    mock.cfg.layer.gdn.num_v_heads += 1;
-    let bad_proj = mock
+    // Projection-length guard pins: test qkvz.len() != rows+vr AND ba.len() != 2*nv independently.
+    mock.cfg.layer.gdn.num_k_heads += 1;
+    let bad_qkvz = mock
         .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![0.0f32; 12]))
-        .expect_err("mismatched GDN projection length must fail closed");
-    assert_eq!(bad_proj, "GDN projection length mismatch");
-    mock.cfg.layer.gdn.num_v_heads -= 1;
+        .expect_err("mismatched qkvz length must fail closed");
+    assert_eq!(bad_qkvz, "GDN projection length mismatch");
+    mock.cfg.layer.gdn.num_k_heads -= 1;
+    // Keep nv*dv constant (4*4 == 2*8 == 16) so qkvz.len() == rows+vr holds while ba.len() != 2*nv.
+    let (orig_nv, orig_dv) = (
+        mock.cfg.layer.gdn.num_v_heads,
+        mock.cfg.layer.gdn.head_v_dim,
+    );
+    mock.cfg.layer.gdn.num_v_heads = orig_nv / 2;
+    mock.cfg.layer.gdn.head_v_dim = orig_dv * 2;
+    let bad_ba = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![0.0f32; 12]))
+        .expect_err("mismatched ba length must fail closed");
+    assert_eq!(bad_ba, "GDN projection length mismatch");
+    mock.cfg.layer.gdn.num_v_heads = orig_nv;
+    mock.cfg.layer.gdn.head_v_dim = orig_dv;
 
     // 2. MoE dispatch helper computes exact argmax routed id, shared hidden, and sigmoid gate.
     let router_m = mock
@@ -1014,12 +1027,21 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
     std::fs::create_dir_all(&dir).expect("mkdir");
 
     // 1. F32 tiny GGUF: supports_moe_gpu_for_reader == false -> GDN & QSA hit accel, MoE stays on CPU.
+    fn assert_send<T: Send + ?Sized>() {}
+    assert_send::<Qwen4CpuRunner>();
+    assert_send::<dyn Qwen4LayerAccel>();
     let f32_path = dir.join("tiny_f32.gguf");
     write_tiny_qwen4_gguf(&f32_path, false);
     let tr_f32 = Arc::new(Mutex::new(AccelTrace::default()));
     let mut r_f32 = Qwen4CpuRunner::open(&f32_path, 8).expect("open f32");
+    let conv_init = r_f32.state.gdn_mut(0).expect("gdn").conv_ring.clone();
     r_f32.gpu = Some(MockAccel::ok(Arc::clone(&tr_f32)));
     let l_acc = r_f32.forward_token(1).expect("f32 accel forward");
+    let conv_after_1 = r_f32.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    assert_ne!(
+        conv_after_1, conv_init,
+        "successful GDN accel step must persist updated conv_ring"
+    );
     for (i, (&got, want)) in l_acc[..4]
         .iter()
         .zip([-0.14181785_f32, -0.17477797, -0.19013971, -0.2230998])
@@ -1031,8 +1053,12 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         );
     }
     assert_ne!(l_acc, r_f32.forward_token(2).expect("f32 accel pos=1"));
+    assert_ne!(
+        r_f32.state.gdn_mut(0).expect("gdn").conv_ring,
+        conv_after_1,
+        "second GDN accel step must advance conv_ring again"
+    );
     r_f32.reset();
-    assert_eq!(r_f32.last_gpu_reset_error(), None);
     {
         let t = tr_f32.lock().unwrap();
         assert_eq!(t.gdn_layers, vec![0, 0]);
@@ -1119,10 +1145,30 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
     r_err.gpu = Some(a);
     r_err.reset();
     assert_eq!(tr_rst.lock().unwrap().resets, 1);
-    assert_eq!(r_err.last_gpu_reset_error(), Some("cuda reset boom"));
+    assert_eq!(
+        r_err.forward_token(1).unwrap_err(),
+        "prior GPU reset failed: cuda reset boom"
+    );
     assert_eq!(
         r_err.generate_greedy(&[1], 1, None).unwrap_err(),
         "cuda reset boom"
     );
+    // Error-then-success reset() clears last_gpu_reset_error so forward_token succeeds again.
+    r_err.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+    r_err.reset();
+    r_err
+        .forward_token(1)
+        .expect("clean reset() must clear prior GPU reset error");
+    // Error-then-success reset_checked() also clears last_gpu_reset_error.
+    let mut a2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a2.fail_reset = true;
+    r_err.gpu = Some(a2);
+    r_err.reset();
+    assert!(r_err.forward_token(1).is_err());
+    r_err.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+    r_err.reset_checked().expect("clean reset_checked");
+    r_err
+        .forward_token(1)
+        .expect("clean reset_checked() must clear prior GPU reset error");
     let _ = std::fs::remove_dir_all(&dir);
 }
