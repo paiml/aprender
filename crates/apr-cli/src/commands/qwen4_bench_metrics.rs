@@ -106,18 +106,19 @@ impl Qwen4BenchMetrics {
         }
     }
 }
+#[rustfmt::skip]
 thread_local! {
     static LAST_QWEN4_METRICS: std::cell::Cell<Option<Qwen4BenchMetrics>> = const { std::cell::Cell::new(None) };
+    static QWEN4_STREAMED_LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// Store split prefill/decode metrics from the most recent `apr run` Qwen4 execution (FUJ-04).
-pub(crate) fn set_last_qwen4_metrics(m: Option<Qwen4BenchMetrics>) {
-    LAST_QWEN4_METRICS.with(|c| c.set(m));
-}
-/// Take (and clear) split prefill/decode metrics for `run_entry` JSON/stderr telemetry (FUJ-04).
-#[must_use]
-pub(crate) fn take_last_qwen4_metrics() -> Option<Qwen4BenchMetrics> {
-    LAST_QWEN4_METRICS.with(|c| c.replace(None))
-}
+#[rustfmt::skip]
+pub(crate) fn set_last_qwen4_metrics(m: Option<Qwen4BenchMetrics>) { LAST_QWEN4_METRICS.with(|c| c.set(m)); }
+#[must_use] #[rustfmt::skip]
+pub(crate) fn take_last_qwen4_metrics() -> Option<Qwen4BenchMetrics> { LAST_QWEN4_METRICS.with(|c| c.replace(None)) }
+#[rustfmt::skip]
+pub(crate) fn set_qwen4_streamed_live(v: bool) { QWEN4_STREAMED_LIVE.with(|c| c.set(v)); }
+#[must_use] #[rustfmt::skip]
+pub(crate) fn take_qwen4_streamed_live() -> bool { QWEN4_STREAMED_LIVE.with(|c| c.replace(false)) }
 #[cfg(test)]
 #[path = "qwen4_bench_metrics_tests.rs"]
 mod tests;

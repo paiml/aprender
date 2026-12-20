@@ -1,4 +1,7 @@
-use super::{print_run_output_to, write_run_banners, write_run_text_result};
+use super::{
+    emit_run_banners, print_run_output, print_run_output_to, write_run_banners,
+    write_run_text_result, write_stream_output,
+};
 use crate::commands::run::RunResult;
 
 #[test]
@@ -162,4 +165,79 @@ fn run_banners_and_completion_go_to_stderr_while_stdout_is_pure_tokens() {
     assert_eq!(qj["prefill_ms"], 100.0);
     assert_eq!(qj["decode_ms"], 500.0);
     assert!(qj_err.is_empty());
+
+    // FUJ-04 R7: write_stream_output suppresses duplicate token replay when live-streamed
+    crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(true);
+    let mut s_out = Vec::new();
+    write_stream_output(&mut s_out, &fb_res, "q4.gguf", 32, false).expect("stream final only");
+    let s_lines: Vec<serde_json::Value> = String::from_utf8(s_out)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid ndjson"))
+        .collect();
+    assert_eq!(s_lines.len(), 1, "must not duplicate live-streamed tokens: {s_lines:?}");
+    assert_eq!(s_lines[0]["event"], "final");
+}
+
+#[test]
+fn os_stdout_stderr_routing_for_banners_and_print_run_output() {
+    let make_res = || RunResult {
+        text: "hello world".to_string(),
+        duration_secs: 0.5,
+        cached: false,
+        tokens_generated: Some(2),
+        tok_per_sec: Some(4.0),
+        used_gpu: Some(false),
+        gpu_attempted: Some(false),
+        generated_tokens: Some(vec![1, 2]),
+        token_texts: None,
+        usage: Default::default(),
+        logprobs: None,
+        constraint_refusal: None,
+    };
+    if let Ok(mode) = std::env::var("APR_FUJ04_FD_TEST") {
+        if mode == "banners" {
+            emit_run_banners("text", "m.gguf", false);
+        } else if mode == "banners_json" {
+            emit_run_banners("json", "m.gguf", false);
+        } else if mode == "output" {
+            print_run_output(&make_res(), "m.gguf", "text", 16, false, false, false)
+                .expect("print_run_output");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let test_name = "commands::run::banner_tests::os_stdout_stderr_routing_for_banners_and_print_run_output";
+
+    let run_child = |mode: &str| {
+        std::process::Command::new(&exe)
+            .args(["--exact", test_name, "--nocapture"])
+            .env("APR_FUJ04_FD_TEST", mode)
+            .output()
+            .expect("spawn child test")
+    };
+
+    // 1. emit_run_banners("text", ...) must write to OS stderr, NEVER OS stdout
+    let b = run_child("banners");
+    assert!(b.status.success());
+    let b_out = String::from_utf8(b.stdout).expect("utf8");
+    let b_err = String::from_utf8(b.stderr).expect("utf8");
+    assert!(!b_out.contains("APR Run"), "banner leaked to stdout: {b_out}");
+    assert!(b_err.contains("=== APR Run ==="), "banner missing from stderr: {b_err}");
+    assert!(b_err.contains("Source: m.gguf"), "source missing from stderr: {b_err}");
+
+    // 2. emit_run_banners("json", ...) must emit nothing to stderr
+    let bj = run_child("banners_json");
+    assert!(bj.status.success());
+    assert!(!String::from_utf8(bj.stderr).expect("utf8").contains("APR Run"));
+
+    // 3. print_run_output must route pure text to OS stdout and completion to OS stderr
+    let o = run_child("output");
+    assert!(o.status.success());
+    let o_out = String::from_utf8(o.stdout).expect("utf8");
+    let o_err = String::from_utf8(o.stderr).expect("utf8");
+    assert!(o_out.contains("hello world\n"), "text missing from stdout: {o_out}");
+    assert!(!o_out.contains("Completed in"), "completion leaked to stdout: {o_out}");
+    assert!(o_err.contains("Completed in 0.50s"), "completion missing from stderr: {o_err}");
+    assert!(!o_err.contains("hello world"), "text leaked to stderr: {o_err}");
 }

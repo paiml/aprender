@@ -130,19 +130,31 @@ impl Qwen4CpuSession {
         prompt: &str,
         max_tokens: usize,
     ) -> Result<(Vec<u32>, String, usize, f64)> {
-        let (generated, m) = self.generate_timed(prompt, max_tokens)?;
+        self.generate_streaming(prompt, max_tokens, None)
+    }
+
+    /// FUJ-04: Generate greedily, streaming NDJSON token events live to `stream_out` when `Some`.
+    #[rustfmt::skip]
+    pub(crate) fn generate_streaming(
+        &mut self, prompt: &str, max_tokens: usize, mut stream_out: Option<&mut dyn std::io::Write>,
+    ) -> Result<(Vec<u32>, String, usize, f64)> {
+        let mut idx = 0u32;
+        crate::commands::qwen4_bench_metrics::set_qwen4_streamed_live(stream_out.is_some());
+        let (generated, m) = self.generate_timed_streaming(prompt, max_tokens, |tok, piece| {
+            if let Some(w) = stream_out.as_deref_mut() {
+                let evt = serde_json::json!({"event": "token", "index": idx, "token_id": tok, "text": piece});
+                let _ = writeln!(w, "{}", serde_json::to_string(&evt).unwrap_or_default());
+                let _ = w.flush(); idx += 1;
+            }
+        })?;
         let text = self.gguf.decode(&generated);
-        Ok(
-            crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(
-                generated, text, m,
-            ),
-        )
+        Ok(crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(generated, text, m))
     }
 
     /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
     #[rustfmt::skip]
-    pub(crate) fn generate_timed_streaming<C: FnMut(u32)>(
-        &mut self, prompt: &str, max_tokens: usize, on_token: C,
+    pub(crate) fn generate_timed_streaming<C: FnMut(u32, &str)>(
+        &mut self, prompt: &str, max_tokens: usize, mut on_token: C,
     ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
         if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
         let prompt_tokens = self.gguf.encode(prompt).filter(|ts| !ts.is_empty() && ts.iter().all(|&t| t < self.n_vocab))
@@ -152,29 +164,31 @@ impl Qwen4CpuSession {
         }
         let (eos, budget) = (self.gguf.eos_token_id().filter(|&e| e < self.n_vocab), max_tokens.min(self.max_ctx - prompt_tokens.len()));
         self.runner.reset();
+        let (gguf, runner) = (&self.gguf, &mut self.runner);
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming(&prompt_tokens, budget, eos, |tok| {
-            self.runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
-        }, on_token)?;
+            runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
+        }, |tok| on_token(tok, &gguf.decode(&[tok])))?;
         crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
         Ok((gen, m))
     }
 
     /// Q4-VERB-05: Generate greedily while timing prefill (`pp`) and decode (`tg`) separately.
     #[rustfmt::skip]
-    pub(crate) fn generate_timed(
-        &mut self, prompt: &str, max_tokens: usize,
-    ) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
-        self.generate_timed_streaming(prompt, max_tokens, |_| {})
+    pub(crate) fn generate_timed(&mut self, prompt: &str, max_tokens: usize) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
+        self.generate_timed_streaming(prompt, max_tokens, |_, _| {})
     }
 }
 
-#[cfg(feature = "inference")]
-pub(crate) fn run_qwen4_gguf_cpu(
-    path: &Path,
-    prompt: &str,
-    max_tokens: usize,
-) -> Result<(Vec<u32>, String, usize, f64)> {
-    Qwen4CpuSession::open(path)?.generate(prompt, max_tokens)
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_cpu_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool) -> Result<(Vec<u32>, String, usize, f64)> {
+    let mut sess = Qwen4CpuSession::open(path)?;
+    if stream { let mut out = std::io::stdout().lock(); sess.generate_streaming(prompt, max_tokens, Some(&mut out)) }
+    else { sess.generate_streaming(prompt, max_tokens, None) }
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_cpu(path: &Path, prompt: &str, max_tokens: usize) -> Result<(Vec<u32>, String, usize, f64)> {
+    run_qwen4_gguf_cpu_streaming(path, prompt, max_tokens, false)
 }
 
 #[cfg(test)]

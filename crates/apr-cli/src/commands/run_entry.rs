@@ -71,9 +71,7 @@ pub(crate) fn run(
     refuse_logprobs_without_machine_output(logprobs_top_k, stream, output_format, benchmark)?;
 
     // GH-240 / FUJ-04: Emit run banners to stderr so stdout carries pure generated tokens (or JSON).
-    if output_format != "json" {
-        let _ = write_run_banners(&mut std::io::stderr(), source, offline);
-    }
+    emit_run_banners(output_format, source, offline);
 
     // Setup trace config if tracing enabled (APR-TRACE-001)
     if trace {
@@ -851,47 +849,28 @@ fn print_run_output_to(
     empty_completion_exit(result, accel_forced)
 }
 
+/// FUJ-04: Route non-JSON `apr run` banners directly to OS stderr (never stdout).
+#[rustfmt::skip]
+fn emit_run_banners(output_format: &str, source: &str, offline: bool) {
+    if output_format != "json" { let _ = write_run_banners(&mut std::io::stderr(), source, offline); }
+}
 /// FUJ-04: Write `apr run` banner lines to `err` (stderr) so stdout remains pure token output.
-fn write_run_banners(
-    err: &mut impl std::io::Write,
-    source: &str,
-    offline: bool,
-) -> std::io::Result<()> {
+#[rustfmt::skip]
+fn write_run_banners(err: &mut impl std::io::Write, source: &str, offline: bool) -> std::io::Result<()> {
     if offline {
         writeln!(err, "{}", "=== APR Run (OFFLINE MODE) ===".cyan().bold())?;
-        writeln!(
-            err,
-            "{}",
-            "Network access disabled. Only local/cached models allowed.".yellow()
-        )?;
+        writeln!(err, "{}", "Network access disabled. Only local/cached models allowed.".yellow())?;
     } else {
         writeln!(err, "{}", "=== APR Run ===".cyan().bold())?;
     }
     writeln!(err, "Source: {source}")
 }
-
 /// FUJ-04: Write pure generated text to `out` (stdout) and completion + split `pp`/`tg` timing to `err` (stderr).
-fn write_run_text_result(
-    out: &mut impl std::io::Write,
-    err: &mut impl std::io::Write,
-    text: &str,
-    duration_secs: f64,
-    cached: bool,
-) -> std::io::Result<()> {
+#[rustfmt::skip]
+fn write_run_text_result(out: &mut impl std::io::Write, err: &mut impl std::io::Write, text: &str, duration_secs: f64, cached: bool) -> std::io::Result<()> {
     writeln!(out, "{text}")?;
-    if let Some(m) = crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics() {
-        writeln!(err, "{}", m.format_stderr_timing_banner(None))?;
-    }
-    writeln!(
-        err,
-        "Completed in {:.2}s {}",
-        duration_secs,
-        if cached {
-            "(cached)".dimmed()
-        } else {
-            "(downloaded)".dimmed()
-        }
-    )
+    if let Some(m) = crate::commands::qwen4_bench_metrics::take_last_qwen4_metrics() { writeln!(err, "{}", m.format_stderr_timing_banner(None))?; }
+    writeln!(err, "Completed in {:.2}s {}", duration_secs, if cached { "(cached)".dimmed() } else { "(downloaded)".dimmed() })
 }
 
 /// `tok_per_sec` when the inference engine reported one (GH-250); otherwise
@@ -1095,7 +1074,8 @@ pub(crate) fn write_stream_output<W: std::io::Write>(
     max_tokens: usize,
     accel_forced: bool,
 ) -> std::io::Result<()> {
-    if let Some(tokens) = result.generated_tokens.as_deref() {
+    let replay_tokens = !crate::commands::qwen4_bench_metrics::take_qwen4_streamed_live();
+    if let Some(tokens) = replay_tokens.then(|| result.generated_tokens.as_deref()).flatten() {
         let texts = result.token_texts.as_deref().unwrap_or(&[]);
         for (index, token_id) in tokens.iter().copied().enumerate() {
             let evt = serde_json::json!({

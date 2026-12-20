@@ -566,9 +566,29 @@ fn assert_split_eval_bench(dir: &Path, tensors: &[(String, Vec<u64>, Vec<u8>)], 
     assert!(v["decode_tok_s"].as_f64().unwrap_or(0.0) > 0.0, "decode_tok_s missing: {v}");
     assert!(v["time_to_first_token_ms"].as_f64().unwrap_or(0.0) > 0.0, "ttft must be > 0: {v}");
     // FUJ-01: Qwen4CpuSession lifts max_ctx > 2048 via Qwen4CpuRunner::open_32k + split-shard auto-discovery
-    let s_def = Qwen4CpuSession::open(&s1).expect("2-shard qwen4 session default ctx");
+    let mut s_def = Qwen4CpuSession::open(&s1).expect("2-shard qwen4 session default ctx");
     assert_eq!(s_def.max_ctx(), QWEN4_DEFAULT_CLI_CTX);
     assert!(s_def.max_ctx() > 2048);
+    // FUJ-04 R7: live per-token streaming callback emits NDJSON token events and sets live flag
+    let mut live_buf = Vec::new();
+    let (stream_toks, _, _, _) = s_def
+        .generate_streaming("hello", 3, Some(&mut live_buf))
+        .expect("generate_streaming");
+    assert!(
+        crate::commands::qwen4_bench_metrics::take_qwen4_streamed_live(),
+        "generate_streaming must mark live-streamed flag"
+    );
+    let live_lines: Vec<serde_json::Value> = String::from_utf8(live_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid ndjson token line"))
+        .collect();
+    assert_eq!(live_lines.len(), stream_toks.len());
+    for (i, (&tid, evt)) in stream_toks.iter().zip(live_lines.iter()).enumerate() {
+        assert_eq!(evt["event"], "token");
+        assert_eq!(evt["index"], i as u64);
+        assert_eq!(evt["token_id"], tid as u64);
+    }
     let s_8k = Qwen4CpuSession::open_with_ctx(&s1, 8192).expect("2-shard qwen4 session 8192 ctx");
     assert_eq!(s_8k.max_ctx(), 8192);
     let over_err = Qwen4CpuSession::open_with_ctx(&s1, 32769)
