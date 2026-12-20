@@ -1,4 +1,4 @@
-//! Local model-invocation gate and sealed [`InvocationToken`] (`UMD-01a`).
+//! Local model-invocation gate and [`InvocationToken`] sealed against safe code (`UMD-01a`).
 #![forbid(unsafe_code)]
 use crate::commands::model_header;
 use crate::error::{CliError, Result};
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const DISCRETE_VRAM_RESERVE_NUM: u64 = 15;
 pub const UMA_RESERVE_NUM: u64 = 25;
 #[derive(Debug)]
-pub struct InvocationToken(());
+pub struct InvocationToken(&'static ());
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBudget(pub &'static str, pub u64, pub bool);
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +132,7 @@ fn open_invocation(p: &Path, b: MemoryBudget, gpu: bool, remote: bool) -> Result
         architecture: arch,
         banner,
     };
-    Ok((ctx, InvocationToken(())))
+    Ok((ctx, InvocationToken(&())))
 }
 /// Validate a local model path, probe GGUF header, check memory budget, and mint [`InvocationToken`].
 pub fn open_local_invocation(p: &Path, b: MemoryBudget, gpu: bool) -> Result<OpenOut> {

@@ -773,7 +773,7 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             crate::invocation_context::live_budget_from_env().and_then(|(budget, gpu)| {
                 if *no_weights {
                     // #7330: config + index only; still gated by UMD-01a open_no_weights_invocation.
-                    let p: &Path = file.as_ref();
+                    let p: &std::path::Path = file.as_ref();
                     let tok = crate::invocation_context::open_no_weights_invocation(p, budget, gpu)?;
                     crate::commands::inspect_families::run_no_weights(p, j, &tok)
                 } else {
