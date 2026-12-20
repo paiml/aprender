@@ -218,25 +218,89 @@ fn rejects_all_disallowed_forms_and_bypasses() {
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\techox hi\n",
             "not in Tier 1 allowlist",
         ),
-        // 14. Cargo subcommand allowlist & out-of-repo args
+        // 14. Cargo/pv/pmat subcommand allowlist & out-of-repo / unknown-flag args
         (
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo run\n",
-            "cargo subcommand not in Tier 1 allowlist",
+            "`cargo` subcommand not in Tier 1 allowlist",
         ),
         (
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo install --path ../../x\n",
-            "cargo subcommand not in Tier 1 allowlist",
+            "`cargo` subcommand not in Tier 1 allowlist",
         ),
         (
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo xtask\n",
-            "cargo subcommand not in Tier 1 allowlist",
+            "`cargo` subcommand not in Tier 1 allowlist",
         ),
         (
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo\n",
-            "cargo subcommand not in Tier 1 allowlist",
+            "`cargo` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo +nightly build\n",
+            "`cargo` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo BUILD\n",
+            "`cargo` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo --release build\n",
+            "`cargo` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tpv exec\n",
+            "`pv` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tpv\n",
+            "`pv` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tpmat mutate\n",
+            "`pmat` subcommand not in Tier 1 allowlist",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tpmat\n",
+            "`pmat` subcommand not in Tier 1 allowlist",
         ),
         (
             ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --manifest-path /tmp/evil/Cargo.toml\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --manifest-pat /tmp/x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --manifest-path=/x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --path=../x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --config=x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --target-dir out\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --lockfile-path lock\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test --out-dir out\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\tcargo test -- ../x\n",
+            "disallowed recipe argument",
+        ),
+        (
+            ".SHELLFLAGS := -eu -o pipefail\n.PHONY: test\ntest:\n\trustfmt --config x\n",
             "disallowed recipe argument",
         ),
         (
