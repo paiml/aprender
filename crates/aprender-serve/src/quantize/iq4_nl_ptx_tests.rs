@@ -1,7 +1,14 @@
 use super::{
-    build_iq4_nl_launch, generate_iq4_nl_gemv_ptx, Iq4NlBlock, Iq4NlGrid, Iq4NlLaunchRequest,
+    build_iq4_nl_launch, generate_iq4_nl_gemv_ptx, Iq4NlBlock, Iq4NlDeviceBuf, Iq4NlGrid,
     IQ4_NL_GEMV_BLOCK_THREADS,
 };
+
+struct MockBuf(u64);
+impl Iq4NlDeviceBuf for MockBuf {
+    fn device_ptr(&self) -> u64 {
+        self.0
+    }
+}
 
 fn parse_ptx_i32_array(ptx: &str, prefix: &str) -> Vec<i32> {
     let rest = ptx.split_once(prefix).expect("missing PTX array prefix").1;
@@ -16,14 +23,8 @@ fn iq4_nl_launch_plan_pins_typed_args_grid_and_alignment() {
     assert_eq!(IQ4_NL_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ4_NL_GEMV_BLOCK_THREADS % 32, 0);
 
-    let mut plan = build_iq4_nl_launch(Iq4NlLaunchRequest {
-        weight_ptr: 0x1002,
-        input_ptr: 0x2004,
-        output_ptr: 0x3008,
-        n: 17,
-        k: 4096,
-    })
-    .unwrap();
+    let (inp, out) = (MockBuf(0x2004), MockBuf(0x3008));
+    let mut plan = build_iq4_nl_launch(0x1002, &inp, &out, 17, 4096).unwrap();
     assert_eq!(plan.cache_key, "iq4_nl_gemv_4096_17");
     assert_eq!(plan.grid, Iq4NlGrid((17, 1, 1)));
     assert_eq!(plan.block, Iq4NlBlock((128, 1, 1)));
@@ -87,13 +88,7 @@ fn iq4_nl_launch_plan_pins_typed_args_grid_and_alignment() {
         ),
     ] {
         assert_eq!(
-            build_iq4_nl_launch(Iq4NlLaunchRequest {
-                weight_ptr: w,
-                input_ptr: x,
-                output_ptr: y,
-                n: 17,
-                k: 4096,
-            }),
+            build_iq4_nl_launch(w, &MockBuf(x), &MockBuf(y), 17, 4096),
             Err(exp_err.to_string())
         );
     }

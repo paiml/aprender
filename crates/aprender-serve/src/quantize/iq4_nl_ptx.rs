@@ -11,15 +11,17 @@ pub const IQ4_NL_GEMV_BLOCK_THREADS: u32 = 128;
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct Iq4NlBlock(pub (u32, u32, u32));
 
-/// Named launch request for `iq4_nl_gemv_warp_reduce`.
-#[rustfmt::skip]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Iq4NlLaunchRequest {
-    #[doc = "Weight device pointer (`w_ptr`, 2B aligned)."] pub weight_ptr: u64,
-    #[doc = "Input `f32` device pointer (`x_ptr`, 4B aligned)."] pub input_ptr: u64,
-    #[doc = "Output `f32` device pointer (`y_ptr`, 4B aligned)."] pub output_ptr: u64,
-    #[doc = "Output dimension `N` (grid X)."] pub n: u32,
-    #[doc = "Input dimension `K`."] pub k: u32,
+/// Buffer exposing a raw device address (`GpuBuffer<f32>` under `cuda`, mock in default CI).
+pub trait Iq4NlDeviceBuf {
+    /// Raw device pointer address.
+    fn device_ptr(&self) -> u64;
+}
+
+#[cfg(feature = "cuda")]
+impl Iq4NlDeviceBuf for trueno_gpu::driver::GpuBuffer<f32> {
+    fn device_ptr(&self) -> u64 {
+        self.as_ptr()
+    }
 }
 
 #[rustfmt::skip]
@@ -56,15 +58,16 @@ impl Iq4NlLaunchPlan {
     }
 }
 
-/// Validate named launch inputs and build the complete `Iq4NlLaunchPlan`.
+/// Validate buffers `(weight_ptr, input, output, n, k)` and build the complete `Iq4NlLaunchPlan`.
 #[rustfmt::skip]
-pub fn build_iq4_nl_launch(req: Iq4NlLaunchRequest) -> Result<Iq4NlLaunchPlan, String> {
-    check_ptr("w_ptr", req.weight_ptr, 2)?;
-    check_ptr("x_ptr", req.input_ptr, 4)?;
-    check_ptr("y_ptr", req.output_ptr, 4)?;
-    let (grid, block, shared_mem) = (Iq4NlGrid((req.n, 1, 1)), Iq4NlBlock((IQ4_NL_GEMV_BLOCK_THREADS, 1, 1)), 0);
-    let args = [req.output_ptr, req.weight_ptr, req.input_ptr, u64::from(req.k), u64::from(req.n)];
-    Ok(Iq4NlLaunchPlan { cache_key: format!("iq4_nl_gemv_{}_{}", req.k, req.n), grid, block, shared_mem, args })
+pub fn build_iq4_nl_launch<B: Iq4NlDeviceBuf>(
+    weight_ptr: u64, input: &B, output: &B, n: u32, k: u32,
+) -> Result<Iq4NlLaunchPlan, String> {
+    let (x_ptr, y_ptr) = (input.device_ptr(), output.device_ptr());
+    check_ptr("w_ptr", weight_ptr, 2)?; check_ptr("x_ptr", x_ptr, 4)?; check_ptr("y_ptr", y_ptr, 4)?;
+    let (grid, block, shared_mem) = (Iq4NlGrid((n, 1, 1)), Iq4NlBlock((IQ4_NL_GEMV_BLOCK_THREADS, 1, 1)), 0);
+    let args = [y_ptr, weight_ptr, x_ptr, u64::from(k), u64::from(n)];
+    Ok(Iq4NlLaunchPlan { cache_key: format!("iq4_nl_gemv_{k}_{n}"), grid, block, shared_mem, args })
 }
 
 /// #3869: IQ4_NL (GGML type 20) GEMV, row-major (4-warp shared-LUT `s_lut[16]` PTX).

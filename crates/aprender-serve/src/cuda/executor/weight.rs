@@ -833,11 +833,11 @@ impl CudaExecutor {
         n: u32,
         k: u32,
     ) -> Result<(), GpuError> {
-        use crate::quantize::iq4_nl_ptx::{build_iq4_nl_launch, Iq4NlLaunchRequest};
         validate_device_ptr(weight_ptr, "iq4_nl_gemv_into")?;
-        let mut plan = build_iq4_nl_launch(Iq4NlLaunchRequest {
-            weight_ptr, input_ptr: input.as_ptr(), output_ptr: output.as_ptr(), n, k,
-        }).map_err(GpuError::InvalidParameter)?;
+        let mut plan = crate::quantize::iq4_nl_ptx::build_iq4_nl_launch(
+            weight_ptr, input, output, n, k,
+        )
+        .map_err(GpuError::InvalidParameter)?;
         let kernel_type = KernelType::Iq4NlGemv { k, n };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
         let config = plan.launch_config();
