@@ -1,7 +1,10 @@
 //! UMD-08 fail-closed `<100ms` refusal tests (`F-UMD-005`).
+#[cfg(feature = "training")]
 use std::path::Path;
+#[cfg(feature = "inference")]
 use std::time::Instant;
 
+#[cfg(feature = "training")]
 use super::tune::{self, TuneMethod};
 
 fn minimal_gguf(arch: &str, causal: Option<bool>) -> Vec<u8> {
@@ -27,6 +30,7 @@ fn minimal_gguf(arch: &str, causal: Option<bool>) -> Vec<u8> {
     buf
 }
 
+#[cfg(feature = "training")]
 #[test]
 fn umd08_tune_refuses_unimplemented_flags_fail_closed() {
     let err_freeze = tune::run(
@@ -102,18 +106,35 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     let embed_err = super::embed_gguf::run(&causal_path, &flags_empty).unwrap_err();
     assert!(t1.elapsed().as_millis() < 100, "embed refusal > 100ms");
     assert_eq!(embed_err.exit_code_value(), 6, "got: {embed_err}");
+    let embed_msg = embed_err.to_string();
     assert!(
-        embed_err.to_string().contains("NOT_SUPPORTED"),
-        "got: {embed_err}"
+        embed_msg.contains(
+            "NOT_SUPPORTED: 'qwen4exp' is a generative model (ModelKind::Generative): `apr embed` \
+             reads an embedding model. Use `apr run`."
+        ),
+        "got: {embed_msg}"
     );
 
     // 3. Unparseable GGUF header fails closed on BOTH embed_gguf::run and refuse_gguf_path.
     let corrupt_path = dir.path().join("corrupt.gguf");
     std::fs::write(&corrupt_path, b"GGUF\x03\x00\x00\x00truncated").expect("write corrupt");
     let err_embed_corrupt = super::embed_gguf::run(&corrupt_path, &flags_empty).unwrap_err();
+    assert!(
+        matches!(
+            err_embed_corrupt,
+            crate::error::CliError::ModelLoadFailed(_)
+        ),
+        "got: {err_embed_corrupt}"
+    );
     assert_eq!(
         err_embed_corrupt.exit_code_value(),
         6,
+        "got: {err_embed_corrupt}"
+    );
+    assert!(
+        err_embed_corrupt
+            .to_string()
+            .contains(&format!("{}: ", corrupt_path.display())),
         "got: {err_embed_corrupt}"
     );
     let err_rerank_corrupt =
