@@ -262,5 +262,5 @@ fn wasm_matvec4_dispatch_routes_q5k_q6k_and_rejects_other_formats_or_zero_dims()
     assert_eq!(out6, vec![0.0f32; out_d]);
     let w40 = vec![0u8; out_d * 8 * 18];
     let mut out40 = vec![99.0f32; out_d];
-    assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (in_d, out_d), &mut out40).is_none());
+    assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (0, out_d), &mut out40).is_none());
 }
