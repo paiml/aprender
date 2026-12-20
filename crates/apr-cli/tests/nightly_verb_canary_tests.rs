@@ -153,8 +153,9 @@ install -d "$W/bin"
 cat > "$W/bin/df" <<'EOF'
 #!/usr/bin/env bash
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-if [ -f "${DF_TICK}" ]; then echo "/dev/mock 2000000 1780000 ${DF_KB2:-997376} ${DF_USE:-89%} /"
-else : > "${DF_TICK}"; echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
+n="$(cat "${DF_TICK}" 2>/dev/null || echo 0)"; printf '%d\n' $((n + 1)) > "${DF_TICK}"
+if [ "$n" -ge 2 ]; then echo "/dev/mock 2000000 1780000 ${DF_KB2:-997376} ${DF_USE:-89%} /"
+else echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
 EOF
 chmod +x "$W/bin/df"
 DF_OUT="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df")"
