@@ -196,6 +196,8 @@ impl CudaKernels {
             KernelType::FusedQKV { .. } => "fused_qkv_gemv",
             KernelType::FusedGateUp { .. } => "fused_gate_up_swiglu",
             KernelType::FusedGateUpQ4KGemv { .. } => "fused_gate_up_q4k_gemv",
+            KernelType::Qwen4PleGateVal { .. } => "qwen4_ple_gate_val",
+            KernelType::Qwen4PleDilatedConv1d { .. } => "qwen4_ple_dilated_conv1d",
             KernelType::FusedGateUpSwigluHwDp4aQ4KGemv { .. } => "fused_gate_up_swiglu_hw_dp4a_q4k_gemv",
             KernelType::ResidualAdd { .. } => "residual_add",
             KernelType::BatchedResidualAdd { .. } => "batched_residual_add",

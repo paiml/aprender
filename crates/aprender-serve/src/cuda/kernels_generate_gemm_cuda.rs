@@ -437,6 +437,12 @@ impl CudaKernels {
             KernelType::FusedGateUpQ4KGemv { k, n } => {
                 FusedGateUpQ4KGemvKernel::new(*k, *n).emit_ptx_for_target(target)
             },
+            KernelType::Qwen4PleGateVal { c, h } => {
+                Qwen4PleGateValKernel::new(*c, *h).emit_ptx_for_target(target)
+            },
+            KernelType::Qwen4PleDilatedConv1d { ch, k, dil } => {
+                Qwen4PleDilatedConv1dKernel::new(*ch, *k, *dil).emit_ptx_for_target(target)
+            },
             KernelType::FusedGateUpSwigluHwDp4aQ4KGemv { k, n } => {
                 FusedGateUpSwigluHwDp4aQ4KGemvKernel::new(*k, *n).emit_ptx_for_target(target)
             },

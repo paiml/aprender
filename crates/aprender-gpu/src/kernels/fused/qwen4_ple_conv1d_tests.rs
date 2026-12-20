@@ -258,8 +258,8 @@ fn qwen4_ple_conv1d_and_gate_val_contract_and_grids() {
         (1, 1, 1)
     );
     assert_eq!(
-        Qwen4PleGateValKernel::new(u32::MAX, 1).grid_for(1),
-        (u32::MAX, 1, 1)
+        Qwen4PleGateValKernel::new(0x7FFF_FFFF, 1).grid_for(65_535),
+        (0x7FFF_FFFF, 65_535, 1)
     );
     assert_eq!(
         Qwen4PleGateValKernel::new(65535, 65537).grid_for(1),
@@ -293,8 +293,8 @@ fn qwen4_ple_conv1d_and_gate_val_contract_and_grids() {
         (256, 1, 1)
     );
     assert_eq!(
-        Qwen4PleDilatedConv1dKernel::new(1, 65536, 65537).grid_for(1),
-        (1, 1, 1)
+        Qwen4PleDilatedConv1dKernel::new(1, 65536, 65537).grid_for(65_535),
+        (1, 65_535, 1)
     );
 }
 
@@ -323,9 +323,21 @@ fn gate_val_rejects_ch_overflow() {
 }
 
 #[test]
-#[should_panic(expected = "seq must be positive")]
+#[should_panic(expected = "c exceeds CUDA gridDim.x limit")]
+fn gate_val_rejects_c_above_grid_x_cap() {
+    let _ = Qwen4PleGateValKernel::new(0x8000_0000, 1);
+}
+
+#[test]
+#[should_panic(expected = "seq must be in 1..=65535")]
 fn gate_val_rejects_zero_seq() {
     let _ = Qwen4PleGateValKernel::new(2, 2048).grid_for(0);
+}
+
+#[test]
+#[should_panic(expected = "seq must be in 1..=65535")]
+fn gate_val_rejects_seq_above_grid_y_cap() {
+    let _ = Qwen4PleGateValKernel::new(2, 2048).grid_for(65_536);
 }
 
 #[test]
@@ -359,9 +371,15 @@ fn conv1d_rejects_hist_overflow() {
 }
 
 #[test]
-#[should_panic(expected = "seq must be positive")]
+#[should_panic(expected = "seq must be in 1..=65535")]
 fn conv1d_rejects_zero_seq() {
     let _ = Qwen4PleDilatedConv1dKernel::new(4096, 4, 2).grid_for(0);
+}
+
+#[test]
+#[should_panic(expected = "seq must be in 1..=65535")]
+fn conv1d_rejects_seq_above_grid_y_cap() {
+    let _ = Qwen4PleDilatedConv1dKernel::new(4096, 4, 2).grid_for(65_536);
 }
 
 #[cfg(feature = "cuda")]
@@ -426,11 +444,9 @@ mod cuda_parity {
 
     /// F-CCG-102a (kernel level): Production-shape parity (c=2, h=2048, ch=4096, k=4, dil=2, seq in {1, 17, 64}).
     #[test]
+    #[ignore = "requires CUDA GPU"]
     fn f_ccg_102a_ple_gate_val_and_dilated_conv1d_production_shape_parity() {
-        let Ok(ctx) = CudaContext::new(0) else {
-            println!("ple conv1d parity: no CUDA device — SKIPPED");
-            return;
-        };
+        let ctx = CudaContext::new(0).expect("F-CCG-102a requires a CUDA GPU");
         let stream = CudaStream::new(&ctx).expect("stream");
         let (c, h, k, dil) = (2usize, 2048usize, 4usize, 2usize);
         let ch = c * h;

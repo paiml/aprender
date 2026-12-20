@@ -604,6 +604,12 @@ pub enum KernelType {
         n: u32,
     },
 
+    /// CCG-1.3a: Qwen4 PLE signed-sqrt sigmoid gate-value kernel
+    Qwen4PleGateVal { c: u32, h: u32 },
+
+    /// CCG-1.3a: Qwen4 PLE dilated causal conv1d + SiLU + residual kernel
+    Qwen4PleDilatedConv1d { ch: u32, k: u32, dil: u32 },
+
     /// PMAT-034: Fused gate + up + SwiGLU HW DP4A Q4K GEMV kernel
     /// Eliminates 2 kernel launches + 4 intermediate buffer passes
     FusedGateUpSwigluHwDp4aQ4KGemv {
