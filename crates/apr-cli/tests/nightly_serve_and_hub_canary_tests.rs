@@ -14,6 +14,7 @@ cat > "$FA" <<'EOF'
 case "${1:-}" in
   serve)
     [ -n "${MOCK_SRV_PID_FILE:-}" ] && printf '%s\n' "$$" > "$MOCK_SRV_PID_FILE"
+    [ -n "${MOCK_SRV_REAP_FILE:-}" ] && trap 'sleep 0.1; : > "$MOCK_SRV_REAP_FILE"; exit 0' TERM
     rf=""; ng=0; saw_run=0; saw_port0=0; shift
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -25,6 +26,7 @@ case "${1:-}" in
       esac
     done
     [ "$saw_run" -eq 1 ] && [ "$saw_port0" -eq 1 ] || exit 91
+    [ -n "${MOCK_READY_DELAY:-}" ] && sleep "$MOCK_READY_DELAY"
     if [ "${MOCK_NO_READY:-0}" != "1" ]; then
       if [ "${MOCK_BAD_READY:-0}" = "1" ]; then echo '{}' > "$rf"
       else printf '{"url" : "http://127.0.0.1:18081"}\n' > "$rf"; fi
@@ -36,7 +38,7 @@ case "${1:-}" in
     [ "${MOCK_EXTRA_REQ:-0}" = "1" ] && : > "${MOCK_STATE}/req_extra"
     exit 0 ;;
   pull) [ "${MOCK_PULL_FAIL:-0}" = "1" ] && exit 1; exit 0 ;;
-  run|inspect|"eval") [ "${MOCK_OFFLINE_FAIL:-}" = "$1" ] && exit 1; exit 0 ;;
+  run|inspect|"eval") [ "${3:-}" = "--offline" ] || exit 96; [ "${MOCK_OFFLINE_FAIL:-}" = "$1" ] && exit 1; exit 0 ;;
 esac
 EOF
 cat > "$FC" <<'EOF'
@@ -158,22 +160,22 @@ for v_ok in 10000 10250 10300; do
   sha256sum -c "$W/ok-$v_ok/serve-hub-canary.json.sha256" >/dev/null
 done
 
-# localhost + path suffix, --hf-ref, default READY_POLLS=50, default nvidia-smi & systemd-run on PATH, SRV_PID reap, scratch cleanup, full argv/env checks
+# localhost + path suffix, --hf-ref, default READY_POLLS=50 (0.25s delay > 2 polls), multi-line nvidia-smi NR==1 + --format, deterministic wait SRV_PID reap, scratch cleanup, full argv/env
 install -d "$W/bin" "$W/tmp-root" "$W/st-full"
 cat > "$W/bin/nvidia-smi" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = "--query-gpu=memory.used" ] || exit 97
+[ "$1" = "--query-gpu=memory.used" ] && [ "$2" = "--format=csv,noheader,nounits" ] || exit 97
 n="$(cat "${MOCK_STATE}/nv" 2>/dev/null || echo 0)"; printf '%d\n' $((n + 1)) > "${MOCK_STATE}/nv"
-[ "$n" -eq 0 ] && echo "10000" || echo "10200"
+if [ "$n" -eq 0 ]; then printf '10000\n99999\n'; else printf '10200\n99999\n'; fi
 EOF
 cp "$FSYS" "$W/bin/systemd-run"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/cargo.log"\n' "$W" > "$W/bin/cargo"
 chmod +x "$W/bin/nvidia-smi" "$W/bin/systemd-run" "$W/bin/cargo"
-LOG="$W/argv.log"; PIDF="$W/srv.pid"
-PATH="$W/bin:$PATH" env TMPDIR="$W/tmp-root" MOCK_STATE="$W/st-full" MOCK_ARGV_LOG="$LOG" MOCK_SRV_PID_FILE="$PIDF" \
+LOG="$W/argv.log"; PIDF="$W/srv.pid"; REAPF="$W/srv.reaped"
+PATH="$W/bin:$PATH" env TMPDIR="$W/tmp-root" MOCK_STATE="$W/st-full" MOCK_ARGV_LOG="$LOG" MOCK_SRV_PID_FILE="$PIDF" MOCK_SRV_REAP_FILE="$REAPF" MOCK_READY_DELAY=0.25 \
   APR_BIN="$FA" SERVE_CURL_BIN="$FC" SYS_ARGV_LOG="$W/sys.log" HUB_UNSHARE_MODE=unshare HUB_UNSHARE_BIN="$FUNSH" UNSH_ARGV_LOG="$W/unsh.log" \
   HF_ENDPOINT="http://localhost:18080/api/v1" bash "$CANARY" --model "$M" --hf-ref "hf://org/custom:Q4@deadbee" --out "$W/ok-full" >/dev/null
-! kill -0 "$(cat "$PIDF")" 2>/dev/null
+[ -f "$REAPF" ] && ! kill -0 "$(cat "$PIDF")" 2>/dev/null
 [ -z "$(find "$W/tmp-root" -mindepth 1 -name 'serve-canary-*')" ]
 grep -Fq '"hf_endpoint":"http://localhost:18080/api/v1"' "$W/ok-full/serve-hub-canary.json"
 grep -Fq "HF=http://localhost:18080/api/v1 pull hf://org/custom:Q4@deadbee" "$LOG"
@@ -195,22 +197,34 @@ echo "SERVE-HUB FULL PASS"
 fn nightly_serve_and_hub_canary_workflow_wiring() {
     let wf = std::fs::read_to_string(repo_root().join(".github/workflows/nightly-gpu.yml"))
         .expect("read nightly-gpu.yml");
+    let header = wf.split("\njobs:\n").next().expect("jobs section");
+    assert!(
+        header.contains("- cron: \"0 21 * * *\""),
+        "missing 0 21 * * * cron in on.schedule"
+    );
+    assert!(
+        header.contains("          - serve-hub-canary\n"),
+        "missing serve-hub-canary in inputs.lane.options"
+    );
+    let job = wf
+        .split("\n  serve-hub-canary:\n")
+        .nth(1)
+        .expect("serve-hub-canary job block");
     for needle in [
-        "- serve-hub-canary",
-        "serve-hub-canary:",
-        "github.event.schedule == '0 21 * * *'",
-        "inputs.lane == 'serve-hub-canary'",
-        "group: perf-yoga",
-        "cancel-in-progress: false",
+        "if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'serve-hub-canary')",
+        "group: perf-yoga\n      cancel-in-progress: false",
         "runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]",
         "timeout-minutes: 45",
+        "permissions:\n      contents: read",
+        "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          fetch-depth: 1",
+        "set -euo pipefail",
         "bash scripts/nightly_serve_and_hub_canary.sh --self-test",
-        "[ -f \"$CANARY_MODEL_PATH\" ]",
-        "command -v apr",
-        "cargo build --release -p apr-cli --bin apr --features cuda",
-        "[ -x \"$APR_BIN\" ]",
-        "flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock",
+        "[ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
+        "APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"",
+        "[ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }",
+        "[ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }",
+        "flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_serve_and_hub_canary.sh --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out\"",
     ] {
-        assert!(wf.contains(needle), "nightly-gpu.yml missing `{needle}`");
+        assert!(job.contains(needle), "serve-hub-canary job missing `{needle}`");
     }
 }
