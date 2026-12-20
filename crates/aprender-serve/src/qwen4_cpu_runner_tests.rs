@@ -1189,3 +1189,37 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn f32s_caches_small_decoded_norms_across_calls_and_enforces_size_cap() {
+    assert!(should_cache_f32_len(0));
+    assert!(should_cache_f32_len(F32_CACHE_MAX_ELEMS));
+    assert!(!should_cache_f32_len(F32_CACHE_MAX_ELEMS + 1));
+
+    let dir = std::env::temp_dir().join(format!("qwen4-f32-cache-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("m.gguf");
+    write_tiny_qwen4_gguf(&path, false);
+    let r = Qwen4CpuRunner::open(&path, 8).expect("open fixture");
+
+    // First call decodes and caches output_hc_norm.weight.
+    let first = r.f32s("output_hc_norm.weight").expect("first f32s read");
+    assert!(!first.is_empty());
+    // Missing tensor error must not populate the cache.
+    assert!(r.f32s("no_such_tensor.weight").is_err());
+    assert!(!r
+        .f32_cache
+        .lock()
+        .unwrap()
+        .contains_key("no_such_tensor.weight"));
+
+    // Truncate backing GGUF file in-place: second call MUST hit in-memory f32_cache (not disk/FD).
+    std::fs::write(&path, b"").expect("truncate backing gguf");
+    let second = r
+        .f32s("output_hc_norm.weight")
+        .expect("cached f32s hit after file truncation");
+    assert_eq!(second, first);
+    // An uncached tensor still reads from the truncated file and fails.
+    assert!(r.f32s("blk.0.ssm_norm.weight").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
