@@ -1417,7 +1417,7 @@ jobs:
     name: Build Book
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 120
     permissions:
       contents: read
@@ -1763,7 +1763,7 @@ jobs:
     name: install_test.sh
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.install_script == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
