@@ -148,6 +148,8 @@ fn scalar_ref_f16(w: &[u8], x: &[f32], in_d: usize, out_d: usize) -> Vec<f32> {
 #[test]
 fn validate_f16_matvec4_rejects_bad_shapes_and_overflow() {
     assert!(validate_f16_matvec4([64, 8, 4], 8, 4).is_ok());
+    assert!(validate_f16_matvec4([8, 1, 4], 1, 4).is_ok());
+    assert!(validate_f16_matvec4([2, 1, 1], 1, 1).is_ok());
     assert!(validate_f16_matvec4([0, 0, 4], 0, 4).is_err());
     assert!(validate_f16_matvec4([0, 8, 0], 8, 0).is_err());
     assert!(validate_f16_matvec4([62, 8, 4], 8, 4).is_err());
@@ -199,7 +201,7 @@ fn validate_f16_matvec4_rejects_bad_shapes_and_overflow() {
 
 #[test]
 fn f16_f32_matvec4_matches_dequant_across_dims_and_tails() {
-    for &in_d in &[32usize, 24, 19, 11, 5] {
+    for &in_d in &[32usize, 24, 19, 11, 5, 1] {
         let acts = make_acts(in_d);
         for &out_d in &[1usize, 2, 3, 5, 6, 7, 8, 10] {
             let w = make_f16_matrix(out_d, in_d);
