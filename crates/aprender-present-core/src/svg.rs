@@ -49,8 +49,7 @@ fn f2(v: f64) -> R<f64> {
 }
 fn dim(v: f32, p: bool, w: &'static str) -> R<f64> {
     let r = f2(v.into()).map_err(|_| Inv(w))?;
-    let ok = (!p && v == 0.0) || (v > 0.0 && r > 0.0);
-    ok.then_some(r).ok_or(Inv(w))
+    chk((!p && v == 0.0) || (v > 0.0 && r > 0.0), Inv(w)).map(|()| r)
 }
 fn chk(ok: bool, e: SvgError) -> R<()> {
     ok.then_some(()).ok_or(e)
@@ -100,13 +99,12 @@ fn emit_path(pts: &[Point], cl: bool, st: &StrokeStyle, o: &mut String) -> R<()>
         let op = if i == 0 { 'M' } else { 'L' };
         _ = write!(o, "{op}{:.2} {:.2} ", f2(p.x.into())?, f2(p.y.into())?);
     }
-    let z = if cl { "Z" } else { "" };
-    let m = format!(r#"{z}" fill="none" stroke="{c}" stroke-width="{w:.2}"/>"#);
-    o.push_str(&m);
+    o.push_str(if cl { "Z" } else { "" });
+    _ = write!(o, r#"" fill="none" stroke="{c}" stroke-width="{w:.2}"/>"#);
     Ok(())
 }
 fn bad_ch(c: char) -> bool {
-    (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFE}' || c == '\u{FFFF}'
+    (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}')
 }
 fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
     use DrawCommand::{Arc, Circle, Clip, Fill, Group, Image, Opacity, Path, Rect, Text};
@@ -155,7 +153,7 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
             position: p,
             style: s,
         } => {
-            let sz = dim(s.size, true, "font-size")?;
+            let z = dim(s.size, true, "font-size")?;
             let ok = s.weight == FontWeight::Normal && s.style == FontStyle::Normal;
             chk(ok, Uns("TextStyle"))?;
             chk(!content.chars().any(bad_ch), Inv("control-char"))?;
@@ -164,7 +162,7 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
             let t = t.replace('>', "&gt;").replace('"', "&quot;");
             let t = t.replace('\'', "&apos;");
             let m =
-                format!(r#"<text x="{x:.2}" y="{y:.2}" font-size="{sz:.2}" fill="{c}">{t}</text>"#);
+                format!(r#"<text x="{x:.2}" y="{y:.2}" font-size="{z:.2}" fill="{c}">{t}</text>"#);
             o.push_str(&m);
             Ok(())
         }

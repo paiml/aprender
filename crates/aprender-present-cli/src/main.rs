@@ -768,7 +768,7 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    println!("Computing quality score for: {}", path.display());
+    (format != "svg").then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -838,7 +838,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            println!("Badge written to: {}", p.display());
+            (format != "svg").then(|| println!("Badge written to: {}", p.display()));
         }
     }
 }
