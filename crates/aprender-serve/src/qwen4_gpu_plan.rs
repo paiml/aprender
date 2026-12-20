@@ -30,6 +30,13 @@ pub(crate) fn select_moe_family<T>(dt: Qwen4WeightDtype, q8: impl FnOnce() -> T,
 #[rustfmt::skip]
 pub(crate) fn moe_kernel_names(dt: Qwen4WeightDtype) -> Result<(&'static str, &'static str), String> { select_moe_family(dt, || ("qwen4_moe_indirect_gate_up_swiglu_q8_0", "qwen4_moe_indirect_down_shared_q8_0"), || ("qwen4_moe_indirect_gate_up_swiglu_q4k", "qwen4_moe_indirect_down_shared_q4k")) }
 #[rustfmt::skip]
+pub(crate) fn moe_cache_slot(dt: Qwen4WeightDtype) -> Result<usize, String> { select_moe_family(dt, || 0, || 1) }
+#[rustfmt::skip]
+pub(crate) fn get_or_init_moe_slot<T, E>(slots: &mut [Option<T>; 2], slot: usize, init: impl FnOnce() -> Result<T, E>, bad_slot: impl FnOnce(String) -> E) -> Result<&mut T, E> {
+    let entry = slots.get_mut(slot).ok_or_else(|| bad_slot(format!("invalid MoE cache slot {slot}")))?;
+    match entry { Some(v) => Ok(v), None => Ok(entry.insert(init()?)) }
+}
+#[rustfmt::skip]
 pub(crate) fn moe_gate_up_args<T>(px: T, pg: T, pu: T, pids: T, pmid: T) -> [T; 5] { [px, pg, pu, pids, pmid] }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
