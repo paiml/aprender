@@ -136,40 +136,48 @@ fn make_acts(in_d: usize) -> Vec<f32> {
 
 #[test]
 fn neon_iq4nl_entry_rejects_bad_shapes() {
+    let assert_bad = |res: crate::error::Result<()>, expect: &str| match res {
+        Err(RealizarError::InvalidShape { reason }) => {
+            assert_eq!(reason, expect, "unexpected InvalidShape reason");
+        },
+        other => panic!("expected InvalidShape({expect:?}), got {other:?}"),
+    };
     let x32 = [1.0f32; 32];
     let mut o1 = [0.0f32; 1];
-    assert!(matches!(
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[0u8; 17], &x32, (32, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 17/32/1 (32x1)",
+    );
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[], &[], (0, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 0/0/1 (0x1)",
+    );
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[], &x32, (32, 0), &mut []),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 0/32/0 (32x0)",
+    );
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[0u8; 18], &x32[..31], (32, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 18/31/1 (32x1)",
+    );
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[0u8; 18], &[1.0f32; 33], (32, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 18/33/1 (32x1)",
+    );
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[0u8; 18], &x32, (32, 1), &mut [0.0f32; 2]),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
-        iq4nl_f32_matvec4_neon_into(&[0u8; 18], &[1.0f32; 31], (31, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
-    assert!(matches!(
+        "bad iq4_nl shape: 18/32/2 (32x1)",
+    );
+    // For in_d=31, nb=31/32=0 => need=0, so w=&[] matches `need` and ONLY `!in_d.is_multiple_of(32)` rejects.
+    assert_bad(
+        iq4nl_f32_matvec4_neon_into(&[], &[1.0f32; 31], (31, 1), &mut o1),
+        "bad iq4_nl shape: 0/31/1 (31x1)",
+    );
+    // For in_d=33, nb=33/32=1 => need=18, so w=&[0u8; 18] matches `need` and ONLY `!in_d.is_multiple_of(32)` rejects.
+    assert_bad(
         iq4nl_f32_matvec4_neon_into(&[0u8; 18], &[1.0f32; 33], (33, 1), &mut o1),
-        Err(RealizarError::InvalidShape { .. })
-    ));
+        "bad iq4_nl shape: 18/33/1 (33x1)",
+    );
 }
 
 #[test]
