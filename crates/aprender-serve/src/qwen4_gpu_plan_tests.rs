@@ -1,7 +1,9 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
-    gdn_f32_flags, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer,
-    select_qsa_layer, supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim,
+    gdn_f32_flags, lm_head_bf16_kernel_args, plan_gdn_step, plan_lm_head_init, plan_lm_head_step,
+    plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer, select_qsa_layer,
+    supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec, supports_moe_gpu_for_reader,
+    supports_moe_gpu_qtypes, to_u32_dim, Bf16WeightPtr, F32InputPtr, F32OutPtr, LmHeadDims,
     Qwen4WeightDtype,
 };
 
@@ -918,5 +920,225 @@ fn supports_moe_gpu_qtypes_and_reader_pin_uniform_quant_and_alignment() {
         !supports_moe_gpu_for_reader(&rdr, 6, 32, 32),
         "missing layer 6 must be refused"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
+    assert!(supports_lm_head_gpu_spec(30, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(0, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(1, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(8, &[16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[16], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[1, 16, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[0, 32], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[16, 0], 0));
+    assert!(!supports_lm_head_gpu_spec(30, &[16, 31], 32));
+    assert!(!supports_lm_head_gpu_spec(30, &[1 << 20, 1 << 11], 1 << 11));
+    assert!(supports_lm_head_gpu_spec(
+        30,
+        &[1 << 20, (1 << 11) - 1],
+        (1 << 11) - 1
+    ));
+    let (mut pw, mut px, mut po) = (
+        Bf16WeightPtr(0x1111_0001),
+        F32InputPtr(0x2222_0002),
+        F32OutPtr(0x3333_0003),
+    );
+    let args = lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po);
+    // SAFETY: Each slot points directly at the local u64 field of pw/px/po above.
+    let vals = unsafe {
+        [
+            *(args[0].cast::<u64>()),
+            *(args[1].cast::<u64>()),
+            *(args[2].cast::<u64>()),
+        ]
+    };
+    assert_eq!(vals, [0x1111_0001, 0x2222_0002, 0x3333_0003]);
+    // Pin the entire impl Kernel for Qwen4Bf16GemvKernel body verbatim in default CI (no cuda feature)
+    // so any mutation to .param order, load_param_u64, row/k2/k4/r4 strides, BF16 shift/shared handoff,
+    // FMA operands, warp shuffle reduction, k+=32 step, or store target fails immediately.
+    let kernel_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aprender-gpu/src/kernels/fused/qwen4_lm_head_bf16.rs"),
+    )
+    .expect("read qwen4_lm_head_bf16.rs");
+    let k_start = kernel_src
+        .find("impl Kernel for Qwen4Bf16GemvKernel {")
+        .expect("impl Kernel for Qwen4Bf16GemvKernel");
+    let k_end = kernel_src[k_start..]
+        .find("\n}\n")
+        .map(|i| k_start + i + 2)
+        .expect("end of impl Kernel for Qwen4Bf16GemvKernel");
+    let expected_kernel_impl = concat!(
+        "impl Kernel for Qwen4Bf16GemvKernel {\n",
+        "    fn name(&self) -> &str { \"qwen4_bf16_gemv\" }\n",
+        "    fn build_ptx(&self) -> PtxKernel {\n",
+        "        let (rows, cols) = (self.rows, self.cols);\n",
+        "        PtxKernel::new(self.name())\n",
+        "            .param(PtxType::U64, \"w_bf16_ptr\").param(PtxType::U64, \"x_ptr\").param(PtxType::U64, \"out_ptr\")\n",
+        "            .shared_memory(128)\n",
+        "            .build(move |ctx| {\n",
+        "                let row = ctx.special_reg(PtxReg::CtaIdX); let lane = ctx.special_reg(PtxReg::TidX);\n",
+        "                let rows_r = ctx.mov_u32_imm(rows); let oob = ctx.setp_ge_u32(row, rows_r); ctx.branch_if(oob, \"exit\");\n",
+        "                let w_ptr = ctx.load_param_u64(\"w_bf16_ptr\"); let x_ptr = ctx.load_param_u64(\"x_ptr\");\n",
+        "                let row_el = ctx.mul_u32(row, cols); let row_off = ctx.mul_wide_u32(row_el, 2); let w_row = ctx.add_u64(w_ptr, row_off);\n",
+        "                let lane4 = ctx.mul_u32(lane, 4); let lane_s = ctx.cvt_u64_u32(lane4);\n",
+        "                let c16 = ctx.mov_u32_imm(16); let cols_r = ctx.mov_u32_imm(cols);\n",
+        "                let acc = ctx.mov_f32_imm(0.0); let k = ctx.mov_u32_imm(0); ctx.add_u32_reg_inplace(k, lane);\n",
+        "                ctx.label(\"k_loop\");\n",
+        "                let done = ctx.setp_ge_u32(k, cols_r); ctx.branch_if(done, \"k_done\");\n",
+        "                let k2 = ctx.mul_wide_u32(k, 2); let wa = ctx.add_u64(w_row, k2);\n",
+        "                let raw16 = ctx.ld_global_u16(wa); let u32_lo = ctx.cvt_u32_u16(raw16); let bits = ctx.shl_u32(u32_lo, c16);\n",
+        "                ctx.st_shared_u32(lane_s, bits); let wv = ctx.ld_shared_f32(lane_s);\n",
+        "                let k4 = ctx.mul_wide_u32(k, 4); let xa = ctx.add_u64(x_ptr, k4); let xv = ctx.ld_global_f32(xa);\n",
+        "                ctx.fma_f32_inplace(acc, wv, xv);\n",
+        "                ctx.add_u32_inplace(k, 32); ctx.branch(\"k_loop\");\n",
+        "                ctx.label(\"k_done\");\n",
+        "                let mut sum = acc;\n",
+        "                for off in [16, 8, 4, 2, 1] { let other = ctx.shfl_down_f32(sum, off, 0xFFFF_FFFF); sum = ctx.add_f32(sum, other); }\n",
+        "                let z0 = ctx.mov_u32_imm(0); let nl0 = ctx.setp_ne_u32(lane, z0); ctx.branch_if(nl0, \"exit\");\n",
+        "                let out_ptr = ctx.load_param_u64(\"out_ptr\"); let r4 = ctx.mul_wide_u32(row, 4); let oa = ctx.add_u64(out_ptr, r4);\n",
+        "                ctx.st_global_f32(oa, sum);\n",
+        "                ctx.label(\"exit\"); ctx.ret();\n",
+        "            })\n",
+        "    }\n",
+        "}",
+    );
+    assert_eq!(
+        &kernel_src[k_start..k_end],
+        expected_kernel_impl,
+        "Qwen4Bf16GemvKernel::build_ptx must match pinned golden verbatim"
+    );
+    // Pin CUDA-gated Qwen4GpuRunner call sites (non-comment code inside open() and lm_head_gpu()).
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let open_start = runner_code.find("pub fn open(").expect("open fn");
+    let open_end = runner_code.find("pub fn config(").expect("config fn");
+    assert!(
+        runner_code[open_start..open_end].contains("Qwen4Bf16GemvKernel::new(d.vocab, d.hidden)"),
+        "Qwen4GpuRunner::open must pass (d.vocab, d.hidden)"
+    );
+    let lm_start = runner_code
+        .find("pub fn lm_head_gpu(")
+        .expect("lm_head_gpu fn");
+    let lm_body = &runner_code[lm_start..];
+    assert!(
+        lm_body.contains(
+            "(Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()))"
+        ),
+        "lm_head_gpu must wrap w.buf -> Bf16WeightPtr, dx -> F32InputPtr, dout -> F32OutPtr"
+    );
+    assert!(
+        lm_body.contains("lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po)"),
+        "lm_head_gpu must pass (&mut pw, &mut px, &mut po) into lm_head_bf16_kernel_args"
+    );
+    assert!(
+        lm_body.contains("launch_kernel(m_lm, k_lm.name(), &lc, &mut args)"),
+        "lm_head_gpu must launch with &mut args"
+    );
+    assert_eq!(
+        plan_lm_head_init(true, &[248_320, 2048], 2048),
+        Some(LmHeadDims {
+            vocab: 248_320,
+            hidden: 2048,
+        })
+    );
+    assert_eq!(plan_lm_head_init(false, &[248_320, 2048], 2048), None);
+    assert_eq!(plan_lm_head_init(true, &[248_320, 1024], 2048), None);
+
+    assert_eq!(
+        plan_lm_head_step(16, 32, 32, true, 16 * 32 * 2).expect("exact valid"),
+        (16, 32)
+    );
+    for (label, res, needle) in [
+        (
+            "non-bf16",
+            plan_lm_head_step(16, 32, 32, false, 16 * 32 * 2),
+            "BF16",
+        ),
+        (
+            "zero hidden",
+            plan_lm_head_step(16, 0, 0, true, 0),
+            "input length mismatch",
+        ),
+        (
+            "x len mismatch",
+            plan_lm_head_step(16, 32, 31, true, 16 * 32 * 2),
+            "input length mismatch",
+        ),
+        ("zero vocab", plan_lm_head_step(0, 32, 32, true, 0), "vocab"),
+        (
+            "bf16 overflow",
+            plan_lm_head_step(1 << 20, 1 << 11, 1 << 11, true, usize::MAX),
+            "size overflow",
+        ),
+        (
+            "short buffer",
+            plan_lm_head_step(16, 32, 32, true, 16 * 32 * 2 - 1),
+            "shorter than expected",
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(e.contains(needle), "{label}: got {e:?}");
+    }
+
+    use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
+    use crate::gguf::test_factory::GGUFBuilder;
+    let dir = std::env::temp_dir().join(format!("q4_lm_head_rdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let bf16_p = dir.join("bf16.gguf");
+    std::fs::write(
+        &bf16_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_bf16_tensor("output.weight", &[16, 32], &vec![0u8; 16 * 32 * 2])
+            .build(),
+    )
+    .expect("write bf16");
+    let r_bf16 = Qwen4SplitReader::open_from_shard(&bf16_p).expect("open bf16");
+    assert!(supports_lm_head_gpu_for_reader(&r_bf16, 32));
+    assert!(!supports_lm_head_gpu_for_reader(&r_bf16, 16));
+
+    let f32_p = dir.join("f32.gguf");
+    std::fs::write(
+        &f32_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_f32_tensor("output.weight", &[16, 32], &vec![0.0f32; 16 * 32])
+            .build(),
+    )
+    .expect("write f32");
+    let r_f32 = Qwen4SplitReader::open_from_shard(&f32_p).expect("open f32");
+    assert!(!supports_lm_head_gpu_for_reader(&r_f32, 32));
+
+    let miss_p = dir.join("miss.gguf");
+    std::fs::write(
+        &miss_p,
+        GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 1)
+            .add_f32_tensor("other.weight", &[16, 32], &vec![0.0f32; 16 * 32])
+            .build(),
+    )
+    .expect("write miss");
+    let r_miss = Qwen4SplitReader::open_from_shard(&miss_p).expect("open miss");
+    assert!(!supports_lm_head_gpu_for_reader(&r_miss, 32));
     let _ = std::fs::remove_dir_all(&dir);
 }
