@@ -447,21 +447,34 @@ fn test_kernel_name_vectorized_rms_norm() {
 #[test]
 fn test_kernel_name_and_ptx_qwen4_ple() {
     let kernels = CudaKernels::new();
-    let gv = KernelType::Qwen4PleGateVal { c: 2, h: 2048 };
-    assert_eq!(kernels.kernel_name(&gv), "qwen4_ple_gate_val");
+    for (c, h) in [(2u32, 2048u32), (3, 512)] {
+        let gv = KernelType::Qwen4PleGateVal { c, h };
+        assert_eq!(kernels.kernel_name(&gv), "qwen4_ple_gate_val");
+        assert_eq!(
+            kernels.generate_ptx(&gv),
+            Qwen4PleGateValKernel::new(c, h).emit_ptx()
+        );
+    }
+    for (ch, k, dil) in [(4096u32, 4u32, 2u32), (1024, 3, 5), (1024, 8, 2)] {
+        let conv = KernelType::Qwen4PleDilatedConv1d { ch, k, dil };
+        assert_eq!(kernels.kernel_name(&conv), "qwen4_ple_dilated_conv1d");
+        assert_eq!(
+            kernels.generate_ptx(&conv),
+            Qwen4PleDilatedConv1dKernel::new(ch, k, dil).emit_ptx()
+        );
+    }
+    let k121 = CudaKernels::with_target("sm_121".to_string());
     assert_eq!(
-        kernels.generate_ptx(&gv),
-        Qwen4PleGateValKernel::new(2, 2048).emit_ptx()
+        k121.generate_ptx(&KernelType::Qwen4PleGateVal { c: 3, h: 512 }),
+        Qwen4PleGateValKernel::new(3, 512).emit_ptx_for_target("sm_121")
     );
-    let conv = KernelType::Qwen4PleDilatedConv1d {
-        ch: 4096,
-        k: 4,
-        dil: 2,
-    };
-    assert_eq!(kernels.kernel_name(&conv), "qwen4_ple_dilated_conv1d");
     assert_eq!(
-        kernels.generate_ptx(&conv),
-        Qwen4PleDilatedConv1dKernel::new(4096, 4, 2).emit_ptx()
+        k121.generate_ptx(&KernelType::Qwen4PleDilatedConv1d {
+            ch: 1024,
+            k: 3,
+            dil: 5,
+        }),
+        Qwen4PleDilatedConv1dKernel::new(1024, 3, 5).emit_ptx_for_target("sm_121")
     );
 }
 
