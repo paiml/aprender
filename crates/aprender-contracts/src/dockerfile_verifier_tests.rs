@@ -82,6 +82,7 @@ fn rejects_missing_or_root_final_user() {
         format!("FROM debian@sha256:{PIN}\nUSER app\nUSER root\n"),
         format!("FROM debian@sha256:{PIN} AS a\nUSER app\nFROM a\n"),
         format!("FROM debian@sha256:{PIN}\nARG UID=0\nUSER $UID\n"),
+        format!("FROM debian@sha256:{PIN}\nARG U=1000\nARG UID=0\nUSER $UID\n"),
         format!("FROM debian@sha256:{PIN}\nUSER $UNKNOWN_UID\n"),
     ] {
         let r = verify_dockerfile(&df);
@@ -164,6 +165,7 @@ fn rejects_pipe_to_shell_secrets_and_nondeterministic_apt() {
         "apt-get install -y --no-install-recommends jq",
         "apt-get install -y --no-install-recommends jq && ls /var/lib/apt/lists",
         "apt-get install -y --no-install-recommends jq && rm -rf /tmp/x;ls /var/lib/apt/lists",
+        "apt-get install -y --no-install-recommends jq && rm -rf /tmp/x&&ls /var/lib/apt/lists",
     ] {
         let no_clean = verify_dockerfile(&format!(
             "FROM debian@sha256:{PIN}\nRUN {no_clean_cmd}\nUSER app\n"

@@ -62,9 +62,9 @@ fn has_remote_shell_exec(lo: &str) -> bool {
 #[rustfmt::skip]
 fn has_cmd_pair(lo: &str, heads: &[&str], needle: &str, substr: bool) -> bool {
     let mut armed = false;
-    let norm = lo.replace(';', " ; ");
+    let norm = lo.replace("&&", " ; ").replace("||", " ; ").replace([';', '|', '&'], " ; ");
     for tok in norm.split_whitespace() {
-        if matches!(tok, "&&" | "||" | ";") { armed = false; }
+        if tok == ";" { armed = false; }
         else if heads.contains(&tok) { armed = true; }
         else if armed && (if substr { tok.contains(needle) } else { tok == needle }) { return true; }
     }
