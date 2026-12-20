@@ -234,34 +234,106 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     let parsed = TestServeCli::try_parse_from([
         "serve",
         "run",
-        "model.gguf",
+        "llama.gguf",
         "--cluster",
         "lambda-labs:9000,gx10:9001",
     ])
     .expect("CLI must accept --cluster on `apr serve run`");
     match parsed.command {
-        crate::ServeCommands::Run { cluster, tp, .. } => {
+        crate::ServeCommands::Run {
+            file,
+            port,
+            host,
+            no_cors,
+            no_metrics,
+            no_gpu,
+            gpu,
+            batch,
+            trace,
+            trace_level,
+            profile,
+            context_length,
+            no_fp8_cache,
+            ollama_compat,
+            api_key,
+            tp,
+            cluster,
+            ..
+        } => {
             assert_eq!(cluster.as_deref(), Some("lambda-labs:9000,gx10:9001"));
             assert_eq!(tp.as_deref(), None);
-            let plan = resolve_serve_topology(tp.as_deref(), cluster.as_deref(), 1, 40)
-                .expect("parsed --cluster must resolve cleanly");
-            assert_eq!(
-                plan,
-                ServeTopologyPlan::DistributedCluster {
-                    peers: vec![
-                        ClusterPeer {
-                            host: "lambda-labs".into(),
-                            port: 9000
-                        },
-                        ClusterPeer {
-                            host: "gx10".into(),
-                            port: 9001
-                        },
-                    ],
-                    stages: vec![(0, 20), (20, 40)],
-                }
-            );
+            let model_path = file.as_ref().expect("model path").as_path();
+            // Full CLI -> dispatch_serve -> ServerConfig -> serve::run path must fail closed (exit 14) on GGUF.
+            let gguf_err = crate::dispatch_serve(
+                model_path,
+                None,
+                port,
+                &host,
+                no_cors,
+                no_metrics,
+                no_gpu,
+                gpu,
+                &None,
+                batch,
+                trace,
+                &trace_level,
+                profile,
+                false,
+                &None,
+                &None,
+                context_length,
+                no_fp8_cache,
+                ollama_compat,
+                api_key.as_deref(),
+                tp.as_deref(),
+                cluster.as_deref(),
+            )
+            .expect_err("GGUF serve with --cluster must fail closed on single-host serve");
+            assert_eq!(gguf_err.exit_code_value(), 14);
+            // APR serve path with --cluster must also fail closed with exit 14.
+            let apr_err = crate::dispatch_serve(
+                std::path::Path::new("model.apr"),
+                None,
+                port,
+                &host,
+                no_cors,
+                no_metrics,
+                no_gpu,
+                gpu,
+                &None,
+                batch,
+                trace,
+                &trace_level,
+                profile,
+                false,
+                &None,
+                &None,
+                context_length,
+                no_fp8_cache,
+                ollama_compat,
+                api_key.as_deref(),
+                tp.as_deref(),
+                cluster.as_deref(),
+            )
+            .expect_err("APR serve with --cluster must fail closed on single-host serve");
+            assert_eq!(apr_err.exit_code_value(), 14);
         }
         other => panic!("unexpected parsed command: {other:?}"),
     }
+
+    // Valid --tp 2 on 2-GPU host must NOT silently serve single-device: fail closed exit 14.
+    let mut tp2_cfg = crate::commands::serve::ServerConfig::default();
+    tp2_cfg.tensor_parallel = Some("2".into());
+    let tp2_err = enforce_single_host_topology(&tp2_cfg, 2, 40)
+        .expect_err("multi-GPU --tp 2 must fail closed on single-device serve");
+    assert_eq!(tp2_err.exit_code_value(), 14);
+    assert!(tp2_err.to_string().contains("single-device"));
+
+    // --tp 1 resolves to SingleDevice and is permitted.
+    let mut tp1_cfg = crate::commands::serve::ServerConfig::default();
+    tp1_cfg.tensor_parallel = Some("1".into());
+    assert_eq!(
+        enforce_single_host_topology(&tp1_cfg, 2, 40).expect("--tp 1 is single-device"),
+        ServeTopologyPlan::SingleDevice
+    );
 }

@@ -241,27 +241,6 @@ fn build_qwen35_state(
     let session = Qwen35Session::load(&mapped_model, !config.wants_accelerator())
         .map_err(|e| CliError::ModelLoadFailed(format!("Failed to load the Qwen3.5 hybrid: {e}")))?;
     let total_layers = u32::try_from(session.num_layers()).unwrap_or(u32::MAX);
-    if config.tensor_parallel.is_some() || config.cluster.is_some() {
-        let gpus = crate::registry::current()
-            .map(|r| r.distinct_devices())
-            .unwrap_or(0);
-        let plan = super::cluster_config::resolve_serve_topology(
-            config.tensor_parallel.as_deref(),
-            config.cluster.as_deref(),
-            gpus,
-            session.num_layers(),
-        )?;
-        if let super::cluster_config::ServeTopologyPlan::DistributedCluster { peers, stages } = plan
-        {
-            return Err(CliError::BackendUnavailable(format!(
-                "--cluster resolved {} peers ({:?}) across {} layers, but single-host Qwen35Session cannot execute distributed stages",
-                peers.len(),
-                stages,
-                session.num_layers()
-            )));
-        }
-        eprintln!("[apr] serve topology: {plan:?}");
-    }
     // Refuses a partial --gpu-layers before a request is ever served.
     config.resolve_layers(total_layers)?;
     let on_gpu = session.on_gpu();

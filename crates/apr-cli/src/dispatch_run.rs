@@ -167,7 +167,7 @@ pub(crate) fn build_serve_config(
 
 /// Dispatch `apr serve run` command.
 #[allow(clippy::too_many_arguments)]
-fn dispatch_serve(
+pub(crate) fn dispatch_serve(
     file: &Path,
     model_name: Option<String>,
     port: u16,
