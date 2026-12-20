@@ -10,7 +10,7 @@
 //! indexer-key cache one token at a time. Not covered: bf16 islands.
 
 use crate::gguf::forward_qwen35::apply_sigmoid_gate;
-use crate::gguf::ops::{rms_norm_unit_offset, softmax};
+use crate::gguf::ops::{rms_norm_unit_offset, rms_norm_unit_offset_into, softmax};
 
 /// Result of an op: shape violations are reported, never panicked on.
 pub type OpResult<T> = Result<T, String>;
@@ -184,39 +184,45 @@ fn block_scores(
     cs: (&[f32], &[f32]),
 ) -> Vec<f32> {
     let (dh, rot) = (s.head_dim, cs.0.len() / (keys.len() / s.head_dim));
-    blocks
-        .chunks_exact(s.ratio)
-        .map(|blk| {
-            let mut pooled = vec![0f32; dh];
-            for &tok in blk {
-                for (a, b) in pooled.iter_mut().zip(&keys[tok * dh..(tok + 1) * dh]) {
-                    *a += *b;
+    let nb = blocks.len() / s.ratio;
+    if nb == 0 {
+        return Vec::new();
+    }
+    let (ratio_f, sqrt_dh) = (s.ratio as f32, (dh as f32).sqrt());
+    let (mut pooled, mut normed) = (vec![0f32; dh], vec![0f32; dh]);
+    let mut scores = Vec::with_capacity(nb);
+    for blk in blocks.chunks_exact(s.ratio) {
+        pooled.fill(0.0);
+        for &tok in blk {
+            for (a, b) in pooled.iter_mut().zip(&keys[tok * dh..(tok + 1) * dh]) {
+                *a += *b;
+            }
+        }
+        for v in &mut pooled {
+            *v /= ratio_f;
+        }
+        rms_norm_unit_offset_into(&pooled, p.k_norm, s.eps, &mut normed);
+        let g = blk[0];
+        rope_token(
+            &mut normed,
+            dh,
+            &cs.0[g * rot..(g + 1) * rot],
+            &cs.1[g * rot..(g + 1) * rot],
+        );
+        let dot: f32 = q
+            .chunks_exact(dh)
+            .map(|qh| {
+                let d = crate::qwen4_hc_attn_wasm::dot_f32_fast(qh, &normed);
+                if d > 0.0 || d.is_nan() {
+                    d
+                } else {
+                    0.0
                 }
-            }
-            for v in pooled.iter_mut() {
-                *v /= s.ratio as f32;
-            }
-            let mut pooled = rms_norm_unit_offset(&pooled, p.k_norm, s.eps);
-            let g = blk[0];
-            rope_token(
-                &mut pooled,
-                dh,
-                &cs.0[g * rot..(g + 1) * rot],
-                &cs.1[g * rot..(g + 1) * rot],
-            );
-            let dot: f32 = q
-                .chunks_exact(dh)
-                .map(|qh| {
-                    qh.iter()
-                        .zip(&pooled)
-                        .map(|(a, b)| a * b)
-                        .sum::<f32>()
-                        .max(0.0)
-                })
-                .sum();
-            dot / (dh as f32).sqrt()
-        })
-        .collect()
+            })
+            .sum();
+        scores.push(dot / sqrt_dh);
+    }
+    scores
 }
 
 /// Indices of the `k` largest scores. Ties resolve to the lower block index
@@ -847,5 +853,47 @@ mod step_cache_tests {
         let err = indexer_select(&p.indexer, &a.indexer, &hidden, &cos, &sin, &[true])
             .expect_err("NaN cos must be refused by indexer_select at ratio 2");
         assert!(err.contains("non-finite"), "{err}");
+    }
+
+    #[test]
+    fn block_scores_reuses_scratch_exact_literals_empty_and_refuses_nan() {
+        let s = IndexerShape {
+            hidden: 4,
+            n_heads: 2,
+            head_dim: 4,
+            budget: 4,
+            ratio: 2,
+            eps: 1e-6,
+        };
+        let k_norm = [0.0f32, 1.0, 0.0, 0.0];
+        let p = IndexerParams {
+            qk_proj: &[],
+            q_norm: &[],
+            k_norm: &k_norm,
+        };
+        let q = [1.0f32, 2.0, 1.0, 0.0, 0.0, -1.0, 3.0, 0.0];
+        let mut keys = vec![
+            2.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0,
+            0.0, -2.0, 0.0, 0.0, 0.0, -2.0, 0.0,
+        ];
+        let cos = [
+            0.0f32, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+        ];
+        let sin = [
+            1.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        assert!(block_scores(&p, &s, &q, &keys, &[], (&cos, &sin)).is_empty());
+        let got = block_scores(&p, &s, &q, &keys, &[0, 1, 2, 3, 4, 5], (&cos, &sin));
+        assert_eq!(got.len(), 3);
+        assert!((got[0] - 1.999_999_8).abs() < 1e-6, "b0={}", got[0]);
+        assert!((got[1] - 3.999_998).abs() < 1e-6, "b1={}", got[1]);
+        assert_eq!(got[2], 0.0, "b2={}", got[2]);
+        keys[8] = f32::NAN;
+        let err = select_row(&p, &s, &q, &keys, &[true; 6], (&cos, &sin))
+            .expect_err("NaN key in block 1 must fail select_row");
+        assert!(
+            err.contains("pooled block scores") && err.contains("non-finite"),
+            "{err}"
+        );
     }
 }
