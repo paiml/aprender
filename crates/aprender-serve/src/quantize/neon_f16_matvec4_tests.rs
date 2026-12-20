@@ -109,11 +109,11 @@ fn f16_neon_rejects_bad_dims_and_shapes() {
     let x = [1.0f32; 4];
     let w = [0u8; 32];
     for (wl, xl, ol, in_d, out_d, needle) in [
-        (32, 4, 4, 0, 4, "bad dims: 0x4"),
-        (32, 4, 4, 4, 0, "bad dims: 4x0"),
-        (30, 4, 4, 4, 4, "bad shape: 30/4/4"),
-        (32, 3, 4, 4, 4, "bad shape: 32/3/4"),
-        (32, 4, 3, 4, 4, "bad shape: 32/4/3"),
+        (32, 4, 4, 0, 4, "bad f16 shape: 32/4/4 (0x4)"),
+        (32, 4, 4, 4, 0, "bad f16 shape: 32/4/4 (4x0)"),
+        (30, 4, 4, 4, 4, "bad f16 shape: 30/4/4 (4x4)"),
+        (32, 3, 4, 4, 4, "bad f16 shape: 32/3/4 (4x4)"),
+        (32, 4, 3, 4, 4, "bad f16 shape: 32/4/3 (4x4)"),
     ] {
         let err = f16_f32_matvec4_neon_into(&w[..wl], &x[..xl], (in_d, out_d), &mut out[..ol])
             .unwrap_err();
