@@ -90,18 +90,20 @@ row "--filter ALL -> all()" "all()" "$($A --filter --diff-from <(echo Cargo.lock
 : >"$t/empty"
 row "empty diff -> ALL" ALL "$($A --diff-from "$t/empty")"
 row "bad base (git exit 128) -> ALL" ALL "$($A no-such-base-ref-5802 HEAD 2>/dev/null)"
-# dev-dep counting: b depends on a ONLY as a dev-dependency; touching a must reach b.
+# dev-dep counting: b depends on a ONLY as a dev-dependency, and d depends on b normally;
+# touching a must reach b (1-hop dev-dep) and must NOT reach d (Cargo never propagates dev-deps transitively).
 cat >"$t/meta.json" <<'JSON'
 {"packages":[
  {"name":"a","manifest_path":"/r/crates/a/Cargo.toml","dependencies":[]},
  {"name":"b","manifest_path":"/r/crates/b/Cargo.toml","dependencies":[{"name":"a","kind":"dev"}]},
- {"name":"c","manifest_path":"/r/crates/c/Cargo.toml","dependencies":[]}]}
+ {"name":"c","manifest_path":"/r/crates/c/Cargo.toml","dependencies":[]},
+ {"name":"d","manifest_path":"/r/crates/d/Cargo.toml","dependencies":[{"name":"b","kind":null}]}]}
 JSON
-row "dev-only edge is counted: touching a reaches b" "a
+row "dev-only edge is counted 1-hop only: touching a reaches b, not d" "a
 b" "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/r run crates/a/src/lib.rs | sort -u)"
 row "an unrelated crate is not reached" "c" "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/r run crates/c/src/lib.rs)"
 # mutant: a tool that drops dev edges misses b, and the dev-dep row must see it
-sed 's/\[\.dependencies\[\]\.name\]/[.dependencies[]|select(.kind!="dev")|.name]/' "$A" >"$t/mut.sh"
+sed 's/select(\.kind == "dev")/select(false)/' "$A" >"$t/mut.sh"
 if cmp -s "$A" "$t/mut.sh"; then echo "FAIL mutant did not apply"; fail=1
 else
   got=$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/r bash "$t/mut.sh" --diff-from <(echo crates/a/src/lib.rs) | sort -u)
