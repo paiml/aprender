@@ -3,7 +3,7 @@ use crate::surface;
 use clap::Parser;
 
 #[test]
-fn classify_invocation_and_surface_agree_across_all_classes() {
+fn classify_invocation_and_surface_agree_across_all_classes_and_enums() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
@@ -12,18 +12,63 @@ fn classify_invocation_and_surface_agree_across_all_classes() {
                 (&["apr", "list"], "list", InvocationClass::NoModel),
                 (&["apr", "surface"], "surface", InvocationClass::NoModel),
                 (
+                    &["apr", "awq-lint", "--observation-file", "a.json"],
+                    "awq-lint",
+                    InvocationClass::NoModel,
+                ),
+                (
                     &["apr", "mcp"],
                     "mcp",
                     InvocationClass::ModelExecute(VerbCapability::Supported),
                 ),
                 (
-                    &["apr", "inspect", "model.gguf"],
+                    &["apr", "run", "m.gguf"],
+                    "run",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "chat", "m.gguf"],
+                    "chat",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "bench", "m.gguf"],
+                    "bench",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "trace", "m.gguf"],
+                    "trace",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "showcase"],
+                    "showcase",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "finetune", "m.gguf"],
+                    "finetune",
+                    InvocationClass::ModelExecute(VerbCapability::Supported),
+                ),
+                (
+                    &["apr", "inspect", "m.gguf"],
                     "inspect",
                     InvocationClass::ModelInspect,
                 ),
                 (
-                    &["apr", "rm", "model.gguf"],
+                    &["apr", "rm", "m.gguf"],
                     "rm",
+                    InvocationClass::ModelInspect,
+                ),
+                (
+                    &["apr", "oracle", "m.gguf"],
+                    "oracle",
+                    InvocationClass::ModelInspect,
+                ),
+                (
+                    &["apr", "publish", "dir", "org/repo"],
+                    "publish",
                     InvocationClass::ModelInspect,
                 ),
                 (
@@ -31,21 +76,36 @@ fn classify_invocation_and_surface_agree_across_all_classes() {
                         "apr",
                         "quant-preservation-lint",
                         "--reference",
-                        "ref.gguf",
+                        "r.gguf",
                         "--requant",
-                        "req.gguf",
+                        "q.gguf",
                     ],
                     "quant-preservation-lint",
                     InvocationClass::ModelInspect,
                 ),
                 (
-                    &["apr", "embed", "model.gguf"],
+                    &["apr", "embed", "m.gguf"],
                     "embed",
                     InvocationClass::ModelExecute(VerbCapability::RefusedByKind),
                 ),
                 (
-                    &["apr", "tune", "model.gguf"],
+                    &["apr", "rerank", "m.gguf"],
+                    "rerank",
+                    InvocationClass::ModelExecute(VerbCapability::RefusedByKind),
+                ),
+                (
+                    &["apr", "tune", "m.gguf"],
                     "tune",
+                    InvocationClass::ModelExecute(VerbCapability::PlannerOnly),
+                ),
+                (
+                    &["apr", "prune", "m.gguf", "-o", "out.apr"],
+                    "prune",
+                    InvocationClass::ModelExecute(VerbCapability::PlannerOnly),
+                ),
+                (
+                    &["apr", "distill", "m.gguf"],
+                    "distill",
                     InvocationClass::ModelExecute(VerbCapability::PlannerOnly),
                 ),
             ];
@@ -57,12 +117,12 @@ fn classify_invocation_and_surface_agree_across_all_classes() {
                 assert_eq!(
                     entry.invocation_class,
                     got.as_str(),
-                    "surface invocation_class diverged from classify_invocation for {key}"
+                    "surface class mismatch for {key}"
                 );
                 assert_eq!(
                     entry.capability,
                     got.capability().as_str(),
-                    "surface capability diverged from classify_invocation for {key}"
+                    "surface cap mismatch for {key}"
                 );
             }
         })
@@ -72,37 +132,51 @@ fn classify_invocation_and_surface_agree_across_all_classes() {
 }
 
 #[test]
-fn surface_v12_emits_classification_and_forbids_nomodel_for_model_role_args() {
+fn surface_v12_emits_classification_pins_resident_and_forbids_nomodel_for_all_model_args() {
     let s = surface::emit();
     assert_eq!(s.schema, "apr-cli-surface/v1.2");
 
+    // Check EVERY command (including foreign mounts!) carrying a model-role arg
     for cmd in &s.commands {
         let has_model = cmd.args.iter().any(|a| a.role == "model");
-        if has_model && !cmd.foreign {
+        if has_model {
             assert_ne!(
                 cmd.invocation_class, "NoModel",
-                "command '{}' accepts a model arg but was classified as NoModel",
-                cmd.key
+                "command '{}' (foreign={}) accepts a model arg but was classified as NoModel",
+                cmd.key, cmd.foreign
             );
         }
     }
 
-    let chat = s.command(&["chat"]).expect("chat present");
-    assert_eq!(chat.invocation_class, "ModelExecute");
-    assert_eq!(chat.capability, "SUPPORTED");
-    assert!(chat.supports_resident_endpoint);
+    // Pin ALL 5 resident-endpoint verbs
+    for v in ["chat", "code", "mcp", "run", "bench"] {
+        let e = s.command(&[v]).expect(v);
+        assert!(
+            e.supports_resident_endpoint,
+            "{v} must support resident endpoint"
+        );
+        assert_eq!(e.invocation_class, "ModelExecute");
+        assert_eq!(e.capability, "SUPPORTED");
+    }
 
-    let embed = s.command(&["embed"]).expect("embed present");
-    assert_eq!(embed.invocation_class, "ModelExecute");
-    assert_eq!(embed.capability, "REFUSED_BY_KIND");
-    assert!(!embed.supports_resident_endpoint);
+    // Pin non-resident verbs
+    for v in [
+        "embed", "rerank", "tune", "prune", "distill", "inspect", "list", "serve",
+    ] {
+        let e = s.command(&[v]).expect(v);
+        assert!(
+            !e.supports_resident_endpoint,
+            "{v} must not advertise resident attach"
+        );
+    }
 
-    let tune = s.command(&["tune"]).expect("tune present");
-    assert_eq!(tune.invocation_class, "ModelExecute");
-    assert_eq!(tune.capability, "PLANNER_ONLY");
-
-    let list = s.command(&["list"]).expect("list present");
-    assert_eq!(list.invocation_class, "NoModel");
-    assert_eq!(list.capability, "NON_MODEL");
-    assert!(!list.supports_resident_endpoint);
+    // Pin foreign with/without model arg directly
+    assert_eq!(
+        classify_surface_command(&["rag".into(), "transcribe".into()], true, true),
+        (InvocationClass::ModelInspect, false)
+    );
+    assert_eq!(
+        classify_surface_command(&["rag".into(), "status".into()], true, false),
+        (InvocationClass::NoModel, false)
+    );
 }

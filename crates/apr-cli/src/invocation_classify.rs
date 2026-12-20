@@ -139,11 +139,20 @@ fn in_list(list: &str, needle: &str) -> bool {
 
 /// Zero-wildcard surface v1.2 classification aligned 1:1 with [`classify_invocation`].
 #[must_use]
-pub fn classify_surface_command(path: &[String], foreign: bool) -> (InvocationClass, bool) {
+pub fn classify_surface_command(
+    path: &[String],
+    foreign: bool,
+    has_model_arg: bool,
+) -> (InvocationClass, bool) {
     use InvocationClass as C;
     use VerbCapability as V;
     if foreign {
-        return (C::NoModel, false);
+        let c = if has_model_arg {
+            C::ModelInspect
+        } else {
+            C::NoModel
+        };
+        return (c, false);
     }
     let top = path.first().map_or("", String::as_str);
     let resident = matches!(top, "chat" | "code" | "mcp" | "run" | "bench");
