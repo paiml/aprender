@@ -213,13 +213,7 @@ pub fn paired_ratio_lcb(
     })
 }
 
-/// The sorted ratio draws behind [`paired_ratio_lcb`].
-///
-/// Public so a test can assert *which* percentile the bound is, rather than
-/// re-implementing the draw loop and proving only that two copies of the same
-/// code agree.
-///
-/// Returns `None` under the same conditions as [`paired_ratio_lcb`].
+/// Compute the `p`-th linear-interpolated percentile in O(N) via quickselect.
 fn sample_percentile(scratch: &mut [f64], p: f64) -> f64 {
     let n = scratch.len();
     if n == 0 {
@@ -301,6 +295,32 @@ fn paired_draws_generic(
     draws
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FastStat {
+    Decode,
+    Ttft,
+    Itl,
+}
+
+fn classify_fast_stat(statistic: Statistic) -> Option<FastStat> {
+    if std::ptr::fn_addr_eq(statistic, median_decode_tok_s as Statistic) {
+        Some(FastStat::Decode)
+    } else if std::ptr::fn_addr_eq(statistic, ttft_p50_ms as Statistic) {
+        Some(FastStat::Ttft)
+    } else if std::ptr::fn_addr_eq(statistic, itl_p95_ms as Statistic) {
+        Some(FastStat::Itl)
+    } else {
+        None
+    }
+}
+
+/// The sorted ratio draws behind [`paired_ratio_lcb`].
+///
+/// Public so a test can assert *which* percentile the bound is, rather than
+/// re-implementing the draw loop and proving only that two copies of the same
+/// code agree.
+///
+/// Returns `None` under the same conditions as [`paired_ratio_lcb`].
 #[must_use]
 pub fn paired_ratio_draws(
     subject: &[RequestSample],
@@ -322,41 +342,44 @@ pub fn paired_ratio_draws(
             out.push(x);
         }
     };
-    let mut draws = if std::ptr::fn_addr_eq(statistic, median_decode_tok_s as Statistic) {
-        let extract = |s: &RequestSample| {
-            s.counts_toward_aggregate()
-                .then(|| s.decode_tok_s())
-                .flatten()
-        };
-        let s_vals: Vec<Option<f64>> = subject.iter().map(extract).collect();
-        let c_vals: Vec<Option<f64>> = comparator.iter().map(extract).collect();
-        paired_draws_with(&s_vals, &c_vals, push_opt, 0.50, resamples, seed)
-    } else if std::ptr::fn_addr_eq(statistic, ttft_p50_ms as Statistic) {
-        let extract =
-            |s: &RequestSample| s.counts_toward_aggregate().then(|| s.ttft_ms()).flatten();
-        let s_vals: Vec<Option<f64>> = subject.iter().map(extract).collect();
-        let c_vals: Vec<Option<f64>> = comparator.iter().map(extract).collect();
-        paired_draws_with(&s_vals, &c_vals, push_opt, 0.50, resamples, seed)
-    } else if std::ptr::fn_addr_eq(statistic, itl_p95_ms as Statistic) {
-        let extract = |s: &RequestSample| {
-            if s.counts_toward_aggregate() {
-                s.itl_gaps_ms()
-            } else {
-                Vec::new()
-            }
-        };
-        let s_vals: Vec<Vec<f64>> = subject.iter().map(extract).collect();
-        let c_vals: Vec<Vec<f64>> = comparator.iter().map(extract).collect();
-        paired_draws_with(
-            &s_vals,
-            &c_vals,
-            |v, out| out.extend_from_slice(v),
-            0.95,
-            resamples,
-            seed,
-        )
-    } else {
-        paired_draws_generic(subject, comparator, statistic, resamples, seed)
+    let mut draws = match classify_fast_stat(statistic) {
+        Some(FastStat::Decode) => {
+            let extract = |s: &RequestSample| {
+                s.counts_toward_aggregate()
+                    .then(|| s.decode_tok_s())
+                    .flatten()
+            };
+            let s_vals: Vec<Option<f64>> = subject.iter().map(extract).collect();
+            let c_vals: Vec<Option<f64>> = comparator.iter().map(extract).collect();
+            paired_draws_with(&s_vals, &c_vals, push_opt, 0.50, resamples, seed)
+        }
+        Some(FastStat::Ttft) => {
+            let extract =
+                |s: &RequestSample| s.counts_toward_aggregate().then(|| s.ttft_ms()).flatten();
+            let s_vals: Vec<Option<f64>> = subject.iter().map(extract).collect();
+            let c_vals: Vec<Option<f64>> = comparator.iter().map(extract).collect();
+            paired_draws_with(&s_vals, &c_vals, push_opt, 0.50, resamples, seed)
+        }
+        Some(FastStat::Itl) => {
+            let extract = |s: &RequestSample| {
+                if s.counts_toward_aggregate() {
+                    s.itl_gaps_ms()
+                } else {
+                    Vec::new()
+                }
+            };
+            let s_vals: Vec<Vec<f64>> = subject.iter().map(extract).collect();
+            let c_vals: Vec<Vec<f64>> = comparator.iter().map(extract).collect();
+            paired_draws_with(
+                &s_vals,
+                &c_vals,
+                |v, out| out.extend_from_slice(v),
+                0.95,
+                resamples,
+                seed,
+            )
+        }
+        None => paired_draws_generic(subject, comparator, statistic, resamples, seed),
     };
     if draws.is_empty() {
         return None;
@@ -767,14 +790,43 @@ mod tests {
         }
         let s = lane(12, 110.0, 5.0);
         let c = lane(12, 95.0, 4.0);
-        for (fast, generic) in [
-            (median_decode_tok_s as Statistic, ref_dec as Statistic),
-            (ttft_p50_ms as Statistic, ref_ttft as Statistic),
-            (itl_p95_ms as Statistic, ref_itl as Statistic),
+        for (fast, generic, expected_kind) in [
+            (
+                median_decode_tok_s as Statistic,
+                ref_dec as Statistic,
+                FastStat::Decode,
+            ),
+            (
+                ttft_p50_ms as Statistic,
+                ref_ttft as Statistic,
+                FastStat::Ttft,
+            ),
+            (itl_p95_ms as Statistic, ref_itl as Statistic, FastStat::Itl),
         ] {
-            let a = paired_ratio_draws(&s, &c, fast, 64, BOOTSTRAP_SEED, 0.95);
-            let b = paired_ratio_draws(&s, &c, generic, 64, BOOTSTRAP_SEED, 0.95);
-            assert_eq!(a, b);
+            assert_eq!(classify_fast_stat(fast), Some(expected_kind));
+            assert_eq!(classify_fast_stat(generic), None);
+            let a = paired_ratio_draws(&s, &c, fast, 64, BOOTSTRAP_SEED, 0.95).expect("fast");
+            let b = paired_ratio_draws(&s, &c, generic, 64, BOOTSTRAP_SEED, 0.95).expect("ref");
+            let a_bits: Vec<u64> = a.iter().map(|x| x.to_bits()).collect();
+            let b_bits: Vec<u64> = b.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(a_bits, b_bits);
         }
+    }
+
+    #[test]
+    fn sample_percentile_handles_edges_and_nan() {
+        assert_eq!(sample_percentile(&mut [], 0.5).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            sample_percentile(&mut [42.5], 0.5).to_bits(),
+            42.5_f64.to_bits()
+        );
+        let mut p0 = [9.0, 1.0, 5.0, 3.0];
+        assert_eq!(sample_percentile(&mut p0, 0.0).to_bits(), 1.0_f64.to_bits());
+        let mut p1 = [9.0, 1.0, 5.0, 3.0];
+        assert_eq!(sample_percentile(&mut p1, 1.0).to_bits(), 9.0_f64.to_bits());
+        assert!(sample_percentile(&mut [f64::NAN], 0.5).is_nan());
+        let mut with_nan = [3.0, f64::NAN, 1.0, 5.0];
+        let v = sample_percentile(&mut with_nan, 0.5);
+        assert!(v.is_nan() || (1.0..=5.0).contains(&v), "unexpected {v}");
     }
 }
