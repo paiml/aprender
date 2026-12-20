@@ -87,6 +87,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 classify() { # classify <basename> -> "<kind>[<TAB>reason]", rc 1 if unclassified
     case "$1" in
         assertion_exclusion_baseline.txt)        printf 'keyed\n' ;;
+        axioms_baseline.txt)                     printf 'set\n' ;;   # trusted verification axioms (crate TAB rel_path TAB symbol TAB kind) (PV-AXM-02a): may only shrink
         bin_cli_unwired_baseline.txt)            printf 'set\n' ;;   # spawning test targets no lane runs (scripts/check_bin_cli_tests_wired.sh, #4059): may only shrink
         claim_literal_baseline.txt)              printf 'set-aperture\tscripts/check_no_claim_literals.sh\n' ;;
         contract_duplicate_stem_baseline.txt)    printf 'set\n' ;;
@@ -681,6 +682,16 @@ if [ "${1:-}" = "--self-test" ] || [ "${1:-}" = "--selftest" ]; then
         printf '      arrives unratcheted and this guard says nothing.\n'
         bad=1
     fi
+    # PV-AXM-02a: axioms_baseline.txt MUST classify as `set` (4-col TAB rows, not key TAB int)
+    # and appending a new row for the same crate MUST fail _br_cmp_set.
+    rows=$((rows + 1))
+    if [ "$(classify 'axioms_baseline.txt')" != 'set' ]; then
+        printf 'FAIL  axioms_baseline.txt must classify as set, got %s\n' "$(classify 'axioms_baseline.txt')"
+        bad=1
+    fi
+    printf 'foo\tsrc/a.rs\tsym1\tunsafe\n' >"$TD/ax_base"
+    printf 'foo\tsrc/a.rs\tsym1\tunsafe\nfoo\tsrc/b.rs\tsym2\tunsafe\n' >"$TD/ax_append"
+    _br_cmp_set "$TD/ax_base" "$TD/ax_append"; say_row 'axioms set rejects same-crate append' 1 $?
 
     # -- the INSTRUMENT is CI's pinned bashrs, never the ambient one (tools.toml).
     # The fleet runs nightly bashrs (7.4.2) while CI pins 7.4.1; a probe that read

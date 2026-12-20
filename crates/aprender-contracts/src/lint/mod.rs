@@ -22,6 +22,7 @@ pub mod ggplot2_core_gate;
 pub use gates::{collect_yaml_files, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
+pub mod misleading_contract_gate;
 pub mod ratchet_gates;
 pub mod references_gate;
 pub mod refinement_gate;
@@ -541,6 +542,9 @@ pub struct LintReport {
     pub findings: Vec<LintFinding>,
     #[serde(skip)]
     pub cache_stats: cache::CacheStats,
+    /// Cache trust provenance (`clean: false` on any cache hit; `true` on `--no-cache` cold recheck).
+    #[serde(default)]
+    pub cache_trust: cache::CacheTrust,
     /// Per-contract processing times: `(contract_stem, duration_ms)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contract_timings: Vec<(String, u64)>,
@@ -686,12 +690,18 @@ fn store_findings_in_cache(
     all_findings: &[LintFinding],
     stats: &mut cache::CacheStats,
 ) {
-    let rule_cfg = format!("{:?}{:?}", config.severity_overrides, config.strict);
+    #[rustfmt::skip]
+    let LintConfig { contract_dir, binding_path, min_score, severity_filter, severity_overrides, suppressed_findings, suppressed_rules, suppressed_files, strict, no_cache: _, cache_stats: _, crate_dir, min_level, strict_test_binding, strict_test_binding_only } = config;
+    let mut overrides: Vec<_> = severity_overrides.iter().collect();
+    overrides.sort_by_key(|(k, _)| *k);
+    let crate_src_sha = cache::hash_crate_sources(*crate_dir);
+    #[rustfmt::skip]
+    let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}:{crate_src_sha}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
     for (stem, _) in contracts {
         stats.total += 1;
-        let yaml_path = config.contract_dir.join(format!("{stem}.yaml"));
+        let yaml_path = contract_dir.join(format!("{stem}.yaml"));
         let yaml_content = std::fs::read_to_string(&yaml_path).unwrap_or_default();
-        let hash = cache::content_hash(&yaml_content, &rule_cfg);
+        let hash = cache::contract_cache_key(&yaml_content, &rule_cfg, contract_dir, *binding_path);
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {
@@ -1028,12 +1038,14 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
 
     let passed = gates.iter().all(|g| g.passed || g.skipped);
 
+    let cache_trust = stats.trust(config.no_cache);
     let mut report = LintReport {
         passed,
         gates,
         total_duration_ms: u64::try_from(overall_start.elapsed().as_millis()).unwrap_or(u64::MAX),
         findings: all_findings,
         cache_stats: stats,
+        cache_trust,
         contract_timings,
         verdict: Verdict::Unknown(crate::ontology::verdict::Reason::NotArmed),
         armed_gates: Vec::new(),
@@ -1138,6 +1150,14 @@ pub fn run_named_gate_with(
                 findings,
             }
         }
+        misleading_contract_gate::GATE => {
+            let (res, findings) =
+                misleading_contract_gate::run_misleading_contract_dir_gate(contract_dir);
+            NamedGateOutcome::Ran {
+                result: Box::new(res),
+                findings,
+            }
+        }
         spec_isolation_gate::GATE => {
             let lean = spec_isolation_gate::resolve_lean_dir(contract_dir);
             let (res, findings) =
@@ -1152,8 +1172,9 @@ pub fn run_named_gate_with(
 }
 
 /// The gate names `--gate` computes alone, for the refusal message.
-pub const NAMED_GATES: [&str; 17] = [
+pub const NAMED_GATES: [&str; 18] = [
     references_gate::GATE,
+    misleading_contract_gate::GATE,
     spec_isolation_gate::GATE,
     vacuous_macros_gate::GATE,
     bindings_gate::GATE,

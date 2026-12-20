@@ -178,6 +178,13 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             &release,
         ),
         Commands::Ontology { command } => commands::ontology::run(&command),
+        Commands::Axioms {
+            workspace,
+            write,
+            check,
+            output,
+            baseline,
+        } => commands::axioms::run(&workspace, write, check, &output, &baseline),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
             contract_dir,
