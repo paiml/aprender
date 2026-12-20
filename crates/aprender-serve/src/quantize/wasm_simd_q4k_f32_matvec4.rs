@@ -95,18 +95,9 @@ pub(super) mod imp {
     }
 }
 /// Fused 4-row `Q4_K × f32` decode GEMV into `out` (`d = (in_d, out_d)`).
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub fn q4k_f32_matvec4_into(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
-    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-    return imp::run(w, x, d, out);
-    #[cfg(not(any(test, all(target_arch = "wasm32", target_feature = "simd128"))))]
-    {
-        let nsb = validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
-        let rb = nsb * Q4K_SB_BYTES;
-        for (r, slot) in out.iter_mut().enumerate() {
-            *slot = super::fused_k::fused_q4k_dot(&w[r * rb..(r + 1) * rb], x)?;
-        }
-        Ok(())
-    }
+    imp::run(w, x, d, out)
 }
 #[cfg(test)]
 #[path = "wasm_simd_q4k_f32_matvec4_tests.rs"]
