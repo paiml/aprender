@@ -41,7 +41,7 @@ EOF
     traps=$((traps + 1))
   }
   run_trap "no-cuda-graph" "NO_CUDA_GRAPH_REPLAYS" bash "$SELF" --model "$m" --out "$work/o1" --inject-no-cuda-graph
-  run_trap "vram-4pct" "VRAM_DELTA_EXCEEDED" env MOCK_VRAM_AFTER=10400 bash "$SELF" --model "$m" --out "$work/o2"
+  run_trap "vram-301pct" "VRAM_DELTA_EXCEEDED" env MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=10301 bash "$SELF" --model "$m" --out "$work/o2"
   run_trap "vram-zero" "INVALID_VRAM0" env MOCK_VRAM_BEFORE=0 bash "$SELF" --model "$m" --out "$work/o3"
   run_trap "missing-req" "DELTA_REQUESTS_MISMATCH" env MOCK_DROP_REQ=1 bash "$SELF" --model "$m" --out "$work/o4"
   run_trap "remote-hf" "NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="https://huggingface.co" bash "$SELF" --model "$m" --out "$work/o5"
@@ -54,7 +54,7 @@ EOF
     env MOCK_STATE="$st" MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER="$v_ok" APR_BIN="$fa" SERVE_CURL_BIN="$fc" SERVE_VRAM_CMD="$fv" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$SELF" --model "$m" --out "$work/ok-$v_ok" >/dev/null
     grep -q '"status":"PASS"' "$work/ok-$v_ok/serve-hub-canary.json"
   done
-  echo "SERVE-HUB SELF-TEST PASS (${traps}/9 traps rejected, +2.5%/+3.0% PASS)"; exit 0
+  echo "SERVE-HUB SELF-TEST PASS (${traps}/9 traps rejected, +2.5%/+3.0% PASS, +3.01% FAIL)"; exit 0
 }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -99,7 +99,5 @@ for v in run inspect "eval"; do
   if [ "$UNSHARE_MODE" = "unshare" ]; then unshare -rn -- "$APR_BIN" "$v" "$MODEL" --offline >"$RUN_DIR/off_${v}.out" 2>"$RUN_DIR/off_${v}.err" || fail "OFFLINE_UNSHARE_FAILED: $v"
   else "$APR_BIN" "$v" "$MODEL" --offline >"$RUN_DIR/off_${v}.out" 2>"$RUN_DIR/off_${v}.err" || fail "OFFLINE_FAILED: $v"; fi
 done
-RECEIPT="$OUT_DIR/serve-hub-canary.json"
-printf '{"delta_requests":%d,"delta_cuda_graph_replays":%d,"vram_before_mb":%d,"vram_after_mb":%d,"hf_endpoint":"%s","status":"PASS"}\n' "$D_REQ" "$D_GR" "$VRAM0" "$VRAM1" "$HF_ENDPOINT" > "$RECEIPT"
-sha256sum "$RECEIPT" > "${RECEIPT}.sha256"
-echo "SERVE-HUB CANARY PASS delta_req=$D_REQ delta_graph=$D_GR vram=${VRAM0}->${VRAM1}MB"
+RECEIPT="$OUT_DIR/serve-hub-canary.json"; printf '{"delta_requests":%d,"delta_cuda_graph_replays":%d,"vram_before_mb":%d,"vram_after_mb":%d,"hf_endpoint":"%s","status":"PASS"}\n' "$D_REQ" "$D_GR" "$VRAM0" "$VRAM1" "$HF_ENDPOINT" > "$RECEIPT"
+sha256sum "$RECEIPT" > "${RECEIPT}.sha256"; echo "SERVE-HUB CANARY PASS delta_req=$D_REQ delta_graph=$D_GR vram=${VRAM0}->${VRAM1}MB"

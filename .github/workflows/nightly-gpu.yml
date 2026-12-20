@@ -1357,5 +1357,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-      - name: Run serve + Hub canary self-test
-        run: bash scripts/nightly_serve_and_hub_canary.sh --self-test
+      - name: Run serve + Hub canary self-test and live check
+        run: |
+          bash scripts/nightly_serve_and_hub_canary.sh --self-test
+          bash scripts/nightly_serve_and_hub_canary.sh --model "${CANARY_MODEL_PATH:-models/qwen2.5-1.5b.gguf}" --out "${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out"
