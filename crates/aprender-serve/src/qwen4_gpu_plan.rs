@@ -177,6 +177,17 @@ pub(crate) fn plan_q8_matvec(dims: &[u64], x_len: usize, w_is_q8: bool, w_bytes:
     Ok((k_u, n_u))
 }
 #[rustfmt::skip]
+pub(crate) fn exec_q8_matvec_step<E>(
+    dims: &[u64], x_len: usize, w_is_q8: bool, w_bytes: usize,
+    launch_and_read: impl FnOnce(KDim, NDim, (u32, u32, u32), (u32, u32, u32), &'static str) -> Result<Vec<f32>, E>,
+    steps: &mut u64, map_err: impl FnOnce(String) -> E,
+) -> Result<Vec<f32>, E> {
+    let (k_u, n_u) = plan_q8_matvec(dims, x_len, w_is_q8, w_bytes).map_err(map_err)?;
+    let out = launch_and_read(KDim(k_u), NDim(n_u), (n_u.div_ceil(4), 1, 1), (128, 1, 1), "qwen4_q8_0_gemv1_4warp")?;
+    *steps += 1;
+    Ok(out)
+}
+#[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
     let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
     Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))

@@ -410,7 +410,10 @@ impl Qwen4CpuRunner {
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state();
         let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc_gpu(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
-        if res.is_err() { if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); } }
+        if let Err(ref e) = res {
+            if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); }
+            if self.gpu.is_some() { self.last_gpu_reset_error = Some(format!("GPU forward failed (device state dirty; call reset): {e}")); }
+        }
         res
     }
     /// Runs one token through all trunk layers and returns vocabulary logits.

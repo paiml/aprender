@@ -1411,16 +1411,61 @@ fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
         .find("\n    }\n")
         .map(|i| q_start + i + 6)
         .expect("end of matvec_q8_gpu fn");
+    let mut q8_steps = 0u64;
+    let out = super::exec_q8_matvec_step(
+        &[17, 64],
+        64,
+        true,
+        17 * 2 * 34,
+        |kd, nd, grid, block, kname| {
+            assert_eq!(kd, super::KDim(64));
+            assert_eq!(nd, super::NDim(17));
+            assert_eq!(grid, (5, 1, 1));
+            assert_eq!(block, (128, 1, 1));
+            assert_eq!(kname, "qwen4_q8_0_gemv1_4warp");
+            Ok::<Vec<f32>, String>(vec![1.25f32; nd.0 as usize])
+        },
+        &mut q8_steps,
+        |s| s,
+    )
+    .expect("exec_q8_matvec_step ok");
+    assert_eq!(out, vec![1.25f32; 17]);
+    assert_eq!(q8_steps, 1);
+    assert!(super::exec_q8_matvec_step(
+        &[17, 64],
+        64,
+        true,
+        17 * 2 * 34,
+        |_, _, _, _, _| Err::<Vec<f32>, String>("launch boom".into()),
+        &mut q8_steps,
+        |s| s,
+    )
+    .is_err());
+    assert_eq!(q8_steps, 1, "launch error must not increment steps");
+
+    let weights_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cuda/executor/qwen4_weights.rs"),
+    )
+    .expect("read qwen4_weights.rs");
+    assert!(
+        weights_src.contains("pub buf: GpuBuffer<u8>"),
+        "Qwen4DeviceTensor::buf must be GpuBuffer<u8> so w.buf.len() is exact byte count"
+    );
+
     let expected_q8_body = concat!(
         "pub fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> Result<Vec<f32>, GpuError> {\n",
         "        let w = match layer { Some(il) => select_layer(&self.weights.blocks, il, None).map_err(bad)?.tensors.get(key), None => self.weights.globals.get(key) }.ok_or_else(|| bad(format!(\"missing {key}\")))?;\n",
-        "        let (k_u, n_u) = plan_q8_matvec(&w.dims, x.len(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len()).map_err(bad)?;\n",
-        "        let (dx, dout) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::<f32>::new_device(&self.exec.context, n_u as usize)?);\n",
-        "        let (mut pw, mut px, mut po, mut kd, mut nd) = (Q8WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()), KDim(k_u), NDim(n_u));\n",
-        "        let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
-        "        let lc = LaunchConfig { grid: (n_u.div_ceil(4), 1, 1), block: (128, 1, 1), shared_mem: 0 };\n",
-        "        let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_q8_gemv1, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args) }, || self.exec.stream.synchronize(), bad);\n",
-        "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; n_u as usize]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.q8_matvec_gpu_steps)\n",
+        "        let (ctx, stream, m_q8) = (&self.exec.context, &mut self.exec.stream, &mut self.m_q8_gemv1);\n",
+        "        exec_q8_matvec_step(&w.dims, x.len(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len(), |mut kd, mut nd, grid, block, kname| {\n",
+        "            let (dx, dout) = (GpuBuffer::from_host_device(ctx, x)?, GpuBuffer::<f32>::new_device(ctx, nd.0 as usize)?);\n",
+        "            let (mut pw, mut px, mut po) = (Q8WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()));\n",
+        "            let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
+        "            let lc = LaunchConfig { grid, block, shared_mem: 0 };\n",
+        "            run_launch_then_sync(|| unsafe { stream.launch_kernel(m_q8, kname, &lc, &mut args) }, || stream.synchronize(), bad)?;\n",
+        "            let mut out = vec![0.0f32; nd.0 as usize];\n",
+        "            dout.copy_to_host(&mut out)?;\n",
+        "            Ok(out)\n",
+        "        }, &mut self.telemetry.q8_matvec_gpu_steps, bad)\n",
         "    }",
     );
     assert_eq!(

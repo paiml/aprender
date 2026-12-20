@@ -1187,13 +1187,19 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
     let mut r_err = Qwen4CpuRunner::open(&f32_path, 8).expect("open err");
     let conv_init = r_err.state.gdn_mut(0).expect("gdn").conv_ring.clone();
 
-    // Layer-1 QSA error AFTER layer-0 GDN mutated conv_ring rolls back conv_ring.
+    // Layer-1 QSA error AFTER layer-0 GDN mutated conv_ring rolls back conv_ring
+    // and latches device-dirty fail-closed until reset().
     let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
     a.fail_qsa = true;
     r_err.gpu = Some(a);
     assert_eq!(r_err.forward_token(1).unwrap_err(), "qsa boom");
     assert_eq!(r_err.position(), 0);
     assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+    assert!(r_err
+        .forward_token(1)
+        .unwrap_err()
+        .contains("device state dirty; call reset"));
+    r_err.reset();
 
     // Non-finite QSA output fails closed via ensure_finite("attn_output") and rolls back.
     let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
@@ -1201,12 +1207,14 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
     r_err.gpu = Some(a);
     assert!(r_err.forward_token(1).unwrap_err().contains("non-finite"));
     assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+    r_err.reset();
 
     // GDN error, reset() error-logging branch, and generate_greedy reset_gpu() error.
     let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
     a.fail_gdn = true;
     r_err.gpu = Some(a);
     assert_eq!(r_err.forward_token(1).unwrap_err(), "gdn boom");
+    r_err.reset();
 
     let tr_rst = Arc::new(Mutex::new(AccelTrace::default()));
     let mut a = MockAccel::ok(Arc::clone(&tr_rst));
@@ -1307,6 +1315,7 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
     assert_eq!(r_err.forward_token(1).unwrap_err(), "lm_head boom");
     assert_eq!(r_err.position(), 0);
     assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
+    r_err.reset();
 
     let mut a_nan = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
     a_nan.nan_lm_head = true;
@@ -1727,8 +1736,30 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
     let mut mock = MockAccel::ok(Arc::clone(&tr));
     mock.q8_out_lens = lens.clone();
     r_gpu.gpu = Some(mock);
-    let gpu_logits = r_gpu.forward_token(1).expect("q8 gpu forward");
+    let (gpu_logits, streams) = r_gpu.forward_token_with_streams(1).expect("q8 gpu forward");
     assert_ne!(gpu_logits, cpu_logits);
+    // Pin exact MockAccel output formula on hidden_for_logits(&streams) (kills output-discard mutants).
+    let hid = r_gpu
+        .hidden_for_logits(&streams, "output_hc")
+        .expect("hidden_for_logits");
+    let kh = "output.weight"
+        .bytes()
+        .fold(1usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+    let ks = (kh % 17 + 1) as f32 * 0.01;
+    let expected: Vec<f32> = (0..vocab)
+        .map(|r| {
+            hid.iter()
+                .enumerate()
+                .map(|(j, &xj)| xj * (((r % 7 + 1) as f32 + ks) * 0.03 + (j % 5) as f32 * 0.01))
+                .sum()
+        })
+        .collect();
+    for (i, (&got, &want)) in gpu_logits.iter().zip(&expected).enumerate() {
+        assert!(
+            (got - want).abs() < 1e-5,
+            "q8 output.weight logit[{i}]: got {got}, want {want}"
+        );
+    }
     assert_eq!(
         tr.lock().unwrap().q8_matvec_calls,
         vec![
@@ -1744,18 +1775,38 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
     );
     assert_eq!(tr.lock().unwrap().lm_head_calls, 0);
 
-    // Fail-closed: error from Q8_0 matvec on output.weight propagates and rolls back state.
-    let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
-    let snap_init = format!("{:?}", r_err.snapshot_state());
-    let mut m_err = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
-    m_err.q8_out_lens = lens;
-    m_err.fail_q8_key = Some("output.weight".to_string());
-    r_err.gpu = Some(m_err);
-    assert_eq!(
-        r_err.forward_token(1).unwrap_err(),
-        "q8 matvec boom: output.weight"
-    );
-    assert_eq!(r_err.position(), 0);
-    assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
+    // Fail-closed on ssm_out.weight (after layer-0 GPU GDN step) and output.weight:
+    // CPU state rolls back, device-dirty latch blocks retry until reset(), and post-reset
+    // forward_token(1) matches a fresh runner bit-for-bit.
+    for fail_key in ["ssm_out.weight", "output.weight"] {
+        let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
+        let snap_init = format!("{:?}", r_err.snapshot_state());
+        let mut m_err = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_err.q8_out_lens = lens.clone();
+        m_err.fail_q8_key = Some(fail_key.to_string());
+        r_err.gpu = Some(m_err);
+        assert_eq!(
+            r_err.forward_token(1).unwrap_err(),
+            format!("q8 matvec boom: {fail_key}")
+        );
+        assert_eq!(r_err.position(), 0);
+        assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
+        assert!(
+            r_err
+                .forward_token(1)
+                .unwrap_err()
+                .contains("device state dirty; call reset"),
+            "{fail_key}: retry before reset must fail closed"
+        );
+        let mut m_ok = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_ok.q8_out_lens = lens.clone();
+        r_err.gpu = Some(m_ok);
+        r_err.reset();
+        assert_eq!(
+            r_err.forward_token(1).expect("post-reset forward"),
+            gpu_logits,
+            "{fail_key}: post-reset logits must match fresh runner bit-for-bit"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
