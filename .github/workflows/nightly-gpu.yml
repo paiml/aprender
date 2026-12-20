@@ -601,6 +601,10 @@ jobs:
           n103=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' q35-ccg103.log | tail -1)
           if [ "${n103:-0}" -lt 1 ]; then echo "::error::F-CCG-103 filter selected ZERO tests"; exit 1; fi
           echo "F-CCG-103: ${n103} test(s) passed on sm_121"
+          t_iq3=cuda::kernels::iq3_xxs_gemv_ptx_tests::iq3_xxs_gemv_device_tail_and_non_pow2_match_cpu_oracle
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release -- \
+            "$t_iq3" --exact --include-ignored --test-threads 1 --nocapture > iq3-gpu.log 2>&1; rc_iq3=$?
+          if [ "$rc_iq3" -ne 0 ]; then cat iq3-gpu.log; echo "::error::P0-4b IQ3_XXS GPU oracle failed (rc=$rc_iq3)"; exit 1; fi
     permissions:
       contents: read
   ada-yoga:

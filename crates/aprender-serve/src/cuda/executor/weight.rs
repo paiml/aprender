@@ -1204,13 +1204,8 @@ impl CudaExecutor {
         n: u32,
         k: u32,
     ) -> Result<(), GpuError> {
-        let (kernel_type, cache_key, config, mut arg_data) = Self::prepare_iq3_xxs_gemv_launch(
-            weight_ptr,
-            (input.as_ptr(), input.len()),
-            (output.as_ptr(), output.len()),
-            n,
-            k,
-        )?;
+        let (kernel_type, cache_key, config, mut arg_data) =
+            Self::prepare_iq3_xxs_gemv_launch(weight_ptr, input, output, n, k)?;
         let kernel_name = self.kernels.kernel_name(&kernel_type);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
@@ -1240,24 +1235,25 @@ impl CudaExecutor {
     /// Validate pointers/lengths and build `(KernelType, cache_key, LaunchConfig, [y,w,x,k,n])`.
     pub(crate) fn prepare_iq3_xxs_gemv_launch(
         weight_ptr: u64,
-        input: (u64, usize),
-        output: (u64, usize),
+        input: &GpuBuffer<f32>,
+        output: &GpuBuffer<f32>,
         n: u32,
         k: u32,
     ) -> Result<(KernelType, String, LaunchConfig, [u64; 5]), GpuError> {
+        let (x_ptr, y_ptr) = (input.as_ptr(), output.as_ptr());
         validate_device_ptr(weight_ptr, "iq3_xxs_gemv_into")?;
-        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, input.0)
+        crate::cuda::kernels::validate_iq3_xxs_gemv_alignment(weight_ptr, x_ptr)
             .map_err(GpuError::InvalidParameter)?;
-        if output.0 == 0 || !output.0.is_multiple_of(4) {
-            let msg = format!("iq3_xxs_gemv_into: y_ptr 0x{:x} null or not 4B aligned", output.0);
+        if y_ptr == 0 || !y_ptr.is_multiple_of(4) {
+            let msg = format!("iq3_xxs_gemv_into: y_ptr 0x{y_ptr:x} null or not 4B aligned");
             return Err(GpuError::InvalidParameter(msg));
         }
-        if input.1 < k as usize || output.1 < n as usize {
-            let msg = format!("iq3_xxs_gemv_into: short buf in={}<{k} out={}<{n}", input.1, output.1);
+        if input.len() < k as usize || output.len() < n as usize {
+            let msg = format!("iq3_xxs_gemv_into: short buf {}/{}", input.len(), output.len());
             return Err(GpuError::InvalidParameter(msg));
         }
         let cfg = LaunchConfig::grid_2d(n, 1, crate::cuda::kernels::IQ3_XXS_GEMV_BLOCK_THREADS, 1);
-        let args = [output.0, weight_ptr, input.0, u64::from(k), u64::from(n)];
+        let args = [y_ptr, weight_ptr, x_ptr, u64::from(k), u64::from(n)];
         Ok((KernelType::Iq3XxsGemv { k, n }, format!("iq3_xxs_gemv_{k}_{n}"), cfg, args))
     }
 

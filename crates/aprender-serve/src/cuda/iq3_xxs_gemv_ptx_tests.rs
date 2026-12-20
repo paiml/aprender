@@ -53,12 +53,19 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
         Err("iq3_xxs_gemv_into: x_ptr 0x2008 null or not 16B aligned".to_string())
     );
 
-    // Test pure launch-prep and arg-ptr helpers called by CudaExecutor::iq3_xxs_gemv_into:
+    // Test pure launch-prep and arg-ptr helpers called by CudaExecutor::iq3_xxs_gemv_into
+    // with real GpuBuffer<f32> inputs (ManuallyDrop prevents cuMemFree on synthetic ptrs):
     // pins pointer/length validation, 4-warp LaunchConfig (shared_mem == 0), cache key,
     // and exact 5-element kernel arg pointer mapping on CPU PR lanes.
+    let buf = |ptr: u64, len: usize| {
+        // SAFETY: synthetic pointer never dereferenced or freed (wrapped in ManuallyDrop).
+        std::mem::ManuallyDrop::new(unsafe {
+            trueno_gpu::driver::GpuBuffer::<f32>::from_raw_parts(ptr, len)
+        })
+    };
+    let (inp, out) = (buf(0x2010, 4096), buf(0x3004, 17));
     let (kt, key, cfg, mut args) =
-        CudaExecutor::prepare_iq3_xxs_gemv_launch(0x1002, (0x2010, 4096), (0x3004, 17), 17, 4096)
-            .unwrap();
+        CudaExecutor::prepare_iq3_xxs_gemv_launch(0x1002, &inp, &out, 17, 4096).unwrap();
     assert!(matches!(kt, KernelType::Iq3XxsGemv { k: 4096, n: 17 }));
     assert_eq!(key, "iq3_xxs_gemv_4096_17");
     assert_eq!(cfg.grid, (17, 1, 1));
@@ -74,7 +81,7 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
         assert_eq!(*(ptrs[3] as *const u32), 4096);
         assert_eq!(*(ptrs[4] as *const u32), 17);
     }
-    for (w, inp, out) in [
+    for (w, (ip, il), (op, ol)) in [
         (0, (0x2010, 4096), (0x3004, 17)),
         (0x1001, (0x2010, 4096), (0x3004, 17)),
         (0x1002, (0, 4096), (0x3004, 17)),
@@ -83,8 +90,10 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
         (0x1002, (0x2010, 4096), (0x3002, 17)),
         (0x1002, (0x2010, 4095), (0x3004, 17)),
         (0x1002, (0x2010, 4096), (0x3004, 16)),
+        (0x1002, (0x3004, 17), (0x2010, 4096)),
     ] {
-        assert!(CudaExecutor::prepare_iq3_xxs_gemv_launch(w, inp, out, 17, 4096).is_err());
+        let (ib, ob) = (buf(ip, il), buf(op, ol));
+        assert!(CudaExecutor::prepare_iq3_xxs_gemv_launch(w, &ib, &ob, 17, 4096).is_err());
     }
 }
 
