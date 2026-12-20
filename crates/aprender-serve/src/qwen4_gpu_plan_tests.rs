@@ -1029,28 +1029,28 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
     let lm_start = runner_code
         .find("pub fn lm_head_gpu(")
         .expect("lm_head_gpu fn");
-    let lm_body = &runner_code[lm_start..];
-    assert!(
-        lm_body.contains("plan_lm_head_step(vocab, self.cfg.layer.attn.indexer.hidden, x.len(), w.dtype == Qwen4WeightDtype::BF16, w.buf.len())"),
-        "lm_head_gpu must pass (vocab, hidden, x.len(), is_bf16, w.buf.len()) to plan_lm_head_step"
+    let lm_end = runner_code[lm_start..]
+        .find("\n    }\n")
+        .map(|i| lm_start + i + 6)
+        .expect("end of lm_head_gpu fn");
+    let expected_lm_body = concat!(
+        "pub fn lm_head_gpu(&mut self, x: &[f32]) -> Result<Vec<f32>, GpuError> {\n",
+        "        let w = self.weights.globals.get(\"output.weight\").ok_or_else(|| bad(\"missing output.weight\"))?;\n",
+        "        let vocab = usize::try_from(*w.dims.first().unwrap_or(&0)).map_err(|_| bad(\"vocab overflows usize\"))?;\n",
+        "        let (v_u, _) = plan_lm_head_step(vocab, self.cfg.layer.attn.indexer.hidden, x.len(), w.dtype == Qwen4WeightDtype::BF16, w.buf.len()).map_err(bad)?;\n",
+        "        let (k_lm, m_lm) = self.lm_head_bf16.as_mut().ok_or_else(|| bad(\"BF16 LM-head kernel not initialized\"))?;\n",
+        "        let (dx, dout) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::<f32>::new_device(&self.exec.context, v_u as usize)?);\n",
+        "        let (mut pw, mut px, mut po) = (Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()));\n",
+        "        let mut args: [*mut c_void; 3] = lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po);\n",
+        "        let lc = LaunchConfig { grid: k_lm.grid(), block: k_lm.block(), shared_mem: k_lm.shared_mem_bytes() };\n",
+        "        let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(m_lm, k_lm.name(), &lc, &mut args) }, || self.exec.stream.synchronize(), bad);\n",
+        "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_u as usize]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.lm_head_gpu_steps)\n",
+        "    }",
     );
-    assert!(
-        lm_body.contains(
-            "(Bf16WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()))"
-        ),
-        "lm_head_gpu must wrap w.buf -> Bf16WeightPtr, dx -> F32InputPtr, dout -> F32OutPtr"
-    );
-    assert!(
-        lm_body.contains("lm_head_bf16_kernel_args(&mut pw, &mut px, &mut po)"),
-        "lm_head_gpu must pass (&mut pw, &mut px, &mut po) into lm_head_bf16_kernel_args"
-    );
-    assert!(
-        lm_body.contains("launch_kernel(m_lm, k_lm.name(), &lc, &mut args)"),
-        "lm_head_gpu must launch with &mut args"
-    );
-    assert!(
-        lm_body.contains("exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_u as usize]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.lm_head_gpu_steps)"),
-        "lm_head_gpu must read v_u logits and increment lm_head_gpu_steps"
+    assert_eq!(
+        &runner_code[lm_start..lm_end],
+        expected_lm_body,
+        "Qwen4GpuRunner::lm_head_gpu must match pinned golden verbatim"
     );
     assert_eq!(
         plan_lm_head_init(true, &[248_320, 2048], 2048),
