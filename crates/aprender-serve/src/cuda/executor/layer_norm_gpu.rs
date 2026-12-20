@@ -711,35 +711,40 @@ impl CudaExecutor {
             .get_mut(&cache_key)
             .expect("module just inserted");
 
-        // Grid (1, M, 1) with 256 threads per block
-        let config = LaunchConfig::grid_2d(1, batch_size, 256, 1);
+        let _ = gamma_len;
+        let plan = crate::fused_residual_rmsnorm_plan::plan_batched_fused_residual_rmsnorm(
+            crate::fused_residual_rmsnorm_plan::ResidualInPtr(residual.as_ptr()),
+            crate::fused_residual_rmsnorm_plan::AddInPtr(input.as_ptr()),
+            crate::fused_residual_rmsnorm_plan::ResidualOutPtr(residual_out.as_ptr()),
+            crate::fused_residual_rmsnorm_plan::NormedOutPtr(normed_out.as_ptr()),
+            crate::fused_residual_rmsnorm_plan::GammaPtr(gamma_ptr),
+            hidden_size,
+            batch_size,
+        )
+        .map_err(|e| GpuError::InvalidLaunchConfig(e.to_string()))?;
 
-        // SAFETY: gamma_ptr is valid GPU allocation from indexed layer weights
-        let gamma = unsafe { GpuBuffer::<f32>::from_raw_parts(gamma_ptr, gamma_len) };
+        let config = LaunchConfig::grid_2d(plan.grid.0, plan.grid.1, plan.block.0, plan.block.1);
+        let mut args = plan.arg_data;
+        let mut arg_ptrs: [*mut std::ffi::c_void; 5] = [
+            std::ptr::from_mut(&mut args[0]).cast(),
+            std::ptr::from_mut(&mut args[1]).cast(),
+            std::ptr::from_mut(&mut args[2]).cast(),
+            std::ptr::from_mut(&mut args[3]).cast(),
+            std::ptr::from_mut(&mut args[4]).cast(),
+        ];
 
-        let mut ptr_residual = residual.as_ptr();
-        let mut ptr_input = input.as_ptr();
-        let mut ptr_res_out = residual_out.as_ptr();
-        let mut ptr_norm_out = normed_out.as_ptr();
-        let mut ptr_gamma = gamma.as_ptr();
-
-        // SAFETY: All pointers derived from valid GpuBuffer refs
+        // SAFETY: All pointers validated non-null in `plan` and derived from valid GpuBuffer/indexed weights.
         unsafe {
-            self.stream.launch_kernel(
-                module,
-                kernel_name,
-                &config,
-                &mut [
-                    std::ptr::from_mut(&mut ptr_residual) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_input) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_res_out) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_norm_out) as *mut std::ffi::c_void,
-                    std::ptr::from_mut(&mut ptr_gamma) as *mut std::ffi::c_void,
-                ],
-            )?;
+            self.stream
+                .launch_kernel(module, kernel_name, &config, &mut arg_ptrs)?;
         }
 
-        std::mem::forget(gamma);
+        crate::fused_residual_rmsnorm_plan::maybe_record_launch(self.graph_recording, || {
+            let module = self.modules.get_mut(&cache_key).expect("module exists");
+            let func = module.get_function(kernel_name)?;
+            self.record_kernel_launch(func, &config, &plan.arg_data);
+            Ok::<(), GpuError>(())
+        })?;
         Ok(())
     }
 
