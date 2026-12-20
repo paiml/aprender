@@ -71,17 +71,25 @@ pub fn compute_placement(
     Ok((usable, pct, banner))
 }
 
-/// Resolve live memory budget from `APR_VRAM_BUDGET_MIB` (GPU gate when set, CPU otherwise).
-pub fn live_budget_from_env() -> (MemoryBudget, bool) {
-    match std::env::var("APR_VRAM_BUDGET_MIB")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-    {
-        Some(mib) => (
-            MemoryBudget("gpu", mib.saturating_mul(1 << 20), false),
-            true,
-        ),
-        None => (MemoryBudget("cpu", u64::MAX, false), false),
+/// Parse `APR_VRAM_BUDGET_MIB`; fail closed (exit 14) on any unparseable value.
+pub fn parse_vram_budget_mib(raw: &str) -> Result<(MemoryBudget, bool)> {
+    let mib = raw.parse::<u64>().map_err(|_| {
+        CliError::BackendUnavailable(format!("invalid APR_VRAM_BUDGET_MIB={raw:?}"))
+    })?;
+    Ok((
+        MemoryBudget("gpu", mib.saturating_mul(1 << 20), false),
+        true,
+    ))
+}
+
+/// Resolve live memory budget from `APR_VRAM_BUDGET_MIB` (GPU gate when set, CPU when unset).
+pub fn live_budget_from_env() -> Result<(MemoryBudget, bool)> {
+    match std::env::var("APR_VRAM_BUDGET_MIB") {
+        Ok(raw) => parse_vram_budget_mib(&raw),
+        Err(std::env::VarError::NotPresent) => Ok((MemoryBudget("cpu", u64::MAX, false), false)),
+        Err(std::env::VarError::NotUnicode(_)) => Err(CliError::BackendUnavailable(
+            "non-UTF8 APR_VRAM_BUDGET_MIB".into(),
+        )),
     }
 }
 

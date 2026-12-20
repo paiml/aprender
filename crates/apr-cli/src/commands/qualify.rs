@@ -301,7 +301,7 @@ fn dispatch_smoke_gate(
         "inspect" => {
             let p = path.to_path_buf();
             run_gate(name, display, timeout, verbose, move || {
-                let (b, g) = crate::invocation_context::live_budget_from_env();
+                let (b, g) = crate::invocation_context::live_budget_from_env()?;
                 let (_, tok) = crate::invocation_context::open_local_invocation(&p, b, g)?;
                 inspect::run(&p, false, false, false, false, false, &tok)
             })

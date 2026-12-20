@@ -186,12 +186,16 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
     assert_eq!(upper_err.exit_code_value(), 3);
     assert!(upper_err.to_string().contains("00002-of-00002.GGUF"));
 
-    // Corrupt GGUF header must fail closed instead of minting a token with arch "unknown"
+    // Corrupt GGUF header must fail closed with InvalidModelFile (exit 4) instead of "unknown"
     let corrupt = dir.path().join("corrupt.gguf");
     fs::write(&corrupt, b"GGUF\x03\x00\x00\x00truncated").expect("write corrupt");
+    let corrupt_err =
+        open_local_invocation(&corrupt, MemoryBudget("cpu", u64::MAX, false), false).unwrap_err();
+    assert_eq!(corrupt_err.exit_code_value(), 4, "got: {corrupt_err}");
     assert!(
-        open_local_invocation(&corrupt, MemoryBudget("cpu", u64::MAX, false), false).is_err(),
-        "corrupt GGUF header must fail closed"
+        corrupt_err.to_string().contains("Invalid GGUF file")
+            && corrupt_err.to_string().contains("corrupt GGUF header"),
+        "got: {corrupt_err}"
     );
 
     // Once shard 2 (2 MiB) exists, multi-shard byte sum = 2 MiB; last-shard discover returns both
@@ -236,6 +240,26 @@ fn open_local_invocation_and_live_inspect_caller_enforce_split_shards_and_seal()
             break;
         }
     }
+    // Reject any `impl ... InvocationToken` block (kills `impl Default for InvocationToken`)
+    for line in &lines {
+        let t = line.trim();
+        assert!(
+            !(t.starts_with("impl") && t.contains("InvocationToken")),
+            "InvocationToken must have no trait/inherent impl block: {t}"
+        );
+    }
+
+    // Invalid APR_VRAM_BUDGET_MIB forms must fail closed (exit 14), never fall back to CPU
+    for bad in ["8G", " 8192", "8192MiB", "-1"] {
+        let err = parse_vram_budget_mib(bad).unwrap_err();
+        assert_eq!(err.exit_code_value(), 14, "bad={bad} got: {err}");
+        assert!(
+            err.to_string().contains("APR_VRAM_BUDGET_MIB"),
+            "bad={bad} got: {err}"
+        );
+    }
+    let (b8, gpu8) = parse_vram_budget_mib("8192").expect("8192 MiB valid");
+    assert!(gpu8 && b8 == MemoryBudget("gpu", 8192 << 20, false));
 }
 
 #[test]
