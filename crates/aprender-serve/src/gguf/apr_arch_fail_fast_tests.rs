@@ -1,0 +1,346 @@
+use super::{ArchConstraints, GGUFConfig, NormType, ValidatedModelConfig};
+use crate::apr::MappedAprModel;
+use crate::contract_gate::{extract_apr_architecture, validate_model_load_basic};
+use crate::error::RealizarError;
+use crate::gguf::arch_registry::KNOWN_GGUF_ARCHS;
+
+fn build_apr_from_meta(meta: serde_json::Value) -> (tempfile::NamedTempFile, MappedAprModel) {
+    let meta_str = meta.to_string();
+    let meta_bytes = meta_str.as_bytes();
+    let meta_offset = 64u64;
+    let meta_size = meta_bytes.len() as u32;
+    let tail_offset = meta_offset + u64::from(meta_size);
+
+    let mut header = [0u8; 64];
+    header[0..4].copy_from_slice(b"APR\0");
+    header[4] = 2; // major
+    header[5] = 0; // minor
+    header[12..20].copy_from_slice(&meta_offset.to_le_bytes());
+    header[20..24].copy_from_slice(&meta_size.to_le_bytes());
+    header[24..32].copy_from_slice(&tail_offset.to_le_bytes());
+    header[32..40].copy_from_slice(&tail_offset.to_le_bytes());
+
+    let mut bytes = Vec::with_capacity(64 + meta_bytes.len());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(meta_bytes);
+
+    let file = tempfile::NamedTempFile::new().expect("temp apr file");
+    std::fs::write(file.path(), &bytes).expect("write minimal apr");
+    let mapped = MappedAprModel::from_path(file.path()).expect("map minimal apr");
+    (file, mapped)
+}
+
+fn build_minimal_apr_model(arch: &str) -> (tempfile::NamedTempFile, MappedAprModel) {
+    build_apr_from_meta(serde_json::json!({
+        "architecture": arch,
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    }))
+}
+
+#[test]
+fn f_ccg_101c_from_apr_unknown_and_unsupported_architectures_fail_closed() {
+    for unknown in [
+        "unknown_frontier_v99",
+        "gpt_neox",
+        "deepseek_v2",
+        "DeepseekV2ForCausalLM",
+        "qwen2moe",
+        "mixtral",
+        "qwen3-moe",
+        "unknown",
+        "auto",
+        "",
+        "ForCausalLM",
+        " llama",
+        "llama ",
+        "\tllama",
+        "\nllama",
+    ] {
+        let (_tmp, apr) = build_minimal_apr_model(unknown);
+        let expected_display = if unknown.is_empty() || unknown.eq_ignore_ascii_case("auto") {
+            unknown.to_string()
+        } else {
+            unknown.to_lowercase()
+        };
+        let expected_reason = format!(
+            "Unsupported APR architecture '{expected_display}': not registered in contracts/arch-constraints-v1.yaml"
+        );
+
+        let raw_err = GGUFConfig::from_apr(&apr, 128)
+            .expect_err("GGUFConfig::from_apr must refuse unknown architecture");
+        match raw_err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{unknown:?}");
+                assert_eq!(reason, expected_reason, "{unknown:?}");
+            },
+            other => panic!("expected UnsupportedOperation for {unknown:?}, got {other:?}"),
+        }
+
+        let val_err = ValidatedModelConfig::from_apr(&apr, 128)
+            .expect_err("ValidatedModelConfig::from_apr must refuse unknown architecture");
+        match val_err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{unknown:?}");
+                assert_eq!(reason, expected_reason, "{unknown:?}");
+            },
+            other => panic!("expected UnsupportedOperation for {unknown:?}, got {other:?}"),
+        }
+    }
+
+    // PMAT-807 parity: gemma3 is refused identically by from_apr and contract_gate
+    for gemma3 in ["gemma3", "Gemma3ForCausalLM", "gemma3_text"] {
+        let (_tmp, apr) = build_minimal_apr_model(gemma3);
+        let err = GGUFConfig::from_apr(&apr, 128)
+            .expect_err("from_apr must refuse unsupported gemma3 (PMAT-807)");
+        match err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{gemma3:?}");
+                assert!(reason.contains("Gemma3"), "{gemma3:?}: {reason}");
+            },
+            other => panic!("expected UnsupportedOperation for {gemma3:?}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn f_ccg_101c_from_apr_all_supported_registry_architectures_load() {
+    assert_eq!(
+        KNOWN_GGUF_ARCHS.len(),
+        61,
+        "registry length must stay pinned to contracts/arch-constraints-v1.yaml"
+    );
+    for &arch in KNOWN_GGUF_ARCHS {
+        let (_tmp, apr) = build_minimal_apr_model(arch);
+        if arch == "gemma3" {
+            assert!(GGUFConfig::from_apr(&apr, 128).is_err());
+            continue;
+        }
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("registered APR architecture {arch:?} must load: {e}"));
+        let expected = ArchConstraints::from_architecture(arch);
+        assert_eq!(cfg.architecture, arch);
+        assert_eq!(cfg.constraints, expected, "{arch}");
+        assert_eq!(
+            cfg.eps.to_bits(),
+            expected.default_eps.to_bits(),
+            "{arch} default_eps"
+        );
+        if expected.default_eps >= 1e-10 {
+            let validated = ValidatedModelConfig::from_apr(&apr, 128)
+                .unwrap_or_else(|e| panic!("validated APR architecture {arch:?} must load: {e}"));
+            assert_eq!(validated.architecture(), arch);
+            assert_eq!(validated.config().constraints, expected, "{arch}");
+        }
+    }
+}
+
+#[test]
+fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
+    let cases = [
+        (
+            "LLaMA",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Qwen2",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "LlamaForCausalLM",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "LLAMAFORCAUSALLM",
+            "llama",
+            NormType::RmsNorm,
+            false,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "Qwen2ForCausalLM",
+            "qwen2",
+            NormType::RmsNorm,
+            true,
+            1e-6_f32,
+            1_000_000.0_f32,
+        ),
+        (
+            "Gemma2ForCausalLM",
+            "gemma2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "T5ForConditionalGeneration",
+            "t5",
+            NormType::LayerNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+        (
+            "GPT2LMHeadModel",
+            "gpt2",
+            NormType::LayerNorm,
+            true,
+            1e-5_f32,
+            10_000.0_f32,
+        ),
+        (
+            "BertForMaskedLM",
+            "bert",
+            NormType::LayerNorm,
+            true,
+            1e-12_f32,
+            10_000.0_f32,
+        ),
+        (
+            "deepsee\u{212A}2",
+            "deepseek2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
+            10_000.0_f32,
+        ),
+    ];
+
+    for (raw, canonical, norm, has_bias, eps, rope_theta) in cases {
+        let (_tmp, apr) = build_minimal_apr_model(raw);
+        let cfg = GGUFConfig::from_apr(&apr, 128)
+            .unwrap_or_else(|e| panic!("APR architecture {raw:?} must load: {e}"));
+        assert_eq!(cfg.architecture, canonical, "{raw}");
+        assert_eq!(
+            cfg.constraints,
+            ArchConstraints::from_architecture(canonical),
+            "{raw}"
+        );
+        assert_eq!(cfg.constraints.norm_type, norm, "{raw}");
+        assert_eq!(cfg.constraints.has_bias, has_bias, "{raw}");
+        assert_eq!(cfg.eps.to_bits(), eps.to_bits(), "{raw} eps");
+        assert_eq!(
+            cfg.rope_theta.to_bits(),
+            rope_theta.to_bits(),
+            "{raw} rope_theta"
+        );
+    }
+
+    // Shared extract_apr_architecture Unicode Kelvin-sign check (direct reader path)
+    let kelvin_meta = serde_json::json!({ "architecture": "deepsee\u{212A}2" });
+    assert_eq!(
+        extract_apr_architecture(&kelvin_meta).as_deref(),
+        Some("deepseek2")
+    );
+    validate_model_load_basic("deepsee\u{212A}2", 1, 64, 2, 2, 128, 128)
+        .expect("contract_gate must accept Kelvin-sign lowercase match");
+
+    // 1. model_type-only APR file
+    let meta_mt = serde_json::json!({
+        "model_type": "qwen2",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(extract_apr_architecture(&meta_mt).as_deref(), Some("qwen2"));
+    let (_t1, apr_mt) = build_apr_from_meta(meta_mt);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_mt, 128)
+            .unwrap()
+            .architecture(),
+        "qwen2"
+    );
+
+    // 2. JSON null architecture + model_type falls through identically on both paths
+    let meta_null = serde_json::json!({
+        "architecture": null,
+        "model_type": "llama",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_null).as_deref(),
+        Some("llama")
+    );
+    let (_t2, apr_null) = build_apr_from_meta(meta_null);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_null, 128)
+            .unwrap()
+            .architecture(),
+        "llama"
+    );
+
+    // 3. model_type="auto" + text_config with BOTH hf_architecture and architecture (precedence pin)
+    let meta_tc = serde_json::json!({
+        "model_type": "auto",
+        "text_config": { "hf_architecture": "LlamaForCausalLM", "architecture": "qwen2" },
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_tc).as_deref(),
+        Some("llamaforcausallm")
+    );
+    let (_t3, apr_tc) = build_apr_from_meta(meta_tc);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_tc, 128)
+            .unwrap()
+            .architecture(),
+        "llama"
+    );
+
+    // 4. architecture="auto" + nested model_config JSON string text_config.hf_architecture (ALB-106)
+    let meta_mc = serde_json::json!({
+        "architecture": "auto",
+        "model_config": "{\"text_config\": {\"hf_architecture\": \"Qwen2ForCausalLM\"}}",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_mc).as_deref(),
+        Some("qwen2forcausallm")
+    );
+    let (_t4, apr_mc) = build_apr_from_meta(meta_mc);
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_mc, 128)
+            .unwrap()
+            .architecture(),
+        "qwen2"
+    );
+
+    // 5. Top-level hf_architecture and object-valued model_config are NOT read by either path
+    let meta_top_hf = serde_json::json!({
+        "hf_architecture": "LlamaForCausalLM",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(extract_apr_architecture(&meta_top_hf), None);
+    let (_t5, apr_top_hf) = build_apr_from_meta(meta_top_hf);
+    assert!(GGUFConfig::from_apr(&apr_top_hf, 128).is_err());
+
+    let meta_obj_mc = serde_json::json!({
+        "model_config": { "hf_architecture": "LlamaForCausalLM" },
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(extract_apr_architecture(&meta_obj_mc), None);
+    let (_t6, apr_obj_mc) = build_apr_from_meta(meta_obj_mc);
+    assert!(GGUFConfig::from_apr(&apr_obj_mc, 128).is_err());
+}

@@ -65,22 +65,8 @@ impl AprTransformer {
             .and_then(serde_json::Value::as_u64)
             .unwrap_or((hidden_dim * 4) as u64) as usize;
 
-        // PMAT-125: Extract architecture from metadata (was missing, defaulted to "unknown")
-        // Check "architecture" first (APR v2 standard), then "model_type" (fallback)
-        // Moved before rope_theta so architecture-specific default can be used (R-02).
-        let architecture = metadata
-            .get("architecture")
-            .or_else(|| metadata.get("model_type"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_lowercase)
-            .filter(|s| s != "auto" && !s.is_empty())
-            .or_else(|| {
-                fallback("hf_architecture")
-                    .or_else(|| fallback("architecture"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_lowercase)
-                    .filter(|s| s != "auto" && !s.is_empty())
-            })
+        // PMAT-125 / CCG-1.1b1: Shared architecture extraction (matches GGUFConfig::from_apr).
+        let architecture = crate::contract_gate::extract_apr_architecture(metadata)
             .unwrap_or_else(|| "unknown".to_string());
 
         // R-02 (Meyer DbC): rope_theta from metadata, or architecture-specific default.

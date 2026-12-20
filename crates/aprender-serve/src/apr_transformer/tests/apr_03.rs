@@ -293,9 +293,12 @@ fn test_from_apr_bytes_architecture_auto_filtered() {
     let data = build_apr_v2(meta, &tensors);
 
     let result = AprTransformer::from_apr_bytes(&data);
-    assert!(result.is_ok());
-    // "Auto" should be filtered out and defaulted to "unknown"
-    assert_eq!(result.expect("test value should be present").config.architecture, "unknown");
+    // "Auto" is filtered out to "unknown", which fails closed under CCG-1.1b1
+    let err = format!("{}", result.expect_err("Auto/unknown arch must fail closed"));
+    assert!(
+        err.contains("Unsupported APR architecture 'unknown'"),
+        "unexpected error: {err}"
+    );
 }
 
 // ============================================================================
@@ -330,7 +333,7 @@ fn test_from_apr_bytes_truncated_metadata() {
 fn test_from_apr_bytes_no_embedding_tensor() {
     // Valid header + metadata but NO embedding tensor
     // GH-478: num_hidden_layers must be ≥1 to pass contract gate
-    let meta = r#"{"hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 1, "num_key_value_heads": 1, "intermediate_size": 8, "vocab_size": 4}"#;
+    let meta = r#"{"architecture": "llama", "hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 1, "num_key_value_heads": 1, "intermediate_size": 8, "vocab_size": 4}"#;
     let tensors = vec![
         TensorDef {
             name: "model.norm.weight".into(),
@@ -356,7 +359,7 @@ fn test_from_apr_bytes_no_embedding_tensor() {
 fn test_from_apr_bytes_no_lm_head_no_embed_for_tying() {
     // Has token_embd.weight but no lm_head.weight — exercises weight tying via token_embd
     // GH-478: num_hidden_layers must be ≥1 to pass contract gate
-    let meta = r#"{"hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 1, "num_key_value_heads": 1, "intermediate_size": 8, "vocab_size": 4}"#;
+    let meta = r#"{"architecture": "llama", "hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 1, "num_key_value_heads": 1, "intermediate_size": 8, "vocab_size": 4}"#;
     let tensors = vec![TensorDef {
         name: "token_embd.weight".into(),
         dtype: DTYPE_F32,
