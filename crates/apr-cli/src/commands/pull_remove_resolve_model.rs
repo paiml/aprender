@@ -213,7 +213,10 @@ fn format_bytes(bytes: u64) -> String {
 ///
 /// GAP-UX-002: Store companions with model hash prefix to prevent cross-model conflicts.
 /// Example: `d71534cb.safetensors` → `d71534cb.config.json`, `d71534cb.tokenizer.json`
-fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result<()> {
+fn fetch_safetensors_companions(p: &Path, u: &str) -> Result<()> {
+    fetch_safetensors_companions_at(p, u, super::hf_rev::DEFAULT_REV, &super::hf_rev::hf_hub_endpoint()?)
+}
+pub(crate) fn fetch_safetensors_companions_at(model_path: &Path, resolved_uri: &str, rev: &str, ep: &str) -> Result<()> {
     // Extract HF repo from resolved URI: "hf://org/repo/file.safetensors" → "org/repo"
     let Some(repo_id) = extract_hf_repo(resolved_uri) else {
         // Not an HF URI — can't fetch companions (local file or unknown source)
@@ -252,10 +255,7 @@ fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result
             continue;
         }
 
-        let url = format!(
-            "https://huggingface.co/{}/resolve/main/{}",
-            repo_id, filename
-        );
+        let url = format!("{ep}/{repo_id}/resolve/{rev}/{filename}");
 
         // GH-355: Use hf_get() for auth — ureq::get() bypassed gated model tokens
         match hf_get(&url)?.call() {
@@ -395,7 +395,7 @@ fn extract_hf_repo(uri: &str) -> Option<String> {
 ///
 /// Priority for GGUF auto-detection: Q4_K_M > Q4_K_S > Q4_0 > Q8_0 > any
 /// GH-213: Normalize bare "org/repo" to "hf://org/repo".
-fn normalize_hf_uri(uri: &str) -> String {
+pub(crate) fn normalize_hf_uri(uri: &str) -> String {
     if !uri.contains("://") && !uri.starts_with('/') && !uri.starts_with('.') {
         let parts: Vec<&str> = uri.split('/').collect();
         if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
@@ -428,9 +428,8 @@ fn select_best_gguf(gguf_files: &[&str], org: &str, repo: &str) -> ResolvedModel
 }
 
 /// Download and parse sharded SafeTensors index, returning shard filenames.
-fn resolve_sharded_safetensors(org: &str, repo: &str) -> Result<ResolvedModel> {
-    let index_url =
-        format!("https://huggingface.co/{org}/{repo}/resolve/main/model.safetensors.index.json");
+fn resolve_sharded_safetensors(org: &str, repo: &str, rev: &str, ep: &str) -> Result<ResolvedModel> {
+    let index_url = format!("{ep}/{org}/{repo}/resolve/{rev}/model.safetensors.index.json");
     let index_response = hf_get(&index_url)?
         .call()
         .map_err(|e| CliError::NetworkError(format!("Failed to download model index: {e}")))?;
@@ -484,6 +483,9 @@ fn has_known_model_extension(uri: &str) -> bool {
 }
 
 pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
+    resolve_hf_model_at(uri, super::hf_rev::DEFAULT_REV, &super::hf_rev::hf_hub_endpoint()?)
+}
+pub(crate) fn resolve_hf_model_at(uri: &str, rev: &str, ep: &str) -> Result<ResolvedModel> {
     let uri = normalize_hf_uri(uri);
     let uri = uri.as_str();
 
@@ -507,7 +509,7 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     let org = parts[0];
     let repo = parts[1];
 
-    let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
+    let api_url = format!("{ep}/api/models/{org}/{repo}/revision/{rev}");
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => {
             CliError::NetworkError(format_gated_model_error(&api_url))
@@ -554,7 +556,7 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     }
 
     if filenames.contains(&"model.safetensors.index.json") {
-        return resolve_sharded_safetensors(org, repo);
+        return resolve_sharded_safetensors(org, repo, rev, ep);
     }
 
     if let Some(model) = find_safetensors_file(&filenames, org, repo) {
