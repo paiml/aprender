@@ -288,10 +288,23 @@ fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> boo
 /// without the `cuda` feature (FALSIFY-BACKEND-CUDA-HONESTY-001). Extracted from
 /// `dispatch_runtime_commands` unchanged, to keep that function under the complexity
 /// ratchet.
-fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+    check_run_backend_with_registry(
+        backend,
+        crate::registry::current().map_err(|e| e.to_string()),
+        &mut std::io::stderr(),
+    )
+}
+
+#[rustfmt::skip]
+pub(crate) fn check_run_backend_with_registry(backend: Option<&str>, reg: std::result::Result<&trueno::registry::BackendRegistry, String>, out: &mut impl std::io::Write) -> Result<(), CliError> {
     if let Some(b) = backend {
-        if b != "cpu" {
-            eprintln!("Backend override: {b}");
+        if b.eq_ignore_ascii_case("rocm") || b.eq_ignore_ascii_case("hip") {
+            let arch_env = std::env::var("APR_AMD_GCN_ARCH").ok();
+            let route = crate::commands::amd_dispatch::check_rocm_backend(arch_env.as_deref(), reg)?;
+            let _ = writeln!(out, "Backend override: {b} ({route:?})");
+        } else if b != "cpu" {
+            let _ = writeln!(out, "Backend override: {b}");
         }
     }
     // FALSIFY-BACKEND-CUDA-HONESTY-001: refuse `--backend cuda` on a build
