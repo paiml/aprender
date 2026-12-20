@@ -260,6 +260,13 @@ seed_pass "$OUT"; assert_fail_rc 2 "bad-scratch-clears-receipt" "ERROR: invalid 
 install -d "$W/t-trail"; "${BE[@]}" TMPDIR="$W/t-trail" bash "$CANARY" --host jetson --probe-35b "$PROBE" >/dev/null
 assert_fail_rc 2 "trailing-out-clears-receipt" "ERROR: missing value for --out" env TMPDIR="$W/t-trail" bash "$CANARY" --host jetson --out
 assert_gone "$W/t-trail/canary-out" "trailing --out"
+seed_pass "$OUT"; assert_fail_rc 2 "bogus-before-host" "ERROR: unknown arg: --bogus" bash "$CANARY" --bogus --host jetson --out "$OUT"; assert_gone "$OUT" "--bogus before --host"
+install -d "$W/victim"; echo keep > "$W/victim/keep.txt"
+assert_fail_rc 2 "inherited-scratch-safe" "ERROR: unknown arg: --bogus" env SCRATCH_DIR="$W/victim" bash "$CANARY" --bogus
+[ -f "$W/victim/keep.txt" ] || { echo "inherited SCRATCH_DIR was deleted!" >&2; exit 1; }
+install -d "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
+assert_fail_rc 1 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
+chmod 0755 "$W/ro-out"
 echo "STALE-CLEAR PASS"
 "#,
         "STALE-CLEAR PASS",

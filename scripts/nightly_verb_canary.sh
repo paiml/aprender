@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # nightly_verb_canary.sh — Zero-Python 3-host nightly exhaustive verb canary (F-UMD-06 / CAN-02)
 set -euo pipefail
-HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"; WROTE_RECEIPT=0
+HOST=""; MODEL=""; PROBE_35B=""; OUT_DIR="${TMPDIR:-/var/tmp}/canary-out"; WROTE_RECEIPT=0; SCRATCH_DIR=""; ARG_ERR=""
 APR_BIN="${APR_BIN:-apr}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"
 SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
 fail() { echo "FAIL [$HOST] $1" >&2; exit 1; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
 now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%d\n", $1*1000}' /proc/uptime; fi; }
-on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ -z "${HOST:-}" ] || [ -z "${OUT_DIR:-}" ] || rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }; trap on_exit EXIT
+on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ -z "${OUT_DIR:-}" ] || { if [ -n "${HOST:-}" ]; then rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; else rm -f "$OUT_DIR"/canary-*.json "$OUT_DIR"/canary-*.json.sha256 2>/dev/null || true; fi; }; }; trap on_exit EXIT
 while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) exec cargo test -p apr-cli --test nightly_verb_canary_tests -- --nocapture ;;
     --host|--model|--probe-35b|--out)
-      [ $# -ge 2 ] || { echo "ERROR: missing value for $1" >&2; exit 2; }
+      [ $# -ge 2 ] || { ARG_ERR="${ARG_ERR:-missing value for $1}"; break; }
       case "$1" in --host) HOST="$2" ;; --model) MODEL="$2" ;; --probe-35b) PROBE_35B="$2" ;; --out) OUT_DIR="$2" ;; esac; shift 2 ;;
-    *) echo "ERROR: unknown arg: $1" >&2; exit 2 ;;
+    *) ARG_ERR="${ARG_ERR:-unknown arg: $1}"; shift ;;
   esac
 done
+[ -z "$ARG_ERR" ] || { echo "ERROR: $ARG_ERR" >&2; exit 2; }
 case "$HOST" in
   jetson) MEM_CAP="6G" ;; gpu-ada|lambda-labs) MEM_CAP="20G" ;; gx10) MEM_CAP="96G" ;;
   *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;;
@@ -24,7 +25,7 @@ esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"
 case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
-rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"; install -d "$OUT_DIR" "$SCRATCH_ROOT" # unwritable OUT_DIR fails rm -f under set -e
+[ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ] && fail "UNWRITABLE_OUT_DIR: $OUT_DIR"; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"; install -d "$OUT_DIR" "$SCRATCH_ROOT"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 
