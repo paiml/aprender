@@ -574,6 +574,22 @@ mod tests {
         // Failed step (NaN hid) must not populate row_cache.
         assert!(st.step(&r, &w, &vec![f32::NAN; ch], &[5]).is_err());
         assert!(st.row_cache.is_empty());
+        // Failed step AFTER gather (finite inputs, huge norms[2]*conv_w -> Inf ple_out) MUST NOT
+        // populate row_cache (kills moving commit_fetched_rows above ensure_finite("ple_out")).
+        let (huge_n, huge_cw) = (vec![1e38f32; ch], vec![1e38f32; ch * k]);
+        let w_inf = PleGgufWeights {
+            ngram: &cfg,
+            shape: (c, h, k),
+            eps,
+            projs: [qm("k", ch, &kb), qm("v", h, &vb)],
+            norms: [&nk, &nk, &huge_n],
+            conv_w: &huge_cw,
+        };
+        let err_inf = st
+            .step(&r, &w_inf, &hid1, &[5])
+            .expect_err("Inf ple_out must fail ensure_finite after gather");
+        assert!(err_inf.contains("ple_out"), "{err_inf}");
+        assert!(st.row_cache.is_empty());
 
         // Step [5, 5] caches both (eos, 5) and (5, 5) rows.
         st.step(&r, &w, &vec![0.1f32; 2 * ch], &[5, 5]).unwrap();
