@@ -149,4 +149,23 @@ fn pv_lint_surfaces_artifact_sha256_mismatch_as_pv_ent_002() {
         "legacy kernel path with bad artifact_sha256 must fail PV-ENT-002: {:?}",
         rep_leg.findings
     );
+
+    // Styleless `kind: schema` contract declaring `artifact:` + bad `artifact_sha256` MUST also fail PV-ENT-002!
+    let schema_bad = cdir.join("schema-art-bad-v1.yaml");
+    std::fs::write(
+        &schema_bad,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"s\"\n  kind: schema\n  references:\n    - \"Ref\"\nequations:\n  f:\n    formula: \"y = x\"\nartifact: Dockerfile\nartifact_sha256: 0000000000000000000000000000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    let rep_schema = crate::lint::run_lint(&crate::lint::LintConfig::new(&schema_bad, None, 0.0));
+    assert!(
+        !rep_schema.passed
+            && !rep_schema.gates[0].passed
+            && rep_schema
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "PV-ENT-002" && f.message.contains("mismatch")),
+        "styleless schema contract with bad artifact_sha256 must fail PV-ENT-002: {:?}",
+        rep_schema.findings
+    );
 }
