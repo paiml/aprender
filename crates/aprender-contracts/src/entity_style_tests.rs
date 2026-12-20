@@ -91,23 +91,58 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values_and_normalizes_kind() {
         detect_entity_style("metadata:\n  kind: DOCKERFILE\n"),
         Some(EntityStyle::Dockerfile)
     );
+    assert_eq!(
+        detect_entity_style("metadata:\n  kind: \" dockerfile \"\n"),
+        Some(EntityStyle::Dockerfile)
+    );
     assert_eq!(detect_entity_style("not: a: valid: [yaml"), None);
-    for bad_eq in [
-        "equations: {}\n",
-        "equations: []\n",
-        "equations: null\n",
-        "equations: \"   \"\n",
-        "equations:\n  f: \"replace with real formula\"\n",
-        "equations:\n  f: \"<placeholder>\"\n",
-        "equations:\n  f: \"TODO\"\n",
+    assert_eq!(detect_entity_style("- a\n"), None);
+    assert_eq!(detect_entity_style("equations:\n  f: 1\n"), None);
+    assert_eq!(
+        detect_entity_style("metadata:\n  version: \"1.0.0\"\n"),
+        None
+    );
+    for (bad_eq, exact_err) in [
+        (
+            "equations: {}\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "equations: []\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "equations: null\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "equations: \"   \"\n",
+            "required section `equations` is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"replace with real formula\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"<placeholder>\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"TODO\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"  TODO  \"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
     ] {
         let y = format!(
             "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\n{bad_eq}falsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n"
         );
         let r = validate_entity_yaml(EntityStyle::Kernel, &y);
         assert!(
-            !r.passed && r.errors.iter().any(|e| e.contains("YAML theater")),
-            "expected YAML theater error for {bad_eq:?}, got: {r:?}"
+            !r.passed && r.errors.iter().any(|e| e == exact_err),
+            "expected exact error {exact_err:?} for {bad_eq:?}, got: {r:?}"
         );
     }
 }
@@ -305,4 +340,43 @@ fn pv_ent_02a_lint_enforces_missing_sections_kind_case_gate_passed_and_legacy_sc
         "all 53 LEGACY_KERNEL_PATHS must be exempt: {:?}",
         rep_bulk.findings
     );
+
+    // Non-kernel `kind: dockerfile` under a legacy root filename MUST NOT be exempt (kills st == Kernel && is_legacy)
+    let df_leg_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(df_leg_ws.path().join(".git")).unwrap();
+    let df_leg_c = df_leg_ws.path().join("contracts");
+    std::fs::create_dir_all(&df_leg_c).unwrap();
+    let df_leg_file = df_leg_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(
+        &df_leg_file,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"d\"\n  kind: dockerfile\nbase_image: {}\n",
+    )
+    .unwrap();
+    let rep_df_leg = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_file, None, 0.0));
+    assert!(
+        !rep_df_leg.passed
+            && rep_df_leg
+                .findings
+                .iter()
+                .any(|x| x.rule_id == "PV-ENT-002"),
+        "dockerfile under legacy filename must fail PV-ENT-002: {:?}",
+        rep_df_leg.findings
+    );
+
+    // Unreadable `.yaml` directory entry exercises `read_to_string` Err -> continue cleanly,
+    // and non-existent path exercises the non-canonicalizable path fallback cleanly without panicking.
+    let err_dir = df_leg_c.join("unreadable.yaml");
+    std::fs::create_dir_all(&err_dir).unwrap();
+    let rep_err = crate::lint::run_lint(&crate::lint::LintConfig::new(&df_leg_c, None, 0.0));
+    assert!(
+        rep_err.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+        "unreadable.yaml dir must be skipped while sibling still emits PV-ENT-002: {:?}",
+        rep_err.findings
+    );
+    let missing = df_leg_c.join("does-not-exist.yaml");
+    let rep_missing = crate::lint::run_lint(&crate::lint::LintConfig::new(&missing, None, 0.0));
+    assert!(!rep_missing
+        .findings
+        .iter()
+        .any(|x| x.rule_id == "PV-ENT-002"));
 }
