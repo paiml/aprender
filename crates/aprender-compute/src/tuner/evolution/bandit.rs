@@ -153,8 +153,10 @@ impl KernelBandit {
         let next_reward_sq = arm.total_reward_sq + reward * reward;
         arm.pulls = next_pulls;
         self.total_pulls = next_total;
-        if next_reward.is_finite() && next_reward_sq.is_finite() {
+        if next_reward.is_finite() {
             arm.total_reward = next_reward;
+        }
+        if next_reward_sq.is_finite() {
             arm.total_reward_sq = next_reward_sq;
         }
     }

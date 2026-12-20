@@ -345,10 +345,8 @@ fn bandit_update_ignores_non_finite_and_overflow_rewards() {
     assert_eq!(bandit.arms[idx].total_reward, 1.5);
     assert_eq!(bandit.arms[idx].total_reward_sq, 2.25);
 
-    // Non-finite rewards and reward^2 overflow keep accumulators finite while advancing pulls
-    for (step, bad) in
-        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e20_f32, f32::MAX].into_iter().enumerate()
-    {
+    // Non-finite rewards keep accumulators finite while advancing pulls (0-reward pull)
+    for (step, bad) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY].into_iter().enumerate() {
         bandit.update(k, bad);
         let expected_pulls = (step as u32) + 2;
         assert_eq!(bandit.arms[idx].pulls, expected_pulls);
@@ -372,19 +370,23 @@ fn bandit_update_ignores_non_finite_and_overflow_rewards() {
         .iter()
         .all(|a| a.pulls == 1 && a.total_reward == 0.0 && a.total_reward_sq == 0.0));
 
-    // Boundary: large finite reward 1e19 (square 1e38 is finite) is accepted
+    // 4x 1e19 updates: 4th overflows sq (4e38 -> inf) while total_reward (4e19) & mean (1e19) stay exact
     let mut large = KernelBandit::new();
-    large.update(k, 1e19_f32);
-    assert_eq!(large.arms[idx].pulls, 1);
-    assert_eq!(large.arms[idx].total_reward, 1e19_f32);
-    assert_eq!(large.arms[idx].total_reward_sq, 1e19_f32 * 1e19_f32);
+    for _ in 0..4 {
+        large.update(k, 1e19_f32);
+    }
+    assert_eq!(large.arms[idx].pulls, 4);
+    assert_eq!(large.arms[idx].total_reward, 4e19_f32);
+    assert_eq!(large.arms[idx].mean(), 1e19_f32);
+    assert!(large.arms[idx].total_reward_sq.is_finite());
 
-    // Corrupted non-finite total_reward with finite reward^2 does not mutate total_reward_sq
-    let mut poisoned = KernelBandit::new();
-    poisoned.arms[idx].total_reward = f32::INFINITY;
-    poisoned.update(k, 1.0);
-    assert_eq!(poisoned.arms[idx].pulls, 1);
-    assert_eq!(poisoned.arms[idx].total_reward_sq, 0.0);
+    // Overflowing total_reward (f32::MAX + f32::MAX) leaves total_reward finite at f32::MAX
+    let mut max_rew = KernelBandit::new();
+    max_rew.arms[idx].total_reward = f32::MAX;
+    max_rew.update(k, f32::MAX);
+    assert_eq!(max_rew.arms[idx].pulls, 1);
+    assert_eq!(max_rew.arms[idx].total_reward, f32::MAX);
+    assert_eq!(max_rew.arms[idx].total_reward_sq, 0.0);
 
     // Boundary: pulls == u32::MAX - 1 succeeds to u32::MAX, then saturates without wrap/panic
     let mut near_max = KernelBandit::new();
