@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn is_cuda_unavailable_and_classify_use_real_gpu_error() {
+    let no_dev = GpuError::CudaNotAvailable("no CUDA device found (CUDA_ERROR_NO_DEVICE)".into());
+    let init_err = GpuError::DeviceInit("cuInit failed (code 3)".into());
+    assert!(is_cuda_unavailable(&no_dev));
+    assert!(!is_cuda_unavailable(&init_err));
+    assert!(!is_cuda_unavailable(&GpuError::InvalidLaunchConfig(
+        "bad".into()
+    )));
+
+    assert_eq!(
+        classify_cuda_init(Err(no_dev), is_cuda_unavailable, || Ok::<(), GpuError>(()))
+            .expect("CudaNotAvailable must fall back to Ok(None)"),
+        None
+    );
+    let err = classify_cuda_init(
+        Err(init_err),
+        is_cuda_unavailable,
+        || Ok::<(), GpuError>(()),
+    )
+    .expect_err("DeviceInit must propagate Err");
+    assert!(err.contains("cuInit failed (code 3)"), "{err}");
+}
+
+#[test]
 fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
     let err = try_gate_val_cuda(&[0.0; 3], &[0.0; 4], &[0.0; 2], 2, 2, 1)
         .expect_err("short key must propagate Err before CUDA init");
