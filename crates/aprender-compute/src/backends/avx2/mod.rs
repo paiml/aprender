@@ -28,6 +28,10 @@ pub(crate) fn exp_fast_vecs() -> usize {
     EXP_FAST_VECS.with(core::cell::Cell::get)
 }
 
+/// Degree-6 Taylor/Horner coefficients for `exp(r)` on `|r| <= ln(2)/2` (`1/6!` down to `1/1!`).
+pub(crate) const EXP_POLY_COEFFS: [f32; 6] =
+    [1.0 / 720.0, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 0.5, 1.0];
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn exp_f32x8(x: __m256) -> __m256 {
@@ -38,12 +42,10 @@ unsafe fn exp_f32x8(x: __m256) -> __m256 {
         x, log2e,
     ));
     let r = _mm256_sub_ps(_mm256_sub_ps(x, _mm256_mul_ps(k, ln2_hi)), _mm256_mul_ps(k, ln2_lo));
-    let mut p = _mm256_set1_ps(1.0 / 720.0);
-    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 120.0));
-    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 24.0));
-    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0 / 6.0));
-    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(0.5));
-    p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0));
+    let mut p = _mm256_set1_ps(EXP_POLY_COEFFS[0]);
+    for &c in &EXP_POLY_COEFFS[1..] {
+        p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(c));
+    }
     p = _mm256_add_ps(_mm256_mul_ps(p, r), _mm256_set1_ps(1.0));
     let ki = _mm256_add_epi32(_mm256_cvtps_epi32(k), _mm256_set1_epi32(127));
     _mm256_mul_ps(p, _mm256_castsi256_ps(_mm256_slli_epi32::<23>(ki)))

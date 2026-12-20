@@ -453,7 +453,7 @@ fn test_avx2_exp_matches_scalar_full_range_and_tails() {
         for i in 0..len {
             let (g, e) = (avx2_out[i], scalar_out[i]);
             let rel = (g - e).abs() / e.abs().max(1e-37);
-            assert!(rel <= 5e-7, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
+            assert!(rel <= 3e-7, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
         }
     }
 }
@@ -494,13 +494,21 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
     }
     assert_eq!(crate::backends::avx2::exp_fast_vecs(), 1);
     assert_eq!(out[0], 1.0);
-    assert!((out[1] - std::f32::consts::E).abs() <= 5e-7);
-    assert!((out[2] - (-1.0f32).exp()).abs() <= 5e-7);
-    assert!((out[3] - 0.346_573_6f32.exp()).abs() <= 5e-7);
-    assert!((out[4] - (-0.346_573_6f32).exp()).abs() <= 5e-7);
+    assert!((out[1] - std::f32::consts::E).abs() <= 3e-7);
+    assert!((out[2] - (-1.0f32).exp()).abs() <= 3e-7);
+    assert!((out[3] - 0.346_573_6f32.exp()).abs() <= 2.5e-7);
+    assert!((out[4] - (-0.346_573_6f32).exp()).abs() <= 2.5e-7);
     assert_eq!(out[6], 1.0);
     let e88 = 88.0f32.exp();
-    assert!((out[7] - e88).abs() / e88 <= 5e-7);
+    assert!((out[7] - e88).abs() / e88 <= 3e-7);
+    // Bit-exact check on every Horner Taylor coefficient (1/6! .. 1/1!), killing sub-ULP coeff mutants.
+    for (idx, (&c, &fact)) in crate::backends::avx2::EXP_POLY_COEFFS
+        .iter()
+        .zip([720u32, 120, 24, 6, 2, 1].iter())
+        .enumerate()
+    {
+        assert_eq!(c.to_bits(), (1.0f32 / (fact as f32)).to_bits(), "coeff[{idx}]");
+    }
     assert!(out[9].is_infinite() && out[9].is_sign_positive());
     assert_eq!(out[10], (-100.0f32).exp());
     assert!(out[11].is_infinite() && out[11].is_sign_positive());
