@@ -405,6 +405,16 @@ fn spoof_reason_audit() {}
 #[cfg_attr(feature = "cuda", trusted(reason = "gpu kernel", audit = "PMAT-7"))]
 fn cfg_trusted() {}
 
+#[r#trusted(reason = "raw ident", audit = "PMAT-11")]
+fn raw_trusted() {}
+
+#[cfg_attr(all(), doc = "trusted (reason = a audit = b)")]
+fn forged_doc_attr() {}
+
+fn forged_macro_call() {
+    noop!(trusted(reason = "x", audit = "PMAT-1"));
+}
+
 fn macro_wrapper() {
     gen_fn!(#[trusted(reason = "macro generated", audit = "PMAT-99")] fn inner() {});
 }
@@ -425,11 +435,18 @@ fn macro_wrapper() {
             && e.key.symbol == "cfg_trusted"
             && e.detail.contains("PMAT-7")
     }));
+    assert!(res.entries.iter().any(|e| {
+        e.key.kind == AxiomKind::TrustedAttr
+            && e.key.symbol == "raw_trusted"
+            && e.detail.contains("PMAT-11")
+    }));
     for bad_sym in [
         "bare_invalid",
         "reason_only",
         "audit_only",
         "spoof_reason_audit",
+        "forged_doc_attr",
+        "forged_macro_call",
     ] {
         assert!(
             !res.entries

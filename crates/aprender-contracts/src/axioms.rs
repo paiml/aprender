@@ -73,14 +73,24 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
 #[rustfmt::skip]
-fn is_valid_trusted_tokens(toks: &str) -> bool { toks.contains("reason =") && toks.contains("audit =") }
+fn is_trusted_ident(s: &str) -> bool { s.strip_prefix("r#").unwrap_or(s) == "trusted" }
+#[rustfmt::skip]
+fn parse_trusted_meta_list(ts: proc_macro2::TokenStream) -> Option<String> {
+    use syn::parse::Parser;
+    let metas = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(ts.clone()).ok()?;
+    let (mut r, mut a) = (false, false);
+    for m in metas { if let syn::Meta::NameValue(nv) = m { r |= nv.path.is_ident("reason"); a |= nv.path.is_ident("audit"); } }
+    (r && a).then(|| ts.to_string())
+}
 #[rustfmt::skip]
 fn collect_trusted_detail(attrs: &[syn::Attribute]) -> Option<String> {
+    use syn::parse::Parser;
     attrs.iter().find_map(|a| {
-        let tok = a.meta.require_list().ok().map(|l| l.tokens.to_string())?;
-        let is_direct = a.path().segments.last().is_some_and(|s| s.ident == "trusted");
-        let is_cfg = a.path().is_ident("cfg_attr") && tok.contains("trusted (");
-        ((is_direct || is_cfg) && is_valid_trusted_tokens(&tok)).then_some(tok)
+        let list = a.meta.require_list().ok()?;
+        if a.path().segments.last().is_some_and(|s| is_trusted_ident(&s.ident.to_string())) { return parse_trusted_meta_list(list.tokens.clone()); }
+        if !a.path().is_ident("cfg_attr") { return None; }
+        let items = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated.parse2(list.tokens.clone()).ok()?;
+        items.into_iter().skip(1).find_map(|m| match m { syn::Meta::List(ml) if ml.path.segments.last().is_some_and(|s| is_trusted_ident(&s.ident.to_string())) => parse_trusted_meta_list(ml.tokens), _ => None })
     })
 }
 struct AliasCollector(Vec<String>);
@@ -119,9 +129,12 @@ impl AstAxiomVisitor<'_> {
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
     fn scan_macro_group(&mut self, prev: Option<&str>, g: &proc_macro2::Group) {
-        if prev == Some("trusted") && g.delimiter() == proc_macro2::Delimiter::Parenthesis {
-            let d = g.stream().to_string();
-            if is_valid_trusted_tokens(&d) { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
+        if prev == Some("#") && g.delimiter() == proc_macro2::Delimiter::Bracket {
+            if let Ok(syn::Meta::List(ml)) = syn::parse2::<syn::Meta>(g.stream()) {
+                if ml.path.segments.last().is_some_and(|s| is_trusted_ident(&s.ident.to_string())) {
+                    if let Some(d) = parse_trusted_meta_list(ml.tokens) { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
+                }
+            }
         }
         self.scan_macro_tokens(g.stream());
     }
@@ -130,6 +143,7 @@ impl AstAxiomVisitor<'_> {
         for tt in ts {
             match tt {
                 proc_macro2::TokenTree::Group(g) => { self.scan_macro_group(prev.as_deref(), &g); prev = None; }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == '#' => { prev = Some("#".into()); }
                 proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
                 proc_macro2::TokenTree::Ident(id) => {
                     let s = id.to_string();

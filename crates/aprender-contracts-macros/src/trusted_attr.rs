@@ -19,7 +19,7 @@ pub(crate) struct TrustedArgs {
 
 #[rustfmt::skip]
 fn is_forbidden_reason_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+    c.is_control() || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{08E2}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 
 /// True when `s` is a canonical ticket ID matching `[A-Z][A-Z0-9]*-[0-9]+`.
@@ -124,7 +124,7 @@ pub(crate) fn expand_trusted(attr: TokenStream, item: TokenStream) -> TokenStrea
         a.path()
             .segments
             .last()
-            .is_some_and(|s| s.ident == "trusted")
+            .is_some_and(|s| s.ident.to_string().trim_start_matches("r#") == "trusted")
     }) {
         return syn::Error::new_spanned(
             &input_fn.sig.ident,
