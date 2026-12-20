@@ -125,11 +125,19 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
+            "equations:\n  f: \"y = x (replace with real formula)\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
             "equations:\n  f: \"REPLACE WITH x\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
             "equations:\n  a:\n    b: \"<placeholder>\"\n",
+            "required section `equations` contains placeholder text (YAML theater forbidden)",
+        ),
+        (
+            "equations:\n  f: \"y = x <placeholder>\"\n",
             "required section `equations` contains placeholder text (YAML theater forbidden)",
         ),
         (
@@ -173,6 +181,8 @@ fn pv_ent_02a_rejects_vacuous_and_placeholder_values() {
         "equations:\n  - null\n  - \"x\"\n",
         "equations:\n  - \"x\"\n",
         "equations:\n  f: \"todo list\"\n",
+        "equations:\n  f: \"fix the todo\"\n",
+        "equations:\n  f: \"ok todo ok\"\n",
         "equations:\n  f: \"replace the old model\"\n",
         "equations: 42\n",
         "equations: true\n",
