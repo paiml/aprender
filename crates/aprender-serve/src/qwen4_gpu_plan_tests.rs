@@ -1,7 +1,8 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
     gdn_f32_flags, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer,
-    select_qsa_layer, to_u32_dim, Qwen4WeightDtype,
+    select_qsa_layer, supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim,
+    Qwen4WeightDtype,
 };
 
 #[test]
@@ -837,4 +838,54 @@ fn build_qsa_rope_tables_and_plan_qsa_step_boundaries() {
         let e = res.expect_err(label);
         assert!(e.contains(needle), "{label}: got {e:?}");
     }
+}
+
+#[test]
+fn supports_moe_gpu_qtypes_and_reader_pin_uniform_quant_and_alignment() {
+    assert!(supports_moe_gpu_qtypes([8, 8, 8, 8], 64, 32));
+    assert!(supports_moe_gpu_qtypes([12, 12, 12, 12], 512, 256));
+    assert!(!supports_moe_gpu_qtypes([0, 0, 0, 0], 256, 256));
+    assert!(!supports_moe_gpu_qtypes([8, 12, 8, 8], 256, 256));
+    assert!(!supports_moe_gpu_qtypes([8, 8, 8, 12], 256, 256));
+    assert!(!supports_moe_gpu_qtypes([8, 8, 8, 8], 48, 32));
+    assert!(!supports_moe_gpu_qtypes([8, 8, 8, 8], 64, 48));
+    assert!(!supports_moe_gpu_qtypes([12, 12, 12, 12], 128, 256));
+    assert!(!supports_moe_gpu_qtypes([12, 12, 12, 12], 256, 128));
+    assert!(!supports_moe_gpu_qtypes([8, 8, 8, 8], 0, 32));
+    assert!(!supports_moe_gpu_qtypes([8, 8, 8, 8], 32, 0));
+
+    // Reader-level check on synthetic GGUF with Q8_0 (layer 0) vs F32 (layer 1) vs missing (layer 2).
+    use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
+    use crate::gguf::test_factory::GGUFBuilder;
+    let dir = std::env::temp_dir().join(format!("q4_moe_qtype_rdr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("m.gguf");
+    let q8_bytes = vec![0u8; 34 * 2 * 32];
+    let f32_vals = vec![0.0f32; 32 * 32];
+    let bytes = GGUFBuilder::new()
+        .add_string("general.architecture", "qwen4exp")
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 8)
+        .add_q8_0_tensor("blk.0.ffn_gate_exps.weight", &[2, 32, 32], &q8_bytes)
+        .add_q8_0_tensor("blk.0.ffn_up_exps.weight", &[2, 32, 32], &q8_bytes)
+        .add_q8_0_tensor("blk.0.ffn_down_exps.weight", &[2, 32, 32], &q8_bytes)
+        .add_q8_0_tensor(
+            "blk.0.ffn_down_shexp.weight",
+            &[32, 32],
+            &q8_bytes[..34 * 32],
+        )
+        .add_f32_tensor("blk.1.ffn_gate_exps.weight", &[1, 32, 32], &f32_vals)
+        .add_f32_tensor("blk.1.ffn_up_exps.weight", &[1, 32, 32], &f32_vals)
+        .add_f32_tensor("blk.1.ffn_down_exps.weight", &[1, 32, 32], &f32_vals)
+        .add_f32_tensor("blk.1.ffn_down_shexp.weight", &[32, 32], &f32_vals)
+        .build();
+    std::fs::write(&path, bytes).expect("write");
+    let rdr = Qwen4SplitReader::open_from_shard(&path).expect("open");
+    assert!(supports_moe_gpu_for_reader(&rdr, 0, 32, 32));
+    assert!(!supports_moe_gpu_for_reader(&rdr, 0, 48, 32));
+    assert!(!supports_moe_gpu_for_reader(&rdr, 1, 32, 32));
+    assert!(!supports_moe_gpu_for_reader(&rdr, 2, 32, 32));
+    let _ = std::fs::remove_dir_all(&dir);
 }
