@@ -9,6 +9,7 @@ fn plan_pins_exact_grid_block_and_five_pointer_order() {
         NormedOutPtr(0x4400),
         GammaPtr(0x5500),
         3584,
+        3584,
         3,
     )
     .expect("valid plan");
@@ -16,10 +17,17 @@ fn plan_pins_exact_grid_block_and_five_pointer_order() {
     assert_eq!(plan.grid, (1, 3, 1));
     assert_eq!(plan.block, (256, 1, 1));
     assert_eq!(plan.arg_data, [0x1100, 0x2200, 0x3300, 0x4400, 0x5500]);
+
+    // Pin `as_kernel_arg_ptrs` exact slot-by-slot pointer order (kills any arg_ptrs[i]<->[j] swap).
+    let mut args = plan.arg_data;
+    let ptrs = as_kernel_arg_ptrs(&mut args);
+    // SAFETY: each pointer in `ptrs` points into a distinct element of `args` which is live here.
+    let deref: [u64; 5] = ptrs.map(|p| unsafe { *p.cast::<u64>() });
+    assert_eq!(deref, [0x1100, 0x2200, 0x3300, 0x4400, 0x5500]);
 }
 
 #[test]
-fn plan_fails_closed_on_zero_dims_or_any_null_pointer() {
+fn plan_fails_closed_on_zero_dims_short_gamma_or_any_null_pointer() {
     let bad_dims = [
         plan_batched_fused_residual_rmsnorm(
             ResidualInPtr(1),
@@ -27,6 +35,7 @@ fn plan_fails_closed_on_zero_dims_or_any_null_pointer() {
             ResidualOutPtr(3),
             NormedOutPtr(4),
             GammaPtr(5),
+            64,
             0,
             1,
         ),
@@ -37,6 +46,7 @@ fn plan_fails_closed_on_zero_dims_or_any_null_pointer() {
             NormedOutPtr(4),
             GammaPtr(5),
             64,
+            64,
             0,
         ),
     ];
@@ -46,6 +56,22 @@ fn plan_fails_closed_on_zero_dims_or_any_null_pointer() {
             "batched_fused_residual_rmsnorm requires hidden_size > 0 and batch_size > 0"
         );
     }
+
+    let short_gamma = plan_batched_fused_residual_rmsnorm(
+        ResidualInPtr(1),
+        AddInPtr(2),
+        ResidualOutPtr(3),
+        NormedOutPtr(4),
+        GammaPtr(5),
+        63,
+        64,
+        1,
+    )
+    .expect_err("gamma_len < hidden_size must fail closed");
+    assert_eq!(
+        short_gamma,
+        "batched_fused_residual_rmsnorm requires gamma_len >= hidden_size"
+    );
 
     let null_cases = [
         (0, 2, 3, 4, 5),
@@ -61,6 +87,7 @@ fn plan_fails_closed_on_zero_dims_or_any_null_pointer() {
             ResidualOutPtr(ro),
             NormedOutPtr(no),
             GammaPtr(g),
+            64,
             64,
             1,
         )
@@ -111,6 +138,7 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
         "ResidualOutPtr(residual_out.as_ptr())",
         "NormedOutPtr(normed_out.as_ptr())",
         "GammaPtr(gamma_ptr)",
+        "as_kernel_arg_ptrs(&mut args)",
         "maybe_record_launch(self.graph_recording,",
         "self.record_kernel_launch(func, &config, &plan.arg_data);",
     ] {

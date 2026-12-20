@@ -711,13 +711,13 @@ impl CudaExecutor {
             .get_mut(&cache_key)
             .expect("module just inserted");
 
-        let _ = gamma_len;
         let plan = crate::fused_residual_rmsnorm_plan::plan_batched_fused_residual_rmsnorm(
             crate::fused_residual_rmsnorm_plan::ResidualInPtr(residual.as_ptr()),
             crate::fused_residual_rmsnorm_plan::AddInPtr(input.as_ptr()),
             crate::fused_residual_rmsnorm_plan::ResidualOutPtr(residual_out.as_ptr()),
             crate::fused_residual_rmsnorm_plan::NormedOutPtr(normed_out.as_ptr()),
             crate::fused_residual_rmsnorm_plan::GammaPtr(gamma_ptr),
+            gamma_len,
             hidden_size,
             batch_size,
         )
@@ -725,13 +725,7 @@ impl CudaExecutor {
 
         let config = LaunchConfig::grid_2d(plan.grid.0, plan.grid.1, plan.block.0, plan.block.1);
         let mut args = plan.arg_data;
-        let mut arg_ptrs: [*mut std::ffi::c_void; 5] = [
-            std::ptr::from_mut(&mut args[0]).cast(),
-            std::ptr::from_mut(&mut args[1]).cast(),
-            std::ptr::from_mut(&mut args[2]).cast(),
-            std::ptr::from_mut(&mut args[3]).cast(),
-            std::ptr::from_mut(&mut args[4]).cast(),
-        ];
+        let mut arg_ptrs = crate::fused_residual_rmsnorm_plan::as_kernel_arg_ptrs(&mut args);
 
         // SAFETY: All pointers validated non-null in `plan` and derived from valid GpuBuffer/indexed weights.
         unsafe {
