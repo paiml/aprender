@@ -812,10 +812,13 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 println!("{badge}");
             }
         }
-        "svg" => match render_score_svg(&score) {
-            Ok((s, _)) => println!("{s}"),
-            Err(e) => eprintln!("SVG error: {e}"),
-        },
+        "svg" => {
+            let (s, _) = render_score_svg(&score).unwrap_or_else(|e| {
+                eprintln!("SVG error: {e}");
+                std::process::exit(1);
+            });
+            println!("{s}");
+        }
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);

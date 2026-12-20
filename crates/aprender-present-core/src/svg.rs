@@ -27,9 +27,9 @@ pub struct SvgCanvas;
 impl SvgCanvas {
     /// Standard 64-bit FNV-1a digest over `bytes`.
     #[must_use]
-    pub fn fnv1a_64(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    pub fn fnv1a_64(b: &[u8]) -> u64 {
+        b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &x| {
+            (h ^ u64::from(x)).wrapping_mul(0x100_0000_01b3)
         })
     }
     /// Render `cmds` to deterministic SVG and its 64-bit FNV-1a digest.
@@ -52,24 +52,23 @@ fn dim(v: f32, p: bool, w: &'static str) -> R<f64> {
     let ok = (!p && v == 0.0) || (v > 0.0 && r > 0.0);
     ok.then_some(r).ok_or(Inv(w))
 }
+fn chk(ok: bool, e: SvgError) -> R<()> {
+    ok.then_some(()).ok_or(e)
+}
 fn rgba(c: Color) -> R<String> {
-    if ![c.r, c.g, c.b, c.a].into_iter().all(f32::is_finite) {
-        return Err(Inv("color"));
-    }
+    let ok = [c.r, c.g, c.b, c.a].into_iter().all(f32::is_finite);
+    chk(ok, Inv("color"))?;
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let a = ((f64::from(c.a.clamp(0.0, 1.0)) * 1000.0).round() / 1000.0) + 0.0;
     Ok(format!("rgba({},{},{},{a:.3})", u(c.r), u(c.g), u(c.b)))
 }
 fn stroke(st: &StrokeStyle) -> R<(String, f64)> {
-    if !st.dash.is_empty() || st.cap != LineCap::Butt || st.join != LineJoin::Miter {
-        return Err(Uns("StrokeStyle"));
-    }
+    let ok = st.dash.is_empty() && st.cap == LineCap::Butt && st.join == LineJoin::Miter;
+    chk(ok, Uns("StrokeStyle"))?;
     Ok((rgba(st.color)?, dim(st.width, false, "stroke-width")?))
 }
 fn box_attrs(s: &BoxStyle, o: &mut String) -> R<()> {
-    if s.shadow.is_some() {
-        return Err(Uns("BoxStyle.shadow"));
-    }
+    chk(s.shadow.is_none(), Uns("BoxStyle.shadow"))?;
     let fill = s.fill.map_or_else(|| Ok("none".into()), rgba)?;
     _ = write!(o, r#" fill="{fill}""#);
     if let Some((c, w)) = s.stroke.as_ref().map(stroke).transpose()? {
@@ -83,21 +82,18 @@ fn emit_rect(b: Rect, r: CornerRadius, s: &BoxStyle, o: &mut String) -> R<()> {
     let (w, h) = (dim(b.width, false, "rect")?, dim(b.height, false, "rect")?);
     let tl = dim(r.top_left, false, "radius")?;
     for rv in [r.top_right, r.bottom_right, r.bottom_left] {
-        if dim(rv, false, "radius")? != tl || rv != r.top_left {
-            return Err(Uns("non-uniform CornerRadius"));
-        }
+        let ok = dim(rv, false, "radius")? == tl && rv == r.top_left;
+        chk(ok, Uns("non-uniform CornerRadius"))?;
     }
-    let x = format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}""#);
-    o.push_str(&x);
+    let m = format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}""#);
+    o.push_str(&m);
     if tl > 0.0 {
         _ = write!(o, r#" rx="{tl:.2}""#);
     }
     box_attrs(s, o)
 }
 fn emit_path(pts: &[Point], cl: bool, st: &StrokeStyle, o: &mut String) -> R<()> {
-    if pts.is_empty() {
-        return Err(Inv("empty path"));
-    }
+    chk(!pts.is_empty(), Inv("empty path"))?;
     let (c, w) = stroke(st)?;
     o.push_str(r#"<path d=""#);
     for (i, p) in pts.iter().enumerate() {
@@ -141,16 +137,16 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
             end_angle: a1,
             color,
         } => {
-            if !(a0.is_finite() && a1.is_finite()) {
-                return Err(Inv("angle"));
-            }
+            chk(a0.is_finite() && a1.is_finite(), Inv("angle"))?;
             let (cx, cy, r) = (f2(c.x.into())?, f2(c.y.into())?, dim(*r, false, "radius")?);
             let (a0, a1) = (f64::from(*a0), f64::from(*a1));
+            let d = a1 - a0;
+            chk(d.abs() < std::f64::consts::TAU, Inv("arc-span"))?;
             let (x1, y1) = (f2(cx + r * a0.cos())?, f2(cy + r * a0.sin())?);
             let (x2, y2) = (f2(cx + r * a1.cos())?, f2(cy + r * a1.sin())?);
-            let lg = u8::from((a1 - a0).abs() > std::f64::consts::PI);
+            let (lg, sw) = (u8::from(d.abs() > std::f64::consts::PI), u8::from(d >= 0.0));
             let col = rgba(*color)?;
-            o.push_str(&format!(r#"<path d="M{cx:.2} {cy:.2} L{x1:.2} {y1:.2} A{r:.2} {r:.2} 0 {lg} 1 {x2:.2} {y2:.2} Z" fill="{col}"/>"#));
+            o.push_str(&format!(r#"<path d="M{cx:.2} {cy:.2} L{x1:.2} {y1:.2} A{r:.2} {r:.2} 0 {lg} {sw} {x2:.2} {y2:.2} Z" fill="{col}"/>"#));
             Ok(())
         }
         Text {
@@ -159,12 +155,9 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
             style: s,
         } => {
             let sz = dim(s.size, true, "font-size")?;
-            if s.weight != FontWeight::Normal || s.style != FontStyle::Normal {
-                return Err(Uns("TextStyle"));
-            }
-            if content.chars().any(bad_ch) {
-                return Err(Inv("control-char"));
-            }
+            let ok = s.weight == FontWeight::Normal && s.style == FontStyle::Normal;
+            chk(ok, Uns("TextStyle"))?;
+            chk(!content.chars().any(bad_ch), Inv("control-char"))?;
             let (x, y, c) = (f2(p.x.into())?, f2(p.y.into())?, rgba(s.color)?);
             let t = content.replace('&', "&amp;").replace('<', "&lt;");
             let t = t.replace('>', "&gt;").replace('"', "&quot;");

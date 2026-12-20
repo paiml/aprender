@@ -118,6 +118,26 @@ fn non_finite_and_negative_dimensions_fail_closed() {
             "radius",
         ),
         (
+            DrawCommand::Arc {
+                center: Point::new(10.0, 10.0),
+                radius: 5.0,
+                start_angle: 0.0,
+                end_angle: std::f32::consts::TAU,
+                color: Color::BLUE,
+            },
+            "arc-span",
+        ),
+        (
+            DrawCommand::Arc {
+                center: Point::new(10.0, 10.0),
+                radius: 5.0,
+                start_angle: std::f32::consts::TAU,
+                end_angle: 0.0,
+                color: Color::BLUE,
+            },
+            "arc-span",
+        ),
+        (
             DrawCommand::Text {
                 content: "x".to_string(),
                 position: Point::new(0.0, f32::NEG_INFINITY),
@@ -431,4 +451,20 @@ fn negative_zero_and_sub_cent_values_never_leak_across_all_variants() {
     assert!(svg1.contains("<path d=\"M0.00 0.00 L10.00 20.00 Z\""));
     assert!(svg1.contains("A15.00 15.00 0 1 1"));
     assert!(svg1.contains("<text x=\"0.00\" y=\"0.00\" font-size=\"12.00\""));
+}
+
+#[test]
+fn reversed_arc_sets_counter_clockwise_sweep_flag_zero() {
+    let cmds = [DrawCommand::Arc {
+        center: Point::new(50.0, 50.0),
+        radius: 20.0,
+        start_angle: std::f32::consts::FRAC_PI_2,
+        end_angle: 0.0,
+        color: Color::RED,
+    }];
+    let (svg, _) = SvgCanvas::render_with_digest(&cmds, 100.0, 100.0).expect("reversed arc");
+    assert!(
+        svg.contains("A20.00 20.00 0 0 0 70.00 50.00 Z"),
+        "expected sweep-flag 0 for reversed arc: {svg}"
+    );
 }
