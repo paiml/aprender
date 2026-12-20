@@ -431,3 +431,112 @@ fn test_avx2_vs_scalar_golden_parity() {
         total_ops, max_diff
     );
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_avx2_exp_matches_scalar_full_range_and_tails() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    for &len in &[0usize, 1, 7, 8, 9, 15, 16, 17, 64] {
+        let a: Vec<f32> = (0..len)
+            .map(|i| {
+                (-87.0 + (i as f32) * (175.0 / (len.saturating_sub(1).max(1) as f32))).min(88.0)
+            })
+            .collect();
+        let mut avx2_out = vec![f32::NAN; len];
+        let mut scalar_out = vec![0.0f32; len];
+        crate::backends::avx2::reset_exp_fast_vecs();
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe {
+            Avx2Backend::exp(&a, &mut avx2_out);
+            ScalarBackend::exp(&a, &mut scalar_out);
+        }
+        assert_eq!(crate::backends::avx2::exp_fast_vecs(), len / 8);
+        for i in 0..len {
+            let (g, e) = (avx2_out[i], scalar_out[i]);
+            let rel = (g - e).abs() / e.abs().max(1e-38);
+            assert!(rel <= 3e-7, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // First 8 lanes exercise the pure AVX2 fast path (all within [-87, 88], including upper
+    // boundary 88.0, subnormal input 1e-40, and max |r|=ln(2)/2=0.3465736);
+    // second 8 lanes mix special values (NaN, +-Inf, overflow, underflow) to exercise slow fallback.
+    let a = [
+        0.0f32,
+        1.0,
+        -1.0,
+        0.346_573_6,
+        -0.346_573_6,
+        -87.0,
+        1e-40,
+        88.0,
+        88.5,
+        100.0,
+        -100.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        0.5,
+        -0.5,
+        2.0, // tail lane
+    ];
+    let mut out = vec![f32::NAN; a.len()];
+    crate::backends::avx2::reset_exp_fast_vecs();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe {
+        Avx2Backend::exp(&a, &mut out);
+    }
+    assert_eq!(crate::backends::avx2::exp_fast_vecs(), 1);
+    assert_eq!(out[0], 1.0);
+    assert!((out[1] - std::f32::consts::E).abs() <= 3e-7);
+    assert!((out[2] - (-1.0f32).exp()).abs() <= 3e-7);
+    assert!((out[3] - 0.346_573_6f32.exp()).abs() <= 2.5e-7);
+    assert!((out[4] - (-0.346_573_6f32).exp()).abs() <= 2.5e-7);
+    assert_eq!(out[6], 1.0);
+    let e88 = 88.0f32.exp();
+    assert!((out[7] - e88).abs() / e88 <= 3e-7);
+    // Bit-exact check on every Horner Taylor coefficient (1/6! .. 1/1!), killing sub-ULP coeff mutants.
+    for (idx, (&c, &fact)) in crate::backends::avx2::EXP_POLY_COEFFS
+        .iter()
+        .zip([720u32, 120, 24, 6, 2, 1].iter())
+        .enumerate()
+    {
+        assert_eq!(c.to_bits(), (1.0f32 / (fact as f32)).to_bits(), "coeff[{idx}]");
+    }
+    // Check EVERY lane of the fallback chunk (lanes 8..16) + tail lane 16 against exact f32::exp.
+    for j in 8..a.len() {
+        let e = a[j].exp();
+        if e.is_nan() {
+            assert!(out[j].is_nan(), "lane {j} expected NaN, got {}", out[j]);
+        } else {
+            assert_eq!(out[j], e, "fallback/tail lane {j} x={}", a[j]);
+        }
+    }
+
+    // Isolated all-finite 8-lane vectors just outside [-87.0, 88.0] kill hi 88.0->88.5
+    // (exp_f32x8(88.45) overflows to +Inf) and lo -87.0->-88.0 (exp_f32x8(-87.9) underflows to 0.0).
+    for &edge in &[88.01f32, 88.40, 88.45, -87.01, -87.75, -87.9] {
+        let v = [edge, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
+        let mut o = [f32::NAN; 8];
+        crate::backends::avx2::reset_exp_fast_vecs();
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe {
+            Avx2Backend::exp(&v, &mut o);
+        }
+        assert_eq!(crate::backends::avx2::exp_fast_vecs(), 0, "edge={edge}");
+        let exp_ref = edge.exp();
+        assert!(exp_ref.is_finite() && exp_ref > 0.0);
+        for j in 0..8 {
+            assert_eq!(o[j], v[j].exp(), "edge={edge} lane={j}");
+        }
+    }
+}

@@ -132,6 +132,37 @@ fn test_avx2_argmin_matches_scalar() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn test_avx2_argmax_argmin_cross_lane_tie_breaking_returns_first_index() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // Tie at index 10 (lane 2) and index 17 (lane 1): lane 1 is visited before lane 2 in the
+    // horizontal reduction, so naive `vals[j] > max_val` returned 17 instead of 10.
+    let mut a = [0.0f32; 25];
+    a[10] = 5.0;
+    a[17] = 5.0;
+    a[24] = 5.0; // tail tie
+                 // SAFETY: AVX2 support verified above and slice is non-empty.
+    let avx2_max = unsafe { Avx2Backend::argmax(&a) };
+    // SAFETY: slice is non-empty.
+    let scalar_max = unsafe { ScalarBackend::argmax(&a) };
+    assert_eq!(avx2_max, 10);
+    assert_eq!(avx2_max, scalar_max);
+
+    let mut b = [0.0f32; 25];
+    b[10] = -5.0;
+    b[17] = -5.0;
+    b[24] = -5.0; // tail tie
+                  // SAFETY: AVX2 support verified above and slice is non-empty.
+    let avx2_min = unsafe { Avx2Backend::argmin(&b) };
+    // SAFETY: slice is non-empty.
+    let scalar_min = unsafe { ScalarBackend::argmin(&b) };
+    assert_eq!(avx2_min, 10);
+    assert_eq!(avx2_min, scalar_min);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn test_avx2_sum_kahan_matches_scalar() {
     if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
         eprintln!("Skipping AVX2 test: CPU does not support AVX2+FMA");

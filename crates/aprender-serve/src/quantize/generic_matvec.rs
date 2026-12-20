@@ -99,6 +99,35 @@ pub(super) fn wasm_matvec4_dispatch<F: QuantBlockFormat>(
     }
 }
 
+#[cfg(any(test, target_arch = "aarch64"))]
+fn neon_matvec4_enabled() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        super::neon_iq4xs_matvec4::tests::force_neon_iq4()
+    }
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    use super::{neon_q40_matvec4 as q40, types::BLOCK_SIZE, wasm_simd_q40_f32_matvec4 as w40};
+    if d.0 == 0 || d.1 == 0 {
+        return None;
+    }
+    match (F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK) {
+        (w40::Q40_BLK_BYTES, BLOCK_SIZE) => Some(q40::q40_f32_matvec4_neon_into(w, acts, d, out)),
+        _ => None,
+    }
+}
+
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.
 ///
 /// Writes results into a pre-allocated output buffer (zero-allocation hot path).
@@ -179,6 +208,18 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
         &mut output[..out_dim],
     ) {
         return res;
+    }
+
+    #[cfg(any(test, target_arch = "aarch64"))]
+    if neon_matvec4_enabled() {
+        if let Some(res) = neon_matvec4_dispatch::<F>(
+            &weight_data[..expected_weight_bytes],
+            &acts,
+            (padded_in_dim, out_dim),
+            &mut output[..out_dim],
+        ) {
+            return res;
+        }
     }
 
     if out_dim < PARALLEL_THRESHOLD {
