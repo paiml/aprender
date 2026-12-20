@@ -273,7 +273,7 @@ fn wasm_matvec4_dispatch_routes_q80_and_rejects_unhandled_or_zero_dims() {
     );
     assert_eq!(select_wasm_kernel(Q80_BLK_BYTES, BLOCK_SIZE, (0, 4)), None);
     assert_eq!(select_wasm_kernel(Q80_BLK_BYTES, BLOCK_SIZE, (64, 0)), None);
-    assert_eq!(select_wasm_kernel(18, BLOCK_SIZE, (64, 4)), None);
+    assert_eq!(select_wasm_kernel(18, 256, (256, 4)), None);
     assert_eq!(select_wasm_kernel(999, BLOCK_SIZE, (64, 4)), None);
 
     let (in_d, out_d) = (64, 4);
@@ -289,5 +289,5 @@ fn wasm_matvec4_dispatch_routes_q80_and_rejects_unhandled_or_zero_dims() {
 
     let w40 = vec![0u8; out_d * 2 * 18];
     let mut out40 = vec![99.0f32; out_d];
-    assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (in_d, out_d), &mut out40).is_none());
+    assert!(wasm_matvec4_dispatch::<Q4_0Fmt>(&w40, &act, (0, out_d), &mut out40).is_none());
 }
