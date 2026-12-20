@@ -212,6 +212,25 @@ fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
         "Backend unavailable: explicit ROCm/HIP requested, but no Ready HIP backend with gcnArchName is available"
     );
 
+    // Ready HIP with malformed compute_class ("gfx9/../x") and env unset -> exit 4 InvalidInput
+    // (kills `AmdArch::from_gcn_arch(gcn_arch)? -> .unwrap_or(...)` at amd_dispatch.rs:59).
+    let mut ready_bad_cc = both_ready.clone();
+    ready_bad_cc.entries[0].compute_class = Some("gfx9/../x".into());
+    let ready_bad_err = check_rocm_backend(None, Ok(&ready_bad_cc))
+        .expect_err("Ready HIP with malformed compute_class must fail with exit 4");
+    assert_eq!(ready_bad_err.exit_code_value(), 4);
+    assert_eq!(
+        ready_bad_err.to_string(),
+        "Invalid input: invalid AMD gcnArchName \"gfx9/../x\""
+    );
+    let direct_bad_err = select_amd_dispatch_from_registry("gfx9/../x", &both_ready, true)
+        .expect_err("select_amd_dispatch_from_registry must reject malformed gcn_arch with exit 4");
+    assert_eq!(direct_bad_err.exit_code_value(), 4);
+    assert_eq!(
+        direct_bad_err.to_string(),
+        "Invalid input: invalid AMD gcnArchName \"gfx9/../x\""
+    );
+
     // Two Ready HIP entries (gfx1102 first, gfx942 second): derive picks first (kills .find -> .last).
     let mut two_hip = both_ready.clone();
     let mut second_hip = two_hip.entries[0].clone();
