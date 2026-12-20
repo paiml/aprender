@@ -46,6 +46,7 @@ on:
           - metal
           - hybrid
           - serve-hub-canary
+          - verb-canary
       ref:
         description: "b2-gpu: Commit under test (tag or 40-hex sha)"
         required: false
@@ -1346,6 +1347,36 @@ jobs:
           printf '%s\n' "$out"
           passed=$(printf '%s\n' "$out" | awk '/test result: ok\./ { s += $4 } END { print s + 0 }')
           [ "$passed" -ge 16 ] || { echo "::error::vacuous hybrid run: $passed passed (expected >= 16)"; exit 1; }
+
+  verb-canary:
+    name: Nightly Verb Canary (CAN-02)
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')
+    runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]
+    timeout-minutes: 45
+    concurrency:
+      group: perf-gpu-ada
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Run verb canary self-test and live gpu-ada sweep
+        env:
+          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}
+          CANARY_PROBE_35B: ${{ vars.APR_PROBE_35B_GGUF }}
+        run: |
+          set -euo pipefail
+          bash scripts/nightly_verb_canary.sh --self-test
+          APR_BIN="${APR_BIN:-$(command -v apr || echo target/release/apr)}"
+          [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr && APR_BIN="target/release/apr"; }
+          [ -n "$CANARY_MODEL_PATH" ] && [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::CANARY_MODEL_PATH missing: '$CANARY_MODEL_PATH'"; exit 1; }
+          [ -n "$CANARY_PROBE_35B" ] && [ -f "$CANARY_PROBE_35B" ] || { echo "::error::CANARY_PROBE_35B missing: '$CANARY_PROBE_35B'"; exit 1; }
+          APR_BIN="$APR_BIN" flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock bash scripts/nightly_verb_canary.sh --host gpu-ada --model "$CANARY_MODEL_PATH" --probe-35b "$CANARY_PROBE_35B" --out "${RUNNER_TEMP:-/var/tmp}/canary-out"
+
   serve-hub-canary:
     name: serve-hub-canary (F-UMD-06 resident serve + offline Hub)
     if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'serve-hub-canary')
