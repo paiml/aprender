@@ -18,6 +18,7 @@ pub mod coverage;
 pub mod diff;
 pub mod discharge;
 pub mod doc_integrity;
+pub mod dockerfile_verifier;
 pub mod entity_style;
 pub mod entity_taxonomy;
 pub mod error;
