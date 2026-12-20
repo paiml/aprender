@@ -439,8 +439,11 @@ fn test_avx2_exp_matches_scalar_full_range_and_tails() {
         return;
     }
     for &len in &[0usize, 1, 7, 8, 9, 15, 16, 17, 64] {
-        let a: Vec<f32> =
-            (0..len).map(|i| -87.0 + (i as f32) * (175.0 / (len.max(1) as f32))).collect();
+        let a: Vec<f32> = (0..len)
+            .map(|i| {
+                (-87.0 + (i as f32) * (175.0 / (len.saturating_sub(1).max(1) as f32))).min(88.0)
+            })
+            .collect();
         let mut avx2_out = vec![f32::NAN; len];
         let mut scalar_out = vec![0.0f32; len];
         crate::backends::avx2::reset_exp_fast_vecs();
@@ -452,7 +455,7 @@ fn test_avx2_exp_matches_scalar_full_range_and_tails() {
         assert_eq!(crate::backends::avx2::exp_fast_vecs(), len / 8);
         for i in 0..len {
             let (g, e) = (avx2_out[i], scalar_out[i]);
-            let rel = (g - e).abs() / e.abs().max(1e-37);
+            let rel = (g - e).abs() / e.abs().max(1e-38);
             assert!(rel <= 3e-7, "len={len} i={i} x={}: avx2={g} scalar={e} rel={rel:.2e}", a[i]);
         }
     }
@@ -518,7 +521,7 @@ fn test_avx2_exp_special_values_and_mixed_vector_fallback() {
 
     // Isolated all-finite 8-lane vectors just outside [-87.0, 88.0] kill hi 88.0->88.5
     // (exp_f32x8(88.45) overflows to +Inf) and lo -87.0->-88.0 (exp_f32x8(-87.9) underflows to 0.0).
-    for &edge in &[88.45f32, -87.9f32] {
+    for &edge in &[88.01f32, 88.40, 88.45, -87.01, -87.75, -87.9] {
         let v = [edge, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let mut o = [0.0f32; 8];
         crate::backends::avx2::reset_exp_fast_vecs();
