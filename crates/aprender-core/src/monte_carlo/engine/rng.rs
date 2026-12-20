@@ -311,12 +311,30 @@ mod tests {
     }
 
     #[test]
+    fn test_standard_normal_clone_preserves_spare() {
+        let mut rng = MonteCarloRng::new(77);
+        let z0 = rng.standard_normal();
+        let mut cloned = rng.clone();
+        let z1_orig = rng.standard_normal();
+        let z1_clone = cloned.standard_normal();
+        assert_ne!(z0.to_bits(), z1_orig.to_bits());
+        assert_eq!(z1_orig.to_bits(), z1_clone.to_bits());
+        assert_eq!(
+            rng.standard_normal().to_bits(),
+            cloned.standard_normal().to_bits()
+        );
+    }
+
+    #[test]
     fn test_box_muller_pair_clamps_small_u1() {
         let (z0_zero, z1_zero) = box_muller_pair(0.0, 0.0);
         let want_zero = (-2.0_f64 * 1e-15_f64.ln()).sqrt();
         assert!(z0_zero.is_finite());
         assert_eq!(z0_zero.to_bits(), want_zero.to_bits());
         assert_eq!(z1_zero.to_bits(), 0.0_f64.to_bits());
+
+        let (z0_sub, _) = box_muller_pair(1e-300, 0.0);
+        assert_eq!(z0_sub.to_bits(), want_zero.to_bits());
 
         let (z0_tiny, _) = box_muller_pair(1e-13, 0.0);
         let want_tiny = (-2.0_f64 * 1e-13_f64.ln()).sqrt();
