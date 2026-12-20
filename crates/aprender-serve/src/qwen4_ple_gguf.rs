@@ -155,22 +155,32 @@ impl PleGgufState {
         let gv = gate_val(&key, &qry, &val, c, h);
         let mut ext = self.conv.clone();
         ext.extend(grouped_rms(&gv, w.norms[2], h, w.eps));
-        let (skip, mut out) = (self.conv.len(), vec![0.0; hid.len()]);
-        for t in 0..ids.len() {
-            let base = skip / ch + t;
-            for ci in 0..ch {
-                let mut acc = 0.0f32;
-                for j in 0..k {
-                    acc += w.conv_w[ci * k + j] * ext[(base - (k - 1 - j) * dil) * ch + ci];
-                }
-                out[t * ch + ci] = hid[t * ch + ci] + gv[t * ch + ci] + silu(acc);
-            }
-        }
+        let skip = self.conv.len();
+        #[rustfmt::skip]
+        let inp = crate::qwen4_ple_cuda_plan::PleConv1dHostInputs { ext: &ext, conv_w: w.conv_w, hid, gv: &gv };
+        #[cfg(feature = "cuda")]
+        #[rustfmt::skip]
+        let out = match crate::cuda::qwen4_ple_cuda::try_dilated_conv1d_cuda(&inp, ch, k, dil, ids.len())? { Some(v) => v, None => dilated_conv1d_cpu(&inp, ch, k, dil, ids.len()) };
+        #[cfg(not(feature = "cuda"))]
+        let out = dilated_conv1d_cpu(&inp, ch, k, dil, ids.len());
         ensure_finite("ple_out", &out)?;
         self.ngram = ng;
         self.conv.copy_from_slice(&ext[ext.len() - skip..]);
         Ok(out)
     }
+}
+
+#[rustfmt::skip]
+pub(crate) fn dilated_conv1d_cpu(inp: &crate::qwen4_ple_cuda_plan::PleConv1dHostInputs<'_>, ch: usize, k: usize, dil: usize, seq: usize) -> Vec<f32> {
+    let (hist, mut out) = ((k - 1) * dil, vec![0.0; seq * ch]);
+    for t in 0..seq {
+        let base = hist + t;
+        for ci in 0..ch {
+            let acc: f32 = (0..k).map(|j| inp.conv_w[ci * k + j] * inp.ext[(base - (k - 1 - j) * dil) * ch + ci]).sum();
+            out[t * ch + ci] = inp.hid[t * ch + ci] + inp.gv[t * ch + ci] + silu(acc);
+        }
+    }
+    out
 }
 
 /// Lazily gathers and dequantizes one row from a split-GGUF PLE table (never loads full table).
