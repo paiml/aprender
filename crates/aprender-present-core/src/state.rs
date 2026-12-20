@@ -40,6 +40,7 @@
 //! assert_eq!(state.count, 1);
 //! ```
 
+use crate::subscription::Subscription;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -55,6 +56,11 @@ pub trait State: Clone + Serialize + for<'de> Deserialize<'de> + Send + Sync {
     ///
     /// Returns a command for side effects (async operations, navigation, etc.)
     fn update(&mut self, msg: Self::Message) -> Command<Self::Message>;
+
+    /// Declarative subscriptions active for the current state.
+    fn subscriptions(&self) -> Subscription<Self::Message> {
+        Subscription::None
+    }
 }
 
 /// Commands for side effects.
@@ -279,6 +285,20 @@ impl<S: State> Store<S> {
         self.notify_subscribers();
 
         cmd
+    }
+
+    /// Step active `State::subscriptions` over `(prev_ms, now_ms]` and dispatch all messages.
+    pub fn step_subscriptions(
+        &mut self,
+        prev_ms: u64,
+        now_ms: u64,
+        frame_ms: Option<f64>,
+    ) -> Result<Vec<Command<S::Message>>, &'static str> {
+        let msgs = self
+            .state
+            .subscriptions()
+            .collect_messages(prev_ms, now_ms, frame_ms)?;
+        Ok(msgs.into_iter().map(|m| self.dispatch(m)).collect())
     }
 
     /// Subscribe to state changes.

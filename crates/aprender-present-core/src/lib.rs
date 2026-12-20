@@ -95,6 +95,7 @@ mod runtime;
 pub mod scene3d;
 pub mod shortcut;
 pub mod simd;
+pub mod subscription;
 pub mod wasm_perf_budget;
 
 // Re-export ComputeBlock primitives for convenient access
