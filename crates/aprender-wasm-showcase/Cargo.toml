@@ -1,12 +1,13 @@
 [package]
 name = "aprender-wasm-showcase"
-description = "6-capability WASM showcase and 3D kernel/contract exploration cockpit (zero wgpu, zero web_sys_unstable_apis)"
+description = "6-capability WASM showcase and 3D kernel/contract exploration cockpit"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
