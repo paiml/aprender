@@ -233,6 +233,8 @@ fn use_fused_residual_rmsnorm_decode_enforces_ampere_to_hopper_and_env_gates() {
 #[test]
 fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_nonfatally() {
     let mut seen: Vec<String> = Vec::new();
+    let mut logged: Vec<(String, &'static str)> = Vec::new();
+
     assert!(!maybe_preload_batched_fused_residual_rmsnorm(
         false,
         1536,
@@ -240,53 +242,55 @@ fn maybe_preload_batched_fused_residual_rmsnorm_gates_key_and_handles_errors_non
         |k| -> Result<(), &'static str> {
             seen.push(k.to_string());
             Ok(())
-        }
+        },
+        |k, e| logged.push((k.to_string(), e)),
     ));
     assert!(seen.is_empty());
+    assert!(logged.is_empty());
 
-    assert!(maybe_preload_batched_fused_residual_rmsnorm(
-        true,
-        1536,
-        1e-6,
-        |k| -> Result<(), &'static str> {
-            seen.push(k.to_string());
-            Ok(())
-        }
-    ));
-    // Pin zero-padded {:08x} formatting (kills {:08x} -> {:x} mutant).
-    assert!(maybe_preload_batched_fused_residual_rmsnorm(
-        true,
-        1536,
-        0.0_f32,
-        |k| -> Result<(), &'static str> {
-            seen.push(k.to_string());
-            Ok(())
-        }
-    ));
-    assert!(maybe_preload_batched_fused_residual_rmsnorm(
-        true,
-        1536,
-        f32::from_bits(0x0000_000f),
-        |k| -> Result<(), &'static str> {
-            seen.push(k.to_string());
-            Ok(())
-        }
-    ));
+    for (dim, eps) in [
+        (1536, 1e-6_f32),
+        (4096, 1e-6_f32),
+        (1536, 0.0_f32),
+        (1536, f32::from_bits(0x0000_000f)),
+    ] {
+        assert!(maybe_preload_batched_fused_residual_rmsnorm(
+            true,
+            dim,
+            eps,
+            |k| -> Result<(), &'static str> {
+                seen.push(k.to_string());
+                Ok(())
+            },
+            |k, e| logged.push((k.to_string(), e)),
+        ));
+    }
+    // Pin both hidden_dim variation (1536 vs 4096) and zero-padded {:08x} formatting.
     assert_eq!(
         seen,
         vec![
             "batched_fused_residual_rmsnorm_1536_b358637bd",
+            "batched_fused_residual_rmsnorm_4096_b358637bd",
             "batched_fused_residual_rmsnorm_1536_b00000000",
             "batched_fused_residual_rmsnorm_1536_b0000000f",
         ]
     );
+    assert!(logged.is_empty());
 
     assert!(!maybe_preload_batched_fused_residual_rmsnorm(
         true,
-        1536,
+        4096,
         1e-6,
-        |_| Err("ptx jit err")
+        |_| Err("ptx jit err"),
+        |k, e| logged.push((k.to_string(), e)),
     ));
+    assert_eq!(
+        logged,
+        vec![(
+            "batched_fused_residual_rmsnorm_4096_b358637bd".to_string(),
+            "ptx jit err"
+        )]
+    );
 }
 
 #[test]
@@ -351,8 +355,22 @@ fn preload_and_env_gate_call_sites_match_cache_key_verbatim() {
             "};",
             "self.ensure_kernel_module(fused_key, &kernel_type)",
             "},",
+            "|fused_key, err| {",
+            "tracing::warn!(",
+            "key = fused_key,",
+            "error = %err,",
+            "\"non-fatal BatchedFusedResidualRmsNorm preload failure\"",
+            ");",
+            "},",
             ");",
             "Ok(())",
         ]
     );
+
+    // Pin that layer_norm_gpu.rs consumer shares batched_fused_residual_rmsnorm_cache_key.
+    let ln_src = std::fs::read_to_string(manifest_dir.join("src/cuda/executor/layer_norm_gpu.rs"))
+        .expect("read layer_norm_gpu.rs");
+    assert!(ln_src.contains(
+        "crate::fused_residual_rmsnorm_plan::batched_fused_residual_rmsnorm_cache_key(\n            hidden_size,\n            epsilon,\n        )"
+    ));
 }

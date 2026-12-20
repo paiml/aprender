@@ -702,7 +702,10 @@ impl CudaExecutor {
         };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
         // PTX depends on hidden_size + epsilon (immediates) but NOT batch_size (grid dim only).
-        let cache_key = format!("batched_fused_residual_rmsnorm_{}_{}", hidden_size, Self::f32_bits_tag(epsilon));
+        let cache_key = crate::fused_residual_rmsnorm_plan::batched_fused_residual_rmsnorm_cache_key(
+            hidden_size,
+            epsilon,
+        );
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
 

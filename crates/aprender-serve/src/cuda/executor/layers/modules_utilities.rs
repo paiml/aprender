@@ -297,6 +297,13 @@ impl CudaExecutor {
                     };
                     self.ensure_kernel_module(fused_key, &kernel_type)
                 },
+                |fused_key, err| {
+                    tracing::warn!(
+                        key = fused_key,
+                        error = %err,
+                        "non-fatal BatchedFusedResidualRmsNorm preload failure"
+                    );
+                },
             );
 
         Ok(())

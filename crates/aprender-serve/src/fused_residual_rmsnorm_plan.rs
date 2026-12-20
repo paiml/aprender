@@ -129,25 +129,37 @@ pub fn should_fuse_res1_ffn_norm_from_env(
     )
 }
 
-/// Builds the module cache key matching `batched_fused_residual_rmsnorm_into`
-/// (`batched_fused_residual_rmsnorm_{hidden_dim}_b{eps_bits:08x}`) and invokes
-/// `preload` best-effort iff `eligible` is true. Returns `true` iff preload ran
-/// and succeeded; JIT/compile errors are non-fatal so startup/prefill is never
-/// aborted before the fused decode caller is wired.
+/// Canonical CUDA module cache key shared by `preload_batched_prefill_modules`
+/// and `CudaExecutor::batched_fused_residual_rmsnorm_into` (`layer_norm_gpu.rs`).
+#[must_use]
+pub fn batched_fused_residual_rmsnorm_cache_key(hidden_dim: u32, epsilon: f32) -> String {
+    format!(
+        "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
+        epsilon.to_bits()
+    )
+}
+
+/// Builds the canonical cache key and invokes `preload` best-effort iff
+/// `eligible` is true. Returns `true` iff preload ran and succeeded; on error,
+/// invokes `on_err(key, err)` and returns `false` without aborting startup.
 pub fn maybe_preload_batched_fused_residual_rmsnorm<E>(
     eligible: bool,
     hidden_dim: u32,
     epsilon: f32,
     preload: impl FnOnce(&str) -> Result<(), E>,
+    on_err: impl FnOnce(&str, E),
 ) -> bool {
     if !eligible {
         return false;
     }
-    let key = format!(
-        "batched_fused_residual_rmsnorm_{hidden_dim}_b{:08x}",
-        epsilon.to_bits()
-    );
-    preload(&key).is_ok()
+    let key = batched_fused_residual_rmsnorm_cache_key(hidden_dim, epsilon);
+    match preload(&key) {
+        Ok(()) => true,
+        Err(err) => {
+            on_err(&key, err);
+            false
+        },
+    }
 }
 
 #[cfg(test)]
