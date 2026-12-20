@@ -193,7 +193,7 @@ fusion_decisions:
     falsification: Splitting Gate Q4K GEMV and Up Q4K GEMV into two kernels (each reloading input) must increase wall time.
   qwen4_ple_dilated_conv1d:
     id: FUSION-011
-    status: ACTIVE
+    status: PLANNED
     description: Fused Qwen4 PLE dilated causal conv1d + SiLU + residual addition
     kernels:
       fused: Qwen4PleDilatedConv1dKernel (crates/aprender-gpu/src/kernels/fused/qwen4_ple_conv1d.rs:88)
@@ -201,12 +201,11 @@ fusion_decisions:
       - Dilated causal conv1d
       - SiLU activation
       - Residual addition (hid + gv + silu)
-    call_site: crates/aprender-serve/src/cuda/kernels_generate_gemm_cuda.rs:444
     saves_per_layer: 2
     falsification: Splitting dilated causal conv1d, SiLU, and residual add into 3 launches must increase PLE wall time.
   qwen4_ple_gate_val:
     id: FUSION-012
-    status: ACTIVE
+    status: PLANNED
     description: Fused Qwen4 PLE signed-sqrt sigmoid gate reduction and value scaling
     kernels:
       fused: Qwen4PleGateValKernel (crates/aprender-gpu/src/kernels/fused/qwen4_ple_conv1d.rs:11)
@@ -214,7 +213,6 @@ fusion_decisions:
       - Per-stream dot product reduction
       - Signed-sqrt sigmoid gate activation
       - Value stream broadcast multiply
-    call_site: crates/aprender-serve/src/cuda/kernels_generate_gemm_cuda.rs:441
     saves_per_layer: 2
     falsification: Splitting gate reduction, activation, and value multiply into 3 launches must increase PLE wall time.
 enforcement:
