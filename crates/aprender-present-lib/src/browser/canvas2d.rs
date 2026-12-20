@@ -171,11 +171,6 @@ impl Canvas2DRenderer {
             DrawCommand::Image { tensor, bounds, .. } => {
                 self.draw_image(*tensor, bounds);
             }
-            DrawCommand::ImageData { .. } => {
-                web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(
-                    "DrawCommand::ImageData unsupported in Canvas2DRenderer",
-                ));
-            }
         }
     }
 

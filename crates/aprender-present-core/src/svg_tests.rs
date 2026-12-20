@@ -365,11 +365,6 @@ fn unsupported_commands_and_style_fields_fail_closed_with_zero_silent_drops() {
             "DrawCommand::Image",
         ),
         (
-            DrawCommand::image_data(Rect::new(0.0, 0.0, 1.0, 1.0), 1, 1, vec![0, 0, 0, 255])
-                .expect("1x1"),
-            "DrawCommand::ImageData",
-        ),
-        (
             DrawCommand::Group {
                 children: Vec::new(),
                 transform: Transform2D::identity(),

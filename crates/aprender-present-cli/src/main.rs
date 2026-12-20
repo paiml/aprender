@@ -1007,8 +1007,7 @@ fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::s
     SvgCanvas::render_with_digest(c.commands(), 100.0, 24.0)
 }
 fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
-    use presentar_core::{draw::DrawCommand, Rect};
-    use std::fmt::Write as _;
+    use presentar_core::draw::ImageData;
     if !(s.overall.is_finite() && (0.0..=100.0).contains(&s.overall)) {
         return Err("score overall out of range");
     }
@@ -1023,20 +1022,7 @@ fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
             });
         }
     }
-    let DrawCommand::ImageData {
-        width,
-        height,
-        rgba,
-        ..
-    } = DrawCommand::image_data(Rect::new(0.0, 0.0, 100.0, 24.0), 100, 24, rgba)?
-    else {
-        return Err("unreachable");
-    };
-    let mut out = format!("P3\n{width} {height}\n255\n");
-    for px in rgba.chunks_exact(4) {
-        _ = writeln!(out, "{} {} {}", px[0], px[1], px[2]);
-    }
-    Ok(out)
+    Ok(ImageData::new(100, 24, rgba)?.to_ppm())
 }
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {

@@ -240,6 +240,46 @@ impl Transform2D {
     }
 }
 
+/// Validated inline RGBA8 pixel buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl ImageData {
+    /// Construct a validated RGBA8 `ImageData` buffer (`width > 0`, `height > 0`, `rgba.len() == width * height * 4`).
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, &'static str> {
+        if width == 0 || height == 0 {
+            return Err("image dimensions must be > 0");
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("image buffer size overflow")?;
+        if rgba.len() != expected {
+            return Err("rgba length mismatch");
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// Encode the RGB channels as a deterministic ASCII Netpbm `P3` image.
+    #[must_use]
+    pub fn to_ppm(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("P3\n{} {}\n255\n", self.width, self.height);
+        for px in self.rgba.chunks_exact(4) {
+            _ = writeln!(out, "{} {} {}", px[0], px[1], px[2]);
+        }
+        out
+    }
+}
+
 /// Drawing primitive - all rendering reduces to these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DrawCommand {
@@ -317,18 +357,6 @@ pub enum DrawCommand {
         sampling: Sampling,
     },
 
-    /// Blit an inline RGBA8 pixel buffer into `bounds`
-    ImageData {
-        /// Destination bounds
-        bounds: Rect,
-        /// Image width in pixels (> 0)
-        width: u32,
-        /// Image height in pixels (> 0)
-        height: u32,
-        /// Row-major RGBA8 pixel bytes (`width * height * 4`)
-        rgba: Vec<u8>,
-    },
-
     /// Group of commands with transform
     Group {
         /// Child commands
@@ -355,56 +383,6 @@ pub enum DrawCommand {
 }
 
 impl DrawCommand {
-    /// Validate `ImageData` fields (also catches direct enum construction bypassing `image_data`).
-    /// Returns the destination `(x, y)` in `f64` for 1:1 `put_image_data` blitting.
-    pub fn validate_image_data(
-        bounds: Rect,
-        width: u32,
-        height: u32,
-        rgba: &[u8],
-    ) -> Result<(f64, f64), &'static str> {
-        let valid_bounds = [bounds.x, bounds.y, bounds.width, bounds.height]
-            .into_iter()
-            .all(f32::is_finite)
-            && bounds.width > 0.0
-            && bounds.height > 0.0;
-        if !valid_bounds {
-            return Err("invalid image bounds");
-        }
-        if width == 0 || height == 0 {
-            return Err("image dimensions must be > 0");
-        }
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or("image buffer size overflow")?;
-        if f64::from(bounds.width) != f64::from(width)
-            || f64::from(bounds.height) != f64::from(height)
-        {
-            return Err("image bounds must match pixel dimensions");
-        }
-        if rgba.len() != expected {
-            return Err("rgba length mismatch");
-        }
-        Ok((f64::from(bounds.x), f64::from(bounds.y)))
-    }
-
-    /// Create a validated inline RGBA8 `ImageData` command.
-    pub fn image_data(
-        bounds: Rect,
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    ) -> Result<Self, &'static str> {
-        Self::validate_image_data(bounds, width, height, &rgba)?;
-        Ok(Self::ImageData {
-            bounds,
-            width,
-            height,
-            rgba,
-        })
-    }
-
     /// Create a filled rectangle.
     #[must_use]
     pub const fn filled_rect(bounds: Rect, color: Color) -> Self {
