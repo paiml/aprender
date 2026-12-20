@@ -208,32 +208,23 @@ pub fn contract(attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
-/// The env var a producer build.rs sets to `binding.yaml` once it has read
-/// its binding registry and emitted a `CONTRACT_<C>_<E>` var for every row.
-const REGISTRY_SENTINEL: &str = "CONTRACT_BINDING_SOURCE";
+use must_contract_check::{REGISTRY_SENTINEL, REQUIRE_BINDING_ENV};
 
-/// `compile_error!` when the producer's registry ran (the sentinel reads
-/// `binding.yaml`) but has nothing for this site: no binding var, no pre
-/// count, no post count. That is a misspelt or unregistered contract, which
-/// used to expand to nothing, exactly like a crates.io build with no
-/// producer. With no sentinel (or `none`) this stays silent (#4368).
 fn registry_miss(
     env_key: &str,
     contract: &str,
     equation: &str,
 ) -> Option<proc_macro2::TokenStream> {
-    if std::env::var(REGISTRY_SENTINEL).ok().as_deref() != Some("binding.yaml") {
-        return None;
-    }
-    let known = ["", "_PRE_COUNT", "_POST_COUNT"]
-        .iter()
-        .any(|suffix| std::env::var(format!("{env_key}{suffix}")).is_ok());
-    (!known).then(|| {
-        compile_error(&format!(
-            "#[contract({contract}, equation = \"{equation}\")]: this crate's binding registry has no \
-             row for it ({env_key} is unset while {REGISTRY_SENTINEL}=binding.yaml) -- add the binding or fix the name (#4368)"
-        ))
-    })
+    let sentinel = std::env::var(REGISTRY_SENTINEL).ok();
+    let require = std::env::var(REQUIRE_BINDING_ENV).ok().as_deref() == Some("1");
+    must_contract_check::registry_miss_with(
+        env_key,
+        contract,
+        equation,
+        sentinel.as_deref(),
+        require,
+        |k| std::env::var(k).is_ok(),
+    )
 }
 
 /// Read CONTRACT_<key>_{PRE,POST}_0..N env vars and generate `debug_assert`! tokens.
@@ -318,6 +309,7 @@ impl Parse for KeyArgs {
 }
 
 mod assert_mode;
+mod must_contract_check;
 use assert_mode::{emit_assert_stmt, parse_assert_mode};
 
 fn expand_requires(
@@ -624,30 +616,9 @@ pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 #[proc_macro_attribute]
-pub fn must_contract(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let input_fn = parse_macro_input!(item as ItemFn);
-    let fn_name = &input_fn.sig.ident;
-    let fn_name_upper = fn_name.to_string().to_uppercase();
-
-    // Look for any CONTRACT_*_<FN_NAME> env var
-    let env_prefix = "CONTRACT_";
-    let has_binding =
-        std::env::vars().any(|(k, _)| k.starts_with(env_prefix) && k.ends_with(&fn_name_upper));
-
-    if has_binding {
-        // Function has a binding — pass through unchanged
-        quote! { #input_fn }.into()
-    } else {
-        // No binding found — emit warning via #[deprecated]
-        let warning_msg = format!(
-            "Function `{fn_name}` has no contract binding. Add #[contract(\"...\", equation = \"...\")] or add a binding.yaml entry."
-        );
-        quote! {
-            #[deprecated(note = #warning_msg)]
-            #input_fn
-        }
-        .into()
-    }
+pub fn must_contract(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
+    must_contract_check::expand_must_contract(attr.into(), item.into(), &vars).into()
 }
 
 /// Generate the env var key from contract name and equation name.
@@ -789,6 +760,28 @@ mod tests {
             );
         }
         std::env::remove_var(REGISTRY_SENTINEL);
+        // PV-ENT-05b: test real env-reading path for PV_REQUIRE_BINDING_SOURCE (exact "1" only).
+        for (req_val, want_err) in [
+            (Some("1"), true),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some("yes"), false),
+            (Some(""), false),
+            (Some(" 1"), false),
+            (None, false),
+        ] {
+            match req_val {
+                Some(v) => std::env::set_var(REQUIRE_BINDING_ENV, v),
+                None => std::env::remove_var(REQUIRE_BINDING_ENV),
+            }
+            let out = registry_miss("CONTRACT_TEST_REQ_ENV_SITE", "c", "e").map(|t| t.to_string());
+            assert_eq!(
+                out.as_deref().is_some_and(|t| t.contains("compile_error")),
+                want_err,
+                "PV_REQUIRE_BINDING_SOURCE={req_val:?}: {out:?}"
+            );
+        }
+        std::env::remove_var(REQUIRE_BINDING_ENV);
     }
 }
 
