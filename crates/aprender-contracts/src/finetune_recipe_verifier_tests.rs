@@ -186,11 +186,11 @@ fn exact_mib_overrun_overflow_schema_and_field_bounds_fail() {
             r.violations
         );
     }
-    // Tagged scalar inside the recipe artifact itself is rejected by validate_plain_yaml
+    // Custom YAML tags inside the recipe artifact itself are rejected by validate_plain_yaml
     for (label, bad_art) in [
         (
-            "tagged !!int",
-            valid_yaml().replace("lora_mib: 1024", "lora_mib: !!int 1024"),
+            "tagged !int",
+            valid_yaml().replace("lora_mib: 1024", "lora_mib: !int 1024"),
         ),
         (
             "tagged !x",
