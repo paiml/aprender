@@ -274,6 +274,7 @@ impl<'a> QMat<'a> {
             Dtype::Q5K => q::wasm_simd_q5k_matvec4::q5k_f32_matvec4_simd_into(b, x, d, out),
             Dtype::Q6K => q::wasm_simd_q6k_matvec4::q6k_f32_matvec4_simd_into(b, x, d, out),
             Dtype::Iq4Nl => q::wasm_simd_iq4nl_matvec4::iq4nl_f32_matvec4_into(b, x, d, out),
+            Dtype::Iq4Xs => q::wasm_simd_iq4xs_matvec4::iq4xs_f32_matvec4_into(b, x, d, out),
             _ => return None,
         };
         Some(r.map_err(|e| format!("{}: {e}", self.name)))
