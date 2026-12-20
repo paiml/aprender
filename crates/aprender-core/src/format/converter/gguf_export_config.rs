@@ -306,7 +306,7 @@ fn build_tokenizer_gguf_metadata(
     arch: &str,
     model_name: &str,
     vocab_size: usize,
-) -> Vec<(String, crate::format::gguf::GgufValue)> {
+) -> Result<Vec<(String, crate::format::gguf::GgufValue)>> {
     use crate::format::gguf::GgufValue;
     let mut metadata = Vec::new();
     let model_type = tokenizer.model_type.as_deref().unwrap_or("gpt2");
@@ -315,11 +315,11 @@ fn build_tokenizer_gguf_metadata(
         "tokenizer.ggml.model".to_string(),
         GgufValue::String(model_type.to_lowercase()),
     ));
-    // GH-277: Use pre-tokenizer type mapping, preferring round-trip preserved value
-    let pre_type = tokenizer
-        .pre_type
-        .as_deref()
-        .unwrap_or_else(|| resolve_pre_tokenizer_type(arch, model_name));
+    // GH-277 / CCG-1.2a2: Use pre-tokenizer type mapping, preferring round-trip preserved value
+    let pre_type = match tokenizer.pre_type.as_deref() {
+        Some(pre) => pre,
+        None => resolve_pre_tokenizer_type(arch, model_name)?,
+    };
     metadata.push((
         "tokenizer.ggml.pre".to_string(),
         GgufValue::String(pre_type.to_string()),
@@ -395,7 +395,7 @@ fn build_tokenizer_gguf_metadata(
             GgufValue::ArrayString(tokenizer.merges.clone()),
         ));
     }
-    metadata
+    Ok(metadata)
 }
 
 /// Determine if a tensor needs Conv1D-to-Linear transpose.
@@ -536,7 +536,7 @@ fn export_to_gguf(
         &cfg.model_name,
         cfg.vocab_size,
         input,
-    );
+    )?;
 
     eprintln!(
         "[GGUF-EXPORT-001] Writing {} metadata keys (arch={}, layers={}, heads={}/{}kv, hidden={})",
@@ -646,7 +646,7 @@ fn export_qwen35_to_gguf(
         &name,
         vocab,
         input,
-    );
+    )?;
 
     let gguf_tensors = q35::build_qwen35_tensors(tensors, hp.dims, hp.n_layer, use_q4k)?;
     eprintln!(
@@ -741,10 +741,10 @@ fn append_qwen35_tokenizer_metadata(
     name: &str,
     vocab: usize,
     input: &Path,
-) {
+) -> Result<()> {
     use super::qwen35_gguf as q35;
 
-    append_tokenizer_to_metadata(metadata, tokenizer, apr, "qwen35", name, vocab, input);
+    append_tokenizer_to_metadata(metadata, tokenizer, apr, "qwen35", name, vocab, input)?;
     let added = qwen35_added_tokens(input);
     q35::fill_added_token_holes(metadata, &added);
     q35::fix_qwen35_tokenizer_metadata(metadata);
@@ -757,6 +757,7 @@ fn append_qwen35_tokenizer_metadata(
             ));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -62,7 +62,7 @@ fn test_bug_211_extract_apr_tokenizer_for_gguf_with_vocab() {
     meta.custom
         .insert("tokenizer.eos_token_id".to_string(), serde_json::json!(2));
 
-    let entries = extract_apr_tokenizer_for_gguf(&meta, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&meta, 0).unwrap();
     // Should have at least: model, pre, tokens, merges, bos, eos
     assert!(
         entries.len() >= 6,
@@ -81,8 +81,10 @@ fn test_bug_211_extract_apr_tokenizer_for_gguf_with_vocab() {
 #[test]
 fn test_bug_211_extract_apr_tokenizer_for_gguf_empty() {
     use crate::format::v2::AprV2Metadata;
-    let meta = AprV2Metadata::default();
-    let entries = extract_apr_tokenizer_for_gguf(&meta, 0);
+    let mut meta = AprV2Metadata::default();
+    assert!(extract_apr_tokenizer_for_gguf(&meta, 0).is_err());
+    meta.architecture = Some("llama".to_string());
+    let entries = extract_apr_tokenizer_for_gguf(&meta, 0).unwrap();
     // Should still have model and pre even without vocab
     assert!(entries.len() >= 2);
 }
@@ -98,7 +100,7 @@ fn test_p0g_apr_fallback_pad_tokens_to_vocab_size() {
         serde_json::json!(["a", "b", "c"]),
     );
 
-    let entries = extract_apr_tokenizer_for_gguf(&meta, 8);
+    let entries = extract_apr_tokenizer_for_gguf(&meta, 8).unwrap();
 
     let tokens = entries
         .iter()
@@ -126,7 +128,7 @@ fn test_p0g_apr_fallback_no_pad_when_vocab_size_zero() {
         serde_json::json!(["a", "b"]),
     );
 
-    let entries = extract_apr_tokenizer_for_gguf(&meta, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&meta, 0).unwrap();
 
     let tokens = entries
         .iter()

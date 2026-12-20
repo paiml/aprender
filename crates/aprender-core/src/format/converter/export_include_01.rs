@@ -14,9 +14,9 @@ fn append_tokenizer_to_metadata(
     model_name: &str,
     vocab_size: usize,
     input: &Path,
-) {
+) -> Result<()> {
     if let Some(tok) = tokenizer {
-        metadata.extend(build_tokenizer_gguf_metadata(tok, arch, model_name, vocab_size));
+        metadata.extend(build_tokenizer_gguf_metadata(tok, arch, model_name, vocab_size)?);
         // #5254: this path wrote every tokenizer key but the chat template, so a
         // runtime that reads the GGUF alone (ollama) had nothing to chat with.
         let tpl = tok.chat_template.clone().filter(|t| !t.trim().is_empty());
@@ -26,7 +26,7 @@ fn append_tokenizer_to_metadata(
                 crate::format::gguf::GgufValue::String(tpl),
             ));
         }
-        return;
+        return Ok(());
     }
 
     eprintln!(
@@ -36,9 +36,9 @@ fn append_tokenizer_to_metadata(
 
     // GH-211: Fallback — extract tokenizer from APR metadata when no tokenizer.json
     let Some(apr_meta) = apr_metadata else {
-        return;
+        return Ok(());
     };
-    let apr_tok_entries = extract_apr_tokenizer_for_gguf(apr_meta, vocab_size);
+    let apr_tok_entries = extract_apr_tokenizer_for_gguf(apr_meta, vocab_size)?;
     if !apr_tok_entries.is_empty() {
         eprintln!(
             "[GH-211] Extracted {} tokenizer entries from APR metadata",
@@ -46,6 +46,7 @@ fn append_tokenizer_to_metadata(
         );
         metadata.extend(apr_tok_entries);
     }
+    Ok(())
 }
 
 /// Build a Q4K output.weight tensor from embedding data for tied-embedding models (BUG-4).

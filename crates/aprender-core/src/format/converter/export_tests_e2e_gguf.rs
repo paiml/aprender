@@ -193,7 +193,7 @@ fn test_push_i32_array_empty_array_no_op() {
 fn test_extract_apr_tokenizer_maps_bpe_to_gpt2() {
     use crate::format::v2::AprV2Metadata;
 
-    let mut apr = AprV2Metadata::new("test");
+    let mut apr = AprV2Metadata::new("llama");
     apr.custom
         .insert("tokenizer.model".to_string(), serde_json::json!("bpe"));
     apr.custom.insert(
@@ -201,7 +201,7 @@ fn test_extract_apr_tokenizer_maps_bpe_to_gpt2() {
         serde_json::json!(["a", "b"]),
     );
 
-    let entries = extract_apr_tokenizer_for_gguf(&apr, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&apr, 0).unwrap();
     let model_entry = entries.iter().find(|(k, _)| k == "tokenizer.ggml.model");
     assert!(model_entry.is_some());
     // "bpe" should be mapped to "gpt2"
@@ -214,10 +214,10 @@ fn test_extract_apr_tokenizer_maps_bpe_to_gpt2() {
 fn test_extract_apr_tokenizer_includes_chat_template() {
     use crate::format::v2::AprV2Metadata;
 
-    let mut apr = AprV2Metadata::new("test");
+    let mut apr = AprV2Metadata::new("llama");
     apr.chat_template = Some("{% for msg in messages %}...{% endfor %}".to_string());
 
-    let entries = extract_apr_tokenizer_for_gguf(&apr, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&apr, 0).unwrap();
     let tmpl = entries.iter().find(|(k, _)| k == "tokenizer.chat_template");
     assert!(tmpl.is_some(), "should include chat template from metadata");
 }
@@ -226,14 +226,14 @@ fn test_extract_apr_tokenizer_includes_chat_template() {
 fn test_extract_apr_tokenizer_chat_template_from_custom() {
     use crate::format::v2::AprV2Metadata;
 
-    let mut apr = AprV2Metadata::new("test");
+    let mut apr = AprV2Metadata::new("llama");
     // No chat_template field, but has it in custom
     apr.custom.insert(
         "tokenizer.chat_template".to_string(),
         serde_json::json!("template_str"),
     );
 
-    let entries = extract_apr_tokenizer_for_gguf(&apr, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&apr, 0).unwrap();
     let tmpl = entries.iter().find(|(k, _)| k == "tokenizer.chat_template");
     assert!(tmpl.is_some(), "should find chat template in custom fields");
 }
@@ -242,13 +242,13 @@ fn test_extract_apr_tokenizer_chat_template_from_custom() {
 fn test_extract_apr_tokenizer_add_bos_token() {
     use crate::format::v2::AprV2Metadata;
 
-    let mut apr = AprV2Metadata::new("test");
+    let mut apr = AprV2Metadata::new("llama");
     apr.custom.insert(
         "tokenizer.add_bos_token".to_string(),
         serde_json::json!(true),
     );
 
-    let entries = extract_apr_tokenizer_for_gguf(&apr, 0);
+    let entries = extract_apr_tokenizer_for_gguf(&apr, 0).unwrap();
     let bos = entries
         .iter()
         .find(|(k, _)| k == "tokenizer.ggml.add_bos_token");

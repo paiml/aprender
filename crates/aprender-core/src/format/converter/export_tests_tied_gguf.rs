@@ -193,7 +193,7 @@ fn test_build_tokenizer_gguf_metadata_with_full_tokenizer() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 0).unwrap();
 
     let keys: Vec<&str> = metadata.iter().map(|(k, _)| k.as_str()).collect();
     assert!(keys.contains(&"tokenizer.ggml.model"));
@@ -224,7 +224,7 @@ fn test_build_tokenizer_gguf_metadata_without_optional_fields() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "llama", "model", 0).unwrap();
 
     // Should have model and pre, but no bos/eos/tokens/merges
     let keys: Vec<&str> = metadata.iter().map(|(k, _)| k.as_str()).collect();
@@ -260,7 +260,7 @@ fn test_p0g_pad_tokens_to_vocab_size() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 8);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 8).unwrap();
 
     let tokens_val = metadata
         .iter()
@@ -301,7 +301,7 @@ fn test_p0g_no_pad_when_vocab_size_zero() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 0);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 0).unwrap();
 
     let tokens_val = metadata
         .iter()
@@ -339,7 +339,7 @@ fn test_p0g_no_pad_when_vocab_size_equals_tokens() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 3);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 3).unwrap();
 
     let tokens_val = metadata
         .iter()
@@ -376,7 +376,7 @@ fn test_p0g_no_pad_when_vocab_size_smaller() {
         scores: Vec::new(),
     };
 
-    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 2);
+    let metadata = build_tokenizer_gguf_metadata(&tok, "qwen2", "model", 2).unwrap();
 
     let tokens_val = metadata
         .iter()
@@ -506,7 +506,7 @@ fn test_append_tokenizer_prefers_json_over_apr_fallback() {
         serde_json::json!(["x", "y"]),
     );
 
-    append_tokenizer_to_metadata(&mut metadata, Some(&tok), Some(&apr), "qwen2", "model", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, Some(&tok), Some(&apr), "qwen2", "model", 0, &input).unwrap();
 
     // Should have tokenizer metadata from the GgufTokenizer, not APR
     let keys: Vec<&str> = metadata.iter().map(|(k, _)| k.as_str()).collect();
@@ -520,7 +520,7 @@ fn test_append_tokenizer_uses_apr_fallback_when_no_json() {
     let dir = tempfile::tempdir().expect("temp dir");
     let input = dir.path().join("dummy.safetensors");
 
-    let mut apr = crate::format::v2::AprV2Metadata::new("test");
+    let mut apr = crate::format::v2::AprV2Metadata::new("qwen2");
     apr.custom.insert(
         "tokenizer.vocabulary".to_string(),
         serde_json::json!(["x", "y"]),
@@ -528,7 +528,7 @@ fn test_append_tokenizer_uses_apr_fallback_when_no_json() {
     apr.custom
         .insert("tokenizer.model".to_string(), serde_json::json!("gpt2"));
 
-    append_tokenizer_to_metadata(&mut metadata, None, Some(&apr), "qwen2", "model", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, None, Some(&apr), "qwen2", "model", 0, &input).unwrap();
 
     let keys: Vec<&str> = metadata.iter().map(|(k, _)| k.as_str()).collect();
     assert!(
@@ -547,7 +547,7 @@ fn test_append_tokenizer_no_metadata_when_neither_source() {
     let dir = tempfile::tempdir().expect("temp dir");
     let input = dir.path().join("dummy.safetensors");
 
-    append_tokenizer_to_metadata(&mut metadata, None, None, "qwen2", "model", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, None, None, "qwen2", "model", 0, &input).unwrap();
 
     // Should have no tokenizer metadata entries
     let tok_keys: Vec<&str> = metadata
@@ -595,7 +595,7 @@ fn test_append_tokenizer_json_path_writes_chat_template() {
 
     // No source anywhere: no key, never an empty one.
     let mut metadata = Vec::new();
-    append_tokenizer_to_metadata(&mut metadata, Some(&tok), None, "qwen2", "m", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, Some(&tok), None, "qwen2", "m", 0, &input).unwrap();
     assert_eq!(template_of(&metadata), None);
 
     // tokenizer_config.json beside the input, as an HF checkout ships it.
@@ -605,14 +605,14 @@ fn test_append_tokenizer_json_path_writes_chat_template() {
     )
     .expect("write tokenizer_config.json");
     let mut metadata = Vec::new();
-    append_tokenizer_to_metadata(&mut metadata, Some(&tok), None, "qwen2", "m", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, Some(&tok), None, "qwen2", "m", 0, &input).unwrap();
     assert_eq!(template_of(&metadata).as_deref(), Some("{{ '<|im_start|>' }}"));
 
     // APR metadata wins over the sibling file.
     let mut apr = crate::format::v2::AprV2Metadata::new("test");
     apr.chat_template = Some("from-apr".into());
     let mut metadata = Vec::new();
-    append_tokenizer_to_metadata(&mut metadata, Some(&tok), Some(&apr), "qwen2", "m", 0, &input);
+    append_tokenizer_to_metadata(&mut metadata, Some(&tok), Some(&apr), "qwen2", "m", 0, &input).unwrap();
     assert_eq!(template_of(&metadata).as_deref(), Some("from-apr"));
 }
 
@@ -648,7 +648,7 @@ fn test_qwen35_tokenizer_metadata_writes_chat_template_exactly_once() {
     let input = dir.path().join("model.safetensors");
     std::fs::write(dir.path().join("chat_template.jinja"), "from-jinja")
         .expect("write chat_template.jinja");
-    let mut apr = crate::format::v2::AprV2Metadata::new("test");
+    let mut apr = crate::format::v2::AprV2Metadata::new("qwen35");
     apr.chat_template = Some("from-apr".into());
 
     let cases = [
@@ -660,7 +660,8 @@ fn test_qwen35_tokenizer_metadata_writes_chat_template_exactly_once() {
     ];
     for (case, tokenizer, apr) in cases {
         let mut metadata = Vec::new();
-        append_qwen35_tokenizer_metadata(&mut metadata, tokenizer.as_ref(), apr, "m", 0, &input);
+        append_qwen35_tokenizer_metadata(&mut metadata, tokenizer.as_ref(), apr, "m", 0, &input)
+            .unwrap();
         assert_eq!(count(&metadata), 1, "{case}: tokenizer.chat_template count");
     }
 }
