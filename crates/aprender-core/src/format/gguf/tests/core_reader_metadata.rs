@@ -1,4 +1,3 @@
-
 #[test]
 fn test_reader_rope_theta_float32() {
     let mut metadata = std::collections::BTreeMap::new();
@@ -6,7 +5,7 @@ fn test_reader_rope_theta_float32() {
         "llama.rope.freq_base".to_string(),
         GgufValue::Float32(10000.0),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.rope_theta(), Some(10000.0));
 }
 
@@ -14,7 +13,7 @@ fn test_reader_rope_theta_float32() {
 fn test_reader_rope_theta_uint32() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.rope.freq_base".to_string(), GgufValue::Uint32(10000));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.rope_theta(), Some(10000.0));
 }
 
@@ -31,7 +30,7 @@ fn test_reader_rms_norm_eps_float32() {
         "llama.attention.layer_norm_rms_epsilon".to_string(),
         GgufValue::Float32(1e-6),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert!((reader.rms_norm_eps().unwrap() - 1e-6).abs() < 1e-12);
 }
 

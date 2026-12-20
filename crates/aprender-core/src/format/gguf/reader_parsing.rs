@@ -306,14 +306,21 @@ impl GgufReader {
         }
     }
 
+    /// Validate a raw `general.architecture` identifier: must be non-empty ASCII graphic
+    /// (`0x21..=0x7E`), rejecting empty, whitespace/padding, control (`Cc`), and invisible
+    /// Unicode format (`Cf`/`Zs`: BOM, ZWSP, WJ, NBSP) strings without mutating the value.
+    #[must_use]
+    pub(crate) fn valid_architecture(raw: &str) -> Option<&str> {
+        (!raw.is_empty() && raw.bytes().all(|b| b.is_ascii_graphic())).then_some(raw)
+    }
+
     /// Get general architecture name (e.g., "llama", "qwen2")
     #[must_use]
     pub fn architecture(&self) -> Option<String> {
         if let Some(GgufValue::String(arch)) = self.metadata.get("general.architecture") {
-            Some(arch.clone())
-        } else {
-            None
+            return Self::valid_architecture(arch).map(str::to_string);
         }
+        None
     }
 
     /// Get model name from metadata
@@ -333,7 +340,7 @@ impl GgufReader {
     /// Get hidden dimension (embedding_length)
     #[must_use]
     pub fn hidden_size(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.embedding_length");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -345,7 +352,7 @@ impl GgufReader {
     /// Get number of transformer layers (block_count)
     #[must_use]
     pub fn num_layers(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.block_count");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -357,7 +364,7 @@ impl GgufReader {
     /// Get number of attention heads
     #[must_use]
     pub fn num_heads(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.attention.head_count");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -369,7 +376,7 @@ impl GgufReader {
     /// Get number of key-value heads (for GQA)
     #[must_use]
     pub fn num_kv_heads(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.attention.head_count_kv");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -381,14 +388,15 @@ impl GgufReader {
     /// Get vocabulary size
     #[must_use]
     pub fn vocab_size(&self) -> Option<usize> {
-        // Try architecture-specific key first
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
-        let key = format!("{arch}.vocab_size");
-        if let Some(GgufValue::Uint32(v)) = self.metadata.get(&key) {
-            return Some(*v as usize);
-        }
-        if let Some(GgufValue::Uint64(v)) = self.metadata.get(&key) {
-            return Some(*v as usize);
+        // Try architecture-specific key first (never fabricate a default arch)
+        if let Some(arch) = self.architecture() {
+            let key = format!("{arch}.vocab_size");
+            if let Some(GgufValue::Uint32(v)) = self.metadata.get(&key) {
+                return Some(*v as usize);
+            }
+            if let Some(GgufValue::Uint64(v)) = self.metadata.get(&key) {
+                return Some(*v as usize);
+            }
         }
         // Fall back to vocabulary length
         self.vocabulary().map(|v| v.len())
@@ -397,7 +405,7 @@ impl GgufReader {
     /// Get FFN intermediate dimension
     #[must_use]
     pub fn intermediate_size(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.feed_forward_length");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -409,7 +417,7 @@ impl GgufReader {
     /// Get maximum context length
     #[must_use]
     pub fn context_length(&self) -> Option<usize> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.context_length");
         match self.metadata.get(&key) {
             Some(GgufValue::Uint32(v)) => Some(*v as usize),
@@ -421,7 +429,7 @@ impl GgufReader {
     /// Get RoPE theta (frequency base)
     #[must_use]
     pub fn rope_theta(&self) -> Option<f32> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         let key = format!("{arch}.rope.freq_base");
         match self.metadata.get(&key) {
             Some(GgufValue::Float32(v)) => Some(*v),
@@ -433,7 +441,7 @@ impl GgufReader {
     /// Get RMS norm epsilon (or standard LayerNorm epsilon for GPT-2)
     #[must_use]
     pub fn rms_norm_eps(&self) -> Option<f32> {
-        let arch = self.architecture().unwrap_or_else(|| "llama".to_string());
+        let arch = self.architecture()?;
         // GH-277: Try RMSNorm key first, then standard LayerNorm key (for GPT-2)
         let rms_key = format!("{arch}.attention.layer_norm_rms_epsilon");
         let ln_key = format!("{arch}.attention.layer_norm_epsilon");

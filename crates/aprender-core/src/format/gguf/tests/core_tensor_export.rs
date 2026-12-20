@@ -1,4 +1,3 @@
-
 #[test]
 fn test_gguf_tensor_byte_size_q8_0() {
     let tensor = GgufTensor {
@@ -245,6 +244,16 @@ fn test_reader_hidden_size_none() {
     assert!(reader.hidden_size().is_none());
 }
 
+fn make_llama_test_reader(
+    mut metadata: std::collections::BTreeMap<String, GgufValue>,
+) -> GgufReader {
+    metadata.insert(
+        "general.architecture".to_string(),
+        GgufValue::String("llama".into()),
+    );
+    make_test_reader(metadata)
+}
+
 #[test]
 fn test_reader_hidden_size_uint32() {
     let mut metadata = std::collections::BTreeMap::new();
@@ -252,7 +261,7 @@ fn test_reader_hidden_size_uint32() {
         "llama.embedding_length".to_string(),
         GgufValue::Uint32(4096),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.hidden_size(), Some(4096));
 }
 
@@ -263,7 +272,7 @@ fn test_reader_hidden_size_uint64() {
         "llama.embedding_length".to_string(),
         GgufValue::Uint64(4096),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.hidden_size(), Some(4096));
 }
 
@@ -277,7 +286,7 @@ fn test_reader_num_layers_none() {
 fn test_reader_num_layers_uint32() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.block_count".to_string(), GgufValue::Uint32(32));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_layers(), Some(32));
 }
 
@@ -285,7 +294,7 @@ fn test_reader_num_layers_uint32() {
 fn test_reader_num_layers_uint64() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.block_count".to_string(), GgufValue::Uint64(32));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_layers(), Some(32));
 }
 
@@ -302,7 +311,7 @@ fn test_reader_num_heads_uint32() {
         "llama.attention.head_count".to_string(),
         GgufValue::Uint32(32),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_heads(), Some(32));
 }
 
@@ -313,7 +322,7 @@ fn test_reader_num_heads_uint64() {
         "llama.attention.head_count".to_string(),
         GgufValue::Uint64(32),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_heads(), Some(32));
 }
 
@@ -324,7 +333,7 @@ fn test_reader_num_kv_heads_none_fallback_to_num_heads() {
         "llama.attention.head_count".to_string(),
         GgufValue::Uint32(32),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     // Without head_count_kv, should fall back to num_heads
     assert_eq!(reader.num_kv_heads(), Some(32));
 }
@@ -336,7 +345,7 @@ fn test_reader_num_kv_heads_uint32() {
         "llama.attention.head_count_kv".to_string(),
         GgufValue::Uint32(8),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_kv_heads(), Some(8));
 }
 
@@ -347,7 +356,7 @@ fn test_reader_num_kv_heads_uint64() {
         "llama.attention.head_count_kv".to_string(),
         GgufValue::Uint64(8),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.num_kv_heads(), Some(8));
 }
 
@@ -361,7 +370,7 @@ fn test_reader_vocab_size_none() {
 fn test_reader_vocab_size_uint32() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.vocab_size".to_string(), GgufValue::Uint32(32000));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.vocab_size(), Some(32000));
 }
 
@@ -369,7 +378,7 @@ fn test_reader_vocab_size_uint32() {
 fn test_reader_vocab_size_uint64() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.vocab_size".to_string(), GgufValue::Uint64(32000));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.vocab_size(), Some(32000));
 }
 
@@ -397,7 +406,7 @@ fn test_reader_intermediate_size_uint32() {
         "llama.feed_forward_length".to_string(),
         GgufValue::Uint32(11008),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.intermediate_size(), Some(11008));
 }
 
@@ -408,7 +417,7 @@ fn test_reader_intermediate_size_uint64() {
         "llama.feed_forward_length".to_string(),
         GgufValue::Uint64(11008),
     );
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.intermediate_size(), Some(11008));
 }
 
@@ -422,7 +431,7 @@ fn test_reader_context_length_none() {
 fn test_reader_context_length_uint32() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.context_length".to_string(), GgufValue::Uint32(4096));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.context_length(), Some(4096));
 }
 
@@ -430,7 +439,7 @@ fn test_reader_context_length_uint32() {
 fn test_reader_context_length_uint64() {
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert("llama.context_length".to_string(), GgufValue::Uint64(4096));
-    let reader = make_test_reader(metadata);
+    let reader = make_llama_test_reader(metadata);
     assert_eq!(reader.context_length(), Some(4096));
 }
 
