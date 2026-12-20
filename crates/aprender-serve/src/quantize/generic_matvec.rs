@@ -45,12 +45,14 @@ fn pad_activations_generic(activations: &[f32], padded_len: usize) -> Cow<'_, [f
 /// optimized SIMD implementation (or scalar fallback).
 pub type FusedDotFn = fn(&[u8], &[f32]) -> Result<f32>;
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum WasmMatvec4Kernel {
     Q5K,
     Q6K,
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) fn select_wasm_kernel(
     sb: usize,
     el: usize,
