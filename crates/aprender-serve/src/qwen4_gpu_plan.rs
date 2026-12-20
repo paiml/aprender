@@ -32,6 +32,8 @@ pub(crate) fn moe_kernel_names(dt: Qwen4WeightDtype) -> Result<(&'static str, &'
 #[rustfmt::skip]
 pub(crate) fn moe_gate_up_args<T>(px: T, pg: T, pu: T, pids: T, pmid: T) -> [T; 5] { [px, pg, pu, pids, pmid] }
 #[rustfmt::skip]
+pub(crate) fn lm_head_bf16_args<T>(pw: T, px: T, po: T) -> [T; 3] { [pw, px, po] }
+#[rustfmt::skip]
 pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
 #[rustfmt::skip]
 pub(crate) fn select_gdn_layer<'a, B, S>(blocks: &'a [B], states: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
@@ -107,6 +109,10 @@ pub(crate) fn supports_lm_head_gpu_spec(qtype: u32, dims: &[u64], hidden: usize)
 #[rustfmt::skip]
 pub(crate) fn supports_lm_head_gpu_for_reader(reader: &crate::gguf::qwen4_split_reader::Qwen4SplitReader, hidden: usize) -> bool {
     reader.locate("output.weight").is_some_and(|loc| supports_lm_head_gpu_spec(loc.qtype, &loc.dims, hidden))
+}
+#[rustfmt::skip]
+pub(crate) fn plan_lm_head_init(w_is_bf16: bool, dims: &[u64], hidden: usize) -> Option<(u32, u32)> {
+    (w_is_bf16 && supports_lm_head_gpu_spec(30, dims, hidden)).then(|| (dims[0] as u32, dims[1] as u32))
 }
 #[rustfmt::skip]
 pub(crate) fn plan_lm_head_step(vocab: usize, hidden: usize, x_len: usize, w_is_bf16: bool, w_bytes: usize) -> Result<(u32, u32), String> {

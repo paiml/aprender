@@ -1,8 +1,9 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
-    gdn_f32_flags, plan_gdn_step, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step,
-    select_layer, select_qsa_layer, supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec,
-    supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim, Qwen4WeightDtype,
+    gdn_f32_flags, lm_head_bf16_args, plan_gdn_step, plan_lm_head_init, plan_lm_head_step,
+    plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer, select_qsa_layer,
+    supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec, supports_moe_gpu_for_reader,
+    supports_moe_gpu_qtypes, to_u32_dim, Qwen4WeightDtype,
 };
 
 #[test]
@@ -938,6 +939,13 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         &[1 << 20, (1 << 11) - 1],
         (1 << 11) - 1
     ));
+    assert_eq!(lm_head_bf16_args(10u64, 20, 30), [10, 20, 30]);
+    assert_eq!(
+        plan_lm_head_init(true, &[248_320, 2048], 2048),
+        Some((248_320, 2048))
+    );
+    assert_eq!(plan_lm_head_init(false, &[248_320, 2048], 2048), None);
+    assert_eq!(plan_lm_head_init(true, &[248_320, 1024], 2048), None);
 
     assert_eq!(
         plan_lm_head_step(16, 32, 32, true, 16 * 32 * 2).expect("exact valid"),
