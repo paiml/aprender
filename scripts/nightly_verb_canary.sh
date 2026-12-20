@@ -11,7 +11,7 @@ APR_BIN="${APR_BIN:-apr}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_S
 fail() { echo "FAIL [$HOST] $1" >&2; exit 1; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
 now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%d\n", $1*1000}' /proc/uptime; fi; }
-on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ "$CAN_CLEAR" -ne 1 ] || rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }; trap on_exit EXIT
+on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ "$CAN_CLEAR" -ne 1 ] || rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }; trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) exec cargo test -p apr-cli --test nightly_verb_canary_tests -- --nocapture ;;
@@ -30,8 +30,8 @@ esac
 case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"
 case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
-# POSIX cannot unlink inside an unwritable directory; refuse loudly with rc=3 before any receipt claim.
-[ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ] && { echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3; }
+# Unwritable OUT_DIR: temporarily chmod u+w if owner allows to clear stale PASS receipt, restore mode, then fail rc=3.
+if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"; if chmod u+w "$OUT_DIR" 2>/dev/null; then rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; [ -n "$_m" ] && chmod "$_m" "$OUT_DIR" 2>/dev/null || true; fi; CAN_CLEAR=0; echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3; fi
 rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256"; install -d "$OUT_DIR" "$SCRATCH_ROOT"
 SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"

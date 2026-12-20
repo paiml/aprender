@@ -272,6 +272,8 @@ assert_fail_rc 2 "inherited-scratch-safe" "ERROR: unknown arg: --bogus" env SCRA
 [ -f "$W/victim/keep.txt" ] || { echo "inherited SCRATCH_DIR was deleted!" >&2; exit 1; }
 install -d "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
 assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/ro-out"
+assert_gone "$W/ro-out" "unwritable OUT_DIR"
+[ ! -w "$W/ro-out" ] || { echo "ro-out permissions were not restored" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
 for hook_var in CANARY_DISK_FREE_PCT CANARY_SCOPE_MODE CANARY_HEAD_SHA; do
   o="" rc=0; o="$(env -u CANARY_ALLOW_TEST_HOOKS "${hook_var}=1" bash "$CANARY" --host jetson --out "$OUT" 2>&1)" || rc=$?
