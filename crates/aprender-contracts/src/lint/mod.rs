@@ -975,14 +975,18 @@ const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.
 
 #[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
-    let base = if dir.is_file() { dir.parent().unwrap_or(dir) } else { dir };
-    let (ws, mut paths) = (base.parent().unwrap_or(base), Vec::new());
+    let base_raw = if dir.is_file() { dir.parent().unwrap_or(dir) } else { dir };
+    let base = if base_raw.as_os_str().is_empty() { Path::new(".") } else { base_raw };
+    let ws_raw = base.parent().unwrap_or(base);
+    let ws = if ws_raw.as_os_str().is_empty() { Path::new(".") } else { ws_raw };
+    let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
+    let in_contracts_root = !dir.is_file() || base.file_name().and_then(|n| n.to_str()) == Some("contracts");
     for path in paths {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         let (has_art, style) = (crate::entity_style::has_artifact_binding(&raw), crate::entity_style::detect_entity_style(&raw));
         let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        if style == Some(crate::entity_style::EntityStyle::Kernel) && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel) && !has_art { continue; }
+        if in_contracts_root && style == Some(crate::entity_style::EntityStyle::Kernel) && LEGACY_KERNEL_PATHS.split(',').any(|p| p == rel) && !has_art { continue; }
         let mut errs = Vec::new();
         if let Some(st) = style { errs.extend(crate::entity_style::validate_entity_yaml(st, &raw).errors); errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors); }
         else if has_art { errs.extend(crate::entity_style::verify_artifact_binding(&raw, ws).errors); }

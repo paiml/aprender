@@ -403,3 +403,34 @@ fn pv_ent_02_single_file_mode_empty_artifact_key_and_non_string_seq_items_fail_c
         );
     }
 }
+
+#[test]
+fn pv_ent_02_single_file_subdir_fails_and_relative_workspace_root_succeeds() {
+    let ws = tempfile::tempdir().unwrap();
+    let scratch = ws.path().join("contracts/scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let sub_kernel = scratch.join("alibi-slopes-v1.yaml");
+    std::fs::write(
+        &sub_kernel,
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: kernel\nequations:\n  f:\n    formula: \"y = x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    let rep_sub = crate::lint::run_lint(&crate::lint::LintConfig::new(&sub_kernel, None, 0.0));
+    assert!(
+        rep_sub.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "single-file subdir alibi-slopes-v1.yaml must NOT bypass PV-ENT-002: {:?}",
+        rep_sub.findings
+    );
+
+    // Relative-path single-file mode: `Path::new("contracts/x.yaml")` must resolve ws="." (not "")
+    let rel_contract = std::path::Path::new("Cargo.toml");
+    let rep_rel = crate::lint::run_lint(&crate::lint::LintConfig::new(rel_contract, None, 0.0));
+    assert!(
+        !rep_rel
+            .findings
+            .iter()
+            .any(|f| f.message.contains("invalid workspace root")),
+        "relative path must never produce invalid workspace root: {:?}",
+        rep_rel.findings
+    );
+}
