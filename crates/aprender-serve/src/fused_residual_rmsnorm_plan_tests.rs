@@ -176,6 +176,11 @@ fn layer_norm_gpu_call_site_uses_typed_plan_and_records_graph_launch() {
 
 #[test]
 fn use_fused_residual_rmsnorm_decode_enforces_blackwell_and_diagnostic_gates() {
+    assert!(!use_fused_residual_rmsnorm_decode(Some(70), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(75), false, false));
+    assert!(!use_fused_residual_rmsnorm_decode(Some(79), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(80), false, false));
+    assert!(use_fused_residual_rmsnorm_decode(Some(86), false, false));
     assert!(use_fused_residual_rmsnorm_decode(Some(89), false, false));
     assert!(use_fused_residual_rmsnorm_decode(Some(90), false, false));
     assert!(use_fused_residual_rmsnorm_decode(Some(99), false, false));
@@ -421,4 +426,133 @@ fn run_residual_ffn_norm_phase_dispatches_branch_attributes_profiler_and_propaga
     let (res, events) = run_case(false, true, true);
     assert_eq!(res, Err("sep_err"));
     assert_eq!(events, vec!["start_named:Residual1", "separate_res1"]);
+}
+
+#[test]
+fn inplace_fused_residual_rmsnorm_matches_separate_residual_and_rmsnorm() {
+    let n = 1536usize;
+    let eps = 1e-6_f32;
+    let input: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.013).sin() * 1.7).collect();
+    let attn_out: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.029).cos() * 0.9).collect();
+    let gamma: Vec<f32> = (0..n).map(|i| 0.5 + ((i % 37) as f32) * 0.04).collect();
+
+    // Separate reference: residual_add -> input_staging, then rmsnorm(input_staging, gamma) -> normed.
+    let sep_res: Vec<f32> = input.iter().zip(&attn_out).map(|(a, b)| a + b).collect();
+    let sep_mean_sq = sep_res.iter().map(|v| v * v).sum::<f32>() / (n as f32);
+    let sep_inv = 1.0_f32 / (sep_mean_sq + eps).sqrt();
+    let sep_norm: Vec<f32> = sep_res
+        .iter()
+        .zip(&gamma)
+        .map(|(r, g)| r * sep_inv * g)
+        .collect();
+
+    // In-place fused two-pass model (normed_out aliases add_in):
+    // Pass 1 reads input + buf1, writes only disjoint res_out and accumulates sq_sum.
+    let mut fused_buf1 = attn_out;
+    let mut fused_res = vec![0.0_f32; n];
+    let mut sq_sum = 0.0_f32;
+    for i in 0..n {
+        let sum = input[i] + fused_buf1[i];
+        fused_res[i] = sum;
+        sq_sum += sum * sum;
+    }
+    // Barrier -> Pass 2 reads only fused_res + gamma, overwrites fused_buf1 in place.
+    let inv = 1.0_f32 / (sq_sum / (n as f32) + eps).sqrt();
+    for i in 0..n {
+        fused_buf1[i] = fused_res[i] * inv * gamma[i];
+    }
+
+    for i in 0..n {
+        assert!(
+            (fused_res[i] - sep_res[i]).abs() < 1e-6,
+            "res mismatch at {i}"
+        );
+        assert!(
+            (fused_buf1[i] - sep_norm[i]).abs() < 1e-6,
+            "norm mismatch at {i}"
+        );
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_inplace_batched_fused_residual_rmsnorm_matches_separate_ops() {
+    use crate::cuda::CudaExecutor;
+    use trueno_gpu::driver::GpuBuffer;
+
+    let Ok(mut exec) = CudaExecutor::new(0) else {
+        return;
+    };
+    let hidden_dim = 1536u32;
+    let n = hidden_dim as usize;
+    let eps = 1e-6_f32;
+    let input_h: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.013).sin() * 1.7).collect();
+    let attn_h: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.029).cos() * 0.9).collect();
+    let gamma_h: Vec<f32> = (0..n).map(|i| 0.5 + ((i % 37) as f32) * 0.04).collect();
+
+    let input = GpuBuffer::from_host(exec.context(), &input_h).expect("upload input");
+    let hidden_fused = GpuBuffer::from_host(exec.context(), &attn_h).expect("upload fused buf1");
+    let hidden_sep = GpuBuffer::from_host(exec.context(), &attn_h).expect("upload sep buf1");
+    let staging_fused = GpuBuffer::<f32>::new(exec.context(), n).expect("alloc staging_fused");
+    let staging_sep = GpuBuffer::<f32>::new(exec.context(), n).expect("alloc staging_sep");
+    let normed_sep = GpuBuffer::<f32>::new(exec.context(), n).expect("alloc normed_sep");
+    let gamma = GpuBuffer::from_host(exec.context(), &gamma_h).expect("upload gamma");
+
+    // Fused in-place call (matches phase_attention.rs: normed_out aliases hidden_fused).
+    exec.batched_fused_residual_rmsnorm_into(
+        &input,
+        &hidden_fused,
+        &staging_fused,
+        &hidden_fused,
+        gamma.as_ptr(),
+        n,
+        hidden_dim,
+        1,
+        eps,
+    )
+    .expect("batched_fused_residual_rmsnorm_into");
+
+    // Separate reference path (matches phase_attention.rs else + indexed_ffn.rs).
+    exec.residual_add_into(&input, &hidden_sep, &staging_sep, hidden_dim)
+        .expect("residual_add_into");
+    exec.rmsnorm_ptr_into(
+        &staging_sep,
+        gamma.as_ptr(),
+        n,
+        &normed_sep,
+        hidden_dim,
+        eps,
+    )
+    .expect("rmsnorm_ptr_into");
+    exec.synchronize().expect("sync");
+
+    let mut got_res = vec![0.0_f32; n];
+    let mut exp_res = vec![0.0_f32; n];
+    let mut got_norm = vec![0.0_f32; n];
+    let mut exp_norm = vec![0.0_f32; n];
+    staging_fused
+        .copy_to_host(&mut got_res)
+        .expect("download fused res");
+    staging_sep
+        .copy_to_host(&mut exp_res)
+        .expect("download sep res");
+    hidden_fused
+        .copy_to_host(&mut got_norm)
+        .expect("download fused norm");
+    normed_sep
+        .copy_to_host(&mut exp_norm)
+        .expect("download sep norm");
+
+    let max_res_err = got_res
+        .iter()
+        .zip(&exp_res)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    let max_norm_err = got_norm
+        .iter()
+        .zip(&exp_norm)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_res_err < 1e-5, "residual_out max_err={max_res_err}");
+    assert!(max_norm_err < 1e-5, "normed_out max_err={max_norm_err}");
 }

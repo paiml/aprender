@@ -85,11 +85,16 @@ pub fn maybe_record_launch<E>(
     Ok(())
 }
 
+/// Minimum CUDA compute capability (Ampere `sm_80`) eligible for fused
+/// `Residual1 + pre-FFN RmsNorm` workspace decode.
+pub(crate) const AMPERE_MIN_CC: u32 = 80;
+
 /// Returns `true` when single-token workspace decode may fuse `Residual1` +
 /// pre-FFN `RmsNorm` into `BatchedFusedResidualRmsNormKernel` (256-thread
-/// 8-warp kernel). Fails closed to the separate path when `CORRECTNESS_MODE`,
-/// `CPU_RMSNORM`, unknown compute capability (`None`), or Blackwell
-/// (`cc >= BLACKWELL_MIN_CC`, GH-559) is active.
+/// 8-warp kernel). Admits Ampere/Ada/Hopper (`80..100`) and fails closed to
+/// the separate path when `CORRECTNESS_MODE`, `CPU_RMSNORM`, unknown compute
+/// capability (`None`), pre-Ampere (`cc < 80`), or Blackwell (`cc >= 100`,
+/// GH-559) is active.
 #[must_use]
 pub const fn use_fused_residual_rmsnorm_decode(
     detected_cc: Option<u32>,
@@ -99,7 +104,10 @@ pub const fn use_fused_residual_rmsnorm_decode(
     if correctness_mode || cpu_rmsnorm {
         return false;
     }
-    matches!(detected_cc, Some(cc) if cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC)
+    matches!(
+        detected_cc,
+        Some(cc) if cc >= AMPERE_MIN_CC && cc < crate::ffn_brick_profile::BLACKWELL_MIN_CC
+    )
 }
 
 /// Dispatches Phase 5 (`Residual1` + optional fused pre-FFN `RmsNorm`) with
