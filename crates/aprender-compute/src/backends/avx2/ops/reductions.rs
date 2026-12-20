@@ -154,6 +154,12 @@ pub(crate) unsafe fn min(a: &[f32]) -> f32 {
     }
 }
 
+/// Returns `true` when `len` fits in signed 32-bit AVX2 lane indices without wrapping.
+#[inline]
+pub(crate) fn avx2_index_in_range(len: usize) -> bool {
+    len <= i32::MAX as usize
+}
+
 /// AVX2 argmax.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -161,6 +167,9 @@ pub(crate) unsafe fn min(a: &[f32]) -> f32 {
 pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
     unsafe {
         let len = a.len();
+        if !avx2_index_in_range(len) {
+            return crate::backends::scalar::ScalarBackend::argmax(a);
+        }
         let mut max_idx: usize = 0;
         let mut max_val = a[0];
         let mut i = 0;
@@ -212,6 +221,9 @@ pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
 pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
     unsafe {
         let len = a.len();
+        if !avx2_index_in_range(len) {
+            return crate::backends::scalar::ScalarBackend::argmin(a);
+        }
         let mut min_idx: usize = 0;
         let mut min_val = a[0];
         let mut i = 0;
@@ -259,4 +271,17 @@ pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn sum_kahan(a: &[f32]) -> f32 {
     unsafe { crate::backends::scalar::ScalarBackend::sum_kahan(a) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::avx2_index_in_range;
+
+    #[test]
+    fn avx2_index_guard_enforces_i32_max_boundary() {
+        assert!(avx2_index_in_range(0));
+        assert!(avx2_index_in_range(i32::MAX as usize));
+        assert!(!avx2_index_in_range((i32::MAX as usize).saturating_add(1)));
+        assert!(!avx2_index_in_range(usize::MAX));
+    }
 }
