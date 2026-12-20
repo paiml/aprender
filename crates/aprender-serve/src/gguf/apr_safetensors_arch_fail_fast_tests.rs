@@ -147,6 +147,7 @@ fn f_ccg_101c_from_safetensors_config_unknown_architecture_fails_closed() {
             Some(vec!["UnknownForCausalLM"]),
             "UnknownForCausalLM",
         ),
+        (None, Some(vec![" Qwen2ForCausalLM"]), " Qwen2ForCausalLM"),
         (Some("LLAMA"), None, "LLAMA"),
         (Some(" qwen2"), None, " qwen2"),
         (Some("\tqwen2"), None, "\tqwen2"),
@@ -184,6 +185,40 @@ fn f_ccg_101c_from_safetensors_config_known_architectures_resolve_contract_const
     assert!(q2.config().constraints.has_bias);
     assert_eq!(q2.config().eps.to_bits(), 1e-6_f32.to_bits());
     assert_eq!(q2.config().rope_theta.to_bits(), 1_000_000.0_f32.to_bits());
+
+    // HF Gemma3 config.json uses model_type="gemma3_text" with architectures=["Gemma3ForCausalLM"].
+    let gemma3 = ValidatedModelConfig::from_safetensors_config(&minimal_safetensors_config(
+        Some("gemma3_text"),
+        Some(vec!["Gemma3ForCausalLM"]),
+    ))
+    .expect("gemma3_text safetensors");
+    assert_eq!(gemma3.architecture(), "gemma3");
+    assert_eq!(gemma3.config().constraints.norm_type, NormType::RmsNorm);
+    assert_eq!(gemma3.config().eps.to_bits(), 1e-6_f32.to_bits());
+
+    // Empty model_type falls back to HF *ForCausalLM class name.
+    let llama_cls = ValidatedModelConfig::from_safetensors_config(&minimal_safetensors_config(
+        Some(""),
+        Some(vec!["LlamaForCausalLM"]),
+    ))
+    .expect("LlamaForCausalLM via empty model_type");
+    assert_eq!(llama_cls.architecture(), "llama");
+    assert!(!llama_cls.config().constraints.has_bias);
+    assert_eq!(llama_cls.config().eps.to_bits(), 1e-5_f32.to_bits());
+
+    // None model_type falls back to HF *ForCausalLM class name.
+    let q2_cls = ValidatedModelConfig::from_safetensors_config(&minimal_safetensors_config(
+        None,
+        Some(vec!["Qwen2ForCausalLM"]),
+    ))
+    .expect("Qwen2ForCausalLM via None model_type");
+    assert_eq!(q2_cls.architecture(), "qwen2");
+    assert!(q2_cls.config().constraints.has_bias);
+    assert_eq!(q2_cls.config().eps.to_bits(), 1e-6_f32.to_bits());
+    assert_eq!(
+        q2_cls.config().rope_theta.to_bits(),
+        1_000_000.0_f32.to_bits()
+    );
 
     // Fallback to architectures[0] when model_type is None and architectures[0] is registered.
     let q2_arch_only = ValidatedModelConfig::from_safetensors_config(&minimal_safetensors_config(

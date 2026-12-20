@@ -973,22 +973,24 @@ impl ValidatedModelConfig {
             })?;
         let intermediate_dim = config.intermediate_size.unwrap_or(hidden_dim * 4);
         let context_length = config.max_position_embeddings.unwrap_or(0);
-        // CCG-1.1b: prefer canonical model_type slug over HF class name, and fail fast on
-        // unknown architecture instead of silently falling back to LLaMA defaults.
-        let architecture = config
+        // CCG-1.1b: resolve canonical model_type (or HF *ForCausalLM class name when
+        // model_type is absent/empty) against contracts/arch-constraints-v1.yaml; fail
+        // closed on any unregistered architecture instead of silent LLaMA fallback.
+        let raw_arch = config
             .model_type
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| config.architecture());
-        let constraints = ArchConstraints::try_from_architecture(&architecture).ok_or_else(|| {
+        let architecture = resolve_safetensors_contract_arch(&raw_arch).ok_or_else(|| {
             RealizarError::UnsupportedOperation {
                 operation: "load_safetensors_architecture".to_string(),
                 reason: format!(
-                    "Unsupported SafeTensors architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
+                    "Unsupported SafeTensors architecture '{raw_arch}': not registered in contracts/arch-constraints-v1.yaml"
                 ),
             }
         })?;
+        let constraints = ArchConstraints::from_architecture(&architecture);
         let rope_theta = config
             .rope_theta
             .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
@@ -1539,6 +1541,20 @@ mod qwen3moe_rope_theta_tests {
 #[cfg(test)]
 #[path = "arch_constraints_qwen4_tests.rs"]
 mod arch_constraints_qwen4_tests;
+
+/// Resolve a SafeTensors `config.json` architecture string (`model_type` or
+/// `architectures[0]`) to a registered `contracts/arch-constraints-v1.yaml` slug.
+fn resolve_safetensors_contract_arch(raw: &str) -> Option<String> {
+    if super::arch_registry::is_known_gguf_architecture(raw) {
+        return Some(raw.to_string());
+    }
+    if raw == "gemma3_text" {
+        return Some("gemma3".to_string());
+    }
+    let prefix = raw.strip_suffix("ForCausalLM")?;
+    let slug = prefix.to_ascii_lowercase();
+    super::arch_registry::is_known_gguf_architecture(&slug).then_some(slug)
+}
 
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
