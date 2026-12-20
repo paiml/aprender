@@ -158,7 +158,7 @@ fn exact_mib_overrun_overflow_schema_and_field_bounds_fail() {
         (
             "duplicate key",
             format!("target_vram_mib: 24576\n{}", valid_yaml()),
-            "duplicate field `target_vram_mib`",
+            "duplicate entry with key \"target_vram_mib\"",
         ),
         (
             "missing seed",
