@@ -308,3 +308,53 @@ fn score_format_svg_emits_pure_svg_even_with_badge_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_format_ppm_emits_pure_ppm_even_with_badge_flag() {
+    let dir = scratch("score-ppm");
+    let manifest = dir.join("presentar.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"1.0\"\nname: \"Test\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
+    )
+    .expect("write manifest");
+    let badge = dir.join("badge.svg");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args(["score", manifest.to_str().expect("utf8"), "--format", "ppm"])
+        .output()
+        .expect("run score --format ppm");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ppm = String::from_utf8(out.stdout).expect("utf8");
+    let lines: Vec<&str> = ppm.lines().collect();
+    assert_eq!(lines[0], "P3");
+    assert_eq!(lines[1], "100 24");
+    assert_eq!(lines[2], "255");
+    assert_eq!(lines.len(), 3 + 100 * 24);
+    assert!(lines[3..].iter().any(|&l| l == "0 255 0"));
+    assert!(lines[3..].iter().any(|&l| l == "255 255 255"));
+
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "ppm",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format ppm --badge");
+    assert!(out_badge.status.success());
+    let ppm_badge = String::from_utf8(out_badge.stdout).expect("utf8");
+    assert!(!ppm_badge.contains("Badge written"));
+    assert_eq!(ppm_badge, ppm);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

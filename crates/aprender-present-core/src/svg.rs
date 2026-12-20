@@ -105,7 +105,9 @@ fn bad_ch(c: char) -> bool {
     (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}')
 }
 fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
-    use DrawCommand::{Arc, Circle, Clip, Fill, Group, Image, Opacity, Path, Rect, Text};
+    use DrawCommand::{
+        Arc, Circle, Clip, Fill, Group, Image, ImageData, Opacity, Path, Rect, Text,
+    };
     match cmd {
         Rect {
             bounds: b,
@@ -166,6 +168,7 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
         }
         Fill { .. } => Err(Uns("DrawCommand::Fill")),
         Image { .. } => Err(Uns("DrawCommand::Image")),
+        ImageData { .. } => Err(Uns("DrawCommand::ImageData")),
         Group { .. } => Err(Uns("DrawCommand::Group")),
         Clip { .. } => Err(Uns("DrawCommand::Clip")),
         Opacity { .. } => Err(Uns("DrawCommand::Opacity")),
