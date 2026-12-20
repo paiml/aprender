@@ -761,7 +761,14 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 // #7330: config + index only; never opens a shard.
                 crate::commands::inspect_families::run_no_weights(file.as_ref(), j)
             } else {
-                crate::pipe::with_stdin_support(file, |p| inspect::run(p, v, f, w, j, q))
+                crate::pipe::with_stdin_support(file, |p| {
+                    let (_ctx, _tok) = crate::invocation_context::open_local_invocation(
+                        p,
+                        crate::invocation_context::MemoryBudget("cpu", u64::MAX, false),
+                        false,
+                    )?;
+                    inspect::run(p, v, f, w, j, q)
+                })
             }
         }
 

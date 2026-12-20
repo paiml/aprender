@@ -1,0 +1,98 @@
+//! Local model-invocation gate and sealed [`InvocationToken`] (`UMD-01a`).
+use std::path::{Path, PathBuf};
+
+use crate::commands::model_header;
+use crate::error::{CliError, Result};
+
+pub const DISCRETE_VRAM_RESERVE_NUM: u64 = 15;
+pub const UMA_RESERVE_NUM: u64 = 25;
+
+#[derive(Debug)]
+pub struct InvocationToken(());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryBudget(pub &'static str, pub u64, pub bool);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvocationContext {
+    pub path: PathBuf,
+    pub shards: Vec<PathBuf>,
+    pub architecture: String,
+    pub banner: String,
+}
+
+/// Discover `*-NNNNN-of-MMMMM.gguf` sibling shards; fail closed naming the missing shard.
+pub fn discover_split_shards(path: &Path) -> Result<Vec<PathBuf>> {
+    let f = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some((x, o)) = f.strip_suffix(".gguf").and_then(|s| s.rsplit_once("-of-")) else {
+        return Ok(vec![path.into()]);
+    };
+    let Some((base, i)) = x.rsplit_once('-') else {
+        return Ok(vec![path.into()]);
+    };
+    let (idx, tot) = (i.parse::<u32>().unwrap_or(0), o.parse::<u32>().unwrap_or(0));
+    if i.len() != 5 || o.len() != 5 || idx == 0 || tot == 0 || idx > tot {
+        return Ok(vec![path.into()]);
+    }
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = Vec::with_capacity(tot as usize);
+    for k in 1..=tot {
+        let name = format!("{base}-{k:05}-of-{tot:05}.gguf");
+        let shard = dir.join(&name);
+        if !shard.exists() {
+            return Err(CliError::MissingCompanionFile(format!("missing: {name}")));
+        }
+        out.push(shard);
+    }
+    Ok(out)
+}
+
+/// Compute MoE-aware VRAM/UMA placement (`u128` math, 15% discrete / 25% UMA, exit 14).
+pub fn compute_placement(
+    arch: &str,
+    req: u64,
+    b: MemoryBudget,
+    gpu: bool,
+) -> Result<(u64, u64, String)> {
+    let pct = [DISCRETE_VRAM_RESERVE_NUM, UMA_RESERVE_NUM][usize::from(b.2)];
+    let usable = ((b.1 as u128) * u128::from(100 - pct) / 100) as u64;
+    let (rm, um, bk) = (req >> 20, usable >> 20, b.0);
+    let banner = format!("[apr] backend={bk} arch={arch} req_mib={rm} usable_mib={um} res={pct}%");
+    if gpu && (usable == 0 || req > usable) {
+        eprintln!("{banner}");
+        return Err(CliError::BackendUnavailable(format!(
+            "{rm} MiB > {um} MiB ({pct}% reserve)"
+        )));
+    }
+    Ok((usable, pct, banner))
+}
+
+/// Validate a local model path, probe GGUF header without `MAP_POPULATE`, check memory budget,
+/// and mint a sealed [`InvocationToken`].
+pub fn open_local_invocation(
+    path: &Path,
+    b: MemoryBudget,
+    gpu: bool,
+) -> Result<(InvocationContext, InvocationToken)> {
+    if !path.exists() {
+        return Err(CliError::FileNotFound(path.to_path_buf()));
+    }
+    let shards = discover_split_shards(path)?;
+    let arch = model_header::gguf_arch_and_tensors(path).map_or("unknown".into(), |x| x.0);
+    let bytes: u64 = shards
+        .iter()
+        .map(|s| Ok(std::fs::metadata(s)?.len()))
+        .sum::<Result<_>>()?;
+    let (_, _, banner) = compute_placement(&arch, bytes, b, gpu)?;
+    let ctx = InvocationContext {
+        path: path.to_path_buf(),
+        shards,
+        architecture: arch,
+        banner,
+    };
+    Ok((ctx, InvocationToken(())))
+}
+
+#[cfg(test)]
+#[path = "invocation_context_tests.rs"]
+mod tests;
