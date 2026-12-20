@@ -186,7 +186,7 @@ fn lint_wires_finetune_recipe_verifier_live() {
         ),
     )
     .expect("write contract");
-    let rep_ok = run_lint(&LintConfig::new(&root.join("ok-contract.yaml")));
+    let rep_ok = run_lint(&LintConfig::new(&root.join("ok-contract.yaml"), None, 0.0));
     assert!(
         !rep_ok.findings.iter().any(|f| f.rule_id == "PV-ENT-012"),
         "unexpected PV-ENT-012: {:?}",
@@ -204,7 +204,7 @@ fn lint_wires_finetune_recipe_verifier_live() {
         ),
     )
     .expect("write bad contract");
-    let rep_bad = run_lint(&LintConfig::new(&root.join("bad-contract.yaml")));
+    let rep_bad = run_lint(&LintConfig::new(&root.join("bad-contract.yaml"), None, 0.0));
     assert!(!rep_bad.passed);
     assert!(rep_bad
         .findings
@@ -217,7 +217,7 @@ fn lint_wires_finetune_recipe_verifier_live() {
         "metadata:\n  version: \"1.0.0\"\n  description: \"no-art\"\n  kind: finetune-recipe\n",
     )
     .expect("write no-art");
-    let rep_no = run_lint(&LintConfig::new(&root.join("no-art.yaml")));
+    let rep_no = run_lint(&LintConfig::new(&root.join("no-art.yaml"), None, 0.0));
     assert!(!rep_no.passed);
     assert!(rep_no
         .findings
@@ -235,7 +235,7 @@ fn lint_wires_finetune_recipe_verifier_live() {
         ),
     )
     .expect("write bin contract");
-    let rep_bin = run_lint(&LintConfig::new(&root.join("bin-contract.yaml")));
+    let rep_bin = run_lint(&LintConfig::new(&root.join("bin-contract.yaml"), None, 0.0));
     assert!(!rep_bin.passed);
     assert!(rep_bin
         .findings
@@ -250,7 +250,11 @@ fn lint_wires_finetune_recipe_verifier_live() {
         ),
     )
     .expect("write other");
-    let rep_other = run_lint(&LintConfig::new(&root.join("other-contract.yaml")));
+    let rep_other = run_lint(&LintConfig::new(
+        &root.join("other-contract.yaml"),
+        None,
+        0.0,
+    ));
     assert!(!rep_other.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
 
     // 6. Broken artifact binding (missing file) emits PV-ENT-002 and fails closed without duplicate PV-ENT-012
@@ -259,13 +263,13 @@ fn lint_wires_finetune_recipe_verifier_live() {
         "metadata:\n  version: \"1.0.0\"\n  description: \"missing\"\n  kind: finetune-recipe\nartifact: does-not-exist.yaml\n",
     )
     .expect("write missing-art");
-    let rep_miss = run_lint(&LintConfig::new(&root.join("missing-art.yaml")));
+    let rep_miss = run_lint(&LintConfig::new(&root.join("missing-art.yaml"), None, 0.0));
     assert!(!rep_miss.passed);
     assert!(rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
     assert!(!rep_miss.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
 
     // 7. Non-mapping / missing-metadata YAML returns false from is_finetune_recipe_contract without panic
     std::fs::write(root.join("list.yaml"), "- a\n- b\n").expect("write list");
-    let rep_list = run_lint(&LintConfig::new(&root.join("list.yaml")));
+    let rep_list = run_lint(&LintConfig::new(&root.join("list.yaml"), None, 0.0));
     assert!(!rep_list.findings.iter().any(|f| f.rule_id == "PV-ENT-012"));
 }
