@@ -117,11 +117,10 @@ impl CudaExecutor {
             self.stop_brick_timer(timer_res2, 1);
         }
 
-        // GH-559: Force stream sync after final residual to ensure hidden_buf2 is
-        // fully written before the next layer reads it. On Blackwell sm_121, the
-        // CUDA JIT may not guarantee same-stream ordering for all kernel types.
-        // Without this sync, layers 13-27 see stale hidden_buf2 data (no-op layers).
-        self.stream.synchronize()?;
+        // GH-559 / Refs #9388: Blackwell (cc>=100) or unreadable CC keeps sync; sm_80..sm_90 skips.
+        crate::ffn_brick_profile::run_post_layer_stream_sync(self.gpu_profile.detected_cc, || {
+            self.stream.synchronize()
+        })?;
 
         // PAR-058-DEBUG: Check layer output (skip during graph capture)
         // Equivalent to the original `layer_idx < 10 || (10..=12)` which collapses to `<= 12`.
