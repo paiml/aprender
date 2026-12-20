@@ -67,12 +67,15 @@ fn mhw_metal_03_manifest_validates_all_7_msl_kernels_and_rejects_bad_entries() {
         threads_per_tg_x: 32,
     }])
     .expect("exact symbol after prefix match must validate");
-    // Preceding identifier byte (`xkernel`), comments (`//`, `/* */`, line-spliced `// \`), and string literals must fail.
+    // Preceding identifier byte (`xkernel`, UTF-8 >= 0x80), comments (`//`, `/* */`, spliced `// \`, `/\\\n/`), and string literals must fail.
     for bad_src in [
         "xkernel void rope_apply(device float* a) {}",
+        "\u{00e9}kernel void rope_apply(device float* a) {}",
         "// kernel void rope_apply(device float* a) {}",
         "/* kernel void rope_apply(device float* a) {} */",
         "// note \\\nkernel void rope_apply(device float* a) {}",
+        "// note \\ \nkernel void rope_apply(device float* a) {}",
+        "/\\\n/ kernel void rope_apply(device float* a) {}",
         "constant char* s = \"kernel void rope_apply(device float* a)\";",
     ] {
         assert!(
@@ -85,6 +88,13 @@ fn mhw_metal_03_manifest_validates_all_7_msl_kernels_and_rejects_bad_entries() {
             "{bad_src:?} must be rejected"
         );
     }
+    // Char literal containing `"` must NOT eat a following valid kernel declaration.
+    validate_metal_manifest(&[MetalKernelEntry {
+        symbol: "rope_apply",
+        source: "constant char q = '\"'; kernel void rope_apply(device float* a) {}",
+        threads_per_tg_x: 32,
+    }])
+    .expect("char literal quote must not break valid kernel declaration");
 }
 
 #[test]

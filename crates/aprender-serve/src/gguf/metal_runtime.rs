@@ -39,32 +39,34 @@ pub fn metal_kernel_manifest() -> [MetalKernelEntry; 7] {
 }
 
 #[rustfmt::skip]
-fn skip_line_comment(sb: &[u8], mut i: usize) -> usize {
+fn splice_msl_lines(source: &str) -> Vec<u8> {
+    let (sb, mut i, mut out) = (source.as_bytes(), 0, Vec::with_capacity(source.len()));
     while i < sb.len() {
-        if sb[i] == b'\\' && sb.get(i + 1) == Some(&b'\n') { i += 2; continue; }
-        if sb[i] == b'\\' && sb.get(i + 1..i + 3) == Some(b"\r\n") { i += 3; continue; }
-        if sb[i] == b'\n' { break; }
-        i += 1;
+        if sb[i] == b'\\' {
+            let mut j = i + 1;
+            while j < sb.len() && matches!(sb[j], b' ' | b'\t' | b'\r') { j += 1; }
+            if sb.get(j) == Some(&b'\n') { i = j + 1; continue; }
+        }
+        out.push(sb[i]); i += 1;
     }
-    i
+    out
 }
 
 #[rustfmt::skip]
-fn skip_string_lit(sb: &[u8], mut i: usize) -> usize {
-    while i < sb.len() && sb[i] != b'"' {
-        i += if sb[i] == b'\\' && i + 1 < sb.len() { 2 } else { 1 };
-    }
+fn skip_quoted(sb: &[u8], mut i: usize, q: u8) -> usize {
+    while i < sb.len() && sb[i] != q { i += if sb[i] == b'\\' && i + 1 < sb.len() { 2 } else { 1 }; }
     (i + 1).min(sb.len())
 }
 
 #[rustfmt::skip]
 fn strip_msl_comments(source: &str) -> String {
-    let (sb, mut i, mut out) = (source.as_bytes(), 0, Vec::with_capacity(source.len()));
+    let spliced = splice_msl_lines(source);
+    let (sb, mut i, mut out) = (spliced.as_slice(), 0, Vec::with_capacity(spliced.len()));
     while i < sb.len() {
         let pair = sb.get(i..i + 2);
-        if pair == Some(b"//") { i = skip_line_comment(sb, i + 2); }
+        if pair == Some(b"//") { while i < sb.len() && sb[i] != b'\n' { i += 1; } }
         else if pair == Some(b"/*") { i += 2; while sb.get(i..i + 2).is_some_and(|p| p != b"*/") { i += 1; } i = (i + 2).min(sb.len()); out.push(b' '); }
-        else if sb[i] == b'"' { i = skip_string_lit(sb, i + 1); out.push(b' '); }
+        else if matches!(sb[i], b'"' | b'\'') { i = skip_quoted(sb, i + 1, sb[i]); out.push(b' '); }
         else { out.push(sb[i]); i += 1; }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -77,7 +79,7 @@ fn has_exact_kernel_decl(source: &str, symbol: &str) -> bool {
     let (decl, bytes, mut off) = (format!("kernel void {symbol}"), text.as_bytes(), 0);
     while let Some(rel) = text[off..].find(&decl) {
         let (start, end) = (off + rel, off + rel + decl.len());
-        let before_ok = start == 0 || !matches!(bytes[start - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        let before_ok = start == 0 || !matches!(bytes[start - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | 0x80..=0xff);
         let after_ok = bytes.get(end).is_some_and(|&c| c == b'(' || c.is_ascii_whitespace());
         if before_ok && after_ok { return true; }
         off = end;
