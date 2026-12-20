@@ -40,26 +40,15 @@ pub fn remove(model_ref: &str, json: bool) -> Result<()> {
 pub fn remove_for_rev(model_ref: &str, revision: Option<&str>, json: bool) -> Result<()> {
     remove_in_cache_dir(&get_pacha_cache_dir()?, model_ref, revision, json)
 }
-pub(crate) fn remove_in_cache_dir(
-    cache_dir: &std::path::Path,
-    model_ref: &str,
-    revision: Option<&str>,
-    json: bool,
-) -> Result<()> {
+pub(crate) fn remove_in_cache_dir(cache_dir: &std::path::Path, model_ref: &str, revision: Option<&str>, json: bool) -> Result<()> {
     let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
-    let mut fetcher =
-        ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default()).map_err(
-            |e| CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}")),
-        )?;
-    let bare = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
-    let store_key = if rev == super::hf_rev::DEFAULT_REV {
-        model_ref.to_string()
-    } else {
-        super::hf_rev::store_name_for_rev(bare, &rev)
-    };
-    if fetcher
-        .remove(&store_key)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
+    let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}")))?;
+    let store_key = super::hf_rev::store_name_for_ref(model_ref, &rev);
+    if !has_known_model_extension(model_ref)
+        && fetcher
+            .remove(&store_key)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
     {
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
@@ -67,6 +56,9 @@ pub(crate) fn remove_in_cache_dir(
         return Ok(());
     }
     if let Some(path) = remove_from_cache_dir_for_rev(fetcher.cache_dir(), model_ref, &rev)? {
+        if fetcher.list().iter().any(|m| m.name == store_key && m.path == path) {
+            let _ = fetcher.remove(&store_key);
+        }
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");
             if !json {

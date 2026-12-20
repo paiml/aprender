@@ -201,8 +201,8 @@ fn record_store_name_for_rev(
     rev: &str,
     path: &std::path::Path,
 ) -> Result<()> {
-    let (org, repo, _) = parse_hf_single_uri(model_ref)?;
-    let name = super::hf_rev::store_name_for_rev(&format!("{org}/{repo}"), rev);
+    let _ = parse_hf_single_uri(model_ref)?;
+    let name = super::hf_rev::store_name_for_ref(model_ref, rev);
     let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to open model store: {e}")))?;
     fetcher

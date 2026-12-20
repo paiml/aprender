@@ -162,11 +162,14 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     let cache = tmp.path().join("pacha");
     let uri = "hf://org/m/model.gguf";
 
-    // Pin exact `single_cache_key` & `store_name_for_rev` literals (kills `(rev != DEFAULT_REV) -> true`).
+    // Pin exact `single_cache_key` & `store_name_for_ref` literals (kills `(rev != DEFAULT_REV) -> true`).
     assert_eq!(single_cache_key(uri, "main"), "hf://org/m/model.gguf");
     assert_eq!(single_cache_key(uri, "v1"), "hf://org/m/model.gguf\0rev=v1");
-    assert_eq!(store_name_for_rev("org/m", "main"), "org/m");
-    assert_eq!(store_name_for_rev("org/m", "v1"), "org/m@v1");
+    assert_eq!(store_name_for_ref(uri, "main"), "org/m");
+    assert_eq!(store_name_for_ref(uri, "v1"), "org/m@v1");
+    assert_eq!(store_name_for_ref("hf://org/m", "v1"), "org/m@v1");
+    assert_eq!(store_name_for_ref("org/m", "main"), "org/m");
+    assert_eq!(store_name_for_ref("llama3", "main"), "llama3");
 
     // Pull main AND v1 (plus a 2nd cache-hit pull of v1) into the SAME cache directory.
     run_single_file_streaming(uri, "main", &ep, &cache, false).expect("pull main");
@@ -212,10 +215,24 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     );
     assert!(p_main.exists(), "main file must survive rm --revision v2");
 
-    // `apr rm hf://org/m/model.gguf --revision v1` removes ONLY v1 while `main` survives intact!
+    // `apr rm hf://org/m/model.gguf --revision v1` removes ONLY v1 + its `org/m@v1` store entry while `main` survives!
     remove_in_cache_dir(&cache, uri, Some("v1"), true).expect("rm v1 via remove_in_cache_dir");
     assert!(!p_v1.exists(), "v1 file must be deleted");
     assert!(p_main.exists(), "main file must survive rm --revision v1");
+    let after_v1_rm = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("reopen store after v1 rm")
+    .list();
+    assert!(
+        !after_v1_rm.iter().any(|m| m.name == "org/m@v1"),
+        "org/m@v1 must not dangle after explicit-file rm --revision v1"
+    );
+    assert!(
+        after_v1_rm.iter().any(|m| m.name == "org/m"),
+        "org/m main entry must survive rm --revision v1"
+    );
     let second_rm = remove_in_cache_dir(&cache, uri, Some("v1"), true)
         .expect_err("2nd rm v1 must return FileNotFound");
     assert!(
@@ -223,9 +240,19 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
         "expected FileNotFound({uri}), got {second_rm:?}"
     );
 
-    // `apr rm org/m` (default `main` branch) deletes `main` via `fetcher.remove("org/m")`.
+    // `apr rm org/m` (default `main` branch) deletes `main` and leaves store empty.
     remove_in_cache_dir(&cache, "org/m", None, true).expect("rm main via default branch");
     assert!(!p_main.exists(), "main file must be deleted by default rm");
+    let after_main_rm = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("reopen store after main rm")
+    .list();
+    assert!(
+        after_main_rm.is_empty(),
+        "store must be empty after removing both v1 and main: {after_main_rm:?}"
+    );
 
     // Literal `model.gguf@v1` at main hashes distinctly from `model.gguf` at v1.
     let (_, p_lit) = build_single_cache_path(
@@ -271,6 +298,16 @@ fn run_with_endpoint_threads_revision_into_tree_and_fails_closed_on_sharded() {
     assert!(
         !p_v1.exists(),
         "bare repo rm --revision v1 must delete file"
+    );
+    let bare_store = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("reopen store after bare rm")
+    .list();
+    assert!(
+        bare_store.is_empty(),
+        "store must be empty after bare-ref rm --revision v1: {bare_store:?}"
     );
     let second_bare_rm = remove_in_cache_dir(&cache, "hf://org/m", Some("v1"), true)
         .expect_err("2nd bare repo rm --revision v1 must fail with FileNotFound");

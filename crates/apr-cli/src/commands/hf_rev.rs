@@ -36,10 +36,16 @@ pub(crate) fn single_cache_key(model_ref: &str, rev: &str) -> String {
         .unwrap_or_else(|| model_ref.into())
 }
 
-pub(crate) fn store_name_for_rev(base_name: &str, rev: &str) -> String {
+pub(crate) fn store_name_for_ref(model_ref: &str, rev: &str) -> String {
+    let bare = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
+    let mut parts = bare.split('/');
+    let base = match (parts.next(), parts.next()) {
+        (Some(o), Some(r)) if !o.is_empty() && !r.is_empty() => format!("{o}/{r}"),
+        _ => bare.into(),
+    };
     (rev != DEFAULT_REV)
-        .then(|| format!("{base_name}@{rev}"))
-        .unwrap_or_else(|| base_name.into())
+        .then(|| format!("{base}@{rev}"))
+        .unwrap_or(base)
 }
 
 #[cfg(test)]
