@@ -165,6 +165,27 @@ fn f_ccg_101d_export_paths_share_model_type_and_hf_normalization() {
     let entries_gpt2 = extract_apr_tokenizer_for_gguf(&gpt2_mt, 0).unwrap();
     assert_eq!(pre_of(&entries_gpt2), Some("gpt-2"));
 
+    // Precedence pin: apr_metadata.model_type ("mixtral") takes precedence over inferred ("llama")
+    // in resolve_gguf_config and fails closed on both export paths
+    let mut mixtral_mt = AprV2Metadata::default();
+    mixtral_mt.model_type = "mixtral".to_string();
+    let inferred_llama = crate::format::gguf::GgufModelConfig {
+        architecture: Some("llama".to_string()),
+        ..Default::default()
+    };
+    let cfg_mixtral = resolve_gguf_config(Some(&mixtral_mt), Some(&inferred_llama));
+    assert_eq!(cfg_mixtral.arch, "mixtral");
+    let err_mixtral = resolve_pre_tokenizer_type(&cfg_mixtral.arch, "")
+        .expect_err("unregistered model_type mixtral must fail closed");
+    assert_eq!(
+        err_mixtral.to_string(),
+        "Invalid model format: Unsupported architecture 'mixtral' for GGUF pre-tokenizer \
+         resolution: not registered in contracts/arch-constraints-v1.yaml"
+    );
+    let err_raw_mixtral = extract_apr_tokenizer_for_gguf(&mixtral_mt, 0)
+        .expect_err("raw APR path must also fail closed on model_type mixtral");
+    assert_eq!(err_raw_mixtral.to_string(), err_mixtral.to_string());
+
     // AprV2Metadata::default() (no architecture, no model_type, no pre_type) fails closed with exact error
     let err = extract_apr_tokenizer_for_gguf(&AprV2Metadata::default(), 0)
         .expect_err("missing architecture and model_type must fail closed");
