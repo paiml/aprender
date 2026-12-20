@@ -1,6 +1,6 @@
 use super::{
-    build_iq3_xxs_launch, generate_iq3_xxs_gemv_ptx, Iq3InDim, Iq3InputPtr, Iq3OutDim,
-    Iq3OutputPtr, Iq3WeightPtr, IQ3_XXS_GEMV_BLOCK_THREADS,
+    build_iq3_xxs_launch, generate_iq3_xxs_gemv_ptx, Iq3Block, Iq3Grid, Iq3XxsLaunchRequest,
+    IQ3_XXS_GEMV_BLOCK_THREADS,
 };
 fn parse_ptx_array_u32(ptx: &str, prefix: &str) -> Vec<u32> {
     let rest = ptx.split_once(prefix).expect("missing PTX array prefix").1;
@@ -35,19 +35,19 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS, 128);
     assert_eq!(IQ3_XXS_GEMV_BLOCK_THREADS % 32, 0);
 
-    // Pin typed launch plan construction (Iq3WeightPtr, Iq3InputPtr, Iq3OutputPtr, Iq3OutDim,
-    // Iq3InDim), cache_key, grid/block/shared_mem, and dereferenced arg_ptrs in default CI.
-    let mut plan = build_iq3_xxs_launch(
-        Iq3WeightPtr(0x1002),
-        Iq3InputPtr(0x2010),
-        Iq3OutputPtr(0x3004),
-        Iq3OutDim(17),
-        Iq3InDim(4096),
-    )
+    // Pin named-field launch plan construction, distinct Iq3Grid/Iq3Block newtypes,
+    // cache_key, shared_mem, and dereferenced arg_ptrs with distinct values in default CI.
+    let mut plan = build_iq3_xxs_launch(Iq3XxsLaunchRequest {
+        weight_ptr: 0x1002,
+        input_ptr: 0x2010,
+        output_ptr: 0x3004,
+        n: 17,
+        k: 4096,
+    })
     .unwrap();
     assert_eq!(plan.cache_key, "iq3_xxs_gemv_4096_17");
-    assert_eq!(plan.grid, (17, 1, 1));
-    assert_eq!(plan.block, (128, 1, 1));
+    assert_eq!(plan.grid, Iq3Grid((17, 1, 1)));
+    assert_eq!(plan.block, Iq3Block((128, 1, 1)));
     assert_eq!(plan.shared_mem, 0);
     assert_eq!(plan.args, [0x3004, 0x1002, 0x2010, 4096, 17]);
     let ptrs = plan.arg_ptrs();
@@ -107,13 +107,13 @@ fn iq3_xxs_gemv_block_threads_and_alignment_validator() {
         ),
     ] {
         assert_eq!(
-            build_iq3_xxs_launch(
-                Iq3WeightPtr(w),
-                Iq3InputPtr(x),
-                Iq3OutputPtr(y),
-                Iq3OutDim(17),
-                Iq3InDim(4096),
-            ),
+            build_iq3_xxs_launch(Iq3XxsLaunchRequest {
+                weight_ptr: w,
+                input_ptr: x,
+                output_ptr: y,
+                n: 17,
+                k: 4096,
+            }),
             Err(exp_err.to_string())
         );
     }
