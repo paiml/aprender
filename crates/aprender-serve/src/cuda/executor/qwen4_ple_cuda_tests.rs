@@ -1,0 +1,56 @@
+use super::*;
+
+#[test]
+fn ple_cuda_state_rejects_invalid_dims_and_matches_cpu_ref_when_gpu_available() {
+    let Ok(ctx) = CudaContext::new(0) else {
+        return;
+    };
+    assert!(PleCudaState::new(&ctx, 0, 64).is_err());
+    let stream = CudaStream::new(&ctx).expect("stream");
+    let (c, h, seq) = (2u32, 64u32, 2u32);
+    let mut state = PleCudaState::new(&ctx, c, h).expect("PleCudaState::new");
+
+    let ch_len = (seq * c * h) as usize;
+    let val_len = (seq * h) as usize;
+    let key: Vec<f32> = (0..ch_len).map(|i| ((i % 13) as f32 - 6.0) * 0.1).collect();
+    let qry: Vec<f32> = (0..ch_len).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect();
+    let val: Vec<f32> = (0..val_len).map(|i| (i as f32) * 0.05 - 1.0).collect();
+
+    let d_key = GpuBuffer::from_host(&ctx, &key).expect("d_key");
+    let d_qry = GpuBuffer::from_host(&ctx, &qry).expect("d_qry");
+    let d_val = GpuBuffer::from_host(&ctx, &val).expect("d_val");
+    let mut d_gv = GpuBuffer::from_host(&ctx, &vec![0.0f32; ch_len]).expect("d_gv");
+
+    assert!(state
+        .run_gate_val(&stream, &d_key, &d_qry, &d_val, &mut d_gv, 0)
+        .is_err());
+    state
+        .run_gate_val(&stream, &d_key, &d_qry, &d_val, &mut d_gv, seq)
+        .expect("run_gate_val");
+
+    let mut got = vec![0.0f32; ch_len];
+    d_gv.copy_to_host(&mut got).expect("copy_to_host");
+
+    let inv_sqrt_h = 1.0f32 / (h as f32).sqrt();
+    for t in 0..seq as usize {
+        for s in 0..c as usize {
+            let base = (t * c as usize + s) * h as usize;
+            let dot: f32 = (0..h as usize).map(|j| key[base + j] * qry[base + j]).sum();
+            let r = dot * inv_sqrt_h;
+            let arg = if r == 0.0 {
+                0.0
+            } else {
+                r.signum() * r.abs().max(1e-6).sqrt()
+            };
+            let gate = 1.0 / (1.0 + (-arg).exp());
+            for d in 0..h as usize {
+                let want = gate * val[t * h as usize + d];
+                assert!(
+                    (got[base + d] - want).abs() < 1e-4,
+                    "t={t} s={s} d={d}: got={} want={want}",
+                    got[base + d]
+                );
+            }
+        }
+    }
+}

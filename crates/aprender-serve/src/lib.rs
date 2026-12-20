@@ -405,6 +405,7 @@ pub mod qwen4_mtp_spec;
 pub mod qwen4_p1_state;
 /// `qwen4` scale-sensitive parity metrics and the CPU reference MoE router (QWEN4-001 §4, §7.2, §7.4).
 pub mod qwen4_parity;
+pub mod qwen4_ple_cuda_plan;
 pub mod qwen4_ple_gguf;
 pub mod qwen4_qmat;
 pub mod qwen4_qsa_qmat;
