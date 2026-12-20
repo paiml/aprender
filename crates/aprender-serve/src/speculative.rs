@@ -184,17 +184,17 @@ pub trait SpeculativeModel {
     /// Get EOS token
     fn eos_token(&self) -> u32;
 
-    /// Batched `K + 1` single-pass forward: row `i` is logits after `context ++ draft_tokens[..i]`.
+    /// Batched `K + 1` forward: row `i` is logits after `context ++ draft_tokens[..i]`.
     fn forward_batch(
         &self,
-        context: &[u32],
-        draft_tokens: &[u32],
+        ctx: &[u32],
+        drafts: &[u32],
     ) -> Result<Vec<Vec<f32>>, SpeculativeError> {
-        let mut prefix = context.to_vec();
-        let mut out = vec![self.forward(&prefix)?];
-        for &tok in draft_tokens {
-            prefix.push(tok);
-            out.push(self.forward(&prefix)?);
+        let mut p = ctx.to_vec();
+        let mut out = vec![self.forward(&p)?];
+        for &tok in drafts {
+            p.push(tok);
+            out.push(self.forward(&p)?);
         }
         Ok(out)
     }
@@ -203,10 +203,20 @@ pub trait SpeculativeModel {
     fn rollback_kv_cache(&self, _len: usize) {}
 }
 
+fn take_u(u: &mut &[f32]) -> Result<f32, SpeculativeError> {
+    let (&v, rest) = u
+        .split_first()
+        .filter(|(&x, _)| x.is_finite())
+        .ok_or(SpeculativeError::VerificationFailed { position: 0 })?;
+    *u = rest;
+    Ok(v)
+}
+
 fn argmax_tok(logits: &[f32]) -> Result<u32, SpeculativeError> {
-    let best = logits.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1));
-    best.map(|(i, _)| i as u32)
-        .ok_or_else(|| SpeculativeError::TargetModelError("empty".into()))
+    if logits.is_empty() {
+        return Err(SpeculativeError::TargetModelError("empty".into()));
+    }
+    Ok((1..logits.len()).fold(0, |b, i| if logits[i] > logits[b] { i } else { b }) as u32)
 }
 
 fn check_temp(t: f32) -> Result<(), SpeculativeError> {
@@ -228,52 +238,49 @@ fn softmax_t(logits: &[f32], t: f32) -> Result<Vec<f32>, SpeculativeError> {
 }
 
 fn sample_cdf(p: &[f32], u: f32) -> u32 {
-    let (t, mut c) = (u.clamp(0.0, 1.0 - f32::EPSILON), 0.0f32);
+    let (t, mut c, mut last) = (u.clamp(0.0, 1.0 - f32::EPSILON), 0.0f32, 0usize);
     for (i, &v) in p.iter().enumerate() {
+        last = if v > 0.0 { i } else { last };
         c += v;
         if t < c {
             return i as u32;
         }
     }
-    p.len().saturating_sub(1) as u32
+    last as u32
 }
 
-fn verify_position(
-    d_tok: u32,
-    t_logits: &[f32],
-    draft_p: Option<&[f32]>,
+fn verify_pos(
+    d: u32,
+    tl: &[f32],
+    dp: Option<&[f32]>,
     temp: f32,
-    draw: &mut impl FnMut() -> Result<f32, SpeculativeError>,
+    u: &mut &[f32],
 ) -> Result<(bool, u32), SpeculativeError> {
     if temp == 0.0 {
-        let t = argmax_tok(t_logits)?;
-        return Ok((d_tok == t, t));
+        let t = argmax_tok(tl)?;
+        return Ok((d == t, t));
     }
-    let (q, p) = (softmax_t(t_logits, temp)?, draft_p.unwrap_or(&[]));
-    let qx = q.get(d_tok as usize).copied().unwrap_or(0.0);
-    let px = p.get(d_tok as usize).copied().unwrap_or(0.0);
-    let ap = if px <= 0.0 { 1.0 } else { (qx / px).min(1.0) };
-    if draw()?.clamp(0.0, 1.0 - f32::EPSILON) < ap {
-        return Ok((true, d_tok));
+    let (q, p) = (softmax_t(tl, temp)?, dp.unwrap_or(&[]));
+    let qx = q.get(d as usize).copied().unwrap_or(0.0);
+    let px = p.get(d as usize).copied().unwrap_or(0.0);
+    if take_u(u)?.clamp(0.0, 1.0 - f32::EPSILON) < if px <= 0.0 { 1.0 } else { (qx / px).min(1.0) }
+    {
+        return Ok((true, d));
     }
     let mut r: Vec<f32> = q.iter().zip(p).map(|(&a, &b)| (a - b).max(0.0)).collect();
     let s: f32 = r.iter().sum();
     if s > 0.0 && s.is_finite() {
         r.iter_mut().for_each(|v| *v /= s);
-        return Ok((false, sample_cdf(&r, draw()?)));
+        return Ok((false, sample_cdf(&r, take_u(u)?)));
     }
-    Ok((false, sample_cdf(&q, draw()?)))
+    Ok((false, sample_cdf(&q, take_u(u)?)))
 }
 
-fn sample_bonus(
-    logits: &[f32],
-    temp: f32,
-    draw: &mut impl FnMut() -> Result<f32, SpeculativeError>,
-) -> Result<u32, SpeculativeError> {
-    if temp == 0.0 {
-        argmax_tok(logits)
+fn sample_bonus(l: &[f32], t: f32, u: &mut &[f32]) -> Result<u32, SpeculativeError> {
+    if t == 0.0 {
+        argmax_tok(l)
     } else {
-        Ok(sample_cdf(&softmax_t(logits, temp)?, draw()?))
+        Ok(sample_cdf(&softmax_t(l, t)?, take_u(u)?))
     }
 }
 
@@ -287,8 +294,8 @@ pub struct SpeculativeDecoder<D: SpeculativeModel, T: SpeculativeModel> {
     spec_length: usize,
     /// Statistics
     stats: SpeculativeStats,
-    /// Optional verified sampling temperature (`Some(0.0)` = greedy, `Some(t > 0)` = rejection).
     temperature: Option<f32>,
+    rng_state: u64,
 }
 
 impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
@@ -304,6 +311,7 @@ impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
             spec_length,
             stats: SpeculativeStats::default(),
             temperature: None,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
         })
     }
 
@@ -334,7 +342,14 @@ impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
         context: &[u32],
     ) -> Result<SpeculativeResult, SpeculativeError> {
         if let Some(temp) = self.temperature {
-            return self.decode_iteration_verified(context, temp, &[]);
+            let n = usize::from(temp > 0.0) * (3 * self.spec_length + 1);
+            let mut u = Vec::with_capacity(n);
+            for _ in 0..n {
+                let s = self.rng_state.wrapping_mul(6364136223846793005);
+                self.rng_state = s.wrapping_add(1442695040888963407);
+                u.push(((self.rng_state >> 40) as f32) / 16_777_216.0);
+            }
+            return self.decode_iteration_verified(context, temp, &u);
         }
         let mut accepted_tokens = Vec::new();
         let mut draft_tokens = Vec::new();
@@ -399,12 +414,11 @@ impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
                 break;
             }
         }
-        let kv_len = context.len()
-            + accepted_tokens
-                .len()
-                .saturating_sub(usize::from(resampled_token.is_some()));
-        self.target.rollback_kv_cache(kv_len);
-        self.draft.rollback_kv_cache(kv_len);
+        let kept = accepted_tokens
+            .len()
+            .saturating_sub(usize::from(resampled_token.is_some()));
+        self.target.rollback_kv_cache(context.len() + kept);
+        self.draft.rollback_kv_cache(context.len() + kept);
 
         let num_speculated = draft_tokens.len();
         let num_accepted = accepted_tokens.len();
@@ -427,30 +441,23 @@ impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
         })
     }
 
-    /// Single-pass `K + 1` batched verification with KV rollback, bit-exact greedy
-    /// (`temperature == 0.0`), and Leviathan et al. (2023) Algorithm 1 rejection sampling.
+    /// Verified `K + 1` greedy (`0.0`) or Leviathan Alg 1 rejection sampling (`> 0.0`).
     pub fn decode_iteration_verified(
         &mut self,
         context: &[u32],
         temperature: f32,
-        uniforms: &[f32],
+        mut uniforms: &[f32],
     ) -> Result<SpeculativeResult, SpeculativeError> {
         check_temp(temperature)?;
-        let (t0, mut cur, mut ui) = (Instant::now(), context.to_vec(), 0usize);
+        let (t0, mut cur) = (Instant::now(), context.to_vec());
         let (mut drafts, mut draft_p) = (Vec::with_capacity(self.spec_length), Vec::new());
-        let mut draw = || -> Result<f32, SpeculativeError> {
-            let v = uniforms.get(ui).copied();
-            let v = v.ok_or(SpeculativeError::VerificationFailed { position: ui })?;
-            ui += 1;
-            Ok(v)
-        };
         for _ in 0..self.spec_length {
             let logits = self.draft.forward(&cur)?;
             let tok = if temperature == 0.0 {
                 argmax_tok(&logits)?
             } else {
                 let p = softmax_t(&logits, temperature)?;
-                let tok = sample_cdf(&p, draw()?);
+                let tok = sample_cdf(&p, take_u(&mut uniforms)?);
                 draft_p.push(p);
                 tok
             };
@@ -460,47 +467,40 @@ impl<D: SpeculativeModel, T: SpeculativeModel> SpeculativeDecoder<D, T> {
                 break;
             }
         }
-        let (draft_time_ms, k) = (t0.elapsed().as_secs_f64() * 1000.0, drafts.len());
+        let (d_ms, k) = (t0.elapsed().as_secs_f64() * 1000.0, drafts.len());
         let t1 = Instant::now();
         let batch = self.target.forward_batch(context, &drafts)?;
-        let target_time_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let t_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if batch.len() != k + 1 {
             return Err(SpeculativeError::VerificationFailed {
                 position: batch.len(),
             });
         }
-        let (mut accepted, mut resampled_token, mut all_ok) =
-            (Vec::with_capacity(k + 1), None, true);
+        let (mut acc, mut resampled) = (Vec::with_capacity(k + 1), None);
         for (i, &d) in drafts.iter().enumerate() {
             let dp = draft_p.get(i).map(Vec::as_slice);
-            let (ok, tok) = verify_position(d, &batch[i], dp, temperature, &mut draw)?;
-            accepted.push(if ok { d } else { tok });
+            let (ok, tok) = verify_pos(d, &batch[i], dp, temperature, &mut uniforms)?;
+            acc.push(if ok { d } else { tok });
             if !ok {
-                resampled_token = Some(tok);
-                all_ok = false;
+                resampled = Some(tok);
                 break;
             }
         }
-        if all_ok && accepted.last().copied() != Some(self.target.eos_token()) {
-            accepted.push(sample_bonus(&batch[k], temperature, &mut draw)?);
+        if resampled.is_none() && acc.last().copied() != Some(self.target.eos_token()) {
+            acc.push(sample_bonus(&batch[k], temperature, &mut uniforms)?);
         }
-        let num_accepted = accepted.len();
-        let kept = if resampled_token.is_some() {
-            num_accepted - 1
-        } else {
-            k
-        };
+        let n = acc.len();
+        let kept = resampled.map_or(k, |_| n - 1);
         self.target.rollback_kv_cache(context.len() + kept);
         self.draft.rollback_kv_cache(context.len() + kept);
-        self.stats
-            .record_iteration(k, num_accepted, draft_time_ms, target_time_ms);
+        self.stats.record_iteration(k, n, d_ms, t_ms);
         Ok(SpeculativeResult {
-            accepted_tokens: accepted,
+            accepted_tokens: acc,
             num_speculated: k,
-            num_accepted,
-            resampled_token,
-            draft_time_ms,
-            target_time_ms,
+            num_accepted: n,
+            resampled_token: resampled,
+            draft_time_ms: d_ms,
+            target_time_ms: t_ms,
         })
     }
 

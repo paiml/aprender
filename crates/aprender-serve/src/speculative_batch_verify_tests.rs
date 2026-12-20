@@ -302,14 +302,14 @@ fn f_ccg_201_refuses_short_batch_short_uniforms_and_bad_temps() {
         dec.decode_iteration_verified(&[1], 0.0, &[]),
         Err(SpeculativeError::VerificationFailed { position: 3 })
     ));
-    for bad_t in [-0.1f32, 1e-38, f32::NAN, f32::INFINITY] {
+    for bad_t in [-0.1f32, 9e-7, 1e-38, 100.1, f32::NAN, f32::INFINITY] {
         assert!(
             dec.decode_iteration_verified(&[1], bad_t, &[0.5; 8])
                 .is_err(),
             "must refuse temp={bad_t}"
         );
     }
-    // Short uniforms at temp > 0 must error instead of silently falling back to 0.5.
+    // Short uniforms and non-finite (NaN / Inf) uniforms at temp > 0 must error.
     let mut dec2 = SpeculativeDecoder::new(
         StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]),
         StatefulBatchModel::new(4, 0, |_| vec![0.0, 5.0, 0.0, 0.0]),
@@ -320,4 +320,46 @@ fn f_ccg_201_refuses_short_batch_short_uniforms_and_bad_temps() {
         dec2.decode_iteration_verified(&[1], 1.0, &[]),
         Err(SpeculativeError::VerificationFailed { position: 0 })
     ));
+    for bad_u in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            matches!(
+                dec2.decode_iteration_verified(&[1], 1.0, &[bad_u, 0.5, 0.5]),
+                Err(SpeculativeError::VerificationFailed { position: 0 })
+            ),
+            "must refuse non-finite uniform {bad_u}"
+        );
+    }
+    // Exact inclusive temperature boundaries 1e-6 and 100.0 must be accepted.
+    for ok_t in [1e-6f32, 100.0] {
+        let mut dec_b = SpeculativeDecoder::new(
+            StatefulBatchModel::new(4, 99, |_| vec![0.0, 1e-7, 0.0, 0.0]),
+            StatefulBatchModel::new(4, 99, |_| vec![0.0, 1e-7, 0.0, 0.0]),
+            1,
+        )
+        .expect("create")
+        .with_temperature(ok_t)
+        .expect("boundary temp must be accepted");
+        let res = dec_b
+            .decode_iteration(&[1])
+            .expect("boundary decode_iteration");
+        assert!(!res.accepted_tokens.is_empty());
+    }
+    // End-to-end live decode_iteration at temp=1.0 must succeed without empty-uniforms error.
+    let mut dec_live = SpeculativeDecoder::new(
+        StatefulBatchModel::new(4, 99, |_| vec![0.1, 0.2, 0.3, 0.4]),
+        StatefulBatchModel::new(4, 99, |_| vec![0.4, 0.3, 0.2, 0.1]),
+        2,
+    )
+    .expect("create")
+    .with_temperature(1.0)
+    .expect("temp 1.0");
+    let r1 = dec_live.decode_iteration(&[1]).expect("live temp>0 iter 1");
+    let r2 = dec_live.decode_iteration(&[1]).expect("live temp>0 iter 2");
+    assert!(r1.num_accepted >= 1 && r2.num_accepted >= 1);
+    // Tied logits must break ties to FIRST-max (index 0), matching ref_argmax.
+    let tied = vec![5.0f32, 5.0, 1.0, 0.0];
+    assert_eq!(argmax_tok(&tied).expect("tied"), 0);
+    assert_eq!(argmax_tok(&tied).expect("tied"), ref_argmax(&tied));
+    // Rounding tail in sample_cdf must never pick a 0-mass trailing token.
+    assert_eq!(sample_cdf(&[0.999_999_9, 0.0], 0.999_999_94), 0);
 }
