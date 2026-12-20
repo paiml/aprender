@@ -9,50 +9,54 @@ pub struct DockerfileReport {
     pub violations: Vec<String>,
 }
 
+#[rustfmt::skip]
+fn heredoc_marker(line: &str) -> Option<String> {
+    let rest = line.split_once("<<")?.1.trim_start_matches('-').trim_start();
+    let unq = rest.trim_start_matches(['"', '\'']);
+    let tok: String = unq.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    (!tok.is_empty()).then_some(tok)
+}
+
+#[rustfmt::skip]
+fn parse_escape_directive(t: &str) -> Option<char> {
+    let (k, v) = t.strip_prefix('#')?.trim().split_once('=')?;
+    (k.trim().eq_ignore_ascii_case("escape") && matches!(v.trim(), "\\" | "`")).then(|| v.trim().chars().next().unwrap_or('\\'))
+}
+
+#[rustfmt::skip]
+fn push_logical(t: &str, esc: char, cur: &mut String, out: &mut Vec<String>) -> Option<String> {
+    if let Some(p) = t.strip_suffix(esc) { cur.push_str(p); cur.push(' '); return None; }
+    cur.push_str(t);
+    let line = std::mem::take(cur);
+    let hdoc = heredoc_marker(&line);
+    out.push(line);
+    hdoc
+}
+
+#[rustfmt::skip]
 fn logical_lines(content: &str) -> Vec<String> {
-    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut out, mut cur, mut esc, mut seen, mut hdoc) = (Vec::new(), String::new(), '\\', false, None::<String>);
     for t in content.lines().map(str::trim) {
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        if let Some(p) = t.strip_suffix('\\') {
-            cur.push_str(p);
-            cur.push(' ');
-        } else {
-            cur.push_str(t);
-            out.push(std::mem::take(&mut cur));
-        }
+        if let Some(ref m) = hdoc { if t == m { hdoc = None; } continue; }
+        if !seen && t.starts_with('#') { esc = parse_escape_directive(t).unwrap_or(esc); continue; }
+        if t.is_empty() || t.starts_with('#') { continue; }
+        seen = true;
+        hdoc = push_logical(t, esc, &mut cur, &mut out);
     }
-    if !cur.trim().is_empty() {
-        out.push(cur);
-    }
+    if !cur.trim().is_empty() { out.push(cur); }
     out
 }
 
-fn expand_var_at<'a>(
-    s: &'a str,
-    i: usize,
-    args: &'a HashMap<String, String>,
-) -> Option<(&'a str, usize)> {
-    let bytes = s.as_bytes();
-    if bytes.get(i + 1) == Some(&b'{') {
-        let rel = s[i + 2..].find('}')?;
-        let end = i + 3 + rel;
-        let val = args
-            .get(&s[i + 2..i + 2 + rel])
-            .map_or(&s[i..end], String::as_str);
-        return Some((val, end));
+#[rustfmt::skip]
+fn expand_var_at<'a>(s: &'a str, i: usize, args: &'a HashMap<String, String>) -> Option<(&'a str, usize)> {
+    let b = s.as_bytes();
+    if b.get(i + 1) == Some(&b'{') {
+        let end = i + 3 + s[i + 2..].find('}')?;
+        return Some((args.get(&s[i + 2..end - 1]).map_or(&s[i..end], String::as_str), end));
     }
     let mut end = i + 1;
-    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-        end += 1;
-    }
-    (end > i + 1).then(|| {
-        (
-            args.get(&s[i + 1..end]).map_or(&s[i..end], String::as_str),
-            end,
-        )
-    })
+    while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') { end += 1; }
+    (end > i + 1).then(|| (args.get(&s[i + 1..end]).map_or(&s[i..end], String::as_str), end))
 }
 
 /// Expand `$VAR` and `${VAR}` on exact identifier boundaries (never substituting `$U` inside `$UID`).
@@ -96,6 +100,22 @@ fn record_args(rest: &str, saw_from: bool, global: &mut HashMap<String, String>,
 }
 
 #[rustfmt::skip]
+fn record_env(rest: &str, stage: &mut HashMap<String, String>) {
+    let mut kv = false;
+    for tok in rest.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            kv = true;
+            stage.insert(k.to_string(), expand_args(v.trim_matches(['"', '\'']), stage));
+        }
+    }
+    if !kv {
+        if let Some((k, v)) = rest.split_once(char::is_whitespace) {
+            stage.insert(k.to_string(), expand_args(v.trim().trim_matches(['"', '\'']), stage));
+        }
+    }
+}
+
+#[rustfmt::skip]
 fn check_from(rest: &str, global: &HashMap<String, String>, stages: &mut HashSet<String>, out: &mut Vec<String>) {
     let toks: Vec<&str> = rest.split_whitespace().filter(|t| !t.starts_with("--")).collect();
     let Some(&raw) = toks.first() else { out.push("FROM instruction missing base image".to_string()); return; };
@@ -126,6 +146,7 @@ pub fn verify_dockerfile(content: &str) -> DockerfileReport {
             }
             "USER" => last_user = Some(expand_args(rest, &stage_args)),
             "ARG" => record_args(rest, saw_from, &mut global_args, &mut stage_args),
+            "ENV" if saw_from => record_env(rest, &mut stage_args),
             _ => {}
         }
     }

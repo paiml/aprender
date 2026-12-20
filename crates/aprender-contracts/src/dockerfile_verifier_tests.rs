@@ -80,6 +80,14 @@ fn rejects_missing_root_numeric_zero_and_prefix_shadowed_arg_users() {
         // Comment or blank line inside `\` continuation must NOT hide root USER!
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n# hidden comment\n0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER \\\n\nroot\n"),
+        // `# escape=` ` directive continuation must NOT hide root USER!
+        format!("# escape=`\nFROM debian:12@sha256:{SHA}\nUSER `\n0\n"),
+        // ENV overriding ARG must propagate into USER $U!
+        format!("FROM debian:12@sha256:{SHA}\nARG U=1000\nENV U=0\nUSER $U\n"),
+        format!("FROM debian:12@sha256:{SHA}\nARG U=1000\nENV U 0\nUSER $U\n"),
+        // RUN heredoc body must NOT forge a non-root USER or hide a real root USER!
+        format!("FROM debian:12@sha256:{SHA}\nRUN <<EOF\nUSER 1000\nEOF\n"),
+        format!("FROM debian:12@sha256:{SHA}\nUSER 1000\nRUN <<-EOF\necho hi\nEOF\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 0:1000\n"),
         format!("FROM debian:12@sha256:{SHA}\nUSER 00\n"),
