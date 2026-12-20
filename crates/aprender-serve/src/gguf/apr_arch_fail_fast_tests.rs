@@ -276,6 +276,29 @@ fn f_ccg_101c_from_apr_normalizes_case_hf_and_shared_fallback_chain() {
         "qwen2"
     );
 
+    // 1b. architecture takes precedence over model_type (pins apr/weight.rs:542 parity)
+    let meta_both = serde_json::json!({
+        "architecture": "qwen2",
+        "model_type": "llama",
+        "hidden_size": 64, "num_layers": 1, "num_heads": 2, "num_kv_heads": 2,
+        "intermediate_size": 128, "max_position_embeddings": 128,
+    });
+    assert_eq!(
+        extract_apr_architecture(&meta_both).as_deref(),
+        Some("qwen2")
+    );
+    let (_t1b, apr_both) = build_apr_from_meta(meta_both);
+    assert_eq!(
+        crate::contract_gate::extract_apr_metadata_architecture(&apr_both.metadata).as_deref(),
+        Some("qwen2")
+    );
+    assert_eq!(
+        ValidatedModelConfig::from_apr(&apr_both, 128)
+            .unwrap()
+            .architecture(),
+        "qwen2"
+    );
+
     // 2. JSON null architecture + model_type falls through identically on both paths
     let meta_null = serde_json::json!({
         "architecture": null,
