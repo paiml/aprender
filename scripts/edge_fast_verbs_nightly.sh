@@ -42,6 +42,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 cd "$ROOT" || exit 2
 
 die() { printf 'edge-nightly: %s\n' "$*" >&2; exit 2; }
+env -u CANARY_ALLOW_TEST_HOOKS bash "$ROOT/scripts/nightly_verb_canary.sh" --self-test >/dev/null || die "nightly_verb_canary self-test failed"
 
 MODEL=""
 OUT=""

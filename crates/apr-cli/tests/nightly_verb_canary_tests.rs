@@ -84,6 +84,7 @@ JSON
     [ -n "${FAKE_UNSUP_OOM_FILE:-}" ] && printf 'oom_kill 1\n' > "$FAKE_UNSUP_OOM_FILE"
     [ "${FAKE_UNSUP_FLAG_IGNORED:-0}" = "1" ] && echo "Flag ignored" >&2
     [ "${FAKE_UNSUP_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
+    [ "${FAKE_UNSUP_PANIC:-0}" = "1" ] && echo "thread 'main' panicked at embed.rs:1" >&2
     if [ "${FAKE_UNSUP_NO_MARKER:-0}" != "1" ] && [ "${FAKE_FAIL_UNSUP:-}" != "$1" ]; then
       if [ "${FAKE_UNSUP_STDOUT_MARKER:-0}" = "1" ]; then echo "NOT_SUPPORTED"; else echo "NOT_SUPPORTED" >&2; fi
     fi
@@ -91,7 +92,7 @@ JSON
     exit "${FAKE_UNSUP_RC:-6}" ;;
   *)
     [ "${FAKE_DRAIN_STDIN:-0}" = "1" ] && cat >/dev/null
-    if [ "${2:-}" = "--gpu" ]; then [ -n "${FAKE_PROBE_SLEEP:-}" ] && sleep "$FAKE_PROBE_SLEEP"; exit "${FAKE_PROBE_RC:-14}"; fi
+    if [ "${2:-}" = "--gpu" ]; then [ -n "${FAKE_PROBE_SLEEP:-}" ] && sleep "$FAKE_PROBE_SLEEP"; [ "${FAKE_PROBE_PANIC:-0}" = "1" ] && echo "thread 'main' panicked at probe.rs:1" >&2; exit "${FAKE_PROBE_RC:-14}"; fi
     [ -n "${FAKE_VERB_RC:-}" ] && exit "$FAKE_VERB_RC"
     [ "${FAKE_POLLUTE_STDOUT:-0}" = "1" ] && echo "=== APR Run ==="
     [ "${FAKE_POLLUTE_STDERR:-0}" = "1" ] && echo "=== APR Run ===" >&2
@@ -99,6 +100,7 @@ JSON
     [ "${FAKE_FLAG_IGNORED_STDOUT:-0}" = "1" ] && echo "Flag ignored"
     [ "${FAKE_PANIC_OUT:-0}" = "1" ] && echo "thread 'main' panicked at src/main.rs:1" >&2
     [ "${FAKE_ERROR_OUT:-0}" = "1" ] && echo "error: model failed silently" >&2
+    [ "${FAKE_EMPTY_STDOUT:-0}" = "1" ] && exit 0
     echo "[apr] ok" >&2; echo "ok"; exit 0 ;;
 esac
 EOF
@@ -189,6 +191,9 @@ assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CA
 assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "panic-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=run" env FAKE_PANIC_OUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "error-on-exit0" "ERROR_OR_PANIC_OUTPUT: verb=run" env FAKE_ERROR_OUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "empty-stdout-exit0" "EMPTY_STDOUT: verb=run" env FAKE_EMPTY_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "probe-panic" "PROBE_PANIC: verb=run" env FAKE_PROBE_PANIC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-panic" "ERROR_OR_PANIC_OUTPUT: verb=embed" env FAKE_UNSUP_PANIC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc5" "WRONG_EXIT_CODE: verb=run probe_rc=5 expected=14" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc137" "WRONG_EXIT_CODE: verb=run probe_rc=137 expected=14" env FAKE_PROBE_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "slow-refusal-100ms" "SLOW_REFUSAL" env CANARY_NOW_MS_CMD="if [ -f '$W/t100' ]; then echo 100; else : > '$W/t100'; echo 0; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
@@ -211,9 +216,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/52)"
+echo "TRAPS PASS (${TRAPS}/55)"
 "#,
-        "TRAPS PASS (52/52)",
+        "TRAPS PASS (55/55)",
     );
 }
 

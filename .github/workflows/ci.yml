@@ -444,7 +444,6 @@ jobs:
           setsid --wait bash scripts/check_one_gate_parity.sh
           setsid --wait bash scripts/ci/fetch_p6.sh --self-test
           setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
-          setsid --wait bash scripts/nightly_verb_canary.sh --self-test
           bash scripts/ci/build_perf_stats.sh mark cheap_checks_end
       - name: fat_driver case table must still turn RED
         run: setsid --wait bash scripts/ci/fixture_quiet.sh "fat_driver self-test" -- python3 scripts/ci/fat_driver.py self-test
