@@ -46,7 +46,10 @@ fn umd08_tune_refuses_unimplemented_flags_fail_closed() {
     )
     .unwrap_err();
     assert_eq!(err_freeze.exit_code_value(), 12);
-    assert!(err_freeze.to_string().contains("--freeze-base"));
+    assert_eq!(
+        err_freeze.to_string(),
+        "Not implemented: --freeze-base is not yet implemented in `apr tune` (planner-only)."
+    );
 
     let err_train = tune::run(
         None,
@@ -61,7 +64,10 @@ fn umd08_tune_refuses_unimplemented_flags_fail_closed() {
     )
     .unwrap_err();
     assert_eq!(err_train.exit_code_value(), 12);
-    assert!(err_train.to_string().contains("--train-data"));
+    assert_eq!(
+        err_train.to_string(),
+        "Not implemented: --train-data is not yet implemented in `apr tune` (planner-only). Use `apr finetune`."
+    );
 }
 
 #[cfg(feature = "inference")]
@@ -87,18 +93,16 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
     let causal_path = dir.path().join("qwen4exp.gguf");
     std::fs::write(&causal_path, minimal_gguf("qwen4exp", None)).expect("write gguf");
 
-    // 1. rerank refuses causal GGUF <100ms with exact verb + kind text.
+    // 1. rerank refuses causal GGUF <100ms with exact full string (B1).
     let t0 = Instant::now();
     let rerank_err = super::model_kind_gate::refuse_gguf_path(&causal_path, "rerank").unwrap_err();
     assert!(t0.elapsed().as_millis() < 100, "rerank refusal > 100ms");
-    let rerank_msg = rerank_err.to_string();
-    assert!(rerank_msg.contains("NOT_SUPPORTED"), "got: {rerank_msg}");
-    assert!(
-        rerank_msg.contains("a generative model (ModelKind::Generative)"),
-        "got: {rerank_msg}"
+    assert_eq!(
+        rerank_err.to_string(),
+        "Model load failed: NOT_SUPPORTED: 'qwen4exp' is a generative model \
+         (ModelKind::Generative): `apr rerank` takes a BERT cross-encoder APR file, not GGUF. \
+         Use `apr run`."
     );
-    assert!(rerank_msg.contains("`apr rerank`"), "got: {rerank_msg}");
-    assert!(rerank_msg.contains("Use `apr run`"), "got: {rerank_msg}");
 
     // 2. embed pre-mmap header gate fires BEFORE collect_texts (empty texts would be ValidationFailed).
     let flags_empty = empty_embed_flags();
@@ -222,13 +226,12 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         .expect("write embed");
     let emb_rerank_err =
         super::model_kind_gate::refuse_gguf_path(&embed_path, "rerank").unwrap_err();
-    let emb_msg = emb_rerank_err.to_string();
-    assert!(
-        emb_msg.contains("an embedding model (ModelKind::Embedding)"),
-        "got: {emb_msg}"
+    assert_eq!(
+        emb_rerank_err.to_string(),
+        "Model load failed: NOT_SUPPORTED: 'gemma-embedding2' is an embedding model \
+         (ModelKind::Embedding): `apr rerank` takes a BERT cross-encoder APR file, not GGUF. \
+         Use `apr embed`."
     );
-    assert!(emb_msg.contains("Use `apr embed`"), "got: {emb_msg}");
-    assert!(emb_msg.contains("`apr rerank`"), "got: {emb_msg}");
 
     let emb_ok_gate = super::embed_gguf::run(&embed_path, &flags_empty).unwrap_err();
     assert!(
