@@ -25,31 +25,29 @@ impl TunerDataCollector {
             .join(format!("training_data_{}.apr", hw_id))
     }
 
-    /// Generate hardware fingerprint for hardware-specific models
+    /// Generate stable hardware fingerprint (independent of runtime cgroup core quotas)
     #[cfg(feature = "hardware-detect")]
     pub fn hardware_id() -> String {
-        use crate::hardware::HardwareCapability;
-        let hw = HardwareCapability::detect();
-
-        // Create a stable fingerprint from hardware characteristics
-        let fingerprint = format!(
-            "{}-{:?}-{}-{}",
-            hw.cpu.cores,
-            hw.cpu.simd,
-            hw.gpu.as_ref().map(|g| g.model.as_str()).unwrap_or("none"),
-            hw.gpu.as_ref().map(|g| g.vram_gb as u32).unwrap_or(0),
-        );
-
-        // Hash to short hex string
-        let hash = crc32_hash(fingerprint.as_bytes());
-        format!("{:08x}", hash)
+        let key = HardwareIdentity::host_cpu().key();
+        format!("{:08x}", crc32_hash(key.as_bytes()))
     }
 
     #[cfg(feature = "hardware-detect")]
     pub fn load_or_create() -> Self {
-        match Self::load_verified(&Self::cache_path(), &HardwareIdentity::host_cpu()) {
+        Self::load_or_create_at(&Self::cache_path(), &HardwareIdentity::host_cpu())
+    }
+    #[cfg(any(feature = "hardware-detect", test))]
+    pub(crate) fn load_or_create_at(path: &std::path::Path, expected: &HardwareIdentity) -> Self {
+        if !path.exists() {
+            return Self::new();
+        }
+        match Self::load_verified(path, expected) {
             Ok(c) => c,
-            Err(_) => Self::new(),
+            Err(_) => {
+                let mut c = Self::new();
+                c.persist_blocked = true;
+                c
+            }
         }
     }
     #[cfg(any(feature = "hardware-detect", test))]
@@ -69,6 +67,11 @@ impl TunerDataCollector {
     /// Save training data to APR format
     pub fn save_apr<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), TunerError> {
         use std::io::Write;
+        if self.persist_blocked {
+            return Err(TunerError::InvalidFormat(
+                "refusing to overwrite unverified or legacy cache file".into(),
+            ));
+        }
 
         // Ensure parent directory exists
         if let Some(parent) = path.as_ref().parent() {
@@ -171,7 +174,7 @@ impl TunerDataCollector {
         Ok(c)
     }
 
-    /// Append a sample to the cached training data
+    /// Append a sample to the cached training data (refuses to overwrite unverified/legacy cache)
     #[cfg(feature = "hardware-detect")]
     pub fn record_and_persist(
         &mut self,
@@ -179,14 +182,19 @@ impl TunerDataCollector {
         config: &crate::tuner::features::RunConfig,
         kernel: crate::tuner::types::KernelType,
     ) -> Result<(), TunerError> {
+        self.record_and_persist_at(&Self::cache_path(), profiler, config, kernel)
+    }
+    #[cfg(any(feature = "hardware-detect", test))]
+    pub(crate) fn record_and_persist_at(
+        &mut self,
+        path: &std::path::Path,
+        profiler: &crate::brick::BrickProfiler,
+        config: &crate::tuner::features::RunConfig,
+        kernel: crate::tuner::types::KernelType,
+    ) -> Result<(), TunerError> {
         self.hardware_identity.get_or_insert_with(HardwareIdentity::host_cpu);
         self.record(profiler, config, kernel);
-
-        // Append to cache file
-        let path = Self::cache_path();
-        self.save_apr(&path)?;
-
-        Ok(())
+        self.save_apr(path)
     }
 
     /// Import samples from JSON

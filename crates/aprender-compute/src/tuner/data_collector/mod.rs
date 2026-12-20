@@ -47,6 +47,7 @@ pub struct TunerDataCollector {
     /// Error window size for drift detection
     error_window_size: usize,
     pub(crate) hardware_identity: Option<HardwareIdentity>,
+    pub(crate) persist_blocked: bool,
 }
 
 impl TunerDataCollector {
@@ -74,6 +75,7 @@ impl TunerDataCollector {
             error_window: Vec::new(),
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
             hardware_identity: None,
+            persist_blocked: false,
         }
     }
     /// Bind a validated canonical [`HardwareIdentity`] used to key recorded samples.
@@ -165,6 +167,9 @@ impl TunerDataCollector {
 
     /// Train a BrickTuner from collected data if we have enough samples
     pub fn train_if_ready(&self) -> Option<BrickTuner> {
+        if !self.ready_to_train() {
+            return None;
+        }
         let mut t = BrickTuner::new();
         let data: Vec<_> = match self.hardware_identity.as_ref() {
             Some(id) => {

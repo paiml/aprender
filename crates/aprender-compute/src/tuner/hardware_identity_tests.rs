@@ -154,6 +154,22 @@ fn collector_keys_samples_filters_training_and_load_verified_fails_closed() {
         Err(TunerError::InvalidFormat(_))
     ));
 
+    // 2b. load_or_create_at on legacy/mismatched/corrupt cache MUST NOT overwrite existing file bytes
+    for bad_path in [&legacy_apr, &corrupt_apr, &empty_apr] {
+        let orig_bytes = std::fs::read(bad_path).expect("read orig bytes");
+        let mut fallback = TunerDataCollector::load_or_create_at(bad_path, &lambda_drv560);
+        assert!(fallback.is_empty());
+        let err = fallback
+            .record_and_persist_at(bad_path, &profiler, &config, KernelType::TiledQ4K)
+            .expect_err("must refuse to overwrite unverified/legacy cache");
+        assert!(matches!(err, TunerError::InvalidFormat(_)), "got: {err}");
+        assert_eq!(
+            std::fs::read(bad_path).expect("read after"),
+            orig_bytes,
+            "existing cache file bytes must remain untouched"
+        );
+    }
+
     // 3. Mixed-hardware pool + MIN_SAMPLES - 1 vs MIN_SAMPLES boundary
     let mut yoga_c =
         TunerDataCollector::new().with_hardware_identity(yoga.clone()).expect("bind yoga");
