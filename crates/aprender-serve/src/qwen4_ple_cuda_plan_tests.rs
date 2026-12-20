@@ -194,8 +194,12 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
         conv_w: &cw,
         hid: &hid,
         gv: &gv,
+        ch,
+        k,
+        dil,
+        seq,
     };
-    let got = dilated_conv1d_cpu(&inp, ch, k, dil, seq);
+    let got = dilated_conv1d_cpu(&inp);
     assert_eq!(got.len(), seq * ch);
     for t in 0..seq {
         for ci in 0..ch {
@@ -224,8 +228,12 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
         conv_w: &imp_cw,
         hid: &[1.25; 4],
         gv: &[0.5; 4],
+        ch,
+        k,
+        dil,
+        seq: 1,
     };
-    let imp_out = dilated_conv1d_cpu(&imp_inp, ch, k, dil, 1);
+    let imp_out = dilated_conv1d_cpu(&imp_inp);
     let expected_imp0 = 1.25 + 0.5 + 1.0f32 / (1.0 + (-1.0f32).exp());
     assert!(
         (imp_out[0] - expected_imp0).abs() < 1e-6,
@@ -262,14 +270,58 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
         conv_w: &pcw,
         hid: &phid,
         gv: &pgv,
+        ch: pch,
+        k: pk,
+        dil: pdil,
+        seq: pseq,
     };
-    let pout = dilated_conv1d_cpu(&pinp, pch, pk, pdil, pseq);
+    let pout = dilated_conv1d_cpu(&pinp);
     assert_eq!(pout.len(), pseq * pch);
     let want_t0 = 0.25 - 0.125 + 1.5f32 / (1.0 + (-1.5f32).exp());
     let want_t1 = 0.25 - 0.125 + (-1.0f32) / (1.0 + (1.0f32).exp());
     assert!((pout[4095] - want_t0).abs() < 1e-6);
     assert!((pout[pch + 4095] - want_t1).abs() < 1e-6);
     assert!((pout[0] - 0.125).abs() < 1e-6);
+}
+
+#[test]
+fn prepare_ple_conv1d_cuda_pins_distinct_dims_and_65535_boundary() {
+    // Distinct dims (ch=8, k=5, dil=3, seq=2) -> hist=12, ext_rows=14 -> ext=112, cw=40, out=16
+    let ok_inp = PleConv1dHostInputs {
+        ext: &[0.0; 112],
+        conv_w: &[0.0; 40],
+        hid: &[0.0; 16],
+        gv: &[0.0; 16],
+        ch: 8,
+        k: 5,
+        dil: 3,
+        seq: 2,
+    };
+    assert_eq!(
+        prepare_ple_conv1d_cuda(&ok_inp).expect("distinct dims ok"),
+        Some((8, 5, 3, 2, 16))
+    );
+    let fallback_inp = PleConv1dHostInputs {
+        ext: &[],
+        conv_w: &[],
+        hid: &[],
+        gv: &[],
+        ch: 8,
+        k: 5,
+        dil: 3,
+        seq: 65_536,
+    };
+    assert_eq!(
+        prepare_ple_conv1d_cuda(&fallback_inp).expect("seq=65536 -> Ok(None)"),
+        None
+    );
+    let cap_inp = PleConv1dHostInputs {
+        seq: 65_535,
+        ..fallback_inp
+    };
+    assert!(prepare_ple_conv1d_cuda(&cap_inp)
+        .expect_err("seq=65535 must validate, not fall back")
+        .contains("ext_len=0"));
 }
 
 #[test]
@@ -285,6 +337,10 @@ fn run_ple_conv1d_with_ops_pins_upload_and_launch_arg_slots_end_to_end() {
         conv_w: &conv_w,
         hid: &hid,
         gv: &gv,
+        ch: 1,
+        k: 2,
+        dil: 1,
+        seq: 1,
     };
     let mut uploaded: Vec<(&'static str, Vec<f32>)> = Vec::new();
     let mut seen_ptrs = [0u64; 5];

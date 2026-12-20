@@ -58,9 +58,18 @@ pub fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_l
 /// Returns `true` when `seq` exceeds CUDA `gridDim.y` (`65535`), requiring CPU fallback.
 #[rustfmt::skip]
 #[must_use] pub const fn ple_cuda_seq_needs_cpu_fallback(seq: usize) -> bool { seq > 65_535 }
-/// Named host inputs for PLE dilated causal conv1d + SiLU + residual.
+/// Named host inputs + dims for PLE dilated causal conv1d + SiLU + residual (single arg for both CPU and CUDA).
 #[rustfmt::skip]
-pub(crate) struct PleConv1dHostInputs<'a> { pub(crate) ext: &'a [f32], pub(crate) conv_w: &'a [f32], pub(crate) hid: &'a [f32], pub(crate) gv: &'a [f32] }
+pub(crate) struct PleConv1dHostInputs<'a> { pub(crate) ext: &'a [f32], pub(crate) conv_w: &'a [f32], pub(crate) hid: &'a [f32], pub(crate) gv: &'a [f32], pub(crate) ch: usize, pub(crate) k: usize, pub(crate) dil: usize, pub(crate) seq: usize }
+/// Default-compiled validator/unpacker for `PleConv1dHostInputs`: returns `Ok(None)` for `seq > 65535` CPU fallback.
+#[rustfmt::skip]
+pub(crate) fn prepare_ple_conv1d_cuda(inp: &PleConv1dHostInputs<'_>) -> Result<Option<(u32, u32, u32, u32, usize)>, String> {
+    if ple_cuda_seq_needs_cpu_fallback(inp.seq) { return Ok(None); }
+    let (ch, k, dil, seq) = (u32::try_from(inp.ch).map_err(|_| "PLE ch overflow")?, u32::try_from(inp.k).map_err(|_| "PLE k overflow")?, u32::try_from(inp.dil).map_err(|_| "PLE dil overflow")?, u32::try_from(inp.seq).map_err(|_| "PLE seq overflow")?);
+    let out_need = inp.seq.checked_mul(inp.ch).ok_or("PLE out_need overflow")?;
+    check_ple_conv1d_lens(inp.ext.len(), inp.conv_w.len(), inp.hid.len(), inp.gv.len(), out_need, ch, k, dil, seq)?;
+    Ok(Some((ch, k, dil, seq, out_need)))
+}
 /// Named launch arguments for `qwen4_ple_dilated_conv1d` in exact PTX parameter order.
 #[rustfmt::skip]
 pub(crate) struct PleConv1dLaunchArgs { pub(crate) ext: u64, pub(crate) conv_w: u64, pub(crate) hid: u64, pub(crate) gv: u64, pub(crate) out: u64, pub(crate) seq: u32 }

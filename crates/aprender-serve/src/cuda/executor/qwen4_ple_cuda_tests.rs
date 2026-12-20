@@ -41,39 +41,31 @@ fn try_gate_val_cuda_rejects_invalid_buffer_lengths_without_gpu() {
 
 #[test]
 fn try_dilated_conv1d_cuda_rejects_invalid_buffer_lengths_and_falls_back_above_grid_y() {
-    let empty = PleConv1dHostInputs {
-        ext: &[],
-        conv_w: &[],
-        hid: &[],
-        gv: &[],
+    let mk = |ext, conv_w, hid, gv, seq| PleConv1dHostInputs {
+        ext,
+        conv_w,
+        hid,
+        gv,
+        ch: 4,
+        k: 4,
+        dil: 2,
+        seq,
     };
     // seq > 65535 exceeds CUDA gridDim.y and must fall back cleanly to CPU via Ok(None)
     assert_eq!(
-        try_dilated_conv1d_cuda(&empty, 4, 4, 2, 65_536)
+        try_dilated_conv1d_cuda(&mk(&[], &[], &[], &[], 65_536))
             .expect("seq=65536 must fall back cleanly to CPU via Ok(None)"),
         None
     );
     // Exact boundary seq=65535 must NOT fall back to Ok(None); kills `seq > 65_535 -> >=` mutant
-    let err_at_cap = try_dilated_conv1d_cuda(&empty, 4, 4, 2, 65_535)
+    let err_at_cap = try_dilated_conv1d_cuda(&mk(&[], &[], &[], &[], 65_535))
         .expect_err("seq=65535 must enter validation, not CPU fallback");
     assert!(err_at_cap.contains("ext_len=0"), "{err_at_cap}");
     // ch=4, k=4, dil=2, seq=1 -> hist=6, ext_rows=7 -> ext=28, cw=16, hid=4, gv=4
-    let short_ext = PleConv1dHostInputs {
-        ext: &[0.0; 27],
-        conv_w: &[0.0; 16],
-        hid: &[0.0; 4],
-        gv: &[0.0; 4],
-    };
-    let err = try_dilated_conv1d_cuda(&short_ext, 4, 4, 2, 1)
+    let err = try_dilated_conv1d_cuda(&mk(&[0.0; 27], &[0.0; 16], &[0.0; 4], &[0.0; 4], 1))
         .expect_err("short ext must propagate Err before CUDA init");
     assert!(err.contains("ext_len=27"), "{err}");
-    let short_cw = PleConv1dHostInputs {
-        ext: &[0.0; 28],
-        conv_w: &[0.0; 15],
-        hid: &[0.0; 4],
-        gv: &[0.0; 4],
-    };
-    let err_cw = try_dilated_conv1d_cuda(&short_cw, 4, 4, 2, 1)
+    let err_cw = try_dilated_conv1d_cuda(&mk(&[0.0; 28], &[0.0; 15], &[0.0; 4], &[0.0; 4], 1))
         .expect_err("short cw must propagate Err before CUDA init");
     assert!(err_cw.contains("conv_w_len=15"), "{err_cw}");
 }
@@ -210,8 +202,12 @@ fn ple_conv1d_cuda_state_rejects_invalid_dims_short_ext_and_matches_cpu_ref() {
         conv_w: &cw,
         hid: &hid,
         gv: &gv,
+        ch,
+        k,
+        dil,
+        seq,
     };
-    let got_cached = try_dilated_conv1d_cuda(&inp, ch, k, dil, seq)
+    let got_cached = try_dilated_conv1d_cuda(&inp)
         .expect("try_dilated_conv1d_cuda Ok")
         .expect("CUDA GPU present");
     assert_eq!(got, got_cached);

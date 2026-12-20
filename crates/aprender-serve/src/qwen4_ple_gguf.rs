@@ -157,12 +157,12 @@ impl PleGgufState {
         ext.extend(grouped_rms(&gv, w.norms[2], h, w.eps));
         let skip = self.conv.len();
         #[rustfmt::skip]
-        let inp = crate::qwen4_ple_cuda_plan::PleConv1dHostInputs { ext: &ext, conv_w: w.conv_w, hid, gv: &gv };
+        let inp = crate::qwen4_ple_cuda_plan::PleConv1dHostInputs { ext: &ext, conv_w: w.conv_w, hid, gv: &gv, ch, k, dil, seq: ids.len() };
         #[cfg(feature = "cuda")]
         #[rustfmt::skip]
-        let out = match crate::cuda::qwen4_ple_cuda::try_dilated_conv1d_cuda(&inp, ch, k, dil, ids.len())? { Some(v) => v, None => dilated_conv1d_cpu(&inp, ch, k, dil, ids.len()) };
+        let out = match crate::cuda::qwen4_ple_cuda::try_dilated_conv1d_cuda(&inp)? { Some(v) => v, None => dilated_conv1d_cpu(&inp) };
         #[cfg(not(feature = "cuda"))]
-        let out = dilated_conv1d_cpu(&inp, ch, k, dil, ids.len());
+        let out = dilated_conv1d_cpu(&inp);
         ensure_finite("ple_out", &out)?;
         self.ngram = ng;
         self.conv.copy_from_slice(&ext[ext.len() - skip..]);
@@ -171,7 +171,8 @@ impl PleGgufState {
 }
 
 #[rustfmt::skip]
-pub(crate) fn dilated_conv1d_cpu(inp: &crate::qwen4_ple_cuda_plan::PleConv1dHostInputs<'_>, ch: usize, k: usize, dil: usize, seq: usize) -> Vec<f32> {
+pub(crate) fn dilated_conv1d_cpu(inp: &crate::qwen4_ple_cuda_plan::PleConv1dHostInputs<'_>) -> Vec<f32> {
+    let (ch, k, dil, seq) = (inp.ch, inp.k, inp.dil, inp.seq);
     let (hist, mut out) = ((k - 1) * dil, vec![0.0; seq * ch]);
     for t in 0..seq {
         let base = hist + t;

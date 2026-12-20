@@ -1,6 +1,6 @@
 //! CCG-1.3a1 (#8079): Live CUDA state & launcher for fused Qwen4 PLE gate-value (`qwen4_ple_gate_val`).
 #[rustfmt::skip]
-use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback, run_ple_conv1d_with_ops, PleConv1dHostInputs, PleConv1dLaunchArgs}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
+use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback, prepare_ple_conv1d_cuda, run_ple_conv1d_with_ops, PleConv1dHostInputs, PleConv1dLaunchArgs}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
 /// Compiled CUDA state for Qwen4 Layer-1 PLE fused gate-value execution.
 #[rustfmt::skip]
 pub struct PleCudaState { c: u32, h: u32, gate_val: Qwen4PleGateValKernel, m_gate_val: CudaModule }
@@ -78,11 +78,8 @@ impl PleConv1dCudaState {
 /// Returns `Ok(None)` ONLY when `seq > 65535` (exceeds CUDA gridDim.y -> CPU fallback),
 /// 0 devices, or `CudaNotAvailable`; all other runtime CUDA errors propagate as `Err`.
 #[rustfmt::skip]
-pub(crate) fn try_dilated_conv1d_cuda(inp: &PleConv1dHostInputs<'_>, ch: usize, k: usize, dil: usize, seq: usize) -> Result<Option<Vec<f32>>, String> {
-    if ple_cuda_seq_needs_cpu_fallback(seq) { return Ok(None); }
-    let (ch_u32, k_u32, dil_u32, seq_u32) = (u32::try_from(ch).map_err(|_| "PLE ch overflow")?, u32::try_from(k).map_err(|_| "PLE k overflow")?, u32::try_from(dil).map_err(|_| "PLE dil overflow")?, u32::try_from(seq).map_err(|_| "PLE seq overflow")?);
-    let out_need = seq.checked_mul(ch).ok_or("PLE out_need overflow")?;
-    check_ple_conv1d_lens(inp.ext.len(), inp.conv_w.len(), inp.hid.len(), inp.gv.len(), out_need, ch_u32, k_u32, dil_u32, seq_u32)?;
+pub(crate) fn try_dilated_conv1d_cuda(inp: &PleConv1dHostInputs<'_>) -> Result<Option<Vec<f32>>, String> {
+    let Some((ch_u32, k_u32, dil_u32, seq_u32, out_need)) = prepare_ple_conv1d_cuda(inp)? else { return Ok(None); };
     static CACHE: OnceLock<Mutex<Option<(CudaContext, CudaStream, PleConv1dCudaState)>>> = OnceLock::new();
     let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().map_err(|e| format!("PLE conv1d cache lock: {e}"))?;
     if !matches!(guard.as_ref(), Some((_, _, st)) if st.ch == ch_u32 && st.k == k_u32 && st.dil == dil_u32) {
