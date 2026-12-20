@@ -57,6 +57,16 @@ fn calibrate_refuses_synthetic_and_hardware_identity_validates_all_7_fields() {
     assert_eq!(tuner.throughput.weights, orig_weights);
 
     let cpu = cpu_identity();
+    assert_eq!(cpu.arch, std::env::consts::ARCH);
+    assert_eq!(cpu.pci_device_id, 0);
+    assert_eq!(cpu.sm_count, 1);
+    assert_eq!(cpu.vram_gb, 0);
+    assert_eq!(cpu.mem_bw_gbps, 0);
+    assert_eq!(cpu.driver_major, 0);
+    assert_eq!(cpu.compute_class, "cpu");
+    let expected_cpu_key =
+        format!("{}:pci=0x0000:sm=1:vram=0gb:bw=0gbps:drv=0:class=cpu", std::env::consts::ARCH);
+    assert_eq!(cpu.key(), expected_cpu_key);
     let lambda = lambda_rtx4090();
     let yoga = yoga_rtx4060_laptop();
     assert!(cpu.validate().is_ok());
@@ -131,7 +141,10 @@ fn collector_record_stamps_distinct_hardware_identity_keys() {
 
     let mut default_bound = TunerDataCollector::new();
     default_bound.record(&profiler, &config, KernelType::TiledQ4K).expect("record default bound");
-    assert_eq!(default_bound.samples()[0].hardware_id, HardwareIdentity::host_cpu().key());
+    assert_eq!(
+        default_bound.samples()[0].hardware_id,
+        format!("{}:pci=0x0000:sm=1:vram=0gb:bw=0gbps:drv=0:class=cpu", std::env::consts::ARCH)
+    );
 
     let mut unbound = TunerDataCollector::default();
     unbound.record(&profiler, &config, KernelType::TiledQ4K).expect("record unbound");

@@ -75,7 +75,8 @@ impl TunerDataCollector {
             error_window_size: Self::DEFAULT_ERROR_WINDOW_SIZE,
             hardware_identity: None,
         };
-        c.with_hardware_identity(HardwareIdentity::host_cpu()).unwrap_or_default()
+        c.with_hardware_identity(HardwareIdentity::host_cpu())
+            .expect("host_cpu() HardwareIdentity is statically valid")
     }
     /// Bind a validated canonical [`HardwareIdentity`] used to key recorded samples.
     pub fn with_hardware_identity(mut self, id: HardwareIdentity) -> Result<Self, TunerError> {

@@ -165,7 +165,10 @@ mod record_tests {
         assert!(sample.throughput_tps > 0.0, "Throughput should be positive");
         assert_eq!(sample.best_kernel, KernelType::BatchedQ4K);
         assert!(!sample.timestamp.is_empty());
-        assert_eq!(sample.hardware_id, HardwareIdentity::host_cpu().key());
+        assert_eq!(
+            sample.hardware_id,
+            format!("{}:pci=0x0000:sm=1:vram=0gb:bw=0gbps:drv=0:class=cpu", std::env::consts::ARCH)
+        );
     }
 
     #[test]
