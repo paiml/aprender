@@ -1438,7 +1438,10 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             } else if *verify {
                 // Verify-only: no network I/O, no download. Resolves the cache
                 // directory for the reference and re-hashes what is on disk.
-                crate::commands::pull::resolve_cache_dir_for_ref(model_ref)
+                crate::commands::pull::resolve_cache_dir_for_ref_with_rev(
+                    model_ref,
+                    revision.as_deref(),
+                )
                     .and_then(|dir| crate::commands::pull_verify::run_verify(&dir))
             } else {
                 pull::run(
