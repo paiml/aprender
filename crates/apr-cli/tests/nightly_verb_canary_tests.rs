@@ -97,6 +97,7 @@ assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash
 assert_fail_rc 1 "oom-rc137" "OOM_KILLED" env FAKE_VERB_RC=137 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "timeout-verb" "TIMEOUT" env FAKE_VERB_RC=124 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "verb-failed" "VERB_FAILED" env FAKE_VERB_RC=2 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "verb-failed-rc1" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "stdout-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
@@ -106,6 +107,7 @@ assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" 
 assert_fail_rc 1 "unsup-oom137" "OOM_KILLED" env FAKE_UNSUP_RC=137 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-timeout124" "TIMEOUT" env FAKE_UNSUP_RC=124 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-wrong-rc5" "WRONG_UNSUPPORTED_RC" env FAKE_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "embed-wrong-rc5" "WRONG_UNSUPPORTED_RC: embed rc=5 expected=6" env FAKE_FAIL_UNSUP=embed FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "unsup-no-marker" "MISSING_NOT_SUPPORTED: embed" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "rerank-no-marker" "MISSING_NOT_SUPPORTED: rerank" env FAKE_FAIL_UNSUP=rerank bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "rerank-wrong-rc5" "WRONG_UNSUPPORTED_RC: rerank rc=5 expected=6" env FAKE_FAIL_UNSUP=rerank FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
@@ -116,9 +118,9 @@ assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCR
 SC="$(cat "$TRACE")"; [ -n "$SC" ] && [ ! -d "$SC" ] || { echo "HARNESS_BROKEN: leaked '$SC'" >&2; exit 1; }
 assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/27)"
+echo "TRAPS PASS (${TRAPS}/29)"
 "#,
-        "TRAPS PASS (27/27)",
+        "TRAPS PASS (29/29)",
     );
 }
 
