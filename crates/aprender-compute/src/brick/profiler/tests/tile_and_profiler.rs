@@ -237,7 +237,10 @@ fn test_profiler_timers_saturate_on_clock_skew() {
     profiler.epoch_ns = u64::MAX;
     assert_eq!(profiler.elapsed_ns(), 0, "elapsed_ns must saturate to 0 on future epoch");
 
-    profiler.stop_brick(BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX }, 1);
+    profiler.stop_brick(
+        BrickIdTimer { brick_id: BrickId::RmsNorm, start_ns: u64::MAX, epoch_ns: 0 },
+        1,
+    );
     assert_eq!(profiler.brick_stats(BrickId::RmsNorm).total_ns, 0, "stop_brick must saturate");
 
     profiler.stop(BrickTimer { name: "SkewBrick".into(), start_ns: u64::MAX }, 1);
@@ -284,4 +287,108 @@ fn test_compute_brick_elapsed_us_scale_and_time_service_monotonic() {
     );
     let ver = brick.verify();
     assert!(ver.passed && ver.verification_us >= 0.0 && ver.verification_us < 100_000.0);
+}
+
+#[test]
+fn test_fixed_span_ring_boundaries_and_wraparound() {
+    use crate::brick::{FixedSpan, FixedSpanRing, FIXED_SPAN_RING_CAPACITY};
+
+    let mut ring = FixedSpanRing::new();
+    assert!(ring.is_empty());
+    assert_eq!(ring.len(), 0);
+    assert_eq!(ring.dropped(), 0);
+
+    let make_span = |i: usize| FixedSpan {
+        ts_ns: (i as u64) * 1_000,
+        dur_ns: 250,
+        brick_id: (i % 16) as u16,
+        level: 2,
+        event_kind: 1,
+        trace_id: 7,
+        span_id: i as u32,
+        parent_span_id: 0,
+        elements: 32,
+        msg_id: 99,
+    };
+
+    // Exact capacity boundaries: 4095, 4096, 4097
+    for i in 0..(FIXED_SPAN_RING_CAPACITY - 1) {
+        ring.push(make_span(i));
+    }
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY - 1);
+    assert_eq!(ring.dropped(), 0);
+
+    ring.push(make_span(FIXED_SPAN_RING_CAPACITY - 1));
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 0);
+    assert_eq!(ring.iter().next().unwrap().span_id, 0);
+
+    ring.push(make_span(FIXED_SPAN_RING_CAPACITY));
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 1);
+    assert_eq!(ring.iter().next().unwrap().span_id, 1);
+
+    let total = FIXED_SPAN_RING_CAPACITY + 5;
+    for i in (FIXED_SPAN_RING_CAPACITY + 1)..total {
+        ring.push(make_span(i));
+    }
+    assert_eq!(ring.len(), FIXED_SPAN_RING_CAPACITY);
+    assert_eq!(ring.dropped(), 5);
+    assert_eq!(ring.iter().next().unwrap().span_id, 5);
+    assert_eq!(ring.iter().last().unwrap().span_id, (total - 1) as u32);
+}
+
+#[test]
+fn test_brick_profiler_span_ring_live_caller_and_reset_epoch() {
+    let disabled = BrickProfiler::new();
+    assert!(disabled.span_ring().is_none(), "disabled profiler allocates no span ring");
+
+    let mut profiler = BrickProfiler::enabled();
+    assert!(profiler.span_ring().is_some(), "enable() pre-allocates span ring in prod");
+
+    // 1. Exact ts_ns math and inter-brick gap preservation
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let t0 = profiler.start_brick(BrickId::RmsNorm);
+    let expected_ts0 = t0.start_ns - t0.epoch_ns;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    profiler.stop_brick(t0, 16);
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+
+    // 2. In-flight brick across reset_epoch() keeps its launch epoch (never saturates to 0)
+    let t1 = profiler.start_brick(BrickId::QkvProjection);
+    let expected_ts1 = t1.start_ns - t1.epoch_ns;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    profiler.reset_epoch();
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    profiler.stop_brick(t1, 8);
+
+    let spans: Vec<_> = profiler.span_ring().unwrap().iter().copied().collect();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].brick_id, BrickId::RmsNorm as u16);
+    assert_eq!(spans[0].elements, 16);
+    assert_eq!(spans[0].ts_ns, expected_ts0);
+    assert!(
+        spans[0].dur_ns >= 1_500_000 && spans[0].dur_ns < 200_000_000,
+        "dur_ns must reflect ~2ms work, got {}",
+        spans[0].dur_ns
+    );
+
+    assert_eq!(spans[1].brick_id, BrickId::QkvProjection as u16);
+    assert_eq!(spans[1].elements, 8);
+    assert_eq!(spans[1].ts_ns, expected_ts1);
+    assert!(spans[1].ts_ns > spans[0].ts_ns + spans[0].dur_ns + 1_000_000);
+    assert!(
+        spans[1].dur_ns >= 2_500_000 && spans[1].dur_ns < 200_000_000,
+        "in-flight dur_ns must reflect ~3ms work across reset_epoch, got {}",
+        spans[1].dur_ns
+    );
+
+    // 3. Live production caller BrickProfiler::to_json() surfaces span_ring metrics
+    let json: serde_json::Value = serde_json::from_str(&profiler.to_json()).unwrap();
+    assert_eq!(json["span_ring_len"], 2);
+    assert_eq!(json["span_ring_dropped"], 0);
+    assert_eq!(json["span_ring_last_ts_ns"], expected_ts1);
+    let disabled_json: serde_json::Value = serde_json::from_str(&disabled.to_json()).unwrap();
+    assert_eq!(disabled_json["span_ring_len"], 0);
 }
