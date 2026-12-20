@@ -574,24 +574,51 @@ fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
     assert_eq!(err, "boom");
     assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
 
-    // 2. MoE dispatch helper computes routed ids/weights, shared hidden & sigmoid gate, and fails closed.
+    // 2. MoE dispatch helper computes exact argmax routed id, shared hidden, and sigmoid gate, and fails closed.
+    let router_m = mock.rl(0, "ffn_gate_inp.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_gate_inp_shexp.weight").expect("moe weights");
+    let r_logits = qm(&router_m[0]).expect("r").matvec(&x).expect("rmv");
+    let exp_id = r_logits
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(i, _)| i as u32)
+        .expect("non-empty router");
+    let exp_sh_g = qm(&router_m[1]).expect("sg").matvec(&x).expect("sgmv");
+    let exp_sh_u = qm(&router_m[2]).expect("su").matvec(&x).expect("sumv");
+    let exp_sh_h: Vec<f32> = exp_sh_g
+        .into_iter()
+        .zip(exp_sh_u)
+        .map(|(a, b)| silu(a) * b)
+        .collect();
+    let exp_sg = sigmoid(qm(&router_m[3]).expect("sgi").matvec(&x).expect("sgimv")[0]);
     let mut moe_called = 0usize;
     let moe_out = mock
         .run_moe_with_step(0, &x, |_, ids, wts, sh_h, sg| {
             moe_called += 1;
-            assert_eq!(ids.len(), 1);
+            assert_eq!(ids, &[exp_id], "routed id must match router argmax");
             assert_eq!(wts.len(), 1);
-            assert!((wts[0] - 1.0).abs() < 1e-5, "top-1 normalized weight");
-            assert_eq!(sh_h.len(), 4);
-            assert!(
-                sg > 0.0 && sg < 1.0,
-                "sigmoid shared gate in (0,1), got {sg}"
+            assert_eq!(
+                sh_h,
+                exp_sh_h.as_slice(),
+                "shared hidden must match silu(gate)*up"
             );
-            Ok(vec![0.25f32; 8])
+            assert!(
+                (sg - exp_sg).abs() < 1e-6,
+                "shared gate mismatch: {sg} vs {exp_sg}"
+            );
+            Ok(x.iter()
+                .enumerate()
+                .map(|(i, &v)| v * sg + sh_h[i % sh_h.len()])
+                .collect())
         })
         .expect("mock moe");
     assert_eq!(moe_called, 1);
-    assert_eq!(moe_out, vec![0.25f32; 8]);
+    let exp_out: Vec<f32> = x
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v * exp_sg + exp_sh_h[i % exp_sh_h.len()])
+        .collect();
+    assert_eq!(moe_out, exp_out);
 
     let moe_err = mock
         .run_moe_with_step(0, &x, |_, _, _, _, _| Err("moe boom".into()))
@@ -601,5 +628,147 @@ fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
         .run_moe_with_step(0, &x, |_, _, _, _, _| Ok(vec![f32::NAN; 8]))
         .expect_err("non-finite moe output must fail closed");
     assert!(nan_err.contains("non-finite"), "{nan_err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Counts {
+        gdn: usize,
+        qsa: usize,
+        moe: usize,
+        resets: usize,
+    }
+    struct MockAccel {
+        moe_ok: bool,
+        fail_reset: bool,
+        counts: Rc<RefCell<Counts>>,
+    }
+    impl Qwen4LayerAccel for MockAccel {
+        fn supports_moe_gpu(&self, _il: usize) -> bool {
+            self.moe_ok
+        }
+        fn step_gdn_state_gpu(
+            &mut self,
+            il: usize,
+            q: &[f32],
+            k: &[f32],
+            v: &[f32],
+            al: &[f32],
+            br: &[f32],
+        ) -> OpResult<Vec<f32>> {
+            assert_eq!(il, 0);
+            assert_eq!(
+                (q.len(), k.len(), v.len(), al.len(), br.len()),
+                (4, 4, 8, 2, 2)
+            );
+            self.counts.borrow_mut().gdn += 1;
+            Ok(vec![0.1f32; v.len()])
+        }
+        fn step_qsa_gpu(
+            &mut self,
+            il: usize,
+            _pos: u32,
+            q: &[f32],
+            _k: &[f32],
+            _v: &[f32],
+            g: &[f32],
+        ) -> OpResult<Vec<f32>> {
+            assert_eq!(il, 1);
+            assert_eq!(q.len(), g.len());
+            self.counts.borrow_mut().qsa += 1;
+            Ok(vec![0.1f32; q.len()])
+        }
+        fn step_moe_gpu(
+            &mut self,
+            _il: usize,
+            x: &[f32],
+            ids: &[u32],
+            wts: &[f32],
+            _sh_h: &[f32],
+            sg: f32,
+        ) -> OpResult<Vec<f32>> {
+            assert_eq!(ids.len(), 1);
+            assert_eq!(wts.len(), 1);
+            assert!(sg > 0.0 && sg < 1.0);
+            self.counts.borrow_mut().moe += 1;
+            Ok(vec![0.05f32; x.len()])
+        }
+        fn reset_gpu(&mut self) -> OpResult<()> {
+            self.counts.borrow_mut().resets += 1;
+            if self.fail_reset {
+                Err("cuda reset boom".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("q4_live_accel_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("tiny.gguf");
+    write_tiny_qwen4_gguf(&path, false);
+
+    // 1. supports_moe_gpu == true: forward_token hits GDN (layer 0), QSA (layer 1), and MoE (both layers).
+    let counts = Rc::new(RefCell::new(Counts::default()));
+    let mut runner = Qwen4CpuRunner::open(&path, 8).expect("open");
+    runner.gpu = Some(Box::new(MockAccel {
+        moe_ok: true,
+        fail_reset: false,
+        counts: Rc::clone(&counts),
+    }));
+    let logits = runner.forward_token(1).expect("forward_token with accel");
+    assert_eq!(logits.len(), 16);
+    {
+        let c = counts.borrow();
+        assert_eq!((c.gdn, c.qsa, c.moe), (1, 1, 2));
+    }
+
+    // 2. generate_greedy calls reset_checked() -> reset_gpu() and dispatches every prompt + decode token.
+    let gen = runner
+        .generate_greedy(&[1, 2], 1, None)
+        .expect("generate_greedy");
+    assert_eq!(gen.len(), 1);
+    {
+        let c = counts.borrow();
+        assert_eq!(c.resets, 1);
+        assert_eq!((c.gdn, c.qsa, c.moe), (3, 3, 6));
+    }
+
+    // 3. supports_moe_gpu == false: GDN + QSA hit accel, MoE falls back to CPU (moe count stays 0, logits differ).
+    let counts_no_moe = Rc::new(RefCell::new(Counts::default()));
+    runner.gpu = Some(Box::new(MockAccel {
+        moe_ok: false,
+        fail_reset: false,
+        counts: Rc::clone(&counts_no_moe),
+    }));
+    runner.reset_checked().expect("reset");
+    let logits_no_moe = runner
+        .forward_token(1)
+        .expect("forward_token without moe gpu");
+    assert_ne!(
+        logits_no_moe, logits,
+        "CPU MoE fallback must differ from GPU MockAccel MoE"
+    );
+    {
+        let c = counts_no_moe.borrow();
+        assert_eq!((c.gdn, c.qsa, c.moe, c.resets), (1, 1, 0, 1));
+    }
+
+    // 4. generate_greedy propagates CUDA reset_gpu() errors (never silently swallowed).
+    runner.gpu = Some(Box::new(MockAccel {
+        moe_ok: true,
+        fail_reset: true,
+        counts: Rc::new(RefCell::new(Counts::default())),
+    }));
+    let err = runner
+        .generate_greedy(&[1], 1, None)
+        .expect_err("generate_greedy must propagate reset_gpu error");
+    assert_eq!(err, "cuda reset boom");
     let _ = std::fs::remove_dir_all(&dir);
 }

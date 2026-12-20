@@ -13,6 +13,53 @@ use std::path::Path;
 
 type Raw = (String, u32, Vec<u64>, Vec<u8>);
 
+/// Internal device accelerator seam implemented by `Qwen4GpuRunner` (CUDA) and test doubles.
+pub(crate) trait Qwen4LayerAccel {
+    fn supports_moe_gpu(&self, il: usize) -> bool;
+    fn step_gdn_state_gpu(
+        &mut self,
+        il: usize,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        al: &[f32],
+        br: &[f32],
+    ) -> OpResult<Vec<f32>>;
+    fn step_qsa_gpu(
+        &mut self,
+        il: usize,
+        pos: u32,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        g: &[f32],
+    ) -> OpResult<Vec<f32>>;
+    fn step_moe_gpu(
+        &mut self,
+        il: usize,
+        x: &[f32],
+        ids: &[u32],
+        wts: &[f32],
+        sh_h: &[f32],
+        sg: f32,
+    ) -> OpResult<Vec<f32>>;
+    fn reset_gpu(&mut self) -> OpResult<()>;
+    #[cfg(feature = "cuda")]
+    fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> {
+        None
+    }
+}
+#[cfg(feature = "cuda")]
+#[rustfmt::skip]
+impl Qwen4LayerAccel for crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner {
+    fn supports_moe_gpu(&self, il: usize) -> bool { self.supports_moe_gpu(il) }
+    fn step_gdn_state_gpu(&mut self, il: usize, q: &[f32], k: &[f32], v: &[f32], al: &[f32], br: &[f32]) -> OpResult<Vec<f32>> { es(self.step_gdn_state_gpu(il, q, k, v, al, br)) }
+    fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>> { es(self.step_qsa_gpu(il, pos, q, k, v, g)) }
+    fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>> { es(self.step_moe_gpu(il, x, ids, wts, sh_h, sg)) }
+    fn reset_gpu(&mut self) -> OpResult<()> { es(self.reset()) }
+    fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { Some(&self.telemetry) }
+}
+
 /// Quantized CPU forward runner for `qwen4exp` split-GGUF models.
 pub struct Qwen4CpuRunner {
     reader: Qwen4SplitReader,
@@ -20,8 +67,7 @@ pub struct Qwen4CpuRunner {
     hc: HcShape,
     state: Qwen4RequestState,
     ple: Option<(NgramConfig, PleGgufState)>,
-    #[cfg(feature = "cuda")]
-    gpu: Option<crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner>,
+    gpu: Option<Box<dyn Qwen4LayerAccel>>,
 }
 
 #[rustfmt::skip]
@@ -103,7 +149,7 @@ impl Qwen4CpuRunner {
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
         let ple = init_ple(&reader, &cfg, hc)?;
-        Ok(Self { reader, cfg, hc, state, ple, #[cfg(feature = "cuda")] gpu: None })
+        Ok(Self { reader, cfg, hc, state, ple, gpu: None })
     }
     /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
     #[cfg(feature = "cuda")]
@@ -112,14 +158,14 @@ impl Qwen4CpuRunner {
         let mut runner = Self::open_32k(path, max_ctx)?;
         let budget = runner.cfg.layer.attn.indexer.budget;
         if max_ctx > budget { return Err(format!("Qwen4 CUDA QSA requires max_ctx ({max_ctx}) <= indexer.budget ({budget})")); }
-        runner.gpu = Some(es(crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner::open(path, max_ctx, device_ordinal, false))?);
+        runner.gpu = Some(Box::new(es(crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner::open(path, max_ctx, device_ordinal, false))?));
         Ok(runner)
     }
     /// Returns live CUDA Qwen4 telemetry when a GPU accelerator is attached.
     #[cfg(feature = "cuda")]
     #[must_use]
     pub fn gpu_telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> {
-        self.gpu.as_ref().map(|g| &g.telemetry)
+        self.gpu.as_deref().and_then(Qwen4LayerAccel::telemetry)
     }
     /// Returns the validated model configuration.
     #[rustfmt::skip]
@@ -132,16 +178,14 @@ impl Qwen4CpuRunner {
     pub fn reset(&mut self) {
         self.state.reset();
         if let Some((_, st)) = &mut self.ple { st.reset(); }
-        #[cfg(feature = "cuda")]
-        if let Some(g) = &mut self.gpu { let _ = g.reset(); }
+        if let Some(g) = &mut self.gpu { let _ = g.reset_gpu(); }
     }
     /// Resets per-request CPU and CUDA states, returning any CUDA reset error.
     #[rustfmt::skip]
     pub fn reset_checked(&mut self) -> OpResult<()> {
         self.state.reset();
         if let Some((_, st)) = &mut self.ple { st.reset(); }
-        #[cfg(feature = "cuda")]
-        if let Some(g) = &mut self.gpu { es(g.reset())?; }
+        if let Some(g) = &mut self.gpu { g.reset_gpu()?; }
         Ok(())
     }
     #[rustfmt::skip]
@@ -214,23 +258,21 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     fn run_attn(&mut self, il: usize, x: &[f32]) -> OpResult<Vec<f32>> {
         if self.cfg.meta.recurrent.get(il) == Some(&true) {
-            #[cfg(feature = "cuda")]
             if self.gpu.is_some() {
-                return self.run_gdn_with_step(il, x, |s, q, k, v, al, br| es(s.gpu.as_mut().ok_or("missing gpu")?.step_gdn_state_gpu(il, q, k, v, al, br)));
+                return self.run_gdn_with_step(il, x, |s, q, k, v, al, br| s.gpu.as_mut().ok_or("missing gpu")?.step_gdn_state_gpu(il, q, k, v, al, br));
             }
             let (r, f) = (self.rl(il, "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_out.weight")?, self.fl(il, "ssm_dt.bias ssm_a ssm_conv1d.weight ssm_norm.weight")?);
             let w = GdnQWeights { qkv_gate: qm(&r[0])?, beta_alpha: qm(&r[1])?, dt_bias: &f[0], a: &f[1], conv: &f[2], norm: &f[3], out: qm(&r[2])? };
             let g = es(self.state.gdn_mut(il))?;
             qmat_gdn_step(&self.cfg.layer, &w, &mut g.conv_ring, &mut g.recurrent, x)
         } else {
-            #[cfg(feature = "cuda")]
             if self.gpu.is_some() {
                 let r = self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight")?;
                 let (d, pos) = (self.cfg.layer.attn.head_dim, u32::try_from(self.state.position()).map_err(|_| "pos overflows u32".to_string())?);
                 let (mut q_raw, mut gate) = (Vec::new(), Vec::new());
                 for hd in qm(&r[0])?.matvec(x)?.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
                 let (k_raw, v_raw) = (qm(&r[1])?.matvec(x)?, qm(&r[2])?.matvec(x)?);
-                let attn_out = es(self.gpu.as_mut().ok_or("missing gpu")?.step_qsa_gpu(il, pos, &q_raw, &k_raw, &v_raw, &gate))?;
+                let attn_out = self.gpu.as_mut().ok_or("missing gpu")?.step_qsa_gpu(il, pos, &q_raw, &k_raw, &v_raw, &gate)?;
                 let out = qm(&r[3])?.matvec(&attn_out)?;
                 return ensure_finite("attn_output", &out).map(|()| out);
             }
@@ -290,9 +332,8 @@ impl Qwen4CpuRunner {
     }
     #[rustfmt::skip]
     fn run_moe(&mut self, il: usize, x: &[f32]) -> OpResult<Vec<f32>> {
-        #[cfg(feature = "cuda")]
         if self.gpu.as_ref().is_some_and(|g| g.supports_moe_gpu(il)) {
-            return self.run_moe_with_step(il, x, |s, ids, wts, sh_h, sg| es(s.gpu.as_mut().ok_or("missing gpu")?.step_moe_gpu(il, x, ids, wts, sh_h, sg)));
+            return self.run_moe_with_step(il, x, |s, ids, wts, sh_h, sg| s.gpu.as_mut().ok_or("missing gpu")?.step_moe_gpu(il, x, ids, wts, sh_h, sg));
         }
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
         let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
