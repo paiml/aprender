@@ -98,41 +98,42 @@ assert_fail_rc 2 "usage-out-missing" "ERROR: missing value for --out" bash "$CAN
 assert_fail_rc 2 "usage-out-dotdot" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out ../x
 assert_fail_rc 2 "usage-out-empty" "ERROR: invalid --out path" bash "$CANARY" --host jetson --out ""
 assert_fail_rc 2 "usage-scratch" "ERROR: invalid scratch root" env CANARY_SCRATCH_ROOT=.. bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "0-verb" "VACUOUS_SURFACE" env FAKE_EMPTY_SURFACE=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "surf-fail" "VACUOUS_SURFACE" env FAKE_SURF_FAIL=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "0-verb" "VACUOUS_SURFACE" env FAKE_EMPTY_SURFACE=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "surf-fail" "VACUOUS_SURFACE" env FAKE_SURF_FAIL=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "non-model-cat" "VACUOUS_SURFACE" env FAKE_NON_MODEL_SURFACE=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
-assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "oom-rc137" "OOM_KILLED" env FAKE_VERB_RC=137 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "timeout-verb" "TIMEOUT" env FAKE_VERB_RC=124 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "verb-failed-rc2" "VERB_FAILED: verb=run rc=2" env FAKE_VERB_RC=2 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "verb-failed-rc1" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "stdout-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "oom-rc137" "OOM_KILLED" env FAKE_VERB_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "timeout-verb" "TIMEOUT" env FAKE_VERB_RC=124 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "verb-failed-rc2" "VERB_FAILED: verb=run rc=2" env FAKE_VERB_RC=2 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "verb-failed-rc1" "VERB_FAILED: verb=run rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "stdout-pollute" "STDOUT_POLLUTION" env FAKE_POLLUTE_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "flag-ignored" "FLAG_IGNORED" env FAKE_FLAG_IGNORED=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "flag-ignored-stdout" "FLAG_IGNORED" env FAKE_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc5" "WRONG_EXIT_CODE: verb=run probe_rc=5 expected=14" env FAKE_PROBE_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "probe-rc137" "WRONG_EXIT_CODE: verb=run probe_rc=137 expected=14" env FAKE_PROBE_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "slow-refusal-100ms" "SLOW_REFUSAL" env CANARY_NOW_MS_CMD="if [ -f '$W/t100' ]; then echo 100; else : > '$W/t100'; echo 0; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
-assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "ver-fail" "STALE_BINARY" env FAKE_VER_FAIL=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-oom137" "OOM_KILLED: verb=embed rc=137" env FAKE_UNSUP_RC=137 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-oom-cg" "OOM_KILLED: verb=embed" env CANARY_CGROUP_EVENTS="$W/me-unsup" FAKE_UNSUP_OOM_FILE="$W/me-unsup" bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-timeout124" "TIMEOUT: verb=embed rc=124" env FAKE_UNSUP_RC=124 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "embed-wrong-rc5" "WRONG_UNSUPPORTED_RC: embed rc=5 expected=6" env FAKE_FAIL_UNSUP=embed FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "rerank-wrong-rc5" "WRONG_UNSUPPORTED_RC: rerank rc=5 expected=6" env FAKE_FAIL_UNSUP=rerank FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "embed-no-marker" "MISSING_NOT_SUPPORTED: embed" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "rerank-no-marker" "MISSING_NOT_SUPPORTED: rerank" env FAKE_FAIL_UNSUP=rerank bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-flag-ignored" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED=1 bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "unsup-flag-ignored-stdout" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "stale-sha" "STALE_BINARY" env FAKE_SHA=deadbee bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "ver-fail" "STALE_BINARY" env FAKE_VER_FAIL=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-oom137" "OOM_KILLED: verb=embed rc=137" env FAKE_UNSUP_RC=137 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-oom-cg" "OOM_KILLED: verb=embed" env CANARY_CGROUP_EVENTS="$W/me-unsup" FAKE_UNSUP_OOM_FILE="$W/me-unsup" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-timeout124" "TIMEOUT: verb=embed rc=124" env FAKE_UNSUP_RC=124 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "embed-wrong-rc5" "WRONG_UNSUPPORTED_RC: embed rc=5 expected=6" env FAKE_FAIL_UNSUP=embed FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "rerank-wrong-rc5" "WRONG_UNSUPPORTED_RC: rerank rc=5 expected=6" env FAKE_FAIL_UNSUP=rerank FAKE_FAIL_UNSUP_RC=5 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "embed-no-marker" "MISSING_NOT_SUPPORTED: embed" env FAKE_UNSUP_NO_MARKER=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "rerank-no-marker" "MISSING_NOT_SUPPORTED: rerank" env FAKE_FAIL_UNSUP=rerank bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-flag-ignored" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "unsup-flag-ignored-stdout" "FLAG_IGNORED" env FAKE_UNSUP_FLAG_IGNORED_STDOUT=1 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 TRACE="$W/trace"
-assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCRATCH_TRACE="$TRACE" bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "lowdisk-9pct" "LOW_DISK" env CANARY_DISK_FREE_PCT=9 CANARY_SCRATCH_TRACE="$TRACE" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
 SC="$(cat "$TRACE")"; if [ -z "$SC" ] || [ -d "$SC" ]; then echo "HARNESS_BROKEN: leaked '$SC'" >&2; exit 1; fi
-assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --out "$OUT"
-assert_fail_rc 1 "vacuous-unmeasured" "VACUOUS_UNMEASURED: not_measured=1 >= verbs_run=1" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/36)"
+assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=false bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$OUT"
+assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --out "$OUT"
+assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --out "$OUT"
+echo "TRAPS PASS (${TRAPS}/37)"
 "#,
-        "TRAPS PASS (36/36)",
+        "TRAPS PASS (37/37)",
     );
 }
 
@@ -152,9 +153,6 @@ SINGLE_OUT="$("${BE[@]}" FAKE_SINGLE_VERB=1 bash "$CANARY" --host jetson --probe
 [ "$SINGLE_OUT" = "CANARY PASS [jetson] verbs_run=1 not_measured=0 sha=abcdef1" ] || { echo "bad single stdout '$SINGLE_OUT'" >&2; exit 1; }
 WANT1='{"host":"jetson","binary_build_sha":"abcdef1","git_head_sha":"abcdef1","verbs_run":1,"not_measured":0,"oom_kill":0,"disk_delta_mb":0,"status":"PASS"}'
 [ "$(cat "$W/out1/canary-jetson.json")" = "$WANT1" ] || { echo "single receipt mismatch" >&2; exit 1; }
-TWO_OUT="$("${BE[@]}" bash "$CANARY" --host jetson --out "$W/out2")"
-[ "$TWO_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad 2-verb stdout '$TWO_OUT'" >&2; exit 1; }
-grep -Fq '"not_measured":1' "$W/out2/canary-jetson.json"
 echo "BOUNDARIES PASS"
 "#,
         "BOUNDARIES PASS",
@@ -174,16 +172,15 @@ if [ "$n" -ge 2 ]; then echo "/dev/mock 2000000 1780000 ${DF_KB2:-997376} ${DF_U
 else echo "/dev/mock 2000000 1780000 ${DF_KB1:-1048576} ${DF_USE:-89%} /"; fi
 EOF
 chmod +x "$W/bin/df"
-DF_OUT="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --out "$W/out-df")"
-[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
+DF_OUT="$(PATH="$W/bin:$PATH" env DF_TICK="$W/df1" APR_BIN="$FA" CANARY_HEAD_SHA=abcdef1 CANARY_SCOPE_MODE=direct CANARY_SCRATCH_ROOT="$W" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-df")"
+[ "$DF_OUT" = "CANARY PASS [jetson] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad df stdout '$DF_OUT'" >&2; exit 1; }
 if ! grep -Fq '"disk_delta_mb":50' "$W/out-df/canary-jetson.json"; then echo "BAD_DF_DELTA50" >&2; exit 1; fi
-# Enforced df LOW_DISK (95% used = 5% free) and 51MB drop via assert_fail_rc (env -u clears BE overrides)
-assert_fail_rc 1 "df-lowdisk-95" "LOW_DISK: free_pct=5% < 10%" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df2" DF_USE="95%" bash "$CANARY" --host jetson --out "$W/out-df2"
-assert_fail_rc 1 "df-delta-51mb" "DISK_DELTA_EXCEEDED: 51MB > 50MB" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df3" DF_KB2=996352 bash "$CANARY" --host jetson --out "$W/out-df3"
+assert_fail_rc 1 "df-lowdisk-95" "LOW_DISK: free_pct=5% < 10%" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df2" DF_USE="95%" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-df2"
+assert_fail_rc 1 "df-delta-51mb" "DISK_DELTA_EXCEEDED: 51MB > 50MB" env -u CANARY_DISK_FREE_PCT -u CANARY_DISK_FREE_KB PATH="$W/bin:$PATH" DF_TICK="$W/df3" DF_KB2=996352 bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-df3"
 for pair in "jetson:6G" "gpu-ada:20G" "lambda-labs:20G" "gx10:96G"; do
   h="${pair%%:*}"; cap="${pair##*:}"; log="$W/sys-${h}.log"
-  H_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --out "$W/out-${h}")"
-  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=2 not_measured=1 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
+  H_OUT="$("${BE[@]}" CANARY_SCOPE_MODE=systemd CANARY_SYSTEMD_RUN_BIN="$FSYS" SYS_ARGV_LOG="$log" bash "$CANARY" --host "$h" --probe-35b "$PROBE" --out "$W/out-${h}")"
+  [ "$H_OUT" = "CANARY PASS [${h}] verbs_run=2 not_measured=0 sha=abcdef1" ] || { echo "bad stdout for $h" >&2; exit 1; }
   if ! grep -q -- "--user --scope --collect -p MemoryMax=${cap} -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$log"; then echo "BAD_SYS_ARGV" >&2; exit 1; fi
 done
 echo "SYSTEMD-DF PASS"
@@ -203,10 +200,9 @@ M="$W/m.gguf"; : > "$M"; LOG="$W/argv.log"
 for want_arg in "run $M" "inspect $M" "embed $M" "rerank $M"; do
   if ! grep -Fqx "$want_arg" "$LOG"; then echo "HARNESS_BROKEN: missing '$want_arg'" >&2; exit 1; fi
 done
-"${BE[@]}" CANARY_CGROUP_EVENTS="/nonexistent/memory.events" bash "$CANARY" --host jetson --out "$W/out-noev" >/dev/null
+"${BE[@]}" CANARY_CGROUP_EVENTS="/nonexistent/memory.events" bash "$CANARY" --host jetson --probe-35b "$PROBE" --out "$W/out-noev" >/dev/null
 if ! grep -Fq '"status":"PASS"' "$W/out-noev/canary-jetson.json"; then echo "BAD_NOEV" >&2; exit 1; fi
 
-# Defaults: APR_BIN=apr, CANARY_SCOPE_MODE=systemd, CANARY_SYSTEMD_RUN_BIN=systemd-run, default OUT_DIR=$TMPDIR/canary-out, git rev-parse fallback, --self-test cargo argv
 install -d "$W/bin" "$W/def-tmp"
 cp "$FA" "$W/bin/apr"; cp "$FSYS" "$W/bin/systemd-run"
 printf '#!/usr/bin/env bash\necho "1234abc"\n' > "$W/bin/git"
@@ -214,7 +210,7 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/cargo.log"\n' "$W" > "$W
 chmod +x "$W/bin/apr" "$W/bin/systemd-run" "$W/bin/git" "$W/bin/cargo"
 PATH="$W/bin:$PATH" env -u APR_BIN -u CANARY_HEAD_SHA -u CANARY_SCOPE_MODE -u CANARY_SYSTEMD_RUN_BIN \
   TMPDIR="$W/def-tmp" FAKE_SHA=1234abc CANARY_DISK_FREE_PCT=50 CANARY_DISK_FREE_KB=1048576 CANARY_SCRATCH_ROOT="$W" SYS_ARGV_LOG="$W/def-sys.log" \
-  bash "$CANARY" --host jetson >/dev/null
+  bash "$CANARY" --host jetson --probe-35b "$PROBE" >/dev/null
 if ! grep -Fq '"git_head_sha":"1234abc"' "$W/def-tmp/canary-out/canary-jetson.json"; then echo "BAD_DEF_RECEIPT" >&2; exit 1; fi
 if ! grep -q -- "--user --scope --collect -p MemoryMax=6G -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$W/def-sys.log"; then echo "BAD_DEF_SYS" >&2; exit 1; fi
 PATH="$W/bin:$PATH" bash "$CANARY" --self-test
@@ -242,50 +238,37 @@ fn nightly_verb_canary_workflow_wiring() {
         .split("\n  verb-canary:\n")
         .nth(1)
         .expect("verb-canary job block");
-    for needle in [
-        "if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')",
-        "group: perf-gpu-ada\n      cancel-in-progress: false",
-        "runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]",
-        "timeout-minutes: 90",
-        "permissions:\n      contents: read",
-        "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          fetch-depth: 1",
-        "CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}",
-        "set -euo pipefail",
-        "bash scripts/nightly_verb_canary.sh --self-test",
-        "[ -n \"$CANARY_MODEL_PATH\" ] && [ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }",
-        "APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"",
-        "[ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }",
-        "[ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }",
-    ] {
-        assert!(job.contains(needle), "verb-canary job missing `{needle}`");
-    }
-    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_verb_canary.sh --host gpu-ada --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/var/tmp}/verb-canary\"";
-    assert!(
-        job.lines().any(|l| l == want_flock),
-        "verb-canary missing exact flock line"
+    let want_job = concat!(
+        "    name: verb-canary (F-UMD-06 exhaustive verb canary)\n",
+        "    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'verb-canary')\n",
+        "    concurrency:\n",
+        "      group: perf-gpu-ada\n",
+        "      cancel-in-progress: false\n",
+        "    runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]\n",
+        "    timeout-minutes: 90\n",
+        "    permissions:\n",
+        "      contents: read\n",
+        "    steps:\n",
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+        "        with:\n",
+        "          fetch-depth: 1\n",
+        "      - name: Run F-UMD-06 verb canary self-test and live check\n",
+        "        env:\n",
+        "          CANARY_MODEL_PATH: ${{ vars.APR_DECODE_GGUF }}\n",
+        "          CANARY_PROBE_35B_PATH: ${{ vars.APR_PROBE_35B_GGUF }}\n",
+        "        run: |\n",
+        "          set -euo pipefail\n",
+        "          bash scripts/nightly_verb_canary.sh --self-test\n",
+        "          [ -n \"$CANARY_MODEL_PATH\" ] && [ -f \"$CANARY_MODEL_PATH\" ] || { echo \"::error::missing provisioned model: $CANARY_MODEL_PATH\"; exit 1; }\n",
+        "          [ -n \"$CANARY_PROBE_35B_PATH\" ] && [ -f \"$CANARY_PROBE_35B_PATH\" ] || { echo \"::error::missing provisioned 35B probe: $CANARY_PROBE_35B_PATH\"; exit 1; }\n",
+        "          APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"\n",
+        "          [ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }\n",
+        "          [ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }\n",
+        "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_verb_canary.sh --host gpu-ada --model \"$CANARY_MODEL_PATH\" --probe-35b \"$CANARY_PROBE_35B_PATH\" --out \"${RUNNER_TEMP:-/var/tmp}/verb-canary\"",
     );
-    for line in job.lines().filter(|l| l.contains("nightly_verb_canary.sh")) {
-        assert!(
-            !line.contains("||"),
-            "canary exec line must not mask failures with ||: `{line}`"
-        );
-        assert!(
-            !line.contains("; exit 0"),
-            "canary exec line must not mask failures with exit 0: `{line}`"
-        );
-    }
-    for forbidden in [
-        "continue-on-error",
-        "|| true",
-        "; exit 0",
-        "if: false",
-        "yoga",
-        "/home/",
-        "lambda-labs",
-    ] {
-        assert!(
-            !job.contains(forbidden),
-            "verb-canary must not contain `{forbidden}`"
-        );
-    }
+    assert_eq!(
+        job.trim_end(),
+        want_job,
+        "verb-canary job block drifted from exact pinned contract"
+    );
 }

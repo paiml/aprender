@@ -67,14 +67,11 @@ while IFS= read -r verb; do
   if [ -n "$PROBE_35B" ]; then
     t0="$(now_ms)"; prc=0
     run_scoped "$SCRATCH_DIR/${verb}_p.out" "$SCRATCH_DIR/${verb}_p.err" "$APR_BIN" "$verb" --gpu "$PROBE_35B" || prc=$?
-    elapsed=$(( $(now_ms) - t0 ))
-    [ "$prc" -eq 14 ] || fail "WRONG_EXIT_CODE: verb=$verb probe_rc=$prc expected=14"
-    [ "$elapsed" -lt 100 ] || fail "SLOW_REFUSAL: verb=$verb elapsed_ms=$elapsed >= 100"
-  fi
+    elapsed=$(( $(now_ms) - t0 )); [ "$prc" -eq 14 ] || fail "WRONG_EXIT_CODE: verb=$verb probe_rc=$prc expected=14"; [ "$elapsed" -lt 100 ] || fail "SLOW_REFUSAL: verb=$verb elapsed_ms=$elapsed >= 100"
+  else NOT_MEASURED=$((NOT_MEASURED + 1)); fi
   VERBS_RUN=$((VERBS_RUN + 1))
 done <<< "$VERBS"
-[ -z "$PROBE_35B" ] && NOT_MEASURED=1
-[ "$NOT_MEASURED" -lt "$VERBS_RUN" ] || fail "VACUOUS_UNMEASURED: not_measured=$NOT_MEASURED >= verbs_run=$VERBS_RUN"
+[ "$NOT_MEASURED" -eq 0 ] || fail "VACUOUS_UNMEASURED: not_measured=$NOT_MEASURED > 0"
 
 for unsup in embed rerank; do
   u_out="$SCRATCH_DIR/${unsup}.out"; u_err="$SCRATCH_DIR/${unsup}.err"; urc=0
