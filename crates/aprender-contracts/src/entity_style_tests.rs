@@ -462,16 +462,50 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "{:?}",
         rep_scratch.findings
     );
-    // Nested `crates/foo/contracts/alibi-slopes-v1.yaml` MUST NOT be exempt (only workspace-root contracts/)
-    let nested_crate_c = ws.path().join("crates/foo/contracts");
-    std::fs::create_dir_all(&nested_crate_c).unwrap();
-    let nested_legacy = nested_crate_c.join("alibi-slopes-v1.yaml");
-    std::fs::write(&nested_legacy, k).unwrap();
-    let rep_crate = crate::lint::run_lint(&crate::lint::LintConfig::new(&nested_legacy, None, 0.0));
+    // Nested `crates/foo/contracts/alibi-slopes-v1.yaml` and `docs/contracts/` MUST NOT be exempt (no .git)
+    for rel in ["crates/foo/contracts", "docs/contracts"] {
+        let nested_c = ws.path().join(rel);
+        std::fs::create_dir_all(&nested_c).unwrap();
+        let nested_legacy = nested_c.join("alibi-slopes-v1.yaml");
+        std::fs::write(&nested_legacy, k).unwrap();
+        let rep = crate::lint::run_lint(&crate::lint::LintConfig::new(&nested_legacy, None, 0.0));
+        assert!(
+            rep.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+            "{rel}/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
+            rep.findings
+        );
+    }
+    // Real git checkout (`.git` present -> repo_root == Some): ONLY `<repo>/contracts/` is exempt,
+    // NOT `<repo>/crates/foo/contracts/` (kills `cr == rr.join("contracts") -> true | false`)
+    let git_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(git_ws.path().join(".git")).unwrap();
+    let git_root_c = git_ws.path().join("contracts");
+    let git_nested_c = git_ws.path().join("crates/foo/contracts");
+    std::fs::create_dir_all(&git_root_c).unwrap();
+    std::fs::create_dir_all(&git_nested_c).unwrap();
+    let git_root_legacy = git_root_c.join("alibi-slopes-v1.yaml");
+    let git_nested_legacy = git_nested_c.join("alibi-slopes-v1.yaml");
+    std::fs::write(&git_root_legacy, k).unwrap();
+    std::fs::write(&git_nested_legacy, k).unwrap();
+    let rep_git_root =
+        crate::lint::run_lint(&crate::lint::LintConfig::new(&git_root_legacy, None, 0.0));
     assert!(
-        rep_crate.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
-        "crates/foo/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
-        rep_crate.findings
+        !rep_git_root
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002"),
+        "git repo root contracts/alibi-slopes-v1.yaml must be exempt: {:?}",
+        rep_git_root.findings
+    );
+    let rep_git_nested =
+        crate::lint::run_lint(&crate::lint::LintConfig::new(&git_nested_legacy, None, 0.0));
+    assert!(
+        rep_git_nested
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "PV-ENT-002"),
+        "git repo crates/foo/contracts/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
+        rep_git_nested.findings
     );
     // File-mode vs dir-mode parity for nested `contracts/sub/x.yaml` binding `docker/Dockerfile`
     let sub = contracts.join("sub");
