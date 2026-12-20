@@ -539,16 +539,16 @@ impl GGUFConfig {
                 "C-03: APR model missing 'intermediate_size' metadata".into(),
             )
         })?;
-        let contract_arch = normalize_apr_architecture(&architecture);
-        // CCG-1.1b1: fail fast on unknown APR architecture instead of silent LLaMA fallback.
-        let constraints = ArchConstraints::try_from_architecture(&contract_arch).ok_or_else(|| {
-            RealizarError::UnsupportedOperation {
-                operation: "load_apr_architecture".to_string(),
-                reason: format!(
-                    "Unsupported APR architecture '{architecture}': not registered in contracts/arch-constraints-v1.yaml"
-                ),
-            }
-        })?;
+        // CCG-1.1b1: delegate to contract_gate::resolve_supported_architecture so from_apr
+        // and the model-load gate share one fail-closed rule (PMAT-807 Gemma3 refusal +
+        // contracts/arch-constraints-v1.yaml registry membership).
+        let (contract_arch, constraints) =
+            crate::contract_gate::resolve_supported_architecture(&architecture).map_err(|e| {
+                RealizarError::UnsupportedOperation {
+                    operation: "load_apr_architecture".to_string(),
+                    reason: e.reason,
+                }
+            })?;
         let eps = apr.metadata.rms_norm_eps.unwrap_or(constraints.default_eps);
         // C-02: rope_theta from metadata, or architecture-specific default
         let rope_theta = apr
@@ -1526,26 +1526,6 @@ mod qwen3moe_rope_theta_tests {
 #[cfg(test)]
 #[path = "arch_constraints_qwen4_tests.rs"]
 mod arch_constraints_qwen4_tests;
-
-/// Normalize an APR metadata architecture string to its canonical lowercase contract key.
-///
-/// Matches `apr_transformer/embedding.rs` case-insensitivity and strips HuggingFace
-/// class-name suffixes (`forcausallm`, `forconditionalgeneration`, `lmheadmodel`,
-/// `formaskedlm`) after lowercasing, while preserving leading/trailing whitespace so
-/// malformed names fail closed. Does not alias distinct architecture families.
-fn normalize_apr_architecture(raw: &str) -> String {
-    if raw.is_empty() || raw.trim() != raw {
-        return raw.to_string();
-    }
-    let lower = raw.to_ascii_lowercase();
-    lower
-        .strip_suffix("forcausallm")
-        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
-        .or_else(|| lower.strip_suffix("lmheadmodel"))
-        .or_else(|| lower.strip_suffix("formaskedlm"))
-        .unwrap_or(&lower)
-        .to_string()
-}
 
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]

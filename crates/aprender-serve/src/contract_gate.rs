@@ -258,13 +258,50 @@ fn validate_dimensions(config: &ModelLoadConfig) -> std::result::Result<(), Mode
     Ok(())
 }
 
+/// Normalize an architecture string to its canonical lowercase contract key.
+///
+/// Uses Unicode `.to_lowercase()` (matching `apr_transformer/embedding.rs`) and strips
+/// lowercase HuggingFace class-name suffixes (`forcausallm`, `forconditionalgeneration`,
+/// `lmheadmodel`, `formaskedlm`) without aliasing distinct families. Preserves leading/trailing
+/// whitespace so malformed strings fail closed.
+pub(crate) fn normalize_contract_architecture(raw: &str) -> String {
+    if raw.is_empty() || raw.trim() != raw {
+        return raw.to_string();
+    }
+    let lower = raw.to_lowercase();
+    lower
+        .strip_suffix("forcausallm")
+        .or_else(|| lower.strip_suffix("forconditionalgeneration"))
+        .or_else(|| lower.strip_suffix("lmheadmodel"))
+        .or_else(|| lower.strip_suffix("formaskedlm"))
+        .unwrap_or(&lower)
+        .to_string()
+}
+
+/// Shared architecture support + contract-registry gate (PMAT-807 + CCG-1.1b1).
+///
+/// Refuses:
+/// 1. Unsupported Gemma3/Gemma3n/embedding-gemma variants (`architecture_supported` / `model_kind`).
+/// 2. Any architecture not registered in `contracts/arch-constraints-v1.yaml` (including
+///    unregistered families such as `unknown_frontier_v99`, `gpt_neox`, `llama4`, `cohere`,
+///    `mamba2`, `qwen2_vl`, `rwkv6`, `qwen3-moe`, `starcoder2`, `mixtral`, `qwen2_moe`,
+///    `deepseek_v2`, `deepseek_v3`, `gemma3_text`, `unknown`, `auto`, and empty/padded names).
+pub(crate) fn resolve_supported_architecture(
+    raw: &str,
+) -> std::result::Result<(String, ArchConstraints), ModelLoadError> {
+    validate_supported_architecture(raw)?;
+    let canonical = normalize_contract_architecture(raw);
+    let arch = ArchConstraints::try_from_architecture(&canonical).ok_or_else(|| ModelLoadError {
+        gate: "architecture_registered",
+        reason: format!(
+            "Unsupported APR architecture '{raw}': not registered in contracts/arch-constraints-v1.yaml"
+        ),
+    })?;
+    Ok((canonical, arch))
+}
+
 fn validate_architecture(arch_name: &str) -> std::result::Result<ArchConstraints, ModelLoadError> {
-    let arch = ArchConstraints::from_architecture(arch_name);
-    // ArchConstraints::from_architecture returns a valid default for unknown architectures.
-    // We accept this — unknown architectures get base validation (no QK norm, no bias).
-    // This is by design: new architectures can load with base constraints and fail later
-    // at the ValidatedLayerWeights level if they have unexpected weight patterns.
-    Ok(arch)
+    resolve_supported_architecture(arch_name).map(|(_, arch)| arch)
 }
 
 // ============================================================================
@@ -880,10 +917,11 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_architecture_uses_base() {
-        let proof = validate_model_load_basic("unknown_future_arch", 1, 128, 4, 4, 512, 1000)
-            .expect("unknown arch should pass with base constraints");
-        assert_eq!(proof.architecture(), "unknown_future_arch");
+    fn test_unknown_architecture_fails_closed() {
+        let err = validate_model_load_basic("unknown_future_arch", 1, 128, 4, 4, 512, 1000)
+            .expect_err("unregistered arch must fail closed (CCG-1.1b1)");
+        assert_eq!(err.gate, "architecture_registered");
+        assert!(err.reason.contains("unknown_future_arch"));
     }
 
     // ------------------------------------------------------------------
@@ -1014,15 +1052,7 @@ mod tests {
     #[test]
     fn test_non_gemma_architectures_unaffected() {
         for arch in [
-            "llama",
-            "qwen2",
-            "qwen3",
-            "mistral",
-            "phi",
-            "phi2",
-            "deepseek",
-            "gpt2",
-            "unknown_future_arch",
+            "llama", "qwen2", "qwen3", "mistral", "phi", "phi2", "deepseek", "gpt2",
         ] {
             assert!(
                 !is_gemma_family(arch),

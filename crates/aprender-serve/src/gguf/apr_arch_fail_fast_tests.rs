@@ -39,9 +39,17 @@ fn build_minimal_apr_model(arch: &str) -> (tempfile::NamedTempFile, MappedAprMod
 }
 
 #[test]
-fn f_ccg_101c_from_apr_unknown_architecture_fails_closed() {
+fn f_ccg_101c_from_apr_unknown_and_unsupported_architectures_fail_closed() {
     for unknown in [
         "unknown_frontier_v99",
+        "gpt_neox",
+        "deepseek_v2",
+        "DeepseekV2ForCausalLM",
+        "qwen2moe",
+        "mixtral",
+        "qwen3-moe",
+        "unknown",
+        "auto",
         "",
         "ForCausalLM",
         " llama",
@@ -74,16 +82,36 @@ fn f_ccg_101c_from_apr_unknown_architecture_fails_closed() {
             other => panic!("expected UnsupportedOperation for {unknown:?}, got {other:?}"),
         }
     }
+
+    // PMAT-807 parity: gemma3 is refused identically by from_apr and contract_gate
+    for gemma3 in ["gemma3", "Gemma3ForCausalLM", "gemma3_text"] {
+        let (_tmp, apr) = build_minimal_apr_model(gemma3);
+        let err = GGUFConfig::from_apr(&apr, 128)
+            .expect_err("from_apr must refuse unsupported gemma3 (PMAT-807)");
+        match err {
+            RealizarError::UnsupportedOperation { operation, reason } => {
+                assert_eq!(operation, "load_apr_architecture", "{gemma3:?}");
+                assert!(reason.contains("Gemma3"), "{gemma3:?}: {reason}");
+            },
+            other => panic!("expected UnsupportedOperation for {gemma3:?}, got {other:?}"),
+        }
+    }
 }
 
 #[test]
-fn f_ccg_101c_from_apr_all_registry_architectures_load() {
-    assert!(
-        KNOWN_GGUF_ARCHS.len() >= 60,
-        "expected full contract registry"
+fn f_ccg_101c_from_apr_all_supported_registry_architectures_load() {
+    assert_eq!(
+        KNOWN_GGUF_ARCHS.len(),
+        61,
+        "registry length must stay pinned to contracts/arch-constraints-v1.yaml"
     );
     for &arch in KNOWN_GGUF_ARCHS {
         let (_tmp, apr) = build_minimal_apr_model(arch);
+        if arch == "gemma3" {
+            // PMAT-807: gemma3 is registered in YAML but refused until forward path lands
+            assert!(GGUFConfig::from_apr(&apr, 128).is_err());
+            continue;
+        }
         let cfg = GGUFConfig::from_apr(&apr, 128)
             .unwrap_or_else(|e| panic!("registered APR architecture {arch:?} must load: {e}"));
         let expected = ArchConstraints::from_architecture(arch);
@@ -176,6 +204,15 @@ fn f_ccg_101c_from_apr_normalizes_case_and_hf_class_names() {
             NormType::LayerNorm,
             true,
             1e-12_f32,
+            10_000.0_f32,
+        ),
+        // Unicode Kelvin sign U+212A lowercases to 'k' via to_lowercase(), matching embedding.rs
+        (
+            "deepsee\u{212A}2",
+            "deepseek2",
+            NormType::RmsNorm,
+            false,
+            1e-6_f32,
             10_000.0_f32,
         ),
     ];
