@@ -71,6 +71,19 @@ fn iq3_xxs_gemv_ptx_matches_complete_four_warp_shared_lut_kernel() {
     assert_eq!(kernels.kernel_name(&kt), "iq3_xxs_gemv_warp_reduce");
     let ptx = kernels.generate_ptx(&kt);
 
+    // Pin exact PTX module header (.version, .target, .address_size 64).
+    assert!(
+        ptx.starts_with(concat!(
+            "\n.version 7.5\n",
+            ".target sm_70\n",
+            ".address_size 64\n\n",
+            "// IQ3XXS_GRID: 256 packed 4-magnitude entries ",
+            "(GENERATED from quantize::iq_grids::IQ3XXS_GRID).\n",
+            ".global .align 4 .u32 iq3xxs_grid_g[256] = {",
+        )),
+        "PTX header mismatch"
+    );
+
     // Independent hardcoded FNV-1a digests and literal boundary entries parsed directly
     // from the emitted PTX (does not import IQ3XXS_GRID / KSIGNS_IQ2XS): any single
     // corrupted entry in iq_grids.rs fails this test on CPU PR lanes.

@@ -1853,6 +1853,25 @@ fn iq2s_grid_ptx_words() -> String {
     table
 }
 
+/// Threads per block (4 warps) for `iq3_xxs_gemv_warp_reduce`.
+pub const IQ3_XXS_GEMV_BLOCK_THREADS: u32 = 128;
+
+/// Validate pointer non-null and alignment for `iq3_xxs_gemv_warp_reduce`
+/// (`w_ptr` non-null & 2B for `ld.global.u16`, `x_ptr` non-null & 16B for `ld.global.v4.f32`).
+pub fn validate_iq3_xxs_gemv_alignment(weight_ptr: u64, input_ptr: u64) -> Result<(), String> {
+    if weight_ptr == 0 || !weight_ptr.is_multiple_of(2) {
+        return Err(format!(
+            "iq3_xxs_gemv_into: w_ptr 0x{weight_ptr:x} null or not 2B aligned"
+        ));
+    }
+    if input_ptr == 0 || !input_ptr.is_multiple_of(16) {
+        return Err(format!(
+            "iq3_xxs_gemv_into: x_ptr 0x{input_ptr:x} null or not 16B aligned"
+        ));
+    }
+    Ok(())
+}
+
 /// #3963: IQ3_XXS (GGML type 18) GEMV, row-major.
 ///
 /// 256 elements in 98 bytes: an f16 `d`, 64 one-byte grid indices, then eight
@@ -1874,25 +1893,7 @@ fn iq2s_grid_ptx_words() -> String {
 /// As with IQ2_XXS: the codebook and sign tables are EMITTED from the Rust
 /// constants, and the scale/sign word at block offset 66 + 4*ib (2 mod 4) is
 /// read as two u16 loads, never a misaligned u32.
-/// Threads per block (4 warps) for `iq3_xxs_gemv_warp_reduce`.
-pub const IQ3_XXS_GEMV_BLOCK_THREADS: u32 = 128;
-
-/// Validate pointer non-null and alignment for `iq3_xxs_gemv_warp_reduce`
-/// (`w_ptr` non-null & 2B for `ld.global.u16`, `x_ptr` non-null & 16B for `ld.global.v4.f32`).
-pub fn validate_iq3_xxs_gemv_alignment(weight_ptr: u64, input_ptr: u64) -> Result<(), String> {
-    if weight_ptr == 0 || !weight_ptr.is_multiple_of(2) {
-        return Err(format!(
-            "iq3_xxs_gemv_into: w_ptr 0x{weight_ptr:x} null or not 2B aligned"
-        ));
-    }
-    if input_ptr == 0 || !input_ptr.is_multiple_of(16) {
-        return Err(format!(
-            "iq3_xxs_gemv_into: x_ptr 0x{input_ptr:x} null or not 16B aligned"
-        ));
-    }
-    Ok(())
-}
-
+///
 /// 4-warp coalesced IQ3_XXS GEMV: shared `s_grid[256]` + `s_ksigns[128]` LUTs,
 /// `ld.global.u16` `qs`, `ld.global.v4.f32` `x` loads, factored `db`, and 4-warp reduction.
 /// ALIGNMENT: requires 2-byte aligned `w_ptr` (`98 % 2 == 0`) and 16-byte aligned `x_ptr`.
@@ -1915,10 +1916,14 @@ fn generate_iq3_xxs_gemv_ptx(k: u32, n: u32) -> String {
 .target sm_70
 .address_size 64
 
+// IQ3XXS_GRID: 256 packed 4-magnitude entries (GENERATED from quantize::iq_grids::IQ3XXS_GRID).
 .global .align 4 .u32 iq3xxs_grid_g[256] = {",
     );
     ptx.push_str(&grid);
-    ptx.push_str("};\n.global .align 1 .u8 iq3xxs_ksigns_g[128] = {");
+    ptx.push_str(
+        "};\n// KSIGNS_IQ2XS: 128 sign bytes (GENERATED from quantize::iq_grids::KSIGNS_IQ2XS).\n\
+         .global .align 1 .u8 iq3xxs_ksigns_g[128] = {",
+    );
     ptx.push_str(&signs);
     ptx.push_str(
         r"};
