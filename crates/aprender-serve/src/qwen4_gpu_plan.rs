@@ -83,6 +83,45 @@ pub(crate) fn plan_moe_step(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk
     if w_lens[0] < gu_b || w_lens[1] < gu_b || w_lens[2] < dn_b || w_lens[3] < sh_b { return Err("resident MoE weight buffer shorter than expected".into()); }
     Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
 }
+#[rustfmt::skip]
+pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
+    let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
+    Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))
+}
+#[rustfmt::skip]
+pub(crate) fn plan_qsa_init(nh: usize, nkv: usize, hd: usize, rot: usize, max_seq: usize) -> Result<(u32, u32, u32, u32, u32, usize), String> {
+    if nh == 0 || nkv == 0 || nh % nkv != 0 { return Err("invalid QSA GQA head counts".into()); }
+    if !(32..=512).contains(&hd) || !hd.is_power_of_two() { return Err("QSA head_dim must be pow2 in 32..=512".into()); }
+    if rot == 0 || rot % 2 != 0 || rot > hd || max_seq == 0 { return Err("invalid QSA rotary_dim or max_seq".into()); }
+    let (nh_u, nkv_u, hd_u, rot_u, ms_u) = (to_u32_dim(nh, "n_heads")?, to_u32_dim(nkv, "n_kv")?, to_u32_dim(hd, "head_dim")?, to_u32_dim(rot, "rotary_dim")?, to_u32_dim(max_seq, "max_seq")?);
+    if nh_u.checked_add(nkv_u).is_none() || nh_u.checked_mul(hd_u).is_none() { return Err("QSA head dims overflow u32".into()); }
+    let kv_u = ms_u.checked_mul(nkv_u).and_then(|v| v.checked_mul(hd_u)).ok_or_else(|| "QSA KV cache size overflows u32".to_string())?;
+    Ok((nh_u, nkv_u, hd_u, rot_u, ms_u, kv_u as usize))
+}
+#[rustfmt::skip]
+pub(crate) fn build_qsa_rope_tables(max_seq: usize, rot: usize, rope_theta: f64) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if max_seq == 0 || rot == 0 || rot % 2 != 0 || !rope_theta.is_finite() || rope_theta <= 0.0 { return Err("invalid QSA RoPE parameters".into()); }
+    let total = max_seq.checked_mul(rot).ok_or_else(|| "QSA RoPE table size overflow".to_string())?;
+    let (half, mut cos, mut sin) = (rot / 2, vec![0.0f32; total], vec![0.0f32; total]);
+    for pos in 0..max_seq {
+        let base = pos * rot;
+        for j in 0..half {
+            let (s, c) = (pos as f64 * rope_theta.powf(-2.0 * j as f64 / rot as f64)).sin_cos();
+            (cos[base + j], cos[base + j + half], sin[base + j], sin[base + j + half]) = (c as f32, c as f32, s as f32, s as f32);
+        }
+    }
+    Ok((cos, sin))
+}
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_qsa_step(nh: usize, nkv: usize, hd: usize, max_seq: usize, pos: u32, lens: [usize; 4], qn_f32: bool, kn_f32: bool, qn_b: usize, kn_b: usize) -> Result<(usize, usize), String> {
+    if (pos as usize) >= max_seq { return Err("QSA pos out of range (>= max_seq)".into()); }
+    let (q_n, kv_n) = (nh.checked_mul(hd).ok_or_else(|| "QSA q size overflow".to_string())?, nkv.checked_mul(hd).ok_or_else(|| "QSA kv size overflow".to_string())?);
+    if lens != [q_n, kv_n, kv_n, q_n] { return Err("QSA input slice length mismatch".into()); }
+    let hd_bytes = hd.checked_mul(4).ok_or_else(|| "head_dim byte size overflow".to_string())?;
+    if !qn_f32 || !kn_f32 || qn_b < hd_bytes || kn_b < hd_bytes { return Err("attn_q_norm / attn_k_norm must be F32 with >= head_dim elements".into()); }
+    Ok((q_n, kv_n))
+}
 #[cfg(test)]
 #[path = "qwen4_gpu_plan_tests.rs"]
 mod tests;

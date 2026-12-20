@@ -20,6 +20,8 @@ pub struct Qwen4CpuRunner {
     hc: HcShape,
     state: Qwen4RequestState,
     ple: Option<(NgramConfig, PleGgufState)>,
+    #[cfg(feature = "cuda")]
+    gpu: Option<crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner>,
 }
 
 #[rustfmt::skip]
@@ -101,7 +103,23 @@ impl Qwen4CpuRunner {
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
         let ple = init_ple(&reader, &cfg, hc)?;
-        Ok(Self { reader, cfg, hc, state, ple })
+        Ok(Self { reader, cfg, hc, state, ple, #[cfg(feature = "cuda")] gpu: None })
+    }
+    /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
+    #[cfg(feature = "cuda")]
+    #[rustfmt::skip]
+    pub fn open_32k_cuda(path: &Path, max_ctx: usize, device_ordinal: i32) -> OpResult<Self> {
+        let mut runner = Self::open_32k(path, max_ctx)?;
+        let budget = runner.cfg.layer.attn.indexer.budget;
+        if max_ctx > budget { return Err(format!("Qwen4 CUDA QSA requires max_ctx ({max_ctx}) <= indexer.budget ({budget})")); }
+        runner.gpu = Some(es(crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner::open(path, max_ctx, device_ordinal, false))?);
+        Ok(runner)
+    }
+    /// Returns live CUDA Qwen4 telemetry when a GPU accelerator is attached.
+    #[cfg(feature = "cuda")]
+    #[must_use]
+    pub fn gpu_telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> {
+        self.gpu.as_ref().map(|g| &g.telemetry)
     }
     /// Returns the validated model configuration.
     #[rustfmt::skip]
@@ -114,6 +132,17 @@ impl Qwen4CpuRunner {
     pub fn reset(&mut self) {
         self.state.reset();
         if let Some((_, st)) = &mut self.ple { st.reset(); }
+        #[cfg(feature = "cuda")]
+        if let Some(g) = &mut self.gpu { let _ = g.reset(); }
+    }
+    /// Resets per-request CPU and CUDA states, returning any CUDA reset error.
+    #[rustfmt::skip]
+    pub fn reset_checked(&mut self) -> OpResult<()> {
+        self.state.reset();
+        if let Some((_, st)) = &mut self.ple { st.reset(); }
+        #[cfg(feature = "cuda")]
+        if let Some(g) = &mut self.gpu { es(g.reset())?; }
+        Ok(())
     }
     #[rustfmt::skip]
     pub(crate) fn hc_shape(&self) -> HcShape { self.hc }
@@ -167,6 +196,17 @@ impl Qwen4CpuRunner {
             let g = es(self.state.gdn_mut(il))?;
             qmat_gdn_step(&self.cfg.layer, &w, &mut g.conv_ring, &mut g.recurrent, x)
         } else {
+            #[cfg(feature = "cuda")]
+            if self.gpu.is_some() {
+                let r = self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight")?;
+                let (d, pos) = (self.cfg.layer.attn.head_dim, u32::try_from(self.state.position()).map_err(|_| "pos overflows u32".to_string())?);
+                let (mut q_raw, mut gate) = (Vec::new(), Vec::new());
+                for hd in qm(&r[0])?.matvec(x)?.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
+                let (k_raw, v_raw) = (qm(&r[1])?.matvec(x)?, qm(&r[2])?.matvec(x)?);
+                let attn_out = es(self.gpu.as_mut().ok_or("missing gpu")?.step_qsa_gpu(il, pos, &q_raw, &k_raw, &v_raw, &gate))?;
+                let out = qm(&r[3])?.matvec(&attn_out)?;
+                return ensure_finite("attn_output", &out).map(|()| out);
+            }
             let (r, f) = (self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight indexer.q_proj.weight indexer.k_proj.weight")?, self.fl(il, "attn_q_norm.weight attn_k_norm.weight indexer.q_norm.weight indexer.k_norm.weight")?);
             let w = QsaQWeights { qkvo: [qm(&r[0])?, qm(&r[1])?, qm(&r[2])?, qm(&r[3])?], idx_qk: [qm(&r[4])?, qm(&r[5])?], norms: [&f[0], &f[1], &f[2], &f[3]] };
             let q = es(self.state.qsa_mut(il))?;

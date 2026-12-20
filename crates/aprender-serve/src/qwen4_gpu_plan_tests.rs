@@ -1,6 +1,7 @@
 use super::{
-    checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for, gdn_f32_flags,
-    plan_gdn_step, plan_moe_step, select_layer, to_u32_dim, Qwen4WeightDtype,
+    build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
+    gdn_f32_flags, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer,
+    select_qsa_layer, to_u32_dim, Qwen4WeightDtype,
 };
 
 #[test]
@@ -667,4 +668,173 @@ fn moe_family_gdn_select_exec_step_and_launch_then_sync_ordering() {
         [usize::MAX; 4],
     )
     .is_ok());
+}
+
+#[test]
+fn select_qsa_layer_and_plan_qsa_init_boundaries() {
+    let blocks = [10u8, 20u8];
+    let caches: [Option<u32>; 2] = [None, Some(99)];
+    assert_eq!(select_qsa_layer(&blocks, &caches, 1), Ok((&20u8, &99u32)));
+    assert_eq!(
+        select_qsa_layer(&blocks, &caches, 0),
+        Err("layer is not QSA".to_string())
+    );
+    assert_eq!(
+        select_qsa_layer(&blocks, &caches, 2),
+        Err("invalid layer index".to_string())
+    );
+
+    assert_eq!(
+        plan_qsa_init(16, 2, 256, 64, 4096),
+        Ok((16, 2, 256, 64, 4096, 4096 * 2 * 256))
+    );
+    assert_eq!(plan_qsa_init(2, 2, 32, 32, 1), Ok((2, 2, 32, 32, 1, 64)));
+    assert_eq!(
+        plan_qsa_init(1, 1, 512, 512, 2),
+        Ok((1, 1, 512, 512, 2, 1024))
+    );
+
+    for (label, res, needle) in [
+        ("nh=0", plan_qsa_init(0, 2, 32, 16, 8), "GQA head counts"),
+        ("nkv=0", plan_qsa_init(4, 0, 32, 16, 8), "GQA head counts"),
+        (
+            "nh%nkv!=0",
+            plan_qsa_init(15, 2, 32, 16, 8),
+            "GQA head counts",
+        ),
+        ("hd=16", plan_qsa_init(4, 2, 16, 16, 8), "pow2 in 32..=512"),
+        (
+            "hd=1024",
+            plan_qsa_init(4, 2, 1024, 16, 8),
+            "pow2 in 32..=512",
+        ),
+        (
+            "hd=192",
+            plan_qsa_init(4, 2, 192, 16, 8),
+            "pow2 in 32..=512",
+        ),
+        ("rot=0", plan_qsa_init(4, 2, 32, 0, 8), "rotary_dim"),
+        ("rot=15", plan_qsa_init(4, 2, 32, 15, 8), "rotary_dim"),
+        ("rot>hd", plan_qsa_init(4, 2, 32, 64, 8), "rotary_dim"),
+        ("max_seq=0", plan_qsa_init(4, 2, 32, 16, 0), "max_seq"),
+        (
+            "nh+nkv u32 overflow",
+            plan_qsa_init(u32::MAX as usize, 1, 32, 16, 1),
+            "overflow u32",
+        ),
+        (
+            "nh*hd u32 overflow",
+            plan_qsa_init(1 << 25, 1, 256, 16, 1),
+            "overflow u32",
+        ),
+        (
+            "kv u32 overflow",
+            plan_qsa_init(4, 2, 256, 16, u32::MAX as usize),
+            "KV cache size overflows u32",
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(e.contains(needle), "{label}: got {e:?}");
+    }
+}
+
+#[test]
+fn build_qsa_rope_tables_and_plan_qsa_step_boundaries() {
+    let (cos, sin) = build_qsa_rope_tables(3, 4, 10_000.0).expect("rope tables");
+    assert_eq!(cos.len(), 12);
+    assert_eq!(sin.len(), 12);
+    // pos = 0: cos = 1, sin = 0
+    for i in 0..4 {
+        assert!((cos[i] - 1.0).abs() < 1e-6);
+        assert!(sin[i].abs() < 1e-6);
+    }
+    // pos = 1: j = 0 -> angle 1.0; j = 1 -> angle 10_000^(-0.5) = 0.01; mirrored across half=2
+    let (s0, c0) = 1.0_f64.sin_cos();
+    let (s1, c1) = 0.01_f64.sin_cos();
+    assert!((cos[4] - c0 as f32).abs() < 1e-6);
+    assert!((cos[6] - c0 as f32).abs() < 1e-6);
+    assert!((sin[4] - s0 as f32).abs() < 1e-6);
+    assert!((sin[6] - s0 as f32).abs() < 1e-6);
+    assert!((cos[5] - c1 as f32).abs() < 1e-6);
+    assert!((cos[7] - c1 as f32).abs() < 1e-6);
+    assert!((sin[5] - s1 as f32).abs() < 1e-6);
+    assert!((sin[7] - s1 as f32).abs() < 1e-6);
+
+    for (label, res) in [
+        ("max_seq=0", build_qsa_rope_tables(0, 4, 10_000.0)),
+        ("rot=0", build_qsa_rope_tables(4, 0, 10_000.0)),
+        ("rot=3", build_qsa_rope_tables(4, 3, 10_000.0)),
+        ("theta=0", build_qsa_rope_tables(4, 4, 0.0)),
+        ("theta<0", build_qsa_rope_tables(4, 4, -10.0)),
+        ("theta=nan", build_qsa_rope_tables(4, 4, f64::NAN)),
+        ("theta=inf", build_qsa_rope_tables(4, 4, f64::INFINITY)),
+        ("overflow", build_qsa_rope_tables(usize::MAX, 2, 10_000.0)),
+    ] {
+        assert!(res.is_err(), "{label} must fail");
+    }
+
+    assert_eq!(
+        plan_qsa_step(4, 2, 32, 16, 15, [128, 64, 64, 128], true, true, 128, 128),
+        Ok((128, 64))
+    );
+    for (label, res, needle) in [
+        (
+            "pos==max_seq",
+            plan_qsa_step(4, 2, 32, 16, 16, [128, 64, 64, 128], true, true, 128, 128),
+            "out of range",
+        ),
+        (
+            "bad q",
+            plan_qsa_step(4, 2, 32, 16, 0, [127, 64, 64, 128], true, true, 128, 128),
+            "slice length mismatch",
+        ),
+        (
+            "bad k",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 63, 64, 128], true, true, 128, 128),
+            "slice length mismatch",
+        ),
+        (
+            "bad v",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 63, 128], true, true, 128, 128),
+            "slice length mismatch",
+        ),
+        (
+            "bad gate",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 64, 127], true, true, 128, 128),
+            "slice length mismatch",
+        ),
+        (
+            "qn !f32",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 64, 128], false, true, 128, 128),
+            "must be F32",
+        ),
+        (
+            "kn !f32",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 64, 128], true, false, 128, 128),
+            "must be F32",
+        ),
+        (
+            "short qn",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 64, 128], true, true, 127, 128),
+            "must be F32",
+        ),
+        (
+            "short kn",
+            plan_qsa_step(4, 2, 32, 16, 0, [128, 64, 64, 128], true, true, 128, 127),
+            "must be F32",
+        ),
+        (
+            "q overflow",
+            plan_qsa_step(usize::MAX, 2, 2, 16, 0, [0, 4, 4, 0], true, true, 8, 8),
+            "q size overflow",
+        ),
+        (
+            "kv overflow",
+            plan_qsa_step(4, usize::MAX, 2, 16, 0, [8, 0, 0, 8], true, true, 8, 8),
+            "kv size overflow",
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(e.contains(needle), "{label}: got {e:?}");
+    }
 }

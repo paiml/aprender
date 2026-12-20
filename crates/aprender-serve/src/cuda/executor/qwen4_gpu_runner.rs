@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel}, GpuError}};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -9,6 +9,7 @@ pub struct Qwen4GpuTelemetry {
     #[doc = "Number of trunk blocks uploaded (40 for Qwen4-35B-A3B)."] pub trunk_blocks: usize,
     #[doc = "Whether trailing blk.{n_layer} nextn MTP weights are resident on GPU."] pub mtp_loaded: bool,
     #[doc = "Total GPU fused GDN recurrent decode kernel executions."] pub gdn_gpu_steps: u64,
+    #[doc = "Total GPU fused QSA KV-append + GQA decode kernel executions."] pub qsa_gpu_steps: u64,
     #[doc = "Total GPU fused indirect-dispatch MoE executions (Q8_0 + Q4_K)."] pub moe_gpu_steps: u64,
 }
 #[rustfmt::skip]
@@ -32,6 +33,10 @@ fn moe_weight_ptrs(blk: &super::qwen4_weights::Qwen4BlockDeviceWeights) -> Resul
 pub struct Qwen4GpuRunner {
     exec: CudaExecutor, cfg: Qwen4CpuModelConfig, weights: Qwen4ModelDeviceWeights,
     gdn_states: Vec<Option<GpuBuffer<f32>>>, k_gdn: Qwen4FusedGdnDecodeKernel, m_gdn: CudaModule,
+    qsa_kv: Vec<Option<(GpuBuffer<f32>, GpuBuffer<f32>)>>, qsa_kv_elems: usize,
+    rope_cos: GpuBuffer<f32>, rope_sin: GpuBuffer<f32>,
+    k_qsa_prep: Qwen4QsaPrepKvAppendKernel, m_qsa_prep: CudaModule,
+    k_qsa_dec: Qwen4QsaGqaDecodeGateKernel, m_qsa_dec: CudaModule,
     #[doc = "Live GPU residency and kernel dispatch telemetry."] pub telemetry: Qwen4GpuTelemetry,
 }
 #[rustfmt::skip]
@@ -46,20 +51,33 @@ impl Qwen4GpuRunner {
         let k_gdn = Qwen4FusedGdnDecodeKernel::new(to_u32_dim(g.num_k_heads, "dim").map_err(bad)?, to_u32_dim(g.head_k_dim, "dim").map_err(bad)?, to_u32_dim(g.num_v_heads, "dim").map_err(bad)?, to_u32_dim(g.head_v_dim, "dim").map_err(bad)?);
         let m_gdn = CudaModule::from_ptx(&exec.context, &k_gdn.emit_ptx())?;
         let zeros = vec![0.0f32; checked_gdn_state_elems(g.num_v_heads, g.head_v_dim, g.head_k_dim).map_err(bad)?];
-        let mut gdn_states = Vec::with_capacity(weights.blocks.len());
+        let a = &cfg.layer.attn;
+        let (nh_u, nkv_u, hd_u, rot_u, ms_u, qsa_kv_elems) = plan_qsa_init(a.n_heads, a.n_kv, a.head_dim, cfg.layer.rope_dim, cfg.max_ctx).map_err(bad)?;
+        let (cos_h, sin_h) = build_qsa_rope_tables(cfg.max_ctx, cfg.layer.rope_dim, cfg.layer.rope_theta).map_err(bad)?;
+        let (rope_cos, rope_sin) = (GpuBuffer::from_host_device(&exec.context, &cos_h)?, GpuBuffer::from_host_device(&exec.context, &sin_h)?);
+        let k_qsa_prep = Qwen4QsaPrepKvAppendKernel::new(nh_u, nkv_u, hd_u, rot_u, ms_u, a.indexer.eps);
+        let m_qsa_prep = CudaModule::from_ptx(&exec.context, &k_qsa_prep.emit_ptx())?;
+        let k_qsa_dec = Qwen4QsaGqaDecodeGateKernel::new(nh_u, nkv_u, hd_u, ms_u);
+        let m_qsa_dec = CudaModule::from_ptx(&exec.context, &k_qsa_dec.emit_ptx())?;
+        let kv_zeros = vec![0.0f32; qsa_kv_elems];
+        let (mut gdn_states, mut qsa_kv) = (Vec::with_capacity(weights.blocks.len()), Vec::with_capacity(weights.blocks.len()));
         for (il, _) in weights.blocks.iter().enumerate() {
-            gdn_states.push(if cfg.meta.recurrent.get(il) == Some(&true) { Some(GpuBuffer::from_host_device(&exec.context, &zeros)?) } else { None });
+            let is_rec = cfg.meta.recurrent.get(il) == Some(&true);
+            gdn_states.push(if is_rec { Some(GpuBuffer::from_host_device(&exec.context, &zeros)?) } else { None });
+            qsa_kv.push(if is_rec { None } else { Some((GpuBuffer::from_host_device(&exec.context, &kv_zeros)?, GpuBuffer::from_host_device(&exec.context, &kv_zeros)?)) });
         }
-        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, moe_gpu_steps: 0 };
-        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, telemetry })
+        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0 };
+        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, telemetry })
     }
     #[doc = "Validated Qwen4 model configuration."] #[must_use] pub fn config(&self) -> &Qwen4CpuModelConfig { &self.cfg }
     #[doc = "Uploaded device-resident weights."] #[must_use] pub fn weights(&self) -> &Qwen4ModelDeviceWeights { &self.weights }
-    /// Zero all persistent GPU GDN recurrent states.
+    /// Zero all persistent GPU GDN recurrent states and QSA KV caches.
     pub fn reset(&mut self) -> Result<(), GpuError> {
         let g = &self.cfg.layer.gdn;
         let zeros = vec![0.0f32; checked_gdn_state_elems(g.num_v_heads, g.head_v_dim, g.head_k_dim).map_err(bad)?];
         for s in self.gdn_states.iter_mut().flatten() { s.copy_from_host(&zeros)?; }
+        let kv_zeros = vec![0.0f32; self.qsa_kv_elems];
+        for (kc, vc) in self.qsa_kv.iter_mut().flatten() { kc.copy_from_host(&kv_zeros)?; vc.copy_from_host(&kv_zeros)?; }
         Ok(())
     }
     /// Execute one fused GDN recurrent decode step on GPU against layer `il`'s resident state and weights.
@@ -77,6 +95,24 @@ impl Qwen4GpuRunner {
         // SAFETY: All input/output/weight/state buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_gdn, self.k_gdn.name(), &cfg, &mut args) }, || self.exec.stream.synchronize(), bad);
         exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_n]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.gdn_gpu_steps)
+    }
+    /// Execute one fused QSA QK-norm + partial RoPE + KV-append + GQA decode + sigmoid gate step on GPU.
+    pub fn step_qsa_gpu(&mut self, il: usize, pos: u32, q_raw: &[f32], k_raw: &[f32], v_raw: &[f32], gate: &[f32]) -> Result<Vec<f32>, GpuError> {
+        let a = &self.cfg.layer.attn;
+        let (blk, (kc, vc)) = select_qsa_layer(&self.weights.blocks, &self.qsa_kv, il).map_err(bad)?;
+        let (qn, kn) = (blk.tensors.get("attn_q_norm.weight").ok_or_else(|| bad("missing attn_q_norm.weight"))?, blk.tensors.get("attn_k_norm.weight").ok_or_else(|| bad("missing attn_k_norm.weight"))?);
+        let (qn_f32, kn_f32) = gdn_f32_flags(qn.dtype, kn.dtype);
+        let (q_n, _) = plan_qsa_step(a.n_heads, a.n_kv, a.head_dim, self.cfg.max_ctx, pos, [q_raw.len(), k_raw.len(), v_raw.len(), gate.len()], qn_f32, kn_f32, qn.buf.len(), kn.buf.len()).map_err(bad)?;
+        let (dq, dk, dv, dg) = (GpuBuffer::from_host_device(&self.exec.context, q_raw)?, GpuBuffer::from_host_device(&self.exec.context, k_raw)?, GpuBuffer::from_host_device(&self.exec.context, v_raw)?, GpuBuffer::from_host_device(&self.exec.context, gate)?);
+        let (dpos, dq_out, dout) = (GpuBuffer::from_host_device(&self.exec.context, &[pos])?, GpuBuffer::<f32>::new_device(&self.exec.context, q_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, q_n)?);
+        let (mut pq, mut pk, mut pv, mut pqn, mut pkn, mut pcos, mut psin, mut ppos, mut pqo, mut pkc, mut pvc, mut pg, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), qn.buf.as_ptr(), kn.buf.as_ptr(), self.rope_cos.as_ptr(), self.rope_sin.as_ptr(), dpos.as_ptr(), dq_out.as_ptr(), kc.as_ptr(), vc.as_ptr(), dg.as_ptr(), dout.as_ptr());
+        let mut a1: [*mut c_void; 11] = [(&mut pq as *mut u64).cast(), (&mut pk as *mut u64).cast(), (&mut pv as *mut u64).cast(), (&mut pqn as *mut u64).cast(), (&mut pkn as *mut u64).cast(), (&mut pcos as *mut u64).cast(), (&mut psin as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast()];
+        let mut a2: [*mut c_void; 6] = [(&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut po as *mut u64).cast()];
+        let c1 = LaunchConfig { grid: self.k_qsa_prep.grid(), block: self.k_qsa_prep.block(), shared_mem: self.k_qsa_prep.shared_mem_bytes() };
+        let c2 = LaunchConfig { grid: self.k_qsa_dec.grid(), block: self.k_qsa_dec.block(), shared_mem: self.k_qsa_dec.shared_mem_bytes() };
+        // SAFETY: All input, norm, RoPE, KV-cache, and output buffer sizes were validated above; stream syncs unconditionally.
+        let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_qsa_prep, self.k_qsa_prep.name(), &c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(&mut self.m_qsa_dec, self.k_qsa_dec.name(), &c2, &mut a2) }, || self.exec.stream.synchronize(), bad);
+        exec_step_and_read(ls, || { let mut out = vec![0.0f32; q_n]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.qsa_gpu_steps)
     }
     /// Execute fused indirect-dispatch MoE (Q8_0 or Q4_K) on GPU against layer `il`'s resident weights.
     pub fn step_moe_gpu(&mut self, il: usize, x: &[f32], top_ids: &[u32], top_weights: &[f32], shexp_hidden: &[f32], shexp_gate: f32) -> Result<Vec<f32>, GpuError> {
