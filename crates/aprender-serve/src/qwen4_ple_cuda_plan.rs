@@ -31,23 +31,29 @@ pub fn classify_cuda_init<T, E: std::fmt::Display>(count_res: Result<usize, E>, 
         Ok(_) => init().map(Some).map_err(|e| format!("PLE CUDA context: {e}")),
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct PleConv1dDims { pub(crate) ch: u32, pub(crate) k: u32, pub(crate) dil: u32 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+pub(crate) struct PleConv1dPlan { pub(crate) dims: PleConv1dDims, pub(crate) seq: u32, pub(crate) out_need: usize }
 /// Validate `(ch, k, dil)` dimensions against `Qwen4PleDilatedConv1dKernel::new` invariants.
 #[rustfmt::skip]
-pub fn check_ple_conv1d_dims(ch: u32, k: u32, dil: u32) -> Result<(), String> {
-    if ch == 0 || k == 0 || dil == 0 { return Err("PLE conv1d ch, k, dil must be > 0".to_string()); }
-    if ch.checked_mul(k).is_none() { return Err(format!("PLE conv1d ch*k overflow ({ch}*{k})")); }
-    if (k - 1).checked_mul(dil).is_none() { return Err(format!("PLE conv1d (k-1)*dil overflow ({k}*{dil})")); }
+pub(crate) fn check_ple_conv1d_dims(d: PleConv1dDims) -> Result<(), String> {
+    if d.ch == 0 || d.k == 0 || d.dil == 0 { return Err("PLE conv1d ch, k, dil must be > 0".to_string()); }
+    if d.ch.checked_mul(d.k).is_none() { return Err(format!("PLE conv1d ch*k overflow ({}*{})", d.ch, d.k)); }
+    if (d.k - 1).checked_mul(d.dil).is_none() { return Err(format!("PLE conv1d (k-1)*dil overflow ({}*{})", d.k, d.dil)); }
     Ok(())
 }
 /// Validate `run_dilated_conv1d` buffer lengths and `seq` bounds (`1..=65535`).
 #[rustfmt::skip]
-pub fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_len: usize, out_len: usize, ch: u32, k: u32, dil: u32, seq: u32) -> Result<(), String> {
-    check_ple_conv1d_dims(ch, k, dil)?;
+pub(crate) fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_len: usize, out_len: usize, d: PleConv1dDims, seq: u32) -> Result<(), String> {
+    check_ple_conv1d_dims(d)?;
     if seq == 0 || seq > 65_535 { return Err(format!("PLE conv1d seq={seq} must be in 1..=65535")); }
-    let hist = ((k - 1) as usize).checked_mul(dil as usize).ok_or("PLE conv1d hist overflow")?;
-    let ext_need = hist.checked_add(seq as usize).and_then(|r| r.checked_mul(ch as usize)).ok_or("PLE conv1d ext_need overflow")?;
-    let cw_need = (ch as usize).checked_mul(k as usize).ok_or("PLE conv1d cw_need overflow")?;
-    let out_need = (seq as usize).checked_mul(ch as usize).ok_or("PLE conv1d out_need overflow")?;
+    let hist = ((d.k - 1) as usize).checked_mul(d.dil as usize).ok_or("PLE conv1d hist overflow")?;
+    let ext_need = hist.checked_add(seq as usize).and_then(|r| r.checked_mul(d.ch as usize)).ok_or("PLE conv1d ext_need overflow")?;
+    let cw_need = (d.ch as usize).checked_mul(d.k as usize).ok_or("PLE conv1d cw_need overflow")?;
+    let out_need = (seq as usize).checked_mul(d.ch as usize).ok_or("PLE conv1d out_need overflow")?;
     if ext_len != ext_need { return Err(format!("PLE ext_len={ext_len} != expected {ext_need}")); }
     if cw_len != cw_need { return Err(format!("PLE conv_w_len={cw_len} != expected {cw_need}")); }
     if hid_len != out_need { return Err(format!("PLE hid_len={hid_len} != expected {out_need}")); }
@@ -55,20 +61,20 @@ pub fn check_ple_conv1d_lens(ext_len: usize, cw_len: usize, hid_len: usize, gv_l
     if out_len != out_need { return Err(format!("PLE out_len={out_len} != expected {out_need}")); }
     Ok(())
 }
-/// Returns `true` when `seq` exceeds CUDA `gridDim.y` (`65535`), requiring CPU fallback.
+/// Returns `true` when `seq == 0` or `seq > 65535` (outside CUDA `gridDim.y`), requiring CPU fallback.
 #[rustfmt::skip]
-#[must_use] pub const fn ple_cuda_seq_needs_cpu_fallback(seq: usize) -> bool { seq > 65_535 }
-/// Named host inputs + dims for PLE dilated causal conv1d + SiLU + residual (single arg for both CPU and CUDA).
+#[must_use] pub const fn ple_cuda_seq_needs_cpu_fallback(seq: usize) -> bool { seq == 0 || seq > 65_535 }
 #[rustfmt::skip]
 pub(crate) struct PleConv1dHostInputs<'a> { pub(crate) ext: &'a [f32], pub(crate) conv_w: &'a [f32], pub(crate) hid: &'a [f32], pub(crate) gv: &'a [f32], pub(crate) ch: usize, pub(crate) k: usize, pub(crate) dil: usize, pub(crate) seq: usize }
-/// Default-compiled validator/unpacker for `PleConv1dHostInputs`: returns `Ok(None)` for `seq > 65535` CPU fallback.
+/// Default-compiled validator/unpacker for `PleConv1dHostInputs`: returns `Ok(None)` for `seq == 0 || seq > 65535`.
 #[rustfmt::skip]
-pub(crate) fn prepare_ple_conv1d_cuda(inp: &PleConv1dHostInputs<'_>) -> Result<Option<(u32, u32, u32, u32, usize)>, String> {
+pub(crate) fn prepare_ple_conv1d_cuda(inp: &PleConv1dHostInputs<'_>) -> Result<Option<PleConv1dPlan>, String> {
     if ple_cuda_seq_needs_cpu_fallback(inp.seq) { return Ok(None); }
-    let (ch, k, dil, seq) = (u32::try_from(inp.ch).map_err(|_| "PLE ch overflow")?, u32::try_from(inp.k).map_err(|_| "PLE k overflow")?, u32::try_from(inp.dil).map_err(|_| "PLE dil overflow")?, u32::try_from(inp.seq).map_err(|_| "PLE seq overflow")?);
+    let dims = PleConv1dDims { ch: u32::try_from(inp.ch).map_err(|_| "PLE ch overflow")?, k: u32::try_from(inp.k).map_err(|_| "PLE k overflow")?, dil: u32::try_from(inp.dil).map_err(|_| "PLE dil overflow")? };
+    let seq = u32::try_from(inp.seq).map_err(|_| "PLE seq overflow")?;
     let out_need = inp.seq.checked_mul(inp.ch).ok_or("PLE out_need overflow")?;
-    check_ple_conv1d_lens(inp.ext.len(), inp.conv_w.len(), inp.hid.len(), inp.gv.len(), out_need, ch, k, dil, seq)?;
-    Ok(Some((ch, k, dil, seq, out_need)))
+    check_ple_conv1d_lens(inp.ext.len(), inp.conv_w.len(), inp.hid.len(), inp.gv.len(), out_need, dims, seq)?;
+    Ok(Some(PleConv1dPlan { dims, seq, out_need }))
 }
 /// Named launch arguments for `qwen4_ple_dilated_conv1d` in exact PTX parameter order.
 #[rustfmt::skip]

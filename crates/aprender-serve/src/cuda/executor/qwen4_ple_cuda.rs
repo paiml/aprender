@@ -1,6 +1,6 @@
 //! CCG-1.3a1 (#8079): Live CUDA state & launcher for fused Qwen4 PLE gate-value (`qwen4_ple_gate_val`).
 #[rustfmt::skip]
-use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback, prepare_ple_conv1d_cuda, run_ple_conv1d_with_ops, PleConv1dHostInputs, PleConv1dLaunchArgs}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
+use {crate::{qwen4_gpu_plan::run_launch_then_sync, qwen4_ple_cuda_plan::{check_ple_conv1d_dims, check_ple_conv1d_lens, check_ple_gate_val_dims, check_ple_gate_val_lens, classify_cuda_init, ple_cuda_seq_needs_cpu_fallback, prepare_ple_conv1d_cuda, run_ple_conv1d_with_ops, PleConv1dDims, PleConv1dHostInputs, PleConv1dLaunchArgs}}, std::{ffi::c_void, sync::{Mutex, OnceLock}}, trueno_gpu::{driver::{device_count, CudaContext, CudaModule, CudaStream, GpuBuffer, LaunchConfig}, kernels::{Kernel, Qwen4PleDilatedConv1dKernel, Qwen4PleGateValKernel}, GpuError}};
 /// Compiled CUDA state for Qwen4 Layer-1 PLE fused gate-value execution.
 #[rustfmt::skip]
 pub struct PleCudaState { c: u32, h: u32, gate_val: Qwen4PleGateValKernel, m_gate_val: CudaModule }
@@ -52,15 +52,15 @@ pub(crate) fn try_gate_val_cuda(key: &[f32], qry: &[f32], val: &[f32], c: usize,
 }
 /// Compiled CUDA state for Qwen4 Layer-1 PLE fused dilated causal conv1d + SiLU + residual.
 #[rustfmt::skip]
-pub struct PleConv1dCudaState { ch: u32, k: u32, dil: u32, conv1d: Qwen4PleDilatedConv1dKernel, m_conv1d: CudaModule }
+pub struct PleConv1dCudaState { dims: PleConv1dDims, conv1d: Qwen4PleDilatedConv1dKernel, m_conv1d: CudaModule }
 #[rustfmt::skip]
 impl PleConv1dCudaState {
-    /// Compile `qwen4_ple_dilated_conv1d` PTX for `(ch, k, dil)`.
-    pub fn new(ctx: &CudaContext, ch: u32, k: u32, dil: u32) -> Result<Self, GpuError> {
-        check_ple_conv1d_dims(ch, k, dil).map_err(GpuError::InvalidLaunchConfig)?;
-        let conv1d = Qwen4PleDilatedConv1dKernel::new(ch, k, dil);
+    /// Compile `qwen4_ple_dilated_conv1d` PTX for validated `dims`.
+    pub(crate) fn new(ctx: &CudaContext, dims: PleConv1dDims) -> Result<Self, GpuError> {
+        check_ple_conv1d_dims(dims).map_err(GpuError::InvalidLaunchConfig)?;
+        let conv1d = Qwen4PleDilatedConv1dKernel::new(dims.ch, dims.k, dims.dil);
         let m_conv1d = CudaModule::from_ptx(ctx, &conv1d.emit_ptx())?;
-        Ok(Self { ch, k, dil, conv1d, m_conv1d })
+        Ok(Self { dims, conv1d, m_conv1d })
     }
     fn launch_raw(&mut self, stream: &CudaStream, args: &mut [*mut c_void; 6], seq: u32) -> Result<(), GpuError> {
         let cfg = LaunchConfig { grid: self.conv1d.grid_for(seq), block: self.conv1d.block(), shared_mem: 0 };
@@ -69,32 +69,31 @@ impl PleConv1dCudaState {
     }
     /// Launch `qwen4_ple_dilated_conv1d` with unconditional sync.
     pub fn run_dilated_conv1d(&mut self, stream: &CudaStream, ext: &GpuBuffer<f32>, cw: &GpuBuffer<f32>, hid: &GpuBuffer<f32>, gv: &GpuBuffer<f32>, out: &mut GpuBuffer<f32>, seq: u32) -> Result<(), GpuError> {
-        check_ple_conv1d_lens(ext.len(), cw.len(), hid.len(), gv.len(), out.len(), self.ch, self.k, self.dil, seq).map_err(GpuError::InvalidLaunchConfig)?;
+        check_ple_conv1d_lens(ext.len(), cw.len(), hid.len(), gv.len(), out.len(), self.dims, seq).map_err(GpuError::InvalidLaunchConfig)?;
         let mut launch = PleConv1dLaunchArgs { ext: ext.as_ptr(), conv_w: cw.as_ptr(), hid: hid.as_ptr(), gv: gv.as_ptr(), out: out.as_ptr(), seq };
         self.launch_raw(stream, &mut launch.as_ptx_args(), seq)
     }
 }
 /// Live entrypoint called by `PleGgufState::step` under `--features cuda`.
-/// Returns `Ok(None)` ONLY when `seq > 65535` (exceeds CUDA gridDim.y -> CPU fallback),
-/// 0 devices, or `CudaNotAvailable`; all other runtime CUDA errors propagate as `Err`.
+/// Returns `Ok(None)` ONLY when `seq == 0 || seq > 65535` (CPU fallback), 0 devices, or `CudaNotAvailable`.
 #[rustfmt::skip]
 pub(crate) fn try_dilated_conv1d_cuda(inp: &PleConv1dHostInputs<'_>) -> Result<Option<Vec<f32>>, String> {
-    let Some((ch_u32, k_u32, dil_u32, seq_u32, out_need)) = prepare_ple_conv1d_cuda(inp)? else { return Ok(None); };
+    let Some(plan) = prepare_ple_conv1d_cuda(inp)? else { return Ok(None); };
     static CACHE: OnceLock<Mutex<Option<(CudaContext, CudaStream, PleConv1dCudaState)>>> = OnceLock::new();
     let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().map_err(|e| format!("PLE conv1d cache lock: {e}"))?;
-    if !matches!(guard.as_ref(), Some((_, _, st)) if st.ch == ch_u32 && st.k == k_u32 && st.dil == dil_u32) {
+    if !matches!(guard.as_ref(), Some((_, _, st)) if st.dims == plan.dims) {
         let Some(ctx) = classify_cuda_init(device_count(), is_cuda_unavailable, || CudaContext::new(0))? else { return Ok(None); };
         let stream = CudaStream::new(&ctx).map_err(|e| format!("PLE conv1d stream: {e}"))?;
-        let st = PleConv1dCudaState::new(&ctx, ch_u32, k_u32, dil_u32).map_err(|e| format!("PLE conv1d compile: {e}"))?;
+        let st = PleConv1dCudaState::new(&ctx, plan.dims).map_err(|e| format!("PLE conv1d compile: {e}"))?;
         *guard = Some((ctx, stream, st));
     }
     let (ctx, stream, st) = guard.as_mut().ok_or("PLE conv1d state missing")?;
     let out = run_ple_conv1d_with_ops(
-        inp, out_need, seq_u32,
+        inp, plan.out_need, plan.seq,
         |tag, slice| GpuBuffer::from_host(ctx, slice).map_err(|e| format!("PLE {tag} H2D: {e}")),
         |n| GpuBuffer::from_host(ctx, &vec![0.0f32; n]).map_err(|e| format!("PLE out alloc: {e}")),
         GpuBuffer::as_ptr,
-        |args| st.launch_raw(stream, args, seq_u32).map_err(|e| format!("PLE conv1d launch: {e}")),
+        |args| st.launch_raw(stream, args, plan.seq).map_err(|e| format!("PLE conv1d launch: {e}")),
         |buf, dst| buf.copy_to_host(dst).map_err(|e| format!("PLE out D2H: {e}")),
     )?;
     Ok(Some(out))

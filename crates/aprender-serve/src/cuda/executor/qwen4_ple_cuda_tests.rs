@@ -149,11 +149,26 @@ fn ple_cuda_state_rejects_invalid_dims_short_key_and_matches_cpu_ref() {
 #[ignore = "requires CUDA GPU"]
 fn ple_conv1d_cuda_state_rejects_invalid_dims_short_ext_and_matches_cpu_ref() {
     let ctx = CudaContext::new(0).expect("CUDA GPU required for ignored GPU test");
-    assert!(PleConv1dCudaState::new(&ctx, 0, 4, 2).is_err());
+    assert!(PleConv1dCudaState::new(
+        &ctx,
+        PleConv1dDims {
+            ch: 0,
+            k: 4,
+            dil: 2
+        }
+    )
+    .is_err());
     let stream = CudaStream::new(&ctx).expect("stream");
     let (ch, k, dil, seq) = (4096usize, 4usize, 2usize, 3usize);
-    let mut state =
-        PleConv1dCudaState::new(&ctx, ch as u32, k as u32, dil as u32).expect("new conv1d");
+    let mut state = PleConv1dCudaState::new(
+        &ctx,
+        PleConv1dDims {
+            ch: ch as u32,
+            k: k as u32,
+            dil: dil as u32,
+        },
+    )
+    .expect("new conv1d");
 
     let hist = (k - 1) * dil;
     let ext: Vec<f32> = (0..(hist + seq) * ch)

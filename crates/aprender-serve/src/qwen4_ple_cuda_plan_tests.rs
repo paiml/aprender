@@ -101,57 +101,68 @@ fn classify_cuda_init_separates_no_device_from_driver_and_context_errors() {
 
 #[test]
 fn check_ple_conv1d_dims_enforces_kernel_invariants() {
-    assert!(check_ple_conv1d_dims(4096, 4, 2).is_ok());
-    assert!(check_ple_conv1d_dims(1, 1, 1).is_ok());
-    assert!(check_ple_conv1d_dims(u32::MAX, 1, u32::MAX).is_ok());
-    assert!(check_ple_conv1d_dims(65535, 65537, 1).is_ok());
-    assert!(check_ple_conv1d_dims(1, 65536, 65537).is_ok());
+    let d = |ch, k, dil| PleConv1dDims { ch, k, dil };
+    assert!(check_ple_conv1d_dims(d(4096, 4, 2)).is_ok());
+    assert!(check_ple_conv1d_dims(d(1, 1, 1)).is_ok());
+    assert!(check_ple_conv1d_dims(d(u32::MAX, 1, u32::MAX)).is_ok());
+    assert!(check_ple_conv1d_dims(d(65535, 65537, 1)).is_ok());
+    assert!(check_ple_conv1d_dims(d(1, 65536, 65537)).is_ok());
 
     assert_eq!(
-        check_ple_conv1d_dims(0, 4, 2).unwrap_err(),
+        check_ple_conv1d_dims(d(0, 4, 2)).unwrap_err(),
         "PLE conv1d ch, k, dil must be > 0"
     );
     assert_eq!(
-        check_ple_conv1d_dims(4096, 0, 2).unwrap_err(),
+        check_ple_conv1d_dims(d(4096, 0, 2)).unwrap_err(),
         "PLE conv1d ch, k, dil must be > 0"
     );
     assert_eq!(
-        check_ple_conv1d_dims(4096, 4, 0).unwrap_err(),
+        check_ple_conv1d_dims(d(4096, 4, 0)).unwrap_err(),
         "PLE conv1d ch, k, dil must be > 0"
     );
-    assert!(check_ple_conv1d_dims(65536, 65536, 1)
+    assert!(check_ple_conv1d_dims(d(65536, 65536, 1))
         .unwrap_err()
         .contains("ch*k overflow"));
-    assert!(check_ple_conv1d_dims(1, 65537, 65536)
+    assert!(check_ple_conv1d_dims(d(1, 65537, 65536))
         .unwrap_err()
         .contains("(k-1)*dil overflow"));
 }
 
 #[test]
 fn check_ple_conv1d_lens_enforces_exact_buffer_sizes_and_seq_cap() {
+    let d8 = PleConv1dDims {
+        ch: 8,
+        k: 4,
+        dil: 2,
+    };
+    let d1 = PleConv1dDims {
+        ch: 1,
+        k: 1,
+        dil: 1,
+    };
     // ch=8, k=4, dil=2, seq=3 -> hist=(4-1)*2=6, ext_rows=9 -> ext=72, cw=32, out=24
-    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 3).is_ok());
-    assert!(check_ple_conv1d_lens(65535, 1, 65535, 65535, 65535, 1, 1, 1, 65535).is_ok());
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, d8, 3).is_ok());
+    assert!(check_ple_conv1d_lens(65535, 1, 65535, 65535, 65535, d1, 65535).is_ok());
 
-    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 0)
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, d8, 0)
         .unwrap_err()
         .contains("1..=65535"));
-    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, 8, 4, 2, 65_536)
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 24, d8, 65_536)
         .unwrap_err()
         .contains("1..=65535"));
-    assert!(check_ple_conv1d_lens(71, 32, 24, 24, 24, 8, 4, 2, 3)
+    assert!(check_ple_conv1d_lens(71, 32, 24, 24, 24, d8, 3)
         .unwrap_err()
         .contains("ext_len=71 != expected 72"));
-    assert!(check_ple_conv1d_lens(72, 31, 24, 24, 24, 8, 4, 2, 3)
+    assert!(check_ple_conv1d_lens(72, 31, 24, 24, 24, d8, 3)
         .unwrap_err()
         .contains("conv_w_len=31 != expected 32"));
-    assert!(check_ple_conv1d_lens(72, 32, 23, 24, 24, 8, 4, 2, 3)
+    assert!(check_ple_conv1d_lens(72, 32, 23, 24, 24, d8, 3)
         .unwrap_err()
         .contains("hid_len=23 != expected 24"));
-    assert!(check_ple_conv1d_lens(72, 32, 24, 23, 24, 8, 4, 2, 3)
+    assert!(check_ple_conv1d_lens(72, 32, 24, 23, 24, d8, 3)
         .unwrap_err()
         .contains("gv_len=23 != expected 24"));
-    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 23, 8, 4, 2, 3)
+    assert!(check_ple_conv1d_lens(72, 32, 24, 24, 23, d8, 3)
         .unwrap_err()
         .contains("out_len=23 != expected 24"));
 }
@@ -182,9 +193,11 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
         hid.len(),
         gv.len(),
         seq * ch,
-        ch as u32,
-        k as u32,
-        dil as u32,
+        PleConv1dDims {
+            ch: ch as u32,
+            k: k as u32,
+            dil: dil as u32,
+        },
         seq as u32
     )
     .is_ok());
@@ -259,9 +272,11 @@ fn dilated_conv1d_cpu_exact_numeric_k5_dil3_and_production_ch4096_k4_dil2() {
         phid.len(),
         pgv.len(),
         pseq * pch,
-        pch as u32,
-        pk as u32,
-        pdil as u32,
+        PleConv1dDims {
+            ch: pch as u32,
+            k: pk as u32,
+            dil: pdil as u32,
+        },
         pseq as u32
     )
     .is_ok());
@@ -299,9 +314,17 @@ fn prepare_ple_conv1d_cuda_pins_distinct_dims_and_65535_boundary() {
     };
     assert_eq!(
         prepare_ple_conv1d_cuda(&ok_inp).expect("distinct dims ok"),
-        Some((8, 5, 3, 2, 16))
+        Some(PleConv1dPlan {
+            dims: PleConv1dDims {
+                ch: 8,
+                k: 5,
+                dil: 3
+            },
+            seq: 2,
+            out_need: 16,
+        })
     );
-    let fallback_inp = PleConv1dHostInputs {
+    let zero_inp = PleConv1dHostInputs {
         ext: &[],
         conv_w: &[],
         hid: &[],
@@ -309,7 +332,15 @@ fn prepare_ple_conv1d_cuda_pins_distinct_dims_and_65535_boundary() {
         ch: 8,
         k: 5,
         dil: 3,
+        seq: 0,
+    };
+    assert_eq!(
+        prepare_ple_conv1d_cuda(&zero_inp).expect("seq=0 -> Ok(None) CPU parity"),
+        None
+    );
+    let fallback_inp = PleConv1dHostInputs {
         seq: 65_536,
+        ..zero_inp
     };
     assert_eq!(
         prepare_ple_conv1d_cuda(&fallback_inp).expect("seq=65536 -> Ok(None)"),
@@ -411,8 +442,8 @@ fn ple_conv1d_launch_args_pins_exact_ptx_parameter_order() {
 }
 
 #[test]
-fn ple_cuda_seq_needs_cpu_fallback_pins_65535_and_65536_boundary() {
-    assert!(!ple_cuda_seq_needs_cpu_fallback(0));
+fn ple_cuda_seq_needs_cpu_fallback_pins_0_65535_and_65536_boundary() {
+    assert!(ple_cuda_seq_needs_cpu_fallback(0));
     assert!(!ple_cuda_seq_needs_cpu_fallback(1));
     assert!(!ple_cuda_seq_needs_cpu_fallback(65_535));
     assert!(ple_cuda_seq_needs_cpu_fallback(65_536));
