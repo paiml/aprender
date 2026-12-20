@@ -1,6 +1,6 @@
 //! #8971 PV-1: Extensible natural-entity contract styles and typed templates
 //! (`kernel`, `dockerfile`, `cli`, `api`, `workflow`, `dataset`, `model-card`,
-//! `readme`, `makefile`, `shader`, `finetune-recipe`, `mp4-media`).
+//! `readme`, `makefile`, `shader`, `finetune-recipe`, `mp4-media`, `webgpu-sim`).
 //!
 //! Every built-in style defines a non-empty set of required sections and a
 //! deterministic YAML scaffold so new contract domains are strictly validated
@@ -58,11 +58,12 @@ pub enum EntityStyle {
     Shader,
     FinetuneRecipe,
     Mp4Media,
+    WebgpuSim,
 }
 
 impl EntityStyle {
-    /// All 12 built-in entity styles in canonical order.
-    pub const ALL: [Self; 12] = [
+    /// All 13 built-in entity styles in canonical order.
+    pub const ALL: [Self; 13] = [
         Self::Kernel,
         Self::Dockerfile,
         Self::Cli,
@@ -75,6 +76,7 @@ impl EntityStyle {
         Self::Shader,
         Self::FinetuneRecipe,
         Self::Mp4Media,
+        Self::WebgpuSim,
     ];
 
     /// Canonical kebab-case identifier used in `metadata.kind` and `pv init --style`.
@@ -93,6 +95,7 @@ impl EntityStyle {
             Self::Shader => "shader",
             Self::FinetuneRecipe => "finetune-recipe",
             Self::Mp4Media => "mp4-media",
+            Self::WebgpuSim => "webgpu-sim",
         }
     }
 
@@ -133,6 +136,7 @@ impl EntityStyle {
                 "falsification_tests",
             ],
             Self::Mp4Media => &["metadata", "container", "streams", "falsification_tests"],
+            Self::WebgpuSim => &["metadata", "canvas", "invariants", "falsification_tests"],
         }
     }
 
@@ -160,6 +164,7 @@ impl EntityStyle {
             "shader" => Some(Self::Shader),
             "finetune-recipe" => Some(Self::FinetuneRecipe),
             "mp4-media" => Some(Self::Mp4Media),
+            "webgpu-sim" => Some(Self::WebgpuSim),
             _ => None,
         }
     }

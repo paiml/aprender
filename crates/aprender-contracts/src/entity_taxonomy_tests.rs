@@ -332,6 +332,19 @@ fn converts_every_entity_style_and_contract_kind_losslessly() {
         EntityKind::parse(EntityStyle::Mp4Media.as_str()),
         Some(EntityKind::Mp4Media)
     );
+    assert_eq!(
+        EntityKind::from(EntityStyle::WebgpuSim),
+        EntityKind::WebgpuSim
+    );
+    assert_eq!(
+        EntityStyle::WebgpuSim.domain(),
+        EntityDomain::MediaInteractive
+    );
+    assert_eq!(EntityStyle::WebgpuSim.tier(), VerifierTier::Tier2Foreign);
+    assert_eq!(
+        EntityKind::parse(EntityStyle::WebgpuSim.as_str()),
+        Some(EntityKind::WebgpuSim)
+    );
 
     let contract_pairs = [
         (ContractKind::Kernel, EntityKind::Kernel),

@@ -577,7 +577,7 @@ fn detect_entity_style_handles_padded_missing_and_non_mapping() {
 #[test]
 fn wsc03_readme_style_validation_anti_theater_and_lint_gate() {
     use super::{detect_entity_style, validate_entity_yaml, EntityStyle};
-    assert_eq!(EntityStyle::ALL.len(), 12);
+    assert_eq!(EntityStyle::ALL.len(), 13);
     assert!(EntityStyle::ALL.contains(&EntityStyle::Readme));
     assert_eq!(EntityStyle::Readme.as_str(), "readme");
     assert_eq!(EntityStyle::parse("readme"), Some(EntityStyle::Readme));
@@ -1089,6 +1089,134 @@ fn pv_ent_14a_mp4_media_style_validation_anti_theater_and_lint_gate() {
     std::fs::write(
         &bad_path,
         "metadata:\n  id: mp4-bad\n  version: \"1.0.0\"\n  kind: mp4-media\ncontainer: {}\nstreams: []\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
+    )
+    .expect("write");
+    let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
+    assert!(!report.passed);
+    assert!(report.findings.iter().any(|f| f.rule_id == "PV-ENT-002"));
+}
+
+#[test]
+fn pv_ent_15a_webgpu_sim_style_validation_anti_theater_and_lint_gate() {
+    assert!(EntityStyle::ALL.contains(&EntityStyle::WebgpuSim));
+    assert_eq!(EntityStyle::WebgpuSim.as_str(), "webgpu-sim");
+    assert_eq!(
+        EntityStyle::parse("webgpu-sim"),
+        Some(EntityStyle::WebgpuSim)
+    );
+    assert_eq!(
+        EntityStyle::parse(" webgpu-sim "),
+        Some(EntityStyle::WebgpuSim)
+    );
+    assert_eq!(
+        EntityStyle::WebgpuSim.required_sections(),
+        &["metadata", "canvas", "invariants", "falsification_tests"]
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: webgpu-sim\n"),
+        Some(EntityStyle::WebgpuSim)
+    );
+    assert_eq!(
+        crate::entity_style::detect_entity_style("metadata:\n  kind: \" webgpu-sim \"\n"),
+        Some(EntityStyle::WebgpuSim)
+    );
+
+    let valid = "metadata:\n  id: fluid-sim-v1\n  version: \"1.0.0\"\n  description: \"webgpu sim\"\n  kind: webgpu-sim\ncanvas:\n  width: 1280\n  height: 720\ninvariants:\n  - name: energy_conservation\n    tolerance: 1e-4\nfalsification_tests:\n  - id: F-SIM-1\n    prediction: nan frame fails\n";
+    let ok = validate_entity_yaml(EntityStyle::WebgpuSim, valid);
+    assert!(ok.passed, "valid webgpu-sim contract must pass: {ok:?}");
+
+    let upper = valid.replace("kind: webgpu-sim", "kind: WEBGPU-SIM");
+    let r_up = validate_entity_yaml(EntityStyle::WebgpuSim, &upper);
+    assert!(!r_up.passed);
+    assert!(
+        r_up.errors.iter().any(|e| e.contains("metadata.kind")),
+        "{:?}",
+        r_up.errors
+    );
+
+    for (label, sec, body) in [
+        (
+            "missing metadata",
+            "metadata",
+            "canvas:\n  width: 640\ninvariants:\n  - name: finite\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n".to_string(),
+        ),
+        (
+            "missing canvas",
+            "canvas",
+            valid.replace("canvas:\n  width: 1280\n  height: 720\n", ""),
+        ),
+        (
+            "missing invariants",
+            "invariants",
+            valid.replace(
+                "invariants:\n  - name: energy_conservation\n    tolerance: 1e-4\n",
+                "",
+            ),
+        ),
+        (
+            "missing falsification_tests",
+            "falsification_tests",
+            valid.replace(
+                "falsification_tests:\n  - id: F-SIM-1\n    prediction: nan frame fails\n",
+                "",
+            ),
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::WebgpuSim, &body);
+        assert!(!r.passed, "{label} must fail");
+        assert!(
+            r.missing_sections.iter().any(|s| s == sec),
+            "{label}: expected missing `{sec}`, got {:?}",
+            r.missing_sections
+        );
+    }
+
+    // Anti-theater: empty {} / [] / placeholder rejected with explicit reason
+    // (inherited scalar-only section hardening across all styles is tracked in #9384)
+    for (label, bad, needle) in [
+        (
+            "empty canvas",
+            valid.replace("canvas:\n  width: 1280\n  height: 720\n", "canvas: {}\n"),
+            "is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "empty invariants",
+            valid.replace(
+                "invariants:\n  - name: energy_conservation\n    tolerance: 1e-4\n",
+                "invariants: []\n",
+            ),
+            "is empty/null (YAML theater forbidden)",
+        ),
+        (
+            "placeholder text",
+            valid.replace("nan frame fails", "replace with invariant"),
+            "placeholder",
+        ),
+    ] {
+        let r = validate_entity_yaml(EntityStyle::WebgpuSim, &bad);
+        assert!(!r.passed, "{label} must fail");
+        assert!(
+            r.errors.iter().any(|e| e.contains(needle)),
+            "{label}: expected `{needle}` in {:?}",
+            r.errors
+        );
+    }
+
+    // Live `pv lint` Gate 1 exercises EntityStyle::WebgpuSim (both positive and negative)
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ok_path = dir.path().join("sim-ok-v1.yaml");
+    std::fs::write(&ok_path, valid).expect("write");
+    let rep_ok = crate::lint::run_lint(&crate::lint::LintConfig::new(&ok_path, None, 0.0));
+    assert!(
+        !rep_ok.findings.iter().any(|f| f.rule_id == "PV-ENT-002"),
+        "valid webgpu-sim must emit 0 PV-ENT-002 findings: {:?}",
+        rep_ok.findings
+    );
+
+    let bad_path = dir.path().join("sim-bad-v1.yaml");
+    std::fs::write(
+        &bad_path,
+        "metadata:\n  id: sim-bad\n  version: \"1.0.0\"\n  kind: webgpu-sim\ncanvas: {}\ninvariants: []\nfalsification_tests:\n  - id: F-1\n    prediction: ok\n",
     )
     .expect("write");
     let report = crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_path, None, 0.0));
