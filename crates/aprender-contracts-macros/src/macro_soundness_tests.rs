@@ -105,6 +105,12 @@ fn macro_expansions_wire_release_debug_and_pv_strict_assert_env() {
             err.contains("compile_error !") && err.contains("unknown contract assert mode"),
             "{name} invalid mode must emit compile_error!: {err}"
         );
+        // Non-fn item emits syn::Error compile_error! (never drops item silently)
+        let bad_item = expand("x > 0".parse().unwrap(), "struct S;".parse().unwrap()).to_string();
+        assert!(
+            bad_item.contains("compile_error !") && bad_item.contains("expected `fn`"),
+            "{name} non-fn item must emit syn compile_error!: {bad_item}"
+        );
     }
 
     // PV_STRICT_ASSERT=1 upgrades unannotated macros to `assert !`, while explicit `mode = "debug"` overrides back
