@@ -288,9 +288,16 @@ fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> boo
 /// without the `cuda` feature (FALSIFY-BACKEND-CUDA-HONESTY-001). Extracted from
 /// `dispatch_runtime_commands` unchanged, to keep that function under the complexity
 /// ratchet.
-fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     if let Some(b) = backend {
-        if b != "cpu" {
+        if b.eq_ignore_ascii_case("rocm") || b.eq_ignore_ascii_case("hip") {
+            let arch = std::env::var("APR_AMD_GCN_ARCH").unwrap_or_else(|_| "gfx1102".to_string());
+            let route = crate::commands::amd_dispatch::check_rocm_backend(
+                &arch,
+                crate::registry::current().map_err(|e| e.to_string()),
+            )?;
+            eprintln!("Backend override: {b} ({route:?})");
+        } else if b != "cpu" {
             eprintln!("Backend override: {b}");
         }
     }

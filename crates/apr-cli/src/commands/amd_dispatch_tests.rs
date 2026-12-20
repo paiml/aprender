@@ -1,0 +1,147 @@
+use super::*;
+use trueno::registry::Reason;
+
+fn reg_with_entries(hip_ready: bool, wgpu_ready: bool) -> BackendRegistry {
+    let mut reg = BackendRegistry::from_fixture_json(
+        r#"{"schema":"apr.backend-registry.v1","discovered_at_unix":1776000000,"source":"fixture","reserve_bytes":0,"reserve_basis":"test","selected":{"kind":"cpu","device_index":null,"reason":"test"},"entries":[
+            {"kind":"hip","api":"hip","device_index":0,"device_uid":"hip-0","device_name":"RX 7700S","vendor":"AMD","vendor_id":4098,"device_type":"discrete-gpu","mem_total":8589934592,"mem_free":8589934592,"mem_kind":{"kind":"discrete"},"compute_class":"gfx1102","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null},
+            {"kind":"wgpu","api":"wgpu","device_index":0,"device_uid":"wgpu-0","device_name":"RADV NAVI10","vendor":"AMD","vendor_id":4098,"device_type":"discrete-gpu","mem_total":17179869184,"mem_free":17179869184,"mem_kind":{"kind":"discrete"},"compute_class":"vulkan","caps":[],"source":{"kind":"compiled-in"},"status":{"state":"ready"},"transport":null}
+        ]}"#,
+        "amd.json",
+    )
+    .expect("fixture");
+    if !hip_ready {
+        reg.entries[0].status = Status::Unavailable(Reason::NoDevice);
+    }
+    if !wgpu_ready {
+        reg.entries[1].status = Status::Unavailable(Reason::NoDevice);
+    }
+    reg
+}
+
+#[test]
+fn amd_arch_table_and_registry_dispatch_cover_all_arms_and_fail_closed() {
+    for (arch, expected, wf) in [
+        ("gfx1010", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1011", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1012", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1013", AmdArch::Rdna1Gfx1010, 32),
+        ("gfx1100", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1101", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1102", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1103", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1150", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1151", AmdArch::Rdna3Gfx11, 32),
+        ("gfx1030", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1031", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1032", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1033", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1034", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1035", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1036", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1200", AmdArch::OtherRdnaWave32, 32),
+        ("gfx1201", AmdArch::OtherRdnaWave32, 32),
+        ("gfx900", AmdArch::CdnaWave64, 64),
+        ("gfx902", AmdArch::CdnaWave64, 64),
+        ("gfx904", AmdArch::CdnaWave64, 64),
+        ("gfx906", AmdArch::CdnaWave64, 64),
+        ("gfx908", AmdArch::CdnaWave64, 64),
+        ("gfx90a", AmdArch::CdnaWave64, 64),
+        ("gfx90c", AmdArch::CdnaWave64, 64),
+        ("gfx940", AmdArch::CdnaWave64, 64),
+        ("gfx941", AmdArch::CdnaWave64, 64),
+        ("gfx942", AmdArch::CdnaWave64, 64),
+        ("gfx950", AmdArch::CdnaWave64, 64),
+    ] {
+        let got = AmdArch::from_gcn_arch(arch).expect("supported arch");
+        assert_eq!(got, expected, "{arch}");
+        assert_eq!(got.wavefront_size(), wf, "{arch}");
+    }
+    assert_eq!(
+        AmdArch::from_gcn_arch("gfx1102:sramecc+:xnack-").expect("target features"),
+        AmdArch::Rdna3Gfx11
+    );
+    assert_eq!(
+        AmdArch::from_gcn_arch("gfx1100_0").expect("underscore suffix"),
+        AmdArch::Rdna3Gfx11
+    );
+
+    // Invalid charset / path traversal / empty -> InvalidInput (exit 4).
+    for bad in ["", "gfx9/../evil", "gfx1102 ", "gfx1102!", "gfx1102\\"] {
+        let e = AmdArch::from_gcn_arch(bad).expect_err("bad charset must fail");
+        assert!(matches!(e, CliError::InvalidInput(_)), "{bad:?}: {e:?}");
+        assert_eq!(e.exit_code_value(), 4, "{bad:?}");
+    }
+    // Unknown/fabricated gfx targets -> BackendUnavailable (exit 14).
+    for unsup in [
+        "sm_89",
+        "gfx9999",
+        "gfx9Z",
+        "gfx101zzz",
+        "gfxdead",
+        "GFX1102",
+    ] {
+        let e = AmdArch::from_gcn_arch(unsup).expect_err("unknown arch must fail");
+        assert!(
+            matches!(e, CliError::BackendUnavailable(_)),
+            "{unsup:?}: {e:?}"
+        );
+        assert_eq!(e.exit_code_value(), 14, "{unsup:?}");
+    }
+
+    // Ready HIP -> RocmHipNative (both explicit and auto).
+    let both_ready = reg_with_entries(true, true);
+    assert_eq!(
+        select_amd_dispatch_from_registry("gfx1102", &both_ready, true).expect("explicit hip"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::Rdna3Gfx11,
+            wavefront_size: 32,
+            device_name: "RX 7700S".into(),
+        }
+    );
+    assert_eq!(
+        select_amd_dispatch_from_registry("gfx942", &both_ready, false).expect("auto hip"),
+        AmdDispatchRoute::RocmHipNative {
+            arch: AmdArch::CdnaWave64,
+            wavefront_size: 64,
+            device_name: "RX 7700S".into(),
+        }
+    );
+
+    // HIP unavailable + WGPU ready: auto routes to RADV Vulkan; explicit ROCm fails closed (exit 14).
+    let radv_only = reg_with_entries(false, true);
+    assert_eq!(
+        select_amd_dispatch_from_registry("gfx1010", &radv_only, false).expect("auto radv"),
+        AmdDispatchRoute::RadvVulkanQuantized {
+            arch: AmdArch::Rdna1Gfx1010,
+            wavefront_size: 32,
+            device_name: "RADV NAVI10".into(),
+        }
+    );
+    let exp_err = select_amd_dispatch_from_registry("gfx1010", &radv_only, true)
+        .expect_err("explicit rocm without Ready HIP must exit 14");
+    assert_eq!(exp_err.exit_code_value(), 14);
+
+    // Neither HIP nor WGPU ready -> exit 14 even in auto mode.
+    let none_ready = reg_with_entries(false, false);
+    let none_err = select_amd_dispatch_from_registry("gfx1102", &none_ready, false)
+        .expect_err("no ready AMD backend must exit 14");
+    assert_eq!(none_err.exit_code_value(), 14);
+
+    // Registry error propagates as exit 14.
+    let reg_err = check_rocm_backend("gfx1102", Err("bad registry".into()))
+        .expect_err("registry error must fail closed with exit 14");
+    assert_eq!(reg_err.exit_code_value(), 14);
+}
+
+#[test]
+fn check_run_backend_wires_case_insensitive_rocm_and_hip_fail_closed() {
+    // On hosts without a Ready HIP runtime (CI/macOS/NVIDIA), all case variants of rocm/hip must exit 14.
+    for flag in ["rocm", "ROCM", "hip", "HIP"] {
+        let e = crate::check_run_backend(Some(flag))
+            .expect_err("explicit --backend rocm|hip without Ready HIP must fail closed");
+        assert_eq!(e.exit_code_value(), 14, "--backend {flag}");
+    }
+    assert!(crate::check_run_backend(Some("cpu")).is_ok());
+    assert!(crate::check_run_backend(None).is_ok());
+}
