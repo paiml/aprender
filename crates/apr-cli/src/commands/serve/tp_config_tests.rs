@@ -74,35 +74,58 @@ fn resolve_tp_pins_every_branch_and_exact_error_text() {
     );
 }
 
+#[cfg(not(feature = "inference"))]
 #[test]
-fn enforce_tp_zero_gpu_pins_all_non_inference_tp_cases() {
+fn enforce_tp_for_serve_no_inference_pins_all_tp_cases() {
+    let mut cfg = crate::commands::serve::ServerConfig::default();
     assert_eq!(
-        enforce_tp_zero_gpu(None).expect("None -> SingleDevice"),
+        enforce_tp_for_serve(&cfg).expect("None -> SingleDevice"),
         TpPlan::SingleDevice
     );
     for ok_tp in ["1", "auto", "AUTO"] {
+        cfg.tensor_parallel = Some(ok_tp.into());
         assert_eq!(
-            enforce_tp_zero_gpu(Some(ok_tp)).expect("1/auto -> SingleDevice on 0-GPU build"),
+            enforce_tp_for_serve(&cfg).expect("1/auto -> SingleDevice on 0-GPU build"),
             TpPlan::SingleDevice
         );
     }
-    let zero_err = enforce_tp_zero_gpu(Some("0")).expect_err("--tp 0 must exit 4");
+    cfg.tensor_parallel = Some("0".into());
+    let zero_err = enforce_tp_for_serve(&cfg).expect_err("--tp 0 must exit 4");
     assert_eq!(zero_err.exit_code_value(), 4);
     assert_eq!(zero_err.to_string(), "Invalid input: --tp must be >= 1");
 
-    let bad_err = enforce_tp_zero_gpu(Some("banana")).expect_err("--tp banana must exit 4");
+    cfg.tensor_parallel = Some("banana".into());
+    let bad_err = enforce_tp_for_serve(&cfg).expect_err("--tp banana must exit 4");
     assert_eq!(bad_err.exit_code_value(), 4);
     assert_eq!(
         bad_err.to_string(),
         "Invalid input: --tp expects `auto` or integer >= 1; got \"banana\""
     );
 
-    let gpu_err = enforce_tp_zero_gpu(Some("2")).expect_err("--tp 2 on 0-GPU build must exit 14");
+    cfg.tensor_parallel = Some("2".into());
+    let gpu_err = enforce_tp_for_serve(&cfg).expect_err("--tp 2 on 0-GPU build must exit 14");
     assert_eq!(gpu_err.exit_code_value(), 14);
     assert_eq!(
         gpu_err.to_string(),
         "Backend unavailable: --tp 2 requested but only 0 GPU(s) available"
     );
+
+    // Also drive serve::run directly on non-inference builds to pin serve/mod.rs:335 wiring.
+    let model = std::env::temp_dir().join(format!("apr-fuj15c-noinf-{}.gguf", std::process::id()));
+    std::fs::write(&model, b"GGUF").expect("write stub gguf");
+    let run_gpu_err = crate::commands::serve::run(&model, &cfg)
+        .expect_err("serve::run with --tp 2 on non-inference build must exit 14");
+    assert_eq!(run_gpu_err.exit_code_value(), 14);
+    assert_eq!(
+        run_gpu_err.to_string(),
+        "Backend unavailable: --tp 2 requested but only 0 GPU(s) available"
+    );
+    cfg.tensor_parallel = Some("0".into());
+    let run_zero_err = crate::commands::serve::run(&model, &cfg)
+        .expect_err("serve::run with --tp 0 on non-inference build must exit 4");
+    assert_eq!(run_zero_err.exit_code_value(), 4);
+    assert_eq!(run_zero_err.to_string(), "Invalid input: --tp must be >= 1");
+    let _ = std::fs::remove_file(&model);
 }
 
 #[cfg(feature = "inference")]

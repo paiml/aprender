@@ -72,18 +72,13 @@ pub fn enforce_tp_for_serve(cfg: &super::types::ServerConfig) -> Result<TpPlan> 
     })
 }
 
-/// Enforce `--tp` when no GPU registry is compiled in (0 GPUs available).
-pub fn enforce_tp_zero_gpu(tp: Option<&str>) -> Result<TpPlan> {
-    let Some(tp_raw) = tp else {
-        return Ok(TpPlan::SingleDevice);
-    };
-    resolve_tp(tp_raw, 0)
-}
-
 /// Production gate called from `serve::run` on non-inference builds (0 GPUs available).
 #[cfg(not(feature = "inference"))]
 pub fn enforce_tp_for_serve(cfg: &super::types::ServerConfig) -> Result<TpPlan> {
-    enforce_tp_zero_gpu(cfg.tensor_parallel.as_deref())
+    let Some(tp_raw) = cfg.tensor_parallel.as_deref() else {
+        return Ok(TpPlan::SingleDevice);
+    };
+    resolve_tp(tp_raw, 0)
 }
 
 #[cfg(test)]
