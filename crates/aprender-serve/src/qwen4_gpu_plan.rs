@@ -84,6 +84,11 @@ pub(crate) fn plan_moe_step(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk
     Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
 }
 #[rustfmt::skip]
+pub(crate) fn supports_moe_gpu_tags(tags: [u8; 4], ne: usize, nf: usize) -> bool {
+    let blk_sz = match tags[0] { 1 => 32usize, 2 => 256usize, _ => return false };
+    tags.iter().all(|&t| t == tags[0]) && ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0
+}
+#[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
     let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
     Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))

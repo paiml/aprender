@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, exec_step_and_read, gdn_f32_flags, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, supports_moe_gpu_tags, to_u32_dim}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -75,9 +75,7 @@ impl Qwen4GpuRunner {
     #[must_use] pub(crate) fn supports_moe_gpu(&self, il: usize) -> bool {
         let Ok(blk) = select_layer(&self.weights.blocks, il, None) else { return false; };
         let Ok((_, tags, _, _)) = moe_weight_ptrs(blk) else { return false; };
-        let (ne, nf) = (self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn);
-        let blk_sz = match tags[0] { 1 => 32usize, 2 => 256usize, _ => return false };
-        tags.iter().all(|&t| t == tags[0]) && ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0
+        supports_moe_gpu_tags(tags, self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn)
     }
     /// Zero all persistent GPU GDN recurrent states and QSA KV caches.
     pub fn reset(&mut self) -> Result<(), GpuError> {

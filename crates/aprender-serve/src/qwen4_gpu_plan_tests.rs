@@ -1,7 +1,7 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
     gdn_f32_flags, plan_gdn_step, plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer,
-    select_qsa_layer, to_u32_dim, Qwen4WeightDtype,
+    select_qsa_layer, supports_moe_gpu_tags, to_u32_dim, Qwen4WeightDtype,
 };
 
 #[test]
@@ -837,4 +837,19 @@ fn build_qsa_rope_tables_and_plan_qsa_step_boundaries() {
         let e = res.expect_err(label);
         assert!(e.contains(needle), "{label}: got {e:?}");
     }
+}
+
+#[test]
+fn supports_moe_gpu_tags_pins_uniform_quant_and_block_alignment() {
+    assert!(supports_moe_gpu_tags([1, 1, 1, 1], 64, 32));
+    assert!(supports_moe_gpu_tags([2, 2, 2, 2], 512, 256));
+    assert!(!supports_moe_gpu_tags([0, 0, 0, 0], 256, 256));
+    assert!(!supports_moe_gpu_tags([1, 2, 1, 1], 256, 256));
+    assert!(!supports_moe_gpu_tags([1, 1, 1, 2], 256, 256));
+    assert!(!supports_moe_gpu_tags([1, 1, 1, 1], 48, 32));
+    assert!(!supports_moe_gpu_tags([1, 1, 1, 1], 64, 48));
+    assert!(!supports_moe_gpu_tags([2, 2, 2, 2], 128, 256));
+    assert!(!supports_moe_gpu_tags([2, 2, 2, 2], 256, 128));
+    assert!(!supports_moe_gpu_tags([1, 1, 1, 1], 0, 32));
+    assert!(!supports_moe_gpu_tags([1, 1, 1, 1], 32, 0));
 }

@@ -189,27 +189,34 @@ impl Qwen4CpuRunner {
         st.step(&self.reader, &w, x, &[i64::from(tok)])
     }
     #[rustfmt::skip]
+    pub(crate) fn run_gdn_with_step(
+        &mut self, il: usize, x: &[f32],
+        step_fn: impl FnOnce(&mut Self, &[f32], &[f32], &[f32], &[f32], &[f32]) -> OpResult<Vec<f32>>,
+    ) -> OpResult<Vec<f32>> {
+        let (d, eps) = (&self.cfg.layer.gdn, self.cfg.layer.attn.indexer.eps);
+        let (n, vr, ck, nv) = (d.num_k_heads * d.head_k_dim, d.num_v_heads * d.head_v_dim, d.conv_kernel, d.num_v_heads);
+        let rows = 2 * n + vr;
+        let (r, f) = (self.rl(il, "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_out.weight")?, self.fl(il, "ssm_conv1d.weight ssm_norm.weight")?);
+        let (qkvz, ba) = (qm(&r[0])?.matvec(x)?, qm(&r[1])?.matvec(x)?);
+        if qkvz.len() != rows + vr || ba.len() != 2 * nv { return Err("GDN projection length mismatch".into()); }
+        let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
+        let mut next_conv = es(self.state.gdn_mut(il))?.conv_ring.clone();
+        crate::gguf::forward_qwen35::causal_conv1d(qkv, &mut next_conv, &f[0], ck, rows, &mut y);
+        for v in &mut y { *v = silu(*v); }
+        crate::gguf::forward_qwen35::l2_norm_per_head(&mut y[..2 * n], d.head_k_dim, eps);
+        let o = step_fn(self, &y[..n], &y[n..2 * n], &y[2 * n..], &ba[nv..], &ba[..nv])?;
+        let out = crate::qwen4_exp_embed::gated_rms_norm(&o, z, &f[1], eps, crate::qwen4_exp_embed::GateAct::Sigmoid);
+        let y_out = qm(&r[2])?.matvec(&out)?;
+        ensure_finite("ssm_out", &y_out)?;
+        es(self.state.gdn_mut(il))?.conv_ring.copy_from_slice(&next_conv);
+        Ok(y_out)
+    }
+    #[rustfmt::skip]
     fn run_attn(&mut self, il: usize, x: &[f32]) -> OpResult<Vec<f32>> {
         if self.cfg.meta.recurrent.get(il) == Some(&true) {
             #[cfg(feature = "cuda")]
             if self.gpu.is_some() {
-                let (d, eps) = (&self.cfg.layer.gdn, self.cfg.layer.attn.indexer.eps);
-                let (n, vr, ck) = (d.num_k_heads * d.head_k_dim, d.num_v_heads * d.head_v_dim, d.conv_kernel);
-                let rows = 2 * n + vr;
-                let (r, f) = (self.rl(il, "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_out.weight")?, self.fl(il, "ssm_conv1d.weight ssm_norm.weight")?);
-                let (qkvz, ba) = (qm(&r[0])?.matvec(x)?, qm(&r[1])?.matvec(x)?);
-                if qkvz.len() != rows + vr || ba.len() != 2 * d.num_v_heads { return Err("GDN projection length mismatch".into()); }
-                let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
-                let mut next_conv = es(self.state.gdn_mut(il))?.conv_ring.clone();
-                crate::gguf::forward_qwen35::causal_conv1d(qkv, &mut next_conv, &f[0], ck, rows, &mut y);
-                for v in &mut y { *v = silu(*v); }
-                crate::gguf::forward_qwen35::l2_norm_per_head(&mut y[..2 * n], d.head_k_dim, eps);
-                let o = es(self.gpu.as_mut().ok_or("missing gpu")?.step_gdn_state_gpu(il, &y[..n], &y[n..2 * n], &y[2 * n..], &ba[d.num_v_heads..], &ba[..d.num_v_heads]))?;
-                let out = crate::qwen4_exp_embed::gated_rms_norm(&o, z, &f[1], eps, crate::qwen4_exp_embed::GateAct::Sigmoid);
-                let y_out = qm(&r[2])?.matvec(&out)?;
-                ensure_finite("ssm_out", &y_out)?;
-                es(self.state.gdn_mut(il))?.conv_ring.copy_from_slice(&next_conv);
-                return Ok(y_out);
+                return self.run_gdn_with_step(il, x, |s, q, k, v, al, br| es(s.gpu.as_mut().ok_or("missing gpu")?.step_gdn_state_gpu(il, q, k, v, al, br)));
             }
             let (r, f) = (self.rl(il, "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_out.weight")?, self.fl(il, "ssm_dt.bias ssm_a ssm_conv1d.weight ssm_norm.weight")?);
             let w = GdnQWeights { qkv_gate: qm(&r[0])?, beta_alpha: qm(&r[1])?, dt_bias: &f[0], a: &f[1], conv: &f[2], norm: &f[3], out: qm(&r[2])? };
@@ -267,19 +274,25 @@ impl Qwen4CpuRunner {
         ensure_finite("logits", &out).map(|()| out)
     }
     #[rustfmt::skip]
+    pub(crate) fn run_moe_with_step(
+        &mut self, il: usize, x: &[f32],
+        step_fn: impl FnOnce(&mut Self, &[u32], &[f32], &[f32], f32) -> OpResult<Vec<f32>>,
+    ) -> OpResult<Vec<f32>> {
+        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_gate_inp_shexp.weight")?;
+        let logits = qm(&m[0])?.matvec(x)?;
+        let routed = es(crate::qwen4_parity::route_top_k(&logits, self.cfg.layer.top_k, true, crate::qwen4_parity::TieBreakOrder::LowestIndex))?;
+        let (mut ids, mut wts) = (Vec::with_capacity(routed.len()), Vec::with_capacity(routed.len()));
+        for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
+        let (sg, sh_g, sh_u) = (qm(&m[3])?.matvec(x)?, qm(&m[1])?.matvec(x)?, qm(&m[2])?.matvec(x)?);
+        let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();
+        let out = step_fn(self, &ids, &wts, &sh_h, sigmoid(*sg.first().ok_or("empty shared gate")?))?;
+        ensure_finite("moe out", &out).map(|()| out)
+    }
+    #[rustfmt::skip]
     fn run_moe(&mut self, il: usize, x: &[f32]) -> OpResult<Vec<f32>> {
         #[cfg(feature = "cuda")]
         if self.gpu.as_ref().is_some_and(|g| g.supports_moe_gpu(il)) {
-            let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_gate_inp_shexp.weight")?;
-            let logits = qm(&m[0])?.matvec(x)?;
-            let routed = es(crate::qwen4_parity::route_top_k(&logits, self.cfg.layer.top_k, true, crate::qwen4_parity::TieBreakOrder::LowestIndex))?;
-            let mut ids = Vec::with_capacity(routed.len());
-            let mut wts = Vec::with_capacity(routed.len());
-            for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
-            let (sg, sh_g, sh_u) = (qm(&m[3])?.matvec(x)?, qm(&m[1])?.matvec(x)?, qm(&m[2])?.matvec(x)?);
-            let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();
-            let out = es(self.gpu.as_mut().ok_or("missing gpu")?.step_moe_gpu(il, x, &ids, &wts, &sh_h, sigmoid(*sg.first().ok_or("empty shared gate")?)))?;
-            return ensure_finite("moe out", &out).map(|()| out);
+            return self.run_moe_with_step(il, x, |s, ids, wts, sh_h, sg| es(s.gpu.as_mut().ok_or("missing gpu")?.step_moe_gpu(il, x, ids, wts, sh_h, sg)));
         }
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
         let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };

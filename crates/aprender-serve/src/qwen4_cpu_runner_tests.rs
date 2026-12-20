@@ -509,3 +509,97 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     assert!(init_ple_from_md(&no_seed_md, runner.config(), runner.hc).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
+    use crate::gguf::forward_qwen35::{delta_rule_recurrence_gqa, softplus};
+    let dir = std::env::temp_dir().join(format!("q4_step_dispatch_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("tiny.gguf");
+    write_tiny_qwen4_gguf(&path, false);
+
+    let mut cpu = Qwen4CpuRunner::open(&path, 8).expect("open cpu");
+    let mut mock = Qwen4CpuRunner::open(&path, 8).expect("open mock");
+    let x = vec![0.15f32; 8];
+
+    // 1. GDN dispatch helper matches CPU qmat_gdn_step when step_fn runs the exact recurrence.
+    let cpu_gdn = cpu.run_attn(0, &x).expect("cpu gdn");
+    let d = mock.config().layer.gdn;
+    let dt_b = mock.f32s("blk.0.ssm_dt.bias").expect("dt");
+    let ssm_a = mock.f32s("blk.0.ssm_a").expect("a");
+    let mut called = 0usize;
+    let mock_gdn = mock
+        .run_gdn_with_step(0, &x, |s, q, k, v, al, br| {
+            called += 1;
+            assert_eq!(
+                (q.len(), k.len(), v.len(), al.len(), br.len()),
+                (4, 4, 8, 2, 2)
+            );
+            let beta: Vec<f32> = br.iter().map(|&b| sigmoid(b)).collect();
+            let dec: Vec<f32> = (0..d.num_v_heads)
+                .map(|i| softplus(al[i] + dt_b[i]) * ssm_a[i])
+                .collect();
+            let mut o = vec![0.0f32; 8];
+            let g = es(s.state.gdn_mut(0))?;
+            delta_rule_recurrence_gqa(
+                q,
+                k,
+                v,
+                &beta,
+                &dec,
+                &mut g.recurrent,
+                &mut o,
+                d.num_k_heads,
+                d.head_k_dim,
+                d.num_v_heads,
+                d.head_v_dim,
+            );
+            Ok(o)
+        })
+        .expect("mock gdn");
+    assert_eq!(called, 1);
+    let max_err = cpu_gdn
+        .iter()
+        .zip(&mock_gdn)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(max_err < 1e-5, "gdn dispatch max_err={max_err}");
+
+    // GDN error leaves conv_ring unmodified.
+    let conv_before = mock.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    let err = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Err("boom".into()))
+        .expect_err("gdn step error must propagate");
+    assert_eq!(err, "boom");
+    assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
+
+    // 2. MoE dispatch helper computes routed ids/weights, shared hidden & sigmoid gate, and fails closed.
+    let mut moe_called = 0usize;
+    let moe_out = mock
+        .run_moe_with_step(0, &x, |_, ids, wts, sh_h, sg| {
+            moe_called += 1;
+            assert_eq!(ids.len(), 1);
+            assert_eq!(wts.len(), 1);
+            assert!((wts[0] - 1.0).abs() < 1e-5, "top-1 normalized weight");
+            assert_eq!(sh_h.len(), 4);
+            assert!(
+                sg > 0.0 && sg < 1.0,
+                "sigmoid shared gate in (0,1), got {sg}"
+            );
+            Ok(vec![0.25f32; 8])
+        })
+        .expect("mock moe");
+    assert_eq!(moe_called, 1);
+    assert_eq!(moe_out, vec![0.25f32; 8]);
+
+    let moe_err = mock
+        .run_moe_with_step(0, &x, |_, _, _, _, _| Err("moe boom".into()))
+        .expect_err("moe step error must propagate");
+    assert_eq!(moe_err, "moe boom");
+    let nan_err = mock
+        .run_moe_with_step(0, &x, |_, _, _, _, _| Ok(vec![f32::NAN; 8]))
+        .expect_err("non-finite moe output must fail closed");
+    assert!(nan_err.contains("non-finite"), "{nan_err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
