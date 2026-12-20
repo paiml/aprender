@@ -161,8 +161,8 @@ impl Qwen4CpuRunner {
     pub fn reset_checked(&mut self) -> OpResult<()> {
         self.state.reset();
         if let Some((_, st)) = &mut self.ple { st.reset(); }
+        if let Some(g) = &mut self.gpu { if let Err(e) = g.reset_gpu() { self.last_gpu_reset_error = Some(e.clone()); return Err(e); } }
         self.last_gpu_reset_error = None;
-        if let Some(g) = &mut self.gpu { g.reset_gpu()?; }
         Ok(())
     }
     #[rustfmt::skip]

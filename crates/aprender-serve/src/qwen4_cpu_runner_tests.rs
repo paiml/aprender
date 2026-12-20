@@ -1149,6 +1149,12 @@ fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
         r_err.forward_token(1).unwrap_err(),
         "prior GPU reset failed: cuda reset boom"
     );
+    // A failed reset_checked() must NOT clear last_gpu_reset_error; forward_token stays fail-closed.
+    assert_eq!(r_err.reset_checked().unwrap_err(), "cuda reset boom");
+    assert_eq!(
+        r_err.forward_token(1).unwrap_err(),
+        "prior GPU reset failed: cuda reset boom"
+    );
     assert_eq!(
         r_err.generate_greedy(&[1], 1, None).unwrap_err(),
         "cuda reset boom"

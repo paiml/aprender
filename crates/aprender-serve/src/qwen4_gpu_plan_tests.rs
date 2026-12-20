@@ -863,11 +863,11 @@ fn supports_moe_gpu_qtypes_and_reader_pin_uniform_quant_and_alignment() {
     let path = dir.join("m.gguf");
     let q8_bytes = vec![0u8; 34 * 2 * 32];
     let f32_vals = vec![0.0f32; 32 * 32];
-    let bytes = GGUFBuilder::new()
+    let mut gb = GGUFBuilder::new()
         .add_string("general.architecture", "qwen4exp")
         .add_u32("split.no", 0)
         .add_u32("split.count", 1)
-        .add_u32("split.tensors.count", 8)
+        .add_u32("split.tensors.count", 24)
         .add_q8_0_tensor("blk.0.ffn_gate_exps.weight", &[2, 32, 32], &q8_bytes)
         .add_q8_0_tensor("blk.0.ffn_up_exps.weight", &[2, 32, 32], &q8_bytes)
         .add_q8_0_tensor("blk.0.ffn_down_exps.weight", &[2, 32, 32], &q8_bytes)
@@ -879,13 +879,40 @@ fn supports_moe_gpu_qtypes_and_reader_pin_uniform_quant_and_alignment() {
         .add_f32_tensor("blk.1.ffn_gate_exps.weight", &[1, 32, 32], &f32_vals)
         .add_f32_tensor("blk.1.ffn_up_exps.weight", &[1, 32, 32], &f32_vals)
         .add_f32_tensor("blk.1.ffn_down_exps.weight", &[1, 32, 32], &f32_vals)
-        .add_f32_tensor("blk.1.ffn_down_shexp.weight", &[32, 32], &f32_vals)
-        .build();
+        .add_f32_tensor("blk.1.ffn_down_shexp.weight", &[32, 32], &f32_vals);
+    // Layers 2..6: each replaces exactly one of the 4 MoE tensors with F32 (kills any ks[] swap).
+    let names = [
+        "ffn_gate_exps.weight",
+        "ffn_up_exps.weight",
+        "ffn_down_exps.weight",
+        "ffn_down_shexp.weight",
+    ];
+    for (bad_idx, layer) in (2..6usize).enumerate() {
+        for (i, suffix) in names.iter().enumerate() {
+            let key = format!("blk.{layer}.{suffix}");
+            gb = if i == bad_idx {
+                if i == 3 {
+                    gb.add_f32_tensor(&key, &[32, 32], &f32_vals)
+                } else {
+                    gb.add_f32_tensor(&key, &[1, 32, 32], &f32_vals)
+                }
+            } else if i == 3 {
+                gb.add_q8_0_tensor(&key, &[32, 32], &q8_bytes[..34 * 32])
+            } else {
+                gb.add_q8_0_tensor(&key, &[2, 32, 32], &q8_bytes)
+            };
+        }
+    }
+    let bytes = gb.build();
     std::fs::write(&path, bytes).expect("write");
     let rdr = Qwen4SplitReader::open_from_shard(&path).expect("open");
     assert!(supports_moe_gpu_for_reader(&rdr, 0, 32, 32));
     assert!(!supports_moe_gpu_for_reader(&rdr, 0, 48, 32));
-    assert!(!supports_moe_gpu_for_reader(&rdr, 1, 32, 32));
-    assert!(!supports_moe_gpu_for_reader(&rdr, 2, 32, 32));
+    for bad_layer in 1..=6 {
+        assert!(
+            !supports_moe_gpu_for_reader(&rdr, bad_layer, 32, 32),
+            "layer {bad_layer} must be refused"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
