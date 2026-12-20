@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::pull::{
-    build_single_cache_path, remove_from_cache_dir_for_rev, run_single_file_streaming,
+    build_single_cache_path, remove_in_cache_dir, run_single_file_streaming, run_with_endpoint,
 };
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -12,6 +12,28 @@ struct MockHub {
     seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+}
+
+fn mock_hub_body(line: &str) -> &'static [u8] {
+    const ROUTES: &[(&str, &[u8])] = &[
+        (
+            "/api/models/org/sharded-repo/revision/v1 ",
+            br#"{"siblings":[{"rfilename":"m-00001-of-00002.gguf"},{"rfilename":"m-00002-of-00002.gguf"}]}"#,
+        ),
+        (
+            "/api/models/org/m/revision/v1 ",
+            br#"{"siblings":[{"rfilename":"v1-only.gguf"}]}"#,
+        ),
+        (
+            "/api/models/org/m ",
+            br#"{"siblings":[{"rfilename":"main-only.gguf"}]}"#,
+        ),
+        ("/v1/", b"v1-gguf-bytes"),
+    ];
+    ROUTES
+        .iter()
+        .find_map(|(pat, body)| line.contains(pat).then_some(*body))
+        .unwrap_or(b"main-gguf-bytes")
 }
 
 impl MockHub {
@@ -37,11 +59,7 @@ impl MockHub {
                     .unwrap_or("")
                     .to_string();
                 seen_c.lock().expect("lock").push(line.clone());
-                let body: &[u8] = if line.contains("/v1/") {
-                    b"v1-gguf-bytes"
-                } else {
-                    b"main-gguf-bytes"
-                };
+                let body = mock_hub_body(&line);
                 let hdr = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -144,9 +162,10 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     let cache = tmp.path().join("pacha");
     let uri = "hf://org/m/model.gguf";
 
-    // Pull main AND v1 into the SAME cache directory.
+    // Pull main AND v1 (plus a 2nd cache-hit pull of v1) into the SAME cache directory.
     run_single_file_streaming(uri, "main", &ep, &cache, false).expect("pull main");
     run_single_file_streaming(uri, "v1", &ep, &cache, false).expect("pull v1");
+    run_single_file_streaming(uri, "v1", &ep, &cache, false).expect("pull v1 cache hit");
 
     let (_, p_main) = build_single_cache_path(&cache, &single_cache_key(uri, "main"), "model.gguf");
     let (_, p_v1) = build_single_cache_path(&cache, &single_cache_key(uri, "v1"), "model.gguf");
@@ -154,16 +173,43 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     assert_eq!(std::fs::read(&p_main).unwrap(), b"main-gguf-bytes");
     assert_eq!(std::fs::read(&p_v1).unwrap(), b"v1-gguf-bytes");
 
-    // `apr rm --revision v1` removes ONLY v1 while `main` survives intact!
-    let removed = remove_from_cache_dir_for_rev(&cache, uri, "v1")
-        .expect("rm v1")
-        .expect("found v1");
-    assert_eq!(removed, p_v1);
+    // Non-default rev must NOT overwrite the pacha store entry for `org/m` (record_store_name guard).
+    let fetcher = pacha::fetcher::ModelFetcher::with_cache_dir(
+        cache.clone(),
+        pacha::fetcher::FetchConfig::default(),
+    )
+    .expect("open pacha store");
+    let stored = fetcher
+        .list()
+        .into_iter()
+        .find(|m| m.name == "org/m")
+        .expect("org/m recorded for main");
+    assert_eq!(
+        stored.path, p_main,
+        "v1 pull must not overwrite org/m store pointer"
+    );
+
+    // `apr rm org/m --revision v1` must skip `fetcher.remove("org/m")` so `main` is never deleted!
+    let skip_err = remove_in_cache_dir(&cache, "org/m", Some("v1"), true)
+        .expect_err("rm org/m --revision v1 must not delete main store entry");
+    assert!(
+        matches!(skip_err, CliError::FileNotFound(ref p) if p == std::path::Path::new("org/m")),
+        "expected FileNotFound(org/m), got {skip_err:?}"
+    );
+    assert!(
+        p_main.exists(),
+        "main file must survive rm org/m --revision v1"
+    );
+
+    // `apr rm hf://org/m/model.gguf --revision v1` removes ONLY v1 while `main` survives intact!
+    remove_in_cache_dir(&cache, uri, Some("v1"), true).expect("rm v1 via remove_in_cache_dir");
     assert!(!p_v1.exists(), "v1 file must be deleted");
     assert!(p_main.exists(), "main file must survive rm --revision v1");
-    assert_eq!(
-        remove_from_cache_dir_for_rev(&cache, uri, "v1").expect("2nd rm v1"),
-        None
+    let second_rm = remove_in_cache_dir(&cache, uri, Some("v1"), true)
+        .expect_err("2nd rm v1 must return FileNotFound");
+    assert!(
+        matches!(second_rm, CliError::FileNotFound(ref p) if p == std::path::Path::new(uri)),
+        "expected FileNotFound({uri}), got {second_rm:?}"
     );
 
     // Literal `model.gguf@v1` at main hashes distinctly from `model.gguf` at v1.
@@ -182,6 +228,46 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     assert!(reqs
         .iter()
         .any(|r| r.contains("/org/m/resolve/v1/model.gguf ")));
+}
+
+#[test]
+fn run_with_endpoint_threads_revision_into_tree_and_fails_closed_on_sharded() {
+    let hub = MockHub::start();
+    let ep = hub.url();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("pacha");
+
+    // Bare repo `hf://org/m --revision v1` via `run_with_endpoint` MUST list `/revision/v1` tree
+    // and download `v1-only.gguf` (NOT `main-only.gguf`).
+    run_with_endpoint("hf://org/m", Some("v1"), &ep, Some(&cache), false)
+        .expect("bare repo pull --revision v1");
+
+    // Sharded repo `hf://org/sharded-repo --revision v1` via `run_with_endpoint` MUST fail closed!
+    let sharded_err = run_with_endpoint(
+        "hf://org/sharded-repo",
+        Some("v1"),
+        &ep,
+        Some(&cache),
+        false,
+    )
+    .expect_err("run_with_endpoint sharded + v1 must fail closed");
+    assert_eq!(
+        sharded_err.to_string(),
+        "Invalid APR format: --revision 'v1' is not yet supported for sharded repositories (org/sharded-repo)"
+    );
+
+    let reqs = hub.seen.lock().expect("lock").clone();
+    drop(hub);
+    assert!(reqs
+        .iter()
+        .any(|r| r.contains("/api/models/org/m/revision/v1 ")));
+    assert!(reqs
+        .iter()
+        .any(|r| r.contains("/org/m/resolve/v1/v1-only.gguf ")));
+    assert!(!reqs.iter().any(|r| r.contains("/api/models/org/m ")));
+    assert!(reqs
+        .iter()
+        .any(|r| r.contains("/api/models/org/sharded-repo/revision/v1 ")));
 }
 
 #[test]

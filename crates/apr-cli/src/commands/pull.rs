@@ -93,21 +93,41 @@ pub fn run(
     // first thing on this path that can reach the network.
     let _offline_scope = super::offline::scope(offline);
 
-    let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
-    let resolved = resolve_hf_model(model_ref)?;
+    let result = run_with_endpoint(
+        model_ref,
+        revision,
+        super::hf_endpoint::DEFAULT_HF_ENDPOINT,
+        None,
+        force,
+    );
+    if let Ok(ref r) = result {
+        contract_post_pull_cache_integrity!(r);
+    }
+    result
+}
 
-    let result = match resolved {
-        ResolvedModel::SingleFile(ref uri) => run_single_file(uri, &rev, force),
+pub(crate) fn run_with_endpoint(
+    model_ref: &str,
+    revision: Option<&str>,
+    ep: &str,
+    cache_dir: Option<&std::path::Path>,
+    force: bool,
+) -> Result<()> {
+    let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
+    let resolved = resolve_hf_model_at(model_ref, &rev, ep)?;
+    match resolved {
+        ResolvedModel::SingleFile(ref uri) => match cache_dir {
+            Some(dir) if uri.starts_with("hf://") => {
+                run_single_file_streaming(uri, &rev, ep, dir, force)
+            }
+            _ => run_single_file(uri, &rev, force),
+        },
         ResolvedModel::Sharded {
             ref org,
             ref repo,
             ref shard_files,
         } => run_sharded(org, repo, &rev, shard_files, force),
-    };
-    if let Ok(ref r) = result {
-        contract_post_pull_cache_integrity!(r);
     }
-    result
 }
 
 /// Pull a single-file model.

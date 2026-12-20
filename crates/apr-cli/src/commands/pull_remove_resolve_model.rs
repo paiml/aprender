@@ -38,10 +38,19 @@ pub fn remove(model_ref: &str, json: bool) -> Result<()> {
     remove_for_rev(model_ref, None, json)
 }
 pub fn remove_for_rev(model_ref: &str, revision: Option<&str>, json: bool) -> Result<()> {
+    remove_in_cache_dir(&get_pacha_cache_dir()?, model_ref, revision, json)
+}
+pub(crate) fn remove_in_cache_dir(
+    cache_dir: &std::path::Path,
+    model_ref: &str,
+    revision: Option<&str>,
+    json: bool,
+) -> Result<()> {
     let rev = super::hf_rev::resolve_hf_revision(model_ref, revision)?;
-    let mut fetcher = ModelFetcher::new().map_err(|e| {
-        CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}"))
-    })?;
+    let mut fetcher =
+        ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default()).map_err(
+            |e| CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}")),
+        )?;
     if rev == super::hf_rev::DEFAULT_REV
         && fetcher
             .remove(model_ref)
@@ -494,6 +503,13 @@ fn has_known_model_extension(uri: &str) -> bool {
 }
 
 pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
+    resolve_hf_model_at(
+        uri,
+        super::hf_rev::DEFAULT_REV,
+        super::hf_endpoint::DEFAULT_HF_ENDPOINT,
+    )
+}
+pub(crate) fn resolve_hf_model_at(uri: &str, rev: &str, ep: &str) -> Result<ResolvedModel> {
     let uri = normalize_hf_uri(uri);
     let uri = uri.as_str();
 
@@ -517,7 +533,11 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     let org = parts[0];
     let repo = parts[1];
 
-    let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
+    let api_url = if rev == super::hf_rev::DEFAULT_REV {
+        format!("{ep}/api/models/{org}/{repo}")
+    } else {
+        format!("{ep}/api/models/{org}/{repo}/revision/{rev}")
+    };
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => {
             CliError::NetworkError(format_gated_model_error(&api_url))
@@ -564,6 +584,11 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     }
 
     if filenames.contains(&"model.safetensors.index.json") {
+        if rev != super::hf_rev::DEFAULT_REV {
+            return Err(CliError::InvalidFormat(format!(
+                "--revision '{rev}' is not yet supported for sharded repositories ({org}/{repo})"
+            )));
+        }
         return resolve_sharded_safetensors(org, repo);
     }
 
