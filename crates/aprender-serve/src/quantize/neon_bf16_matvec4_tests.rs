@@ -1,4 +1,5 @@
 #[cfg(not(target_arch = "aarch64"))]
+#[allow(non_camel_case_types)]
 pub(super) mod neon_shim {
     use core::cell::Cell;
     thread_local! { static FMA_COUNT: Cell<usize> = const { Cell::new(0) }; }
