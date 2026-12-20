@@ -730,9 +730,7 @@ fn kills_remaining_r2_solver_mutants_zero_k_bsearch_status_div_ceil_and_kinds() 
     .expect("--gpu hip");
     assert_eq!(exp_hip.backend, "hip");
 
-    // Weights alone (8 GiB) fit in 10 GiB VRAM, but weights + KV/GDN/activations at 32k ctx do NOT -> exit 14.
-    let sess_p = ModelMemoryProfile::from_session_dims(28, 8 * GIB, 32_768, 2048);
-    assert!(sess_p.kv_bytes > 0 && sess_p.gdn_state_bytes > 0 && sess_p.activation_bytes > 0);
+    // GQA KV formula: 28 layers, ctx 4096, kv_heads 4, head_dim 128, fp16 (2B), non-hybrid -> 234,881,024 B (0.219 GiB) KV, 0 GDN -> FITS 10 GiB VRAM!
     let d10 = BackendRegistry::from_fixture_json(
         &fixture_json(
             "cuda",
@@ -744,16 +742,58 @@ fn kills_remaining_r2_solver_mutants_zero_k_bsearch_status_div_ceil_and_kinds() 
         "10g.json",
     )
     .expect("fixture");
+    let fits_4k = ModelMemoryProfile::from_session_dims(28, 8 * GIB, 4096, 4, 128, 2, false);
+    assert_eq!(fits_4k.kv_bytes, 234_881_024);
+    assert_eq!(fits_4k.gdn_state_bytes, 0);
+    assert_eq!(fits_4k.activation_bytes, 2048);
+    let ok_4k = solve_placement(
+        &d10,
+        &PlacementRequest {
+            gpu: true,
+            ..Default::default()
+        },
+        &fits_4k,
+    )
+    .expect("8 GiB + 0.219 GiB GQA KV + 15% headroom (~9.45 GiB) must fit 10 GiB VRAM");
+    assert_eq!(ok_4k.mode, PlacementMode::FullGpu);
+
+    // Hybrid GDN adds bounded recurrent state; non-hybrid does not.
+    let hyb_p = ModelMemoryProfile::from_session_dims(28, 8 * GIB, 4096, 4, 128, 2, true);
+    assert_eq!(hyb_p.gdn_state_bytes, 229_376);
+
+    // Same 8 GiB weights at 32k ctx -> 1,879,048,192 B (1.75 GiB) KV -> ~11.21 GiB > 10 GiB -> exit 14.
+    let oom_32k = ModelMemoryProfile::from_session_dims(28, 8 * GIB, 32_768, 4, 128, 2, false);
+    assert_eq!(oom_32k.kv_bytes, 1_879_048_192);
     let kv_oom = solve_placement(
         &d10,
         &PlacementRequest {
             gpu: true,
             ..Default::default()
         },
-        &sess_p,
+        &oom_32k,
     )
-    .expect_err("weights+KV must exceed 10 GiB even though 8 GiB weights alone fit");
+    .expect_err("8 GiB weights + 1.75 GiB KV at 32k ctx must exit 14 on 10 GiB VRAM");
     assert_eq!(kv_oom.exit_code_value(), 14);
+
+    // Ready wgpu entry with mem_free == null must NOT admit explicit --backend wgpu --gpu-layers all.
+    let wgpu_null = fixture_json("wgpu", "Unknown WGPU", 0, 0, r#"{"kind":"discrete"}"#).replacen(
+        "\"mem_free\":0",
+        "\"mem_free\":null",
+        1,
+    );
+    let reg_null =
+        BackendRegistry::from_fixture_json(&wgpu_null, "wgpu-null.json").expect("fixture");
+    let null_err = solve_placement(
+        &reg_null,
+        &PlacementRequest {
+            backend: Some("wgpu"),
+            gpu_layers: Some(GpuLayerRequest::All),
+            ..Default::default()
+        },
+        &fits_4k,
+    )
+    .expect_err("wgpu with mem_free=null must fail closed with exit 14 on --gpu-layers all");
+    assert_eq!(null_err.exit_code_value(), 14);
 }
 
 #[test]

@@ -1,9 +1,6 @@
 //! FUJ-02 (#8079): MoE-aware VRAM/UMA placement solver and fail-closed exit-14 gate.
-
 use crate::commands::serve::GpuLayerRequest;
 use crate::error::{CliError, Result};
-
-/// Discrete VRAM (15%) and unified-memory UMA (25%) headroom reserve percentages.
 pub const DISCRETE_HEADROOM_PCT: u64 = 15;
 pub const UMA_HEADROOM_PCT: u64 = 25;
 
@@ -13,9 +10,11 @@ pub struct ModelMemoryProfile { pub total_layers: u32, pub weights_bytes: u64, p
 
 #[rustfmt::skip]
 impl ModelMemoryProfile {
-    pub fn from_session_dims(total_layers: u32, weights_bytes: u64, context_length: usize, hidden_dim: usize) -> Self {
-        let (l, ctx, h) = (u64::from(total_layers), context_length as u64, hidden_dim as u64);
-        Self { total_layers, weights_bytes: weights_bytes.max(1), kv_bytes: l.saturating_mul(ctx).saturating_mul(h).saturating_mul(4), gdn_state_bytes: l.saturating_mul(h).saturating_mul(512), activation_bytes: h.saturating_mul(32) }
+    pub fn from_session_dims(total_layers: u32, weights_bytes: u64, served_ctx: usize, kv_heads: usize, head_dim: usize, kv_elem_bytes: usize, is_hybrid_gdn: bool) -> Self {
+        let (l, c, kvh, hd, eb) = (u64::from(total_layers), served_ctx as u64, kv_heads.max(1) as u64, head_dim.max(1) as u64, kv_elem_bytes.max(1) as u64);
+        let kv = l.saturating_mul(c).saturating_mul(kvh).saturating_mul(hd).saturating_mul(2).saturating_mul(eb);
+        let gdn = if is_hybrid_gdn { l.saturating_mul(kvh).saturating_mul(hd).saturating_mul(16) } else { 0 };
+        Self { total_layers, weights_bytes: weights_bytes.max(1), kv_bytes: kv, gdn_state_bytes: gdn, activation_bytes: kvh.saturating_mul(hd).saturating_mul(4) }
     }
     pub fn required_bytes(&self, layers_on_gpu: u32, is_uma: bool) -> Result<u64> {
         if self.total_layers == 0 || layers_on_gpu > self.total_layers { return Err(CliError::InvalidInput(format!("invalid layers {layers_on_gpu}/{}", self.total_layers))); }
@@ -97,10 +96,11 @@ mod solver {
     }
     fn fit(reg: &BackendRegistry, kind: BackendKind, layers: u32, p: &ModelMemoryProfile) -> Result<Option<(BackendEntry, u64)>> {
         let Some(raw) = reg.entries.iter().find(|e| e.kind == kind && is_ready(e)) else { return Ok(None); };
+        let Some(cap) = eff_free(raw) else { return Ok(None); };
         let res = p.required_bytes(layers, is_uma(raw))?;
+        if res > cap { return Ok(None); }
         let chk = reg.clone().with_reserve(res, "fuj-02 moe-vram-uma-solver");
         let Some(after) = chk.entries.iter().find(|e| e.kind == kind && is_ready(e)) else { return Ok(None); };
-        if eff_free(raw).is_some_and(|cap| res > cap) { return Ok(None); }
         Ok(Some((after.clone(), res)))
     }
 
@@ -158,18 +158,16 @@ mod solver {
         };
         match target { Some(layers) => solve_explicit(reg, req, p, layers), None => solve_auto(reg, p) }
     }
-    pub fn log_serve_placement(total_layers: u32, weights_bytes: u64, context_length: usize, hidden_dim: usize, gpu: bool, no_gpu: bool, backend: Option<&str>, gpu_layers: Option<GpuLayerRequest>) -> Result<()> {
-        if let Ok(reg) = crate::registry::current() {
-            let p = ModelMemoryProfile::from_session_dims(total_layers, weights_bytes, context_length, hidden_dim);
-            let dec = solve_placement(reg, &PlacementRequest { gpu, no_gpu, backend, gpu_layers }, &p)?;
-            eprintln!("{} {}", dec.stderr_banner(), dec.to_json_value());
-        }
-        Ok(())
+    pub fn resolve_serve_placement(p: &ModelMemoryProfile, req: &PlacementRequest<'_>) -> Result<PlacementDecision> {
+        let reg = crate::registry::current().map_err(|e| CliError::BackendUnavailable(format!("backend registry unavailable: {e}")))?;
+        let dec = solve_placement(reg, req, p)?;
+        eprintln!("{} {}", dec.stderr_banner(), dec.to_json_value());
+        Ok(dec)
     }
 }
 
 #[cfg(feature = "inference")]
-pub use solver::{log_serve_placement, solve_placement};
+pub use solver::{resolve_serve_placement, solve_placement};
 
 #[cfg(all(test, feature = "inference"))]
 #[path = "vram_solver_tests.rs"]

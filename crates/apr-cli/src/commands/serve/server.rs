@@ -238,19 +238,19 @@ fn build_qwen35_state(
     use realizar::gguf::qwen35_session::Qwen35Session;
 
     let vocab = extract_gguf_vocab(&mapped_model)?;
-    let session = Qwen35Session::load(&mapped_model, !config.wants_accelerator())
+    let (m, wbytes) = (&mapped_model.model, mapped_model.data().len() as u64);
+    let layers_hint = u32::try_from(m.num_layers().unwrap_or(1)).unwrap_or(u32::MAX);
+    let heads = m.num_heads().unwrap_or(16).max(1);
+    let kv_heads = m.num_kv_heads().unwrap_or(heads).max(1);
+    let head_dim = (m.embedding_dim().unwrap_or(2048) / heads).max(1);
+    let served_ctx = config.context_length.min(m.context_length().unwrap_or(config.context_length).max(1));
+    let profile = crate::vram_solver::ModelMemoryProfile::from_session_dims(layers_hint, wbytes, served_ctx, kv_heads, head_dim, 2, true);
+    let req = crate::vram_solver::PlacementRequest { gpu: config.gpu, no_gpu: config.no_gpu, backend: config.backend.as_deref(), gpu_layers: config.gpu_layers };
+    let dec = crate::vram_solver::resolve_serve_placement(&profile, &req)?;
+    let force_cpu = !matches!(dec.mode, crate::vram_solver::PlacementMode::FullGpu);
+    let session = Qwen35Session::load(&mapped_model, force_cpu)
         .map_err(|e| CliError::ModelLoadFailed(format!("Failed to load the Qwen3.5 hybrid: {e}")))?;
     let total_layers = u32::try_from(session.num_layers()).unwrap_or(u32::MAX);
-    crate::vram_solver::log_serve_placement(
-        total_layers,
-        mapped_model.data().len() as u64,
-        session.context_length(),
-        mapped_model.model.embedding_dim().unwrap_or(2048),
-        config.gpu,
-        config.no_gpu,
-        config.backend.as_deref(),
-        config.gpu_layers,
-    )?;
     // Refuses a partial --gpu-layers before a request is ever served.
     config.resolve_layers(total_layers)?;
     let on_gpu = session.on_gpu();
