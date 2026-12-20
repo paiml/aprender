@@ -423,38 +423,18 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
     assert_eq!(cl_1layer.exit_code_value(), 14);
     assert!(cl_1layer.to_string().contains("for only 1 layers"));
 
-    // Drive ServeCommands::Run end-to-end through dispatch_serve_subcommand -> dispatch_serve -> serve::run
-    // with a REAL 40-layer GGUF file (kills layers=Some(64) and layers=None mutants, plus tp/cluster swap).
-    let pid = std::process::id();
-    let tmp_gguf = std::env::temp_dir().join(format!("apr-fuj15b-model-{pid}.gguf"));
-    let mut gguf_bytes = Vec::new();
-    gguf_bytes.extend_from_slice(b"GGUF");
-    gguf_bytes.extend_from_slice(&3u32.to_le_bytes()); // version 3
-    gguf_bytes.extend_from_slice(&0u64.to_le_bytes()); // 0 tensors
-    gguf_bytes.extend_from_slice(&2u64.to_le_bytes()); // 2 metadata KVs
-    let push_str = |buf: &mut Vec<u8>, s: &str| {
-        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
-    };
-    push_str(&mut gguf_bytes, "general.architecture");
-    gguf_bytes.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
-    push_str(&mut gguf_bytes, "llama");
-    push_str(&mut gguf_bytes, "llama.block_count");
-    gguf_bytes.extend_from_slice(&4u32.to_le_bytes()); // GGUF_TYPE_UINT32
-    gguf_bytes.extend_from_slice(&40u32.to_le_bytes());
-    gguf_bytes.resize(gguf_bytes.len().next_multiple_of(32), 0);
-    std::fs::write(&tmp_gguf, &gguf_bytes).expect("write 40-layer GGUF fixture");
-    let tmp_str = tmp_gguf.to_string_lossy().into_owned();
-    let parsed_cl =
-        TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--cluster", "a:9000,b:9001"])
-            .expect("parse --cluster");
-    let sub_cl_err = crate::dispatch_serve_subcommand(&parsed_cl.command, false, false)
-        .expect_err("dispatch_serve_subcommand --cluster must fail closed exit 14");
-    assert_eq!(sub_cl_err.exit_code_value(), 14);
-    assert!(
-        sub_cl_err.to_string().contains("[(0, 20), (20, 40)]"),
-        "expected real 40-layer split [(0, 20), (20, 40)], got: {sub_cl_err}"
-    );
+    // Registry error fails closed with exit 14 and exact message for cluster / --tp 0 / --tp 1.
+    let mut tp0_cfg = crate::commands::serve::ServerConfig::default();
+    tp0_cfg.tensor_parallel = Some("0".into());
+    for cfg in [&cluster_only_cfg, &tp0_cfg, &tp1_cfg] {
+        let e = enforce_from_registry_result(cfg, Err("registry down".into()), None)
+            .expect_err("registry error must fail closed exit 14");
+        assert_eq!(e.exit_code_value(), 14);
+        assert_eq!(
+            e.to_string(),
+            "Backend unavailable: backend registry unavailable: registry down"
+        );
+    }
 
     // Test (None, Some(_), Some(_)) conflict arm in enforce_single_host_topology (kills arm -> Ok(SingleDevice)).
     let mut both_cfg = crate::commands::serve::ServerConfig::default();
@@ -484,6 +464,75 @@ fn distributed_cluster_splits_layers_and_rejects_malformed_or_duplicate_peers() 
         enforce_for_serve(&default_cfg)
             .expect("default config must short-circuit in enforce_for_serve"),
         ServeTopologyPlan::SingleDevice
+    );
+
+    // Hermetic self-subprocess for dispatch_serve_subcommand (40-layer GGUF --cluster & --tp 0):
+    // uses a valid temp APR_REGISTRY_FIXTURE and clears APR_RESERVE_BYTES so it passes even when
+    // the parent environment has APR_REGISTRY_FIXTURE=/nonexistent.
+    let pid = std::process::id();
+    let fix_path = std::env::temp_dir().join(format!("apr-fuj15b-reg-{pid}.json"));
+    std::fs::write(&fix_path, two_gpu_json).expect("write temp registry fixture");
+    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args([
+            "--exact",
+            "commands::serve::cluster_config::tests::subproc_dispatch_serve_subcommand_hermetic",
+            "--nocapture",
+        ])
+        .env("APR_TEST_SUBPROC_SERVE", "1")
+        .env("APR_REGISTRY_FIXTURE", &fix_path)
+        .env_remove("APR_RESERVE_BYTES")
+        .output()
+        .expect("spawn hermetic serve subprocess");
+    let _ = std::fs::remove_file(&fix_path);
+    assert!(
+        out.status.success(),
+        "hermetic serve subprocess failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn subproc_dispatch_serve_subcommand_hermetic() {
+    if std::env::var_os("APR_TEST_SUBPROC_SERVE").is_none() {
+        return;
+    }
+    use clap::Parser;
+    #[derive(Parser)]
+    struct TestServeCli {
+        #[command(subcommand)]
+        command: crate::ServeCommands,
+    }
+    let pid = std::process::id();
+    let tmp_gguf = std::env::temp_dir().join(format!("apr-fuj15b-model-{pid}.gguf"));
+    let mut gguf_bytes = Vec::new();
+    gguf_bytes.extend_from_slice(b"GGUF");
+    gguf_bytes.extend_from_slice(&3u32.to_le_bytes()); // version 3
+    gguf_bytes.extend_from_slice(&0u64.to_le_bytes()); // 0 tensors
+    gguf_bytes.extend_from_slice(&2u64.to_le_bytes()); // 2 metadata KVs
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    push_str(&mut gguf_bytes, "general.architecture");
+    gguf_bytes.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
+    push_str(&mut gguf_bytes, "llama");
+    push_str(&mut gguf_bytes, "llama.block_count");
+    gguf_bytes.extend_from_slice(&4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+    gguf_bytes.extend_from_slice(&40u32.to_le_bytes());
+    gguf_bytes.resize(gguf_bytes.len().next_multiple_of(32), 0);
+    std::fs::write(&tmp_gguf, &gguf_bytes).expect("write 40-layer GGUF fixture");
+    let tmp_str = tmp_gguf.to_string_lossy().into_owned();
+
+    let parsed_cl =
+        TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--cluster", "a:9000,b:9001"])
+            .expect("parse --cluster");
+    let sub_cl_err = crate::dispatch_serve_subcommand(&parsed_cl.command, false, false)
+        .expect_err("dispatch_serve_subcommand --cluster must fail closed exit 14");
+    assert_eq!(sub_cl_err.exit_code_value(), 14);
+    assert!(
+        sub_cl_err.to_string().contains("[(0, 20), (20, 40)]"),
+        "expected real 40-layer split [(0, 20), (20, 40)], got: {sub_cl_err}"
     );
 
     let parsed_tp0 = TestServeCli::try_parse_from(["serve", "run", &tmp_str, "--tp", "0"])
