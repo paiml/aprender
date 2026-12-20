@@ -12,20 +12,26 @@ include = ["src/**/*", "assets/**/*", "Cargo.toml"]
 
 [dependencies]
 presentar-core = { workspace = true }
-presentar-widgets = { workspace = true }
-presentar-layout = { workspace = true }
-presentar-yaml = { workspace = true }
+presentar-widgets = { workspace = true, optional = true }
+presentar-layout = { workspace = true, optional = true }
+presentar-yaml = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
-aprender-legacy-codec = { workspace = true }
+aprender-legacy-codec = { workspace = true, optional = true }
 zstd = { version = "0.14", optional = true }
 
 [features]
-default = []
-gpu = ["dep:wgpu", "dep:bytemuck"]
-shell-autocomplete = ["dep:zstd"]
+default = ["full"]
+full = [
+    "dep:presentar-widgets",
+    "dep:presentar-layout",
+    "dep:presentar-yaml",
+    "dep:aprender-legacy-codec",
+]
+gpu = ["full", "dep:wgpu", "dep:bytemuck"]
+shell-autocomplete = ["full", "dep:zstd"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
