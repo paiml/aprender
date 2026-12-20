@@ -3,7 +3,9 @@
 //! AWP-07: Two-phase shutdown with active operation tracking.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use super::profiler::now_ns;
 
 // ----------------------------------------------------------------------------
 // AWP-07: Graceful Shutdown
@@ -95,14 +97,15 @@ impl GracefulShutdown {
         self.shutdown_requested.store(true, Ordering::Release);
 
         // Phase 2: Wait for in-flight operations
-        let deadline = Instant::now() + self.timeout;
+        let start_ns = now_ns();
+        let timeout_ns = u64::try_from(self.timeout.as_nanos()).unwrap_or(u64::MAX);
 
         loop {
             let active = self.active_count.load(Ordering::Acquire);
             if active == 0 {
                 return ShutdownResult::Clean;
             }
-            if Instant::now() >= deadline {
+            if now_ns().saturating_sub(start_ns) >= timeout_ns {
                 return ShutdownResult::Timeout { remaining: active };
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -136,6 +139,7 @@ impl Drop for ShutdownGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn test_shutdown_result_eq() {

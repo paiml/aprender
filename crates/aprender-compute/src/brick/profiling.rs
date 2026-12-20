@@ -74,15 +74,13 @@ static TIME_SERVICE_INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 /// ```
 pub fn init_time_service() {
     TIME_SERVICE_INIT.get_or_init(|| {
-        let epoch_ns = super::profiler::now_ns();
-        CACHED_NANOS.store(0, Ordering::Relaxed);
+        CACHED_NANOS.store(super::profiler::now_ns(), Ordering::Relaxed);
 
         std::thread::Builder::new()
             .name("trueno-time-service".into())
             .spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_micros(100));
-                let elapsed = super::profiler::now_ns().saturating_sub(epoch_ns);
-                CACHED_NANOS.store(elapsed, Ordering::Relaxed);
+                CACHED_NANOS.store(super::profiler::now_ns(), Ordering::Relaxed);
             })
             .expect("Failed to spawn time service thread");
     });
