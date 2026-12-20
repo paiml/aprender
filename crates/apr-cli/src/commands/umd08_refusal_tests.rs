@@ -1,21 +1,29 @@
-//! UMD-08 fail-closed `<100ms` refusal tests (`F-UMD-05`).
+//! UMD-08 fail-closed `<100ms` refusal tests (`F-UMD-005`).
 use std::path::Path;
 use std::time::Instant;
 
 use super::tune::{self, TuneMethod};
 
-fn minimal_causal_gguf(arch: &str) -> Vec<u8> {
+fn minimal_gguf(arch: &str, causal: Option<bool>) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"GGUF");
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&0u64.to_le_bytes());
-    buf.extend_from_slice(&1u64.to_le_bytes());
+    let kv_count: u64 = if causal.is_some() { 2 } else { 1 };
+    buf.extend_from_slice(&kv_count.to_le_bytes());
     let key = b"general.architecture";
     buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
     buf.extend_from_slice(key);
     buf.extend_from_slice(&8u32.to_le_bytes());
     buf.extend_from_slice(&(arch.len() as u64).to_le_bytes());
     buf.extend_from_slice(arch.as_bytes());
+    if let Some(c) = causal {
+        let ckey = format!("{arch}.attention.causal");
+        buf.extend_from_slice(&(ckey.len() as u64).to_le_bytes());
+        buf.extend_from_slice(ckey.as_bytes());
+        buf.extend_from_slice(&7u32.to_le_bytes());
+        buf.push(u8::from(c));
+    }
     buf
 }
 
@@ -53,22 +61,9 @@ fn umd08_tune_refuses_unimplemented_flags_fail_closed() {
 }
 
 #[cfg(feature = "inference")]
-#[test]
-fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("qwen4exp.gguf");
-    std::fs::write(&path, minimal_causal_gguf("qwen4exp")).expect("write gguf");
-
-    let t0 = Instant::now();
-    let rerank_err = super::model_kind_gate::refuse_gguf_path(&path, "rerank").unwrap_err();
-    assert!(t0.elapsed().as_millis() < 100, "rerank refusal > 100ms");
-    assert!(
-        rerank_err.to_string().contains("NOT_SUPPORTED"),
-        "got: {rerank_err}"
-    );
-
-    let flags = super::embed_gguf::EmbedFlags {
-        texts: &["hello".to_string()],
+fn empty_embed_flags() -> super::embed_gguf::EmbedFlags<'static> {
+    super::embed_gguf::EmbedFlags {
+        texts: &[],
         text_file: None,
         vocab: None,
         pool: "mean",
@@ -78,12 +73,99 @@ fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
         dim: None,
         sizes: super::embed_gguf::BertSizes::default(),
         json: false,
-    };
+    }
+}
+
+#[cfg(feature = "inference")]
+#[test]
+fn umd08_embed_and_rerank_refuse_causal_qwen4exp_under_100ms() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let causal_path = dir.path().join("qwen4exp.gguf");
+    std::fs::write(&causal_path, minimal_gguf("qwen4exp", None)).expect("write gguf");
+
+    // 1. rerank refuses causal GGUF <100ms with exact verb + kind text.
+    let t0 = Instant::now();
+    let rerank_err = super::model_kind_gate::refuse_gguf_path(&causal_path, "rerank").unwrap_err();
+    assert!(t0.elapsed().as_millis() < 100, "rerank refusal > 100ms");
+    let rerank_msg = rerank_err.to_string();
+    assert!(rerank_msg.contains("NOT_SUPPORTED"), "got: {rerank_msg}");
+    assert!(
+        rerank_msg.contains("a generative model (ModelKind::Generative)"),
+        "got: {rerank_msg}"
+    );
+    assert!(rerank_msg.contains("`apr rerank`"), "got: {rerank_msg}");
+    assert!(rerank_msg.contains("Use `apr run`"), "got: {rerank_msg}");
+
+    // 2. embed pre-mmap header gate fires BEFORE collect_texts (empty texts would be ValidationFailed).
+    let flags_empty = empty_embed_flags();
     let t1 = Instant::now();
-    let embed_err = super::embed_gguf::run(&path, &flags).unwrap_err();
+    let embed_err = super::embed_gguf::run(&causal_path, &flags_empty).unwrap_err();
     assert!(t1.elapsed().as_millis() < 100, "embed refusal > 100ms");
+    assert_eq!(embed_err.exit_code_value(), 6, "got: {embed_err}");
     assert!(
         embed_err.to_string().contains("NOT_SUPPORTED"),
         "got: {embed_err}"
+    );
+
+    // 3. Unparseable GGUF header fails closed on BOTH embed_gguf::run and refuse_gguf_path.
+    let corrupt_path = dir.path().join("corrupt.gguf");
+    std::fs::write(&corrupt_path, b"GGUF\x03\x00\x00\x00truncated").expect("write corrupt");
+    let err_embed_corrupt = super::embed_gguf::run(&corrupt_path, &flags_empty).unwrap_err();
+    assert_eq!(
+        err_embed_corrupt.exit_code_value(),
+        6,
+        "got: {err_embed_corrupt}"
+    );
+    let err_rerank_corrupt =
+        super::model_kind_gate::refuse_gguf_path(&corrupt_path, "rerank").unwrap_err();
+    assert_eq!(
+        err_rerank_corrupt.exit_code_value(),
+        6,
+        "got: {err_rerank_corrupt}"
+    );
+    assert!(
+        err_rerank_corrupt.to_string().contains("NOT_SUPPORTED"),
+        "got: {err_rerank_corrupt}"
+    );
+
+    // 4. Non-GGUF magic still returns Ok(()) on refuse_gguf_path.
+    let apr_path = dir.path().join("cross.apr");
+    std::fs::write(&apr_path, b"APR2cross").expect("write apr");
+    assert!(super::model_kind_gate::refuse_gguf_path(&apr_path, "rerank").is_ok());
+
+    // 5. refuse_gguf_path Embedding arm + embed_gguf Embedding -> Ok arm (reaches collect_texts).
+    let embed_path = dir.path().join("gemma-embed.gguf");
+    std::fs::write(&embed_path, minimal_gguf("gemma-embedding2", Some(false)))
+        .expect("write embed");
+    let emb_rerank_err =
+        super::model_kind_gate::refuse_gguf_path(&embed_path, "rerank").unwrap_err();
+    let emb_msg = emb_rerank_err.to_string();
+    assert!(
+        emb_msg.contains("an embedding model (ModelKind::Embedding)"),
+        "got: {emb_msg}"
+    );
+    assert!(emb_msg.contains("Use `apr embed`"), "got: {emb_msg}");
+    assert!(emb_msg.contains("`apr rerank`"), "got: {emb_msg}");
+
+    let emb_ok_gate = super::embed_gguf::run(&embed_path, &flags_empty).unwrap_err();
+    assert_ne!(
+        emb_ok_gate.exit_code_value(),
+        6,
+        "Embedding model must pass header gate (got: {emb_ok_gate})"
+    );
+    assert!(
+        !emb_ok_gate.to_string().contains("NOT_SUPPORTED"),
+        "got: {emb_ok_gate}"
+    );
+
+    // 6. refuse_gguf_path Err(reason) arm (causal contradiction on embedding arch).
+    let contra_path = dir.path().join("contradiction.gguf");
+    std::fs::write(&contra_path, minimal_gguf("gemma-embedding2", Some(true)))
+        .expect("write contra");
+    let contra_err = super::model_kind_gate::refuse_gguf_path(&contra_path, "rerank").unwrap_err();
+    assert_eq!(contra_err.exit_code_value(), 6, "got: {contra_err}");
+    assert!(
+        contra_err.to_string().contains("attention.causal = true"),
+        "got: {contra_err}"
     );
 }

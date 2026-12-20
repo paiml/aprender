@@ -215,9 +215,9 @@ struct Embedded<'a> {
 fn run_gguf(model: &Path, flags: &EmbedFlags<'_>) -> Result<()> {
     refuse_gguf_flags(flags)?;
     // UMD-08: header-only <100ms ModelKind gate before any mmap/MAP_POPULATE.
-    if let Ok(header) = super::model_header::gguf_model_header(model) {
-        refuse_generative(&header)?;
-    }
+    let header = super::model_header::gguf_model_header(model)
+        .map_err(|e| CliError::ModelLoadFailed(format!("{}: {e}", model.display())))?;
+    refuse_generative(&header)?;
     let texts = embed::collect_texts(flags.texts, flags.text_file)?;
     let load_failed =
         |e: realizar::RealizarError| CliError::ModelLoadFailed(format!("{}: {e}", model.display()));
