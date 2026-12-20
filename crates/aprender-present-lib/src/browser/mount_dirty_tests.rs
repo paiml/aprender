@@ -203,3 +203,150 @@ fn mousemove_that_emits_message_still_invalidates_layout() {
     assert_eq!(measures.load(Ordering::Relaxed), 2);
     assert_eq!(layouts.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn pointer_move_and_touch_move_mark_only_depth_and_skip_relayout() {
+    const DEPTH: usize = 6;
+    const TOTAL_NODES: usize = (1 << DEPTH) - 1;
+    let measures = Arc::new(AtomicUsize::new(0));
+    let layouts = Arc::new(AtomicUsize::new(0));
+    let root = CountingNode::binary_tree(
+        DEPTH,
+        Rect::new(0.0, 0.0, 512.0, 300.0),
+        &measures,
+        &layouts,
+    );
+    let mut mounted = Mounted::new(root, 512.0, 300.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+
+    // PointerMove skips relayout and marks O(depth) nodes.
+    let ptr_move = Event::PointerMove {
+        pointer_id: presentar_core::PointerId::new(1),
+        pointer_type: presentar_core::PointerType::Mouse,
+        position: Point::new(10.0, 10.0),
+        pressure: 0.0,
+        is_primary: true,
+    };
+    assert!(!mounted.dispatch(&ptr_move));
+    assert_eq!(mounted.dirty_paint.dirty_count(), DEPTH);
+    assert_eq!(mounted.dirty_layout.dirty_count(), 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+    assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
+
+    // TouchMove skips relayout and marks O(depth) nodes.
+    let touch_move = Event::TouchMove {
+        id: presentar_core::TouchId::new(1),
+        position: Point::new(401.0, 10.0),
+        pressure: 0.5,
+    };
+    assert!(!mounted.dispatch(&touch_move));
+    assert_eq!(mounted.dirty_paint.dirty_count(), DEPTH);
+    assert_eq!(mounted.dirty_layout.dirty_count(), 0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), TOTAL_NODES);
+    assert_eq!(layouts.load(Ordering::Relaxed), TOTAL_NODES);
+}
+
+#[test]
+fn structural_events_and_request_repaint_invalidate_layout() {
+    let measures = Arc::new(AtomicUsize::new(0));
+    let layouts = Arc::new(AtomicUsize::new(0));
+    let root = Box::new(CountingNode {
+        rect: Rect::new(0.0, 0.0, 200.0, 200.0),
+        children: Vec::new(),
+        measures: Arc::clone(&measures),
+        layouts: Arc::clone(&layouts),
+        emit_on_move: false,
+    });
+    let mut mounted = Mounted::new(root, 200.0, 200.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), 1);
+
+    // MouseDown must invalidate layout (cannot be in pointer_position skip set).
+    assert!(!mounted.dispatch(&Event::MouseDown {
+        position: Point::new(10.0, 10.0),
+        button: presentar_core::MouseButton::Left,
+    }));
+    assert_eq!(mounted.dirty_layout.dirty_count(), 1);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), 2);
+    assert_eq!(layouts.load(Ordering::Relaxed), 2);
+
+    // KeyUp must invalidate layout (cannot be in pointer_position skip set).
+    assert!(!mounted.dispatch(&Event::key_up(presentar_core::Key::Space)));
+    assert_eq!(mounted.dirty_layout.dirty_count(), 1);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), 3);
+    assert_eq!(layouts.load(Ordering::Relaxed), 3);
+
+    // request_repaint must invalidate layout (kills mutant removing mark_dirty(0)).
+    mounted.request_repaint();
+    assert_eq!(mounted.dirty_layout.dirty_count(), 1);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), 4);
+    assert_eq!(layouts.load(Ordering::Relaxed), 4);
+
+    // Resize after MouseMove must relayout and update size.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(10.0, 10.0),
+    }));
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert_eq!(measures.load(Ordering::Relaxed), 4);
+
+    assert!(!mounted.dispatch(&Event::Resize {
+        width: 320.0,
+        height: 240.0,
+    }));
+    assert_eq!(mounted.size(), Size::new(320.0, 240.0));
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert!(measures.load(Ordering::Relaxed) > 4);
+    assert!(layouts.load(Ordering::Relaxed) > 4);
+}
+
+#[test]
+fn zero_bounds_container_and_set_root_resize_dirty_tracker() {
+    let measures = Arc::new(AtomicUsize::new(0));
+    let layouts = Arc::new(AtomicUsize::new(0));
+    // Zero-bounds wrapper containing a bounded leaf.
+    let leaf = Box::new(CountingNode {
+        rect: Rect::new(10.0, 10.0, 40.0, 40.0),
+        children: Vec::new(),
+        measures: Arc::clone(&measures),
+        layouts: Arc::clone(&layouts),
+        emit_on_move: false,
+    });
+    let wrapper = Box::new(CountingNode {
+        rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        children: vec![leaf],
+        measures: Arc::clone(&measures),
+        layouts: Arc::clone(&layouts),
+        emit_on_move: false,
+    });
+    let mut mounted = Mounted::new(wrapper, 200.0, 200.0);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+
+    // Hit inside leaf marks both wrapper + leaf (2 nodes).
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(20.0, 20.0),
+    }));
+    assert_eq!(mounted.dirty_paint.dirty_count(), 2);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+
+    // Miss outside leaf marks 0 nodes.
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(100.0, 100.0),
+    }));
+    assert_eq!(mounted.dirty_paint.dirty_count(), 0);
+
+    // set_root to a larger 63-node tree resizes dirty trackers to fit all nodes.
+    let bigger =
+        CountingNode::binary_tree(6, Rect::new(0.0, 0.0, 512.0, 300.0), &measures, &layouts);
+    mounted.set_root(bigger);
+    assert!(matches!(mounted.frame(), Frame::Painted(_)));
+    assert!(!mounted.dispatch(&Event::MouseMove {
+        position: Point::new(10.0, 10.0),
+    }));
+    assert_eq!(mounted.dirty_paint.dirty_count(), 6);
+}
