@@ -4,10 +4,9 @@ metadata:
   created: '2026-12-19'
   author: PAIML Engineering
   description: >-
-    Unified model-invocation dispatch contract for apr-cli. Every model-invoking
-    verb routes through InvocationContext, minting a sealed InvocationToken after
-    specifier resolution, header-only shard probing, ModelKind gating, and
-    MoE-aware VRAM/UMA budgeting.
+    Design contract for the planned unified model-invocation dispatch architecture
+    in apr-cli (UMD-01..UMD-12). Present-tense bindings below reference existing
+    main baseline tests; all UMD-01..UMD-12 components are explicitly marked planned.
   references:
   - UMD-00..UMD-12 Unified Model-Invocation Dispatch & Complete Verb Coverage Plan
   - contracts/accelerator-request-v1.yaml
@@ -18,136 +17,141 @@ equations:
       (verb in ModelExecute => exists token: InvocationToken minted_by InvocationContext::open) AND
       (direct_loader_calls(commands_dir \ {invocation_context.rs}) == 0) AND
       (exhaustive_classify(Commands) == total)
-    domain: "apr-cli Commands enum and all model-executing verb handlers"
-    codomain: Result<(InvocationContext, InvocationToken), CliError>
+    domain: "Planned (UMD-01..03): apr-cli Commands enum and model-executing verb handlers"
+    codomain: "Planned (UMD-01): Result<(InvocationContext, InvocationToken), CliError>"
     invariants:
     - >-
-      F-UMD-001 (planned: UMD-01..03): InvocationToken has a private field and is
-      constructible exclusively inside InvocationContext::open; classify_invocation
-      has zero wildcard arms; CI forbids direct GGUF loaders outside invocation_context.rs.
+      F-UMD-001 (planned UMD-01..03): InvocationToken will keep a private field constructible
+      only inside InvocationContext::open; classify_invocation(&Commands) will have zero
+      wildcards; CI will forbid direct GGUF loaders outside invocation_context.rs.
     preconditions:
     - "cmd is a valid apr-cli Commands variant"
     postconditions:
-    - "Ok((_, token)) implies header probe, ModelKind gate, and VRAM/UMA reserve all succeeded"
+    - "Planned (UMD-01): Ok((_, token)) implies header probe, ModelKind gate, and VRAM reserve succeeded"
 
   header_only_moe_vram_gate:
     formula: >-
       (reserve_ratio == 0.15 if discrete_gpu else 0.25) AND
       (required_bytes > free_bytes * (1 - reserve_ratio) => exit_code == 14 AND weights_allocated == 0) AND
       (missing_shard => Err(MissingShard(expected_shard_name)))
-    domain: "Multi-shard GGUF header probe and MoE VRAM/UMA budget solver"
-    codomain: Result<PlacementPlan, CliError>
+    domain: "Planned (UMD-01): multi-shard GGUF header probe and MoE VRAM/UMA budget solver"
+    codomain: "Planned (UMD-01): Result<PlacementPlan, CliError>"
     invariants:
     - >-
-      F-UMD-002: Every ModelExecute verb in apr surface --json probes headers without
-      MAP_POPULATE, refuses missing split shards naming the missing shard, and exits
-      14 with a 1-line [apr] stderr banner before allocating weights on over-budget fixtures.
+      F-UMD-002 (planned UMD-01..02): ModelExecute verbs will probe headers without MAP_POPULATE,
+      refuse missing split shards by name, and exit 14 with a 1-line [apr] backend= stderr banner
+      using 0.15 discrete / 0.25 UMA reserves before allocating weights.
     preconditions:
     - "free_bytes >= 0 AND reserve_ratio in {0.15, 0.25}"
     postconditions:
-    - "Err(Exit14) implies weights_allocated == 0 and stderr contains '[apr] backend='"
+    - "Planned (UMD-01): Err(Exit14) implies weights_allocated == 0 and stderr logs [apr] backend="
 
   cross_verb_specifier_parity:
     formula: >-
       forall spec in {local, split_shard, hf_uri_quant_rev, alias},
       forall verb in ModelVerbs:
       resolve_model_spec(spec) is verb_invariant
-    domain: "Model specifier forms across all model-accepting apr verbs"
-    codomain: Result<ResolvedModelSpec, CliError>
+    domain: "Planned (UMD-01, UMD-05..07): model specifier forms across model-accepting apr verbs"
+    codomain: "Planned (UMD-01): Result<ResolvedModelSpec, CliError>"
     invariants:
     - >-
-      F-UMD-003: Local paths, split shards (*-00001-of-00002.gguf), hf://org/repo:quant@rev,
-      and aliases (e.g. qwen4:35b-a3b) resolve identically across inspect, run, chat,
-      eval, qualify, compare-hf, embed, rerank, and finetune.
+      F-UMD-003 (planned UMD-01, UMD-05..07): local paths, split shards, hf://org/repo:quant@rev,
+      and aliases will resolve identically across model verbs via resolve_model_spec.
     preconditions:
     - "!spec.trim().is_empty()"
     postconditions:
-    - "ResolvedModelSpec yields identical canonical path/digest or typed <100ms refusal"
+    - "Planned (UMD-01): ResolvedModelSpec yields identical canonical target or typed refusal"
 
   resident_serve_single_vram:
     formula: >-
       (verb in {chat, code, mcp, run_with_endpoint} AND healthy_resident(endpoint, digest))
       => attach_http(endpoint) AND vram_copies == 1
-    domain: "Resident apr serve run discovery and OpenAI-compatible attachment"
-    codomain: Result<ResidentEndpoint, CliError>
+    domain: "Planned (UMD-04..05): resident apr serve run discovery and attachment"
+    codomain: "Planned (UMD-04): Result<ResidentEndpoint, CliError>"
     invariants:
     - >-
-      F-UMD-004: Interactive/agentic verbs (chat, code, mcp, run --endpoint) discover
-      a running apr serve run via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock,
+      F-UMD-004 (planned UMD-04..05): interactive/agentic verbs will discover a running
+      apr serve run via --endpoint, APR_ENDPOINT, or $XDG_RUNTIME_DIR/apr-serve.sock,
       verify /health and model digest, and share 1 resident VRAM copy.
     preconditions:
-    - "endpoint_url or unix_socket_path is configured or discoverable"
+    - "Planned (UMD-04): endpoint_url or unix_socket_path is configured or discoverable"
     postconditions:
-    - "Attached client sends /v1/* requests without loading a second weight copy"
+    - "Planned (UMD-04..05): attached client sends /v1/* requests without loading a second weight copy"
 
   fail_closed_kind_and_surface_matrix:
     formula: >-
       (causal_model AND verb in {embed, rerank} AND !experimental_pool => Err(NotSupported) in <100ms) AND
       (unimplemented_flag in {tune, distill, prune} => exit_code != 0) AND
       (surface_json_model_verbs == handbook_verb_matrix_verbs)
-    domain: "ModelKind refusal gate, planner/stubbed verbs, and apr surface --json v1.2"
+    domain: "Planned (UMD-02, UMD-08, UMD-11): ModelKind gate, planner verbs, and surface v1.2 matrix"
     codomain: Result<(), CliError>
     invariants:
     - >-
-      F-UMD-005: Causal models on embed/rerank fail closed in <100ms with NOT_SUPPORTED;
-      tune/distill/prune refuse unimplemented flags instead of ignoring them; canary
-      reads headers/streaming slices instead of full-file Vec<u8>; qwen4-by-example
-      CI diffs apr surface --json against verb-capability-matrix.md.
+      F-UMD-005 (planned UMD-02, UMD-08, UMD-11): causal models on embed/rerank will fail closed
+      in <100ms with NOT_SUPPORTED (optional --experimental-causal-pool=last on embed); tune/distill/prune
+      will exit 12 on unimplemented flags; canary will stream headers; qwen4-by-example CI will diff
+      apr surface --json v1.2 against verb-capability-matrix.md.
     preconditions:
-    - "surface schema == 'apr-cli-surface/v1.2'"
+    - "Planned (UMD-02): surface schema == 'apr-cli-surface/v1.2'"
     postconditions:
-    - "Zero undocumented model verbs and zero silent 'Flag ignored' warnings"
+    - "Planned (UMD-08, UMD-11): zero undocumented model verbs and zero silent 'Flag ignored' warnings"
 
 proof_obligations:
 - id: UMD-INV-001
   type: invariant
   property: >-
-    Planned (UMD-01..02): sealed InvocationToken cannot be constructed outside
-    invocation_context.rs, and classify_invocation covers every Commands variant exhaustively.
+    Planned (UMD-01..02): sealed InvocationToken will not be constructible outside
+    invocation_context.rs, and classify_invocation will cover Commands exhaustively.
 - id: UMD-INV-002
   type: invariant
   property: >-
-    Over-budget GPU/UMA placements exit 14 with zero weight allocation and emit
-    the mandatory 1-line [apr] stderr banner.
+    Planned (UMD-01): over-budget GPU/UMA placements will exit 14 with zero weight
+    allocation and emit a 1-line [apr] backend= stderr banner.
 - id: UMD-INV-003
   type: soundness
   property: >-
-    Causal architectures are refused on embed/rerank in <100ms before tensor load,
-    unless embed explicitly opts into --experimental-causal-pool=last.
+    Planned (UMD-08): causal architectures will be refused on embed/rerank in <100ms
+    before tensor load unless embed opts into --experimental-causal-pool=last.
 
 falsification_tests:
 - id: F-UMD-001
-  rule: Compile-time &InvocationToken enforcement, exhaustive classify_invocation, and static ban on direct GGUF loaders outside invocation_context.rs.
+  rule: Baseline surface determinism on main; planned (UMD-01..03) adds sealed InvocationToken, exhaustive classify_invocation, and static loader ban.
   prediction: >-
-    apr surface --json is versioned and deterministic; UMD-01..03 tighten this
-    gate with sealed InvocationToken, exhaustive classify_invocation, and static loader ban.
+    On main today, apr surface --json is versioned and deterministic. Planned UMD-01..03
+    will tighten this with sealed InvocationToken, exhaustive classify_invocation, and a static loader ban.
   test: 'cargo test -p apr-cli --lib -- the_surface_is_versioned_and_deterministic'
-  if_fails: Check surface.rs schema emission (and planned UMD-01..02 InvocationToken / classify_invocation).
+  if_fails: Check surface.rs schema emission (planned UMD-01..03 adds InvocationToken / classify_invocation).
 - id: F-UMD-002
-  rule: Exhaustive cross-verb fail-closed exit 14 and missing-shard refusal across all ModelExecute verbs in apr surface --json.
+  rule: Baseline forced-accelerator refusal on main; planned (UMD-01) adds 15% discrete / 25% UMA exit-14 headroom gate.
   prediction: >-
-    Forced accelerator requests that cannot be satisfied fail closed instead of silently
-    falling back to CPU; UMD-01 tightens this with 15% discrete / 25% UMA exit-14 checks.
+    On main today, forced accelerator requests that fall to CPU are refused rather than succeeding silently.
+    Planned UMD-01 will add 0.15 discrete / 0.25 UMA exit-14 checks and [apr] backend= banner.
   test: 'cargo test -p apr-cli --lib -- a_forced_accelerator_that_fell_to_cpu_at_runtime_is_refused_never_reported_as_success'
-  if_fails: Check registry.rs accelerator refusal and MoE VRAM/UMA reserve thresholds.
+  if_fails: Check registry.rs accelerator refusal (planned UMD-01 adds MoE VRAM/UMA headroom solver).
 - id: F-UMD-003
-  rule: Cross-verb model specifier parity across local, split-shard, hf://org/repo:quant@rev, and alias forms.
+  rule: Baseline hf:// URI resolution on main; planned (UMD-01, UMD-05..07) adds cross-verb split-shard and alias parity.
   prediction: >-
-    hf:// URIs and local paths resolve deterministically without false FileNotFound errors;
-    UMD-01 extends parity across split-shard and alias specifiers.
+    On main today, hf:// GGUF URIs resolve deterministically in pull_format_bytes.
+    Planned UMD-01 will add unified resolve_model_spec across local, split-shard, hf://, and alias forms.
   test: 'cargo test -p apr-cli --lib -- test_pmat_108_resolve_uri_with_gguf_extension_unchanged'
-  if_fails: Check resolve_hf_uri in pull_format_bytes.rs (and planned UMD-01 resolve_model_spec).
+  if_fails: Check resolve_hf_uri in pull_format_bytes.rs (planned UMD-01 adds resolve_model_spec).
 - id: F-UMD-004
-  rule: Resident apr serve run single-VRAM sharing across chat, code, mcp, and run --endpoint.
+  rule: Baseline serve /health and /api/tags on main; planned (UMD-04..05) adds resident --endpoint / apr-serve.sock attachment.
   prediction: >-
-    Serve /health and /api/tags expose live model metadata; UMD-04 tightens this with
-    --endpoint / APR_ENDPOINT / XDG_RUNTIME_DIR socket discovery and model-digest matching.
+    On main today, serve /health and /api/tags expose live quantization and backend metadata.
+    Planned UMD-04..05 will add --endpoint / APR_ENDPOINT / apr-serve.sock discovery and digest matching.
   test: 'cargo test -p apr-cli --lib -- cpu_route_tags_carry_the_file_quantization_and_health_says_cpu_sp13'
-  if_fails: Check serve /health handler (and planned UMD-04 resident_client discovery/digest validation).
+  if_fails: Check serve /health handler (planned UMD-04 adds resident_client discovery/digest validation).
 - id: F-UMD-005
-  rule: Fail-closed <100ms refusals on embed/rerank/tune/distill/prune/canary and qwen4-by-example Verb Capability Matrix CI gate.
+  rule: Baseline GGUF kind refusal on rerank on main; planned (UMD-08, UMD-11) adds <100ms NOT_SUPPORTED, tune exit 12, streaming canary, and verb matrix.
   prediction: >-
-    Header-only ModelKind gate refuses mismatched GGUFs on rerank/embed before tensor load;
-    UMD-08 tightens this with NOT_SUPPORTED, tune fail-closed exit 12, and streaming canary.
+    On main today, rerank refuses GGUF files by ModelKind. Planned UMD-08 and UMD-11 will add
+    <100ms NOT_SUPPORTED on embed/rerank, tune exit 12, streaming canary, and verb-capability-matrix.md.
   test: 'cargo test -p apr-cli --lib -- falsify_eg5_rerank_refuses_gguf_by_kind'
-  if_fails: Check model_kind_gate.rs, embed_gguf.rs, tune.rs, and canary.rs header reader.
+  if_fails: Check model_kind_gate.rs (planned UMD-08 adds embed/tune/canary fail-closed guards).
+
+known_limitations:
+- >-
+  UMD-00 lands this design contract ahead of implementation slices UMD-01..UMD-12.
+  Every falsification_tests[].test entry currently binds an existing main baseline test
+  and will be tightened as each UMD-01..UMD-12 slice lands.
