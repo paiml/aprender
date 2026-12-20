@@ -1,5 +1,5 @@
 use super::*;
-use crate::quantize::iq4_xs::dequantize_iq4_xs;
+use crate::quantize::iq4_xs::{dequantize_iq4_xs, IQ4_XS_BLOCK_BYTES};
 
 /// Software `wasm32::simd128` intrinsic shim so `imp::run`, `sb_scales`, `sub_dot`, and `dot16`
 /// execute line-for-line on native host CI tests against `dequantize_iq4_xs`.
@@ -114,7 +114,7 @@ fn build_iq4xs_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
     for r in 0..out_d {
         for sb in 0..nsb {
             w.extend_from_slice(&ds[(r + sb) % 4].to_le_bytes());
-            let sh: u16 = 0xE4E4u16.rotate_left(((r + sb) * 2) as u32);
+            let sh: u16 = 0xB1E4u16.rotate_left(((r + sb) * 3) as u32);
             w.extend_from_slice(&sh.to_le_bytes());
             for s in 0..4 {
                 w.push((((r * 3 + sb * 5 + s * 2) & 0x0F) | (((r * 7 + s * 3) & 0x0F) << 4)) as u8);
@@ -206,9 +206,10 @@ fn iq4xs_f32_matvec4_matches_dequant_across_dims_and_exact_loads() {
             for (r, &g) in got.iter().enumerate() {
                 let deq = dequantize_iq4_xs(&w[r * rb..(r + 1) * rb]).unwrap();
                 let exp: f32 = deq.iter().zip(&acts).map(|(&a, &b)| a * b).sum();
+                let tol = 1e-5 * (1.0 + exp.abs());
                 assert!(
-                    (g - exp).abs() < 1e-3,
-                    "nsb={nsb} out_d={out_d} r={r}: got={g} exp={exp}"
+                    (g - exp).abs() <= tol,
+                    "nsb={nsb} out_d={out_d} r={r}: got={g} exp={exp} tol={tol}"
                 );
             }
         }
@@ -219,16 +220,16 @@ fn iq4xs_f32_matvec4_matches_dequant_across_dims_and_exact_loads() {
 fn literal_iq4xs_oracle_exercises_scales_l_scales_h_and_all_16_kvalues() {
     // Independent hand-computed oracle (does NOT call dequantize_iq4_xs):
     // scales_l = [0x21, 0x43, 0x65, 0x87] -> lo nibbles [1,2,3,4,5,6,7,8]
-    // scales_h = 0xE4E4 -> 2-bit hi fields [0,1,2,3,0,1,2,3]
-    // ls = [1,18,35,52,5,22,39,56] -> (ls-32) = [-31,-14,3,20,-27,-10,7,24].
-    // Sub-block ib has distinct act scale (ib+1), so unscaled dot = (ib+1) * 9868 (kills any swapped scale index ib):
-    // sum_{ib=0..7} (ls[ib]-32)*(ib+1) = -31 - 28 + 9 + 80 - 135 - 60 + 49 + 192 = +76.
-    // d = 0.25 (0x3400) -> 0.25 * 76 * 9868 = 187492.0;
-    // d = -0.5 (0xB800) -> -0.5 * 76 * 9868 = -374984.0.
+    // Asymmetric scales_h = 0x1BE4 (lo=0xE4 != hi=0x1B) -> 2-bit hi fields [0,1,2,3,3,2,1,0]
+    // ls = [1,18,35,52,53,38,23,8] -> (ls-32) = [-31,-14,3,20,21,6,-9,-24].
+    // Sub-block ib has distinct act scale (ib+1), so unscaled dot = (ib+1)*9868 (kills swapped ib & ib%4):
+    // sum_{ib=0..7} (ls[ib]-32)*(ib+1) = -31 - 28 + 9 + 80 + 105 + 36 - 63 - 192 = -84.
+    // d = 0.25 (0x3400) -> 0.25 * (-84) * 9868 = -207228.0;
+    // d = -0.5 (0xB800) -> -0.5 * (-84) * 9868 = +414456.0.
     let sb_lit = |d_bits: u16| -> [u8; IQ4_XS_BLOCK_BYTES] {
         let mut b = [0u8; IQ4_XS_BLOCK_BYTES];
         b[0..2].copy_from_slice(&d_bits.to_le_bytes());
-        b[2..4].copy_from_slice(&0xE4E4u16.to_le_bytes());
+        b[2..4].copy_from_slice(&0x1BE4u16.to_le_bytes());
         b[4..8].copy_from_slice(&[0x21, 0x43, 0x65, 0x87]);
         for ib in 0..8 {
             for j in 0..16 {
@@ -251,7 +252,7 @@ fn literal_iq4xs_oracle_exercises_scales_l_scales_h_and_all_16_kvalues() {
     }
     let mut out = [f32::NAN; 5];
     iq4xs_f32_matvec4_into(&w, &x, (256, 5), &mut out).unwrap();
-    assert_eq!(out, [187492.0, -374984.0, 187492.0, -374984.0, 187492.0]);
+    assert_eq!(out, [-207228.0, 414456.0, -207228.0, 414456.0, -207228.0]);
 }
 
 #[test]
@@ -275,8 +276,9 @@ fn qmat_matvec_routes_iq4_xs_and_skips_other_dtypes() {
             let deq = dequantize_iq4_xs(&w[r * IQ4_XS_BLOCK_BYTES..(r + 1) * IQ4_XS_BLOCK_BYTES])
                 .unwrap();
             let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
+            let tol = 1e-5 * (1.0 + exp.abs());
             assert!(
-                (g - exp).abs() < 1e-3,
+                (g - exp).abs() <= tol,
                 "rows={rows} r={r}: got={g} exp={exp}"
             );
         }
@@ -297,8 +299,9 @@ fn qmat_matvec_routes_iq4_xs_and_skips_other_dtypes() {
         )
         .unwrap();
         let exp: f32 = deq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
+        let tol = 1e-5 * (1.0 + exp.abs());
         assert!(
-            (g - exp).abs() < 1e-3,
+            (g - exp).abs() <= tol,
             "expert(1) row {local_r}: got={g} exp={exp}"
         );
     }

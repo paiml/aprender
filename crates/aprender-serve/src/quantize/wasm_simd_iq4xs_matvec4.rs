@@ -1,5 +1,5 @@
 //! Fused `wasm32::simd128` 4-row decode GEMV for `IQ4_XS × f32` (shared `f32x4` loads + `i8x16_swizzle` LUT).
-use super::iq4_xs::{IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS};
+use super::iq4_xs::IQ4_XS_BLOCK_ELEMS;
 use crate::error::{RealizarError, Result};
 /// Pure-CPU unconditional shape validator for 4-row `IQ4_XS × f32` decode GEMV.
 pub fn validate_iq4xs_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Result<usize> {
@@ -14,11 +14,12 @@ pub fn validate_iq4xs_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Re
 }
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod imp {
+    use super::super::iq4_xs::IQ4_XS_BLOCK_BYTES;
     use super::super::iq_grids::KVALUES_IQ4NL;
     use super::super::simd::read_f16;
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     use super::tests::wasm_shim::*;
-    use super::{Result, IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS};
+    use super::{Result, IQ4_XS_BLOCK_ELEMS};
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     use core::arch::wasm32::*;
     fn hsum(v: v128) -> f32 {
@@ -36,9 +37,11 @@ pub(super) mod imp {
         let lo = d8(i16x8_extend_low_i8x16(q), a[0], a[1]);
         f32x4_add(lo, d8(i16x8_extend_high_i8x16(q), a[2], a[3]))
     }
+    /// SAFETY: `p` must point to at least 16 readable `f32` elements.
     unsafe fn ld4(p: *const f32) -> [v128; 4] {
         core::array::from_fn(|i| v128_load(p.add(i * 4).cast()))
     }
+    /// SAFETY: `p` must point to an `IQ4_XS` header (at least 8 readable bytes).
     unsafe fn sb_scales(p: *const u8) -> [f32; 8] {
         let d = read_f16(core::slice::from_raw_parts(p, 2));
         let sh = u16::from_le_bytes([*p.add(2), *p.add(3)]);
@@ -49,6 +52,7 @@ pub(super) mod imp {
             d * (f32::from(ls) - 32.0)
         })
     }
+    /// SAFETY: `qp` must point to at least 16 readable quantized bytes.
     unsafe fn sub_dot(qp: *const u8, a0: [v128; 4], a1: [v128; 4], m: v128, lut: v128) -> f32 {
         let qb = v128_load(qp.cast());
         let (q0, q1) = (
