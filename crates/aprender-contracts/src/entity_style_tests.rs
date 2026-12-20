@@ -632,21 +632,39 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
             rep.findings
         );
     }
-    // Styleless YAML with no `artifact:` key MUST NOT emit PV-ENT-002 (kills `else if has_art` -> `else`)
+    // Styleless YAML with no `artifact:` key MUST pass validate gate and NOT emit PV-ENT-002
+    // (kills `else if has_art` -> `else`), while adding `artifact: missing.bin` MUST flip
+    // `LintReport.passed` from true -> false (kills deleting `gate.passed = false;` at lint/mod.rs:999)
+    let valid_schema = "metadata:\n  version: \"1.0.0\"\n  description: \"s\"\n  kind: schema\n  references:\n    - \"Ref 2026\"\nequations:\n  f:\n    formula: \"y = x\"\nproof_obligations:\n  - type: invariant\n    property: \"y == x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n";
     let styleless = git_root_c.join("styleless-no-art-v1.yaml");
-    std::fs::write(
-        &styleless,
-        "metadata:\n  version: \"1.0.0\"\n  description: \"s\"\n  kind: schema\n",
-    )
-    .unwrap();
+    std::fs::write(&styleless, valid_schema).unwrap();
     let rep_styleless = crate::lint::run_lint(&crate::lint::LintConfig::new(&styleless, None, 0.0));
     assert!(
-        !rep_styleless
-            .findings
-            .iter()
-            .any(|x| x.rule_id == "PV-ENT-002"),
-        "styleless artifact-less YAML must not emit PV-ENT-002: {:?}",
+        rep_styleless.passed
+            && !rep_styleless
+                .findings
+                .iter()
+                .any(|x| x.rule_id == "PV-ENT-002"),
+        "valid styleless artifact-less YAML must pass with no PV-ENT-002: {:?}",
         rep_styleless.findings
+    );
+    let bad_art_schema = git_root_c.join("styleless-bad-art-v1.yaml");
+    std::fs::write(
+        &bad_art_schema,
+        format!("{valid_schema}artifact: missing.bin\n"),
+    )
+    .unwrap();
+    let rep_bad_art =
+        crate::lint::run_lint(&crate::lint::LintConfig::new(&bad_art_schema, None, 0.0));
+    assert!(
+        !rep_bad_art.passed
+            && !rep_bad_art.gates[0].passed
+            && rep_bad_art
+                .findings
+                .iter()
+                .any(|x| x.rule_id == "PV-ENT-002"),
+        "PV-ENT-002 must flip validate gate.passed and LintReport.passed to false: {:?}",
+        rep_bad_art.findings
     );
     // Git checkout living under an ancestor named `docs/` or `crates/` MUST still exempt its root `contracts/`
     // (kills replacing the `(Some(cr), Some(rr))` arm with the no-.git `crates|docs` fallback)
