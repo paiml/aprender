@@ -14,8 +14,8 @@ pub fn validate_iq4nl_matvec4(lens: [usize; 3], in_d: usize, out_d: usize) -> Re
 }
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod imp {
-    use super::super::dequant::read_f16;
     use super::super::iq_grids::KVALUES_IQ4NL;
+    use super::super::simd::read_f16;
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     use super::tests::wasm_shim::*;
     use super::{Result, IQ4_NL_BLOCK_ELEMS};

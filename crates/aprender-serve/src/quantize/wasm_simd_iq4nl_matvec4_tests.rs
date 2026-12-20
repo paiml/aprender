@@ -216,7 +216,7 @@ fn literal_iq4nl_oracle_exercises_all_16_kvalues_and_lane_order() {
     // Low sum = sum_{j=0..15} KVALUES_IQ4NL[j]*(j+1) = 5668 - 1533 = 4135.
     // High sum = -sum_{k=0..15} KVALUES_IQ4NL[k]*(16-k) = -(17*(-94) - 4135) = 5733.
     // Unscaled sum = 9868; d=0.5 (0x3800) -> 4934.0; d=-0.25 (0xB400) -> -2467.0.
-    let mut blk = |d_bits: u16| -> [u8; IQ4_NL_BLOCK_BYTES] {
+    let blk = |d_bits: u16| -> [u8; IQ4_NL_BLOCK_BYTES] {
         let mut b = [0u8; IQ4_NL_BLOCK_BYTES];
         b[0..2].copy_from_slice(&d_bits.to_le_bytes());
         for j in 0..16 {
@@ -286,14 +286,27 @@ fn qmat_matvec_routes_iq4_nl_and_skips_iq4_xs() {
         );
     }
 
-    // Fall-through dtype IQ4_XS (qtype=23, 136 bytes per 256 elems) reaches & passes Iq4Nl guard
+    // Fall-through dtype IQ4_XS (qtype=23, 136 bytes per 256 elems) with nonzero weights
+    // reaches & passes Iq4Nl guard, exercising the scalar path with non-trivial output
     let x256 = make_acts(256);
-    let raw_xs = vec![0u8; 4 * 136];
+    let mut raw_xs = vec![0u8; 4 * 136];
+    for r in 0..4 {
+        let base = r * 136;
+        raw_xs[base..base + 2].copy_from_slice(&0x3800u16.to_le_bytes()); // d = 0.5
+        for (i, slot) in raw_xs[base + 2..base + 136].iter_mut().enumerate() {
+            *slot = ((r * 17 + i * 13 + 5) & 0xFF) as u8;
+        }
+    }
     let qm_xs = QMat::new("test.iq4xs", 23, &[4, 256], &raw_xs).unwrap();
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     wasm_shim::reset_loads();
     let got_xs = qm_xs.matvec(&x256).unwrap();
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     assert_eq!(wasm_shim::load_count(), 0);
-    assert_eq!(got_xs, vec![0.0f32; 4]);
+    for (r, &g) in got_xs.iter().enumerate() {
+        let deq = crate::quantize::dequantize_iq4_xs(&raw_xs[r * 136..(r + 1) * 136]).unwrap();
+        let exp: f32 = deq.iter().zip(&x256).map(|(&a, &b)| a * b).sum();
+        assert!(exp.abs() > 1.0, "IQ4_XS row {r} oracle must be nonzero");
+        assert!((g - exp).abs() < 1e-3, "IQ4_XS row {r}: got={g} exp={exp}");
+    }
 }
