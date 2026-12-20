@@ -237,6 +237,14 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
             vec!["parser directive (# escape=/syntax=/check=) not permitted"],
         ),
         (
+            "# escape = \\\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
+            "#  escape=\\\nFROM scratch\nUSER 1000\n".to_string(),
+            vec!["parser directive (# escape=/syntax=/check=) not permitted"],
+        ),
+        (
             format!("FROM debian:12@sha256:{SHA}0\nUSER 1000\n"),
             vec!["unpinned FROM image `debian:12@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0` (require literal @sha256:<64hex>)"],
         ),
@@ -289,4 +297,18 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         r_crlf.passed && r_crlf.violations.is_empty(),
         "valid CRLF+tab+UTF-8 Dockerfile must pass: {r_crlf:?}"
     );
+
+    // Pin lowercase `as`, mixed-case `AS Base` -> `FROM base`, uppercase `FROM SCRATCH`, and dangling `AS` (no panic).
+    for ok_df in [
+        format!("FROM debian:12@sha256:{SHA} as base\nFROM base\nUSER 1000\n"),
+        format!("FROM debian:12@sha256:{SHA} AS Base\nFROM base\nUSER 1000\n"),
+        format!("FROM debian:12@sha256:{SHA} AS\nUSER 1000\n"),
+        "FROM SCRATCH\nUSER 1000\n".to_string(),
+    ] {
+        let r = verify_dockerfile(&ok_df);
+        assert!(
+            r.passed && r.violations.is_empty(),
+            "must pass: {ok_df} -> {r:?}"
+        );
+    }
 }

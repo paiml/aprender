@@ -98,7 +98,8 @@ fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
 }
 
 /// Rejects non-ASCII whitespace, control chars (other than LF/CRLF/tab), lone CR,
-/// and the five zero-width Cf invisibles (`U+200B`, `U+200C`, `U+200D`, `U+2060`, interior `U+FEFF`).
+/// and the five zero-width Cf invisibles (`U+200B`, `U+200C`, `U+200D`, `U+2060`, interior `U+FEFF`);
+/// other Unicode Cf chars (U+00AD, U+180E, bidi U+200E/F/202A-E/2066-9, U+2061-4, U+FFF9-B, tags) are outside this Tier 1 check.
 #[rustfmt::skip]
 fn has_forbidden_whitespace_or_control(content: &str) -> bool {
     let lone_cr = content.as_bytes().windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || content.ends_with('\r');
