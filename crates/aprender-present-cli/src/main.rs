@@ -812,7 +812,10 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 println!("{badge}");
             }
         }
-        "svg" => println!("{}", render_score_svg(&score).0),
+        "svg" => match render_score_svg(&score) {
+            Ok((s, _)) => println!("{s}"),
+            Err(e) => eprintln!("SVG error: {e}"),
+        },
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -981,15 +984,11 @@ fn overall_grade(overall: f64) -> String {
     .to_string()
 }
 
-fn render_score_svg(s: &QualityScore) -> (String, u64) {
-    let r = presentar_core::Rect::new(0.0, 0.0, s.overall as f32, 24.0);
-    let c = [presentar_core::draw::DrawCommand::filled_rect(
-        r,
-        presentar_core::Color::WHITE,
-    )];
-    presentar_core::svg::SvgCanvas::render_with_digest(&c, 120.0, 24.0).expect("svg")
+fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::svg::SvgError> {
+    use presentar_core::{draw::DrawCommand, svg::SvgCanvas, Color, Rect};
+    let r = Rect::new(0.0, 0.0, s.overall as f32, 24.0);
+    SvgCanvas::render_with_digest(&[DrawCommand::filled_rect(r, Color::WHITE)], 120.0, 24.0)
 }
-
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {
         80..=100 => "#4c1",
@@ -1516,6 +1515,9 @@ fn get_cache_control(path: &PathBuf) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "score_svg_tests.rs"]
+mod score_svg_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1608,7 +1610,6 @@ mod tests {
         assert!(badge.ends_with("</svg>"));
         assert!(badge.contains("quality"));
         assert!(badge.contains("#4c1")); // green for 85
-        assert!(render_score_svg(&score).0.contains("width=\"85.00\""));
     }
 
     #[test]

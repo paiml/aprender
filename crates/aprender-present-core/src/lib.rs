@@ -92,6 +92,7 @@ pub mod map;
 pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
+pub mod scene3d;
 pub mod shortcut;
 pub mod simd;
 pub mod svg;

@@ -52,6 +52,25 @@ fn non_finite_and_negative_dimensions_fail_closed() {
             "rect",
         ),
         (
+            DrawCommand::filled_rect(Rect::new(0.0, 0.0, 0.004, 10.0), Color::BLACK),
+            "rect",
+        ),
+        (
+            DrawCommand::rounded_rect(Rect::new(0.0, 0.0, 10.0, 10.0), 0.004, Color::BLACK),
+            "radius",
+        ),
+        (
+            DrawCommand::Path {
+                points: vec![Point::new(0.0, 0.0)],
+                closed: false,
+                style: StrokeStyle {
+                    width: 0.004,
+                    ..StrokeStyle::default()
+                },
+            },
+            "stroke-width",
+        ),
+        (
             DrawCommand::filled_circle(Point::new(f32::NAN, 5.0), 5.0, Color::RED),
             "coordinate",
         ),
@@ -139,6 +158,22 @@ fn non_finite_and_negative_dimensions_fail_closed() {
         (
             DrawCommand::Text {
                 content: "bell\x07".to_string(),
+                position: Point::new(0.0, 0.0),
+                style: TextStyle::default(),
+            },
+            "control-char",
+        ),
+        (
+            DrawCommand::Text {
+                content: "a\u{FFFE}b".to_string(),
+                position: Point::new(0.0, 0.0),
+                style: TextStyle::default(),
+            },
+            "control-char",
+        ),
+        (
+            DrawCommand::Text {
+                content: "a\u{FFFF}b".to_string(),
                 position: Point::new(0.0, 0.0),
                 style: TextStyle::default(),
             },

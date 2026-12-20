@@ -49,12 +49,11 @@ fn f2(v: f64) -> R<f64> {
 }
 fn dim(v: f32, p: bool, w: &'static str) -> R<f64> {
     let r = f2(v.into()).map_err(|_| Inv(w))?;
-    ((!p && v >= 0.0) || (p && r > 0.0))
-        .then_some(r)
-        .ok_or(Inv(w))
+    let ok = (!p && v == 0.0) || (v > 0.0 && r > 0.0);
+    ok.then_some(r).ok_or(Inv(w))
 }
 fn rgba(c: Color) -> R<String> {
-    if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite() {
+    if ![c.r, c.g, c.b, c.a].into_iter().all(f32::is_finite) {
         return Err(Inv("color"));
     }
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -84,8 +83,7 @@ fn emit_rect(b: Rect, r: CornerRadius, s: &BoxStyle, o: &mut String) -> R<()> {
     let (w, h) = (dim(b.width, false, "rect")?, dim(b.height, false, "rect")?);
     let tl = dim(r.top_left, false, "radius")?;
     for rv in [r.top_right, r.bottom_right, r.bottom_left] {
-        dim(rv, false, "radius")?;
-        if rv != r.top_left {
+        if dim(rv, false, "radius")? != tl || rv != r.top_left {
             return Err(Uns("non-uniform CornerRadius"));
         }
     }
@@ -110,6 +108,9 @@ fn emit_path(pts: &[Point], cl: bool, st: &StrokeStyle, o: &mut String) -> R<()>
     let m = format!(r#"{z}" fill="none" stroke="{c}" stroke-width="{w:.2}"/>"#);
     o.push_str(&m);
     Ok(())
+}
+fn bad_ch(c: char) -> bool {
+    (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFE}' || c == '\u{FFFF}'
 }
 fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
     use DrawCommand::{Arc, Circle, Clip, Fill, Group, Image, Opacity, Path, Rect, Text};
@@ -161,16 +162,16 @@ fn emit(cmd: &DrawCommand, o: &mut String) -> R<()> {
             if s.weight != FontWeight::Normal || s.style != FontStyle::Normal {
                 return Err(Uns("TextStyle"));
             }
-            if content.bytes().any(|b| b < 32 && ![9, 10, 13].contains(&b)) {
+            if content.chars().any(bad_ch) {
                 return Err(Inv("control-char"));
             }
             let (x, y, c) = (f2(p.x.into())?, f2(p.y.into())?, rgba(s.color)?);
-            let mut t = content.replace('&', "&amp;").replace('<', "&lt;");
-            t = t.replace('>', "&gt;").replace('"', "&quot;");
+            let t = content.replace('&', "&amp;").replace('<', "&lt;");
+            let t = t.replace('>', "&gt;").replace('"', "&quot;");
             let t = t.replace('\'', "&apos;");
-            o.push_str(&format!(
-                r#"<text x="{x:.2}" y="{y:.2}" font-size="{sz:.2}" fill="{c}">{t}</text>"#
-            ));
+            let m =
+                format!(r#"<text x="{x:.2}" y="{y:.2}" font-size="{sz:.2}" fill="{c}">{t}</text>"#);
+            o.push_str(&m);
             Ok(())
         }
         Fill { .. } => Err(Uns("DrawCommand::Fill")),
