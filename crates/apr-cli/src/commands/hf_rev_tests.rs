@@ -162,6 +162,12 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
     let cache = tmp.path().join("pacha");
     let uri = "hf://org/m/model.gguf";
 
+    // Pin exact `single_cache_key` & `store_name_for_rev` literals (kills `(rev != DEFAULT_REV) -> true`).
+    assert_eq!(single_cache_key(uri, "main"), "hf://org/m/model.gguf");
+    assert_eq!(single_cache_key(uri, "v1"), "hf://org/m/model.gguf\0rev=v1");
+    assert_eq!(store_name_for_rev("org/m", "main"), "org/m");
+    assert_eq!(store_name_for_rev("org/m", "v1"), "org/m@v1");
+
     // Pull main AND v1 (plus a 2nd cache-hit pull of v1) into the SAME cache directory.
     run_single_file_streaming(uri, "main", &ep, &cache, false).expect("pull main");
     run_single_file_streaming(uri, "v1", &ep, &cache, false).expect("pull v1");
@@ -169,37 +175,42 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
 
     let (_, p_main) = build_single_cache_path(&cache, &single_cache_key(uri, "main"), "model.gguf");
     let (_, p_v1) = build_single_cache_path(&cache, &single_cache_key(uri, "v1"), "model.gguf");
+    let expected_main_stem = blake3::hash(uri.as_bytes()).to_hex()[..16].to_string();
+    assert_eq!(
+        p_main.file_stem().and_then(|s| s.to_str()),
+        Some(expected_main_stem.as_str()),
+        "main stem must equal blake3(uri)[..16]"
+    );
     assert_ne!(p_main, p_v1);
     assert_eq!(std::fs::read(&p_main).unwrap(), b"main-gguf-bytes");
     assert_eq!(std::fs::read(&p_v1).unwrap(), b"v1-gguf-bytes");
 
-    // Non-default rev must NOT overwrite the pacha store entry for `org/m` (record_store_name guard).
+    // Non-default rev must record under `org/m@v1` without overwriting `org/m`.
     let fetcher = pacha::fetcher::ModelFetcher::with_cache_dir(
         cache.clone(),
         pacha::fetcher::FetchConfig::default(),
     )
     .expect("open pacha store");
-    let stored = fetcher
-        .list()
-        .into_iter()
+    let list = fetcher.list();
+    let main_entry = list
+        .iter()
         .find(|m| m.name == "org/m")
         .expect("org/m recorded for main");
-    assert_eq!(
-        stored.path, p_main,
-        "v1 pull must not overwrite org/m store pointer"
-    );
+    let v1_entry = list
+        .iter()
+        .find(|m| m.name == "org/m@v1")
+        .expect("org/m@v1 recorded for v1");
+    assert_eq!(main_entry.path, p_main);
+    assert_eq!(v1_entry.path, p_v1);
 
-    // `apr rm org/m --revision v1` must skip `fetcher.remove("org/m")` so `main` is never deleted!
-    let skip_err = remove_in_cache_dir(&cache, "org/m", Some("v1"), true)
-        .expect_err("rm org/m --revision v1 must not delete main store entry");
+    // Unpulled rev (`v2`) must NOT touch `org/m` (`main`) store entry!
+    let skip_err = remove_in_cache_dir(&cache, "org/m", Some("v2"), true)
+        .expect_err("rm org/m --revision v2 must not delete main store entry");
     assert!(
         matches!(skip_err, CliError::FileNotFound(ref p) if p == std::path::Path::new("org/m")),
         "expected FileNotFound(org/m), got {skip_err:?}"
     );
-    assert!(
-        p_main.exists(),
-        "main file must survive rm org/m --revision v1"
-    );
+    assert!(p_main.exists(), "main file must survive rm --revision v2");
 
     // `apr rm hf://org/m/model.gguf --revision v1` removes ONLY v1 while `main` survives intact!
     remove_in_cache_dir(&cache, uri, Some("v1"), true).expect("rm v1 via remove_in_cache_dir");
@@ -211,6 +222,10 @@ fn pull_and_rm_revision_round_trip_preserves_main_and_avoids_at_collision() {
         matches!(second_rm, CliError::FileNotFound(ref p) if p == std::path::Path::new(uri)),
         "expected FileNotFound({uri}), got {second_rm:?}"
     );
+
+    // `apr rm org/m` (default `main` branch) deletes `main` via `fetcher.remove("org/m")`.
+    remove_in_cache_dir(&cache, "org/m", None, true).expect("rm main via default branch");
+    assert!(!p_main.exists(), "main file must be deleted by default rm");
 
     // Literal `model.gguf@v1` at main hashes distinctly from `model.gguf` at v1.
     let (_, p_lit) = build_single_cache_path(
@@ -238,9 +253,31 @@ fn run_with_endpoint_threads_revision_into_tree_and_fails_closed_on_sharded() {
     let cache = tmp.path().join("pacha");
 
     // Bare repo `hf://org/m --revision v1` via `run_with_endpoint` MUST list `/revision/v1` tree
-    // and download `v1-only.gguf` (NOT `main-only.gguf`).
+    // and download `v1-only.gguf` (NOT `main-only.gguf`), AND `apr rm hf://org/m --revision v1`
+    // must symmetrically delete the downloaded file!
     run_with_endpoint("hf://org/m", Some("v1"), &ep, Some(&cache), false)
         .expect("bare repo pull --revision v1");
+    let (_, p_v1) = build_single_cache_path(
+        &cache,
+        &single_cache_key("hf://org/m/v1-only.gguf", "v1"),
+        "v1-only.gguf",
+    );
+    assert!(
+        p_v1.exists(),
+        "bare repo pull --revision v1 must write file"
+    );
+    remove_in_cache_dir(&cache, "hf://org/m", Some("v1"), true)
+        .expect("bare repo rm --revision v1 must remove pulled v1 file");
+    assert!(
+        !p_v1.exists(),
+        "bare repo rm --revision v1 must delete file"
+    );
+    let second_bare_rm = remove_in_cache_dir(&cache, "hf://org/m", Some("v1"), true)
+        .expect_err("2nd bare repo rm --revision v1 must fail with FileNotFound");
+    assert!(
+        matches!(second_bare_rm, CliError::FileNotFound(ref p) if p == std::path::Path::new("hf://org/m")),
+        "expected FileNotFound(hf://org/m), got {second_bare_rm:?}"
+    );
 
     // Sharded repo `hf://org/sharded-repo --revision v1` via `run_with_endpoint` MUST fail closed!
     let sharded_err = run_with_endpoint(

@@ -6,16 +6,16 @@ pub(crate) const DEFAULT_REV: &str = super::revision::DEFAULT_REVISION;
 pub(crate) fn validate_rev(rev: &str) -> Result<String> {
     let err = |m: &str| CliError::InvalidFormat(format!("Invalid revision '{rev}': {m}"));
     super::revision::classify_revision(rev).map_err(err)?;
-    let ok_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let ok = rev.len() <= 128
         && rev != "."
         && !rev.contains("..")
         && !rev.starts_with('-')
-        && rev.chars().all(ok_char);
+        && rev
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     ok.then(|| rev.into()).ok_or_else(|| err("forbidden char"))
 }
 
-/// Validate `--revision` and refuse non-default revisions on non-HuggingFace sources.
 pub(crate) fn resolve_hf_revision(model_ref: &str, rev: Option<&str>) -> Result<String> {
     let Some(v) = rev else {
         return Ok(DEFAULT_REV.into());
@@ -30,11 +30,16 @@ pub(crate) fn resolve_hf_revision(model_ref: &str, rev: Option<&str>) -> Result<
         })
 }
 
-/// Symmetric BLAKE3 cache key shared by `apr pull` and `apr rm` (never splits `@` in filenames).
 pub(crate) fn single_cache_key(model_ref: &str, rev: &str) -> String {
     (rev != DEFAULT_REV)
         .then(|| format!("{model_ref}\0rev={rev}"))
         .unwrap_or_else(|| model_ref.into())
+}
+
+pub(crate) fn store_name_for_rev(base_name: &str, rev: &str) -> String {
+    (rev != DEFAULT_REV)
+        .then(|| format!("{base_name}@{rev}"))
+        .unwrap_or_else(|| base_name.into())
 }
 
 #[cfg(test)]

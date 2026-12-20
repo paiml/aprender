@@ -51,10 +51,15 @@ pub(crate) fn remove_in_cache_dir(
         ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default()).map_err(
             |e| CliError::ValidationFailed(format!("Failed to initialize model fetcher: {e}")),
         )?;
-    if rev == super::hf_rev::DEFAULT_REV
-        && fetcher
-            .remove(model_ref)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
+    let bare = model_ref.strip_prefix("hf://").unwrap_or(model_ref);
+    let store_key = if rev == super::hf_rev::DEFAULT_REV {
+        model_ref.to_string()
+    } else {
+        super::hf_rev::store_name_for_rev(bare, &rev)
+    };
+    if fetcher
+        .remove(&store_key)
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?
     {
         if let Some(out) = remove_stdout(model_ref, true, json) {
             println!("{out}");

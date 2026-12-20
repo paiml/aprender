@@ -175,15 +175,11 @@ pub(crate) fn run_single_file_streaming(
     let key = super::hf_rev::single_cache_key(model_ref, rev);
     let (extension, cache_path) = build_single_cache_path(cache_dir, &key, &filename);
     if !force && cache_path.exists() {
-        if rev == super::hf_rev::DEFAULT_REV {
-            record_store_name(cache_dir, model_ref, &cache_path)?;
-        }
+        record_store_name_for_rev(cache_dir, model_ref, rev, &cache_path)?;
         return report_cached_single(&cache_path);
     }
     stream_and_post_process(&url, &cache_path, model_ref, &extension)?;
-    if rev == super::hf_rev::DEFAULT_REV {
-        record_store_name(cache_dir, model_ref, &cache_path)?;
-    }
+    record_store_name_for_rev(cache_dir, model_ref, rev, &cache_path)?;
     print_pull_usage(&cache_path, true);
     Ok(())
 }
@@ -196,8 +192,17 @@ pub(crate) fn record_store_name(
     model_ref: &str,
     path: &std::path::Path,
 ) -> Result<()> {
+    record_store_name_for_rev(cache_dir, model_ref, super::hf_rev::DEFAULT_REV, path)
+}
+
+fn record_store_name_for_rev(
+    cache_dir: &std::path::Path,
+    model_ref: &str,
+    rev: &str,
+    path: &std::path::Path,
+) -> Result<()> {
     let (org, repo, _) = parse_hf_single_uri(model_ref)?;
-    let name = format!("{org}/{repo}");
+    let name = super::hf_rev::store_name_for_rev(&format!("{org}/{repo}"), rev);
     let mut fetcher = ModelFetcher::with_cache_dir(cache_dir.to_path_buf(), FetchConfig::default())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to open model store: {e}")))?;
     fetcher
