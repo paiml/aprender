@@ -202,7 +202,7 @@ fn pv_ent_11b_style_validate_verifies_wgsl_shader_artifact() {
     assert!(
         msg.contains("shader artifact")
             && msg.contains("exceeds WebGPU default limits")
-            && msg.contains("unbounded WGSL `loop`"),
+            && msg.contains("unbounded WGSL `loop`/`while`"),
         "{msg}"
     );
 }

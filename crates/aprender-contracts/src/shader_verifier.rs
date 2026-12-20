@@ -4,7 +4,8 @@
 //! comments (including nested `/* */`), at least one `@compute` attribute,
 //! at least one `@workgroup_size(x[, y[, z]])` with literal positive dimensions
 //! within WebGPU guaranteed default limits (`x <= 256`, `y <= 256`, `z <= 64`,
-//! `x * y * z <= 256`), and rejects bare WGSL `loop {` statements.
+//! `x * y * z <= 256`), and rejects WGSL `loop` and `while` statements
+//! (`for` loop termination analysis is out of scope for this Tier 1 check).
 
 /// Outcome of Tier 1 static verification over a WGSL compute shader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +140,9 @@ fn inspect_tokens(toks: &[String]) -> Vec<String> {
             pending_wg = true;
             if let Err(e) = check_workgroup_attr(toks, i) { violations.push(e); }
         }
-        if toks[i] == "fn" { flush_pending_compute(&mut pending_compute, &mut pending_wg, &mut violations); }
-        if toks[i] == "loop" && matches!(next, Some("{" | "@")) {
-            violations.push("unbounded WGSL `loop` statement is not permitted".to_string());
+        if matches!(toks[i].as_str(), "fn" | ";" | "}") { flush_pending_compute(&mut pending_compute, &mut pending_wg, &mut violations); }
+        if (toks[i] == "loop" && matches!(next, Some("{" | "@"))) || toks[i] == "while" {
+            violations.push("unbounded WGSL `loop`/`while` statement is not permitted".to_string());
         }
     }
     flush_pending_compute(&mut pending_compute, &mut pending_wg, &mut violations);

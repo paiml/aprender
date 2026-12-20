@@ -105,6 +105,11 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
             "@compute entry point missing `@workgroup_size(...)`",
         ),
         (
+            "workgroup_size on non-fn var declaration does not leak to next @compute",
+            "@workgroup_size(64) var<private> g: u32;\n@compute fn main() {}",
+            "@compute entry point missing `@workgroup_size(...)`",
+        ),
+        (
             "malformed missing lparen",
             "@compute @workgroup_size 64 fn m() {}",
             "malformed @workgroup_size missing `(`",
@@ -192,17 +197,22 @@ fn invalid_bytes_comments_bounds_and_unbounded_loops_fail_with_exact_reasons() {
         (
             "unbounded loop {",
             "@compute @workgroup_size(64) fn m() { loop { } }",
-            "unbounded WGSL `loop` statement is not permitted",
+            "unbounded WGSL `loop`/`while` statement is not permitted",
         ),
         (
             "unbounded loop with comment before brace",
             "@compute @workgroup_size(64) fn m() { loop /* c */ { } }",
-            "unbounded WGSL `loop` statement is not permitted",
+            "unbounded WGSL `loop`/`while` statement is not permitted",
         ),
         (
             "unbounded loop with attribute before brace",
             "@compute @workgroup_size(64) fn m() { loop @diagnostic(off, derivative_uniformity) { } }",
-            "unbounded WGSL `loop` statement is not permitted",
+            "unbounded WGSL `loop`/`while` statement is not permitted",
+        ),
+        (
+            "unbounded while true",
+            "@compute @workgroup_size(64) fn m() { while true { } }",
+            "unbounded WGSL `loop`/`while` statement is not permitted",
         ),
     ] {
         let r = verify_wgsl_shader(src);
