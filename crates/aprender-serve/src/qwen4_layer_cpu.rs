@@ -160,28 +160,69 @@ impl LayerState {
 /// Runs one token through one layer: `streams` `[hc_count * hidden]` in and out.
 ///
 /// # Errors
-/// PLE layers, a state of the other kind and every shape violation are refused by
-/// name before `state` changes. A refusal later in the call (non-finite router logits,
-/// for one) puts `state` back as it was before the call, so the caller can retry or
-/// continue the sequence from the same point.
+/// PLE layers without a PLE transform, a state of the other kind and every shape violation are
+/// refused by name before `state` changes.
 pub fn layer_step(
     cfg: &LayerConfig,
     w: &LayerWeights<'_>,
     state: &mut LayerState,
     streams: &[f32],
 ) -> OpResult<Vec<f32>> {
-    if w.has_ple {
-        return Err("PLE layer: the ple_* stage is not wired into layer_step".into());
-    }
+    layer_step_with_ple(
+        cfg,
+        w,
+        state,
+        streams,
+        None::<fn(&[f32]) -> OpResult<Vec<f32>>>,
+    )
+}
+
+/// Runs one token through one layer with an optional `ple_*` transform (`FUJ-03`, `#9099`).
+///
+/// When `w.has_ple` is true, `ple` MUST be `Some(f)` and runs on `streams` before `hc_attn`,
+/// verifying output length `[hc_count * hidden]` and finiteness before mutating `state`.
+///
+/// # Errors
+/// Refuses missing PLE transforms on PLE layers, unexpected PLE transforms on non-PLE layers,
+/// non-finite or misshapen PLE outputs, and any downstream shape/state violation (with rollback).
+pub fn layer_step_with_ple<F>(
+    cfg: &LayerConfig,
+    w: &LayerWeights<'_>,
+    state: &mut LayerState,
+    streams: &[f32],
+    ple: Option<F>,
+) -> OpResult<Vec<f32>>
+where
+    F: FnOnce(&[f32]) -> OpResult<Vec<f32>>,
+{
     let hc = HcShape {
         hidden: cfg.attn.indexer.hidden,
         count: cfg.hc_count,
         lowrank: cfg.hc_lowrank,
         eps: cfg.attn.indexer.eps,
     };
+    let ple_fn = match (w.has_ple, ple) {
+        (true, Some(f)) => Some(f),
+        (true, None) => {
+            return Err("PLE layer: missing ple_* transform in layer_step".into());
+        },
+        (false, Some(_)) => {
+            return Err("non-PLE layer: unexpected ple_* transform in layer_step".into());
+        },
+        (false, None) => None,
+    };
     validate(cfg, w, &hc, streams)?;
+    let ple_buf;
+    let input = if let Some(f) = ple_fn {
+        ple_buf = f(streams)?;
+        ensure("ple_out", ple_buf.len(), hc.count * hc.hidden)?;
+        ensure_finite("ple_out", &ple_buf)?;
+        ple_buf.as_slice()
+    } else {
+        streams
+    };
     let before = state.checkpoint();
-    match layer_body(cfg, w, &hc, state, streams) {
+    match layer_body(cfg, w, &hc, state, input) {
         Ok(out) => Ok(out),
         Err(e) => {
             state.rollback(before);

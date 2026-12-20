@@ -18,6 +18,7 @@ pub mod routes;
 #[cfg(feature = "inference")]
 pub mod safetensors;
 pub mod types;
+pub(crate) mod wgpu_quant_guard;
 
 // Re-exports for backward compatibility
 pub use types::*;
