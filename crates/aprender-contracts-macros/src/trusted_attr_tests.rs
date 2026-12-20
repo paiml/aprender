@@ -75,6 +75,11 @@ fn parse_trusted_args_accepts_both_orders_and_rejects_malformed() {
             "#[trusted] `reason` must not be empty",
         ),
         (
+            "zero-width reason",
+            quote!(reason = "\u{200B}", audit = "PMAT-1"),
+            "#[trusted] `reason` must not be empty",
+        ),
+        (
             "missing audit",
             quote!(reason = "valid"),
             "#[trusted] requires `audit = \"PMAT-...\"`",

@@ -87,7 +87,14 @@ pub(crate) fn parse_trusted_args(attr: TokenStream) -> syn::Result<TrustedArgs> 
     let span = proc_macro2::Span::call_site();
     let reason =
         reason.ok_or_else(|| syn::Error::new(span, "#[trusted] requires `reason = \"...\"`"))?;
-    if reason.trim().is_empty() {
+    let has_forbidden = reason.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
+            )
+    });
+    if has_forbidden || !reason.chars().any(char::is_alphanumeric) {
         return Err(syn::Error::new(
             span,
             "#[trusted] `reason` must not be empty",

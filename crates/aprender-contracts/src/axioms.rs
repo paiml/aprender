@@ -73,9 +73,12 @@ fn collect_allow_details(attrs: &[syn::Attribute]) -> Option<String> {
     if allows.is_empty() { None } else { Some(allows.join(",")) }
 }
 #[rustfmt::skip]
+fn is_valid_trusted_tokens(toks: &str) -> bool { toks.contains("reason") && toks.contains("audit") }
+#[rustfmt::skip]
 fn collect_trusted_detail(attrs: &[syn::Attribute]) -> Option<String> {
     attrs.iter().find(|a| a.path().segments.last().is_some_and(|s| s.ident == "trusted"))
-        .map(|a| a.meta.require_list().ok().map_or_else(|| "trusted".to_string(), |l| l.tokens.to_string()))
+        .and_then(|a| a.meta.require_list().ok().map(|l| l.tokens.to_string()))
+        .filter(|t| is_valid_trusted_tokens(t))
 }
 struct AliasCollector(Vec<String>);
 #[rustfmt::skip]
@@ -112,11 +115,18 @@ impl AstAxiomVisitor<'_> {
         if let Some(d) = collect_trusted_detail(attrs) { self.push(sym.clone(), AxiomKind::TrustedAttr, None, d); }
         if let Some(tok) = unsafety { let safe = has_preceding_safety_comment(&self.lines, tok.span().start().line); self.push(sym, AxiomKind::UnsafeFn, Some(safe), String::new()); }
     }
+    fn scan_macro_group(&mut self, prev: Option<&str>, g: &proc_macro2::Group) {
+        if prev == Some("trusted") && g.delimiter() == proc_macro2::Delimiter::Parenthesis {
+            let d = g.stream().to_string();
+            if is_valid_trusted_tokens(&d) { self.push(self.symbol(), AxiomKind::TrustedAttr, None, d); }
+        }
+        self.scan_macro_tokens(g.stream());
+    }
     fn scan_macro_tokens(&mut self, ts: proc_macro2::TokenStream) {
         let mut prev: Option<String> = None;
         for tt in ts {
             match tt {
-                proc_macro2::TokenTree::Group(g) => { self.scan_macro_tokens(g.stream()); prev = None; }
+                proc_macro2::TokenTree::Group(g) => { self.scan_macro_group(prev.as_deref(), &g); prev = None; }
                 proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ':' | '<' | '>') => {}
                 proc_macro2::TokenTree::Ident(id) => {
                     let s = id.to_string();

@@ -126,3 +126,74 @@ fn cli_axioms_exit_codes_zero_one_and_two_anti_vacuity() {
     ]);
     assert_eq!(code_ok, 0);
 }
+
+#[test]
+fn cli_axioms_emits_and_enforces_trusted_attr_axioms() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("crates/tcb");
+    std::fs::create_dir_all(cdir.join("src")).unwrap();
+    std::fs::write(cdir.join("Cargo.toml"), "[package]\nname = \"tcb\"\n").unwrap();
+    std::fs::write(
+        cdir.join("src/lib.rs"),
+        "#[provable_contracts_macros::trusted(reason = \"audited FFI\", audit = \"PMAT-8079\")]\n\
+         pub fn tcb_boundary() -> i32 { 1 }\n",
+    )
+    .unwrap();
+
+    let out_nt = ws.path().join("evidence/axioms/axioms.nt");
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--write",
+            "--output",
+            out_nt.to_str().unwrap(),
+        ]),
+        0
+    );
+    let nt = std::fs::read_to_string(&out_nt).expect("axioms.nt written");
+    assert!(
+        nt.contains("trusted_attr") && nt.contains("tcb_boundary"),
+        "pv axioms --write must emit trusted_attr N-Triples: {nt}"
+    );
+
+    let base_path = ws.path().join("axioms_baseline.txt");
+    std::fs::write(&base_path, "# empty\n").unwrap();
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--check",
+            "--baseline",
+            base_path.to_str().unwrap(),
+        ]),
+        1,
+        "unledgered #[trusted] must fail pv axioms --check"
+    );
+
+    let (scan, _) = scan_workspace_axioms(ws.path()).unwrap();
+    let keys: String = scan
+        .entries
+        .iter()
+        .map(|e| format!("{}\n", canonical_axiom_key(e)))
+        .collect();
+    assert!(keys.contains("trusted_attr"), "{keys}");
+    std::fs::write(&base_path, keys).unwrap();
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "axioms",
+            "--workspace",
+            ws.path().to_str().unwrap(),
+            "--check",
+            "--baseline",
+            base_path.to_str().unwrap(),
+        ]),
+        0,
+        "ledgered #[trusted] must pass pv axioms --check"
+    );
+}

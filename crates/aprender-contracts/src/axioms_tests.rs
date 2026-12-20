@@ -389,6 +389,13 @@ pub fn ptx_call() {}
 
 #[trusted(reason = "short form", audit = "SEC-7")]
 fn short_call() {}
+
+#[trusted]
+fn bare_invalid() {}
+
+fn macro_wrapper() {
+    gen_fn!(#[trusted(reason = "macro generated", audit = "PMAT-99")] fn inner() {});
+}
 "#;
     let res = AxiomScanner::scan_source("demo", "src/lib.rs", src).expect("scan");
     assert!(res.entries.iter().any(|e| {
@@ -401,6 +408,22 @@ fn short_call() {}
             && e.key.symbol == "short_call"
             && e.detail.contains("SEC-7")
     }));
+    assert!(
+        !res.entries
+            .iter()
+            .any(|e| e.key.kind == AxiomKind::TrustedAttr && e.key.symbol == "bare_invalid"),
+        "bare #[trusted] rejected by macro must not be recorded: {:?}",
+        res.entries
+    );
+    assert!(
+        res.entries.iter().any(|e| {
+            e.key.kind == AxiomKind::TrustedAttr
+                && e.key.symbol == "macro_wrapper"
+                && e.detail.contains("PMAT-99")
+        }),
+        "macro-generated #[trusted(...)] must be recorded: {:?}",
+        res.entries
+    );
     // Live production caller in `axioms.rs` itself is detected by AxiomScanner.
     let self_src = include_str!("axioms.rs");
     let self_res =

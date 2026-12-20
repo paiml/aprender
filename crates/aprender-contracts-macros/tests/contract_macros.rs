@@ -722,6 +722,11 @@ fn test_trusted_proc_macro_end_to_end_via_rustc() {
             "`reason` must not be empty",
         ),
         (
+            "zero-width reason",
+            "#[provable_contracts_macros::trusted(reason = \"\u{200B}\", audit = \"PMAT-1\")]\npub fn f() {}\n",
+            "`reason` must not be empty",
+        ),
+        (
             "missing audit",
             "#[provable_contracts_macros::trusted(reason = \"ok\")]\npub fn f() {}\n",
             "requires `audit",
