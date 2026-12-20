@@ -270,6 +270,20 @@ impl<'a> QMat<'a> {
                 .map_err(|e| format!("{}: {e}", self.name))?;
             return Ok(out);
         }
+        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+        if self.dtype == Dtype::Q5K {
+            use crate::quantize::wasm_simd_q5k_matvec4::q5k_f32_matvec4_simd_into as q5k_mv4;
+            q5k_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
+                .map_err(|e| format!("{}: {e}", self.name))?;
+            return Ok(out);
+        }
+        #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
+        if self.dtype == Dtype::Q6K {
+            use crate::quantize::wasm_simd_q6k_matvec4::q6k_f32_matvec4_simd_into as q6k_mv4;
+            q6k_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
+                .map_err(|e| format!("{}: {e}", self.name))?;
+            return Ok(out);
+        }
         let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
