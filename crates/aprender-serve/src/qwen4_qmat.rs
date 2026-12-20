@@ -234,12 +234,11 @@ impl<'a> QMat<'a> {
                 .map_err(|e| format!("{}: {e}", self.name))?;
             return Ok(out);
         }
-        #[cfg(target_arch = "aarch64")]
-        if self.dtype == Dtype::Iq4Nl {
-            use crate::quantize::neon_iq4nl_matvec4::iq4nl_f32_matvec4_neon_into as neon_mv4;
-            neon_mv4(self.bytes, x, (self.cols, self.rows), &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
+        #[cfg(any(test, target_arch = "aarch64"))]
+        if Self::neon_iq4_enabled() {
+            if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
+                return res.map(|()| out);
+            }
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
         if let Some(res) = self.matvec_wasm(x, &mut out) {
@@ -267,6 +266,26 @@ impl<'a> QMat<'a> {
         let start = index * self.row_bytes;
         let row = &self.bytes[start..start + self.row_bytes];
         self.dtype.decode(self.name, row, out)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    const fn neon_iq4_enabled() -> bool {
+        true
+    }
+    #[cfg(all(test, not(target_arch = "aarch64")))]
+    fn neon_iq4_enabled() -> bool {
+        crate::quantize::neon_iq4xs_matvec4::tests::force_neon_iq4()
+    }
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+        use crate::quantize::{neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs};
+        let d = (self.cols, self.rows);
+        let r = match self.dtype {
+            Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, out),
+            Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, out),
+            _ => return None,
+        };
+        Some(r.map_err(|e| format!("{}: {e}", self.name)))
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]

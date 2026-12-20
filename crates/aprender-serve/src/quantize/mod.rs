@@ -104,6 +104,7 @@ pub mod iq_grids;
 mod ptx_codebook_tests_3931;
 
 pub mod neon_iq4nl_matvec4;
+pub mod neon_iq4xs_matvec4;
 pub mod parallel_dequant;
 pub mod parallel_k;
 pub mod simd;
