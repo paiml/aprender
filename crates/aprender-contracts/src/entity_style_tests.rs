@@ -532,6 +532,94 @@ fn pv_ent_02_dir_mode_scratch_fails_and_contracts_root_single_file_allows_legacy
         "legacy kernel with artifact: binding must NOT bypass PV-ENT-002: {:?}",
         rep_art.findings
     );
+    // `<repo>/.git` + `<repo>/contracts/scratch/alibi-slopes-v1.yaml` MUST emit PV-ENT-002
+    // (kills `p == r` -> `r.ends_with(p)` / `r.contains(p)` under `.git`)
+    let git_scratch = git_root_c.join("scratch");
+    std::fs::create_dir_all(&git_scratch).unwrap();
+    let git_scratch_legacy = git_scratch.join("alibi-slopes-v1.yaml");
+    std::fs::write(&git_scratch_legacy, k).unwrap();
+    let rep_git_scratch = crate::lint::run_lint(&crate::lint::LintConfig::new(
+        &git_scratch_legacy,
+        None,
+        0.0,
+    ));
+    assert!(
+        rep_git_scratch
+            .findings
+            .iter()
+            .any(|x| x.rule_id == "PV-ENT-002"),
+        "git repo contracts/scratch/alibi-slopes-v1.yaml must NOT be exempt: {:?}",
+        rep_git_scratch.findings
+    );
+    // Every single entry in LEGACY_KERNEL_PATHS must be exempt at `<repo>/contracts/<entry>`
+    let all_legacy = [
+        "alibi-slopes-v1.yaml",
+        "apr-code-eval-metric-v1.yaml",
+        "apr-code-eval-sandbox-v1.yaml",
+        "apr-code-eval-task-v1.yaml",
+        "apr-code-eval-verdict-v1.yaml",
+        "apr-code-no-arg-startup-v1.yaml",
+        "apr-code-toolcall-retention-v1.yaml",
+        "apr-eval-humaneval-harness-invariant-v1.yaml",
+        "apr-format-extraction-v1.yaml",
+        "apr-format-leaf-sovereignty-v1.yaml",
+        "apr-global-verbosity-wiring-v1.yaml",
+        "apr-lint-producers-v1.yaml",
+        "apr-mcp-stdio-drain-v1.yaml",
+        "apr-ship-007-gpu-stage-bisection-v1.yaml",
+        "apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml",
+        "bpe-training-perf-v1.yaml",
+        "crux-B-05-v1.yaml",
+        "crux-B-19-v1.yaml",
+        "crux-B-20-v1.yaml",
+        "crux-C-04-v1.yaml",
+        "crux-C-22-v1.yaml",
+        "crux-C-23-v1.yaml",
+        "crux-D-11-v1.yaml",
+        "crux-E-02-v1.yaml",
+        "crux-E-07-v1.yaml",
+        "crux-F-06-v1.yaml",
+        "crux-F-07-v1.yaml",
+        "crux-F-09-v1.yaml",
+        "crux-F-11-v1.yaml",
+        "crux-F-13-v1.yaml",
+        "crux-F-14-v1.yaml",
+        "crux-F-15-v1.yaml",
+        "crux-F-17-v1.yaml",
+        "crux-F-18-v1.yaml",
+        "crux-F-19-v1.yaml",
+        "crux-G-05-v1.yaml",
+        "crux-H-13-v1.yaml",
+        "crux-I-04-v1.yaml",
+        "crux-I-06-v1.yaml",
+        "crux-K-07-v1.yaml",
+        "crux-K-08-v1.yaml",
+        "crux-L-02-v1.yaml",
+        "crux-magnitude-measurement-v1.yaml",
+        "cuda-oxide-rope-parity-v1.yaml",
+        "decide-apr-v1.yaml",
+        "document-integrity-v1.yaml",
+        "laya-finetune-gate-v1.yaml",
+        "laya-parity-v1.yaml",
+        "ont-self-v1.yaml",
+        "ont-verdict-lattice-v1.yaml",
+        "pr-review-skill-v2.yaml",
+        "qwen3-moe-forward-gpu-v1.yaml",
+        "setfit-apr-v1.yaml",
+    ];
+    let bulk_ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(bulk_ws.path().join(".git")).unwrap();
+    let bulk_c = bulk_ws.path().join("contracts");
+    std::fs::create_dir_all(&bulk_c).unwrap();
+    for entry in all_legacy {
+        std::fs::write(bulk_c.join(entry), k).unwrap();
+    }
+    let rep_bulk = crate::lint::run_lint(&crate::lint::LintConfig::new(&bulk_c, None, 0.0));
+    assert!(
+        !rep_bulk.findings.iter().any(|x| x.rule_id == "PV-ENT-002"),
+        "all 53 LEGACY_KERNEL_PATHS entries must be exempt at root contracts/: {:?}",
+        rep_bulk.findings
+    );
     // Git checkout living under an ancestor named `docs/` or `crates/` MUST still exempt its root `contracts/`
     // (kills replacing the `(Some(cr), Some(rr))` arm with the no-.git `crates|docs` fallback)
     for outer in ["docs", "crates"] {
