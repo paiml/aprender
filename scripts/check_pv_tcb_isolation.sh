@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# PV-ENT-04: TCB Isolation Gate for `aprender-contracts` (Rattle `trusted.bzl`).
-# Asserts `aprender-contracts` never depends on Tier-2 runtimes (ffmpeg/wgpu/bollard/chromium/pyo3).
+# PV-ENT-04: TCB Isolation Gate for `aprender-contracts` (zero Tier-2 runtimes in dep closure).
 set -euo pipefail
-
 FORBIDDEN_REGEX='\A(ffmpeg|wgpu|naga|bollard|chromiumoxide|headless_chrome|pyo3|rustpython|gstreamer|cudarc|vulkano|ash|tch|candle)[0-9]*(_.*)?\z'
 TARGET_PKG='aprender-contracts'
-
 check_metadata_stream() {
   local json_text; json_text="$(cat)"
   [[ -n "$json_text" ]] || { echo "FAIL: missing or empty metadata JSON" >&2; return 2; }
@@ -15,7 +12,7 @@ check_metadata_stream() {
     if length != 1 or (.[0] | type) != "object" then "BAD_DOC"
     else .[0] |
       if (.packages | type) != "array" or (.resolve.nodes | type) != "array" then "BAD_SCHEMA"
-      elif (.packages | any((.id | type) != "string" or (.name | type) != "string" or ((.name | test("\\A[A-Za-z0-9_-]+\\z")) | not))) then "BAD_PKG"
+      elif (.packages | any((.id | type) != "string" or (.name | type) != "string" or ((.name | test("\\A[A-Za-z][A-Za-z0-9_-]*\\z")) | not))) then "BAD_PKG"
       elif (.packages | map(.id) | (length != (unique | length))) or (.resolve.nodes | map(.id) | (length != (unique | length))) then "DUP_ID"
       else
         (.packages | map({key: .id, value: .name}) | from_entries) as $names |
@@ -46,11 +43,13 @@ check_metadata_stream() {
 run_self_test() {
   local clean='{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}'
   printf '%s\n' "$clean" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: clean rejected" >&2; return 1; }
-  local bad_case
+  local bad_case count=1
   for bad_case in \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"m","name":"mid"},{"id":"w","name":"wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"m"}]},{"id":"m","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"wgpu-types"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"WGPU"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"_wgpu"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
+    '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"w","name":"-wgpu_x"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"w"}]},{"id":"w","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg-sys-next"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"f","name":"ffmpeg7-sys"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"f"}]},{"id":"f","deps":[]}]}}' \
@@ -68,8 +67,9 @@ run_self_test() {
     '{"packages":[{"id":"a","name":"aprender-contracts"},{"id":"b","name":"sha2\n"}],"resolve":{"nodes":[{"id":"a","deps":[{"pkg":"b"}]},{"id":"b","deps":[]}]}}' \
     '{"packages":[],"resolve":{"nodes":[]}}'; do
     ! printf '%s\n' "$bad_case" | check_metadata_stream >/dev/null 2>&1 || { echo "SELF-TEST FAIL: bad case passed: $bad_case" >&2; return 1; }
+    count=$((count + 1))
   done
-  echo "SELF-TEST PASS: all 20 TCB isolation cases verified"
+  echo "SELF-TEST PASS: all $count TCB isolation cases verified"
 }
 
 main() {
