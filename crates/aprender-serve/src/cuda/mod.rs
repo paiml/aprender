@@ -83,6 +83,7 @@ pub use executor::qwen4_b2_step;
 pub use executor::qwen4_decode_graph;
 pub use executor::qwen4_gpu_runner;
 pub use executor::qwen4_mixer_weights;
+pub use executor::qwen4_ple_cuda;
 pub use executor::qwen4_weights;
 pub use executor::CudaExecutor;
 pub use gpu_profile::GpuProfile;

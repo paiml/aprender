@@ -148,6 +148,10 @@ impl PleGgufState {
         ensure_finite("ple_value", &val)?;
         let key = grouped_rms(&key, w.norms[0], h, w.eps);
         let qry = grouped_rms(hid, w.norms[1], h, w.eps);
+        #[cfg(feature = "cuda")]
+        #[rustfmt::skip]
+        let gv = match crate::cuda::qwen4_ple_cuda::try_gate_val_cuda(&key, &qry, &val, c, h, ids.len())? { Some(v) => v, None => gate_val(&key, &qry, &val, c, h) };
+        #[cfg(not(feature = "cuda"))]
         let gv = gate_val(&key, &qry, &val, c, h);
         let mut ext = self.conv.clone();
         ext.extend(grouped_rms(&gv, w.norms[2], h, w.eps));

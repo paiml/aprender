@@ -427,5 +427,8 @@ pub use qwen4_moe_indirect_ud_gu4::{
     Qwen4MoeIndirectGateUpSwigluQ5k4Kernel,
 };
 
+pub mod qwen4_ple_gate_val;
+pub use qwen4_ple_gate_val::Qwen4PleGateValKernel;
+
 #[cfg(test)]
 mod tests;

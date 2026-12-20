@@ -16,10 +16,10 @@
 
 use std::os::raw::c_char;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Once;
 
-use super::sys::{CUcontext, CUdevice, CudaDriver, CUDA_SUCCESS};
+use super::sys::{CUcontext, CUdevice, CUresult, CudaDriver, CUDA_ERROR_NO_DEVICE, CUDA_SUCCESS};
 use crate::GpuError;
 
 // ============================================================================
@@ -34,8 +34,16 @@ use crate::GpuError;
 /// tests run in parallel. `Once` makes every caller block until `cuInit`
 /// completes exactly once.
 static CUDA_INIT_ONCE: Once = Once::new();
-/// Records whether the one-time `cuInit` succeeded (read after `call_once`).
-static CUDA_INIT_OK: AtomicBool = AtomicBool::new(false);
+/// Records the raw `cuInit(0)` result code (read after `call_once`).
+static CUDA_INIT_RESULT: AtomicI32 = AtomicI32::new(-1);
+#[rustfmt::skip]
+pub(crate) fn map_cu_init_result(r: CUresult) -> Result<(), GpuError> {
+    match r {
+        CUDA_SUCCESS => Ok(()),
+        CUDA_ERROR_NO_DEVICE => Err(GpuError::CudaNotAvailable("no CUDA device found (CUDA_ERROR_NO_DEVICE)".into())),
+        c => Err(GpuError::DeviceInit(format!("cuInit failed during CUDA driver initialization (code {c})"))),
+    }
+}
 
 /// Get the CUDA driver, initializing if needed
 ///
@@ -47,21 +55,11 @@ pub(crate) fn get_driver() -> Result<&'static CudaDriver, GpuError> {
     let driver = CudaDriver::load().ok_or_else(|| {
         GpuError::CudaNotAvailable("CUDA driver not found (libcuda.so)".to_string())
     })?;
-
-    // Initialize CUDA exactly once; concurrent callers BLOCK here until the
-    // single cuInit completes, then all observe the result via CUDA_INIT_OK.
     CUDA_INIT_ONCE.call_once(|| {
         // SAFETY: cuInit(0) is the standard CUDA driver init entry point.
-        let result = unsafe { (driver.cuInit)(0) };
-        CUDA_INIT_OK.store(result == CUDA_SUCCESS, Ordering::SeqCst);
+        CUDA_INIT_RESULT.store(unsafe { (driver.cuInit)(0) }, Ordering::SeqCst);
     });
-
-    if !CUDA_INIT_OK.load(Ordering::SeqCst) {
-        return Err(GpuError::DeviceInit(
-            "cuInit failed during CUDA driver initialization".to_string(),
-        ));
-    }
-
+    map_cu_init_result(CUDA_INIT_RESULT.load(Ordering::SeqCst))?;
     Ok(driver)
 }
 
@@ -386,6 +384,10 @@ pub fn cuda_available() -> bool {
 // ============================================================================
 // Tests
 // ============================================================================
+
+#[cfg(test)]
+#[path = "context_tests.rs"]
+mod cu_init_tests;
 
 #[cfg(test)]
 mod tests {
