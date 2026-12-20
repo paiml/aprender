@@ -284,8 +284,15 @@ fn batched_equals_per_token_rows(
 }
 
 #[test]
+#[ignore = "requires CUDA GPU + Qwen3.5-0.8B-Q4_K_M.gguf"]
 #[serial_test::serial]
 fn f_ccg_103_qwen35_prefill_production_shapes_s_1_17_64() {
+    assert!(
+        std::path::Path::new(MODEL_0_8B).exists(),
+        "F-CCG-103 requires {MODEL_0_8B}; refusing vacuous pass"
+    );
+    crate::cuda::CudaExecutor::new(0)
+        .expect("F-CCG-103 requires CUDA device 0; refusing vacuous pass");
     for s in [1usize, 17, 64] {
         batched_equals_per_token(MODEL_0_8B, s, super::PrefillAttention::CublasF32);
         batched_equals_per_token(MODEL_0_8B, s, super::PrefillAttention::FlashF16In);
