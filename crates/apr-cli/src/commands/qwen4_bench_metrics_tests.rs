@@ -264,6 +264,17 @@ fn run_telemetry_json_and_stderr_banner_emit_pp_tg_and_mtp() {
     let mut obj_mtp = serde_json::Map::new();
     m.insert_run_telemetry_json(Some(0.8), &mut obj_mtp);
     assert_eq!(obj_mtp["mtp_accept_rate"], 0.8);
+
+    let b_no_mtp = m.format_stderr_timing_banner(None);
+    assert_eq!(
+        b_no_mtp,
+        "[apr] pp=5120.00 tok/s (512 tok, 100.00 ms) tg=64.00 tok/s (128 tok, 2000.00 ms)"
+    );
+    let b_mtp = m.format_stderr_timing_banner(Some(0.8));
+    assert_eq!(
+        b_mtp,
+        "[apr] pp=5120.00 tok/s (512 tok, 100.00 ms) tg=64.00 tok/s (128 tok, 2000.00 ms) mtp_accept_rate=0.8000"
+    );
 }
 
 #[test]

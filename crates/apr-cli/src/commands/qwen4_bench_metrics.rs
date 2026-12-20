@@ -91,6 +91,20 @@ impl Qwen4BenchMetrics {
             obj.insert("mtp_accept_rate".to_string(), serde_json::Value::from(rate));
         }
     }
+    /// Format a 1-line stderr timing summary with split `pp`/`tg` rates and optional MTP acceptance (FUJ-04b).
+    #[must_use]
+    pub(crate) fn format_stderr_timing_banner(&self, mtp_accept_rate: Option<f64>) -> String {
+        match mtp_accept_rate {
+            Some(rate) => format!(
+                "[apr] pp={:.2} tok/s ({} tok, {:.2} ms) tg={:.2} tok/s ({} tok, {:.2} ms) mtp_accept_rate={:.4}",
+                self.prefill_tok_s, self.prefill_tokens, self.prefill_ms, self.decode_tok_s, self.decode_tokens, self.decode_ms, rate
+            ),
+            None => format!(
+                "[apr] pp={:.2} tok/s ({} tok, {:.2} ms) tg={:.2} tok/s ({} tok, {:.2} ms)",
+                self.prefill_tok_s, self.prefill_tokens, self.prefill_ms, self.decode_tok_s, self.decode_tokens, self.decode_ms
+            ),
+        }
+    }
 }
 /// Extract the newly-completed UTF-8 suffix from cumulative `decoded`, withholding trailing `U+FFFD`
 /// caused by multibyte UTF-8 split across BPE tokens until subsequent tokens complete it (FUJ-04).
