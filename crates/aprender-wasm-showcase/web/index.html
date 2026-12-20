@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Aprender WASM Showcase (WSC-2026)</title>
+</head>
+<body>
+  <h1>Aprender WASM Showcase</h1>
+  <pre id="capabilities-json">Loading WASM module...</pre>
+  <script type="module">
+    import init, { showcase_capabilities_json } from "./pkg/aprender_wasm_showcase.js";
+    const out = document.getElementById("capabilities-json");
+    try {
+      await init();
+      out.textContent = JSON.stringify(JSON.parse(showcase_capabilities_json()), null, 2);
+    } catch (err) {
+      out.textContent = `WASM init failed: ${String(err)}`;
+    }
+  </script>
+</body>
+</html>
