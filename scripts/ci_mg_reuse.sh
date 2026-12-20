@@ -726,11 +726,12 @@ STUB
   poolrows() { # poolrows WF -> one line per violated pool row
     local j l want
     local plain="runs-on: [self-hosted, Linux, X64, clean-room]"
-    # PR-only jobs: tier2 on pull_request, clean-room on every other event (the else branch must stay clean-room)
+    # PR-only jobs: tier2 or ci capability on pull_request, clean-room on every other event (the else branch must stay clean-room)
     local expr="runs-on: \${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
+    local expr_ci="runs-on: \${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"ci\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
     for j in x86-main x86-main-advisories workspace-test-shard guards; do
       l=$(awk -v j="  $j:" '$0 == j {f = 1; next} f && /^  [A-Za-z0-9_-]+:$/ {exit} f' "$1" 2> /dev/null | grep -m1 '^    runs-on:' | sed -E 's/^ +//; s/ +#.*$//')
-      if [ "$l" != "$plain" ] && [ "$l" != "$expr" ]; then
+      if [ "$l" != "$plain" ] && [ "$l" != "$expr" ] && [ "$l" != "$expr_ci" ]; then
         echo "$j does not land on the clean-room pool (runs-on: $l)"; fi
     done
   }
@@ -751,6 +752,13 @@ STUB
   poolmut mq-lane-uncertified-seat-shard "does not land on the clean-room pool" '/^  workspace-test-shard:$/,/^    steps:/{s/clean-room"\]/mq"]/}'
   poolmut mq-lane-uncertified-seat-guards "does not land on the clean-room pool" '/^  guards:$/,/^    steps:/{s/clean-room\]/mq]/}'
   poolmut third-label-on-x86-main "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room\]/clean-room, build]/}'
+  sed -E '/^  x86-main-advisories:$/,/^    steps:/{s/"tier2"/"ci"/}' "$wf" > "$T/pool-ci-ok.yml"
+  if [ -s "$T/pool-ci-ok.yml" ] && ! cmp -s "$wf" "$T/pool-ci-ok.yml" && [ -z "$(poolrows "$T/pool-ci-ok.yml")" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL pool-ci-pr-accepted: poolrows rejected valid expr_ci on x86-main-advisories"
+  fi
+  poolmut pool-ci-on-merge-group "does not land on the clean-room pool" '/^  x86-main-advisories:$/,/^    steps:/{s/clean-room"\]/ci"]/}'
 
   # S1 (20X): mg-reuse runs on push only, so on merge_group it is SKIPPED and every dependent
   # runs only because its own `if:` carries !cancelled()/always() (a skipped need otherwise skips
