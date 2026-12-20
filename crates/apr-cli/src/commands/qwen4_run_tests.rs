@@ -441,6 +441,7 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         tail_concat, tail_text,
         "end-of-stream flush (qwen4_run.rs:171) must emit withheld trailing U+FFFD"
     );
+    assert_stream_stdout_subprocess(&path, &tokens);
     let (tokens2, _, _, _) = session.generate("2+2", 2).expect("reused session succeeds");
     assert_eq!(
         tokens, tokens2,
@@ -696,4 +697,55 @@ fn test_resolve_qwen4_ctx_boundaries() {
         .unwrap_err()
         .to_string();
     assert!(e_big.contains("out of range 1..=32768"), "{e_big}");
+}
+
+#[cfg(feature = "inference")]
+fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
+    let exe = std::env::current_exe().expect("current_exe");
+    let helper = "commands::qwen4_run::tests::qwen4_stream_stdout_child_helper";
+    let run_child = |flag: &str| {
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", helper, "--nocapture"])
+            .env("APR_FUJ04_STREAM_PATH", path)
+            .env("APR_FUJ04_STREAM_FLAG", flag)
+            .output()
+            .expect("spawn stream child");
+        assert!(
+            out.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .lines()
+            .filter(|l| l.starts_with('{'))
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
+            .collect::<Vec<_>>()
+    };
+    let evts_on = run_child("true");
+    assert_eq!(
+        evts_on.len(),
+        tokens.len(),
+        "stream=true must emit NDJSON token lines to OS stdout: {evts_on:?}"
+    );
+    for (i, (&tid, evt)) in tokens.iter().zip(evts_on.iter()).enumerate() {
+        assert_eq!(evt["event"], "token");
+        assert_eq!(evt["index"], i as u64);
+        assert_eq!(evt["token_id"], tid as u64);
+    }
+    let evts_off = run_child("false");
+    assert!(
+        evts_off.is_empty(),
+        "stream=false must NOT emit NDJSON token lines to OS stdout: {evts_off:?}"
+    );
+}
+
+#[cfg(feature = "inference")]
+#[test]
+fn qwen4_stream_stdout_child_helper() {
+    if let Ok(path) = std::env::var("APR_FUJ04_STREAM_PATH") {
+        let stream = std::env::var("APR_FUJ04_STREAM_FLAG").as_deref() == Ok("true");
+        let _ = run_qwen4_gguf_cpu_streaming(Path::new(&path), "2+2", 2, stream)
+            .expect("run_qwen4_gguf_cpu_streaming child");
+    }
 }
