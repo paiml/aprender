@@ -271,6 +271,10 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
             vec![ws_v],
         ),
         (
+            "FROM scratch\nUSER 1\\\n   000\n".to_string(),
+            vec!["final stage missing numeric non-root USER (1..=65534)"],
+        ),
+        (
             "FROM scratch\nRUN echo \u{0000}\nUSER 1000\n".to_string(),
             vec![ws_v],
         ),
@@ -309,6 +313,7 @@ fn fails_closed_on_bom_parser_directives_heredocs_and_onbuild() {
         format!("FROM debian:12@sha256:{SHA} AS\nUSER 1000\n"),
         "FROM SCRATCH\nUSER 1000\n".to_string(),
         "from scratch\nuser 1000\n".to_string(),
+        format!("FROM debian:12@sha256:{SHA}\nRUN echo ok\\ \n&& echo done\nUSER 1000\n"),
     ] {
         let r = verify_dockerfile(&ok_df);
         assert!(
