@@ -30,6 +30,15 @@ pub struct PleGgufWeights<'a> {
     pub conv_w: &'a [f32],
 }
 
+/// Max decoded PLE table rows cached per sequence in [`PleGgufState`].
+const PLE_ROW_CACHE_MAX_ROWS: usize = 512;
+
+/// Returns `true` when `PleGgufState::row_cache` still has capacity for another row.
+#[must_use]
+const fn can_cache_ple_row(current_len: usize) -> bool {
+    current_len < PLE_ROW_CACHE_MAX_ROWS
+}
+
 /// Decode/prefill PLE state carrying n-gram history and dilated causal conv history.
 #[derive(Debug, Clone)]
 pub struct PleGgufState {
@@ -39,6 +48,7 @@ pub struct PleGgufState {
     cfg: NgramConfig,
     tables: Option<PleHashTables>,
     eps: f32,
+    row_cache: std::collections::HashMap<i64, Vec<f32>>,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -78,6 +88,7 @@ impl PleGgufState {
             cfg: ng.clone(),
             tables: None,
             eps,
+            row_cache: std::collections::HashMap::new(),
         })
     }
 
@@ -92,6 +103,43 @@ impl PleGgufState {
     pub fn reset(&mut self) {
         self.ngram = NgramState::new(&self.cfg);
         self.conv.fill(0.0);
+        self.row_cache.clear();
+    }
+
+    fn gather_rows_cached(
+        &self,
+        r: &Qwen4SplitReader,
+        hashed: &[i64],
+        rw: usize,
+    ) -> OpResult<(Vec<f32>, Vec<(i64, Vec<f32>)>)> {
+        let mut emb = Vec::with_capacity(hashed.len() * rw);
+        let mut fetched: Vec<(i64, Vec<f32>)> = Vec::new();
+        for &row in hashed {
+            let cached = self
+                .row_cache
+                .get(&row)
+                .or_else(|| fetched.iter().find(|(k, _)| *k == row).map(|(_, v)| v));
+            if let Some(rv) = cached {
+                ensure("ple_row", rv.len(), rw)?;
+                emb.extend_from_slice(rv);
+            } else {
+                let rv = gather_ple_row(r, ENGRAM_TENSOR, row)?;
+                ensure("ple_row", rv.len(), rw)?;
+                emb.extend_from_slice(&rv);
+                if can_cache_ple_row(self.row_cache.len() + fetched.len()) {
+                    fetched.push((row, rv));
+                }
+            }
+        }
+        Ok((emb, fetched))
+    }
+
+    fn commit_fetched_rows(&mut self, fetched: Vec<(i64, Vec<f32>)>) {
+        for (row, rv) in fetched {
+            if can_cache_ple_row(self.row_cache.len()) {
+                self.row_cache.insert(row, rv);
+            }
+        }
     }
 
     /// Runs GGUF layer-1 PLE (`ple_out-1` with folded `1+w` norms and `+ hidden` residual).
@@ -134,12 +182,8 @@ impl PleGgufState {
         }
         .map_err(|err| err.to_string())?;
         let rw = e / w.ngram.head_count().map_err(|err| err.to_string())?;
-        let (mut emb, mut key, mut val) = (Vec::new(), Vec::new(), Vec::new());
-        for &row in &hashed {
-            let rv = gather_ple_row(r, ENGRAM_TENSOR, row)?;
-            ensure("ple_row", rv.len(), rw)?;
-            emb.extend_from_slice(&rv);
-        }
+        let (emb, fetched) = self.gather_rows_cached(r, &hashed, rw)?;
+        let (mut key, mut val) = (Vec::new(), Vec::new());
         for tok in emb.chunks_exact(e) {
             key.extend(kp.matvec(tok)?);
             val.extend(vp.matvec(tok)?);
@@ -169,6 +213,7 @@ impl PleGgufState {
         ensure_finite("ple_out", &out)?;
         self.ngram = ng;
         self.conv.copy_from_slice(&ext[ext.len() - skip..]);
+        self.commit_fetched_rows(fetched);
         Ok(out)
     }
 }
@@ -474,6 +519,76 @@ mod tests {
         for ((&a, &x), &d) in got.iter().zip(&hid).zip(&dlt) {
             assert!((a - (x + d)).abs() < 1e-5, "got={a} want={}", x + d);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ple_row_cache_hits_on_repeated_ngrams_clears_on_reset_and_caps_size() {
+        assert!(can_cache_ple_row(0));
+        assert!(can_cache_ple_row(PLE_ROW_CACHE_MAX_ROWS - 1));
+        assert!(!can_cache_ple_row(PLE_ROW_CACHE_MAX_ROWS));
+
+        let (c, h, k, ch, rows, rw, e, eps) = (2, 4, 3, 8, 32usize, 32usize, 64usize, 1e-6f32);
+        let cfg = NgramConfig {
+            vocab_size: 100,
+            ngram_size: 2,
+            heads_per_ngram: 2,
+            ngram_vocab_size_base: 10,
+            seed: 42,
+            eos_token_id: 0,
+            embed_dim: e,
+            ple_layer_index: 0,
+        };
+        let ti: Vec<_> = (0..rows * rw).map(|i| (i % 17) as i8 - 8).collect();
+        let ki: Vec<_> = (0..ch * e).map(|i| (i % 13) as i8 - 6).collect();
+        let vi: Vec<_> = (0..h * e).map(|i| (i % 11) as i8 - 5).collect();
+        let cw = [0.25f32, -0.5, 0.75, -0.25, 0.5, -0.75].repeat(4);
+        let cw16: Vec<u8> = cw
+            .iter()
+            .copied()
+            .flat_map(|v| f16::from_f32(v).to_le_bytes())
+            .collect();
+        let dir = std::env::temp_dir().join(format!("qwen4-ple-rowcache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (p0, p1) = (dir.join("s0.gguf"), dir.join("s1.gguf"));
+        let (t_c, tb) = ("blk.1.ple_conv1d.weight", q8(&ti, 0.0625));
+        let (dc, dt) = ([k as u64, ch as u64], [rw as u64, rows as u64]);
+        shard(&p0, 0, 2, &[(t_c, GGUF_TYPE_F16, &dc, &cw16)]);
+        shard(&p1, 1, 2, &[(ENGRAM_TENSOR, GGUF_TYPE_Q8_0, &dt, &tb)]);
+        let r = Qwen4SplitReader::open(&[&p0, &p1]).unwrap();
+        let dec = decode_ple_conv1d(&r, t_c, ch, k).unwrap();
+        let nk = vec![1.0f32; ch];
+        let (kb, vb) = (q8(&ki, 0.0625), q8(&vi, 0.0625));
+        let qm = |n, r, b| QMat::new(n, GGUF_TYPE_Q8_0, &[r as u64, e as u64], b).unwrap();
+        let w = PleGgufWeights {
+            ngram: &cfg,
+            shape: (c, h, k),
+            eps,
+            projs: [qm("k", ch, &kb), qm("v", h, &vb)],
+            norms: [&nk, &nk, &nk],
+            conv_w: &dec,
+        };
+        let mut st = PleGgufState::new(&cfg, c, h, k, eps).unwrap();
+        let hid1 = vec![0.1f32; ch];
+        // Failed step (NaN hid) must not populate row_cache.
+        assert!(st.step(&r, &w, &vec![f32::NAN; ch], &[5]).is_err());
+        assert!(st.row_cache.is_empty());
+
+        // Step [5, 5] caches both (eos, 5) and (5, 5) rows.
+        st.step(&r, &w, &vec![0.1f32; 2 * ch], &[5, 5]).unwrap();
+        assert!(!st.row_cache.is_empty());
+
+        // Truncate shard 1 in-place: next step [5] hashes (5, 5) again and MUST hit row_cache!
+        std::fs::write(&p1, b"").unwrap();
+        let cached_out = st
+            .step(&r, &w, &hid1, &[5])
+            .expect("repeated (5,5) n-gram must hit in-memory row_cache");
+        assert_eq!(cached_out.len(), ch);
+
+        // reset() clears row_cache so subsequent step against truncated shard fails cleanly.
+        st.reset();
+        assert!(st.row_cache.is_empty());
+        assert!(st.step(&r, &w, &hid1, &[5]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
