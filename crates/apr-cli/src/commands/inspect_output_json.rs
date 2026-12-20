@@ -126,41 +126,20 @@ fn compute_quality_score(meta: &MetadataInfo, header: &HeaderData) -> QualityRep
         }
         score
     };
-    let provenance = {
-        let mut score = 0;
-        if meta.license.as_deref().is_some_and(|s| !s.is_empty()) {
-            score += 9;
-        }
-        if meta.data_source.as_deref().is_some_and(|s| !s.is_empty()) {
-            score += 8;
-        }
-        if meta
-            .data_license
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-        {
-            score += 8;
-        }
-        score
-    };
-    let hf_identity = {
-        let mut score = 0;
-        if meta
-            .hf_architecture
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-        {
-            score += 12;
-        }
-        if meta
-            .hf_model_type
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-        {
-            score += 8;
-        }
-        score
-    };
+    let provenance: u32 = [
+        (&meta.license, 9),
+        (&meta.data_source, 8),
+        (&meta.data_license, 8),
+    ]
+    .iter()
+    .filter(|(v, _)| v.as_deref().is_some_and(|s| !s.is_empty()))
+    .map(|(_, w)| *w)
+    .sum();
+    let hf_identity: u32 = [(&meta.hf_architecture, 12), (&meta.hf_model_type, 8)]
+        .iter()
+        .filter(|(v, _)| v.as_deref().is_some_and(|s| !s.is_empty()))
+        .map(|(_, w)| *w)
+        .sum();
     let tokenizer = if flags_from_header(header).has_vocab {
         15
     } else {
