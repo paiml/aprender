@@ -511,8 +511,9 @@ impl GGUFConfig {
     /// Returns an error if required metadata fields (`architecture`, `hidden_size`,
     /// `num_layers`, `num_heads`, `intermediate_size`) are missing.
     pub fn from_apr(apr: &crate::apr::MappedAprModel, vocab_size: usize) -> Result<Self> {
-        // C-01 (Meyer DbC): Architecture is required (determines rope_theta/eps defaults).
-        let architecture = apr.metadata.architecture.clone().ok_or_else(|| {
+        // C-01 (Meyer DbC): Resolve architecture key matching apr_transformer/embedding.rs
+        // fallback chain (architecture -> model_type -> text_config/model_config hf_architecture).
+        let architecture = extract_apr_architecture_raw(&apr.metadata).ok_or_else(|| {
             RealizarError::InvalidConfiguration(
                 "C-01: APR model missing 'architecture' metadata — cannot infer model type".into(),
             )
@@ -1530,6 +1531,37 @@ mod arch_constraints_qwen4_tests;
 #[cfg(test)]
 #[path = "unknown_arch_fail_fast_tests.rs"]
 mod unknown_arch_fail_fast_tests;
+
+fn extract_apr_architecture_raw(meta: &crate::apr::AprMetadata) -> Option<String> {
+    let valid = |s: &str| !s.is_empty() && !s.eq_ignore_ascii_case("auto");
+    if let Some(s) = meta.architecture.as_deref().or(meta.model_type.as_deref()) {
+        if valid(s) {
+            return Some(s.to_string());
+        }
+    }
+    let mc: Option<serde_json::Value> = meta.extra.get("model_config").and_then(|v| {
+        v.as_str()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .or_else(|| v.is_object().then(|| v.clone()))
+    });
+    let tc = meta.extra.get("text_config").filter(|v| v.is_object());
+    let from_nested = |k: &str| -> Option<String> {
+        meta.extra
+            .get(k)
+            .or_else(|| tc.and_then(|c| c.get(k)))
+            .or_else(|| {
+                mc.as_ref()
+                    .and_then(|m| m.get(k).or_else(|| m["text_config"].get(k)))
+            })
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| valid(s))
+            .map(str::to_string)
+    };
+    from_nested("hf_architecture")
+        .or_else(|| from_nested("architecture"))
+        .or_else(|| meta.architecture.clone())
+        .or_else(|| meta.model_type.clone())
+}
 
 #[cfg(test)]
 #[path = "apr_arch_fail_fast_tests.rs"]

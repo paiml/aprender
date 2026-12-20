@@ -243,3 +243,101 @@ fn f_ccg_101c_from_apr_normalizes_case_and_hf_class_names() {
         }
     }
 }
+
+#[test]
+fn f_ccg_101c_from_apr_resolves_model_type_and_hf_architecture_fallbacks() {
+    let build_from_meta = |meta: serde_json::Value| -> (tempfile::NamedTempFile, MappedAprModel) {
+        let meta_str = meta.to_string();
+        let meta_bytes = meta_str.as_bytes();
+        let meta_offset = 64u64;
+        let meta_size = meta_bytes.len() as u32;
+        let tail_offset = meta_offset + u64::from(meta_size);
+        let mut header = [0u8; 64];
+        header[0..4].copy_from_slice(b"APR\0");
+        header[4] = 2;
+        header[12..20].copy_from_slice(&meta_offset.to_le_bytes());
+        header[20..24].copy_from_slice(&meta_size.to_le_bytes());
+        header[24..32].copy_from_slice(&tail_offset.to_le_bytes());
+        header[32..40].copy_from_slice(&tail_offset.to_le_bytes());
+        let mut bytes = Vec::with_capacity(64 + meta_bytes.len());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(meta_bytes);
+        let file = tempfile::NamedTempFile::new().expect("temp apr file");
+        std::fs::write(file.path(), &bytes).expect("write apr");
+        let mapped = MappedAprModel::from_path(file.path()).expect("map apr");
+        (file, mapped)
+    };
+
+    // model_type-only APR file (no architecture key)
+    let (_t1, apr_mt) = build_from_meta(serde_json::json!({
+        "model_type": "qwen2",
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    }));
+    let cfg_mt =
+        ValidatedModelConfig::from_apr(&apr_mt, 128).expect("model_type-only APR must load");
+    assert_eq!(cfg_mt.architecture(), "qwen2");
+    assert_eq!(cfg_mt.config().eps.to_bits(), 1e-6_f32.to_bits());
+
+    // architecture="auto" + top-level hf_architecture fallback (matches embedding.rs:71-84)
+    let (_t2, apr_hf) = build_from_meta(serde_json::json!({
+        "architecture": "auto",
+        "hf_architecture": "LlamaForCausalLM",
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    }));
+    let cfg_hf =
+        ValidatedModelConfig::from_apr(&apr_hf, 128).expect("auto + hf_architecture APR must load");
+    assert_eq!(cfg_hf.architecture(), "llama");
+    assert_eq!(cfg_hf.config().eps.to_bits(), 1e-5_f32.to_bits());
+
+    // architecture="auto" + nested model_config JSON string hf_architecture (ALB-106)
+    let (_t2b, apr_mc) = build_from_meta(serde_json::json!({
+        "architecture": "auto",
+        "model_config": "{\"hf_architecture\": \"Qwen2ForCausalLM\"}",
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    }));
+    let cfg_mc =
+        ValidatedModelConfig::from_apr(&apr_mc, 128).expect("auto + model_config APR must load");
+    assert_eq!(cfg_mc.architecture(), "qwen2");
+    assert_eq!(cfg_mc.config().eps.to_bits(), 1e-6_f32.to_bits());
+
+    // Direct contract_gate reader-path Unicode Kelvin-sign test
+    crate::contract_gate::validate_model_load_basic("deepsee\u{212A}2", 1, 64, 2, 2, 128, 128)
+        .expect("contract_gate must accept Unicode Kelvin-sign lowercase match");
+
+    // model_type-only with unknown arch still fails closed
+    let (_t3, apr_bad) = build_from_meta(serde_json::json!({
+        "model_type": "unknown_frontier_v99",
+        "hidden_size": 64,
+        "num_layers": 1,
+        "num_heads": 2,
+        "num_kv_heads": 2,
+        "intermediate_size": 128,
+        "max_position_embeddings": 128,
+    }));
+    let err = GGUFConfig::from_apr(&apr_bad, 128).expect_err("unknown model_type must fail closed");
+    match err {
+        RealizarError::UnsupportedOperation { operation, reason } => {
+            assert_eq!(operation, "load_apr_architecture");
+            assert_eq!(
+                reason,
+                "Unsupported APR architecture 'unknown_frontier_v99': not registered in contracts/arch-constraints-v1.yaml"
+            );
+        },
+        other => panic!("expected UnsupportedOperation, got {other:?}"),
+    }
+}
