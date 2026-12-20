@@ -424,7 +424,7 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
 /// `index.json` and no format conversion — fetch all `-of-` parts and point
 /// usage at the first part (GGUF split loaders open part 1 and discover the
 /// siblings via the `split.count` / `split.no` metadata keys).
-fn run_sharded_gguf(
+pub(crate) fn run_sharded_gguf(
     org: &str,
     repo: &str,
     cache_dir: &Path,
@@ -432,19 +432,44 @@ fn run_sharded_gguf(
     shard_files: &[String],
     force: bool,
 ) -> Result<()> {
-    let manifest_path = cache_dir.join(".apr-manifest.json");
-    let existing_manifest = load_existing_manifest(&manifest_path, force);
-
-    let file_checksums = download_all_shards(
-        cache_dir,
-        base_url,
-        shard_files,
-        force,
-        existing_manifest.as_ref(),
-    )?;
-
-    download_companion_files(cache_dir, base_url, force)?;
-    write_shard_manifest(&manifest_path, org, repo, file_checksums)?;
+    super::gguf_shard_cache::validate_shard_names(shard_files)?;
+    let quant_dir =
+        super::gguf_shard_cache::quant_shard_cache_dir(cache_dir, org, repo, shard_files, "main");
+    if !force {
+        if let Some(merged) =
+            super::gguf_shard_cache::find_merged_gguf_cache(&quant_dir, shard_files)
+        {
+            println!(
+                "{} Cached {} GGUF shards at {}",
+                "✓".green(),
+                shard_files.len().to_string().yellow(),
+                merged.display().to_string().green()
+            );
+            return Ok(());
+        }
+    }
+    std::fs::create_dir_all(&quant_dir)?;
+    let cache_dir = quant_dir.as_path();
+    let merged_path = cache_dir.join("model.gguf");
+    if force {
+        let _ = std::fs::remove_file(&merged_path);
+        let _ = std::fs::remove_file(cache_dir.join(".apr-merged.json"));
+    }
+    if force || super::gguf_shard_cache::find_cached_gguf_shards(cache_dir, shard_files).is_none() {
+        let _ = std::fs::remove_file(&merged_path);
+        let _ = std::fs::remove_file(cache_dir.join(".apr-merged.json"));
+        let manifest_path = cache_dir.join(".apr-manifest.json");
+        let existing_manifest = load_existing_manifest(&manifest_path, force);
+        let file_checksums = download_all_shards(
+            cache_dir,
+            base_url,
+            shard_files,
+            force,
+            existing_manifest.as_ref(),
+        )?;
+        download_companion_files(cache_dir, base_url, force)?;
+        write_shard_manifest(&manifest_path, org, repo, file_checksums)?;
+    }
 
     println!();
     println!(
@@ -458,9 +483,15 @@ fn run_sharded_gguf(
     // pre-stitching").
     let part_paths: Vec<std::path::PathBuf> =
         shard_files.iter().map(|f| cache_dir.join(f)).collect();
-    let merged_path = cache_dir.join("model.gguf");
-    match aprender::format::gguf::merge_gguf_shards(&part_paths, &merged_path) {
+    let staging_path = cache_dir.join("model.gguf.part");
+    match aprender::format::gguf::merge_gguf_shards(&part_paths, &staging_path) {
         Ok(()) => {
+            std::fs::rename(&staging_path, &merged_path)?;
+            super::gguf_shard_cache::record_merged_gguf_checksum(
+                cache_dir,
+                &merged_path,
+                shard_files,
+            )?;
             // The merged model supersedes the parts — delete them so the model
             // doesn't occupy ~2× its size on disk indefinitely.
             for part in &part_paths {
@@ -484,6 +515,9 @@ fn run_sharded_gguf(
             println!("  apr serve {}", merged_path.display());
         }
         Err(e) => {
+            let _ = std::fs::remove_file(&staging_path);
+            let _ = std::fs::remove_file(&merged_path);
+            let _ = std::fs::remove_file(cache_dir.join(".apr-merged.json"));
             // Honest failure: the individual parts are NOT independently
             // runnable, so do not point `apr run` at one of them.
             eprintln!("  {} could not assemble the sharded model: {e}", "✗".red());
