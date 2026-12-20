@@ -252,22 +252,37 @@ fn batched_equals_per_token_rows(
 
     // Split across two calls: pos0 > 0 reads the first call's KV rows. Compared
     // before either state decodes, so both hold exactly the prompt.
-    let cut = n / 3;
-    let mut split = gpu.new_state().expect("state");
-    let _ = gpu
-        .prefill(&prompt[..cut], &mut split, 0)
-        .expect("prefill part 1");
-    let got_split = gpu
-        .prefill(&prompt[cut..], &mut split, cut)
-        .expect("prefill part 2");
-    assert_logits_agree(&got_split, &want, &format!("{what} split at {cut}"), b);
-    assert_states_agree(
-        &mut gpu,
-        &split,
-        &per_token,
-        &format!("{what} split at {cut}"),
-        b,
-    );
+    if n >= 2 {
+        let cut = (n / 3).max(1);
+        let mut split = gpu.new_state().expect("state");
+        let _ = gpu
+            .prefill(&prompt[..cut], &mut split, 0)
+            .expect("prefill part 1");
+        let got_split = gpu
+            .prefill(&prompt[cut..], &mut split, cut)
+            .expect("prefill part 2");
+        assert_logits_agree(&got_split, &want, &format!("{what} split at {cut}"), b);
+        assert_states_agree(
+            &mut gpu,
+            &split,
+            &per_token,
+            &format!("{what} split at {cut}"),
+            b,
+        );
+    } else {
+        // A 1-token prompt cannot be split into two non-empty prefill halves;
+        // verify whole-prefill kv_len == 1 and that an empty split half is refused.
+        assert_eq!(n, 1, "{what}: non-split branch is only valid for n=1");
+        assert_eq!(batched.kv_len, 1, "{what}: n=1 must write exactly 1 KV row");
+        let mut empty_split = gpu.new_state().expect("state");
+        assert!(
+            gpu.prefill(&[], &mut empty_split, 0).is_err(),
+            "{what}: empty split half must be refused for n=1"
+        );
+        println!(
+            "[3596] {what}: n=1 whole-prefill logits/state verified (2-call split N/A; empty-prefix refusal checked)"
+        );
+    }
 
     // One decode step continued from each state.
     let next = argmax(&want) as u32;
@@ -279,6 +294,29 @@ fn batched_equals_per_token_rows(
         .expect("decode from per-token");
     assert_logits_agree(&step_b, &step_p, &format!("{what} decode step"), b);
     super::ATTENTION_OVERRIDE.with(|c| c.set(None));
+}
+
+fn model_0_8b_path() -> String {
+    std::env::var("HOME")
+        .map(|h| format!("{h}/models/Qwen3.5-0.8B-Q4_K_M.gguf"))
+        .unwrap_or_else(|_| MODEL_0_8B.to_string())
+}
+
+#[test]
+#[ignore = "requires CUDA GPU + Qwen3.5-0.8B-Q4_K_M.gguf"]
+#[serial_test::serial]
+fn f_ccg_103_qwen35_prefill_production_shapes_s_1_17_64() {
+    let model = model_0_8b_path();
+    assert!(
+        std::path::Path::new(&model).exists(),
+        "F-CCG-103 requires {model}; refusing vacuous pass"
+    );
+    crate::cuda::CudaExecutor::new(0)
+        .expect("F-CCG-103 requires CUDA device 0; refusing vacuous pass");
+    for s in [1usize, 17, 64] {
+        batched_equals_per_token(&model, s, super::PrefillAttention::CublasF32);
+        batched_equals_per_token(&model, s, super::PrefillAttention::FlashF16In);
+    }
 }
 
 #[test]
