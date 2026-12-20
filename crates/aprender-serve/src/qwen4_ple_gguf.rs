@@ -591,9 +591,18 @@ mod tests {
         assert!(err_inf.contains("ple_out"), "{err_inf}");
         assert!(st.row_cache.is_empty());
 
-        // Step [5, 5] caches both (eos, 5) and (5, 5) rows.
+        // Step [5, 5] caches both (eos, 5) and (5, 5) rows and populates conv/ngram state.
         st.step(&r, &w, &vec![0.1f32; 2 * ch], &[5, 5]).unwrap();
         assert!(!st.row_cache.is_empty());
+
+        // Failing step AFTER gather on non-empty state (new token [7] + huge norms[2]*conv_w -> Inf)
+        // must leave row_cache, conv, and ngram completely unchanged.
+        let before_inf = format!("{st:?}");
+        let err_inf2 = st
+            .step(&r, &w_inf, &hid1, &[7])
+            .expect_err("post-gather Inf ple_out on warm state must fail");
+        assert!(err_inf2.contains("ple_out"), "{err_inf2}");
+        assert_eq!(format!("{st:?}"), before_inf);
 
         // Truncate shard 1 in-place: next step [5] hashes (5, 5) again and MUST hit row_cache!
         std::fs::write(&p1, b"").unwrap();
