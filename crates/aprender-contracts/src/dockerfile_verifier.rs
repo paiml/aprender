@@ -99,12 +99,12 @@ fn check_from(rest: &str, stages: &mut HashSet<String>, out: &mut Vec<String>) {
 
 #[rustfmt::skip]
 fn has_forbidden_whitespace_or_control(content: &str) -> bool {
-    content.chars().any(|c| !matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace()))
+    content.chars().any(|c| (!matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace())) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
 
 #[rustfmt::skip]
 fn is_known_instruction(instr: &str) -> bool {
-    matches!(instr, "RUN" | "COPY" | "ADD" | "ENV" | "ARG" | "WORKDIR" | "EXPOSE" | "VOLUME" | "LABEL" | "CMD" | "ENTRYPOINT" | "HEALTHCHECK" | "SHELL" | "STOPSIGNAL")
+    matches!(instr, "RUN" | "COPY" | "ADD" | "ENV" | "ARG" | "WORKDIR" | "EXPOSE" | "VOLUME" | "LABEL" | "CMD" | "ENTRYPOINT" | "HEALTHCHECK" | "SHELL" | "STOPSIGNAL" | "MAINTAINER")
 }
 
 /// Statically verify `Dockerfile` base-image `@sha256` pinning and final non-root `USER`.
