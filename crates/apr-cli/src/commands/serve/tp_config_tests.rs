@@ -270,6 +270,15 @@ fn subproc_enforce_tp_for_serve_bad_fixture() {
         return;
     }
 
+    // tensor_parallel: None must short-circuit to SingleDevice BEFORE touching the broken registry
+    // (kills deleting the is_none() early return or flipping is_none -> is_some).
+    let default_cfg = crate::commands::serve::ServerConfig::default();
+    assert_eq!(
+        enforce_tp_for_serve(&default_cfg)
+            .expect("tensor_parallel: None must short-circuit even with bad APR_REGISTRY_FIXTURE"),
+        TpPlan::SingleDevice
+    );
+
     let expected_reg_err = crate::registry::current()
         .expect_err("nonexistent APR_REGISTRY_FIXTURE must error")
         .to_string();
