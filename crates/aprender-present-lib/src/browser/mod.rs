@@ -33,6 +33,8 @@ pub mod audio_level;
 #[cfg(feature = "full")]
 pub mod frame_loop;
 #[cfg(feature = "full")]
+pub mod image_data;
+#[cfg(feature = "full")]
 pub mod mount;
 #[cfg(feature = "full")]
 pub mod notebook;

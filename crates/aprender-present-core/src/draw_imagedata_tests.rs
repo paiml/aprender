@@ -33,12 +33,13 @@ fn image_data_rejects_invalid_bounds_dimensions_overflow_and_length() {
         DrawCommand::image_data(valid_b, u32::MAX, u32::MAX, vec![]),
         Err("image buffer size overflow")
     );
+    let one_b = Rect::new(0.0, 0.0, 1.0, 1.0);
     assert_eq!(
-        DrawCommand::image_data(valid_b, 1, 1, vec![0u8; 3]),
+        DrawCommand::image_data(one_b, 1, 1, vec![0u8; 3]),
         Err("rgba length mismatch")
     );
     assert_eq!(
-        DrawCommand::image_data(valid_b, 1, 1, vec![0u8; 5]),
+        DrawCommand::image_data(one_b, 1, 1, vec![0u8; 5]),
         Err("rgba length mismatch")
     );
     assert_eq!(
@@ -47,6 +48,25 @@ fn image_data_rejects_invalid_bounds_dimensions_overflow_and_length() {
     );
     assert_eq!(
         DrawCommand::image_data(Rect::new(0.0, 0.0, 1.0, 10.0), 1, 1, ok_rgba),
+        Err("image bounds must match pixel dimensions")
+    );
+    // Above 2^24, u32 -> f32 rounds 16_777_217 to 16_777_216.0; f64 comparison catches it.
+    assert_eq!(
+        DrawCommand::validate_image_data(
+            Rect::new(0.0, 0.0, 16_777_216.0, 1.0),
+            16_777_217,
+            1,
+            &[],
+        ),
+        Err("image bounds must match pixel dimensions")
+    );
+    assert_eq!(
+        DrawCommand::validate_image_data(
+            Rect::new(0.0, 0.0, 1.0, 16_777_216.0),
+            1,
+            16_777_217,
+            &[],
+        ),
         Err("image bounds must match pixel dimensions")
     );
     // Direct enum construction bypasses image_data(); validate_image_data catches it.

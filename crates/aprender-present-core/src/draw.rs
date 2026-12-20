@@ -378,11 +378,13 @@ impl DrawCommand {
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or("image buffer size overflow")?;
+        if f64::from(bounds.width) != f64::from(width)
+            || f64::from(bounds.height) != f64::from(height)
+        {
+            return Err("image bounds must match pixel dimensions");
+        }
         if rgba.len() != expected {
             return Err("rgba length mismatch");
-        }
-        if bounds.width != width as f32 || bounds.height != height as f32 {
-            return Err("image bounds must match pixel dimensions");
         }
         Ok((f64::from(bounds.x), f64::from(bounds.y)))
     }

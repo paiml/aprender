@@ -176,25 +176,39 @@ impl Canvas2DRenderer {
                 width,
                 height,
                 rgba,
-            } => match DrawCommand::validate_image_data(*bounds, *width, *height, rgba) {
-                Ok((x, y)) => {
-                    match web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-                        wasm_bindgen::Clamped(rgba),
-                        *width,
-                        *height,
-                    ) {
-                        Ok(img) => {
-                            if let Err(e) = self.ctx.put_image_data(&img, x, y) {
-                                web_sys::console::error_1(&e);
-                            }
-                        }
-                        Err(e) => web_sys::console::error_1(&e),
+            } => {
+                struct CtxSink<'a>(&'a CanvasRenderingContext2d);
+                impl super::image_data::ImageDataSink for CtxSink<'_> {
+                    fn blit_rgba(
+                        &mut self,
+                        x: f64,
+                        y: f64,
+                        w: u32,
+                        h: u32,
+                        rgba: &[u8],
+                    ) -> Result<(), String> {
+                        let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                            wasm_bindgen::Clamped(rgba),
+                            w,
+                            h,
+                        )
+                        .map_err(|e| format!("{e:?}"))?;
+                        self.0
+                            .put_image_data(&img, x, y)
+                            .map_err(|e| format!("{e:?}"))
+                    }
+                    fn report_error(&mut self, msg: &str) {
+                        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(msg));
                     }
                 }
-                Err(why) => web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
-                    "JIDOKA: invalid ImageData: {why}"
-                ))),
-            },
+                let _ = super::image_data::render_image_data(
+                    &mut CtxSink(&self.ctx),
+                    *bounds,
+                    *width,
+                    *height,
+                    rgba,
+                );
+            }
         }
     }
 
