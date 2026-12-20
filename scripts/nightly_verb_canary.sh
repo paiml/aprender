@@ -16,17 +16,16 @@ on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] ||
 trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 while [ $# -gt 0 ]; do
   case "$1" in
-    --host|--model|--probe-35b|--out|--min-verbs)
+    --host|--model|--probe-35b|--out|--min-verbs|--apr-bin)
       [ $# -ge 2 ] || { ARG_ERR="${ARG_ERR:-missing value for $1}"; break; }
-      case "$1" in --host) HOST="$2" ;; --model) MODEL="$2" ;; --probe-35b) PROBE_35B="$2" ;; --out) OUT_DIR="$2" ;; --min-verbs) MIN_VERBS="$2" ;; esac; shift 2 ;;
+      case "$1" in --host) HOST="$2" ;; --model) MODEL="$2" ;; --probe-35b) PROBE_35B="$2" ;; --out) OUT_DIR="$2" ;; --min-verbs) MIN_VERBS="$2" ;; --apr-bin) APR_BIN="$2" ;; esac; shift 2 ;;
     *) ARG_ERR="${ARG_ERR:-unknown arg: $1}"; shift ;;
   esac
 done
 case "$HOST" in jetson|gpu-ada|lambda-labs|gx10) case "$OUT_DIR" in ""|*..*) ;; *) CAN_CLEAR=1 ;; esac ;; esac
 [ -z "$ARG_ERR" ] || { echo "ERROR: $ARG_ERR" >&2; exit 2; }
 case "$HOST" in jetson) MEM_CAP="6G" ;; gpu-ada|lambda-labs) MEM_CAP="20G" ;; gx10) MEM_CAP="96G" ;; *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;; esac
-case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
-[ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
+case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac; [ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
 if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
@@ -36,8 +35,7 @@ if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
   echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
 fi
-rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true
-if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
+rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
 install -d "$OUT_DIR" "$SCRATCH_ROOT"; SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
