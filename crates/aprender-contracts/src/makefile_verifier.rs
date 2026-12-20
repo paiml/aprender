@@ -14,18 +14,15 @@ pub struct MakefileReport {
 }
 
 const STRICT_SHELLFLAGS: &str = ".SHELLFLAGS := -eu -o pipefail";
-
 #[rustfmt::skip]
 fn has_forbidden_chars(s: &str) -> bool {
     let lone_cr = s.as_bytes().windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || s.ends_with('\r');
     lone_cr || s.chars().any(|c| (!matches!(c, '\n' | '\r' | '\t' | ' ') && (c.is_control() || c.is_whitespace())) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
-
 #[rustfmt::skip]
 fn is_target_ident(s: &str) -> bool {
     !s.is_empty() && !s.starts_with(['.', '-']) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
-
 #[rustfmt::skip]
 fn is_safe_arg(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/')) && !s.starts_with("-C") && !s.starts_with("-B") && s != "--config" && s != "--rustc"
