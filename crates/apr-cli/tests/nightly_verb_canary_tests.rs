@@ -23,6 +23,12 @@ case "${1:-}" in
     elif [ "${FAKE_NO_RUN_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_NO_GPU_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
     elif [ "${FAKE_MISSING_BENCH_11:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tensors"],"key":"tensors","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["tree"],"key":"tree","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["hex"],"key":"hex","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
+    elif [ -n "${FAKE_OMIT_VERB:-}" ]; then
+      printf '{"schema":"apr-cli-surface/v1.1","commands":['; sep=""
+      for k in run inspect validate lint bench eval qa profile check tensors tree hex; do
+        [ "$k" = "$FAKE_OMIT_VERB" ] && continue
+        printf '%s{"path":["%s"],"key":"%s","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}' "$sep" "$k" "$k"; sep=","
+      done; printf ']}\n'
     elif [ "${FAKE_ONE_GPU_VERB:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["inspect"],"key":"inspect","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["validate"],"key":"validate","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["lint"],"key":"lint","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["bench"],"key":"bench","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["eval"],"key":"eval","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["qa"],"key":"qa","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["profile"],"key":"profile","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]},{"path":["check"],"key":"check","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"}]}]}\n'
     elif [ "${FAKE_MISSING_BOOL_KEY:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
     elif [ "${FAKE_DUP_VERBS:-0}" = "1" ]; then printf '{"schema":"apr-cli-surface/v1.1","commands":[{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]},{"path":["run"],"key":"run","hidden":false,"foreign":false,"leaf":true,"args":[{"role":"model"},{"long":"gpu"}]}]}\n'
@@ -199,6 +205,9 @@ assert_fail_rc 1 "missing-required-run" "MISSING_REQUIRED_VERB: run" env FAKE_NO
 assert_fail_rc 1 "no-gpu-verbs" "NO_GPU_VERBS" env FAKE_NO_GPU_VERBS=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "missing-bool-key" "VACUOUS_SURFACE" env FAKE_MISSING_BOOL_KEY=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "missing-bench-11v" "MISSING_REQUIRED_VERB: bench" env FAKE_MISSING_BENCH_11=1 bash "$CANARY" --host jetson --min-verbs 10 --model "$M" --probe-35b "$PROBE" --out "$OUT"
+for omit_v in run inspect validate lint bench eval qa profile check; do
+  assert_fail_rc 1 "missing-core-$omit_v" "MISSING_REQUIRED_VERB: $omit_v" env FAKE_OMIT_VERB="$omit_v" bash "$CANARY" --host jetson --min-verbs 10 --model "$M" --probe-35b "$PROBE" --out "$OUT"
+done
 assert_fail_rc 1 "dup-verbs-min2" "VACUOUS_SURFACE: verbs=1 < min=2" env FAKE_DUP_VERBS=1 bash "$CANARY" --host jetson --min-verbs 2 --model "$M" --probe-35b "$PROBE" --out "$OUT"
 printf 'oom_kill 1\n' > "$W/me"
 assert_fail_rc 1 "oom-cgroup" "OOM_KILLED" env CANARY_CGROUP_EVENTS="$W/me" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
@@ -239,9 +248,9 @@ assert_fail_rc 1 "unreach-host" "UNREACHABLE_HOST" env CANARY_HOST_CHECK_CMD=fal
 assert_fail_rc 1 "disk-delta-51mb" "DISK_DELTA_EXCEEDED" env CANARY_DISK_FREE_KB_CMD="if [ -f '$W/d51' ]; then echo 996352; else : > '$W/d51'; echo 1048576; fi" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-2v" "VACUOUS_UNMEASURED: not_measured=2 > 0" bash "$CANARY" --host jetson --model "$M" --out "$OUT"
 assert_fail_rc 1 "vacuous-unmeasured-1v" "VACUOUS_UNMEASURED: not_measured=1 > 0" env FAKE_ONE_GPU_VERB=1 bash "$CANARY" --host jetson --model "$M" --out "$OUT"
-echo "TRAPS PASS (${TRAPS}/64)"
+echo "TRAPS PASS (${TRAPS}/73)"
 "#,
-        "TRAPS PASS (64/64)",
+        "TRAPS PASS (73/73)",
     );
 }
 
