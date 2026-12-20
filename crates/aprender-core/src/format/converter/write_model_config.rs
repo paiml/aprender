@@ -90,10 +90,14 @@ pub(super) fn insert_model_config_metadata(
     cfg: &GgufModelConfig,
     custom: &mut std::collections::HashMap<String, serde_json::Value>,
 ) {
-    if let Some(arch) = &cfg.architecture {
+    if let Some(arch) = cfg
+        .architecture
+        .as_deref()
+        .and_then(crate::format::gguf::GgufReader::valid_architecture)
+    {
         custom.insert(
             "model.architecture".to_string(),
-            serde_json::Value::String(arch.clone()),
+            serde_json::Value::String(arch.to_string()),
         );
     }
     insert_usize_meta(custom, "model.hidden_size", cfg.hidden_size);
@@ -265,7 +269,7 @@ pub(crate) fn write_apr_file_raw(
         })?;
     let metadata = AprV2Metadata {
         model_type: arch.to_string(),
-        name: model_config.and_then(|c| c.architecture.clone()),
+        name: Some(arch.to_string()),
         description: Some("GGUF Q4_K model imported with native quantization".to_string()),
         author: None,
         license: None,
@@ -283,15 +287,13 @@ pub(crate) fn write_apr_file_raw(
         chat_template: tokenizer.and_then(|t| t.chat_template.clone()),
         chat_format: None,
         special_tokens: None,
-        architecture: model_config.and_then(|c| c.architecture.clone()),
+        architecture: Some(arch.to_string()),
         // PMAT-690 P0-K: GGUF→APR (raw Q4K) path. GGUF source has no
         // `architectures[0]`, but downstream tools expect a class name to
         // round-trip — synthesize from the family slug via the standard
         // HF naming convention (qwen2 → Qwen2ForCausalLM, llama → LlamaForCausalLM).
-        hf_architecture: model_config
-            .and_then(|c| c.architecture.clone())
-            .map(|family| synthesize_hf_architecture_from_family(&family)),
-        hf_model_type: model_config.and_then(|c| c.architecture.clone()),
+        hf_architecture: Some(synthesize_hf_architecture_from_family(arch)),
+        hf_model_type: Some(arch.to_string()),
         hidden_size: model_config.and_then(|c| c.hidden_size),
         num_layers: model_config.and_then(|c| c.num_layers),
         num_heads: model_config.and_then(|c| c.num_heads),

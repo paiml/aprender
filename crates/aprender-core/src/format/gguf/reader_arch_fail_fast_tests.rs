@@ -114,7 +114,10 @@ fn f_ccg_101b_invalid_padded_control_invisible_and_wrong_type_return_none() {
         "ll ama",
         "\x07llama",
         "\0llama",
+        "llama\x7F",
+        "\u{0085}llama",
         "\u{00A0}llama",
+        "\u{2028}llama",
         "\u{FEFF}",
         "\u{FEFF}llama",
         "\u{200B}",
@@ -142,4 +145,11 @@ fn f_ccg_101b_invalid_padded_control_invisible_and_wrong_type_return_none() {
     assert_eq!(reader.hidden_size(), None);
     assert_eq!(reader.num_layers(), None);
     assert_eq!(reader.vocab_size(), None);
+
+    // Positive ASCII-graphic boundary pins: 0x21 ('!') and 0x7E ('~') must be accepted.
+    for edge in ["!qwen4", "qwen4~"] {
+        let reader = GgufReader::from_bytes(build_gguf_with_llama_keys(Some(edge), None))
+            .expect("parse GGUF with graphic boundary arch");
+        assert_eq!(reader.architecture().as_deref(), Some(edge), "{edge:?}");
+    }
 }

@@ -18,7 +18,10 @@ const BAD_ARCHS: &[&str] = &[
     "qw en4",
     "\x07qwen4",
     "\0qwen4",
+    "qwen4\x7F",
+    "\u{0085}qwen4",
     "\u{00A0}qwen4",
+    "\u{2028}qwen4",
     "\u{FEFF}",
     "\u{FEFF}qwen4",
     "\u{200B}",
@@ -191,5 +194,27 @@ fn f_ccg_101b_streaming_quantize_rejects_missing_or_invalid_architecture() {
             other => panic!("expected FormatError for {arch:?}, got {other:?}"),
         }
         assert!(!output.exists(), "must not create APR file for {arch:?}");
+    }
+}
+
+#[test]
+fn f_ccg_101b_insert_model_config_metadata_omits_invalid_architecture() {
+    for &bad in BAD_ARCHS {
+        let cfg = sized_config(Some(bad));
+        let mut custom = std::collections::HashMap::new();
+        super::super::write::insert_model_config_metadata(&cfg, &mut custom);
+        assert!(
+            !custom.contains_key("model.architecture"),
+            "insert_model_config_metadata must omit invalid arch {bad:?}"
+        );
+    }
+    for good in ["qwen4", "!qwen4", "qwen4~"] {
+        let cfg = sized_config(Some(good));
+        let mut custom = std::collections::HashMap::new();
+        super::super::write::insert_model_config_metadata(&cfg, &mut custom);
+        assert_eq!(
+            custom.get("model.architecture").and_then(|v| v.as_str()),
+            Some(good)
+        );
     }
 }
