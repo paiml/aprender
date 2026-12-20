@@ -359,3 +359,124 @@ fn repo_baseline_arms_the_eight_ruled_gates_and_every_later_row_that_armed_one()
          PVL-001 EV-8a: proved-is-derived)"
     );
 }
+
+#[test]
+fn warm_cache_consumers_keep_ont6_pass_while_certificate_declines_unclean_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("k-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"k\"\n  kind: schema\n  references:\n    - \"Ref 2026\"\nequations:\n  f:\n    formula: \"y = x\"\nproof_obligations:\n  - type: invariant\n    property: \"y == x\"\nfalsification_tests:\n  - id: F1\n    rule: \"r\"\n    prediction: \"p\"\n    if_fails: \"fail\"\n",
+    )
+    .unwrap();
+    let cold = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "json"])
+        .output()
+        .expect("cold pv lint");
+    assert!(cold.status.success(), "cold run should pass: {:?}", cold);
+    let cold_v: serde_json::Value =
+        serde_json::from_slice(&cold.stdout).expect("valid cold lint JSON");
+    assert_eq!(
+        cold_v["verdict_certificate"]["clean"], true,
+        "cold CLI run must preserve clean=true across LintReport::arm()"
+    );
+    assert_eq!(cold_v["verdict_certificate"]["verdict"], "Pass");
+    assert_eq!(
+        cold_v["verdict_certificate"]["entity_id"],
+        cdir.to_str().unwrap()
+    );
+    assert_eq!(
+        cold_v["verdict_certificate"]["artifact_sha256"],
+        "contracts:1"
+    );
+    assert_eq!(
+        cold_v["verdict_certificate"]["bundle"]["spec"],
+        serde_json::json!(["k-v1"])
+    );
+    let warm_html = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "html"])
+        .output()
+        .expect("warm pv lint html");
+    assert!(warm_html.status.success(), "ONT-6 armed meet stays exit 0");
+    let html = String::from_utf8_lossy(&warm_html.stdout);
+    assert!(
+        html.contains("<span class='pass'>PASS</span>"),
+        "HTML banner follows ONT-6 report.passed: {html}"
+    );
+    let warm_json = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--format", "json"])
+        .output()
+        .expect("warm pv lint json");
+    assert!(warm_json.status.success(), "warm JSON stays exit 0");
+    let v: serde_json::Value = serde_json::from_slice(&warm_json.stdout).expect("valid lint JSON");
+    assert_eq!(v["passed"], true);
+    assert_eq!(v["verdict_certificate"]["clean"], false);
+    assert_eq!(v["verdict_certificate"]["verdict"], "Unknown(UncleanCache)");
+    assert_eq!(v["verdict_certificate"]["strength"], "declined");
+    // Trend consumer: `pv lint --trend` records `passed: report.passed` (true on ONT-6 Pass)
+    let warm_trend = Command::new(pv_bin())
+        .args(["lint", cdir.to_str().unwrap(), "--trend"])
+        .output()
+        .expect("warm pv lint trend");
+    assert!(warm_trend.status.success(), "warm trend stays exit 0");
+    let trend_dir = cdir.join(".pv/trend");
+    let snap_file = std::fs::read_dir(&trend_dir)
+        .expect("trend dir created")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .expect("trend snapshot json written");
+    let snap: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snap_file).unwrap()).unwrap();
+    assert_eq!(
+        snap["passed"], true,
+        "trend snapshot must record passed: true"
+    );
+    // Failing lint run must record `passed: false` in trend snapshot (kills constant `passed: true` mutant)
+    let fdir = dir.path().join("failing_contracts");
+    std::fs::create_dir_all(&fdir).unwrap();
+    std::fs::write(
+        fdir.join("bad-v1.yaml"),
+        "metadata:\n  version: \"1.0.0\"\n  description: \"bad\"\n  kind: schema\n",
+    )
+    .unwrap();
+    let fail_trend = Command::new(pv_bin())
+        .args(["lint", fdir.to_str().unwrap(), "--trend"])
+        .output()
+        .expect("failing pv lint trend");
+    assert!(
+        !fail_trend.status.success(),
+        "failing corpus must not exit 0"
+    );
+    let fail_snap_file = std::fs::read_dir(fdir.join(".pv/trend"))
+        .expect("failing trend dir created")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .expect("failing trend snapshot json written");
+    let fail_snap: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&fail_snap_file).unwrap()).unwrap();
+    assert_eq!(
+        fail_snap["passed"], false,
+        "failing lint run must record passed: false in trend snapshot: {fail_snap}"
+    );
+    // Also verify failing CLI JSON rebuilds verdict_certificate to Fail/declined across arm()
+    let fail_json = Command::new(pv_bin())
+        .args(["lint", fdir.to_str().unwrap(), "--format", "json"])
+        .output()
+        .expect("failing pv lint json");
+    let fv: serde_json::Value =
+        serde_json::from_slice(&fail_json.stdout).expect("valid failing lint JSON");
+    assert_eq!(fv["verdict_certificate"]["verdict"], "Fail");
+    assert_eq!(fv["verdict_certificate"]["strength"], "failed");
+    assert_eq!(
+        fv["verdict_certificate"]["entity_id"],
+        fdir.to_str().unwrap()
+    );
+    assert_eq!(fv["verdict_certificate"]["artifact_sha256"], "contracts:1");
+    assert_eq!(
+        fv["verdict_certificate"]["bundle"]["spec"],
+        serde_json::json!(["bad-v1"])
+    );
+}

@@ -561,6 +561,9 @@ pub struct LintReport {
     /// ONT-4c1: the `armed_shapes` monotone check, as the CLI measured it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub armed_shapes_monotone: Option<String>,
+    /// PV-ENT-04: digest-pinned verdict certificate for this lint run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict_certificate: Option<crate::ontology::certificate::VerdictCertificate>,
 }
 
 /// One armed gate's contribution to [`LintReport::verdict`].
@@ -572,19 +575,13 @@ pub struct ArmedGateVerdict {
 
 impl LintReport {
     /// Recompute the meet over `armed`. Gates that ran but are not armed are listed in `not_armed`.
+    #[rustfmt::skip]
     pub fn arm(&mut self, armed: &ArmedGates) {
-        let results: Vec<(String, Verdict)> = self
-            .gates
-            .iter()
-            .map(|g| (g.name.clone(), g.verdict))
-            .collect();
+        let results: Vec<(String, Verdict)> = self.gates.iter().map(|g| (g.name.clone(), g.verdict)).collect();
         let meet = meet_armed(&results, armed);
         self.verdict = meet.verdict;
-        self.armed_gates = meet
-            .armed
-            .into_iter()
-            .map(|(name, verdict)| ArmedGateVerdict { name, verdict })
-            .collect();
+        if let Some(c) = self.verdict_certificate.as_ref() { self.verdict_certificate = Some(crate::ontology::certificate::VerdictCertificate::build(c.entity_id.clone(), c.artifact_sha256.clone(), self.verdict, c.clean, c.axioms.clone(), &[], c.bundle.clone(), true)); }
+        self.armed_gates = meet.armed.into_iter().map(|(name, verdict)| ArmedGateVerdict { name, verdict }).collect();
         self.not_armed = meet.not_armed;
     }
 }
@@ -1052,10 +1049,19 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         not_armed: Vec::new(),
         armed_monotone: None,
         armed_shapes_monotone: None,
+        verdict_certificate: None,
     };
     // The default set. `pv lint` re-arms from the corpus's `lint-baseline.json` (ONT-001 §3.9): a gate a flag
     // ran but the declaration does not arm is printed and excluded, like every other unarmed gate.
     report.arm(&ArmedGates::default_set());
+    let bundle = crate::ontology::certificate::ProofUnitBundle {
+        spec: contracts.iter().map(|(s, _)| s.clone()).collect(),
+        ..Default::default()
+    };
+    let clean = config.no_cache || report.cache_stats.hits == 0;
+    #[rustfmt::skip]
+    let cert = crate::ontology::certificate::VerdictCertificate::build(config.contract_dir.display().to_string(), format!("contracts:{}", contracts.len()), report.verdict, clean, Vec::new(), &[], bundle, true);
+    report.verdict_certificate = Some(cert);
     report
 }
 
