@@ -92,14 +92,18 @@ pub(super) mod imp {
         }
         Ok(())
     }
+    pub(super) fn run(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
+        let nsb = super::validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
+        matvec4(w, x, out, (nsb, d.1))
+    }
 }
 /// Fused 4-row `Q4_K × f32` decode GEMV into `out` (`d = (in_d, out_d)`).
 pub fn q4k_f32_matvec4_into(w: &[u8], x: &[f32], d: (usize, usize), out: &mut [f32]) -> Result<()> {
-    let nsb = validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    return imp::matvec4(w, x, out, (nsb, d.1));
+    return imp::run(w, x, d, out);
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
+        let nsb = validate_q4k_f32_matvec4([w.len(), x.len(), out.len()], d.0, d.1)?;
         let rb = nsb * Q4K_SB_BYTES;
         for (r, slot) in out.iter_mut().enumerate() {
             *slot = super::fused_k::fused_q4k_dot(&w[r * rb..(r + 1) * rb], x)?;

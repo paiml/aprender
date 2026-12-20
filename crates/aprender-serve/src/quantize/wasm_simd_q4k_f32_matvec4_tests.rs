@@ -153,7 +153,8 @@ fn build_q4k_fixture(out_d: usize, nsb: usize) -> Vec<u8> {
             w[o + 2] = fm[0];
             w[o + 3] = fm[1];
             for s in 0..12 {
-                w[o + 4 + s] = (((r * 5 + sb * 11 + s * 7) % 63) + 1) as u8;
+                // Full 8-bit values so high bits (>> 6) for sub-blocks 4..7 are non-zero.
+                w[o + 4 + s] = (((r * 29 + sb * 43 + s * 37) % 251) + 1) as u8;
             }
             for i in 0..128 {
                 w[o + 16 + i] = ((r * 13 + sb * 7 + i * 5) & 0xFF) as u8;
@@ -173,7 +174,7 @@ fn assert_q4k_f32_matvec4_matches(in_d: usize, out_d: usize) {
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     wasm_shim::reset_loads();
     let mut out_simd = vec![1234.5f32; out_d];
-    imp::matvec4(&w, &act, &mut out_simd, (nsb, out_d)).expect("simd ok");
+    imp::run(&w, &act, (in_d, out_d), &mut out_simd).expect("simd ok");
     // Exact v128_load count per 4-row block per super-block: 4*(16 act + 8 ql) = 96.
     // Kills `od & !3 -> 0`, `od & !7`, and `od & !1`.
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
@@ -199,9 +200,9 @@ fn assert_q4k_f32_matvec4_matches(in_d: usize, out_d: usize) {
 
 #[test]
 fn imp_simd_q4k_f32_matvec4_executes_natively_and_matches_dequantize_q4_k() {
-    // out_d=8 (2 full 4-row blocks, kills hoisted acc reset), out_d=10 (2 blocks + 2 tail, kills
-    // od & !1 / !7 / 0), out_d=7 (1 block + 3 tail), out_d=6 (1 block + 2 tail), out_d=5 (1 + 1).
-    for out_d in [8, 10, 7, 6, 5] {
+    // out_d in {1,2,3} (tail-only, 0 SIMD blocks), out_d=8 (2 full 4-row blocks, kills hoisted acc
+    // reset), out_d=10 (2 blocks + 2 tail, kills od & !1 / !7 / 0), out_d=7,6,5 (1 block + tail).
+    for out_d in [1, 2, 3, 5, 6, 7, 8, 10] {
         assert_q4k_f32_matvec4_matches(512, out_d);
     }
     let (in_d, out_d) = (512, 5);
@@ -209,10 +210,78 @@ fn imp_simd_q4k_f32_matvec4_executes_natively_and_matches_dequantize_q4_k() {
     let act = vec![0.25f32; in_d];
     let mut out_pub = vec![0.0f32; out_d];
     assert!(q4k_f32_matvec4_into(&w, &act, (in_d, out_d + 1), &mut out_pub).is_err());
+    assert!(imp::run(&w, &act, (in_d, out_d + 1), &mut out_pub).is_err());
     let mut short_out = vec![0.0f32; out_d - 1];
     assert!(q4k_f32_matvec4_into(&w, &act, (in_d, out_d), &mut short_out).is_err());
     let mut long_out = vec![0.0f32; out_d + 1];
     assert!(q4k_f32_matvec4_into(&w, &act, (in_d, out_d), &mut long_out).is_err());
+}
+
+/// Hand-computed literal Q4_K oracle (independent of `extract_scale_min`) with high-bit scales
+/// (bits 6..7 set for sub-blocks 4..7) across tail-only (`out_d = 1, 2, 3`) and 4-row (`out_d = 5`).
+#[test]
+fn literal_q4k_expected_values_with_high_bit_scales_for_small_and_tiled_out_d() {
+    // 1 super-block (256 elems, 144 bytes) per row:
+    // d = 1.0 (0x3C00), dmin = 0.5 (0x3800)
+    // scales[0..4] = [0xC1, 0xC2, 0xC3, 0xC4] -> blocks 0..3: sc = 1,2,3,4; high2 of sc[4..7] = 3 (48)
+    // scales[4..8] = [0x41, 0x42, 0x43, 0x44] -> blocks 0..3: m  = 1,2,3,4; high2 of m[4..7]  = 1 (16)
+    // scales[8..12] = [0x21, 0x22, 0x23, 0x24] -> blocks 4..7:
+    //   sc = (1,2,3,4) | (3 << 4) = 49, 50, 51, 52
+    //   m  = (2,2,2,2) | (1 << 4) = 18, 18, 18, 18
+    // qs[0..128] = 0x31 -> low nibble (even blocks 0,2,4,6) = 1, high nibble (odd blocks 1,3,5,7) = 3.
+    // act = all 1.0 -> each 32-elem sub-block contributes 32 * (d * sc * q - dmin * m):
+    //   b0: 32*(1*1*1 - 0.5*1) =  16.0    b4: 32*(1*49*1 - 0.5*18) = 1280.0
+    //   b1: 32*(1*2*3 - 0.5*2) = 160.0    b5: 32*(1*50*3 - 0.5*18) = 4512.0
+    //   b2: 32*(1*3*1 - 0.5*3) =  48.0    b6: 32*(1*51*1 - 0.5*18) = 1344.0
+    //   b3: 32*(1*4*3 - 0.5*4) = 320.0    b7: 32*(1*52*3 - 0.5*18) = 4704.0
+    // Row scale multiplier for row r: d = (r+1) via f16 [1.0, 2.0, 3.0, 4.0, 0.5], dmin = 0.5.
+    // Base sum_q = 32*(1+6+3+12+49+150+51+156) = 32*428 = 13696.0
+    // Base sum_m = 32*(1+2+3+4+18+18+18+18)   = 32*82  = 2624.0; dmin * sum_m = 1312.0
+    // Expected row r: d_r * 13696.0 - 1312.0:
+    //   r=0 (d=1.0): 12384.0
+    //   r=1 (d=2.0): 26080.0
+    //   r=2 (d=3.0): 39776.0
+    //   r=3 (d=4.0): 53472.0
+    //   r=4 (d=0.5):  5536.0
+    let d_f16: [[u8; 2]; 5] = [
+        [0x00, 0x3C], // 1.0
+        [0x00, 0x40], // 2.0
+        [0x00, 0x42], // 3.0
+        [0x00, 0x44], // 4.0
+        [0x00, 0x38], // 0.5
+    ];
+    let expected_all: [f32; 5] = [12384.0, 26080.0, 39776.0, 53472.0, 5536.0];
+    let act = vec![1.0f32; QK_K];
+    for out_d in [1usize, 2, 3, 5] {
+        let mut w = vec![0u8; out_d * Q4K_SB_BYTES];
+        for r in 0..out_d {
+            let o = r * Q4K_SB_BYTES;
+            w[o..o + 2].copy_from_slice(&d_f16[r]);
+            w[o + 2..o + 4].copy_from_slice(&[0x00, 0x38]); // dmin = 0.5
+            w[o + 4..o + 16].copy_from_slice(&[
+                0xC1, 0xC2, 0xC3, 0xC4, 0x41, 0x42, 0x43, 0x44, 0x21, 0x22, 0x23, 0x24,
+            ]);
+            w[o + 16..o + 144].fill(0x31);
+        }
+        let mut out_simd = vec![-1.0f32; out_d];
+        imp::run(&w, &act, (QK_K, out_d), &mut out_simd).expect("imp::run ok");
+        let mut out_pub = vec![-1.0f32; out_d];
+        q4k_f32_matvec4_into(&w, &act, (QK_K, out_d), &mut out_pub).expect("pub ok");
+        for r in 0..out_d {
+            assert!(
+                (out_simd[r] - expected_all[r]).abs() < 1e-4,
+                "literal SIMD out_d={out_d} row {r}: got {}, expected {}",
+                out_simd[r],
+                expected_all[r]
+            );
+            assert!(
+                (out_pub[r] - expected_all[r]).abs() < 1e-4,
+                "literal pub out_d={out_d} row {r}: got {}, expected {}",
+                out_pub[r],
+                expected_all[r]
+            );
+        }
+    }
 }
 
 #[test]
