@@ -1,10 +1,10 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
-    gdn_f32_flags, lm_head_bf16_kernel_args, plan_gdn_step, plan_lm_head_init, plan_lm_head_step,
-    plan_moe_step, plan_qsa_init, plan_qsa_step, select_layer, select_qsa_layer,
-    supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec, supports_moe_gpu_for_reader,
-    supports_moe_gpu_qtypes, to_u32_dim, Bf16WeightPtr, F32InputPtr, F32OutPtr, LmHeadDims,
-    Qwen4WeightDtype,
+    gdn_f32_flags, get_or_init_moe_slot, lm_head_bf16_kernel_args, moe_cache_slot, plan_gdn_step,
+    plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step,
+    select_layer, select_qsa_layer, supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec,
+    supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim, Bf16WeightPtr, F32InputPtr,
+    F32OutPtr, LmHeadDims, Qwen4WeightDtype,
 };
 
 #[test]
@@ -1037,7 +1037,7 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "            None => None,\n",
         "        };\n",
         "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, lm_head_bf16, telemetry })\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1168,4 +1168,132 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
     let r_miss = Qwen4SplitReader::open_from_shard(&miss_p).expect("open miss");
     assert!(!supports_lm_head_gpu_for_reader(&r_miss, 32));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn moe_cache_slot_and_step_moe_gpu_cache_compile_once_per_dtype() {
+    assert_eq!(moe_cache_slot(Qwen4WeightDtype::Q8_0), Ok(0));
+    assert_eq!(moe_cache_slot(Qwen4WeightDtype::Q4K), Ok(1));
+    for other in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::F16,
+        Qwen4WeightDtype::Q5K,
+        Qwen4WeightDtype::Q6K,
+        Qwen4WeightDtype::IQ4NL,
+        Qwen4WeightDtype::IQ4XS,
+        Qwen4WeightDtype::BF16,
+    ] {
+        assert_eq!(
+            moe_cache_slot(other).unwrap_err(),
+            "MoE GPU kernel requires Q8_0 or Q4K"
+        );
+    }
+
+    let mut slots: [Option<u32>; 2] = [None, None];
+    let mut inits = 0usize;
+    assert_eq!(
+        *get_or_init_moe_slot(
+            &mut slots,
+            0,
+            || {
+                inits += 1;
+                Ok::<u32, String>(101)
+            },
+            |s| s
+        )
+        .expect("init slot 0"),
+        101
+    );
+    assert_eq!(inits, 1);
+    assert_eq!(
+        *get_or_init_moe_slot(
+            &mut slots,
+            0,
+            || {
+                inits += 1;
+                Ok::<u32, String>(999)
+            },
+            |s| s
+        )
+        .expect("cache hit slot 0"),
+        101
+    );
+    assert_eq!(inits, 1, "cache hit must not re-invoke init");
+    // Error during init leaves slot 1 None so subsequent retry initializes it.
+    assert_eq!(
+        get_or_init_moe_slot(
+            &mut slots,
+            1,
+            || {
+                inits += 1;
+                Err::<u32, String>("ptx boom".into())
+            },
+            |s| s
+        )
+        .unwrap_err(),
+        "ptx boom"
+    );
+    assert_eq!(slots[1], None);
+    assert_eq!(
+        *get_or_init_moe_slot(
+            &mut slots,
+            1,
+            || {
+                inits += 1;
+                Ok::<u32, String>(202)
+            },
+            |s| s
+        )
+        .expect("retry slot 1"),
+        202
+    );
+    assert_eq!(inits, 3);
+    assert_eq!(
+        get_or_init_moe_slot(&mut slots, 2, || Ok::<u32, String>(0), |s| s).unwrap_err(),
+        "invalid MoE cache slot 2"
+    );
+
+    // Pin Qwen4GpuRunner::step_moe_gpu body verbatim in default CI (no cuda feature).
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let m_start = runner_code
+        .find("pub fn step_moe_gpu(")
+        .expect("step_moe_gpu fn");
+    let m_end = runner_code[m_start..]
+        .find("\n    }\n")
+        .map(|i| m_start + i + 6)
+        .expect("end of step_moe_gpu fn");
+    let expected_moe_body = concat!(
+        "pub fn step_moe_gpu(&mut self, il: usize, x: &[f32], top_ids: &[u32], top_weights: &[f32], shexp_hidden: &[f32], shexp_gate: f32) -> Result<Vec<f32>, GpuError> {\n",
+        "        let (ne, nf, nx, tk) = (self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn, self.cfg.layer.num_experts, self.cfg.layer.top_k);\n",
+        "        let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;\n",
+        "        let (dt, tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;\n",
+        "        let (ne_u, nf_u, nx_u32, tk_u, mid_n) = plan_moe_step(tags, ne, nf, nx, tk, [x.len(), top_weights.len(), shexp_hidden.len()], top_ids, w_lens).map_err(bad)?;\n",
+        "        let (dx, dids, dwts) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::from_host_device(&self.exec.context, top_ids)?, GpuBuffer::from_host_device(&self.exec.context, top_weights)?);\n",
+        "        let (dsh, dsg, dmid, dout) = (GpuBuffer::from_host_device(&self.exec.context, shexp_hidden)?, GpuBuffer::from_host_device(&self.exec.context, &[shexp_gate])?, GpuBuffer::<f32>::new_device(&self.exec.context, mid_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, ne)?);\n",
+        "        let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());\n",
+        "        let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());\n",
+        "        let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];\n",
+        "        let slot = moe_cache_slot(dt).map_err(bad)?;\n",
+        "        let (n1, c1, m1, n2, c2, m2) = get_or_init_moe_slot(&mut self.moe_cache, slot, || {\n",
+        "            let ((n1, ptx1, g1, b1), (n2, ptx2, g2, b2)) = build_moe_specs(dt, ne_u, nf_u, nx_u32, tk_u)?;\n",
+        "            let (m1, m2) = (CudaModule::from_ptx(&self.exec.context, &ptx1)?, CudaModule::from_ptx(&self.exec.context, &ptx2)?);\n",
+        "            Ok((n1, LaunchConfig { grid: g1, block: b1, shared_mem: 0 }, m1, n2, LaunchConfig { grid: g2, block: b2, shared_mem: 0 }, m2))\n",
+        "        }, bad)?;\n",
+        "        let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad);\n",
+        "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)\n",
+        "    }",
+    );
+    assert_eq!(
+        &runner_code[m_start..m_end],
+        expected_moe_body,
+        "Qwen4GpuRunner::step_moe_gpu must match pinned golden verbatim"
+    );
 }
