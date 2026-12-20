@@ -153,9 +153,9 @@ fn assert_bf16_matvec4_matches(in_d: usize, out_d: usize) {
 
 #[test]
 fn imp_simd_bf16_matvec4_executes_natively_and_matches_simd_bf16_to_f32() {
-    // Covers 8-aligned (32), non-8-aligned with tail (19 = 2*8 + 3), and pure-tail (5 < 8),
-    // across out_d in {1,2,3} (tail-only), {5,6,7} (1 block + tail), {8,10} (2 blocks + tail).
-    for in_d in [32, 19, 5] {
+    // Covers 8-aligned (32, 24), non-8-aligned with 1 or 2 SIMD blocks (11 = 8+3 kills id & !15,
+    // 19 = 16+3), and pure-tail (5 < 8), across out_d in {1,2,3,5,6,7,8,10}.
+    for in_d in [32, 24, 19, 11, 5] {
         for out_d in [1, 2, 3, 5, 6, 7, 8, 10] {
             assert_bf16_matvec4_matches(in_d, out_d);
         }
