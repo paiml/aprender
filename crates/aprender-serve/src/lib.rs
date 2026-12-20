@@ -229,6 +229,8 @@ pub mod error;
 /// - KernelSHAP: Model-agnostic with weighted linear regression
 /// - Feature importance: Top-k features by absolute SHAP value
 pub mod explain;
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) mod ffn_brick_profile;
 /// Test fixtures for model loading with RAII-based cleanup.
 ///
 /// Provides standardized test fixtures for GGUF, SafeTensors, and APR formats
