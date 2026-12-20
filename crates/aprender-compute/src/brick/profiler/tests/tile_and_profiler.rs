@@ -391,4 +391,12 @@ fn test_brick_profiler_span_ring_live_caller_and_reset_epoch() {
     assert_eq!(json["span_ring_last_ts_ns"], clamped.ts_ns);
     let disabled_json: serde_json::Value = serde_json::from_str(&disabled.to_json()).unwrap();
     assert_eq!(disabled_json["span_ring_len"], 0);
+
+    // 5. reset() clears span_ring without freeing capacity
+    profiler.reset();
+    let reset_json: serde_json::Value = serde_json::from_str(&profiler.to_json()).unwrap();
+    assert!(profiler.span_ring().unwrap().is_empty());
+    assert_eq!(reset_json["span_ring_len"], 0);
+    assert_eq!(reset_json["span_ring_dropped"], 0);
+    assert_eq!(reset_json["span_ring_last_ts_ns"], 0);
 }

@@ -61,6 +61,13 @@ impl FixedSpanRing {
         self.dropped
     }
 
+    /// Reset retained spans and drop counter without freeing backing capacity.
+    pub(crate) fn clear(&mut self) {
+        self.write_pos = 0;
+        self.len = 0;
+        self.dropped = 0;
+    }
+
     /// Iterate retained spans in insertion order (oldest-to-newest pushed;
     /// `ts_ns` is relative to each span's launch epoch across `reset_epoch()`).
     pub fn iter(&self) -> impl Iterator<Item = &FixedSpan> {
