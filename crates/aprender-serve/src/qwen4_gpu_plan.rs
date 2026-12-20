@@ -84,6 +84,21 @@ pub(crate) fn plan_moe_step(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk
     Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
 }
 #[rustfmt::skip]
+pub(crate) fn supports_moe_gpu_qtypes(qtypes: [u32; 4], ne: usize, nf: usize) -> bool {
+    let blk_sz = match qtypes[0] { 8 => 32usize, 12 => 256usize, _ => return false };
+    qtypes.iter().all(|&t| t == qtypes[0]) && ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0
+}
+#[rustfmt::skip]
+pub(crate) fn supports_moe_gpu_for_reader(reader: &crate::gguf::qwen4_split_reader::Qwen4SplitReader, il: usize, ne: usize, nf: usize) -> bool {
+    let ks = ["ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight", "ffn_down_shexp.weight"];
+    let mut qts = [0u32; 4];
+    for (i, k) in ks.iter().enumerate() {
+        let Some(loc) = reader.locate(&format!("blk.{il}.{k}")) else { return false; };
+        qts[i] = loc.qtype;
+    }
+    supports_moe_gpu_qtypes(qts, ne, nf)
+}
+#[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
     let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
     Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))

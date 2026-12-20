@@ -509,3 +509,683 @@ fn ple_loads_without_seed_using_gguf_hash_tables() {
     assert!(init_ple_from_md(&no_seed_md, runner.config(), runner.hc).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gdn_and_moe_step_dispatch_helpers_match_cpu_and_fail_closed() {
+    use crate::gguf::forward_qwen35::{delta_rule_recurrence_gqa, softplus};
+    let dir = std::env::temp_dir().join(format!("q4_step_dispatch_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("tiny.gguf");
+    write_tiny_qwen4_gguf(&path, false);
+
+    let mut cpu = Qwen4CpuRunner::open(&path, 8).expect("open cpu");
+    let mut mock = Qwen4CpuRunner::open(&path, 8).expect("open mock");
+    let x = vec![0.15f32; 8];
+
+    // 1. GDN dispatch helper matches CPU qmat_gdn_step when step_fn runs the exact recurrence.
+    let cpu_gdn = cpu.run_attn(0, &x).expect("cpu gdn");
+    let d = mock.config().layer.gdn;
+    let dt_b = mock.f32s("blk.0.ssm_dt.bias").expect("dt");
+    let ssm_a = mock.f32s("blk.0.ssm_a").expect("a");
+    let mut called = 0usize;
+    let mock_gdn = mock
+        .run_gdn_with_step(0, &x, |s, q, k, v, al, br| {
+            called += 1;
+            assert_eq!(
+                (q.len(), k.len(), v.len(), al.len(), br.len()),
+                (4, 4, 8, 2, 2)
+            );
+            let beta: Vec<f32> = br.iter().map(|&b| sigmoid(b)).collect();
+            let dec: Vec<f32> = (0..d.num_v_heads)
+                .map(|i| softplus(al[i] + dt_b[i]) * ssm_a[i])
+                .collect();
+            let mut o = vec![0.0f32; 8];
+            let g = es(s.state.gdn_mut(0))?;
+            delta_rule_recurrence_gqa(
+                q,
+                k,
+                v,
+                &beta,
+                &dec,
+                &mut g.recurrent,
+                &mut o,
+                d.num_k_heads,
+                d.head_k_dim,
+                d.num_v_heads,
+                d.head_v_dim,
+            );
+            Ok(o)
+        })
+        .expect("mock gdn");
+    assert_eq!(called, 1);
+    let max_err = cpu_gdn
+        .iter()
+        .zip(&mock_gdn)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(max_err < 1e-5, "gdn dispatch max_err={max_err}");
+
+    // GDN error leaves conv_ring unmodified.
+    let conv_before = mock.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    let err = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Err("boom".into()))
+        .expect_err("gdn step error must propagate");
+    assert_eq!(err, "boom");
+    assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
+    let gdn_nan = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![f32::NAN; 8]))
+        .expect_err("non-finite gdn output must fail closed");
+    assert!(gdn_nan.contains("non-finite"), "{gdn_nan}");
+    assert_eq!(mock.state.gdn_mut(0).expect("gdn").conv_ring, conv_before);
+    // Projection-length guard pins: test qkvz.len() != rows+vr AND ba.len() != 2*nv independently.
+    mock.cfg.layer.gdn.num_k_heads += 1;
+    let bad_qkvz = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![0.0f32; 12]))
+        .expect_err("mismatched qkvz length must fail closed");
+    assert_eq!(bad_qkvz, "GDN projection length mismatch");
+    mock.cfg.layer.gdn.num_k_heads -= 1;
+    // Keep nv*dv constant (4*4 == 2*8 == 16) so qkvz.len() == rows+vr holds while ba.len() != 2*nv.
+    let (orig_nv, orig_dv) = (
+        mock.cfg.layer.gdn.num_v_heads,
+        mock.cfg.layer.gdn.head_v_dim,
+    );
+    mock.cfg.layer.gdn.num_v_heads = orig_nv / 2;
+    mock.cfg.layer.gdn.head_v_dim = orig_dv * 2;
+    let bad_ba = mock
+        .run_gdn_with_step(0, &x, |_, _, _, _, _, _| Ok(vec![0.0f32; 12]))
+        .expect_err("mismatched ba length must fail closed");
+    assert_eq!(bad_ba, "GDN projection length mismatch");
+    mock.cfg.layer.gdn.num_v_heads = orig_nv;
+    mock.cfg.layer.gdn.head_v_dim = orig_dv;
+
+    // 2. MoE dispatch helper computes exact argmax routed id, shared hidden, and sigmoid gate.
+    let router_m = mock
+        .rl(
+            0,
+            "ffn_gate_inp.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_gate_inp_shexp.weight",
+        )
+        .expect("moe weights");
+    let r_logits = qm(&router_m[0]).expect("r").matvec(&x).expect("rmv");
+    let exp_id = r_logits
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(i, _)| i as u32)
+        .expect("non-empty router");
+    let exp_sh_g = qm(&router_m[1]).expect("sg").matvec(&x).expect("sgmv");
+    let exp_sh_u = qm(&router_m[2]).expect("su").matvec(&x).expect("sumv");
+    let exp_sh_h: Vec<f32> = exp_sh_g
+        .into_iter()
+        .zip(exp_sh_u)
+        .map(|(a, b)| silu(a) * b)
+        .collect();
+    let exp_sg = sigmoid(qm(&router_m[3]).expect("sgi").matvec(&x).expect("sgimv")[0]);
+    let mut moe_called = 0usize;
+    let moe_out = mock
+        .run_moe_with_step(0, &x, |_, ids, wts, sh_h, sg| {
+            moe_called += 1;
+            assert_eq!(ids, &[exp_id], "routed id must match router argmax");
+            assert_eq!(wts.len(), 1);
+            assert_eq!(sh_h, exp_sh_h.as_slice());
+            assert!((sg - exp_sg).abs() < 1e-6);
+            Ok(x.iter()
+                .enumerate()
+                .map(|(i, &v)| v * sg + sh_h[i % sh_h.len()])
+                .collect())
+        })
+        .expect("mock moe");
+    assert_eq!(moe_called, 1);
+    let exp_out: Vec<f32> = x
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v * exp_sg + exp_sh_h[i % exp_sh_h.len()])
+        .collect();
+    assert_eq!(moe_out, exp_out);
+    // Exact router tie (x = 0 -> logits = [0.0, 0.0]) must pick LowestIndex (0, not 1).
+    let mut tie_ids = Vec::new();
+    mock.run_moe_with_step(0, &vec![0.0f32; 8], |_, ids, _, _, _| {
+        tie_ids = ids.to_vec();
+        Ok(vec![0.0f32; 8])
+    })
+    .expect("tied router must succeed");
+    assert_eq!(tie_ids, vec![0], "exact tie must pick LowestIndex (0)");
+
+    let moe_err = mock
+        .run_moe_with_step(0, &x, |_, _, _, _, _| Err("moe boom".into()))
+        .expect_err("moe step error must propagate");
+    assert_eq!(moe_err, "moe boom");
+    let nan_err = mock
+        .run_moe_with_step(0, &x, |_, _, _, _, _| Ok(vec![f32::NAN; 8]))
+        .expect_err("non-finite moe output must fail closed");
+    assert!(nan_err.contains("non-finite"), "{nan_err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[derive(Default)]
+struct AccelTrace {
+    gdn_layers: Vec<usize>,
+    qsa_pos: Vec<(usize, u32)>,
+    moe_layers: Vec<usize>,
+    resets: usize,
+    last_qsa_k: Vec<f32>,
+    last_qsa_v: Vec<f32>,
+}
+
+struct MockAccel {
+    zero_out: bool,
+    fail_reset: bool,
+    fail_gdn: bool,
+    fail_qsa: bool,
+    nan_qsa: bool,
+    trace: std::sync::Arc<std::sync::Mutex<AccelTrace>>,
+}
+
+impl MockAccel {
+    fn ok(trace: std::sync::Arc<std::sync::Mutex<AccelTrace>>) -> Box<Self> {
+        Box::new(Self {
+            zero_out: false,
+            fail_reset: false,
+            fail_gdn: false,
+            fail_qsa: false,
+            nan_qsa: false,
+            trace,
+        })
+    }
+}
+
+impl Qwen4LayerAccel for MockAccel {
+    fn step_gdn_state_gpu(
+        &mut self,
+        il: usize,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        al: &[f32],
+        br: &[f32],
+    ) -> OpResult<Vec<f32>> {
+        self.trace.lock().unwrap().gdn_layers.push(il);
+        if self.fail_gdn {
+            return Err("gdn boom".into());
+        }
+        if self.zero_out {
+            return Ok(vec![0.0f32; v.len()]);
+        }
+        assert_eq!(al.len(), br.len());
+        assert_ne!(al, br, "alpha and beta_raw must be distinct projections");
+        Ok(v.iter()
+            .enumerate()
+            .map(|(i, &vi)| {
+                vi + 0.5 * q[i % q.len()] - 1.5 * k[i % k.len()] + 0.25 * al[i % al.len()]
+                    - 0.75 * br[i % br.len()]
+            })
+            .collect())
+    }
+    fn step_qsa_gpu(
+        &mut self,
+        il: usize,
+        pos: u32,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        g: &[f32],
+    ) -> OpResult<Vec<f32>> {
+        {
+            let mut tr = self.trace.lock().unwrap();
+            tr.qsa_pos.push((il, pos));
+            tr.last_qsa_k = k.to_vec();
+            tr.last_qsa_v = v.to_vec();
+        }
+        if self.fail_qsa {
+            return Err("qsa boom".into());
+        }
+        if self.nan_qsa {
+            return Ok(vec![f32::NAN; q.len()]);
+        }
+        if self.zero_out {
+            return Ok(vec![0.0f32; q.len()]);
+        }
+        assert_eq!(k.len(), v.len());
+        assert_ne!(k, v, "k_raw and v_raw must be distinct projections");
+        let scale = 1.0 + pos as f32 * 0.25;
+        Ok(q.iter()
+            .zip(g)
+            .enumerate()
+            .map(|(i, (&qi, &gi))| {
+                qi * scale + 0.5 * gi + 0.3 * k[i % k.len()] - 0.7 * v[i % v.len()]
+            })
+            .collect())
+    }
+    fn step_moe_gpu(
+        &mut self,
+        il: usize,
+        x: &[f32],
+        ids: &[u32],
+        wts: &[f32],
+        sh_h: &[f32],
+        sg: f32,
+    ) -> OpResult<Vec<f32>> {
+        self.trace.lock().unwrap().moe_layers.push(il);
+        assert!(!ids.is_empty() && ids.len() == wts.len());
+        if self.zero_out {
+            return Ok(vec![0.0f32; x.len()]);
+        }
+        let route_scale = wts[0] * (ids[0] as f32 + 1.0);
+        Ok(x.iter()
+            .enumerate()
+            .map(|(i, &xi)| xi * sg * route_scale + sh_h[i % sh_h.len()])
+            .collect())
+    }
+    fn reset_gpu(&mut self) -> OpResult<()> {
+        self.trace.lock().unwrap().resets += 1;
+        if self.fail_reset {
+            Err("cuda reset boom".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn write_tiny_q8_qwen4_gguf(path: &std::path::Path) {
+    use crate::gguf::test_factory::GGUFBuilder;
+    let (vocab, h, hc, lr, nh, nkv, hd, idh, inh, nk, nv, dk, dv, ck, nx, tk, nf) =
+        (16usize, 32, 2, 8, 4, 2, 8, 8, 2, 2, 8, 8, 8, 4, 2, 1, 32);
+    let ch = hc * h;
+    let qkv_rows = 2 * nk * dk + nv * dv;
+    let fv = |n: usize, s: usize, sc: f32, bias: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + s * 7 + 3) % 17) as f32 - 8.0) * sc + bias)
+            .collect()
+    };
+    let q8_mat = |rows: usize, cols: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity((rows * cols / 32) * 34);
+        for b in 0..(rows * cols / 32) {
+            out.extend_from_slice(&0x2800u16.to_le_bytes());
+            for i in 0..32 {
+                out.push((((b + i) % 7) as i8 - 3) as u8);
+            }
+        }
+        out
+    };
+    let mut gb = GGUFBuilder::new()
+        .add_string("general.architecture", "qwen4exp")
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 50)
+        .add_u32("qwen4exp.block_count", 2)
+        .add_u32("qwen4exp.embedding_length", h as u32)
+        .add_u32("qwen4exp.feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.vocab_size", vocab as u32)
+        .add_u32("qwen4exp.context_length", 16)
+        .add_u32("qwen4exp.hyper_connection.count", hc as u32)
+        .add_u32("qwen4exp.hyper_connection.low_rank", lr as u32)
+        .add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)
+        .add_u32("qwen4exp.attention.head_count", nh as u32)
+        .add_u32("qwen4exp.attention.head_count_kv", nkv as u32)
+        .add_u32("qwen4exp.attention.key_length", hd as u32)
+        .add_u32("qwen4exp.attention.value_length", hd as u32)
+        .add_u32("qwen4exp.rope.dimension_count", 4)
+        .add_f32("qwen4exp.rope.freq_base", 10000.0)
+        .add_u32("qwen4exp.attention.indexer.head_count", inh as u32)
+        .add_u32("qwen4exp.attention.indexer.key_length", idh as u32)
+        .add_u32("qwen4exp.attention.indexer.top_k", 8)
+        .add_u32("qwen4exp.ssm.conv_kernel", ck as u32)
+        .add_u32("qwen4exp.ssm.state_size", dk as u32)
+        .add_u32("qwen4exp.ssm.group_count", nk as u32)
+        .add_u32("qwen4exp.ssm.time_step_rank", nv as u32)
+        .add_u32("qwen4exp.ssm.inner_size", (nv * dv) as u32)
+        .add_u32("qwen4exp.expert_count", nx as u32)
+        .add_u32("qwen4exp.expert_used_count", tk as u32)
+        .add_u32("qwen4exp.expert_feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.expert_shared_feed_forward_length", nf as u32)
+        .add_u32("qwen4exp.full_attention_interval", 2)
+        .add_u32("qwen4exp.embedding_length_per_layer_input", 0)
+        .add_u32("qwen4exp.ple.head_count", 0)
+        .add_u32("qwen4exp.ple.ngram_size", 2)
+        .add_u32("qwen4exp.ple.conv_kernel", 2)
+        .add_f32_tensor(
+            "token_embd.weight",
+            &[vocab as u64, h as u64],
+            &fv(vocab * h, 1, 0.05, 0.0),
+        )
+        .add_f32_tensor(
+            "output.weight",
+            &[vocab as u64, h as u64],
+            &fv(vocab * h, 5, 0.05, 0.0),
+        )
+        .add_f32_tensor("output_hc_norm.weight", &[ch as u64], &fv(ch, 2, 0.01, 1.0))
+        .add_f32_tensor(
+            "output_hc_down.weight",
+            &[lr as u64, ch as u64],
+            &fv(lr * ch, 3, 0.03, 0.0),
+        )
+        .add_f32_tensor(
+            "output_hc_up.weight",
+            &[ch as u64, lr as u64],
+            &fv(ch * lr, 4, 0.03, 0.0),
+        );
+    for il in 0..2usize {
+        let p = |s: &str| format!("blk.{il}.{s}");
+        gb = gb
+            .add_f32_tensor(
+                &p("hc_attn_norm.weight"),
+                &[ch as u64],
+                &fv(ch, il + 10, 0.01, 1.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_norm.weight"),
+                &[ch as u64],
+                &fv(ch, il + 11, 0.01, 1.0),
+            )
+            .add_f32_tensor(
+                &p("hc_attn_down_inject.weight"),
+                &[(lr + hc) as u64, ch as u64],
+                &fv((lr + hc) * ch, il + 12, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_down_inject.weight"),
+                &[(lr + hc) as u64, ch as u64],
+                &fv((lr + hc) * ch, il + 13, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_attn_up.weight"),
+                &[ch as u64, lr as u64],
+                &fv(ch * lr, il + 14, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("hc_ffn_up.weight"),
+                &[ch as u64, lr as u64],
+                &fv(ch * lr, il + 15, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_inp.weight"),
+                &[nx as u64, h as u64],
+                &fv(nx * h, il + 16, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_inp_shexp.weight"),
+                &[1, h as u64],
+                &fv(h, il + 17, 0.03, 0.0),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_gate_exps.weight"),
+                &[nx as u64, nf as u64, h as u64],
+                &q8_mat(nx * nf, h),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_up_exps.weight"),
+                &[nx as u64, nf as u64, h as u64],
+                &q8_mat(nx * nf, h),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_down_exps.weight"),
+                &[nx as u64, h as u64, nf as u64],
+                &q8_mat(nx * h, nf),
+            )
+            .add_f32_tensor(
+                &p("ffn_gate_shexp.weight"),
+                &[nf as u64, h as u64],
+                &fv(nf * h, il + 21, 0.03, 0.0),
+            )
+            .add_f32_tensor(
+                &p("ffn_up_shexp.weight"),
+                &[nf as u64, h as u64],
+                &fv(nf * h, il + 22, 0.03, 0.0),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_down_shexp.weight"),
+                &[h as u64, nf as u64],
+                &q8_mat(h, nf),
+            );
+        if il == 0 {
+            gb = gb
+                .add_f32_tensor(
+                    &p("attn_qkv_gate.weight"),
+                    &[(qkv_rows + nv * dv) as u64, h as u64],
+                    &fv((qkv_rows + nv * dv) * h, 30, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("ssm_beta_alpha.weight"),
+                    &[(2 * nv) as u64, h as u64],
+                    &fv(2 * nv * h, 31, 0.03, 0.0),
+                )
+                .add_f32_tensor(&p("ssm_dt.bias"), &[nv as u64], &fv(nv, 32, 0.05, 0.0))
+                .add_f32_tensor(&p("ssm_a"), &[nv as u64], &fv(nv, 33, 0.02, -0.5))
+                .add_f32_tensor(
+                    &p("ssm_conv1d.weight"),
+                    &[qkv_rows as u64, ck as u64],
+                    &fv(qkv_rows * ck, 34, 0.05, 0.0),
+                )
+                .add_f32_tensor(&p("ssm_norm.weight"), &[dv as u64], &fv(dv, 35, 0.01, 1.0))
+                .add_f32_tensor(
+                    &p("ssm_out.weight"),
+                    &[h as u64, (nv * dv) as u64],
+                    &fv(h * nv * dv, 36, 0.03, 0.0),
+                );
+        } else {
+            gb = gb
+                .add_f32_tensor(
+                    &p("attn_q.weight"),
+                    &[(2 * nh * hd) as u64, h as u64],
+                    &fv(2 * nh * hd * h, 40, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_k.weight"),
+                    &[(nkv * hd) as u64, h as u64],
+                    &fv(nkv * hd * h, 41, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_v.weight"),
+                    &[(nkv * hd) as u64, h as u64],
+                    &fv(nkv * hd * h, 42, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_output.weight"),
+                    &[h as u64, (nh * hd) as u64],
+                    &fv(h * nh * hd, 43, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_q_norm.weight"),
+                    &[hd as u64],
+                    &fv(hd, 44, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("attn_k_norm.weight"),
+                    &[hd as u64],
+                    &fv(hd, 45, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.q_proj.weight"),
+                    &[(inh * idh) as u64, h as u64],
+                    &fv(inh * idh * h, 46, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.k_proj.weight"),
+                    &[idh as u64, h as u64],
+                    &fv(idh * h, 47, 0.03, 0.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.q_norm.weight"),
+                    &[idh as u64],
+                    &fv(idh, 48, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("indexer.k_norm.weight"),
+                    &[idh as u64],
+                    &fv(idh, 49, 0.01, 1.0),
+                );
+        }
+    }
+    std::fs::write(path, gb.build()).expect("write q8");
+}
+
+#[test]
+fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("q4_live_accel_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    // 1. F32 tiny GGUF: supports_moe_gpu_for_reader == false -> GDN & QSA hit accel, MoE stays on CPU.
+    fn assert_send<T: Send + ?Sized>() {}
+    assert_send::<Qwen4CpuRunner>();
+    assert_send::<dyn Qwen4LayerAccel>();
+    let f32_path = dir.join("tiny_f32.gguf");
+    write_tiny_qwen4_gguf(&f32_path, false);
+    let tr_f32 = Arc::new(Mutex::new(AccelTrace::default()));
+    let mut r_f32 = Qwen4CpuRunner::open(&f32_path, 8).expect("open f32");
+    let conv_init = r_f32.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    r_f32.gpu = Some(MockAccel::ok(Arc::clone(&tr_f32)));
+    let l_acc = r_f32.forward_token(1).expect("f32 accel forward");
+    let conv_after_1 = r_f32.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+    assert_ne!(
+        conv_after_1, conv_init,
+        "successful GDN accel step must persist updated conv_ring"
+    );
+    for (i, (&got, want)) in l_acc[..4]
+        .iter()
+        .zip([-0.14181785_f32, -0.17477797, -0.19013971, -0.2230998])
+        .enumerate()
+    {
+        assert!(
+            (got - want).abs() < 1e-5,
+            "f32 accel logit[{i}]: got {got}, expected {want}"
+        );
+    }
+    assert_ne!(l_acc, r_f32.forward_token(2).expect("f32 accel pos=1"));
+    assert_ne!(
+        r_f32.state.gdn_mut(0).expect("gdn").conv_ring,
+        conv_after_1,
+        "second GDN accel step must advance conv_ring again"
+    );
+    r_f32.reset();
+    {
+        let t = tr_f32.lock().unwrap();
+        assert_eq!(t.gdn_layers, vec![0, 0]);
+        assert_eq!(t.qsa_pos, vec![(1, 0), (1, 1)]);
+        assert_eq!(t.resets, 1, "reset() must invoke reset_gpu()");
+        assert!(t.moe_layers.is_empty(), "F32 MoE must fall back to CPU");
+        assert_ne!(t.last_qsa_k, t.last_qsa_v);
+    }
+    let mut r_zero = Qwen4CpuRunner::open(&f32_path, 8).expect("open zero");
+    let mut z = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    z.zero_out = true;
+    r_zero.gpu = Some(z);
+    assert_ne!(r_zero.forward_token(1).expect("zero"), l_acc);
+
+    // 2. Q8_0 MoE GGUF: supports_moe_gpu_for_reader == true -> GDN, QSA, AND MoE hit accel.
+    let q8_path = dir.join("tiny_q8.gguf");
+    write_tiny_q8_qwen4_gguf(&q8_path);
+    let tr_q8 = Arc::new(Mutex::new(AccelTrace::default()));
+    let mut r_q8 = Qwen4CpuRunner::open(&q8_path, 8).expect("open q8");
+    r_q8.gpu = Some(MockAccel::ok(Arc::clone(&tr_q8)));
+    let l_q8 = r_q8.forward_token(1).expect("q8 forward");
+    assert_eq!(
+        r_q8.generate_greedy(&[1, 2], 2, None)
+            .expect("q8 greedy")
+            .len(),
+        2
+    );
+    {
+        let t = tr_q8.lock().unwrap();
+        assert_eq!(t.resets, 1);
+        assert_eq!(t.gdn_layers, vec![0, 0, 0, 0]);
+        assert_eq!(t.qsa_pos, vec![(1, 0), (1, 0), (1, 1), (1, 2)]);
+        assert_eq!(t.moe_layers, vec![0, 1, 0, 1, 0, 1, 0, 1]);
+    }
+    for (i, (&got, want)) in l_q8[..4]
+        .iter()
+        .zip([1.3554521_f32, -0.13423482, 2.6077638, -0.3475828])
+        .enumerate()
+    {
+        assert!(
+            (got - want).abs() < 1e-5,
+            "q8 accel logit[{i}]: got {got}, expected {want}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runner_accel_errors_roll_back_conv_ring_and_propagate_reset() {
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("q4_accel_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let f32_path = dir.join("tiny_f32.gguf");
+    write_tiny_qwen4_gguf(&f32_path, false);
+
+    let mut r_err = Qwen4CpuRunner::open(&f32_path, 8).expect("open err");
+    let conv_init = r_err.state.gdn_mut(0).expect("gdn").conv_ring.clone();
+
+    // Layer-1 QSA error AFTER layer-0 GDN mutated conv_ring rolls back conv_ring.
+    let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a.fail_qsa = true;
+    r_err.gpu = Some(a);
+    assert_eq!(r_err.forward_token(1).unwrap_err(), "qsa boom");
+    assert_eq!(r_err.position(), 0);
+    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+
+    // Non-finite QSA output fails closed via ensure_finite("attn_output") and rolls back.
+    let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a.nan_qsa = true;
+    r_err.gpu = Some(a);
+    assert!(r_err.forward_token(1).unwrap_err().contains("non-finite"));
+    assert_eq!(r_err.state.gdn_mut(0).expect("gdn").conv_ring, conv_init);
+
+    // GDN error, reset() error-logging branch, and generate_greedy reset_gpu() error.
+    let mut a = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a.fail_gdn = true;
+    r_err.gpu = Some(a);
+    assert_eq!(r_err.forward_token(1).unwrap_err(), "gdn boom");
+
+    let tr_rst = Arc::new(Mutex::new(AccelTrace::default()));
+    let mut a = MockAccel::ok(Arc::clone(&tr_rst));
+    a.fail_reset = true;
+    r_err.gpu = Some(a);
+    r_err.reset();
+    assert_eq!(tr_rst.lock().unwrap().resets, 1);
+    assert_eq!(
+        r_err.forward_token(1).unwrap_err(),
+        "prior GPU reset failed: cuda reset boom"
+    );
+    // A failed reset_checked() must NOT clear last_gpu_reset_error; forward_token stays fail-closed.
+    assert_eq!(r_err.reset_checked().unwrap_err(), "cuda reset boom");
+    assert_eq!(
+        r_err.forward_token(1).unwrap_err(),
+        "prior GPU reset failed: cuda reset boom"
+    );
+    assert_eq!(
+        r_err.generate_greedy(&[1], 1, None).unwrap_err(),
+        "cuda reset boom"
+    );
+    // Error-then-success reset() clears last_gpu_reset_error so forward_token succeeds again.
+    r_err.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+    r_err.reset();
+    r_err
+        .forward_token(1)
+        .expect("clean reset() must clear prior GPU reset error");
+    // Error-then-success reset_checked() also clears last_gpu_reset_error.
+    let mut a2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a2.fail_reset = true;
+    r_err.gpu = Some(a2);
+    r_err.reset();
+    assert!(r_err.forward_token(1).is_err());
+    r_err.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+    r_err.reset_checked().expect("clean reset_checked");
+    r_err
+        .forward_token(1)
+        .expect("clean reset_checked() must clear prior GPU reset error");
+    // Clean runner (never called reset()): failing reset_checked() alone must record the error
+    // so forward_token() fails closed (kills deleting last_gpu_reset_error = Some(e) in reset_checked).
+    let mut r_fresh = Qwen4CpuRunner::open(&f32_path, 8).expect("open fresh");
+    let mut a3 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    a3.fail_reset = true;
+    r_fresh.gpu = Some(a3);
+    assert_eq!(r_fresh.reset_checked().unwrap_err(), "cuda reset boom");
+    assert_eq!(
+        r_fresh.forward_token(1).unwrap_err(),
+        "prior GPU reset failed: cuda reset boom"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
