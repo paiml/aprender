@@ -49,8 +49,10 @@ case "${!#}" in
   http://127.0.0.1:18081/metrics)
     r="$(find "${MOCK_STATE}" -maxdepth 1 -name 'req_*' | wc -l)"
     ng="$(cat "${MOCK_STATE}/ng" 2>/dev/null || echo 0)"
-    if [ "${MOCK_OMIT_METRIC:-0}" = "1" ] && [ "$r" -gt 0 ]; then printf 'apr_cuda_graph_replays_total 12\n'
-    else printf 'apr_requests_total %d\napr_cuda_graph_replays_total %d\n' "$r" $(( ng == 1 ? 0 : r * 4 )); fi ;;
+    br="${MOCK_BASE_REQ:-0}"; bg="${MOCK_BASE_GR:-0}"
+    tr=$(( br + r )); tg=$(( bg + (ng == 1 ? 0 : r * 4) ))
+    if [ "${MOCK_OMIT_METRIC:-0}" = "1" ] && [ "$r" -gt 0 ]; then printf 'apr_cuda_graph_replays_total %d\n' "$tg"
+    else printf 'apr_requests_total %d\napr_cuda_graph_replays_total %d\n' "$tr" "$tg"; fi ;;
   *) exit 98 ;;
 esac
 EOF
@@ -129,6 +131,7 @@ assert_fail_rc 1 "pull-fail" "FAIL [serve-hub] HUB_LOCAL_PULL_FAILED" env MOCK_P
 for v in run inspect eval; do assert_fail_rc 1 "off-$v" "FAIL [serve-hub] OFFLINE_FAILED: $v" env MOCK_OFFLINE_FAIL="$v" bash "$CANARY" --model "$M" --out "$W/o-off-$v"; done
 assert_fail_rc 1 "unshare-fail" "FAIL [serve-hub] OFFLINE_UNSHARE_FAILED: inspect" env HUB_UNSHARE_MODE=unshare HUB_UNSHARE_BIN="$FUNSH" UNSH_ARGV_LOG="$W/u-fail.log" MOCK_OFFLINE_FAIL=inspect bash "$CANARY" --model "$M" --out "$W/o-uf"
 assert_fail_rc 1 "no-cuda-graph" "FAIL [serve-hub] NO_CUDA_GRAPH_REPLAYS" bash "$CANARY" --model "$M" --out "$W/o1" --inject-no-cuda-graph
+assert_fail_rc 1 "warm-no-graph" "FAIL [serve-hub] NO_CUDA_GRAPH_REPLAYS: delta=0" env MOCK_BASE_REQ=10 MOCK_BASE_GR=7 bash "$CANARY" --model "$M" --out "$W/o-wg" --inject-no-cuda-graph
 assert_fail_rc 1 "omit-metric" "FAIL [serve-hub] DELTA_REQUESTS_MISMATCH: got=0 expected=3" env MOCK_OMIT_METRIC=1 bash "$CANARY" --model "$M" --out "$W/o-om"
 assert_fail_rc 1 "vram-301pct" "FAIL [serve-hub] VRAM_DELTA_EXCEEDED" env MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=10301 bash "$CANARY" --model "$M" --out "$W/o2"
 assert_fail_rc 1 "vram-neg" "FAIL [serve-hub] VRAM_DECREASED_DURING_WINDOW" env MOCK_VRAM_BEFORE=10000 MOCK_VRAM_AFTER=8000 bash "$CANARY" --model "$M" --out "$W/o11"
@@ -141,9 +144,9 @@ assert_fail_rc 1 "extra-req" "FAIL [serve-hub] DELTA_REQUESTS_MISMATCH" env MOCK
 for bad_hf in "https://huggingface.co" "http://localhost:@huggingface.co" "http://127.0.0.1:@evil.example" "http://127.0.0.1:80@evil.example" "http://localhost.evil.com" "http://127x0x0x1:8080" "http://localhost:" "http://127.0.0.1:123456" "https://127.0.0.1:8080"; do
   assert_fail_rc 1 "hf-$TRAPS" "FAIL [serve-hub] NON_LOOPBACK_HF_ENDPOINT" env HF_ENDPOINT="$bad_hf" bash "$CANARY" --model "$M" --out "$W/oh-$TRAPS"
 done
-echo "SERVE-HUB TRAPS PASS (${TRAPS}/34)"
+echo "SERVE-HUB TRAPS PASS (${TRAPS}/35)"
 "#,
-        "SERVE-HUB TRAPS PASS (34/34)",
+        "SERVE-HUB TRAPS PASS (35/35)",
     );
 }
 
@@ -188,6 +191,11 @@ for want_l in "HF=http://localhost:18080/api/v1 pull hf://org/custom:Q4@deadbee"
 done
 grep -q -- "--user --scope --collect -p MemoryMax=20G -p MemorySwapMax=0 -p RuntimeMaxSec=900 --" "$W/sys.log"
 [ "$(grep -c -- '^-rn -- ' "$W/unsh.log")" -eq 3 ]
+# Default HF_ENDPOINT (unset in parent env) + warm-server baseline subtraction (MOCK_BASE_REQ=10, MOCK_BASE_GR=7)
+install -d "$W/st-defhf"; LOG_DEF="$W/defhf.log"
+def_out="$(env -u HF_ENDPOINT MOCK_STATE="$W/st-defhf" MOCK_ARGV_LOG="$LOG_DEF" MOCK_BASE_REQ=10 MOCK_BASE_GR=7 APR_BIN="$FA" SERVE_CURL_BIN="$FC" SERVE_VRAM_CMD="$FV" SERVE_SCOPE_MODE=direct HUB_UNSHARE_MODE=direct bash "$CANARY" --model "$M" --hf-ref "hf://org/custom:Q4@deadbee" --out "$W/ok-defhf")"
+[ "$def_out" = "SERVE-HUB CANARY PASS delta_req=3 delta_graph=12 vram=10000->10250MB" ] || { echo "bad warm/defhf stdout '$def_out'" >&2; exit 1; }
+if ! grep -Fq "HF=http://127.0.0.1:18080 pull hf://org/custom:Q4@deadbee" "$LOG_DEF"; then echo "MISSING_DEFAULT_HF_PULL" >&2; exit 1; fi
 PATH="$W/bin:$PATH" bash "$CANARY" --self-test
 [ "$(cat "$W/cargo.log")" = "test -p apr-cli --test nightly_serve_and_hub_canary_tests -- --nocapture" ]
 echo "SERVE-HUB FULL PASS"
@@ -226,8 +234,18 @@ fn nightly_serve_and_hub_canary_workflow_wiring() {
         "APR_BIN=\"${APR_BIN:-$(command -v apr || echo \"${GITHUB_WORKSPACE}/target/release/apr\")}\"",
         "[ -x \"$APR_BIN\" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN=\"${GITHUB_WORKSPACE}/target/release/apr\"; }",
         "[ -x \"$APR_BIN\" ] || { echo \"::error::missing apr binary: $APR_BIN\"; exit 1; }",
-        "flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_serve_and_hub_canary.sh --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out\"",
     ] {
         assert!(job.contains(needle), "serve-hub-canary job missing `{needle}`");
+    }
+    let want_flock = "          flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN=\"$APR_BIN\" bash scripts/nightly_serve_and_hub_canary.sh --model \"$CANARY_MODEL_PATH\" --out \"${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}/serve-hub-out\"";
+    assert!(
+        job.lines().any(|l| l == want_flock),
+        "serve-hub-canary job missing exact flock line"
+    );
+    for forbidden in ["continue-on-error", "|| true", "; exit 0", "if: false"] {
+        assert!(
+            !job.contains(forbidden),
+            "serve-hub-canary job must not contain `{forbidden}`"
+        );
     }
 }
