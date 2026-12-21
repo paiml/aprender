@@ -117,18 +117,31 @@ pub(crate) unsafe fn gelu(a: &[f32], result: &mut [f32]) {
         let one = _mm_set1_ps(1.0);
         let sqrt_2_pi = _mm_set1_ps(0.797_884_56);
         let coeff = _mm_set1_ps(0.044_715);
+        let (lo, hi) = (_mm_set1_ps(-40.0), _mm_set1_ps(40.0));
         while i + 4 <= len {
             let x = _mm_loadu_ps(a.as_ptr().add(i));
             let x3 = _mm_mul_ps(_mm_mul_ps(x, x), x);
             let inner = _mm_mul_ps(sqrt_2_pi, _mm_add_ps(x, _mm_mul_ps(coeff, x3)));
-            // tanh approximation: (e^2x - 1) / (e^2x + 1)
+            // tanh approximation: (e^2x - 1) / (e^2x + 1), guarded to [-40, 40]
             let two_inner = _mm_add_ps(inner, inner);
-            let exp_2x = exp_approx_sse2(two_inner);
-            let tanh_val = _mm_div_ps(_mm_sub_ps(exp_2x, one), _mm_add_ps(exp_2x, one));
-            _mm_storeu_ps(
-                result.as_mut_ptr().add(i),
-                _mm_mul_ps(half, _mm_mul_ps(x, _mm_add_ps(one, tanh_val))),
-            );
+            let ok = _mm_and_ps(_mm_cmpge_ps(two_inner, lo), _mm_cmple_ps(two_inner, hi));
+            if _mm_movemask_ps(ok) == 0xF {
+                let exp_2x = exp_approx_sse2(two_inner);
+                let tanh_val = _mm_div_ps(_mm_sub_ps(exp_2x, one), _mm_add_ps(exp_2x, one));
+                _mm_storeu_ps(
+                    result.as_mut_ptr().add(i),
+                    _mm_mul_ps(half, _mm_mul_ps(x, _mm_add_ps(one, tanh_val))),
+                );
+            } else {
+                for j in i..i + 4 {
+                    let v = a[j];
+                    result[j] = 0.5
+                        * v
+                        * (1.0
+                            + (0.797_884_56_f64 * f64::from(v + 0.044_715 * v * v * v)).tanh()
+                                as f32);
+                }
+            }
             i += 4;
         }
         for j in i..len {
@@ -191,18 +204,26 @@ pub(crate) unsafe fn tanh(a: &[f32], result: &mut [f32]) {
         let mut i = 0;
         let one = _mm_set1_ps(1.0);
         let two = _mm_set1_ps(2.0);
+        let (lo, hi) = (_mm_set1_ps(-40.0), _mm_set1_ps(40.0));
         while i + 4 <= len {
             let x = _mm_loadu_ps(a.as_ptr().add(i));
-            let exp_2x = exp_approx_sse2(_mm_mul_ps(two, x));
-            _mm_storeu_ps(
-                result.as_mut_ptr().add(i),
-                _mm_div_ps(_mm_sub_ps(exp_2x, one), _mm_add_ps(exp_2x, one)),
-            );
+            let two_x = _mm_mul_ps(two, x);
+            let ok = _mm_and_ps(_mm_cmpge_ps(two_x, lo), _mm_cmple_ps(two_x, hi));
+            if _mm_movemask_ps(ok) == 0xF {
+                let exp_2x = exp_approx_sse2(two_x);
+                _mm_storeu_ps(
+                    result.as_mut_ptr().add(i),
+                    _mm_div_ps(_mm_sub_ps(exp_2x, one), _mm_add_ps(exp_2x, one)),
+                );
+            } else {
+                for j in i..i + 4 {
+                    result[j] = a[j].tanh();
+                }
+            }
             i += 4;
         }
         for j in i..len {
-            let exp_2x = (2.0 * a[j]).exp();
-            result[j] = (exp_2x - 1.0) / (exp_2x + 1.0);
+            result[j] = a[j].tanh();
         }
     }
 }

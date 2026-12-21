@@ -51,6 +51,7 @@ fn sse2_exp_matches_scalar_across_closed_range_and_tails() {
 #[test]
 fn sse2_exp_isolated_guard_boundaries_and_edges() {
     // Regression: old unguarded SSE2 exp overflowed k+127 into sign bit for x=100/-100.
+    // Place each edge at every lane index 0..4 to kill lane-0-only movemask mutations.
     for &edge in &[
         88.01f32,
         88.40,
@@ -62,27 +63,68 @@ fn sse2_exp_isolated_guard_boundaries_and_edges() {
         f32::NEG_INFINITY,
         f32::NAN,
     ] {
-        let v = [edge, 0.0, 1.0, -1.0];
-        let mut got = [SENTINEL; 4];
-        reset_fast();
-        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-        unsafe {
-            Sse2Backend::exp(&v, &mut got);
-        }
-        assert_eq!(fast_vecs(), 0, "edge={edge}");
-        for j in 0..4 {
-            let e = v[j].exp();
-            if e.is_nan() {
-                assert!(got[j].is_nan(), "edge={edge} lane {j}: got={}", got[j]);
-            } else {
-                assert_eq!(
-                    got[j].to_bits(),
-                    e.to_bits(),
-                    "edge={edge} lane {j}: got={} exp={e}",
-                    got[j]
-                );
+        for lane in 0..4usize {
+            let mut v = [0.0f32, 1.0, -1.0, 0.5];
+            v[lane] = edge;
+            let mut got = [SENTINEL; 4];
+            reset_fast();
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::exp(&v, &mut got);
+            }
+            assert_eq!(fast_vecs(), 0, "edge={edge} lane={lane}");
+            for j in 0..4 {
+                let e = v[j].exp();
+                if e.is_nan() {
+                    assert!(got[j].is_nan(), "edge={edge} lane={lane} j={j}: got={}", got[j]);
+                } else {
+                    assert_eq!(
+                        got[j].to_bits(),
+                        e.to_bits(),
+                        "edge={edge} lane={lane} j={j}: got={} exp={e}",
+                        got[j]
+                    );
+                }
             }
         }
+    }
+}
+
+#[test]
+fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
+    // Regression: unguarded tanh(50.0) / gelu(50.0) overflowed exp_approx_sse2 to -1.0 / garbage.
+    for lane in 0..4usize {
+        let mut vt = [0.0f32, 1.0, -1.0, 0.5];
+        vt[lane] = 50.0;
+        let mut out_t = [SENTINEL; 4];
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::tanh(&vt, &mut out_t);
+        }
+        assert_eq!(out_t[lane], 1.0, "tanh(+50) lane={lane}");
+
+        let mut vn = [0.0f32, 1.0, -1.0, 0.5];
+        vn[lane] = -50.0;
+        let mut out_n = [SENTINEL; 4];
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::tanh(&vn, &mut out_n);
+        }
+        assert_eq!(out_n[lane], -1.0, "tanh(-50) lane={lane}");
+
+        let mut out_g = [SENTINEL; 4];
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::gelu(&vt, &mut out_g);
+        }
+        assert_eq!(out_g[lane], 50.0, "gelu(+50) lane={lane}");
+
+        let mut out_gn = [SENTINEL; 4];
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::gelu(&vn, &mut out_gn);
+        }
+        assert_eq!(out_gn[lane], 0.0, "gelu(-50) lane={lane}");
     }
 }
 
