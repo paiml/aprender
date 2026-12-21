@@ -13,6 +13,7 @@
 //! | theorem-pairing, depends-on-present | `ev11_lint_ratchets` | Pass, equal to the baseline file, which is not written |
 //! | evidence | `ont8_evidence_gate` | Pass, `passed == true` (R-8 full-run) |
 //! | valid-under | `ont7_valid_under_gate` | Pass, `passed == true`, `kernel_contracts > 0`, `contracts_with_valid_under > 0` (R-8 full-run) |
+//! | ont-consistency | `ont5_consistency_gate` | Pass, listed in `not_armed` (R-8 full-run) |
 //!
 //! `pv extract contracts --check` (R-18, the tracked graph is fresh) is the one other repo-tree command.
 
@@ -114,6 +115,18 @@ fn the_repo_corpus_passes_the_valid_under_gate() {
         0,
         "{g}"
     );
+}
+
+#[test]
+fn the_repo_corpus_computes_ont_consistency_unarmed() {
+    let v = report();
+    let g = gate("ont-consistency");
+    assert_eq!(g["verdict"], "Pass", "{g}");
+    let not_armed: Vec<&str> = v["not_armed"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    assert!(not_armed.contains(&"ont-consistency"), "{not_armed:?}");
 }
 
 #[test]
