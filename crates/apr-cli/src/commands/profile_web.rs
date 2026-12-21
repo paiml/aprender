@@ -123,29 +123,33 @@ pub(crate) async fn serve_with_shutdown(
     Ok(bound)
 }
 #[cfg(feature = "inference")]
-pub(crate) async fn wait_signal_or_pend(
-    sig: impl std::future::Future<Output = std::io::Result<()>>,
-    err_slot: &mut Option<String>,
-) {
-    if let Err(e) = sig.await {
-        *err_slot = Some(format!(
-            "apr profile --web ctrl_c error: {e}; keeping server alive"
-        ));
-        std::future::pending::<()>().await;
-    }
-}
-#[cfg(feature = "inference")]
-pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), CliError> {
+pub(crate) fn run_web_with(
+    f: &Path,
+    ng: bool,
+    port: u16,
+    cmp: bool,
+    out: &mut (dyn std::io::Write + Send),
+    sig: impl std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+) -> Result<(), CliError> {
     let snap = ProfileWebSnapshot::from_model_path(f, ng, cmp)?;
     let mut b = tokio::runtime::Builder::new_current_thread();
     let rt = b.enable_all().build()?;
-    let mut err = std::io::stderr();
+    let (err_tx, mut err_rx) = tokio::sync::oneshot::channel::<std::io::Error>();
     let shut = async move {
-        let mut slot = None;
-        wait_signal_or_pend(tokio::signal::ctrl_c(), &mut slot).await;
+        if let Err(e) = sig.await {
+            let _ = err_tx.send(e);
+        }
     };
-    rt.block_on(serve_with_shutdown(snap, port, &mut err, shut))
-        .map(|_| ())
+    rt.block_on(serve_with_shutdown(snap, port, out, shut))?;
+    if let Ok(e) = err_rx.try_recv() {
+        return Err(CliError::Io(e));
+    }
+    Ok(())
+}
+#[cfg(feature = "inference")]
+pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), CliError> {
+    let mut err = std::io::stderr();
+    run_web_with(f, ng, port, cmp, &mut err, tokio::signal::ctrl_c())
 }
 #[cfg(not(feature = "inference"))]
 pub(crate) fn run_web(f: &Path, ng: bool, _port: u16, cmp: bool) -> Result<(), CliError> {

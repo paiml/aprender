@@ -568,28 +568,37 @@ async fn banner_write_failure_ctrl_c_fail_closed_and_run_web_stays_alive() {
         matches!(&err, CliError::Io(e) if e.to_string() == "diskfull"),
         "expected CliError::Io(diskfull), got {err:?}"
     );
+}
 
-    // wait_signal_or_pend: Ok(()) completes immediately with None err_slot.
-    let mut ok_slot = None;
-    tokio::time::timeout(
-        Duration::from_millis(50),
-        wait_signal_or_pend(async { Ok(()) }, &mut ok_slot),
-    )
-    .await
-    .expect("Ok signal must complete");
-    assert!(ok_slot.is_none());
+#[cfg(feature = "inference")]
+#[test]
+fn run_web_with_surfaces_signal_err_exits_on_ok_and_run_web_stays_alive() {
+    use std::io;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
 
-    // wait_signal_or_pend: Err records exact error into err_slot and pends forever (infallible, zero swallowed IO error).
-    let mut err_slot = None;
-    let timed_out = tokio::time::timeout(
-        Duration::from_millis(50),
-        wait_signal_or_pend(async { Err(io::Error::other("sigfail")) }, &mut err_slot),
-    )
-    .await;
-    assert!(timed_out.is_err(), "Err signal must pend forever");
-    assert_eq!(
-        err_slot.as_deref(),
-        Some("apr profile --web ctrl_c error: sigfail; keeping server alive")
+    let tmp = tempfile::NamedTempFile::new().expect("temp file");
+
+    // run_web_with: Ok(()) signal exits cleanly with exact banner.
+    let mut ok_out = Vec::new();
+    run_web_with(tmp.path(), false, 0, false, &mut ok_out, async { Ok(()) })
+        .expect("Ok signal must exit cleanly");
+    let ok_banner = String::from_utf8(ok_out).expect("utf8 ok banner");
+    assert!(
+        ok_banner.starts_with("apr profile --web listening on http://127.0.0.1:")
+            && ok_banner.ends_with(" (tier=webgpu compare=false)\n"),
+        "unexpected banner: {ok_banner}"
+    );
+
+    // run_web_with: Err signal fails closed by returning CliError::Io (zero swallowed ctrl_c error!).
+    let mut err_out = Vec::new();
+    let sig_err = run_web_with(tmp.path(), false, 0, false, &mut err_out, async {
+        Err(io::Error::other("sigfail"))
+    })
+    .expect_err("signal install failure must fail closed");
+    assert!(
+        matches!(&sig_err, CliError::Io(e) if e.to_string() == "sigfail"),
+        "expected CliError::Io(sigfail), got {sig_err:?}"
     );
 
     // run_web success path on ephemeral port 0 stays alive >200ms with exact RecvTimeoutError::Timeout
