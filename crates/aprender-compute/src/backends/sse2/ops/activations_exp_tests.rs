@@ -246,11 +246,7 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe { Sse2Backend::exp(&[0.25f32; 4], &mut qtr_out) };
     assert_eq!(fast_vecs(), 1, "exp(0.25) fast");
-    let qtr_ref = (0.25_f64.exp() as f32).to_bits();
-    assert!(
-        qtr_out.iter().all(|v| v.to_bits().abs_diff(qtr_ref) <= 2),
-        "exp(0.25) lanes: got={qtr_out:?} ref={qtr_ref:#010x}"
-    );
+    assert_eq!(qtr_out.map(f32::to_bits), [0x3fa4_5af2u32; 4], "exp(0.25) 0-ULP bits");
     // Scalar tail of exp compared both to host tail_x.exp() and to pinned IEEE-754 bits (<=1 ULP).
     for &(tail_x, pinned_bits) in &[
         (87.0f32, 0x7e36_d809u32),
@@ -368,14 +364,15 @@ fn sse2_fast_lanes_not_overwritten_by_scalar_tail_loop() {
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe {
         Sse2Backend::exp(&[-87.0f32; 4], &mut oe);
-        Sse2Backend::gelu(&[-2.0f32; 4], &mut og);
+        Sse2Backend::gelu(&[-4.125_229_84f32, -3.676_060_91, -7.300_000_19, -2.0], &mut og);
         Sse2Backend::tanh(&[-0.991f32, 0.5, 0.25, 0.0], &mut ot);
     }
     assert_eq!(fast_vecs(), 1);
     assert_eq!(gelu_fast_vecs(), 1);
     assert_eq!(tanh_fast_vecs(), 1);
     assert_eq!(oe[0].to_bits(), 0x00b3_3686, "exp(-87) SIMD bits (scalar is 0x00b33687)");
-    assert_eq!(og[0].to_bits(), 0xbd39_f7b0, "gelu(-2) SIMD bits (scalar is 0xbd39f7c0)");
+    // 0-ULP gelu SIMD pins kill SQRT_2_PI +1ulp, COEFF +-1ulp, one -1ulp, and tail-loop overwrite.
+    assert_eq!(og.map(f32::to_bits), [0xb820_5e4a, 0xb99d_ab26, 0x8000_0000, 0xbd39_f7b0]);
     // 0-ULP bit-exact tanh SIMD pins kill 1-ULP drift in both `one` (1.0) and `two` (2.0),
     // and lane 0 (0xbf41fe6b != scalar 0xbf41fe6c) kills tail-loop i..len -> 0..len overwrite.
     assert_eq!(ot.map(f32::to_bits), [0xbf41_fe6b, 0x3eec_9a9e, 0x3e7a_cbf4, 0x0000_0000]);
