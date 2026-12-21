@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # hw_matrix_parity_verify.sh — Instant (<5s) SHA-256-sealed hardware matrix parity receipt gate.
-# Verifies MatrixGateDecision.lean predicate + brick_profile schema fields (HW-MATRIX-PARITY-001).
+# Verifies hw-matrix-parity-v1 schema, throughput bounds, and brick_profile fields (HW-MATRIX-PARITY-001).
 # Scope: verifies receipt SHA-256 seal (integrity-only; commit review is trust anchor), schema,
 # non-empty unique cells, correctness=="ok", fell_back==false, apr_tps_100>=llama_tps_100, stretch
 # consistency, and brick_profile.source=="apr_profile_json"/derived==false. Does not re-run SSH runs.
@@ -118,18 +118,13 @@ self_test() {
     write_sealed "$td/bare.json" "$good_json" bare; assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
     cp "$td/good.json" "$td/nonl.json"; printf '%s' "$(hash_file "$td/nonl.json")" > "$td/nonl.json.sha256"; assert_case 0 "PASS: hw-matrix-parity" "valid bare seal without trailing NL" "$td/nonl.json"
     write_sealed "$td/onecell.json" "$(printf '%s' "$good_json" | jq '.cells = [.cells[0]]')"; assert_case 0 "1 cells, 1/1 STRETCH_PASS" "single-cell receipt passes" "$td/onecell.json"
-    write_sealed "$td/runserve.json" "$(printf '%s' "$good_json" | jq '.cells[1].host = "gx10" | .cells[1].model = "Qwen4-35B" | .cells[1].mode = "serve"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "same host+model run+serve pair passes" "$td/runserve.json"
+    write_sealed "$td/runserve.json" "$(printf '%s' "$good_json" | jq '.cells[1].host = .cells[0].host | .cells[1].model = .cells[0].model | .cells[1].mode = "serve"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "same host+model run+serve pair passes" "$td/runserve.json"
     cp "$td/good.json" "$td/noseal.json"; assert_case 1 "missing or symlinked seal" "missing .sha256 seal fails" "$td/noseal.json"
-    cp "$td/good.json" "$td/badhash.json"; printf '0000000000000000000000000000000000000000000000000000000000000000  badhash.json\n' > "$td/badhash.json.sha256"
-    assert_case 1 "sha256 mismatch" "tampered sha256 digest fails" "$td/badhash.json"
-    cp "$td/good.json" "$td/wrongname.json"; printf '%s  other.json\n' "$(hash_file "$td/wrongname.json")" > "$td/wrongname.json.sha256"
-    assert_case 1 "seal filename" "wrong filename in .sha256 fails" "$td/wrongname.json"
-    cp "$td/good.json" "$td/twoline.json"; printf '%s  twoline.json\nextra' "$(hash_file "$td/twoline.json")" > "$td/twoline.json.sha256"
-    assert_case 1 "exactly 1 line" "two-line seal without trailing NL fails" "$td/twoline.json"
-    ln -sfn "$td/good.json" "$td/sym.json"; printf '%s\n' "$(hash_file "$td/good.json")" > "$td/sym.json.sha256"
-    assert_case 1 "symlink" "symlinked receipt refused (bare seal)" "$td/sym.json"
-    cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/bare.json.sha256" "$td/symseal.json.sha256"
-    assert_case 1 "symlink" "symlinked .sha256 refused" "$td/symseal.json"
+    cp "$td/good.json" "$td/badhash.json"; printf '0000000000000000000000000000000000000000000000000000000000000000  badhash.json\n' > "$td/badhash.json.sha256"; assert_case 1 "sha256 mismatch" "tampered sha256 digest fails" "$td/badhash.json"
+    cp "$td/good.json" "$td/wrongname.json"; printf '%s  other.json\n' "$(hash_file "$td/wrongname.json")" > "$td/wrongname.json.sha256"; assert_case 1 "seal filename" "wrong filename in .sha256 fails" "$td/wrongname.json"
+    cp "$td/good.json" "$td/twoline.json"; printf '%s  twoline.json\nextra' "$(hash_file "$td/twoline.json")" > "$td/twoline.json.sha256"; assert_case 1 "exactly 1 line" "two-line seal without trailing NL fails" "$td/twoline.json"
+    ln -sfn "$td/good.json" "$td/sym.json"; printf '%s\n' "$(hash_file "$td/good.json")" > "$td/sym.json.sha256"; assert_case 1 "symlink" "symlinked receipt refused (bare seal)" "$td/sym.json"
+    cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/bare.json.sha256" "$td/symseal.json.sha256"; assert_case 1 "symlink" "symlinked .sha256 refused" "$td/symseal.json"
     assert_jq_fail empty '.cells = []' "empty cells fails (anti-vacuity)"; assert_jq_fail schema '.schema_version = "v0"' "wrong schema_version fails"
     assert_jq_fail badsha '.git_sha = "deadbeef"' "short git_sha fails"; assert_jq_fail dup '.cells += [.cells[0]]' "duplicate (host,model,mode) cell fails"
     assert_jq_fail corr '.cells[0].correctness = "mismatch"' "correctness != ok fails"; assert_jq_fail fb '.cells[0].fell_back = true' "fell_back=true fails"
