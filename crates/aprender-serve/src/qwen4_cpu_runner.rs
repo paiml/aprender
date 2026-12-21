@@ -140,9 +140,24 @@ pub(crate) fn init_ple_with_avail_ram(
     Ok(ple)
 }
 #[rustfmt::skip]
-fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    let avail = crate::qwen4_ple_gguf::host_available_ram_bytes_from(Path::new("/proc/meminfo")).ok();
+pub(crate) fn init_ple_from_meminfo_path(
+    r: &Qwen4SplitReader,
+    c: &Qwen4CpuModelConfig,
+    hc: HcShape,
+    meminfo_path: &Path,
+) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    let avail = match crate::qwen4_ple_gguf::host_available_ram_bytes_from(meminfo_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            eprintln!("[apr] PLE resident preload skipped ({}): {e}", meminfo_path.display());
+            None
+        }
+    };
     init_ple_with_avail_ram(r, c, hc, avail)
+}
+#[rustfmt::skip]
+fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    init_ple_from_meminfo_path(r, c, hc, Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH))
 }
 
 #[rustfmt::skip]

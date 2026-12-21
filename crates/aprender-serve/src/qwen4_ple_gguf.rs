@@ -39,6 +39,9 @@ const fn can_cache_ple_row(current_len: usize) -> bool {
     current_len < PLE_ROW_CACHE_MAX_ROWS
 }
 
+/// Default Linux `/proc/meminfo` path used to query available host RAM.
+pub(crate) const PROC_MEMINFO_PATH: &str = "/proc/meminfo";
+
 /// Minimum free host RAM headroom (8 GiB) kept untouched when preloading the PLE table.
 pub(crate) const PLE_RESIDENT_HEADROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
@@ -824,71 +827,5 @@ mod tests {
         );
         assert_eq!(gv5.len(), 5);
         assert!((gv5[0] - 8.372_726).abs() < 1e-5 && (gv5[4] - 0.837_272_6).abs() < 1e-5);
-    }
-
-    #[test]
-    fn resident_ple_preload_parser_budget_and_row_bounds() {
-        // 1. parse_meminfo_available_bytes: valid, missing, non-numeric, wrong unit, overflow.
-        assert_eq!(
-            parse_meminfo_available_bytes("MemTotal: 1000 kB\nMemAvailable: 2048 kB\n")
-                .expect("valid meminfo"),
-            2048 * 1024
-        );
-        assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
-        assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
-        assert!(parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").is_err());
-        assert!(parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").is_err());
-
-        // 2. host_available_ram_bytes_from: temp file + nonexistent file (never reads host /proc).
-        let dir = std::env::temp_dir().join(format!("apr-ple-meminfo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let mf = dir.join("meminfo");
-        std::fs::write(&mf, "MemAvailable: 1024 kB\n").expect("write meminfo");
-        assert_eq!(
-            host_available_ram_bytes_from(&mf).expect("read meminfo"),
-            1024 * 1024
-        );
-        assert!(host_available_ram_bytes_from(&dir.join("missing")).is_err());
-
-        // 3. should_preload_ple_table exact boundaries (0, None, need - 1, need, overflow).
-        let tbl = 1024u64;
-        let need = tbl + PLE_RESIDENT_HEADROOM_BYTES;
-        assert!(!should_preload_ple_table(0, Some(need)));
-        assert!(!should_preload_ple_table(tbl, None));
-        assert!(!should_preload_ple_table(tbl, Some(need - 1)));
-        assert!(should_preload_ple_table(tbl, Some(need)));
-        assert!(!should_preload_ple_table(u64::MAX, Some(u64::MAX)));
-
-        // 4. gather_ple_row_with exact boundaries on resident buffer (last row, == rows, short buf).
-        let gguf = dir.join("ple_res.gguf");
-        let rows = 4u64;
-        let width = 8usize;
-        let data: Vec<f32> = (0..(rows as usize * width))
-            .map(|i| (i as f32 + 1.0) * 0.25)
-            .collect();
-        let bytes = crate::gguf::format_factory::GGUFBuilder::new()
-            .add_u32("split.no", 0)
-            .add_u32("split.count", 1)
-            .add_u32("split.tensors.count", 1)
-            .add_f32_tensor(ENGRAM_TENSOR, &[rows, width as u64], &data)
-            .build();
-        std::fs::write(&gguf, bytes).expect("write gguf");
-        let r = Qwen4SplitReader::open_from_shard(&gguf).expect("open");
-        let raw = r.read_tensor_bytes(ENGRAM_TENSOR).expect("read raw");
-        let disk_last = gather_ple_row(&r, ENGRAM_TENSOR, (rows - 1) as i64).expect("disk last");
-        let res_last = gather_ple_row_with(&r, ENGRAM_TENSOR, (rows - 1) as i64, Some(&raw))
-            .expect("res last");
-        assert_eq!(res_last, disk_last);
-        assert!(gather_ple_row_with(&r, ENGRAM_TENSOR, rows as i64, Some(&raw)).is_err());
-        assert!(gather_ple_row_with(&r, ENGRAM_TENSOR, -1, Some(&raw)).is_err());
-        assert!(gather_ple_row_with(
-            &r,
-            ENGRAM_TENSOR,
-            (rows - 1) as i64,
-            Some(&raw[..raw.len() - 1])
-        )
-        .is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

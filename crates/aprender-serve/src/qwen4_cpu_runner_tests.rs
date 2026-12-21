@@ -2535,9 +2535,81 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
 
 #[test]
 fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_reset() {
-    let dir = std::env::temp_dir().join(format!("apr-q4-ple-res-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("mkdir");
+    use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
+    use crate::qwen4_ple_gguf::{
+        gather_ple_row, gather_ple_row_with, host_available_ram_bytes_from,
+        parse_meminfo_available_bytes, should_preload_ple_table, PLE_RESIDENT_HEADROOM_BYTES,
+        PROC_MEMINFO_PATH,
+    };
+
+    // Pin literal constants (kills changing 8 GiB headroom or /proc/meminfo path).
+    assert_eq!(PROC_MEMINFO_PATH, "/proc/meminfo");
+    assert_eq!(PLE_RESIDENT_HEADROOM_BYTES, 8 * 1024 * 1024 * 1024);
+
+    // 1. parse_meminfo_available_bytes: valid, missing, non-numeric, wrong unit, overflow.
+    assert_eq!(
+        parse_meminfo_available_bytes("MemTotal: 1000 kB\nMemAvailable: 2048 kB\n")
+            .expect("valid meminfo"),
+        2048 * 1024
+    );
+    assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").is_err());
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+
+    // 2. host_available_ram_bytes_from: isolated tempdir file + missing file.
+    let mf_small = dir.join("meminfo_small");
+    std::fs::write(&mf_small, "MemAvailable: 1024 kB\n").expect("write small meminfo");
+    assert_eq!(
+        host_available_ram_bytes_from(&mf_small).expect("read meminfo"),
+        1024 * 1024
+    );
+    assert!(host_available_ram_bytes_from(&dir.join("missing")).is_err());
+
+    // 3. should_preload_ple_table exact boundaries (0, None, need - 1, need, overflow).
+    let tbl = 1024u64;
+    let need_tbl = tbl + 8 * 1024 * 1024 * 1024;
+    assert!(!should_preload_ple_table(0, Some(need_tbl)));
+    assert!(!should_preload_ple_table(tbl, None));
+    assert!(!should_preload_ple_table(tbl, Some(need_tbl - 1)));
+    assert!(should_preload_ple_table(tbl, Some(need_tbl)));
+    assert!(!should_preload_ple_table(u64::MAX, Some(u64::MAX)));
+
+    // 4. gather_ple_row_with exact parity across ALL rows (0, interior, rows-1) + bounds.
+    let gguf = dir.join("ple_res.gguf");
+    let rows = 4u64;
+    let width = 8usize;
+    let data: Vec<f32> = (0..(rows as usize * width))
+        .map(|i| (i as f32 + 1.0) * 0.25)
+        .collect();
+    let bytes = crate::gguf::format_factory::GGUFBuilder::new()
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 1)
+        .add_f32_tensor(ENGRAM_TENSOR, &[rows, width as u64], &data)
+        .build();
+    std::fs::write(&gguf, bytes).expect("write gguf");
+    let r_rows = Qwen4SplitReader::open_from_shard(&gguf).expect("open");
+    let raw = r_rows.read_tensor_bytes(ENGRAM_TENSOR).expect("read raw");
+    for row in 0..rows as i64 {
+        let disk = gather_ple_row(&r_rows, ENGRAM_TENSOR, row).expect("disk row");
+        let res = gather_ple_row_with(&r_rows, ENGRAM_TENSOR, row, Some(&raw)).expect("res row");
+        assert_eq!(res, disk, "resident row {row} must match disk bit-for-bit");
+    }
+    assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, rows as i64, Some(&raw)).is_err());
+    assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, -1, Some(&raw)).is_err());
+    assert!(gather_ple_row_with(
+        &r_rows,
+        ENGRAM_TENSOR,
+        (rows - 1) as i64,
+        Some(&raw[..raw.len() - 1])
+    )
+    .is_err());
+
+    // 5. init_ple_with_avail_ram + init_ple_from_meminfo_path + missing-ENGRAM preload_resident_if_fits.
     let path = dir.join("tiny_ple.gguf");
     write_tiny_qwen4_gguf(&path, true);
     let r = Qwen4SplitReader::open_from_shard(&path).expect("open");
@@ -2549,11 +2621,8 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         lowrank: l.hc_lowrank,
         eps: l.attn.indexer.eps,
     };
-    let table_len = r
-        .locate(crate::gguf::qwen4exp_load::ENGRAM_TENSOR)
-        .expect("ple table")
-        .byte_len;
-    let need = table_len + crate::qwen4_ple_gguf::PLE_RESIDENT_HEADROOM_BYTES;
+    let table_len = r.locate(ENGRAM_TENSOR).expect("ple table").byte_len;
+    let need = table_len + 8 * 1024 * 1024 * 1024;
 
     let (_, st_no) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need - 1))
         .expect("below threshold")
@@ -2569,5 +2638,33 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         st_yes.has_resident_table(),
         "reset() must preserve preloaded resident PLE table"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+
+    // Production path wiring via init_ple_from_meminfo_path: sufficient, insufficient, missing file.
+    let mf_big = dir.join("meminfo_big");
+    let big_kb = (need / 1024) + 1024;
+    std::fs::write(&mf_big, format!("MemAvailable: {big_kb} kB\n")).expect("write big meminfo");
+    let (_, st_path_yes) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_big)
+        .expect("path big")
+        .expect("ple present");
+    assert!(st_path_yes.has_resident_table());
+    let (_, st_path_no) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_small)
+        .expect("path small")
+        .expect("ple present");
+    assert!(!st_path_no.has_resident_table());
+    let (_, st_path_missing) = init_ple_from_meminfo_path(&r, &cfg, hc, &dir.join("no_meminfo"))
+        .expect("path missing")
+        .expect("ple present");
+    assert!(!st_path_missing.has_resident_table());
+
+    // Absent ENGRAM_TENSOR must return Ok(false) and leave resident_table unset.
+    let no_ple_path = dir.join("tiny_no_ple.gguf");
+    write_tiny_qwen4_gguf(&no_ple_path, false);
+    let r_no_ple = Qwen4SplitReader::open_from_shard(&no_ple_path).expect("open no ple");
+    let (_, mut st_absent) = init_ple_with_avail_ram(&r, &cfg, hc, None)
+        .expect("init without preload")
+        .expect("ple present");
+    assert!(!st_absent
+        .preload_resident_if_fits(&r_no_ple, Some(u64::MAX))
+        .expect("absent engram ok(false)"));
+    assert!(!st_absent.has_resident_table());
 }
