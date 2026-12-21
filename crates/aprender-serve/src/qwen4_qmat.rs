@@ -828,7 +828,27 @@ mod tests {
                 .to_bits(),
             z_want.to_bits()
         );
-        assert!(dot_f32_simd(b, &[1.0], &[1.0, 2.0]).is_err());
+        // 16-element lane-width separator: lane 0 (1e7) & lane 4 (-1e7) cancel in 4-wide SSE2
+        // before absorbing 0.3 at index 8/12, whereas 8-wide AVX2 absorbs 0.3 into +-1e7 first.
+        let a_lane = [
+            1e7f32, 0.3, 0.3, 0.3, -1e7, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3,
+        ];
+        let b_lane = [1.0f32; 16];
+        let lane_want = trueno::Vector::from_slice(&a_lane)
+            .dot(&trueno::Vector::from_slice(&b_lane))
+            .unwrap();
+        assert_eq!(
+            dot_f32_simd(b, &a_lane, &b_lane).unwrap().to_bits(),
+            lane_want.to_bits()
+        );
+        assert_eq!(
+            dot_f32_simd(b, &[1.0], &[1.0, 2.0]).unwrap_err(),
+            "dot length mismatch: 1 vs 2"
+        );
+        assert_eq!(
+            dot_f32_simd(b, &[1.0, 2.0], &[1.0]).unwrap_err(),
+            "dot length mismatch: 2 vs 1"
+        );
     }
 }
 
