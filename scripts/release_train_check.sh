@@ -84,7 +84,7 @@ check_hw_matrix_receipt() {
     local ver=$1 sha=$2 root=$3 rel="evidence/hw-matrix-parity/v${ver}-receipt.json" tmp_dir rc=0
     git -C "$root" cat-file -e "HEAD:${rel}" 2>/dev/null && git -C "$root" cat-file -e "HEAD:${rel}.sha256" 2>/dev/null || { printf 'FAIL hw-matrix: %s (or .sha256) is not committed in HEAD\n' "$rel" >&2; return 1; }
     git -C "$root" diff --quiet HEAD -- "$rel" "${rel}.sha256" 2>/dev/null || { printf 'FAIL hw-matrix: %s (or .sha256) has uncommitted edits vs HEAD\n' "$rel" >&2; return 1; }
-    tmp_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/hw-matrix-head.XXXXXX"); git -C "$root" show "HEAD:${rel}" > "${tmp_dir}/v${ver}-receipt.json" && git -C "$root" show "HEAD:${rel}.sha256" > "${tmp_dir}/v${ver}-receipt.json.sha256" && bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --expected-sha "$sha" "${tmp_dir}/v${ver}-receipt.json" || rc=$?; rm -rf "${tmp_dir:?}"; return "$rc"
+    tmp_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/hw-matrix-head.XXXXXX") || return 1; git -C "$root" show "HEAD:${rel}" > "${tmp_dir}/v${ver}-receipt.json" && git -C "$root" show "HEAD:${rel}.sha256" > "${tmp_dir}/v${ver}-receipt.json.sha256" && bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --expected-sha "$sha" "${tmp_dir}/v${ver}-receipt.json" || rc=$?; rm -rf "${tmp_dir:?}"; return "$rc"
 }
 run_all_checks() {
     local ver=$1 sha=$2 hw_root=${3:-$(git -C "${SCRIPT_DIR}/.." rev-parse --show-toplevel)} last_tag

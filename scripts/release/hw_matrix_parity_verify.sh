@@ -126,7 +126,7 @@ self_test() {
     ln -sfn "$td/good.json" "$td/sym.json"; printf '%s\n' "$(hash_file "$td/good.json")" > "$td/sym.json.sha256"; assert_case 1 "symlink" "symlinked receipt refused (bare seal)" "$td/sym.json"
     cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/bare.json.sha256" "$td/symseal.json.sha256"; assert_case 1 "symlink" "symlinked .sha256 refused" "$td/symseal.json"
     assert_jq_fail empty '.cells = []' "empty cells fails (anti-vacuity)"; assert_jq_fail schema '.schema_version = "v0"' "wrong schema_version fails"
-    assert_jq_fail badsha '.git_sha = "deadbeef"' "short git_sha fails"; assert_jq_fail longsha '.git_sha = (.git_sha + "0")' "41-char git_sha fails"; assert_jq_fail upsha '.git_sha = "0123456789ABCDEF0123456789ABCDEF01234567"' "uppercase git_sha fails"; assert_jq_fail dup '.cells += [.cells[0]]' "duplicate (host,model,mode) cell fails"
+    assert_jq_fail badsha '.git_sha = "deadbeef"' "short git_sha fails"; assert_jq_fail longsha '.git_sha = (.git_sha + "0")' "41-char git_sha fails"; assert_jq_fail upsha '.git_sha = "0123456789ABCDEF0123456789ABCDEF01234567"' "uppercase git_sha fails"; assert_jq_fail dup '.cells += [.cells[0]]' "duplicate (host,model,mode) cell fails"; assert_jq_fail dupdev '.cells[1].host = .cells[0].host | .cells[1].model = .cells[0].model | .cells[1].mode = .cells[0].mode | .cells[1].device = "cpu"' "duplicate (host,model,mode) across different device fails"
     assert_jq_fail corr '.cells[0].correctness = "mismatch"' "correctness != ok fails"; assert_jq_fail fb '.cells[0].fell_back = true' "fell_back=true fails"
     assert_jq_fail slow '.cells[1].apr_tps_100 = 999' "apr_tps_100 < llama_tps_100 fails"; assert_jq_fail float '.cells[1].apr_tps_100 = 1000.5' "non-integer apr_tps_100 fails"
     assert_jq_fail notmeas '.cells[1].status = "NOT_MEASURED"' "status=NOT_MEASURED fails"; assert_jq_fail derived '.cells[0].brick_profile.derived = true' "derived brick_profile fails (F-PROF-001)"
@@ -144,7 +144,7 @@ self_test() {
     write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"; write_sealed "$td/dupcont3.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":{\"b\":2}}"; assert_case 1 "duplicate JSON key" "duplicate container key (disjoint leaves) fails" "$td/dupcont3.json"; write_sealed "$td/dupcont4.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":{\"b\":{\"c\":2}}}"; assert_case 1 "duplicate JSON key" "multi-prefix duplicate container key fails" "$td/dupcont4.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"; assert_case 1 "receipt predicate failed" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"; assert_case 1 "duplicate JSON key or invalid stream" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 76 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 77 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
