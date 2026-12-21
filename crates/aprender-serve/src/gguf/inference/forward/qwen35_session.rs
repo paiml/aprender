@@ -844,6 +844,23 @@ impl Qwen35Forward {
         Ok(())
     }
 
+    /// If the #4233 decode graph was active on GPU, disarm it first so the caller
+    /// retries eager GPU from position 0 (`reset_state`) before demoting to CPU.
+    fn degrade_graph_or_fall_back(&mut self, reason: &str) -> Result<()> {
+        #[cfg(feature = "cuda")]
+        if let Backend::Gpu(gpu) = &mut self.backend {
+            if gpu.model.decode_graph_active() {
+                eprintln!(
+                    "[aprender#4233] qwen35 decode graph failed ({reason}); \
+                     disabling graph and retrying eager GPU"
+                );
+                gpu.model.set_decode_graph(false);
+                return Ok(());
+            }
+        }
+        self.fall_back_to_cpu(reason)
+    }
+
     /// Move the session to the CPU forward, printing why, and size its state
     /// for the current turn.
     fn fall_back_to_cpu(&mut self, reason: &str) -> Result<()> {
@@ -974,18 +991,74 @@ impl crate::session::ArchForward for Qwen35Forward {
 
     /// A GPU failure moves the forward to the CPU, loudly, and replays all of
     /// `tokens` there: the tokens a turn already chose are kept, never
-    /// re-emitted.
+    /// re-emitted. If the #4233 decode graph was active, disarm it first and
+    /// retry eager GPU from position 0 (`reset_state`) before demoting to CPU.
     fn forward(&mut self, tokens: &[u32], start: usize) -> Result<Vec<f32>> {
         let mut start = start;
         loop {
             match self.try_forward(tokens, start) {
                 Ok(logits) => return Ok(logits),
                 Err(Step::Gpu(reason)) => {
-                    self.fall_back_to_cpu(&reason)?;
+                    self.degrade_graph_or_fall_back(&reason)?;
                     start = 0;
                 },
                 Err(Step::Fatal(e)) => return Err(e),
             }
+        }
+    }
+
+    fn forward_greedy(
+        &mut self,
+        tokens: &[u32],
+        start: usize,
+        read_logits: bool,
+    ) -> Result<Option<crate::session::GreedyStep>> {
+        #[cfg(feature = "cuda")]
+        {
+            let (on_gpu, validated, state_kv_len) = match &self.backend {
+                Backend::Gpu(gpu) => (true, gpu.validated, gpu.state.as_ref().map(|s| s.kv_len)),
+                Backend::Cpu(_) => (false, false, None),
+            };
+            if !qwen35_use_device_greedy(
+                on_gpu,
+                validated,
+                state_kv_len,
+                start,
+                tokens.len(),
+                read_logits,
+            ) {
+                return Ok(None);
+            }
+            let step = if let Backend::Gpu(gpu) = &mut self.backend {
+                match gpu.state.as_mut() {
+                    Some(state) => gpu
+                        .model
+                        .forward_single_greedy(tokens[start], state, start)
+                        .map_err(|e| format!("the GPU forward failed at position {start}: {e}")),
+                    None => return Ok(None),
+                }
+            } else {
+                return Ok(None);
+            };
+            match step {
+                Ok(token) => Ok(Some(crate::session::GreedyStep {
+                    token,
+                    logits: None,
+                })),
+                Err(reason) => {
+                    self.degrade_graph_or_fall_back(&reason)?;
+                    let logits = self.forward(tokens, 0)?;
+                    Ok(Some(crate::session::GreedyStep {
+                        token: crate::infer::argmax_u32(&logits),
+                        logits: None,
+                    }))
+                },
+            }
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (tokens, start, read_logits);
+            Ok(None)
         }
     }
 
@@ -1136,6 +1209,47 @@ fn grown_capacity(
     capacity.min(context_length).max(positions)
 }
 
+/// Pure policy for whether `Qwen35CudaModel` enables the #4233 decode graph by
+/// default: ON unless `QWEN35_CUDA_GRAPH` is `0`/`false`/`off` or a CPU
+/// diagnostic mode (`CPU_RMSNORM=1` / `CORRECTNESS_MODE=1`) is active.
+#[must_use]
+pub(crate) fn qwen35_decode_graph_enabled(
+    graph_env: Option<&str>,
+    cpu_diagnostic_mode: bool,
+) -> bool {
+    !cpu_diagnostic_mode
+        && !graph_env.is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off"
+            )
+        })
+}
+
+/// Pure gate for [`Qwen35Forward::forward_greedy`]: single-token decode step
+/// after validated GPU prefill with matching `state.kv_len == start`, when host
+/// logits/logprobs are not requested.
+#[must_use]
+pub(crate) fn qwen35_use_device_greedy(
+    on_gpu: bool,
+    validated: bool,
+    state_kv_len: Option<usize>,
+    start: usize,
+    len: usize,
+    read_logits: bool,
+) -> bool {
+    on_gpu
+        && validated
+        && state_kv_len == Some(start)
+        && start > 0
+        && len == start + 1
+        && !read_logits
+}
+
 #[cfg(test)]
 #[path = "qwen35_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "qwen35_session_greedy_tests.rs"]
+mod greedy_tests;

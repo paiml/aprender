@@ -30,10 +30,19 @@
 use super::{gpu_err, CudaLayer, GpuBuffer, Qwen35CudaModel, Qwen35CudaState, Result};
 use trueno_gpu::driver::CudaGraphExec;
 
-/// `QWEN35_CUDA_GRAPH=1` routes `forward_single` through the graph.
+/// Qwen3.5 decode graph defaults ON unless `QWEN35_CUDA_GRAPH=0|false|off` or
+/// a CPU-side RMSNorm diagnostic knob (`CPU_RMSNORM=1` / `CORRECTNESS_MODE=1`) is set.
 pub(super) fn graph_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("QWEN35_CUDA_GRAPH").is_ok_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| {
+        let cpu_diagnostic = ["CPU_RMSNORM", "CORRECTNESS_MODE"]
+            .iter()
+            .any(|v| std::env::var(v).as_deref() == Ok("1"));
+        crate::gguf::qwen35_session::qwen35_decode_graph_enabled(
+            std::env::var("QWEN35_CUDA_GRAPH").ok().as_deref(),
+            cpu_diagnostic,
+        )
+    })
 }
 
 /// The fixed device addresses a captured step reads its per-token inputs from.
@@ -99,11 +108,28 @@ impl Qwen35CudaModel<'_> {
         position: usize,
     ) -> Result<Vec<f32>> {
         let row = self.embedding_row(token, state, position)?;
+        let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
         let mut graph = match self.decode_graph.take() {
             Some(g) => g,
             None => self.new_decode_graph()?,
         };
-        let result = self.graph_step(&mut graph, &row, state, position);
+        let result = self
+            .graph_step_to_logits(&mut graph, &row, &pos, state, position)
+            .and_then(|()| {
+                // The ONE sync of the whole token, in front of the ONE download. It also
+                // retires the async uploads, whose host slices live until here.
+                self.executor
+                    .sync_stream()
+                    .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
+                let mut logits = vec![0.0f32; self.dims.vocab_size as usize];
+                self.logits_buf
+                    .copy_to_host(&mut logits)
+                    .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
+                Ok(logits)
+            });
+        if result.is_err() {
+            let _ = self.executor.sync_stream();
+        }
         self.decode_graph = Some(graph);
         self.embed_row = row;
         let logits = result?;
@@ -111,18 +137,49 @@ impl Qwen35CudaModel<'_> {
         Ok(logits)
     }
 
-    fn graph_step(
+    /// [`Self::forward_single_greedy`] through the captured graph: replays the
+    /// whole step as one `cuGraphLaunch` and runs device argmax (4-byte D2H).
+    pub(super) fn forward_single_graphed_greedy(
+        &mut self,
+        token: u32,
+        state: &mut Qwen35CudaState,
+        position: usize,
+    ) -> Result<u32> {
+        let row = self.embedding_row(token, state, position)?;
+        let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
+        let mut graph = match self.decode_graph.take() {
+            Some(g) => g,
+            None => self.new_decode_graph()?,
+        };
+        let result = self
+            .graph_step_to_logits(&mut graph, &row, &pos, state, position)
+            .and_then(|()| {
+                self.executor
+                    .gpu_argmax(self.logits_buf.as_ptr(), self.dims.vocab_size)
+                    .map_err(|e| gpu_err("qwen35_cuda_greedy", &e))
+            });
+        if result.is_err() {
+            let _ = self.executor.sync_stream();
+        }
+        self.decode_graph = Some(graph);
+        self.embed_row = row;
+        let next = result?;
+        state.kv_len = state.kv_len.max(position + 1);
+        Ok(next)
+    }
+
+    fn graph_step_to_logits(
         &mut self,
         graph: &mut Qwen35DecodeGraph,
         row: &[f32],
+        pos: &[u32; 1],
         state: &mut Qwen35CudaState,
         position: usize,
-    ) -> Result<Vec<f32>> {
-        let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
+    ) -> Result<()> {
         let key = Self::graph_state_key(state);
         self.executor
             .upload_on_stream(&mut graph.io.hidden, row)
-            .and_then(|()| self.executor.upload_on_stream(&mut graph.io.pos, &pos))
+            .and_then(|()| self.executor.upload_on_stream(&mut graph.io.pos, pos))
             .map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e))?;
 
         match graph.exec.as_ref().filter(|_| graph.key == key) {
@@ -137,20 +194,10 @@ impl Qwen35CudaModel<'_> {
                     );
                 }
                 graph.replays += 1;
+                Ok(())
             },
-            None => self.graph_capture(graph, key, state, position)?,
+            None => self.graph_capture(graph, key, state, position),
         }
-
-        // The ONE sync of the whole token, in front of the ONE download. It also
-        // retires the async uploads, whose host slices live until here.
-        self.executor
-            .sync_stream()
-            .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
-        let mut logits = vec![0.0f32; self.dims.vocab_size as usize];
-        self.logits_buf
-            .copy_to_host(&mut logits)
-            .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
-        Ok(logits)
     }
 
     /// Run the step eagerly with recording on, then build the graph from the
