@@ -83,8 +83,11 @@ pub struct Qwen4CpuRunner {
     raw_cache: std::sync::Mutex<(usize, std::collections::HashMap<String, Raw>)>,
 }
 
-/// Returns `true` iff a GPU accelerator is attached, at least one GPU op ran,
-/// and zero ops fell back to CPU.
+/// Returns `true` iff a GPU accelerator is attached, at least one GPU-capable
+/// op ran on GPU, and zero GPU-capable dispatch sites (`matvec_gpu_or_cpu`,
+/// `matvec_gpu_or_cpu_multi`, `run_ple`, `run_moe`, `logits_with_hc_gpu`) fell
+/// back to CPU. Small intentionally CPU-hosted F32 ops (MoE router, shared gate,
+/// norms, conv1d) are not counted as fallbacks.
 #[must_use]
 pub const fn qwen4_gpu_fully_engaged(
     gpu_active: bool,
@@ -208,7 +211,9 @@ impl Qwen4CpuRunner {
     pub fn gpu_op_counts(&self) -> (u64, u64) {
         (self.gpu_ops, self.cpu_fallback_ops)
     }
-    /// Returns `true` iff GPU is attached, >=1 GPU op ran, and zero ops fell back to CPU.
+    /// Returns `true` iff GPU is attached, >=1 GPU-capable op ran on GPU, and
+    /// zero GPU-capable dispatch sites fell back to CPU (excludes intentionally
+    /// CPU-hosted small F32 router/shared-gate/norm/conv ops).
     #[must_use]
     pub fn gpu_fully_engaged(&self) -> bool {
         qwen4_gpu_fully_engaged(self.gpu.is_some(), self.gpu_ops, self.cpu_fallback_ops)

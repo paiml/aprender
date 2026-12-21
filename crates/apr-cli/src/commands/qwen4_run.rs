@@ -212,7 +212,7 @@ impl Qwen4CpuSession {
         self.generate_timed_streaming(prompt, max_tokens, |_, _| {})
     }
 
-    /// Returns `true` iff GPU is attached, >=1 GPU op ran, and zero ops fell back to CPU.
+    /// Returns `true` iff GPU is attached, >=1 GPU-capable op ran on GPU, and zero fell back to CPU.
     pub(crate) fn used_gpu(&self) -> bool {
         self.runner.gpu_fully_engaged()
     }
