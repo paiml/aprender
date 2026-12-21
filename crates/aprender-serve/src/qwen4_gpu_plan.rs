@@ -177,7 +177,7 @@ pub(crate) fn plan_q8_matvec(dims: &[u64], x_len: usize, w_is_q8: bool, w_bytes:
     Ok((k_u, n_u))
 }
 #[rustfmt::skip]
-pub(crate) fn ensure_scratch_buf<'a, B, E>(slot: &'a mut Option<(usize, B)>, need: usize, alloc: impl FnOnce(usize) -> Result<B, E>) -> Result<&'a mut B, E> {
+pub(crate) fn ensure_scratch_buf<B, E>(slot: &mut Option<(usize, B)>, need: usize, alloc: impl FnOnce(usize) -> Result<B, E>) -> Result<&mut B, E> {
     if slot.as_ref().is_none_or(|(cap, _)| *cap < need) {
         let buf = alloc(need)?;
         return Ok(&mut slot.insert((need, buf)).1);
