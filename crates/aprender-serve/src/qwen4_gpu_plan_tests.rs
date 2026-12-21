@@ -1853,28 +1853,35 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
     assert_eq!(dtype_tag_for(Qwen4WeightDtype::F32), 0);
     assert_eq!(dtype_tag_for(Qwen4WeightDtype::BF16), 0);
 
-    // Pin ud_gu_slot and ud_dn_slot exact indices and exact refusal strings.
+    // Pin ud_gu_slot and ud_dn_slot exact indices and exhaustive variant refusals.
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::IQ4XS), Ok(0));
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q4K), Ok(1));
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q5K), Ok(2));
-    assert_eq!(
-        ud_gu_slot(Qwen4WeightDtype::Q8_0).unwrap_err(),
-        "UD MoE gate/up requires IQ4XS, Q4K, or Q5K"
-    );
-    assert_eq!(
-        ud_gu_slot(Qwen4WeightDtype::Q6K).unwrap_err(),
-        "UD MoE gate/up requires IQ4XS, Q4K, or Q5K"
-    );
+    for bad in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::BF16,
+        Qwen4WeightDtype::Q8_0,
+        Qwen4WeightDtype::Q6K,
+    ] {
+        assert_eq!(
+            ud_gu_slot(bad).unwrap_err(),
+            "UD MoE gate/up requires IQ4XS, Q4K, or Q5K"
+        );
+    }
     assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q5K), Ok(0));
     assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q6K), Ok(1));
-    assert_eq!(
-        ud_dn_slot(Qwen4WeightDtype::Q4K).unwrap_err(),
-        "UD MoE down requires Q5K or Q6K"
-    );
-    assert_eq!(
-        ud_dn_slot(Qwen4WeightDtype::Q8_0).unwrap_err(),
-        "UD MoE down requires Q5K or Q6K"
-    );
+    for bad in [
+        Qwen4WeightDtype::F32,
+        Qwen4WeightDtype::BF16,
+        Qwen4WeightDtype::Q8_0,
+        Qwen4WeightDtype::Q4K,
+        Qwen4WeightDtype::IQ4XS,
+    ] {
+        assert_eq!(
+            ud_dn_slot(bad).unwrap_err(),
+            "UD MoE down requires Q5K or Q6K"
+        );
+    }
 
     // Pin all 6 UD-Q4_K_M combinations: {Q4K(12), Q5K(13), IQ4XS(23)} x {Q5K(13), Q6K(14)} + Q8_0(8).
     let gu_specs = [(12u32, 2u8, 144usize), (13, 3, 176), (23, 5, 136)];
@@ -1980,8 +1987,15 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
         assert!(!is_ud_moe_dtypes([2, 2, 3, bad_sh]));
     }
     assert!(!supports_moe_gpu_qtypes([12, 13, 13, 8], ne, nf));
-    assert!(!supports_moe_gpu_qtypes([12, 12, 12, 8], ne, nf));
-    assert!(!supports_moe_gpu_qtypes([12, 12, 13, 12], ne, nf));
+    for bad_gu in [0u32, 1, 8, 14, 15, 22, 24] {
+        assert!(!supports_moe_gpu_qtypes([bad_gu, bad_gu, 13, 8], ne, nf));
+    }
+    for bad_dn in [0u32, 1, 8, 12, 15, 23] {
+        assert!(!supports_moe_gpu_qtypes([12, 12, bad_dn, 8], ne, nf));
+    }
+    for bad_sh in [0u32, 1, 7, 9, 12, 13, 14, 23] {
+        assert!(!supports_moe_gpu_qtypes([12, 12, 13, bad_sh], ne, nf));
+    }
     // Zero dims must be refused in UD arm (kills `ne > 0 && nf > 0` deletion).
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], 0, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], ne, 0));
