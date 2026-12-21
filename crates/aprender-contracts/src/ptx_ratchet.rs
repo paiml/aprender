@@ -150,7 +150,8 @@ impl<'ast> Visit<'ast> for Visitor {
         visit_variadic: Variadic => false, visit_impl_item_macro: ImplItemMacro => false,
         visit_trait_item_macro: TraitItemMacro => false,
         visit_foreign_item_macro: ForeignItemMacro => false,
-        visit_foreign_item_type: ForeignItemType => false);
+        visit_foreign_item_type: ForeignItemType => false,
+        visit_bare_variadic: BareVariadic => false);
 }
 /// Analyze a Rust source string; returns `Ok(true)` if it carries a live production `#[contract(...)]`.
 pub fn analyze_rust_source(src: &str) -> Result<bool, String> {
