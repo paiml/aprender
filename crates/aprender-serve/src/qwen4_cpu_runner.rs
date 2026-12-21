@@ -145,11 +145,12 @@ pub(crate) fn init_ple_from_meminfo_path(
     c: &Qwen4CpuModelConfig,
     hc: HcShape,
     meminfo_path: &Path,
+    mut on_warn: impl FnMut(&str),
 ) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
     let avail = match crate::qwen4_ple_gguf::host_available_ram_bytes_from(meminfo_path) {
         Ok(bytes) => Some(bytes),
         Err(e) => {
-            eprintln!("[apr] PLE resident preload skipped ({}): {e}", meminfo_path.display());
+            on_warn(&format!("[apr] PLE resident preload skipped ({}): {e}", meminfo_path.display()));
             None
         }
     };
@@ -184,6 +185,7 @@ impl Qwen4CpuRunner {
             max_ctx,
             max_allowed_ctx,
             Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH),
+            |msg| eprintln!("{msg}"),
         )
     }
     /// Opens a split or single-file `qwen4exp` GGUF using an explicit meminfo path for PLE preloading.
@@ -193,13 +195,14 @@ impl Qwen4CpuRunner {
         max_ctx: usize,
         max_allowed_ctx: usize,
         meminfo_path: &Path,
+        on_warn: impl FnMut(&str),
     ) -> OpResult<Self> {
         let reader = es(Qwen4SplitReader::open_from_shard(path))?;
         let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(&reader, max_ctx, max_allowed_ctx)?;
         let l = &cfg.layer;
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
-        let ple = init_ple_from_meminfo_path(&reader, &cfg, hc, meminfo_path)?;
+        let ple = init_ple_from_meminfo_path(&reader, &cfg, hc, meminfo_path, on_warn)?;
         Ok(Self {
             reader,
             cfg,

@@ -2668,18 +2668,29 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
     let mf_big = dir.join("meminfo_big");
     let big_kb = (need / 1024) + 1024;
     std::fs::write(&mf_big, format!("MemAvailable: {big_kb} kB\n")).expect("write big meminfo");
-    let (_, st_path_yes) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_big)
-        .expect("path big")
-        .expect("ple present");
+    let mut path_warns: Vec<String> = Vec::new();
+    let (_, st_path_yes) =
+        init_ple_from_meminfo_path(&r, &cfg, hc, &mf_big, |m| path_warns.push(m.to_string()))
+            .expect("path big")
+            .expect("ple present");
     assert!(st_path_yes.has_resident_table());
-    let (_, st_path_no) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_small)
-        .expect("path small")
-        .expect("ple present");
+    assert!(path_warns.is_empty());
+    let (_, st_path_no) =
+        init_ple_from_meminfo_path(&r, &cfg, hc, &mf_small, |m| path_warns.push(m.to_string()))
+            .expect("path small")
+            .expect("ple present");
     assert!(!st_path_no.has_resident_table());
-    let (_, st_path_missing) = init_ple_from_meminfo_path(&r, &cfg, hc, &dir.join("no_meminfo"))
+    assert!(path_warns.is_empty());
+    let (_, st_path_missing) =
+        init_ple_from_meminfo_path(&r, &cfg, hc, &dir.join("no_meminfo"), |m| {
+            path_warns.push(m.to_string())
+        })
         .expect("path missing")
         .expect("ple present");
     assert!(!st_path_missing.has_resident_table());
+    assert_eq!(path_warns.len(), 1);
+    assert!(path_warns[0].contains("[apr] PLE resident preload skipped"));
+    assert!(path_warns[0].contains("no_meminfo"));
 
     // Absent ENGRAM_TENSOR must return Ok(false) and leave resident_table unset.
     let no_ple_path = dir.join("tiny_no_ple.gguf");
@@ -2719,36 +2730,68 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
     );
 
     // 6. Runner-level open_with_ctx_limit_and_meminfo observable + open_with_ctx_limit wiring pin.
-    let runner_big = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_big)
+    let mut runner_warns: Vec<String> = Vec::new();
+    let runner_big =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_big, |m| {
+            runner_warns.push(m.to_string())
+        })
         .expect("open runner big");
     assert!(runner_big.ple_table_is_resident());
-    let runner_small = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_small)
+    assert!(runner_warns.is_empty());
+    let runner_small =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_small, |m| {
+            runner_warns.push(m.to_string())
+        })
         .expect("open runner small");
     assert!(!runner_small.ple_table_is_resident());
-    let runner_missing =
-        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &dir.join("no_meminfo"))
-            .expect("open runner missing");
+    assert!(runner_warns.is_empty());
+    let runner_missing = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(
+        &path,
+        8,
+        2048,
+        &dir.join("no_meminfo"),
+        |m| runner_warns.push(m.to_string()),
+    )
+    .expect("open runner missing");
     assert!(!runner_missing.ple_table_is_resident());
+    assert_eq!(runner_warns.len(), 1);
+    assert!(runner_warns[0].contains("[apr] PLE resident preload skipped"));
+    assert!(runner_warns[0].contains("no_meminfo"));
+    runner_warns.clear();
     let mf_bad = dir.join("meminfo_bad");
     std::fs::write(&mf_bad, "MemAvailable:\n").expect("write bad meminfo");
-    let runner_bad = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_bad)
+    let runner_bad =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_bad, |m| {
+            runner_warns.push(m.to_string())
+        })
         .expect("malformed meminfo must fall open to disk path");
     assert!(!runner_bad.ple_table_is_resident());
+    assert_eq!(runner_warns.len(), 1);
+    assert!(runner_warns[0].contains("[apr] PLE resident preload skipped"));
+    assert!(runner_warns[0].contains("meminfo_bad"));
+    runner_warns.clear();
     let runner_no_ple =
-        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&no_ple_path, 8, 2048, &mf_big)
-            .expect("open runner without PLE");
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&no_ple_path, 8, 2048, &mf_big, |m| {
+            runner_warns.push(m.to_string())
+        })
+        .expect("open runner without PLE");
     assert!(
         !runner_no_ple.ple_table_is_resident(),
         "runner without PLE tensor must report ple_table_is_resident() == false"
     );
+    assert!(runner_warns.is_empty());
     let runner_src = include_str!("qwen4_cpu_runner.rs");
     let open_idx = runner_src
         .find("pub fn open_with_ctx_limit(")
         .expect("open_with_ctx_limit fn");
-    let open_body = &runner_src[open_idx..open_idx + 320];
+    let open_body = &runner_src[open_idx..open_idx + 360];
     assert!(
         open_body.contains("Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH)"),
         "open_with_ctx_limit must pass PROC_MEMINFO_PATH to open_with_ctx_limit_and_meminfo"
+    );
+    assert!(
+        open_body.contains("|msg| eprintln!(\"{msg}\")"),
+        "open_with_ctx_limit must wire stderr warning sink to open_with_ctx_limit_and_meminfo"
     );
 
     // 7. Resident gather_rows_cached pin: after removing the backing file, resident step_with
