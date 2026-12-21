@@ -868,24 +868,3 @@ fn the_real_08b_is_admitted_on_a_jetson_and_refused_below_its_need() {
         Ok(_) => panic!("1200 MiB admitted a build whose need is 1141 MiB"),
     }
 }
-
-#[test]
-fn cpu_forward_greedy_returns_none_and_degrade_falls_back_to_cpu() {
-    use crate::session::ArchForward;
-    let mut f = synthetic_forward();
-    f.reserve(4).expect("reserve");
-    assert_eq!(
-        f.forward_greedy(&[0, 1], 1, false)
-            .expect("cpu forward_greedy ok"),
-        None
-    );
-    f.degrade_graph_or_fall_back("synthetic gpu error")
-        .expect("degrade falls back on cpu");
-    assert!(
-        f.notices()
-            .iter()
-            .any(|n| n.contains("synthetic gpu error")),
-        "degrade_graph_or_fall_back must record fallback notice: {:?}",
-        f.notices()
-    );
-}

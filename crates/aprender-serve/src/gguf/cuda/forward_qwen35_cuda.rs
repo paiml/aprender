@@ -1789,15 +1789,6 @@ impl<'a> Qwen35CudaModel<'a> {
         }
     }
 
-    /// Whether the #4233 decode graph is currently active (enabled and not timing).
-    #[must_use]
-    pub const fn decode_graph_active(&self) -> bool {
-        crate::gguf::qwen35_session::qwen35_decode_graph_active(
-            self.use_decode_graph,
-            self.timing_on,
-        )
-    }
-
     /// Run one token at `position` through every layer of both kinds, the
     /// output norm and the `lm_head`, and return the logits — the GPU twin of
     /// `Qwen35Model::forward_single_qwen35`.
@@ -1815,7 +1806,7 @@ impl<'a> Qwen35CudaModel<'a> {
         state: &mut Qwen35CudaState,
         position: usize,
     ) -> Result<Vec<f32>> {
-        if self.decode_graph_active() {
+        if self.use_decode_graph && !self.timing_on {
             return self.forward_single_graphed(token, state, position);
         }
         self.forward_to_logits(token, state, position)?;
@@ -1869,7 +1860,8 @@ impl<'a> Qwen35CudaModel<'a> {
     /// 4-byte id instead of the whole logits vector. Ties go to the LOWEST
     /// index, as [`crate::gguf::ops::argmax`] does.
     ///
-    /// Uses the #4233 decode graph when `use_decode_graph && !timing_on`.
+    /// Always the eager path: the #4233 decode graph (`QWEN35_CUDA_GRAPH=1`)
+    /// covers [`Self::forward_single`] only.
     ///
     /// # Errors
     /// As [`Self::forward_single`].
@@ -1879,9 +1871,6 @@ impl<'a> Qwen35CudaModel<'a> {
         state: &mut Qwen35CudaState,
         position: usize,
     ) -> Result<u32> {
-        if self.decode_graph_active() {
-            return self.forward_single_graphed_greedy(token, state, position);
-        }
         self.forward_to_logits(token, state, position)?;
         let next = self
             .executor
