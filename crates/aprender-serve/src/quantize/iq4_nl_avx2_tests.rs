@@ -1,6 +1,6 @@
 use super::{
-    dequantize_iq4_nl, dequantize_iq4_nl_block, IQ4NL_AVX2_CALLS, IQ4NL_SCALAR_CALLS,
-    IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS,
+    dequantize_iq4_nl, dequantize_iq4_nl_block, IQ4NL_AVX2_CALLS, IQ4NL_QUERIED_FEATURE,
+    IQ4NL_SCALAR_CALLS, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS,
 };
 use crate::quantize::f16_to_f32_lut;
 
@@ -16,6 +16,11 @@ const EXPECTED_KVALUES: [f32; 16] = [
 fn reset_calls() {
     IQ4NL_AVX2_CALLS.with(|c| c.set(0));
     IQ4NL_SCALAR_CALLS.with(|c| c.set(0));
+    IQ4NL_QUERIED_FEATURE.with(|f| f.set(None));
+}
+
+fn queried_feature() -> Option<&'static str> {
+    IQ4NL_QUERIED_FEATURE.with(core::cell::Cell::get)
 }
 
 fn avx2_calls() -> usize {
@@ -57,6 +62,11 @@ fn iq4_nl_avx2_bit_exact_all_16_literal_lut_entries() {
     let mut out = [SENTINEL; IQ4_NL_BLOCK_ELEMS + 8];
     reset_calls();
     dequantize_iq4_nl_block(&block, &mut out);
+    assert_eq!(
+        queried_feature(),
+        Some("avx2"),
+        "dispatch guard must query literal \"avx2\""
+    );
     if expect_avx2() {
         assert_eq!(avx2_calls(), 1);
         assert_eq!(
