@@ -173,6 +173,38 @@ fn dequantize_f16_exhaustive_all_65536_bit_patterns_and_odd_length_error() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn dequantize_f16_deny_feature_guard_isolates_avx_and_f16c() {
+    let vals: [u16; 9] = [
+        0x3C00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800, 0xBC00,
+    ];
+    let mut data = Vec::with_capacity(vals.len() * 2);
+    for &h in &vals {
+        data.extend_from_slice(&h.to_le_bytes());
+    }
+    for denied in ["avx", "f16c"] {
+        let _guard = crate::isa::DenyFeatureGuard::new(denied);
+        reset_calls();
+        let got = dequantize_f16(&data).unwrap();
+        assert_eq!(
+            queried_features(),
+            [Some("f16c"), Some("avx")],
+            "denied={denied}"
+        );
+        assert_eq!(simd_calls(), 0, "denied={denied} must bypass F16C");
+        assert_eq!(simd_vecs(), 0, "denied={denied} must run 0 SIMD vecs");
+        assert_eq!(scalar_calls(), 1, "denied={denied} must run scalar");
+        for (i, &g) in got.iter().enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                f16_to_f32(vals[i]).to_bits(),
+                "denied={denied} i={i}"
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm() {
     if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
         let vals: [u16; 9] = [
