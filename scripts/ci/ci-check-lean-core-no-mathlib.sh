@@ -24,15 +24,15 @@ check_lean_file() {
       }
       gsub(/λ|Σ|Π/, " ", out)
       if (mode == "core") {
-        if (pending_imp && out ~ /[^[:space:]]/) {
-          m = out; sub(/^[[:space:]]*(all[[:space:]]+)?/, "", m); sub(/[[:space:]].*$/, "", m)
-          if (m !~ /^(Init|Std|ProvableContractsCore)(\.|$)/) { print "FAIL: non-allowlisted import " m ": " fname ":" NR > "/dev/stderr"; bad = 1 }
-        }
-        rest = out
-        while (match(rest, /(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?[^[:space:]]+/)) {
-          tok = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
-          sub(/^[[:space:]]*import[[:space:]]+(all[[:space:]]+)?/, "", tok)
-          if (tok !~ /^(Init|Std|ProvableContractsCore)(\.|$)/) { print "FAIL: non-allowlisted import " tok ": " fname ":" NR > "/dev/stderr"; bad = 1 }
+        imp_s = ""
+        if (pending_imp && out ~ /[^[:space:]]/) { imp_s = out }
+        else if (match(out, /(^|[[:space:]])import([[:space:]]|$)/)) { imp_s = substr(out, RSTART + RLENGTH) }
+        if (imp_s != "") {
+          nt = split(imp_s, ts, /[[:space:]]+/)
+          for (ti = 1; ti <= nt; ti++) {
+            if (ts[ti] == "" || ts[ti] ~ /^(all|public|private|import)$/) { continue }
+            if (ts[ti] !~ /^(Init|Std|ProvableContractsCore)(\.|$)/) { print "FAIL: non-allowlisted import " ts[ti] ": " fname ":" NR > "/dev/stderr"; bad = 1 }
+          }
         }
         if (out ~ /[^[:space:]]/) { pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0 }
         if (out ~ /@([[:space:]]*\[|[[:space:]]*$)/ || out ~ /(^|[^[:alpha:]_])attribute([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/) { print "FAIL: attribute forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"; bad = 1 }
@@ -86,7 +86,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=134 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
+  local pass=0 expected=137 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
   local M_OK="PASS: ProvableContractsCore clean" M_IMP="FAIL: non-allowlisted import" M_ESC="FAIL: forbidden escape/metaprogramming" M_ATTR="FAIL: attribute forbidden" M_LF="FAIL: non-allowlisted lakefile line" M_GUIL="FAIL: guillemet forbidden"
   run_row() { local nm="$1" want="$2" msg="$3" d="$4" rc=0 out=""; out="$(bash "$0" --_internal-test "$d" 2>&1)" || rc=$?; [ "$rc" -eq "$want" ] && printf '%s\n' "$out" | grep -qF -- "$msg" || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want msg=$msg out=$out" >&2; return 1; }; pass=$((pass + 1)); }
   case_row() { local nm="$1" want="$2" msg="$3" body="$4" d="$td/$1"; mkdir -p "$d/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$d/lakefile.lean"; printf -- 'import ProvableContractsCore.A\n' > "$d/ProvableContractsCore.lean"; printf -- '%b' "$body" > "$d/ProvableContractsCore/A.lean"; run_row "$nm" "$want" "$msg" "$d"; }
@@ -99,9 +99,9 @@ self_test() {
   case_row "import-mathlib" 1 "$M_IMP" 'import Mathlib\n'; case_row "bom-import-mathlib" 1 "$M_IMP" '\xef\xbb\xbfimport Mathlib\n'; case_row "double-bom-mathlib-fail" 1 "$M_IMP" '\xef\xbb\xbf\xef\xbb\xbfimport Mathlib\n'; case_row "cr-bom-mathlib-fail" 1 "$M_IMP" '\r\xef\xbb\xbfimport Mathlib\n'; case_row "import-initfoo-fail" 1 "$M_IMP Initfoo" 'import Initfoo\n'; case_row "import-stdfoo-fail" 1 "$M_IMP Stdfoo" 'import Stdfoo\n'
   case_row "import-mathlib-sub" 1 "$M_IMP" 'import Mathlib.Data.Real.Basic\n'; case_row "import-noncore-lib" 1 "$M_IMP" 'import ProvableContracts.Basic\n'
   case_row "import-batteries-fail" 1 "$M_IMP" 'import Batteries.Data.List.Basic\n'; case_row "import-aesop-fail" 1 "$M_IMP" 'import Aesop\n'
-  case_row "import-multi-same-line-fail" 1 "$M_IMP" 'import Mathlib import Init\n'; case_row "import-multi-second-mathlib-fail" 1 "$M_IMP Mathlib" 'import Init import Mathlib\n'; case_row "import-multi-cmt-fail" 1 "$M_IMP" 'import Mathlib /- x -/ import Init\n'
-  case_row "public-import-mathlib" 1 "$M_IMP" '  public import Mathlib.Tactic\n'; case_row "import-all-mathlib" 1 "$M_IMP" 'import all Mathlib.Data.Nat.Basic\n'; case_row "import-all-init-ok" 0 "$M_OK" 'import all Init.Prelude\n'
-  case_row "multiline-import-mathlib" 1 "$M_IMP" 'import\n  Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-all-mathlib" 1 "$M_IMP" 'import all\n  Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-blank-mathlib" 1 "$M_IMP" 'import\n\nMathlib.Data.Nat.Basic\n'; case_row "multiline-import-boundary-fail" 1 "$M_IMP ProvableContractsCoreX" 'import\n  ProvableContractsCoreX\n'; case_row "import-std-single-ok" 0 "$M_OK" 'import Std.Data.HashMap\n'; case_row "import-std-multiline-ok" 0 "$M_OK" 'import\n  Std.Data.HashMap\n'; case_row "import-init-multiline-ok" 0 "$M_OK" 'import\n  Init Std\n'; case_row "guillemet-mathlib" 1 "$M_GUIL" 'import «Mathlib».Data.Nat.Basic\n'
+  case_row "import-multi-same-line-fail" 1 "$M_IMP" 'import Mathlib import Init\n'; case_row "import-multi-second-mathlib-fail" 1 "$M_IMP Mathlib" 'import Init import Mathlib\n'; case_row "import-two-mods-mathlib-fail" 1 "$M_IMP Mathlib" 'import Init Mathlib.Data.Nat.Basic\n'; case_row "import-multi-cmt-fail" 1 "$M_IMP" 'import Mathlib /- x -/ import Init\n'
+  case_row "public-import-mathlib" 1 "$M_IMP" '  public import Mathlib.Tactic\n'; case_row "import-all-mathlib" 1 "$M_IMP" 'import all Mathlib.Data.Nat.Basic\n'; case_row "import-all-init-ok" 0 "$M_OK" 'import all Init.Prelude\n'; case_row "multiline-import-all-init-ok" 0 "$M_OK" 'import all\n  Init.Prelude\n'
+  case_row "multiline-import-mathlib" 1 "$M_IMP" 'import\n  Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-two-mods-fail" 1 "$M_IMP Mathlib" 'import\n  Init Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-all-mathlib" 1 "$M_IMP Mathlib" 'import all\n  Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-blank-mathlib" 1 "$M_IMP" 'import\n\nMathlib.Data.Nat.Basic\n'; case_row "multiline-import-boundary-fail" 1 "$M_IMP ProvableContractsCoreX" 'import\n  ProvableContractsCoreX\n'; case_row "import-std-single-ok" 0 "$M_OK" 'import Std.Data.HashMap\n'; case_row "import-std-multiline-ok" 0 "$M_OK" 'import\n  Std.Data.HashMap\n'; case_row "import-init-multiline-ok" 0 "$M_OK" 'import\n  Init Std\n'; case_row "guillemet-mathlib" 1 "$M_GUIL" 'import «Mathlib».Data.Nat.Basic\n'
   case_row "line-comment-ok" 0 "$M_OK" '-- import Mathlib\ntheorem t : True := trivial\n'; case_row "block-comment-ok" 0 "$M_OK" '/- import Mathlib -/\ntheorem t : True := trivial\n'
   case_row "nested-block-comment-ok" 0 "$M_OK" '/- outer /- inner -/ import Mathlib -/\ntheorem t : True := trivial\n'; case_row "after-block-comment-fail" 1 "$M_IMP" '/- ok -/ import Mathlib\n'; case_row "block-comment-nospace-import-fail" 1 "$M_IMP Mathlib" '/- x -/import Mathlib\n'; case_row "import-blockc-nospace-fail" 1 "$M_IMP Mathlib" 'import/- c -/Mathlib.Data.Nat.Basic\n'
   case_row "cr-only-mathlib-fail" 1 "$M_IMP" '-- ok\rimport Mathlib.Data.Nat.Basic\r'; case_row "multiline-string-sorry-fail" 1 "$M_ESC" 'def s := "line1\nline2"; theorem t : False := by sorry\n'
