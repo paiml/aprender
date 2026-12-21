@@ -2,7 +2,8 @@
 # release_train_check.sh — Pure bash/awk pre-release train gate with --self-test.
 # Usage: scripts/release_train_check.sh --self-test | <X.Y.Z> <40-hex-main-sha>
 set -euo pipefail
-REPO_ROOT="${RELEASE_TRAIN_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${RELEASE_TRAIN_ROOT:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
 GH_REPO="${RELEASE_TRAIN_REPO:-paiml/aprender}"
 DEMOS_REPO="${RELEASE_TRAIN_DEMOS_REPO:-paiml/apr-present-demos}"
 
@@ -79,16 +80,21 @@ check_present_demos_gate() {
     [ "$concl" = "success" ] || { printf 'FAIL present-demos: %s main=%s\n' "$DEMOS_REPO" "${concl:-none}" >&2; return 1; }
     printf 'ok   present-demos: %s ci.yml active & green\n' "$DEMOS_REPO"
 }
+check_hw_matrix_receipt() {
+    local ver=$1 sha=$2 receipt="${REPO_ROOT}/evidence/hw-matrix-parity/v${ver}-receipt.json"
+    bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --expected-sha "$sha" "$receipt"
+}
 run_all_checks() {
     local ver=$1 sha=$2 last_tag
     last_tag=$(git -C "$REPO_ROOT" tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
-    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
+    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha" && check_hw_matrix_receipt "$ver" "$sha"
 }
 self_test() {
     local td sha short_sha nodiff_sha fails=0 n=0
+    bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
-    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
+    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core" "$td/repo/evidence/hw-matrix-parity"
     cat > "$td/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 ep="$2"; jq_expr=""
@@ -120,13 +126,29 @@ STUB
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
     sha=$(git -C "$td/repo" rev-parse HEAD); short_sha=$(git -C "$td/repo" rev-parse --short=8 HEAD)
     nodiff_sha=$(git -C "$td/repo" rev-parse v0.100.0)
+    seal_receipt() {
+        local r="$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json"
+        printf '{"schema_version":"hw-matrix-parity-v1","git_sha":"%s","cells":[{"host":"gx10","model":"Qwen4","mode":"run","device":"cuda","correctness":"ok","fell_back":false,"apr_tps_100":5600,"llama_tps_100":5530,"status":"PASS","brick_profile":{"source":"apr_profile_json","derived":false,"bricks":[{"name":"moe","ms_per_tok":6.2}]}}]}\n' "$1" > "$r"
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$r" | awk '{print $1 "  v0.101.0-receipt.json"}' > "${r}.sha256"
+        else
+            shasum -a 256 "$r" | awk '{print $1 "  v0.101.0-receipt.json"}' > "${r}.sha256"
+        fi
+    }
+    seal_receipt "$sha"
     assert_rc() {
         local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
         ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
-    assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos" 0.101.0
+    assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos + hw-matrix" 0.101.0
+    seal_receipt "$nodiff_sha"
     FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
+    seal_receipt "$sha"
+    assert_rc 1 "hw-matrix receipt sha mismatch fails" 0.101.0 "$nodiff_sha"
+    rm -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"
+    assert_rc 1 "missing hw-matrix receipt fails" 0.101.0
+    seal_receipt "$sha"
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
@@ -162,7 +184,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 24 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 26 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
