@@ -169,16 +169,15 @@ pub fn dequantize_q5_k(data: &[u8]) -> Result<Vec<f32>> {
         }
         check_q5k_dequant_isa!("avx2")
     };
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
     for (sb, out) in data
         .as_chunks::<SUPER_BLOCK_BYTES>()
         .0
         .iter()
         .zip(result.as_chunks_mut::<QK_K>().0.iter_mut())
     {
-        #[cfg(target_arch = "x86_64")]
-        dequantize_q5_k_block_dispatch_with::<HwQ5kAvx2>(sb, out, use_avx2);
-        #[cfg(not(target_arch = "x86_64"))]
-        dequantize_q5_k_block_scalar(sb, out);
+        dequantize_q5_k_block_dispatch_with::<DefaultQ5kOps>(sb, out, use_avx2);
     }
 
     Ok(result)
@@ -197,6 +196,25 @@ trait Q5kOps {
         masks: [u8; 2],
         scales: [f32; 4],
     );
+}
+
+#[cfg(target_arch = "x86_64")]
+type DefaultQ5kOps = HwQ5kAvx2;
+
+#[cfg(not(target_arch = "x86_64"))]
+struct DefaultQ5kOps;
+
+#[cfg(not(target_arch = "x86_64"))]
+impl Q5kOps for DefaultQ5kOps {
+    unsafe fn dequant_half16(
+        _dst: *mut f32,
+        _ql16: *const u8,
+        _qh16: *const u8,
+        _masks: [u8; 2],
+        _scales: [f32; 4],
+    ) {
+        unreachable!("use_avx2 is always false on non-x86_64");
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
