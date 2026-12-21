@@ -118,12 +118,22 @@ pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
     d: (usize, usize),
     out: &mut [f32],
 ) -> Option<Result<()>> {
-    use super::{neon_q40_matvec4 as q40, types::BLOCK_SIZE, wasm_simd_q40_f32_matvec4 as w40};
+    use super::types::{BLOCK_SIZE, QK_K};
+    use super::{
+        neon_q40_matvec4 as q40, neon_q4k_matvec4 as q4k, neon_q5k_matvec4 as q5k,
+        neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80, wasm_simd_q40_f32_matvec4 as w40,
+        wasm_simd_q4k_f32_matvec4 as w4k, wasm_simd_q5k_matvec4 as w5k,
+        wasm_simd_q6k_matvec4 as w6k, wasm_simd_q80_f32_matvec4 as w80,
+    };
     if d.0 == 0 || d.1 == 0 {
         return None;
     }
     match (F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK) {
         (w40::Q40_BLK_BYTES, BLOCK_SIZE) => Some(q40::q40_f32_matvec4_neon_into(w, acts, d, out)),
+        (w80::Q80_BLK_BYTES, BLOCK_SIZE) => Some(q80::q80_f32_matvec4_neon_into(w, acts, d, out)),
+        (w4k::Q4K_SB_BYTES, QK_K) => Some(q4k::q4k_f32_matvec4_neon_into(w, acts, d, out)),
+        (w5k::Q5K_SB_BYTES, QK_K) => Some(q5k::q5k_f32_matvec4_neon_into(w, acts, d, out)),
+        (w6k::Q6K_SB_BYTES, QK_K) => Some(q6k::q6k_f32_matvec4_neon_into(w, acts, d, out)),
         _ => None,
     }
 }
@@ -652,3 +662,7 @@ mod tests {
         assert_eq!(first_run, 24, "row tile size");
     }
 }
+
+#[cfg(test)]
+#[path = "generic_matvec_neon_tests.rs"]
+mod neon_dispatch_tests;
