@@ -100,15 +100,16 @@ fn sse2_exp_isolated_guard_boundaries_and_edges() {
     }
 }
 
+fn ref_gelu(x: f32) -> f32 {
+    0.5 * x * (1.0 + (0.797_884_56_f64 * f64::from(x + 0.044_715 * x * x * x)).tanh() as f32)
+}
+
 #[test]
 fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
-    // Regression: unguarded tanh(±45/±50) / gelu(±10.1/±50) overflowed exp_approx_sse2.
+    // Regression: unguarded tanh(±20.01/±45/±50) / gelu(±7.35/±10.1/±50) overflowed exp_approx_sse2.
     // Check ALL 4 lanes (including in-range 1.0, -1.0, 0.5) to kill fallback constant mutations (0.044715->0.04).
-    let ref_gelu = |x: f32| -> f32 {
-        0.5 * x * (1.0 + (0.797_884_56_f64 * f64::from(x + 0.044_715 * x * x * x)).tanh() as f32)
-    };
     for lane in 0..4usize {
-        for &t_edge in &[20.05f32, -20.05, 45.0, -45.0, 50.0, -50.0] {
+        for &t_edge in &[20.01f32, -20.01, 20.05, -20.05, 45.0, -45.0, 50.0, -50.0] {
             let mut vt = [0.0f32, 1.0, -1.0, 0.5];
             vt[lane] = t_edge;
             let mut out_t = [SENTINEL; 4];
@@ -147,9 +148,13 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
             }
         }
     }
+}
+
+#[test]
+fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
     // All-in-range SIMD chunks AND scalar tails (len=1, 4, 5, 7) pin both fast path and tail 0.044_715.
     // gelu(±7.3) has two_inner=±39.41 (fast), gelu(±7.35) has ±40.06 (fallback), pinning ±40 within [39.41, 40.06].
-    let in_range_t = [20.0f32, -20.0, 0.5, -0.5, 1.0, -1.0, 0.25];
+    let in_range_t = [20.0f32, -20.0, 19.99, -19.99, 0.7, -0.7, 0.25];
     let in_range_g = [7.3f32, -7.3, 6.5, -6.5, 1.0, -1.0, 2.0];
     for &len in &[1usize, 4, 5, 7] {
         let mut out_t = vec![SENTINEL; len];
@@ -161,7 +166,15 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
         assert_eq!(tanh_fast_vecs(), len / 4, "tanh in-range len={len}");
         for j in 0..len {
             let exp = in_range_t[j].tanh();
-            assert!((out_t[j] - exp).abs() <= 1e-5, "tanh len={len} j={j}");
+            if j >= (len & !3) {
+                assert_eq!(
+                    out_t[j].to_bits(),
+                    exp.to_bits(),
+                    "tanh tail bit-exact len={len} j={j}"
+                );
+            } else {
+                assert!((out_t[j] - exp).abs() <= 1e-5, "tanh len={len} j={j}");
+            }
         }
 
         let mut out_g = vec![SENTINEL; len];
@@ -173,20 +186,35 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
         assert_eq!(gelu_fast_vecs(), len / 4, "gelu in-range len={len}");
         for j in 0..len {
             let exp = ref_gelu(in_range_g[j]);
-            assert!((out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0), "gelu len={len} j={j}");
+            if j >= (len & !3) {
+                assert!(
+                    (out_g[j] - exp).abs() <= 1e-6 * exp.abs().max(1.0),
+                    "gelu tail len={len} j={j}: got={} exp={exp}",
+                    out_g[j]
+                );
+            } else {
+                assert!(
+                    (out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0),
+                    "gelu len={len} j={j}"
+                );
+            }
         }
     }
-    // Scalar tail of tanh with |x| = 50.0 kills reverting tail to (exp(2x)-1)/(exp(2x)+1) (NaN on 50.0).
-    for &(tail_x, tail_exp) in &[(50.0f32, 1.0f32), (-50.0f32, -1.0f32)] {
+    // Scalar tail of tanh & gelu with |x| = 50.0 kills reverting tail to unguarded SIMD exp approx.
+    for &(tail_x, tanh_exp, gelu_exp) in &[(50.0f32, 1.0f32, 50.0f32), (-50.0f32, -1.0f32, 0.0f32)]
+    {
         let v = [0.0f32, 1.0, -1.0, 0.5, tail_x];
-        let mut out = [SENTINEL; 5];
+        let (mut out_t, mut out_g) = ([SENTINEL; 5], [SENTINEL; 5]);
         reset_fast();
         // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
         unsafe {
-            Sse2Backend::tanh(&v, &mut out);
+            Sse2Backend::tanh(&v, &mut out_t);
+            Sse2Backend::gelu(&v, &mut out_g);
         }
         assert_eq!(tanh_fast_vecs(), 1, "tanh tail {tail_x}");
-        assert_eq!(out[4], tail_exp, "tanh tail({tail_x})");
+        assert_eq!(out_t[4].to_bits(), tanh_exp.to_bits(), "tanh tail({tail_x})");
+        assert_eq!(gelu_fast_vecs(), 1, "gelu tail {tail_x}");
+        assert_eq!(out_g[4].to_bits(), gelu_exp.to_bits(), "gelu tail({tail_x})");
     }
 }
 
