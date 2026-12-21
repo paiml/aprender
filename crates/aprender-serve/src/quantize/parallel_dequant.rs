@@ -58,23 +58,19 @@ pub fn dequantize_q4_k_parallel(data: &[u8]) -> Result<Vec<f32>> {
     result
         .par_chunks_mut(QK_K)
         .zip(data.par_chunks(SUPER_BLOCK_BYTES))
-        .for_each(|(out, sb_data)| out.copy_from_slice(&dequantize_q4_k_superblock(sb_data)));
+        .for_each(|(out, sb_data)| dequantize_q4_k_superblock_into(sb_data, out));
 
     Ok(result)
 }
 
-/// Dequantize a single Q4_K super-block (256 values)
-///
-/// Internal helper for parallel processing.
-///
-/// Exposed as `pub(crate)` for direct testing.
+/// Dequantize a single Q4_K super-block (256 values) directly into `out` without allocating.
 #[inline]
-pub(crate) fn dequantize_q4_k_superblock(sb_data: &[u8]) -> Vec<f32> {
+pub(crate) fn dequantize_q4_k_superblock_into(sb_data: &[u8], out: &mut [f32]) {
     // CB-506: Real bounds check (not debug-only) prevents OOB panic on corrupted data
-    if sb_data.len() < 144 {
-        return vec![0.0f32; QK_K];
+    if sb_data.len() < 144 || out.len() < QK_K {
+        out.fill(0.0);
+        return;
     }
-    let mut result = vec![0.0f32; QK_K];
 
     // Read d (f16 -> f32) — bounds guaranteed by check above
     let d = read_f16(&sb_data[0..2]);
@@ -108,17 +104,27 @@ pub(crate) fn dequantize_q4_k_superblock(sb_data: &[u8]) -> Vec<f32> {
 
         // First pass: 32 low nibbles
         for &byte in q {
-            result[ys_index] = d1 * (byte & 0xF) as f32 - dm1;
+            out[ys_index] = d1 * (byte & 0xF) as f32 - dm1;
             ys_index += 1;
         }
 
         // Second pass: 32 high nibbles
         for &byte in q {
-            result[ys_index] = d2 * (byte >> 4) as f32 - dm2;
+            out[ys_index] = d2 * (byte >> 4) as f32 - dm2;
             ys_index += 1;
         }
     }
+}
 
+/// Dequantize a single Q4_K super-block (256 values)
+///
+/// Internal helper for parallel processing.
+///
+/// Exposed as `pub(crate)` for direct testing.
+#[inline]
+pub(crate) fn dequantize_q4_k_superblock(sb_data: &[u8]) -> Vec<f32> {
+    let mut result = vec![0.0f32; QK_K];
+    dequantize_q4_k_superblock_into(sb_data, &mut result);
     result
 }
 
@@ -346,17 +352,33 @@ pub fn dequantize_q8_0_parallel(data: &[u8]) -> Result<Vec<f32>> {
 
     let num_blocks = data.len() / BLOCK_BYTES;
 
-    // Process blocks in parallel
-    let result: Vec<f32> = (0..num_blocks)
-        .into_par_iter()
-        .flat_map(|block_idx| {
-            let block_start = block_idx * BLOCK_BYTES;
-            let block_data = &data[block_start..block_start + BLOCK_BYTES];
-            dequantize_q8_0_block(block_data)
-        })
-        .collect();
+    // Write each block directly into its slot of one preallocated output (zero per-block Vec allocs).
+    let mut result = vec![0.0f32; num_blocks * 32];
+    result
+        .par_chunks_mut(32)
+        .zip(data.par_chunks(BLOCK_BYTES))
+        .for_each(|(out, block_data)| dequantize_q8_0_block_into(block_data, out));
 
     Ok(result)
+}
+
+/// Dequantize a single Q8_0 block (32 values) directly into `out` without allocating.
+#[inline]
+pub(crate) fn dequantize_q8_0_block_into(block_data: &[u8], out: &mut [f32]) {
+    // CB-506: Real bounds check (not debug-only) prevents OOB panic on corrupted data
+    if block_data.len() < 34 || out.len() < 32 {
+        out.fill(0.0);
+        return;
+    }
+
+    // Read scale (f16 -> f32) — bounds guaranteed by check above
+    let scale_bits = u16::from_le_bytes([block_data[0], block_data[1]]);
+    let scale = f16_to_f32(scale_bits);
+
+    // Dequantize 32 int8 values
+    for (o, &byte) in out[..32].iter_mut().zip(&block_data[2..34]) {
+        *o = scale * f32::from(i8::from_le_bytes([byte]));
+    }
 }
 
 /// Dequantize a single Q8_0 block (32 values)
@@ -364,22 +386,8 @@ pub fn dequantize_q8_0_parallel(data: &[u8]) -> Result<Vec<f32>> {
 /// Exposed as `pub(crate)` for direct testing.
 #[inline]
 pub(crate) fn dequantize_q8_0_block(block_data: &[u8]) -> Vec<f32> {
-    // CB-506: Real bounds check (not debug-only) prevents OOB panic on corrupted data
-    if block_data.len() < 34 {
-        return vec![0.0f32; 32];
-    }
-    let mut result = Vec::with_capacity(32);
-
-    // Read scale (f16 -> f32) — bounds guaranteed by check above
-    let scale_bits = u16::from_le_bytes([block_data[0], block_data[1]]);
-    let scale = f16_to_f32(scale_bits);
-
-    // Dequantize 32 int8 values
-    for &byte in &block_data[2..34] {
-        let value = i8::from_le_bytes([byte]);
-        result.push(scale * f32::from(value));
-    }
-
+    let mut result = vec![0.0f32; 32];
+    dequantize_q8_0_block_into(block_data, &mut result);
     result
 }
 
@@ -439,3 +447,7 @@ unsafe fn dequantize_q8_0_avx2_parallel(data: &[u8]) -> Result<Vec<f32>> {
 
 include!("rope.rs");
 include!("parallel_dequant_dequantize.rs");
+
+#[cfg(test)]
+#[path = "parallel_dequant_zero_alloc_tests.rs"]
+mod zero_alloc_tests;
