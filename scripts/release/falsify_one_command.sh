@@ -27,7 +27,7 @@ if [ "${1:-}" = --mutants ]; then
   mut base-ignored 's/^git checkout -q -b "\$BR" "\$BASE"/git checkout -q -b "$BR"/'
   mut base-shape-unchecked 's/^\[\[ \$BASE =~ .*$/:/'
   mut base-off-main-allowed 's/^git merge-base --is-ancestor .*$/:/'
-  mut train-check-dropped 's/^\$TRAIN "\$V" "\$BASE" .*$/:/'
+  mut train-check-dropped 's/^bash "\$HERE\/\.\.\/release_train_check\.sh" .*$/:/'
   mut next-dev-skipped 's/^late=0; \$NEXTDEV "\$V" || /late=0; : || /'
   mut next-dev-red-swallowed 's/^\[ "\$late" = 0 \] || die .*$/:/'
   mut next-dev-before-tag 's/^\$ARM "\$T" 120 || die/$NEXTDEV "$V"; &/'
@@ -51,9 +51,9 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub train '[ -z "${TRAIN_FAIL:-}" ] || exit 1; exit 0'
   mkstub publish 'echo "publish_env crux=${MODEL_LADDER_CRUX_DIR:-} cert=${CRUX_CERT:-}" >> "$CALLS"; exit 0'
   mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
-  mkdir -p "$T/tmp"
+  mkdir -p "$T/tmp" "$T/s/release"; cp "$SRC" "$T/s/release/one_command.sh"; cp "$BIN/train" "$T/s/release_train_check.sh"
   local a=(0.73.0 "$dry"); [ -n "${NOBASE:-}" ] || a+=("${BASEARG:-$BASE}")
-  PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TRAIN=train ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$SRC" "${a[@]}" > "$T/out" 2>&1
+  PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$T/s/release/one_command.sh" "${a[@]}" > "$T/out" 2>&1
   local rc=$?; [ -n "${DBG:-}" ] && cat "$T/out"
   [ -z "$(ls -A "$T/tmp")" ] || { echo "FAIL $name: scratch dir left behind"; fails=$((fails+1)); return; }
   [ "$rc" = "$wrc" ] || { echo "FAIL $name: rc=$rc want $wrc"; fails=$((fails+1)); return; }

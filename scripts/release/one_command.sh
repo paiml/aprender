@@ -3,7 +3,7 @@
 #   one_command.sh <X.Y.Z> [dry_run 0|1] <green-nightly-sha>   (T5: arg 3 is required; never main HEAD)
 # bump on release/X.Y.Z -> clean-room (infra) on THAT sha -> CRUX bundle on nightly-evidence -> tag that sha -> publish. Fail-closed: no verdict,
 # a red verdict, or a verdict on another sha means no tag and no publish. dry_run stops after the bump (WOULD lines).
-# Never --force, never --no-verify, no tag delete or move. Seams for the case table: ONE_CMD_{BUMP,ARM,PUBLISH,CRUX,TRAIN,TMP,POLL}.
+# Never --force, never --no-verify, no tag delete or move. Seams for the case table: ONE_CMD_{BUMP,ARM,PUBLISH,CRUX,TMP,POLL}.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 V="${1:?usage: one_command.sh <X.Y.Z> [dry_run 0|1]}"; DRY="${2:-0}"
@@ -12,7 +12,6 @@ INFRA="${ONE_CMD_INFRA:-paiml/infra}"; POLL="${ONE_CMD_POLL:-300}"; T="v$V"; BR=
 BUMP="${ONE_CMD_BUMP:-bash scripts/bump-version.sh}"; PUBLISH="${ONE_CMD_PUBLISH:-bash scripts/cascade-publish.sh}"
 CRUX="${ONE_CMD_CRUX:-bash $HERE/crux_bundle_wait.sh}"
 SHACHECKS="${ONE_CMD_SHACHECKS:-bash $HERE/sha_checks.sh}"
-TRAIN="${ONE_CMD_TRAIN:-bash scripts/release_train_check.sh}"
 ARM="${ONE_CMD_ARM:-bash scripts/hooks/pre-push-tags.sh --arm-release}"
 say() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }  # bashrs disable-line=DET002
 die() { say "STOP $*"; exit 1; }
@@ -21,7 +20,7 @@ die() { say "STOP $*"; exit 1; }
 BASE="${3:-}"; NEXTDEV="${ONE_CMD_NEXTDEV:-bash scripts/release/next_dev_bump.sh}"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || { echo "STOP no green nightly sha (arg 3, 40 hex); a release never builds from main HEAD" >&2; exit 2; }
 git merge-base --is-ancestor "$BASE" origin/main || die "$BASE is not on origin/main"
-$TRAIN "$V" "$BASE" || die "release-train preflight refused $V at $BASE; no tag"
+bash "$HERE/../release_train_check.sh" "$V" "$BASE" || die "release-train preflight refused $V at $BASE; no tag"
 git checkout -q -b "$BR" "$BASE" || die "cannot create $BR at $BASE"
 $BUMP "$V" || die "bump $V failed"
 git commit -q -am "chore(release): bump to $V" || die "bump commit failed"
