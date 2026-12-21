@@ -378,3 +378,88 @@ fn effective_max_seq_len_follows_the_selected_path() {
     assert_eq!(effective_max_seq_len(Some(256), "wgpu", false), 256);
     assert_eq!(effective_max_seq_len(Some(256), "auto", true), 256);
 }
+
+#[test]
+fn resolve_run_config_rejects_invalid_vram_budget_and_accepts_boundaries() {
+    let exact_overflow_gb = (u64::MAX as f64) / 1e9;
+    assert_eq!(exact_overflow_gb * 1e9, u64::MAX as f64);
+
+    for bad_vram in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        0.0,
+        -16.0,
+        0.5e-9,
+        2e10,
+        exact_overflow_gb,
+    ] {
+        let err = resolve_run_config(7_000_000_000, bad_vram, FinetuneMethod::Auto, None)
+            .expect_err("bad vram must fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid VRAM budget: {bad_vram} GB (must be finite, >= 1 byte, and < 2^64 bytes)"
+            ),
+            "bad_vram={bad_vram}"
+        );
+    }
+
+    assert!(resolve_run_config(7_000_000_000, 1e-9, FinetuneMethod::Auto, None).is_ok());
+    assert!(resolve_run_config(7_000_000_000, 1e10, FinetuneMethod::Auto, None).is_ok());
+}
+
+#[test]
+fn finetune_run_rejects_invalid_vram_in_plan_and_early_dispatch_modes() {
+    for (merge_mode, bad_vram) in [
+        (false, 0.0),
+        (false, f64::NAN),
+        (true, -16.0),
+        (true, f64::INFINITY),
+    ] {
+        let err = run(
+            None,
+            "auto",
+            None,
+            bad_vram,
+            true,
+            None,
+            None,
+            None,
+            merge_mode,
+            1,
+            None,
+            Some("7B"),
+            None,
+            2,
+            "auto",
+            false,
+            None,
+            false,
+            None,
+            "auto",
+            None,
+            None,
+            None,
+            None,
+            0,
+            &[],
+            None,
+            true,
+            false,
+            100,
+            None,
+            None,
+            None,
+        )
+        .expect_err("bad vram must fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid VRAM budget: {bad_vram} GB (must be finite, >= 1 byte, and < 2^64 bytes)"
+            ),
+            "merge_mode={merge_mode} bad_vram={bad_vram}"
+        );
+    }
+}
