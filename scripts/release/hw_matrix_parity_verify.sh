@@ -7,12 +7,10 @@
 # Usage: scripts/release/hw_matrix_parity_verify.sh --self-test | [--expected-sha <40-hex>] <receipt.json>
 set -euo pipefail
 SELF_TEST_TD=""
-
 hash_file() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$1" | awk '{print $1}'
     else shasum -a 256 -- "$1" | awk '{print $1}'; fi
 }
-
 verify_receipt() {
     local require_sha=$1 expected_sha=$2 receipt=$3 seal base line want_hash="" want_name actual_hash summary
     if [ "$require_sha" -eq 1 ] && [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
@@ -84,7 +82,6 @@ verify_receipt() {
     [ -n "$summary" ] || { printf 'FAIL hw-matrix: empty summary on %s\n' "$receipt" >&2; return 1; }
     printf '%s\n' "$summary"
 }
-
 self_test() {
     local sha="0123456789abcdef0123456789abcdef01234567" fails=0 n=0 good_json
     SELF_TEST_TD=$(mktemp -d "${TMPDIR:-/var/tmp}/hw-matrix-verify-test.XXXXXX")

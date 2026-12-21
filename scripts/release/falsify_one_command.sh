@@ -5,9 +5,9 @@
 # publish are stubs on PATH that append their argv to $CALLS; nothing real is touched.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
-SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"
+SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES DECOY SHA_CHECKS_TSV DBG ONE_CMD_TRIES ONE_CMD_SHACHECKS ONE_CMD_SRC
 if [ "${1:-}" = --mutants ]; then
-  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0
+  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; bash "$0" >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
   mut() { sed "$2" "$HERE/one_command.sh" > "$M/m.sh"; cmp -s "$HERE/one_command.sh" "$M/m.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     ONE_CMD_SRC="$M/m.sh" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mut sha-check-dropped 's/^\[ "\$tested" = "\$SHA" \] .*$/:/'
