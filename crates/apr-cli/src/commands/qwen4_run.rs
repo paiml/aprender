@@ -237,6 +237,23 @@ impl Qwen4CpuSession {
     }
 }
 
+#[cfg(feature = "inference")]
+pub(crate) fn format_qwen4_gpu_fallback_msg(
+    use_gpu: bool,
+    engaged: bool,
+    first_fb: Option<(&str, u32)>,
+) -> Option<String> {
+    if !use_gpu || engaged {
+        return None;
+    }
+    Some(match first_fb {
+        Some((name, qtype)) => {
+            format!("[qwen4-gpu] CPU fallback tensor: {name} (gguf qtype={qtype})")
+        }
+        None => "[qwen4-gpu] CPU fallback occurred (unattributed)".to_string(),
+    })
+}
+
 #[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
     let mut sess = if use_gpu {
@@ -249,7 +266,11 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
+    let engaged = sess.runner.gpu_fully_engaged();
+    if let Some(msg) = format_qwen4_gpu_fallback_msg(use_gpu, engaged, sess.runner.first_cpu_fallback()) {
+        eprintln!("{msg}");
+    }
+    Ok((toks, text, prompt_n, ms, engaged))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]

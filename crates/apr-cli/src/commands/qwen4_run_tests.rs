@@ -1443,3 +1443,40 @@ fn qwen4_stream_stdout_child_helper() {
         }
     }
 }
+
+#[cfg(feature = "inference")]
+#[test]
+fn format_qwen4_gpu_fallback_msg_pins_guard_and_exact_strings() {
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(false, false, Some(("blk.1.ple_key.weight", 30))),
+        None
+    );
+    assert_eq!(format_qwen4_gpu_fallback_msg(false, true, None), None);
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, true, Some(("blk.1.ple_key.weight", 30))),
+        None
+    );
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, false, Some(("blk.1.ple_key.weight", 30))).as_deref(),
+        Some("[qwen4-gpu] CPU fallback tensor: blk.1.ple_key.weight (gguf qtype=30)")
+    );
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, false, None).as_deref(),
+        Some("[qwen4-gpu] CPU fallback occurred (unattributed)")
+    );
+    // Pin call-site wiring in run_qwen4_gguf_streaming (kills eprintln deletion or engaged->true).
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/qwen4_run.rs"),
+    )
+    .expect("read qwen4_run.rs");
+    let expected_callsite = concat!(
+        "    let engaged = sess.runner.gpu_fully_engaged();\n",
+        "    if let Some(msg) = format_qwen4_gpu_fallback_msg(use_gpu, engaged, sess.runner.first_cpu_fallback()) {\n",
+        "        eprintln!(\"{msg}\");\n",
+        "    }",
+    );
+    assert!(
+        src.contains(expected_callsite),
+        "run_qwen4_gguf_streaming must wire engaged + format_qwen4_gpu_fallback_msg + eprintln"
+    );
+}
