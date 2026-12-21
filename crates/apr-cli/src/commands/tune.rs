@@ -86,6 +86,7 @@ pub fn run(
                 .to_string(),
         ));
     }
+    validate_vram_gb(vram_gb)?;
 
     if !json_output {
         output::section("apr tune (GH-176: ML Tuning via entrenar-lora)");
@@ -230,6 +231,17 @@ pub fn run(
     Ok(())
 }
 
+/// Validate that a `--vram` budget converts to a positive, non-overflowing byte count.
+fn validate_vram_gb(vram_gb: f64) -> Result<(), CliError> {
+    let vram_bytes = vram_gb * 1e9;
+    if !vram_bytes.is_finite() || vram_bytes < 1.0 || vram_bytes >= u64::MAX as f64 {
+        return Err(CliError::ValidationFailed(format!(
+            "Invalid VRAM budget: {vram_gb} GB (must be finite, >= 1e-9 GB, and < 18446744073.7 GB)"
+        )));
+    }
+    Ok(())
+}
+
 /// Parse model size string (e.g., "7B", "1.5B", "70B")
 fn parse_model_size(size: &str) -> Result<u64, CliError> {
     let size = size.to_uppercase();
@@ -247,7 +259,14 @@ fn parse_model_size(size: &str) -> Result<u64, CliError> {
         CliError::ValidationFailed(format!("Invalid number in model size: {num_str}"))
     })?;
 
-    Ok((num * multiplier as f64) as u64)
+    let params_f64 = num * multiplier as f64;
+    if !params_f64.is_finite() || params_f64 < 1.0 || params_f64 >= u64::MAX as f64 {
+        return Err(CliError::ValidationFailed(format!(
+            "Invalid model size: {size} (must be finite, positive, and fit in u64)"
+        )));
+    }
+
+    Ok(params_f64 as u64)
 }
 
 /// Read the model's real parameter count from the tensor metadata in its header.
