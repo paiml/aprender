@@ -372,10 +372,8 @@ unsafe fn dequantize_f16_f16c(data: &[u8], out: &mut [f32]) {
         _mm256_storeu_ps(dst.add(i), _mm256_cvtph_ps(h8));
         i += 8;
     }
-    if i < n {
-        for (o, chunk) in out[i..].iter_mut().zip(data[i * 2..].as_chunks::<2>().0) {
-            *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
-        }
+    for (o, chunk) in out[i..].iter_mut().zip(data[i * 2..].as_chunks::<2>().0) {
+        *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
     }
 }
 
