@@ -242,8 +242,10 @@ impl<'a> QMat<'a> {
             return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if let Some(res) = self.matvec_wasm(x, &mut out) {
-            return res.map(|()| out);
+        if !Self::skip_wasm_for_test() {
+            if let Some(res) = self.matvec_wasm(x, &mut out) {
+                return res.map(|()| out);
+            }
         }
         if let Some(res) = self.matvec_fused_q5k_q6k(x, &mut out) {
             return res.map(|()| out);
@@ -340,12 +342,23 @@ impl<'a> QMat<'a> {
         Some(res)
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(test)))]
+    const fn skip_wasm_for_test() -> bool {
+        false
+    }
+    #[cfg(test)]
+    fn skip_wasm_for_test() -> bool {
+        SKIP_WASM_IN_TEST.with(core::cell::Cell::get)
+    }
+
     pub(crate) fn matvec_fused_q5k_q6k(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
         let r = match self.dtype {
             Dtype::Q5K => fused_q5k_parallel_matvec_into(self.bytes, x, self.cols, self.rows, out),
             Dtype::Q6K => fused_q6k_parallel_matvec_into(self.bytes, x, self.cols, self.rows, out),
             _ => return None,
         };
+        #[cfg(test)]
+        FUSED_K_CALLS.with(|c| c.set(c.get() + 1));
         Some(r.map_err(|e| format!("{}: {e}", self.name)))
     }
 
@@ -725,6 +738,12 @@ mod dtypes_tests;
 #[cfg(test)]
 #[path = "qwen4_qmat_neon_par_tests.rs"]
 mod neon_par_tests;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SKIP_WASM_IN_TEST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    pub(crate) static FUSED_K_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 #[path = "qwen4_qmat_fused_k_tests.rs"]
