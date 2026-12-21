@@ -528,6 +528,34 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     .expect("cand-attributable inconclusive");
     let sca = String::from_utf8(out_ca).expect("utf8");
     assert!(sca.contains("updates=1 ") && sca.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Pin collect_paired_samples: anchor median anc[1] (not anc[0]/anc[2]) and cf/!cf assignment.
+    let mut anc_seq = [1200.0, 900.0, 1000.0].into_iter();
+    let mut call_log = Vec::new();
+    let paired = collect_paired_samples(|is_cand| {
+        if let Some(a) = anc_seq.next() {
+            assert!(!is_cand, "anchor must run baseline");
+            return Ok(a);
+        }
+        call_log.push(is_cand);
+        Ok(if is_cand { 500.0 } else { 1000.0 })
+    })
+    .expect("paired samples");
+    assert_eq!(paired.anchor_us, 1000.0);
+    assert_eq!(paired.candidate_us, [500.0; ROUNDS]);
+    assert_eq!(paired.baseline_us, [1000.0; ROUNDS]);
+    assert_eq!(call_log.len(), ROUNDS * 2);
+    for (r, &cf) in paired.cand_first.iter().enumerate() {
+        assert_eq!(call_log[2 * r], cf);
+        assert_eq!(call_log[2 * r + 1], !cf);
+    }
+
+    // Exercise live run_to -> measure_probe_timing (A/A null self-probe, no wall-clock timing assertion).
+    let mut out_live = Vec::new();
+    run_to(&vt_args, true, &mut out_live).expect("live A/A self-probe");
+    assert!(String::from_utf8(out_live)
+        .expect("utf8")
+        .contains("\"timing_verdict\":\""));
 }
 
 #[test]

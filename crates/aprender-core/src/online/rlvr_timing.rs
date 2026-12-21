@@ -19,7 +19,6 @@ pub enum TimingNoise {
     InfraError,
 }
 impl TimingNoise {
-    /// Candidate-attributable noise maps to `0.0` reward; host/baseline noise returns `None`.
     pub const fn is_candidate_attributable(self) -> bool {
         matches!(
             self,
@@ -78,17 +77,13 @@ fn order_drift(xs: &[f64; ROUNDS], flags: &[bool; ROUNDS]) -> bool {
 }
 /// Scores balanced 12-round A/B timings via paired `min(b_i, anchor_us)/c_i` with 11/12 gate.
 pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
-    use Side::{Base, Cand};
-    use TimingNoise::{
-        BaselineDrift, ImplausibleSpeedup, InfraError, Invalid, OrderEffect, TailUnstable,
-    };
-    use TimingVerdict::{Inconclusive, NoSpeedup, Verified};
+    use {Side as S, TimingNoise as N, TimingVerdict as V};
     let (b, c, f, a) = (&t.baseline_us, &t.candidate_us, &t.cand_first, t.anchor_us);
     let Some((min_b, mb, max_b)) = (a.is_finite() && a >= MIN_SAMPLE_US)
         .then(|| stats12(*b))
         .flatten()
     else {
-        return Inconclusive(Invalid(Base));
+        return V::Inconclusive(N::Invalid(S::Base));
     };
     let Some((min_c, _, max_c)) = stats12(*c) else {
         let mut cs = *c;
@@ -96,37 +91,37 @@ pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
             cs.sort_by(f64::total_cmp);
             mb.min(a) / (0.5 * (cs[5] + cs[6])) > MAX_SPEEDUP
         };
-        return Inconclusive(if imp {
-            ImplausibleSpeedup
+        return V::Inconclusive(if imp {
+            N::ImplausibleSpeedup
         } else {
-            Invalid(Cand)
+            N::Invalid(S::Cand)
         });
     };
     let checks = [
-        (max_b > 2.0 * min_b, TailUnstable(Base)),
-        (max_c > 2.0 * min_c, TailUnstable(Cand)),
-        ((mb - a).abs() > 0.10 * a, BaselineDrift),
-        (order_drift(b, f), OrderEffect(Base)),
-        (order_drift(c, f), OrderEffect(Cand)),
+        (max_b > 2.0 * min_b, N::TailUnstable(S::Base)),
+        (max_c > 2.0 * min_c, N::TailUnstable(S::Cand)),
+        ((mb - a).abs() > 0.10 * a, N::BaselineDrift),
+        (order_drift(b, f), N::OrderEffect(S::Base)),
+        (order_drift(c, f), N::OrderEffect(S::Cand)),
     ];
     if let Some((_, reason)) = checks.into_iter().find(|(hit, _)| *hit) {
-        return Inconclusive(reason);
+        return V::Inconclusive(reason);
     }
     let mut r: [f64; ROUNDS] = std::array::from_fn(|i| b[i].min(a) / c[i]);
     r.sort_by(f64::total_cmp);
     let speedup = 0.5 * (r[5] + r[6]);
     if r[1] < MIN_SPEEDUP {
-        return NoSpeedup;
+        return V::NoSpeedup;
     }
     if speedup > MAX_SPEEDUP || r[11] > MAX_SPEEDUP {
-        return Inconclusive(ImplausibleSpeedup);
+        return V::Inconclusive(N::ImplausibleSpeedup);
     }
     let out = VerifiableOutcome {
         verified: true,
         shaped_reward: (speedup - 1.0) / (speedup + 2.0),
     };
     out.effective_reward()
-        .map_or(Inconclusive(InfraError), |reward| Verified {
+        .map_or(V::Inconclusive(N::InfraError), |reward| V::Verified {
             reward,
             speedup,
         })

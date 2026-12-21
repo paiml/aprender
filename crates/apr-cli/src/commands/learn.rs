@@ -90,28 +90,17 @@ pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError>
         .map_err(|v| fail(format!("parity check failed: {v:?}")))?;
     Ok(cand.iter().copied().sum())
 }
-fn measure_probe_timing() -> Result<TimingSamples, CliError> {
-    let a = aprender::primitives::Matrix::from_vec(16, 32, vec![0.25; 512]).map_err(fail)?;
-    let b = aprender::primitives::Matrix::from_vec(32, 16, vec![-0.5; 512]).map_err(fail)?;
-    let run = |reps: u32| -> Result<f64, CliError> {
-        let t0 = Instant::now();
-        for _ in 0..reps {
-            std::hint::black_box(a.matmul(&b).map_err(fail)?);
-        }
-        Ok(t0.elapsed().as_secs_f64() * 1e6)
-    };
-    let mut reps = 1u32;
-    while reps < 64 && run(reps)? < 500.0 {
-        reps *= 2;
-    }
-    let mut anc = [run(reps)?, run(reps)?, run(reps)?];
+pub(crate) fn collect_paired_samples(
+    mut measure: impl FnMut(bool) -> Result<f64, CliError>,
+) -> Result<TimingSamples, CliError> {
+    let mut anc = [measure(false)?, measure(false)?, measure(false)?];
     anc.sort_by(f64::total_cmp);
     let cand_first = [
         true, false, false, true, true, false, false, true, true, false, false, true,
     ];
     let (mut candidate_us, mut baseline_us) = ([0.0; ROUNDS], [0.0; ROUNDS]);
     for (r, &cf) in cand_first.iter().enumerate() {
-        let (x, y) = (run(reps)?, run(reps)?);
+        let (x, y) = (measure(cf)?, measure(!cf)?);
         (candidate_us[r], baseline_us[r]) = if cf { (x, y) } else { (y, x) };
     }
     Ok(TimingSamples {
@@ -120,6 +109,22 @@ fn measure_probe_timing() -> Result<TimingSamples, CliError> {
         cand_first,
         anchor_us: anc[1],
     })
+}
+fn measure_probe_timing() -> Result<TimingSamples, CliError> {
+    let a = aprender::primitives::Matrix::from_vec(16, 32, vec![0.25; 512]).map_err(fail)?;
+    let b = aprender::primitives::Matrix::from_vec(32, 16, vec![-0.5; 512]).map_err(fail)?;
+    let run = |reps: u32| -> Result<f64, CliError> {
+        let t0 = Instant::now();
+        (0..reps)
+            .try_for_each(|_| a.matmul(&b).map(|m| drop(std::hint::black_box(m))))
+            .map_err(fail)?;
+        Ok(t0.elapsed().as_secs_f64() * 1e6)
+    };
+    let mut reps = 1u32;
+    while reps < 64 && run(reps)? < 500.0 {
+        reps *= 2;
+    }
+    collect_paired_samples(|_| run(reps))
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
