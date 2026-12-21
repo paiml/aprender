@@ -2,7 +2,8 @@
 # release_train_check.sh — Pure bash/awk pre-release train gate with --self-test.
 # Usage: scripts/release_train_check.sh --self-test | <X.Y.Z> <40-hex-main-sha>
 set -euo pipefail
-REPO_ROOT="${RELEASE_TRAIN_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${RELEASE_TRAIN_ROOT:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
 GH_REPO="${RELEASE_TRAIN_REPO:-paiml/aprender}"
 DEMOS_REPO="${RELEASE_TRAIN_DEMOS_REPO:-paiml/apr-present-demos}"
 
@@ -79,16 +80,24 @@ check_present_demos_gate() {
     [ "$concl" = "success" ] || { printf 'FAIL present-demos: %s main=%s\n' "$DEMOS_REPO" "${concl:-none}" >&2; return 1; }
     printf 'ok   present-demos: %s ci.yml active & green\n' "$DEMOS_REPO"
 }
+check_hw_matrix_receipt() {
+    local ver=$1 sha=$2 root=$3 rel="evidence/hw-matrix-parity/v${ver}-receipt.json" tmp_dir rc=0
+    git -C "$root" cat-file -e "origin/main:${rel}" 2>/dev/null && git -C "$root" cat-file -e "origin/main:${rel}.sha256" 2>/dev/null || { printf 'FAIL hw-matrix: %s (or .sha256) is not committed in origin/main\n' "$rel" >&2; return 1; }
+    git -C "$root" diff --quiet origin/main -- "$rel" "${rel}.sha256" 2>/dev/null || { printf 'FAIL hw-matrix: %s (or .sha256) has uncommitted edits vs origin/main\n' "$rel" >&2; return 1; }
+    tmp_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/hw-matrix-head.XXXXXX") || { printf 'FAIL hw-matrix: mktemp failed\n' >&2; return 1; }; git -C "$root" show "origin/main:${rel}" > "${tmp_dir}/v${ver}-receipt.json" && git -C "$root" show "origin/main:${rel}.sha256" > "${tmp_dir}/v${ver}-receipt.json.sha256" && bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --expected-sha "$sha" "${tmp_dir}/v${ver}-receipt.json" || rc=$?; rm -rf "${tmp_dir:?}"; return "$rc"
+}
 run_all_checks() {
-    local ver=$1 sha=$2 last_tag
+    local ver=$1 sha=$2 hw_root=${3:-$(git -C "${SCRIPT_DIR}/.." rev-parse --show-toplevel 2>/dev/null || true)} last_tag
+    [ -n "$hw_root" ] && [ -d "$hw_root" ] || { printf 'FAIL hw-matrix: hw_root unavailable\n' >&2; return 1; }
     last_tag=$(git -C "$REPO_ROOT" tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
-    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
+    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha" && check_hw_matrix_receipt "$ver" "$sha" "$hw_root"
 }
 self_test() {
     local td sha short_sha nodiff_sha fails=0 n=0
+    bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
-    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
+    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core" "$td/repo/evidence/hw-matrix-parity"
     cat > "$td/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 ep="$2"; jq_expr=""
@@ -113,28 +122,49 @@ STUB
     printf 'pmat_version: INVALID\n' > "$td/repo/scripts/invalid_baseline.txt"
     printf 'pmat_version: 3.44.0\n' > "$td/repo/scripts/stamped_baseline.txt"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
-    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m init
     git -C "$td/repo" tag v0.9.0; git -C "$td/repo" tag v0.82.0; git -C "$td/repo" tag v0.100.0
     printf '// change\n' > "$td/repo/crates/aprender-present-core/lib.rs"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
-    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m present
     sha=$(git -C "$td/repo" rev-parse HEAD); short_sha=$(git -C "$td/repo" rev-parse --short=8 HEAD)
     nodiff_sha=$(git -C "$td/repo" rev-parse v0.100.0)
-    assert_rc() {
-        local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
-        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
-        [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
+    seal_receipt() {
+        local r="$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json"
+        mkdir -p "$td/repo/evidence/hw-matrix-parity"
+        printf '{"schema_version":"hw-matrix-parity-v1","git_sha":"%s","cells":[{"host":"gx10","model":"Qwen4","mode":"run","device":"cuda","correctness":"ok","fell_back":false,"apr_tps_100":5600,"llama_tps_100":5530,"status":"PASS","brick_profile":{"source":"apr_profile_json","derived":false,"bricks":[{"name":"moe","ms_per_tok":6.2}]}}]}\n' "$1" > "$r"
+        if command -v sha256sum >/dev/null 2>&1; then sha256sum "$r" | awk '{print $1 "  v0.101.0-receipt.json"}' > "${r}.sha256"
+        else shasum -a 256 "$r" | awk '{print $1 "  v0.101.0-receipt.json"}' > "${r}.sha256"; fi
+        [ "${2:-commit}" = "nocommit" ] || { git -C "$td/repo" add -f "$r" "${r}.sha256" && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m "receipt" --allow-empty && { [ "${2:-commit}" = "headonly" ] || git -C "$td/repo" update-ref refs/remotes/origin/main HEAD; }; }
     }
-    assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos" 0.101.0
+    seal_receipt "$sha"
+    assert_rc() {
+        local want=$1 label=$2 ver=$3 s=${4:-$sha} pat=${5:-} rc=0 out; n=$((n + 1))
+        [ -n "$pat" ] || { [ "$want" -eq 0 ] && pat="PASS: hw-matrix-parity" || pat="FAIL "; }
+        out=$( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" "$td/repo" 2>&1 ) || rc=$?
+        if [ "$rc" -eq "$want" ] && [[ $out == *"$pat"* ]]; then printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label"
+        else printf 'FAIL row %s (rc=%s want=%s pat=%s) %s :: %s\n' "$n" "$rc" "$want" "$pat" "$label" "$out" >&2; fails=1; fi
+    }
+    assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos + hw-matrix" 0.101.0
+    seal_receipt "$nodiff_sha"
     FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
+    seal_receipt "$sha"
+    assert_rc 1 "hw-matrix receipt sha mismatch fails" 0.101.0 "$nodiff_sha" "FAIL hw-matrix:"
+    seal_receipt "$nodiff_sha" nocommit; assert_rc 1 "committed-then-edited hw-matrix receipt fails" 0.101.0 "$nodiff_sha" "has uncommitted edits vs origin/main"; git -C "$td/repo" add -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "staged edit to committed hw-matrix receipt fails" 0.101.0 "$nodiff_sha" "has uncommitted edits vs origin/main"; git -C "$td/repo" reset -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; git -C "$td/repo" checkout -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; printf '0000000000000000000000000000000000000000000000000000000000000000  v0.101.0-receipt.json\n' > "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "committed receipt with edited .sha256 fails" 0.101.0 "$sha" "has uncommitted edits vs origin/main"
+    git -C "$td/repo" update-index --force-remove evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop-seal" && git -C "$td/repo" update-ref refs/remotes/origin/main HEAD; seal_receipt "$sha" nocommit; assert_rc 1 "committed receipt with untracked .sha256 fails" 0.101.0 "$sha" "not committed in origin/main"
+    seal_receipt "$sha"; git -C "$td/repo" update-index --force-remove evidence/hw-matrix-parity/v0.101.0-receipt.json >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop-rcpt" && git -C "$td/repo" update-ref refs/remotes/origin/main HEAD; seal_receipt "$sha" nocommit; assert_rc 1 "committed .sha256 with untracked receipt fails" 0.101.0 "$sha" "not committed in origin/main"; git -C "$td/repo" update-index --force-remove evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop" && git -C "$td/repo" update-ref refs/remotes/origin/main HEAD
+    seal_receipt "$sha" nocommit; git -C "$td/repo" add -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "staged-but-uncommitted hw-matrix receipt fails" 0.101.0 "$sha" "not committed in origin/main"
+    rm -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"
+    assert_rc 1 "missing hw-matrix receipt fails" 0.101.0 "$sha" "not committed in origin/main"
+    seal_receipt "$sha" headonly; assert_rc 1 "feature-branch HEAD commit not in origin/main fails" 0.101.0 "$sha" "not committed in origin/main"; seal_receipt "$sha"; git -C "$td/repo" update-index --skip-worktree evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; seal_receipt "$nodiff_sha" nocommit; assert_rc 1 "skip-worktree working-tree edit cannot bypass origin/main blob verification" 0.101.0 "$nodiff_sha" "FAIL hw-matrix:"; git -C "$td/repo" update-index --no-skip-worktree evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; git -C "$td/repo" checkout -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256
+    install -d "$td/defrepo/scripts/release"; install -m 755 "$0" "$td/defrepo/scripts/release_train_check.sh"; install -m 755 "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" "$td/defrepo/scripts/release/hw_matrix_parity_verify.sh"; git -C "$td/defrepo" -c core.hooksPath=/dev/null init -q; git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false add -A && git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm init && git -C "$td/defrepo" update-ref refs/remotes/origin/main HEAD; n=$((n + 1)); local drc=0 dout=""; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/defrepo/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"not committed in origin/main"* ]] && printf 'ok   row %s (rc=%s) default hw_root ignores cwd and REPO_ROOT (negative control)\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root neg :: %s\n' "$n" "$dout" >&2; fails=1; }; install -d "$td/defrepo/evidence/hw-matrix-parity"; install -m 644 "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/defrepo/evidence/hw-matrix-parity/v0.101.0-receipt.json"; install -m 644 "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256" "$td/defrepo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; git -C "$td/defrepo" -c core.hooksPath=/dev/null add -A && git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm rcpt && git -C "$td/defrepo" update-ref refs/remotes/origin/main HEAD; git -C "$td/repo" update-index --force-remove evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm drop2 && git -C "$td/repo" update-ref refs/remotes/origin/main HEAD; n=$((n + 1)); drc=0; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/defrepo/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 0 ] && [[ $dout == *"PASS: hw-matrix-parity"* ]] && printf 'ok   row %s (rc=%s) default hw_root uses SCRIPT_DIR/.. even when cwd lacks receipt (positive control)\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root pos :: %s\n' "$n" "$dout" >&2; fails=1; }; seal_receipt "$sha"; printf '#!/usr/bin/env bash\necho "FAIL: stubbed verifier self-test" >&2; exit 1\n' > "$td/defrepo/scripts/release/hw_matrix_parity_verify.sh"; n=$((n + 1)); drc=0; dout=$( bash "$td/defrepo/scripts/release_train_check.sh" --self-test 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"stubbed verifier self-test"* ]] && printf 'ok   row %s (rc=%s) failing verifier --self-test propagates rc=1\n' "$n" "$drc" || { printf 'FAIL row %s verifier self-test propagation :: %s\n' "$n" "$dout" >&2; fails=1; }; TMPDIR="$td/no_such_tmp_dir" assert_rc 1 "unwritable TMPDIR fails mktemp cleanly" 0.101.0 "$sha" "FAIL hw-matrix: mktemp failed"; install -d "$td/nogit/scripts/release"; install -m 755 "$0" "$td/nogit/scripts/release_train_check.sh"; install -m 755 "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" "$td/nogit/scripts/release/hw_matrix_parity_verify.sh"; n=$((n + 1)); drc=0; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env GIT_CEILING_DIRECTORIES="$td" PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/nogit/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"hw_root unavailable"* ]] && printf 'ok   row %s (rc=%s) script outside git repo refuses empty hw_root\n' "$n" "$drc" || { printf 'FAIL row %s nogit hw_root :: %s\n' "$n" "$dout" >&2; fails=1; }; ( fails=0; assert_rc 1 "neg-rc" 0.101.0 "$sha" "PASS: hw-matrix-parity" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( fails=0; assert_rc 0 "neg-pat" 0.101.0 "$sha" "NO_SUCH_SUBSTR" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( fails=0; assert_rc 0 "neg-glob" 0.101.0 "$sha" "PASS: hw-matrix-*" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( run_all_checks() { printf 'silent-err\n'; return 1; }; fails=0; assert_rc 1 "neg-def-fail" 0.101.0 "$sha" "" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( run_all_checks() { printf 'silent-ok\n'; return 0; }; fails=0; assert_rc 0 "neg-def-pass" 0.101.0 "$sha" "" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) || { printf 'FAIL assert_rc negative control\n' >&2; fails=1; }
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
     assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
     assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00
     assert_rc 1 "oversized semver component fails" 99999999999999999999999.0.0
-    assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0
-    assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0
+    assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0 "$sha" "FAIL version:"; assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0 "$sha" "FAIL version:"
     FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
     FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.101.0
     FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.101.0
@@ -162,7 +192,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 24 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 39 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
