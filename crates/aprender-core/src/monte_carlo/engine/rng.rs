@@ -25,10 +25,20 @@ use rand_chacha::ChaCha20Rng;
 /// let u2 = rng.uniform();
 /// assert!((u1 - u2).abs() < 1e-15);
 /// ```
+/// Box-Muller transform mapping two uniform draws `(u1, u2)` in `[0, 1)` to two
+/// independent standard normal variates, clamping `u1` at `1e-15` to avoid `ln(0)`.
+fn box_muller_pair(u1: f64, u2: f64) -> (f64, f64) {
+    let r = (-2.0_f64 * u1.max(1e-15_f64).ln()).sqrt();
+    let (sin_t, cos_t) = (std::f64::consts::TAU * u2).sin_cos();
+    (r * cos_t, r * sin_t)
+}
+
 #[derive(Debug, Clone)]
 pub struct MonteCarloRng {
     rng: ChaCha20Rng,
     seed: u64,
+    /// Cached second Box-Muller variate so each transform serves two draws.
+    spare_normal: Option<f64>,
 }
 
 impl MonteCarloRng {
@@ -38,6 +48,7 @@ impl MonteCarloRng {
         Self {
             rng: ChaCha20Rng::seed_from_u64(seed),
             seed,
+            spare_normal: None,
         }
     }
 
@@ -50,6 +61,7 @@ impl MonteCarloRng {
     /// Reset the RNG to its initial state
     pub fn reset(&mut self) {
         self.rng = ChaCha20Rng::seed_from_u64(self.seed);
+        self.spare_normal = None;
     }
 
     /// Generate a uniform random number in [0, 1)
@@ -64,16 +76,17 @@ impl MonteCarloRng {
 
     /// Generate a standard normal random variable (mean=0, std=1)
     ///
-    /// Uses the Box-Muller transform for efficiency.
+    /// Uses the Box-Muller transform, caching the second independent variate
+    /// so every pair of uniform draws serves two normal calls.
     pub fn standard_normal(&mut self) -> f64 {
-        // Box-Muller transform
+        if let Some(z) = self.spare_normal.take() {
+            return z;
+        }
         let u1: f64 = self.rng.random();
         let u2: f64 = self.rng.random();
-
-        // Avoid log(0)
-        let u1 = u1.max(1e-15_f64);
-
-        (-2.0_f64 * u1.ln()).sqrt() * (2.0_f64 * std::f64::consts::PI * u2).cos()
+        let (z0, z1) = box_muller_pair(u1, u2);
+        self.spare_normal = Some(z1);
+        z0
     }
 
     /// Generate a normal random variable with specified mean and std
@@ -258,6 +271,74 @@ mod tests {
 
         // Variance should be close to 1
         assert!((variance - 1.0).abs() < 0.1, "Variance = {variance}");
+    }
+
+    #[test]
+    fn test_standard_normal_reset_clears_spare() {
+        let mut rng = MonteCarloRng::new(42);
+        let z0 = rng.standard_normal();
+
+        // Reset mid-pair (while spare_normal is still Some) must discard the cached spare.
+        rng.reset();
+        assert_eq!(rng.standard_normal().to_bits(), z0.to_bits());
+
+        let z1 = rng.standard_normal();
+        assert_ne!(z0, z1, "Box-Muller pair must yield distinct variates");
+
+        rng.reset();
+        assert_eq!(rng.standard_normal().to_bits(), z0.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), z1.to_bits());
+    }
+
+    #[test]
+    fn test_standard_normal_box_muller_pair_matches_uniform_stream() {
+        let mut ref_rng = MonteCarloRng::new(99);
+        let u1 = ref_rng.uniform().max(1e-15_f64);
+        let u2 = ref_rng.uniform();
+        let u3 = ref_rng.uniform().max(1e-15_f64);
+        let u4 = ref_rng.uniform();
+
+        let r0 = (-2.0_f64 * u1.ln()).sqrt();
+        let (sin0, cos0) = (std::f64::consts::TAU * u2).sin_cos();
+        let expected_z0 = r0 * cos0;
+        let expected_z1 = r0 * sin0;
+        let expected_z2 = (-2.0_f64 * u3.ln()).sqrt() * (std::f64::consts::TAU * u4).cos();
+
+        let mut rng = MonteCarloRng::new(99);
+        assert_eq!(rng.standard_normal().to_bits(), expected_z0.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), expected_z1.to_bits());
+        assert_eq!(rng.standard_normal().to_bits(), expected_z2.to_bits());
+    }
+
+    #[test]
+    fn test_standard_normal_clone_preserves_spare() {
+        let mut rng = MonteCarloRng::new(77);
+        let z0 = rng.standard_normal();
+        let mut cloned = rng.clone();
+        let z1_orig = rng.standard_normal();
+        let z1_clone = cloned.standard_normal();
+        assert_ne!(z0.to_bits(), z1_orig.to_bits());
+        assert_eq!(z1_orig.to_bits(), z1_clone.to_bits());
+        assert_eq!(
+            rng.standard_normal().to_bits(),
+            cloned.standard_normal().to_bits()
+        );
+    }
+
+    #[test]
+    fn test_box_muller_pair_clamps_small_u1() {
+        let (z0_zero, z1_zero) = box_muller_pair(0.0, 0.0);
+        let want_zero = (-2.0_f64 * 1e-15_f64.ln()).sqrt();
+        assert!(z0_zero.is_finite());
+        assert_eq!(z0_zero.to_bits(), want_zero.to_bits());
+        assert_eq!(z1_zero.to_bits(), 0.0_f64.to_bits());
+
+        let (z0_sub, _) = box_muller_pair(1e-300, 0.0);
+        assert_eq!(z0_sub.to_bits(), want_zero.to_bits());
+
+        let (z0_tiny, _) = box_muller_pair(1e-13, 0.0);
+        let want_tiny = (-2.0_f64 * 1e-13_f64.ln()).sqrt();
+        assert_eq!(z0_tiny.to_bits(), want_tiny.to_bits());
     }
 
     #[test]
