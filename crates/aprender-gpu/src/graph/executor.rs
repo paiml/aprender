@@ -119,6 +119,38 @@ pub trait KernelDispatch {
         output_ptr: u64,
         n_elements: usize,
     ) -> Result<(), crate::GpuError>;
+
+    /// Dispatch a fused residual Add + RmsNorm pair (`residual_out = a + b`,
+    /// `norm_out = rmsnorm(residual_out)`).
+    ///
+    /// Returns the number of kernel launches performed. The default
+    /// implementation falls back to [`Self::dispatch_add`] followed by
+    /// [`Self::dispatch_rms_norm`] and returns `2`; implementors with a fused
+    /// kernel override this method to launch once and return `1`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_fused_residual_rmsnorm(
+        &mut self,
+        norm_node: &TensorNode,
+        a_ptr: u64,
+        b_ptr: u64,
+        residual_out_ptr: u64,
+        norm_out_ptr: u64,
+        hidden_dim: u32,
+        m: u32,
+        epsilon: f32,
+        n_elements: usize,
+    ) -> Result<usize, crate::GpuError> {
+        self.dispatch_add(a_ptr, b_ptr, residual_out_ptr, n_elements)?;
+        self.dispatch_rms_norm(
+            norm_node,
+            residual_out_ptr,
+            norm_out_ptr,
+            hidden_dim,
+            m,
+            epsilon,
+        )?;
+        Ok(2)
+    }
 }
 
 fn required_inputs(op: TensorOp) -> usize {
@@ -195,6 +227,19 @@ pub fn execute_graph<D: KernelDispatch>(
     execute_graph_with_limit(graph, dispatcher, usize::MAX)
 }
 
+fn can_fuse_add_rmsnorm(graph: &ComputeGraph, idx: usize) -> bool {
+    let Some(norm) = graph.nodes.get(idx + 1) else {
+        return false;
+    };
+    let add = &graph.nodes[idx];
+    add.op == TensorOp::Add
+        && norm.op == TensorOp::RmsNorm
+        && norm.inputs.first() == Some(&idx)
+        && add.shape[0] == norm.shape[0]
+        && add.shape[2] == norm.shape[2]
+        && add.data_ptr != norm.data_ptr
+}
+
 fn execute_graph_with_limit<D: KernelDispatch>(
     graph: &ComputeGraph,
     dispatcher: &mut D,
@@ -202,8 +247,29 @@ fn execute_graph_with_limit<D: KernelDispatch>(
 ) -> Result<usize, crate::GpuError> {
     let sizes = validate_graph(graph, max_size)?;
     let mut n_launches = 0;
+    let mut idx = 0;
 
-    for (node, &size) in graph.nodes.iter().zip(&sizes) {
+    while idx < graph.nodes.len() {
+        if can_fuse_add_rmsnorm(graph, idx) {
+            let add = &graph.nodes[idx];
+            let norm = &graph.nodes[idx + 1];
+            n_launches += dispatcher.dispatch_fused_residual_rmsnorm(
+                norm,
+                graph.nodes[add.inputs[0]].data_ptr,
+                graph.nodes[add.inputs[1]].data_ptr,
+                add.data_ptr,
+                norm.data_ptr,
+                norm.shape[0],
+                norm.shape[2],
+                norm.params.scalar,
+                sizes[idx],
+            )?;
+            idx += 2;
+            continue;
+        }
+
+        let node = &graph.nodes[idx];
+        let size = sizes[idx];
         match node.op {
             TensorOp::None => {
                 // Leaf node -- input data already on device, nothing to dispatch
@@ -287,10 +353,15 @@ fn execute_graph_with_limit<D: KernelDispatch>(
                 n_launches += 1;
             }
         }
+        idx += 1;
     }
 
     Ok(n_launches)
 }
+
+#[cfg(test)]
+#[path = "executor_fusion_tests.rs"]
+mod fusion_tests;
 
 #[cfg(test)]
 #[path = "executor_validation_tests.rs"]
