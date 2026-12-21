@@ -153,6 +153,52 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(unix)]
+struct TempDirGuard(Option<PathBuf>);
+
+#[cfg(unix)]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn configure_nonroot_child(
+    caller_uid: Option<u32>,
+    apply_uid_drop: bool,
+    base: &std::path::Path,
+    cmd: &mut Command,
+) -> TempDirGuard {
+    use std::os::unix::fs::chown;
+    use std::os::unix::process::CommandExt;
+    if caller_uid != Some(0) {
+        return TempDirGuard(None);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let d = base.join(format!(
+        "canary-nonroot-{}-{:?}-{}",
+        std::process::id(),
+        std::thread::current().id(),
+        nanos
+    ));
+    std::fs::create_dir(&d).expect("mkdir nonroot tmpdir");
+    let guard = TempDirGuard(Some(d.clone()));
+    let sentinel = d.join(".sentinel");
+    std::fs::write(&sentinel, b"live").expect("write tmpdir sentinel");
+    if apply_uid_drop {
+        chown(&d, Some(65534), Some(65534)).expect("chown 65534:65534 nonroot tmpdir");
+        chown(&sentinel, Some(65534), Some(65534)).expect("chown 65534:65534 sentinel");
+        cmd.uid(65534).gid(65534);
+    }
+    cmd.env("TMPDIR", &d).env("EXPECT_TMPDIR", &d);
+    guard
+}
+
 fn run_case(body: &str, expect_stdout: &str) {
     run_case_inner(body, expect_stdout, false);
 }
@@ -164,14 +210,16 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
     #[cfg(unix)]
-    if drop_root {
+    let drop_tmp = if drop_root {
         use std::os::unix::fs::MetadataExt;
-        use std::os::unix::process::CommandExt;
-        if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
-        }
-    }
+        let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+        configure_nonroot_child(uid, uid == Some(0), &std::env::temp_dir(), &mut cmd)
+    } else {
+        TempDirGuard(None)
+    };
     let out = cmd.output().expect("spawn bash");
+    #[cfg(unix)]
+    drop(drop_tmp);
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
@@ -302,6 +350,13 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$(id -u)" -ne 0 ] || { echo "must not run as uid 0" >&2; exit 1; }
+if [ -n "${EXPECT_TMPDIR:-}" ]; then
+  [ "$(id -u)" -eq 65534 ] || { echo "expected uid 65534, got $(id -u)" >&2; exit 1; }
+  [ "$(id -g)" -eq 65534 ] || { echo "expected gid 65534, got $(id -g)" >&2; exit 1; }
+  [ -f "$EXPECT_TMPDIR/.sentinel" ] || { echo "sentinel missing under EXPECT_TMPDIR=$EXPECT_TMPDIR" >&2; exit 1; }
+  case "$W" in "$EXPECT_TMPDIR"/*) ;; *) echo "W=$W not under EXPECT_TMPDIR=$EXPECT_TMPDIR" >&2; exit 1 ;; esac
+fi
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -446,5 +501,64 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut none_cmd = Command::new("true");
+    let none_guard = configure_nonroot_child(None, false, &std::env::temp_dir(), &mut none_cmd);
+    assert!(none_guard.0.is_none());
+    assert!(none_cmd.get_envs().next().is_none());
+
+    let mut nonroot_cmd = Command::new("true");
+    let nonroot_guard =
+        configure_nonroot_child(Some(1000), false, &std::env::temp_dir(), &mut nonroot_cmd);
+    assert!(nonroot_guard.0.is_none());
+    assert!(nonroot_cmd.get_envs().next().is_none());
+
+    let mut root_cmd = Command::new("bash");
+    root_cmd.args([
+        "-c",
+        "test -f \"$TMPDIR/.sentinel\" && : > \"$TMPDIR/leftover\"",
+    ]);
+    let created_dir: PathBuf;
+    {
+        let root_guard =
+            configure_nonroot_child(Some(0), false, &std::env::temp_dir(), &mut root_cmd);
+        created_dir = root_guard.0.clone().expect("uid 0 creates tmpdir");
+        assert!(created_dir.is_dir());
+        assert!(created_dir.starts_with(std::env::temp_dir()));
+        if let Ok(self_meta) = std::fs::metadata("/proc/self") {
+            let dir_meta = std::fs::metadata(&created_dir).expect("stat tmpdir");
+            assert_eq!(
+                (dir_meta.uid(), dir_meta.gid()),
+                (self_meta.uid(), self_meta.gid()),
+                "apply_uid_drop=false must not chown tmpdir"
+            );
+        }
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = root_cmd.get_envs().collect();
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("TMPDIR"),
+            Some(created_dir.as_os_str())
+        )));
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("EXPECT_TMPDIR"),
+            Some(created_dir.as_os_str())
+        )));
+        let st = root_cmd.status().expect("spawn child");
+        assert!(
+            st.success(),
+            "child must see live .sentinel and write leftover"
+        );
+        assert!(created_dir.join("leftover").is_file());
+        drop(root_guard);
+    }
+    assert!(
+        !created_dir.exists(),
+        "TempDirGuard::drop must remove non-empty tmpdir via remove_dir_all"
     );
 }
