@@ -59,12 +59,17 @@ fn observe_rejects_non_finite_and_overflow_atomically() {
     assert_eq!(learner.num_updates(), 0);
     assert!(learner.replay_buffer.is_empty());
 
-    // replay_step() also rejects overflowing updates atomically without mutating weights
+    // replay_step() also rejects overflowing updates atomically without mutating state
     let mut replay_learner = OnlineLearner::new();
     let replay_initial = replay_learner.weights().to_vec();
+    let replay_velocity = replay_learner.velocity.clone();
+    let replay_ema = replay_learner.ema_loss();
     replay_learner.replay_buffer.push((big_feat, 1.0));
     replay_learner.replay_step();
     assert_eq!(replay_learner.weights(), replay_initial.as_slice());
+    assert_eq!(replay_learner.velocity, replay_velocity);
+    assert_eq!(replay_learner.ema_loss(), replay_ema);
+    assert_eq!(replay_learner.num_updates(), 0);
 
     // Valid finite observation still updates normally
     learner.observe(&valid_features, 1.0);
