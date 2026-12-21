@@ -174,6 +174,22 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
     );
 }
 
+#[test]
+#[should_panic(expected = "IQ3_XXS block needs")]
+fn iq3_xxs_block_panics_on_short_input_buffer() {
+    let short_block = [0u8; IQ3_XXS_BLOCK_BYTES - 1];
+    let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
+    dequantize_iq3_xxs_block(&short_block, &mut out);
+}
+
+#[test]
+#[should_panic(expected = "IQ3_XXS block needs")]
+fn iq3_xxs_block_panics_on_short_output_buffer() {
+    let block = [0u8; IQ3_XXS_BLOCK_BYTES];
+    let mut short_out = [0.0f32; 10];
+    dequantize_iq3_xxs_block(&block, &mut short_out);
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn iq3_xxs_deny_feature_guard_forces_scalar() {
