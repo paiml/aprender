@@ -369,15 +369,17 @@ fn sse2_fast_lanes_not_overwritten_by_scalar_tail_loop() {
     unsafe {
         Sse2Backend::exp(&[-87.0f32; 4], &mut oe);
         Sse2Backend::gelu(&[-2.0f32; 4], &mut og);
-        Sse2Backend::tanh(&[-0.991f32; 4], &mut ot);
+        Sse2Backend::tanh(&[-0.991f32, 0.5, 0.25, 0.0], &mut ot);
     }
     assert_eq!(fast_vecs(), 1);
     assert_eq!(gelu_fast_vecs(), 1);
     assert_eq!(tanh_fast_vecs(), 1);
     assert_eq!(oe[0].to_bits(), 0x00b3_3686, "exp(-87) SIMD bits (scalar is 0x00b33687)");
     assert_eq!(og[0].to_bits(), 0xbd39_f7b0, "gelu(-2) SIMD bits (scalar is 0xbd39f7c0)");
+    // 0-ULP bit-exact tanh SIMD pins kill 1-ULP drift in both `one` (1.0) and `two` (2.0),
+    // and lane 0 (0xbf41fe6b != scalar 0xbf41fe6c) kills tail-loop i..len -> 0..len overwrite.
+    assert_eq!(ot.map(f32::to_bits), [0xbf41_fe6b, 0x3eec_9a9e, 0x3e7a_cbf4, 0x0000_0000]);
     assert_ne!(ot[0].to_bits(), (-0.991f32).tanh().to_bits(), "tanh(-0.991) SIMD != scalar");
-    assert!(ot[0].to_bits().abs_diff((-0.991f32).tanh().to_bits()) <= 4);
 
     // Bit-exact gelu fallback (0.133, 0.07, 0.30) and scalar tail (0.17, 1.0, -1.0) kill
     // f32/f64 precision downgrades and literal constant drift on both paths.
