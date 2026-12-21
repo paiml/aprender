@@ -1,6 +1,6 @@
 use super::{
-    dequantize_iq4_nl, dequantize_iq4_nl_block, IQ4NL_AVX2_CALLS, IQ4_NL_BLOCK_BYTES,
-    IQ4_NL_BLOCK_ELEMS,
+    dequantize_iq4_nl, dequantize_iq4_nl_block, dequantize_iq4_nl_block_scalar, IQ4NL_AVX2_CALLS,
+    IQ4NL_SCALAR_CALLS, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS,
 };
 use crate::quantize::f16_to_f32_lut;
 use crate::quantize::iq_grids::KVALUES_IQ4NL;
@@ -9,10 +9,15 @@ const SENTINEL: f32 = -999.0;
 
 fn reset_calls() {
     IQ4NL_AVX2_CALLS.with(|c| c.set(0));
+    IQ4NL_SCALAR_CALLS.with(|c| c.set(0));
 }
 
 fn avx2_calls() -> usize {
     IQ4NL_AVX2_CALLS.with(core::cell::Cell::get)
+}
+
+fn scalar_calls() -> usize {
+    IQ4NL_SCALAR_CALLS.with(core::cell::Cell::get)
 }
 
 fn has_avx2() -> bool {
@@ -39,13 +44,31 @@ fn iq4_nl_avx2_bit_exact_all_16_lut_entries_both_halves_and_oversized_out() {
     reset_calls();
     dequantize_iq4_nl_block(&block, &mut out);
     assert_eq!(avx2_calls(), 1);
+    assert_eq!(
+        scalar_calls(),
+        0,
+        "AVX2 path must not also execute scalar loop"
+    );
 
     let d = -0.5f32;
+    let mut scalar_out = [SENTINEL; IQ4_NL_BLOCK_ELEMS];
+    dequantize_iq4_nl_block_scalar(d, &block[2..IQ4_NL_BLOCK_BYTES], &mut scalar_out);
+    assert_eq!(scalar_calls(), 1);
     for j in 0..16usize {
         let want_lo = d * f32::from(KVALUES_IQ4NL[j]);
         let want_hi = d * f32::from(KVALUES_IQ4NL[15 - j]);
         assert_eq!(out[j].to_bits(), want_lo.to_bits(), "lo lane {j}");
         assert_eq!(out[j + 16].to_bits(), want_hi.to_bits(), "hi lane {j}");
+        assert_eq!(
+            out[j].to_bits(),
+            scalar_out[j].to_bits(),
+            "scalar parity lo {j}"
+        );
+        assert_eq!(
+            out[j + 16].to_bits(),
+            scalar_out[j + 16].to_bits(),
+            "scalar parity hi {j}"
+        );
     }
     assert_eq!(&out[IQ4_NL_BLOCK_ELEMS..], &[SENTINEL; 8]);
 }
