@@ -2588,8 +2588,45 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
         );
     }
 
-    let (ng, _) = runner.ple.as_ref().expect("ple").clone();
+    // Hermetic init_ple_with_budget tests (run on every OS regardless of host RAM):
+    // None budget -> no preload; below budget -> no preload; at budget -> preloaded.
     let hc = runner.hc_shape();
+    let cfg = runner.config();
+    let (_, st_none) = init_ple_with_budget(runner.reader(), cfg, hc, None)
+        .expect("init_ple None")
+        .expect("ple present");
+    assert!(!st_none.has_resident_table());
+    let (_, st_low) = init_ple_with_budget(
+        runner.reader(),
+        cfg,
+        hc,
+        Some(table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
+    )
+    .expect("init_ple low budget")
+    .expect("ple present");
+    assert!(!st_low.has_resident_table());
+    let (_, st_fit) = init_ple_with_budget(
+        runner.reader(),
+        cfg,
+        hc,
+        Some(table_len + PLE_PRELOAD_HEADROOM_BYTES),
+    )
+    .expect("init_ple exact budget")
+    .expect("ple present");
+    assert!(st_fit.has_resident_table());
+
+    // Graceful fallback when preload I/O fails (e.g., truncated shard): init_ple_with_budget
+    // must still succeed with table_bytes == None (lazy pread fallback) rather than failing open().
+    let io_err_path = dir.join("tiny_ple_io_err.gguf");
+    std::fs::copy(&ple_path, &io_err_path).expect("copy io_err");
+    let r_io_err = Qwen4SplitReader::open_from_shard(&io_err_path).expect("open io_err");
+    std::fs::write(&io_err_path, b"").expect("truncate io_err");
+    let (_, st_fallback) = init_ple_with_budget(&r_io_err, cfg, hc, Some(u64::MAX))
+        .expect("preload I/O failure must fall back to lazy pread instead of failing open")
+        .expect("ple present");
+    assert!(!st_fallback.has_resident_table());
+
+    let (ng, _) = runner.ple.as_ref().expect("ple").clone();
     let k = runner.config().meta.ple_conv_kernel as usize;
     let mut st = PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps).expect("fresh ple");
     assert!(!st.has_resident_table());

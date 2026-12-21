@@ -73,7 +73,7 @@ pub struct PleGgufState {
     tables: Option<PleHashTables>,
     eps: f32,
     row_cache: std::collections::HashMap<i64, Vec<f32>>,
-    table_bytes: Option<std::sync::Arc<[u8]>>,
+    table_bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -133,19 +133,13 @@ impl PleGgufState {
         Ok(Self { tables: Some(tables), ..Self::new(ng, c, h, k, eps)? })
     }
 
-    /// Preloads `per_layer_token_embd.weight` into host RAM if it fits `avail_ram_bytes` with `8 GiB` headroom.
+    /// Preloads `per_layer_token_embd.weight` into host RAM (zero-copy `Arc<Vec<u8>>`) if it fits `avail_ram_bytes` with `8 GiB` headroom.
     #[rustfmt::skip]
     pub fn preload_table_with_budget(&mut self, r: &Qwen4SplitReader, avail_ram_bytes: u64) -> OpResult<bool> {
         let Some(loc) = r.locate(ENGRAM_TENSOR) else { return Ok(false); };
         if !should_preload_ple_table(loc.byte_len, avail_ram_bytes) { return Ok(false); }
-        self.table_bytes = Some(std::sync::Arc::from(r.read_tensor_bytes(ENGRAM_TENSOR).map_err(|e| e.to_string())?));
+        self.table_bytes = Some(std::sync::Arc::new(r.read_tensor_bytes(ENGRAM_TENSOR).map_err(|e| e.to_string())?));
         Ok(true)
-    }
-    /// Preloads `per_layer_token_embd.weight` into host RAM when the host reports sufficient available RAM.
-    #[rustfmt::skip]
-    pub fn preload_table_if_fits(&mut self, r: &Qwen4SplitReader) -> OpResult<bool> {
-        let Some(avail) = host_available_ram_bytes() else { return Ok(false); };
-        self.preload_table_with_budget(r, avail)
     }
     /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.
     #[must_use]
@@ -177,7 +171,12 @@ impl PleGgufState {
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(rv);
             } else {
-                let rv = gather_ple_row_with(r, ENGRAM_TENSOR, row, self.table_bytes.as_deref())?;
+                let rv = gather_ple_row_with(
+                    r,
+                    ENGRAM_TENSOR,
+                    row,
+                    self.table_bytes.as_deref().map(Vec::as_slice),
+                )?;
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(&rv);
                 if can_cache_ple_row(self.row_cache.len() + fetched.len()) {
