@@ -9,15 +9,12 @@ pub const COCKPIT_LEFT_PAD: f32 = 12.0;
 pub const COCKPIT_MIN_WIDTH: f32 = 320.0;
 pub const COCKPIT_MIN_HEIGHT: f32 = 200.0;
 pub const MAX_VISIBLE_BARS: usize = 8;
-
-/// Active rendering tier displayed in the cockpit top bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderTier {
     WebGpu,
     WebGl2,
     Canvas2d,
 }
-
 impl RenderTier {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -28,15 +25,12 @@ impl RenderTier {
         }
     }
 }
-
-/// Optional side-by-side `apr` vs `llama.cpp` throughput comparison.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompareSummary {
     pub apr_tps: f32,
     pub llama_tps: f32,
     pub parity_match: bool,
 }
-
 impl CompareSummary {
     #[must_use]
     pub fn speed_ratio(&self) -> f32 {
@@ -52,7 +46,6 @@ impl CompareSummary {
     }
 }
 
-/// Viewport and telemetry configuration for [`render_trace_cockpit`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CockpitConfig {
     pub width: f32,
@@ -61,7 +54,6 @@ pub struct CockpitConfig {
     pub fallback_reason: Option<String>,
     pub compare: Option<CompareSummary>,
 }
-
 fn clean_ms(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 {
         v

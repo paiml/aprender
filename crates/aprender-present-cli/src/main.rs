@@ -924,11 +924,16 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             eprintln!("{meta}");
             println!("{json}");
         }
-        "cockpit-svg" => {
-            let (svg, digest) = render_score_cockpit_svg(&manifest, &score);
-            eprintln!("{}", format_fnv1a(digest));
-            println!("{svg}");
-        }
+        "cockpit-svg" => match render_score_cockpit_svg(&manifest, &score) {
+            Ok((svg, digest)) => {
+                eprintln!("{}", format_fnv1a(digest));
+                println!("{svg}");
+            }
+            Err(e) => {
+                eprintln!("Cockpit SVG error: {e}");
+                std::process::exit(1);
+            }
+        },
         "scene3d-svg" => {
             let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
                 eprintln!("Scene3D SVG error: {e}");
@@ -1178,7 +1183,10 @@ fn render_score_trace_json(
     (json, meta)
 }
 
-fn render_score_cockpit_svg(m: &presentar_yaml::Manifest, s: &QualityScore) -> (String, u64) {
+fn render_score_cockpit_svg(
+    m: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> Result<(String, u64), presentar_core::svg::SvgError> {
     use presentar_core::{render_trace_cockpit, svg::SvgCanvas, CockpitConfig, RenderTier};
     let ctrl = build_score_trace_ctrl(m, s);
     let cfg = CockpitConfig {
@@ -1189,7 +1197,7 @@ fn render_score_cockpit_svg(m: &presentar_yaml::Manifest, s: &QualityScore) -> (
         compare: None,
     };
     let cmds = render_trace_cockpit(ctrl.app(), &cfg).expect("valid cockpit viewport");
-    SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height).expect("valid cockpit svg")
+    SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height)
 }
 fn scene3d_node_radius(pagerank: f32) -> f32 {
     4.0 + pagerank * 6.0

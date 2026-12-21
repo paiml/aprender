@@ -33,6 +33,10 @@ fn base_cfg() -> CockpitConfig {
 
 #[test]
 fn render_tier_and_compare_speed_ratio_boundaries() {
+    assert_eq!(COCKPIT_LEFT_PAD, 12.0);
+    assert_eq!(COCKPIT_MIN_WIDTH, 320.0);
+    assert_eq!(COCKPIT_MIN_HEIGHT, 200.0);
+    assert_eq!(MAX_VISIBLE_BARS, 8);
     assert_eq!(RenderTier::WebGpu.as_str(), "webgpu");
     assert_eq!(RenderTier::WebGl2.as_str(), "webgl2");
     assert_eq!(RenderTier::Canvas2d.as_str(), "canvas2d");
@@ -73,6 +77,16 @@ fn render_tier_and_compare_speed_ratio_boundaries() {
             parity_match: false,
         },
         CompareSummary {
+            apr_tps: f32::INFINITY,
+            llama_tps: 50.0,
+            parity_match: false,
+        },
+        CompareSummary {
+            apr_tps: f32::NEG_INFINITY,
+            llama_tps: 50.0,
+            parity_match: false,
+        },
+        CompareSummary {
             apr_tps: 50.0,
             llama_tps: f32::INFINITY,
             parity_match: false,
@@ -86,13 +100,13 @@ fn render_tier_and_compare_speed_ratio_boundaries() {
 fn viewport_validation_enforces_exact_minimums_and_finiteness() {
     let app = TraceMonitorApp::new(8);
     let mut exact = base_cfg();
-    exact.width = COCKPIT_MIN_WIDTH;
-    exact.height = COCKPIT_MIN_HEIGHT;
+    exact.width = 320.0;
+    exact.height = 200.0;
     assert!(render_trace_cockpit(&app, &exact).is_ok());
 
     for (w, h) in [
-        (COCKPIT_MIN_WIDTH - 0.1, COCKPIT_MIN_HEIGHT),
-        (COCKPIT_MIN_WIDTH, COCKPIT_MIN_HEIGHT - 0.1),
+        (319.9, 200.0),
+        (320.0, 199.9),
         (f32::NAN, 240.0),
         (640.0, f32::INFINITY),
     ] {
@@ -175,16 +189,31 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
     });
     let cmds = render_trace_cockpit(&app, &cfg).expect("valid");
 
-    let bars: Vec<(Rect, Color)> = cmds
+    let all_rects: Vec<(Rect, Color)> = cmds
         .iter()
         .filter_map(|cmd| match cmd {
-            DrawCommand::Rect { bounds, style, .. } if bounds.x >= COCKPIT_LEFT_PAD => {
-                Some((*bounds, style.fill?))
-            }
+            DrawCommand::Rect { bounds, style, .. } => Some((*bounds, style.fill?)),
             _ => None,
         })
         .collect();
-    assert_eq!(bars.len(), MAX_VISIBLE_BARS);
+    assert_eq!(
+        all_rects[0],
+        (
+            Rect::new(0.0, 0.0, 640.0, 240.0),
+            Color::rgb(0.05, 0.07, 0.11)
+        )
+    );
+    assert_eq!(
+        all_rects[1],
+        (
+            Rect::new(0.0, 0.0, 640.0, 36.0),
+            Color::rgb(0.09, 0.12, 0.19)
+        )
+    );
+
+    let bars: Vec<(Rect, Color)> = all_rects.into_iter().filter(|(r, _)| r.x >= 12.0).collect();
+    assert_eq!(bars.len(), 8);
+    assert!(bars.iter().all(|(r, _)| r.height == 12.0));
     assert_eq!(bars[0].0.y, 48.0);
     assert_eq!(bars[1].0.y, 64.0);
     assert!((bars[1].0.width - 296.0).abs() < 1e-3);
@@ -247,6 +276,29 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
         })
         .collect();
     assert_eq!(zero_bars, vec![2.0, 2.0, 2.0]);
+    let zero_texts: Vec<&str> = zero_cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCommand::Text { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(zero_texts.contains(&"idle 0.0ms"));
+    assert!(zero_texts.contains(&"neg 0.0ms"));
+    assert!(zero_texts.contains(&"inf 0.0ms"));
+
+    // Pin .fold(1.0, f32::max): brick_ms = 0.5 scales against 1.0 floor (0.5 * 296 = 148.0).
+    let mut sub_one = TraceMonitorApp::new(4);
+    sub_one.update(TraceMsg::Sample(sample_frame("half", 0.5, 10.0, 0, 0, 0)));
+    let sub_cmds = render_trace_cockpit(&sub_one, &base_cfg()).expect("sub-1ms valid");
+    let sub_w: Vec<f32> = sub_cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCommand::Rect { bounds, .. } if bounds.x >= 12.0 => Some(bounds.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sub_w, vec![148.0]);
 
     let (svg, digest) = SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height).expect("svg");
     assert!(svg.contains("<svg "));

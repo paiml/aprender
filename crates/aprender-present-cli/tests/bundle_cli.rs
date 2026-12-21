@@ -648,5 +648,24 @@ fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
         .expect("read badge")
         .contains("<svg"));
 
+    // Control char in manifest name must return clean exit code 1 (not panic 101).
+    let bad_manifest = dir.join("bad.yaml");
+    fs::write(
+        &bad_manifest,
+        "presentar: \"1.0\"\nname: \"Bad\\u0001Name\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
+    )
+    .expect("write bad manifest");
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            bad_manifest.to_str().expect("utf8"),
+            "--format",
+            "cockpit-svg",
+        ])
+        .output()
+        .expect("run bad cockpit-svg");
+    assert_eq!(bad_out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("Cockpit SVG error:"));
+
     let _ = fs::remove_dir_all(&dir);
 }
