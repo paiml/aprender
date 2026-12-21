@@ -236,7 +236,7 @@ fn validate_vram_gb(vram_gb: f64) -> Result<(), CliError> {
     let vram_bytes = vram_gb * 1e9;
     if !vram_bytes.is_finite() || vram_bytes < 1.0 || vram_bytes >= u64::MAX as f64 {
         return Err(CliError::ValidationFailed(format!(
-            "Invalid VRAM budget: {vram_gb} GB (must be finite, >= 1e-9 GB, and < 18446744073.7 GB)"
+            "Invalid VRAM budget: {vram_gb} GB (must be finite, >= 1 byte, and < 2^64 bytes)"
         )));
     }
     Ok(())

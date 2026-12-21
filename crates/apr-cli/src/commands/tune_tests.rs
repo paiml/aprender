@@ -616,7 +616,7 @@ fn test_run_rejects_invalid_vram_budget_and_accepts_boundaries() {
         assert_eq!(
             err.to_string(),
             format!(
-                "Validation failed: Invalid VRAM budget: {bad_vram} GB (must be finite, >= 1e-9 GB, and < 18446744073.7 GB)"
+                "Validation failed: Invalid VRAM budget: {bad_vram} GB (must be finite, >= 1 byte, and < 2^64 bytes)"
             ),
             "bad_vram={bad_vram}"
         );
