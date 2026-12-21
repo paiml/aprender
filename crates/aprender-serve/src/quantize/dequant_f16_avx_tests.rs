@@ -26,11 +26,26 @@ fn queried_features() -> [Option<&'static str>; 2] {
     F16_QUERIED_FEATURES.with(core::cell::Cell::get)
 }
 
-fn expect_f16c_avx() -> bool {
-    is_x86_feature_detected!("f16c")
-        && is_x86_feature_detected!("avx")
-        && crate::isa::permits("f16c")
-        && crate::isa::permits("avx")
+fn assert_f16c_dispatched(expected_vecs: usize, ctx: &str) {
+    assert_eq!(queried_features()[0], Some("f16c"), "{ctx}");
+    if crate::isa::permits("f16c") && crate::isa::permits("avx") {
+        assert!(
+            is_x86_feature_detected!("f16c") && is_x86_feature_detected!("avx"),
+            "{ctx}: x86_64 test host must support F16C+AVX (fail-closed; set APR_FORCE_ISA=scalar to test scalar)"
+        );
+        assert_eq!(queried_features(), [Some("f16c"), Some("avx")], "{ctx}");
+        assert_eq!(simd_calls(), 1, "{ctx}");
+        assert_eq!(simd_vecs(), expected_vecs, "{ctx}");
+        assert_eq!(
+            scalar_calls(),
+            0,
+            "{ctx}: F16C path must not also run scalar"
+        );
+    } else {
+        assert_eq!(simd_calls(), 0, "{ctx}");
+        assert_eq!(simd_vecs(), 0, "{ctx}");
+        assert_eq!(scalar_calls(), 1, "{ctx}");
+    }
 }
 
 #[test]
@@ -44,17 +59,7 @@ fn dequantize_f16_f16c_exhaustive_all_65536_bit_patterns() {
     reset_calls();
     let got = dequantize_f16(&data).unwrap();
     assert_eq!(got.len(), 65_536);
-    assert_eq!(queried_features()[0], Some("f16c"));
-    if expect_f16c_avx() {
-        assert_eq!(queried_features(), [Some("f16c"), Some("avx")]);
-        assert_eq!(simd_calls(), 1);
-        assert_eq!(simd_vecs(), 65_536 / 8);
-        assert_eq!(scalar_calls(), 0, "F16C path must not also run scalar");
-    } else {
-        assert_eq!(simd_calls(), 0);
-        assert_eq!(simd_vecs(), 0);
-        assert_eq!(scalar_calls(), 1);
-    }
+    assert_f16c_dispatched(65_536 / 8, "exhaustive");
     for (h, &g) in got.iter().enumerate() {
         let w = f16_to_f32(h as u16);
         if w.is_nan() {
@@ -85,15 +90,7 @@ fn dequantize_f16_f16c_tail_lengths_and_odd_length_error() {
         reset_calls();
         let got = dequantize_f16(&data).unwrap();
         assert_eq!(got.len(), len);
-        if expect_f16c_avx() {
-            assert_eq!(simd_calls(), 1);
-            assert_eq!(simd_vecs(), len / 8, "len={len}");
-            assert_eq!(scalar_calls(), 0);
-        } else {
-            assert_eq!(simd_calls(), 0);
-            assert_eq!(simd_vecs(), 0);
-            assert_eq!(scalar_calls(), 1);
-        }
+        assert_f16c_dispatched(len / 8, &format!("tail len={len}"));
         for (i, &g) in got.iter().enumerate() {
             let w = f16_to_f32(vals[i]);
             assert_eq!(g.to_bits(), w.to_bits(), "len={len} i={i}");
@@ -122,11 +119,7 @@ fn dequantize_f16_f16c_sentinel_tail_guards_oob_write() {
         let mut buf = vec![SENTINEL; len + 16];
         reset_calls();
         dequantize_f16_dispatch(&data, &mut buf[..len]);
-        if expect_f16c_avx() {
-            assert_eq!(simd_calls(), 1);
-            assert_eq!(simd_vecs(), len / 8, "sentinel len={len}");
-            assert_eq!(scalar_calls(), 0);
-        }
+        assert_f16c_dispatched(len / 8, &format!("sentinel len={len}"));
         for (i, &g) in buf[..len].iter().enumerate() {
             assert_eq!(
                 g.to_bits(),
