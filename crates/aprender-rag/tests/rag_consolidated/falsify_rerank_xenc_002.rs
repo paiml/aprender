@@ -19,7 +19,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-const RERANK_SOURCE: &str = include_str!("../src/rerank.rs");
+const RERANK_SOURCE: &str = include_str!("../../src/rerank.rs");
 
 /// Inference-crate identifiers that, if imported by `rerank.rs`,
 /// indicate a parallel inference stack. The gate fails if any of
