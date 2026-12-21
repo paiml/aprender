@@ -16,6 +16,8 @@
 /// Which pair of forwards measures an architecture (#3477).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParityArm {
+    /// `Qwen4CpuRunner::open_32k` vs `Qwen4CpuRunner::open_32k_cuda` (#8079).
+    Qwen4,
     /// `Qwen35Model::forward_single_qwen35` vs `Qwen35CudaModel::forward_single`.
     Hybrid,
     /// `OwnedQuantizedModel::forward_single_qwen3_moe_with_cache` (FP32
@@ -35,7 +37,9 @@ pub(crate) enum ParityArm {
 #[cfg(feature = "inference")]
 #[allow(dead_code)] // the only non-test caller is `run`, which is `cuda`-gated
 pub(crate) fn parity_arm(architecture: &str) -> ParityArm {
-    if realizar::gguf::hybrid_forward_handles(architecture) {
+    if is_qwen4_parity_arch(architecture) {
+        ParityArm::Qwen4
+    } else if realizar::gguf::hybrid_forward_handles(architecture) {
         ParityArm::Hybrid
     } else if realizar::gguf::moe_forward_handles(architecture) {
         ParityArm::Moe

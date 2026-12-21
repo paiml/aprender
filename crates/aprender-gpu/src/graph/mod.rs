@@ -116,6 +116,8 @@ pub struct ComputeGraph {
     pub nodes: Vec<TensorNode>,
     /// Number of leaf nodes (inputs, no operation)
     pub n_leafs: usize,
+    /// Indices of host-observed output nodes whose buffers must not be elided by fusion
+    pub outputs: Vec<usize>,
 }
 
 impl ComputeGraph {
@@ -124,6 +126,7 @@ impl ComputeGraph {
         Self {
             nodes: Vec::new(),
             n_leafs: 0,
+            outputs: Vec::new(),
         }
     }
 
@@ -151,6 +154,9 @@ impl ComputeGraph {
         params: OpParams,
     ) -> usize {
         let idx = self.nodes.len();
+        if op == TensorOp::None {
+            self.n_leafs += 1;
+        }
         self.nodes.push(TensorNode {
             op,
             data_ptr,
@@ -161,9 +167,27 @@ impl ComputeGraph {
         idx
     }
 
-    /// Number of operation nodes (excludes leafs).
+    /// Number of operation nodes (excludes `TensorOp::None` leaf nodes).
     pub fn n_ops(&self) -> usize {
-        self.nodes.len() - self.n_leafs
+        self.nodes.iter().filter(|n| n.op != TensorOp::None).count()
+    }
+
+    /// Mark a node as externally observed so fusion passes do not elide its write.
+    ///
+    /// Returns `false` if `node_idx` is out of bounds.
+    pub fn mark_output(&mut self, node_idx: usize) -> bool {
+        if node_idx >= self.nodes.len() {
+            return false;
+        }
+        if !self.outputs.contains(&node_idx) {
+            self.outputs.push(node_idx);
+        }
+        true
+    }
+
+    /// Whether `node_idx` has been marked as an externally observed output.
+    pub fn is_output(&self, node_idx: usize) -> bool {
+        self.outputs.contains(&node_idx)
     }
 }
 
@@ -172,6 +196,10 @@ impl Default for ComputeGraph {
         Self::new()
     }
 }
+
+#[cfg(test)]
+#[path = "graph_tests.rs"]
+mod graph_tests;
 
 #[cfg(test)]
 mod tests {

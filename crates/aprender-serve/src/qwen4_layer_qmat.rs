@@ -47,32 +47,51 @@ fn mv(k: &str, m: QMat<'_>, r: usize, c: usize, x: &[f32]) -> OpResult<Vec<f32>>
     ensure_finite(k, &y).map(|()| y)
 }
 
-/// Quantized hyper-connection stream mix for one token (`streams`: `[count * hidden]`).
-pub fn qmat_hc_mix(w: &HcQWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut> {
+/// Quantized hyper-connection stream mix with caller-supplied `down_inject`/`up` matvecs.
+pub fn qmat_hc_mix_with(
+    norm: &[f32],
+    s: &HcShape,
+    x: &[f32],
+    down_inject: impl FnOnce(usize, usize, &[f32]) -> OpResult<Vec<f32>>,
+    up: impl FnOnce(usize, usize, &[f32]) -> OpResult<Vec<f32>>,
+) -> OpResult<HcOut> {
     let (h, c, ch) = (s.hidden, s.count, mul(s.count, s.hidden)?);
     ok(
         "eps",
         ch > 0 && s.lowrank > 0 && s.eps.is_finite() && s.eps > 0.0,
     )?;
     sl("streams", x, ch)?;
-    sl("hc_norm", w.norm, ch)?;
+    sl("hc_norm", norm, ch)?;
     let (mut xn, mut mixed) = (vec![0.0; ch], vec![0.0; h]);
     for ((a, b), dst) in x
         .chunks_exact(h)
-        .zip(w.norm.chunks_exact(h))
+        .zip(norm.chunks_exact(h))
         .zip(xn.chunks_exact_mut(h))
     {
         rms_norm_into(a, b, s.eps, dst);
     }
     let di_r = s.lowrank.checked_add(c).ok_or("hc overflow")?;
-    let di = mv("hc_down_inject", w.down_inject, di_r, ch, &xn)?;
+    let di = down_inject(di_r, ch, &xn)?;
+    sl("hc_down_inject", &di, di_r)?;
     let cf = c as f32;
     let low: Vec<_> = di[..s.lowrank].iter().map(|v| silu(v / cf)).collect();
-    let mix = mv("hc_up", w.up, ch, s.lowrank, &low)?;
+    let mix = up(ch, s.lowrank, &low)?;
+    sl("hc_up", &mix, ch)?;
     (0..ch).for_each(|i| mixed[i % h] += sigmoid(mix[i]) * xn[i] / cf);
     let inj = &di[s.lowrank..];
     let inject = inj.iter().map(|v| 2.0 * sigmoid(v / cf)).collect();
     Ok(HcOut { mixed, inject })
+}
+
+/// Quantized hyper-connection stream mix for one token (`streams`: `[count * hidden]`).
+pub fn qmat_hc_mix(w: &HcQWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut> {
+    qmat_hc_mix_with(
+        w.norm,
+        s,
+        x,
+        |r, c, v| mv("hc_down_inject", w.down_inject, r, c, v),
+        |r, c, v| mv("hc_up", w.up, r, c, v),
+    )
 }
 
 fn swiglu(w: [QMat<'_>; 3], x: &[f32], s: f32, out: &mut [f32]) -> OpResult<()> {

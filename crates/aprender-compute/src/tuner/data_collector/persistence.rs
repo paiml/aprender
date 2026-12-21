@@ -10,6 +10,19 @@ use super::types::TrainingSample;
 use super::TunerDataCollector;
 
 impl TunerDataCollector {
+    /// Maximum allowed APR2 JSON training-data payload size (64 MiB)
+    const MAX_APR2_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+
+    fn validate_apr2_len(len: usize) -> Result<u32, TunerError> {
+        if len == 0 || len > Self::MAX_APR2_PAYLOAD_BYTES {
+            return Err(TunerError::InvalidFormat(format!(
+                "APR2 payload length {len} out of bounds (1..={})",
+                Self::MAX_APR2_PAYLOAD_BYTES
+            )));
+        }
+        Ok(len as u32)
+    }
+
     // ========================================================================
     // T-TUNER-003: Persistent Training Data (GitHub #80)
     // ========================================================================
@@ -70,6 +83,7 @@ impl TunerDataCollector {
         let json = serde_json::to_string(&self.samples)
             .map_err(|e| TunerError::Serialization(e.to_string()))?;
         let json_bytes = json.as_bytes();
+        let len = Self::validate_apr2_len(json_bytes.len())?;
 
         // Create APR format: MAGIC + LEN + JSON + CRC32
         let mut file = std::fs::File::create(path.as_ref())
@@ -79,7 +93,6 @@ impl TunerDataCollector {
         file.write_all(b"APR2").map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
 
         // Write length as u32 little-endian
-        let len = json_bytes.len() as u32;
         file.write_all(&len.to_le_bytes())
             .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
 
@@ -112,7 +125,7 @@ impl TunerDataCollector {
         let mut len_bytes = [0u8; 4];
         file.read_exact(&mut len_bytes)
             .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
-        let len = u32::from_le_bytes(len_bytes) as usize;
+        let len = Self::validate_apr2_len(u32::from_le_bytes(len_bytes) as usize)? as usize;
 
         // Read JSON
         let mut json_bytes = vec![0u8; len];
@@ -123,6 +136,11 @@ impl TunerDataCollector {
         let mut crc_bytes = [0u8; 4];
         file.read_exact(&mut crc_bytes)
             .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
+        let mut trailing = [0u8; 1];
+        if file.read(&mut trailing).map_err(|e: std::io::Error| TunerError::Io(e.to_string()))? != 0
+        {
+            return Err(TunerError::InvalidFormat("Trailing bytes after APR2 CRC32".to_string()));
+        }
         let stored_crc = u32::from_le_bytes(crc_bytes);
         let computed_crc = crc32_hash(&json_bytes);
 
@@ -195,3 +213,7 @@ impl TunerDataCollector {
         Self::new()
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;

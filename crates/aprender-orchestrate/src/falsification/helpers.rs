@@ -2,9 +2,77 @@
 //!
 //! Eliminates duplicated pattern-matching logic across falsification modules.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use super::types::CheckItem;
+
+#[derive(Default)]
+struct ScanCache {
+    globs: HashMap<String, Vec<PathBuf>>,
+    files: HashMap<PathBuf, Option<String>>,
+}
+
+thread_local! {
+    static SCAN_CACHE: RefCell<Option<ScanCache>> = const { RefCell::new(None) };
+}
+
+/// RAII guard enabling per-evaluation glob + file-content caching on the current thread.
+pub(crate) struct ScanCacheGuard {
+    active: bool,
+}
+
+impl Drop for ScanCacheGuard {
+    fn drop(&mut self) {
+        if self.active {
+            SCAN_CACHE.with(|c| *c.borrow_mut() = None);
+        }
+    }
+}
+
+pub(crate) fn enter_scan_cache() -> ScanCacheGuard {
+    let active = SCAN_CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(ScanCache::default());
+            true
+        } else {
+            false
+        }
+    });
+    ScanCacheGuard { active }
+}
+
+fn cached_glob(pattern: &str) -> Vec<PathBuf> {
+    SCAN_CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        if let Some(cache) = slot.as_mut() {
+            return cache
+                .globs
+                .entry(pattern.to_string())
+                .or_insert_with(|| {
+                    glob::glob(pattern).map(|e| e.flatten().collect()).unwrap_or_default()
+                })
+                .clone();
+        }
+        glob::glob(pattern).map(|e| e.flatten().collect()).unwrap_or_default()
+    })
+}
+
+fn with_cached_file(path: &Path, f: impl FnOnce(&str) -> bool) -> bool {
+    SCAN_CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        if let Some(cache) = slot.as_mut() {
+            let entry = cache
+                .files
+                .entry(path.to_path_buf())
+                .or_insert_with(|| std::fs::read_to_string(path).ok());
+            return entry.as_deref().is_some_and(f);
+        }
+        std::fs::read_to_string(path).ok().as_deref().is_some_and(f)
+    })
+}
 
 /// Represents the outcome to apply to a [`CheckItem`].
 ///
@@ -49,14 +117,10 @@ pub(crate) fn files_contain_pattern(
 ) -> bool {
     for glob_pat in glob_patterns {
         let full = format!("{}/{}", project_path.display(), glob_pat);
-        let Ok(entries) = glob::glob(&full) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(content) = std::fs::read_to_string(&entry) else {
-                continue;
-            };
-            if search_patterns.iter().any(|p| content.contains(p)) {
+        for entry in cached_glob(&full) {
+            if with_cached_file(&entry, |content| {
+                search_patterns.iter().any(|p| content.contains(p))
+            }) {
                 return true;
             }
         }
@@ -70,17 +134,14 @@ pub(crate) fn files_contain_pattern_ci(
     glob_patterns: &[&str],
     search_patterns: &[&str],
 ) -> bool {
+    let lower_pats: Vec<String> = search_patterns.iter().map(|p| p.to_lowercase()).collect();
     for glob_pat in glob_patterns {
         let full = format!("{}/{}", project_path.display(), glob_pat);
-        let Ok(entries) = glob::glob(&full) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(content) = std::fs::read_to_string(&entry) else {
-                continue;
-            };
-            let lower = content.to_lowercase();
-            if search_patterns.iter().any(|p| lower.contains(&p.to_lowercase())) {
+        for entry in cached_glob(&full) {
+            if with_cached_file(&entry, |content| {
+                let lower = content.to_lowercase();
+                lower_pats.iter().any(|p| lower.contains(p.as_str()))
+            }) {
                 return true;
             }
         }
@@ -121,14 +182,10 @@ pub(crate) fn test_contains_pattern(project_path: &Path, patterns: &[&str]) -> b
 
     // Also check #[cfg(test)] modules in source files
     let glob_str = format!("{}/src/**/*.rs", project_path.display());
-    let Ok(entries) = glob::glob(&glob_str) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        if content.contains("#[cfg(test)]") && patterns.iter().any(|p| content.contains(p)) {
+    for entry in cached_glob(&glob_str) {
+        if with_cached_file(&entry, |content| {
+            content.contains("#[cfg(test)]") && patterns.iter().any(|p| content.contains(p))
+        }) {
             return true;
         }
     }
@@ -735,5 +792,29 @@ mod tests {
         assert!(info.has_serde_yaml, "serde_yaml_ng should be detected as has_serde_yaml");
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn test_scan_cache_caches_within_scope_and_clears_on_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).expect("mkdir");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn alpha() {}\n").expect("write");
+
+        {
+            let _outer = enter_scan_cache();
+            assert!(source_contains_pattern(dir.path(), &["alpha"]));
+            {
+                let _inner = enter_scan_cache();
+                std::fs::write(&file, "fn beta() {}\n").expect("overwrite");
+            }
+            // Outer cache must still hold initial snapshot after inner guard drops.
+            assert!(source_contains_pattern(dir.path(), &["alpha"]));
+            assert!(!source_contains_pattern(dir.path(), &["beta"]));
+        }
+        // After outer guard drops, fresh disk read observes updated content.
+        assert!(!source_contains_pattern(dir.path(), &["alpha"]));
+        assert!(source_contains_pattern(dir.path(), &["beta"]));
     }
 }
