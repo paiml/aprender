@@ -2575,23 +2575,29 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     write_tiny_qwen4_gguf(&ple_path, true);
     write_tiny_qwen4_gguf(&no_ple_path, false);
 
-    let runner = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple runner");
-    let loc = runner
-        .reader()
-        .locate(ENGRAM_TENSOR)
-        .expect("engram tensor");
+    let reader = Qwen4SplitReader::open_from_shard(&ple_path).expect("open ple reader");
+    let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(
+        &reader,
+        8,
+        crate::qwen4_p1_state::MVP1_STATE_MAX_CTX,
+    )
+    .expect("cfg");
+    let hc = HcShape {
+        hidden: cfg.layer.attn.indexer.hidden,
+        count: cfg.layer.hc_count,
+        lowrank: cfg.layer.hc_lowrank,
+        eps: cfg.layer.attn.indexer.eps,
+    };
+    let loc = reader.locate(ENGRAM_TENSOR).expect("engram tensor");
     let table_len = loc.byte_len;
     let total_rows = loc.dims[0];
     assert!(table_len > 0 && total_rows > 1);
-    assert_eq!(runner.ple_preload_error(), None);
 
     // Hermetic meminfo-file injection through init_ple_from_meminfo (runs on every OS):
     // missing path -> no preload; below-budget meminfo -> no preload; at-budget meminfo -> preloaded.
-    let hc = runner.hc_shape();
-    let cfg = runner.config();
     let missing_mi = dir.join("no_meminfo");
     assert_eq!(host_available_ram_bytes_from(&missing_mi), None);
-    let (_, st_mi_none) = init_ple_from_meminfo(runner.reader(), cfg, hc, &missing_mi)
+    let (_, st_mi_none) = init_ple_from_meminfo(&reader, &cfg, hc, &missing_mi)
         .expect("init_ple missing meminfo")
         .expect("ple present");
     assert!(!st_mi_none.has_resident_table());
@@ -2600,7 +2606,7 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     let low_mi = dir.join("meminfo_low");
     std::fs::write(&low_mi, format!("MemAvailable: {low_kb} kB\n")).expect("write low meminfo");
     assert_eq!(host_available_ram_bytes_from(&low_mi), Some(low_kb * 1024));
-    let (_, st_mi_low) = init_ple_from_meminfo(runner.reader(), cfg, hc, &low_mi)
+    let (_, st_mi_low) = init_ple_from_meminfo(&reader, &cfg, hc, &low_mi)
         .expect("init_ple low meminfo")
         .expect("ple present");
     assert!(!st_mi_low.has_resident_table());
@@ -2609,19 +2615,19 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     let fit_mi = dir.join("meminfo_fit");
     std::fs::write(&fit_mi, format!("MemAvailable: {fit_kb} kB\n")).expect("write fit meminfo");
     assert_eq!(host_available_ram_bytes_from(&fit_mi), Some(fit_kb * 1024));
-    let (_, st_mi_fit) = init_ple_from_meminfo(runner.reader(), cfg, hc, &fit_mi)
+    let (ng, st_mi_fit) = init_ple_from_meminfo(&reader, &cfg, hc, &fit_mi)
         .expect("init_ple fit meminfo")
         .expect("ple present");
     assert!(st_mi_fit.has_resident_table());
 
     // Exact byte-level budget boundaries via init_ple_with_budget:
-    let (_, st_none) = init_ple_with_budget(runner.reader(), cfg, hc, None)
+    let (_, st_none) = init_ple_with_budget(&reader, &cfg, hc, None)
         .expect("init_ple None")
         .expect("ple present");
     assert!(!st_none.has_resident_table());
     let (_, st_low) = init_ple_with_budget(
-        runner.reader(),
-        cfg,
+        &reader,
+        &cfg,
         hc,
         Some(table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
     )
@@ -2629,8 +2635,8 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     .expect("ple present");
     assert!(!st_low.has_resident_table());
     let (_, st_fit) = init_ple_with_budget(
-        runner.reader(),
-        cfg,
+        &reader,
+        &cfg,
         hc,
         Some(table_len + PLE_PRELOAD_HEADROOM_BYTES),
     )
@@ -2644,7 +2650,7 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     std::fs::copy(&ple_path, &io_err_path).expect("copy io_err");
     let r_io_err = Qwen4SplitReader::open_from_shard(&io_err_path).expect("open io_err");
     std::fs::write(&io_err_path, b"").expect("truncate io_err");
-    let (_, mut st_fallback) = init_ple_with_budget(&r_io_err, cfg, hc, Some(u64::MAX))
+    let (_, mut st_fallback) = init_ple_with_budget(&r_io_err, &cfg, hc, Some(u64::MAX))
         .expect("preload I/O failure must fall back to lazy pread instead of failing open")
         .expect("ple present");
     assert!(!st_fallback.has_resident_table());
@@ -2655,22 +2661,21 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
         "init_ple_with_budget must surface preload I/O failure via last_preload_error"
     );
     assert_eq!(
-        st_fallback.preload_table_with_budget(runner.reader(), u64::MAX),
+        st_fallback.preload_table_with_budget(&reader, u64::MAX),
         Ok(true)
     );
     assert_eq!(st_fallback.last_preload_error(), None);
 
-    let (ng, _) = runner.ple.as_ref().expect("ple").clone();
-    let k = runner.config().meta.ple_conv_kernel as usize;
+    let k = cfg.meta.ple_conv_kernel as usize;
     let mut st = PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps).expect("fresh ple");
     assert!(!st.has_resident_table());
     assert_eq!(
-        st.preload_table_with_budget(runner.reader(), table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
+        st.preload_table_with_budget(&reader, table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
         Ok(false)
     );
     assert!(!st.has_resident_table());
     assert_eq!(
-        st.preload_table_with_budget(runner.reader(), table_len + PLE_PRELOAD_HEADROOM_BYTES),
+        st.preload_table_with_budget(&reader, table_len + PLE_PRELOAD_HEADROOM_BYTES),
         Ok(true)
     );
     assert!(st.has_resident_table());
@@ -2689,22 +2694,26 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     );
     assert!(!st_no_ple.has_resident_table());
 
-    let row1_disk = gather_ple_row(runner.reader(), ENGRAM_TENSOR, 1).expect("disk row 1");
-    let raw_table = runner
-        .reader()
+    let row1_disk = gather_ple_row(&reader, ENGRAM_TENSOR, 1).expect("disk row 1");
+    let raw_table = reader
         .read_tensor_bytes(ENGRAM_TENSOR)
         .expect("read table bytes");
     let row1_ram =
-        gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 1, Some(&raw_table)).expect("ram row");
+        gather_ple_row_with(&reader, ENGRAM_TENSOR, 1, Some(&raw_table)).expect("ram row");
     assert_eq!(row1_ram, row1_disk);
-    // Exact final row (end == buf.len()) kills `end <= buf.len()` -> `end < buf.len()` mutant.
+    // Exact final row (end == buf.len()) kills `end <= buf.len()` -> `end < buf.len()` mutant;
+    // row == total_rows and row == -1 kill `row >= rows` -> `row > rows` and negative-row mutants.
     let last_row = (total_rows - 1) as i64;
-    let last_disk = gather_ple_row(runner.reader(), ENGRAM_TENSOR, last_row).expect("disk last");
-    let last_ram = gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, last_row, Some(&raw_table))
+    let last_disk = gather_ple_row(&reader, ENGRAM_TENSOR, last_row).expect("disk last");
+    let last_ram = gather_ple_row_with(&reader, ENGRAM_TENSOR, last_row, Some(&raw_table))
         .expect("ram last row must succeed when end == buf.len()");
     assert_eq!(last_ram, last_disk);
+    assert!(
+        gather_ple_row_with(&reader, ENGRAM_TENSOR, total_rows as i64, Some(&raw_table)).is_err()
+    );
+    assert!(gather_ple_row_with(&reader, ENGRAM_TENSOR, -1, Some(&raw_table)).is_err());
     assert_eq!(
-        gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 0, Some(&[0u8; 1])).unwrap_err(),
+        gather_ple_row_with(&reader, ENGRAM_TENSOR, 0, Some(&[0u8; 1])).unwrap_err(),
         "PLE resident slice out of bounds"
     );
 
@@ -2782,6 +2791,9 @@ fn init_ple_open_respects_meminfo_env_and_logs_preload_fallback() {
                 assert!(!st.has_resident_table());
                 assert!(st.last_preload_error().is_some_and(|e| !e.is_empty()));
             },
+            "default_path" => {
+                assert_eq!(ple_meminfo_path(), Path::new("/proc/meminfo"));
+            },
             other => panic!("unexpected mode {other}"),
         }
         return;
@@ -2805,6 +2817,25 @@ fn init_ple_open_respects_meminfo_env_and_logs_preload_fallback() {
     std::fs::write(&fit_mi, format!("MemAvailable: {fit_kb} kB\n")).expect("write fit");
 
     let exe = std::env::current_exe().expect("current_exe");
+    let out_def = std::process::Command::new(&exe)
+        .args([
+            "--exact",
+            "qwen4_cpu_runner::tests::init_ple_open_respects_meminfo_env_and_logs_preload_fallback",
+            "--nocapture",
+        ])
+        .env("APR_PLE_SUBPROC_MODE", "default_path")
+        .env("APR_PLE_SUBPROC_GGUF", &ple_path)
+        .env_remove("APR_PLE_MEMINFO_PATH")
+        .output()
+        .expect("spawn default_path child");
+    let stdout_def = String::from_utf8_lossy(&out_def.stdout);
+    assert!(
+        out_def.status.success()
+            && stdout_def.contains("running 1 test")
+            && stdout_def.contains("1 passed"),
+        "default_path failed: status={:?}\nstdout={stdout_def}",
+        out_def.status
+    );
     for (mode, mi) in [("low", &low_mi), ("fit", &fit_mi), ("io_err", &low_mi)] {
         let out = std::process::Command::new(&exe)
             .args([

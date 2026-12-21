@@ -142,9 +142,14 @@ pub(crate) fn init_ple_from_meminfo(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfi
     init_ple_with_budget(r, c, hc, crate::qwen4_ple_gguf::host_available_ram_bytes_from(meminfo))
 }
 #[rustfmt::skip]
+pub(crate) fn ple_meminfo_path() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(p) = std::env::var_os("APR_PLE_MEMINFO_PATH") { return std::path::PathBuf::from(p); }
+    std::path::PathBuf::from("/proc/meminfo")
+}
+#[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    let p = std::env::var_os("APR_PLE_MEMINFO_PATH").map_or_else(|| std::path::PathBuf::from("/proc/meminfo"), std::path::PathBuf::from);
-    init_ple_from_meminfo(r, c, hc, &p)
+    init_ple_from_meminfo(r, c, hc, &ple_meminfo_path())
 }
 
 #[rustfmt::skip]
