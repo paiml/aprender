@@ -191,12 +191,14 @@ fn neon_q6k_matches_dequantize_across_rows_and_superblocks() {
 
 #[test]
 fn neon_q6k_qmat_routing_experts_and_skip_non_q6k() {
-    use crate::qwen4_qmat::{Dtype, QExperts, QMat};
-    let _guard = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonIq4Guard::new();
+    use crate::qwen4_qmat::{QExperts, QMat};
+    #[cfg(not(target_arch = "aarch64"))]
+    let _guard = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
     let x: Vec<f32> = (0..256).map(|i| (i as f32 + 1.0) * 0.01).collect();
     for &rows in &[1usize, 4, 5, 8] {
         let w = synth_weights(rows, 1);
-        let qm = QMat::new("test.q6k", Dtype::Q6K, rows, 256, &w).expect("QMat");
+        // ggml type 14 = Q6_K
+        let qm = QMat::new("test.q6k", 14, &[rows as u64, 256], &w).expect("QMat");
         #[cfg(not(target_arch = "aarch64"))]
         neon_shim::reset_fma_count();
         let got = qm.matvec(&x).expect("matvec");
@@ -210,7 +212,7 @@ fn neon_q6k_qmat_routing_experts_and_skip_non_q6k() {
     }
     // QExperts::expert(1) slices byte offset cleanly.
     let w_exp = synth_weights(10, 1);
-    let qe = QExperts::new("exp.q6k", Dtype::Q6K, 2, 5, 256, &w_exp).expect("QExperts");
+    let qe = QExperts::new("exp.q6k", 14, &[2, 5, 256], &w_exp).expect("QExperts");
     let e1 = qe.expert(1).expect("expert 1");
     let got = e1.matvec(&x).expect("e1 matvec");
     for (r, &g) in got.iter().enumerate() {
@@ -219,9 +221,9 @@ fn neon_q6k_qmat_routing_experts_and_skip_non_q6k() {
         let exp: f32 = dq.iter().zip(&x).map(|(&a, &b)| a * b).sum();
         assert!((g - exp).abs() <= 1e-3 * exp.abs().max(1.0));
     }
-    // Non-Q6K (Q5K) must NOT invoke Q6K NEON kernel (fma_count == 0).
+    // Non-Q6K (ggml type 13 = Q5_K) must NOT invoke Q6K NEON kernel (fma_count == 0).
     let w_q5k = vec![0u8; 4 * 176];
-    let q5 = QMat::new("test.q5k", Dtype::Q5K, 4, 256, &w_q5k).expect("Q5K");
+    let q5 = QMat::new("test.q5k", 13, &[4, 256], &w_q5k).expect("Q5K");
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_fma_count();
     let _ = q5.matvec(&x).expect("q5k matvec");
