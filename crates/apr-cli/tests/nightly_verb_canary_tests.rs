@@ -551,9 +551,27 @@ fn setup_guards_and_creates_nested_tmpdir() {
 
 #[test]
 fn run_case_inner_pins_tmpdir_to_tmp() {
-    run_case_inner(
-        r#"[ "$TMPDIR" = "/tmp" ] && echo "RUN_CASE_TMPDIR_OK""#,
-        "RUN_CASE_TMPDIR_OK",
-        false,
+    if std::env::var("CANARY_PIN_SUBPROC").as_deref() == Ok("1") {
+        run_case_inner(
+            r#"[ "$TMPDIR" = "/tmp" ] && [ "${CANARY_ENV_SENTINEL:-}" = "keep_me" ] && echo "RUN_CASE_TMPDIR_OK""#,
+            "RUN_CASE_TMPDIR_OK",
+            false,
+        );
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let out = Command::new(exe)
+        .arg("--exact")
+        .arg("run_case_inner_pins_tmpdir_to_tmp")
+        .env("CANARY_PIN_SUBPROC", "1")
+        .env("TMPDIR", "/nonexistent-ambient-tmpdir")
+        .env("CANARY_ENV_SENTINEL", "keep_me")
+        .output()
+        .expect("spawn self test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "host-independent TMPDIR=/tmp + env preservation check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
