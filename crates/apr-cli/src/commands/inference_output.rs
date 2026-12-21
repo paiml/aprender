@@ -415,13 +415,15 @@ fn execute_with_realizar(
         let tok_s = (ms > 0.0)
             .then(|| tok_len as f64 / (ms / 1000.0))
             .unwrap_or(0.0);
+        let (used_gpu_flag, gpu_attempted_flag) =
+            super::qwen4_run::qwen4_inference_gpu_flags(used_gpu, options.accel_forced);
         return Ok(InferenceOutput {
             text,
             tokens_generated: Some(tok_len),
             inference_ms: Some(ms),
             tok_per_sec: Some(tok_s),
-            used_gpu: Some(used_gpu),
-            gpu_attempted: Some(options.accel_forced),
+            used_gpu: used_gpu_flag,
+            gpu_attempted: gpu_attempted_flag,
             generated_tokens: Some(tokens),
             token_texts: None,
             usage: RunUsage {

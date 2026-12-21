@@ -2557,6 +2557,85 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     let _ = r_cpu.forward_token(1).expect("cpu forward");
     assert_eq!(r_cpu.gpu_op_counts(), (0, 0));
     assert!(!r_cpu.gpu_fully_engaged());
+    // F32 router/shared-gate guard in run_moe_with_step: non-F32 (Q8_0) router or shared-gate
+    // counts as cpu_fallback_ops += 1 when GPU is attached, and 0 when CPU-only.
+    {
+        let mut r_q8_gate = Qwen4CpuRunner::open(&path, 8).expect("open q8 gate");
+        let mut m_g = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_g.q8_out_lens = lens.clone();
+        r_q8_gate.gpu = Some(m_g);
+        let q8_router: Raw = (
+            "blk.0.ffn_gate_inp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![nx as u64, h as u64],
+            Arc::from(q8_mat(nx, h)),
+        );
+        r_q8_gate
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp.weight".to_string(), q8_router);
+        let _ = r_q8_gate.run_moe(0, &x_sh).expect("q8 router moe");
+        assert_eq!(
+            r_q8_gate.gpu_op_counts(),
+            (3, 1),
+            "non-F32 ffn_gate_inp.weight must increment cpu_fallback_ops by 1"
+        );
+        assert!(!r_q8_gate.gpu_fully_engaged());
+        let q8_sg: Raw = (
+            "blk.0.ffn_gate_inp_shexp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![1, h as u64],
+            Arc::from(q8_mat(1, h)),
+        );
+        r_q8_gate
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp_shexp.weight".to_string(), q8_sg);
+        r_q8_gate.reset();
+        let _ = r_q8_gate.run_moe(0, &x_sh).expect("q8 router+sg moe");
+        assert_eq!(
+            r_q8_gate.gpu_op_counts(),
+            (3, 2),
+            "non-F32 router + shared-gate must increment cpu_fallback_ops by 2"
+        );
+        // Pin run_ple CPU fallback branch (c_ops += 1) with GPU attached on F32 ple_key/ple_value.
+        let ple_path = dir.join("tiny_ple_f32_fallback.gguf");
+        write_tiny_qwen4_gguf(&ple_path, true);
+        let mut r_ple_fb = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple f32");
+        r_ple_fb.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+        let ch_fb = r_ple_fb.hc.count * r_ple_fb.hc.hidden;
+        let _ = r_ple_fb
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("ple f32 fallback");
+        assert_eq!(
+            r_ple_fb.gpu_op_counts(),
+            (0, 2),
+            "F32 ple_key + ple_value with GPU attached must record (0, 2)"
+        );
+        assert!(!r_ple_fb.gpu_fully_engaged());
+        // Pin run_ple error commit guard (if res.is_ok()): fail on 2nd mv (ple_value) AFTER ple_key succeeds!
+        let mut r_ple_err2 = Qwen4CpuRunner::open(&path, 8).expect("open ple err2");
+        let mut m_e2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_e2.q8_out_lens = lens.clone();
+        m_e2.fail_q8_key = Some("ple_value.weight".to_string());
+        r_ple_err2.gpu = Some(m_e2);
+        assert!(r_ple_err2.run_ple(0, 1, &vec![0.1; ch]).is_err());
+        assert_eq!(
+            r_ple_err2.gpu_op_counts(),
+            (0, 0),
+            "ple_value failure after ple_key success must not commit g_ops"
+        );
+        r_q8_gate.gpu = None;
+        r_q8_gate.reset();
+        let _ = r_q8_gate
+            .run_moe_with_step(0, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))
+            .expect("cpu-only q8 router+sg");
+        assert_eq!(r_q8_gate.gpu_op_counts(), (0, 0));
+    }
     // Truth-table pins for qwen4_gpu_fully_engaged (kills boundary & conjunct mutants).
     assert!(!qwen4_gpu_fully_engaged(false, 0, 0));
     assert!(!qwen4_gpu_fully_engaged(false, 5, 0));

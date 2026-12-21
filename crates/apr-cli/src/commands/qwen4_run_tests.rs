@@ -810,6 +810,22 @@ fn run_stream_evts(
         !sess.used_gpu(),
         "CPU session must report used_gpu == false"
     );
+    assert_eq!(
+        qwen4_inference_gpu_flags(false, true),
+        (Some(false), Some(true))
+    );
+    assert_eq!(
+        qwen4_inference_gpu_flags(true, true),
+        (Some(true), Some(true))
+    );
+    assert_eq!(
+        qwen4_inference_gpu_flags(false, false),
+        (Some(false), Some(false))
+    );
+    assert_eq!(
+        qwen4_inference_gpu_flags(true, false),
+        (Some(true), Some(false))
+    );
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()

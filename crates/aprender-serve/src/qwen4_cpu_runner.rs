@@ -495,10 +495,12 @@ impl Qwen4CpuRunner {
     ) -> OpResult<Vec<f32>> {
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_inp_shexp.weight")?;
         let logits = qm(&m[0])?.matvec(x)?;
+        if self.gpu.is_some() && m[0].1 != GGUF_TYPE_F32 { self.cpu_fallback_ops += 1; }
         let routed = es(crate::qwen4_parity::route_top_k(&logits, self.cfg.layer.top_k, true, crate::qwen4_parity::TieBreakOrder::LowestIndex))?;
         let (mut ids, mut wts) = (Vec::with_capacity(routed.len()), Vec::with_capacity(routed.len()));
         for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
         let sg = qm(&m[1])?.matvec(x)?;
+        if self.gpu.is_some() && m[1].1 != GGUF_TYPE_F32 { self.cpu_fallback_ops += 1; }
         let mut ps = self.matvec_gpu_or_cpu_multi(il, &["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], x)?;
         let (sh_u, sh_g) = (ps.pop().ok_or("missing sh_u")?, ps.pop().ok_or("missing sh_g")?);
         let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();

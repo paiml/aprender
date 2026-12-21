@@ -218,6 +218,17 @@ impl Qwen4CpuSession {
     }
 }
 
+/// Maps observed Qwen4 session GPU engagement (`sess_used_gpu`) and request flag
+/// (`accel_forced`) into `(used_gpu, gpu_attempted)` for `InferenceOutput`.
+#[cfg(feature = "inference")]
+#[must_use]
+pub(crate) const fn qwen4_inference_gpu_flags(
+    sess_used_gpu: bool,
+    accel_forced: bool,
+) -> (Option<bool>, Option<bool>) {
+    (Some(sess_used_gpu), Some(accel_forced))
+}
+
 #[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
     let mut sess = if use_gpu {
