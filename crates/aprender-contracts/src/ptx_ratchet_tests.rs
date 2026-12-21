@@ -1,0 +1,132 @@
+use super::analyze_rust_source;
+
+#[test]
+fn detects_live_production_contract_attributes() {
+    for src in [
+        r#"#[contract("c", equation = "e")] pub fn k() {}"#,
+        r#"#[contract("c")] pub fn a() {} pub fn b() {}"#,
+        r#"#[aprender_contracts_macros::contract("c")] pub struct K;"#,
+        r#"#[contract("c")] pub enum E { A }"#,
+        r#"#[contract("c")] pub trait T {}"#,
+        r#"#[contract("c")] pub mod m {}"#,
+        r#"#[contract("c")] impl K {}"#,
+        r#"impl K { #[contract("c")] pub fn emit_ptx(&self) {} }"#,
+        r#"trait T { #[contract("c")] fn emit_ptx(&self) {} }"#,
+        r#"#[cfg(not(test))] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"#[cfg(any(test, unix))] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"#[allow(test)] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"#[cfg(a, b)] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"fn f() { g({ #[contract("c")] fn h() {} }); }"#,
+        "#[cfg(test)] mod t;\n#[contract(\"c\")]\npub fn real() {}",
+        "#[cfg(test)]\n#[path = \"same_dir_tests.rs\"]\nmod tests;\n#[contract(\"c\")]\npub fn real() {}",
+    ] {
+        assert_eq!(
+            analyze_rust_source(src),
+            Ok(true),
+            "expected true for src={src}"
+        );
+    }
+}
+
+#[test]
+fn ignores_comments_strings_inner_attr_bare_and_overqualified_contract_and_macros() {
+    for src in [
+        r#"#![contract("c")] pub fn k() {}"#,
+        r#"#[contract] pub fn k() {}"#,
+        r#"#[other::contract("c")] pub fn k() {}"#,
+        r#"#[aprender_contracts_macros::other("c")] pub fn k() {}"#,
+        r#"#[aprender_contracts_macros::contract::x("c")] pub fn k() {}"#,
+        r#"#[contract("c")] const K: u8 = 1;"#,
+        r#"#[contract("c")] static S: u8 = 1;"#,
+        r#"#[contract("c")] type T = u8;"#,
+        r#"#[contract("c")] use std::fmt;"#,
+        r#"#[contract("c")] extern crate core;"#,
+        r#"#[contract("c")] union U { a: u8 }"#,
+        r#"#[contract("c")] extern "C" {}"#,
+        r#"fn f() { #[contract("c")] { 1 } }"#,
+        r#"// #[contract("c")] pub fn k() {}"#,
+        r#"/* #[contract("c")] */ pub fn k() {}"#,
+        r##"const S: &str = "#[contract(\"c\")]"; pub fn k() {}"##,
+        r####"const R: &str = r#"" #[contract("c")]"#; pub fn k() {}"####,
+        r####"const C: &std::ffi::CStr = cr#"" #[contract("c")]"#; pub fn k() {}"####,
+        r#"macro_rules! m { () => { #[contract("c")] fn x() {} }; }"#,
+        r#"macro_rules! m { () => { fn include() {} }; }"#,
+        r#"#[my_contract("c")] pub fn k() {}"#,
+    ] {
+        assert_eq!(analyze_rust_source(src), Ok(false), "src={src}");
+    }
+}
+
+#[test]
+fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
+    for src in [
+        r#"#[cfg(test)] mod t { #[contract("c")] fn f() {} }"#,
+        r#"#![cfg(test)] #[contract("c")] pub fn k() {}"#,
+        r#"#[cfg(all(test, unix))] mod t { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(not(not(test)))] mod t { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(any())] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(not(all()))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(not(all(true)))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(not(any(true)))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(false)] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(all(false, unix))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(not(true))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(any(false, test))] mod dead { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(test)] const _: () = { #[contract("c")] fn f() {} };"#,
+        r#"#[cfg(test)] static S: () = { #[contract("c")] fn f() {} };"#,
+        r#"impl K { #[cfg(test)] fn t() { #[contract("c")] fn f() {} } }"#,
+        r#"trait T { #[cfg(test)] fn t() { #[contract("c")] fn f() {} } }"#,
+        r#"fn f() { #[cfg(test)] { #[contract("c")] fn g() {} } }"#,
+        r#"fn f() { #[cfg(test)] if true { #[contract("c")] fn g() {} } }"#,
+        r#"fn main() { #[cfg(test)] let _ = { #[contract("c")] fn f() {} }; }"#,
+        r#"fn main() { #[cfg(test)] g({ #[contract("c")] fn h() {} }); }"#,
+        r#"#[cfg(doctest)] mod d { #[contract("c")] fn f() {} }"#,
+        r#"#[test] fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[tokio :: test] async fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[rstest] fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[test_case(1)] fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[bench] fn b() { #[contract("c")] fn inner() {} }"#,
+        r#"#[cfg(test)] impl Foo<{ 3 }> { #[contract("c")] fn f() {} }"#,
+    ] {
+        assert_eq!(analyze_rust_source(src), Ok(false), "src={src}");
+    }
+}
+
+#[test]
+fn refuses_include_in_any_position_and_macro_body_with_exact_error() {
+    for src in [
+        r#"#[contract("c")] include!("gemm.inc");"#,
+        r#"#[contract("c")] include!{"../other.rs"}"#,
+        r#"#[contract("c")] include!["../other.rs"];"#,
+        r#"#[contract("c")] fn f() { include!("inner.rs"); }"#,
+        r#"#[contract("c")] fn f() { let _ = { include!("inner.rs"); }; }"#,
+        r#"#[contract("c")] type T = include!("inner.rs");"#,
+        r#"macro_rules! m { () => { include!("../other.rs"); }; }"#,
+        r#"#[test_custom] fn f() { include!("../other.rs"); }"#,
+        r#"#[custom_test] fn f() { include!("../other.rs"); }"#,
+    ] {
+        let err = analyze_rust_source(src).expect_err(&format!("expected err for src={src}"));
+        assert_eq!(err, "include! forbidden in kernels", "src={src}");
+    }
+}
+
+#[test]
+fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
+    for src in [
+        r#"#[contract("c")] #[path = "../other.rs"] mod o;"#,
+        r#"#[contract("c")] #[cfg_attr(all(), path = "../other.rs")] mod o;"#,
+        r#"#[contract("c")] #[cfg_attr(false, path = "../other.rs")] mod o;"#,
+        r#"#[contract("c")] #[cfg_attr(feature = "]", path = "ok.rs")] mod o;"#,
+        r#"#[contract("c")] #[path = "sub/a.rs"] mod o;"#,
+        r#"#[path = "a.rs"] mod o; fn f() { include!("x.rs"); }"#,
+    ] {
+        let err = analyze_rust_source(src).expect_err(&format!("expected err for src={src}"));
+        assert_eq!(
+            err, "#[path] forbidden on production items in kernels",
+            "src={src}"
+        );
+    }
+    assert!(analyze_rust_source("fn broken(")
+        .unwrap_err()
+        .starts_with("parse error:"));
+}

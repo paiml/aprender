@@ -576,6 +576,12 @@ pub enum Commands {
         #[arg(long, default_value = "contracts")]
         contracts: PathBuf,
     },
+    /// Check whether a Rust kernel source file carries a live production `#[contract(...)]`
+    #[command(name = "ptx-ratchet")]
+    PtxRatchet {
+        /// Path to the Rust kernel `.rs` file to analyze
+        file: PathBuf,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
