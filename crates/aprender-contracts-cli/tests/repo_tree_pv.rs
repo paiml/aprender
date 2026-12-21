@@ -12,6 +12,7 @@
 //! | refines | `ont4e_refines_gate` | Pass, a Liskov pair checked, `pc_checker` fired |
 //! | theorem-pairing, depends-on-present | `ev11_lint_ratchets` | Pass, equal to the baseline file, which is not written |
 //! | evidence | `ont8_evidence_gate` | Pass, `passed == true` (R-8 full-run) |
+//! | valid-under | `ont7_valid_under_gate` | Pass, `passed == true`, `kernel_contracts > 0`, `contracts_with_valid_under > 0` (R-8 full-run) |
 //!
 //! `pv extract contracts --check` (R-18, the tracked graph is fresh) is the one other repo-tree command.
 
@@ -93,6 +94,26 @@ fn the_repo_corpus_passes_the_sigma_gate() {
 fn the_repo_corpus_passes_the_evidence_gate() {
     let g = gate("evidence");
     assert_eq!(g["passed"], true, "{g}");
+}
+
+#[test]
+fn the_repo_corpus_passes_the_valid_under_gate() {
+    let g = gate("valid-under");
+    assert_eq!(g["passed"], true, "{g}");
+    assert_ne!(
+        g["extra"]["kernel_contracts"]
+            .as_u64()
+            .expect("kernel_contracts is u64"),
+        0,
+        "{g}"
+    );
+    assert_ne!(
+        g["extra"]["contracts_with_valid_under"]
+            .as_u64()
+            .expect("contracts_with_valid_under is u64"),
+        0,
+        "{g}"
+    );
 }
 
 #[test]
