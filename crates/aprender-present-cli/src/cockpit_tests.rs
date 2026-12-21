@@ -16,8 +16,11 @@ fn render_score_cockpit_svg_pins_parity_50_boundary() {
         documentation: 0.0,
         consistency: 0.0,
     };
-    let (svg_low, _) = render_score_cockpit_svg(&m, &make_score(49.9)).expect("49.9");
+    let (svg_low, _) = render_score_cockpit_svg(&m, &make_score(49.99)).expect("49.99");
     assert!(svg_low.contains("apr:20.0 llama:20.0 (1.00x DIVERGE)"));
+    let below_50 = f64::from_bits(50.0_f64.to_bits() - 1);
+    let (svg_ulp, _) = render_score_cockpit_svg(&m, &make_score(below_50)).expect("50.0-1ulp");
+    assert!(svg_ulp.contains("apr:20.0 llama:20.0 (1.00x DIVERGE)"));
     let (svg_eq, _) = render_score_cockpit_svg(&m, &make_score(50.0)).expect("50.0");
     assert!(svg_eq.contains("apr:20.0 llama:20.0 (1.00x MATCH)"));
 }

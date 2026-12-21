@@ -608,6 +608,7 @@ fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    assert!(stdout.ends_with("</svg>\n"), "expected trailing newline");
     let trimmed = stdout.trim();
     assert!(
         trimmed.starts_with(

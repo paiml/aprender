@@ -185,9 +185,11 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
         6,
     )));
     for i in 4..10 {
+        // 9th frame (index 8) has 8.0ms > 4.0ms; must NOT inflate max_ms of the 8 visible bars.
+        let ms = if i == 8 { 8.0 } else { 1.0 };
         app.update(TraceMsg::Sample(sample_frame(
             &format!("b{i}"),
-            1.0,
+            ms,
             150.0,
             7,
             8,
