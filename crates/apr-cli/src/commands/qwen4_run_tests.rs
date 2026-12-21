@@ -805,6 +805,19 @@ fn assert_budget1_and_eos_utf8_tail(
         vec![p_toks[0]],
         "Qwen4CpuSession must stop on qwen4exp.ple.eos_token_id"
     );
+    ple_eos_sess.gguf.metadata.insert(
+        "qwen4exp.ple.eos_token_id".to_string(),
+        realizar::gguf::GGUFValue::Int64(-1),
+    );
+    let bad_ple_err = ple_eos_sess
+        .generate(prompt, 4)
+        .expect_err("generate must fail closed on invalid qwen4exp.ple.eos_token_id");
+    assert!(
+        bad_ple_err
+            .to_string()
+            .contains("invalid qwen4exp.ple.eos_token_id"),
+        "unexpected generate error: {bad_ple_err}"
+    );
 
     assert_pending_utf8_drain_and_eos_cases(
         &mut b1_sess,
