@@ -234,15 +234,15 @@ fn neon_q5k_rejects_bad_dims_and_shapes() {
     let err =
         q5k_f32_matvec4_neon_into(&[0u8; 175], &[0.0; 256], (256, 1), &mut [0.0]).unwrap_err();
     assert!(
-        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("shape mismatch"))
+        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("bad shape"))
     );
     let err =
         q5k_f32_matvec4_neon_into(&[0u8; 176], &[0.0; 255], (256, 1), &mut [0.0]).unwrap_err();
     assert!(
-        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("shape mismatch"))
+        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("bad shape"))
     );
     let err = q5k_f32_matvec4_neon_into(&[0u8; 176], &[0.0; 256], (256, 1), &mut []).unwrap_err();
     assert!(
-        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("shape mismatch"))
+        matches!(err, RealizarError::InvalidShape { ref reason } if reason.contains("bad shape"))
     );
 }
