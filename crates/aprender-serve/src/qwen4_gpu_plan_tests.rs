@@ -27,14 +27,14 @@ fn plan_gdn_and_state_elems_refuse_every_mismatch_and_overflow() {
     for other in [
         Qwen4WeightDtype::F32,
         Qwen4WeightDtype::F16,
-        Qwen4WeightDtype::Q5K,
-        Qwen4WeightDtype::Q6K,
         Qwen4WeightDtype::IQ4NL,
-        Qwen4WeightDtype::IQ4XS,
         Qwen4WeightDtype::BF16,
     ] {
         assert_eq!(dtype_tag_for(other), 0);
     }
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q5K), 3);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q6K), 4);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::IQ4XS), 5);
     assert_eq!(
         gdn_f32_flags(Qwen4WeightDtype::F32, Qwen4WeightDtype::F32),
         (true, true)
@@ -322,7 +322,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             2,
             [64, 2, 32],
             &[0u32, 1][..],
-            "uniform Q8_0 or Q4_K",
+            "uniform Q8_0/Q4_K or UD-Q4_K_M",
         ),
         (
             [1, 2, 1, 1],
@@ -332,7 +332,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             2,
             [64, 2, 32],
             &[0, 1],
-            "uniform Q8_0 or Q4_K",
+            "uniform Q8_0/Q4_K or UD-Q4_K_M",
         ),
         (
             [1, 1, 2, 1],
@@ -342,7 +342,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             2,
             [64, 2, 32],
             &[0, 1],
-            "uniform Q8_0 or Q4_K",
+            "uniform Q8_0/Q4_K or UD-Q4_K_M",
         ),
         (
             [1, 1, 1, 2],
@@ -352,7 +352,7 @@ fn plan_moe_step_and_combine_errors_cover_all_guards_and_boundaries() {
             2,
             [64, 2, 32],
             &[0, 1],
-            "uniform Q8_0 or Q4_K",
+            "uniform Q8_0/Q4_K or UD-Q4_K_M",
         ),
         (q8, 64, 32, 0, 1, [64, 1, 32], &[0], "top_k must be in 1..="),
         (q8, 64, 32, 4, 0, [64, 0, 32], &[], "top_k must be in 1..="),
@@ -1039,7 +1039,7 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "        };\n",
         "        let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;\n",
         "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], ud_gu_cache: [None, None, None], ud_dn_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1276,21 +1276,33 @@ fn moe_cache_slot_and_step_moe_gpu_cache_compile_once_per_dtype() {
         "pub fn step_moe_gpu(&mut self, il: usize, x: &[f32], top_ids: &[u32], top_weights: &[f32], shexp_hidden: &[f32], shexp_gate: f32) -> Result<Vec<f32>, GpuError> {\n",
         "        let (ne, nf, nx, tk) = (self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn, self.cfg.layer.num_experts, self.cfg.layer.top_k);\n",
         "        let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;\n",
-        "        let (dt, tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;\n",
+        "        let ([dt_gu, dt_dn], tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;\n",
         "        let (ne_u, nf_u, nx_u32, tk_u, mid_n) = plan_moe_step(tags, ne, nf, nx, tk, [x.len(), top_weights.len(), shexp_hidden.len()], top_ids, w_lens).map_err(bad)?;\n",
+        "        let is_ud = is_ud_moe_dtypes(tags);\n",
         "        let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;\n",
         "        let (dx, dids, dwts) = (upload_scratch(&self.exec.context, s0, x)?, upload_scratch(&self.exec.context, &mut self.u32_scratch, top_ids)?, upload_scratch(&self.exec.context, s1, top_weights)?);\n",
-        "        let (dsh, dsg, dmid, dout) = (upload_scratch(&self.exec.context, s2, shexp_hidden)?, upload_scratch(&self.exec.context, s3, &[shexp_gate])?, alloc_scratch(&self.exec.context, s4, mid_n)?, alloc_scratch(&self.exec.context, s5, ne)?);\n",
+        "        let (dsh, dsg) = (upload_scratch(&self.exec.context, s2, shexp_hidden)?, upload_scratch(&self.exec.context, s3, &[shexp_gate])?);\n",
+        "        let (dmid, dout) = (alloc_scratch(&self.exec.context, s4, if is_ud { mid_n * 2 } else { mid_n })?, alloc_scratch(&self.exec.context, s5, if is_ud { ne * 2 } else { ne })?);\n",
         "        let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());\n",
-        "        let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());\n",
-        "        let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];\n",
-        "        let slot = moe_cache_slot(dt).map_err(bad)?;\n",
-        "        let (n1, c1, m1, n2, c2, m2) = get_or_init_moe_slot(&mut self.moe_cache, slot, || {\n",
-        "            let ((n1, ptx1, g1, b1), (n2, ptx2, g2, b2)) = build_moe_specs(dt, ne_u, nf_u, nx_u32, tk_u)?;\n",
-        "            let (m1, m2) = (CudaModule::from_ptx(&self.exec.context, &ptx1)?, CudaModule::from_ptx(&self.exec.context, &ptx2)?);\n",
-        "            Ok((n1, LaunchConfig { grid: g1, block: b1, shared_mem: 0 }, m1, n2, LaunchConfig { grid: g2, block: b2, shared_mem: 0 }, m2))\n",
-        "        }, bad)?;\n",
-        "        let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad);\n",
+        "        let ls = if is_ud {\n",
+        "            let (mut pmid_pad, mut po_pad) = (pmid + (mid_n * 4) as u64, po + (ne * 4) as u64);\n",
+        "            let mut a1 = ud_gu4_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast(), (&mut pmid_pad as *mut u64).cast());\n",
+        "            let mut a2 = ud_dn4_args((&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast(), (&mut po_pad as *mut u64).cast());\n",
+        "            let (s_gu, s_dn) = (ud_gu_slot(dt_gu).map_err(bad)?, ud_dn_slot(dt_dn).map_err(bad)?);\n",
+        "            let (n1, c1, m1) = get_or_init_moe_slot(&mut self.ud_gu_cache, s_gu, || { let (n, p, g, b) = build_ud_gu_spec(dt_gu, ne_u, nf_u, nx_u32, tk_u)?; Ok((n, LaunchConfig { grid: g, block: b, shared_mem: 0 }, CudaModule::from_ptx(&self.exec.context, &p)?)) }, bad)?;\n",
+        "            let (n2, c2, m2) = get_or_init_moe_slot(&mut self.ud_dn_cache, s_dn, || { let (n, p, g, b) = build_ud_dn_spec(dt_dn, ne_u, nf_u, nx_u32, tk_u)?; Ok((n, LaunchConfig { grid: g, block: b, shared_mem: 0 }, CudaModule::from_ptx(&self.exec.context, &p)?)) }, bad)?;\n",
+        "            run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad)\n",
+        "        } else {\n",
+        "            let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());\n",
+        "            let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];\n",
+        "            let slot = moe_cache_slot(dt_gu).map_err(bad)?;\n",
+        "            let (n1, c1, m1, n2, c2, m2) = get_or_init_moe_slot(&mut self.moe_cache, slot, || {\n",
+        "                let ((n1, ptx1, g1, b1), (n2, ptx2, g2, b2)) = build_moe_specs(dt_gu, ne_u, nf_u, nx_u32, tk_u)?;\n",
+        "                let (m1, m2) = (CudaModule::from_ptx(&self.exec.context, &ptx1)?, CudaModule::from_ptx(&self.exec.context, &ptx2)?);\n",
+        "                Ok((n1, LaunchConfig { grid: g1, block: b1, shared_mem: 0 }, m1, n2, LaunchConfig { grid: g2, block: b2, shared_mem: 0 }, m2))\n",
+        "            }, bad)?;\n",
+        "            run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad)\n",
+        "        };\n",
         "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host_at(&mut out, 0)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)\n",
         "    }",
     );
@@ -1822,5 +1834,114 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
         &runner_code[m_start..m_end],
         expected_multi_body,
         "Qwen4GpuRunner::matvec_q8_multi_gpu must match pinned golden verbatim"
+    );
+}
+
+#[test]
+fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
+    use super::{
+        dtype_tag_for, is_ud_moe_dtypes, plan_moe_step, supports_moe_gpu_qtypes, ud_dn4_args,
+        ud_dn_slot, ud_gu4_args, ud_gu_slot, Qwen4WeightDtype,
+    };
+
+    // Pin dtype_tag_for across all variants.
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q8_0), 1);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q4K), 2);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q5K), 3);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::Q6K), 4);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::IQ4XS), 5);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::F32), 0);
+    assert_eq!(dtype_tag_for(Qwen4WeightDtype::BF16), 0);
+
+    // Pin ud_gu_slot and ud_dn_slot exact indices and refusals.
+    assert_eq!(ud_gu_slot(Qwen4WeightDtype::IQ4XS), Ok(0));
+    assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q4K), Ok(1));
+    assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q5K), Ok(2));
+    assert!(ud_gu_slot(Qwen4WeightDtype::Q8_0).is_err());
+    assert!(ud_gu_slot(Qwen4WeightDtype::Q6K).is_err());
+    assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q5K), Ok(0));
+    assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q6K), Ok(1));
+    assert!(ud_dn_slot(Qwen4WeightDtype::Q4K).is_err());
+    assert!(ud_dn_slot(Qwen4WeightDtype::Q8_0).is_err());
+
+    // Pin all 6 UD-Q4_K_M combinations: {Q4K(12), Q5K(13), IQ4XS(23)} x {Q5K(13), Q6K(14)} + Q8_0(8).
+    let gu_specs = [(12u32, 2u8, 144usize), (13, 3, 176), (23, 5, 136)];
+    let dn_specs = [(13u32, 3u8, 176usize), (14, 4, 210)];
+    let (ne, nf, nx, tk) = (256usize, 256usize, 4usize, 2usize);
+    for &(gu_qt, gu_tag, gu_bb) in &gu_specs {
+        for &(dn_qt, dn_tag, dn_bb) in &dn_specs {
+            let tags = [gu_tag, gu_tag, dn_tag, 1];
+            assert!(is_ud_moe_dtypes(tags));
+            assert!(supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], ne, nf));
+            assert!(!supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], 128, nf));
+            assert!(!supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], ne, 128));
+            let gu_b = nx * nf * (ne / 256) * gu_bb;
+            let dn_b = nx * ne * (nf / 256) * dn_bb;
+            let sh_b = ne * (nf / 32) * 34;
+            assert_eq!(
+                plan_moe_step(
+                    tags,
+                    ne,
+                    nf,
+                    nx,
+                    tk,
+                    [ne, tk, nf],
+                    &[0, 3],
+                    [gu_b, gu_b, dn_b, sh_b]
+                ),
+                Ok((ne as u32, nf as u32, nx as u32, tk as u32, tk * nf))
+            );
+            // Exact byte-length boundary checks for each tensor.
+            assert!(plan_moe_step(
+                tags,
+                ne,
+                nf,
+                nx,
+                tk,
+                [ne, tk, nf],
+                &[0, 3],
+                [gu_b - 1, gu_b, dn_b, sh_b]
+            )
+            .is_err());
+            assert!(plan_moe_step(
+                tags,
+                ne,
+                nf,
+                nx,
+                tk,
+                [ne, tk, nf],
+                &[0, 3],
+                [gu_b, gu_b, dn_b - 1, sh_b]
+            )
+            .is_err());
+            assert!(plan_moe_step(
+                tags,
+                ne,
+                nf,
+                nx,
+                tk,
+                [ne, tk, nf],
+                &[0, 3],
+                [gu_b, gu_b, dn_b, sh_b - 1]
+            )
+            .is_err());
+        }
+    }
+    // Negative mixed combinations must be refused.
+    assert!(!is_ud_moe_dtypes([2, 3, 3, 1])); // gate != up
+    assert!(!is_ud_moe_dtypes([2, 2, 2, 1])); // down Q4K not in {Q5K, Q6K}
+    assert!(!is_ud_moe_dtypes([2, 2, 3, 2])); // shexp not Q8_0
+    assert!(!supports_moe_gpu_qtypes([12, 13, 13, 8], ne, nf));
+    assert!(!supports_moe_gpu_qtypes([12, 12, 12, 8], ne, nf));
+    assert!(!supports_moe_gpu_qtypes([12, 12, 13, 12], ne, nf));
+
+    // Pin B=4 argument layout with pad slots for zero write races on lane 0.
+    assert_eq!(
+        ud_gu4_args(1u64, 2, 3, 4, 5, 6),
+        [1, 1, 1, 1, 2, 3, 4, 5, 6, 6, 6]
+    );
+    assert_eq!(
+        ud_dn4_args(1u64, 2, 3, 4, 5, 6, 7, 8, 9),
+        [1, 1, 1, 1, 2, 3, 4, 5, 5, 5, 5, 6, 7, 8, 9, 9, 9]
     );
 }

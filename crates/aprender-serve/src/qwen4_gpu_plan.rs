@@ -32,12 +32,23 @@ pub(crate) fn moe_kernel_names(dt: Qwen4WeightDtype) -> Result<(&'static str, &'
 #[rustfmt::skip]
 pub(crate) fn moe_cache_slot(dt: Qwen4WeightDtype) -> Result<usize, String> { select_moe_family(dt, || 0, || 1) }
 #[rustfmt::skip]
-pub(crate) fn get_or_init_moe_slot<T, E>(slots: &mut [Option<T>; 2], slot: usize, init: impl FnOnce() -> Result<T, E>, bad_slot: impl FnOnce(String) -> E) -> Result<&mut T, E> {
+pub(crate) fn get_or_init_moe_slot<T, E>(slots: &mut [Option<T>], slot: usize, init: impl FnOnce() -> Result<T, E>, bad_slot: impl FnOnce(String) -> E) -> Result<&mut T, E> {
     let entry = slots.get_mut(slot).ok_or_else(|| bad_slot(format!("invalid MoE cache slot {slot}")))?;
     match entry { Some(v) => Ok(v), None => Ok(entry.insert(init()?)) }
 }
 #[rustfmt::skip]
+pub(crate) fn ud_gu_slot(dt: Qwen4WeightDtype) -> Result<usize, String> { match dt { Qwen4WeightDtype::IQ4XS => Ok(0), Qwen4WeightDtype::Q4K => Ok(1), Qwen4WeightDtype::Q5K => Ok(2), _ => Err("UD MoE gate/up requires IQ4XS, Q4K, or Q5K".into()) } }
+#[rustfmt::skip]
+pub(crate) fn ud_dn_slot(dt: Qwen4WeightDtype) -> Result<usize, String> { match dt { Qwen4WeightDtype::Q5K => Ok(0), Qwen4WeightDtype::Q6K => Ok(1), _ => Err("UD MoE down requires Q5K or Q6K".into()) } }
+#[rustfmt::skip]
+pub(crate) fn is_ud_moe_dtypes(dtypes: [u8; 4]) -> bool { dtypes[0] == dtypes[1] && matches!(dtypes[0], 2 | 3 | 5) && matches!(dtypes[2], 3 | 4) && dtypes[3] == 1 }
+#[rustfmt::skip]
 pub(crate) fn moe_gate_up_args<T>(px: T, pg: T, pu: T, pids: T, pmid: T) -> [T; 5] { [px, pg, pu, pids, pmid] }
+#[rustfmt::skip]
+pub(crate) fn ud_gu4_args<T: Copy>(px: T, pg: T, pu: T, pids: T, pmid: T, pmid_pad: T) -> [T; 11] { [px, px, px, px, pg, pu, pids, pmid, pmid_pad, pmid_pad, pmid_pad] }
+#[rustfmt::skip]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ud_dn4_args<T: Copy>(pmid: T, pd: T, pids: T, pw: T, psh: T, psd: T, psg: T, po: T, po_pad: T) -> [T; 17] { [pmid, pmid, pmid, pmid, pd, pids, pw, psh, psh, psh, psh, psd, psg, po, po_pad, po_pad, po_pad] }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
 pub(crate) struct LmHeadDims { pub vocab: u32, pub hidden: u32 }
@@ -77,7 +88,9 @@ pub(crate) fn select_gdn_layer<'a, B, S>(blocks: &'a [B], states: &'a [Option<S>
 #[rustfmt::skip]
 pub(crate) fn to_u32_dim(v: usize, label: &str) -> Result<u32, String> { u32::try_from(v).map_err(|_| format!("{label} overflows u32")) }
 #[rustfmt::skip]
-pub(crate) fn dtype_tag_for(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, _ => 0 } }
+pub(crate) fn dtype_tag_for(dt: Qwen4WeightDtype) -> u8 { match dt { Qwen4WeightDtype::Q8_0 => 1, Qwen4WeightDtype::Q4K => 2, Qwen4WeightDtype::Q5K => 3, Qwen4WeightDtype::Q6K => 4, Qwen4WeightDtype::IQ4XS => 5, _ => 0 } }
+#[rustfmt::skip]
+fn moe_tag_geom(tag: u8) -> Option<(usize, usize)> { match tag { 1 => Some((32, 34)), 2 => Some((256, 144)), 3 => Some((256, 176)), 4 => Some((256, 210)), 5 => Some((256, 136)), _ => None } }
 #[rustfmt::skip]
 pub(crate) fn gdn_f32_flags(dt_b: Qwen4WeightDtype, ssm_a: Qwen4WeightDtype) -> (bool, bool) { (dt_b == Qwen4WeightDtype::F32, ssm_a == Qwen4WeightDtype::F32) }
 #[rustfmt::skip]
@@ -98,31 +111,34 @@ pub(crate) fn plan_gdn_step(nk: usize, dk: usize, nv: usize, dv: usize, lens: [u
     Ok((qk_n, v_n))
 }
 #[rustfmt::skip]
-fn check_moe_dims(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk: usize) -> Result<(u32, u32, u32, u32, usize, usize), String> {
-    if !(dtypes[0] == 1 || dtypes[0] == 2) || dtypes[1] != dtypes[0] || dtypes[2] != dtypes[0] || dtypes[3] != dtypes[0] { return Err("MoE GPU kernel requires uniform Q8_0 or Q4_K expert weights".into()); }
+fn check_moe_dims(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk: usize) -> Result<(u32, u32, u32, u32, [(usize, usize); 3]), String> {
+    let uniform = (dtypes[0] == 1 || dtypes[0] == 2) && dtypes[1] == dtypes[0] && dtypes[2] == dtypes[0] && dtypes[3] == dtypes[0];
+    if !uniform && !is_ud_moe_dtypes(dtypes) { return Err("MoE GPU kernel requires uniform Q8_0/Q4_K or UD-Q4_K_M mixed expert weights".into()); }
     if nx == 0 || tk == 0 || tk > nx || tk > 65_535 { return Err("MoE top_k must be in 1..=min(num_experts, 65535)".into()); }
     let (ne_u, nf_u, nx_u, tk_u) = (to_u32_dim(ne, "MoE dim")?, to_u32_dim(nf, "MoE dim")?, to_u32_dim(nx, "num_experts")?, to_u32_dim(tk, "MoE dim")?);
-    let (blk_sz, blk_b) = if dtypes[0] == 1 { (32usize, 34usize) } else { (256usize, 144usize) };
-    if ne == 0 || nf == 0 || ne % blk_sz != 0 || nf % blk_sz != 0 { return Err("MoE dims not aligned to quant block".into()); }
-    Ok((ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b))
+    let (gu_g, dn_g, sh_g) = (moe_tag_geom(dtypes[0]).ok_or("bad gu dtype")?, moe_tag_geom(dtypes[2]).ok_or("bad dn dtype")?, moe_tag_geom(dtypes[3]).ok_or("bad sh dtype")?);
+    if ne == 0 || nf == 0 || ne % gu_g.0 != 0 || nf % dn_g.0 != 0 || nf % sh_g.0 != 0 { return Err("MoE dims not aligned to quant block".into()); }
+    Ok((ne_u, nf_u, nx_u, tk_u, [gu_g, dn_g, sh_g]))
 }
 #[rustfmt::skip]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_moe_step(dtypes: [u8; 4], ne: usize, nf: usize, nx: usize, tk: usize, lens: [usize; 3], top_ids: &[u32], w_lens: [usize; 4]) -> Result<(u32, u32, u32, u32, usize), String> {
-    let (ne_u, nf_u, nx_u, tk_u, blk_sz, blk_b) = check_moe_dims(dtypes, ne, nf, nx, tk)?;
+    let (ne_u, nf_u, nx_u, tk_u, [(gu_bs, gu_bb), (dn_bs, dn_bb), (sh_bs, sh_bb)]) = check_moe_dims(dtypes, ne, nf, nx, tk)?;
     if lens[0] != ne || top_ids.len() != tk || lens[1] != tk || lens[2] != nf { return Err("MoE input slice length mismatch".into()); }
     if top_ids.iter().any(|&id| id >= nx_u) { return Err("top_ids entry out of range (>= num_experts)".into()); }
     let mul = |xs: &[usize]| xs.iter().try_fold(1usize, |a, &v| a.checked_mul(v)).ok_or_else(|| "MoE size overflow".to_string());
-    let (gu_exp, dn_exp, mid_n) = (mul(&[nf, ne / blk_sz, blk_b])?, mul(&[ne, nf / blk_sz, blk_b])?, mul(&[tk, nf])?);
-    if u32::try_from(gu_exp).is_err() || u32::try_from(dn_exp).is_err() || u32::try_from(mid_n).is_err() { return Err("MoE per-expert or mid size overflows u32".into()); }
-    let (gu_b, dn_b, sh_b) = (mul(&[nx, gu_exp])?, mul(&[nx, dn_exp])?, dn_exp);
+    let (gu_exp, dn_exp, sh_exp, mid_n) = (mul(&[nf, ne / gu_bs, gu_bb])?, mul(&[ne, nf / dn_bs, dn_bb])?, mul(&[ne, nf / sh_bs, sh_bb])?, mul(&[tk, nf])?);
+    if u32::try_from(gu_exp).is_err() || u32::try_from(dn_exp).is_err() || u32::try_from(sh_exp).is_err() || u32::try_from(mid_n).is_err() { return Err("MoE per-expert or mid size overflows u32".into()); }
+    let (gu_b, dn_b, sh_b) = (mul(&[nx, gu_exp])?, mul(&[nx, dn_exp])?, sh_exp);
     if w_lens[0] < gu_b || w_lens[1] < gu_b || w_lens[2] < dn_b || w_lens[3] < sh_b { return Err("resident MoE weight buffer shorter than expected".into()); }
     Ok((ne_u, nf_u, nx_u, tk_u, mid_n))
 }
 #[rustfmt::skip]
 pub(crate) fn supports_moe_gpu_qtypes(qtypes: [u32; 4], ne: usize, nf: usize) -> bool {
-    let blk_sz = match qtypes[0] { 8 => 32usize, 12 => 256usize, _ => return false };
-    qtypes.iter().all(|&t| t == qtypes[0]) && ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0
+    let uniform_blk = match qtypes { [8, 8, 8, 8] => Some(32usize), [12, 12, 12, 12] => Some(256usize), _ => None };
+    if let Some(blk_sz) = uniform_blk { return ne > 0 && nf > 0 && ne % blk_sz == 0 && nf % blk_sz == 0; }
+    let ud_ok = qtypes[0] == qtypes[1] && matches!(qtypes[0], 12 | 13 | 23) && matches!(qtypes[2], 13 | 14) && qtypes[3] == 8;
+    ud_ok && ne > 0 && nf > 0 && ne % 256 == 0 && nf % 256 == 0
 }
 #[rustfmt::skip]
 pub(crate) fn supports_moe_gpu_for_reader(reader: &crate::gguf::qwen4_split_reader::Qwen4SplitReader, il: usize, ne: usize, nf: usize) -> bool {
