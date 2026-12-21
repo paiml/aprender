@@ -33,10 +33,34 @@ pub struct PleGgufWeights<'a> {
 /// Max decoded PLE table rows cached per sequence in [`PleGgufState`].
 const PLE_ROW_CACHE_MAX_ROWS: usize = 512;
 
+/// Minimum free host RAM headroom preserved after preloading `per_layer_token_embd.weight` (`8 GiB`).
+pub(crate) const PLE_PRELOAD_HEADROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 /// Returns `true` when `PleGgufState::row_cache` still has capacity for another row.
 #[must_use]
 const fn can_cache_ple_row(current_len: usize) -> bool {
     current_len < PLE_ROW_CACHE_MAX_ROWS
+}
+
+/// Returns `true` when `table_bytes` fits inside `avail_ram_bytes` leaving `8 GiB` headroom.
+#[must_use]
+#[rustfmt::skip]
+pub(crate) const fn should_preload_ple_table(table_bytes: u64, avail_ram_bytes: u64) -> bool {
+    table_bytes > 0 && matches!(table_bytes.checked_add(PLE_PRELOAD_HEADROOM_BYTES), Some(need) if need <= avail_ram_bytes)
+}
+
+/// Parses Linux `/proc/meminfo` `MemAvailable:` kB into bytes.
+#[must_use]
+#[rustfmt::skip]
+pub(crate) fn parse_mem_available_bytes(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024))
+}
+
+/// Returns host available RAM in bytes from `/proc/meminfo` when present.
+#[must_use]
+#[rustfmt::skip]
+pub(crate) fn host_available_ram_bytes() -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_mem_available_bytes(&s))
 }
 
 /// Decode/prefill PLE state carrying n-gram history and dilated causal conv history.
@@ -49,6 +73,7 @@ pub struct PleGgufState {
     tables: Option<PleHashTables>,
     eps: f32,
     row_cache: std::collections::HashMap<i64, Vec<f32>>,
+    table_bytes: Option<std::sync::Arc<[u8]>>,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -97,6 +122,7 @@ impl PleGgufState {
             tables: None,
             eps,
             row_cache: std::collections::HashMap::new(),
+            table_bytes: None,
         })
     }
 
@@ -105,6 +131,26 @@ impl PleGgufState {
     pub fn new_with_tables(ng: &NgramConfig, tables: PleHashTables, c: usize, h: usize, k: usize, eps: f32) -> OpResult<Self> {
         tables.validate(ng).map_err(|e| e.to_string())?;
         Ok(Self { tables: Some(tables), ..Self::new(ng, c, h, k, eps)? })
+    }
+
+    /// Preloads `per_layer_token_embd.weight` into host RAM if it fits `avail_ram_bytes` with `8 GiB` headroom.
+    #[rustfmt::skip]
+    pub fn preload_table_with_budget(&mut self, r: &Qwen4SplitReader, avail_ram_bytes: u64) -> OpResult<bool> {
+        let Some(loc) = r.locate(ENGRAM_TENSOR) else { return Ok(false); };
+        if !should_preload_ple_table(loc.byte_len, avail_ram_bytes) { return Ok(false); }
+        self.table_bytes = Some(std::sync::Arc::from(r.read_tensor_bytes(ENGRAM_TENSOR).map_err(|e| e.to_string())?));
+        Ok(true)
+    }
+    /// Preloads `per_layer_token_embd.weight` into host RAM when the host reports sufficient available RAM.
+    #[rustfmt::skip]
+    pub fn preload_table_if_fits(&mut self, r: &Qwen4SplitReader) -> OpResult<bool> {
+        let Some(avail) = host_available_ram_bytes() else { return Ok(false); };
+        self.preload_table_with_budget(r, avail)
+    }
+    /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.
+    #[must_use]
+    pub(crate) fn has_resident_table(&self) -> bool {
+        self.table_bytes.is_some()
     }
 
     /// Resets carried n-gram context and conv history to cold zeros while preserving config and tables.
@@ -131,7 +177,7 @@ impl PleGgufState {
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(rv);
             } else {
-                let rv = gather_ple_row(r, ENGRAM_TENSOR, row)?;
+                let rv = gather_ple_row_with(r, ENGRAM_TENSOR, row, self.table_bytes.as_deref())?;
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(&rv);
                 if can_cache_ple_row(self.row_cache.len() + fetched.len()) {
@@ -266,22 +312,25 @@ impl PleGgufState {
 /// Refuses missing tensors, non-2D shapes, unsupported qtypes, negative or out-of-range row
 /// indices, byte-offset overflow, and non-finite decoded values.
 pub fn gather_ple_row(r: &Qwen4SplitReader, t: &str, row: i64) -> OpResult<Vec<f32>> {
+    gather_ple_row_with(r, t, row, None)
+}
+
+#[rustfmt::skip]
+pub(crate) fn gather_ple_row_with(r: &Qwen4SplitReader, t: &str, row: i64, resident: Option<&[u8]>) -> OpResult<Vec<f32>> {
     let loc = r.locate(t).ok_or_else(|| format!("missing {t}"))?;
-    let [rows, w64] = *loc.dims.as_slice() else {
-        return Err(format!("{t}: non-2D dims {:?}", loc.dims));
-    };
+    let [rows, w64] = *loc.dims.as_slice() else { return Err(format!("{t}: non-2D dims {:?}", loc.dims)); };
     let width = usize::try_from(w64).map_err(|_| format!("{t}: width overflow"))?;
     let lay = PleTableLayout::new(0, rows, width, loc.qtype).map_err(|e| e.to_string())?;
-    if row < 0 || row as u64 >= rows {
-        return Err(format!("{t}: row {row} out of range 0..{rows}"));
-    }
-    let off = (row as u64)
-        .checked_mul(lay.row_bytes as u64)
-        .ok_or("PLE offset overflow")?;
-    let raw = r
-        .read_tensor_range(t, off, lay.row_bytes)
-        .map_err(|e| e.to_string())?;
-    let vals = dequantize_ple_row(loc.qtype, width, &raw).map_err(|e| e.to_string())?;
+    if row < 0 || row as u64 >= rows { return Err(format!("{t}: row {row} out of range 0..{rows}")); }
+    let off = (row as u64).checked_mul(lay.row_bytes as u64).ok_or("PLE offset overflow")?;
+    let vals = if let Some(buf) = resident {
+        let s = usize::try_from(off).map_err(|_| "PLE offset overflow".to_string())?;
+        let e = s.checked_add(lay.row_bytes).filter(|&end| end <= buf.len()).ok_or_else(|| "PLE resident slice out of bounds".to_string())?;
+        dequantize_ple_row(loc.qtype, width, &buf[s..e]).map_err(|e| e.to_string())?
+    } else {
+        let raw = r.read_tensor_range(t, off, lay.row_bytes).map_err(|e| e.to_string())?;
+        dequantize_ple_row(loc.qtype, width, &raw).map_err(|e| e.to_string())?
+    };
     ensure_finite(t, &vals)?;
     Ok(vals)
 }
