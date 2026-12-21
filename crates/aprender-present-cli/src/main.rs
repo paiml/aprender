@@ -851,7 +851,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 eprintln!("SVG error: {e}");
                 std::process::exit(1);
             });
-            eprintln!("fnv1a={d:016x}");
+            eprintln!("{}", format_fnv1a(d));
             println!("{s}");
         }
         "ppm" => {
