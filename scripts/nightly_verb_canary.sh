@@ -25,7 +25,9 @@ done
 case "$HOST" in jetson|gpu-ada|lambda-labs|gx10) case "$OUT_DIR" in ""|*..*) ;; *) CAN_CLEAR=1 ;; esac ;; esac
 [ -z "$ARG_ERR" ] || { echo "ERROR: $ARG_ERR" >&2; exit 2; }
 case "$HOST" in jetson) HOST="jetson"; MEM_CAP="6G" ;; gpu-ada) HOST="gpu-ada"; MEM_CAP="20G" ;; lambda-labs) HOST="lambda-labs"; MEM_CAP="20G" ;; gx10) HOST="gx10"; MEM_CAP="96G" ;; *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;; esac
-case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; /*) ;; *) OUT_DIR="$PWD/$OUT_DIR" ;; esac
+[ -n "$OUT_DIR" ] || { echo "ERROR: invalid --out path" >&2; exit 2; }
+case "$OUT_DIR" in /*) ;; *) OUT_DIR="$PWD/$OUT_DIR" ;; esac
+case "$OUT_DIR" in *..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 [ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
