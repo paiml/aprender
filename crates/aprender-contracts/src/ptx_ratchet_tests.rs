@@ -81,7 +81,7 @@ fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
 fn refuses_include_in_any_position_and_macro_body_with_exact_error() {
     for src in [
         r#"#[contract("c")] include!("gemm.inc");"#,
-        r#"#[contract("c")] include!{"../other.rs"};"#,
+        r#"#[contract("c")] include!{"../other.rs"}"#,
         r#"#[contract("c")] include!["../other.rs"];"#,
         r#"#[contract("c")] fn f() { include!("inner.rs"); }"#,
         r#"#[contract("c")] fn f() { let _ = { include!("inner.rs"); }; }"#,
