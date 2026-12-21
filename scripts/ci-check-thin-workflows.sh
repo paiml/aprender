@@ -4,7 +4,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BOOTSTRAP_CAP=4054
 
 count_run_lines() {
   local f="$1"
@@ -22,11 +21,11 @@ count_run_lines() {
         }
         in_run = 0; base = -1
       }
-      if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?"[^"]*\\[^"]*"[[:space:]]*:/ ||
-          line ~ /\{[^}]*"[^"]*\\[^"]*"[[:space:]]*:/ ||
-          line ~ /^[[:space:]]*(-[[:space:]]+)?![^[:space:]]+[[:space:]]+["'\'']?run["'\'']?[[:space:]]*:/ ||
-          line ~ /\{[^}]*![^[:space:]]+[[:space:]]+["'\'']?run["'\'']?[[:space:]]*:/ ||
-          line ~ /^[[:space:]]*(-[[:space:]]+)?\?[[:space:]]+/) {
+      if (line ~ /^[[:space:]]*#/) { next }
+      if (line ~ /"[^"]*\\[^"]*"[[:space:]]*:/ ||
+          line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?![^[:space:]]+[[:space:]]+[^:]+:/ ||
+          line ~ /^[[:space:]]*(-[[:space:]]+)?\?[[:space:]]+/ ||
+          line ~ /[\[{].*["'\'']?run["'\'']?[[:space:]]*:/) {
         bad = 1
       }
       if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:/) {
@@ -36,11 +35,6 @@ count_run_lines() {
         sub(/^(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:[[:space:]]*/, "", rest)
         in_run = 1; base = ind
         if (rest != "" && rest !~ /^#/ && rest !~ /^[|>]([+-]?[1-9]?|[1-9]?[+-]?)([[:space:]]*(#.*)?)?$/) { total++ }
-      } else {
-        tmp = line
-        sub(/#.*$/, "", tmp)
-        n = gsub(/\{[^}]*["'\'']?run["'\'']?[[:space:]]*:/, "", tmp)
-        if (n > 0) { total += n }
       }
     }
     END { if (bad) { exit 3 }; print total + 0 }
@@ -86,7 +80,13 @@ check_ratchet() {
       prev_lim="$(read_ceiling "$prev_tmp")" || { rm -f "$prev_tmp"; return 1; }
       rm -f "$prev_tmp"
     else
-      prev_lim="$BOOTSTRAP_CAP"
+      local base_tmp base_m base_n
+      base_tmp="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-base-XXXXXX")"
+      git -C "$ROOT" archive origin/main .github/workflows | tar -x -C "$base_tmp" || { rm -rf "${base_tmp:?}"; return 1; }
+      base_m="$(measure_dir "$base_tmp/.github/workflows")" || { rm -rf "${base_tmp:?}"; return 1; }
+      rm -rf "${base_tmp:?}"
+      read -r base_n prev_lim <<<"$base_m"
+      [ "$base_n" -gt 0 ] || return 1
     fi
   else
     prev_lim="$(read_ceiling "$prev_baseline")" || return 1
@@ -101,14 +101,16 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=28
+  local pass=0 expected=32
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq "$want" ] || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want" >&2; return 1; }
     pass=$((pass + 1))
   }
-  mkdir -p "$td/ok" "$td/empty" "$td/cr" "$td/list" "$td/ind2" "$td/flow" "$td/cont" "$td/next" "$td/sym" "$td/obf" "$td/uni" "$td/hexm" "$td/tag" "$td/exp" "$td/anc" "$td/spc" "$td/quo"
+  mkdir -p "$td/ok" "$td/empty" "$td/cr" "$td/list" "$td/ind2" "$td/flow" "$td/flowseq" "$td/flowhash" \
+           "$td/cont" "$td/next" "$td/sym" "$td/obf" "$td/uni" "$td/hexm" "$td/tag" "$td/anctag" \
+           "$td/taguni" "$td/exp" "$td/anc" "$td/spc" "$td/quo"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          # comment\n          echo two\n\n          echo three\n' > "$td/ok/a.yml"
   printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"
   run_row "exact-ceiling" 0 "$td/ok" "$td/b3.txt" "$td/b3.txt"
@@ -130,7 +132,11 @@ self_test() {
   printf 'jobs:\n  a:\n    steps:\n      - name: i\n        run: |-2\n          echo 1\n          echo 2\n' > "$td/ind2/i.yml"
   run_row "block-indent-indicator-2" 1 "$td/ind2" "$td/b1.txt" "$td/b1.txt"
   printf 'jobs:\n  a:\n    steps: [{run: echo 1}, {run: echo 2}]\n' > "$td/flow/f.yml"
-  run_row "flow-seq-multi-run" 1 "$td/flow" "$td/b1.txt" "$td/b1.txt"
+  run_row "flow-map-run-refused" 1 "$td/flow" "$td/b5.txt" "$td/b5.txt"
+  printf 'jobs:\n  a:\n    steps: [run: echo 1]\n' > "$td/flowseq/f.yml"
+  run_row "flow-seq-no-brace-refused" 1 "$td/flowseq" "$td/b5.txt" "$td/b5.txt"
+  printf 'jobs:\n  a:\n    steps: [{name: "x#y", run: echo 1}]\n' > "$td/flowhash/f.yml"
+  run_row "flow-quoted-hash-refused" 1 "$td/flowhash" "$td/b5.txt" "$td/b5.txt"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo 1 &&\n          echo 2\n' > "$td/cont/k.yml"
   run_row "scalar-continuation-lines" 1 "$td/cont" "$td/b1.txt" "$td/b1.txt"
   printf 'jobs:\n  a:\n    steps:\n      - run:\n          echo 1\n          echo 2\n' > "$td/next/n.yml"
@@ -145,6 +151,10 @@ self_test() {
   run_row "hex-mid-escape-key-refused" 1 "$td/hexm" "$td/b3.txt" "$td/b3.txt"
   printf 'jobs:\n  a:\n    steps:\n      - !foo run: echo hi\n' > "$td/tag/t.yml"
   run_row "tagged-key-refused" 1 "$td/tag" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - &a !foo run: echo hi\n' > "$td/anctag/a.yml"
+  run_row "anchor-plus-tag-refused" 1 "$td/anctag" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - !foo "\\u0072un": echo hi\n' > "$td/taguni/t.yml"
+  run_row "tag-plus-unicode-refused" 1 "$td/taguni" "$td/b3.txt" "$td/b3.txt"
   printf 'jobs:\n  a:\n    steps:\n      - ? run\n        : echo hi\n' > "$td/exp/e.yml"
   run_row "explicit-key-refused" 1 "$td/exp" "$td/b3.txt" "$td/b3.txt"
   printf 'jobs:\n  a:\n    steps:\n      - &a run: echo 1\n      - &b run: echo 2\n' > "$td/anc/a.yml"
