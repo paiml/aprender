@@ -246,7 +246,23 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
         "prior branch predicate {oob_pred} must be block-uniform setp.ge.u32 on %ctaid.x ({ctaid_reg})"
     );
 
-    // Pin lane-0 predicate: `setp.lt.u32 %p_lane0, %r_lane, %r_one` where `%r_one = 1`.
+    // (N3) Pin lane-0 predicate: `setp.lt.u32 %p_lane0, %r_lane, %r_one` where `%r_lane = %tid.x % 32` and `%r_one = 1`.
+    let tid_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("mov.u32 ")
+                .and_then(|rest| rest.strip_suffix(", %tid.x;"))
+                .map(str::trim)
+        })
+        .expect("missing mov.u32 <reg>, %tid.x;");
+    let lane_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("rem.u32 ")
+                .and_then(|rest| rest.strip_suffix(&format!(", {tid_reg}, 32;")))
+                .map(str::trim)
+        })
+        .expect("missing rem.u32 <lane>, %tid.x, 32;");
     let pred_reg = lines[lane0_branch_idx]
         .strip_prefix("@!")
         .expect("@!")
@@ -258,12 +274,16 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
         .rev()
         .find(|l| l.starts_with(&format!("setp.lt.u32 {pred_reg},")))
         .expect("missing setp.lt.u32 for lane-0 predicate");
-    let one_reg = setp_line
-        .rsplit(',')
-        .next()
-        .expect("rhs")
-        .trim()
-        .trim_end_matches(';');
+    let setp_parts: Vec<&str> = setp_line
+        .split(',')
+        .map(|s| s.trim().trim_end_matches(';'))
+        .collect();
+    assert_eq!(setp_parts.len(), 3, "unexpected setp format: {setp_line}");
+    assert_eq!(
+        setp_parts[1], lane_reg,
+        "lane-0 predicate LHS must be lane_id ({lane_reg}), got `{setp_line}`"
+    );
+    let one_reg = setp_parts[2];
     assert!(
         lines[..lane0_branch_idx]
             .iter()
@@ -355,13 +375,64 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
     }
     let final_sum_reg = cur_sum_reg;
 
+    // (N1) Trace `block_base = out_ptr + mul.wide.u32(block_id, 36)` so d_addr/s_addr cannot use raw out_ptr.
+    let out_ptr_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("ld.param.u64 ")
+                .and_then(|rest| rest.strip_suffix(", [out_ptr];"))
+                .map(str::trim)
+        })
+        .expect("missing ld.param.u64 <out_ptr>, [out_ptr];");
+    let c36_reg = find_u32_imm_reg(&ptx, 36);
+    let block_off_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("mul.wide.u32 ")
+                .and_then(|rest| rest.strip_suffix(&format!(", {ctaid_reg}, {c36_reg};")))
+                .map(str::trim)
+        })
+        .expect("missing mul.wide.u32 <off>, block_id, 36;");
+    let block_base_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("add.u64 ")
+                .and_then(|rest| rest.strip_suffix(&format!(", {out_ptr_reg}, {block_off_reg};")))
+                .map(str::trim)
+        })
+        .expect("missing add.u64 <block_base>, out_ptr, block_offset;");
+
+    // (N2) Trace `scale = mul.f32(bcast_max_abs, inv_127)` so offset-32 cvt cannot store val/max_abs/scale_eps.
+    let bcast_max_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("shfl.sync.idx.")
+                .and_then(|rest| rest.split_whitespace().nth(1))
+                .map(|s| s.trim_end_matches(','))
+        })
+        .expect("missing shfl.sync.idx broadcast of max_abs");
+    let scale_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("mul.f32 ").and_then(|rest| {
+                let parts: Vec<&str> = rest
+                    .split(',')
+                    .map(|s| s.trim().trim_end_matches(';'))
+                    .collect();
+                (parts.len() == 3 && parts[1] == bcast_max_reg).then_some(parts[0])
+            })
+        })
+        .expect("missing mul.f32 <scale>, <bcast_max_abs>, <inv_127>;");
+
     let tail = &lines[lane0_branch_idx..];
     let off32_reg = find_u64_imm_reg(tail, 32);
     let off34_reg = find_u64_imm_reg(tail, 34);
 
     let d_addr_reg = tail
         .iter()
-        .find(|l| l.starts_with("add.u64 ") && l.ends_with(&format!(", {off32_reg};")))
+        .find(|l| {
+            l.starts_with("add.u64 ") && l.ends_with(&format!(", {block_base_reg}, {off32_reg};"))
+        })
         .expect("d_addr = block_base + 32")
         .split_whitespace()
         .nth(1)
@@ -369,14 +440,16 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
         .trim_end_matches(',');
     let s_addr_reg = tail
         .iter()
-        .find(|l| l.starts_with("add.u64 ") && l.ends_with(&format!(", {off34_reg};")))
+        .find(|l| {
+            l.starts_with("add.u64 ") && l.ends_with(&format!(", {block_base_reg}, {off34_reg};"))
+        })
         .expect("s_addr = block_base + 34")
         .split_whitespace()
         .nth(1)
         .expect("s_addr")
         .trim_end_matches(',');
 
-    // Extract the two f16 conversions in tail: scale_f16 (src != final_sum_reg) and sum_f16 (src == final_sum_reg).
+    // Extract the two f16 conversions in tail: scale_f16 (src == scale_reg) and sum_f16 (src == final_sum_reg).
     let cvts: Vec<(&str, &str)> = tail
         .iter()
         .filter(|l| l.starts_with("cvt.") && l.contains(".f16.f32 "))
@@ -391,9 +464,9 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
     assert_eq!(cvts.len(), 2, "expected 2 f16 conversions (scale and sum)");
     let (scale_f16, scale_src) = cvts[0];
     let (sum_f16, sum_src) = cvts[1];
-    assert_ne!(
-        scale_src, final_sum_reg,
-        "offset 32 must store scale, not sum"
+    assert_eq!(
+        scale_src, scale_reg,
+        "offset 32 must store scale ({scale_reg}), not `{scale_src}`"
     );
     assert_eq!(sum_src, final_sum_reg, "offset 34 must store final sum");
 
