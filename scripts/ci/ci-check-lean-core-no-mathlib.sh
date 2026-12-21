@@ -33,10 +33,10 @@ check_lean_file() {
           if (tok !~ /^(Init|Std|ProvableContractsCore)(\.|$)/) { print "FAIL: non-allowlisted import " tok ": " fname ":" NR > "/dev/stderr"; bad = 1 }
         }
         if (out ~ /[^[:space:]]/) { pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0 }
-        if (out ~ /@\[/) { print "FAIL: attribute @[ forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"; bad = 1 }
+        if (out ~ /@[[:space:]]*\[/ || out ~ /(^|[^[:alpha:]_])attribute[[:space:]]*\[/) { print "FAIL: attribute forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"; bad = 1 }
       }
-      if (out ~ /(^|[^[:alnum:]_])(sorry|sorryAx|admit|axiom|native_decide|bv_decide|native|unsafe|implemented_by|extern|ofReduceBool|ofReduceNat|reduceBool|reduceNat|trustCompiler|skipKernelTC|mkSorry|run_cmd|run_elab|initialize|builtin_initialize|elab|elab_rules|macro|macro_rules)([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/ ||
-          out ~ /(^|[^[:alnum:]_])#eval([^[:alnum:]_]|$)/) {
+      if (out ~ /(^|[^[:alpha:]_])(sorry|sorryAx|admit|axiom|native_decide|bv_decide|native|unsafe|implemented_by|extern|ofReduceBool|ofReduceNat|reduceBool|reduceNat|trustCompiler|skipKernelTC|mkSorry|run_cmd|run_elab|run_tac|initialize|builtin_initialize|elab|elab_rules|macro|macro_rules)([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/ ||
+          out ~ /#eval([^[:alnum:]_]|$)/) {
         print "FAIL: forbidden escape/metaprogramming: " fname ":" NR > "/dev/stderr"; bad = 1
       }
     }
@@ -53,6 +53,8 @@ check_dir() {
   [ -d "$sub_dir" ] && [ ! -L "$sub_dir" ] || { echo "FAIL: missing/symlink directory $sub_dir" >&2; return 1; }
   syms="$(find "$sub_dir" -type l)"
   [ -z "$syms" ] || { echo "FAIL: symlinks forbidden under $sub_dir: $syms" >&2; return 1; }
+  [ ! -e "$lean_dir/Init" ] && [ ! -e "$lean_dir/Init.lean" ] && [ ! -e "$lean_dir/Std" ] && [ ! -e "$lean_dir/Std.lean" ] \
+    || { echo "FAIL: local Init/Std shadow forbidden in $lean_dir" >&2; return 1; }
   if [ -e "$lake_file" ]; then check_lean_file "$lake_file" "lakefile" || return 1; fi
   check_lean_file "$root_file" "core" || return 1
   list_tmp="$(mktemp "${TMPDIR:-/tmp}/lean-core-list-XXXXXX")"
@@ -69,7 +71,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=73
+  local pass=0 expected=83
   run_row() { local nm="$1" want="$2" d="$3" rc=0; bash "$0" --_internal-test "$d" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq "$want" ] || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want" >&2; return 1; }; pass=$((pass + 1)); }
   case_row() { local nm="$1" want="$2" body="$3" d="$td/$1"; mkdir -p "$d/ProvableContractsCore"; printf -- 'import ProvableContractsCore.A\n' > "$d/ProvableContractsCore.lean"; printf -- '%b' "$body" > "$d/ProvableContractsCore/A.lean"; run_row "$nm" "$want" "$d"; }
   case_row "clean-core" 0 'theorem t (n : Nat) : n = n := rfl\n'
@@ -98,6 +100,12 @@ self_test() {
   case_row "native-decide-fail" 1 'theorem t : 1 = 1 := by native_decide\n'; case_row "decide-plus-native-fail" 1 'theorem t : 1 = 1 := by decide +native\n'
   case_row "bv-decide-fail" 1 'theorem t : True := by bv_decide\n'; case_row "unsafe-fail" 1 'unsafe def u : Nat := 0\n'
   case_row "attr-export-fail" 1 '@[export foo] def f : Nat := 0\n'; case_row "attr-init-fail" 1 '@[init] def f : IO Unit := pure ()\n'
+  case_row "attr-spaced-fail" 1 '@ [init] def f : IO Unit := pure ()\n'; case_row "attr-cmd-init-fail" 1 'attribute [init foo] bar\n'
+  case_row "attr-cmd-export-fail" 1 'attribute [export foo] bar\n'; case_row "attr-cmd-csimp-fail" 1 'attribute [csimp] bar\n'
+  case_row "digit-sorry-fail" 1 'def x := 0sorry\n'; case_row "digit-native-decide-fail" 1 'def x := 0native_decide\n'
+  case_row "digit-hash-eval-fail" 1 'def x := 0#eval 1\n'; case_row "ident-hash-eval-fail" 1 'def x := x#eval 1\n'
+  case_row "run-tac-fail" 1 'run_tac pure ()\n'
+  mkdir -p "$td/shadow/ProvableContractsCore" "$td/shadow/Init"; printf -- 'import ProvableContractsCore.A\n' > "$td/shadow/ProvableContractsCore.lean"; printf -- 'import Init.Evil\n' > "$td/shadow/ProvableContractsCore/A.lean"; printf -- 'axiom bad : False\n' > "$td/shadow/Init/Evil.lean"; run_row "shadow-init-dir-fail" 1 "$td/shadow"
   case_row "attr-csimp-fail" 1 '@[csimp] theorem f : 0 = 0 := rfl\n'; case_row "implemented-by-fail" 1 '@[implemented_by f] def g : Nat := 0\n'
   case_row "extern-fail" 1 '@[extern "c_fn"] opaque h : Nat\n'; case_row "ofReduceBool-fail" 1 'theorem t : False := Lean.ofReduceBool\n'
   case_row "trustCompiler-fail" 1 'theorem t : False := Lean.trustCompiler\n'; case_row "ofReduceNat-fail" 1 'theorem t : False := Lean.ofReduceNat\n'
