@@ -163,15 +163,24 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let full = format!("{SETUP}\n{body}");
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
+    let mut drop_tmp: Option<PathBuf> = None;
     #[cfg(unix)]
     if drop_root {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+            let d = std::env::temp_dir().join(format!("canary-nonroot-{}", std::process::id()));
+            std::fs::create_dir_all(&d).expect("mkdir nonroot tmpdir");
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777))
+                .expect("chmod 0777 nonroot tmpdir");
+            cmd.uid(65534).gid(65534).env("TMPDIR", &d);
+            drop_tmp = Some(d);
         }
     }
     let out = cmd.output().expect("spawn bash");
+    if let Some(d) = drop_tmp {
+        let _ = std::fs::remove_dir_all(d);
+    }
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
