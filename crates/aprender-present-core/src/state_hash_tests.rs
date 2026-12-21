@@ -60,17 +60,21 @@ fn d3_negative_zero_canonicalizes_to_positive_zero() {
 
 #[test]
 fn d3_non_finite_floats_fail_closed() {
-    for (bad_val, field_name, expected_path) in [
-        (f32::NAN, "x", "root"),
-        (f32::NAN, "y", "root"),
-        (f32::INFINITY, "width", "root/0"),
-        (f32::NEG_INFINITY, "height", "root/1"),
+    for (bad_val, target, field_name, expected_path) in [
+        (f32::NAN, "root_x", "x", "root"),
+        (f32::NAN, "root_y", "y", "root"),
+        (f32::NAN, "child0_x", "x", "root/0"),
+        (f32::NAN, "child1_y", "y", "root/1"),
+        (f32::INFINITY, "child0_width", "width", "root/0"),
+        (f32::NEG_INFINITY, "child1_height", "height", "root/1"),
     ] {
         let mut tree = canonical_tree();
-        match field_name {
-            "x" => tree.x = bad_val,
-            "y" => tree.y = bad_val,
-            "width" => tree.children[0].width = bad_val,
+        match target {
+            "root_x" => tree.x = bad_val,
+            "root_y" => tree.y = bad_val,
+            "child0_x" => tree.children[0].x = bad_val,
+            "child1_y" => tree.children[1].y = bad_val,
+            "child0_width" => tree.children[0].width = bad_val,
             _ => tree.children[1].height = bad_val,
         }
         let err = hash_state_node(&tree).expect_err("non-finite float must fail closed");
