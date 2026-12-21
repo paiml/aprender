@@ -59,10 +59,19 @@ fn silu(v: f32) -> f32 {
 /// ... here simply: each `group`-sized chunk of `x` is normalised with the
 /// matching slice of `weight` (`weight.len() == x.len()`).
 fn grouped_rms_norm(x: &[f32], weight: &[f32], group: usize, eps: f32) -> Vec<f32> {
-    x.chunks_exact(group)
+    if group == 0 {
+        return Vec::new();
+    }
+    let n = x.len().min(weight.len());
+    let mut out = vec![0.0; n - (n % group)];
+    for ((xg, wg), dst) in x
+        .chunks_exact(group)
         .zip(weight.chunks_exact(group))
-        .flat_map(|(xg, wg)| rms_norm_unit_offset(xg, wg, eps))
-        .collect()
+        .zip(out.chunks_exact_mut(group))
+    {
+        rms_norm_unit_offset_into(xg, wg, eps, dst);
+    }
+    out
 }
 
 /// Partial rotate-half RoPE on every head of one token with given cos/sin
@@ -961,5 +970,35 @@ mod step_cache_tests {
         );
         assert!(hc_stream_init(&HcShape { hidden: 0, ..si }, &[1.0, 2.0]).is_empty());
         assert!(hc_stream_init(&HcShape { count: 0, ..si }, &[1.0, 2.0]).is_empty());
+    }
+
+    #[test]
+    fn grouped_rms_norm_into_reference_values_and_boundaries() {
+        let (x, w, eps) = ([3.0f32, -4.0, 0.0, 2.0], [1.0f32, -0.5, 0.5, 2.0], 1e-6f32);
+        let got = grouped_rms_norm(&x, &w, 2, eps);
+        let (inv0, inv1) = (1.0 / (12.5 + eps).sqrt(), 1.0 / (2.0 + eps).sqrt());
+        let want = [6.0 * inv0, -2.0 * inv0, 0.0, 6.0 * inv1];
+        for (&g, &e) in got.iter().zip(&want) {
+            assert!((g - e).abs() < 1e-6, "got={g} want={e}");
+        }
+        assert!(grouped_rms_norm(&x, &w, 0, eps).is_empty());
+        assert_eq!(grouped_rms_norm(&[-3.0], &[1.0], 1, 0.0), vec![-2.0]);
+        assert_eq!(
+            grouped_rms_norm(
+                &[3.0, -4.0, 0.0, 2.0, 9.0],
+                &[1.0, -0.5, 0.5, 2.0, 9.0],
+                2,
+                eps
+            ),
+            got
+        );
+        assert_eq!(grouped_rms_norm(&x, &w[..2], 2, eps), got[..2]);
+        assert_eq!(grouped_rms_norm(&x[..2], &w, 2, eps), got[..2]);
+        assert_eq!(
+            grouped_rms_norm(&[0.0, 0.0], &[1.0, 1.0], 2, eps),
+            vec![0.0, 0.0]
+        );
+        let small = grouped_rms_norm(&[1e-3, 0.0], &[0.0, 0.0], 2, eps);
+        assert!((small[0] - 1e-3 / (5e-7 + eps).sqrt()).abs() < 1e-6);
     }
 }
