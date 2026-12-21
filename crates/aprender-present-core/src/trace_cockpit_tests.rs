@@ -1,0 +1,254 @@
+use super::*;
+use crate::mvu::MvuApp;
+use crate::svg::SvgCanvas;
+use crate::trace_monitor::{BrickTraceFrame, TraceMsg};
+
+fn sample_frame(
+    name: &str,
+    ms: f32,
+    tok_s: f32,
+    alloc: u64,
+    h2d: u64,
+    sync: u64,
+) -> BrickTraceFrame {
+    BrickTraceFrame {
+        brick_name: name.to_string(),
+        brick_ms: ms,
+        alloc_count: alloc,
+        h2d_count: h2d,
+        sync_count: sync,
+        tok_s,
+    }
+}
+
+fn base_cfg() -> CockpitConfig {
+    CockpitConfig {
+        width: 640.0,
+        height: 240.0,
+        tier: RenderTier::WebGpu,
+        fallback_reason: None,
+        compare: None,
+    }
+}
+
+#[test]
+fn render_tier_and_compare_speed_ratio_boundaries() {
+    assert_eq!(RenderTier::WebGpu.as_str(), "webgpu");
+    assert_eq!(RenderTier::WebGl2.as_str(), "webgl2");
+    assert_eq!(RenderTier::Canvas2d.as_str(), "canvas2d");
+
+    let valid = CompareSummary {
+        apr_tps: 150.0,
+        llama_tps: 100.0,
+        parity_match: true,
+    };
+    assert!((valid.speed_ratio() - 1.5).abs() < 1e-6);
+
+    let zero_apr = CompareSummary {
+        apr_tps: 0.0,
+        llama_tps: 50.0,
+        parity_match: true,
+    };
+    assert_eq!(zero_apr.speed_ratio(), 0.0);
+
+    for bad in [
+        CompareSummary {
+            apr_tps: -1.0,
+            llama_tps: 50.0,
+            parity_match: false,
+        },
+        CompareSummary {
+            apr_tps: 50.0,
+            llama_tps: 0.0,
+            parity_match: false,
+        },
+        CompareSummary {
+            apr_tps: 50.0,
+            llama_tps: -1.0,
+            parity_match: false,
+        },
+        CompareSummary {
+            apr_tps: f32::NAN,
+            llama_tps: 50.0,
+            parity_match: false,
+        },
+        CompareSummary {
+            apr_tps: 50.0,
+            llama_tps: f32::INFINITY,
+            parity_match: false,
+        },
+    ] {
+        assert_eq!(bad.speed_ratio(), 0.0);
+    }
+}
+
+#[test]
+fn viewport_validation_enforces_exact_minimums_and_finiteness() {
+    let app = TraceMonitorApp::new(8);
+    let mut exact = base_cfg();
+    exact.width = COCKPIT_MIN_WIDTH;
+    exact.height = COCKPIT_MIN_HEIGHT;
+    assert!(render_trace_cockpit(&app, &exact).is_ok());
+
+    for (w, h) in [
+        (COCKPIT_MIN_WIDTH - 0.1, COCKPIT_MIN_HEIGHT),
+        (COCKPIT_MIN_WIDTH, COCKPIT_MIN_HEIGHT - 0.1),
+        (f32::NAN, 240.0),
+        (640.0, f32::INFINITY),
+    ] {
+        let mut cfg = base_cfg();
+        cfg.width = w;
+        cfg.height = h;
+        let err = render_trace_cockpit(&app, &cfg).expect_err("invalid viewport");
+        assert!(err.contains("invalid cockpit viewport"), "got {err}");
+    }
+}
+
+#[test]
+fn empty_cockpit_honors_left_padding_and_fallback_formatting() {
+    let app = TraceMonitorApp::new(8);
+    let mut cfg = base_cfg();
+    cfg.tier = RenderTier::WebGl2;
+    cfg.fallback_reason = Some(String::new());
+    let cmds = render_trace_cockpit(&app, &cfg).expect("valid");
+
+    let texts: Vec<(f32, f32, &str)> = cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCommand::Text {
+                content, position, ..
+            } => Some((position.x, position.y, content.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().all(|(x, _, _)| *x >= COCKPIT_LEFT_PAD));
+    assert_eq!(texts[0], (12.0, 22.0, "tier:webgl2 | LIVE"));
+    assert_eq!(texts[1], (332.0, 60.0, "selected: none"));
+    assert_eq!(
+        texts[2],
+        (332.0, 78.0, "cmd: apr profile --web --port 8787")
+    );
+    assert_eq!(texts[3], (12.0, 232.0, "tok/s:0.0 alloc:0 h2d:0 sync:0"));
+
+    cfg.tier = RenderTier::Canvas2d;
+    cfg.fallback_reason = Some("no webgpu".to_string());
+    let cmds2 = render_trace_cockpit(&app, &cfg).expect("valid");
+    let first_text = cmds2.iter().find_map(|c| match c {
+        DrawCommand::Text { content, .. } => Some(content.as_str()),
+        _ => None,
+    });
+    assert_eq!(first_text, Some("tier:canvas2d (no webgpu) | LIVE"));
+}
+
+#[test]
+fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
+    let mut app = TraceMonitorApp::new(16);
+    app.update(TraceMsg::Sample(sample_frame("qsa", 2.0, 120.0, 1, 2, 3)));
+    app.update(TraceMsg::Sample(sample_frame("moe", 4.0, 145.5, 4, 5, 6)));
+    app.update(TraceMsg::Sample(sample_frame("zero", 0.0, 145.5, 4, 5, 6)));
+    app.update(TraceMsg::Sample(sample_frame(
+        "nan",
+        f32::NAN,
+        145.5,
+        4,
+        5,
+        6,
+    )));
+    for i in 4..10 {
+        app.update(TraceMsg::Sample(sample_frame(
+            &format!("b{i}"),
+            1.0,
+            150.0,
+            7,
+            8,
+            9,
+        )));
+    }
+    app.update(TraceMsg::SelectBrick(1));
+    app.update(TraceMsg::TogglePause);
+
+    let mut cfg = base_cfg();
+    cfg.compare = Some(CompareSummary {
+        apr_tps: 150.0,
+        llama_tps: 120.0,
+        parity_match: true,
+    });
+    let cmds = render_trace_cockpit(&app, &cfg).expect("valid");
+
+    let bars: Vec<(Rect, Color)> = cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCommand::Rect { bounds, style, .. } if bounds.x >= COCKPIT_LEFT_PAD => {
+                Some((*bounds, style.fill?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), MAX_VISIBLE_BARS);
+    assert_eq!(bars[0].0.y, 48.0);
+    assert_eq!(bars[1].0.y, 64.0);
+    assert!((bars[1].0.width - 296.0).abs() < 1e-3);
+    assert!((bars[0].0.width - 148.0).abs() < 1e-3);
+    assert_eq!(bars[2].0.width, 2.0);
+    assert_eq!(bars[3].0.width, 2.0);
+    assert_eq!(bars[1].1, Color::rgb(0.22, 0.74, 0.97));
+    assert_eq!(bars[0].1, Color::rgb(0.20, 0.36, 0.56));
+
+    let all_text: Vec<&str> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCommand::Text { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(all_text.contains(&"tier:webgpu | PAUSED"));
+    assert!(all_text.contains(&"apr:150.0 llama:120.0 (1.25x MATCH)"));
+    assert!(all_text.contains(&"selected: moe (4.0ms)"));
+    assert!(all_text.contains(&"tok/s:150.0 alloc:7 h2d:8 sync:9"));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
+            if content == "qsa 2.0ms" && position.x == 12.0 && position.y == 58.0
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
+            if content == "moe 4.0ms" && position.x == 12.0 && position.y == 74.0
+    )));
+
+    cfg.compare = Some(CompareSummary {
+        apr_tps: 80.0,
+        llama_tps: 100.0,
+        parity_match: false,
+    });
+    let div_cmds = render_trace_cockpit(&app, &cfg).expect("valid");
+    assert!(div_cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, .. } if content == "apr:80.0 llama:100.0 (0.80x DIVERGE)"
+    )));
+
+    let mut zero_only = TraceMonitorApp::new(4);
+    zero_only.update(TraceMsg::Sample(sample_frame("idle", 0.0, 0.0, 0, 0, 0)));
+    zero_only.update(TraceMsg::Sample(sample_frame("neg", -3.0, 0.0, 0, 0, 0)));
+    zero_only.update(TraceMsg::Sample(sample_frame(
+        "inf",
+        f32::INFINITY,
+        0.0,
+        0,
+        0,
+        0,
+    )));
+    let zero_cmds = render_trace_cockpit(&zero_only, &base_cfg()).expect("zero-only valid");
+    let zero_bars: Vec<f32> = zero_cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCommand::Rect { bounds, .. } if bounds.x >= COCKPIT_LEFT_PAD => Some(bounds.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(zero_bars, vec![2.0, 2.0, 2.0]);
+
+    let (svg, digest) = SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height).expect("svg");
+    assert!(svg.contains("<svg "));
+    assert_ne!(digest, 0);
+}
