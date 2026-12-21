@@ -1010,3 +1010,7 @@ mod sharded_gguf_interop_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "pull_range_resume_tests.rs"]
+mod range_resume_tests;
