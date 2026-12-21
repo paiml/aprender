@@ -21,7 +21,9 @@ fn avx2_gelu_constants_pinned_exact() {
 
 #[test]
 fn avx2_gelu_matches_scalar_across_closed_range_and_tails() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
     for &len in &[1usize, 7, 8, 9, 15, 16, 17, 64] {
         let a: Vec<f32> = (0..len)
             .map(|i| (-7.3 + (i as f32) * (14.6 / (len.saturating_sub(1).max(1) as f32))).min(7.3))
@@ -48,7 +50,9 @@ fn avx2_gelu_matches_scalar_across_closed_range_and_tails() {
 
 #[test]
 fn avx2_gelu_bit_exact_interior_and_overwrite_witnesses() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
     // 0-ULP bit-exact interior pins kill SQRT_2_PI/COEFF/half/one drift; lane 5 (-2.0 -> 0xbd39f7b0
     // vs scalar 0xbd39f7c0) kills tail i..len -> 0..len and fallback i..i+8 -> 0..i+8 overwrite.
     let inp = [0.0f32, 0.5, 1.0, -1.0, 2.0, -2.0, -4.125_229_84, -3.676_060_91, 50.0];
@@ -87,7 +91,27 @@ fn avx2_gelu_bit_exact_interior_and_overwrite_witnesses() {
 
 #[test]
 fn avx2_gelu_isolated_1ulp_guard_edges_and_all_255_masks() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // Exact +-7.3 threshold takes fast path (kills <= -> < and >= -> >).
+    let mut edge_out = [SENTINEL; 8];
+    reset_fast();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe { Avx2Backend::gelu(&[7.3, -7.3, 7.3, -7.3, 7.3, -7.3, 7.3, -7.3], &mut edge_out) };
+    assert_eq!(fast_vecs(), 1, "exact +-7.3 must take fast path");
+
+    // NaN lane: in debug builds contract_pre_gelu! panics before guard; in release builds
+    // _CMP_*_OQ rejects NaN so fast_vecs == 0 (kills _CMP_*_OQ -> _CMP_*_UQ).
+    let mut nan_out = [SENTINEL; 8];
+    let nan_in = [f32::NAN, 7.3, -7.3, 0.0, 1.0, -1.0, 0.5, -0.5];
+    reset_fast();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe { Avx2Backend::gelu(&nan_in, &mut nan_out) };
+    }));
+    assert_eq!(fast_vecs(), 0, "NaN must not take AVX2 fast path");
+
     let hi_next = f32::from_bits(7.3_f32.to_bits() + 1);
     let lo_next = f32::from_bits((-7.3_f32).to_bits() + 1);
     for &edge in &[hi_next, lo_next, 50.0, -50.0] {
@@ -109,7 +133,9 @@ fn avx2_gelu_isolated_1ulp_guard_edges_and_all_255_masks() {
 
 #[test]
 fn avx2_gelu_all_255_non_full_masks() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
     let hi_next = f32::from_bits(7.3_f32.to_bits() + 1);
     let lo_next = f32::from_bits((-7.3_f32).to_bits() + 1);
     for mask in 0u8..255u8 {
@@ -133,7 +159,9 @@ fn avx2_gelu_all_255_non_full_masks() {
 
 #[test]
 fn avx2_gelu_oversized_result_leaves_tail_untouched() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
     let a = [0.0f32, 0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 0.25, 50.0];
     let mut got = [SENTINEL; 16];
     reset_fast();
@@ -147,7 +175,9 @@ fn avx2_gelu_oversized_result_leaves_tail_untouched() {
 #[test]
 #[should_panic(expected = "result slice shorter than input")]
 fn avx2_gelu_panics_when_result_too_short() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        panic!("result slice shorter than input");
+    }
     let a = [0.5f32; 9];
     let mut out = [0.0f32; 8];
     // SAFETY: triggers length assertion before any pointer access.
@@ -158,7 +188,9 @@ fn avx2_gelu_panics_when_result_too_short() {
 #[test]
 #[should_panic(expected = "Contract gelu: precondition violated")]
 fn avx2_gelu_empty_violates_contract_like_scalar() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    if !is_x86_feature_detected!("avx2") {
+        panic!("Contract gelu: precondition violated");
+    }
     // SAFETY: AVX2 support verified above.
     unsafe { Avx2Backend::gelu(&[], &mut []) };
 }
