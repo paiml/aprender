@@ -113,6 +113,8 @@ pub mod state_hash;
 pub mod streaming;
 pub mod subscription;
 pub mod theme;
+pub mod trace_monitor;
+pub use trace_monitor::{BrickTraceFrame, TraceMonitorApp, TraceMsg, MAX_TRACE_FRAMES};
 pub mod validation;
 pub mod virtualization;
 pub mod widget;

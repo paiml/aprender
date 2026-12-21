@@ -523,3 +523,42 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_format_trace_json_emits_mvu_trace_and_digest() {
+    let dir = scratch("score-trace-json");
+    let manifest = dir.join("presentar.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"1.0\"\nname: \"TraceDemo\"\nversion: \"1.0.0\"\ndata:\n  gpu:\n    source: file://gpu.csv\nlayout:\n  type: stack\n  sections:\n    - id: s1\n      widgets: []\n    - id: s2\n      widgets: []\n",
+    )
+    .expect("write manifest");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "trace-json",
+        ])
+        .output()
+        .expect("run score --format trace-json");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    assert_eq!(
+        stdout,
+        "{\"frames\":[{\"brick_name\":\"TraceDemo\",\"brick_ms\":61.866665,\"alloc_count\":2,\"h2d_count\":1,\"sync_count\":1,\"tok_s\":20.0}],\"paused\":false,\"selected_brick\":0,\"capacity\":256}\n"
+    );
+
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert_eq!(
+        stderr,
+        "trace_digest=712c992d49ff0d01da39538af9d1b66aad0ecf9df17e2c64865d2ff175aaa406 frames=1 paused=false selected=Some(0)\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

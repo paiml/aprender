@@ -854,7 +854,7 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
+    (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
         .then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
@@ -913,6 +913,11 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 std::process::exit(1);
             });
             print!("{ppm}");
+        }
+        "trace-json" => {
+            let (json, meta) = render_score_trace_json(&manifest, &score);
+            eprintln!("{meta}");
+            println!("{json}");
         }
         "scene3d-svg" => {
             let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
@@ -1120,6 +1125,38 @@ fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
 }
 fn format_fnv1a(digest: u64) -> String {
     format!("fnv1a={digest:016x}")
+}
+
+fn render_score_trace_json(
+    manifest: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> (String, String) {
+    let mut ctrl = presentar_core::MvuController::new(presentar_core::TraceMonitorApp::new(
+        presentar_core::MAX_TRACE_FRAMES,
+    ));
+    let frame = presentar_core::BrickTraceFrame {
+        brick_name: manifest.name.clone(),
+        brick_ms: s.overall as f32,
+        alloc_count: manifest.layout.sections.len() as u64,
+        h2d_count: manifest.data.len() as u64,
+        sync_count: 1,
+        tok_s: s.performance as f32,
+    };
+    ctrl.dispatch(presentar_core::TraceMsg::Sample(frame))
+        .expect("finite score frame");
+    ctrl.dispatch(presentar_core::TraceMsg::SelectBrick(0))
+        .expect("valid brick selection");
+    let digest = ctrl.digest().expect("finite trace state");
+    let app = ctrl.app();
+    let json = app.export_json().expect("serialize trace monitor");
+    let meta = format!(
+        "trace_digest={} frames={} paused={} selected={:?}",
+        digest.to_hex(),
+        app.frames().len(),
+        app.paused(),
+        app.selected_brick()
+    );
+    (json, meta)
 }
 fn scene3d_node_radius(pagerank: f32) -> f32 {
     4.0 + pagerank * 6.0
