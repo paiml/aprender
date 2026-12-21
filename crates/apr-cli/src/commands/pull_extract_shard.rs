@@ -152,21 +152,19 @@ impl HashPair {
     }
     fn verify_and_commit(
         self,
-        sha: Option<&str>,
+        hex: &str,
         (path, part, ep): (&Path, &Path, &Path),
         size: u64,
     ) -> Result<FileChecksum> {
         use sha2::Digest;
-        if let Some(hex) = sha {
-            let actual = format!("{:x}", self.1.finalize());
-            if actual != hex {
-                let _ = std::fs::remove_file(part);
-                let _ = std::fs::remove_file(ep);
-                return Err(CliError::NetworkError(format!(
-                    "SHA-256 digest mismatch for '{}': expected {hex}, got {actual}",
-                    part.display()
-                )));
-            }
+        let actual = format!("{:x}", self.1.finalize());
+        if actual != hex {
+            let _ = std::fs::remove_file(part);
+            let _ = std::fs::remove_file(ep);
+            return Err(CliError::NetworkError(format!(
+                "SHA-256 digest mismatch for '{}': expected {hex}, got {actual}",
+                part.display()
+            )));
         }
         std::fs::rename(part, path)?;
         let _ = std::fs::remove_file(ep);
@@ -189,7 +187,7 @@ fn handle_http_416(
         use sha2::Digest;
         let mut h = HashPair(blake3::Hasher::new(), sha2::Sha256::new());
         let size = h.seed_from_part(part)?;
-        return h.verify_and_commit(Some(hex), paths, size);
+        return h.verify_and_commit(hex, paths, size);
     }
     if resume > 0 {
         let _ = std::fs::remove_file(part);
@@ -207,7 +205,7 @@ fn open_resume_part(
     (saved, resp): (Option<String>, Option<String>),
     (cr, cl): (Option<&str>, u64),
     h: &mut HashPair,
-) -> Result<(std::fs::File, u64, u64, Option<String>)> {
+) -> Result<(std::fs::File, u64, u64, String)> {
     let Some(exp) = saved.filter(|_| resume > 0) else {
         return Err(CliError::NetworkError(
             "Unexpected HTTP 206 without Range request".into(),
@@ -235,7 +233,7 @@ fn open_resume_part(
     } else {
         cr_tot
     };
-    Ok((file, existing, total, Some(exp)))
+    Ok((file, existing, total, exp))
 }
 
 fn stream_body(
@@ -308,24 +306,24 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
     let cl = hdr("Content-Length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if status == 200 && cl == 0 && resp_sha.is_none() {
-        let msg = format!(
-            "Cannot verify completeness for '{}': missing Content-Length and 64-hex ETag",
-            path.display()
-        );
-        return Err(CliError::NetworkError(msg));
-    }
     use sha2::Digest;
     let mut h = HashPair(blake3::Hasher::new(), sha2::Sha256::new());
     let (mut file, downloaded, total, active_sha) = if status == 206 {
         open_resume_part(&part, resume, (saved_sha, resp_sha), (cr, cl), &mut h)?
     } else {
         let _ = std::fs::remove_file(&ep);
+        let Some(sha) = resp_sha else {
+            let msg = format!(
+                "Cannot verify integrity for '{}': missing strong 64-hex SHA-256 ETag",
+                path.display()
+            );
+            return Err(CliError::NetworkError(msg));
+        };
         let f = std::fs::File::create(&part)?;
-        if let Some(ref raw) = resp_etag.filter(|_| resp_sha.is_some()) {
+        if let Some(ref raw) = resp_etag {
             let _ = std::fs::write(&ep, raw);
         }
-        (f, 0, cl, resp_sha)
+        (f, 0, cl, sha)
     };
     let mut reader = resp.into_body().into_reader();
     let downloaded = stream_body(&mut reader, (&mut file, &mut h), (downloaded, total))?;
@@ -337,7 +335,7 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
     }
     file.flush()?;
     drop(file);
-    h.verify_and_commit(active_sha.as_deref(), p, downloaded)
+    h.verify_and_commit(&active_sha, p, downloaded)
 }
 
 /// Backward-compatible wrapper: resolve URI to string (for existing callers that expect String)

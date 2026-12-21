@@ -162,18 +162,20 @@ fn fails_closed_on_unverified_200_and_handles_orphan_etag_and_uppercase_hex() {
     let upper_etag = etag.to_ascii_uppercase();
     let tmp = tempfile::tempdir().expect("tempdir");
 
-    // Case A: 200 with NEITHER Content-Length NOR 64-hex ETag MUST fail closed (no unverified commit).
+    // Case A: 200 without strong 64-hex ETag (even WITH Content-Length: 16) MUST fail closed.
     let dst_a = tmp.path().join("unverified.gguf");
     let part_a = tmp.path().join("unverified.gguf.part");
     std::fs::write(&part_a, b"UNVERIFIED").expect("seed untracked part");
-    let mut resp_a = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
-    resp_a.extend_from_slice(full);
+    let mut resp_a = b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n".to_vec();
+    resp_a.extend_from_slice(b"XXXXXXXXXXXXXXXX");
     let (url_a, req_a, ha) = serve_once(resp_a);
     let err_a = download_file_with_progress(&url_a, &dst_a)
-        .expect_err("200 without Content-Length and 64-hex ETag must fail closed");
+        .expect_err("200 with Content-Length but no strong 64-hex ETag must fail closed");
     ha.join().expect("server a");
     assert!(
-        err_a.to_string().contains("Cannot verify completeness"),
+        err_a
+            .to_string()
+            .contains("missing strong 64-hex SHA-256 ETag"),
         "got: {err_a}"
     );
     assert!(!req_a
@@ -329,31 +331,36 @@ fn refuses_resume_and_416_commit_when_etag_is_not_64_hex_sha256() {
     let etag_file = tmp.path().join("model.gguf.part.etag");
     let full = b"0123456789abcdef";
 
-    // Case 1: 40-hex git SHA in .part.etag must NOT trigger Range resume; restarts with 200.
+    // Case 1a: 40-hex git SHA in .part.etag must NOT trigger Range resume; fresh 200 with MD5 ETag fails closed.
     std::fs::write(&part, &full[..6]).expect("seed part");
     std::fs::write(&etag_file, "\"0123456789abcdef0123456789abcdef01234567\"").expect("40-hex");
-    let mut resp200 = format!(
+    let mut resp200_md5 = format!(
         "HTTP/1.1 200 OK\r\nETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         full.len()
     )
     .into_bytes();
-    resp200.extend_from_slice(full);
-    let (url1, req1, h1) = serve_once(resp200);
-    let ck = download_file_with_progress(&url1, &dst).expect("fresh 200 succeeds");
+    resp200_md5.extend_from_slice(full);
+    let (url1, req1, h1) = serve_once(resp200_md5);
+    let err1 =
+        download_file_with_progress(&url1, &dst).expect_err("200 with MD5 ETag must fail closed");
     h1.join().expect("server 1");
+    assert!(
+        err1.to_string()
+            .contains("missing strong 64-hex SHA-256 ETag"),
+        "got: {err1}"
+    );
     let req_lower = req1.lock().expect("lock").to_ascii_lowercase();
     assert!(
         !req_lower.contains("range:"),
         "must not send Range for 40-hex ETag: {req_lower}"
     );
-    assert_eq!(ck.size, full.len() as u64);
+    assert!(!dst.exists(), "must not commit MD5-only 200");
     assert!(
         !etag_file.exists(),
         "non-64-hex ETag must not persist .etag"
     );
 
     // Case 2: 416 with matching bytes */16 but 40-hex .part.etag must fail closed and delete .part.
-    std::fs::remove_file(&dst).expect("rm dst");
     std::fs::write(&part, full).expect("seed full part");
     std::fs::write(&etag_file, "\"0123456789abcdef0123456789abcdef01234567\"").expect("40-hex");
     let resp416 = b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */16\r\nConnection: close\r\n\r\n".to_vec();
@@ -458,7 +465,8 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
     assert!(!dst3.exists() && !part3.exists() && !ep3.exists());
 
     // (4) & (5) Weak ETag (W/"..."), 64-char non-hex, and 65-char hex must NOT trigger Range.
-    let good_hex = sha256_etag(full).trim_matches('"').to_string();
+    let good_etag = sha256_etag(full);
+    let good_hex = good_etag.trim_matches('"').to_string();
     let invalid_etags = [
         format!("W/\"{good_hex}\""),
         format!("\"{}\"", "g".repeat(64)),
@@ -471,13 +479,13 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
         std::fs::write(&part, &full[..6]).expect("part");
         std::fs::write(&ep, bad_etag).expect("ep");
         let mut resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nETag: {good_etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             full.len()
         )
         .into_bytes();
         resp.extend_from_slice(full);
         let (u, req, h) = serve_once(resp);
-        download_file_with_progress(&u, &dst).expect("fresh 200 with CL succeeds");
+        download_file_with_progress(&u, &dst).expect("fresh 200 with strong ETag succeeds");
         h.join().expect("h");
         let req_l = req.lock().expect("lock").to_ascii_lowercase();
         assert!(
@@ -497,7 +505,7 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
         "got: {e6}"
     );
 
-    // (7) 200 without ETag removes stale .part.etag BEFORE streaming (survives mid-body failure).
+    // (7) 200 without strong ETag removes stale .part.etag and fails closed.
     let dst7 = tmp.path().join("stale_ep.gguf");
     let part7 = tmp.path().join("stale_ep.gguf.part");
     let ep7 = tmp.path().join("stale_ep.gguf.part.etag");
@@ -510,10 +518,23 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
     .into_bytes();
     r7.extend_from_slice(&full[..3]);
     let (u7, _, h7) = serve_once(r7);
-    let _ = download_file_with_progress(&u7, &dst7).expect_err("truncated 200 must fail");
+    let _ = download_file_with_progress(&u7, &dst7).expect_err("200 without ETag must fail");
     h7.join().expect("h7");
     assert!(
         !ep7.exists(),
-        "stale .part.etag must be removed before streaming 200 without ETag"
+        "stale .part.etag must be removed on 200 without strong ETag"
     );
+
+    // (8) 416 with Content-Range bytes */99 (mismatched total) must fail even with valid .part & ETag.
+    let dst8 = tmp.path().join("wrong_416_tot.gguf");
+    let part8 = tmp.path().join("wrong_416_tot.gguf.part");
+    let ep8 = tmp.path().join("wrong_416_tot.gguf.part.etag");
+    std::fs::write(&part8, full).expect("part8");
+    std::fs::write(&ep8, &good_etag).expect("ep8");
+    let r8 = b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */99\r\nConnection: close\r\n\r\n".to_vec();
+    let (u8, _, h8) = serve_once(r8);
+    let e8 = download_file_with_progress(&u8, &dst8).expect_err("416 bytes */99 must fail");
+    h8.join().expect("h8");
+    assert!(e8.to_string().contains("416"), "got: {e8}");
+    assert!(!dst8.exists() && !part8.exists() && !ep8.exists());
 }
