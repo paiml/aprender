@@ -32,7 +32,7 @@ if [ "${1:-}" = --mutants ]; then
   mut next-dev-skipped 's/^late=0; \$NEXTDEV "\$V" || /late=0; : || /'
   mut next-dev-red-swallowed 's/^\[ "\$late" = 0 \] || die .*$/:/'
   mut next-dev-before-tag 's/^\$ARM "\$T" 120 || die/$NEXTDEV "$V"; &/'
-  [ "$miss" = 0 ] && { echo "all mutants caught"; exit 0; }; exit 1
+  mkdir -p "$M/release"; cp "$HERE/hw_matrix_parity_verify.sh" "$M/release/hw_matrix_parity_verify.sh"; mut_st() { sed "$3" "$2" > "$M/s.sh"; cmp -s "$2" "$M/s.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }; bash "$M/s.sh" --self-test >/dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }; mut_st train-fails-gate "$HERE/../release_train_check.sh" 's/fails=0 n=0/fails=1 n=0/'; mut_st train-count-gate "$HERE/../release_train_check.sh" 's/fails=0 n=0/fails=0 n=1/'; mut_st hw-fails-gate "$HERE/hw_matrix_parity_verify.sh" 's/fails=0 n=0/fails=1 n=0/'; mut_st hw-count-gate "$HERE/hw_matrix_parity_verify.sh" 's/fails=0 n=0/fails=0 n=1/'; [ "$miss" = 0 ] && { echo "all mutants caught"; exit 0; }; exit 1
 fi
 [ -f "$SRC" ] || { echo "FAIL one_command.sh missing at $SRC"; exit 1; }
 T=$(mktemp -d) || exit 2; trap 'rm -rf -- "${T:?}"' EXIT

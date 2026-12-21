@@ -10,19 +10,11 @@ hash_file() {
 }
 verify_receipt() {
     local require_sha=$1 expected_sha=$2 receipt=$3 seal base line want_hash="" want_name actual_hash summary
-    if [ "$require_sha" -eq 1 ] && [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
-        printf 'FAIL hw-matrix: malformed --expected-sha "%s"\n' "$expected_sha" >&2; return 1
-    fi
-    if [ -L "$receipt" ] || [ ! -f "$receipt" ]; then
-        printf 'FAIL hw-matrix: missing or symlinked receipt %s\n' "$receipt" >&2; return 1
-    fi
+    [ "$require_sha" -eq 0 ] || [[ $expected_sha =~ ^[0-9a-f]{40}$ ]] || { printf 'FAIL hw-matrix: malformed --expected-sha "%s"\n' "$expected_sha" >&2; return 1; }
+    [ ! -L "$receipt" ] && [ -f "$receipt" ] || { printf 'FAIL hw-matrix: missing or symlinked receipt %s\n' "$receipt" >&2; return 1; }
     seal="${receipt}.sha256"
-    if [ -L "$seal" ] || [ ! -f "$seal" ]; then
-        printf 'FAIL hw-matrix: missing or symlinked seal %s\n' "$seal" >&2; return 1
-    fi
-    if ! awk 'END{exit(NR!=1)}' "$seal"; then
-        printf 'FAIL hw-matrix: seal must be exactly 1 line (%s)\n' "$seal" >&2; return 1
-    fi
+    [ ! -L "$seal" ] && [ -f "$seal" ] || { printf 'FAIL hw-matrix: missing or symlinked seal %s\n' "$seal" >&2; return 1; }
+    awk 'END{exit(NR!=1)}' "$seal" || { printf 'FAIL hw-matrix: seal must be exactly 1 line (%s)\n' "$seal" >&2; return 1; }
     IFS= read -r line < "$seal" || true
     base=$(basename -- "$receipt")
     if [[ $line =~ ^([0-9a-f]{64})$ ]]; then
