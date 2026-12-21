@@ -42,7 +42,7 @@ fn q4_k_superblock_into_hand_computed_literal_oracle_all_8_subblocks() {
     // sc[0..8] = [1, 2, 3, 4, 17, 35, 53, 23], m[0..8] = [5, 6, 7, 8, 18, 36, 54, 24].
     // qs[chunk*32 + 0] = 0x31 (lo=1, hi=3, bit 4 set -> kills (byte>>4)&0xE and byte&0x1F),
     // qs[chunk*32 + 1] = 0xFF (lo=15, hi=15), qs[chunk*32 + 2] = 0x00 (zero nibble -> -dm),
-    // qs[chunk*32 + 3..32] filled with distinct non-zero nibbles so all 256 lanes are verified.
+    // qs[chunk*32 + 3..32] filled with non-zero, cycled nibbles so all 256 lanes are verified.
     let sc_vals: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 17.0, 35.0, 53.0, 23.0];
     let m_vals: [f32; 8] = [5.0, 6.0, 7.0, 8.0, 18.0, 36.0, 54.0, 24.0];
     let mut sb = [0u8; 144];
@@ -163,15 +163,18 @@ fn q4_k_superblock_into_matches_reference_and_guards_bounds() {
 
 #[test]
 fn q8_0_block_into_matches_reference_and_guards_bounds() {
-    // scale = 0.5 (f16 0x3800), exercises -128, -1, 0, +1, +127.
+    // scale = 0.5 (f16 0x3800); independent literal oracle pinning all 32 lanes (0..32).
+    const Q8_LITERALS: [f32; 32] = [
+        -64.0, -0.5, 0.0, 0.5, 63.5, -64.0, -0.5, 0.0, 0.5, 63.5, -64.0, -0.5, 0.0, 0.5, 63.5,
+        -64.0, -0.5, 0.0, 0.5, 63.5, -64.0, -0.5, 0.0, 0.5, 63.5, -64.0, -0.5, 0.0, 0.5, 63.5,
+        -64.0, -0.5,
+    ];
     let blk = make_q8_0_blk(0x3800, 0);
     let want = dequantize_q8_0_block(&blk);
     assert_eq!(want.len(), 32);
-    assert_eq!(want[0].to_bits(), (-64.0f32).to_bits());
-    assert_eq!(want[1].to_bits(), (-0.5f32).to_bits());
-    assert_eq!(want[2].to_bits(), (0.0f32).to_bits());
-    assert_eq!(want[3].to_bits(), (0.5f32).to_bits());
-    assert_eq!(want[4].to_bits(), (63.5f32).to_bits());
+    for (i, (&got, &lit)) in want.iter().zip(Q8_LITERALS.iter()).enumerate() {
+        assert_eq!(got.to_bits(), lit.to_bits(), "q8_0_block literal lane {i}");
+    }
 
     // Oversized input (35) + sentinel tail (32 + 16) proves exact 32 writes and >= check.
     let mut blk_plus = Vec::with_capacity(35);
@@ -179,8 +182,8 @@ fn q8_0_block_into_matches_reference_and_guards_bounds() {
     blk_plus.push(0xFF);
     let mut buf = vec![SENTINEL; 32 + 16];
     dequantize_q8_0_block_into(&blk_plus, &mut buf);
-    for i in 0..32 {
-        assert_eq!(buf[i].to_bits(), want[i].to_bits(), "lane {i}");
+    for (i, &lit) in Q8_LITERALS.iter().enumerate() {
+        assert_eq!(buf[i].to_bits(), lit.to_bits(), "q8_0_block_into lane {i}");
     }
     for (j, &s) in buf[32..].iter().enumerate() {
         assert_eq!(s.to_bits(), SENTINEL.to_bits(), "OOB +{j}");
@@ -219,9 +222,16 @@ fn parallel_q4_k_and_q8_0_multi_block_parity_and_errors() {
     let mut q8_data = Vec::with_capacity(34 * 34);
     let mut q8_want = Vec::with_capacity(34 * 32);
     for b in 0..34usize {
-        let blk = make_q8_0_blk(if b % 2 == 0 { 0x3800 } else { 0xBC00 }, b);
+        let (scale_bits, scale_f32) = if b % 2 == 0 {
+            (0x3800u16, 0.5f32)
+        } else {
+            (0xBC00u16, -1.0f32)
+        };
+        let blk = make_q8_0_blk(scale_bits, b);
         q8_data.extend_from_slice(&blk);
-        q8_want.extend(dequantize_q8_0_block(&blk));
+        for &byte in &blk[2..34] {
+            q8_want.push(scale_f32 * f32::from(i8::from_le_bytes([byte])));
+        }
     }
     let q8_got = dequantize_q8_0_parallel(&q8_data).unwrap();
     assert_eq!(q8_got.len(), q8_want.len());
