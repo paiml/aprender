@@ -458,6 +458,9 @@ fn dispatch_profile(
     ollama: bool,
     no_gpu: bool,
     compare: Option<&Path>,
+    web: bool,
+    port: u16,
+    compare_llamacpp: bool,
     json: bool,
 ) -> Result<(), CliError> {
     // GH-2391: the CI assertions are `throughput >= min` / `p99 <= max`. A NaN
@@ -480,6 +483,9 @@ fn dispatch_profile(
     let output_format = profile::resolve_output_format(format, json)?;
 
     // PMAT-192: CI mode takes precedence
+    if web {
+        return crate::commands::profile_web::run_web(file, no_gpu, port, compare_llamacpp);
+    }
     if ci || assert_throughput.is_some() || assert_p99.is_some() || assert_p50.is_some() {
         let assertions = profile::CiAssertions {
             min_throughput: assert_throughput,
