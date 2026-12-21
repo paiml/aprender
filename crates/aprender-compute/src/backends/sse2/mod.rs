@@ -15,6 +15,58 @@
 mod ops;
 
 use super::VectorBackend;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FLOOR_CEIL_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+unsafe fn scalar_floor_or_ceil<const CEIL: bool>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        if CEIL {
+            super::scalar::ScalarBackend::ceil(a, result);
+        } else {
+            super::scalar::ScalarBackend::floor(a, result);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn floor_or_ceil<const CEIL: bool>(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let abs_mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let sign_bit = _mm_set1_ps(-0.0);
+        let limit = _mm_set1_ps(8_388_608.0);
+        let one = _mm_set1_ps(1.0);
+        while i + 4 <= len {
+            let x = _mm_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm_cmplt_ps(_mm_and_ps(x, abs_mask), limit);
+            if _mm_movemask_ps(ok) == 0xF {
+                #[cfg(test)]
+                FLOOR_CEIL_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let t = _mm_cvtepi32_ps(_mm_cvttps_epi32(x));
+                let y = if CEIL {
+                    _mm_add_ps(t, _mm_and_ps(_mm_cmpgt_ps(x, t), one))
+                } else {
+                    _mm_sub_ps(t, _mm_and_ps(_mm_cmplt_ps(x, t), one))
+                };
+                _mm_storeu_ps(result.as_mut_ptr().add(i), _mm_or_ps(y, _mm_and_ps(x, sign_bit)));
+            } else {
+                scalar_floor_or_ceil::<CEIL>(&a[i..i + 4], &mut result[i..i + 4]);
+            }
+            i += 4;
+        }
+        if i < len {
+            scalar_floor_or_ceil::<CEIL>(&a[i..len], &mut result[i..len]);
+        }
+    }
+}
 
 /// SSE2 backend (128-bit SIMD for x86_64)
 pub struct Sse2Backend;
@@ -284,17 +336,17 @@ impl VectorBackend for Sse2Backend {
             super::scalar::ScalarBackend::tan(a, result);
         }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn floor(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::floor(a, result);
-        }
+        unsafe { floor_or_ceil::<false>(a, result) }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn ceil(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::ceil(a, result);
-        }
+        unsafe { floor_or_ceil::<true>(a, result) }
     }
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn round(a: &[f32], result: &mut [f32]) {
@@ -304,5 +356,7 @@ impl VectorBackend for Sse2Backend {
     }
 }
 
+#[cfg(test)]
+mod floor_ceil_tests;
 #[cfg(test)]
 mod tests;
