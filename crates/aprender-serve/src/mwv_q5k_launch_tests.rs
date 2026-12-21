@@ -38,8 +38,20 @@ fn plan_mwv_q5k_launch_clamps_warps_and_separates_cache_keys_and_block_dims() {
         "device.rs::q5k_gemv_into launch setup must match pinned golden verbatim"
     );
 
-    // Default-CI verbatim pin on aprender-gpu multi_warp.rs num_warps.max(1) guards.
+    // Default-CI verbatim pins on aprender-gpu multi_warp.rs warp/shared-memory/reduction invariants.
     let mw_src = include_str!("../../aprender-gpu/src/kernels/quantize/q5k/multi_warp.rs");
-    assert!(mw_src.contains("num_warps: num_warps.max(1)"));
-    assert!(mw_src.contains("let num_warps = self.num_warps.max(1);"));
+    for needle in [
+        "num_warps: num_warps.max(1)",
+        "let num_warps = self.num_warps.max(1);",
+        ".shared_memory((num_warps * 4) as usize)",
+        "ctx.add_u32_inplace(sb_idx, num_warps);",
+        "for stride in [16u32, 8, 4, 2, 1] { let tmp = ctx.shfl_down_f32(acc, stride, 0xFFFF_FFFF); ctx.add_f32_inplace(acc, tmp); }",
+        "ctx.bar_sync(0);",
+        "for w in 0..num_warps { let wo = ctx.mov_u64_imm(u64::from(w * 4)); let pv = ctx.ld_shared_f32(wo); ctx.add_f32_inplace(fs, pv); }",
+    ] {
+        assert!(
+            mw_src.contains(needle),
+            "multi_warp.rs must match pinned line: {needle}"
+        );
+    }
 }
