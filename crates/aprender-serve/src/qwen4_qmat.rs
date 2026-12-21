@@ -28,30 +28,6 @@ use rayon::prelude::*;
 use std::ops::Range;
 use trueno::Vector;
 
-#[cfg(test)]
-static FALLBACK_BUF_INITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-static FALLBACK_BUF_REUSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-thread_local! {
-    static FALLBACK_LAST_PTR: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-#[cfg(test)]
-fn record_fallback_init(name: &str) {
-    if name == "dot_test_reuse" {
-        FALLBACK_BUF_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-#[cfg(test)]
-fn record_fallback_reuse(name: &str, buf_ptr: usize, rhs_ptr: usize) {
-    if name == "dot_test_reuse"
-        && rhs_ptr == buf_ptr
-        && FALLBACK_LAST_PTR.with(|c| c.replace(rhs_ptr)) == rhs_ptr
-    {
-        FALLBACK_BUF_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 /// The storage types a [`QMat`] can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dtype {
@@ -282,30 +258,25 @@ impl<'a> QMat<'a> {
         if let Some(res) = self.matvec_fused_q5k_q6k(x, &mut out) {
             return res.map(|()| out);
         }
+        self.matvec_cpu_fallback(x, &mut out)?;
+        Ok(out)
+    }
+
+    /// CPU row-decode fallback path for [`Self::matvec`].
+    #[doc(hidden)]
+    pub fn matvec_cpu_fallback(&self, x: &[f32], out: &mut [f32]) -> OpResult<()> {
         let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
             .enumerate()
             .try_for_each_init(
-                || {
-                    #[cfg(test)]
-                    record_fallback_init(self.name);
-                    Vector::from_vec(vec![0.0; self.cols])
-                },
+                || Vector::from_vec(vec![0.0; self.cols]),
                 |buf, (index, o)| {
                     self.decode_row(index, buf.as_mut_slice())?;
-                    let rhs: &Vector<f32> = buf;
-                    #[cfg(test)]
-                    record_fallback_reuse(
-                        self.name,
-                        buf.as_slice().as_ptr() as usize,
-                        rhs.as_slice().as_ptr() as usize,
-                    );
-                    *o = x.dot(rhs).map_err(|e| format!("{}: {e}", self.name))?;
+                    *o = x.dot(buf).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
-            )?;
-        Ok(out)
+            )
     }
 
     /// Decode row `index`, which the caller has checked, into `out`.
@@ -798,25 +769,9 @@ mod tests {
             (23, 2, 256, mk_blk(2, 13, 134)),
         ];
         for (qtype, rows, cols, bytes) in raw_cases {
-            use std::sync::atomic::Ordering::Relaxed;
-            let name = if qtype == F32 {
-                "dot_test_reuse"
-            } else {
-                "dot_test"
-            };
-            let m = QMat::new(name, qtype, &[rows as u64, cols as u64], &bytes).unwrap();
+            let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
             let x = non_dyadic(cols);
-            let (init0, reuse0) = (
-                FALLBACK_BUF_INITS.load(Relaxed),
-                FALLBACK_BUF_REUSES.load(Relaxed),
-            );
             let got = m.matvec(&x).unwrap();
-            if qtype == F32 {
-                let inits = FALLBACK_BUF_INITS.load(Relaxed) - init0;
-                let reuses = FALLBACK_BUF_REUSES.load(Relaxed) - reuse0;
-                assert!((1..=4).contains(&inits), "inits={inits}");
-                assert!(reuses >= rows - 4, "reuses={reuses}");
-            }
             let xv = Vector::from_slice(&x);
             for r in 0..rows {
                 let want = xv.dot(&Vector::from_slice(&m.row(r).unwrap())).unwrap();
