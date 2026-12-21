@@ -1,4 +1,3 @@
-
 /// Extract a shard filename from a "key": "value" pair.
 ///
 /// GH-490: Validates that filenames contain no path separators or traversal
@@ -117,12 +116,8 @@ fn format_gated_model_error_inner(url: &str, has_token: bool) -> String {
 
 pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     let response = hf_get(url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(404) => {
-            CliError::HttpNotFound(format!("HTTP 404: {url}"))
-        }
-        ureq::Error::StatusCode(401) => {
-            CliError::NetworkError(format_gated_model_error(url))
-        }
+        ureq::Error::StatusCode(404) => CliError::HttpNotFound(format!("HTTP 404: {url}")),
+        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
         _ => CliError::NetworkError(format!("Download failed: {e}")),
     })?;
 
@@ -133,15 +128,69 @@ pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// FUJ-07b: Format download progress as `% • GB • MB/s • ETA`.
+pub(crate) fn format_download_progress(downloaded: u64, total: u64, elapsed_secs: f64) -> String {
+    let pct = if total > 0 {
+        ((u128::from(downloaded.min(total)) * 100) / u128::from(total)) as u64
+    } else {
+        0
+    };
+    let dl_gb = downloaded as f64 / 1_000_000_000.0;
+    let tot_gb = total as f64 / 1_000_000_000.0;
+    let valid_t = elapsed_secs.is_finite() && elapsed_secs > 0.0;
+    let mbps = if valid_t {
+        (downloaded as f64 / 1_000_000.0) / elapsed_secs
+    } else {
+        0.0
+    };
+    let eta = if total > 0 && downloaded >= total {
+        "0s".to_string()
+    } else if valid_t && downloaded > 0 && total > downloaded {
+        let rem = ((total - downloaded) as f64 * elapsed_secs / downloaded as f64).round() as u64;
+        if rem >= 60 {
+            format!("{}m{:02}s", rem / 60, rem % 60)
+        } else {
+            format!("{rem}s")
+        }
+    } else {
+        "--".to_string()
+    };
+    format!("{pct}% • {dl_gb:.2}/{tot_gb:.2} GB • {mbps:.1} MB/s • ETA {eta}")
+}
+
+pub(crate) fn emit_download_progress(
+    out: &mut dyn io::Write,
+    downloaded: u64,
+    total: u64,
+    elapsed_secs: f64,
+    last_bucket: &mut u64,
+) -> io::Result<bool> {
+    if total == 0 {
+        return Ok(false);
+    }
+    let pct = ((u128::from(downloaded.min(total)) * 100) / u128::from(total)) as u64;
+    let bucket = pct / 10;
+    if bucket <= *last_bucket {
+        return Ok(false);
+    }
+    *last_bucket = bucket;
+    let line = format_download_progress(downloaded, total, elapsed_secs);
+    if pct >= 100 {
+        writeln!(out, "\r{line}")?;
+    } else {
+        write!(out, "\r{line}")?;
+    }
+    out.flush()?;
+    Ok(true)
+}
+
 /// GH-213: Download a file with progress, computing BLAKE3 hash incrementally.
 ///
 /// Returns a `FileChecksum` with the downloaded size and BLAKE3 hash.
 /// Verifies that downloaded bytes match Content-Length when available.
 fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
     let response = hf_get(url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => {
-            CliError::NetworkError(format_gated_model_error(url))
-        }
+        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
         _ => CliError::NetworkError(format!("Download failed: {e}")),
     })?;
 
@@ -157,7 +206,8 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
     let mut hasher = blake3::Hasher::new();
     let mut downloaded: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
-    let mut last_pct: u64 = 0;
+    let mut last_bucket: u64 = 0;
+    let started = std::time::Instant::now();
 
     loop {
         let n = reader
@@ -171,14 +221,13 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
         hasher.update(chunk);
         downloaded += n as u64;
 
-        if total > 0 {
-            let pct = downloaded * 100 / total;
-            if pct / 10 > last_pct / 10 {
-                print!(" {}%", pct);
-                io::stdout().flush().ok();
-                last_pct = pct;
-            }
-        }
+        emit_download_progress(
+            &mut io::stdout(),
+            downloaded,
+            total,
+            started.elapsed().as_secs_f64(),
+            &mut last_bucket,
+        )?;
     }
 
     // GH-213: Verify Content-Length match (catches incomplete transfers)

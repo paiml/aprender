@@ -1010,3 +1010,7 @@ mod sharded_gguf_interop_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "pull_progress_tests.rs"]
+mod pull_progress_tests;
