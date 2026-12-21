@@ -218,7 +218,11 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         assert_eq!(gelu_fast_vecs(), 1, "gelu tail {tail_x}");
         assert_eq!(out_g[4].to_bits(), gelu_exp.to_bits(), "gelu tail({tail_x})");
     }
-    for &tail_x in &[100.0f32, -100.0f32] {
+    for &(tail_x, exp_bits) in &[
+        (0.5f32, (0.5_f64.exp() as f32).to_bits()),
+        (100.0f32, f32::INFINITY.to_bits()),
+        (-100.0f32, ((-100.0_f64).exp() as f32).to_bits()),
+    ] {
         let v = [0.0f32, 1.0, -1.0, 0.5, tail_x];
         let mut out_e = [SENTINEL; 5];
         reset_fast();
@@ -227,7 +231,7 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
             Sse2Backend::exp(&v, &mut out_e);
         }
         assert_eq!(fast_vecs(), 1, "exp tail {tail_x}");
-        assert_eq!(out_e[4].to_bits(), tail_x.exp().to_bits(), "exp tail({tail_x})");
+        assert_eq!(out_e[4].to_bits(), exp_bits, "exp tail({tail_x})");
     }
 }
 
