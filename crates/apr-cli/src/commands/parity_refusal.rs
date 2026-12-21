@@ -151,6 +151,12 @@ pub(crate) fn parity_refusal_for<'n>(
 ) -> Option<ParityRefusal> {
     use realizar::gguf::{unsupported_architecture_reason, ArchConstraints};
 
+    // #8079: Qwen4 (`qwen4exp`) has both CPU (`Qwen4CpuRunner::open_32k`) and
+    // CUDA (`Qwen4CpuRunner::open_32k_cuda`) forwards, so parity measures it.
+    if is_qwen4_parity_arch(architecture) {
+        return None;
+    }
+
     // #3714 R2: the spellings the runtime dispatches to the routed-expert
     // forward have BOTH forwards — CPU (#3367) and CUDA (`Qwen3MoeCudaModel`,
     // #3714) — so parity measures them (the MoE arm) and must stop refusing
