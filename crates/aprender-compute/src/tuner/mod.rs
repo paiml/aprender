@@ -82,8 +82,21 @@ impl BrickProfiler {
         // Extract features
         let features = extractor.extract(self, config);
 
-        // Get recommendation from global tuner
-        let tuner = BrickTuner::new();
+        // Get recommendation from trained collector (if enough valid samples exist) or default tuner
+        #[cfg(feature = "hardware-detect")]
+        let mut collector = TunerDataCollector::load_or_create();
+        #[cfg(not(feature = "hardware-detect"))]
+        let mut collector = {
+            let mut c = TunerDataCollector::new();
+            let _ = c.record(self, config, KernelType::Unknown);
+            c
+        };
+        let mut tuner = BrickTuner::new();
+        if !collector.auto_retrain(&mut tuner) {
+            if let Some(trained) = collector.train_if_ready() {
+                tuner = trained;
+            }
+        }
         Some(tuner.recommend(&features))
     }
 

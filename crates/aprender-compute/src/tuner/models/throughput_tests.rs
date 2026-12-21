@@ -60,10 +60,30 @@ fn train_enforces_min_samples_updates_mape_and_is_invariant_to_duplicate_count()
     reg_scale.weights[0] = 0.5;
     assert_eq!(reg_scale.predict_raw(&[]), 500.0);
 
-    // Large target (5000.0) produces negative residual (predicted < target): kills removing .abs()
+    // S1: non-clamped feature-weighted prediction (kills weights[i]*xi, -=, *->+)
+    let mut reg_feat = ThroughputRegressor::new();
+    reg_feat.weights.fill(0.0);
+    reg_feat.weights[1] = 0.01;
+    assert_eq!(reg_feat.predict_raw(&[0.5]), 5.0);
+
+    // S2: feature-scaled gradient (model_params_b = 2.0 => x[0] = 2.0, target = 0.5 => w[1] = -1.0)
+    let mut reg_grad = ThroughputRegressor::new();
+    reg_grad.weights.fill(0.0);
+    let mut feat_s2 = TunerFeatures::default();
+    feat_s2.model_params_b = 2.0;
+    let data_s2: Vec<_> = (0..10).map(|_| (feat_s2.clone(), 0.5_f32)).collect();
+    reg_grad.train(&data_s2).expect("s2 train must succeed");
+    assert!((reg_grad.weights[1] - (-1.0_f32)).abs() < 1e-5);
+
+    // S3: subnormal positive target f32::from_bits(1) must be accepted by train()
+    let mut reg_sub = ThroughputRegressor::new();
+    reg_sub.train(&valid_dataset(10, f32::from_bits(1))).expect("subnormal target must succeed");
+
+    // S4: deterministic negative residual (pred clamped at 1.0, target 5.0 => MAPE == 0.8, kills removing .abs())
     let mut reg_neg_res = ThroughputRegressor::new();
-    reg_neg_res.train(&valid_dataset(10, 5000.0)).expect("target=5000.0 must succeed");
-    assert!(reg_neg_res.mape > 0.0, "MAPE must stay positive on negative residual");
+    reg_neg_res.weights[0] = -1000.0;
+    reg_neg_res.train(&valid_dataset(10, 5.0)).expect("target=5.0 must succeed");
+    assert!((reg_neg_res.mape - 0.8_f32).abs() < 1e-5);
 }
 
 #[test]
@@ -153,8 +173,8 @@ fn data_collector_filters_invalid_samples_and_counts_valid_for_ready_to_train() 
     assert!(!collector.ready_to_train());
     assert!(collector.train_if_ready().is_none());
 
-    // Adding 1 valid sample with f32::MIN_POSITIVE reaches min_samples (kills > c for any c > 0)
-    collector.samples.push(sample(f32::MIN_POSITIVE, TunerFeatures::default()));
+    // S3: Adding 1 valid subnormal sample f32::from_bits(1) reaches min_samples (kills >= MIN_POSITIVE)
+    collector.samples.push(sample(f32::from_bits(1), TunerFeatures::default()));
     assert!(collector.ready_to_train());
     assert_eq!(collector.prepare_training_data().len(), min_samples);
 
