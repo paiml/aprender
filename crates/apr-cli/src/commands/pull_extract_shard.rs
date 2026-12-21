@@ -129,7 +129,7 @@ pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
 }
 
 fn parse_sha256_etag(raw: &str) -> Option<String> {
-    let hex = raw.trim().trim_start_matches("W/").trim_matches('"');
+    let hex = raw.trim().trim_matches('"');
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| hex.to_ascii_lowercase())
 }

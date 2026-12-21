@@ -417,3 +417,103 @@ fn rejects_206_without_etag_or_unsolicited_206_and_checks_content_range_total() 
     );
     assert!(!dst.exists());
 }
+
+#[test]
+fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let full = b"0123456789abcdef";
+    let wrong_etag = sha256_etag(b"ZZZZZZZZZZZZZZZZ");
+
+    // (2) Wrong-content 200 with valid 64-hex ETag must fail SHA-256 verification.
+    let dst2 = tmp.path().join("bad200.gguf");
+    let mut r2 = format!(
+        "HTTP/1.1 200 OK\r\nETag: {wrong_etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        full.len()
+    )
+    .into_bytes();
+    r2.extend_from_slice(full);
+    let (u2, _, h2) = serve_once(r2);
+    let e2 = download_file_with_progress(&u2, &dst2).expect_err("wrong-content 200 must fail");
+    h2.join().expect("h2");
+    assert!(
+        e2.to_string().contains("SHA-256 digest mismatch"),
+        "got: {e2}"
+    );
+    assert!(!dst2.exists());
+
+    // (3) 416 bytes */16 with wrong 64-hex ETag must fail SHA-256 verification.
+    let dst3 = tmp.path().join("bad416.gguf");
+    let part3 = tmp.path().join("bad416.gguf.part");
+    let ep3 = tmp.path().join("bad416.gguf.part.etag");
+    std::fs::write(&part3, full).expect("part3");
+    std::fs::write(&ep3, &wrong_etag).expect("ep3");
+    let r3 = b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */16\r\nConnection: close\r\n\r\n".to_vec();
+    let (u3, _, h3) = serve_once(r3);
+    let e3 = download_file_with_progress(&u3, &dst3).expect_err("corrupt 416 must fail");
+    h3.join().expect("h3");
+    assert!(
+        e3.to_string().contains("SHA-256 digest mismatch"),
+        "got: {e3}"
+    );
+    assert!(!dst3.exists() && !part3.exists() && !ep3.exists());
+
+    // (4) & (5) Weak ETag (W/"..."), 64-char non-hex, and 65-char hex must NOT trigger Range.
+    let good_hex = sha256_etag(full).trim_matches('"').to_string();
+    let invalid_etags = [
+        format!("W/\"{good_hex}\""),
+        format!("\"{}\"", "g".repeat(64)),
+        format!("\"{good_hex}a\""),
+    ];
+    for (i, bad_etag) in invalid_etags.iter().enumerate() {
+        let dst = tmp.path().join(format!("inv_{i}.gguf"));
+        let part = tmp.path().join(format!("inv_{i}.gguf.part"));
+        let ep = tmp.path().join(format!("inv_{i}.gguf.part.etag"));
+        std::fs::write(&part, &full[..6]).expect("part");
+        std::fs::write(&ep, bad_etag).expect("ep");
+        let mut resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            full.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(full);
+        let (u, req, h) = serve_once(resp);
+        download_file_with_progress(&u, &dst).expect("fresh 200 with CL succeeds");
+        h.join().expect("h");
+        let req_l = req.lock().expect("lock").to_ascii_lowercase();
+        assert!(
+            !req_l.contains("range:"),
+            "invalid ETag {bad_etag} must not send Range: {req_l}"
+        );
+    }
+
+    // (6) HTTP 401 returns gated-model error message.
+    let dst6 = tmp.path().join("gated.gguf");
+    let (u6, _, h6) =
+        serve_once(b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n".to_vec());
+    let e6 = download_file_with_progress(&u6, &dst6).expect_err("401 must fail");
+    h6.join().expect("h6");
+    assert!(
+        e6.to_string().contains("Access denied (HTTP 401)"),
+        "got: {e6}"
+    );
+
+    // (7) 200 without ETag removes stale .part.etag BEFORE streaming (survives mid-body failure).
+    let dst7 = tmp.path().join("stale_ep.gguf");
+    let part7 = tmp.path().join("stale_ep.gguf.part");
+    let ep7 = tmp.path().join("stale_ep.gguf.part.etag");
+    std::fs::write(&part7, &full[..6]).expect("part7");
+    std::fs::write(&ep7, &wrong_etag).expect("ep7");
+    let mut r7 = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        full.len()
+    )
+    .into_bytes();
+    r7.extend_from_slice(&full[..3]);
+    let (u7, _, h7) = serve_once(r7);
+    let _ = download_file_with_progress(&u7, &dst7).expect_err("truncated 200 must fail");
+    h7.join().expect("h7");
+    assert!(
+        !ep7.exists(),
+        "stale .part.etag must be removed before streaming 200 without ETag"
+    );
+}
