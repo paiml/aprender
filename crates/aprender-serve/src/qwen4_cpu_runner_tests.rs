@@ -1832,23 +1832,48 @@ fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
         .flat_map(f32::to_le_bytes)
         .collect();
     assert_eq!(oversized_bytes.len(), TWO_MIB + 4);
+    let eq_a: Vec<u8> = vec![2.0_f32; 4]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let eq_b: Vec<u8> = vec![3.0_f32; 4]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
     write_tiny_qwen4_gguf_extra(
         &path,
         false,
-        &[("oversized_raw.weight", vec![524_289], oversized_bytes)],
+        &[
+            ("oversized_raw.weight", vec![524_289], oversized_bytes),
+            ("eq_a.weight", vec![4], eq_a.clone()),
+            ("eq_b.weight", vec![4], eq_b.clone()),
+        ],
     );
     let r = Qwen4CpuRunner::open(&path, 8).expect("open raw cache fixture");
 
-    // First small raw read populates raw_cache and tracks exact total_bytes.
+    // First small raw read populates raw_cache, matches disk bytes, and tracks exact total_bytes.
     let first = r
         .raw("blk.0.hc_attn_down_inject.weight")
         .expect("first small raw read");
-    assert!(!first.3.is_empty());
+    assert_eq!(
+        first.3.as_ref(),
+        r.reader
+            .read_tensor_bytes("blk.0.hc_attn_down_inject.weight")
+            .unwrap()
+            .as_slice()
+    );
     {
         let guard = r.raw_cache.lock().unwrap();
         assert!(guard.1.contains_key("blk.0.hc_attn_down_inject.weight"));
         assert_eq!(guard.0, first.3.len());
     }
+
+    // Equal-size tensors with distinct bytes must return their own exact bytes (kills key-collision/wrong-tensor miss).
+    let raw_a = r.raw("eq_a.weight").expect("read eq_a");
+    let raw_b = r.raw("eq_b.weight").expect("read eq_b");
+    assert_eq!(raw_a.3.as_ref(), eq_a.as_slice());
+    assert_eq!(raw_b.3.as_ref(), eq_b.as_slice());
+    assert_ne!(raw_a.3.as_ref(), raw_b.3.as_ref());
 
     // Oversized (2 MiB + 4 > 2 MiB) succeeds but MUST NOT be cached.
     let big = r
@@ -1884,7 +1909,13 @@ fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
     let at_byte_cap = r
         .raw("blk.0.hc_attn_up.weight")
         .expect("read at total-byte cap ok");
-    assert!(!at_byte_cap.3.is_empty());
+    assert_eq!(
+        at_byte_cap.3.as_ref(),
+        r.reader
+            .read_tensor_bytes("blk.0.hc_attn_up.weight")
+            .unwrap()
+            .as_slice()
+    );
     assert!(!r
         .raw_cache
         .lock()
@@ -1909,7 +1940,13 @@ fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
     let at_cap = r
         .raw("blk.0.hc_ffn_down_inject.weight")
         .expect("small raw read at 512-entry cap ok");
-    assert!(!at_cap.3.is_empty());
+    assert_eq!(
+        at_cap.3.as_ref(),
+        r.reader
+            .read_tensor_bytes("blk.0.hc_ffn_down_inject.weight")
+            .unwrap()
+            .as_slice()
+    );
     assert_eq!(r.raw_cache.lock().unwrap().1.len(), 512);
     assert!(!r
         .raw_cache
@@ -1930,6 +1967,16 @@ fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
     );
     assert!(r.raw("oversized_raw.weight").is_err());
     assert!(r.raw("blk.0.hc_ffn_down_inject.weight").is_err());
+
+    // Poisoned raw_cache mutex must return Err("raw cache poisoned"), never panic.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = r.raw_cache.lock().unwrap();
+        panic!("intentional poison");
+    }));
+    let poison_err = r
+        .raw("blk.0.hc_attn_down_inject.weight")
+        .expect_err("poisoned raw_cache must return Err");
+    assert_eq!(poison_err, "raw cache poisoned");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
