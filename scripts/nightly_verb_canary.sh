@@ -31,14 +31,15 @@ case "$OUT_DIR" in *..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 [ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
+clear_receipt() { unlink "$OUT_DIR/canary-${HOST}.json" 2>/dev/null || true; unlink "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }
 if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"
-  if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; chmod u+w "$OUT_DIR" 2>/dev/null || true; rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi
-  rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; CAN_CLEAR=0
+  if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; chmod u+w "$OUT_DIR" 2>/dev/null || true; clear_receipt; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi
+  clear_receipt; CAN_CLEAR=0
   if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
   echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
 fi
-rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
+clear_receipt; if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
 install -d "$OUT_DIR" "$SCRATCH_ROOT"; SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
