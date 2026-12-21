@@ -3,7 +3,7 @@
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::{path::Path, sync::mpsc::Sender, time::Duration};
 const COOP: &str =
     "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n";
@@ -76,15 +76,32 @@ pub(crate) fn run_web_with_sink(
     let l = bind_loopback(port)?;
     let b = l.local_addr().map_err(|e| web_err("addr", e))?.port();
     let t = &snap.backend;
-    let _ = writeln!(
-        out,
-        "apr profile --web listening on http://127.0.0.1:{b} (tier={t} compare={cmp})"
-    );
-    let max = limit.map(|(m, tx)| {
-        let _ = tx.send(b);
-        m
-    });
+    let msg =
+        format!("apr profile --web listening on http://127.0.0.1:{b} (tier={t} compare={cmp})\n");
+    out.write_all(msg.as_bytes())
+        .map_err(|e| web_err("banner", e))?;
+    let max = limit
+        .map(|(n, tx)| tx.send(b).map(|()| n).map_err(|e| web_err("ready", e)))
+        .transpose()?;
     serve_on_listener(&l, &snap, max, IO_TIMEOUT)
+}
+fn handle_conn(mut s: TcpStream, snap: &ProfileWebSnapshot, t: Duration) {
+    let ok = s.set_read_timeout(Some(t)).is_ok() && s.set_write_timeout(Some(t)).is_ok();
+    let Ok(c) = s.try_clone() else { return };
+    if !ok {
+        return;
+    }
+    let mut line = String::new();
+    let mut br = BufReader::new(c.take(MAX_REQ_BYTES));
+    if br.read_line(&mut line).is_err() {
+        return;
+    }
+    let Ok(out) = route_request(line.trim(), snap) else {
+        return;
+    };
+    if let Err(e) = s.write_all(out.as_bytes()) {
+        eprintln!("apr profile --web write error: {e}");
+    }
 }
 pub(crate) fn serve_on_listener(
     l: &TcpListener,
@@ -93,19 +110,9 @@ pub(crate) fn serve_on_listener(
     t: Duration,
 ) -> Result<usize, CliError> {
     let mut n = 0usize;
-    for mut s in l.incoming().flatten() {
-        let bounded = s.set_read_timeout(Some(t)).is_ok() && s.set_write_timeout(Some(t)).is_ok();
-        if bounded {
-            if let Ok(c) = s.try_clone() {
-                let mut line = String::new();
-                let mut br = BufReader::new(c.take(MAX_REQ_BYTES));
-                if br.read_line(&mut line).is_ok() {
-                    if let Ok(out) = route_request(line.trim(), snap) {
-                        let _ = s.write_all(out.as_bytes());
-                    }
-                }
-            }
-        }
+    for conn in l.incoming() {
+        let Ok(s) = conn else { continue };
+        handle_conn(s, snap, t);
         n += 1;
         if max.is_some_and(|m| n >= m) {
             break;
@@ -140,26 +147,19 @@ fn render_report(s: &ProfileWebSnapshot) -> String {
 pub(crate) fn route_request(req: &str, s: &ProfileWebSnapshot) -> Result<String, CliError> {
     let mut parts = req.split_whitespace();
     if parts.next().unwrap_or("") != "GET" {
-        return Ok(resp(
-            "405 Method Not Allowed",
-            TXT,
-            "",
-            "Method Not Allowed\n",
-        ));
+        let st = "405 Method Not Allowed";
+        return Ok(resp(st, TXT, "", "Method Not Allowed\n"));
     }
     let j = || serde_json::to_string(s).map_err(|e| web_err("serialize", e));
+    let ok = |ct, ex, b: &str| Ok(resp("200 OK", ct, ex, b));
     match parts.next().unwrap_or("").split('?').next().unwrap_or("") {
-        "/" => Ok(resp("200 OK", HTML, COOP, &render_cockpit(s))),
-        "/api/trace/stream" => Ok(resp(
-            "200 OK",
-            "text/event-stream",
-            NC,
-            &format!("event: trace\ndata: {}\n\n", j()?),
-        )),
-        "/api/trace/snapshot" | "/api/export.json" => {
-            Ok(resp("200 OK", "application/json", NC, &j()?))
+        "/" => ok(HTML, COOP, &render_cockpit(s)),
+        "/api/trace/stream" => {
+            let sse = format!("event: trace\ndata: {}\n\n", j()?);
+            ok("text/event-stream", NC, &sse)
         }
-        "/static-report" => Ok(resp("200 OK", HTML, "", &render_report(s))),
+        "/api/trace/snapshot" | "/api/export.json" => ok("application/json", NC, &j()?),
+        "/static-report" => ok(HTML, "", &render_report(s)),
         _ => Ok(resp("404 Not Found", TXT, "", "Not Found\n")),
     }
 }

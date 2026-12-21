@@ -101,6 +101,27 @@ fn snapshot_rejects_missing_file_pins_backend_run_web_limited_and_sorts_hotspots
         banner,
         format!("apr profile --web listening on http://127.0.0.1:{bound_port} (tier=cpu compare=true)\n")
     );
+
+    // Banner write failure and dropped ready-channel receiver must propagate ValidationFailed.
+    struct FailWriter;
+    impl Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "boom"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let err_banner = run_web_with_sink(tmp.path(), false, 0, false, &mut FailWriter, None)
+        .expect_err("failing sink must error");
+    assert!(matches!(err_banner, CliError::ValidationFailed(m) if m.starts_with("banner:")));
+
+    let (tx_drop, rx_drop) = std::sync::mpsc::channel();
+    drop(rx_drop);
+    let mut sink = Vec::new();
+    let err_ready = run_web_with_sink(tmp.path(), false, 0, false, &mut sink, Some((1, tx_drop)))
+        .expect_err("dropped receiver must error");
+    assert!(matches!(err_ready, CliError::ValidationFailed(m) if m.starts_with("ready:")));
 }
 
 #[test]
@@ -284,6 +305,29 @@ fn server_enforces_idle_timeout_4096_cap_and_serves_http_sse_on_loopback() {
         "fail-closed zero timeout must not serve: {rz}"
     );
     assert_eq!(h_zero.join().expect("join zero").expect("zero ok"), 1);
+
+    // Real write-timeout killer: 8 MiB response exceeds OS loopback send+recv buffer while client
+    // never reads. With set_write_timeout(Some(80ms)), write_all times out and server finishes
+    // within 2s; deleting set_write_timeout or using None blocks write_all past recv_timeout.
+    let mut big_snap = snap.clone();
+    big_snap.model = "M".repeat(8 * 1024 * 1024);
+    let l_big = bind_loopback(0).expect("bind big");
+    let addr_big = l_big.local_addr().expect("addr big");
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let h_big = thread::spawn(move || {
+        let r = serve_on_listener(&l_big, &big_snap, Some(1), Duration::from_millis(80));
+        let _ = done_tx.send(r);
+    });
+    let mut non_reader = connect_bounded(addr_big);
+    non_reader
+        .write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .expect("write big req");
+    let res = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("write_timeout must unblock server within 2s");
+    assert_eq!(res.expect("serve big ok"), 1);
+    drop(non_reader);
+    h_big.join().expect("join big");
 }
 
 #[test]
