@@ -60,20 +60,22 @@ fn d3_negative_zero_canonicalizes_to_positive_zero() {
 
 #[test]
 fn d3_non_finite_floats_fail_closed() {
-    for (bad_val, field_name) in [
-        (f32::NAN, "x"),
-        (f32::INFINITY, "width"),
-        (f32::NEG_INFINITY, "height"),
+    for (bad_val, field_name, expected_path) in [
+        (f32::NAN, "x", "root"),
+        (f32::NAN, "y", "root"),
+        (f32::INFINITY, "width", "root/0"),
+        (f32::NEG_INFINITY, "height", "root/1"),
     ] {
         let mut tree = canonical_tree();
         match field_name {
             "x" => tree.x = bad_val,
+            "y" => tree.y = bad_val,
             "width" => tree.children[0].width = bad_val,
             _ => tree.children[1].height = bad_val,
         }
         let err = hash_state_node(&tree).expect_err("non-finite float must fail closed");
         assert!(
-            matches!(err, StateHashError::NonFiniteFloat { field, .. } if field == field_name),
+            matches!(err, StateHashError::NonFiniteFloat { field, ref path } if field == field_name && path == expected_path),
             "unexpected error: {err:?}"
         );
     }
@@ -97,6 +99,18 @@ fn d3_single_field_mutation_changes_digest() {
     let mut mut_x = base_tree.clone();
     mut_x.x = 1.0;
     assert_ne!(hash_state_node(&mut_x).expect("x"), base);
+
+    let mut mut_y = base_tree.clone();
+    mut_y.y = 1.0;
+    assert_ne!(hash_state_node(&mut_y).expect("y"), base);
+
+    let mut mut_w = base_tree.clone();
+    mut_w.width = 801.0;
+    assert_ne!(hash_state_node(&mut_w).expect("width"), base);
+
+    let mut mut_h = base_tree.clone();
+    mut_h.height = 601.0;
+    assert_ne!(hash_state_node(&mut_h).expect("height"), base);
 
     let mut mut_vis = base_tree.clone();
     mut_vis.visible = false;
