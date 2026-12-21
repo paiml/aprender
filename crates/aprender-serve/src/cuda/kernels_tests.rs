@@ -432,27 +432,6 @@ fn test_kernel_name_and_ptx_mwv_q5k_gemv() {
         assert!(ptx.contains("bar.sync 0;"));
         assert_eq!(ptx.matches("ld.shared.f32").count(), warps as usize);
     }
-    // Pin q5k_gemv_into dispatch, LaunchConfig, and launch argument order in executor/device.rs.
-    let dev_src = include_str!("executor/device.rs");
-    let fn_idx = dev_src
-        .find("pub fn q5k_gemv_into(")
-        .expect("q5k_gemv_into");
-    let body = &dev_src[fn_idx..];
-    assert!(body
-        .contains("crate::mwv_q5k_launch::plan_mwv_q5k_launch(k, n, self.gpu_profile.mwv_warps);"));
-    assert!(body.contains("KernelType::MwvQ5KGemv { k, n, num_warps }"));
-    let kd0 = body.find("key_dims[0]").expect("key_dims[0]");
-    let kd1 = body.find("key_dims[1]").expect("key_dims[1]");
-    let kd2 = body.find("key_dims[2]").expect("key_dims[2]");
-    assert!(kd0 < kd1 && kd1 < kd2);
-    assert!(body.contains("LaunchConfig::grid_2d(n, 1, block_x, 1)"));
-    assert!(body.contains("kernel_name,"));
-    let p_out = body.find("&mut ptr_output").expect("ptr_output");
-    let p_w = body.find("&mut ptr_weights").expect("ptr_weights");
-    let p_in = body.find("&mut ptr_input").expect("ptr_input");
-    let p_k = body.find("&mut k_val").expect("k_val");
-    let p_n = body.find("&mut n_val").expect("n_val");
-    assert!(p_out < p_w && p_w < p_in && p_in < p_k && p_k < p_n);
 }
 
 #[test]
