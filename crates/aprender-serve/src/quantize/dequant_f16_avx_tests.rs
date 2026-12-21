@@ -1,13 +1,21 @@
-use super::{dequantize_f16, f16_to_f32, F16_QUERIED_FEATURES, F16_SCALAR_CALLS, F16_SIMD_CALLS};
+use super::{
+    dequantize_f16, dequantize_f16_dispatch, f16_to_f32, F16_QUERIED_FEATURES, F16_SCALAR_CALLS,
+    F16_SIMD_CALLS, F16_SIMD_VECS,
+};
 
 fn reset_calls() {
     F16_SIMD_CALLS.with(|c| c.set(0));
+    F16_SIMD_VECS.with(|c| c.set(0));
     F16_SCALAR_CALLS.with(|c| c.set(0));
     F16_QUERIED_FEATURES.with(|f| f.set([None, None]));
 }
 
 fn simd_calls() -> usize {
     F16_SIMD_CALLS.with(core::cell::Cell::get)
+}
+
+fn simd_vecs() -> usize {
+    F16_SIMD_VECS.with(core::cell::Cell::get)
 }
 
 fn scalar_calls() -> usize {
@@ -28,7 +36,7 @@ fn expect_f16c_avx() -> bool {
 #[test]
 fn dequantize_f16_f16c_exhaustive_all_65536_bit_patterns() {
     // Exhaustively verifies every possible IEEE-754 half-precision bit pattern 0x0000..=0xFFFF:
-    // +0.0, -0.0, all 2046 subnormals, all 61440 normals, +-Inf, and all 2046 NaNs.
+    // +0.0, -0.0, all 2046 subnormals, all 61440 normals, +-Inf (bit-exact), and all 2046 NaNs (is_nan).
     let mut data = Vec::with_capacity(65_536 * 2);
     for h in 0..=u16::MAX {
         data.extend_from_slice(&h.to_le_bytes());
@@ -36,12 +44,15 @@ fn dequantize_f16_f16c_exhaustive_all_65536_bit_patterns() {
     reset_calls();
     let got = dequantize_f16(&data).unwrap();
     assert_eq!(got.len(), 65_536);
+    assert_eq!(queried_features()[0], Some("f16c"));
     if expect_f16c_avx() {
         assert_eq!(queried_features(), [Some("f16c"), Some("avx")]);
         assert_eq!(simd_calls(), 1);
+        assert_eq!(simd_vecs(), 65_536 / 8);
         assert_eq!(scalar_calls(), 0, "F16C path must not also run scalar");
     } else {
         assert_eq!(simd_calls(), 0);
+        assert_eq!(simd_vecs(), 0);
         assert_eq!(scalar_calls(), 1);
     }
     for (h, &g) in got.iter().enumerate() {
@@ -76,9 +87,11 @@ fn dequantize_f16_f16c_tail_lengths_and_odd_length_error() {
         assert_eq!(got.len(), len);
         if expect_f16c_avx() {
             assert_eq!(simd_calls(), 1);
+            assert_eq!(simd_vecs(), len / 8, "len={len}");
             assert_eq!(scalar_calls(), 0);
         } else {
             assert_eq!(simd_calls(), 0);
+            assert_eq!(simd_vecs(), 0);
             assert_eq!(scalar_calls(), 1);
         }
         for (i, &g) in got.iter().enumerate() {
@@ -95,6 +108,43 @@ fn dequantize_f16_f16c_tail_lengths_and_odd_length_error() {
 }
 
 #[test]
+fn dequantize_f16_f16c_sentinel_tail_guards_oob_write() {
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let vals: [u16; 17] = [
+        0x3C00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800, 0xBC00, 0xC000, 0xC200,
+        0xC400, 0xC500, 0xC600, 0xC700, 0xC800, 0x3800,
+    ];
+    for len in [0usize, 1, 7, 8, 9, 15, 16, 17] {
+        let mut data = Vec::with_capacity(len * 2);
+        for &h in &vals[..len] {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        let mut buf = vec![SENTINEL; len + 16];
+        reset_calls();
+        dequantize_f16_dispatch(&data, &mut buf[..len]);
+        if expect_f16c_avx() {
+            assert_eq!(simd_calls(), 1);
+            assert_eq!(simd_vecs(), len / 8, "sentinel len={len}");
+            assert_eq!(scalar_calls(), 0);
+        }
+        for (i, &g) in buf[..len].iter().enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                f16_to_f32(vals[i]).to_bits(),
+                "len={len} i={i}"
+            );
+        }
+        for (j, &s) in buf[len..].iter().enumerate() {
+            assert_eq!(
+                s.to_bits(),
+                SENTINEL.to_bits(),
+                "OOB write past out[..{len}] at offset +{j}"
+            );
+        }
+    }
+}
+
+#[test]
 fn dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm() {
     if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
         let vals: [u16; 9] = [
@@ -107,6 +157,7 @@ fn dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm() {
         reset_calls();
         let got = dequantize_f16(&data).unwrap();
         assert_eq!(simd_calls(), 0, "APR_FORCE_ISA=scalar must bypass F16C");
+        assert_eq!(simd_vecs(), 0, "APR_FORCE_ISA=scalar must run 0 SIMD vecs");
         assert_eq!(
             scalar_calls(),
             1,

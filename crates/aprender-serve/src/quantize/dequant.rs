@@ -310,7 +310,12 @@ pub fn dequantize_f16(data: &[u8]) -> Result<Vec<f32>> {
 
     let num_values = data.len() / 2;
     let mut result = vec![0.0f32; num_values];
+    dequantize_f16_dispatch(data, &mut result);
+    Ok(result)
+}
 
+#[inline]
+fn dequantize_f16_dispatch(data: &[u8], out: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
     {
         macro_rules! check_f16c_isa {
@@ -329,13 +334,12 @@ pub fn dequantize_f16(data: &[u8]) -> Result<Vec<f32>> {
             }};
         }
         if check_f16c_isa!("f16c") && check_f16c_isa!("avx") {
-            // SAFETY: F16C+AVX verified by runtime feature detection; data.len() == 2 * result.len().
-            unsafe { dequantize_f16_f16c(data, &mut result) };
-            return Ok(result);
+            // SAFETY: F16C+AVX verified by runtime feature detection; data.len() == 2 * out.len().
+            unsafe { dequantize_f16_f16c(data, out) };
+            return;
         }
     }
-    dequantize_f16_scalar(data, &mut result);
-    Ok(result)
+    dequantize_f16_scalar(data, out);
 }
 
 #[inline]
@@ -362,6 +366,8 @@ unsafe fn dequantize_f16_f16c(data: &[u8], out: &mut [f32]) {
     let src = data.as_ptr();
     let dst = out.as_mut_ptr();
     while i + 8 <= n {
+        #[cfg(test)]
+        F16_SIMD_VECS.with(|c| c.set(c.get() + 1));
         let h8 = _mm_loadu_si128(src.add(i * 2).cast());
         _mm256_storeu_ps(dst.add(i), _mm256_cvtph_ps(h8));
         i += 8;
@@ -376,6 +382,7 @@ unsafe fn dequantize_f16_f16c(data: &[u8], out: &mut [f32]) {
 #[cfg(all(test, target_arch = "x86_64"))]
 thread_local! {
     pub(crate) static F16_SIMD_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_SIMD_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static F16_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static F16_QUERIED_FEATURES: core::cell::Cell<[Option<&'static str>; 2]> = const { core::cell::Cell::new([None, None]) };
 }
