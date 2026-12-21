@@ -271,9 +271,10 @@ async fn serve_with_shutdown_binds_loopback_and_exits_cleanly() {
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tx.send(()).expect("send immediate shutdown");
-    let (bound, banner) = tokio::time::timeout(
+    let mut out = Vec::new();
+    let bound = tokio::time::timeout(
         Duration::from_secs(2),
-        serve_with_shutdown(snap.clone(), 0, async {
+        serve_with_shutdown(snap.clone(), 0, &mut out, async {
             let _ = rx.await;
         }),
     )
@@ -283,27 +284,31 @@ async fn serve_with_shutdown_binds_loopback_and_exits_cleanly() {
     assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
     assert_ne!(bound.port(), 0);
     assert_eq!(
-        banner,
+        String::from_utf8(out).expect("utf8 banner"),
         format!(
-            "apr profile --web listening on http://127.0.0.1:{} (tier=webgpu compare=true)",
+            "apr profile --web listening on http://127.0.0.1:{} (tier=webgpu compare=true)\n",
             bound.port()
         )
     );
 
-    // Occupied loopback port must fail with bind error within 2s (kills port -> 0 hang).
+    // Occupied loopback port must fail with exact OS bind error within 2s (kills port -> 0 hang).
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
     let occupied_port = occupied.local_addr().expect("addr").port();
+    let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
+        .expect_err("occupied")
+        .to_string();
+    let mut out2 = Vec::new();
     let err = tokio::time::timeout(
         Duration::from_secs(2),
-        serve_with_shutdown(snap, occupied_port, std::future::pending()),
+        serve_with_shutdown(snap, occupied_port, &mut out2, std::future::pending()),
     )
     .await
     .expect("occupied port bind must fail within 2s")
     .expect_err("occupied port must fail");
-    let expected_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true):");
+    let expected = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
     assert!(
-        matches!(&err, CliError::ValidationFailed(m) if m.starts_with(&expected_prefix)),
-        "expected prefix '{expected_prefix}', got {err:?}"
+        matches!(&err, CliError::ValidationFailed(m) if m == &expected),
+        "expected '{expected}', got {err:?}"
     );
     drop(occupied);
 }
@@ -342,7 +347,8 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             }
 
             // Asymmetric case 1: --no-gpu WITHOUT --compare-llamacpp -> tier=cpu compare=false
-            // Kills S1 (run_web ng/cmp swap), S2 (validate.rs swap), S3 (LOCALHOST->UNSPECIFIED).
+            // Under inference: matches exact OS AddrInUse error (kills enable_all() deletion, S1/S2/S3).
+            // Without inference: asserts clean feature-required ValidationFailed.
             let cpu_cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
@@ -353,11 +359,22 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 &occupied_port.to_string(),
             ])
             .expect("parse --web --no-gpu");
-            let err_cpu = crate::execute_command(&cpu_cli).expect_err("occupied port must fail");
-            let cpu_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false):");
+            let err_cpu = crate::execute_command(&cpu_cli).expect_err("must fail");
+            #[cfg(feature = "inference")]
+            {
+                let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
+                    .expect_err("occupied")
+                    .to_string();
+                let expected = format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false): {os_err}");
+                assert!(
+                    matches!(&err_cpu, CliError::ValidationFailed(m) if m == &expected),
+                    "expected '{expected}', got {err_cpu:?}"
+                );
+            }
+            #[cfg(not(feature = "inference"))]
             assert!(
-                matches!(&err_cpu, CliError::ValidationFailed(m) if m.starts_with(&cpu_prefix)),
-                "expected '{cpu_prefix}', got {err_cpu:?}"
+                matches!(&err_cpu, CliError::ValidationFailed(m) if m == "feature: apr profile --web requires `inference`"),
+                "got {err_cpu:?}"
             );
 
             // Asymmetric case 2: --compare-llamacpp WITHOUT --no-gpu -> tier=webgpu compare=true
@@ -372,11 +389,22 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 &occupied_port.to_string(),
             ])
             .expect("parse --web --compare-llamacpp");
-            let err_cmp = crate::execute_command(&cmp_cli).expect_err("occupied port must fail");
-            let cmp_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true):");
+            let err_cmp = crate::execute_command(&cmp_cli).expect_err("must fail");
+            #[cfg(feature = "inference")]
+            {
+                let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
+                    .expect_err("occupied")
+                    .to_string();
+                let expected = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
+                assert!(
+                    matches!(&err_cmp, CliError::ValidationFailed(m) if m == &expected),
+                    "expected '{expected}', got {err_cmp:?}"
+                );
+            }
+            #[cfg(not(feature = "inference"))]
             assert!(
-                matches!(&err_cmp, CliError::ValidationFailed(m) if m.starts_with(&cmp_prefix)),
-                "expected '{cmp_prefix}', got {err_cmp:?}"
+                matches!(&err_cmp, CliError::ValidationFailed(m) if m == "feature: apr profile --web requires `inference`"),
+                "got {err_cmp:?}"
             );
 
             let _ = done_tx.send(());

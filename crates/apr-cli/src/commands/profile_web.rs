@@ -77,39 +77,31 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
     use axum::{extract::State, routing::get, Router};
     use std::sync::Arc;
     type S = State<Arc<ProfileWebSnapshot>>;
+    type H = (&'static str, &'static str);
+    const CT: &str = "content-type";
+    const CC: &str = "cache-control";
     const HTML: &str = "text/html; charset=utf-8";
-    async fn root(State(s): S) -> ([(&'static str, &'static str); 3], String) {
-        (
-            [
-                ("content-type", HTML),
-                ("cross-origin-opener-policy", "same-origin"),
-                ("cross-origin-embedder-policy", "require-corp"),
-            ],
-            render_cockpit(&s),
-        )
+    async fn root(State(s): S) -> ([H; 3], String) {
+        let h = [
+            (CT, HTML),
+            ("cross-origin-opener-policy", "same-origin"),
+            ("cross-origin-embedder-policy", "require-corp"),
+        ];
+        (h, render_cockpit(&s))
     }
-    async fn stream(State(s): S) -> ([(&'static str, &'static str); 2], String) {
+    async fn stream(State(s): S) -> ([H; 2], String) {
         let j = serde_json::to_string(s.as_ref()).expect("snapshot json");
         (
-            [
-                ("content-type", "text/event-stream"),
-                ("cache-control", "no-cache"),
-            ],
+            [(CT, "text/event-stream"), (CC, "no-cache")],
             format!("event: trace\ndata: {j}\n\n"),
         )
     }
-    async fn json(State(s): S) -> ([(&'static str, &'static str); 2], String) {
+    async fn json(State(s): S) -> ([H; 2], String) {
         let j = serde_json::to_string(s.as_ref()).expect("snapshot json");
-        (
-            [
-                ("content-type", "application/json"),
-                ("cache-control", "no-cache"),
-            ],
-            j,
-        )
+        ([(CT, "application/json"), (CC, "no-cache")], j)
     }
-    async fn report(State(s): S) -> ([(&'static str, &'static str); 1], String) {
-        ([("content-type", HTML)], render_report(&s))
+    async fn report(State(s): S) -> ([H; 1], String) {
+        ([(CT, HTML)], render_report(&s))
     }
     Router::new()
         .route("/", get(root))
@@ -124,8 +116,9 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
 pub(crate) async fn serve_with_shutdown(
     snap: ProfileWebSnapshot,
     port: u16,
+    out: &mut dyn std::io::Write,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<(std::net::SocketAddr, String), CliError> {
+) -> Result<std::net::SocketAddr, CliError> {
     let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
     let (t, c) = (&snap.backend, snap.compare_llamacpp);
     let ctx = format!("bind {addr} (tier={t} compare={c})");
@@ -133,13 +126,14 @@ pub(crate) async fn serve_with_shutdown(
         .await
         .map_err(|e| web_err(&ctx, e))?;
     let bound = l.local_addr().map_err(|e| web_err("addr", e))?;
-    let banner = format!("apr profile --web listening on http://{bound} (tier={t} compare={c})");
-    eprintln!("{banner}");
+    let m = format!("apr profile --web listening on http://{bound} (tier={t} compare={c})\n");
+    out.write_all(m.as_bytes())
+        .map_err(|e| web_err("banner", e))?;
     axum::serve(l, build_router(snap))
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| web_err("serve", e))?;
-    Ok((bound, banner))
+    Ok(bound)
 }
 #[cfg(feature = "inference")]
 async fn wait_ctrl_c() {
@@ -155,8 +149,13 @@ pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), Cl
         .enable_all()
         .build()
         .map_err(|e| web_err("runtime", e))?;
-    rt.block_on(serve_with_shutdown(snap, port, wait_ctrl_c()))
-        .map(|_| ())
+    rt.block_on(serve_with_shutdown(
+        snap,
+        port,
+        &mut std::io::stderr(),
+        wait_ctrl_c(),
+    ))
+    .map(|_| ())
 }
 
 #[cfg(not(feature = "inference"))]
