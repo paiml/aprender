@@ -415,3 +415,66 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
         .expect("dispatch test must finish within 5s (kills port->0 hang)");
     drop(occupied);
 }
+
+#[test]
+fn missing_inference_err_returns_exact_feature_error() {
+    let err = missing_inference_err().expect_err("must fail without inference feature");
+    assert!(
+        matches!(&err, CliError::ValidationFailed(m) if m == "feature: apr profile --web requires `inference`"),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[cfg(feature = "inference")]
+#[tokio::test]
+async fn banner_write_failure_and_ctrl_c_error_fail_closed() {
+    use std::io;
+    use std::time::Duration;
+
+    struct FailWriter;
+    impl io::Write for FailWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("diskfull"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::NamedTempFile::new().expect("temp file");
+    let snap = sample_snapshot(tmp.path(), false, false);
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        serve_with_shutdown(snap, 0, &mut FailWriter, async {}),
+    )
+    .await
+    .expect("banner error must not hang")
+    .expect_err("banner write failure must fail");
+    assert!(
+        matches!(&err, CliError::ValidationFailed(m) if m == "profile-web: diskfull"),
+        "expected 'profile-web: diskfull', got {err:?}"
+    );
+
+    // wait_signal_or_pend: Ok(()) completes immediately with empty log.
+    let mut ok_log = Vec::new();
+    tokio::time::timeout(
+        Duration::from_millis(50),
+        wait_signal_or_pend(async { Ok(()) }, &mut ok_log),
+    )
+    .await
+    .expect("Ok signal must complete");
+    assert!(ok_log.is_empty(), "Ok signal must not log error");
+
+    // wait_signal_or_pend: Err logs exact message and pends (kills pending()->() and early return).
+    let mut err_log = Vec::new();
+    let timed_out = tokio::time::timeout(
+        Duration::from_millis(50),
+        wait_signal_or_pend(async { Err(io::Error::other("sigfail")) }, &mut err_log),
+    )
+    .await;
+    assert!(timed_out.is_err(), "Err signal must pend forever");
+    assert_eq!(
+        String::from_utf8(err_log).expect("utf8 err log"),
+        "apr profile --web ctrl_c error: sigfail; keeping server alive\n"
+    );
+}
