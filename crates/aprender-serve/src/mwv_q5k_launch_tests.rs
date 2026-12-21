@@ -44,6 +44,31 @@ fn plan_mwv_q5k_launch_clamps_warps_and_separates_cache_keys_and_block_dims() {
     // multi_warp_tests.rs executes the 392-line PTX golden + warp sweeps under `--features cuda`.
     let mw_src = include_str!("../../aprender-gpu/src/kernels/quantize/q5k/multi_warp.rs");
     assert_eq!(mw_src.trim_end(), EXPECTED_MULTI_WARP_RS.trim_end());
+
+    // Default-CI verbatim pins on cuda-gated dispatch arms and re-exports.
+    assert!(include_str!("cuda/kernel.rs")
+        .contains("KernelType::MwvQ5KGemv { .. } => \"mwv_q5k_gemv\","));
+    assert!(include_str!("cuda/kernel_type.rs").contains(concat!(
+        "    MwvQ5KGemv {\n",
+        "        k: u32,\n",
+        "        n: u32,\n",
+        "        num_warps: u32,\n",
+        "    },",
+    )));
+    assert!(include_str!("cuda/kernels_generate_gemm_cuda.rs").contains(concat!(
+        "            KernelType::MwvQ5KGemv { k, n, num_warps } => {\n",
+        "                MultiWarpQ5KGemvKernel::with_warps(*k, *n, *num_warps).emit_ptx_for_target(target)\n",
+        "            },",
+    )));
+    assert!(include_str!("cuda/kernels.rs").contains("MultiWarpQ5KGemvKernel,"));
+    assert!(
+        include_str!("../../aprender-gpu/src/kernels/mod.rs").contains("MultiWarpQ5KGemvKernel,")
+    );
+    assert!(include_str!("../../aprender-gpu/src/kernels/quantize/mod.rs")
+        .contains("BatchedQ5KGemvKernel, MultiWarpQ5KGemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel,"));
+    let q5k_mod = include_str!("../../aprender-gpu/src/kernels/quantize/q5k/mod.rs");
+    assert!(q5k_mod.contains("mod multi_warp;"));
+    assert!(q5k_mod.contains("pub use multi_warp::MultiWarpQ5KGemvKernel;"));
 }
 
 const EXPECTED_MULTI_WARP_RS: &str = r##"//! Multi-warp Q5_K GEMV kernel with hoisted scale/qh/qs loads.
