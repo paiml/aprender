@@ -1413,6 +1413,9 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             ollama,
             no_gpu,
             compare,
+            web,
+            port,
+            compare_llamacpp,
         } => crate::error::resolve_model_path(file).and_then(|r| {
             dispatch_profile(
                 &r,
@@ -1437,6 +1440,9 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 *ollama,
                 *no_gpu,
                 compare.as_deref(),
+                *web,
+                *port,
+                *compare_llamacpp,
                 cli.json,
             )
         }),

@@ -173,6 +173,7 @@ pub(crate) mod pretrain;
 pub(crate) mod probar;
 // GH-876 Milestone 2: `apr test llm`, a surface over the in-tree llm module.
 pub(crate) mod profile;
+pub(crate) mod profile_web;
 pub(crate) mod progress;
 pub(crate) mod project;
 pub(crate) mod prometheus_classifier;
