@@ -237,6 +237,41 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
 }
 
 #[test]
+fn sse2_tanh_and_gelu_non_saturated_simd_lanes_and_len6_len9() {
+    // Non-saturated SIMD inputs in lanes 0..4 and 4..8 kill two_x->x, gelu num/den swap,
+    // inner vs two_inner, and gelu 0.044_715/0.797_884_56 constants in the SIMD body.
+    let vals = [0.5f32, 1.0, -1.0, 2.0, -0.5, 0.25, -2.0, 1.5, -0.991];
+    for &len in &[4usize, 6, 9] {
+        let mut out_t = vec![SENTINEL; len];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::tanh(&vals[..len], &mut out_t);
+        }
+        assert_eq!(tanh_fast_vecs(), len / 4, "tanh nonsat len={len}");
+        for j in 0..len {
+            let exp = vals[j].tanh();
+            assert!((out_t[j] - exp).abs() <= 1e-5, "tanh nonsat len={len} j={j}");
+        }
+
+        let mut out_g = vec![SENTINEL; len];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::gelu(&vals[..len], &mut out_g);
+        }
+        assert_eq!(gelu_fast_vecs(), len / 4, "gelu nonsat len={len}");
+        for j in 0..len {
+            let exp = ref_gelu(vals[j]);
+            assert!(
+                (out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0),
+                "gelu nonsat len={len} j={j}"
+            );
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "result slice shorter than input")]
 fn sse2_exp_panics_when_result_too_short() {
     let a = [0.5f32; 4];
