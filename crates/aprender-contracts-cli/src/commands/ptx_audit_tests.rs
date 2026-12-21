@@ -9,6 +9,9 @@ equations:
   target_directive_present:
     formula: ptx contains .target
     lean_theorem: Theorems.TargetDirectivePresent
+  short_lean_eq:
+    formula: single-char lean theorem pin
+    lean_theorem: T
   unlinked_eq:
     formula: no lean theorem
   blank_lean_eq:
@@ -70,9 +73,17 @@ fn write_fixture(
 
 #[test]
 fn valid_receipt_passes_and_cli_dispatches_zero() {
-    let r = valid_receipt(valid_kernels(6));
+    let mut ks = valid_kernels(6);
+    ks[0].equation = "short_lean_eq".to_string(); // 1-char lean_theorem "T" must pass
+    let r = valid_receipt(ks);
     let (_d, rpath, cdir) = write_fixture(&r);
-    run(&rpath, &cdir).expect("valid receipt should pass");
+    let mut buf = Vec::new();
+    run_with_writer(&rpath, &cdir, &mut buf).expect("valid receipt should pass");
+    let expected_line = format!(
+        "ptx-audit: ok kernels=6 contracts=1 sha256={}\n",
+        r.receipt_sha256
+    );
+    assert_eq!(String::from_utf8(buf).expect("utf8"), expected_line);
     let code = run_cli_code([
         "pv",
         "ptx-audit",
@@ -84,6 +95,25 @@ fn valid_receipt_passes_and_cli_dispatches_zero() {
 }
 
 #[test]
+fn canonical_sha256_matches_independent_known_answer_vector() {
+    let entry = KernelAuditEntry {
+        name: "k0".to_string(),
+        contract_id: "c".to_string(),
+        equation: "e".to_string(),
+        target_present: true,
+        barrier_safe: true,
+        tile_valid: true,
+        launch_bounds_valid: true,
+        ptx_sha256: boundary_hex64(),
+    };
+    let got = canonical_kernels_sha256(&[entry]).expect("sha");
+    assert_eq!(
+        got,
+        "40508282633c2cb496df227936db574432c5dba94b0c576fa6fe0efa8dd0ff0c"
+    );
+}
+
+#[test]
 fn empty_contracts_dir_declines_with_exit_2() {
     let r = valid_receipt(valid_kernels(6));
     let (d, rpath, _) = write_fixture(&r);
@@ -92,6 +122,14 @@ fn empty_contracts_dir_declines_with_exit_2() {
     let err = run(&rpath, &empty).expect_err("empty corpus must decline");
     assert!(err.downcast_ref::<ZeroContracts>().is_some());
     assert_eq!(exit_code_for(err.as_ref()), ZERO_CONTRACTS_EXIT);
+    let code = run_cli_code([
+        "pv",
+        "ptx-audit",
+        rpath.to_str().expect("utf8"),
+        "--contracts",
+        empty.to_str().expect("utf8"),
+    ]);
+    assert_eq!(code, ZERO_CONTRACTS_EXIT);
 }
 
 #[test]
@@ -115,9 +153,10 @@ fn rejects_bad_schema_version_and_unknown_fields() {
     std::fs::write(&rpath, serde_json::to_string(&val).expect("s")).expect("w");
     assert!(run(&rpath, &cdir).is_err());
 
-    // Missing receipt file fails with exit 1.
+    // Missing receipt file fails with exit 1 and "read receipt" message.
     let missing = rpath.with_file_name("does-not-exist.json");
     let err = run(&missing, &cdir).expect_err("missing receipt");
+    assert!(err.to_string().contains("read receipt"));
     assert_eq!(exit_code_for(err.as_ref()), 1);
     assert_eq!(
         run_cli_code([
@@ -129,6 +168,12 @@ fn rejects_bad_schema_version_and_unknown_fields() {
         ]),
         1
     );
+
+    // Malformed JSON fails with exit 1 and "invalid ptx-ir-audit-v1 JSON" message.
+    std::fs::write(&rpath, "{not json").expect("w");
+    let err = run(&rpath, &cdir).expect_err("malformed json");
+    assert!(err.to_string().contains("invalid ptx-ir-audit-v1 JSON"));
+    assert_eq!(exit_code_for(err.as_ref()), 1);
 }
 
 #[test]
@@ -207,6 +252,15 @@ fn rejects_unsorted_duplicate_and_tampered_sha() {
     let (_d, rpath, cdir) = write_fixture(&r);
     assert!(run(&rpath, &cdir)
         .expect_err("sha")
+        .to_string()
+        .contains("receipt_sha256"));
+
+    // Tampered kernel payload keeping original receipt_sha256 must fail receipt_sha256
+    let mut r = valid_receipt(valid_kernels(6));
+    r.kernels[0].ptx_sha256 = hex64('1');
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("payload tamper")
         .to_string()
         .contains("receipt_sha256"));
 

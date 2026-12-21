@@ -152,8 +152,12 @@ fn verify_kernel(
     })
 }
 
-/// Verify a `ptx-ir-audit-v1` receipt file against `contracts_dir`.
-pub fn run(receipt_path: &Path, contracts_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// Verify a `ptx-ir-audit-v1` receipt file against `contracts_dir`, writing status to `out`.
+pub fn run_with_writer(
+    receipt_path: &Path,
+    contracts_dir: &Path,
+    out: &mut impl std::io::Write,
+) -> Result<(), Box<dyn std::error::Error>> {
     let corpus = collect_corpus(contracts_dir)?;
     let raw = std::fs::read_to_string(receipt_path)
         .map_err(|e| format!("read receipt {}: {e}", receipt_path.display()))?;
@@ -165,13 +169,19 @@ pub fn run(receipt_path: &Path, contracts_dir: &Path) -> Result<(), Box<dyn std:
     for k in &r.kernels {
         verify_kernel(k, &contracts)?;
     }
-    println!(
+    writeln!(
+        out,
         "ptx-audit: ok kernels={} contracts={} sha256={}",
         r.audited_count,
         contracts.len(),
         r.receipt_sha256
-    );
+    )?;
     Ok(())
+}
+
+/// Verify a `ptx-ir-audit-v1` receipt file against `contracts_dir`.
+pub fn run(receipt_path: &Path, contracts_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_writer(receipt_path, contracts_dir, &mut std::io::stdout())
 }
 
 #[cfg(test)]
