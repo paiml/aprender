@@ -308,3 +308,25 @@ fn score_format_svg_emits_pure_svg_even_with_badge_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_command_runs_subscription_refresh_schedule() {
+    let cwd = scratch("check-refresh");
+    let manifest = cwd.join("app.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("manifest");
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args(["check", manifest.to_str().expect("utf8")])
+        .output()
+        .expect("run check");
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Refresh ticks/s: 1"),
+        "expected refresh ticks in stdout: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&cwd);
+}

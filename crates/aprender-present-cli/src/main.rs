@@ -741,6 +741,37 @@ layout:
     println!("  aprender-present serve");
 }
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct RefreshCheck {
+    interval_ms: u64,
+    ticks: u64,
+}
+
+impl presentar_core::State for RefreshCheck {
+    type Message = u64;
+    fn update(&mut self, _: u64) -> presentar_core::Command<u64> {
+        self.ticks += 1;
+        presentar_core::Command::None
+    }
+    fn subscriptions(&self) -> presentar_core::Subscription<u64> {
+        presentar_core::Subscription::EveryMs {
+            interval_ms: self.interval_ms,
+            on_tick: |t| t,
+        }
+    }
+}
+
+fn verify_refresh_schedule(sources: usize) -> u64 {
+    let exec = presentar_core::default_executor();
+    let mut store = presentar_core::Store::new(RefreshCheck {
+        interval_ms: if sources > 0 { 250 } else { 1_000 },
+        ticks: 0,
+    });
+    let _ = exec.step_store(&mut store, 0.0);
+    let _ = exec.step_store(&mut store, 1_000.0);
+    store.state().ticks
+}
+
 fn check_manifest(path: &PathBuf) {
     println!("Checking manifest: {}", path.display());
 
@@ -754,11 +785,13 @@ fn check_manifest(path: &PathBuf) {
 
     match presentar_yaml::Manifest::from_yaml(&content) {
         Ok(manifest) => {
+            let ticks = verify_refresh_schedule(manifest.data.len());
             println!("Manifest valid!");
             println!("  Name: {}", manifest.name);
             println!("  Version: {}", manifest.version);
             println!("  Data sources: {}", manifest.data.len());
             println!("  Sections: {}", manifest.layout.sections.len());
+            println!("  Refresh ticks/s: {ticks}");
         }
         Err(e) => {
             eprintln!("Manifest invalid: {}", e);

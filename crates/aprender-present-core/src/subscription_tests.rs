@@ -187,3 +187,46 @@ fn store_and_command_executor_drive_typed_subscriptions_end_to_end() {
     assert!(executor.step_store(&mut counter, 500.0).is_empty());
     assert_eq!(counter.state().count, 0);
 }
+
+#[test]
+fn clamp_exact_boundary_plus_one_overflow_and_nested_batch() {
+    // Exact boundary dt == 1000.0 and clamp+1 dt == 1001.0 (kills changing MAX or dropping min).
+    let mut clock = SubscriptionClock::new();
+    let mut cx = EventCx::new();
+    let nested = Subscription::Batch(vec![Subscription::Batch(vec![
+        Subscription::EveryMs {
+            interval_ms: 500,
+            on_tick: Msg::TickA,
+        },
+        Subscription::SimTick {
+            on_frame: Msg::Frame,
+        },
+    ])]);
+    clock.step(&nested, 0.0, &mut cx);
+    clock.step(&nested, 1_000.0, &mut cx);
+    assert_eq!(
+        cx.take(),
+        vec![Msg::TickA(500), Msg::TickA(1_000), Msg::Frame(1_000.0)]
+    );
+    // dt == 1001.0 clamps to 1000.0 (not 1001.0).
+    clock.step(&nested, 2_001.0, &mut cx);
+    assert_eq!(
+        cx.take(),
+        vec![Msg::TickA(1_500), Msg::TickA(2_000), Msg::Frame(1_000.0)]
+    );
+
+    // Huge interval_ms = u64::MAX and extreme finite timestamps (-1e308 -> 1e308) stay safe.
+    let mut extreme = SubscriptionClock::new();
+    let huge = Subscription::Batch(vec![
+        Subscription::EveryMs {
+            interval_ms: u64::MAX,
+            on_tick: Msg::TickA,
+        },
+        Subscription::SimTick {
+            on_frame: Msg::Frame,
+        },
+    ]);
+    extreme.step(&huge, -1e308, &mut cx);
+    extreme.step(&huge, 1e308, &mut cx);
+    assert_eq!(cx.take(), vec![Msg::Frame(MAX_SUBSCRIPTION_STEP_MS)]);
+}
