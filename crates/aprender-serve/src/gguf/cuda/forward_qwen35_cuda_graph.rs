@@ -109,19 +109,15 @@ impl Qwen35CudaModel<'_> {
             Some(g) => g,
             None => self.new_decode_graph()?,
         };
-        let result = self
-            .graph_step_to_logits(&mut graph, &row, &pos, state, position)
-            .and_then(|()| finish(self));
-        let result = match result {
-            Ok(v) => Ok(v),
-            Err(primary) => match self.executor.sync_stream() {
-                Ok(()) => Err(primary),
-                Err(sync_err) => Err(crate::error::RealizarError::UnsupportedOperation {
-                    operation: "qwen35_cuda_graph_sync".to_string(),
-                    reason: format!("{primary}; error-path sync_stream failed: {sync_err}"),
-                }),
+        let result = crate::gguf::qwen35_session::qwen35_finalize_graphed_step(
+            self.graph_step_to_logits(&mut graph, &row, &pos, state, position)
+                .and_then(|()| finish(self)),
+            || {
+                self.executor
+                    .sync_stream()
+                    .map_err(|e| gpu_err("qwen35_cuda_graph_sync", &e))
             },
-        };
+        );
         self.decode_graph = Some(graph);
         self.embed_row = row;
         let out = result?;

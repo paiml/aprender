@@ -1792,7 +1792,10 @@ impl<'a> Qwen35CudaModel<'a> {
     /// Whether the #4233 decode graph is currently active (enabled and not timing).
     #[must_use]
     pub const fn decode_graph_active(&self) -> bool {
-        self.use_decode_graph && !self.timing_on
+        crate::gguf::qwen35_session::qwen35_decode_graph_active(
+            self.use_decode_graph,
+            self.timing_on,
+        )
     }
 
     /// Run one token at `position` through every layer of both kinds, the
@@ -1812,7 +1815,7 @@ impl<'a> Qwen35CudaModel<'a> {
         state: &mut Qwen35CudaState,
         position: usize,
     ) -> Result<Vec<f32>> {
-        if self.use_decode_graph && !self.timing_on {
+        if self.decode_graph_active() {
             return self.forward_single_graphed(token, state, position);
         }
         self.forward_to_logits(token, state, position)?;
@@ -1876,7 +1879,7 @@ impl<'a> Qwen35CudaModel<'a> {
         state: &mut Qwen35CudaState,
         position: usize,
     ) -> Result<u32> {
-        if self.use_decode_graph && !self.timing_on {
+        if self.decode_graph_active() {
             return self.forward_single_graphed_greedy(token, state, position);
         }
         self.forward_to_logits(token, state, position)?;
