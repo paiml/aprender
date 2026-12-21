@@ -85,16 +85,33 @@ impl ThroughputRegressor {
             return Err(TunerError::InsufficientData(data.len()));
         }
 
+        let vectors: Vec<(Vec<f32>, f32)> = data
+            .iter()
+            .map(|(features, target)| {
+                if !target.is_finite() || *target <= 0.0 {
+                    return Err(TunerError::TrainingFailed(
+                        "non-finite or non-positive target throughput".to_string(),
+                    ));
+                }
+                let x = features.to_vector();
+                if !x.iter().all(|v| v.is_finite()) {
+                    return Err(TunerError::TrainingFailed("non-finite feature value".to_string()));
+                }
+                Ok((x, *target))
+            })
+            .collect::<Result<_, _>>()?;
+
         // Simple gradient descent (in production: aprender's GBDT)
         let learning_rate = 0.01;
         let epochs = 100;
+        let mut next_weights = self.weights.clone();
+        let n = vectors.len() as f32;
 
         for _ in 0..epochs {
-            let mut gradients = vec![0.0; self.weights.len()];
+            let mut gradients = vec![0.0; next_weights.len()];
 
-            for (features, target) in data {
-                let x = features.to_vector();
-                let predicted = self.predict_raw(&x);
+            for (x, target) in &vectors {
+                let predicted = Self::predict_raw_with(&next_weights, x);
                 let error = predicted - target;
 
                 // Gradient for bias
@@ -106,34 +123,45 @@ impl ThroughputRegressor {
                 }
             }
 
-            // Update weights
-            let n = data.len().max(1) as f32;
+            // Update candidate weights
             for (i, g) in gradients.iter().enumerate() {
-                self.weights[i] -= learning_rate * g / n;
+                next_weights[i] -= learning_rate * g / n;
             }
         }
 
         // Calculate MAPE on training data
         let mut total_ape = 0.0;
-        for (features, target) in data {
-            let predicted = self.predict_raw(&features.to_vector());
+        for (x, target) in &vectors {
+            let predicted = Self::predict_raw_with(&next_weights, x);
             total_ape += ((predicted - target) / target.max(1.0)).abs();
         }
-        self.mape = total_ape / data.len().max(1) as f32;
+        let next_mape = total_ape / n;
+        if !next_weights.iter().all(|w| w.is_finite()) || !next_mape.is_finite() {
+            return Err(TunerError::TrainingFailed(
+                "non-finite weights or MAPE during training".to_string(),
+            ));
+        }
+
+        self.weights = next_weights;
+        self.mape = next_mape;
         self.sample_count = data.len();
 
         Ok(())
     }
 
-    pub(crate) fn predict_raw(&self, x: &[f32]) -> f32 {
-        let mut result = self.weights[0]; // bias
+    fn predict_raw_with(weights: &[f32], x: &[f32]) -> f32 {
+        let mut result = weights[0]; // bias
         for (i, xi) in x.iter().enumerate() {
-            if i + 1 < self.weights.len() {
-                result += self.weights[i + 1] * xi;
+            if i + 1 < weights.len() {
+                result += weights[i + 1] * xi;
             }
         }
         // Convert from normalized to tok/s (scale ~1000)
         (result * 1000.0).max(1.0)
+    }
+
+    pub(crate) fn predict_raw(&self, x: &[f32]) -> f32 {
+        Self::predict_raw_with(&self.weights, x)
     }
 
     /// Predict throughput for features using the linear model.
@@ -211,3 +239,7 @@ impl ThroughputRegressor {
         bytes_per_param[idx]
     }
 }
+
+#[cfg(test)]
+#[path = "throughput_tests.rs"]
+mod tests;
