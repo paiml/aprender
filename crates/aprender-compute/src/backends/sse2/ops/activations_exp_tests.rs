@@ -127,7 +127,7 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
                 );
             }
         }
-        for &g_edge in &[7.5f32, -7.5, 10.1, -10.1, 50.0, -50.0] {
+        for &g_edge in &[7.35f32, -7.35, 7.4, -7.4, 7.5, -7.5, 10.1, -10.1, 50.0, -50.0] {
             let mut vg = [0.0f32, 1.0, -1.0, 0.5];
             vg[lane] = g_edge;
             let mut out_g = [SENTINEL; 4];
@@ -148,8 +148,9 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
         }
     }
     // All-in-range SIMD chunks AND scalar tails (len=1, 4, 5, 7) pin both fast path and tail 0.044_715.
+    // gelu(±7.3) has two_inner=±39.41 (fast), gelu(±7.35) has ±40.06 (fallback), pinning ±40 within [39.41, 40.06].
     let in_range_t = [20.0f32, -20.0, 0.5, -0.5, 1.0, -1.0, 0.25];
-    let in_range_g = [1.0f32, -1.0, 0.5, -0.5, 1.0, -1.0, 2.0];
+    let in_range_g = [7.3f32, -7.3, 6.5, -6.5, 1.0, -1.0, 2.0];
     for &len in &[1usize, 4, 5, 7] {
         let mut out_t = vec![SENTINEL; len];
         reset_fast();
@@ -174,6 +175,18 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
             let exp = ref_gelu(in_range_g[j]);
             assert!((out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0), "gelu len={len} j={j}");
         }
+    }
+    // Scalar tail of tanh with |x| = 50.0 kills reverting tail to (exp(2x)-1)/(exp(2x)+1) (NaN on 50.0).
+    for &(tail_x, tail_exp) in &[(50.0f32, 1.0f32), (-50.0f32, -1.0f32)] {
+        let v = [0.0f32, 1.0, -1.0, 0.5, tail_x];
+        let mut out = [SENTINEL; 5];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::tanh(&v, &mut out);
+        }
+        assert_eq!(tanh_fast_vecs(), 1, "tanh tail {tail_x}");
+        assert_eq!(out[4], tail_exp, "tanh tail({tail_x})");
     }
 }
 
