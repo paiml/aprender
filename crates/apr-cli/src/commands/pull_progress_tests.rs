@@ -16,6 +16,19 @@ fn formats_percent_gb_mbps_and_eta_minutes_and_seconds() {
         format_download_progress(100_000_000, 700_000_000, 10.0),
         "14% • 0.10/0.70 GB • 10.0 MB/s • ETA 1m00s"
     );
+    // Pin ETA .round() (1.5s -> 2s kills floor/trunc; 2.333s -> 2s kills ceil) and integer pct (66% kills round-half-up).
+    assert_eq!(
+        format_download_progress(2, 5, 1.0),
+        "40% • 0.00/0.00 GB • 0.0 MB/s • ETA 2s"
+    );
+    assert_eq!(
+        format_download_progress(3, 10, 1.0),
+        "30% • 0.00/0.00 GB • 0.0 MB/s • ETA 2s"
+    );
+    assert_eq!(
+        format_download_progress(2, 3, 1.0),
+        "66% • 0.00/0.00 GB • 0.0 MB/s • ETA 1s"
+    );
 }
 
 #[test]
@@ -42,12 +55,9 @@ fn handles_completion_clamping_zero_and_non_finite_elapsed() {
         format_download_progress(0, 1_000_000_000, 1.0),
         "0% • 0.00/1.00 GB • 0.0 MB/s • ETA --"
     );
-    // Overflow-safe u128 percentage on huge u64 totals.
+    // Overflow-safe u128 percentage on huge u64 totals (exact 49%, not 50%).
     let huge = format_download_progress(u64::MAX / 2, u64::MAX, 10.0);
-    assert!(
-        huge.starts_with("49% • ") || huge.starts_with("50% • "),
-        "got: {huge}"
-    );
+    assert!(huge.starts_with("49% • "), "got: {huge}");
 }
 
 struct FailingWriter;
