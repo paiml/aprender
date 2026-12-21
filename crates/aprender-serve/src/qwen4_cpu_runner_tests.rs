@@ -3433,4 +3433,16 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     assert!(r.last_step_used_lite_snapshot);
     assert_eq!(r.position(), 0);
     assert_eq!(format!("{:?}", r.snapshot_state_for_step()), snap_lite_dbg);
+
+    // Pin ? error propagation in restore_state_for_step for BOTH Full and Lite arms.
+    assert!(
+        r.restore_state_for_step(RunnerSnapshot::Full(Box::new(st_bad_hc.clone()), None))
+            .is_err(),
+        "restore_state_for_step(Full) must propagate state.restore() Err"
+    );
+    assert!(
+        r.restore_state_for_step(RunnerSnapshot::Lite(st_bad_hc.snapshot_lite(), None))
+            .is_err(),
+        "restore_state_for_step(Lite) must propagate state.restore_lite() Err"
+    );
 }
