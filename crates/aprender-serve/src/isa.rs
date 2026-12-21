@@ -127,10 +127,43 @@ pub fn permits(feature: &str) -> bool {
     within(ceiling(), feature)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DENY_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+/// Test-only RAII guard that forces [`gate`] (and therefore [`cpu_feature!`]) to return
+/// `false` for one named feature on the current thread while leaving every other feature
+/// untouched. Restores the previous override on drop.
+#[cfg(test)]
+pub(crate) struct DenyFeatureGuard {
+    prev: Option<&'static str>,
+}
+
+#[cfg(test)]
+impl DenyFeatureGuard {
+    pub(crate) fn new(feature: &'static str) -> Self {
+        let prev = TEST_DENY_FEATURE.with(|c| c.replace(Some(feature)));
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for DenyFeatureGuard {
+    fn drop(&mut self) {
+        TEST_DENY_FEATURE.with(|c| c.set(self.prev));
+    }
+}
+
 /// The dispatch-site check behind [`cpu_feature!`]: call only after the host reported
 /// `feature`, so a refusal here always means a live path was forced off.
 #[must_use]
 pub fn gate(feature: &str) -> bool {
+    #[cfg(test)]
+    if TEST_DENY_FEATURE.with(|d| d.get() == Some(feature)) {
+        REFUSED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     let ok = permits(feature);
     if !ok {
         REFUSED.fetch_add(1, Ordering::Relaxed);

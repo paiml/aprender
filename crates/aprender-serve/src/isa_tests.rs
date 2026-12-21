@@ -358,3 +358,78 @@ mod forced {
         );
     }
 }
+
+#[test]
+fn deny_feature_guard_denies_only_named_feature_and_restores_on_drop() {
+    use super::{gate, permits, refused, DenyFeatureGuard};
+
+    let before = refused();
+    let base_avx2 = permits("avx2");
+    let base_fma = permits("fma");
+    let base_sse41 = permits("sse4.1");
+    let base_avx = permits("avx");
+
+    {
+        let _deny_avx2 = DenyFeatureGuard::new("avx2");
+        assert!(!gate("avx2"), "denied feature must return false");
+        assert!(
+            refused() > before,
+            "denying a feature must increment refused()"
+        );
+        assert_eq!(
+            gate("fma"),
+            base_fma,
+            "unrelated feature fma must stay unaffected"
+        );
+        assert_eq!(
+            gate("sse4.1"),
+            base_sse41,
+            "unrelated feature sse4.1 must stay unaffected"
+        );
+        assert_eq!(
+            gate("avx"),
+            base_avx,
+            "unrelated feature avx must stay unaffected"
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert!(!crate::isa::cpu_feature!("avx2"));
+            assert_eq!(
+                crate::isa::cpu_feature!("fma"),
+                std::arch::is_x86_feature_detected!("fma") && base_fma
+            );
+        }
+
+        // Nested guard overrides inner feature and restores outer feature on drop.
+        {
+            let _deny_fma = DenyFeatureGuard::new("fma");
+            assert!(!gate("fma"), "inner denied feature must return false");
+            assert_eq!(
+                gate("avx2"),
+                base_avx2,
+                "outer feature unmasked while inner active"
+            );
+        }
+        assert!(
+            !gate("avx2"),
+            "outer DenyFeatureGuard must be restored after inner drop"
+        );
+        assert_eq!(
+            gate("fma"),
+            base_fma,
+            "inner feature must be restored after inner drop"
+        );
+    }
+
+    assert_eq!(
+        gate("avx2"),
+        base_avx2,
+        "DenyFeatureGuard must restore on drop"
+    );
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(
+        crate::isa::cpu_feature!("avx2"),
+        std::arch::is_x86_feature_detected!("avx2") && base_avx2
+    );
+}
