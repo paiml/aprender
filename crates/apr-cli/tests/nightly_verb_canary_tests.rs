@@ -314,14 +314,23 @@ assert_fail_rc 2 "traversal-host-safe" "ERROR: unknown arg: --bogus" bash "$CANA
 install -d "$W/victim"; echo keep > "$W/victim/keep.txt"
 assert_fail_rc 2 "inherited-scratch-safe" "ERROR: unknown arg: --bogus" env SCRATCH_DIR="$W/victim" bash "$CANARY" --bogus
 [ -f "$W/victim/keep.txt" ] || { echo "inherited SCRATCH_DIR was deleted!" >&2; exit 1; }
-install -d "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
-assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
+RO_EXEC=()
+if [ "$(id -u)" -eq 0 ]; then
+  chmod -R a+rX "$W"
+  RO_EXEC=(setpriv --reuid=65534 --regid=65534 --clear-groups)
+fi
+install -d "$W/ro-out"; seed_pass "$W/ro-out"
+if [ "$(id -u)" -eq 0 ]; then chown -R 65534:65534 "$W/ro-out"; fi
+chmod 0555 "$W/ro-out"
+assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" "${RO_EXEC[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
 assert_gone "$W/ro-out" "unwritable OUT_DIR"
-[ ! -w "$W/ro-out" ] || { echo "ro-out permissions were not restored" >&2; exit 1; }
-chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
-install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod +x "$W/empty-stat-bin/stat"
-assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
-[ ! -w "$W/ro-out" ] || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
+"${RO_EXEC[@]}" test ! -w "$W/ro-out" || { echo "ro-out permissions were not restored" >&2; exit 1; }
+chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"
+if [ "$(id -u)" -eq 0 ]; then chown -R 65534:65534 "$W/ro-out"; fi
+chmod 0555 "$W/ro-out"
+install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod 0755 "$W/empty-stat-bin" "$W/empty-stat-bin/stat"
+assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" "${RO_EXEC[@]}" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
+"${RO_EXEC[@]}" test ! -w "$W/ro-out" || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
 install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"
 seed_pass "$W/sym-out"
