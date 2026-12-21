@@ -2187,6 +2187,28 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
     .expect_err("launch err propagates");
     assert_eq!(err, "launch failed");
     assert_eq!(counter, 1, "counter must not increment on Err");
+    for (label, x_len, w_is_bf16, w_bytes) in [
+        ("non-bf16", 8usize, false, 4 * 8 * 2),
+        ("short-buf", 8usize, true, 63usize),
+        ("x-len-mismatch", 7usize, true, 4 * 8 * 2),
+    ] {
+        let mut launched = false;
+        let res = super::exec_bf16_matvec_step(
+            &[4, 8],
+            x_len,
+            w_is_bf16,
+            w_bytes,
+            |_, _, _, _, _, _| {
+                launched = true;
+                Ok::<Vec<f32>, String>(vec![0.0; 4])
+            },
+            &mut counter,
+            |e| e,
+        );
+        assert!(res.is_err(), "exec_bf16_matvec_step must reject {label}");
+        assert!(!launched, "launch must not run on {label}");
+        assert_eq!(counter, 1, "counter must not increment on {label}");
+    }
 
     // bf16_gemv1_kernel_args pins exact 5-arg pointer order [pw, px, po, pk, pn].
     let (mut pw, mut px, mut po, mut pk, mut pn) = (
