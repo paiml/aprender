@@ -232,7 +232,7 @@ pub fn run(
 }
 
 /// Validate that a `--vram` budget converts to a positive, non-overflowing byte count.
-fn validate_vram_gb(vram_gb: f64) -> Result<(), CliError> {
+pub(crate) fn validate_vram_gb(vram_gb: f64) -> Result<(), CliError> {
     let vram_bytes = vram_gb * 1e9;
     if !vram_bytes.is_finite() || vram_bytes < 1.0 || vram_bytes >= u64::MAX as f64 {
         return Err(CliError::ValidationFailed(format!(

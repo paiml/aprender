@@ -1524,6 +1524,7 @@ pub(crate) fn resolve_run_config(
     ft_method: FinetuneMethod,
     rank: Option<u32>,
 ) -> Result<OptimalConfig> {
+    super::tune::validate_vram_gb(vram_gb)?;
     let mut config = plan(model_params, vram_gb, ft_method.into())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to plan config: {e}")))?;
 
@@ -1729,6 +1730,7 @@ pub(crate) fn run(
     let checkpoint_format =
         super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
     let lora_targets = cli_target_modules_or(target_modules)?;
+    super::tune::validate_vram_gb(vram_gb)?;
     if experimental_mps {
         setup_mps(gpu_share, json_output)?;
     }
