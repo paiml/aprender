@@ -1142,6 +1142,14 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         conv_after_1,
         "second GDN accel step must advance conv_ring again"
     );
+    // F32 fixture with GPU attached: all matvecs + MoE + logits fall back to CPU -> (0, 40) across 2 tokens.
+    let (f32_g, f32_c) = r_f32.gpu_op_counts();
+    assert_eq!(f32_g, 0, "F32 fixture must record 0 Q8/BF16/MoE GPU ops");
+    assert_eq!(
+        f32_c, 40,
+        "F32 fixture must record exact CPU fallback ops (20/tok * 2)"
+    );
+    assert!(!r_f32.gpu_fully_engaged());
     r_f32.reset();
     {
         let t = tr_f32.lock().unwrap();
@@ -1321,6 +1329,14 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
             "bf16 lm_head logit[{i}]: got {got}, want {want}"
         );
     }
+
+    // BF16 output.weight (+1) + 2 Q8_0 MoE steps (+2) hit GPU while 21 F32 ops fall back to CPU.
+    assert_eq!(
+        r_gpu.gpu_op_counts(),
+        (3, 21),
+        "BF16 lm_head_gpu + Q8_0 MoE must record 3 gpu_ops alongside 21 F32 CPU fallback ops"
+    );
+    assert!(!r_gpu.gpu_fully_engaged());
 
     // Error and NaN from lm_head_gpu must fail closed AND roll back the entire snapshot state.
     let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
@@ -2494,6 +2510,60 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         ],
         "MoE shared expert pairs must batch via matvec_q8_multi_gpu"
     );
+    // Mixed Q8_0 + F32 fixture: GPU ran 19 ops (17 Q8_0 matvecs + 2 MoE steps) while F32 attn
+    // weights fell back to CPU (7 ops: 3 GDN + 4 QSA) -> gpu_fully_engaged() MUST be false!
+    assert_eq!(r_gpu.gpu_op_counts(), (19, 7));
+    assert!(
+        !r_gpu.gpu_fully_engaged(),
+        "mixed GPU/CPU fallback must report gpu_fully_engaged() == false"
+    );
+    // reset() and reset_checked() must both zero op counters.
+    r_gpu.reset();
+    assert_eq!(r_gpu.gpu_op_counts(), (0, 0));
+    assert!(!r_gpu.gpu_fully_engaged());
+    // Pure GPU op sequence on Q8_0 tensors -> gpu_ops > 0, cpu_fallback_ops == 0 -> true!
+    let _ = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "hc_attn_down_inject.weight", &vec![0.1; ch])
+        .expect("q8 single");
+    assert_eq!(r_gpu.gpu_op_counts(), (1, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu
+        .matvec_gpu_or_cpu_multi(0, &["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], &x_sh)
+        .expect("q8 multi");
+    assert_eq!(r_gpu.gpu_op_counts(), (3, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu.run_moe(0, &x_sh).expect("moe gpu");
+    // run_moe: +2 (multi shared) + 1 (step_moe_gpu) = +3 gpu_ops, 0 fallback.
+    assert_eq!(r_gpu.gpu_op_counts(), (6, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu.run_ple(0, 1, &vec![0.1; ch]).expect("ple gpu");
+    assert_eq!(r_gpu.gpu_op_counts(), (8, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu
+        .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+        .expect("logits gpu");
+    assert_eq!(r_gpu.gpu_op_counts(), (11, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    // One F32 fallback immediately flips gpu_fully_engaged() to false.
+    let _ = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ssm_beta_alpha.weight", &x_sh)
+        .expect("f32 fallback");
+    assert_eq!(r_gpu.gpu_op_counts(), (11, 1));
+    assert!(!r_gpu.gpu_fully_engaged());
+    r_gpu.reset_checked().expect("reset_checked");
+    assert_eq!(r_gpu.gpu_op_counts(), (0, 0));
+    // CPU-only runner (gpu: None) never increments either counter.
+    let mut r_cpu = Qwen4CpuRunner::open(&path, 8).expect("open cpu");
+    let _ = r_cpu.forward_token(1).expect("cpu forward");
+    assert_eq!(r_cpu.gpu_op_counts(), (0, 0));
+    assert!(!r_cpu.gpu_fully_engaged());
+    // Truth-table pins for qwen4_gpu_fully_engaged (kills boundary & conjunct mutants).
+    assert!(!qwen4_gpu_fully_engaged(false, 0, 0));
+    assert!(!qwen4_gpu_fully_engaged(false, 5, 0));
+    assert!(!qwen4_gpu_fully_engaged(true, 0, 0));
+    assert!(qwen4_gpu_fully_engaged(true, 1, 0));
+    assert!(!qwen4_gpu_fully_engaged(true, 5, 1));
+    assert!(!qwen4_gpu_fully_engaged(true, 0, 1));
 
     // Error on ple_key, hc_attn_down_inject, ffn_gate_shexp, output_hc_down must preserve
     // self.ple + self.gpu, roll back CPU state, latch device-dirty, and recover on reset().
@@ -2515,6 +2585,13 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         );
         assert!(r_err.ple.is_some(), "{fail_key}: self.ple must be restored");
         assert!(r_err.gpu.is_some(), "{fail_key}: self.gpu must be restored");
+        if fail_key == "ple_key.weight" {
+            assert_eq!(
+                r_err.gpu_op_counts(),
+                (0, 0),
+                "failed run_ple must not increment op counters"
+            );
+        }
         assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
         assert!(r_err
             .forward_token(1)

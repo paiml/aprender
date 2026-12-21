@@ -404,7 +404,7 @@ fn execute_with_realizar(
     use realizar::infer::run_inference_report;
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
-        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_streaming(
+        let (tokens, text, prompt_n, ms, used_gpu) = super::qwen4_run::run_qwen4_gguf_streaming(
             model_path,
             options.prompt.as_deref().unwrap_or(""),
             options.max_tokens,
@@ -420,7 +420,7 @@ fn execute_with_realizar(
             tokens_generated: Some(tok_len),
             inference_ms: Some(ms),
             tok_per_sec: Some(tok_s),
-            used_gpu: Some(options.accel_forced),
+            used_gpu: Some(used_gpu),
             gpu_attempted: Some(options.accel_forced),
             generated_tokens: Some(tokens),
             token_texts: None,
