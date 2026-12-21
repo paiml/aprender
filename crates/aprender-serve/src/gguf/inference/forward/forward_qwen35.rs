@@ -114,26 +114,22 @@ pub fn causal_conv1d(
         output.fill(0.0);
         return;
     }
-
-    for c in 0..channels {
-        let mut sum = 0.0;
-        let s_offset = c * history;
-        let w_offset = c * kernel_size;
-
-        for k in 0..history {
-            sum += state[s_offset + k] * weight[w_offset + k];
+    if history == 0 {
+        for ((&x, &w), o) in input.iter().zip(weight).zip(output.iter_mut()) {
+            *o = x * w;
         }
-        sum += input[c] * weight[w_offset + kernel_size - 1];
+        return;
+    }
 
-        // shift left (oldest is at 0, newest is at history - 1); no history, nothing to shift
-        if history > 0 {
-            for k in 0..(history - 1) {
-                state[s_offset + k] = state[s_offset + k + 1];
-            }
-            state[s_offset + history - 1] = input[c];
-        }
-
-        output[c] = sum;
+    for (((&x, o), s), w) in input
+        .iter()
+        .zip(output.iter_mut())
+        .zip(state.chunks_exact_mut(history))
+        .zip(weight.chunks_exact(kernel_size))
+    {
+        *o = crate::qwen4_hc_attn_wasm::dot_f32_fast(s, &w[..history]) + x * w[history];
+        s.copy_within(1.., 0);
+        s[history - 1] = x;
     }
 }
 
@@ -3557,5 +3553,32 @@ mod qwen35_eager_ceiling_tests {
         for (j, (&got, &want)) in out.iter().zip(&want_o).enumerate() {
             assert!((got - want).abs() < 1e-6, "out[{j}]: got={got} want={want}");
         }
+    }
+
+    #[test]
+    fn causal_conv1d_multi_step_k4_odd_tail_and_empty_channels() {
+        let w = [0.5f32, -1.0, 2.0, -0.25, -2.0, 0.25, -0.5, 4.0];
+        let mut st = [2.0f32, -4.0, 1.0, -1.0, 8.0, -2.0];
+        let mut out = [0.0f32; 2];
+        super::causal_conv1d(&[4.0, -0.5], &mut st, &w, 4, 2, &mut out);
+        assert_eq!(out, [6.0, 3.0]);
+        assert_eq!(st, [-4.0, 1.0, 4.0, 8.0, -2.0, -0.5]);
+        super::causal_conv1d(&[-8.0, 1.0], &mut st, &w, 4, 2, &mut out);
+        assert_eq!(out, [7.0, -12.25]);
+        assert_eq!(st, [1.0, 4.0, -8.0, -2.0, -0.5, 1.0]);
+        // Odd-tail history (history=5) on host scalar dot_f32_fast.
+        let mut st5 = [1.0f32, -2.0, 3.0, -4.0, 5.0];
+        let mut out1 = [0.0f32; 1];
+        super::causal_conv1d(
+            &[-1.5],
+            &mut st5,
+            &[0.5, 1.0, -0.5, 0.25, -1.0, 2.0],
+            6,
+            1,
+            &mut out1,
+        );
+        assert_eq!(out1, [-12.0]);
+        assert_eq!(st5, [-2.0, 3.0, -4.0, 5.0, -1.5]);
+        super::causal_conv1d(&[], &mut [], &[], 4, 0, &mut []);
     }
 }
