@@ -12,6 +12,7 @@ INFRA="${ONE_CMD_INFRA:-paiml/infra}"; POLL="${ONE_CMD_POLL:-300}"; T="v$V"; BR=
 BUMP="${ONE_CMD_BUMP:-bash scripts/bump-version.sh}"; PUBLISH="${ONE_CMD_PUBLISH:-bash scripts/cascade-publish.sh}"
 CRUX="${ONE_CMD_CRUX:-bash $HERE/crux_bundle_wait.sh}"
 SHACHECKS="${ONE_CMD_SHACHECKS:-bash $HERE/sha_checks.sh}"
+TRAIN="${ONE_CMD_TRAIN:-bash scripts/release_train_check.sh}"
 ARM="${ONE_CMD_ARM:-bash scripts/hooks/pre-push-tags.sh --arm-release}"
 say() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }  # bashrs disable-line=DET002
 die() { say "STOP $*"; exit 1; }
@@ -20,6 +21,7 @@ die() { say "STOP $*"; exit 1; }
 BASE="${3:-}"; NEXTDEV="${ONE_CMD_NEXTDEV:-bash scripts/release/next_dev_bump.sh}"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || { echo "STOP no green nightly sha (arg 3, 40 hex); a release never builds from main HEAD" >&2; exit 2; }
 git merge-base --is-ancestor "$BASE" origin/main || die "$BASE is not on origin/main"
+$TRAIN "$V" "$BASE" || die "release-train preflight refused $V at $BASE; no tag"
 git checkout -q -b "$BR" "$BASE" || die "cannot create $BR at $BASE"
 $BUMP "$V" || die "bump $V failed"
 git commit -q -am "chore(release): bump to $V" || die "bump commit failed"
