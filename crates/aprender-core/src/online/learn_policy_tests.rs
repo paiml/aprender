@@ -147,6 +147,14 @@ fn observe_accumulates_all_6_dims_and_solves_ridge() {
         let lhs: f32 = (0..6).map(|j| a[i * 6 + j] * t[j]).sum();
         assert!((lhs - b[i]).abs() < 1e-4, "row {i}: {lhs} != {}", b[i]);
     }
+    // Kills `score()` `(0..6)` -> `(0..5)` via closed-form ridge identity + isolated dim-5 weight.
+    let mut pol_s = MacroKernelPolicy::new(1.0).expect("new");
+    pol_s.observe(&ctx1, 0, 1.5).expect("obs");
+    let norm2: f32 = x1.iter().map(|v| v * v).sum();
+    let expected_sc = 1.5 * norm2 / (1.0 + norm2);
+    assert!((pol_s.score(&ctx1, 0) - expected_sc).abs() < 1e-4);
+    pol_s.theta[0] = [0.0, 0.0, 0.0, 0.0, 0.0, 2.0];
+    assert!((pol_s.score(&ctx1, 0) - 2.0 * x1[5]).abs() < 1e-5);
 }
 
 #[test]
@@ -175,11 +183,14 @@ fn select_handles_all_negative_scores_dot_vs_sum_and_tiebreak() {
 fn observe_rejects_invalid_and_saturates_updates_and_catches_overflow() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
     let ctx = sample_ctx();
-    assert!(pol.observe(&ctx, NUM_ARMS, 1.0).is_err());
-    assert!(pol.observe(&ctx, 0, -0.01).is_err());
-    assert!(pol.observe(&ctx, 0, f32::NAN).is_err());
-    assert!(pol.observe(&ctx, 0, f32::INFINITY).is_err());
-    assert!(pol.observe(&ctx, 0, f32::MAX).is_err());
+    for bad_r in [-0.01, f32::NAN, f32::INFINITY] {
+        let e = pol.observe(&ctx, 0, bad_r).expect_err("bad reward");
+        assert!(e.to_string().contains("invalid arm or reward"));
+    }
+    let e_arm = pol.observe(&ctx, NUM_ARMS, 1.0).expect_err("bad arm");
+    assert!(e_arm.to_string().contains("invalid arm or reward"));
+    let e_ovf = pol.observe(&ctx, 0, f32::MAX).expect_err("overflow");
+    assert!(e_ovf.to_string().contains("non-finite theta"));
 
     assert!(pol.observe(&ctx, 0, 0.0).is_ok());
     assert_eq!(pol.updates[0], 1);

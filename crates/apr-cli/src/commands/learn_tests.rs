@@ -60,8 +60,12 @@ fn run_to_reflects_all_context_fields_and_reward_in_text_and_json() {
     ref_pol.observe(&ref_ctx, 0, 1.5).expect("obs");
     let exp_sc = format!("{:.4}", ref_pol.score(&ref_ctx, 0));
     assert_eq!(exp_sc.split('.').nth(1).expect("dp").len(), 4);
-    assert!(s1.contains(&format!(r#""updates":1,"score":{exp_sc},"#)));
-    assert!(s1.contains(r#""m":1024,"k":512,"n":2,"quant":"q5k","batch":3,"sm_tier":121}"#));
+    assert_eq!(
+        s1,
+        format!(
+            "{{\"arm\":0,\"num_warps\":4,\"tile_size\":64,\"prefetch_dist\":1,\"dispatch_path\":0,\"updates\":1,\"score\":{exp_sc},\"m\":1024,\"k\":512,\"n\":2,\"quant\":\"q5k\",\"batch\":3,\"sm_tier\":121}}\n"
+        )
+    );
 
     // Different reward produces strictly different score (kills reward -> 0.0).
     let mut j2 = Vec::new();
