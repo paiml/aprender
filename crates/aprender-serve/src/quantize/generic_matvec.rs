@@ -100,7 +100,7 @@ pub(super) fn wasm_matvec4_dispatch<F: QuantBlockFormat>(
 }
 
 #[cfg(any(test, target_arch = "aarch64"))]
-fn neon_matvec4_enabled() -> bool {
+pub(super) fn neon_matvec4_enabled() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
         true
@@ -112,30 +112,143 @@ fn neon_matvec4_enabled() -> bool {
 }
 
 #[cfg(any(test, target_arch = "aarch64"))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum NeonMatvec4Kernel {
+    Q40,
+    Q80,
+    Q4K,
+    Q5K,
+    Q6K,
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) fn select_neon_kernel<F: QuantBlockFormat>() -> Option<NeonMatvec4Kernel> {
+    use super::types::{BLOCK_SIZE, QK_K};
+    use super::{
+        wasm_simd_q40_f32_matvec4 as w40, wasm_simd_q4k_f32_matvec4 as w4k,
+        wasm_simd_q5k_matvec4 as w5k, wasm_simd_q6k_matvec4 as w6k,
+        wasm_simd_q80_f32_matvec4 as w80,
+    };
+    match (F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK) {
+        (w40::Q40_BLK_BYTES, BLOCK_SIZE) => Some(NeonMatvec4Kernel::Q40),
+        (w80::Q80_BLK_BYTES, BLOCK_SIZE) => Some(NeonMatvec4Kernel::Q80),
+        (w4k::Q4K_SB_BYTES, QK_K) => Some(NeonMatvec4Kernel::Q4K),
+        (w5k::Q5K_SB_BYTES, QK_K) => Some(NeonMatvec4Kernel::Q5K),
+        (w6k::Q6K_SB_BYTES, QK_K) => Some(NeonMatvec4Kernel::Q6K),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+fn run_neon_kernel(
+    kernel: NeonMatvec4Kernel,
+    w: &[u8],
+    acts: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+) -> Result<()> {
+    use super::{
+        neon_q40_matvec4 as q40, neon_q4k_matvec4 as q4k, neon_q5k_matvec4 as q5k,
+        neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80,
+    };
+    match kernel {
+        NeonMatvec4Kernel::Q40 => q40::q40_f32_matvec4_neon_into(w, acts, d, out),
+        NeonMatvec4Kernel::Q80 => q80::q80_f32_matvec4_neon_into(w, acts, d, out),
+        NeonMatvec4Kernel::Q4K => q4k::q4k_f32_matvec4_neon_into(w, acts, d, out),
+        NeonMatvec4Kernel::Q5K => q5k::q5k_f32_matvec4_neon_into(w, acts, d, out),
+        NeonMatvec4Kernel::Q6K => q6k::q6k_f32_matvec4_neon_into(w, acts, d, out),
+    }
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) const fn should_parallelize_neon(out_dim: usize) -> bool {
+    out_dim >= PARALLEL_THRESHOLD
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) const fn neon_chunk_byte_range(
+    midi_idx: usize,
+    chunk_rows: usize,
+    bytes_per_row: usize,
+) -> (usize, usize) {
+    let start = midi_idx * MIDI_TILE_M * bytes_per_row;
+    (start, start + chunk_rows * bytes_per_row)
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
 pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
     w: &[u8],
     acts: &[f32],
     d: (usize, usize),
     out: &mut [f32],
 ) -> Option<Result<()>> {
-    use super::types::{BLOCK_SIZE, QK_K};
-    use super::{
-        neon_q40_matvec4 as q40, neon_q4k_matvec4 as q4k, neon_q5k_matvec4 as q5k,
-        neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80, wasm_simd_q40_f32_matvec4 as w40,
-        wasm_simd_q4k_f32_matvec4 as w4k, wasm_simd_q5k_matvec4 as w5k,
-        wasm_simd_q6k_matvec4 as w6k, wasm_simd_q80_f32_matvec4 as w80,
-    };
     if d.0 == 0 || d.1 == 0 {
         return None;
     }
-    match (F::SUPERBLOCK_BYTES, F::ELEMENTS_PER_SUPERBLOCK) {
-        (w40::Q40_BLK_BYTES, BLOCK_SIZE) => Some(q40::q40_f32_matvec4_neon_into(w, acts, d, out)),
-        (w80::Q80_BLK_BYTES, BLOCK_SIZE) => Some(q80::q80_f32_matvec4_neon_into(w, acts, d, out)),
-        (w4k::Q4K_SB_BYTES, QK_K) => Some(q4k::q4k_f32_matvec4_neon_into(w, acts, d, out)),
-        (w5k::Q5K_SB_BYTES, QK_K) => Some(q5k::q5k_f32_matvec4_neon_into(w, acts, d, out)),
-        (w6k::Q6K_SB_BYTES, QK_K) => Some(q6k::q6k_f32_matvec4_neon_into(w, acts, d, out)),
-        _ => None,
+    let kernel = select_neon_kernel::<F>()?;
+    Some(run_neon_kernel(kernel, w, acts, d, out))
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) fn neon_matvec4_parallel_with<F, R>(
+    w: &[u8],
+    acts: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+    run_fn: R,
+) -> Option<Result<()>>
+where
+    F: QuantBlockFormat,
+    R: Fn(NeonMatvec4Kernel, &[u8], &[f32], (usize, usize), &mut [f32]) -> Result<()> + Sync,
+{
+    if d.0 == 0 || d.1 == 0 {
+        return None;
     }
+    let kernel = select_neon_kernel::<F>()?;
+    let bytes_per_row = d.0.div_ceil(F::ELEMENTS_PER_SUPERBLOCK) * F::SUPERBLOCK_BYTES;
+    let needed = d.1.saturating_mul(bytes_per_row);
+    if w.len() < needed || out.len() < d.1 {
+        return Some(Err(RealizarError::InvalidShape {
+            reason: format!(
+                "{} NEON parallel matvec: weight {} < {} or output {} < {}",
+                F::FORMAT_ID,
+                w.len(),
+                needed,
+                out.len(),
+                d.1
+            ),
+        }));
+    }
+    if !should_parallelize_neon(d.1) {
+        return Some(run_fn(kernel, &w[..needed], acts, d, &mut out[..d.1]));
+    }
+    use rayon::prelude::*;
+    Some(
+        out[..d.1]
+            .par_chunks_mut(MIDI_TILE_M)
+            .enumerate()
+            .try_for_each(|(midi_idx, midi_chunk)| {
+                let (row_start, row_end) =
+                    neon_chunk_byte_range(midi_idx, midi_chunk.len(), bytes_per_row);
+                run_fn(
+                    kernel,
+                    &w[row_start..row_end],
+                    acts,
+                    (d.0, midi_chunk.len()),
+                    midi_chunk,
+                )
+            }),
+    )
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(super) fn neon_matvec4_parallel_into<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    d: (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    neon_matvec4_parallel_with::<F, _>(w, acts, d, out, run_neon_kernel)
 }
 
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.
@@ -222,7 +335,7 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
 
     #[cfg(any(test, target_arch = "aarch64"))]
     if neon_matvec4_enabled() {
-        if let Some(res) = neon_matvec4_dispatch::<F>(
+        if let Some(res) = neon_matvec4_parallel_into::<F>(
             &weight_data[..expected_weight_bytes],
             &acts,
             (padded_in_dim, out_dim),

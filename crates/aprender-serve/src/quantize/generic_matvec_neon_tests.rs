@@ -2,7 +2,11 @@ use super::super::dequant::{
     dequantize_q4_0, dequantize_q4_k, dequantize_q5_k, dequantize_q6_k, dequantize_q8_0,
 };
 use super::super::format_trait::{Q4_0Fmt, Q8_0Fmt, QuantBlockFormat, QuantFamily, Q4K, Q5K, Q6K};
-use super::{generic_parallel_matvec_into, neon_matvec4_dispatch};
+use super::{
+    generic_parallel_matvec_into, neon_chunk_byte_range, neon_matvec4_dispatch,
+    neon_matvec4_parallel_into, neon_matvec4_parallel_with, select_neon_kernel,
+    should_parallelize_neon, NeonMatvec4Kernel,
+};
 use crate::error::Result;
 
 fn panic_dot(_: &[u8], _: &[f32]) -> Result<f32> {
@@ -55,6 +59,9 @@ fn synth_blocks(rows: usize, sb_bytes: usize, d_off: usize) -> Vec<u8> {
             *b = ((r * 29 + i * 13 + 7) & 0x7F) as u8;
         }
         row[d_off..d_off + 2].copy_from_slice(&half_one);
+        if d_off == 0 && sb_bytes >= 144 {
+            row[2..4].copy_from_slice(&half_one);
+        }
     }
     w
 }
@@ -120,5 +127,134 @@ fn neon_matvec4_dispatch_returns_none_for_zero_dims_and_unknown_format() {
     assert!(
         neon_matvec4_dispatch::<UnknownFmt>(&[0u8; 99], &[0.0; 32], (32, 1), &mut out[..1])
             .is_none()
+    );
+    assert!(neon_matvec4_parallel_into::<Q4K>(&[], &[], (0, 4), &mut out).is_none());
+    assert!(neon_matvec4_parallel_into::<Q4K>(&[], &[], (256, 0), &mut out).is_none());
+    assert!(neon_matvec4_parallel_into::<UnknownFmt>(
+        &[0u8; 99],
+        &[0.0; 32],
+        (32, 1),
+        &mut out[..1]
+    )
+    .is_none());
+    // Short weight or short output returns Err instead of panicking.
+    assert!(
+        neon_matvec4_parallel_into::<Q4K>(&[0u8; 100], &[0.0; 256], (256, 4), &mut out)
+            .expect("some")
+            .is_err()
+    );
+    assert!(neon_matvec4_parallel_into::<Q4K>(
+        &[0u8; 4 * 144],
+        &[0.0; 256],
+        (256, 4),
+        &mut out[..3]
+    )
+    .expect("some")
+    .is_err());
+}
+
+#[test]
+fn neon_parallel_policy_chunk_counts_and_error_propagation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    assert_eq!(
+        select_neon_kernel::<Q4_0Fmt>(),
+        Some(NeonMatvec4Kernel::Q40)
+    );
+    assert_eq!(
+        select_neon_kernel::<Q8_0Fmt>(),
+        Some(NeonMatvec4Kernel::Q80)
+    );
+    assert_eq!(select_neon_kernel::<Q4K>(), Some(NeonMatvec4Kernel::Q4K));
+    assert_eq!(select_neon_kernel::<Q5K>(), Some(NeonMatvec4Kernel::Q5K));
+    assert_eq!(select_neon_kernel::<Q6K>(), Some(NeonMatvec4Kernel::Q6K));
+    assert_eq!(select_neon_kernel::<UnknownFmt>(), None);
+
+    assert!(!should_parallelize_neon(0));
+    assert!(!should_parallelize_neon(255));
+    assert!(should_parallelize_neon(256));
+    assert!(should_parallelize_neon(301));
+
+    assert_eq!(neon_chunk_byte_range(0, 64, 144), (0, 64 * 144));
+    assert_eq!(neon_chunk_byte_range(1, 64, 144), (64 * 144, 128 * 144));
+    assert_eq!(neon_chunk_byte_range(4, 45, 144), (256 * 144, 301 * 144));
+
+    let x = vec![0.0f32; 256];
+    for &(rows, expected_calls) in &[(255usize, 1usize), (256, 4), (301, 5)] {
+        let w = vec![0u8; rows * 144];
+        let mut out = vec![0.0f32; rows];
+        let calls = AtomicUsize::new(0);
+        let res =
+            neon_matvec4_parallel_with::<Q4K, _>(&w, &x, (256, rows), &mut out, |k, _, _, _, _| {
+                assert_eq!(k, NeonMatvec4Kernel::Q4K);
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
+        assert!(res.expect("some").is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls, "rows={rows}");
+    }
+
+    // Exercise parallel try_for_each error propagation on chunk failure.
+    let w = vec![0u8; 301 * 144];
+    let mut out = vec![0.0f32; 301];
+    let err_res =
+        neon_matvec4_parallel_with::<Q4K, _>(&w, &x, (256, 301), &mut out, |_, _, _, d, _| {
+            if d.1 == 45 {
+                Err(crate::error::RealizarError::InvalidShape {
+                    reason: "injected tail error".into(),
+                })
+            } else {
+                Ok(())
+            }
+        });
+    assert!(err_res.expect("some").is_err());
+}
+
+#[test]
+fn generic_parallel_matvec_parallelizes_all_5_formats_across_midi_tiles() {
+    #[cfg(not(target_arch = "aarch64"))]
+    let _g = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
+
+    // 301 >= PARALLEL_THRESHOLD (256), 301 % MIDI_TILE_M (64) == 45, and 45 % 4 == 1 (ragged tail).
+    let rows = 301usize;
+    let x32: Vec<f32> = (0..32).map(|i| (i as f32 - 15.0) * 0.05).collect();
+    let x256: Vec<f32> = (0..256).map(|i| (i as f32 * 0.11).sin() * 0.25).collect();
+
+    assert_matvec_matches::<Q4_0Fmt>(&synth_blocks(rows, 18, 0), &x32, rows, dequantize_q4_0);
+    assert_matvec_matches::<Q8_0Fmt>(&synth_blocks(rows, 34, 0), &x32, rows, dequantize_q8_0);
+    assert_matvec_matches::<Q4K>(&synth_blocks(rows, 144, 0), &x256, rows, dequantize_q4_k);
+    assert_matvec_matches::<Q5K>(&synth_blocks(rows, 176, 0), &x256, rows, dequantize_q5_k);
+    assert_matvec_matches::<Q6K>(&synth_blocks(rows, 210, 208), &x256, rows, dequantize_q6_k);
+}
+
+#[test]
+fn fused_q4k_parallel_matvec_routes_through_neon_fp32_path_and_rejects_short_weights() {
+    #[cfg(not(target_arch = "aarch64"))]
+    let _g = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
+
+    // Outlier at index 0 (100.0) + small values (0.05) in indices 1..256:
+    // Q8K quantization zeroes out 0.05 (|q| = round(0.05 / (100/127)) = 0) with large error,
+    // whereas NEON FP32 matvec4 preserves full FP32 precision (<= 1e-3).
+    let mut x = vec![0.05f32; 256];
+    x[0] = 100.0;
+    for &rows in &[9usize, 301usize] {
+        let w = synth_blocks(rows, 144, 0);
+        let mut got = vec![-999.0f32; rows];
+        crate::quantize::fused_q4k_parallel_matvec_into(&w, &x, 256, rows, &mut got)
+            .expect("fused_q4k neon");
+        for (r, &g) in got.iter().enumerate() {
+            let dq = dequantize_q4_k(&w[r * 144..(r + 1) * 144]).expect("dequant");
+            let exp: f32 = dq.iter().zip(x.iter()).map(|(&a, &b)| a * b).sum();
+            assert!(
+                (g - exp).abs() <= 1e-3 * exp.abs().max(1.0),
+                "fused_q4k neon row {r} (rows={rows}): got={g} exp={exp}"
+            );
+        }
+    }
+
+    // Up-front weight length validation rejects truncated buffer.
+    let mut out = vec![0.0f32; 4];
+    assert!(
+        crate::quantize::fused_q4k_parallel_matvec_into(&[0u8; 100], &x, 256, 4, &mut out).is_err()
     );
 }
