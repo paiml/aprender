@@ -389,7 +389,8 @@ fn knowledge_distillation_demo() {
 fn retrain_orchestrator_demo() {
     println!("--- Part 7: RetrainOrchestrator ---\n");
 
-    // Build orchestrator with custom settings
+    // Build orchestrator with custom settings and Fable52 ABBA promotion gate
+    use aprender::online::promotion_gate::{AbbaRound, PromotionConfig};
     let model = OnlineLinearRegression::new(2);
     let mut orchestrator = OrchestratorBuilder::new(model, 2)
         .min_samples(10)
@@ -399,7 +400,19 @@ fn retrain_orchestrator_demo() {
         .curriculum_stages(3)
         .learning_rate(0.01)
         .adwin_delta(0.1)  // Sensitive drift detection
+        .promotion_gate(PromotionConfig::default())
         .build();
+    let abba = vec![
+        AbbaRound {
+            a1: 0.70,
+            b1: 0.85,
+            b2: 0.86,
+            a2: 0.71
+        };
+        3
+    ];
+    orchestrator.record_abba_session(abba.clone());
+    orchestrator.record_abba_session(abba);
 
     println!("Orchestrator created with:");
     println!("  Min samples: {}", orchestrator.config().min_samples);

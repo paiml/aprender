@@ -1,4 +1,3 @@
-
 impl<M: OnlineLearner + std::fmt::Debug> OrchestratorBuilder<M> {
     /// Create a new builder
     pub fn new(model: M, n_features: usize) -> Self {
@@ -55,6 +54,12 @@ impl<M: OnlineLearner + std::fmt::Debug> OrchestratorBuilder<M> {
     /// Set ADWIN delta (sensitivity)
     pub fn adwin_delta(mut self, delta: f64) -> Self {
         self.delta = delta;
+        self
+    }
+
+    /// Enable the Fable52 ABBA promotion gate for retraining
+    pub fn promotion_gate(mut self, gate: PromotionConfig) -> Self {
+        self.config.promotion_gate = Some(gate);
         self
     }
 
