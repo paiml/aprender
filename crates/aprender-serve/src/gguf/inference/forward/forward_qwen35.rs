@@ -77,15 +77,16 @@ pub fn gated_rmsnorm(
         gate.chunks_exact(head_v_dim)
             .zip(output.chunks_exact_mut(head_v_dim)),
     ) {
-        let mut sq_sum = 0.0;
-        for &v in chunk_in {
-            sq_sum += v * v;
-        }
+        let sq_sum = crate::qwen4_hc_attn_wasm::dot_f32_fast(chunk_in, chunk_in);
         let rms_scale = 1.0 / ((sq_sum / head_v_dim as f32) + eps).sqrt();
 
-        for i in 0..head_v_dim {
-            let norm_v = chunk_in[i] * rms_scale * weight[i];
-            chunk_out[i] = norm_v * silu(chunk_gate[i]);
+        for (((&v, &g), &w), o) in chunk_in
+            .iter()
+            .zip(chunk_gate)
+            .zip(weight)
+            .zip(chunk_out.iter_mut())
+        {
+            *o = v * rms_scale * w * silu(g);
         }
     }
 }
@@ -3599,5 +3600,56 @@ mod qwen35_eager_ceiling_tests {
         let mut nan_v = [f32::NAN, 1.0];
         super::l2_norm(&mut nan_v, 1e-6);
         assert!(nan_v[0].is_nan() && nan_v[1].is_nan());
+    }
+
+    #[test]
+    fn gated_rmsnorm_multi_head_eps_odd_tail_and_nan_isolation() {
+        let (x, g, w, eps) = (
+            [3.0f32, -4.0, 0.0, 2.0],
+            [0.0f32, -2.0, 1.0, 2.0],
+            [2.0f32, -0.5],
+            1e-6f32,
+        );
+        let mut out = [0.0f32; 4];
+        super::gated_rmsnorm(&x, &g, &w, eps, 2, &mut out);
+        let (r0, r1) = (1.0 / (12.5 + eps).sqrt(), 1.0 / (2.0 + eps).sqrt());
+        let want = [
+            0.0,
+            2.0 * r0 * super::silu(-2.0),
+            0.0,
+            -r1 * super::silu(2.0),
+        ];
+        for (&got, &exp) in out.iter().zip(&want) {
+            assert!((got - exp).abs() < 1e-6, "got={got} exp={exp}");
+        }
+        let mut z_out = [9.0f32; 2];
+        super::gated_rmsnorm(&[0.0, 0.0], &[1.0, 1.0], &[1.0, 1.0], eps, 2, &mut z_out);
+        assert_eq!(z_out, [0.0, 0.0]);
+        let mut s_out = [0.0f32; 2];
+        super::gated_rmsnorm(&[1e-3, 0.0], &[1.0, 0.0], &[1.0, 1.0], eps, 2, &mut s_out);
+        assert!((s_out[0] - 1e-3 / (5e-7 + eps).sqrt() * super::silu(1.0)).abs() < 1e-6);
+        // Odd-tail head_v_dim=5 on host scalar dot_f32_fast.
+        let (xo, go, wo) = (
+            [2.0f32, -2.0, 2.0, -2.0, 3.0],
+            [0.5f32, -0.5, 1.0, -1.0, 2.0],
+            [1.0f32, 0.5, -1.0, 2.0, 0.25],
+        );
+        let mut o5 = [0.0f32; 5];
+        super::gated_rmsnorm(&xo, &go, &wo, eps, 5, &mut o5);
+        let r5 = 1.0 / (5.0 + eps).sqrt();
+        for i in 0..5 {
+            assert!((o5[i] - xo[i] * r5 * wo[i] * super::silu(go[i])).abs() < 1e-6);
+        }
+        let mut n_out = [0.0f32; 4];
+        super::gated_rmsnorm(
+            &[f32::NAN, 1.0, 0.0, 2.0],
+            &[1.0; 4],
+            &[1.0, 1.0],
+            eps,
+            2,
+            &mut n_out,
+        );
+        assert!(n_out[0].is_nan() && n_out[1].is_nan());
+        assert!((n_out[3] - 2.0 * r1 * super::silu(1.0)).abs() < 1e-6);
     }
 }
