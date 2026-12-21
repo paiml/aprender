@@ -104,6 +104,9 @@ impl TunerDataCollector {
         kernel: KernelType,
     ) -> Option<()> {
         let throughput_tps = profiler.tokens_per_sec()?;
+        if !throughput_tps.is_finite() || throughput_tps <= 0.0 {
+            return None;
+        }
         let features = self.extractor.extract(profiler, config);
         let bottleneck = features.bottleneck_class.unwrap_or(BottleneckClass::Unknown);
 
@@ -141,9 +144,17 @@ impl TunerDataCollector {
             .map_err(|e| TunerError::Serialization(e.to_string()))
     }
 
-    /// Prepare training data for model
+    /// Prepare training data for model, filtering out non-finite or non-positive samples.
     pub fn prepare_training_data(&self) -> Vec<(TunerFeatures, f32)> {
-        self.samples.iter().map(|s| (s.features.clone(), s.throughput_tps)).collect()
+        self.samples
+            .iter()
+            .filter(|s| {
+                s.throughput_tps.is_finite()
+                    && s.throughput_tps > 0.0
+                    && s.features.to_vector().iter().all(|v| v.is_finite())
+            })
+            .map(|s| (s.features.clone(), s.throughput_tps))
+            .collect()
     }
 
     /// Check if we have enough samples to train
