@@ -171,14 +171,18 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
             let d = PathBuf::from(format!("/tmp/canary-nonroot-{}", std::process::id()));
-            cmd.uid(65534).gid(65534).env("TMPDIR", &d);
+            cmd.uid(65534)
+                .gid(65534)
+                .env("TMPDIR", &d)
+                .env("EXPECT_NONROOT_TMP", &d);
             nonroot_tmp = Some(d);
         }
     }
     let out = cmd.output().expect("spawn bash");
     #[cfg(unix)]
     if let Some(d) = nonroot_tmp {
-        let _ = std::fs::remove_dir_all(d);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!d.exists(), "nonroot tmpdir must be removed after run");
     }
     assert!(
         out.status.success(),
@@ -311,7 +315,10 @@ fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
 [ "$(id -u)" -ne 0 ] || { echo "must not run as uid 0" >&2; exit 1; }
-case "$WR" in /tmp/canary-nonroot-*) [ "$(id -u)" -eq 65534 ] && [ "$(id -g)" -eq 65534 ] || { echo "expected 65534:65534, got $(id -u):$(id -g)" >&2; exit 1; } ;; esac
+if [ -n "${EXPECT_NONROOT_TMP:-}" ]; then
+  [ "$WR" = "$EXPECT_NONROOT_TMP" ] || { echo "WR=$WR != EXPECT_NONROOT_TMP=$EXPECT_NONROOT_TMP" >&2; exit 1; }
+  [ "$(id -u)" -eq 65534 ] && [ "$(id -g)" -eq 65534 ] || { echo "expected 65534:65534, got $(id -u):$(id -g)" >&2; exit 1; }
+fi
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
