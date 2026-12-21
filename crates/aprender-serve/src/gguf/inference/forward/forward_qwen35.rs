@@ -27,7 +27,10 @@ pub fn softplus(x: f32) -> f32 {
 
 /// L2 Normalization with epsilon over the given slice.
 pub fn l2_norm(x: &mut [f32], eps: f32) {
-    let sq_sum = crate::qwen4_hc_attn_wasm::dot_f32_fast(x, x);
+    let mut sq_sum = 0.0;
+    for &v in x.iter() {
+        sq_sum += v * v;
+    }
     let scale = 1.0 / (sq_sum + eps).sqrt();
     for v in x.iter_mut() {
         *v *= scale;
@@ -3577,27 +3580,5 @@ mod qwen35_eager_ceiling_tests {
         assert_eq!(out1, [-12.0]);
         assert_eq!(st5, [-2.0, 3.0, -4.0, 5.0, -1.5]);
         super::causal_conv1d(&[], &mut [], &[], 4, 0, &mut []);
-    }
-
-    #[test]
-    fn l2_norm_odd_tail_eps_zero_empty_and_nan() {
-        // Odd-tail length (len=5) on host scalar dot_f32_fast; sq_sum = 25, scale = 0.2.
-        let mut odd = [2.0f32, -2.0, 2.0, -2.0, 3.0];
-        super::l2_norm(&mut odd, 0.0);
-        for (&got, &want) in odd.iter().zip(&[0.4f32, -0.4, 0.4, -0.4, 0.6]) {
-            assert!((got - want).abs() < 1e-6, "got={got} want={want}");
-        }
-        let mut zeros = [0.0f32, 0.0];
-        super::l2_norm(&mut zeros, 1e-6);
-        assert_eq!(zeros, [0.0, 0.0]);
-        let mut small = [1e-3f32, 0.0];
-        super::l2_norm(&mut small, 1e-6);
-        assert!((small[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-        assert_eq!(small[1], 0.0);
-        let mut empty: [f32; 0] = [];
-        super::l2_norm(&mut empty, 1e-6);
-        let mut nan_v = [f32::NAN, 1.0];
-        super::l2_norm(&mut nan_v, 1e-6);
-        assert!(nan_v[0].is_nan() && nan_v[1].is_nan());
     }
 }

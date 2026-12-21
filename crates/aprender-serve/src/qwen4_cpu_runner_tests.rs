@@ -2532,3 +2532,232 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
+    use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
+    use crate::qwen4_ple_gguf::{
+        gather_ple_row, gather_ple_row_with, host_available_ram_bytes_from,
+        parse_mem_available_bytes, should_preload_ple_table, PleGgufState,
+        PLE_PRELOAD_HEADROOM_BYTES,
+    };
+
+    assert_eq!(PLE_PRELOAD_HEADROOM_BYTES, 8 * 1024 * 1024 * 1024);
+    assert!(!should_preload_ple_table(0, u64::MAX));
+    assert!(!should_preload_ple_table(1, PLE_PRELOAD_HEADROOM_BYTES));
+    assert!(should_preload_ple_table(1, PLE_PRELOAD_HEADROOM_BYTES + 1));
+    assert!(!should_preload_ple_table(u64::MAX, u64::MAX));
+    assert!(should_preload_ple_table(
+        u64::MAX - PLE_PRELOAD_HEADROOM_BYTES,
+        u64::MAX
+    ));
+
+    assert_eq!(
+        parse_mem_available_bytes("MemTotal: 1000 kB\nMemAvailable:   2048 kB\nMemFree: 512 kB\n"),
+        Some(2048 * 1024)
+    );
+    assert_eq!(parse_mem_available_bytes("MemTotal: 1000 kB\n"), None);
+    assert_eq!(parse_mem_available_bytes("MemAvailable: nope kB\n"), None);
+    assert_eq!(
+        parse_mem_available_bytes("MemAvailable: 18446744073709551615 kB\n"),
+        None
+    );
+    assert_eq!(
+        parse_mem_available_bytes("MemAvailable: 18014398509481983 kB\n"),
+        Some(18_014_398_509_481_983 * 1024)
+    );
+
+    let dir = std::env::temp_dir().join(format!("qwen4-ple-preload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ple_path = dir.join("tiny_ple.gguf");
+    let no_ple_path = dir.join("tiny_no_ple.gguf");
+    write_tiny_qwen4_gguf(&ple_path, true);
+    write_tiny_qwen4_gguf(&no_ple_path, false);
+
+    let runner = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple runner");
+    let loc = runner
+        .reader()
+        .locate(ENGRAM_TENSOR)
+        .expect("engram tensor");
+    let table_len = loc.byte_len;
+    let total_rows = loc.dims[0];
+    assert!(table_len > 0 && total_rows > 1);
+    let expected_host_preload = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| parse_mem_available_bytes(&s))
+        .is_some_and(|avail| should_preload_ple_table(table_len, avail));
+    assert_eq!(
+        runner.ple.as_ref().expect("ple").1.has_resident_table(),
+        expected_host_preload,
+        "Qwen4CpuRunner::open -> init_ple must match /proc/meminfo MemAvailable"
+    );
+    assert_eq!(
+        runner.ple.as_ref().expect("ple").1.last_preload_error(),
+        None
+    );
+
+    // Hermetic meminfo-file injection through init_ple_from_meminfo (runs on every OS):
+    // missing path -> no preload; below-budget meminfo -> no preload; at-budget meminfo -> preloaded.
+    let hc = runner.hc_shape();
+    let cfg = runner.config();
+    let missing_mi = dir.join("no_meminfo");
+    assert_eq!(host_available_ram_bytes_from(&missing_mi), None);
+    let (_, st_mi_none) = init_ple_from_meminfo(runner.reader(), cfg, hc, &missing_mi)
+        .expect("init_ple missing meminfo")
+        .expect("ple present");
+    assert!(!st_mi_none.has_resident_table());
+
+    let low_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES - 1) / 1024;
+    let low_mi = dir.join("meminfo_low");
+    std::fs::write(&low_mi, format!("MemAvailable: {low_kb} kB\n")).expect("write low meminfo");
+    assert_eq!(host_available_ram_bytes_from(&low_mi), Some(low_kb * 1024));
+    let (_, st_mi_low) = init_ple_from_meminfo(runner.reader(), cfg, hc, &low_mi)
+        .expect("init_ple low meminfo")
+        .expect("ple present");
+    assert!(!st_mi_low.has_resident_table());
+
+    let fit_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES).div_ceil(1024);
+    let fit_mi = dir.join("meminfo_fit");
+    std::fs::write(&fit_mi, format!("MemAvailable: {fit_kb} kB\n")).expect("write fit meminfo");
+    assert_eq!(host_available_ram_bytes_from(&fit_mi), Some(fit_kb * 1024));
+    let (_, st_mi_fit) = init_ple_from_meminfo(runner.reader(), cfg, hc, &fit_mi)
+        .expect("init_ple fit meminfo")
+        .expect("ple present");
+    assert!(st_mi_fit.has_resident_table());
+
+    // Exact byte-level budget boundaries via init_ple_with_budget:
+    let (_, st_none) = init_ple_with_budget(runner.reader(), cfg, hc, None)
+        .expect("init_ple None")
+        .expect("ple present");
+    assert!(!st_none.has_resident_table());
+    let (_, st_low) = init_ple_with_budget(
+        runner.reader(),
+        cfg,
+        hc,
+        Some(table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
+    )
+    .expect("init_ple low budget")
+    .expect("ple present");
+    assert!(!st_low.has_resident_table());
+    let (_, st_fit) = init_ple_with_budget(
+        runner.reader(),
+        cfg,
+        hc,
+        Some(table_len + PLE_PRELOAD_HEADROOM_BYTES),
+    )
+    .expect("init_ple exact budget")
+    .expect("ple present");
+    assert!(st_fit.has_resident_table());
+
+    // Graceful fallback when preload I/O fails (e.g., truncated shard): init_ple_with_budget
+    // must still succeed with table_bytes == None and record the non-fatal preload error.
+    let io_err_path = dir.join("tiny_ple_io_err.gguf");
+    std::fs::copy(&ple_path, &io_err_path).expect("copy io_err");
+    let r_io_err = Qwen4SplitReader::open_from_shard(&io_err_path).expect("open io_err");
+    std::fs::write(&io_err_path, b"").expect("truncate io_err");
+    let (_, mut st_fallback) = init_ple_with_budget(&r_io_err, cfg, hc, Some(u64::MAX))
+        .expect("preload I/O failure must fall back to lazy pread instead of failing open")
+        .expect("ple present");
+    assert!(!st_fallback.has_resident_table());
+    assert!(
+        st_fallback
+            .last_preload_error()
+            .is_some_and(|e| !e.is_empty()),
+        "init_ple_with_budget must surface preload I/O failure via last_preload_error"
+    );
+    assert_eq!(
+        st_fallback.preload_table_with_budget(runner.reader(), u64::MAX),
+        Ok(true)
+    );
+    assert_eq!(st_fallback.last_preload_error(), None);
+
+    let (ng, _) = runner.ple.as_ref().expect("ple").clone();
+    let k = runner.config().meta.ple_conv_kernel as usize;
+    let mut st = PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps).expect("fresh ple");
+    assert!(!st.has_resident_table());
+    assert_eq!(
+        st.preload_table_with_budget(runner.reader(), table_len + PLE_PRELOAD_HEADROOM_BYTES - 1),
+        Ok(false)
+    );
+    assert!(!st.has_resident_table());
+    assert_eq!(
+        st.preload_table_with_budget(runner.reader(), table_len + PLE_PRELOAD_HEADROOM_BYTES),
+        Ok(true)
+    );
+    assert!(st.has_resident_table());
+    st.reset();
+    assert!(
+        st.has_resident_table(),
+        "reset() must preserve immutable preloaded PLE table"
+    );
+
+    let r_no_ple = Qwen4SplitReader::open_from_shard(&no_ple_path).expect("open no-ple");
+    let mut st_no_ple =
+        PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps).expect("fresh no-ple");
+    assert_eq!(
+        st_no_ple.preload_table_with_budget(&r_no_ple, u64::MAX),
+        Ok(false)
+    );
+    assert!(!st_no_ple.has_resident_table());
+
+    let row1_disk = gather_ple_row(runner.reader(), ENGRAM_TENSOR, 1).expect("disk row 1");
+    let raw_table = runner
+        .reader()
+        .read_tensor_bytes(ENGRAM_TENSOR)
+        .expect("read table bytes");
+    let row1_ram =
+        gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 1, Some(&raw_table)).expect("ram row");
+    assert_eq!(row1_ram, row1_disk);
+    // Exact final row (end == buf.len()) kills `end <= buf.len()` -> `end < buf.len()` mutant.
+    let last_row = (total_rows - 1) as i64;
+    let last_disk = gather_ple_row(runner.reader(), ENGRAM_TENSOR, last_row).expect("disk last");
+    let last_ram = gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, last_row, Some(&raw_table))
+        .expect("ram last row must succeed when end == buf.len()");
+    assert_eq!(last_ram, last_disk);
+    assert_eq!(
+        gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 0, Some(&[0u8; 1])).unwrap_err(),
+        "PLE resident slice out of bounds"
+    );
+
+    // Truncating the GGUF file on disk proves resident gather_ple_row_with AND
+    // PleGgufState::step_with (gather_rows_cached -> self.table_bytes.as_deref()) never read disk.
+    let trunc_path = dir.join("tiny_ple_trunc.gguf");
+    std::fs::copy(&ple_path, &trunc_path).expect("copy");
+    let r_trunc = Qwen4SplitReader::open_from_shard(&trunc_path).expect("open trunc");
+    let mut st_trunc = PleGgufState::new(&ng, hc.count, hc.hidden, k, hc.eps).expect("st trunc");
+    assert_eq!(
+        st_trunc.preload_table_with_budget(&r_trunc, u64::MAX),
+        Ok(true)
+    );
+    std::fs::write(&trunc_path, b"").expect("truncate");
+    assert!(gather_ple_row(&r_trunc, ENGRAM_TENSOR, 1).is_err());
+    assert_eq!(
+        gather_ple_row_with(&r_trunc, ENGRAM_TENSOR, 1, Some(&raw_table))
+            .expect("resident must succeed after disk truncation"),
+        row1_disk
+    );
+    let ch = hc.count * hc.hidden;
+    let ones = vec![1.0f32; ch];
+    let cw = vec![0.1f32; ch * k];
+    let hid = vec![0.25f32; ch];
+    let ed = ng.embed_dim;
+    let step_out = st_trunc
+        .step_with(
+            &r_trunc,
+            &ng,
+            (hc.count, hc.hidden, k),
+            hc.eps,
+            [&ones, &ones, &ones],
+            &cw,
+            [(ch, ed), (hc.hidden, ed)],
+            &hid,
+            &[1],
+            |v| Ok(vec![v.iter().sum::<f32>() * 0.01; ch]),
+            |v| Ok(vec![v.iter().sum::<f32>() * 0.01; hc.hidden]),
+        )
+        .expect("step_with must use preloaded table_bytes after disk truncation");
+    assert_eq!(step_out.len(), ch);
+    assert!(step_out.iter().all(|v| v.is_finite()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
