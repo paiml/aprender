@@ -438,9 +438,14 @@ fn test_kernel_name_and_ptx_mwv_q5k_gemv() {
         .find("pub fn q5k_gemv_into(")
         .expect("q5k_gemv_into");
     let body = &dev_src[fn_idx..];
-    assert!(body.contains("let num_warps = self.gpu_profile.mwv_warps.max(1);"));
+    assert!(body
+        .contains("crate::mwv_q5k_launch::plan_mwv_q5k_launch(k, n, self.gpu_profile.mwv_warps);"));
     assert!(body.contains("KernelType::MwvQ5KGemv { k, n, num_warps }"));
-    assert!(body.contains("LaunchConfig::grid_2d(n, 1, num_warps * 32, 1)"));
+    let kd0 = body.find("key_dims[0]").expect("key_dims[0]");
+    let kd1 = body.find("key_dims[1]").expect("key_dims[1]");
+    let kd2 = body.find("key_dims[2]").expect("key_dims[2]");
+    assert!(kd0 < kd1 && kd1 < kd2);
+    assert!(body.contains("LaunchConfig::grid_2d(n, 1, block_x, 1)"));
     assert!(body.contains("kernel_name,"));
     let p_out = body.find("&mut ptr_output").expect("ptr_output");
     let p_w = body.find("&mut ptr_weights").expect("ptr_weights");
