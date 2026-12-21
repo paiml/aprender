@@ -1550,6 +1550,11 @@ jobs:
       # Cargo-free: pv, cargo and the sibling scripts are stubs.
       - name: "make contracts propagates pv's exit (PVL-001 EV-4, aprender#4168)"
         run: bash scripts/tests/make_contracts_propagates.sh
+      - name: "Lean ProvableContractsCore Mathlib-free static guard (PV-PARETO-001)"
+        run: |
+          set -euo pipefail
+          bash scripts/ci/ci-check-lean-core-no-mathlib.sh --self-test
+          bash scripts/ci/ci-check-lean-core-no-mathlib.sh
       - name: "Release train pre-flight gate self-test"
         run: bash scripts/release_train_check.sh --self-test
       # Fleet hygiene case tables (docs/specifications/ci-fleet-hygiene.md §6): the queue
@@ -2045,6 +2050,8 @@ jobs:
       # for its own runner.
       - name: Every beat must be executed by some workflow
         run: setsid --wait bash scripts/check_beats_gated.sh
+      - name: "Lean ProvableContractsCore Mathlib-free elaboration (PV-PARETO-001)"
+        run: bash scripts/ci/ci-check-lean-core-no-mathlib.sh --elab
       # Poka-yoke: a bare `apr` runs whatever PATH resolves. qwen-story-daily
       # installed 0.61.0 to ~/.cargo/bin and then executed a 24-day-old 0.60.0
       # from ~/.local/bin, so every beat validated stale code while reporting
