@@ -190,3 +190,34 @@ fn avx2_swish_infinity_violates_postcontract_like_scalar() {
         Avx2Backend::swish(&inp, &mut out);
     }
 }
+
+#[test]
+fn avx2_sigmoid_and_swish_short_result_respects_min_len() {
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    // Kills dropping `.min(result.len())` in `sigmoid_or_swish` (16 inputs, 8-lane result).
+    let a =
+        [0.0f32, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, 4.0, -4.0, 5.0, -5.0, 6.0, -6.0, 7.0, -7.0];
+    let (mut sig_out, mut sig_exp) = ([SENTINEL; 8], [0.0f32; 8]);
+    reset_fast();
+    // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 8`.
+    unsafe {
+        Avx2Backend::sigmoid(&a, &mut sig_out);
+        ScalarBackend::sigmoid(&a[..8], &mut sig_exp);
+    }
+    assert_eq!(fast_vecs(), 1);
+    for i in 0..8 {
+        assert!((sig_out[i] - sig_exp[i]).abs() <= 3e-7);
+    }
+
+    let (mut sw_out, mut sw_exp) = ([SENTINEL; 8], [0.0f32; 8]);
+    reset_fast();
+    // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 8`.
+    unsafe {
+        Avx2Backend::swish(&a, &mut sw_out);
+        ScalarBackend::swish(&a[..8], &mut sw_exp);
+    }
+    assert_eq!(fast_vecs(), 1);
+    for i in 0..8 {
+        assert!((sw_out[i] - sw_exp[i]).abs() <= 3e-7 * sw_exp[i].abs().max(1.0));
+    }
+}
