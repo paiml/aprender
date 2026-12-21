@@ -22,7 +22,7 @@ is_guard_input() {
     README.md|CLAUDE.md|CHANGELOG.md|Cargo.toml|Cargo.lock) return 0 ;;
     crates/facades/Cargo.lock|fuzz/Cargo.toml|tools/review-tiers.yaml|tools.toml) return 0 ;;
     deny.toml|rust-toolchain.toml|.gitattributes|.gitignore|.cargo/*|.config/*|.claude/*|.pmat*|pmat.toml) return 0 ;;
-    crates/aprender-contracts-staging/lean/*|crates/*.py) return 0 ;;
+    crates/aprender-contracts-staging/lean/*|crates/aprender-gpu/src/kernels/*|crates/*.py) return 0 ;;
     crates/Cargo.toml|crates/*/Cargo.toml|tools/Cargo.toml|tools/*/Cargo.toml) return 0 ;;
     crates/.githooks/*|crates/*/.githooks/*|crates/.gitignore|crates/*/.gitignore|*/.gitignore) return 0 ;;
     roadmap*.yaml|*/roadmap*.yaml|ROADMAP*.yaml|*/ROADMAP*.yaml) return 0 ;;
