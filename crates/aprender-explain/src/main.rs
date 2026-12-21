@@ -196,6 +196,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    run_to(cli, &mut std::io::stdout())
+}
+
+fn run_to(cli: Cli, out: &mut impl std::io::Write) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Ptx {
             kernel,
@@ -244,7 +248,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => run_bugs(&kernel, rows, cols, inner, strict, fail_on_bugs, json),
 
-        Commands::PtxAudit { sm } => run_ptx_audit(sm),
+        Commands::PtxAudit { sm } => run_ptx_audit(sm, out),
     }
 }
 
@@ -266,11 +270,16 @@ fn build_ptx_audit_receipt(sm: u32) -> Result<trueno_gpu::ptx_ir_audit::PtxIrAud
 }
 
 #[rustfmt::skip]
-fn run_ptx_audit(sm: u32) -> Result<(), Box<dyn std::error::Error>> {
-    let rec = build_ptx_audit_receipt(sm)?;
-    println!("{}", rec.to_json());
+fn write_ptx_audit_receipt(rec: &trueno_gpu::ptx_ir_audit::PtxIrAuditReceipt, out: &mut impl std::io::Write) -> Result<(), Box<dyn std::error::Error>> {
+    writeln!(out, "{}", rec.to_json())?;
     if !rec.passed { return Err(format!("ptx-ir-audit failed: {} kernel(s)", rec.failed_count).into()); }
     Ok(())
+}
+
+#[rustfmt::skip]
+fn run_ptx_audit(sm: u32, out: &mut impl std::io::Write) -> Result<(), Box<dyn std::error::Error>> {
+    let rec = build_ptx_audit_receipt(sm)?;
+    write_ptx_audit_receipt(&rec, out)
 }
 
 fn run_ptx(

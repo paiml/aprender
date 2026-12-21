@@ -77,7 +77,7 @@ fn bra_target<'a>(toks: &[&'a str]) -> Option<&'a str> { matches!(*toks.first()?
 #[rustfmt::skip]
 fn loop_has_early_exit(stmts: &[Vec<&str>], labels: &HashMap<&str, usize>, hdr: usize, back: usize) -> bool {
     let Some(last_bar) = (hdr..=back).rfind(|&i| stmts[i].first().is_some_and(|op| is_barrier_op(op))) else { return false; };
-    stmts[hdr..last_bar].iter().any(|t| t.first().is_some_and(|op| matches!(*op, "ret" | "exit")) || bra_target(t).is_some_and(|dst| labels.get(dst).is_none_or(|&p| p < hdr || p > back)))
+    stmts[hdr..last_bar].iter().any(|t| t.first().is_some_and(|op| matches!(*op, "ret" | "exit") || op.starts_with("brx.")) || bra_target(t).is_some_and(|dst| labels.get(dst).is_none_or(|&p| p < hdr || p > back)))
 }
 #[rustfmt::skip]
 fn check_barrier(ptx: &str) -> bool {
