@@ -3,7 +3,7 @@
 #   one_command.sh <X.Y.Z> [dry_run 0|1] <green-nightly-sha>   (T5: arg 3 is required; never main HEAD)
 # bump on release/X.Y.Z -> clean-room (infra) on THAT sha -> CRUX bundle on nightly-evidence -> tag that sha -> publish. Fail-closed: no verdict,
 # a red verdict, or a verdict on another sha means no tag and no publish. dry_run stops after the bump (WOULD lines).
-# Never --force, never --no-verify, no tag delete or move. Seams for the case table: ONE_CMD_{BUMP,ARM,PUBLISH,CRUX,TMP,POLL}.
+# Never --force, never --no-verify, no tag delete or move. Seams for the case table: ONE_CMD_{BUMP,ARM,PUBLISH,CRUX,TRAIN,TMP,POLL}.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 V="${1:?usage: one_command.sh <X.Y.Z> [dry_run 0|1]}"; DRY="${2:-0}"
