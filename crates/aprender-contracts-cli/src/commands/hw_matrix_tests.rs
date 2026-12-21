@@ -87,6 +87,22 @@ fn valid_receipts_and_cli_dispatch_pass() {
     let p4 = write_sealed(td.path(), "rs.json", &run_serve, "named");
     run_with_writer(&p4, None, &mut Vec::new()).expect("run+serve pair");
 
+    // Same model+mode different host, and same host+mode different model (kills dropping host/model)
+    let diff_host = j
+        .replace(
+            r#""model":"Qwen3.5-4B-Q4_K_M""#,
+            r#""model":"Qwen4-35B-A3B-Q8_0""#,
+        )
+        .replace(r#""mode":"serve""#, r#""mode":"run""#);
+    let p5 = write_sealed(td.path(), "dh.json", &diff_host, "named");
+    run_with_writer(&p5, None, &mut Vec::new()).expect("same model+mode different host");
+
+    let diff_model = j
+        .replace(r#""host":"mini""#, r#""host":"gx10""#)
+        .replace(r#""mode":"serve""#, r#""mode":"run""#);
+    let p6 = write_sealed(td.path(), "dm.json", &diff_model, "named");
+    run_with_writer(&p6, None, &mut Vec::new()).expect("same host+mode different model");
+
     // Writer IO error propagates
     let err = run_with_writer(&p, None, &mut FailWriter).expect_err("writer io");
     assert!(err.to_string().contains("disk full"));
@@ -190,8 +206,25 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         assert!(err.to_string().contains(want), "{name}: {err}");
     }
 
+    let dir_r = td.path().join("adir.json");
+    std::fs::create_dir(&dir_r).unwrap();
+    std::fs::write(seal_path_for(&dir_r), format!("{h}\n")).unwrap();
+    assert!(run_with_writer(&dir_r, None, &mut Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("non-regular"));
+
     #[cfg(unix)]
     {
+        use std::os::unix::ffi::OsStrExt;
+        let bad_utf8 = td.path().join(std::ffi::OsStr::from_bytes(b"bad\xff.json"));
+        std::fs::write(&bad_utf8, &j).unwrap();
+        std::fs::write(seal_path_for(&bad_utf8), format!("{h}\n")).unwrap();
+        assert!(run_with_writer(&bad_utf8, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string()
+            .contains("non-UTF-8 filename"));
+
         let sym = td.path().join("sym.json");
         std::os::unix::fs::symlink(&p, &sym).unwrap();
         std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
