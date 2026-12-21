@@ -251,7 +251,13 @@ fn sse2_tanh_and_gelu_non_saturated_simd_lanes_and_len6_len9() {
         assert_eq!(tanh_fast_vecs(), len / 4, "tanh nonsat len={len}");
         for j in 0..len {
             let exp = vals[j].tanh();
-            assert!((out_t[j] - exp).abs() <= 1e-5, "tanh nonsat len={len} j={j}");
+            assert!(
+                out_t[j].to_bits().abs_diff(exp.to_bits()) <= 8,
+                "tanh nonsat len={len} j={j}: got={} ({:#010x}) exp={exp} ({:#010x})",
+                out_t[j],
+                out_t[j].to_bits(),
+                exp.to_bits()
+            );
         }
 
         let mut out_g = vec![SENTINEL; len];
@@ -264,10 +270,40 @@ fn sse2_tanh_and_gelu_non_saturated_simd_lanes_and_len6_len9() {
         for j in 0..len {
             let exp = ref_gelu(vals[j]);
             assert!(
-                (out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0),
-                "gelu nonsat len={len} j={j}"
+                out_g[j].to_bits().abs_diff(exp.to_bits()) <= 8,
+                "gelu nonsat len={len} j={j}: got={} ({:#010x}) exp={exp} ({:#010x})",
+                out_g[j],
+                out_g[j].to_bits(),
+                exp.to_bits()
             );
         }
+    }
+}
+
+#[test]
+fn sse2_tanh_and_gelu_tight_40_guard_boundaries() {
+    // Tight +-39.99 / +-40.01 guard pins on two_x (tanh: +-19.995 fast, +-20.005 fallback)
+    // and two_inner (gelu: +-7.343 -> +-39.97 fast, +-7.346 -> +-40.01 fallback).
+    let mut out = [SENTINEL; 4];
+    for &(x_fast, x_fall) in &[(19.995f32, 20.005f32), (-19.995f32, -20.005f32)] {
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe { Sse2Backend::tanh(&[x_fast; 4], &mut out) };
+        assert_eq!(tanh_fast_vecs(), 1, "tanh fast {x_fast}");
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe { Sse2Backend::tanh(&[x_fall, 0.0, 0.0, 0.0], &mut out) };
+        assert_eq!(tanh_fast_vecs(), 0, "tanh fall {x_fall}");
+    }
+    for &(x_fast, x_fall) in &[(7.343f32, 7.346f32), (-7.343f32, -7.346f32)] {
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe { Sse2Backend::gelu(&[x_fast; 4], &mut out) };
+        assert_eq!(gelu_fast_vecs(), 1, "gelu fast {x_fast}");
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe { Sse2Backend::gelu(&[x_fall, 0.0, 0.0, 0.0], &mut out) };
+        assert_eq!(gelu_fast_vecs(), 0, "gelu fall {x_fall}");
     }
 }
 
@@ -279,5 +315,27 @@ fn sse2_exp_panics_when_result_too_short() {
     // SAFETY: SSE2 is baseline on x86_64.
     unsafe {
         Sse2Backend::exp(&a, &mut out);
+    }
+}
+
+#[test]
+#[should_panic(expected = "result slice shorter than input")]
+fn sse2_gelu_panics_when_result_too_short() {
+    let a = [0.5f32; 4];
+    let mut out = [0.0f32; 3];
+    // SAFETY: SSE2 is baseline on x86_64.
+    unsafe {
+        Sse2Backend::gelu(&a, &mut out);
+    }
+}
+
+#[test]
+#[should_panic(expected = "result slice shorter than input")]
+fn sse2_tanh_panics_when_result_too_short() {
+    let a = [0.5f32; 4];
+    let mut out = [0.0f32; 3];
+    // SAFETY: SSE2 is baseline on x86_64.
+    unsafe {
+        Sse2Backend::tanh(&a, &mut out);
     }
 }

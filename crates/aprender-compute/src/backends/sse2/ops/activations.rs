@@ -111,6 +111,7 @@ pub(crate) unsafe fn sigmoid(a: &[f32], result: &mut [f32]) {
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn gelu(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
     unsafe {
         // GELU(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
         let len = a.len();
@@ -202,6 +203,7 @@ pub(crate) unsafe fn swish(a: &[f32], result: &mut [f32]) {
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn tanh(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
     unsafe {
         // tanh(x) = (e^2x - 1) / (e^2x + 1)
         let len = a.len();
