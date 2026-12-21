@@ -2324,12 +2324,20 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
                     &[1, h as u64],
                     &fv(h, il + 17, 0.03, 0.0),
                 )
+            };
+            gb = if f16_fb && il == 1 {
+                gb.add_f16_tensor(
+                    &p("ffn_gate_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &vec![0u8; nx * nf * h * 2],
+                )
+            } else {
+                gb.add_q8_0_tensor(
+                    &p("ffn_gate_exps.weight"),
+                    &[nx as u64, nf as u64, h as u64],
+                    &q8_mat(nx * nf, h),
+                )
             }
-            .add_q8_0_tensor(
-                &p("ffn_gate_exps.weight"),
-                &[nx as u64, nf as u64, h as u64],
-                &q8_mat(nx * nf, h),
-            )
             .add_q8_0_tensor(
                 &p("ffn_up_exps.weight"),
                 &[nx as u64, nf as u64, h as u64],
@@ -2611,6 +2619,29 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         Some(("blk.0.ffn_gate_inp_shexp.weight", crate::gguf::GGUF_TYPE_F16)),
         "run_moe_with_step shared-gate fallback must record exact name + F16 qtype when router is F32"
     );
+    // (S1 + S2) Pin layer il=1 formatting (kills blk.{il}. -> blk.0. at :611/:628) AND
+    // distinct ffn_gate_exps=F16(1) vs ffn_up_exps=Q8_0(8) (kills m[1].1 -> m[2].1 at :628).
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .run_moe_with_step(1, &vec![0.1; h], |_, _, _, _, _| Ok(vec![0.0; h]))
+        .expect("f16 shared-gate fallback layer 1");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some((
+            "blk.1.ffn_gate_inp_shexp.weight",
+            crate::gguf::GGUF_TYPE_F16
+        )),
+        "run_moe_with_step layer 1 must format blk.1.ffn_gate_inp_shexp.weight"
+    );
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .run_moe(1, &vec![0.1; h])
+        .expect("f16 gate_exps fallback layer 1");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some(("blk.1.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_F16)),
+        "run_moe layer 1 must format blk.1.ffn_gate_exps.weight with F16=1 (distinct from up_exps Q8_0=8)"
+    );
     // Pin CPU-only (gpu == None) guard across ALL 5 sites: none may record first_cpu_fallback
     // (kills removing `if gpu.is_some()` guard at run_ple :430, matvec_gpu_or_cpu :458,
     // logits_with_hc_gpu :581, run_moe_with_step :606/:611, and run_moe :628).
@@ -2828,6 +2859,28 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             r_q8_gate.first_cpu_fallback(),
             Some(("blk.0.ffn_gate_inp.weight", 8)),
             "first_cpu_fallback must record the FIRST offending tensor and not overwrite"
+        );
+        // (S1) Pin layer il=1 router formatting (kills blk.{il}. -> blk.0. at :606).
+        let q8_router1: Raw = (
+            "blk.1.ffn_gate_inp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![nx as u64, h as u64],
+            Arc::from(q8_mat(nx, h)),
+        );
+        r_q8_gate
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.1.ffn_gate_inp.weight".to_string(), q8_router1);
+        r_q8_gate.reset();
+        let _ = r_q8_gate
+            .run_moe_with_step(1, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))
+            .expect("q8 router layer 1");
+        assert_eq!(
+            r_q8_gate.first_cpu_fallback(),
+            Some(("blk.1.ffn_gate_inp.weight", 8)),
+            "run_moe_with_step layer 1 must format blk.1.ffn_gate_inp.weight"
         );
         // Pin run_ple CPU fallback branch (c_ops += 1) with GPU attached on F32 ple_key/ple_value.
         let ple_path = dir.join("tiny_ple_f32_fallback.gguf");

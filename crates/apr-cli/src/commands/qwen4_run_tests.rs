@@ -1202,10 +1202,11 @@ fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
         let out = child
             .wait_with_output()
             .expect("collect stream child output");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child failed: {stderr}");
         assert!(
-            out.status.success(),
-            "child failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+            !stderr.contains("[qwen4-gpu]"),
+            "CPU run (use_gpu=false) must not emit [qwen4-gpu] fallback line to stderr, got: {stderr}"
         );
         String::from_utf8(out.stdout)
             .expect("utf8")
@@ -1489,9 +1490,5 @@ fn format_qwen4_gpu_fallback_msg_pins_guard_and_exact_strings() {
     assert_eq!(
         String::from_utf8(err_fb).expect("utf8"),
         "[qwen4-gpu] CPU fallback tensor: blk.1.ple_key.weight (gguf qtype=30)\n"
-    );
-    assert_eq!(
-        finalize_qwen4_run((vec![9], "w".into(), 1, 1.0), true, true, None),
-        (vec![9], "w".into(), 1, 1.0, true)
     );
 }

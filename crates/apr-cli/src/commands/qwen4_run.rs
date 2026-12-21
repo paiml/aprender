@@ -263,11 +263,6 @@ pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, u
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn finalize_qwen4_run(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>) -> (Vec<u32>, String, usize, f64, bool) {
-    finalize_qwen4_run_to(run, use_gpu, engaged, first_fallback, &mut std::io::stderr())
-}
-
-#[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
     let mut sess = if use_gpu {
         #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
@@ -279,7 +274,7 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok(finalize_qwen4_run(run, use_gpu, sess.runner.gpu_fully_engaged(), sess.runner.first_cpu_fallback()))
+    Ok(finalize_qwen4_run_to(run, use_gpu, sess.runner.gpu_fully_engaged(), sess.runner.first_cpu_fallback(), &mut std::io::stderr()))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
