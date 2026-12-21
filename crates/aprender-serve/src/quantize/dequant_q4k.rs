@@ -158,17 +158,162 @@ pub fn dequantize_q5_k(data: &[u8]) -> Result<Vec<f32>> {
     }
 
     let mut result = vec![0.0f32; data.len() / SUPER_BLOCK_BYTES * QK_K];
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = {
+        macro_rules! check_q5k_dequant_isa {
+            ($feat:tt) => {{
+                #[cfg(test)]
+                Q5K_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                crate::isa::cpu_feature!($feat)
+            }};
+        }
+        check_q5k_dequant_isa!("avx2")
+    };
     for (sb, out) in data
         .as_chunks::<SUPER_BLOCK_BYTES>()
         .0
         .iter()
         .zip(result.as_chunks_mut::<QK_K>().0.iter_mut())
     {
-        for_each_q5k_value(sb, |i, v| out[i] = v);
+        #[cfg(target_arch = "x86_64")]
+        dequantize_q5_k_block_dispatch_with::<HwQ5kAvx2>(sb, out, use_avx2);
+        #[cfg(not(target_arch = "x86_64"))]
+        dequantize_q5_k_block_scalar(sb, out);
     }
 
     Ok(result)
 }
+
+trait Q5kOps {
+    /// Dequantize 16 low-nibble + 16 high-nibble `Q5_K` values into `dst[0..16]` and `dst[32..48]`.
+    ///
+    /// # Safety
+    /// Caller guarantees `ql16`/`qh16` are readable for 16 bytes, `dst[0..16]` and `dst[32..48]`
+    /// are writable, and required target CPU features are available.
+    unsafe fn dequant_half16(
+        dst: *mut f32,
+        ql16: *const u8,
+        qh16: *const u8,
+        masks: [u8; 2],
+        scales: [f32; 4],
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+struct HwQ5kAvx2;
+
+#[cfg(target_arch = "x86_64")]
+impl Q5kOps for HwQ5kAvx2 {
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+    unsafe fn dequant_half16(
+        dst: *mut f32,
+        ql16: *const u8,
+        qh16: *const u8,
+        masks: [u8; 2],
+        scales: [f32; 4],
+    ) {
+        use std::arch::x86_64::*;
+        let ql = _mm_loadu_si128(ql16.cast());
+        let qh = _mm_loadu_si128(qh16.cast());
+        let mask_0f = _mm_set1_epi8(0x0F);
+        let bit16 = _mm_set1_epi8(16);
+        let zero = _mm_setzero_si128();
+        let hi_lo = _mm_andnot_si128(
+            _mm_cmpeq_epi8(_mm_and_si128(qh, _mm_set1_epi8(masks[0] as i8)), zero),
+            bit16,
+        );
+        let hi_hi = _mm_andnot_si128(
+            _mm_cmpeq_epi8(_mm_and_si128(qh, _mm_set1_epi8(masks[1] as i8)), zero),
+            bit16,
+        );
+        let q_lo = _mm_or_si128(_mm_and_si128(ql, mask_0f), hi_lo);
+        let q_hi = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(ql, 4), mask_0f), hi_hi);
+        let (vd1, vm1, vd2, vm2) = (
+            _mm256_set1_ps(scales[0]),
+            _mm256_set1_ps(scales[1]),
+            _mm256_set1_ps(scales[2]),
+            _mm256_set1_ps(scales[3]),
+        );
+        let q_lo_0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(q_lo));
+        let q_lo_1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128(q_lo, 8)));
+        let q_hi_0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(q_hi));
+        let q_hi_1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128(q_hi, 8)));
+        _mm256_storeu_ps(dst, _mm256_sub_ps(_mm256_mul_ps(vd1, q_lo_0), vm1));
+        _mm256_storeu_ps(dst.add(8), _mm256_sub_ps(_mm256_mul_ps(vd1, q_lo_1), vm1));
+        _mm256_storeu_ps(dst.add(32), _mm256_sub_ps(_mm256_mul_ps(vd2, q_hi_0), vm2));
+        _mm256_storeu_ps(dst.add(40), _mm256_sub_ps(_mm256_mul_ps(vd2, q_hi_1), vm2));
+    }
+}
+
+#[inline]
+fn dequantize_q5_k_block_dispatch_with<B: Q5kOps>(
+    sb: &[u8; 176],
+    out: &mut [f32; QK_K],
+    has_avx2: bool,
+) {
+    if has_avx2 {
+        // SAFETY: Caller verified `has_avx2`; `sb` is 176 bytes and `out` is 256 f32s.
+        unsafe { dequantize_q5_k_block_simd::<B>(sb, out) };
+        return;
+    }
+    dequantize_q5_k_block_scalar(sb, out);
+}
+
+#[inline]
+fn dequantize_q5_k_block_scalar(sb: &[u8; 176], out: &mut [f32; QK_K]) {
+    #[cfg(test)]
+    Q5K_DEQ_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for_each_q5k_value(sb, |i, v| out[i] = v);
+}
+
+#[inline]
+#[allow(unsafe_op_in_unsafe_fn)]
+// SAFETY: Caller guarantees `B::dequant_half16` preconditions; `sb` is 176 bytes, `out` is 256 f32s.
+unsafe fn dequantize_q5_k_block_simd<B: Q5kOps>(sb: &[u8; 176], out: &mut [f32; QK_K]) {
+    #[cfg(test)]
+    Q5K_DEQ_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let d = read_f16(&sb[0..2]);
+    let dmin = read_f16(&sb[2..4]);
+    let mut scales = [0u8; 12];
+    scales.copy_from_slice(&sb[4..16]);
+    let qh = &sb[16..48];
+    let qs = &sb[48..176];
+    let dst = out.as_mut_ptr();
+
+    for chunk in 0..4usize {
+        let is = chunk * 2;
+        let (sc1, m1) = extract_scale_min(&scales, is);
+        let (sc2, m2) = extract_scale_min(&scales, is + 1);
+        let sc = [d * sc1, dmin * m1, d * sc2, dmin * m2];
+        let masks = [1u8 << is, 1u8 << (is + 1)];
+        let base_out = chunk * 64;
+        let base_qs = chunk * 32;
+        for half in 0..2usize {
+            let off = half * 16;
+            B::dequant_half16(
+                dst.add(base_out + off),
+                qs.as_ptr().add(base_qs + off),
+                qh.as_ptr().add(off),
+                masks,
+                sc,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static Q5K_DEQ_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q5K_DEQ_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q5K_DEQ_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[path = "dequant_q5k_avx2_tests.rs"]
+mod avx2_q5k_tests;
 
 /// Walk one `Q5_K` super-block in the order of ggml's `dequantize_row_q5_K`, calling
 /// `emit(i, value)` for every `i` in `0..256`.
