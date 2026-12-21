@@ -512,8 +512,9 @@ fn print_json_results(results: &RealProfileResults) -> Result<(), CliError> {
         }
         write!(json, "{:.2}", time).expect("write to String is infallible");
     }
-    json.push_str("]\n");
-
+    json.push_str("],\n");
+    let telem = crate::commands::profile_telemetry::format_telemetry_v1_json(results)?;
+    writeln!(json, "  \"telemetry_v1\": {telem}").expect("write to String is infallible");
     json.push_str("}\n");
 
     println!("{json}");
