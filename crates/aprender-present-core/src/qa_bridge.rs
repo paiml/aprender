@@ -120,15 +120,15 @@ pub fn export_qa_report_json(
     frame: u64,
     p: (f32, f32),
 ) -> Result<(String, String), String> {
-    let (nodes, snap) = (host.qa_hit_nodes(), host.qa_snapshot(frame));
+    let (nodes, snap, (px, py)) = (host.qa_hit_nodes(), host.qa_snapshot(frame), p);
     let overlaps = detect_same_z_overlaps(&nodes)?;
-    let first = hit_test(&nodes, p.0, p.1).map(|n| n.id.as_str());
+    let first = hit_test(&nodes, px, py).map(|n| n.id.as_str());
     let sj = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
     let nj = serde_json::to_string(&nodes).map_err(|e| e.to_string())?;
     let oj = serde_json::to_string(&overlaps).map_err(|e| e.to_string())?;
     let fj = serde_json::to_string(&first).map_err(|e| e.to_string())?;
     let json = format!(
-        r#"{{"snapshot":{sj},"hit_nodes":{nj},"same_z_overlaps":{oj},"first_hit_id":{fj}}}"#
+        r#"{{"snapshot":{sj},"hit_nodes":{nj},"same_z_overlaps":{oj},"first_hit_id":{fj},"probe":[{px:.1},{py:.1}]}}"#
     );
     let (sh, nl, ol) = (&snap.state_hash, nodes.len(), overlaps.len());
     Ok((json, format!("qa_hash={sh} nodes={nl} overlaps={ol}")))

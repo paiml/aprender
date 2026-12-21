@@ -258,6 +258,7 @@ fn detect_same_z_overlaps_fails_closed_on_invalid_rects_and_ignores_disabled() {
         "json: {json}"
     );
     assert!(json.contains(r#""first_hit_id":"a""#), "json: {json}");
+    assert!(json.contains(r#""probe":[5.0,5.0]"#), "json: {json}");
 }
 
 #[test]

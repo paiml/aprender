@@ -626,6 +626,7 @@ fn score_format_qa_json_emits_snapshot_hit_nodes_and_zero_overlaps() {
         trimmed.contains(r#""first_hit_id":"qa-pause""#),
         "got: {trimmed}"
     );
+    assert!(trimmed.contains(r#""probe":[12.0,6.0]"#), "got: {trimmed}");
     assert!(
         trimmed.contains(r#""id":"qa-brick-0-QaDemo""#),
         "got: {trimmed}"
