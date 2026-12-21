@@ -93,7 +93,7 @@ run_all_checks() {
     check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha" && check_hw_matrix_receipt "$ver" "$sha" "$hw_root"
 }
 self_test() {
-    local td sha short_sha nodiff_sha fails=0 n=0; unset RELEASE_TRAIN_ROOT RELEASE_TRAIN_REPO RELEASE_TRAIN_DEMOS_REPO GIT_DIR GIT_WORK_TREE; GH_REPO=paiml/aprender; DEMOS_REPO=paiml/apr-present-demos
+    local td sha short_sha nodiff_sha fails=0 n=0; unset RELEASE_TRAIN_ROOT RELEASE_TRAIN_REPO RELEASE_TRAIN_DEMOS_REPO GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_NAMESPACE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CEILING_DIRECTORIES; GH_REPO=paiml/aprender; DEMOS_REPO=paiml/apr-present-demos
     bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
@@ -176,10 +176,10 @@ STUB
     printf '# tool_version=pmat 3.44.0\n  # tool_version=pmat 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"; assert_rc 1 "indented drifted tool_version header fails" 0.101.0 "$sha" "FAIL tools:"
     printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; assert_rc 1 "malformed tool_version header fails" 0.101.0 "$sha" "FAIL tools:"
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"; assert_rc 1 "headerless baseline fails" 0.101.0 "$sha" "FAIL tools:"
-    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"; assert_rc 1 "bashrs-only (missing pmat) fails" 0.101.0 "$sha" "FAIL tools:"
+    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"; assert_rc 1 "bashrs-only (missing pmat) fails" 0.101.0 "$sha" "FAIL tools:"; printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; rm -f "$td/repo/scripts/bashrs_baseline.txt"; assert_rc 1 "pmat-only (missing bashrs) fails" 0.101.0 "$sha" "FAIL tools:"
     rm -f "$td/repo/scripts/"*baseline*.txt; assert_rc 1 "zero baselines fails (anti-vacuity)" 0.101.0 "$sha" "FAIL tools:"
     git -C "$td/repo" tag -d v0.9.0 v0.82.0 v0.100.0 >/dev/null; printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"; assert_rc 1 "no final tag fails" 0.101.0 "$sha" "FAIL version:"
-    [ "$n" -eq 51 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 52 ] || { printf 'SELF-TEST FAILED (n=%s want=52)\n' "$n" >&2; return 1; }; [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (fails=%s)\n' "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in

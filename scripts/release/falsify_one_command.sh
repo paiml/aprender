@@ -5,9 +5,9 @@
 # publish are stubs on PATH that append their argv to $CALLS; nothing real is touched.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
-SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES DECOY SHA_CHECKS_TSV SHA_CHECKS_EVENT SHA_CHECKS_REPO DBG ONE_CMD_TRIES ONE_CMD_SHACHECKS ONE_CMD_INFRA ONE_CMD_SRC
+SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES DECOY SHA_CHECKS_TSV SHA_CHECKS_EVENT SHA_CHECKS_REPO DBG ONE_CMD_TRIES ONE_CMD_SHACHECKS ONE_CMD_INFRA ONE_CMD_SRC GIT_INDEX_FILE GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_NAMESPACE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CEILING_DIRECTORIES
 if [ "${1:-}" = --mutants ]; then
-  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; bash "$0" >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
+  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; bash "$0" --no-mutants >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
   mut() { sed "$2" "$HERE/one_command.sh" > "$M/m.sh"; cmp -s "$HERE/one_command.sh" "$M/m.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     ONE_CMD_SRC="$M/m.sh" bash "$0" --no-train-selftest > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mut sha-check-dropped 's/^\[ "\$tested" = "\$SHA" \] .*$/:/'
@@ -95,5 +95,5 @@ row crux-env-handed-to-publish 0 '^publish_env crux=.*/models-crux/'$SHA' cert=.
 crux_at=$(grep -nE '^crux ' "$CALLS" | cut -d: -f1); tag_at2=$(grep -nE '^git tag ' "$CALLS" | cut -d: -f1)
 if [ -n "$crux_at" ] && [ -n "$tag_at2" ] && [ "$crux_at" -lt "$tag_at2" ]; then echo "ok   crux-before-tag"
 else echo "FAIL crux-before-tag: crux line ${crux_at:-none}, tag line ${tag_at2:-none}"; fails=$((fails+1)); fi
-[ "${1:-}" = "--no-train-selftest" ] || RELEASE_TRAIN_ROOT=/evil RELEASE_TRAIN_REPO=evil/fork RELEASE_TRAIN_DEMOS_REPO=evil/demos GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent bash "$HERE/../release_train_check.sh" --self-test >/dev/null || { echo "FAIL release_train_check --self-test"; fails=$((fails+1)); }; [ "$fails" = 0 ] && { echo "all rows held"; exit 0; }
+[ "${1:-}" = "--no-train-selftest" ] || RELEASE_TRAIN_ROOT=/evil RELEASE_TRAIN_REPO=evil/fork RELEASE_TRAIN_DEMOS_REPO=evil/demos GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent GIT_INDEX_FILE=/nonexistent GIT_CONFIG_GLOBAL=/nonexistent GIT_CONFIG_COUNT=1 bash "$HERE/../release_train_check.sh" --self-test >/dev/null || { echo "FAIL release_train_check --self-test"; fails=$((fails+1)); }; [ -n "${1:-}" ] || bash "$0" --mutants >/dev/null || { echo "FAIL falsify_one_command --mutants"; fails=$((fails+1)); }; [ "$fails" = 0 ] && { echo "all rows held"; exit 0; }
 echo "$fails row(s) failed"; exit 1
