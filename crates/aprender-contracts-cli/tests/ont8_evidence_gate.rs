@@ -192,16 +192,41 @@ fn no_sigma_is_a_decline() {
     assert_eq!(r.code, 2, "{}", show(&r));
 }
 
-/// R-8: computed in every `pv lint` run, and reported as not armed until the baseline names it.
+fn full_contract(entity_type: &str, evidence: &str) -> String {
+    let indented: String = evidence.lines().map(|l| format!("  {l}\n")).collect();
+    format!(
+        "metadata:\n  version: \"1.0.0\"\n  description: \"ONT-8 fixture\"\n  kind: registry\n  references:\n    - \"ONT-8 fixture\"\nentity:\n  type: {entity_type}\nevidence:\n{indented}"
+    )
+}
+
+/// R-8: computed in every `pv lint` run. Runs against the R-17 fixture corpus here; the real
+/// `contracts/` tree full-run check lives in `repo_tree_pv::the_repo_corpus_passes_the_evidence_gate`
+/// (#5914: one debug `pv lint contracts --format json` pass per test run).
 #[test]
 fn a_full_run_computes_the_gate() {
+    // Place contracts under `<tmp>/contracts` so `pv lint`'s repo-root walk (`contracts_dir.parent()`)
+    // stays inside the empty tempdir rather than walking the ambient TMPDIR.
+    let tmp = tempfile::tempdir().expect("corpus root is creatable");
+    let dir = tmp.path().join("contracts");
+    std::fs::create_dir(&dir).expect("contracts subdir is creatable");
+    std::fs::copy(
+        repo_contracts().join("ontology.yaml"),
+        dir.join("ontology.yaml"),
+    )
+    .expect("Σ copies");
+    for (name, body) in [
+        ("readme-v1.yaml", full_contract("readme", FULL)),
+        ("model-v1.yaml", full_contract("apr-model", FULL)),
+        ("code-v1.yaml", full_contract("code", FULL)),
+    ] {
+        std::fs::write(dir.join(name), body).expect("contract writes");
+    }
     let r = pv(&[
         "lint",
-        repo_contracts().to_str().expect("utf-8 path"),
+        dir.to_str().expect("utf-8 path"),
         "--format",
         "json",
     ]);
-    assert_eq!(r.code, 0, "{}", show(&r));
     let v = json_of(&r);
     let g = v["gates"]
         .as_array()
@@ -210,4 +235,5 @@ fn a_full_run_computes_the_gate() {
         .find(|g| g["name"] == "evidence")
         .unwrap_or_else(|| panic!("no evidence gate in a full run\n{}", show(&r)));
     assert_eq!(g["passed"], true, "{}", show(&r));
+    assert_eq!(g["verdict"], "Pass", "{}", show(&r));
 }

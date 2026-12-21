@@ -11,6 +11,7 @@
 //! | shapes | `ont4b_shapes_gate` | Pass, plant fired, 76 shapes, 42 plant violations |
 //! | refines | `ont4e_refines_gate` | Pass, a Liskov pair checked, `pc_checker` fired |
 //! | theorem-pairing, depends-on-present | `ev11_lint_ratchets` | Pass, equal to the baseline file, which is not written |
+//! | evidence | `ont8_evidence_gate` | Pass, `passed == true` (R-8 full-run) |
 //!
 //! `pv extract contracts --check` (R-18, the tracked graph is fresh) is the one other repo-tree command.
 
@@ -86,6 +87,12 @@ fn gate(name: &str) -> serde_json::Value {
 #[test]
 fn the_repo_corpus_passes_the_sigma_gate() {
     gate("sigma");
+}
+
+#[test]
+fn the_repo_corpus_passes_the_evidence_gate() {
+    let g = gate("evidence");
+    assert_eq!(g["passed"], true, "{g}");
 }
 
 #[test]
