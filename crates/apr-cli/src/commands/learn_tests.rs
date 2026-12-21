@@ -103,9 +103,23 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
     )
     .expect("save1");
     let sha1 = sha256_hex(&std::fs::read(&path).expect("read1"));
-    assert!(String::from_utf8(out1)
-        .expect("utf8")
-        .contains(&format!("updates=1")));
+    assert!(String::from_utf8(out1).expect("utf8").contains("updates=1"));
+
+    // Reward-less run on an existing --policy must NOT rewrite the file (kills filter -> true).
+    let raw_before = std::fs::read(&path).expect("read before");
+    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms.clone()).expect("set ro");
+    let mut out_ro = Vec::new();
+    run_to(
+        &make_args(Some(&path), Some(&sha1), 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_ro,
+    )
+    .expect("reward-less run must not write existing policy");
+    assert_eq!(std::fs::read(&path).expect("read after"), raw_before);
+    perms.set_readonly(false);
+    std::fs::set_permissions(&path, perms).expect("restore rw");
 
     // Step 2: reload with uppercase SHA-256 and add reward 0.5 -> updates=2.
     let mut out2 = Vec::new();

@@ -135,8 +135,13 @@ impl MacroKernelPolicy {
             flat.extend_from_slice(&self.theta[i]);
         }
         let mut meta = AprV2Metadata::new("apr-learn-policy-v1");
-        meta.custom
-            .insert("updates".into(), serde_json::json!(self.updates));
+        let upd = serde_json::Value::Array(
+            self.updates
+                .into_iter()
+                .map(serde_json::Value::from)
+                .collect(),
+        );
+        meta.custom.insert("updates".into(), upd);
         let mut w = AprV2Writer::new(meta);
         w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat);
         w.write().map_err(|e| err(format!("apr write: {e}")))
