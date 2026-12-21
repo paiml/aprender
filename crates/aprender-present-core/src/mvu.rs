@@ -127,3 +127,7 @@ impl<A: MvuApp> MvuController<A> {
         Ok(steps)
     }
 }
+
+#[cfg(test)]
+#[path = "mvu_tests.rs"]
+mod tests;

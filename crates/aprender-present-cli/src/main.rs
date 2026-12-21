@@ -787,7 +787,7 @@ impl presentar_core::MvuApp for RefreshCheck {
     }
 }
 
-fn verify_refresh_schedule(sources: usize) -> Result<(u64, u64, u64, String), String> {
+fn verify_refresh_schedule(sources: usize) -> (u64, u64, u64, String) {
     let interval_ms = if sources > 0 { 250 } else { 1_000 };
     let exec = presentar_core::default_executor();
     let mut store = presentar_core::Store::new(RefreshCheck {
@@ -801,13 +801,14 @@ fn verify_refresh_schedule(sources: usize) -> Result<(u64, u64, u64, String), St
         interval_ms,
         ticks: 0,
     });
-    mvu.dispatch(()).map_err(|e| e.to_string())?;
-    mvu.tick(0.0).map_err(|e| e.to_string())?;
-    mvu.tick(1_000.0).map_err(|e| e.to_string())?;
+    mvu.dispatch(()).expect("RefreshCheck dispatch is finite");
+    mvu.tick(0.0).expect("RefreshCheck t0 tick is finite");
+    mvu.tick(1_000.0)
+        .expect("RefreshCheck t1000 tick is finite");
     let snap = presentar_core::parity_soak::snapshot_from_mvu(&mvu, Vec::new())
-        .map_err(|e| e.to_string())?;
+        .expect("RefreshCheck snapshot is finite");
     let short_hash: String = snap.state_hash.iter().map(|b| format!("{b:02x}")).collect();
-    Ok((store.state().ticks, mvu.app().ticks, mvu.seq(), short_hash))
+    (store.state().ticks, mvu.app().ticks, mvu.seq(), short_hash)
 }
 
 fn check_manifest(path: &PathBuf) {
@@ -824,13 +825,7 @@ fn check_manifest(path: &PathBuf) {
     match presentar_yaml::Manifest::from_yaml(&content) {
         Ok(manifest) => {
             let (ticks, mvu_ticks, mvu_seq, mvu_hash) =
-                match verify_refresh_schedule(manifest.data.len()) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("Refresh schedule MVU error: {e}");
-                        std::process::exit(1);
-                    }
-                };
+                verify_refresh_schedule(manifest.data.len());
             let mut bus = presentar_core::SelectionBus::new();
             for s in &manifest.layout.sections {
                 let id = s.id.trim();
