@@ -472,51 +472,37 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("a.rs"), r#"#[contract("c")] pub fn a() {}"#).expect("write");
-    std::fs::write(dir.path().join("b.rs"), "pub fn b() {}").expect("write");
+    let ok_file = dir.path().join("a.rs");
+    let unann_file = dir.path().join("b.rs");
+    std::fs::write(&ok_file, r#"#[contract("c")] pub fn a() {}"#).expect("write");
+    std::fs::write(&unann_file, "pub fn b() {}").expect("write");
 
     let mut buf = Vec::new();
-    run_ratchet_with_writer(dir.path(), 1, &mut buf).expect("pass at ceiling");
+    run_ratchet_with_writer(&ok_file, &mut buf).expect("annotated file passes");
     let out = String::from_utf8(buf).expect("utf8");
-    assert_eq!(out, "ptx-ratchet: ok annotated=1/2 unannotated=1/1\n");
+    assert_eq!(out, format!("ptx-ratchet: ok {}\n", ok_file.display()));
 
-    let err = run_ratchet_with_writer(dir.path(), 1, &mut FailWriter)
+    let err = run_ratchet_with_writer(&ok_file, &mut FailWriter)
         .expect_err("writer IO error must propagate");
     assert!(err.to_string().contains("disk full"));
 
+    let err = run_ratchet_with_writer(&unann_file, &mut Vec::new())
+        .expect_err("unannotated file must fail");
+    assert!(err
+        .to_string()
+        .contains("missing production #[contract(...)]"));
+
+    let missing = dir.path().join("missing.rs");
+    let err =
+        run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");
+    assert!(err.to_string().contains("read "));
+
     assert_eq!(
-        crate::run_cli_code([
-            "pv",
-            "ptx-ratchet",
-            "--kernels",
-            dir.path().to_str().expect("utf8"),
-            "--max-unannotated",
-            "0",
-        ]),
+        crate::run_cli_code(["pv", "ptx-ratchet", unann_file.to_str().expect("utf8")]),
         1
     );
     assert_eq!(
-        crate::run_cli_code([
-            "pv",
-            "ptx-ratchet",
-            "--kernels",
-            dir.path().to_str().expect("utf8"),
-            "--max-unannotated",
-            "1",
-        ]),
+        crate::run_cli_code(["pv", "ptx-ratchet", ok_file.to_str().expect("utf8")]),
         0
     );
-
-    let cli_def = <crate::Cli as clap::Parser>::try_parse_from([
-        "pv",
-        "ptx-ratchet",
-        "--max-unannotated",
-        "271",
-    ])
-    .expect("parse default --kernels");
-    assert!(matches!(
-        cli_def.command,
-        crate::cli::Commands::PtxRatchet { ref kernels, max_unannotated: 271 }
-            if kernels == std::path::Path::new("crates/aprender-gpu/src/kernels")
-    ));
 }

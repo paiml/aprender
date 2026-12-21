@@ -1,7 +1,6 @@
-//! `syn`-based PTX kernel `#[contract(...)]` ceiling scanner (PV-PTX-LEAN-SYNERGY-001 PR 4b).
+//! `syn`-based PTX kernel `#[contract(...)]` single-file AST analyzer (PV-PTX-LEAN-SYNERGY-001 PR 4b-1).
 use proc_macro2::{TokenStream, TokenTree as TT};
-use std::path::{Path, PathBuf};
-use std::{fmt::Display, fs::DirEntry, result::Result};
+use std::result::Result;
 use syn::{parse::Parser, punctuated::Punctuated, visit::*, *};
 type Exprs = Punctuated<Expr, Token![,]>;
 const H: &[&str] = &["test", "bench", "rstest", "test_case"];
@@ -18,22 +17,23 @@ fn cfg_path(e: &Expr) -> bool {
         _ => false,
     }
 }
-fn fold_cfg(xs: &Exprs, id: bool) -> Option<bool> {
-    let vs: Vec<_> = xs.iter().map(ce).collect();
-    if vs.contains(&Some(!id)) {
-        return Some(!id);
-    }
-    vs.iter().all(|v| *v == Some(id)).then_some(id)
-}
 fn ce(e: &Expr) -> Option<bool> {
+    let f = |xs: &Exprs, id: bool| {
+        let vs: Vec<_> = xs.iter().map(ce).collect();
+        if vs.contains(&Some(!id)) {
+            Some(!id)
+        } else {
+            vs.iter().all(|v| *v == Some(id)).then_some(id)
+        }
+    };
     match e {
         Expr::Lit(ExprLit {
             lit: Lit::Bool(b), ..
         }) => Some(b.value),
         Expr::Path(p) if p.path.is_ident("test") || p.path.is_ident("doctest") => Some(false),
         Expr::Call(c) if is_id(&c.func, "not") && c.args.len() == 1 => ce(&c.args[0]).map(|b| !b),
-        Expr::Call(c) if is_id(&c.func, "all") => fold_cfg(&c.args, true),
-        Expr::Call(c) if is_id(&c.func, "any") => fold_cfg(&c.args, false),
+        Expr::Call(c) if is_id(&c.func, "all") => f(&c.args, true),
+        Expr::Call(c) if is_id(&c.func, "any") => f(&c.args, false),
         _ => None,
     }
 }
@@ -52,6 +52,41 @@ fn has_inc(ts: TokenStream) -> bool {
         TT::Group(g) => has_inc(g.stream()),
         TT::Ident(id) => id == "include" && bang(i),
         _ => false,
+    })
+}
+fn item_attrs(i: &Item) -> Option<(&[Attribute], bool)> {
+    Some(match i {
+        Item::Fn(x) => (&x.attrs, true),
+        Item::Struct(x) => (&x.attrs, true),
+        Item::Enum(x) => (&x.attrs, true),
+        Item::Impl(x) => (&x.attrs, true),
+        Item::Trait(x) => (&x.attrs, true),
+        Item::Mod(x) => (&x.attrs, true),
+        Item::Const(x) => (&x.attrs, false),
+        Item::Static(x) => (&x.attrs, false),
+        Item::Type(x) => (&x.attrs, false),
+        Item::Use(x) => (&x.attrs, false),
+        Item::Macro(x) => (&x.attrs, false),
+        Item::ExternCrate(x) => (&x.attrs, false),
+        Item::ForeignMod(x) => (&x.attrs, false),
+        Item::Union(x) => (&x.attrs, false),
+        Item::TraitAlias(x) => (&x.attrs, false),
+        _ => return None,
+    })
+}
+fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
+    Some(match e {
+        Expr::Block(x) => &x.attrs,
+        Expr::If(x) => &x.attrs,
+        Expr::Loop(x) => &x.attrs,
+        Expr::While(x) => &x.attrs,
+        Expr::ForLoop(x) => &x.attrs,
+        Expr::Match(x) => &x.attrs,
+        Expr::Unsafe(x) => &x.attrs,
+        Expr::Async(x) => &x.attrs,
+        Expr::Const(x) => &x.attrs,
+        Expr::Closure(x) => &x.attrs,
+        _ => return None,
     })
 }
 #[derive(Default)]
@@ -83,16 +118,7 @@ impl Visitor {
 }
 impl<'ast> Visit<'ast> for Visitor {
     fn visit_item(&mut self, item: &'ast Item) {
-        let attrs = match item {
-            Item::Fn(i) => &i.attrs,
-            Item::Struct(i) => &i.attrs,
-            Item::Enum(i) => &i.attrs,
-            Item::Impl(i) => &i.attrs,
-            Item::Trait(i) => &i.attrs,
-            Item::Mod(i) => &i.attrs,
-            _ => return visit_item(self, item),
-        };
-        if self.check(attrs, true) {
+        if item_attrs(item).is_none_or(|(a, ok)| self.check(a, ok)) {
             visit_item(self, item);
         }
     }
@@ -106,9 +132,9 @@ impl<'ast> Visit<'ast> for Visitor {
             visit_trait_item_fn(self, n);
         }
     }
-    fn visit_expr_block(&mut self, n: &'ast ExprBlock) {
-        if self.check(&n.attrs, false) {
-            visit_expr_block(self, n);
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        if expr_attrs(e).is_none_or(|a| self.check(a, false)) {
+            visit_expr(self, e);
         }
     }
     fn visit_macro(&mut self, m: &'ast Macro) {
@@ -126,53 +152,6 @@ pub fn analyze_rust_source(src: &str) -> Result<bool, String> {
         visit_file(&mut v, &file);
     }
     v.1.map_or(Ok(v.0), Err)
-}
-fn io_err(p: &Path, m: impl Display) -> String {
-    format!("{}: {m}", p.display())
-}
-fn step(ent: &DirEntry, q: &mut Vec<PathBuf>, c: &mut (usize, usize)) -> Result<(), String> {
-    let p = ent.path();
-    let ft = ent.file_type().map_err(|e| io_err(&p, e))?;
-    if ft.is_dir() {
-        q.push(p);
-    } else if !ft.is_file() {
-        let m = ["non-regular file", "symlinks"][usize::from(ft.is_symlink())];
-        return Err(io_err(&p, format!("{m} forbidden")));
-    } else {
-        let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-        if !name.ends_with(".rs") {
-            return Err(io_err(&p, "non-.rs file forbidden"));
-        }
-        if name != "tests.rs" && !name.ends_with("_tests.rs") {
-            let src = std::fs::read_to_string(&p).map_err(|e| io_err(&p, e))?;
-            c.0 += 1;
-            c.1 += usize::from(analyze_rust_source(&src).map_err(|e| io_err(&p, e))?);
-        }
-    }
-    Ok(())
-}
-/// Scan `.rs` files under `dir`; returns `(total, annotated)` if `unannotated <= max`.
-pub fn scan_kernels_dir(dir: &Path, max: usize) -> Result<(usize, usize), String> {
-    let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(io_err(dir, "missing or symlinked kernels dir"));
-    }
-    let (mut c, mut q) = ((0usize, 0usize), vec![dir.to_path_buf()]);
-    while let Some(d) = q.pop() {
-        let mut es: Vec<_> = std::fs::read_dir(&d)
-            .and_then(Iterator::collect)
-            .map_err(|e| io_err(&d, e))?;
-        es.sort_by_key(DirEntry::file_name);
-        es.iter().try_for_each(|e| step(e, &mut q, &mut c))?;
-    }
-    let (t, a, u) = (c.0, c.1, c.0 - c.1);
-    if t == 0 {
-        return Err(io_err(dir, "anti-vacuity: 0 kernel .rs files"));
-    }
-    if u > max {
-        return Err(format!("unannotated {u} exceeds ceiling {max} ({a}/{t})"));
-    }
-    Ok(c)
 }
 #[cfg(test)]
 #[path = "ptx_ratchet_tests.rs"]

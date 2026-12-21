@@ -576,13 +576,11 @@ pub enum Commands {
         #[arg(long, default_value = "contracts")]
         contracts: PathBuf,
     },
-    /// Audit PTX kernel `.rs` files via `syn` AST against an unannotated ceiling
+    /// Check whether a Rust kernel source file carries a live production `#[contract(...)]`
     #[command(name = "ptx-ratchet")]
     PtxRatchet {
-        #[arg(long, default_value = "crates/aprender-gpu/src/kernels")]
-        kernels: PathBuf,
-        #[arg(long)]
-        max_unannotated: usize,
+        /// Path to the Rust kernel `.rs` file to analyze
+        file: PathBuf,
     },
 }
 

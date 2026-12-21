@@ -186,10 +186,9 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             baseline,
         } => commands::axioms::run(&workspace, write, check, &output, &baseline),
         Commands::PtxAudit { receipt, contracts } => commands::ptx_audit::run(&receipt, &contracts),
-        Commands::PtxRatchet {
-            kernels: k,
-            max_unannotated: m,
-        } => commands::ptx_audit::run_ratchet_with_writer(&k, m, &mut std::io::stdout()),
+        Commands::PtxRatchet { file } => {
+            commands::ptx_audit::run_ratchet_with_writer(&file, &mut std::io::stdout())
+        }
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
             contract_dir,
