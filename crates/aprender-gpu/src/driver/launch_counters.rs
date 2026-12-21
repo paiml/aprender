@@ -10,7 +10,11 @@ pub fn record_kernel_launch(name: &str) {
     let mut map = KERNEL_LAUNCHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *map.entry(name.to_owned()).or_insert(0) += 1;
+    if let Some(count) = map.get_mut(name) {
+        *count = count.saturating_add(1);
+    } else {
+        map.insert(name.to_owned(), 1);
+    }
 }
 
 /// Return a snapshot of per-kernel launch counts.
@@ -37,5 +41,10 @@ pub fn total_kernel_launches() -> u64 {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values()
-        .sum()
+        .copied()
+        .fold(0u64, u64::saturating_add)
 }
+
+#[cfg(test)]
+#[path = "launch_counters_tests.rs"]
+mod tests;
