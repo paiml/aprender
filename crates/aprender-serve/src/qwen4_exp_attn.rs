@@ -69,6 +69,7 @@ fn grouped_rms_norm(x: &[f32], weight: &[f32], group: usize, eps: f32) -> Vec<f3
         .zip(weight.chunks_exact(group))
         .zip(out.chunks_exact_mut(group))
     {
+        contract_pre_rmsnorm!(xg);
         rms_norm_unit_offset_into(xg, wg, eps, dst);
     }
     out
@@ -1000,5 +1001,25 @@ mod step_cache_tests {
         );
         let small = grouped_rms_norm(&[1e-3, 0.0], &[0.0, 0.0], 2, eps);
         assert!((small[0] - 1e-3 / (5e-7 + eps).sqrt()).abs() < 1e-6);
+        for (group, count) in [(1usize, 3usize), (2, 2), (5, 3), (8, 2)] {
+            let n = group * count;
+            let xs: Vec<f32> = (0..n).map(|i| (i as f32 - 3.5) * 0.75).collect();
+            let ws: Vec<f32> = (0..n).map(|i| (i as f32 % 5.0 - 2.0) * 0.25).collect();
+            let reference: Vec<f32> = xs
+                .chunks_exact(group)
+                .zip(ws.chunks_exact(group))
+                .flat_map(|(xg, wg)| rms_norm_unit_offset(xg, wg, eps))
+                .collect();
+            let actual = grouped_rms_norm(&xs, &ws, group, eps);
+            let got_bits: Vec<u32> = actual.iter().map(|v| v.to_bits()).collect();
+            let ref_bits: Vec<u32> = reference.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(got_bits, ref_bits, "group={group} count={count}");
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_nan() {
+        let _ = grouped_rms_norm(&[f32::NAN, 1.0], &[0.0, 0.0], 2, 1e-6);
     }
 }
