@@ -687,6 +687,7 @@ struct MockAccel {
     fail_reset: bool,
     fail_gdn: bool,
     fail_qsa: bool,
+    fail_moe: bool,
     nan_qsa: bool,
     fail_lm_head: bool,
     nan_lm_head: bool,
@@ -702,6 +703,7 @@ impl MockAccel {
             fail_reset: false,
             fail_gdn: false,
             fail_qsa: false,
+            fail_moe: false,
             nan_qsa: false,
             fail_lm_head: false,
             nan_lm_head: false,
@@ -784,6 +786,9 @@ impl Qwen4LayerAccel for MockAccel {
         sg: f32,
     ) -> OpResult<Vec<f32>> {
         self.trace.lock().unwrap().moe_layers.push(il);
+        if self.fail_moe {
+            return Err("moe boom".into());
+        }
         assert!(!ids.is_empty() && ids.len() == wts.len());
         if self.zero_out {
             return Ok(vec![0.0f32; x.len()]);
@@ -1142,6 +1147,14 @@ fn forward_token_and_generate_greedy_dispatch_through_live_runner_accel_path() {
         conv_after_1,
         "second GDN accel step must advance conv_ring again"
     );
+    // F32 fixture with GPU attached: all matvecs + MoE + logits fall back to CPU -> (0, 40) across 2 tokens.
+    let (f32_g, f32_c) = r_f32.gpu_op_counts();
+    assert_eq!(f32_g, 0, "F32 fixture must record 0 Q8/BF16/MoE GPU ops");
+    assert_eq!(
+        f32_c, 40,
+        "F32 fixture must record exact CPU fallback ops (20/tok * 2)"
+    );
+    assert!(!r_f32.gpu_fully_engaged());
     r_f32.reset();
     {
         let t = tr_f32.lock().unwrap();
@@ -1322,6 +1335,14 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
         );
     }
 
+    // BF16 output.weight (+1) + 2 Q8_0 MoE steps (+2) hit GPU while 21 F32 ops fall back to CPU.
+    assert_eq!(
+        r_gpu.gpu_op_counts(),
+        (3, 21),
+        "BF16 lm_head_gpu + Q8_0 MoE must record 3 gpu_ops alongside 21 F32 CPU fallback ops"
+    );
+    assert!(!r_gpu.gpu_fully_engaged());
+
     // Error and NaN from lm_head_gpu must fail closed AND roll back the entire snapshot state.
     let mut r_err = Qwen4CpuRunner::open(&path, 8).expect("open err");
     let snap_init = format!("{:?}", r_err.snapshot_state());
@@ -1329,6 +1350,11 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
     a_err.fail_lm_head = true;
     r_err.gpu = Some(a_err);
     assert_eq!(r_err.forward_token(1).unwrap_err(), "lm_head boom");
+    assert_eq!(
+        r_err.gpu_op_counts(),
+        (2, 21),
+        "failed lm_head_gpu must not increment gpu_ops beyond the 2 MoE ops"
+    );
     assert_eq!(r_err.position(), 0);
     assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
     r_err.reset();
@@ -2494,6 +2520,257 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         ],
         "MoE shared expert pairs must batch via matvec_q8_multi_gpu"
     );
+    // Mixed Q8_0 + F32 fixture: GPU ran 19 ops (17 Q8_0 matvecs + 2 MoE steps) while F32 attn
+    // weights fell back to CPU (7 ops: 3 GDN + 4 QSA) -> gpu_fully_engaged() MUST be false!
+    assert_eq!(r_gpu.gpu_op_counts(), (19, 7));
+    assert!(
+        !r_gpu.gpu_fully_engaged(),
+        "mixed GPU/CPU fallback must report gpu_fully_engaged() == false"
+    );
+    // reset() and reset_checked() must both zero op counters.
+    r_gpu.reset();
+    assert_eq!(r_gpu.gpu_op_counts(), (0, 0));
+    assert!(!r_gpu.gpu_fully_engaged());
+    // Pure GPU op sequence on Q8_0 tensors -> gpu_ops > 0, cpu_fallback_ops == 0 -> true!
+    let _ = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "hc_attn_down_inject.weight", &vec![0.1; ch])
+        .expect("q8 single");
+    assert_eq!(r_gpu.gpu_op_counts(), (1, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu
+        .matvec_gpu_or_cpu_multi(0, &["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], &x_sh)
+        .expect("q8 multi");
+    assert_eq!(r_gpu.gpu_op_counts(), (3, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu.run_moe(0, &x_sh).expect("moe gpu");
+    // run_moe: +2 (multi shared) + 1 (step_moe_gpu) = +3 gpu_ops, 0 fallback.
+    assert_eq!(r_gpu.gpu_op_counts(), (6, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu.run_ple(0, 1, &vec![0.1; ch]).expect("ple gpu");
+    assert_eq!(r_gpu.gpu_op_counts(), (8, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    let _ = r_gpu
+        .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+        .expect("logits gpu");
+    assert_eq!(r_gpu.gpu_op_counts(), (11, 0));
+    assert!(r_gpu.gpu_fully_engaged());
+    // One F32 fallback immediately flips gpu_fully_engaged() to false.
+    let _ = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ssm_beta_alpha.weight", &x_sh)
+        .expect("f32 fallback");
+    assert_eq!(r_gpu.gpu_op_counts(), (11, 1));
+    assert!(!r_gpu.gpu_fully_engaged());
+    r_gpu.reset_checked().expect("reset_checked");
+    assert_eq!(r_gpu.gpu_op_counts(), (0, 0));
+    // CPU-only runner (gpu: None) never increments either counter.
+    let mut r_cpu = Qwen4CpuRunner::open(&path, 8).expect("open cpu");
+    let _ = r_cpu.forward_token(1).expect("cpu forward");
+    assert_eq!(r_cpu.gpu_op_counts(), (0, 0));
+    assert!(!r_cpu.gpu_fully_engaged());
+    // F32 router/shared-gate guard in run_moe_with_step: non-F32 (Q8_0) router or shared-gate
+    // counts as cpu_fallback_ops += 1 when GPU is attached, and 0 when CPU-only.
+    {
+        let mut r_q8_gate = Qwen4CpuRunner::open(&path, 8).expect("open q8 gate");
+        let mut m_g = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_g.q8_out_lens = lens.clone();
+        r_q8_gate.gpu = Some(m_g);
+        let q8_router: Raw = (
+            "blk.0.ffn_gate_inp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![nx as u64, h as u64],
+            Arc::from(q8_mat(nx, h)),
+        );
+        r_q8_gate
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp.weight".to_string(), q8_router);
+        let _ = r_q8_gate.run_moe(0, &x_sh).expect("q8 router moe");
+        assert_eq!(
+            r_q8_gate.gpu_op_counts(),
+            (3, 1),
+            "non-F32 ffn_gate_inp.weight must increment cpu_fallback_ops by 1"
+        );
+        assert!(!r_q8_gate.gpu_fully_engaged());
+        let q8_sg: Raw = (
+            "blk.0.ffn_gate_inp_shexp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![1, h as u64],
+            Arc::from(q8_mat(1, h)),
+        );
+        r_q8_gate
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp_shexp.weight".to_string(), q8_sg);
+        r_q8_gate.reset();
+        let _ = r_q8_gate.run_moe(0, &x_sh).expect("q8 router+sg moe");
+        assert_eq!(
+            r_q8_gate.gpu_op_counts(),
+            (3, 2),
+            "non-F32 router + shared-gate must increment cpu_fallback_ops by 2"
+        );
+        // Pin run_ple CPU fallback branch (c_ops += 1) with GPU attached on F32 ple_key/ple_value.
+        let ple_path = dir.join("tiny_ple_f32_fallback.gguf");
+        write_tiny_qwen4_gguf(&ple_path, true);
+        let mut r_ple_fb = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple f32");
+        r_ple_fb.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+        let ch_fb = r_ple_fb.hc.count * r_ple_fb.hc.hidden;
+        let _ = r_ple_fb
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("ple f32 fallback");
+        assert_eq!(
+            r_ple_fb.gpu_op_counts(),
+            (0, 2),
+            "F32 ple_key + ple_value with GPU attached must record (0, 2)"
+        );
+        assert!(!r_ple_fb.gpu_fully_engaged());
+        // Pin run_ple error commit guard (if res.is_ok()): fail on 2nd mv (ple_value) AFTER ple_key succeeds!
+        let mut r_ple_err2 = Qwen4CpuRunner::open(&path, 8).expect("open ple err2");
+        let mut m_e2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_e2.q8_out_lens = lens.clone();
+        m_e2.fail_q8_key = Some("ple_value.weight".to_string());
+        r_ple_err2.gpu = Some(m_e2);
+        assert!(r_ple_err2.run_ple(0, 1, &vec![0.1; ch]).is_err());
+        assert_eq!(
+            r_ple_err2.gpu_op_counts(),
+            (0, 0),
+            "ple_value failure after ple_key success must not commit g_ops"
+        );
+        r_q8_gate.gpu = None;
+        r_q8_gate.reset();
+        let _ = r_q8_gate
+            .run_moe_with_step(0, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))
+            .expect("cpu-only q8 router+sg");
+        assert_eq!(r_q8_gate.gpu_op_counts(), (0, 0));
+
+        // Pin (5) matvec_gpu_or_cpu CPU-branch ? error does not increment cpu_fallback_ops.
+        let mut r_cpu_err = Qwen4CpuRunner::open(&path, 8).expect("open cpu err");
+        r_cpu_err.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+        assert!(r_cpu_err
+            .matvec_gpu_or_cpu(Some(0), "ssm_beta_alpha.weight", &[0.0])
+            .is_err());
+        assert_eq!(
+            r_cpu_err.gpu_op_counts(),
+            (0, 0),
+            "CPU matvec error with GPU attached must not increment cpu_fallback_ops"
+        );
+
+        // Pin (6) logits_with_hc_gpu CPU-branch ? error does not increment c_ops.
+        let mut r_log_cpu = Qwen4CpuRunner::open(&ple_path, 8).expect("open log cpu err");
+        r_log_cpu.gpu = Some(MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default()))));
+        let bad_hc: Raw = (
+            "output_hc_down.weight".into(),
+            crate::gguf::GGUF_TYPE_F32,
+            vec![1, 1],
+            Arc::from(0.0f32.to_le_bytes().to_vec()),
+        );
+        r_log_cpu
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("output_hc_down.weight".to_string(), bad_hc);
+        assert!(r_log_cpu
+            .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
+            .is_err());
+        assert_eq!(
+            r_log_cpu.gpu_op_counts(),
+            (0, 0),
+            "logits CPU closure error must not increment cpu_fallback_ops"
+        );
+
+        // Pin (7) logits_with_hc_gpu 2nd closure mv (output_hc_up) error after 1st succeeds
+        // must not commit g_ops/c_ops before hid_res?.
+        let mut r_log_up = Qwen4CpuRunner::open(&path, 8).expect("open log up err");
+        let mut m_up = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_up.q8_out_lens = lens.clone();
+        m_up.fail_q8_key = Some("output_hc_up.weight".to_string());
+        r_log_up.gpu = Some(m_up);
+        assert!(r_log_up
+            .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+            .is_err());
+        assert_eq!(
+            r_log_up.gpu_op_counts(),
+            (0, 0),
+            "output_hc_up failure after output_hc_down success must not commit g_ops"
+        );
+
+        // Pin (8) run_moe GPU-branch ? error (fail_moe) must not increment gpu_ops for run_moe.
+        let mut r_moe_err = Qwen4CpuRunner::open(&path, 8).expect("open moe err");
+        let mut m_moe = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_moe.q8_out_lens = lens.clone();
+        m_moe.fail_moe = true;
+        r_moe_err.gpu = Some(m_moe);
+        assert_eq!(r_moe_err.run_moe(0, &x_sh).unwrap_err(), "moe boom");
+        assert_eq!(
+            r_moe_err.gpu_op_counts(),
+            (2, 0),
+            "run_moe error must only count the 2 succeeded shared-expert matvecs, not run_moe"
+        );
+
+        // Pin (S5) run_ple with gpu == None must not increment cpu_fallback_ops.
+        let mut r_ple_cpu_only = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple cpu only");
+        let _ = r_ple_cpu_only
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("ple cpu only");
+        assert_eq!(
+            r_ple_cpu_only.gpu_op_counts(),
+            (0, 0),
+            "run_ple with gpu=None must keep gpu_op_counts at (0, 0)"
+        );
+
+        // Pin (S6) run_moe_with_step router & shared-gate ? errors must not increment cpu_fallback_ops.
+        let mut r_moe_s6 = Qwen4CpuRunner::open(&path, 8).expect("open moe s6");
+        let mut m_s6 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_s6.q8_out_lens = lens.clone();
+        r_moe_s6.gpu = Some(m_s6);
+        let q8_router_s6: Raw = (
+            "blk.0.ffn_gate_inp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![nx as u64, h as u64],
+            Arc::from(q8_mat(nx, h)),
+        );
+        r_moe_s6
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp.weight".to_string(), q8_router_s6);
+        assert!(r_moe_s6.run_moe(0, &[0.0]).is_err());
+        assert_eq!(
+            r_moe_s6.gpu_op_counts(),
+            (0, 0),
+            "router matvec error must not increment cpu_fallback_ops"
+        );
+        let bad_q8_sg: Raw = (
+            "blk.0.ffn_gate_inp_shexp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![1, 64],
+            Arc::from(q8_mat(1, 64)),
+        );
+        r_moe_s6
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp_shexp.weight".to_string(), bad_q8_sg);
+        assert!(r_moe_s6.run_moe(0, &x_sh).is_err());
+        assert_eq!(
+            r_moe_s6.gpu_op_counts(),
+            (0, 1),
+            "shared-gate matvec error after Q8 router must leave cpu_fallback_ops at 1 (not 2)"
+        );
+    }
+    // Truth-table pins for qwen4_gpu_fully_engaged (kills boundary & conjunct mutants).
+    assert!(!qwen4_gpu_fully_engaged(false, 0, 0));
+    assert!(!qwen4_gpu_fully_engaged(false, 5, 0));
+    assert!(!qwen4_gpu_fully_engaged(true, 0, 0));
+    assert!(qwen4_gpu_fully_engaged(true, 1, 0));
+    assert!(!qwen4_gpu_fully_engaged(true, 5, 1));
+    assert!(!qwen4_gpu_fully_engaged(true, 0, 1));
 
     // Error on ple_key, hc_attn_down_inject, ffn_gate_shexp, output_hc_down must preserve
     // self.ple + self.gpu, roll back CPU state, latch device-dirty, and recover on reset().
@@ -2515,6 +2792,18 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         );
         assert!(r_err.ple.is_some(), "{fail_key}: self.ple must be restored");
         assert!(r_err.gpu.is_some(), "{fail_key}: self.gpu must be restored");
+        let want_err_counts = match fail_key {
+            "ple_key.weight" => (0, 0),
+            "hc_attn_down_inject.weight" => (2, 0),
+            "ffn_gate_shexp.weight" => (6, 3),
+            "output_hc_down.weight" => (16, 7),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            r_err.gpu_op_counts(),
+            want_err_counts,
+            "{fail_key}: failed op must not increment op counters"
+        );
         assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
         assert!(r_err
             .forward_token(1)
