@@ -54,60 +54,48 @@ fn has_inc(ts: TokenStream) -> bool {
     })
 }
 fn item_attrs(i: &Item) -> Option<(&[Attribute], bool)> {
-    Some(match i {
-        Item::Fn(x) => (&x.attrs, true),
-        Item::Struct(x) => (&x.attrs, true),
-        Item::Enum(x) => (&x.attrs, true),
-        Item::Impl(x) => (&x.attrs, true),
-        Item::Trait(x) => (&x.attrs, true),
-        Item::Mod(x) => (&x.attrs, true),
-        Item::Const(x) => (&x.attrs, false),
-        Item::Static(x) => (&x.attrs, false),
-        Item::Type(x) => (&x.attrs, false),
-        Item::Use(x) => (&x.attrs, false),
-        Item::Macro(x) => (&x.attrs, false),
-        Item::ExternCrate(x) => (&x.attrs, false),
-        Item::ForeignMod(x) => (&x.attrs, false),
-        Item::Union(x) => (&x.attrs, false),
-        Item::TraitAlias(x) => (&x.attrs, false),
-        _ => return None,
-    })
+    macro_rules! ia { ($($v:ident => $ok:expr),* $(,)?) => { match i { $(Item::$v(x) => Some((&x.attrs, $ok)),)* _ => None } }; }
+    ia!(Fn => true, Struct => true, Enum => true, Impl => true, Trait => true, Mod => true,
+        Const => false, Static => false, Type => false, Use => false, Macro => false,
+        ExternCrate => false, ForeignMod => false, Union => false, TraitAlias => false)
+}
+fn or_fb<'a>(a: &'a [Attribute], fb: Option<&'a [Attribute]>) -> Option<&'a [Attribute]> {
+    if a.is_empty() {
+        fb
+    } else {
+        Some(a)
+    }
 }
 fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
-    Some(match e {
-        Expr::Block(x) => &x.attrs,
-        Expr::If(x) => &x.attrs,
-        Expr::Loop(x) => &x.attrs,
-        Expr::While(x) => &x.attrs,
-        Expr::ForLoop(x) => &x.attrs,
-        Expr::Match(x) => &x.attrs,
-        Expr::Unsafe(x) => &x.attrs,
-        Expr::Async(x) => &x.attrs,
-        Expr::Const(x) => &x.attrs,
-        Expr::Closure(x) => &x.attrs,
-        Expr::Call(x) => &x.attrs,
-        Expr::MethodCall(x) => &x.attrs,
-        Expr::Paren(x) => &x.attrs,
-        Expr::Tuple(x) => &x.attrs,
-        Expr::Array(x) => &x.attrs,
-        Expr::Assign(x) => return expr_attrs(&x.left),
-        Expr::Return(x) => &x.attrs,
-        Expr::Binary(x) => return expr_attrs(&x.left),
-        Expr::Path(x) => &x.attrs,
-        Expr::Lit(x) => &x.attrs,
-        Expr::Unary(x) => &x.attrs,
-        Expr::Reference(x) => &x.attrs,
-        Expr::Struct(x) => &x.attrs,
-        Expr::Let(x) => &x.attrs,
-        Expr::Macro(x) => &x.attrs,
-        _ => return None,
-    })
+    macro_rules! ea { ($($v:ident),* $(,)?) => { match e {
+        $(Expr::$v(x) => Some(&x.attrs),)*
+        Expr::Assign(x) => or_fb(&x.attrs, expr_attrs(&x.left)),
+        Expr::Binary(x) => or_fb(&x.attrs, expr_attrs(&x.left)),
+        Expr::Cast(x) => or_fb(&x.attrs, expr_attrs(&x.expr)),
+        Expr::Index(x) => or_fb(&x.attrs, expr_attrs(&x.expr)),
+        Expr::Field(x) => or_fb(&x.attrs, expr_attrs(&x.base)),
+        Expr::Try(x) => or_fb(&x.attrs, expr_attrs(&x.expr)),
+        Expr::Await(x) => or_fb(&x.attrs, expr_attrs(&x.base)),
+        Expr::Range(x) => or_fb(&x.attrs, x.start.as_deref().and_then(expr_attrs)),
+        _ => None,
+    } }; }
+    ea!(
+        Array, Async, Block, Break, Call, Closure, Const, Continue, ForLoop, Group, If, Let, Lit,
+        Loop, Macro, Match, MethodCall, Paren, Path, RawAddr, Reference, Repeat, Return, Struct,
+        TryBlock, Tuple, Unary, Unsafe, While, Yield
+    )
 }
 #[derive(Default)]
 struct Visitor(bool, Option<String>);
 impl Visitor {
     fn check(&mut self, attrs: &[Attribute], allow: bool) -> bool {
         if self.1.is_some() || attrs.iter().any(is_non_prod) {
+            return false;
+        }
+        if attrs.iter().any(|a| {
+            matches!(&a.meta, Meta::List(l) if eq_id(a.path(), "cfg") && parse_exprs(l).is_none())
+        }) {
+            self.1 = Some("unparseable #[cfg] in kernels".into());
             return false;
         }
         if attrs.iter().any(|a| {

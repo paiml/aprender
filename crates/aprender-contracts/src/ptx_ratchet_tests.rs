@@ -4,8 +4,10 @@ use super::analyze_rust_source;
 fn detects_live_production_contract_attributes() {
     for src in [
         r#"#[contract("c", equation = "e")] pub fn k() {}"#,
+        r#"#[r#contract("c")] pub fn k() {}"#,
         r#"#[contract("c")] pub fn a() {} pub fn b() {}"#,
         r#"#[aprender_contracts_macros::contract("c")] pub struct K;"#,
+        r#"#[aprender_contracts_macros::r#contract("c")] pub fn k() {}"#,
         r#"#[contract("c")] pub enum E { A }"#,
         r#"#[contract("c")] pub trait T {}"#,
         r#"#[contract("c")] pub mod m {}"#,
@@ -13,10 +15,10 @@ fn detects_live_production_contract_attributes() {
         r#"impl K { #[contract("c")] pub fn emit_ptx(&self) {} }"#,
         r#"trait T { #[contract("c")] fn emit_ptx(&self) {} }"#,
         r#"#[cfg(not(test))] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"#[cfg(not(true, unix))] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[cfg(any(test, unix))] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[allow(test)] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[cfg(a, b)] mod p { #[contract("c")] pub fn f() {} }"#,
-        r#"#[cfg(!!)] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[cfg(test, unix)] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[contract("c")] #[cfg_attr(all(), doc = "x")] mod o;"#,
         r#"#[contract("c")] #[cfg_attr(all(), doc(a, path = "x"))] mod o;"#,
@@ -115,8 +117,19 @@ fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
         r#"fn f() { let _ = #[cfg(test)] S { a: { #[contract("c")] fn g() {} } }; }"#,
         r#"fn f() { if #[cfg(test)] let Some(_) = Some({ #[contract("c")] fn g() {} }) {} }"#,
         r#"fn f() { let _ = #[cfg(test)] m!({ #[contract("c")] fn g() {} }); }"#,
+        r#"fn f() { loop { #[cfg(test)] break { #[contract("c")] fn g() {} }; } }"#,
+        r#"fn f() { loop { #[cfg(test)] continue; } }"#,
+        r#"fn f() { let _ = #[cfg(test)] 0..{ #[contract("c")] fn g() {} 1 }; }"#,
+        r#"fn f() { let _ = #[cfg(test)] [{ #[contract("c")] fn g() {} }; 2]; }"#,
+        r#"fn f() { let _ = #[cfg(test)] ({ #[contract("c")] fn g() {} 1 }) as u8; }"#,
+        r#"fn f(a: &[u8]) { let _ = #[cfg(test)] a[{ #[contract("c")] fn g() {} 0 }]; }"#,
+        r#"fn f() { let _ = #[cfg(test)] ({ #[contract("c")] fn g() {} s }).x; }"#,
+        r#"fn f() -> Option<()> { let _ = #[cfg(test)] Some({ #[contract("c")] fn g() {} })?; Some(()) }"#,
+        r#"async fn f() { let _ = #[cfg(test)] async { #[contract("c")] fn g() {} }.await; }"#,
+        r#"fn f() { let _ = #[cfg(test)] &raw const *({ #[contract("c")] fn g() {} &0 }); }"#,
         r#"#[cfg(doctest)] mod d { #[contract("c")] fn f() {} }"#,
         r#"#[test] fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[r#test] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[tokio :: test] async fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[rstest] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[test_case(1)] fn t() { #[contract("c")] fn inner() {} }"#,
@@ -176,6 +189,15 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
             "src={src}"
         );
     }
+    assert_eq!(
+        analyze_rust_source(r#"#[cfg(!!)] mod p { #[contract("c")] pub fn f() {} }"#),
+        Err("unparseable #[cfg] in kernels".into())
+    );
+    assert!(analyze_rust_source(
+        r#"fn f() { let _ = #[cfg(test)] ..{ #[contract("c")] fn g() {} 1 }; }"#
+    )
+    .unwrap_err()
+    .starts_with("parse error:"));
     assert!(analyze_rust_source("fn broken(")
         .unwrap_err()
         .starts_with("parse error:"));
