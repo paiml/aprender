@@ -2095,6 +2095,14 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
     assert!(!super::supports_bf16_matvec_spec(30, &[2048, 0], 0));
     assert!(!super::supports_bf16_matvec_spec(30, &[2048, 8192], 8191));
     assert!(!super::supports_bf16_matvec_spec(30, &[u64::MAX, 1], 1));
+    // Pin n == u32::MAX + 1 with k == 1 (kills dropping u32::try_from(n).ok() without mul overflow).
+    assert!(!super::supports_bf16_matvec_spec(
+        30,
+        &[u64::from(u32::MAX) + 1, 1],
+        1
+    ));
+    // Pin 3-element dims rejection in plan_bf16_matvec (kills `let [n, k, ..] = *dims`).
+    assert!(super::plan_bf16_matvec(&[2048, 8192, 1], 8192, true, usize::MAX).is_err());
     // Accepting edge k = u32::MAX - 32 vs rejecting k = u32::MAX - 31 (kills `<` / `>=` / MAX-33 mutants).
     let max_k = u64::from(u32::MAX - 32);
     assert!(super::supports_bf16_matvec_spec(
