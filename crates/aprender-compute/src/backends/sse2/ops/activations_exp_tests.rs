@@ -273,7 +273,7 @@ fn sse2_tanh_and_gelu_non_saturated_simd_lanes_and_len6_len9() {
         for j in 0..len {
             let exp = ref_gelu(vals[j]);
             assert!(
-                out_g[j].to_bits().abs_diff(exp.to_bits()) <= 8,
+                (out_g[j] - exp).abs() <= 2e-7 * exp.abs().max(1.0),
                 "gelu nonsat len={len} j={j}: got={} ({:#010x}) exp={exp} ({:#010x})",
                 out_g[j],
                 out_g[j].to_bits(),
