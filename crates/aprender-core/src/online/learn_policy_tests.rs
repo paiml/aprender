@@ -341,14 +341,17 @@ fn load_apr_bytes_fails_closed_on_malformed_checkpoints() {
         w.write().expect("w")
     };
 
-    // NaN in tensor.
-    assert!(MacroKernelPolicy::load_apr_bytes(&make(
-        &|v| v[0] = f32::NAN,
-        Some(serde_json::json!([0, 0, 0, 0]))
-    ))
-    .is_err());
-    // Non-positive diagonal at dim 0 AND dim 5 (v[35] kills 0..6 -> 0..5).
-    for idx in [0usize, 35usize] {
+    // NaN and +INF in tensor (kills is_finite -> !is_nan).
+    for (idx, bad_f) in [(0usize, f32::NAN), (1usize, f32::INFINITY)] {
+        let e = MacroKernelPolicy::load_apr_bytes(&make(
+            &|v| v[idx] = bad_f,
+            Some(serde_json::json!([0, 0, 0, 0])),
+        ))
+        .expect_err("non-finite tensor");
+        assert!(e.to_string().contains("invalid policy checkpoint"));
+    }
+    // Non-positive diagonal at arm 0 dim 0/5 AND arm 1 dim 0 (48) + arm 3 dim 5 (179) (kills arm-0-only check).
+    for idx in [0usize, 35usize, 48usize, 179usize] {
         let e = MacroKernelPolicy::load_apr_bytes(&make(
             &|v| v[idx] = 0.0,
             Some(serde_json::json!([0, 0, 0, 0])),
