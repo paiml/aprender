@@ -151,19 +151,8 @@ impl Kernel for Q8QuantizeKernel {
                 let qs_addr = ctx.add_u64(block_base, lane_64);
                 ctx.st_global_u8(qs_addr, q8_val);
 
-                // Only lane 0 stores scale (d) and sum (s)
-                let one = ctx.mov_u32_imm(1);
-                let is_lane0 = ctx.setp_lt_u32(lane_id, one);
-                ctx.branch_if_not(is_lane0, "exit");
-
-                // Store scale at offset 32
-                let thirty_two_64 = ctx.mov_u64_imm(32);
-                let d_addr = ctx.add_u64(block_base, thirty_two_64);
-                let scale_f16 = ctx.cvt_f16_f32(scale);
-                ctx.st_global_f16(d_addr, scale_f16);
-
-                // Compute sum of values for min contribution (warp reduction)
-                // Note: sum is already computed from original values
+                // Compute sum of values across all 32 lanes BEFORE lane-0 branch
+                // (shfl.sync.down with 0xFFFF_FFFF requires all warp lanes active).
                 let sum = val;
                 let sum_tmp16 = ctx.shfl_down_f32(sum, 16, 0xFFFF_FFFF);
                 let sum = ctx.add_f32(sum, sum_tmp16);
@@ -175,6 +164,17 @@ impl Kernel for Q8QuantizeKernel {
                 let sum = ctx.add_f32(sum, sum_tmp2);
                 let sum_tmp1 = ctx.shfl_down_f32(sum, 1, 0xFFFF_FFFF);
                 let sum = ctx.add_f32(sum, sum_tmp1);
+
+                // Only lane 0 stores scale (d) and sum (s)
+                let one = ctx.mov_u32_imm(1);
+                let is_lane0 = ctx.setp_lt_u32(lane_id, one);
+                ctx.branch_if_not(is_lane0, "exit");
+
+                // Store scale at offset 32
+                let thirty_two_64 = ctx.mov_u64_imm(32);
+                let d_addr = ctx.add_u64(block_base, thirty_two_64);
+                let scale_f16 = ctx.cvt_f16_f32(scale);
+                ctx.st_global_f16(d_addr, scale_f16);
 
                 // Store sum at offset 34
                 let thirty_four_64 = ctx.mov_u64_imm(34);
