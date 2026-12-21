@@ -567,6 +567,15 @@ pub enum Commands {
     Grade(crate::commands::grade::GradeArgs),
     /// Scaffold and validate natural-entity contract styles (#8971 PV-1)
     Style(crate::commands::style::StyleArgs),
+    /// Verify a `ptx-ir-audit-v1` receipt against the YAML contract corpus (PV-PTX-LEAN-SYNERGY-001)
+    #[command(name = "ptx-audit")]
+    PtxAudit {
+        /// Path to the `ptx-ir-audit-v1` JSON receipt
+        receipt: PathBuf,
+        /// Directory containing YAML contracts
+        #[arg(long, default_value = "contracts")]
+        contracts: PathBuf,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).

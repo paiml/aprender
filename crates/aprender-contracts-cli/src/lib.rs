@@ -185,6 +185,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             output,
             baseline,
         } => commands::axioms::run(&workspace, write, check, &output, &baseline),
+        Commands::PtxAudit { receipt, contracts } => commands::ptx_audit::run(&receipt, &contracts),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
             contract_dir,
