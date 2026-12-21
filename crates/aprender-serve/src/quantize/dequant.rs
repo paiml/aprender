@@ -310,31 +310,14 @@ pub fn dequantize_f16(data: &[u8]) -> Result<Vec<f32>> {
 
     let num_values = data.len() / 2;
     let mut result = vec![0.0f32; num_values];
-
-    #[cfg(target_arch = "x86_64")]
-    {
-        macro_rules! check_f16c_isa {
-            ($slot:expr, $feat:tt) => {{
-                #[cfg(test)]
-                F16_QUERIED_FEATURES.with(|f| {
-                    let mut cur = f.get();
-                    cur[$slot] = Some($feat);
-                    f.set(cur);
-                });
-                crate::isa::cpu_feature!($feat)
-            }};
-        }
-        let has_f16c = check_f16c_isa!(0, "f16c");
-        let has_avx = check_f16c_isa!(1, "avx");
-        dequantize_f16_dispatch_with::<HwF16c>(data, &mut result, has_f16c, has_avx);
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    dequantize_f16_scalar(data, &mut result);
-
+    dequantize_f16_with::<DefaultF16cOps>(data, &mut result);
     Ok(result)
 }
 
 trait F16cOps {
+    fn has_f16c() -> bool;
+    fn has_avx() -> bool;
+
     /// Convert 8 little-endian IEEE-754 half-precision floats at `src` into 8 `f32`s at `dst`.
     ///
     /// # Safety
@@ -344,10 +327,54 @@ trait F16cOps {
 }
 
 #[cfg(target_arch = "x86_64")]
+type DefaultF16cOps = HwF16c;
+
+#[cfg(not(target_arch = "x86_64"))]
+struct DefaultF16cOps;
+
+#[cfg(not(target_arch = "x86_64"))]
+impl F16cOps for DefaultF16cOps {
+    #[inline]
+    fn has_f16c() -> bool {
+        false
+    }
+    #[inline]
+    fn has_avx() -> bool {
+        false
+    }
+    unsafe fn cvt8(_src: *const u8, _dst: *mut f32) {
+        unreachable!("has_f16c/has_avx are false on non-x86_64");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 struct HwF16c;
 
 #[cfg(target_arch = "x86_64")]
+macro_rules! check_f16c_isa {
+    ($slot:expr, $feat:tt) => {{
+        #[cfg(test)]
+        F16_QUERIED_FEATURES.with(|f| {
+            let mut cur = f.get();
+            cur[$slot] = Some($feat);
+            f.set(cur);
+        });
+        crate::isa::cpu_feature!($feat)
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
 impl F16cOps for HwF16c {
+    #[inline]
+    fn has_f16c() -> bool {
+        check_f16c_isa!(0, "f16c")
+    }
+
+    #[inline]
+    fn has_avx() -> bool {
+        check_f16c_isa!(1, "avx")
+    }
+
     #[inline]
     #[target_feature(enable = "f16c", enable = "avx")]
     #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
@@ -359,12 +386,9 @@ impl F16cOps for HwF16c {
 }
 
 #[inline]
-fn dequantize_f16_dispatch_with<B: F16cOps>(
-    data: &[u8],
-    out: &mut [f32],
-    has_f16c: bool,
-    has_avx: bool,
-) {
+fn dequantize_f16_with<B: F16cOps>(data: &[u8], out: &mut [f32]) {
+    let has_f16c = B::has_f16c();
+    let has_avx = B::has_avx();
     if has_f16c && has_avx {
         // SAFETY: Caller verified `has_f16c && has_avx` and `data.len() == 2 * out.len()`.
         unsafe { dequantize_f16_simd::<B>(data, out) };

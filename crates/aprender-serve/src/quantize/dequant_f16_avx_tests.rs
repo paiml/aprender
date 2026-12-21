@@ -1,11 +1,17 @@
 use super::{
-    dequantize_f16, dequantize_f16_dispatch_with, f16_to_f32, F16cOps, F16_QUERIED_FEATURES,
+    dequantize_f16, dequantize_f16_with, f16_to_f32, F16cOps, F16_QUERIED_FEATURES,
     F16_SCALAR_CALLS, F16_SIMD_CALLS, F16_SIMD_VECS,
 };
 
-struct ShimF16c;
+struct ShimF16c<const F16C: bool, const AVX: bool>;
 
-impl F16cOps for ShimF16c {
+impl<const F16C: bool, const AVX: bool> F16cOps for ShimF16c<F16C, AVX> {
+    fn has_f16c() -> bool {
+        F16C
+    }
+    fn has_avx() -> bool {
+        AVX
+    }
     unsafe fn cvt8(src: *const u8, dst: *mut f32) {
         for lane in 0..8usize {
             // SAFETY: Caller guarantees 16 readable bytes at `src` and 8 writable f32s at `dst`.
@@ -51,31 +57,55 @@ fn dequantize_f16_dispatch_matrix_host_independent() {
     for &h in &vals {
         data.extend_from_slice(&h.to_le_bytes());
     }
-    let cases = [
-        (true, true, 1usize, 1usize, 0usize),
-        (true, false, 0, 0, 1),
-        (false, true, 0, 0, 1),
-        (false, false, 0, 0, 1),
-    ];
-    for (has_f16c, has_avx, exp_simd, exp_vecs, exp_scalar) in cases {
-        let mut out = vec![0.0f32; vals.len()];
+    let mut out = vec![0.0f32; vals.len()];
+    let run_case = |dispatch: fn(&[u8], &mut [f32]),
+                    label: &str,
+                    exp_simd: usize,
+                    exp_vecs: usize,
+                    exp_scalar: usize,
+                    out: &mut [f32]| {
+        out.fill(0.0);
         reset_calls();
-        dequantize_f16_dispatch_with::<ShimF16c>(&data, &mut out, has_f16c, has_avx);
-        assert_eq!(simd_calls(), exp_simd, "({has_f16c},{has_avx}) simd_calls");
-        assert_eq!(simd_vecs(), exp_vecs, "({has_f16c},{has_avx}) simd_vecs");
-        assert_eq!(
-            scalar_calls(),
-            exp_scalar,
-            "({has_f16c},{has_avx}) scalar_calls"
-        );
+        dispatch(&data, out);
+        assert_eq!(simd_calls(), exp_simd, "{label} simd_calls");
+        assert_eq!(simd_vecs(), exp_vecs, "{label} simd_vecs");
+        assert_eq!(scalar_calls(), exp_scalar, "{label} scalar_calls");
         for (i, &g) in out.iter().enumerate() {
-            assert_eq!(
-                g.to_bits(),
-                f16_to_f32(vals[i]).to_bits(),
-                "({has_f16c},{has_avx}) i={i}"
-            );
+            assert_eq!(g.to_bits(), f16_to_f32(vals[i]).to_bits(), "{label} i={i}");
         }
-    }
+    };
+    run_case(
+        dequantize_f16_with::<ShimF16c<true, true>>,
+        "(T,T)",
+        1,
+        1,
+        0,
+        &mut out,
+    );
+    run_case(
+        dequantize_f16_with::<ShimF16c<true, false>>,
+        "(T,F)",
+        0,
+        0,
+        1,
+        &mut out,
+    );
+    run_case(
+        dequantize_f16_with::<ShimF16c<false, true>>,
+        "(F,T)",
+        0,
+        0,
+        1,
+        &mut out,
+    );
+    run_case(
+        dequantize_f16_with::<ShimF16c<false, false>>,
+        "(F,F)",
+        0,
+        0,
+        1,
+        &mut out,
+    );
 }
 
 #[test]
@@ -94,7 +124,7 @@ fn dequantize_f16_simd_loop_offsets_and_sentinel_oob_host_independent() {
         }
         let mut buf = vec![SENTINEL; len + 16];
         reset_calls();
-        dequantize_f16_dispatch_with::<ShimF16c>(&data, &mut buf[..len], true, true);
+        dequantize_f16_with::<ShimF16c<true, true>>(&data, &mut buf[..len]);
         assert_eq!(simd_calls(), 1, "len={len}");
         assert_eq!(simd_vecs(), len / 8, "len={len}");
         assert_eq!(scalar_calls(), 0, "len={len}");
