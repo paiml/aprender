@@ -655,16 +655,20 @@ pub fn hc_gated_residual(p: &HcParams, s: &HcShape, x: &[f32]) -> OpResult<HcOut
 /// Decoder-layer residual update: `x_raw + flatten(block_out[..., None, :] * inject[..., :, None])`.
 /// `x` `[tokens, count*hidden]`, `block_out` `[tokens, hidden]`, `inject` `[tokens, count]`.
 pub fn hc_combine(s: &HcShape, x: &[f32], block_out: &[f32], inject: &[f32]) -> OpResult<Vec<f32>> {
-    let tokens = block_out.len() / s.hidden;
-    ensure("x", x.len(), tokens * s.count * s.hidden)?;
+    let h = s.hidden;
+    let tokens = block_out.len() / h;
+    ensure("x", x.len(), tokens * s.count * h)?;
     ensure("inject", inject.len(), tokens * s.count)?;
     let mut out = x.to_vec();
     for t in 0..tokens {
+        let br = &block_out[t * h..(t + 1) * h];
         for c in 0..s.count {
-            for j in 0..s.hidden {
-                out[(t * s.count + c) * s.hidden + j] +=
-                    block_out[t * s.hidden + j] * inject[t * s.count + c];
-            }
+            let base = (t * s.count + c) * h;
+            crate::qwen4_hc_attn_wasm::axpy_f32_fast(
+                &mut out[base..base + h],
+                br,
+                inject[t * s.count + c],
+            );
         }
     }
     Ok(out)
@@ -677,10 +681,17 @@ pub fn hc_final_mixer(p: &HcParams, s: &HcShape, x: &[f32]) -> OpResult<Vec<f32>
 
 /// Stream init: `hidden.repeat(1, 1, count)` over `[tokens, hidden]` rows.
 pub fn hc_stream_init(s: &HcShape, embeds: &[f32]) -> Vec<f32> {
-    embeds
-        .chunks_exact(s.hidden)
-        .flat_map(|r| r.repeat(s.count))
-        .collect()
+    if s.hidden == 0 || s.count == 0 {
+        return Vec::new();
+    }
+    let tokens = embeds.len() / s.hidden;
+    let mut out = Vec::with_capacity(tokens * s.hidden * s.count);
+    for r in embeds.chunks_exact(s.hidden) {
+        for _ in 0..s.count {
+            out.extend_from_slice(r);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -912,5 +923,43 @@ mod step_cache_tests {
         assert!((got[9] - 10.0).abs() < 1e-6 && (got[10] + 5.0).abs() < 1e-6);
         assert!((got[13] - 5.378_828_5).abs() < 1e-5 && (got[14] + 7.310_586).abs() < 1e-5);
         assert_eq!(attend_heads(&a, &q, (&k, &v), &[false; 3]), vec![0.0; 16]);
+    }
+
+    #[test]
+    fn hc_combine_axpy_and_stream_init_match_exact_values_and_refuse_bad_shapes() {
+        let s = HcShape {
+            hidden: 5,
+            count: 2,
+            lowrank: 2,
+            eps: 1e-6,
+        };
+        let x: Vec<f32> = (0..20).map(|i| i as f32 - 5.0).collect();
+        let bo = [
+            2.0, -4.0, 6.0, 0.0, -2.0, // t=0
+            -1.0, 3.0, 0.0, 2.0, 4.0, // t=1
+        ];
+        let inj = [0.5f32, -2.0, 1.5, 0.0];
+        let got = hc_combine(&s, &x, &bo, &inj).unwrap();
+        let want = [
+            -4.0, -6.0, 0.0, -2.0, -2.0, // t=0, c=0: x[0..5] + 0.5 * bo[0..5]
+            -4.0, 9.0, -10.0, 3.0, 8.0, // t=0, c=1: x[5..10] - 2.0 * bo[0..5]
+            3.5, 10.5, 7.0, 11.0, 15.0, // t=1, c=0: x[10..15] + 1.5 * bo[5..10]
+            10.0, 11.0, 12.0, 13.0, 14.0, // t=1, c=1: x[15..20] + 0.0 * bo[5..10]
+        ];
+        assert_eq!(got, want);
+        assert!(hc_combine(&s, &x[..19], &bo, &inj).is_err());
+        assert!(hc_combine(&s, &x, &bo, &inj[..3]).is_err());
+
+        let si = HcShape {
+            hidden: 2,
+            count: 3,
+            ..s
+        };
+        assert_eq!(
+            hc_stream_init(&si, &[1.0, -2.0, 3.0, 4.0, 99.0]),
+            vec![1.0, -2.0, 1.0, -2.0, 1.0, -2.0, 3.0, 4.0, 3.0, 4.0, 3.0, 4.0]
+        );
+        assert!(hc_stream_init(&HcShape { hidden: 0, ..si }, &[1.0, 2.0]).is_empty());
+        assert!(hc_stream_init(&HcShape { count: 0, ..si }, &[1.0, 2.0]).is_empty());
     }
 }
