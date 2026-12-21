@@ -540,11 +540,11 @@ fn apply_drop_root_sets_both_uid_and_gid_independently() {
         }
     }
     assert_eq!(
-        parse_proc_status_uid("Name:\tbash\nUid:\t0\t0\nGid:\t1000\t1000\n"),
+        parse_proc_status_uid("Name:\tbash\nUid:\t0\t1000\t1000\nGid:\t1000\t0\t0\n"),
         Some(0)
     );
     assert_eq!(
-        parse_proc_status_uid("Name:\tbash\nUid:\t1000\t1000\nGid:\t0\t0\n"),
+        parse_proc_status_uid("Name:\tbash\nUid:\t1000\t0\t0\nGid:\t0\t1000\t1000\n"),
         Some(1000)
     );
     assert_eq!(parse_proc_status_uid("Gid:\t0\t0\n"), None);
@@ -566,21 +566,27 @@ fn apply_drop_root_sets_both_uid_and_gid_independently() {
     apply_drop_root(&mut not_root, true, false);
     assert_eq!((not_root.uid, not_root.gid), (None, None));
 
-    // Also proves build_canary_command_for actually calls apply_drop_root(&mut cmd, ...):
+    // Proves build_canary_command_for passes (drop_root, is_root) in order without dropping either:
+    for (dr, ir) in [(false, true), (true, false)] {
+        let out = build_canary_command_for(std::path::Path::new("/bin/true"), "echo OK", dr, ir)
+            .output()
+            .expect("spawn non-dropped child");
+        assert!(out.status.success());
+    }
     let mut real_cmd = build_canary_command_for(
         std::path::Path::new("/bin/true"),
         "echo $(id -u):$(id -g)",
         true,
         true,
     );
-    let current_is_root = is_uid_root(
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .as_deref()
-            .and_then(parse_proc_status_uid),
-    );
-    if current_is_root {
-        let out = real_cmd.output().expect("spawn dropped child under root");
+    let current_uid = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .as_deref()
+        .and_then(parse_proc_status_uid);
+    if matches!(current_uid, Some(0) | Some(65534)) {
+        let out = real_cmd
+            .output()
+            .expect("spawn dropped child under root/nobody");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65534:65534");
     } else {
@@ -593,7 +599,8 @@ fn apply_drop_root_sets_both_uid_and_gid_independently() {
 
 #[test]
 fn setup_guards_and_creates_nested_tmpdir() {
-    let base_tmp = PathBuf::from("/tmp");
+    let base_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&base_tmp).expect("ensure CARGO_TARGET_TMPDIR exists");
     // 1. Existing dir short-circuit (host-UID-independent: stub install exits 99).
     let stub_dir = base_tmp.join(format!("canary-stub-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stub_dir);
