@@ -384,21 +384,136 @@ pub fn fused_q5k_dot(q5k_data: &[u8], activations: &[f32]) -> Result<f32> {
 /// SIMD-accelerated fused Q5_K dequant+dot (with scalar fallback)
 ///
 /// Provides unified interface with runtime feature detection.
-/// Currently uses scalar implementation; SIMD Q5_K can be added later.
+/// Uses AVX2+FMA on x86_64, SIMD128 on wasm32, and scalar fallback otherwise.
 ///
 /// # Errors
 ///
 /// Returns error if data sizes don't match or are malformed.
 /// See [`fused_q5k_dot`] for details.
 pub fn fused_q5k_dot_simd(q5k_data: &[u8], activations: &[f32]) -> Result<f32> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma") {
+            // SAFETY: AVX2 and FMA verified by runtime feature detection.
+            return unsafe { fused_q5k_dot_avx2(q5k_data, activations) };
+        }
+    }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
         return super::wasm_simd_q40_q5k::fused_q5k_dot_wasm_simd128(q5k_data, activations);
     }
-    // Q5_K SIMD optimization deferred to Phase 2
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     fused_q5k_dot(q5k_data, activations)
 }
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2", enable = "fma")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller must guarantee AVX2+FMA support and 32 readable f32 elements at `ap`.
+unsafe fn dot32_u8_f32_avx2(
+    q32: std::arch::x86_64::__m256i,
+    ap: *const f32,
+) -> (std::arch::x86_64::__m256, std::arch::x86_64::__m256) {
+    use std::arch::x86_64::*;
+    let lo128 = _mm256_castsi256_si128(q32);
+    let hi128 = _mm256_extracti128_si256::<1>(q32);
+    let q0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(lo128));
+    let q1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(lo128)));
+    let q2 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(hi128));
+    let q3 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(hi128)));
+    let (a0, a1) = (_mm256_loadu_ps(ap), _mm256_loadu_ps(ap.add(8)));
+    let (a2, a3) = (_mm256_loadu_ps(ap.add(16)), _mm256_loadu_ps(ap.add(24)));
+    let sq = _mm256_fmadd_ps(
+        q3,
+        a3,
+        _mm256_fmadd_ps(q2, a2, _mm256_fmadd_ps(q1, a1, _mm256_mul_ps(q0, a0))),
+    );
+    let sa = _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(a2, a3));
+    (sq, sa)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+#[allow(
+    unsafe_op_in_unsafe_fn,
+    clippy::similar_names,
+    clippy::wildcard_imports
+)]
+// SAFETY: Caller must guarantee AVX2+FMA support.
+unsafe fn fused_q5k_dot_avx2(q5k_data: &[u8], activations: &[f32]) -> Result<f32> {
+    use std::arch::x86_64::*;
+    const SB_BYTES: usize = 176;
+    if !q5k_data.len().is_multiple_of(SB_BYTES) {
+        return Err(RealizarError::InvalidShape {
+            reason: format!(
+                "Q5_K data length {} is not a multiple of super-block size {}",
+                q5k_data.len(),
+                SB_BYTES
+            ),
+        });
+    }
+    let expected = (q5k_data.len() / SB_BYTES) * QK_K;
+    if activations.len() != expected {
+        return Err(RealizarError::InvalidShape {
+            reason: format!(
+                "Activation length {} doesn't match Q5_K values count {}",
+                activations.len(),
+                expected
+            ),
+        });
+    }
+    #[cfg(test)]
+    Q5K_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let (mask_0f, mask_10) = (_mm256_set1_epi8(0x0F), _mm256_set1_epi8(0x10));
+    let mut acc = _mm256_setzero_ps();
+    for (sb, act) in q5k_data
+        .as_chunks::<SB_BYTES>()
+        .0
+        .iter()
+        .zip(activations.as_chunks::<QK_K>().0.iter())
+    {
+        let (d, dmin) = (read_f16(&sb[0..2]), read_f16(&sb[2..4]));
+        let mut scales = [0u8; 12];
+        scales.copy_from_slice(&sb[4..16]);
+        let qh = _mm256_loadu_si256(sb.as_ptr().add(16).cast());
+        for chunk in 0..4usize {
+            let ql = _mm256_loadu_si256(sb.as_ptr().add(48 + chunk * 32).cast());
+            let (b0, b1) = (
+                _mm256_set1_epi8((1u8 << (2 * chunk)) as i8),
+                _mm256_set1_epi8((1u8 << (2 * chunk + 1)) as i8),
+            );
+            let h0 = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(qh, b0), b0), mask_10);
+            let h1 = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(qh, b1), b1), mask_10);
+            let q5_lo = _mm256_or_si256(_mm256_and_si256(ql, mask_0f), h0);
+            let q5_hi = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16::<4>(ql), mask_0f), h1);
+
+            let ((sc0, m0), (sc1, m1)) = (
+                extract_scale_min(&scales, 2 * chunk),
+                extract_scale_min(&scales, 2 * chunk + 1),
+            );
+            let (sq0, sa0) = dot32_u8_f32_avx2(q5_lo, act.as_ptr().add(chunk * 64));
+            let (sq1, sa1) = dot32_u8_f32_avx2(q5_hi, act.as_ptr().add(chunk * 64 + 32));
+            acc = _mm256_fmadd_ps(_mm256_set1_ps(d * sc0), sq0, acc);
+            acc = _mm256_fnmadd_ps(_mm256_set1_ps(dmin * m0), sa0, acc);
+            acc = _mm256_fmadd_ps(_mm256_set1_ps(d * sc1), sq1, acc);
+            acc = _mm256_fnmadd_ps(_mm256_set1_ps(dmin * m1), sa1, acc);
+        }
+    }
+    let s4 = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps::<1>(acc));
+    let s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    Ok(_mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<1>(s2, s2))))
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static Q5K_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "fused_q5k_avx2_tests.rs"]
+mod fused_q5k_avx2_tests;
 
 include!("fused_q4k_q8_dot.rs");
 include!("create.rs");
