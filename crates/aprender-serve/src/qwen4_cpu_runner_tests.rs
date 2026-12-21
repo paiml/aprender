@@ -3453,6 +3453,7 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let path = tmp.path().join("tiny_lite.gguf");
     write_tiny_qwen4_gguf(&path, true);
     let mut r = Qwen4CpuRunner::open(&path, 8).expect("open");
+    assert!(!r.last_step_used_lite_snapshot);
     assert!(matches!(
         r.snapshot_state_for_step(),
         RunnerSnapshot::Full(_, _)
