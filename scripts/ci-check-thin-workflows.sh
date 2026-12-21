@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Shrink-only ratchet on TOTAL inline `run:` shell lines across `.github/workflows/*.{yml,yaml}`
-# and `.github/actions/**/action.{yml,yaml}`. Pure POSIX awk + bash 3.2+ (zero Python).
+# Shrink-only budget hygiene ratchet on literal inline `run:` lines across `.github/workflows/**/*.y*ml`
+# and `.github/actions/**/action.y*ml` (out of scope: docker://, github-script JS, dynamic shell eval/vars/secrets/matrix).
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 count_run_lines() {
@@ -28,7 +27,7 @@ count_run_lines() {
           line ~ /[\[{].*["'\'']?run["'\'']?[[:space:]]*:/ ||
           (fdepth > 0 && line ~ /["'\'']?run["'\'']?[[:space:]]*:/) ||
           (line ~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\// &&
-           line !~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\/\.github\/(workflows|actions)\//)) {
+           (line ~ /\.\./ || line !~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\/\.github\/(workflows|actions)\//))) {
         bad = 1
       }
       if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:/) {
@@ -63,11 +62,13 @@ read_ceiling() {
 }
 
 measure_dir() {
-  local wf_dir="$1" act_dir list_tmp n=0 total=0 f c
+  local wf_dir="$1" act_dir list_tmp syms n=0 total=0 f c
   [ -d "$wf_dir" ] || { echo "FAIL: missing workflows dir: $wf_dir" >&2; return 1; }
   act_dir="$(dirname "$wf_dir")/actions"
+  syms="$(find "$wf_dir" -type l)"; [ -d "$act_dir" ] && syms="${syms}$(find "$act_dir" -type l)"
+  [ -z "$syms" ] || { echo "FAIL: symlinks forbidden in workflow/action dirs: $syms" >&2; return 1; }
   list_tmp="$(mktemp "${TMPDIR:-/tmp}/thin-wf-files-XXXXXX")"
-  find "$wf_dir" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) > "$list_tmp"
+  find "$wf_dir" \( -name '*.yml' -o -name '*.yaml' \) > "$list_tmp"
   [ -d "$act_dir" ] && find "$act_dir" \( -name 'action.yml' -o -name 'action.yaml' \) >> "$list_tmp"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -113,7 +114,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=45
+  local pass=0 expected=47
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -143,7 +144,8 @@ self_test() {
   wf_row "flow-hash-refused" 1 'jobs:\n  a:\n    steps: [{name: "x#y", run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-multiline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        run: echo 1\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-multiline-midline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: x, run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-quoted-bracket-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: "]]}",\n        run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-alias-value-refused" 1 'x: &sh |\n  echo 1\n  echo 2\njobs:\n  a:\n    steps:\n      - run: *sh\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-env-expr-refused" 1 'jobs:\n  a:\n    env:\n      X: |\n        echo 1\n    steps:\n      - run: ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "local-uses-outside-github-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-body-env-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "local-uses-outside-github-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"; wf_row "local-uses-traversal-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/../../ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "scalar-cont" 1 'jobs:\n  a:\n    steps:\n      - run: echo 1 &&\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"; wf_row "next-line-val" 1 'jobs:\n  a:\n    steps:\n      - run:\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
   ln -s "$td/nonexistent.yml" "$td/sym/workflows/broken.yml"; run_row "dangling-symlink-refused" 1 "$td/sym/workflows" "$td/b3.txt" "$td/b3.txt"
   wf_row "hex-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\x72un": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "unicode-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
