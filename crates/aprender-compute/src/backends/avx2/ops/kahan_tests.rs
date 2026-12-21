@@ -111,6 +111,18 @@ fn avx2_sum_kahan_tail_uses_kahan_compensation() {
     let got = unsafe { sum_kahan(&a) };
     assert_eq!(fast_vecs(), 1);
     assert_eq!(got.to_bits(), 16_777_218.0_f32.to_bits());
+
+    // Final-return mutant killer: [0; 8, 1.0, 16_777_218.0] ends with sum=16_777_220.0
+    // (0x4b80_0002) and c=+2.0 (since |y|>|sum|), so sum-c=16_777_218.0 and sum+c=16_777_222.0
+    // both fail this exact bit-pin (matching ScalarBackend::sum_kahan).
+    let final_c = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 16_777_218.0];
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    let got_fc = unsafe { sum_kahan(&final_c) };
+    let exp_fc = unsafe { ScalarBackend::sum_kahan(&final_c) };
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(got_fc.to_bits(), 16_777_220.0_f32.to_bits());
+    assert_eq!(got_fc.to_bits(), exp_fc.to_bits());
 }
 
 #[test]
