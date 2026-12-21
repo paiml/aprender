@@ -268,17 +268,24 @@ fn consumer_count(graph: &ComputeGraph, producer_idx: usize) -> usize {
         .count()
 }
 
-fn can_fuse_silu_mul(graph: &ComputeGraph, idx: usize) -> bool {
-    let Some(mul) = graph.nodes.get(idx + 1) else {
-        return false;
-    };
+fn swiglu_up_input(graph: &ComputeGraph, idx: usize) -> Option<usize> {
+    let mul = graph.nodes.get(idx + 1)?;
     let silu = &graph.nodes[idx];
-    silu.op == TensorOp::Silu
-        && mul.op == TensorOp::Mul
-        && mul.inputs.first() == Some(&idx)
-        && silu.shape[0] == mul.shape[0]
-        && silu.shape[2] == mul.shape[2]
-        && consumer_count(graph, idx) == 1
+    if silu.op != TensorOp::Silu
+        || mul.op != TensorOp::Mul
+        || silu.shape[0] != mul.shape[0]
+        || silu.shape[2] != mul.shape[2]
+        || consumer_count(graph, idx) != 1
+    {
+        return None;
+    }
+    if mul.inputs[0] == idx {
+        Some(mul.inputs[1])
+    } else if mul.inputs[1] == idx {
+        Some(mul.inputs[0])
+    } else {
+        None
+    }
 }
 
 fn execute_graph_with_limit<D: KernelDispatch>(
@@ -308,12 +315,12 @@ fn execute_graph_with_limit<D: KernelDispatch>(
             idx += 2;
             continue;
         }
-        if can_fuse_silu_mul(graph, idx) {
+        if let Some(up_idx) = swiglu_up_input(graph, idx) {
             let silu = &graph.nodes[idx];
             let mul = &graph.nodes[idx + 1];
             n_launches += dispatcher.dispatch_fused_swiglu(
                 graph.nodes[silu.inputs[0]].data_ptr,
-                graph.nodes[mul.inputs[1]].data_ptr,
+                graph.nodes[up_idx].data_ptr,
                 silu.data_ptr,
                 mul.data_ptr,
                 sizes[idx],

@@ -322,11 +322,11 @@ fn does_not_fuse_when_any_precondition_fails() {
         [Event::Silu { .. }, Event::Add { .. }]
     ));
 
-    // 3. Mul reads Silu in slot 1 instead of slot 0 (mul.inputs[0] != idx).
+    // 3. Mul reads neither Silu output (Mul(x, y)) -> must not fuse.
     let mut g3 = ComputeGraph::new();
     let x = g3.add_leaf(0x1000, [8, 1, 2, 0]);
     let y = g3.add_leaf(0x2000, [8, 1, 2, 0]);
-    let s = g3.add_op(
+    let _s = g3.add_op(
         TensorOp::Silu,
         0x3000,
         [8, 1, 2, 0],
@@ -337,7 +337,7 @@ fn does_not_fuse_when_any_precondition_fails() {
         TensorOp::Mul,
         0x4000,
         [8, 1, 2, 0],
-        vec![y, s],
+        vec![x, y],
         OpParams::default(),
     );
     let mut d = FusedSwigluDispatcher::default();
@@ -346,6 +346,37 @@ fn does_not_fuse_when_any_precondition_fails() {
         d.events.as_slice(),
         [Event::Silu { .. }, Event::Mul { .. }]
     ));
+
+    // Commutative operand order Mul(up, silu) MUST fuse with exact gate/up pointers.
+    let mut g_comm = ComputeGraph::new();
+    let x = g_comm.add_leaf(0x1000, [8, 1, 2, 0]);
+    let y = g_comm.add_leaf(0x2000, [8, 1, 2, 0]);
+    let s = g_comm.add_op(
+        TensorOp::Silu,
+        0x3000,
+        [8, 1, 2, 0],
+        vec![x],
+        OpParams::default(),
+    );
+    g_comm.add_op(
+        TensorOp::Mul,
+        0x4000,
+        [8, 1, 2, 0],
+        vec![y, s],
+        OpParams::default(),
+    );
+    let mut d_comm = FusedSwigluDispatcher::default();
+    assert_eq!(execute_graph(&g_comm, &mut d_comm).unwrap(), 1);
+    assert_eq!(
+        d_comm.events,
+        vec![Event::FusedSwiglu {
+            gate: 0x1000,
+            up: 0x2000,
+            tmp: 0x3000,
+            out: 0x4000,
+            n: 16,
+        }]
+    );
 
     // 4. Self-square Mul([s, s]) has consumer_count == 2 -> must not fuse.
     let mut g4 = ComputeGraph::new();
