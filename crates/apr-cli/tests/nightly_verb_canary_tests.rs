@@ -164,14 +164,22 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
     #[cfg(unix)]
+    let mut nonroot_tmp: Option<PathBuf> = None;
+    #[cfg(unix)]
     if drop_root {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+            let d = PathBuf::from(format!("/tmp/canary-nonroot-{}", std::process::id()));
+            cmd.uid(65534).gid(65534).env("TMPDIR", &d);
+            nonroot_tmp = Some(d);
         }
     }
     let out = cmd.output().expect("spawn bash");
+    #[cfg(unix)]
+    if let Some(d) = nonroot_tmp {
+        let _ = std::fs::remove_dir_all(d);
+    }
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
