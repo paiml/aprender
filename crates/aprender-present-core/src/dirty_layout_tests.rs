@@ -11,9 +11,18 @@ fn render_slot(idx: usize, val: i32) -> StateNode {
         width: 100.0,
         height: 24.0,
         visible: val >= 0,
-        dirty: false,
+        dirty: val % 2 != 0,
         label: format!("slot-{idx}:{val}"),
-        children: Vec::new(),
+        children: vec![StateNode {
+            x: 2.0,
+            y: (val as f32),
+            width: 40.0,
+            height: 12.0,
+            visible: true,
+            dirty: val < 0,
+            label: format!("leaf-{idx}:{val}"),
+            children: Vec::new(),
+        }],
     }
 }
 
@@ -101,13 +110,16 @@ fn skip_one_dirty_mark_mutant_diverges_from_full_render() {
     let mut tracker = DirtySubtreeTracker::new(N);
     let mut cached: Vec<StateNode> = (0..N).map(|i| render_slot(i, 0)).collect();
 
-    // Mutate node 2 WITHOUT calling tracker.mark_dirty(2) (planted skip_dirty mutant).
+    // Mutate node 0 WITH tracker.mark_dirty(0), and node 2 WITHOUT tracker.mark_dirty(2).
+    model[0] = 3;
+    assert!(tracker.mark_dirty(0));
     model[2] = 7;
     for i in 0..N {
         if tracker.is_dirty(i) {
             cached[i] = render_slot(i, model[i]);
         }
     }
+    assert_eq!(tracker.dirty_count(), 1);
     tracker.clear_all();
 
     let full: Vec<StateNode> = (0..N).map(|i| render_slot(i, model[i])).collect();

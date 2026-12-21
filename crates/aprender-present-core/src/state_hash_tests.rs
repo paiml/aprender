@@ -62,12 +62,14 @@ fn d3_negative_zero_canonicalizes_to_positive_zero() {
 fn d3_non_finite_floats_fail_closed() {
     for (bad_val, field_name) in [
         (f32::NAN, "x"),
+        (f32::NAN, "y"),
         (f32::INFINITY, "width"),
         (f32::NEG_INFINITY, "height"),
     ] {
         let mut tree = canonical_tree();
         match field_name {
             "x" => tree.x = bad_val,
+            "y" => tree.y = bad_val,
             "width" => tree.children[0].width = bad_val,
             _ => tree.children[1].height = bad_val,
         }
