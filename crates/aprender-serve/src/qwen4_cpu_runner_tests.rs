@@ -2557,25 +2557,51 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
             .expect("first match"),
         1024
     );
-    assert!(parse_meminfo_available_bytes("MemAvailable 2048 kB\n").is_err());
-    assert!(parse_meminfo_available_bytes(" MemAvailable: 2048 kB\n").is_err());
-    assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
-    assert!(parse_meminfo_available_bytes("MemAvailable:\n").is_err());
-    assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
-    assert!(parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").is_err());
-    assert!(parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").is_err());
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable 2048 kB\n").unwrap_err(),
+        "MemAvailable not found in meminfo"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes(" MemAvailable: 2048 kB\n").unwrap_err(),
+        "MemAvailable not found in meminfo"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemTotal: 1000 kB\n").unwrap_err(),
+        "MemAvailable not found in meminfo"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable:\n").unwrap_err(),
+        "MemAvailable missing value"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable: abc kB\n").unwrap_err(),
+        "MemAvailable non-numeric"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").unwrap_err(),
+        "MemAvailable expected kB unit"
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").unwrap_err(),
+        "MemAvailable bytes overflow"
+    );
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
 
-    // 2. host_available_ram_bytes_from: isolated tempdir file + missing file.
+    // 2. host_available_ram_bytes_from: isolated tempdir file + exact missing-file error format.
     let mf_small = dir.join("meminfo_small");
     std::fs::write(&mf_small, "MemAvailable: 1024 kB\n").expect("write small meminfo");
     assert_eq!(
         host_available_ram_bytes_from(&mf_small).expect("read meminfo"),
         1024 * 1024
     );
-    assert!(host_available_ram_bytes_from(&dir.join("missing")).is_err());
+    let missing_path = dir.join("missing");
+    let expected_io = std::fs::read_to_string(&missing_path).unwrap_err();
+    assert_eq!(
+        host_available_ram_bytes_from(&missing_path).unwrap_err(),
+        format!("{}: {expected_io}", missing_path.display())
+    );
 
     // 3. should_preload_ple_table exact boundaries (0, None, need - 1, need, overflow).
     let tbl = 1024u64;
@@ -2681,16 +2707,18 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
             .expect("ple present");
     assert!(!st_path_no.has_resident_table());
     assert!(path_warns.is_empty());
+    let no_mf = dir.join("no_meminfo");
+    let expected_no_mf_err = host_available_ram_bytes_from(&no_mf).unwrap_err();
+    let expected_no_mf_warn = format!(
+        "[apr] PLE resident preload skipped ({}): {expected_no_mf_err}",
+        no_mf.display()
+    );
     let (_, st_path_missing) =
-        init_ple_from_meminfo_path(&r, &cfg, hc, &dir.join("no_meminfo"), |m| {
-            path_warns.push(m.to_string())
-        })
-        .expect("path missing")
-        .expect("ple present");
+        init_ple_from_meminfo_path(&r, &cfg, hc, &no_mf, |m| path_warns.push(m.to_string()))
+            .expect("path missing")
+            .expect("ple present");
     assert!(!st_path_missing.has_resident_table());
-    assert_eq!(path_warns.len(), 1);
-    assert!(path_warns[0].contains("[apr] PLE resident preload skipped"));
-    assert!(path_warns[0].contains("no_meminfo"));
+    assert_eq!(path_warns, vec![expected_no_mf_warn.clone()]);
 
     // Absent ENGRAM_TENSOR must return Ok(false) and leave resident_table unset.
     let no_ple_path = dir.join("tiny_no_ple.gguf");
@@ -2745,18 +2773,13 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         .expect("open runner small");
     assert!(!runner_small.ple_table_is_resident());
     assert!(runner_warns.is_empty());
-    let runner_missing = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(
-        &path,
-        8,
-        2048,
-        &dir.join("no_meminfo"),
-        |m| runner_warns.push(m.to_string()),
-    )
-    .expect("open runner missing");
+    let runner_missing =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &no_mf, |m| {
+            runner_warns.push(m.to_string())
+        })
+        .expect("open runner missing");
     assert!(!runner_missing.ple_table_is_resident());
-    assert_eq!(runner_warns.len(), 1);
-    assert!(runner_warns[0].contains("[apr] PLE resident preload skipped"));
-    assert!(runner_warns[0].contains("no_meminfo"));
+    assert_eq!(runner_warns, vec![expected_no_mf_warn]);
     runner_warns.clear();
     let mf_bad = dir.join("meminfo_bad");
     std::fs::write(&mf_bad, "MemAvailable:\n").expect("write bad meminfo");
@@ -2766,9 +2789,13 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         })
         .expect("malformed meminfo must fall open to disk path");
     assert!(!runner_bad.ple_table_is_resident());
-    assert_eq!(runner_warns.len(), 1);
-    assert!(runner_warns[0].contains("[apr] PLE resident preload skipped"));
-    assert!(runner_warns[0].contains("meminfo_bad"));
+    assert_eq!(
+        runner_warns,
+        vec![format!(
+            "[apr] PLE resident preload skipped ({}): MemAvailable missing value",
+            mf_bad.display()
+        )]
+    );
     runner_warns.clear();
     let runner_no_ple =
         Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&no_ple_path, 8, 2048, &mf_big, |m| {
