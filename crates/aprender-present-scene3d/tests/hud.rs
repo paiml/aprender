@@ -244,4 +244,14 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], w, h, 4);
         assert!(got.is_empty(), "expected out-of-bounds cull");
     }
+    // 2^-19 grid-minimum left/top cull pins on a 16x16 viewport (x=fl(sx-11) & y=fl(sy-8) ULP).
+    let (sw, sh) = (16.0_f32, 16.0_f32);
+    let min_step = 1.0_f32 / 524_288.0; // 2^-19
+    for pos in [
+        world_at_exact_screen(&cam, -11.0 - min_step, 8.0, sw, sh),
+        world_at_exact_screen(&cam, 8.0, -8.0 - min_step, sw, sh),
+    ] {
+        let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], sw, sh, 4);
+        assert!(got.is_empty(), "expected 2^-19 left/top out-of-bounds cull");
+    }
 }
