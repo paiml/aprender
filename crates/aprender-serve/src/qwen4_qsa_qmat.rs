@@ -2,7 +2,7 @@
 
 use crate::gguf::{forward_qwen35::apply_sigmoid_gate, ops::rms_norm_into};
 use crate::qwen4_exp_attn::{
-    attend_head, ensure, ensure_finite, rope_token, select_row, AttnCache, IndexerParams, OpResult,
+    attend_heads, ensure, ensure_finite, rope_token, select_row, AttnCache, IndexerParams, OpResult,
 };
 use crate::qwen4_layer_cpu::LayerConfig;
 use crate::qwen4_qmat::QMat;
@@ -115,8 +115,7 @@ pub fn qmat_qsa_step(
     let vis = vec![true; pos + 1];
     let cs = (&cache.cos[..], &cache.sin[..]);
     let res = select_row(&ip, idx, &iq, &cache.index_k, &vis, cs).and_then(|sel| {
-        let mut o = Vec::with_capacity(nq);
-        (0..a.n_heads).for_each(|hd| o.extend(attend_head(a, &q, (&cache.k, &cache.v), hd, &sel)));
+        let mut o = attend_heads(a, &q, (&cache.k, &cache.v), &sel);
         apply_sigmoid_gate(&mut o, &gate);
         mv("attn_output", w.qkvo[3], &o)
     });
