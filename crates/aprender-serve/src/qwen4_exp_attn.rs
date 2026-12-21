@@ -1015,10 +1015,14 @@ mod step_cache_tests {
             let ref_bits: Vec<u32> = reference.iter().map(|v| v.to_bits()).collect();
             assert_eq!(got_bits, ref_bits, "group={group} count={count}");
         }
+        let neg0 = grouped_rms_norm(&[-0.0, 1.0], &[1.0, 1.0], 2, eps);
+        let neg0_ref = rms_norm_unit_offset(&[-0.0, 1.0], &[1.0, 1.0], eps);
+        assert_eq!(neg0[0].to_bits(), neg0_ref[0].to_bits());
+        assert_eq!(neg0[1].to_bits(), neg0_ref[1].to_bits());
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "Contract rmsnorm: precondition violated")]
     fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_nan() {
         let _ = grouped_rms_norm(&[f32::NAN, 1.0], &[0.0, 0.0], 2, 1e-6);
     }
