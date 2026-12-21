@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::graph::OpParams;
 use crate::GpuError;
@@ -5,6 +7,13 @@ use crate::GpuError;
 #[derive(Default)]
 struct PinRecordingDispatcher {
     events: Vec<&'static str>,
+    bufs: HashMap<u64, Vec<f32>>,
+}
+
+impl PinRecordingDispatcher {
+    fn silu(x: f32) -> f32 {
+        x / (1.0 + (-x).exp())
+    }
 }
 
 impl KernelDispatch for PinRecordingDispatcher {
@@ -64,12 +73,20 @@ impl KernelDispatch for PinRecordingDispatcher {
         self.events.push("copy");
         Ok(())
     }
-    fn dispatch_mul(&mut self, _: u64, _: u64, _: u64, _: usize) -> Result<(), GpuError> {
+    fn dispatch_mul(&mut self, a: u64, b: u64, out: u64, n: usize) -> Result<(), GpuError> {
         self.events.push("mul");
+        if let (Some(va), Some(vb)) = (self.bufs.get(&a), self.bufs.get(&b)) {
+            let y = va[..n].iter().zip(&vb[..n]).map(|(x, y)| x * y).collect();
+            self.bufs.insert(out, y);
+        }
         Ok(())
     }
-    fn dispatch_silu(&mut self, _: u64, _: u64, _: usize) -> Result<(), GpuError> {
+    fn dispatch_silu(&mut self, inp: u64, out: u64, n: usize) -> Result<(), GpuError> {
         self.events.push("silu");
+        if let Some(vx) = self.bufs.get(&inp) {
+            let y = vx[..n].iter().map(|&v| Self::silu(v)).collect();
+            self.bufs.insert(out, y);
+        }
         Ok(())
     }
     fn dispatch_fused_residual_rmsnorm(
@@ -89,13 +106,21 @@ impl KernelDispatch for PinRecordingDispatcher {
     }
     fn dispatch_fused_swiglu(
         &mut self,
-        _: u64,
-        _: u64,
-        _: u64,
-        _: u64,
-        _: usize,
+        gate: u64,
+        up: u64,
+        _tmp: u64,
+        out: u64,
+        n: usize,
     ) -> Result<usize, GpuError> {
         self.events.push("fused_swiglu");
+        if let (Some(vg), Some(vu)) = (self.bufs.get(&gate), self.bufs.get(&up)) {
+            let y = vg[..n]
+                .iter()
+                .zip(&vu[..n])
+                .map(|(&g, &u)| Self::silu(g) * u)
+                .collect();
+            self.bufs.insert(out, y);
+        }
         Ok(1)
     }
 }
@@ -122,35 +147,63 @@ fn mark_output_rejects_oob_and_deduplicates_valid_indices() {
 }
 
 #[test]
-fn marked_silu_output_prevents_swiglu_fusion_and_preserves_intermediate() {
+fn marked_silu_output_prevents_swiglu_fusion_and_writes_intermediate_buffer() {
     let mut g = ComputeGraph::new();
-    let gate = g.add_leaf(0x1000, [16, 1, 2, 0]);
-    let up = g.add_leaf(0x2000, [16, 1, 2, 0]);
+    let gate = g.add_leaf(0x1000, [2, 1, 2, 0]);
+    let up = g.add_leaf(0x2000, [2, 1, 2, 0]);
     let silu = g.add_op(
         TensorOp::Silu,
         0x3000,
-        [16, 1, 2, 0],
+        [2, 1, 2, 0],
         vec![gate],
         OpParams::default(),
     );
     let _mul = g.add_op(
         TensorOp::Mul,
         0x4000,
-        [16, 1, 2, 0],
+        [2, 1, 2, 0],
         vec![silu, up],
         OpParams::default(),
     );
 
-    // Unmarked: fuses to 1 launch.
-    let mut d_unmarked = PinRecordingDispatcher::default();
+    let gate_vals = vec![0.0_f32, 1.0, -2.0, 0.5];
+    let up_vals = vec![2.0_f32, -1.5, 0.5, 4.0];
+    let mut init = HashMap::new();
+    init.insert(0x1000, gate_vals.clone());
+    init.insert(0x2000, up_vals.clone());
+
+    // Unmarked: fuses to 1 launch and elides the intermediate 0x3000 write.
+    let mut d_unmarked = PinRecordingDispatcher {
+        events: Vec::new(),
+        bufs: init.clone(),
+    };
     assert_eq!(execute_graph(&g, &mut d_unmarked).unwrap(), 1);
     assert_eq!(d_unmarked.events, vec!["fused_swiglu"]);
+    assert!(
+        !d_unmarked.bufs.contains_key(&0x3000),
+        "unmarked fused SwiGLU must elide intermediate 0x3000 write"
+    );
 
-    // Marked as host-observed output: must NOT fuse so silu buffer is written.
+    // Marked as host-observed output: must NOT fuse and must write exact silu(gate) to 0x3000.
     assert!(g.mark_output(silu));
-    let mut d_marked = PinRecordingDispatcher::default();
+    let mut d_marked = PinRecordingDispatcher {
+        events: Vec::new(),
+        bufs: init,
+    };
     assert_eq!(execute_graph(&g, &mut d_marked).unwrap(), 2);
     assert_eq!(d_marked.events, vec!["silu", "mul"]);
+
+    let written_silu = d_marked
+        .bufs
+        .get(&0x3000)
+        .expect("marked silu intermediate buffer 0x3000 must be written");
+    let expected_silu: Vec<f32> = gate_vals.iter().map(|&x| x / (1.0 + (-x).exp())).collect();
+    for (&got, &exp) in written_silu.iter().zip(&expected_silu) {
+        assert!((got - exp).abs() < 1e-6, "silu got={got} expected={exp}");
+    }
+    for (&a, &b) in d_marked.bufs[&0x4000].iter().zip(&d_unmarked.bufs[&0x4000]) {
+        assert!((a - b).abs() < 1e-6, "mul output mismatch: {a} vs {b}");
+    }
 }
 
 #[test]
