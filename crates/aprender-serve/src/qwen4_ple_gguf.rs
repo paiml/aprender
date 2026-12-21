@@ -640,18 +640,24 @@ mod tests {
     }
 
     #[test]
-    fn grouped_rms_inplace_and_gate_val_dot_match_exact_literals() {
+    fn grouped_rms_inplace_and_gate_val_dot_match_reference_values() {
         let w = [1.0f32, 2.0, 2.0, 1.0];
-        let gr = grouped_rms(&[3.0, 0.0, 0.0, 4.0, 1.0, 0.0, 0.0, 0.0, 99.0], &w, 2, 1e-6);
+        let gr = grouped_rms(
+            &[3.0, 0.0, 0.0, 4.0, -1.0, 0.0, 0.0, 0.0, 99.0],
+            &w,
+            2,
+            1e-6,
+        );
         assert_eq!(gr.len(), 8);
-        assert!((gr[0] - 1.414_213_4).abs() < 1e-6 && gr[1] == 0.0);
-        assert!(gr[2] == 0.0 && (gr[3] - 1.414_213_5).abs() < 1e-6);
-        // Group 2 non-zero kills removing .cycle(); group 3 all-zero kills eps=0 (0.0 vs NaN).
-        assert!((gr[4] - 1.414_212_2).abs() < 1e-5 && gr[5] == 0.0);
+        assert!((gr[0] - 1.414_213_4).abs() < 3e-7 && gr[1] == 0.0);
+        assert!(gr[2] == 0.0 && (gr[3] - 1.414_213_5).abs() < 3e-7);
+        // Negative cycled group 2 kills .cycle() removal and abs()/negation; group 3 kills eps=0.
+        assert!((gr[4] + 1.414_212_2).abs() < 3e-7 && gr[5] == 0.0);
         assert_eq!(&gr[6..8], &[0.0, 0.0]);
-        let gr_eq = grouped_rms(&[3.0, 0.0], &[1.0, 2.0], 2, 1e-6);
-        assert_eq!(gr_eq.len(), 2);
-        assert!((gr_eq[0] - 1.414_213_4).abs() < 1e-6 && gr_eq[1] == 0.0);
+        // Small-norm group makes eps=1e-6 load-bearing (kills eps 1e-6 -> 5e-6 shift by ~0.39).
+        let gr_eps = grouped_rms(&[1e-3, 0.0], &[1.0, 1.0], 2, 1e-6);
+        assert_eq!(gr_eps.len(), 2);
+        assert!((gr_eps[0] - 0.816_496_6).abs() < 1e-6 && gr_eps[1] == 0.0);
         assert!(grouped_rms(&[1.0, 2.0, 3.0, 4.0], &[], 2, 1e-6).is_empty());
         assert!(grouped_rms(&[1.0, 2.0], &[1.0, 2.0], 0, 1e-6).is_empty());
 
@@ -669,15 +675,15 @@ mod tests {
         assert!((gv[8] - 5.0).abs() < 1e-6 && (gv[9] + 1.0).abs() < 1e-6);
         assert!((gv[12] - 2.689_414_3).abs() < 1e-5 && (gv[13] + 0.537_882_86).abs() < 1e-5);
 
-        // Two-row val (t=0, t=1) kills dropping `t * ch` offset in gate_val.
-        let gv2 = gate_val(
-            &[0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0],
-            &[1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0],
-            &[10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
-            1,
-            4,
-        );
-        assert!((gv2[0] - 5.0).abs() < 1e-6 && (gv2[4] - 8.807_971).abs() < 1e-5);
+        // Two-row c=2, h=4 (ch=8) with non-zero entries only at indices 11 and 14 kills
+        // t*ch -> t, t*ch -> t*h, and t*ch -> 0 stride mutants.
+        let mut k2 = [0.0f32; 16];
+        let mut q2 = [0.0f32; 16];
+        (k2[11], q2[11], k2[14], q2[14]) = (4.0, 2.0, -2.0, 1.0);
+        let gv2 = gate_val(&k2, &q2, &[10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0], 2, 4);
+        assert_eq!(gv2.len(), 16);
+        assert!((gv2[0] - 5.0).abs() < 1e-6 && (gv2[4] - 5.0).abs() < 1e-6);
+        assert!((gv2[8] - 8.807_971).abs() < 1e-5 && (gv2[12] - 2.689_414_3).abs() < 1e-5);
 
         // Odd length h=5 verifies non-multiple-of-4 gate_val dot on host scalar dot_f32_fast.
         let gv5 = gate_val(
