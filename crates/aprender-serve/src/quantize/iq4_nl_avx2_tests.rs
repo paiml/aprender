@@ -75,8 +75,9 @@ fn iq4_nl_avx2_bit_exact_all_16_literal_lut_entries() {
 fn iq4_nl_deny_avx2_guard_dispatches_scalar_arm_and_kills_feature_literal_mutants() {
     // Forces `crate::isa::cpu_feature!("avx2")` to return `false` in-process while leaving
     // `fma`, `sse4.1`, and `avx` intact — killing `cpu_feature!("avx2") -> true`,
-    // feature-string literal mutations (`"avx2"` -> `"fma"`/`"sse4.1"`/`"avx"`), and
-    // deleting the `else` scalar arm on AVX2+FMA hosts (`"avx512f"` requires an AVX-512 host).
+    // `"avx2"` -> `"fma"`/`"sse4.1"`/`"avx"`, and deleting the `else` scalar arm on AVX2+FMA
+    // hosts (while `"avx2"` -> `"avx512f"` is killed by the normal/post-drop AVX2 count checks
+    // on AVX2-only hosts and by the deny block on AVX-512 hosts).
     let block = asymmetric_block();
     let mut out = [SENTINEL; IQ4_NL_BLOCK_ELEMS + 8];
     {
