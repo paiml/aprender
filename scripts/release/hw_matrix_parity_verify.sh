@@ -139,6 +139,8 @@ self_test() {
     assert_jq_fail badmode '.cells[1].mode = "bench"' "invalid mode fails"
     assert_jq_fail float '.cells[1].apr_tps_100 = 1000.5' "non-integer apr_tps_100 fails"
     assert_jq_fail notmeas '.cells[1].status = "NOT_MEASURED"' "status=NOT_MEASURED fails"
+    write_sealed "$td/exactstretch.json" "$(printf '%s' "$good_json" | jq '.cells[1].apr_tps_100 = 1250 | .cells[1].status = "STRETCH_PASS"')"
+    assert_case 0 "2/2 STRETCH_PASS" "exact 1.25x (1250/1000) STRETCH_PASS passes" "$td/exactstretch.json"
     assert_jq_fail fakestretch '.cells[1].apr_tps_100 = 1249 | .cells[1].status = "STRETCH_PASS"' "STRETCH_PASS below 1.25x fails"
     assert_jq_fail derived '.cells[0].brick_profile.derived = true' "derived brick_profile fails (F-PROF-001)"
     assert_jq_fail nobrick '.cells[0].brick_profile.bricks = []' "empty bricks array fails"
@@ -152,7 +154,7 @@ self_test() {
     assert_case 1 "" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"
     assert_case 1 "" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 32 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 33 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
