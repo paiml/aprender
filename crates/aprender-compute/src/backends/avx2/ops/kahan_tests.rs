@@ -1,0 +1,138 @@
+use super::{sum_kahan, KAHAN_FAST_VECS};
+use crate::backends::scalar::ScalarBackend;
+use crate::backends::VectorBackend;
+
+fn reset_fast() {
+    KAHAN_FAST_VECS.with(|v| v.set(0));
+}
+
+fn fast_vecs() -> usize {
+    KAHAN_FAST_VECS.with(core::cell::Cell::get)
+}
+
+#[test]
+fn avx2_sum_kahan_matches_scalar_across_lengths_and_tails() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    for len in (0..=25).chain([32, 64]) {
+        let a: Vec<f32> = (0..len).map(|i| ((i as f32) - 9.5) * 0.375).collect();
+        reset_fast();
+        // SAFETY: AVX2 support verified above.
+        let got = unsafe { sum_kahan(&a) };
+        let exp = unsafe { ScalarBackend::sum_kahan(&a) };
+        assert_eq!(fast_vecs(), len / 8, "len={len}");
+        let diff = (got - exp).abs();
+        let tol = 1e-5_f32 * exp.abs().max(1.0);
+        assert!(diff <= tol, "len={len}: got={got} exp={exp} diff={diff}");
+    }
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    assert_eq!(unsafe { sum_kahan(&[]) }.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(fast_vecs(), 0);
+}
+
+#[test]
+fn avx2_sum_kahan_preserves_low_order_bits_in_all_8_simd_lanes() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // 16_777_216.0 (2^24) has ULP 2.0 in f32, so naive f32 addition drops every 0.25/0.5/0.75.
+    // 8-lane AVX2 Kahan must preserve all 8 lanes' compensated sums accurately.
+    let mut a = vec![16_777_216.0_f32; 8];
+    let step = [0.25_f32, 0.5, 0.75, 0.25, 0.5, 0.75, 0.25, 0.5];
+    for _ in 0..1000 {
+        a.extend_from_slice(&step);
+    }
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    let got = unsafe { sum_kahan(&a) };
+    assert_eq!(fast_vecs(), 1001);
+    let expected: f32 = 8.0 * 16_777_216.0 + 1000.0 * step.iter().sum::<f32>();
+    assert_eq!(got.to_bits(), expected.to_bits());
+}
+
+#[test]
+fn avx2_sum_kahan_merges_lane_compensations_with_correct_sign() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // Each lane accumulates (2^24, 0.25) -> sum = 2^24, c = -0.25.
+    // Cancelling +2^24 and -2^24 across lanes isolates -comps[lane]:
+    // dropping -comps gives 0.0; flipping to +comps gives -2.0; exact is +2.0.
+    let a = [
+        16_777_216.0_f32,
+        -16_777_216.0,
+        16_777_216.0,
+        -16_777_216.0,
+        16_777_216.0,
+        -16_777_216.0,
+        16_777_216.0,
+        -16_777_216.0,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+        0.25,
+    ];
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    let got = unsafe { sum_kahan(&a) };
+    assert_eq!(fast_vecs(), 2);
+    assert_eq!(got.to_bits(), 2.0_f32.to_bits());
+
+    // Isolate each of the 8 lanes' residual compensation individually.
+    for lane in 0..8usize {
+        let mut v = [0.0_f32; 16];
+        v[lane] = 16_777_216.0;
+        v[(lane + 1) % 8] = -16_777_216.0;
+        v[8 + lane] = 0.25;
+        reset_fast();
+        // SAFETY: AVX2 support verified above.
+        let got_lane = unsafe { sum_kahan(&v) };
+        assert_eq!(fast_vecs(), 2);
+        assert_eq!(got_lane.to_bits(), 0.25_f32.to_bits(), "lane={lane}");
+    }
+}
+
+#[test]
+fn avx2_sum_kahan_tail_uses_kahan_compensation() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // 8 zeros (1 SIMD chunk) + 3-element tail [2^24, 0.75, 0.75].
+    // Naive tail sum stays 2^24 (16_777_216.0); Kahan tail advances to 16_777_218.0.
+    let a = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 16_777_216.0, 0.75, 0.75];
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    let got = unsafe { sum_kahan(&a) };
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(got.to_bits(), 16_777_218.0_f32.to_bits());
+}
+
+#[test]
+fn avx2_sum_kahan_non_finite_falls_back_to_scalar_bit_exact() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    // Without the !sum.is_finite() fallback, comps[7] = (Inf - 0) - Inf = NaN poisons
+    // the horizontal merge and returns NaN instead of ScalarBackend's +Inf/-Inf.
+    let pos_inf = [1.0_f32, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, f32::INFINITY];
+    let neg_inf = [1.0_f32, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, f32::NEG_INFINITY];
+    let nan_in = [f32::NAN, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let overflow = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, f32::MAX, f32::MAX];
+
+    // SAFETY: AVX2 support verified above.
+    unsafe {
+        assert_eq!(sum_kahan(&pos_inf).to_bits(), ScalarBackend::sum_kahan(&pos_inf).to_bits());
+        assert_eq!(sum_kahan(&pos_inf).to_bits(), f32::INFINITY.to_bits());
+        assert_eq!(sum_kahan(&neg_inf).to_bits(), ScalarBackend::sum_kahan(&neg_inf).to_bits());
+        assert_eq!(sum_kahan(&neg_inf).to_bits(), f32::NEG_INFINITY.to_bits());
+        assert!(sum_kahan(&nan_in).is_nan());
+        assert_eq!(sum_kahan(&overflow).to_bits(), ScalarBackend::sum_kahan(&overflow).to_bits());
+        assert_eq!(sum_kahan(&overflow).to_bits(), f32::INFINITY.to_bits());
+    }
+}
