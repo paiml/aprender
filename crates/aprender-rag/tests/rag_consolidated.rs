@@ -26,9 +26,73 @@ mod integration;
 #[path = "rag_consolidated/property_tests.rs"]
 mod property_tests;
 
-fn has_uncommented_mod_decl(src: &str, stem: &str) -> bool {
-    let want = format!("mod {stem};");
-    src.lines().any(|line| line.trim() == want)
+fn strip_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    let mut depth = 0usize;
+    while !rest.is_empty() {
+        if depth > 0 {
+            if let Some(next) = rest.strip_prefix("/*") {
+                depth += 1;
+                rest = next;
+            } else if let Some(next) = rest.strip_prefix("*/") {
+                depth -= 1;
+                rest = next;
+            } else {
+                let ch = rest.chars().next().unwrap();
+                if ch == '\n' {
+                    out.push('\n');
+                }
+                rest = &rest[ch.len_utf8()..];
+            }
+            continue;
+        }
+        if let Some(next) = rest.strip_prefix("/*") {
+            depth = 1;
+            rest = next;
+        } else if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |n| &rest[n..]);
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn parse_path_attr(line: &str) -> Option<&str> {
+    line.strip_prefix("#[path = \"")?.strip_suffix("\"]")
+}
+
+fn parse_mod_stem(line: &str) -> Option<&str> {
+    line.strip_prefix("mod ")?.strip_suffix(';')
+}
+
+/// Returns sorted stems of unconditionally compiled `#[path = "<subdir>/<stem>.rs"] mod <stem>;`
+/// declarations (rejects comments, `#[cfg(...)]`-gated modules, and mismatched `#[path]` attributes).
+fn active_mod_decls(src: &str, subdir: &str) -> Vec<String> {
+    let clean = strip_comments(src);
+    let mut out = Vec::new();
+    let mut pending_path: Option<&str> = None;
+    let mut has_cfg = false;
+    for line in clean.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.starts_with("#[cfg") {
+            has_cfg = true;
+        } else if let Some(path) = parse_path_attr(line) {
+            pending_path = Some(path);
+        } else if !line.starts_with("#[") {
+            if let Some(stem) = parse_mod_stem(line) {
+                if !has_cfg && pending_path == Some(format!("{subdir}/{stem}.rs").as_str()) {
+                    out.push(stem.to_string());
+                }
+            }
+            pending_path = None;
+            has_cfg = false;
+        }
+    }
+    out.sort();
+    out
 }
 
 #[test]
@@ -48,24 +112,32 @@ fn all_11_consolidated_modules_are_declared() {
         })
         .collect();
     files.sort();
-    assert_eq!(files.len(), 11, "expected 11 modules in rag_consolidated/");
-    for stem in &files {
-        assert!(
-            has_uncommented_mod_decl(&harness, stem),
-            "rag_consolidated.rs missing uncommented `mod {stem};`"
-        );
-    }
+    let declared = active_mod_decls(&harness, "rag_consolidated");
+    assert_eq!(
+        declared, files,
+        "rag_consolidated.rs active mod declarations must exactly match tests/rag_consolidated/*.rs"
+    );
 }
 
 #[test]
-fn commented_out_mod_decl_is_rejected() {
-    assert!(!has_uncommented_mod_decl(
-        "// #[path = \"rag_consolidated/integration.rs\"]\n// mod integration;\n",
-        "integration",
-    ));
-    assert!(!has_uncommented_mod_decl("/* mod integration; */\n", "integration",));
-    assert!(has_uncommented_mod_decl(
-        "#[path = \"rag_consolidated/integration.rs\"]\nmod integration;\n",
-        "integration",
-    ));
+fn mod_decl_guard_kills_comments_cfg_swapped_path_and_preserves_indent() {
+    let sub = "rag_consolidated";
+    assert!(
+        active_mod_decls("// #[path = \"rag_consolidated/a.rs\"]\n// mod a;\n", sub,).is_empty()
+    );
+    assert!(
+        active_mod_decls("/*\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n*/\n", sub,).is_empty()
+    );
+    assert!(active_mod_decls("#[cfg(any())]\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n", sub,)
+        .is_empty());
+    assert!(active_mod_decls(
+        "#[path = \"rag_consolidated/a.rs\"]\n#[cfg(feature = \"never\")]\nmod a;\n",
+        sub,
+    )
+    .is_empty());
+    assert!(active_mod_decls("#[path = \"rag_consolidated/b.rs\"]\nmod a;\n", sub,).is_empty());
+    assert_eq!(
+        active_mod_decls("  #[path = \"rag_consolidated/a.rs\"]\n  mod a;\n", sub),
+        vec!["a".to_string()],
+    );
 }
