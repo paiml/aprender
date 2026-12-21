@@ -3255,13 +3255,15 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         .iter()
         .all(|&v| v == 7.0));
 
-    // Fail-closed error arms on mismatched shapes:
+    // Fail-closed error arms on mismatched shapes — verify atomic no-partial-mutation
+    // (position and hc_residual must stay unchanged after every Err).
     // 1. hc_residual length mismatch.
     let mut st_bad_hc = Qwen4RequestState::new(Qwen4StateShape {
         hidden_dim: 8,
         ..shape.clone()
     })
     .expect("bad hc");
+    st_bad_hc.hc_residual_mut().fill(5.5);
     assert_eq!(
         st_bad_hc.restore_lite(snap.clone()),
         Err(StateError::LengthMismatch {
@@ -3269,12 +3271,15 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
             actual: 8,
         })
     );
+    assert_eq!(st_bad_hc.position(), 0);
+    assert!(st_bad_hc.hc_residual().iter().all(|&v| v == 5.5));
     // 2. conv_ring length mismatch on GDN layer 0.
     let mut st_bad_conv = Qwen4RequestState::new(Qwen4StateShape {
         gdn_conv_dim: 8,
         ..shape.clone()
     })
     .expect("bad conv");
+    st_bad_conv.hc_residual_mut().fill(5.5);
     assert_eq!(
         st_bad_conv.restore_lite(snap.clone()),
         Err(StateError::LengthMismatch {
@@ -3282,12 +3287,15 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
             actual: 4,
         })
     );
+    assert_eq!(st_bad_conv.position(), 0);
+    assert!(st_bad_conv.hc_residual().iter().all(|&v| v == 5.5));
     // 3. Layer kind mismatch (layer 0 is Qsa instead of Gdn).
     let mut st_bad_kind = Qwen4RequestState::new(Qwen4StateShape {
         layer_kinds: vec![LayerStateKind::Qsa, LayerStateKind::Gdn],
         ..shape.clone()
     })
     .expect("bad kind");
+    st_bad_kind.hc_residual_mut().fill(5.5);
     assert_eq!(
         st_bad_kind.restore_lite(snap.clone()),
         Err(StateError::LayerKindMismatch {
@@ -3295,18 +3303,48 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
             expected: "gdn",
         })
     );
-    // 4. Layer index out of bounds (snapshot has GDN at layer 1, target has only 1 layer).
-    let st_two = Qwen4RequestState::new(Qwen4StateShape {
+    assert_eq!(st_bad_kind.position(), 0);
+    assert!(st_bad_kind.hc_residual().iter().all(|&v| v == 5.5));
+    // 4. Successful restore with GDN at layer 1 ([Qsa, Gdn]) kills get_mut(i) -> get_mut(0),
+    //    plus layer-index-out-of-bounds Err with atomic no-partial-mutation check.
+    let mut st_two = Qwen4RequestState::new(Qwen4StateShape {
         layer_kinds: vec![LayerStateKind::Qsa, LayerStateKind::Gdn],
         ..shape.clone()
     })
     .expect("two layers");
+    st_two.gdn_mut(1).expect("gdn1").conv_ring.fill(4.25);
+    st_two.gdn_mut(1).expect("gdn1").recurrent.fill(2.25);
+    st_two.hc_residual_mut().fill(4.5);
+    st_two.advance_token(0).expect("pos=1");
     let snap_layer1 = st_two.snapshot_lite();
+    st_two.gdn_mut(1).expect("gdn1").conv_ring.fill(9.75);
+    st_two.gdn_mut(1).expect("gdn1").recurrent.fill(6.25);
+    st_two.hc_residual_mut().fill(8.5);
+    st_two.advance_token(1).expect("pos=2");
+    st_two
+        .restore_lite(snap_layer1.clone())
+        .expect("restore layer 1 ok");
+    assert_eq!(st_two.position(), 1);
+    assert!(st_two
+        .gdn_mut(1)
+        .expect("gdn1")
+        .conv_ring
+        .iter()
+        .all(|&v| v == 4.25));
+    assert!(st_two
+        .gdn_mut(1)
+        .expect("gdn1")
+        .recurrent
+        .iter()
+        .all(|&v| v == 6.25));
+    assert!(st_two.hc_residual().iter().all(|&v| v == 4.5));
+
     let mut st_one = Qwen4RequestState::new(Qwen4StateShape {
         layer_kinds: vec![LayerStateKind::Gdn],
         ..shape
     })
     .expect("one layer");
+    st_one.hc_residual_mut().fill(5.5);
     assert_eq!(
         st_one.restore_lite(snap_layer1),
         Err(StateError::LayerIndexOutOfBounds {
@@ -3314,8 +3352,10 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
             num_layers: 1,
         })
     );
+    assert_eq!(st_one.position(), 0);
+    assert!(st_one.hc_residual().iter().all(|&v| v == 5.5));
 
-    // Runner-level Full vs Lite dispatch + PLE rollback on GPU mode.
+    // Runner-level Full vs Lite dispatch + PLE rollback on BOTH CPU (Full) and GPU (Lite) modes.
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = tmp.path().join("tiny_lite.gguf");
     write_tiny_qwen4_gguf(&path, true);
@@ -3324,6 +3364,25 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         r.snapshot_state_for_step(),
         RunnerSnapshot::Full(_, _)
     ));
+    // CPU-mode (gpu == None) Full snapshot/restore must restore self.ple (kills deleting `self.ple = ple`).
+    let ple_before_cpu = format!("{:?}", r.ple);
+    let snap_full = r.snapshot_state_for_step();
+    let _ = r.forward_token(0).expect("cpu fwd ok");
+    assert_eq!(r.position(), 1);
+    assert_ne!(
+        format!("{:?}", r.ple),
+        ple_before_cpu,
+        "forward_token must mutate self.ple so Full restore is observable"
+    );
+    r.restore_state_for_step(snap_full)
+        .expect("restore full runner");
+    assert_eq!(r.position(), 0);
+    assert_eq!(
+        format!("{:?}", r.ple),
+        ple_before_cpu,
+        "Full restore must restore self.ple on CPU mode"
+    );
+
     let trace = std::sync::Arc::new(std::sync::Mutex::new(AccelTrace::default()));
     r.gpu = Some(MockAccel::ok(trace));
     assert!(matches!(
