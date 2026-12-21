@@ -11,10 +11,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 check_lean_file() {
   local f="$1"
   [ -f "$f" ] && [ -r "$f" ] || { echo "FAIL: unreadable or dangling Lean file: $f" >&2; return 1; }
-  tr '\r' '\n' < "$f" | LC_ALL=C awk -v fname="$f" '
+  tr '\r' '\n' < "$f" | LC_ALL=C.UTF-8 awk -v fname="$f" '
     BEGIN { depth = 0; bad = 0; pending_imp = 0 }
     {
-      s = $0; n = length(s); out = ""; i = 1; seen_q = 0
+      s = $0
+      if (NR == 1) { sub(/^\xef\xbb\xbf/, "", s) }
+      n = length(s); out = ""; i = 1; seen_q = 0
       while (i <= n) {
         c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
         if (depth > 0) {
@@ -33,7 +35,7 @@ check_lean_file() {
         }
         out = out c; i++
       }
-      gsub(/\302\253|\302\273/, "", out)
+      gsub(/«|»/, "", out)
       if ((pending_imp && out ~ /^[[:space:]]*(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) ||
           out ~ /(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) {
         print "FAIL: Mathlib/non-Core import forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
@@ -42,7 +44,7 @@ check_lean_file() {
       if (out ~ /[^[:space:]]/) {
         pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0
       }
-      if (out ~ /(^|[^A-Za-z0-9_'\''\200-\377])(sorry|sorryAx|admit|axiom|native_decide|unsafe|implemented_by|extern|ofReduceBool|trustCompiler)([^A-Za-z0-9_'\''\200-\377]|$)/) {
+      if (out ~ /(^|[^[:alnum:]_])(sorry|sorryAx|admit|axiom|native_decide|unsafe|implemented_by|extern|ofReduceBool|trustCompiler)([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/) {
         print "FAIL: forbidden escape/axiom in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
         bad = 1
       }
@@ -73,7 +75,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=36
+  local pass=0 expected=43
   run_row() {
     local nm="$1" want="$2" d="$3" rc=0
     bash "$0" --_internal-test "$d" >/dev/null 2>&1 || rc=$?
@@ -96,6 +98,7 @@ self_test() {
   printf -- 'theorem t : True := trivial\n' > "$td/rootimp/ProvableContractsCore/A.lean"
   run_row "root-import-mathlib" 1 "$td/rootimp"
   case_row "import-mathlib" 1 'import Mathlib\n'
+  case_row "bom-import-mathlib" 1 '\xef\xbb\xbfimport Mathlib\n'
   case_row "import-mathlib-sub" 1 'import Mathlib.Data.Real.Basic\n'
   case_row "import-noncore-lib" 1 'import ProvableContracts.Basic\n'
   case_row "public-import-mathlib" 1 '  public import Mathlib.Tactic\n'
@@ -113,6 +116,12 @@ self_test() {
   case_row "raw-string-slash-sorry-fail" 1 'def s := r"C:\\"\ntheorem t : False := by sorry\n'
   case_row "raw-hash-string-sorry-fail" 1 'def s := r#"a"b"#\ntheorem t : False := by sorry\n'
   case_row "char-lit-quote-sorry-fail" 1 'def q : Char := '\''"'\''; theorem t : False := by sorry\n'
+  case_row "char-lit-a-sorry-fail" 1 'def q := '\''a'\''sorry\n'
+  case_row "unicode-angle-sorry-fail" 1 'theorem t : True ∧ False := ⟨trivial, sorry⟩\n'
+  case_row "unicode-arrow-sorry-fail" 1 'def f := fun (_ : Nat) →sorry\n'
+  case_row "unicode-angle-native-decide-fail" 1 'theorem t : 1 = 1 := ⟨native_decide⟩\n'
+  case_row "ofReduceBool-fail" 1 'theorem t : False := Lean.ofReduceBool\n'
+  case_row "trustCompiler-fail" 1 'theorem t : False := Lean.trustCompiler\n'
   case_row "guillemet-sorry-fail" 1 'theorem t : False := by «sorry»\n'
   case_row "sorry-fail" 1 'theorem t : False := by sorry\n'
   case_row "sorryAx-fail" 1 'theorem t : False := sorryAx False false\n'
