@@ -167,7 +167,7 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     if drop_root {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
-        cmd.env("TMPDIR", "/tmp");
+        cmd.env_remove("TMPDIR").env("TMPDIR", "/tmp");
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
             cmd.uid(65534).gid(65534);
         }
@@ -454,7 +454,10 @@ echo "EXTRAS PASS"
 #[test]
 fn setup_creates_nonexistent_tmpdir() {
     let missing = std::env::temp_dir().join(format!("canary-missing-wr-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&missing);
+    if missing.exists() {
+        std::fs::remove_dir_all(&missing).expect("clean stale missing dir");
+    }
+    assert!(!missing.exists(), "missing dir must not pre-exist");
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
@@ -462,10 +465,26 @@ fn setup_creates_nonexistent_tmpdir() {
         .output()
         .expect("spawn bash");
     let created = missing.is_dir();
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let _ = std::fs::remove_dir_all(&missing);
     assert!(
-        out.status.success() && created,
-        "SETUP must create nonexistent TMPDIR: {}",
+        out.status.success() && created && stdout.contains("CREATED_OK"),
+        "SETUP must create nonexistent TMPDIR: stdout={stdout} stderr={}",
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    let file_wr = std::env::temp_dir().join(format!("canary-file-wr-{}", std::process::id()));
+    std::fs::write(&file_wr, b"not a dir").expect("create regular file");
+    let file_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
+        .env("TMPDIR", &file_wr)
+        .output()
+        .expect("spawn bash");
+    let _ = std::fs::remove_file(&file_wr);
+    let file_err = String::from_utf8_lossy(&file_out.stderr);
+    assert!(
+        !file_out.status.success() && file_err.contains("File exists"),
+        "regular-file TMPDIR must fail inside install -d (not mktemp): stderr={file_err}"
     );
 }
