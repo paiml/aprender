@@ -1927,16 +1927,37 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
             .is_err());
         }
     }
-    // Negative mixed combinations must be refused.
+    // Negative mixed combinations must be refused (exhaustive tag-set pins).
     assert!(!is_ud_moe_dtypes([2, 3, 3, 1])); // gate != up
-    assert!(!is_ud_moe_dtypes([2, 2, 2, 1])); // down Q4K not in {Q5K, Q6K}
-    assert!(!is_ud_moe_dtypes([2, 2, 3, 2])); // shexp not Q8_0
+    for bad_gu in [0u8, 1, 4, 6] {
+        assert!(!is_ud_moe_dtypes([bad_gu, bad_gu, 3, 1]));
+    }
+    for bad_dn in [0u8, 1, 2, 5, 6] {
+        assert!(!is_ud_moe_dtypes([2, 2, bad_dn, 1]));
+    }
+    for bad_sh in [0u8, 2, 3, 4, 5] {
+        assert!(!is_ud_moe_dtypes([2, 2, 3, bad_sh]));
+    }
     assert!(!supports_moe_gpu_qtypes([12, 13, 13, 8], ne, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 12, 8], ne, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 12], ne, nf));
     // Zero dims must be refused in UD arm (kills `ne > 0 && nf > 0` deletion).
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], 0, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], ne, 0));
+    // Uniform non-{Q8_0,Q4_K} tags must be refused by plan_moe_step.
+    for bad_uni in [0u8, 3, 4, 5] {
+        assert!(plan_moe_step(
+            [bad_uni; 4],
+            256,
+            256,
+            4,
+            2,
+            [256, 2, 256],
+            &[0, 3],
+            [usize::MAX; 4],
+        )
+        .is_err());
+    }
     // Misaligned nf (128 % 256 != 0) must fail plan_moe_step even with huge weight buffers.
     assert!(plan_moe_step(
         [2, 2, 3, 1],
@@ -1949,6 +1970,36 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
         [usize::MAX; 4],
     )
     .is_err());
+    // Pin sh_exp u32 overflow (gu_exp=2.28G, dn_exp=2.95G fit u32; sh_exp=4.56G > u32::MAX).
+    assert_eq!(
+        plan_moe_step(
+            [5, 5, 3, 1],
+            65_536,
+            65_536,
+            4,
+            2,
+            [65_536, 2, 65_536],
+            &[0, 3],
+            [usize::MAX; 4],
+        )
+        .unwrap_err(),
+        "MoE per-expert or mid size overflows u32"
+    );
+    // Pin sh_exp usize mul overflow (gu_exp=9.80e18, dn_exp=1.27e19 fit u64; sh_exp=1.96e19 overflows).
+    assert_eq!(
+        plan_moe_step(
+            [5, 5, 3, 1],
+            4_294_967_040,
+            4_294_967_040,
+            2,
+            1,
+            [4_294_967_040, 1, 4_294_967_040],
+            &[0],
+            [usize::MAX; 4],
+        )
+        .unwrap_err(),
+        "MoE size overflow"
+    );
 
     // Pin B=4 argument layout: lanes 1..3 alias one pad address benignly by value identity.
     assert_eq!(
