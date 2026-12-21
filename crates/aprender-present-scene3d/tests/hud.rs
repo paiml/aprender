@@ -126,7 +126,7 @@ fn world_at_exact_screen(
             cam.project([x, 0.0, 0.2], w, h)
                 .is_some_and(|[sx, _, _]| sx == target_sx)
         })
-        .unwrap_or(hi_x);
+        .expect("exact x");
 
     let mut lo_y = -20.0_f32;
     let mut hi_y = 20.0_f32;
@@ -147,7 +147,7 @@ fn world_at_exact_screen(
             cam.project([rx, y, 0.2], w, h)
                 .is_some_and(|[_, sy, _]| sy == target_sy)
         })
-        .unwrap_or(hi_y);
+        .expect("exact y");
 
     let pos = [rx, ry, 0.2];
     let [sx, sy, _] = cam.project(pos, w, h).expect("exact screen projection");
@@ -244,14 +244,35 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], w, h, 4);
         assert!(got.is_empty(), "expected out-of-bounds cull");
     }
-    // 2^-19 grid-minimum left/top cull pins on a 16x16 viewport (x=fl(sx-11) & y=fl(sy-8) ULP).
+    // 2^-19 grid-minimum left/right/top/bottom cull pins on a 16x16 viewport.
     let (sw, sh) = (16.0_f32, 16.0_f32);
     let min_step = 1.0_f32 / 524_288.0; // 2^-19
-    for pos in [
-        world_at_exact_screen(&cam, -11.0 - min_step, 8.0, sw, sh),
-        world_at_exact_screen(&cam, 8.0, -8.0 - min_step, sw, sh),
+    for (pos, expect_sx, expect_sy) in [
+        (
+            world_at_exact_screen(&cam, -11.0 - min_step, 8.0, sw, sh),
+            -11.0 - min_step,
+            8.0,
+        ),
+        (
+            world_at_exact_screen(&cam, sw + 11.0 + min_step, 8.0, sw, sh),
+            sw + 11.0 + min_step,
+            8.0,
+        ),
+        (
+            world_at_exact_screen(&cam, 8.0, -8.0 - min_step, sw, sh),
+            8.0,
+            -8.0 - min_step,
+        ),
+        (
+            world_at_exact_screen(&cam, 8.0, sh + 8.0 + min_step, sw, sh),
+            8.0,
+            sh + 8.0 + min_step,
+        ),
     ] {
+        let [sx, sy, _] = cam.project(pos, sw, sh).expect("16x16 projection");
+        assert_eq!(sx, expect_sx);
+        assert_eq!(sy, expect_sy);
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], sw, sh, 4);
-        assert!(got.is_empty(), "expected 2^-19 left/top out-of-bounds cull");
+        assert!(got.is_empty(), "expected 2^-19 16x16 out-of-bounds cull");
     }
 }
