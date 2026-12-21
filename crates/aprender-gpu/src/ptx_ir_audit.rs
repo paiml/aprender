@@ -2,16 +2,12 @@
 //! Always compiled in default CI with zero CUDA/GPU requirement.
 
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-/// Minimum number of audited kernels required for anti-vacuity (Top 6 decode kernels).
 pub const MIN_KERNELS_REQUIRED: usize = 6;
-/// Maximum static shared memory bytes per block (48 KiB portable baseline).
 pub const MAX_SHARED_MEM_BYTES: usize = 49_152;
-/// Maximum threads per block (portable CUDA limit).
 pub const MAX_THREADS_PER_BLOCK: u32 = 1024;
-/// Receipt schema identifier consumed by `pv ptx-audit`.
 pub const SCHEMA_VERSION: &str = "ptx-ir-audit-v1";
 
 #[derive(Debug, Clone, Copy)]
@@ -49,15 +45,12 @@ pub struct PtxIrAuditReceipt {
     pub receipt_sha256: String,
 }
 
+#[rustfmt::skip]
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| { let _ = write!(s, "{b:02x}"); s })
 }
 
+#[rustfmt::skip]
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c == '"' || c == '\\' || c.is_control())
 }
@@ -76,70 +69,62 @@ fn check_target(ptx: &str, target_sm: u32) -> bool {
     ver && addr64 && targets == 1 && matched
 }
 
-fn is_barrier_inst(l: &str) -> bool {
-    l.contains("bar.sync") || l.contains("bar.arrive")
+#[rustfmt::skip]
+fn inst_tokens(raw: &str) -> Vec<&str> {
+    let mut it = raw.split("//").next().unwrap_or("").split_whitespace();
+    let Some(first) = it.next() else { return Vec::new(); };
+    let mut toks = Vec::new();
+    if !first.starts_with('@') { toks.push(first); }
+    toks.extend(it);
+    toks
 }
 
-fn is_early_exit(l: &str) -> bool {
-    l.contains("bra exit") || l.contains("bra.uni exit") || l == "ret;" || l.ends_with(" ret;")
+#[rustfmt::skip]
+fn is_barrier_op(op: &str) -> bool {
+    matches!(op.trim_end_matches(';'), "bar.sync" | "bar.arrive" | "barrier.sync" | "barrier.cta.sync")
 }
 
-fn loop_label_state(l: &str) -> Option<bool> {
-    let lbl = l.strip_suffix(':').filter(|_| !l.starts_with('.'))?;
-    lbl.contains("loop")
-        .then(|| !lbl.ends_with("_done") && !lbl.ends_with("_end"))
+#[rustfmt::skip]
+fn bra_target<'a>(toks: &[&'a str]) -> Option<&'a str> {
+    matches!(*toks.first()?, "bra" | "bra.uni").then(|| toks.get(1).map(|t| t.trim_end_matches(';'))).flatten()
 }
 
+#[rustfmt::skip]
+fn loop_has_early_exit(lines: &[Vec<&str>], labels: &HashMap<&str, usize>, hdr: usize, back: usize) -> bool {
+    let Some(last_bar) = (hdr..=back).rfind(|&i| lines[i].first().is_some_and(|op| is_barrier_op(op))) else { return false; };
+    lines[hdr..last_bar].iter().any(|t| {
+        t.first().is_some_and(|op| op.trim_end_matches(';') == "ret")
+            || bra_target(t).is_some_and(|dst| labels.get(dst).is_none_or(|&p| p < hdr || p > back))
+    })
+}
+
+#[rustfmt::skip]
 fn check_barrier(ptx: &str) -> bool {
-    if !ptx.lines().any(is_barrier_inst) {
-        return true;
-    }
-    let (mut in_loop, mut bar_seen) = (false, false);
-    for l in ptx.lines().map(str::trim) {
-        if let Some(entered) = loop_label_state(l) {
-            (in_loop, bar_seen) = (entered, false);
-        } else if is_barrier_inst(l) {
-            bar_seen = true;
-        } else if in_loop && !bar_seen && is_early_exit(l) {
-            return false;
-        }
-    }
-    true
+    let lines: Vec<Vec<&str>> = ptx.lines().map(inst_tokens).collect();
+    let labels: HashMap<&str, usize> = lines.iter().enumerate().filter_map(|(i, t)| {
+        let s = *t.first()?;
+        (!s.starts_with('.')).then(|| s.strip_suffix(':'))?.map(|l| (l, i))
+    }).collect();
+    !lines.iter().enumerate().any(|(i, t)| {
+        bra_target(t).and_then(|dst| labels.get(dst).copied()).is_some_and(|hdr| hdr <= i && loop_has_early_exit(&lines, &labels, hdr, i))
+    })
 }
 
+#[rustfmt::skip]
 fn check_launch(g: (u32, u32, u32), b: (u32, u32, u32)) -> bool {
     let t = b.0.checked_mul(b.1).and_then(|v| v.checked_mul(b.2));
-    g.0 > 0
-        && g.1 > 0
-        && g.2 > 0
-        && t.is_some_and(|n| n > 0 && n <= MAX_THREADS_PER_BLOCK && n % 32 == 0)
+    g.0 > 0 && g.1 > 0 && g.2 > 0 && t.is_some_and(|n| n > 0 && n <= MAX_THREADS_PER_BLOCK && n % 32 == 0)
 }
 
+#[rustfmt::skip]
 fn format_kernels_json(kernels: &[PtxKernelAudit]) -> String {
     let mut s = String::from("[");
     for (i, k) in kernels.iter().enumerate() {
         let sep = if i > 0 { "," } else { "" };
-        let _ = write!(
-            s,
-            "{sep}{{\"name\":\"{}\",\"contract_id\":\"{}\",\"equation\":\"{}\",\"target_present\":{},\"barrier_safe\":{},\"tile_valid\":{},\"launch_bounds_valid\":{},\"ptx_sha256\":\"{}\"}}",
-            k.name, k.contract_id, k.equation, k.target_present, k.barrier_safe, k.tile_valid, k.launch_bounds_valid, k.ptx_sha256
-        );
+        let _ = write!(s, "{sep}{{\"name\":\"{}\",\"contract_id\":\"{}\",\"equation\":\"{}\",\"target_present\":{},\"barrier_safe\":{},\"tile_valid\":{},\"launch_bounds_valid\":{},\"ptx_sha256\":\"{}\"}}", k.name, k.contract_id, k.equation, k.target_present, k.barrier_safe, k.tile_valid, k.launch_bounds_valid, k.ptx_sha256);
     }
     s.push(']');
     s
-}
-
-fn audit_one(inp: &PtxAuditInput<'_>) -> PtxKernelAudit {
-    PtxKernelAudit {
-        name: inp.name.into(),
-        contract_id: inp.contract_id.into(),
-        equation: inp.equation.into(),
-        target_present: check_target(inp.ptx, inp.target_sm),
-        barrier_safe: check_barrier(inp.ptx),
-        tile_valid: inp.shared_mem_bytes <= MAX_SHARED_MEM_BYTES && inp.shared_mem_bytes % 4 == 0,
-        launch_bounds_valid: check_launch(inp.grid, inp.block),
-        ptx_sha256: sha256_hex(inp.ptx.as_bytes()),
-    }
 }
 
 /// Audits `inputs` and emits a deterministic SHA-256-sealed [`PtxIrAuditReceipt`].
@@ -159,7 +144,17 @@ pub fn audit_ptx_kernels(inputs: &[PtxAuditInput<'_>]) -> Result<PtxIrAuditRecei
         if !seen.insert(inp.name) {
             return Err(format!("duplicate kernel name in audit: {}", inp.name));
         }
-        kernels.push(audit_one(inp));
+        let tile = inp.shared_mem_bytes <= MAX_SHARED_MEM_BYTES && inp.shared_mem_bytes % 4 == 0;
+        kernels.push(PtxKernelAudit {
+            name: inp.name.into(),
+            contract_id: inp.contract_id.into(),
+            equation: inp.equation.into(),
+            target_present: check_target(inp.ptx, inp.target_sm),
+            barrier_safe: check_barrier(inp.ptx),
+            tile_valid: tile,
+            launch_bounds_valid: check_launch(inp.grid, inp.block),
+            ptx_sha256: sha256_hex(inp.ptx.as_bytes()),
+        });
     }
     kernels.sort_by(|a, b| a.name.cmp(&b.name));
     let failed_count = kernels
@@ -180,12 +175,10 @@ pub fn audit_ptx_kernels(inputs: &[PtxAuditInput<'_>]) -> Result<PtxIrAuditRecei
 
 impl PtxIrAuditReceipt {
     #[must_use]
+    #[rustfmt::skip]
     pub fn to_json(&self) -> String {
         let kj = format_kernels_json(&self.kernels);
-        format!(
-            "{{\"schema_version\":\"{}\",\"min_kernels_required\":{},\"audited_count\":{},\"failed_count\":{},\"passed\":{},\"kernels\":{},\"receipt_sha256\":\"{}\"}}",
-            self.schema_version, self.min_kernels_required, self.audited_count, self.failed_count, self.passed, kj, self.receipt_sha256
-        )
+        format!("{{\"schema_version\":\"{}\",\"min_kernels_required\":{},\"audited_count\":{},\"failed_count\":{},\"passed\":{},\"kernels\":{},\"receipt_sha256\":\"{}\"}}", self.schema_version, self.min_kernels_required, self.audited_count, self.failed_count, self.passed, kj, self.receipt_sha256)
     }
 }
 

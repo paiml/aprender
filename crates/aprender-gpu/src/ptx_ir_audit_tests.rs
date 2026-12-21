@@ -147,8 +147,10 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
 
     for bad_ptx in [
         ".target sm_89\n.address_size 64\n",
+        ".versionX 8.0\n.target sm_89\n.address_size 64\n",
         ".version 8.0\n.target sm_89\n",
         ".version 8.0\n.target sm_89\n.address_size 32\n",
+        ".version 8.0\n.target sm_89\n.address_size 164\n",
         ".version 8.0\n.address_size 64\n",
         ".version 8.0\n.target sm_70\n.address_size 64\n",
         ".version 8.0\n.target sm_89\n.target sm_89\n.address_size 64\n",
@@ -161,36 +163,47 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         assert!(!rec.kernels[0].target_present);
     }
 
-    // 2. barrier_safe: loop early-exit (bra exit, bra.uni exit, ret;, @%p0 ret;) before
-    //    bar.sync / bar.arrive fails, including after an earlier pre-loop bar.sync (bar_seen reset).
-    for (bar_inst, exit_inst) in [
-        ("bar.sync 0;", "@%p0 bra exit;"),
-        ("bar.arrive 0, 32;", "@!%p0 bra exit;"),
-        ("bar.sync 0;", "bra.uni exit;"),
-        ("bar.sync 0;", "@%p0 ret;"),
-        ("bar.sync 0;", "ret;"),
+    // 2. barrier_safe: real CFG back-edge loops (any label name, any escape target,
+    //    bar.sync / bar.arrive / barrier.sync / barrier.cta.sync, comments & whitespace).
+    for (lbl, bar_inst, exit_inst, esc_lbl) in [
+        ("k_loop", "bar.sync 0;", "@%p0 bra exit;", "exit"),
+        ("k_loop", "bar.arrive 0, 32;", "@!%p0 bra exit;", "exit"),
+        ("k_loop", "barrier.sync 0;", "@%p0 bra exit;", "exit"),
+        ("k_loop", "barrier.cta.sync 0;", "@%p0 bra exit;", "exit"),
+        ("k_loop", "bar.sync 0;", "bra.uni exit;", "exit"),
+        ("k_loop", "bar.sync 0;", "@%p0 bra $L__BB0_9;", "$L__BB0_9"),
+        ("head", "bar.sync 0;", "@%p0 bra exit;", "exit"),
+        ("$L__BB0_2", "bar.sync 0;", "@%p0 ret;", "exit"),
+        ("k_loop", "bar.sync 0;", "ret ;", "exit"),
+        ("k_loop", "bar.sync 0;", "@%p0\tret;", "exit"),
+        ("k_loop", "bar.sync 0;", "ret; // done", "exit"),
+        ("k_loop", "bar.sync 0;", "bra\texit;", "exit"),
     ] {
         let bad_barrier_ptx = format!(
             ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry bad_bar() {{\n\
-             k_loop:\n{exit_inst}\n{bar_inst}\nbra k_loop;\nk_loop_done:\nexit:\nret;\n}}\n"
+             {lbl}:\n{exit_inst}\n{bar_inst}\nbra {lbl};\n{esc_lbl}:\nret;\n}}\n"
         );
         let mut inp_bar = six_good();
         inp_bar[0].ptx = &bad_barrier_ptx;
         let rec_bar = audit_ptx_kernels(&inp_bar).expect("barrier audit");
-        assert!(!rec_bar.passed, "bar={bar_inst} exit={exit_inst} must fail");
+        assert!(
+            !rec_bar.passed,
+            "lbl={lbl} bar={bar_inst} exit={exit_inst} must fail"
+        );
         assert_eq!(rec_bar.failed_count, 1);
         assert!(rec_bar.kernels[0].target_present);
         assert!(!rec_bar.kernels[0].barrier_safe);
     }
     let mut pre_bar = six_good();
-    pre_bar[0].ptx = ".version 8.0\n.target sm_89\n.address_size 64\nbar.sync 0;\nk_loop:\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n";
+    pre_bar[0].ptx = ".version 8.0\n.target sm_89\n.address_size 64\nbar.sync 0;\nk_loop:\n@%p0 bra exit;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n";
     assert!(
         !audit_ptx_kernels(&pre_bar).expect("pre-loop bar").passed,
-        "bar_seen must reset on loop entry"
+        "pre-loop barrier must not mask in-loop early exit"
     );
 
     for safe_ptx in [
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\n@%p0 bra exit;\nbra k_loop;\nk_loop_done:\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra inner;\ninner:\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_done:\n@%p0 bra exit;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_end:\n@%p0 bra exit;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\n.loop_x:\n@%p0 bra exit;\nbar.sync 0;\nexit:\nret;\n",
