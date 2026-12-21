@@ -266,6 +266,15 @@ pub enum ExtendedCommands {
         /// Compare against another model format (F-PROFILE-011)
         #[arg(long, value_name = "FILE")]
         compare: Option<ModelPath>,
+        /// Serve loopback-only real-time web tracing cockpit on 127.0.0.1
+        #[arg(long, alias = "serve")]
+        web: bool,
+        /// Port for `--web` loopback tracing server (default: 8787)
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Enable side-by-side llama.cpp comparison mode in `--web`
+        #[arg(long)]
+        compare_llamacpp: bool,
     },
     /// Falsifiable QA checklist for model releases
     Qa {

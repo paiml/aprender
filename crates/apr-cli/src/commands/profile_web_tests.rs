@@ -1,0 +1,358 @@
+use super::*;
+
+fn sample_snapshot(path: &Path, no_gpu: bool, compare: bool) -> ProfileWebSnapshot {
+    let mut snap = ProfileWebSnapshot::from_model_path(
+        path,
+        no_gpu,
+        compare,
+        vec![
+            WebHotspot {
+                name: "rms_norm".into(),
+                time_ms: 0.40,
+                percent: 5.7,
+                delta_ms: 0.10,
+            },
+            WebHotspot {
+                name: "q4k&matvec<\"attn\">".into(),
+                time_ms: 4.20,
+                percent: 59.8,
+                delta_ms: 1.85,
+            },
+            WebHotspot {
+                name: "ffn_gate".into(),
+                time_ms: 1.50,
+                percent: 21.4,
+                delta_ms: 0.10,
+            },
+        ],
+    )
+    .expect("valid snapshot");
+    snap.apr_tps = 142.5;
+    snap.llama_tps = Some(110.0);
+    snap.p50_ms = 7.02;
+    snap.p99_ms = 9.45;
+    snap
+}
+
+#[test]
+fn snapshot_rejects_missing_file_pins_backend_and_sorts_hotspots() {
+    let missing = Path::new("/nonexistent/apr-profile-web-missing.gguf");
+    assert!(matches!(
+        ProfileWebSnapshot::from_model_path(missing, false, false, Vec::new()),
+        Err(CliError::FileNotFound(_))
+    ));
+    assert!(matches!(
+        run_web(missing, false, 0, false),
+        Err(CliError::FileNotFound(_))
+    ));
+
+    let tmp = tempfile::NamedTempFile::new().expect("temp file");
+    let gpu = sample_snapshot(tmp.path(), false, true);
+    assert_eq!(gpu.backend, "webgpu");
+    assert!(gpu.compare_llamacpp);
+    assert_eq!(gpu.model, tmp.path().display().to_string());
+
+    let cpu = sample_snapshot(tmp.path(), true, false);
+    assert_eq!(cpu.backend, "cpu");
+    assert!(!cpu.compare_llamacpp);
+
+    let names: Vec<&str> = gpu.hotspots.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, vec!["q4k&matvec<\"attn\">", "ffn_gate", "rms_norm"]);
+}
+
+#[cfg(feature = "inference")]
+#[tokio::test]
+async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let special_model = dir.path().join("m&a<\"b\">é.gguf");
+    std::fs::write(&special_model, b"stub").expect("write special model");
+
+    let mut snap = sample_snapshot(&special_model, false, true);
+    snap.backend = "gpu&<\"x\">".to_string();
+    let model_esc = esc(&snap.model);
+    assert!(model_esc.contains("m&amp;a&lt;&quot;b&quot;&gt;é.gguf"));
+
+    let app = build_router(snap.clone());
+
+    // GET / -> exact HTML + COOP/COEP + Content-Type.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot /");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("content-type").expect("ct"),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        res.headers()
+            .get("cross-origin-opener-policy")
+            .expect("coop"),
+        "same-origin"
+    );
+    assert_eq!(
+        res.headers()
+            .get("cross-origin-embedder-policy")
+            .expect("coep"),
+        "require-corp"
+    );
+    let body = String::from_utf8(
+        axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("bytes")
+            .to_vec(),
+    )
+    .expect("utf8");
+    let expected_root = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: gpu&amp;&lt;&quot;x&quot;&gt;</span><span>compare: llamacpp</span><span>apr_tps: 142.5</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {model_esc}</section><aside>p50: 7.02 ms | p99: 9.45 ms | hotspots: 3</aside></main></body></html>"
+    );
+    assert_eq!(body, expected_root);
+
+    // Single-mode badge when compare_llamacpp == false.
+    let single_app = build_router(sample_snapshot(&special_model, true, false));
+    let single_res = single_app
+        .oneshot(
+            Request::builder()
+                .uri("/?tab=1")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot single");
+    let single_body = String::from_utf8(
+        axum::body::to_bytes(single_res.into_body(), usize::MAX)
+            .await
+            .expect("bytes")
+            .to_vec(),
+    )
+    .expect("utf8");
+    assert!(single_body.contains("<span>tier: cpu</span><span>mode: single</span>"));
+
+    // GET /api/trace/stream -> exact SSE headers + single-line JSON.
+    let sse_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/trace/stream")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot sse");
+    assert_eq!(sse_res.status(), StatusCode::OK);
+    assert_eq!(
+        sse_res.headers().get("content-type").expect("ct"),
+        "text/event-stream"
+    );
+    assert_eq!(
+        sse_res.headers().get("cache-control").expect("cc"),
+        "no-cache"
+    );
+    let sse_body = String::from_utf8(
+        axum::body::to_bytes(sse_res.into_body(), usize::MAX)
+            .await
+            .expect("bytes")
+            .to_vec(),
+    )
+    .expect("utf8");
+    let sse_json = sse_body
+        .strip_prefix("event: trace\ndata: ")
+        .and_then(|s| s.strip_suffix("\n\n"))
+        .expect("sse frame");
+    assert!(!sse_json.contains('\n'), "SSE payload must be single-line");
+    assert_eq!(
+        serde_json::from_str::<ProfileWebSnapshot>(sse_json).expect("decode sse"),
+        snap
+    );
+
+    // GET /api/trace/snapshot & /api/export.json -> Cache-Control + valid JSON.
+    for path in ["/api/trace/snapshot", "/api/export.json"] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot json");
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.headers().get("content-type").expect("ct"),
+            "application/json"
+        );
+        assert_eq!(r.headers().get("cache-control").expect("cc"), "no-cache");
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .expect("bytes");
+        assert_eq!(
+            serde_json::from_slice::<ProfileWebSnapshot>(&b).expect("decode json"),
+            snap
+        );
+    }
+
+    // GET /static-report -> exact HTML-escaped table, no COOP header.
+    let rep_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/static-report")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot report");
+    assert_eq!(rep_res.status(), StatusCode::OK);
+    assert_eq!(
+        rep_res.headers().get("content-type").expect("ct"),
+        "text/html; charset=utf-8"
+    );
+    assert!(rep_res
+        .headers()
+        .get("cross-origin-opener-policy")
+        .is_none());
+    let rep_body = String::from_utf8(
+        axum::body::to_bytes(rep_res.into_body(), usize::MAX)
+            .await
+            .expect("bytes")
+            .to_vec(),
+    )
+    .expect("utf8");
+    let expected_rep = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{model_esc}</h1><table><tbody><tr><td>q4k&amp;matvec&lt;&quot;attn&quot;&gt;</td><td>4.20</td><td>59.8%</td><td>+1.85</td></tr><tr><td>ffn_gate</td><td>1.50</td><td>21.4%</td><td>+0.10</td></tr><tr><td>rms_norm</td><td>0.40</td><td>5.7%</td><td>+0.10</td></tr></tbody></table></body></html>"
+    );
+    assert_eq!(rep_body, expected_rep);
+
+    // 404 Not Found and 405 Method Not Allowed handled by axum.
+    let r404 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/../../etc/passwd")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot 404");
+    assert_eq!(r404.status(), StatusCode::NOT_FOUND);
+
+    let r405 = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/export.json")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot 405");
+    assert_eq!(r405.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[cfg(feature = "inference")]
+#[tokio::test]
+async fn serve_with_shutdown_binds_loopback_and_exits_cleanly() {
+    let tmp = tempfile::NamedTempFile::new().expect("temp file");
+    let snap = sample_snapshot(tmp.path(), false, true);
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tx.send(()).expect("send immediate shutdown");
+    let bound = serve_with_shutdown(snap.clone(), 0, async {
+        let _ = rx.await;
+    })
+    .await
+    .expect("serve_with_shutdown ok");
+    assert_ne!(bound, 0);
+
+    // Occupied loopback port must fail with bind error.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
+    let occupied_port = occupied.local_addr().expect("addr").port();
+    let err = serve_with_shutdown(snap, occupied_port, std::future::pending())
+        .await
+        .expect_err("occupied port must fail");
+    assert!(matches!(err, CliError::ValidationFailed(m) if m.starts_with("bind:")));
+    drop(occupied);
+}
+
+#[test]
+fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
+    use clap::Parser;
+    let tmp = tempfile::NamedTempFile::new().expect("existing file");
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("hold occupied port");
+    let occupied_port = occupied.local_addr().expect("addr").port();
+    let path_str = tmp.path().display().to_string();
+
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            // Pin --serve alias, default port 8787, --compare-llamacpp, and --no-gpu.
+            let alias_cli = crate::Cli::try_parse_from(["apr", "profile", &path_str, "--serve"])
+                .expect("parse --serve");
+            match *alias_cli.command {
+                crate::Commands::Extended(crate::ExtendedCommands::Profile {
+                    web,
+                    port,
+                    compare_llamacpp,
+                    no_gpu,
+                    ..
+                }) => {
+                    assert!(web);
+                    assert_eq!(port, 8787);
+                    assert!(!compare_llamacpp);
+                    assert!(!no_gpu);
+                }
+                other => panic!("expected Extended::Profile, got {other:?}"),
+            }
+
+            let cmp_cli = crate::Cli::try_parse_from([
+                "apr",
+                "profile",
+                &path_str,
+                "--web",
+                "--no-gpu",
+                "--compare-llamacpp",
+                "--port",
+                &occupied_port.to_string(),
+            ])
+            .expect("parse --web --no-gpu --compare-llamacpp");
+            match *cmp_cli.command {
+                crate::Commands::Extended(crate::ExtendedCommands::Profile {
+                    web,
+                    port,
+                    compare_llamacpp,
+                    no_gpu,
+                    ..
+                }) => {
+                    assert!(web);
+                    assert_eq!(port, occupied_port);
+                    assert!(compare_llamacpp);
+                    assert!(no_gpu);
+                }
+                other => panic!("expected Extended::Profile, got {other:?}"),
+            }
+
+            // execute_command enters dispatch_profile -> if web -> run_web -> bind_loopback error.
+            let err = crate::execute_command(&cmp_cli).expect_err("occupied port must fail bind");
+            match err {
+                CliError::ValidationFailed(msg) => {
+                    assert!(msg.starts_with("bind:"), "expected bind error, got: {msg}");
+                }
+                other => panic!("expected bind ValidationFailed from run_web, got: {other:?}"),
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    drop(occupied);
+}
