@@ -117,9 +117,10 @@ check_ratchet() {
 }
 
 self_test() {
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=63
+  local pass=0 expected=65
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -166,8 +167,8 @@ self_test() {
   wf_row "quoted-counted" 1 'jobs:\n  a:\n    steps:\n      - "run": echo 1\n      - '\''run'\'': echo 2\n' "$td/b1.txt" "$td/b1.txt"
   cp "$td/ok/workflows/a.yml" "$td/act/workflows/a.yml"; printf 'runs:\n  using: composite\n  steps:\n    - run: echo action\n' > "$td/act/actions/x/y/action.yml"; run_row "composite-action-nested-counted" 1 "$td/act/workflows" "$td/b3.txt" "$td/b3.txt"
   mkdir -p "$td/gitrepo/.github/workflows" "$td/gitrepo/scripts/ci" "$td/badfind"; cp "$td/ok/workflows/a.yml" "$td/gitrepo/.github/workflows/a.yml"; cp "$0" "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh"
-  printf '#!/usr/bin/env bash\ncase "$*" in *-type\\ l*) exit 0;; esac\n[ "$1" = "${FAIL_DIR:-}" ] && { echo "$1/a.yml"; exit 1; }\nexec /usr/bin/find "$@"\n' > "$td/badfind/find"; chmod +x "$td/badfind/find"
-  local rc=0; FAIL_DIR="$td/act/workflows" PATH="$td/badfind:$PATH" bash "$0" --_internal-test "$td/act/workflows" "$td/b5.txt" "$td/b5.txt" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [find-wf-err]: rc=$rc" >&2; return 1; }; pass=$((pass + 1)); rc=0; FAIL_DIR="$td/act/actions" PATH="$td/badfind:$PATH" bash "$0" --_internal-test "$td/act/workflows" "$td/b5.txt" "$td/b5.txt" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [find-act-err]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
+  printf '#!/usr/bin/env bash\ncase "$*" in *-type\\ l*) [ "${FAIL_TYPE:-}" = "l" ] && [ "$1" = "${FAIL_DIR:-}" ] && exit 1; exit 0;; esac\n[ "$1" = "${FAIL_DIR:-}" ] && { echo "$1/a.yml"; exit 1; }\nexec /usr/bin/find "$@"\n' > "$td/badfind/find"; chmod +x "$td/badfind/find"
+  local rc=0; for _fcase in "w:$td/act/workflows:" "a:$td/act/actions:" "sw:$td/act/workflows:l" "sa:$td/act/actions:l"; do IFS=: read -r _fn _fd _ft <<<"$_fcase"; rc=0; FAIL_DIR="$_fd" FAIL_TYPE="$_ft" PATH="$td/badfind:$PATH" bash "$0" --_internal-test "$td/act/workflows" "$td/b5.txt" "$td/b5.txt" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [find-$_fn]: rc=$rc" >&2; return 1; }; pass=$((pass + 1)); done
   _g() { git -C "$td/gitrepo" -c commit.gpgsign=false -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t "$@"; }; _g init -q && _g add .github/workflows/a.yml && _g commit -qm base && _g update-ref refs/remotes/origin/main HEAD
   printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL [bootstrap-ok]: rc=$rc" >&2; return 1; }; pass=$((pass + 1)); printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   printf '2\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; _g add scripts/thin_workflows_baseline.txt && _g commit -qm base2 && _g update-ref refs/remotes/origin/main HEAD; printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [origin-baseline-beats-archive]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
