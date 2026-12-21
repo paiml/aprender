@@ -151,6 +151,26 @@ pub trait KernelDispatch {
         )?;
         Ok(2)
     }
+
+    /// Dispatch a fused SwiGLU pair (`out = silu(gate) * up`), eliding the
+    /// single-consumer intermediate write to `silu_tmp_ptr`.
+    ///
+    /// Returns the number of kernel launches performed. The default
+    /// implementation falls back to [`Self::dispatch_silu`] followed by
+    /// [`Self::dispatch_mul`] and returns `2`; implementors with a fused
+    /// kernel override this method to launch once and return `1`.
+    fn dispatch_fused_swiglu(
+        &mut self,
+        gate_ptr: u64,
+        up_ptr: u64,
+        silu_tmp_ptr: u64,
+        output_ptr: u64,
+        n_elements: usize,
+    ) -> Result<usize, crate::GpuError> {
+        self.dispatch_silu(gate_ptr, silu_tmp_ptr, n_elements)?;
+        self.dispatch_mul(silu_tmp_ptr, up_ptr, output_ptr, n_elements)?;
+        Ok(2)
+    }
 }
 
 fn required_inputs(op: TensorOp) -> usize {
@@ -240,6 +260,27 @@ fn can_fuse_add_rmsnorm(graph: &ComputeGraph, idx: usize) -> bool {
         && add.data_ptr != norm.data_ptr
 }
 
+fn consumer_count(graph: &ComputeGraph, producer_idx: usize) -> usize {
+    graph.nodes[producer_idx + 1..]
+        .iter()
+        .flat_map(|n| n.inputs.iter())
+        .filter(|&&inp| inp == producer_idx)
+        .count()
+}
+
+fn can_fuse_silu_mul(graph: &ComputeGraph, idx: usize) -> bool {
+    let Some(mul) = graph.nodes.get(idx + 1) else {
+        return false;
+    };
+    let silu = &graph.nodes[idx];
+    silu.op == TensorOp::Silu
+        && mul.op == TensorOp::Mul
+        && mul.inputs.first() == Some(&idx)
+        && silu.shape[0] == mul.shape[0]
+        && silu.shape[2] == mul.shape[2]
+        && consumer_count(graph, idx) == 1
+}
+
 fn execute_graph_with_limit<D: KernelDispatch>(
     graph: &ComputeGraph,
     dispatcher: &mut D,
@@ -262,6 +303,19 @@ fn execute_graph_with_limit<D: KernelDispatch>(
                 norm.shape[0],
                 norm.shape[2],
                 norm.params.scalar,
+                sizes[idx],
+            )?;
+            idx += 2;
+            continue;
+        }
+        if can_fuse_silu_mul(graph, idx) {
+            let silu = &graph.nodes[idx];
+            let mul = &graph.nodes[idx + 1];
+            n_launches += dispatcher.dispatch_fused_swiglu(
+                graph.nodes[silu.inputs[0]].data_ptr,
+                graph.nodes[mul.inputs[1]].data_ptr,
+                silu.data_ptr,
+                mul.data_ptr,
                 sizes[idx],
             )?;
             idx += 2;
@@ -362,6 +416,10 @@ fn execute_graph_with_limit<D: KernelDispatch>(
 #[cfg(test)]
 #[path = "executor_fusion_tests.rs"]
 mod fusion_tests;
+
+#[cfg(test)]
+#[path = "executor_swiglu_fusion_tests.rs"]
+mod swiglu_fusion_tests;
 
 #[cfg(test)]
 #[path = "executor_validation_tests.rs"]
