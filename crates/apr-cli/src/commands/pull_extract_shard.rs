@@ -128,14 +128,18 @@ pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn rm_if_exists(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
 fn parse_sha256_etag(raw: &str) -> Option<String> {
     let hex = raw.trim().trim_matches('"');
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| hex.to_ascii_lowercase())
 }
-
 struct HashPair(blake3::Hasher, sha2::Sha256);
-
 impl HashPair {
     fn seed_from_part(&mut self, part: &Path) -> Result<u64> {
         use sha2::Digest;
@@ -159,15 +163,14 @@ impl HashPair {
         use sha2::Digest;
         let actual = format!("{:x}", self.1.finalize());
         if actual != hex {
-            let _ = std::fs::remove_file(part);
-            let _ = std::fs::remove_file(ep);
+            rm_if_exists(part)?;
+            rm_if_exists(ep)?;
             return Err(CliError::NetworkError(format!(
-                "SHA-256 digest mismatch for '{}': expected {hex}, got {actual}",
-                part.display()
+                "SHA-256 digest mismatch: expected {hex}, got {actual}"
             )));
         }
         std::fs::rename(part, path)?;
-        let _ = std::fs::remove_file(ep);
+        rm_if_exists(ep)?;
         let blake3 = self.0.finalize().to_hex().to_string();
         Ok(FileChecksum { size, blake3 })
     }
@@ -190,8 +193,8 @@ fn handle_http_416(
         return h.verify_and_commit(hex, paths, size);
     }
     if resume > 0 {
-        let _ = std::fs::remove_file(part);
-        let _ = std::fs::remove_file(ep);
+        rm_if_exists(part)?;
+        rm_if_exists(ep)?;
     }
     Err(CliError::NetworkError(format!(
         "HTTP 416 Range Not Satisfiable for '{}'; retry pull",
@@ -311,13 +314,11 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
     let (mut file, downloaded, total, active_sha) = if status == 206 {
         open_resume_part(&part, resume, (saved_sha, resp_sha), (cr, cl), &mut h)?
     } else {
-        let _ = std::fs::remove_file(&ep);
+        rm_if_exists(&ep)?;
         let Some(sha) = resp_sha else {
-            let msg = format!(
-                "Cannot verify integrity for '{}': missing strong 64-hex SHA-256 ETag",
-                path.display()
-            );
-            return Err(CliError::NetworkError(msg));
+            return Err(CliError::NetworkError(
+                "missing strong 64-hex SHA-256 ETag".into(),
+            ));
         };
         let f = std::fs::File::create(&part)?;
         if let Some(ref raw) = resp_etag {
@@ -333,7 +334,6 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
             path.display()
         )));
     }
-    file.flush()?;
     drop(file);
     h.verify_and_commit(&active_sha, p, downloaded)
 }

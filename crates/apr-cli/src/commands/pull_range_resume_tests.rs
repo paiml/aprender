@@ -636,4 +636,48 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
         "expected Download incomplete (downloaded > total), got: {e14}"
     );
     assert!(!dst14.exists());
+
+    // (15) S1: kills `cl > 0` -> `cl > 1` with CL=1 taking precedence over CR /99.
+    let dst15 = tmp.path().join("cl1.gguf");
+    let part15 = tmp.path().join("cl1.gguf.part");
+    let ep15 = tmp.path().join("cl1.gguf.part.etag");
+    std::fs::write(&part15, &full[..15]).expect("part15");
+    std::fs::write(&ep15, &good_etag).expect("ep15");
+    let mut r15 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {good_etag}\r\nContent-Range: bytes 15-15/99\r\nContent-Length: 1\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    r15.extend_from_slice(&full[15..]);
+    let (u15, _, h15) = serve_once(r15);
+    let ck15 = download_file_with_progress(&u15, &dst15).expect("CL=1 must succeed");
+    h15.join().expect("h15");
+    assert_eq!(ck15.size, 16);
+
+    // (16) S2: kills `.unwrap_or(0)` -> non-zero on 206 with CR "bytes 6-15/*" and no CL.
+    let dst16 = tmp.path().join("cr_star.gguf");
+    let part16 = tmp.path().join("cr_star.gguf.part");
+    let ep16 = tmp.path().join("cr_star.gguf.part.etag");
+    std::fs::write(&part16, &full[..6]).expect("part16");
+    std::fs::write(&ep16, &good_etag).expect("ep16");
+    let mut r16 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {good_etag}\r\nContent-Range: bytes 6-15/*\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    r16.extend_from_slice(&full[6..]);
+    let (u16, _, h16) = serve_once(r16);
+    let ck16 =
+        download_file_with_progress(&u16, &dst16).expect("206 CR /* without CL must succeed");
+    h16.join().expect("h16");
+    assert_eq!(ck16.size, 16);
+
+    // (17) S3: kills `resume > 0` -> `resume > 1` on 416 with 1-byte .part and no Content-Range.
+    let dst17 = tmp.path().join("part1_416.gguf");
+    let part17 = tmp.path().join("part1_416.gguf.part");
+    std::fs::write(&part17, &full[..1]).expect("part17");
+    let (u17, _, h17) =
+        serve_once(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n".to_vec());
+    let e17 = download_file_with_progress(&u17, &dst17).expect_err("1-byte 416 must fail");
+    h17.join().expect("h17");
+    assert!(e17.to_string().contains("416"), "got: {e17}");
+    assert!(!part17.exists(), "1-byte .part must be removed on 416");
 }
