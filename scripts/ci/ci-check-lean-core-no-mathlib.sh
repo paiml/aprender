@@ -123,10 +123,14 @@ self_test() {
   mkdir -p "$td/symdir/ProvableContractsCore" "$td/extdir"; printf -- 'import Mathlib.Data.Real.Basic\n' > "$td/extdir/Evil.lean"
   printf -- 'import ProvableContractsCore.A\n' > "$td/symdir/ProvableContractsCore.lean"; printf -- 'theorem t : True := trivial\n' > "$td/symdir/ProvableContractsCore/A.lean"
   ln -s "$td/extdir" "$td/symdir/ProvableContractsCore/Sub"; run_row "symlink-subdir-fail" 1 "$td/symdir"
-  # Fail-closed C.UTF-8 locale probe row (stub awk returning 1 simulates missing C.UTF-8)
-  mkdir -p "$td/no-utf8-bin"; printf '#!/usr/bin/env bash\nexit 1\n' > "$td/no-utf8-bin/awk"; chmod +x "$td/no-utf8-bin/awk"
-  local lrc=0; PATH="$td/no-utf8-bin:$PATH" bash "$0" --_internal-test "$td/clean-core" >/dev/null 2>&1 || lrc=$?
-  [ "$lrc" -eq 1 ] || { echo "SELF-TEST FAIL [locale-probe-fail-closed]: rc=$lrc want=1" >&2; return 1; }; pass=$((pass + 1))
+  # Fail-closed C.UTF-8 locale probe row: stub awk fails ONLY the probe (no -v fname=), passes real files
+  local real_awk lrc=0 lout=""; real_awk="$(command -v awk)"
+  mkdir -p "$td/no-utf8-bin"
+  printf '#!/usr/bin/env bash\ncase "$*" in *-v\\ fname=*) exec "%s" "$@" ;; *) exit 1 ;; esac\n' "$real_awk" > "$td/no-utf8-bin/awk"
+  chmod +x "$td/no-utf8-bin/awk"
+  lout="$(PATH="$td/no-utf8-bin:$PATH" bash "$0" --_internal-test "$td/clean-core" 2>&1)" || lrc=$?
+  [ "$lrc" -eq 1 ] && printf '%s\n' "$lout" | grep -qF "FAIL: C.UTF-8 locale unavailable" \
+    || { echo "SELF-TEST FAIL [locale-probe-fail-closed]: rc=$lrc out=$lout" >&2; return 1; }; pass=$((pass + 1))
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
   echo "SELF-TEST PASS ($pass/$expected)"
 }
