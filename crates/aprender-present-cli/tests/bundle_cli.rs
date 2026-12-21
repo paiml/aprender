@@ -404,7 +404,7 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
     let manifest = dir.join("app.yaml");
     fs::write(
         &manifest,
-        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections: []\n",
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\ndescription: demo\nlayout:\n  type: dashboard\n  sections: []\n",
     )
     .expect("write manifest");
     let badge = dir.join("badge.svg");
@@ -437,15 +437,15 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
         "got: {trimmed}"
     );
     assert_eq!(trimmed.matches("<circle ").count(), 3, "got: {trimmed}");
-    // Exact deterministic scores for empty-sections manifest:
-    // structural=7.0/25 -> r=5.68, overall=49.0/100 -> r=6.94, performance=20.0/20 -> r=10.00.
+    // Exact deterministic scores for description-only manifest:
+    // structural=7.0/25 -> r=5.68, overall=61.0/100 -> r=7.66, performance=20.0/20 -> r=10.00.
     let cam = presentar_core::presentar_scene3d::Camera3D::default();
     let expected_nodes = [
         presentar_core::presentar_scene3d::Node3d::new([-1.6, -0.4, 0.0], 0.0, 0, 0, "Struct"),
         presentar_core::presentar_scene3d::Node3d::new([0.0, 0.7, 0.0], 0.0, 0, 0, "Overall"),
         presentar_core::presentar_scene3d::Node3d::new([1.6, -0.4, 0.0], 0.0, 0, 0, "Perf"),
     ];
-    let expected_radii = ["5.68", "6.94", "10.00"];
+    let expected_radii = ["5.68", "7.66", "10.00"];
     let hud = presentar_core::presentar_scene3d::project_hud_labels(
         &cam,
         &expected_nodes,
@@ -476,9 +476,32 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
             "missing text {expected_text} in {trimmed}"
         );
     }
+    // Leading-zero digest (< 2^60) kills reverting scene3d-svg stderr to unpadded {d:x}.
     let digest = presentar_core::svg::SvgCanvas::fnv1a_64(trimmed.as_bytes());
-    assert_eq!(digest, 0x3068_6624_f03e_9de3);
-    assert_eq!(stderr, "fnv1a=30686624f03e9de3\n", "stderr: {stderr:?}");
+    assert_eq!(digest, 0x0904_80fa_2f83_4097);
+    assert_eq!(stderr, "fnv1a=090480fa2f834097\n", "stderr: {stderr:?}");
+
+    // Also pin a leading-zero digest (< 2^60) through the --format svg arm.
+    let svg_manifest = dir.join("svg_leading_zero.yaml");
+    fs::write(
+        &svg_manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\ndescription: demo\ndata:\n  metrics:\n    source: file://metrics.csv\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("write svg manifest");
+    let out_svg = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            svg_manifest.to_str().expect("utf8"),
+            "--format",
+            "svg",
+        ])
+        .output()
+        .expect("run score --format svg");
+    assert!(out_svg.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_svg.stderr),
+        "fnv1a=047fd81c82b79440\n"
+    );
 
     let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
         .args([
