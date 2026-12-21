@@ -402,7 +402,23 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
         })
         .expect("missing add.u64 <block_base>, out_ptr, block_offset;");
 
-    // (N2) Trace `scale = mul.f32(bcast_max_abs, inv_127)` so offset-32 cvt cannot store val/max_abs/scale_eps.
+    // (N2) Trace `scale = mul.f32(bcast_max_abs, inv_127)` where `inv_127 = mov.f32 1.0/127.0`
+    // so offset-32 cvt cannot store val/max_abs/scale_eps or multiply by a wrong constant.
+    let inv_127_hex = format!("0f{:08x}", (1.0f32 / 127.0f32).to_bits());
+    let inv_127_reg = lines[..lane0_branch_idx]
+        .iter()
+        .find_map(|l| {
+            let low = l.to_ascii_lowercase();
+            (low.starts_with("mov.f32 ") && low.ends_with(&format!(", {inv_127_hex};"))).then(
+                || {
+                    l.split_whitespace()
+                        .nth(1)
+                        .expect("inv_127 reg")
+                        .trim_end_matches(',')
+                },
+            )
+        })
+        .unwrap_or_else(|| panic!("missing mov.f32 <inv_127>, {inv_127_hex};"));
     let bcast_max_reg = lines[..lane0_branch_idx]
         .iter()
         .find_map(|l| {
@@ -419,7 +435,8 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
                     .split(',')
                     .map(|s| s.trim().trim_end_matches(';'))
                     .collect();
-                (parts.len() == 3 && parts[1] == bcast_max_reg).then_some(parts[0])
+                (parts.len() == 3 && parts[1] == bcast_max_reg && parts[2] == inv_127_reg)
+                    .then_some(parts[0])
             })
         })
         .expect("missing mul.f32 <scale>, <bcast_max_abs>, <inv_127>;");
