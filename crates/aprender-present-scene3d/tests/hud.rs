@@ -184,13 +184,14 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
     assert_eq!(placed_utf8.len(), 1);
     assert_eq!(placed_utf8[0].width, 22.0);
 
-    // 3. Bit-exact touching-edge AABB (horizontal & vertical, both orderings) vs 0.25px overlap.
+    // 3. Bit-exact touching-edge AABB (horizontal & vertical, both orderings) vs 1/1024px overlap.
     // Label "ab" has width = 2*7 + 8 = 22.0, height = 16.0.
+    let eps = 1.0_f32 / 1024.0;
     let p0 = world_at_exact_screen(&cam, 100.0, 64.0, w, h);
     let p_touch_x = world_at_exact_screen(&cam, 122.0, 64.0, w, h);
-    let p_hit_x = world_at_exact_screen(&cam, 121.75, 64.0, w, h);
+    let p_hit_x = world_at_exact_screen(&cam, 122.0 - eps, 64.0, w, h);
     let p_touch_y = world_at_exact_screen(&cam, 100.0, 80.0, w, h);
-    let p_hit_y = world_at_exact_screen(&cam, 100.0, 79.75, w, h);
+    let p_hit_y = world_at_exact_screen(&cam, 100.0, 80.0 - eps, w, h);
     for pair in [
         [p0, p_touch_x],
         [p_touch_x, p0],
@@ -235,10 +236,10 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
         assert_eq!(got.len(), 1, "expected exact-boundary in-bounds label");
     }
     let edge_out = [
-        world_at_exact_screen(&cam, -11.0625, 64.0, w, h), // x + 22 == -0.0625 < 0
-        world_at_exact_screen(&cam, w + 11.0625, 64.0, w, h), // x == w + 0.0625 > w
-        world_at_exact_screen(&cam, 128.0, -8.0625, w, h), // y + 16 == -0.0625 < 0
-        world_at_exact_screen(&cam, 128.0, h + 8.0625, w, h), // y == h + 0.0625 > h
+        world_at_exact_screen(&cam, -11.0 - eps, 64.0, w, h), // x + 22 == -1/1024 < 0
+        world_at_exact_screen(&cam, w + 11.0 + eps, 64.0, w, h), // x == w + 1/1024 > w
+        world_at_exact_screen(&cam, 128.0, -8.0 - eps, w, h), // y + 16 == -1/1024 < 0
+        world_at_exact_screen(&cam, 128.0, h + 8.0 + eps, w, h), // y == h + 1/1024 > h
     ];
     for pos in edge_out {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], w, h, 4);
