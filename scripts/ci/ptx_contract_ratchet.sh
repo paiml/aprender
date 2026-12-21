@@ -27,7 +27,7 @@ has_contract_attr() {
                 }
                 if (c2 == "//") { break }
                 if (c2 == "/*") { depth++; i += 2; continue }
-                if (substr(s, i, 3) == "'\"'") { i += 3; continue }
+                if (substr(s, i, 3) == "\x27\"\x27") { i += 3; continue }
                 if (c == "\"") { in_str = 1; i++; continue }
                 out = out c; i++
             }
@@ -64,7 +64,10 @@ check_root() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         total=$((total + 1))
-        if has_contract_attr "$f"; then annotated=$((annotated + 1)); else unannotated=$((unannotated + 1)); fi
+        local hrc=0; has_contract_attr "$f" || hrc=$?
+        if [ "$hrc" -eq 0 ]; then annotated=$((annotated + 1))
+        elif [ "$hrc" -eq 1 ]; then unannotated=$((unannotated + 1))
+        else printf 'FAIL ptx-ratchet: scan error on %s (rc=%s)\n' "$f" "$hrc" >&2; return 1; fi
     done < "$list_tmp"
     [ "$total" -gt 0 ] || { printf 'FAIL ptx-ratchet: anti-vacuity: 0 kernel files under %s\n' "$kernels_dir" >&2; return 1; }
     if [ "$unannotated" -gt "$max_allowed" ]; then
