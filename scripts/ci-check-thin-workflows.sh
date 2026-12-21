@@ -9,7 +9,7 @@ count_run_lines() {
   local f="$1"
   [ -f "$f" ] && [ -r "$f" ] || { echo "FAIL: unreadable or dangling YAML: $f" >&2; return 1; }
   tr '\r' '\n' < "$f" | awk -v fname="$f" '
-    BEGIN { in_run = 0; base = -1; total = 0; bad = 0; fdepth = 0; in_dq = 0 }
+    BEGIN { in_run = 0; base = -1; total = 0; bad = 0; fdepth = 0; in_dq = 0; in_sq = 0 }
     {
       line = $0
       if (in_run) {
@@ -27,15 +27,15 @@ count_run_lines() {
           line ~ /^[[:space:]]*(-[[:space:]]+)?(\?|\*[^[:space:]]+[[:space:]]*:|<<[[:space:]]*:)/ ||
           line ~ /[\[{].*["'\'']?run["'\'']?[[:space:]]*:/ ||
           (fdepth > 0 && line ~ /["'\'']?run["'\'']?[[:space:]]*:/) ||
-          (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?[[:space:]]*\.\// &&
-           (line ~ /\.\./ || line !~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\/\.github\/(workflows|actions)\//))) {
+          (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)*["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?[[:space:]]*\.\// &&
+           (line ~ /\.\./ || line !~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)*["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\/\.github\/(workflows|actions)\//))) {
         bad = 1
       }
-      if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:/) {
+      if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)*["'\'']?run["'\'']?[[:space:]]*:/) {
         match(line, /^[[:space:]]*/); ind = RLENGTH
         rest = substr(line, ind + 1)
         if (rest ~ /^-[[:space:]]+/) { match(rest, /^-[[:space:]]+/); ind += RLENGTH; rest = substr(rest, RLENGTH + 1) }
-        sub(/^(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:[[:space:]]*/, "", rest)
+        sub(/^(&[^[:space:]]+[[:space:]]+)*["'\'']?run["'\'']?[[:space:]]*:[[:space:]]*/, "", rest)
         if (rest ~ /^\*/ || rest ~ /^\$\{\{[[:space:]]*(env|inputs)\./) { bad = 1 }
         in_run = 1; base = ind
         if (rest != "" && rest !~ /^#/ && rest !~ /^[|>]([+-]?[1-9]?|[1-9]?[+-]?)([[:space:]]*(#.*)?)?$/) { total++ }
@@ -44,7 +44,8 @@ count_run_lines() {
         for (fi = 1; fi <= fn; fi++) {
           fc = substr(fl, fi, 1)
           if (in_dq) { if (fc == "\\" && fi < fn) { fi++ } else if (fc == "\"") { in_dq = 0 }; continue }
-          if (fc == "#") { break }; if (fc == "\"") { in_dq = 1; continue }
+          if (in_sq) { if (fc == "'"'"'" && substr(fl, fi + 1, 1) == "'"'"'") { fi++ } else if (fc == "'"'"'") { in_sq = 0 }; continue }
+          if (fc == "#") { break }; if (fc == "\"") { in_dq = 1; continue }; if (fc == "'"'"'") { in_sq = 1; continue }
           if (fc == "{" || fc == "[") { fdepth++ } else if ((fc == "}" || fc == "]") && fdepth > 0) { fdepth-- }
         }
       }
@@ -119,7 +120,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=52
+  local pass=0 expected=54
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -146,7 +147,8 @@ self_test() {
   wf_row "flow-map-refused" 1 'jobs:\n  a:\n    steps: [{run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-seq-refused" 1 'jobs:\n  a:\n    steps: [run: echo 1]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-hash-refused" 1 'jobs:\n  a:\n    steps: [{name: "x#y", run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-multiline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        run: echo 1\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-multiline-midline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: x, run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-quoted-bracket-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: "]]}",\n        run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "flow-multiline-dq-bracket-refused" 1 'jobs:\n  a:\n    steps: [ "x\n      ]",\n      name: y, run: echo 1\n    ]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "indent-boundary-sibling-ok" 0 'jobs:\n  a:\n    steps:\n      - name: a\n        run: |\n          echo 1\n        if: always()\n' "$td/b1.txt" "$td/b1.txt"
+  wf_row "flow-multiline-dq-bracket-refused" 1 'jobs:\n  a:\n    steps: [ "x\n      ]",\n      name: y, run: echo 1\n    ]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-multiline-sq-bracket-refused" 1 'jobs:\n  a:\n    steps: [\n      '\'']'\'',\n      name: x, run: echo hi\n    ]\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "indent-boundary-sibling-ok" 0 'jobs:\n  a:\n    steps:\n      - name: a\n        run: |\n          echo 1\n        if: always()\n' "$td/b1.txt" "$td/b1.txt"; wf_row "multi-anchor-uses-refused" 1 'jobs:\n  a:\n    steps:\n      - &a &b uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-alias-value-refused" 1 'x: &sh |\n  echo 1\n  echo 2\njobs:\n  a:\n    steps:\n      - run: *sh\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-env-expr-refused" 1 'jobs:\n  a:\n    env:\n      X: |\n        echo 1\n    steps:\n      - run: ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-body-env-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "local-uses-outside-github-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"; wf_row "local-uses-traversal-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/../../ci/act\n' "$td/b5.txt" "$td/b5.txt"
