@@ -341,8 +341,12 @@ fn load_apr_bytes_fails_closed_on_malformed_checkpoints() {
         w.write().expect("w")
     };
 
-    // NaN and +INF in tensor (kills is_finite -> !is_nan).
-    for (idx, bad_f) in [(0usize, f32::NAN), (1usize, f32::INFINITY)] {
+    // NaN, +INF, and -INF in tensor (kills is_finite -> !is_nan / != +INF).
+    for (idx, bad_f) in [
+        (0usize, f32::NAN),
+        (1usize, f32::INFINITY),
+        (1usize, f32::NEG_INFINITY),
+    ] {
         let e = MacroKernelPolicy::load_apr_bytes(&make(
             &|v| v[idx] = bad_f,
             Some(serde_json::json!([0, 0, 0, 0])),
