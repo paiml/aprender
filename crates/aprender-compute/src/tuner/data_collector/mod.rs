@@ -104,6 +104,9 @@ impl TunerDataCollector {
         kernel: KernelType,
     ) -> Option<()> {
         let throughput_tps = profiler.tokens_per_sec()?;
+        if !throughput_tps.is_finite() || throughput_tps <= 0.0 {
+            return None;
+        }
         let features = self.extractor.extract(profiler, config);
         let bottleneck = features.bottleneck_class.unwrap_or(BottleneckClass::Unknown);
 
@@ -141,14 +144,25 @@ impl TunerDataCollector {
             .map_err(|e| TunerError::Serialization(e.to_string()))
     }
 
-    /// Prepare training data for model
-    pub fn prepare_training_data(&self) -> Vec<(TunerFeatures, f32)> {
-        self.samples.iter().map(|s| (s.features.clone(), s.throughput_tps)).collect()
+    pub(super) fn is_valid_training_sample(s: &TrainingSample) -> bool {
+        s.throughput_tps.is_finite()
+            && s.throughput_tps > 0.0
+            && s.features.to_vector().iter().all(|v| v.is_finite())
     }
 
-    /// Check if we have enough samples to train
+    /// Prepare training data for model, filtering out non-finite or non-positive samples.
+    pub fn prepare_training_data(&self) -> Vec<(TunerFeatures, f32)> {
+        self.samples
+            .iter()
+            .filter(|s| Self::is_valid_training_sample(s))
+            .map(|s| (s.features.clone(), s.throughput_tps))
+            .collect()
+    }
+
+    /// Check if we have enough valid samples to train
     pub fn ready_to_train(&self) -> bool {
-        self.samples.len() >= Self::MIN_SAMPLES_FOR_TRAINING
+        self.samples.iter().filter(|s| Self::is_valid_training_sample(s)).count()
+            >= Self::MIN_SAMPLES_FOR_TRAINING
     }
 
     /// Train a BrickTuner from collected data if we have enough samples
