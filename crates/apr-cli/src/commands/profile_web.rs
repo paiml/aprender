@@ -1,8 +1,10 @@
 //! Loopback-only `axum` HTTP + SSE server for `apr profile --web` (`APR-PROFILE-WASM-MVU-001`).
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
-use std::{io::Read, path::Path};
-
+use std::io::{stderr, Read, Write};
+use std::{future::*, net::*, path::Path, sync::Arc};
+type Out<'a> = &'a mut (dyn Write + Send);
+type CliRes<T> = Result<T, CliError>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WebHotspot {
     pub(crate) name: String,
@@ -21,19 +23,18 @@ pub(crate) fn sort_hotspots(hs: &mut [WebHotspot]) {
     hs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
 }
 impl ProfileWebSnapshot {
-    pub(crate) fn from_model_path(p: &Path, no_gpu: bool, cmp: bool) -> Result<Self, CliError> {
+    pub(crate) fn from_model_path(p: &Path, no_gpu: bool, cmp: bool) -> CliRes<Self> {
         if !p.exists() {
             return Err(CliError::FileNotFound(p.to_path_buf()));
         }
         let bytes = std::fs::metadata(p)?.len();
-        let mut buf = [0u8; 4096];
-        let read_n = std::fs::File::open(p)?.read(&mut buf)? as u64;
-        let rem = bytes.saturating_sub(read_n);
-        let denom = bytes.max(1) as f64;
-        let mk = |n: &str, b: u64| WebHotspot {
+        let read_n = std::fs::File::open(p)?.read(&mut [0u8; 4096])? as u64;
+        let (rem, denom) = (bytes.saturating_sub(read_n), bytes.max(1) as f64);
+        let pct = |b| (b as f64 / denom) * 100.0;
+        let mk = |n: &str, bytes| WebHotspot {
             name: n.into(),
-            bytes: b,
-            percent: (b as f64 / denom) * 100.0,
+            bytes,
+            percent: pct(bytes),
         };
         let mut hotspots = vec![mk("header_read", read_n), mk("body_remaining", rem)];
         sort_hotspots(&mut hotspots);
@@ -65,30 +66,28 @@ fn render_report(s: &ProfileWebSnapshot) -> String {
     }
     format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{}</h1><table><tbody>{rows}</tbody></table></body></html>", esc(&s.model))
 }
-#[cfg(feature = "inference")]
 pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
     use axum::{extract::State, routing::get, Router};
-    type S = State<std::sync::Arc<ProfileWebSnapshot>>;
+    type S = State<Arc<ProfileWebSnapshot>>;
     type H = (&'static str, &'static str);
-    const CT: &str = "content-type";
-    const CC: &str = "cache-control";
-    const HTML: &str = "text/html; charset=utf-8";
+    const HTML: H = ("content-type", "text/html; charset=utf-8");
+    const NC: H = ("cache-control", "no-cache");
     const COOP: H = ("cross-origin-opener-policy", "same-origin");
     const COEP: H = ("cross-origin-embedder-policy", "require-corp");
     async fn root(State(s): S) -> ([H; 3], String) {
-        ([(CT, HTML), COOP, COEP], render_cockpit(&s))
+        ([HTML, COOP, COEP], render_cockpit(&s))
     }
     async fn stream(State(s): S) -> ([H; 2], String) {
         let j = serde_json::to_string(s.as_ref()).expect("json");
-        let h = [(CT, "text/event-stream"), (CC, "no-cache")];
+        let h = [("content-type", "text/event-stream"), NC];
         (h, format!("event: trace\ndata: {j}\n\n"))
     }
     async fn json(State(s): S) -> ([H; 2], String) {
         let j = serde_json::to_string(s.as_ref()).expect("json");
-        ([(CT, "application/json"), (CC, "no-cache")], j)
+        ([("content-type", "application/json"), NC], j)
     }
     async fn report(State(s): S) -> ([H; 1], String) {
-        ([(CT, HTML)], render_report(&s))
+        ([HTML], render_report(&s))
     }
     Router::new()
         .route("/", get(root))
@@ -96,63 +95,50 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
         .route("/api/trace/snapshot", get(json))
         .route("/api/export.json", get(json))
         .route("/static-report", get(report))
-        .with_state(std::sync::Arc::new(snap))
+        .with_state(Arc::new(snap))
 }
-#[cfg(feature = "inference")]
+pub(crate) async fn drive_serve(
+    f: impl Future<Output = std::io::Result<()>>,
+    b: SocketAddr,
+) -> CliRes<SocketAddr> {
+    f.await?;
+    Ok(b)
+}
 pub(crate) async fn serve_with_shutdown(
     snap: ProfileWebSnapshot,
     port: u16,
-    out: &mut (dyn std::io::Write + Send),
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<std::net::SocketAddr, CliError> {
-    let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+    out: Out<'_>,
+    sh: impl Future<Output = ()> + Send + 'static,
+) -> CliRes<SocketAddr> {
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let (t, c) = (&snap.backend, snap.compare_llamacpp);
-    let l = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
-        CliError::ValidationFailed(format!("bind {addr} (tier={t} compare={c}): {e}"))
-    })?;
+    let err = |e| CliError::ValidationFailed(format!("bind {addr} (tier={t} compare={c}): {e}"));
+    let l = tokio::net::TcpListener::bind(addr).await.map_err(err)?;
     let bound = l.local_addr()?;
     let m = format!("apr profile --web listening on http://{bound} (tier={t} compare={c})\n");
     out.write_all(m.as_bytes())?;
-    axum::serve(l, build_router(snap))
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(bound)
+    let s = axum::serve(l, build_router(snap)).with_graceful_shutdown(sh);
+    drive_serve(s.into_future(), bound).await
 }
-#[cfg(feature = "inference")]
 pub(crate) fn run_web_with(
     f: &Path,
     ng: bool,
     port: u16,
     cmp: bool,
-    out: &mut (dyn std::io::Write + Send),
-    sig: impl std::future::Future<Output = std::io::Result<()>> + Send + 'static,
-) -> Result<(), CliError> {
+    out: Out<'_>,
+    sig: impl Future<Output = std::io::Result<()>> + Send + 'static,
+) -> CliRes<()> {
     let snap = ProfileWebSnapshot::from_model_path(f, ng, cmp)?;
-    let mut b = tokio::runtime::Builder::new_current_thread();
-    let rt = b.enable_all().build()?;
-    let (err_tx, mut err_rx) = tokio::sync::oneshot::channel::<std::io::Error>();
+    let rt = tokio::runtime::Runtime::new()?;
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
     let shut = async move {
-        if let Err(e) = sig.await {
-            let _ = err_tx.send(e);
-        }
+        _ = sig.await.map_err(|e| tx.send(e));
     };
     rt.block_on(serve_with_shutdown(snap, port, out, shut))?;
-    if let Ok(e) = err_rx.try_recv() {
-        return Err(CliError::Io(e));
-    }
-    Ok(())
+    rx.try_recv().map_or(Ok(()), |e| Err(CliError::Io(e)))
 }
-#[cfg(feature = "inference")]
-pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), CliError> {
-    let mut err = std::io::stderr();
-    run_web_with(f, ng, port, cmp, &mut err, tokio::signal::ctrl_c())
-}
-#[cfg(not(feature = "inference"))]
-pub(crate) fn run_web(f: &Path, ng: bool, _port: u16, cmp: bool) -> Result<(), CliError> {
-    let _ = ProfileWebSnapshot::from_model_path(f, ng, cmp)?;
-    Err(CliError::ValidationFailed(
-        "feature: apr profile --web requires `inference`".into(),
-    ))
+pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> CliRes<()> {
+    run_web_with(f, ng, port, cmp, &mut stderr(), tokio::signal::ctrl_c())
 }
 #[cfg(test)]
 #[path = "profile_web_tests.rs"]

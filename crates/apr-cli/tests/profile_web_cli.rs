@@ -104,3 +104,82 @@ fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
         "expected exit 0 on SIGINT, got {exit_status}"
     );
 }
+
+#[test]
+fn apr_profile_web_takes_precedence_over_ci_assertions() {
+    let tmp = tempfile::NamedTempFile::new().expect("temp model file");
+    let mut guard = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_apr"))
+            .args([
+                "profile",
+                tmp.path().to_str().expect("utf8 path"),
+                "--web",
+                "--port",
+                "0",
+                "--assert-throughput",
+                "1",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn apr profile --web --assert-throughput 1"),
+    );
+
+    let pid = guard.0.id();
+    let stderr = guard.0.stderr.take().expect("piped stderr");
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut sent = false;
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
+            if !sent && line.starts_with("apr profile --web listening on ") {
+                let _ = line_tx.send(line.clone());
+                sent = true;
+            }
+            line.clear();
+        }
+    });
+
+    let banner = line_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("--web must take precedence over --assert-throughput and emit banner");
+    let port_str = banner
+        .strip_prefix("apr profile --web listening on http://127.0.0.1:")
+        .and_then(|s| s.strip_suffix(" (tier=webgpu compare=false)\n"))
+        .unwrap_or_else(|| panic!("unexpected stderr banner: {banner:?}"));
+    let port: u16 = port_str.parse().expect("valid u16 port");
+    assert_ne!(port, 0);
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    stream
+        .write_all(
+            b"GET /api/trace/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .expect("write");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).expect("read");
+    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK\r\n"));
+
+    let sig_status = Command::new("/bin/sh")
+        .args(["-c", r#"kill -INT "$1""#, "_", &pid.to_string()])
+        .status()
+        .expect("kill -INT");
+    assert!(sig_status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let exit_status = loop {
+        if let Some(st) = guard.0.try_wait().expect("try_wait") {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "did not exit after SIGINT");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(exit_status.success(), "expected exit 0, got {exit_status}");
+}

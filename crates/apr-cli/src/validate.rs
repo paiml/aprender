@@ -458,8 +458,11 @@ fn dispatch_profile(
     ollama: bool,
     no_gpu: bool,
     compare: Option<&Path>,
+    #[cfg(feature = "inference")]
     web: bool,
+    #[cfg(feature = "inference")]
     port: u16,
+    #[cfg(feature = "inference")]
     compare_llamacpp: bool,
     json: bool,
 ) -> Result<(), CliError> {
@@ -483,6 +486,7 @@ fn dispatch_profile(
     let output_format = profile::resolve_output_format(format, json)?;
 
     // PMAT-192: CI mode takes precedence
+    #[cfg(feature = "inference")]
     if web {
         return crate::commands::profile_web::run_web(file, no_gpu, port, compare_llamacpp);
     }

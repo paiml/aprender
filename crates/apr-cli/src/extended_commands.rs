@@ -267,12 +267,15 @@ pub enum ExtendedCommands {
         #[arg(long, value_name = "FILE")]
         compare: Option<ModelPath>,
         /// Serve loopback-only web profile snapshot cockpit on 127.0.0.1
+        #[cfg(feature = "inference")]
         #[arg(long, alias = "serve")]
         web: bool,
         /// Port for `--web` loopback tracing server (default: 8787)
+        #[cfg(feature = "inference")]
         #[arg(long, default_value_t = 8787)]
         port: u16,
         /// Mark snapshot as llama.cpp compare mode in `--web`
+        #[cfg(feature = "inference")]
         #[arg(long)]
         compare_llamacpp: bool,
     },

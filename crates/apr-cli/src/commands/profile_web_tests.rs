@@ -473,22 +473,14 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             ])
             .expect("parse --web --no-gpu");
             let err_cpu = crate::execute_command(&cpu_cli).expect_err("must fail");
-            #[cfg(feature = "inference")]
-            {
-                let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
-                    .expect_err("occupied")
-                    .to_string();
-                let expected =
-                    format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false): {os_err}");
-                assert!(
-                    matches!(&err_cpu, CliError::ValidationFailed(m) if m == &expected),
-                    "expected '{expected}', got {err_cpu:?}"
-                );
-            }
-            #[cfg(not(feature = "inference"))]
+            let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
+                .expect_err("occupied")
+                .to_string();
+            let expected =
+                format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false): {os_err}");
             assert!(
-                matches!(&err_cpu, CliError::ValidationFailed(m) if m == "feature: apr profile --web requires `inference`"),
-                "got {err_cpu:?}"
+                matches!(&err_cpu, CliError::ValidationFailed(m) if m == &expected),
+                "expected '{expected}', got {err_cpu:?}"
             );
 
             let cmp_cli = crate::Cli::try_parse_from([
@@ -502,22 +494,14 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             ])
             .expect("parse --web --compare-llamacpp");
             let err_cmp = crate::execute_command(&cmp_cli).expect_err("must fail");
-            #[cfg(feature = "inference")]
-            {
-                let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
-                    .expect_err("occupied")
-                    .to_string();
-                let expected =
-                    format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
-                assert!(
-                    matches!(&err_cmp, CliError::ValidationFailed(m) if m == &expected),
-                    "expected '{expected}', got {err_cmp:?}"
-                );
-            }
-            #[cfg(not(feature = "inference"))]
+            let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
+                .expect_err("occupied")
+                .to_string();
+            let expected =
+                format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
             assert!(
-                matches!(&err_cmp, CliError::ValidationFailed(m) if m == "feature: apr profile --web requires `inference`"),
-                "got {err_cmp:?}"
+                matches!(&err_cmp, CliError::ValidationFailed(m) if m == &expected),
+                "expected '{expected}', got {err_cmp:?}"
             );
 
             let _ = done_tx.send(());
@@ -529,7 +513,22 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
     drop(occupied);
 }
 
-#[cfg(feature = "inference")]
+#[tokio::test]
+async fn drive_serve_propagates_io_error_and_returns_bound_on_ok() {
+    use std::io;
+    let bound: std::net::SocketAddr = "127.0.0.1:8787".parse().expect("addr");
+    let ok = drive_serve(async { Ok(()) }, bound).await.expect("ok");
+    assert_eq!(ok, bound);
+
+    let err = drive_serve(async { Err(io::Error::other("serve_boom")) }, bound)
+        .await
+        .expect_err("serve io error must propagate (kills .await? -> .await.ok())");
+    assert!(
+        matches!(&err, CliError::Io(e) if e.to_string() == "serve_boom"),
+        "expected CliError::Io(serve_boom), got {err:?}"
+    );
+}
+
 #[tokio::test]
 async fn banner_write_failure_surfaces_io_error() {
     use std::io;
