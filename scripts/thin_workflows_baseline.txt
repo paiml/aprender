@@ -1,0 +1,3 @@
+# tool_version=none
+# Total inline run: line ceiling across .github/workflows/*.yml (shrink-only ratchet)
+4054
