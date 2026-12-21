@@ -576,6 +576,14 @@ pub enum Commands {
         #[arg(long, default_value = "contracts")]
         contracts: PathBuf,
     },
+    /// Audit PTX kernel `.rs` files via `syn` AST against an unannotated ceiling
+    #[command(name = "ptx-ratchet")]
+    PtxRatchet {
+        #[arg(long, default_value = "crates/aprender-gpu/src/kernels")]
+        kernels: PathBuf,
+        #[arg(long)]
+        max_unannotated: usize,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).

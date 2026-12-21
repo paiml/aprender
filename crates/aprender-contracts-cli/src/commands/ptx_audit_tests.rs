@@ -458,3 +458,65 @@ fn propagates_writer_io_error_and_pins_default_contracts_arg() {
             if contracts == std::path::Path::new("contracts")
     ));
 }
+
+#[test]
+fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
+    struct FailWriter;
+    impl std::io::Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.rs"), r#"#[contract("c")] pub fn a() {}"#).expect("write");
+    std::fs::write(dir.path().join("b.rs"), "pub fn b() {}").expect("write");
+
+    let mut buf = Vec::new();
+    run_ratchet_with_writer(dir.path(), 1, &mut buf).expect("pass at ceiling");
+    let out = String::from_utf8(buf).expect("utf8");
+    assert_eq!(out, "ptx-ratchet: ok annotated=1/2 unannotated=1/1\n");
+
+    let err = run_ratchet_with_writer(dir.path(), 1, &mut FailWriter)
+        .expect_err("writer IO error must propagate");
+    assert!(err.to_string().contains("disk full"));
+
+    assert_eq!(
+        crate::run_cli_code([
+            "pv",
+            "ptx-ratchet",
+            "--kernels",
+            dir.path().to_str().expect("utf8"),
+            "--max-unannotated",
+            "0",
+        ]),
+        1
+    );
+    assert_eq!(
+        crate::run_cli_code([
+            "pv",
+            "ptx-ratchet",
+            "--kernels",
+            dir.path().to_str().expect("utf8"),
+            "--max-unannotated",
+            "1",
+        ]),
+        0
+    );
+
+    let cli_def = <crate::Cli as clap::Parser>::try_parse_from([
+        "pv",
+        "ptx-ratchet",
+        "--max-unannotated",
+        "271",
+    ])
+    .expect("parse default --kernels");
+    assert!(matches!(
+        cli_def.command,
+        crate::cli::Commands::PtxRatchet { ref kernels, max_unannotated: 271 }
+            if kernels == std::path::Path::new("crates/aprender-gpu/src/kernels")
+    ));
+}

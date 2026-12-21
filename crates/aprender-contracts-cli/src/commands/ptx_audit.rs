@@ -173,6 +173,14 @@ pub fn run(receipt_path: &Path, contracts_dir: &Path) -> AuditResult {
     run_with_writer(receipt_path, contracts_dir, &mut std::io::stdout())
 }
 
+/// Run the `syn`-based PTX kernel `#[contract]` ceiling check, writing summary to `w`.
+pub fn run_ratchet_with_writer(d: &Path, m: usize, w: &mut impl std::io::Write) -> AuditResult {
+    let (t, a) = provable_contracts::ptx_ratchet::scan_kernels_dir(d, m).map_err(gate_err)?;
+    let u = t - a;
+    writeln!(w, "ptx-ratchet: ok annotated={a}/{t} unannotated={u}/{m}")?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "ptx_audit_tests.rs"]
 mod tests;
