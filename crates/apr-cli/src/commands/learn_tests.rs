@@ -197,6 +197,59 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
         .expect("utf8")
         .contains(&format!("updates={}", u64::MAX)));
 
+    // Reward-less run on non-canonical on-disk v2 file (extra custom metadata) prints on-disk sha256
+    // so feeding printed sha256 back to --verify-sha256 succeeds.
+    let extra_path = dir.path().join("extra_meta.apr");
+    let base_pol = MacroKernelPolicy::new(1.0).expect("new");
+    let mut flat = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        flat.extend_from_slice(&base_pol.a_mat[i]);
+        flat.extend_from_slice(&base_pol.b_vec[i]);
+        flat.extend_from_slice(&base_pol.theta[i]);
+    }
+    let mut meta = aprender::format::v2::AprV2Metadata::new("apr-learn-policy-v1");
+    meta.custom.insert(
+        "updates".into(),
+        serde_json::Value::Array(vec![serde_json::Value::from(0u64); NUM_ARMS]),
+    );
+    meta.custom.insert(
+        "note".into(),
+        serde_json::Value::String("non-canonical".into()),
+    );
+    let mut writer = aprender::format::v2::AprV2Writer::new(meta);
+    writer.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat);
+    let extra_bytes = writer.write().expect("write extra");
+    let canonical_bytes = base_pol.save_apr_bytes().expect("save canonical");
+    assert_ne!(extra_bytes, canonical_bytes);
+    std::fs::write(&extra_path, &extra_bytes).expect("write extra file");
+    let extra_sha = sha256_hex(&extra_bytes);
+    let mut out_extra = Vec::new();
+    run_to(
+        &make_args(Some(&extra_path), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_extra,
+    )
+    .expect("read extra");
+    let extra_line = String::from_utf8(out_extra).expect("utf8");
+    assert!(extra_line.contains(&format!("sha256={extra_sha}")));
+    // Feeding printed sha256 back to --verify-sha256 must succeed.
+    run_to(
+        &make_args(
+            Some(&extra_path),
+            Some(&extra_sha),
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            None,
+        ),
+        false,
+        &mut Vec::new(),
+    )
+    .expect("roundtrip verify printed sha256");
+
     // Mismatched SHA-256 fails closed.
     let e_mis = run_to(
         &make_args(

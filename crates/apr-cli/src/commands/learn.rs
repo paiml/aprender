@@ -41,7 +41,7 @@ pub(crate) fn dispatch_to(cli: &Cli, out: &mut impl Write) -> Option<Result<(), 
     };
     Some(run_to(a, cli.json, out))
 }
-fn load_or_new(a: &LearnArgs) -> Result<MacroKernelPolicy, CliError> {
+fn load_or_new(a: &LearnArgs) -> Result<(MacroKernelPolicy, Option<Vec<u8>>), CliError> {
     if let Some(path) = a.policy.as_deref().filter(|p| p.exists()) {
         let raw = std::fs::read(path).map_err(fail)?;
         if let Some(exp) = a.verify_sha256.as_deref() {
@@ -52,18 +52,21 @@ fn load_or_new(a: &LearnArgs) -> Result<MacroKernelPolicy, CliError> {
                 return Err(fail("policy sha256 mismatch"));
             }
         }
-        MacroKernelPolicy::load_apr_bytes(&raw).map_err(fail)
+        Ok((
+            MacroKernelPolicy::load_apr_bytes(&raw).map_err(fail)?,
+            Some(raw),
+        ))
     } else if a.verify_sha256.is_some() {
         Err(fail("--verify-sha256 requires an existing --policy file"))
     } else {
-        MacroKernelPolicy::new(1.0).map_err(fail)
+        Ok((MacroKernelPolicy::new(1.0).map_err(fail)?, None))
     }
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     let quant = QuantFormat::parse(&a.quant).map_err(fail)?;
     let (m, k, n, b, sm, q) = (a.m, a.k, a.n, a.batch, a.sm_tier, &a.quant);
     let ctx = KernelContext([m, k, n], quant, b, sm);
-    let mut pol = load_or_new(a)?;
+    let (mut pol, loaded_raw) = load_or_new(a)?;
     let (arm, act) = match a.reward {
         Some(r) => {
             let (i, act, _) = pol.step_env(&mut (ctx, r)).map_err(fail)?;
@@ -71,15 +74,17 @@ pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<
         }
         None => pol.select(&ctx),
     };
-    let bytes = pol.save_apr_bytes().map_err(fail)?;
+    let bytes = match loaded_raw {
+        Some(raw) if a.reward.is_none() => raw,
+        _ => {
+            let b = pol.save_apr_bytes().map_err(fail)?;
+            if let Some(path) = a.policy.as_deref() {
+                std::fs::write(path, &b).map_err(fail)?;
+            }
+            b
+        }
+    };
     let sha = sha256_hex(&bytes);
-    if let Some(path) = a
-        .policy
-        .as_deref()
-        .filter(|p| a.reward.is_some() || !p.exists())
-    {
-        std::fs::write(path, &bytes).map_err(fail)?;
-    }
     let (w, t, p, d) = (
         act.num_warps,
         act.tile_size,
