@@ -5,9 +5,9 @@
 # publish are stubs on PATH that append their argv to $CALLS; nothing real is touched.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
-SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES DECOY SHA_CHECKS_TSV SHA_CHECKS_EVENT SHA_CHECKS_REPO DBG ONE_CMD_TRIES ONE_CMD_SHACHECKS ONE_CMD_INFRA ONE_CMD_SRC GIT_INDEX_FILE GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_NAMESPACE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CEILING_DIRECTORIES
+SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES ONE_CMD_TRIES ONE_CMD_SHACHECKS
 if [ "${1:-}" = --mutants ]; then
-  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; TRAIN_FAIL=1 ONE_CMD_TRIES=0 SHA_CHECKS_EVENT=push ONE_CMD_INFRA=x GIT_INDEX_FILE=/nonexistent GIT_CONFIG_GLOBAL=/nonexistent GIT_CONFIG_COUNT=1 bash "$0" --no-mutants >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
+  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; TRAIN_FAIL=1 CRUX_FAIL=1 SHACHECKS_FAIL=1 NEXTDEV_FAIL=1 NOTMAIN=1 NOBASE=1 BASEARG=bad PARENT_SHA=bad BUMP_FILES=bad.rs ONE_CMD_TRIES=0 ONE_CMD_SHACHECKS=false bash "$0" --no-mutants >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
   mut() { sed "$2" "$HERE/one_command.sh" > "$M/m.sh"; cmp -s "$HERE/one_command.sh" "$M/m.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     ONE_CMD_SRC="$M/m.sh" bash "$0" --no-train-selftest > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mut sha-check-dropped 's/^\[ "\$tested" = "\$SHA" \] .*$/:/'

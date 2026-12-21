@@ -94,10 +94,9 @@ run_all_checks() {
 }
 self_test() {
     local td sha short_sha nodiff_sha fails=0 n=0; unset RELEASE_TRAIN_ROOT RELEASE_TRAIN_REPO RELEASE_TRAIN_DEMOS_REPO GIT_CEILING_DIRECTORIES; GH_REPO=paiml/aprender; DEMOS_REPO=paiml/apr-present-demos
-    bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
-    mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core" "$td/repo/evidence/hw-matrix-parity"
+    mkdir -p "$td/vtmp" "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core" "$td/repo/evidence/hw-matrix-parity"; TMPDIR="$td/vtmp" bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null && [ -z "$(ls -A "$td/vtmp")" ] || { printf 'FAIL hw_matrix_parity_verify --self-test or scratch leak\n' >&2; return 1; }
     cat > "$td/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 ep="$2"; jq_expr=""
