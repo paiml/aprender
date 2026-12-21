@@ -10,6 +10,9 @@ use super::types::TrainingSample;
 use super::TunerDataCollector;
 
 impl TunerDataCollector {
+    /// Maximum allowed APR2 JSON training-data payload size (64 MiB)
+    const MAX_APR2_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+
     // ========================================================================
     // T-TUNER-003: Persistent Training Data (GitHub #80)
     // ========================================================================
@@ -113,6 +116,12 @@ impl TunerDataCollector {
         file.read_exact(&mut len_bytes)
             .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
         let len = u32::from_le_bytes(len_bytes) as usize;
+        if len == 0 || len > Self::MAX_APR2_PAYLOAD_BYTES {
+            return Err(TunerError::InvalidFormat(format!(
+                "APR2 payload length {len} out of bounds (1..={})",
+                Self::MAX_APR2_PAYLOAD_BYTES
+            )));
+        }
 
         // Read JSON
         let mut json_bytes = vec![0u8; len];
@@ -123,6 +132,11 @@ impl TunerDataCollector {
         let mut crc_bytes = [0u8; 4];
         file.read_exact(&mut crc_bytes)
             .map_err(|e: std::io::Error| TunerError::Io(e.to_string()))?;
+        let mut trailing = [0u8; 1];
+        if file.read(&mut trailing).map_err(|e: std::io::Error| TunerError::Io(e.to_string()))? != 0
+        {
+            return Err(TunerError::InvalidFormat("Trailing bytes after APR2 CRC32".to_string()));
+        }
         let stored_crc = u32::from_le_bytes(crc_bytes);
         let computed_crc = crc32_hash(&json_bytes);
 
@@ -195,3 +209,7 @@ impl TunerDataCollector {
         Self::new()
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;
