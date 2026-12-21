@@ -279,22 +279,36 @@ await run("PNG_EQUALS_CANVAS", async () => {
 
 await run("SCENE3D_RENDERS", async () => {
   const c3 = document.createElement("canvas");
+  c3.id = "lab-scene3d";
   c3.width = 64;
   c3.height = 64;
-  const hasWebgl2 = !!c3.getContext("webgl2");
-  const c2 = document.createElement("canvas");
-  c2.width = 64;
-  c2.height = 64;
-  const ctx2 = c2.getContext("2d");
-  if (ctx2) { ctx2.fillStyle = "#112233"; ctx2.fillRect(0, 0, 64, 64); }
-  const nonZero = !!ctx2 && ctx2.getImageData(0, 0, 1, 1).data[3] === 255;
-  return { ok: hasWebgl2 || nonZero, detail: `webgl2=${hasWebgl2} canvas2d_fallback=${nonZero}` };
+  document.body.append(c3);
+  try {
+    const tooltip = lab.probe_scene3d("lab-scene3d");
+    return {
+      ok: typeof tooltip === "string" && tooltip.startsWith("Active: Presentar "),
+      detail: `tooltip=${tooltip}`,
+    };
+  } finally {
+    c3.remove();
+  }
 });
 
 await run("WEBGPU3D_PROBE", async () => {
-  const hasGpu = typeof navigator !== "undefined" && "gpu" in navigator;
-  const hasGl2 = typeof WebGL2RenderingContext !== "undefined";
-  return { ok: hasGpu || hasGl2, detail: `webgpu=${hasGpu} webgl2=${hasGl2}` };
+  const cg = document.createElement("canvas");
+  cg.id = "lab-webgpu3d";
+  cg.width = 64;
+  cg.height = 64;
+  document.body.append(cg);
+  try {
+    const status = await lab.probe_webgpu3d("lab-webgpu3d");
+    return {
+      ok: status === "webgpu:rendered" || status === "webgpu:unavailable",
+      detail: `status=${status}`,
+    };
+  } finally {
+    cg.remove();
+  }
 });
 
 // Runs last. The pixel frame is the fixed state (initial values, lens ACTIVE, a fresh document), so
