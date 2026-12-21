@@ -54,23 +54,51 @@ fn audit_is_order_independent_and_rejects_vacuity_and_bad_metadata() {
     assert_eq!(rf.min_kernels_required, 6);
     assert_eq!(rf.schema_version, "ptx-ir-audit-v1");
     assert_eq!(rf.receipt_sha256.len(), 64);
-    assert!(rf.receipt_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert!(rf.to_json().starts_with(
-        "{\"schema_version\":\"ptx-ir-audit-v1\",\"min_kernels_required\":6,\"audited_count\":6,\"failed_count\":0,\"passed\":true,\"kernels\":["
-    ));
     assert!(rf
-        .to_json()
-        .ends_with(&format!(",\"receipt_sha256\":\"{}\"}}", rf.receipt_sha256)));
+        .receipt_sha256
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     let names: Vec<&str> = rf.kernels.iter().map(|k| k.name.as_str()).collect();
     assert_eq!(names, vec!["k0", "k1", "k2", "k3", "k4", "k5"]);
 
-    // Changing 1 byte in PTX mutates both ptx_sha256 and receipt_sha256.
-    let mut tweaked = six_good();
-    tweaked[0].ptx =
-        ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry stub2() { ret; }\n";
-    let rt = audit_ptx_kernels(&tweaked).expect("tweaked");
-    assert_ne!(rf.kernels[0].ptx_sha256, rt.kernels[0].ptx_sha256);
-    assert_ne!(rf.receipt_sha256, rt.receipt_sha256);
+    // Known-answer SHA-256 vector for empty PTX (kills uppercase hex and reversed byte order).
+    let mut empty_ptx = six_good();
+    empty_ptx[0].ptx = "";
+    let re = audit_ptx_kernels(&empty_ptx).expect("empty ptx");
+    assert_eq!(
+        re.kernels[0].ptx_sha256,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_ne!(rf.receipt_sha256, re.receipt_sha256);
+
+    // Full exact to_json() pin with distinct per-kernel bool combinations (kills separator
+    // mutants i>=0 / i>1 and swapped boolean field labels/values).
+    let mut mixed = six_good();
+    mixed[0].ptx = ""; // target_present=false, rest true
+    mixed[1].ptx = ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 ret;\nbar.sync 0;\nbra k_loop;\n"; // barrier_safe=false
+    mixed[2].shared_mem_bytes = MAX_SHARED_MEM_BYTES + 4; // tile_valid=false
+    mixed[3].block = (16, 1, 1); // launch_bounds_valid=false
+    let rm = audit_ptx_kernels(&mixed).expect("mixed");
+    assert!(!rm.passed);
+    assert_eq!(rm.failed_count, 4);
+    let expected_json = format!(
+        "{{\"schema_version\":\"ptx-ir-audit-v1\",\"min_kernels_required\":6,\"audited_count\":6,\"failed_count\":4,\"passed\":false,\"kernels\":[\
+         {{\"name\":\"k0\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":false,\"barrier_safe\":true,\"tile_valid\":true,\"launch_bounds_valid\":true,\"ptx_sha256\":\"{}\"}},\
+         {{\"name\":\"k1\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":true,\"barrier_safe\":false,\"tile_valid\":true,\"launch_bounds_valid\":true,\"ptx_sha256\":\"{}\"}},\
+         {{\"name\":\"k2\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":true,\"barrier_safe\":true,\"tile_valid\":false,\"launch_bounds_valid\":true,\"ptx_sha256\":\"{}\"}},\
+         {{\"name\":\"k3\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":true,\"barrier_safe\":true,\"tile_valid\":true,\"launch_bounds_valid\":false,\"ptx_sha256\":\"{}\"}},\
+         {{\"name\":\"k4\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":true,\"barrier_safe\":true,\"tile_valid\":true,\"launch_bounds_valid\":true,\"ptx_sha256\":\"{}\"}},\
+         {{\"name\":\"k5\",\"contract_id\":\"ptx-codegen-safety-v1\",\"equation\":\"target_directive_present\",\"target_present\":true,\"barrier_safe\":true,\"tile_valid\":true,\"launch_bounds_valid\":true,\"ptx_sha256\":\"{}\"}}\
+         ],\"receipt_sha256\":\"{}\"}}",
+        rm.kernels[0].ptx_sha256,
+        rm.kernels[1].ptx_sha256,
+        rm.kernels[2].ptx_sha256,
+        rm.kernels[3].ptx_sha256,
+        rm.kernels[4].ptx_sha256,
+        rm.kernels[5].ptx_sha256,
+        rm.receipt_sha256,
+    );
+    assert_eq!(rm.to_json(), expected_json);
 
     // Anti-vacuity: 0 and 5 kernels fail closed with exact error message.
     assert_eq!(
@@ -82,12 +110,13 @@ fn audit_is_order_independent_and_rejects_vacuity_and_bad_metadata() {
         "anti-vacuity refusal: audited 5 kernels, minimum required is 6"
     );
 
-    // Metadata validation: empty or JSON-breaking characters fail closed.
+    // Metadata validation: empty or JSON-breaking / control chars (incl. tab) fail closed.
     for mutate in [
         (|v: &mut [PtxAuditInput<'_>]| v[0].name = "") as fn(&mut [PtxAuditInput<'_>]),
         |v| v[0].contract_id = "",
         |v| v[0].equation = "",
         |v| v[0].name = "bad\"name",
+        |v| v[0].name = "bad\tname",
         |v| v[0].contract_id = "bad\\id",
         |v| v[0].equation = "bad\neq",
     ] {
@@ -110,11 +139,16 @@ fn audit_is_order_independent_and_rejects_vacuity_and_bad_metadata() {
 
 #[test]
 fn known_bad_ptx_and_boundary_violations_fail_audit() {
-    // 1. target_present failures: missing .version, missing .address_size 64,
-    //    missing .target, wrong SM target, duplicate .target.
+    // 1. target_present: indented directives pass (kills removing trim()), while
+    //    missing .version, .address_size 32, missing .address_size, missing/wrong/dup .target fail.
+    let mut indented = six_good();
+    indented[0].ptx = "  .version 8.0\n  .target sm_89\n  .address_size 64\n";
+    assert!(audit_ptx_kernels(&indented).expect("indented ok").passed);
+
     for bad_ptx in [
         ".target sm_89\n.address_size 64\n",
         ".version 8.0\n.target sm_89\n",
+        ".version 8.0\n.target sm_89\n.address_size 32\n",
         ".version 8.0\n.address_size 64\n",
         ".version 8.0\n.target sm_70\n.address_size 64\n",
         ".version 8.0\n.target sm_89\n.target sm_89\n.address_size 64\n",
@@ -127,25 +161,41 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         assert!(!rec.kernels[0].target_present);
     }
 
-    // 2. barrier_safe: loop early-exit before bar.sync / bar.arrive fails,
-    //    while exit AFTER bar.sync, after _done/_end, or with no barrier passes.
-    for (bar_inst, pred) in [("bar.sync 0;", "@%p0"), ("bar.arrive 0, 32;", "@!%p0")] {
+    // 2. barrier_safe: loop early-exit (bra exit, bra.uni exit, ret;, @%p0 ret;) before
+    //    bar.sync / bar.arrive fails, including after an earlier pre-loop bar.sync (bar_seen reset).
+    for (bar_inst, exit_inst) in [
+        ("bar.sync 0;", "@%p0 bra exit;"),
+        ("bar.arrive 0, 32;", "@!%p0 bra exit;"),
+        ("bar.sync 0;", "bra.uni exit;"),
+        ("bar.sync 0;", "@%p0 ret;"),
+        ("bar.sync 0;", "ret;"),
+    ] {
         let bad_barrier_ptx = format!(
             ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry bad_bar() {{\n\
-             k_loop:\n{pred} bra exit;\n{bar_inst}\nbra k_loop;\nk_loop_done:\nexit:\nret;\n}}\n"
+             k_loop:\n{exit_inst}\n{bar_inst}\nbra k_loop;\nk_loop_done:\nexit:\nret;\n}}\n"
         );
         let mut inp_bar = six_good();
         inp_bar[0].ptx = &bad_barrier_ptx;
         let rec_bar = audit_ptx_kernels(&inp_bar).expect("barrier audit");
-        assert!(!rec_bar.passed, "bar={bar_inst} pred={pred} must fail");
+        assert!(!rec_bar.passed, "bar={bar_inst} exit={exit_inst} must fail");
         assert_eq!(rec_bar.failed_count, 1);
         assert!(rec_bar.kernels[0].target_present);
         assert!(!rec_bar.kernels[0].barrier_safe);
     }
+    let mut pre_bar = six_good();
+    pre_bar[0].ptx = ".version 8.0\n.target sm_89\n.address_size 64\nbar.sync 0;\nk_loop:\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n";
+    assert!(
+        !audit_ptx_kernels(&pre_bar).expect("pre-loop bar").passed,
+        "bar_seen must reset on loop entry"
+    );
+
     for safe_ptx in [
-        ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry ok1() {\nk_loop:\nbar.sync 0;\n@%p0 bra exit;\nbra k_loop;\nk_loop_done:\nexit:\nret;\n}\n",
-        ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry ok2() {\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_end:\n@%p0 bra exit;\nexit:\nret;\n}\n",
-        ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry ok3() {\nk_loop:\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n}\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\n@%p0 bra exit;\nbra k_loop;\nk_loop_done:\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_done:\n@%p0 bra exit;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_end:\n@%p0 bra exit;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\n.loop_x:\n@%p0 bra exit;\nbar.sync 0;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nstart:\n@%p0 bra exit;\nbar.sync 0;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n",
     ] {
         let mut inp = six_good();
         inp[0].ptx = safe_ptx;
@@ -155,11 +205,15 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         );
     }
 
-    // 3. tile_valid boundaries: 49_152 passes, 49_156 fails, 49_150 (unaligned) fails.
-    let mut inp_ok_tile = six_good();
-    inp_ok_tile[0].shared_mem_bytes = MAX_SHARED_MEM_BYTES;
-    assert!(audit_ptx_kernels(&inp_ok_tile).expect("48KiB ok").passed);
-
+    // 3. tile_valid boundaries: 4 (kills %4->%8/%16) and 49_152 pass; 49_156 and 49_150 fail.
+    for ok_smem in [4usize, MAX_SHARED_MEM_BYTES] {
+        let mut inp = six_good();
+        inp[0].shared_mem_bytes = ok_smem;
+        assert!(
+            audit_ptx_kernels(&inp).expect("ok smem").passed,
+            "smem={ok_smem} must pass"
+        );
+    }
     for bad_smem in [MAX_SHARED_MEM_BYTES + 4, MAX_SHARED_MEM_BYTES - 2] {
         let mut inp = six_good();
         inp[0].shared_mem_bytes = bad_smem;
@@ -169,19 +223,27 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         assert!(!rec.kernels[0].tile_valid);
     }
 
-    // 4. launch_bounds_valid boundaries: grid zeros, non-warp block, >1024, overflow.
-    let mut inp_max_blk = six_good();
-    inp_max_blk[0].block = (32, 32, 1);
-    assert!(audit_ptx_kernels(&inp_max_blk).expect("1024 ok").passed);
-
+    // 4. launch_bounds_valid: all 3 block axes, warp multiple (16 fails), overflow wrapping to 32/64.
+    for ok_blk in [(32, 32, 1), (1, 32, 1), (1, 1, 32)] {
+        let mut inp = six_good();
+        inp[0].block = ok_blk;
+        assert!(
+            audit_ptx_kernels(&inp).expect("ok blk").passed,
+            "block={ok_blk:?} must pass"
+        );
+    }
     for (grid, block) in [
         ((0, 1, 1), (32, 1, 1)),
         ((1, 0, 1), (32, 1, 1)),
         ((1, 1, 0), (32, 1, 1)),
         ((1, 1, 1), (0, 1, 1)),
+        ((1, 1, 1), (16, 1, 1)),
         ((1, 1, 1), (31, 1, 1)),
         ((1, 1, 1), (33, 1, 1)),
+        ((1, 1, 1), (33, 32, 1)),
         ((1, 1, 1), (1056, 1, 1)),
+        ((1, 1, 1), (2_147_483_664, 2, 1)),
+        ((1, 1, 1), (2_147_483_680, 2, 1)),
         ((1, 1, 1), (u32::MAX, 2, 1)),
         ((1, 1, 1), (2, 2, u32::MAX)),
     ] {

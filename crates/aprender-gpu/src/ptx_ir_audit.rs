@@ -80,6 +80,10 @@ fn is_barrier_inst(l: &str) -> bool {
     l.contains("bar.sync") || l.contains("bar.arrive")
 }
 
+fn is_early_exit(l: &str) -> bool {
+    l.contains("bra exit") || l.contains("bra.uni exit") || l == "ret;" || l.ends_with(" ret;")
+}
+
 fn loop_label_state(l: &str) -> Option<bool> {
     let lbl = l.strip_suffix(':').filter(|_| !l.starts_with('.'))?;
     lbl.contains("loop")
@@ -96,7 +100,7 @@ fn check_barrier(ptx: &str) -> bool {
             (in_loop, bar_seen) = (entered, false);
         } else if is_barrier_inst(l) {
             bar_seen = true;
-        } else if in_loop && !bar_seen && l.contains("bra exit") {
+        } else if in_loop && !bar_seen && is_early_exit(l) {
             return false;
         }
     }
