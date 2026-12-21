@@ -133,7 +133,9 @@ impl<'ast> Visit<'ast> for Visitor {
     }
     fn visit_macro(&mut self, m: &'ast Macro) {
         let inc = |s: &PathSegment| s.ident.unraw() == "include";
-        if m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()) {
+        if self.1.is_none()
+            && (m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()))
+        {
             self.1 = Some("include! forbidden in kernels".into());
         }
     }
@@ -144,7 +146,8 @@ impl<'ast> Visit<'ast> for Visitor {
         visit_field: Field => false, visit_const_param: ConstParam => false,
         visit_type_param: TypeParam => false, visit_lifetime_param: LifetimeParam => false,
         visit_impl_item_type: ImplItemType => false, visit_trait_item_type: TraitItemType => false,
-        visit_pat_type: PatType => false, visit_foreign_item_fn: ForeignItemFn => false,
+        visit_pat_type: PatType => false, visit_pat_rest: PatRest => false,
+        visit_pat_ident: PatIdent => false, visit_foreign_item_fn: ForeignItemFn => false,
         visit_foreign_item_static: ForeignItemStatic => false, visit_field_pat: FieldPat => false,
         visit_receiver: Receiver => false, visit_bare_fn_arg: BareFnArg => false,
         visit_variadic: Variadic => false, visit_impl_item_macro: ImplItemMacro => false,

@@ -104,6 +104,9 @@ fn ignores_comments_strings_inner_attr_bare_and_overqualified_contract_and_macro
         r#"extern "C" { #[contract("c")] foo!(); }"#,
         r#"extern "C" { #[contract("c")] type T; }"#,
         r#"type F = fn(#[contract("c")] ...);"#,
+        r#"fn f() { let _ = |#[contract("c")] x| x; }"#,
+        r#"fn f(s: S) { let S { #[contract("c")] .. } = s; }"#,
+        r#"unsafe extern "C" { #[contract("c")] pub safe fn k(); }"#,
         r#"// #[contract("c")] pub fn k() {}"#,
         r#"/* #[contract("c")] */ pub fn k() {}"#,
         r##"const S: &str = "#[contract(\"c\")]"; pub fn k() {}"##,
@@ -228,6 +231,7 @@ fn refuses_include_in_any_position_and_macro_body_with_exact_error() {
         r#"macro_rules! m { () => { r#include!("../other.rs"); }; }"#,
         r#"#[test_custom] fn f() { include!("../other.rs"); }"#,
         r#"#[custom_test] fn f() { include!("../other.rs"); }"#,
+        r#"fn f() { include!("a.rs"); } #[cfg(!!)] mod p {}"#,
     ] {
         let err = analyze_rust_source(src).expect_err(&format!("expected err for src={src}"));
         assert_eq!(err, "include! forbidden in kernels", "src={src}");
@@ -280,6 +284,9 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
         r#"extern "C" { #[cfg(!!)] type T; }"#,
         r#"type F = fn(#[cfg(!!)] ...);"#,
         r#"fn f(s: S) { let S { #[cfg(!!)] a } = s; }"#,
+        r#"fn f() { let _ = |#[cfg(!!)] x| x; }"#,
+        r#"fn f(s: S) { let S { #[cfg(!!)] .. } = s; }"#,
+        r#"#[cfg(!!)] mod p {} fn f() { include!("a.rs"); }"#,
         r#"fn f() { #[cfg(!!)] _; }"#,
         r#"fn f() { loop { #[cfg(!!)] continue; } }"#,
         r#"fn f() { #[cfg(!!)] yield 1; }"#,
