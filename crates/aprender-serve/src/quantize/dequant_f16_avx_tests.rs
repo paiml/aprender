@@ -1,0 +1,140 @@
+use super::{dequantize_f16, f16_to_f32, F16_QUERIED_FEATURES, F16_SCALAR_CALLS, F16_SIMD_CALLS};
+
+fn reset_calls() {
+    F16_SIMD_CALLS.with(|c| c.set(0));
+    F16_SCALAR_CALLS.with(|c| c.set(0));
+    F16_QUERIED_FEATURES.with(|f| f.set([None, None]));
+}
+
+fn simd_calls() -> usize {
+    F16_SIMD_CALLS.with(core::cell::Cell::get)
+}
+
+fn scalar_calls() -> usize {
+    F16_SCALAR_CALLS.with(core::cell::Cell::get)
+}
+
+fn queried_features() -> [Option<&'static str>; 2] {
+    F16_QUERIED_FEATURES.with(core::cell::Cell::get)
+}
+
+fn expect_f16c_avx() -> bool {
+    is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("avx")
+        && crate::isa::permits("f16c")
+        && crate::isa::permits("avx")
+}
+
+#[test]
+fn dequantize_f16_f16c_exhaustive_all_65536_bit_patterns() {
+    // Exhaustively verifies every possible IEEE-754 half-precision bit pattern 0x0000..=0xFFFF:
+    // +0.0, -0.0, all 2046 subnormals, all 61440 normals, +-Inf, and all 2046 NaNs.
+    let mut data = Vec::with_capacity(65_536 * 2);
+    for h in 0..=u16::MAX {
+        data.extend_from_slice(&h.to_le_bytes());
+    }
+    reset_calls();
+    let got = dequantize_f16(&data).unwrap();
+    assert_eq!(got.len(), 65_536);
+    if expect_f16c_avx() {
+        assert_eq!(queried_features(), [Some("f16c"), Some("avx")]);
+        assert_eq!(simd_calls(), 1);
+        assert_eq!(scalar_calls(), 0, "F16C path must not also run scalar");
+    } else {
+        assert_eq!(simd_calls(), 0);
+        assert_eq!(scalar_calls(), 1);
+    }
+    for (h, &g) in got.iter().enumerate() {
+        let w = f16_to_f32(h as u16);
+        if w.is_nan() {
+            assert!(g.is_nan(), "h={h:#06x} expected NaN, got {g}");
+        } else {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "h={h:#06x} got={:#010x} want={:#010x}",
+                g.to_bits(),
+                w.to_bits()
+            );
+        }
+    }
+}
+
+#[test]
+fn dequantize_f16_f16c_tail_lengths_and_odd_length_error() {
+    let vals: [u16; 17] = [
+        0x0000, 0x8000, 0x0001, 0x03FF, 0x0400, 0x3C00, 0xBC00, 0x4000, 0x7BFF, 0x7C00, 0xFC00,
+        0x3555, 0xB800, 0x5640, 0xC200, 0x0007, 0x3E00,
+    ];
+    for len in [0usize, 1, 2, 7, 8, 9, 15, 16, 17] {
+        let mut data = Vec::with_capacity(len * 2);
+        for &h in &vals[..len] {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        reset_calls();
+        let got = dequantize_f16(&data).unwrap();
+        assert_eq!(got.len(), len);
+        if expect_f16c_avx() {
+            assert_eq!(simd_calls(), 1);
+            assert_eq!(scalar_calls(), 0);
+        } else {
+            assert_eq!(simd_calls(), 0);
+            assert_eq!(scalar_calls(), 1);
+        }
+        for (i, &g) in got.iter().enumerate() {
+            let w = f16_to_f32(vals[i]);
+            assert_eq!(g.to_bits(), w.to_bits(), "len={len} i={i}");
+        }
+    }
+
+    let err = dequantize_f16(&[0u8; 3]).expect_err("odd byte length must fail");
+    assert!(
+        format!("{err}").contains("not a multiple of 2 bytes"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm() {
+    if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
+        let vals: [u16; 9] = [
+            0x0000, 0x8000, 0x0001, 0x3C00, 0xBC00, 0x7BFF, 0x7C00, 0xFC00, 0x3800,
+        ];
+        let mut data = Vec::with_capacity(vals.len() * 2);
+        for &h in &vals {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        reset_calls();
+        let got = dequantize_f16(&data).unwrap();
+        assert_eq!(simd_calls(), 0, "APR_FORCE_ISA=scalar must bypass F16C");
+        assert_eq!(
+            scalar_calls(),
+            1,
+            "APR_FORCE_ISA=scalar must run scalar arm"
+        );
+        for (i, &g) in got.iter().enumerate() {
+            assert_eq!(g.to_bits(), f16_to_f32(vals[i]).to_bits(), "scalar i={i}");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let out = std::process::Command::new(exe)
+        .env(crate::isa::ENV, "scalar")
+        .args([
+            "--exact",
+            "quantize::dequant::avx_f16_tests::dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn APR_FORCE_ISA=scalar child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "APR_FORCE_ISA=scalar child failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child must execute 1 test, got:\n{stdout}"
+    );
+}

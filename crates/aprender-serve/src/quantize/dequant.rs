@@ -309,15 +309,80 @@ pub fn dequantize_f16(data: &[u8]) -> Result<Vec<f32>> {
     }
 
     let num_values = data.len() / 2;
-    let mut result = Vec::with_capacity(num_values);
+    let mut result = vec![0.0f32; num_values];
 
-    for chunk in data.as_chunks::<2>().0 {
-        let h = u16::from_le_bytes([chunk[0], chunk[1]]);
-        result.push(f16_to_f32(h));
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! check_f16c_isa {
+            ($feat:tt) => {{
+                #[cfg(test)]
+                F16_QUERIED_FEATURES.with(|f| {
+                    let mut cur = f.get();
+                    if cur[0].is_none() {
+                        cur[0] = Some($feat);
+                    } else {
+                        cur[1] = Some($feat);
+                    }
+                    f.set(cur);
+                });
+                crate::isa::cpu_feature!($feat)
+            }};
+        }
+        if check_f16c_isa!("f16c") && check_f16c_isa!("avx") {
+            // SAFETY: F16C+AVX verified by runtime feature detection; data.len() == 2 * result.len().
+            unsafe { dequantize_f16_f16c(data, &mut result) };
+            return Ok(result);
+        }
     }
-
+    dequantize_f16_scalar(data, &mut result);
     Ok(result)
 }
+
+#[inline]
+fn dequantize_f16_scalar(data: &[u8], out: &mut [f32]) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    F16_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for (o, chunk) in out.iter_mut().zip(data.as_chunks::<2>().0) {
+        *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "f16c", enable = "avx")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees F16C+AVX support and `data.len() == 2 * out.len()`.
+unsafe fn dequantize_f16_f16c(data: &[u8], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    F16_SIMD_CALLS.with(|c| c.set(c.get() + 1));
+
+    let n = out.len();
+    let mut i = 0usize;
+    let src = data.as_ptr();
+    let dst = out.as_mut_ptr();
+    while i + 8 <= n {
+        let h8 = _mm_loadu_si128(src.add(i * 2).cast());
+        _mm256_storeu_ps(dst.add(i), _mm256_cvtph_ps(h8));
+        i += 8;
+    }
+    if i < n {
+        for (o, chunk) in out[i..].iter_mut().zip(data[i * 2..].as_chunks::<2>().0) {
+            *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static F16_SIMD_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_QUERIED_FEATURES: core::cell::Cell<[Option<&'static str>; 2]> = const { core::cell::Cell::new([None, None]) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "dequant_f16_avx_tests.rs"]
+mod avx_f16_tests;
 
 /// Dequantize `Q4_1` format weights
 ///
