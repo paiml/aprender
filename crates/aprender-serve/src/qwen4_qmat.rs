@@ -28,6 +28,15 @@ use rayon::prelude::*;
 use std::ops::Range;
 use trueno::Vector;
 
+#[cfg(test)]
+static FALLBACK_BUF_INITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static FALLBACK_BUF_REUSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+thread_local! {
+    static FALLBACK_LAST_PTR: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The storage types a [`QMat`] can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dtype {
@@ -263,10 +272,24 @@ impl<'a> QMat<'a> {
             .with_min_len(16)
             .enumerate()
             .try_for_each_init(
-                || Vector::from_vec(vec![0.0; self.cols]),
+                || {
+                    #[cfg(test)]
+                    FALLBACK_BUF_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Vector::from_vec(vec![0.0; self.cols])
+                },
                 |buf, (index, o)| {
                     self.decode_row(index, buf.as_mut_slice())?;
-                    *o = x.dot(buf).map_err(|e| format!("{}: {e}", self.name))?;
+                    let rhs: &Vector<f32> = buf;
+                    #[cfg(test)]
+                    {
+                        let p = rhs.as_slice().as_ptr() as usize;
+                        if p == buf.as_slice().as_ptr() as usize
+                            && FALLBACK_LAST_PTR.with(|c| c.replace(p)) == p
+                        {
+                            FALLBACK_BUF_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    *o = x.dot(rhs).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
             )?;
@@ -741,7 +764,7 @@ mod tests {
                 .map(|i| (i as f32 + 1.0) / (i as f32 + 3.0) - 0.5)
                 .collect()
         };
-        let f32_b: Vec<u8> = (0..32 * 37)
+        let f32_b: Vec<u8> = (0..64 * 37)
             .flat_map(|i| ((i as f32 + 1.0) / (i as f32 + 7.0) - 0.3).to_le_bytes())
             .collect();
         let f16_b: Vec<u8> = (0..64).flat_map(|i| [0x11 + (i as u8 & 7), 0x38]).collect();
@@ -755,7 +778,7 @@ mod tests {
                 .collect()
         };
         let raw_cases: [(u32, usize, usize, Vec<u8>); 6] = [
-            (F32, 32, 37, f32_b),
+            (F32, 64, 37, f32_b),
             (1, 2, 32, f16_b),
             (BF16, 2, 37, fixture(BF16, 3, 2, 37).bytes),
             (Q8_0, 2, 64, fixture(Q8_0, 7, 2, 64).bytes),
@@ -765,7 +788,23 @@ mod tests {
         for (qtype, rows, cols, bytes) in raw_cases {
             let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
             let x = non_dyadic(cols);
+            let init0 = FALLBACK_BUF_INITS.load(std::sync::atomic::Ordering::Relaxed);
+            let reuse0 = FALLBACK_BUF_REUSES.load(std::sync::atomic::Ordering::Relaxed);
             let got = m.matvec(&x).unwrap();
+            if qtype == F32 {
+                let inits = FALLBACK_BUF_INITS.load(std::sync::atomic::Ordering::Relaxed) - init0;
+                let reuses =
+                    FALLBACK_BUF_REUSES.load(std::sync::atomic::Ordering::Relaxed) - reuse0;
+                assert!(
+                    (1..=16).contains(&inits),
+                    "expected <=16 worker inits for {rows} rows, got {inits}"
+                );
+                assert!(
+                    reuses >= rows - 4,
+                    "expected >= {} buffer reuses for {rows} rows, got {reuses}",
+                    rows - 4
+                );
+            }
             let xv = Vector::from_slice(&x);
             for r in 0..rows {
                 let row = m.row(r).unwrap();
