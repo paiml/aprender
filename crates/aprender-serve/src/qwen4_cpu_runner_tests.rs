@@ -2553,6 +2553,7 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         2048 * 1024
     );
     assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable:\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").is_err());
@@ -2667,4 +2668,25 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         .preload_resident_if_fits(&r_no_ple, Some(u64::MAX))
         .expect("absent engram ok(false)"));
     assert!(!st_absent.has_resident_table());
+
+    // Truncated backing file on disk must fail closed (Err) instead of returning Ok(false).
+    let trunc_path = dir.join("tiny_ple_trunc.gguf");
+    write_tiny_qwen4_gguf(&trunc_path, true);
+    let r_trunc = Qwen4SplitReader::open_from_shard(&trunc_path).expect("open trunc");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&trunc_path)
+        .expect("open write")
+        .set_len(0)
+        .expect("truncate");
+    let (_, mut st_trunc) = init_ple_with_avail_ram(&r_trunc, &cfg, hc, None)
+        .expect("init trunc")
+        .expect("ple present");
+    assert!(
+        st_trunc
+            .preload_resident_if_fits(&r_trunc, Some(need))
+            .is_err(),
+        "truncated PLE tensor file must fail closed on preload"
+    );
+    assert!(!st_trunc.has_resident_table());
 }

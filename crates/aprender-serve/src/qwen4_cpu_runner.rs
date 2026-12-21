@@ -155,10 +155,6 @@ pub(crate) fn init_ple_from_meminfo_path(
     };
     init_ple_with_avail_ram(r, c, hc, avail)
 }
-#[rustfmt::skip]
-fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    init_ple_from_meminfo_path(r, c, hc, Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH))
-}
 
 #[rustfmt::skip]
 fn make_shape(c: &Qwen4CpuModelConfig, hc: HcShape, max_ctx: usize) -> OpResult<Qwen4StateShape> {
@@ -188,7 +184,12 @@ impl Qwen4CpuRunner {
         let l = &cfg.layer;
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
-        let ple = init_ple(&reader, &cfg, hc)?;
+        let ple = init_ple_from_meminfo_path(
+            &reader,
+            &cfg,
+            hc,
+            Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH),
+        )?;
         Ok(Self {
             reader,
             cfg,
