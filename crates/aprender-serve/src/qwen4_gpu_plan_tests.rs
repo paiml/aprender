@@ -1687,6 +1687,8 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
         .unwrap_err(),
         "Q8_0 batched matvec requires 1..=3 weights"
     );
+    let plans1 = super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34)], 32).expect("1-weight batch");
+    assert_eq!(plans1, vec![(super::KDim(32), super::NDim(4), (1, 1, 1))]);
     let plans = super::plan_q8_matvec_multi(
         &[
             (&d1, true, 4 * 34),
@@ -1707,6 +1709,12 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
     assert_eq!(
         super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34), (&d2, false, 8 * 34)], 32).unwrap_err(),
         "Q8_0 matvec GPU requires Q8_0 weight"
+    );
+    let bad_k = [8u64, 64];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34), (&bad_k, true, 8 * 2 * 34)], 32)
+            .unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
     );
 
     let runner_code: String = std::fs::read_to_string(
@@ -1731,6 +1739,7 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
         "let dx = upload_scratch(&self.exec.context, s0, x)?;",
         "for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans)",
         "run_launch_then_sync(|| {",
+        "let (mut pw, mut px, mut po) = (Q8WeightPtr(ws[i].buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(douts[i].as_ptr()));",
         "stream.launch_kernel(m_q8, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args)?;",
         "}, || stream.synchronize(), bad)?;",
         "douts[i].copy_to_host_at(&mut out, 0)?;",
