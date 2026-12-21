@@ -154,15 +154,24 @@ fn repo_root() -> PathBuf {
 }
 
 fn run_case(body: &str, expect_stdout: &str) {
+    run_case_inner(body, expect_stdout, false);
+}
+
+fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let canary = repo_root().join("scripts/nightly_verb_canary.sh");
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
-    let out = Command::new("bash")
-        .arg("-c")
-        .arg(&full)
-        .env("CANARY", &canary)
-        .output()
-        .expect("spawn bash");
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c").arg(&full).env("CANARY", &canary);
+    #[cfg(unix)]
+    if drop_root {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::CommandExt;
+        if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
+            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+        }
+    }
+    let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
@@ -291,7 +300,7 @@ echo "BOUNDARIES PASS"
 
 #[test]
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
-    run_case(
+    run_case_inner(
         r#"
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
@@ -314,23 +323,14 @@ assert_fail_rc 2 "traversal-host-safe" "ERROR: unknown arg: --bogus" bash "$CANA
 install -d "$W/victim"; echo keep > "$W/victim/keep.txt"
 assert_fail_rc 2 "inherited-scratch-safe" "ERROR: unknown arg: --bogus" env SCRATCH_DIR="$W/victim" bash "$CANARY" --bogus
 [ -f "$W/victim/keep.txt" ] || { echo "inherited SCRATCH_DIR was deleted!" >&2; exit 1; }
-RO_EXEC=()
-if [ "$(id -u)" -eq 0 ]; then
-  chmod -R a+rX "$W"
-  RO_EXEC=(setpriv --reuid=65534 --regid=65534 --clear-groups)
-fi
-install -d "$W/ro-out"; seed_pass "$W/ro-out"
-if [ "$(id -u)" -eq 0 ]; then chown -R 65534:65534 "$W/ro-out"; fi
-chmod 0555 "$W/ro-out"
-assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" "${RO_EXEC[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
+install -d "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
+assert_fail_rc 3 "unwritable-out-dir" "FAIL [jetson] UNWRITABLE_OUT_DIR: $W/ro-out" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
 assert_gone "$W/ro-out" "unwritable OUT_DIR"
-"${RO_EXEC[@]}" test ! -w "$W/ro-out" || { echo "ro-out permissions were not restored" >&2; exit 1; }
-chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"
-if [ "$(id -u)" -eq 0 ]; then chown -R 65534:65534 "$W/ro-out"; fi
-chmod 0555 "$W/ro-out"
-install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod 0755 "$W/empty-stat-bin" "$W/empty-stat-bin/stat"
-assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" "${RO_EXEC[@]}" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
-"${RO_EXEC[@]}" test ! -w "$W/ro-out" || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
+[ ! -w "$W/ro-out" ] || { echo "ro-out permissions were not restored" >&2; exit 1; }
+chmod 0755 "$W/ro-out"; seed_pass "$W/ro-out"; chmod 0555 "$W/ro-out"
+install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/empty-stat-bin/stat"; chmod +x "$W/empty-stat-bin/stat"
+assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
+[ ! -w "$W/ro-out" ] || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
 install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"
 seed_pass "$W/sym-out"
@@ -345,6 +345,7 @@ done
 echo "STALE-CLEAR PASS"
 "#,
         "STALE-CLEAR PASS",
+        true,
     );
 }
 
