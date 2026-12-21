@@ -20,20 +20,9 @@ fn scalar_calls() -> usize {
     IQ4NL_SCALAR_CALLS.with(core::cell::Cell::get)
 }
 
-fn has_avx2() -> bool {
-    if is_x86_feature_detected!("avx2") {
-        true
-    } else {
-        eprintln!("skipping AVX2 IQ4_NL test: CPU lacks avx2");
-        false
-    }
-}
-
 #[test]
 fn iq4_nl_avx2_bit_exact_all_16_lut_entries_both_halves_and_oversized_out() {
-    if !has_avx2() {
-        return;
-    }
+    // Runs all value/parity assertions on every x86_64 host (AVX2 or scalar fallback).
     // d = -0.5 (f16 0xB800); low nibbles = 0..16, high nibbles = 15..=0 (asymmetric).
     let mut block = [0u8; IQ4_NL_BLOCK_BYTES];
     block[0..2].copy_from_slice(&0xB800u16.to_le_bytes());
@@ -43,15 +32,21 @@ fn iq4_nl_avx2_bit_exact_all_16_lut_entries_both_halves_and_oversized_out() {
     let mut out = [SENTINEL; IQ4_NL_BLOCK_ELEMS + 8];
     reset_calls();
     dequantize_iq4_nl_block(&block, &mut out);
-    assert_eq!(avx2_calls(), 1);
-    assert_eq!(
-        scalar_calls(),
-        0,
-        "AVX2 path must not also execute scalar loop"
-    );
+    if is_x86_feature_detected!("avx2") {
+        assert_eq!(avx2_calls(), 1);
+        assert_eq!(
+            scalar_calls(),
+            0,
+            "AVX2 path must not also execute scalar loop"
+        );
+    } else {
+        assert_eq!(avx2_calls(), 0);
+        assert_eq!(scalar_calls(), 1);
+    }
 
     let d = -0.5f32;
     let mut scalar_out = [SENTINEL; IQ4_NL_BLOCK_ELEMS];
+    reset_calls();
     dequantize_iq4_nl_block_scalar(d, &block[2..IQ4_NL_BLOCK_BYTES], &mut scalar_out);
     assert_eq!(scalar_calls(), 1);
     for j in 0..16usize {
@@ -75,10 +70,8 @@ fn iq4_nl_avx2_bit_exact_all_16_lut_entries_both_halves_and_oversized_out() {
 
 #[test]
 fn iq4_nl_avx2_multi_block_and_special_f16_scales() {
-    if !has_avx2() {
-        return;
-    }
-    // Includes normal, zero, subnormal (0x0001), +Inf (0x7C00), and NaN (0x7E00) f16 scales.
+    // Runs on every x86_64 host (AVX2 or scalar fallback); covers normal, zero,
+    // subnormal (0x0001), +Inf (0x7C00), and NaN (0x7E00) f16 scales.
     let scale_bits: [u16; 6] = [0x3800, 0x3C00, 0x4000, 0x0000, 0x0001, 0x7C00];
     let mut data = vec![0u8; scale_bits.len() * IQ4_NL_BLOCK_BYTES];
     for (b, &bits) in scale_bits.iter().enumerate() {
@@ -92,7 +85,13 @@ fn iq4_nl_avx2_multi_block_and_special_f16_scales() {
     }
     reset_calls();
     let got = dequantize_iq4_nl(&data).unwrap();
-    assert_eq!(avx2_calls(), scale_bits.len());
+    if is_x86_feature_detected!("avx2") {
+        assert_eq!(avx2_calls(), scale_bits.len());
+        assert_eq!(scalar_calls(), 0);
+    } else {
+        assert_eq!(avx2_calls(), 0);
+        assert_eq!(scalar_calls(), scale_bits.len());
+    }
     for (b, &bits) in scale_bits.iter().enumerate() {
         let d = f16_to_f32_lut(bits);
         let base = b * IQ4_NL_BLOCK_ELEMS;
