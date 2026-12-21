@@ -1716,6 +1716,15 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
             .unwrap_err(),
         "Q8_0 matvec dim or input length mismatch"
     );
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34 - 1)], 32).unwrap_err(),
+        "resident Q8_0 weight buffer shorter than expected"
+    );
+    let zero_k = [16u64, 0];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&zero_k, true, 0)], 0).unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
+    );
 
     let runner_code: String = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
