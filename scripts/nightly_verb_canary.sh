@@ -4,12 +4,32 @@ set -euo pipefail
 if [ "${1:-}" = "--self-test" ]; then
   bash -n "$0"
   _st() { local want=$1 pat=$2 rc=0 o; shift 2; o="$("$@" 2>&1)" || rc=$?; [ "$rc" -eq "$want" ] && grep -Fq -- "$pat" <<<"$o" || { echo "SELF-TEST FAIL (rc=$rc want=$want pat=$pat): $o" >&2; exit 1; }; }
+  if ( _st 0 "IMPOSSIBLE_PAT" true ) 2>/dev/null || ( _st 2 "ok" echo ok ) 2>/dev/null; then echo "SELF-TEST META FAIL" >&2; exit 1; fi
   _st 2 "CANARY_ALLOW_TEST_HOOKS=1" env -u CANARY_ALLOW_TEST_HOOKS CANARY_HEAD_SHA=1 bash "$0" --host jetson
   _st 2 "--min-verbs must be >= 1" bash "$0" --host jetson --model "$0" --min-verbs 00
   _st 2 "unknown arg: --bogus" bash "$0" --bogus
+  _st 2 "--host must be jetson|gpu-ada|lambda-labs|gx10" bash "$0" --host bogus --model "$0"
   _st 2 "--model file is required" bash "$0" --host jetson --out rel_out --model /nonexistent
   _st 2 "invalid --out path" bash "$0" --host jetson --out /tmp/a/../b --model "$0"
   _st 2 "invalid --out path" bash "$0" --host jetson --out "" --model "$0"
+  _self="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
+  _td="$(mktemp -d "${TMPDIR:-/var/tmp}/nvc-st.XXXXXX")"; trap 'rm -rf "${_td:?}"' EXIT
+  printf 'x\n' > "$_td/rel_file"
+  ( cd "$_td" && _st 1 "$_td/rel_file" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" bash "$_self" --host jetson --out rel_file --model "$_self" )
+  printf '#!/usr/bin/env bash\ncase "${1:-}" in --version) echo 1234567;; surface) echo "${STUB_SURF}";; esac\n' > "$_td/apr"
+  printf '#!/usr/bin/env bash\necho "$*" > "${SRUN_LOG}"; exit 1\n' > "$_td/srun"; chmod +x "$_td/apr" "$_td/srun"
+  _mk_surf() { printf '{"schema":"apr-cli-surface/v1","commands":['; local s="" v; for v in $1; do printf '%s{"key":"%s","leaf":true,"hidden":false,"foreign":false,"path":["%s"],"args":[{"role":"model","long":"gpu"}]}' "$s" "$v" "$v"; s=","; done; printf ']}\n'; }
+  _all="$(printf '%s' "run,inspect,validate,lint,bench,eval,qa,profile,check" | tr ',' ' ')"
+  for _h in "jetson:6G" "gpu-ada:20G" "lambda-labs:20G" "gx10:96G"; do
+    _st 1 "FAIL [${_h%%:*}] UNREACHABLE_HOST" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" CANARY_HOST_CHECK_CMD=false bash "$_self" --host "${_h%%:*}" --out "$_td/o" --model "$_self"
+    : > "$_td/srun.log"
+    _st 1 "VERB_FAILED" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" CANARY_HEAD_SHA=1234567 CANARY_DISK_FREE_PCT=90 CANARY_DISK_FREE_KB=999999 CANARY_SYSTEMD_RUN_BIN="$_td/srun" SRUN_LOG="$_td/srun.log" APR_BIN="$_td/apr" STUB_SURF="$(_mk_surf "$_all")" bash "$_self" --host "${_h%%:*}" --out "$_td/o" --model "$_self"
+    grep -Fq "MemoryMax=${_h##*:}" "$_td/srun.log" || { echo "SELF-TEST FAIL: bad MemoryMax for $_h" >&2; exit 1; }
+  done
+  for _drop in $_all; do
+    _sub="$(printf '%s\n' $_all | grep -vx "$_drop" | tr '\n' ' ')"
+    _st 1 "MISSING_REQUIRED_VERB: $_drop" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" CANARY_HEAD_SHA=1234567 CANARY_DISK_FREE_PCT=90 CANARY_DISK_FREE_KB=999999 APR_BIN="$_td/apr" STUB_SURF="$(_mk_surf "$_sub")" bash "$_self" --host jetson --out "$_td/o" --model "$_self"
+  done
   echo "SELF-TEST PASS"; exit 0
 fi
 if [ "${CANARY_ALLOW_TEST_HOOKS:-0}" != "1" ]; then
