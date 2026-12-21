@@ -308,6 +308,16 @@ impl<'a> QMat<'a> {
 
     #[cfg(any(test, target_arch = "aarch64"))]
     pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+        self.matvec_neon_iq4_counted(x, out, None)
+    }
+
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub(crate) fn matvec_neon_iq4_counted(
+        &self,
+        x: &[f32],
+        out: &mut [f32],
+        tile_counter: Option<&std::sync::atomic::AtomicUsize>,
+    ) -> Option<OpResult<()>> {
         if self.rows <= Self::NEON_PAR_TILE_ROWS {
             return Some(self.matvec_neon_tile(self.bytes, x, out));
         }
@@ -318,8 +328,9 @@ impl<'a> QMat<'a> {
             .try_for_each(|(ti, chunk)| {
                 let start = ti * tile_bytes;
                 let end = start + chunk.len() * self.row_bytes;
-                #[cfg(test)]
-                NEON_PAR_TILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(c) = tile_counter {
+                    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.matvec_neon_tile(&self.bytes[start..end], x, chunk)
             });
         Some(res)
@@ -693,10 +704,6 @@ mod tests {
         assert_eq!(m.matvec(&x).unwrap(), want);
     }
 }
-
-#[cfg(test)]
-pub(crate) static NEON_PAR_TILES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
 #[path = "qwen4_qmat_dtypes_tests.rs"]

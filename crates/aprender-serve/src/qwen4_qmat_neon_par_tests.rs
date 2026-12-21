@@ -1,8 +1,5 @@
-use super::{QMat, NEON_PAR_TILES};
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
-
-static NEON_PAR_LOCK: Mutex<()> = Mutex::new(());
+use super::QMat;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn quant_scale_stride(dtype_tag: u32, row_bytes: usize) -> usize {
     match dtype_tag {
@@ -71,21 +68,36 @@ fn input_vec(cols: usize) -> Vec<f32> {
     (0..cols).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect()
 }
 
+/// Independent scalar dequantize + f64 dot oracle (bypasses `matvec_neon_tile` dispatch).
+fn scalar_oracle(m: &QMat<'_>, x: &[f32]) -> Vec<f32> {
+    let mut row_buf = vec![0.0f32; m.cols()];
+    (0..m.rows())
+        .map(|r| {
+            m.decode_row(r, &mut row_buf).unwrap();
+            row_buf
+                .iter()
+                .zip(x)
+                .map(|(&w, &a)| (w as f64) * (a as f64))
+                .sum::<f64>() as f32
+        })
+        .collect()
+}
+
 #[test]
 fn neon_par_tile_boundary_64_serial_vs_65_parallel() {
-    let _guard = NEON_PAR_LOCK.lock().unwrap();
     assert_eq!(QMat::NEON_PAR_TILE_ROWS, 64);
-
     let cols = 8usize;
     let x = input_vec(cols);
 
-    // 64 rows: stays on single-tile path (NEON_PAR_TILES == 0, kills <= -> <).
+    // 64 rows: stays on single-tile path (local counter == 0, kills <= -> <).
     let b64 = deterministic_bytes(64, cols * 4, 0);
     let m64 = QMat::new("t64", 0, &[64, cols as u64], &b64).unwrap();
     let (mut got64, mut want64) = (vec![-999.0f32; 64], vec![0.0f32; 64]);
-    NEON_PAR_TILES.store(0, Ordering::Relaxed);
-    m64.matvec_neon_iq4(&x, &mut got64).unwrap().unwrap();
-    assert_eq!(NEON_PAR_TILES.load(Ordering::Relaxed), 0);
+    let c64 = AtomicUsize::new(0);
+    m64.matvec_neon_iq4_counted(&x, &mut got64, Some(&c64))
+        .unwrap()
+        .unwrap();
+    assert_eq!(c64.load(Ordering::Relaxed), 0);
     m64.matvec_neon_tile(&b64, &x, &mut want64).unwrap();
     assert_eq!(got64, want64);
 
@@ -93,17 +105,18 @@ fn neon_par_tile_boundary_64_serial_vs_65_parallel() {
     let b65 = deterministic_bytes(65, cols * 4, 0);
     let m65 = QMat::new("t65", 0, &[65, cols as u64], &b65).unwrap();
     let (mut got65, mut want65) = (vec![-999.0f32; 65], vec![0.0f32; 65]);
-    NEON_PAR_TILES.store(0, Ordering::Relaxed);
-    m65.matvec_neon_iq4(&x, &mut got65).unwrap().unwrap();
-    assert_eq!(NEON_PAR_TILES.load(Ordering::Relaxed), 2);
+    let c65 = AtomicUsize::new(0);
+    m65.matvec_neon_iq4_counted(&x, &mut got65, Some(&c65))
+        .unwrap()
+        .unwrap();
+    assert_eq!(c65.load(Ordering::Relaxed), 2);
     m65.matvec_neon_tile(&b65, &x, &mut want65).unwrap();
     assert_eq!(got65, want65);
     assert!(got65.windows(2).any(|w| w[0] != w[1]));
 }
 
 #[test]
-fn neon_par_131_rows_matches_single_tile_bit_exact_all_9_dtypes() {
-    let _guard = NEON_PAR_LOCK.lock().unwrap();
+fn neon_par_131_rows_matches_scalar_oracle_and_single_tile_all_9_dtypes() {
     // (ggml_type, cols, row_bytes) covering all 9 QMat dtypes with 131 = 64 + 64 + 3 rows.
     const CASES: [(u32, usize, usize); 9] = [
         (0, 16, 64),    // F32
@@ -121,13 +134,29 @@ fn neon_par_131_rows_matches_single_tile_bit_exact_all_9_dtypes() {
         let m = QMat::new("par", qtype, &[131, cols as u64], &bytes).unwrap();
         let x = input_vec(cols);
         let (mut got, mut want) = (vec![-999.0f32; 131], vec![0.0f32; 131]);
-        NEON_PAR_TILES.store(0, Ordering::Relaxed);
-        m.matvec_neon_iq4(&x, &mut got).unwrap().unwrap();
-        assert_eq!(NEON_PAR_TILES.load(Ordering::Relaxed), 3, "qtype={qtype}");
+        let tiles = AtomicUsize::new(0);
+        m.matvec_neon_iq4_counted(&x, &mut got, Some(&tiles))
+            .unwrap()
+            .unwrap();
+        assert_eq!(tiles.load(Ordering::Relaxed), 3, "qtype={qtype}");
+
+        // 1. Bit-exact match against single-tile NEON execution.
         m.matvec_neon_tile(&bytes, &x, &mut want).unwrap();
-        assert_eq!(got.len(), want.len());
         for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
-            assert_eq!(g.to_bits(), w.to_bits(), "qtype={qtype} row={r}");
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "single-tile qtype={qtype} row={r}"
+            );
+        }
+        // 2. Independent scalar dequantize + f64 dot oracle (kills swapping any 2 dtype arms).
+        let oracle = scalar_oracle(&m, &x);
+        for (r, (&g, &o)) in got.iter().zip(&oracle).enumerate() {
+            let tol = 1e-4_f32 * o.abs().max(1.0);
+            assert!(
+                (g - o).abs() <= tol,
+                "oracle qtype={qtype} row={r}: got={g} oracle={o}"
+            );
         }
         assert!(
             got.windows(2).any(|w| w[0] != w[1]),
@@ -138,7 +167,6 @@ fn neon_par_131_rows_matches_single_tile_bit_exact_all_9_dtypes() {
 
 #[test]
 fn neon_par_propagates_tile_error_with_tensor_name() {
-    let _guard = NEON_PAR_LOCK.lock().unwrap();
     let bytes = deterministic_bytes(131, 32, 0);
     let m = QMat::new("bad_tensor", 0, &[131, 8], &bytes).unwrap();
     let mut out = vec![0.0f32; 131];
