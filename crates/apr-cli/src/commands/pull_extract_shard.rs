@@ -128,103 +128,135 @@ pub(crate) fn download_file(url: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn part_path_for(path: &Path) -> std::path::PathBuf {
+fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut os = path.as_os_str().to_os_string();
-    os.push(".part");
+    os.push(suffix);
     std::path::PathBuf::from(os)
 }
 
-fn validate_content_range(header: Option<&str>, expected_start: u64) -> Result<()> {
-    let prefix = format!("bytes {expected_start}-");
-    match header {
-        Some(val) if val.starts_with(&prefix) => Ok(()),
-        other => Err(CliError::NetworkError(format!(
-            "HTTP 206 Content-Range mismatch: expected prefix '{prefix}', got {other:?}"
-        ))),
+struct HashPair(blake3::Hasher, sha2::Sha256);
+
+impl HashPair {
+    fn seed_from_part(&mut self, part: &Path) -> Result<u64> {
+        use sha2::Digest;
+        let (mut f, mut buf, mut total) = (std::fs::File::open(part)?, [0u8; 64 * 1024], 0u64);
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                return Ok(total);
+            }
+            self.0.update(&buf[..n]);
+            self.1.update(&buf[..n]);
+            total += n as u64;
+        }
+    }
+    fn verify_and_commit(
+        self,
+        etag: Option<&str>,
+        paths: (&Path, &Path, &Path),
+        size: u64,
+    ) -> Result<FileChecksum> {
+        use sha2::Digest;
+        let (path, part, ep) = paths;
+        if let Some(raw) = etag {
+            let t = raw.trim();
+            let hex = t.strip_prefix("W/").unwrap_or(t).trim_matches('"');
+            if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let actual = format!("{:x}", self.1.finalize());
+                if !actual.eq_ignore_ascii_case(hex) {
+                    let _ = std::fs::remove_file(part);
+                    let _ = std::fs::remove_file(ep);
+                    return Err(CliError::NetworkError(format!(
+                        "SHA-256 digest mismatch for '{}': expected {hex}, got {actual}",
+                        part.display()
+                    )));
+                }
+            }
+        }
+        std::fs::rename(part, path)?;
+        let _ = std::fs::remove_file(ep);
+        Ok(FileChecksum {
+            size,
+            blake3: self.0.finalize().to_hex().to_string(),
+        })
     }
 }
 
-fn seed_hasher_from_part(part_path: &Path, hasher: &mut blake3::Hasher) -> Result<u64> {
-    let mut f = std::fs::File::open(part_path)?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total += n as u64;
+fn handle_http_416(
+    paths: (&Path, &Path, &Path),
+    resume: u64,
+    saved: Option<&str>,
+    cr: Option<&str>,
+) -> Result<FileChecksum> {
+    let (path, part, ep) = paths;
+    if saved.is_some() && resume > 0 && cr == Some(format!("bytes */{resume}").as_str()) {
+        use sha2::Digest;
+        let mut h = HashPair(blake3::Hasher::new(), sha2::Sha256::new());
+        let size = h.seed_from_part(part)?;
+        return h.verify_and_commit(saved, paths, size);
     }
-    Ok(total)
+    if resume > 0 {
+        let _ = std::fs::remove_file(part);
+        let _ = std::fs::remove_file(ep);
+    }
+    Err(CliError::NetworkError(format!(
+        "HTTP 416 Range Not Satisfiable for '{}'; retry pull",
+        path.display()
+    )))
 }
 
-/// GH-213 / FUJ-07: Download a file with HTTP Range resume and incremental BLAKE3 hashing.
-///
-/// Stages into `<path>.part` and atomically renames to `<path>` on completion.
-/// Preserves `<path>.part` on incomplete transfers so subsequent pulls resume via
-/// `Range: bytes=<offset>-` and verifies `Content-Range` before appending.
-pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
-    let part_path = part_path_for(path);
-    let resume_from = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-    let mut req = hf_get(url)?;
-    if resume_from > 0 {
-        req = req.header("Range", &format!("bytes={resume_from}-"));
+fn open_resume_part(
+    part: &Path,
+    resume: u64,
+    saved: Option<String>,
+    resp: (Option<String>, Option<&str>, u64),
+    h: &mut HashPair,
+) -> Result<(std::fs::File, u64, u64, Option<String>)> {
+    let (resp_etag, cr, cl) = resp;
+    if saved.is_none() || resume == 0 {
+        return Err(CliError::NetworkError(
+            "Unexpected HTTP 206 without Range request".into(),
+        ));
     }
-    let response = req.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
-        ureq::Error::StatusCode(416) if resume_from > 0 => {
-            let _ = std::fs::remove_file(&part_path);
-            CliError::NetworkError(format!(
-                "Stale partial download cleared (HTTP 416) for '{}'; retry pull",
-                path.display()
-            ))
+    let prefix = format!("bytes {resume}-");
+    if !cr.is_some_and(|v| v.starts_with(&prefix)) {
+        return Err(CliError::NetworkError(format!(
+            "HTTP 206 Content-Range mismatch: expected prefix '{prefix}', got {cr:?}"
+        )));
+    }
+    if let (Some(exp), Some(got)) = (&saved, &resp_etag) {
+        if exp != got {
+            return Err(CliError::NetworkError(format!(
+                "HTTP 206 ETag mismatch: expected {exp}, got {got}"
+            )));
         }
-        _ => CliError::NetworkError(format!("Download failed: {e}")),
-    })?;
+    }
+    let existing = h.seed_from_part(part)?;
+    let file = std::fs::OpenOptions::new().append(true).open(part)?;
+    let total = (cl > 0).then(|| existing.saturating_add(cl)).unwrap_or(0);
+    Ok((file, existing, total, resp_etag.or(saved)))
+}
 
-    let content_len = response
-        .headers()
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let mut hasher = blake3::Hasher::new();
-    let (mut file, mut downloaded, total) = if resume_from > 0 && response.status() == 206 {
-        let cr = response
-            .headers()
-            .get("Content-Range")
-            .and_then(|v| v.to_str().ok());
-        validate_content_range(cr, resume_from)?;
-        let existing = seed_hasher_from_part(&part_path, &mut hasher)?;
-        let f = std::fs::OpenOptions::new().append(true).open(&part_path)?;
-        let total = if content_len > 0 {
-            existing.saturating_add(content_len)
-        } else {
-            0
-        };
-        (f, existing, total)
-    } else {
-        (std::fs::File::create(&part_path)?, 0u64, content_len)
-    };
-
-    let mut reader = response.into_body().into_reader();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut last_pct: u64 = 0;
-
+fn copy_and_hash(
+    reader: &mut dyn Read,
+    file: &mut std::fs::File,
+    h: &mut HashPair,
+    mut downloaded: u64,
+    total: u64,
+) -> Result<u64> {
+    use sha2::Digest;
+    let (mut buf, mut last_pct) = (vec![0u8; 64 * 1024], 0u64);
     loop {
         let n = reader
             .read(&mut buf)
             .map_err(|e| CliError::NetworkError(format!("Read failed: {e}")))?;
         if n == 0 {
-            break;
+            return Ok(downloaded);
         }
-        let chunk = &buf[..n];
-        io::Write::write_all(&mut file, chunk)?;
-        hasher.update(chunk);
+        io::Write::write_all(file, &buf[..n])?;
+        h.0.update(&buf[..n]);
+        h.1.update(&buf[..n]);
         downloaded += n as u64;
-
         if total > 0 {
             let pct = downloaded * 100 / total;
             if pct / 10 > last_pct / 10 {
@@ -234,25 +266,79 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
             }
         }
     }
+}
 
-    // GH-213: Verify Content-Length match (keep .part on disk for HTTP Range resume)
-    if total > 0 && downloaded != total {
+/// GH-213 / FUJ-07: Download a file with HTTP Range resume, ETag/SHA-256 verification,
+/// and incremental BLAKE3 hashing.
+pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
+    let part = with_suffix(path, ".part");
+    let ep = with_suffix(&part, ".etag");
+    let resume = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    let saved = (resume > 0)
+        .then(|| std::fs::read_to_string(&ep).ok())
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut req = hf_get(url)?;
+    if let Some(ref etag) = saved {
+        req = req
+            .header("Range", &format!("bytes={resume}-"))
+            .header("If-Range", etag);
+    }
+    let resp = req
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(|e| CliError::NetworkError(format!("Download failed: {e}")))?;
+
+    let status = resp.status().as_u16();
+    if status == 401 {
+        return Err(CliError::NetworkError(format_gated_model_error(url)));
+    }
+    let hdr = |k: &str| {
+        resp.headers()
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let (resp_etag, cr) = (hdr("ETag"), hdr("Content-Range"));
+    if status == 416 {
+        return handle_http_416((path, &part, &ep), resume, saved.as_deref(), cr.as_deref());
+    }
+    if status != 200 && status != 206 {
         return Err(CliError::NetworkError(format!(
-            "Download incomplete for '{}': expected {} bytes, got {} bytes",
-            path.display(),
-            total,
-            downloaded
+            "Download failed: HTTP {status} for '{url}'"
         )));
     }
+    let cl = hdr("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
 
+    use sha2::Digest;
+    let mut h = HashPair(blake3::Hasher::new(), sha2::Sha256::new());
+    let (mut file, downloaded, total, active_etag) = if status == 206 {
+        open_resume_part(&part, resume, saved, (resp_etag, cr.as_deref(), cl), &mut h)?
+    } else {
+        let _ = resp_etag
+            .as_deref()
+            .map_or_else(|| std::fs::remove_file(&ep), |e| std::fs::write(&ep, e));
+        (std::fs::File::create(&part)?, 0, cl, resp_etag)
+    };
+
+    let mut reader = resp.into_body().into_reader();
+    let downloaded = copy_and_hash(&mut reader, &mut file, &mut h, downloaded, total)?;
+    if total > 0 && downloaded != total {
+        return Err(CliError::NetworkError(format!(
+            "Download incomplete for '{}': expected {total} bytes, got {downloaded} bytes",
+            path.display()
+        )));
+    }
     file.flush()?;
     drop(file);
-    std::fs::rename(&part_path, path)?;
-
-    Ok(FileChecksum {
-        size: downloaded,
-        blake3: hasher.finalize().to_hex().to_string(),
-    })
+    h.verify_and_commit(active_etag.as_deref(), (path, &part, &ep), downloaded)
 }
 
 /// Backward-compatible wrapper: resolve URI to string (for existing callers that expect String)
