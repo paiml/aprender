@@ -274,3 +274,36 @@ fn avx2_sigmoid_and_swish_short_result_respects_min_len() {
         assert!((sw_buf[i] - sw_exp[i]).abs() <= 3e-7 * sw_exp[i].abs().max(1.0));
     }
 }
+
+#[test]
+fn avx2_sigmoid_and_swish_long_result_leaves_tail_untouched() {
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    // Kills mutating `a.len().min(result.len())` to `result.len()`: input has 9 elements while
+    // result has 16; lanes 9..16 must remain SENTINEL (and no OOB read past `a`).
+    let a = [0.0f32, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, -3.0];
+    let (mut sig_out, mut sig_exp) = ([SENTINEL; 16], [0.0f32; 9]);
+    reset_fast();
+    // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 9`.
+    unsafe {
+        Avx2Backend::sigmoid(&a, &mut sig_out);
+        ScalarBackend::sigmoid(&a, &mut sig_exp);
+    }
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(&sig_out[9..], &[SENTINEL; 7], "sigmoid overwrote past a.len()");
+    for i in 0..9 {
+        assert!((sig_out[i] - sig_exp[i]).abs() <= 3e-7);
+    }
+
+    let (mut sw_out, mut sw_exp) = ([SENTINEL; 16], [0.0f32; 9]);
+    reset_fast();
+    // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 9`.
+    unsafe {
+        Avx2Backend::swish(&a, &mut sw_out);
+        ScalarBackend::swish(&a, &mut sw_exp);
+    }
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(&sw_out[9..], &[SENTINEL; 7], "swish overwrote past a.len()");
+    for i in 0..9 {
+        assert!((sw_out[i] - sw_exp[i]).abs() <= 3e-7 * sw_exp[i].abs().max(1.0));
+    }
+}
