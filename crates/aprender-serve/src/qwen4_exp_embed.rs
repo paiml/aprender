@@ -1478,6 +1478,16 @@ mod tests {
         );
         let inv_p = (4.0f32 + eps).sqrt().recip();
         assert!((partial[2] - 4.0 * inv_p * sigmoid(1.0)).abs() < 1e-6);
+        let ragged = gated_rms_norm(
+            &[3.0, -4.0, 2.0, 1.0],
+            &[0.0, -2.0, 1.0],
+            &w,
+            eps,
+            GateAct::Sigmoid,
+        );
+        assert_eq!(ragged.len(), 3);
+        let inv_r = (2.5f32 + eps).sqrt().recip();
+        assert!((ragged[2] - 4.0 * inv_r * sigmoid(1.0)).abs() < 1e-6);
         // Odd-tail length (d=5): exercises odd-tail length on host scalar dot_f32_fast.
         let (xo, go, wo) = (
             [1.0, -2.0, 3.0, -4.0, 5.0],
