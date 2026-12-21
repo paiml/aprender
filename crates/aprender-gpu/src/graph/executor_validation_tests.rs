@@ -226,7 +226,7 @@ fn copy_byte_size_exact_boundary_and_overflow_zero_launches() {
     );
     let mut d_err = RecordingDispatcher::default();
     let err = execute_graph(&g_err, &mut d_err).expect_err("Copy boundary+1 must overflow");
-    assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("overflows usize")));
+    assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("exceeds limit")));
     assert!(
         d_err.events.is_empty(),
         "upfront validation must prevent earlier launches"
@@ -234,45 +234,65 @@ fn copy_byte_size_exact_boundary_and_overflow_zero_launches() {
 }
 
 #[test]
-fn add_mul_silu_large_u32_product_validated_upfront() {
+fn add_mul_silu_size_limit_validated_upfront_host_independently() {
     let cases = [
         (TensorOp::Add, "add", vec![0, 0]),
         (TensorOp::Mul, "mul", vec![0, 0]),
         (TensorOp::Silu, "silu", vec![0]),
     ];
+    let limit = u32::MAX as usize;
+
     for (op, name, inputs) in cases {
-        let mut g = ComputeGraph::new();
-        let l0 = g.add_leaf(0x1000, [4, 1, 1, 0]);
-        let _valid = g.add_op(
+        // Exactly at limit (u32::MAX * 1 == limit) must succeed (pins <= vs <).
+        let mut g_ok = ComputeGraph::new();
+        let l0 = g_ok.add_leaf(0x1000, [4, 1, 1, 0]);
+        let _valid = g_ok.add_op(
             TensorOp::Silu,
             0x2000,
             [4, 1, 1, 0],
             vec![l0],
             OpParams::default(),
         );
-        let _wide = g.add_op(
+        let _at_limit = g_ok.add_op(
             op,
             0x3000,
-            [u32::MAX, 1, u32::MAX, 0],
+            [u32::MAX, 1, 1, 0],
+            inputs.clone(),
+            OpParams::default(),
+        );
+        let mut d_ok = RecordingDispatcher::default();
+        assert_eq!(
+            execute_graph_with_limit(&g_ok, &mut d_ok, limit).expect("size == limit must succeed"),
+            2
+        );
+        assert_eq!(d_ok.events[1].0, name);
+        assert_eq!(d_ok.events[1].2, limit);
+
+        // Exceeding limit (65536 * 65536 == limit + 1) must fail upfront with 0 launches on every host.
+        let mut g_err = ComputeGraph::new();
+        let l0 = g_err.add_leaf(0x1000, [4, 1, 1, 0]);
+        let _valid = g_err.add_op(
+            TensorOp::Silu,
+            0x2000,
+            [4, 1, 1, 0],
+            vec![l0],
+            OpParams::default(),
+        );
+        let _over = g_err.add_op(
+            op,
+            0x3000,
+            [65_536, 1, 65_536, 0],
             inputs,
             OpParams::default(),
         );
-
-        let mut d = RecordingDispatcher::default();
-        let res = execute_graph(&g, &mut d);
-        if (u32::MAX as usize).checked_mul(u32::MAX as usize).is_some() {
-            assert_eq!(res.expect("64-bit product must not wrap"), 2);
-            assert_eq!(d.events.len(), 2);
-            assert_eq!(d.events[1].0, name);
-            assert_eq!(d.events[1].2, (u32::MAX as usize) * (u32::MAX as usize));
-        } else {
-            let err = res.expect_err("32-bit product must fail upfront");
-            assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("overflows usize")));
-            assert!(
-                d.events.is_empty(),
-                "{name}: upfront check must launch 0 kernels"
-            );
-        }
+        let mut d_err = RecordingDispatcher::default();
+        let err = execute_graph_with_limit(&g_err, &mut d_err, limit)
+            .expect_err("size > limit must fail upfront");
+        assert!(matches!(err, GpuError::InvalidParameter(m) if m.contains("exceeds limit")));
+        assert!(
+            d_err.events.is_empty(),
+            "{name}: upfront check must launch 0 kernels"
+        );
     }
 }
 

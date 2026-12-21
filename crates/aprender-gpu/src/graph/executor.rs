@@ -132,18 +132,25 @@ fn required_inputs(op: TensorOp) -> usize {
     }
 }
 
-fn checked_size(a: u32, b: u32, elem_bytes: usize) -> Result<usize, crate::GpuError> {
+fn checked_size(
+    a: u32,
+    b: u32,
+    elem_bytes: usize,
+    max_size: usize,
+) -> Result<usize, crate::GpuError> {
     (a as usize)
         .checked_mul(b as usize)
         .and_then(|n| n.checked_mul(elem_bytes))
+        .filter(|&n| n <= max_size)
         .ok_or_else(|| {
             crate::GpuError::InvalidParameter(format!(
-                "tensor size {a} * {b} * {elem_bytes} overflows usize"
+                "tensor size {a} * {b} * {elem_bytes} exceeds limit {max_size}"
             ))
         })
 }
 
-fn validate_graph(graph: &ComputeGraph) -> Result<(), crate::GpuError> {
+fn validate_graph(graph: &ComputeGraph, max_size: usize) -> Result<Vec<usize>, crate::GpuError> {
+    let mut sizes = Vec::with_capacity(graph.nodes.len());
     for (node_idx, node) in graph.nodes.iter().enumerate() {
         let req = required_inputs(node.op);
         if node.inputs.len() < req {
@@ -161,34 +168,42 @@ fn validate_graph(graph: &ComputeGraph) -> Result<(), crate::GpuError> {
                 )));
             }
         }
-        match node.op {
-            TensorOp::Copy => {
-                checked_size(node.shape[0], node.shape[1], 4)?;
-            }
+        let size = match node.op {
+            TensorOp::Copy => checked_size(node.shape[0], node.shape[1], 4, max_size)?,
             TensorOp::Add | TensorOp::Mul | TensorOp::Silu => {
-                checked_size(node.shape[0], node.shape[2], 1)?;
+                checked_size(node.shape[0], node.shape[2], 1, max_size)?
             }
-            _ => {}
-        }
+            _ => 0,
+        };
+        sizes.push(size);
     }
-    Ok(())
+    Ok(sizes)
 }
 
 /// Execute a compute graph using the provided kernel dispatcher.
 ///
-/// Validates input arity, topological ordering, and byte-size arithmetic
-/// before dispatching any kernel. Leaf nodes (TensorOp::None) are skipped --
-/// they represent input tensors whose data is already on device.
+/// Validates input arity, topological ordering, and `usize` element/byte-size
+/// arithmetic upfront before dispatching any kernel. Leaf nodes
+/// (`TensorOp::None`) are skipped -- they represent input tensors whose data
+/// is already on device.
 ///
 /// Returns the number of kernel launches performed.
 pub fn execute_graph<D: KernelDispatch>(
     graph: &ComputeGraph,
     dispatcher: &mut D,
 ) -> Result<usize, crate::GpuError> {
-    validate_graph(graph)?;
+    execute_graph_with_limit(graph, dispatcher, usize::MAX)
+}
+
+fn execute_graph_with_limit<D: KernelDispatch>(
+    graph: &ComputeGraph,
+    dispatcher: &mut D,
+    max_size: usize,
+) -> Result<usize, crate::GpuError> {
+    let sizes = validate_graph(graph, max_size)?;
     let mut n_launches = 0;
 
-    for node in &graph.nodes {
+    for (node, &size) in graph.nodes.iter().zip(&sizes) {
         match node.op {
             TensorOp::None => {
                 // Leaf node -- input data already on device, nothing to dispatch
@@ -220,8 +235,7 @@ pub fn execute_graph<D: KernelDispatch>(
             TensorOp::Add => {
                 let a_ptr = graph.nodes[node.inputs[0]].data_ptr;
                 let b_ptr = graph.nodes[node.inputs[1]].data_ptr;
-                let n_elements = checked_size(node.shape[0], node.shape[2], 1)?;
-                dispatcher.dispatch_add(a_ptr, b_ptr, node.data_ptr, n_elements)?;
+                dispatcher.dispatch_add(a_ptr, b_ptr, node.data_ptr, size)?;
                 n_launches += 1;
             }
             TensorOp::Rope => {
@@ -252,26 +266,23 @@ pub fn execute_graph<D: KernelDispatch>(
             }
             TensorOp::Copy => {
                 let src_ptr = graph.nodes[node.inputs[0]].data_ptr;
-                let size = checked_size(node.shape[0], node.shape[1], 4)?; // f32
                 dispatcher.dispatch_copy(src_ptr, node.data_ptr, size)?;
                 n_launches += 1;
             }
             TensorOp::Mul => {
-                let n_elements = checked_size(node.shape[0], node.shape[2], 1)?;
                 dispatcher.dispatch_mul(
                     graph.nodes[node.inputs[0]].data_ptr,
                     graph.nodes[node.inputs[1]].data_ptr,
                     node.data_ptr,
-                    n_elements,
+                    size,
                 )?;
                 n_launches += 1;
             }
             TensorOp::Silu => {
-                let n_elements = checked_size(node.shape[0], node.shape[2], 1)?;
                 dispatcher.dispatch_silu(
                     graph.nodes[node.inputs[0]].data_ptr,
                     node.data_ptr,
-                    n_elements,
+                    size,
                 )?;
                 n_launches += 1;
             }
