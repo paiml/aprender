@@ -1853,16 +1853,28 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
     assert_eq!(dtype_tag_for(Qwen4WeightDtype::F32), 0);
     assert_eq!(dtype_tag_for(Qwen4WeightDtype::BF16), 0);
 
-    // Pin ud_gu_slot and ud_dn_slot exact indices and refusals.
+    // Pin ud_gu_slot and ud_dn_slot exact indices and exact refusal strings.
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::IQ4XS), Ok(0));
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q4K), Ok(1));
     assert_eq!(ud_gu_slot(Qwen4WeightDtype::Q5K), Ok(2));
-    assert!(ud_gu_slot(Qwen4WeightDtype::Q8_0).is_err());
-    assert!(ud_gu_slot(Qwen4WeightDtype::Q6K).is_err());
+    assert_eq!(
+        ud_gu_slot(Qwen4WeightDtype::Q8_0).unwrap_err(),
+        "UD MoE gate/up requires IQ4XS, Q4K, or Q5K"
+    );
+    assert_eq!(
+        ud_gu_slot(Qwen4WeightDtype::Q6K).unwrap_err(),
+        "UD MoE gate/up requires IQ4XS, Q4K, or Q5K"
+    );
     assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q5K), Ok(0));
     assert_eq!(ud_dn_slot(Qwen4WeightDtype::Q6K), Ok(1));
-    assert!(ud_dn_slot(Qwen4WeightDtype::Q4K).is_err());
-    assert!(ud_dn_slot(Qwen4WeightDtype::Q8_0).is_err());
+    assert_eq!(
+        ud_dn_slot(Qwen4WeightDtype::Q4K).unwrap_err(),
+        "UD MoE down requires Q5K or Q6K"
+    );
+    assert_eq!(
+        ud_dn_slot(Qwen4WeightDtype::Q8_0).unwrap_err(),
+        "UD MoE down requires Q5K or Q6K"
+    );
 
     // Pin all 6 UD-Q4_K_M combinations: {Q4K(12), Q5K(13), IQ4XS(23)} x {Q5K(13), Q6K(14)} + Q8_0(8).
     let gu_specs = [(12u32, 2u8, 144usize), (13, 3, 176), (23, 5, 136)];
@@ -2039,4 +2051,20 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
         ud_dn4_args(1u64, 2, 3, 4, 5, 6, 7, 8, 9),
         [1, 1, 1, 1, 2, 3, 4, 5, 5, 5, 5, 6, 7, 8, 9, 9, 9]
     );
+
+    // Default-CI verbatim pin on cuda/executor/qwen4_gpu_runner.rs UD kernel arms and moe_weight_ptrs.
+    let runner_src = include_str!("cuda/executor/qwen4_gpu_runner.rs");
+    for needle in [
+        "Qwen4WeightDtype::IQ4XS => { let k = Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
+        "Qwen4WeightDtype::Q4K => { let k = Qwen4MoeIndirectGateUpSwigluQ4k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
+        "Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectGateUpSwigluQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
+        "Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectDownSharedQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
+        "Qwen4WeightDtype::Q6K => { let k = Qwen4MoeIndirectDownSharedQ6k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
+        "Ok(([wg.dtype, wd.dtype], tags, [wg.buf.as_ptr(), wu.buf.as_ptr(), wd.buf.as_ptr(), wsd.buf.as_ptr()], [wg.buf.len(), wu.buf.len(), wd.buf.len(), wsd.buf.len()]))",
+    ] {
+        assert!(
+            runner_src.contains(needle),
+            "qwen4_gpu_runner.rs must match pinned UD spec line: {needle}"
+        );
+    }
 }
