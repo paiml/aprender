@@ -499,6 +499,15 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
         .expect_err("directory / non-regular file must fail");
     assert!(err.to_string().contains("not a regular file"));
 
+    #[cfg(unix)]
+    {
+        let sym_file = dir.path().join("sym.rs");
+        std::os::unix::fs::symlink(&ok_file, &sym_file).expect("symlink");
+        let err = run_ratchet_with_writer(&sym_file, &mut Vec::new())
+            .expect_err("symlink to regular file must fail");
+        assert!(err.to_string().contains("not a regular file"));
+    }
+
     assert_eq!(
         crate::run_cli_code(["pv", "ptx-ratchet", unann_file.to_str().expect("utf8")]),
         1
