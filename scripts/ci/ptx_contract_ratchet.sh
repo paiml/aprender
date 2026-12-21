@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 has_contract_attr() {
     LC_ALL=C awk '
-        BEGIN { depth = 0; in_str = 0; raw_h = -1; found = 0; cfg_p = 0; cfg_d = 0 }
+        BEGIN { depth = 0; in_str = 0; raw_h = -1; found = 0; bad = 0; cfg_p = 0; cfg_d = 0 }
         {
             s = $0; sub(/\r$/, "", s); gsub(/\xef\xbb\xbf/, "", s); n = length(s); out = ""; raw_out = ""; i = 1
             while (i <= n) {
@@ -48,9 +48,9 @@ has_contract_attr() {
                 if (c == "\"") { in_str = 1; raw_out = raw_out c; i++; continue }
                 out = out c; raw_out = raw_out c; i++
             }
-            if (out ~ /(^|[^[:alnum:]_])include[[:space:]]*![[:space:]]*\(/) { exit 3 }
-            if (raw_out ~ /#\[[[:space:]]*path[[:space:]]*=/ && raw_out !~ /#\[[[:space:]]*path[[:space:]]*=[[:space:]]*"[A-Za-z0-9_.-]+\.rs"[[:space:]]*\]/) { exit 3 }
-            if (raw_out ~ /#\[[[:space:]]*path[[:space:]]*=[[:space:]]*"[^"]*\.\.[^"]*"/) { exit 3 }
+            if (out ~ /(^|[^[:alnum:]_])include[[:space:]]*![[:space:]]*\(/) { bad = 3; exit 3 }
+            if (raw_out ~ /#\[[[:space:]]*path[[:space:]]*=/ && raw_out !~ /#\[[[:space:]]*path[[:space:]]*=[[:space:]]*"[A-Za-z0-9_.-]+\.rs"[[:space:]]*\]/) { bad = 3; exit 3 }
+            if (raw_out ~ /#\[[[:space:]]*path[[:space:]]*=[[:space:]]*"[^"]*\.\.[^"]*"/) { bad = 3; exit 3 }
             if (out ~ /#\[[[:space:]]*cfg[[:space:]]*\([[:space:]]*test[[:space:]]*\)[[:space:]]*\]/) { cfg_p = 1 }
             if (cfg_p == 0 && cfg_d == 0 && out ~ /(^|[^[:alnum:]_])#\[[[:space:]]*(aprender_contracts_macros::)?contract[[:space:]]*\(/) { found = 1 }
             if (cfg_p || cfg_d > 0) {
@@ -63,7 +63,7 @@ has_contract_attr() {
                 }
             }
         }
-        END { exit(found ? 0 : 1) }
+        END { if (bad) { exit bad }; exit(found ? 0 : 1) }
     ' "$1"
 }
 
