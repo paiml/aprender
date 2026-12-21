@@ -1197,8 +1197,8 @@ fn render_score_cockpit_svg(
         tier: RenderTier::Canvas2d,
         fallback_reason: Some("cli-svg".to_string()),
         compare: Some(CompareSummary {
-            apr_tps: s.performance as f32,
-            llama_tps: 20.0,
+            apr_tps: s.performance as f32, // 0..100 quality sub-score proxy (not live tok/s)
+            llama_tps: 20.0,               // fixed baseline reference constant (not live llama.cpp)
             parity_match: s.overall >= 50.0,
         }),
     };
