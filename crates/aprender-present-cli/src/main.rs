@@ -831,11 +831,23 @@ fn check_manifest(path: &PathBuf) {
                         std::process::exit(1);
                     }
                 };
+            let mut bus = presentar_core::SelectionBus::new();
+            for s in &manifest.layout.sections {
+                let id = s.id.trim();
+                if !id.is_empty() {
+                    bus.select(id);
+                }
+            }
             println!("Manifest valid!");
             println!("  Name: {}", manifest.name);
             println!("  Version: {}", manifest.version);
             println!("  Data sources: {}", manifest.data.len());
             println!("  Sections: {}", manifest.layout.sections.len());
+            println!(
+                "  Unique sections: {} (rev {})",
+                bus.selected().len(),
+                bus.revision()
+            );
             println!("  Refresh ticks/s: {ticks}");
             println!("  Refresh MVU: ticks={mvu_ticks} seq={mvu_seq} hash={mvu_hash}");
         }

@@ -96,6 +96,7 @@ pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
 pub use presentar_scene3d;
+pub mod selection;
 pub mod shortcut;
 pub mod simd;
 pub mod svg;
@@ -173,6 +174,7 @@ pub use runtime::{
     FocusDirection, FocusManager, FocusTrap, FrameTimer, MemoryRouter, MemoryStorage, RefreshTask,
     Router, SpringAnimation, Storage, Timer, TransitionConfig, Tween,
 };
+pub use selection::SelectionBus;
 pub use shortcut::{
     Modifiers, Shortcut, ShortcutBuilder, ShortcutContext, ShortcutId, ShortcutManager,
     ShortcutPriority,

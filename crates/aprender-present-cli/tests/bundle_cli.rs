@@ -365,6 +365,31 @@ fn check_command_runs_subscription_refresh_schedule() {
         mvu_a, mvu_b,
         "distinct MVU schedules must produce distinct digests"
     );
+    assert!(
+        stdout_data.contains("  Unique sections: 0 (rev 0)\n"),
+        "expected 0 unique sections in stdout: {stdout_data}"
+    );
+
+    let with_sections = cwd.join("with_sections.yaml");
+    fs::write(
+        &with_sections,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections:\n    - id: hero\n      widgets: []\n    - id: \"  hero  \"\n      widgets: []\n    - id: \"   \"\n      widgets: []\n    - id: charts\n      widgets: []\n",
+    )
+    .expect("manifest with sections");
+    let out_sec = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args(["check", with_sections.to_str().expect("utf8")])
+        .output()
+        .expect("run check with sections");
+    assert!(out_sec.status.success(), "{out_sec:?}");
+    let stdout_sec = String::from_utf8_lossy(&out_sec.stdout);
+    assert!(
+        stdout_sec.contains("  Sections: 4\n"),
+        "expected 4 sections in stdout: {stdout_sec}"
+    );
+    assert!(
+        stdout_sec.contains("  Unique sections: 2 (rev 2)\n"),
+        "expected 2 unique sections (rev 2) in stdout: {stdout_sec}"
+    );
     let _ = fs::remove_dir_all(&cwd);
 }
 
