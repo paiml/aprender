@@ -854,8 +854,11 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
-        .then(|| println!("Computing quality score for: {}", path.display()));
+    let raw = matches!(
+        format,
+        "svg" | "ppm" | "scene3d-svg" | "trace-json" | "qa-json"
+    );
+    (!raw).then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -919,6 +922,11 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             eprintln!("{meta}");
             println!("{json}");
         }
+        "qa-json" => {
+            let (json, meta) = render_score_qa_json(&manifest, &score);
+            eprintln!("{meta}");
+            println!("{json}");
+        }
         "scene3d-svg" => {
             let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
                 eprintln!("Scene3D SVG error: {e}");
@@ -946,8 +954,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
-                .then(|| println!("Badge written to: {}", p.display()));
+            (!raw).then(|| println!("Badge written to: {}", p.display()));
         }
     }
 }
@@ -1127,10 +1134,10 @@ fn format_fnv1a(digest: u64) -> String {
     format!("fnv1a={digest:016x}")
 }
 
-fn render_score_trace_json(
+fn score_trace_ctrl(
     manifest: &presentar_yaml::Manifest,
     s: &QualityScore,
-) -> (String, String) {
+) -> presentar_core::MvuController<presentar_core::TraceMonitorApp> {
     let mut ctrl = presentar_core::MvuController::new(presentar_core::TraceMonitorApp::new(
         presentar_core::MAX_TRACE_FRAMES,
     ));
@@ -1146,6 +1153,13 @@ fn render_score_trace_json(
         .expect("finite score frame");
     ctrl.dispatch(presentar_core::TraceMsg::SelectBrick(0))
         .expect("valid brick selection");
+    ctrl
+}
+fn render_score_trace_json(
+    manifest: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> (String, String) {
+    let ctrl = score_trace_ctrl(manifest, s);
     let digest = ctrl.digest().expect("finite trace state");
     let app = ctrl.app();
     let json = app.export_json().expect("serialize trace monitor");
@@ -1157,6 +1171,10 @@ fn render_score_trace_json(
         app.selected_brick()
     );
     (json, meta)
+}
+fn render_score_qa_json(m: &presentar_yaml::Manifest, s: &QualityScore) -> (String, String) {
+    let ctrl = score_trace_ctrl(m, s);
+    presentar_core::export_qa_report_json(ctrl.app(), 1, (12.0, 6.0)).expect("valid qa report")
 }
 fn scene3d_node_radius(pagerank: f32) -> f32 {
     4.0 + pagerank * 6.0

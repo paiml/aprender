@@ -95,7 +95,8 @@ pub mod parity_soak;
 pub mod perf_harness;
 pub mod qa_bridge;
 pub use qa_bridge::{
-    detect_same_z_overlaps, hit_test, CssRect, HitNode, HitRole, QaAppHost, StateSnapshot,
+    detect_same_z_overlaps, export_qa_report_json, hit_test, CssRect, HitNode, HitRole, QaAppHost,
+    StateSnapshot,
 };
 mod runtime;
 pub mod scene3d;

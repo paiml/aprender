@@ -3,7 +3,6 @@ use crate::trace_monitor::TraceMonitorApp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Exhaustive interactive/inspectable role for a [`HitNode`] (Tier 1 Poka-Yoke).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HitRole {
@@ -13,7 +12,6 @@ pub enum HitRole {
     Canvas,
     Readout,
 }
-/// CSS-pixel bounding box (`x, y` top-left, positive `w, h`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CssRect {
     pub x: f32,
@@ -28,19 +26,18 @@ impl CssRect {
     }
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let f = [self.x, self.y, self.w, self.h]
-            .iter()
-            .all(|v| v.is_finite());
+        let f =
+            self.x.is_finite() && self.y.is_finite() && self.w.is_finite() && self.h.is_finite();
         f && self.w > 0.0 && self.h > 0.0
     }
-    /// Half-open containment `[x, x + w) x [y, y + h)`.
     #[must_use]
     pub fn contains(&self, px: f32, py: f32) -> bool {
-        let in_x = px >= self.x && px < self.x + self.w;
-        let in_y = py >= self.y && py < self.y + self.h;
-        self.is_valid() && px.is_finite() && py.is_finite() && in_x && in_y
+        self.is_valid()
+            && px >= self.x
+            && px < self.x + self.w
+            && py >= self.y
+            && py < self.y + self.h
     }
-    /// Strict AABB overlap (touching edges do NOT overlap).
     #[must_use]
     pub fn overlaps(&self, o: &Self) -> bool {
         let ox = self.x < o.x + o.w && o.x < self.x + self.w;
@@ -48,7 +45,6 @@ impl CssRect {
         self.is_valid() && o.is_valid() && ox && oy
     }
 }
-/// Hit-testable UI node exported to `window.__QA_BRIDGE__` / Probar CDP gates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HitNode {
     pub id: String,
@@ -57,7 +53,6 @@ pub struct HitNode {
     pub z: i32,
     pub enabled: bool,
 }
-/// Top-most (`max z`, ties broken by last painted) enabled node containing `(x, y)`.
 #[must_use]
 pub fn hit_test(nodes: &[HitNode], x: f32, y: f32) -> Option<&HitNode> {
     let mut best: Option<&HitNode> = None;
@@ -68,9 +63,10 @@ pub fn hit_test(nodes: &[HitNode], x: f32, y: f32) -> Option<&HitNode> {
     }
     best
 }
-/// Pairs `(a.id, b.id)` of enabled nodes sharing the same `z` whose rects strictly overlap.
-#[must_use]
-pub fn detect_same_z_overlaps(nodes: &[HitNode]) -> Vec<(String, String)> {
+pub fn detect_same_z_overlaps(nodes: &[HitNode]) -> Result<Vec<(String, String)>, String> {
+    if let Some(bad) = nodes.iter().find(|n| n.enabled && !n.rect.is_valid()) {
+        return Err(format!("invalid rect on enabled node {}", bad.id));
+    }
     let mut out = Vec::new();
     for (i, a) in nodes.iter().enumerate() {
         for b in nodes[i + 1..].iter().filter(|_| a.enabled) {
@@ -79,9 +75,8 @@ pub fn detect_same_z_overlaps(nodes: &[HitNode]) -> Vec<(String, String)> {
             }
         }
     }
-    out
+    Ok(out)
 }
-/// Deterministic QA state snapshot (`-0.0 -> +0.0`, `non_finite_count`, BLAKE3 `state_hash`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StateSnapshot {
     pub frame: u64,
@@ -96,13 +91,11 @@ impl StateSnapshot {
         let mut h = blake3::Hasher::new();
         h.update(&frame.to_le_bytes());
         for (k, v) in raw_readouts {
-            let clean = if !v.is_finite() {
+            let clean = if v.is_finite() {
+                v + 0.0
+            } else {
                 non_finite_count += 1;
                 0.0
-            } else if v == 0.0 {
-                0.0
-            } else {
-                v
             };
             h.update(&(k.len() as u64).to_le_bytes());
             h.update(k.as_bytes());
@@ -119,47 +112,53 @@ impl StateSnapshot {
         }
     }
 }
-/// Host trait implemented by MVU apps to expose hit-test geometry and deterministic state snapshots.
 pub trait QaAppHost {
     fn qa_hit_nodes(&self) -> Vec<HitNode>;
     fn qa_snapshot(&self, frame: u64) -> StateSnapshot;
 }
-fn mk_node(id: impl Into<String>, role: HitRole, rect: CssRect, z: i32) -> HitNode {
-    HitNode {
-        id: id.into(),
-        role,
-        rect,
-        z,
-        enabled: true,
-    }
+pub fn export_qa_report_json(
+    host: &impl QaAppHost,
+    frame: u64,
+    p: (f32, f32),
+) -> Result<(String, String), String> {
+    let (nodes, snap) = (host.qa_hit_nodes(), host.qa_snapshot(frame));
+    let overlaps = detect_same_z_overlaps(&nodes)?;
+    let first = hit_test(&nodes, p.0, p.1).map(|n| n.id.as_str());
+    let val = serde_json::json!({"snapshot": snap, "hit_nodes": nodes, "same_z_overlaps": overlaps, "first_hit_id": first});
+    let meta = format!(
+        "qa_hash={} nodes={} overlaps={}",
+        snap.state_hash,
+        nodes.len(),
+        overlaps.len()
+    );
+    Ok((val.to_string(), meta))
 }
 impl QaAppHost for TraceMonitorApp {
     fn qa_hit_nodes(&self) -> Vec<HitNode> {
+        let mk = |id: String, role, rect, z| HitNode {
+            id,
+            role,
+            rect,
+            z,
+            enabled: true,
+        };
+        let (b, r) = (HitRole::Button, CssRect::new);
         let mut nodes = vec![
-            mk_node(
-                "qa-pause",
-                HitRole::Button,
-                CssRect::new(12.0, 6.0, 80.0, 24.0),
-                10,
-            ),
-            mk_node(
-                "qa-reset",
-                HitRole::Button,
-                CssRect::new(100.0, 6.0, 80.0, 24.0),
-                10,
-            ),
+            mk("qa-pause".into(), b, r(12.0, 6.0, 80.0, 24.0), 10),
+            mk("qa-reset".into(), b, r(100.0, 6.0, 80.0, 24.0), 10),
         ];
         for (i, f) in self.frames().iter().enumerate() {
-            let r = CssRect::new(12.0, 48.0 + (i as f32) * 16.0, 200.0, 14.0);
             let id = format!("qa-brick-{i}-{}", f.brick_name);
-            nodes.push(mk_node(id, HitRole::Readout, r, 0));
+            let rect = r(12.0, 48.0 + (i as f32) * 16.0, 200.0, 14.0);
+            nodes.push(mk(id, HitRole::Readout, rect, 0));
         }
         nodes
     }
     fn qa_snapshot(&self, frame: u64) -> StateSnapshot {
-        let mut r = BTreeMap::new();
-        r.insert("frame_count".into(), self.frames().len() as f64);
-        r.insert("paused".into(), f64::from(u8::from(self.paused())));
+        let mut r = BTreeMap::from([
+            ("frame_count".into(), self.frames().len() as f64),
+            ("paused".into(), f64::from(u8::from(self.paused()))),
+        ]);
         if let Some(last) = self.frames().back() {
             r.insert("latest_ms".into(), f64::from(last.brick_ms));
             r.insert("latest_tok_s".into(), f64::from(last.tok_s));
