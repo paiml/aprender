@@ -362,24 +362,22 @@ pub(crate) fn gather_ple_row_with(
     let off = (row as u64)
         .checked_mul(lay.row_bytes as u64)
         .ok_or("PLE offset overflow")?;
-    let vals = if let Some(buf) = resident {
-        let start = usize::try_from(off).map_err(|_| "PLE offset overflows usize".to_string())?;
-        let end = start
-            .checked_add(lay.row_bytes)
-            .ok_or("PLE end offset overflow")?;
-        if end > buf.len() {
+    let raw_slice: std::borrow::Cow<'_, [u8]> = if let Some(buf) = resident {
+        let end = off.saturating_add(lay.row_bytes as u64);
+        if end > buf.len() as u64 {
             return Err(format!(
                 "{t}: resident buffer too short ({} < {end})",
                 buf.len()
             ));
         }
-        dequantize_ple_row(loc.qtype, width, &buf[start..end]).map_err(|e| e.to_string())?
+        std::borrow::Cow::Borrowed(&buf[off as usize..end as usize])
     } else {
-        let raw = r
-            .read_tensor_range(t, off, lay.row_bytes)
-            .map_err(|e| e.to_string())?;
-        dequantize_ple_row(loc.qtype, width, &raw).map_err(|e| e.to_string())?
+        std::borrow::Cow::Owned(
+            r.read_tensor_range(t, off, lay.row_bytes)
+                .map_err(|e| e.to_string())?,
+        )
     };
+    let vals = dequantize_ple_row(loc.qtype, width, &raw_slice).map_err(|e| e.to_string())?;
     ensure_finite(t, &vals)?;
     Ok(vals)
 }

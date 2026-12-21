@@ -2603,10 +2603,14 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         format!("{}: {expected_io}", missing_path.display())
     );
 
-    // 3. should_preload_ple_table exact boundaries (0, None, need - 1, need, overflow).
+    // 3. should_preload_ple_table exact boundaries (0, 1, None, need - 1, need, overflow).
     let tbl = 1024u64;
     let need_tbl = tbl + 8 * 1024 * 1024 * 1024;
     assert!(!should_preload_ple_table(0, Some(need_tbl)));
+    assert!(should_preload_ple_table(
+        1,
+        Some(1 + PLE_RESIDENT_HEADROOM_BYTES)
+    ));
     assert!(!should_preload_ple_table(tbl, None));
     assert!(!should_preload_ple_table(tbl, Some(need_tbl - 1)));
     assert!(should_preload_ple_table(tbl, Some(need_tbl)));
@@ -2635,13 +2639,20 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
     }
     assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, rows as i64, Some(&raw)).is_err());
     assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, -1, Some(&raw)).is_err());
-    assert!(gather_ple_row_with(
-        &r_rows,
-        ENGRAM_TENSOR,
-        (rows - 1) as i64,
-        Some(&raw[..raw.len() - 1])
-    )
-    .is_err());
+    assert_eq!(
+        gather_ple_row_with(
+            &r_rows,
+            ENGRAM_TENSOR,
+            (rows - 1) as i64,
+            Some(&raw[..raw.len() - 1])
+        )
+        .unwrap_err(),
+        format!(
+            "{ENGRAM_TENSOR}: resident buffer too short ({} < {})",
+            raw.len() - 1,
+            raw.len()
+        )
+    );
 
     // 5. init_ple_with_avail_ram + init_ple_from_meminfo_path + missing-ENGRAM preload_resident_if_fits.
     let path = dir.join("tiny_ple.gguf");
@@ -2745,15 +2756,21 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
     let (_, mut st_trunc) = init_ple_with_avail_ram(&r_trunc, &cfg, hc, None)
         .expect("init trunc")
         .expect("ple present");
-    assert!(
+    let expected_trunc_err = r_trunc
+        .read_tensor_bytes(ENGRAM_TENSOR)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
         st_trunc
             .preload_resident_if_fits(&r_trunc, Some(need))
-            .is_err(),
-        "truncated PLE tensor file must fail closed on preload"
+            .unwrap_err(),
+        expected_trunc_err,
+        "truncated PLE tensor file must propagate exact read_tensor_bytes error"
     );
     assert!(!st_trunc.has_resident_table());
-    assert!(
-        init_ple_with_avail_ram(&r_trunc, &cfg, hc, Some(need)).is_err(),
+    assert_eq!(
+        init_ple_with_avail_ram(&r_trunc, &cfg, hc, Some(need)).unwrap_err(),
+        expected_trunc_err,
         "init_ple_with_avail_ram must propagate preload_resident_if_fits Err on truncated file"
     );
 
