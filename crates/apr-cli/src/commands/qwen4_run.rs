@@ -235,11 +235,6 @@ impl Qwen4CpuSession {
     pub(crate) fn generate_timed(&mut self, prompt: &str, max_tokens: usize) -> Result<(Vec<u32>, crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics)> {
         self.generate_timed_streaming(prompt, max_tokens, |_, _| {})
     }
-
-    /// Returns `true` iff GPU is attached, >=1 GPU-capable op ran on GPU, and zero fell back to CPU.
-    pub(crate) fn used_gpu(&self) -> bool {
-        self.runner.gpu_fully_engaged()
-    }
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
@@ -254,7 +249,7 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok((toks, text, prompt_n, ms, sess.used_gpu()))
+    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]

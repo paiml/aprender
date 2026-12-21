@@ -176,22 +176,22 @@ fn glob_first(pattern: &Path) -> Option<PathBuf> {
 /// BUG-RUN-001 FIX: Return actual token count from inference engine
 /// GH-250: Enhanced with tok_per_sec and used_gpu for JSON output
 pub(crate) struct InferenceOutput {
-    text: String,
-    tokens_generated: Option<usize>,
-    inference_ms: Option<f64>,
-    tok_per_sec: Option<f64>,
+    pub(crate) text: String,
+    pub(crate) tokens_generated: Option<usize>,
+    pub(crate) inference_ms: Option<f64>,
+    pub(crate) tok_per_sec: Option<f64>,
     pub(crate) used_gpu: Option<bool>,
     /// #3826: whether a GPU backend was ATTEMPTED, whatever the outcome.
     pub(crate) gpu_attempted: Option<bool>,
     /// GH-250: Generated token IDs for parity checking
-    generated_tokens: Option<Vec<u32>>,
+    pub(crate) generated_tokens: Option<Vec<u32>>,
     /// Decoded text for each entry of `generated_tokens`, in the same order.
     ///
     /// Populated only when `--stream` asked for it (see
     /// [`decode_token_pieces`]) — every other mode renders the whole `text`.
     token_texts: Option<Vec<String>>,
     /// Prompt and completion counts plus the finish reason (#3718).
-    usage: RunUsage,
+    pub(crate) usage: RunUsage,
     /// #4026: see `RunResult::logprobs`.
     logprobs: Option<serde_json::Value>,
     /// #3793: the refusal a constrained output earned after it was produced.
@@ -427,6 +427,29 @@ pub(crate) fn build_qwen4_inference_output(
 }
 
 #[cfg(feature = "inference")]
+pub(crate) fn execute_qwen4_with_runner(
+    model_path: &Path,
+    options: &RunOptions,
+    run_fn: impl FnOnce(&Path, &str, usize, bool, bool) -> Result<(Vec<u32>, String, usize, f64, bool)>,
+) -> Result<InferenceOutput> {
+    let (tokens, text, prompt_n, ms, used_gpu) = run_fn(
+        model_path,
+        options.prompt.as_deref().unwrap_or(""),
+        options.max_tokens,
+        options.stream,
+        options.accel_forced,
+    )?;
+    Ok(build_qwen4_inference_output(
+        tokens,
+        text,
+        prompt_n,
+        ms,
+        used_gpu,
+        options.accel_forced,
+    ))
+}
+
+#[cfg(feature = "inference")]
 fn execute_with_realizar(
     model_path: &Path,
     input_path: Option<&PathBuf>,
@@ -436,21 +459,11 @@ fn execute_with_realizar(
     use realizar::infer::run_inference_report;
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
-        let (tokens, text, prompt_n, ms, used_gpu) = super::qwen4_run::run_qwen4_gguf_streaming(
+        return execute_qwen4_with_runner(
             model_path,
-            options.prompt.as_deref().unwrap_or(""),
-            options.max_tokens,
-            options.stream,
-            options.accel_forced,
-        )?;
-        return Ok(build_qwen4_inference_output(
-            tokens,
-            text,
-            prompt_n,
-            ms,
-            used_gpu,
-            options.accel_forced,
-        ));
+            options,
+            super::qwen4_run::run_qwen4_gguf_streaming,
+        );
     }
 
     let config = realizar_config(model_path, input_path, options)?;

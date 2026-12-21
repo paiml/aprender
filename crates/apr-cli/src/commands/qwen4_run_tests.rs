@@ -841,21 +841,45 @@ fn run_stream_evts(
         .generate_streaming(prompt, budget, Some(&mut buf))
         .expect("stream test generate");
     assert!(
-        !sess.used_gpu(),
-        "CPU session must report used_gpu == false"
+        !sess.runner.gpu_fully_engaged(),
+        "CPU session must report gpu_fully_engaged == false"
     );
     for (used, forced) in [(false, true), (true, true), (false, false), (true, false)] {
-        let out = crate::commands::run::build_qwen4_inference_output(
-            vec![1, 2],
-            "ok".to_string(),
-            3,
-            100.0,
-            used,
-            forced,
-        );
+        let mut opts = crate::commands::run::RunOptions::default();
+        opts.prompt = Some("hi".to_string());
+        opts.max_tokens = 4;
+        opts.accel_forced = forced;
+        let out =
+            crate::commands::run::execute_qwen4_with_runner(path, &opts, |_, p, max_t, st, af| {
+                assert_eq!(p, "hi");
+                assert_eq!(max_t, 4);
+                assert!(!st);
+                assert_eq!(af, forced);
+                Ok((vec![1, 2], "ok".to_string(), 3, 100.0, used))
+            })
+            .expect("execute_qwen4_with_runner");
+        assert_eq!(out.text, "ok");
+        assert_eq!(out.tokens_generated, Some(2));
+        assert_eq!(out.inference_ms, Some(100.0));
+        assert_eq!(out.tok_per_sec, Some(20.0));
+        assert_eq!(out.generated_tokens, Some(vec![1, 2]));
+        assert_eq!(out.usage.prompt_tokens, Some(3));
+        assert_eq!(out.usage.completion_tokens, Some(2));
         assert_eq!(out.used_gpu, Some(used));
         assert_eq!(out.gpu_attempted, Some(forced));
     }
+    let zero_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "z".to_string(),
+        1,
+        0.0,
+        false,
+        true,
+    );
+    assert_eq!(zero_ms.tok_per_sec, Some(0.0));
+    assert_eq!(zero_ms.tokens_generated, Some(1));
+    assert_eq!(zero_ms.used_gpu, Some(false));
+    assert_eq!(zero_ms.gpu_attempted, Some(true));
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()
