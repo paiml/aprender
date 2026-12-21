@@ -294,6 +294,12 @@ pub enum KernelType {
         k: u32,
         n: u32,
     },
+    /// Multi-warp Q5_K GEMV with hoisted scale/qh/qs loads (Stage 2a)
+    MwvQ5KGemv {
+        k: u32,
+        n: u32,
+        num_warps: u32,
+    },
     /// #5279: Q5_K GEMV over `m` activation rows, each row bitwise equal to
     /// [`KernelType::Q5KGemv`] on that row alone
     BatchedQ5KGemv {
