@@ -125,23 +125,29 @@ pub(crate) async fn serve_with_shutdown(
     snap: ProfileWebSnapshot,
     port: u16,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<u16, CliError> {
+) -> Result<(std::net::SocketAddr, String), CliError> {
     let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+    let (t, c) = (&snap.backend, snap.compare_llamacpp);
+    let ctx = format!("bind {addr} (tier={t} compare={c})");
     let l = tokio::net::TcpListener::bind(addr)
         .await
-        .map_err(|e| web_err("bind", e))?;
-    let bound = l.local_addr().map_err(|e| web_err("addr", e))?.port();
-    eprintln!(
-        "apr profile --web listening on http://127.0.0.1:{bound} (tier={} compare={})",
-        snap.backend, snap.compare_llamacpp
-    );
+        .map_err(|e| web_err(&ctx, e))?;
+    let bound = l.local_addr().map_err(|e| web_err("addr", e))?;
+    let banner = format!("apr profile --web listening on http://{bound} (tier={t} compare={c})");
+    eprintln!("{banner}");
     axum::serve(l, build_router(snap))
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| web_err("serve", e))?;
-    Ok(bound)
+    Ok((bound, banner))
 }
-
+#[cfg(feature = "inference")]
+async fn wait_ctrl_c() {
+    if let Err(e) = tokio::signal::ctrl_c().await {
+        eprintln!("apr profile --web ctrl_c error: {e}; keeping server alive");
+        std::future::pending::<()>().await;
+    }
+}
 #[cfg(feature = "inference")]
 pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), CliError> {
     let snap = ProfileWebSnapshot::from_model_path(f, ng, cmp, Vec::new())?;
@@ -149,10 +155,8 @@ pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> Result<(), Cl
         .enable_all()
         .build()
         .map_err(|e| web_err("runtime", e))?;
-    rt.block_on(serve_with_shutdown(snap, port, async {
-        let _ = tokio::signal::ctrl_c().await;
-    }))
-    .map(|_| ())
+    rt.block_on(serve_with_shutdown(snap, port, wait_ctrl_c()))
+        .map(|_| ())
 }
 
 #[cfg(not(feature = "inference"))]

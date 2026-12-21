@@ -263,36 +263,62 @@ async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
 #[cfg(feature = "inference")]
 #[tokio::test]
 async fn serve_with_shutdown_binds_loopback_and_exits_cleanly() {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
     let tmp = tempfile::NamedTempFile::new().expect("temp file");
     let snap = sample_snapshot(tmp.path(), false, true);
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tx.send(()).expect("send immediate shutdown");
-    let bound = serve_with_shutdown(snap.clone(), 0, async {
-        let _ = rx.await;
-    })
+    let (bound, banner) = tokio::time::timeout(
+        Duration::from_secs(2),
+        serve_with_shutdown(snap.clone(), 0, async {
+            let _ = rx.await;
+        }),
+    )
     .await
+    .expect("serve_with_shutdown must not hang")
     .expect("serve_with_shutdown ok");
-    assert_ne!(bound, 0);
+    assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_ne!(bound.port(), 0);
+    assert_eq!(
+        banner,
+        format!(
+            "apr profile --web listening on http://127.0.0.1:{} (tier=webgpu compare=true)",
+            bound.port()
+        )
+    );
 
-    // Occupied loopback port must fail with bind error.
+    // Occupied loopback port must fail with bind error within 2s (kills port -> 0 hang).
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
     let occupied_port = occupied.local_addr().expect("addr").port();
-    let err = serve_with_shutdown(snap, occupied_port, std::future::pending())
-        .await
-        .expect_err("occupied port must fail");
-    assert!(matches!(err, CliError::ValidationFailed(m) if m.starts_with("bind:")));
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        serve_with_shutdown(snap, occupied_port, std::future::pending()),
+    )
+    .await
+    .expect("occupied port bind must fail within 2s")
+    .expect_err("occupied port must fail");
+    let expected_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true):");
+    assert!(
+        matches!(&err, CliError::ValidationFailed(m) if m.starts_with(&expected_prefix)),
+        "expected prefix '{expected_prefix}', got {err:?}"
+    );
     drop(occupied);
 }
 
 #[test]
 fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
     use clap::Parser;
+    use std::time::Duration;
+
     let tmp = tempfile::NamedTempFile::new().expect("existing file");
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("hold occupied port");
     let occupied_port = occupied.local_addr().expect("addr").port();
     let path_str = tmp.path().display().to_string();
 
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
@@ -315,44 +341,49 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 other => panic!("expected Extended::Profile, got {other:?}"),
             }
 
-            let cmp_cli = crate::Cli::try_parse_from([
+            // Asymmetric case 1: --no-gpu WITHOUT --compare-llamacpp -> tier=cpu compare=false
+            // Kills S1 (run_web ng/cmp swap), S2 (validate.rs swap), S3 (LOCALHOST->UNSPECIFIED).
+            let cpu_cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
                 &path_str,
                 "--web",
                 "--no-gpu",
+                "--port",
+                &occupied_port.to_string(),
+            ])
+            .expect("parse --web --no-gpu");
+            let err_cpu = crate::execute_command(&cpu_cli).expect_err("occupied port must fail");
+            let cpu_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false):");
+            assert!(
+                matches!(&err_cpu, CliError::ValidationFailed(m) if m.starts_with(&cpu_prefix)),
+                "expected '{cpu_prefix}', got {err_cpu:?}"
+            );
+
+            // Asymmetric case 2: --compare-llamacpp WITHOUT --no-gpu -> tier=webgpu compare=true
+            // Kills dispatch_analysis.rs *compare_llamacpp -> false and validate.rs swap.
+            let cmp_cli = crate::Cli::try_parse_from([
+                "apr",
+                "profile",
+                &path_str,
+                "--web",
                 "--compare-llamacpp",
                 "--port",
                 &occupied_port.to_string(),
             ])
-            .expect("parse --web --no-gpu --compare-llamacpp");
-            match *cmp_cli.command {
-                crate::Commands::Extended(crate::ExtendedCommands::Profile {
-                    web,
-                    port,
-                    compare_llamacpp,
-                    no_gpu,
-                    ..
-                }) => {
-                    assert!(web);
-                    assert_eq!(port, occupied_port);
-                    assert!(compare_llamacpp);
-                    assert!(no_gpu);
-                }
-                other => panic!("expected Extended::Profile, got {other:?}"),
-            }
+            .expect("parse --web --compare-llamacpp");
+            let err_cmp = crate::execute_command(&cmp_cli).expect_err("occupied port must fail");
+            let cmp_prefix = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true):");
+            assert!(
+                matches!(&err_cmp, CliError::ValidationFailed(m) if m.starts_with(&cmp_prefix)),
+                "expected '{cmp_prefix}', got {err_cmp:?}"
+            );
 
-            // execute_command enters dispatch_profile -> if web -> run_web -> bind_loopback error.
-            let err = crate::execute_command(&cmp_cli).expect_err("occupied port must fail bind");
-            match err {
-                CliError::ValidationFailed(msg) => {
-                    assert!(msg.starts_with("bind:"), "expected bind error, got: {msg}");
-                }
-                other => panic!("expected bind ValidationFailed from run_web, got: {other:?}"),
-            }
+            let _ = done_tx.send(());
         })
-        .expect("spawn")
-        .join()
-        .expect("join");
+        .expect("spawn");
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("dispatch test must finish within 5s (kills port->0 hang)");
     drop(occupied);
 }
