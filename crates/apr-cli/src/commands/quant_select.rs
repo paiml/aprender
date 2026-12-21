@@ -70,8 +70,10 @@ pub(crate) fn exact_quant_match_rank(name: &str, quant: &str) -> Option<u8> {
     if b == q {
         return Some(0);
     }
-    let ud_mismatch =
-        !q.starts_with("ud-") && (b.ends_with(&format!("-ud-{q}")) || b == format!("ud-{q}"));
+    let ud_mismatch = !q.starts_with("ud-")
+        && (b == format!("ud-{q}")
+            || b.strip_suffix(&format!("ud-{q}"))
+                .is_some_and(|p| p.ends_with(|c: char| !c.is_ascii_alphanumeric())));
     if !ud_mismatch && (b.ends_with(&format!("-{q}")) || b.ends_with(&format!(".{q}"))) {
         return Some(1);
     }

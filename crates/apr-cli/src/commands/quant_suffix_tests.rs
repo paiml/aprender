@@ -73,8 +73,13 @@ fn exact_quant_match_rank_is_strict_on_delimiters_and_ud_prefix() {
         exact_quant_match_rank("model-Q4_K_M.gguf", "Q4_K_M"),
         Some(1)
     );
+    // Word ending in "ud" before "-Q4_K_M" is NOT a UD- quant prefix (pins non-alphanumeric boundary).
+    assert_eq!(
+        exact_quant_match_rank("cloud-Q4_K_M.gguf", "Q4_K_M"),
+        Some(1)
+    );
 
-    // Strict suffix: underscore sub-tokens (:K_M, :0) and UD-mismatch must NEVER match.
+    // Strict suffix: underscore sub-tokens (:K_M, :0) and UD-mismatch after any delimiter must NEVER match.
     for (name, quant) in [
         ("model-Q4_K_M.gguf", "K_M"),
         ("model-Q5_K_M.gguf", "K_M"),
@@ -82,6 +87,8 @@ fn exact_quant_match_rank_is_strict_on_delimiters_and_ud_prefix() {
         ("model-Q4_0.gguf", "0"),
         ("model-Q8_0.gguf", "0"),
         ("model-UD-Q4_K_M.gguf", "Q4_K_M"),
+        ("Qwen4_UD-Q4_K_M.gguf", "Q4_K_M"),
+        ("Qwen4.UD-Q4_K_M.gguf", "Q4_K_M"),
         ("UD-Q4_K_M.gguf", "Q4_K_M"),
         ("Qwen4_UD-Q4_K_M.gguf", "UD-Q4_K_M"),
         ("Qwen4-35B-A3B-UD-Q4_K_M_XL.gguf", "UD-Q4_K_M"),
@@ -121,6 +128,14 @@ fn pick_and_select_for_quant_rank_and_fail_closed_on_ambiguity() {
     );
     assert_eq!(
         pick_gguf_shard_group_for_quant(&groups, Some("Q5_K_M")).expect("missing"),
+        None
+    );
+    let ud_delim_groups = vec![
+        ("qwen4_ud-q4_k_m".to_string(), vec!["u1.gguf".to_string()]),
+        ("qwen4.ud-q4_k_m".to_string(), vec!["u2.gguf".to_string()]),
+    ];
+    assert_eq!(
+        pick_gguf_shard_group_for_quant(&ud_delim_groups, Some("Q4_K_M")).expect("ud delim"),
         None
     );
     assert_eq!(
