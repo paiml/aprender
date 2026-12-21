@@ -217,6 +217,14 @@ pub(crate) fn stream_download_with_progress(
 /// Returns a `FileChecksum` with the downloaded size and BLAKE3 hash.
 /// Verifies that downloaded bytes match Content-Length when available.
 fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
+    download_file_to_progress(url, path, &mut io::stdout())
+}
+
+pub(crate) fn download_file_to_progress(
+    url: &str,
+    path: &Path,
+    progress: &mut dyn io::Write,
+) -> Result<FileChecksum> {
     let response = hf_get(url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
         _ => CliError::NetworkError(format!("Download failed: {e}")),
@@ -232,13 +240,10 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
     let mut file = std::fs::File::create(path)?;
     let mut reader = response.into_body().into_reader();
     let started = std::time::Instant::now();
-    let (downloaded, hash) = stream_download_with_progress(
-        &mut reader,
-        &mut file,
-        &mut io::stdout(),
-        total,
-        &mut || started.elapsed().as_secs_f64(),
-    )?;
+    let (downloaded, hash) =
+        stream_download_with_progress(&mut reader, &mut file, progress, total, &mut || {
+            started.elapsed().as_secs_f64()
+        })?;
 
     // GH-213: Verify Content-Length match (catches incomplete transfers)
     if total > 0 && downloaded != total {
