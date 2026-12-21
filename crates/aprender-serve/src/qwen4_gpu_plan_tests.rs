@@ -1740,6 +1740,9 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
         super::plan_q8_matvec_multi(&[(&row_ovf, true, 0)], 4_042_322_176).unwrap_err(),
         "Q8_0 row_bytes overflow"
     );
+    assert!(!super::supports_q8_matvec_spec(8, &d3d, 64));
+    assert!(!super::supports_q8_matvec_spec(8, &big_k, 1usize << 32));
+    assert!(!super::supports_q8_matvec_spec(8, &row_ovf, 4_042_322_176));
 
     let runner_code: String = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
