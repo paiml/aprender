@@ -189,13 +189,13 @@ pub(crate) struct InferenceOutput {
     ///
     /// Populated only when `--stream` asked for it (see
     /// [`decode_token_pieces`]) — every other mode renders the whole `text`.
-    token_texts: Option<Vec<String>>,
+    pub(crate) token_texts: Option<Vec<String>>,
     /// Prompt and completion counts plus the finish reason (#3718).
     pub(crate) usage: RunUsage,
     /// #4026: see `RunResult::logprobs`.
-    logprobs: Option<serde_json::Value>,
+    pub(crate) logprobs: Option<serde_json::Value>,
     /// #3793: the refusal a constrained output earned after it was produced.
-    constraint_refusal: Option<crate::error::ConstraintRefusal>,
+    pub(crate) constraint_refusal: Option<crate::error::ConstraintRefusal>,
 }
 
 /// Execute inference on model

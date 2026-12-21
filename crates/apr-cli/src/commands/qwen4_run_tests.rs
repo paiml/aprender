@@ -863,11 +863,23 @@ fn run_stream_evts(
         assert_eq!(out.inference_ms, Some(100.0));
         assert_eq!(out.tok_per_sec, Some(20.0));
         assert_eq!(out.generated_tokens, Some(vec![1, 2]));
+        assert!(out.token_texts.is_none());
+        assert!(out.logprobs.is_none());
+        assert!(out.constraint_refusal.is_none());
         assert_eq!(out.usage.prompt_tokens, Some(3));
         assert_eq!(out.usage.completion_tokens, Some(2));
         assert_eq!(out.used_gpu, Some(used));
         assert_eq!(out.gpu_attempted, Some(forced));
     }
+    let small_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "s".to_string(),
+        1,
+        0.001,
+        false,
+        true,
+    );
+    assert!((small_ms.tok_per_sec.expect("tok_s") - 1_000_000.0).abs() < 1e-3);
     let zero_ms = crate::commands::run::build_qwen4_inference_output(
         vec![7],
         "z".to_string(),
@@ -880,6 +892,12 @@ fn run_stream_evts(
     assert_eq!(zero_ms.tokens_generated, Some(1));
     assert_eq!(zero_ms.used_gpu, Some(false));
     assert_eq!(zero_ms.gpu_attempted, Some(true));
+    #[cfg(not(feature = "cuda"))]
+    {
+        let err = run_qwen4_gguf_streaming(path, "hi", 1, false, true)
+            .expect_err("use_gpu=true without cuda feature must fail closed");
+        assert!(err.to_string().contains("No CUDA forward"));
+    }
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()

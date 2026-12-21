@@ -1345,6 +1345,11 @@ fn bf16_lm_head_dispatches_to_accel_and_fails_closed_on_error_or_nan() {
     a_err.fail_lm_head = true;
     r_err.gpu = Some(a_err);
     assert_eq!(r_err.forward_token(1).unwrap_err(), "lm_head boom");
+    assert_eq!(
+        r_err.gpu_op_counts(),
+        (2, 21),
+        "failed lm_head_gpu must not increment gpu_ops beyond the 2 MoE ops"
+    );
     assert_eq!(r_err.position(), 0);
     assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
     r_err.reset();
@@ -2664,13 +2669,18 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         );
         assert!(r_err.ple.is_some(), "{fail_key}: self.ple must be restored");
         assert!(r_err.gpu.is_some(), "{fail_key}: self.gpu must be restored");
-        if fail_key == "ple_key.weight" {
-            assert_eq!(
-                r_err.gpu_op_counts(),
-                (0, 0),
-                "failed run_ple must not increment op counters"
-            );
-        }
+        let want_err_counts = match fail_key {
+            "ple_key.weight" => (0, 0),
+            "hc_attn_down_inject.weight" => (2, 0),
+            "ffn_gate_shexp.weight" => (6, 3),
+            "output_hc_down.weight" => (16, 7),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            r_err.gpu_op_counts(),
+            want_err_counts,
+            "{fail_key}: failed op must not increment op counters"
+        );
         assert_eq!(format!("{:?}", r_err.snapshot_state()), snap_init);
         assert!(r_err
             .forward_token(1)
