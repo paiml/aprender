@@ -227,6 +227,7 @@ fn a_full_run_computes_the_gate() {
         "--format",
         "json",
     ]);
+    assert_eq!(r.code, 0, "{}", show(&r));
     let v = json_of(&r);
     let g = v["gates"]
         .as_array()
@@ -236,4 +237,6 @@ fn a_full_run_computes_the_gate() {
         .unwrap_or_else(|| panic!("no evidence gate in a full run\n{}", show(&r)));
     assert_eq!(g["passed"], true, "{}", show(&r));
     assert_eq!(g["verdict"], "Pass", "{}", show(&r));
+    assert_eq!(g["extra"]["entity_types_checked"], 3, "{}", show(&r));
+    assert_eq!(g["extra"]["contracts_with_evidence"], 3, "{}", show(&r));
 }
