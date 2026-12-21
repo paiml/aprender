@@ -270,6 +270,26 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
         &mut FailWriter
     )
     .is_err());
+
+    // Write-failure surfacing: writing checkpoint to an uncreatable directory path fails closed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_path = dir.path().join("no_such_dir").join("policy.apr");
+    assert!(run_to(
+        &make_args(
+            Some(&bad_path),
+            None,
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            Some(1.0)
+        ),
+        false,
+        &mut Vec::new()
+    )
+    .is_err());
 }
 
 #[test]

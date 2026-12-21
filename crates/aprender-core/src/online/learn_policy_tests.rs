@@ -288,9 +288,22 @@ fn load_apr_bytes_fails_closed_on_malformed_checkpoints() {
         .to_string()
         .contains("apr read"));
 
-    let mut w = AprV2Writer::new(AprV2Metadata::new("wrong-type"));
+    // Wrong model_type WITH a valid 192-f32 bandit.state tensor + valid updates (kills model_type guard bypass).
+    let valid_pol = MacroKernelPolicy::new(1.0).expect("new");
+    let mut valid_flat = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        valid_flat.extend_from_slice(&valid_pol.a_mat[i]);
+        valid_flat.extend_from_slice(&valid_pol.b_vec[i]);
+        valid_flat.extend_from_slice(&valid_pol.theta[i]);
+    }
+    let mut bad_meta = AprV2Metadata::new("wrong-type");
+    bad_meta
+        .custom
+        .insert("updates".into(), serde_json::json!([0, 0, 0, 0]));
+    let mut w = AprV2Writer::new(bad_meta);
+    w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &valid_flat);
     assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w"))
-        .expect_err("wrong type")
+        .expect_err("wrong type with valid tensor")
         .to_string()
         .contains("invalid policy checkpoint"));
 
