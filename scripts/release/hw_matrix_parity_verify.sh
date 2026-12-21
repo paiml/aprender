@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# hw_matrix_parity_verify.sh — Instant (<5s) SHA-256-sealed hardware matrix parity receipt gate.
+# hw_matrix_parity_verify.sh — Bash + jq SHA-256-sealed hardware matrix parity receipt gate.
 # Verifies hw-matrix-parity-v1 schema, throughput bounds, and brick_profile fields (HW-MATRIX-PARITY-001).
 # Scope: verifies receipt SHA-256 seal (integrity-only; commit review is trust anchor), schema,
 # non-empty unique cells, correctness=="ok", fell_back==false, apr_tps_100>=llama_tps_100, stretch
@@ -122,7 +122,6 @@ self_test() {
     local want_rows=82; [ "$n" -eq "$want_rows" ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
-
 case "${1:-}" in
     --self-test) [ "$#" -eq 1 ] || { printf 'usage: %s --self-test\n' "$0" >&2; exit 2; }; self_test ;;
     --expected-sha) [ "$#" -eq 3 ] || { printf 'usage: %s --expected-sha <40-hex> <receipt.json>\n' "$0" >&2; exit 2; }; verify_receipt 1 "$2" "$3" ;;

@@ -93,7 +93,7 @@ run_all_checks() {
     check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha" && check_hw_matrix_receipt "$ver" "$sha" "$hw_root"
 }
 self_test() {
-    local td sha short_sha nodiff_sha fails=0 n=0
+    local td sha short_sha nodiff_sha fails=0 n=0; unset RELEASE_TRAIN_ROOT RELEASE_TRAIN_REPO RELEASE_TRAIN_DEMOS_REPO GIT_DIR GIT_WORK_TREE; GH_REPO=paiml/aprender; DEMOS_REPO=paiml/apr-present-demos
     bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --self-test >/dev/null
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
