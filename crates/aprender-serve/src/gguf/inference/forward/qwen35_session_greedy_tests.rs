@@ -1,6 +1,24 @@
-//! Default-CI unit tests for P2 (`qwen35_decode_graph_enabled` and `qwen35_use_device_greedy`).
+//! Default-CI unit tests for P2 (`qwen35_decode_graph_enabled`, `qwen35_decode_graph_from_env`,
+//! and `qwen35_use_device_greedy`).
 
-use super::{qwen35_decode_graph_enabled, qwen35_use_device_greedy};
+use super::{qwen35_decode_graph_enabled, qwen35_decode_graph_from_env, qwen35_use_device_greedy};
+
+#[test]
+fn qwen35_decode_graph_from_env_pins_all_env_names_and_values() {
+    let lookup = |pairs: &[(&str, &str)]| {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        qwen35_decode_graph_from_env(move |k| map.get(k).cloned())
+    };
+    assert!(lookup(&[]));
+    assert!(lookup(&[("QWEN35_CUDA_GRAPH", "1")]));
+    assert!(!lookup(&[("QWEN35_CUDA_GRAPH", "off")]));
+    assert!(!lookup(&[("CPU_RMSNORM", "1")]));
+    assert!(!lookup(&[("CORRECTNESS_MODE", "1")]));
+    assert!(lookup(&[("CPU_RMSNORM", "0"), ("CORRECTNESS_MODE", "2")]));
+}
 
 #[test]
 fn qwen35_decode_graph_defaults_on_unless_disabled_or_cpu_diagnostic() {

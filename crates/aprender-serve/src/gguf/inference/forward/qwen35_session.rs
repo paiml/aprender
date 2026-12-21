@@ -1226,6 +1226,16 @@ pub(crate) fn qwen35_decode_graph_enabled(
         })
 }
 
+/// Pure env-lookup wrapper for [`qwen35_decode_graph_enabled`] so default CI
+/// pins the exact env var names (`QWEN35_CUDA_GRAPH`, `CPU_RMSNORM`, `CORRECTNESS_MODE`).
+#[must_use]
+pub(crate) fn qwen35_decode_graph_from_env<F: Fn(&str) -> Option<String>>(env: F) -> bool {
+    let cpu_diagnostic = ["CPU_RMSNORM", "CORRECTNESS_MODE"]
+        .iter()
+        .any(|v| env(v).as_deref() == Some("1"));
+    qwen35_decode_graph_enabled(env("QWEN35_CUDA_GRAPH").as_deref(), cpu_diagnostic)
+}
+
 /// Pure gate for [`Qwen35Forward::forward_greedy`]: single-token decode step
 /// after validated GPU prefill with matching `state.kv_len == start`, when host
 /// logits/logprobs are not requested.
