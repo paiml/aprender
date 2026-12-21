@@ -157,14 +157,11 @@ fn run_case(body: &str, expect_stdout: &str) {
     run_case_inner(body, expect_stdout, false);
 }
 
-fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
-    let canary = repo_root().join("scripts/nightly_verb_canary.sh");
-    assert!(canary.is_file(), "missing {}", canary.display());
-    let full = format!("{SETUP}\n{body}");
+fn build_canary_command(canary: &std::path::Path, full: &str, drop_root: bool) -> Command {
     let mut cmd = Command::new("bash");
     cmd.arg("-c")
-        .arg(&full)
-        .env("CANARY", &canary)
+        .arg(full)
+        .env("CANARY", canary)
         .env("TMPDIR", "/tmp");
     #[cfg(unix)]
     if drop_root {
@@ -174,6 +171,14 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
             cmd.uid(65534).gid(65534);
         }
     }
+    cmd
+}
+
+fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
+    let canary = repo_root().join("scripts/nightly_verb_canary.sh");
+    assert!(canary.is_file(), "missing {}", canary.display());
+    let full = format!("{SETUP}\n{body}");
+    let mut cmd = build_canary_command(&canary, &full, drop_root);
     let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
@@ -306,7 +311,7 @@ fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
 [ "$WR" = "/tmp" ] || { echo "expected WR=/tmp, got WR=$WR" >&2; exit 1; }
-[ "$(id -u)" -ne 0 ] || { echo "expected non-root uid (65534 under root), got 0" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] && [ "$(id -g)" -ne 0 ] || { echo "expected non-root uid/gid (65534 under root), got $(id -u):$(id -g)" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -455,7 +460,34 @@ echo "EXTRAS PASS"
 }
 
 #[test]
+fn canary_command_pins_tmpdir_to_tmp() {
+    let cmd = build_canary_command(std::path::Path::new("/bin/true"), "true", false);
+    let tmpdir = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new("TMPDIR"))
+        .and_then(|(_, v)| v);
+    assert_eq!(
+        tmpdir,
+        Some(std::ffi::OsStr::new("/tmp")),
+        "build_canary_command must explicitly pin TMPDIR=/tmp independent of ambient env"
+    );
+}
+
+#[test]
 fn setup_creates_nonexistent_tmpdir() {
+    let tmp_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho EXISTING_TMP_OK"))
+        .env("TMPDIR", "/tmp")
+        .output()
+        .expect("spawn bash for /tmp");
+    assert!(
+        tmp_out.status.success()
+            && String::from_utf8_lossy(&tmp_out.stdout).contains("EXISTING_TMP_OK"),
+        "SETUP must succeed on existing root-owned /tmp (bare install -d fails EPERM): stderr={}",
+        String::from_utf8_lossy(&tmp_out.stderr)
+    );
+
     let missing = std::env::temp_dir().join(format!("canary-missing-wr-{}", std::process::id()));
     if missing.exists() {
         std::fs::remove_dir_all(&missing).expect("clean stale missing dir");
@@ -465,7 +497,6 @@ fn setup_creates_nonexistent_tmpdir() {
         .arg("-c")
         .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
         .env("TMPDIR", &missing)
-        .env("LC_ALL", "C")
         .output()
         .expect("spawn bash");
     let created = missing.is_dir();
@@ -483,13 +514,15 @@ fn setup_creates_nonexistent_tmpdir() {
         .arg("-c")
         .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
         .env("TMPDIR", &file_wr)
-        .env("LC_ALL", "C")
         .output()
         .expect("spawn bash");
     let _ = std::fs::remove_file(&file_wr);
     let file_err = String::from_utf8_lossy(&file_out.stderr);
+    let file_stdout = String::from_utf8_lossy(&file_out.stdout);
     assert!(
-        !file_out.status.success() && file_err.contains("File exists"),
-        "regular-file TMPDIR must fail inside install -d (not mktemp): stderr={file_err}"
+        !file_out.status.success()
+            && !file_stdout.contains("SHOULD_NOT_REACH")
+            && !file_err.contains("mktemp"),
+        "regular-file TMPDIR must fail inside install -d (before mktemp): stdout={file_stdout} stderr={file_err}"
     );
 }
