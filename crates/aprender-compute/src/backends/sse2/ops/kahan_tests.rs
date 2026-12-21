@@ -99,6 +99,22 @@ fn sse2_sum_kahan_tail_uses_kahan_compensation() {
     let order = [1.0_f32, 16_777_218.0, 0.0, 0.0];
     // SAFETY: SSE2 is baseline on x86_64.
     assert_eq!(unsafe { sum_kahan(&order) }.to_bits(), 16_777_218.0_f32.to_bits());
+
+    // Swapping sums-merge and comps-merge loops killer:
+    // sums-before-comps gives 0x4b7f_ffff (16_777_214.0), comps-before-sums gives 0x4b80_0000.
+    let comps_order = [16_777_216.0_f32, 0.25, -16_777_216.0, 16_777_214.0, 0.75, 0.25, 0.0, 0.0];
+    // SAFETY: SSE2 is baseline on x86_64.
+    assert_eq!(unsafe { sum_kahan(&comps_order) }.to_bits(), 0x4b7f_ffff);
+
+    // Finite SIMD-vs-scalar reassociation pin: SIMD=16_777_226.0 vs Scalar=16_777_224.0.
+    let finite_reassoc =
+        [16_777_216.0_f32, -16_777_216.0, 16_777_216.0, -16_777_216.0, 1.0, 7.0, 16_777_216.0, 1.0];
+    // SAFETY: SSE2 is baseline on x86_64.
+    assert_eq!(unsafe { sum_kahan(&finite_reassoc) }.to_bits(), 16_777_226.0_f32.to_bits());
+    assert_eq!(
+        unsafe { ScalarBackend::sum_kahan(&finite_reassoc) }.to_bits(),
+        16_777_224.0_f32.to_bits()
+    );
 }
 
 #[test]
