@@ -7,6 +7,10 @@ package provableContracts where
   ]
 
 @[default_target]
+lean_lib ProvableContractsCore where
+  srcDir := "."
+
+@[default_target]
 lean_lib ProvableContracts where
   srcDir := "."
 
