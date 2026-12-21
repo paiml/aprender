@@ -94,6 +94,42 @@ unsafe fn sigmoid_or_swish<const SWISH: bool>(a: &[f32], result: &mut [f32]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TANH_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn tanh_avx2(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let (lo, hi) = (_mm256_set1_ps(-20.0), _mm256_set1_ps(20.0));
+        let (one, two) = (_mm256_set1_ps(1.0), _mm256_set1_ps(2.0));
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_GE_OQ>(x, lo),
+                _mm256_cmp_ps::<_CMP_LE_OQ>(x, hi),
+            );
+            if _mm256_movemask_ps(ok) == 0xFF {
+                #[cfg(test)]
+                TANH_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let exp_2x = exp_f32x8(_mm256_mul_ps(two, x));
+                let y = _mm256_div_ps(_mm256_sub_ps(exp_2x, one), _mm256_add_ps(exp_2x, one));
+                _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
+            } else {
+                super::scalar::ScalarBackend::tanh(&a[i..i + 8], &mut result[i..i + 8]);
+            }
+            i += 8;
+        }
+        if i < len {
+            super::scalar::ScalarBackend::tanh(&a[i..len], &mut result[i..len]);
+        }
+    }
+}
+
 impl VectorBackend for Avx2Backend {
     #[inline]
     #[target_feature(enable = "avx2")]
@@ -446,9 +482,10 @@ impl VectorBackend for Avx2Backend {
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn tanh(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::tanh(a, result) }
+        unsafe { tanh_avx2(a, result) }
     }
 
     #[inline]
@@ -608,3 +645,6 @@ impl VectorBackend for Avx2Backend {
 #[cfg(test)]
 #[path = "sigmoid_swish_tests.rs"]
 mod sigmoid_swish_tests;
+#[cfg(test)]
+#[path = "tanh_tests.rs"]
+mod tanh_tests;
