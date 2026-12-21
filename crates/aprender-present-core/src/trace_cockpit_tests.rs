@@ -67,7 +67,15 @@ fn render_tier_and_compare_speed_ratio_boundaries() {
         llama_tps: 50.0,
         parity_match: true,
     };
-    assert_eq!(zero_apr.speed_ratio(), 0.0);
+    assert_eq!(zero_apr.speed_ratio().to_bits(), 0.0_f32.to_bits());
+
+    let neg_zero_apr = CompareSummary {
+        apr_tps: -0.0,
+        llama_tps: 50.0,
+        parity_match: true,
+    };
+    assert_eq!(neg_zero_apr.speed_ratio().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(format!("{:.2}x", neg_zero_apr.speed_ratio()), "0.00x");
 
     for bad in [
         CompareSummary {
@@ -283,6 +291,7 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
 
     let mut zero_only = TraceMonitorApp::new(4);
     zero_only.update(TraceMsg::Sample(sample_frame("idle", 0.0, 0.0, 0, 0, 0)));
+    zero_only.update(TraceMsg::Sample(sample_frame("negz", -0.0, 0.0, 0, 0, 0)));
     zero_only.update(TraceMsg::Sample(sample_frame("neg", -3.0, 0.0, 0, 0, 0)));
     zero_only.update(TraceMsg::Sample(sample_frame(
         "inf",
@@ -292,7 +301,7 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
         0,
         0,
     )));
-    zero_only.update(TraceMsg::SelectBrick(2));
+    zero_only.update(TraceMsg::SelectBrick(3));
     let zero_cmds = render_trace_cockpit(&zero_only, &base_cfg()).expect("zero-only valid");
     let zero_bars: Vec<f32> = zero_cmds
         .iter()
@@ -301,7 +310,7 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
             _ => None,
         })
         .collect();
-    assert_eq!(zero_bars, vec![2.0, 2.0, 2.0]);
+    assert_eq!(zero_bars, vec![2.0, 2.0, 2.0, 2.0]);
     let zero_texts: Vec<&str> = zero_cmds
         .iter()
         .filter_map(|c| match c {
@@ -310,6 +319,7 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
         })
         .collect();
     assert!(zero_texts.contains(&"idle 0.0ms"));
+    assert!(zero_texts.contains(&"negz 0.0ms"));
     assert!(zero_texts.contains(&"neg 0.0ms"));
     assert!(zero_texts.contains(&"inf 0.0ms"));
     assert!(zero_texts.contains(&"selected: inf (0.0ms)"));

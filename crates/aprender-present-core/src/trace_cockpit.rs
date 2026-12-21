@@ -34,7 +34,7 @@ impl CompareSummary {
     pub fn speed_ratio(&self) -> f32 {
         let ok = self.apr_tps.is_finite()
             && self.llama_tps.is_finite()
-            && self.apr_tps >= 0.0
+            && self.apr_tps > 0.0
             && self.llama_tps > 0.0;
         if ok {
             self.apr_tps / self.llama_tps
