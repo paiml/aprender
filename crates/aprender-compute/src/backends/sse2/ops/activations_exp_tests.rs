@@ -92,39 +92,46 @@ fn sse2_exp_isolated_guard_boundaries_and_edges() {
 
 #[test]
 fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
-    // Regression: unguarded tanh(50.0) / gelu(50.0) overflowed exp_approx_sse2 to -1.0 / garbage.
+    // Regression: unguarded tanh(±45/±50) / gelu(±10.1/±50) overflowed exp_approx_sse2.
+    // Check ALL 4 lanes (including in-range 1.0, -1.0, 0.5) to kill fallback constant mutations (0.044715->0.04).
+    let ref_gelu = |x: f32| -> f32 {
+        0.5 * x * (1.0 + (0.797_884_56_f64 * f64::from(x + 0.044_715 * x * x * x)).tanh() as f32)
+    };
     for lane in 0..4usize {
-        let mut vt = [0.0f32, 1.0, -1.0, 0.5];
-        vt[lane] = 50.0;
-        let mut out_t = [SENTINEL; 4];
-        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-        unsafe {
-            Sse2Backend::tanh(&vt, &mut out_t);
+        for &t_edge in &[45.0f32, -45.0, 50.0, -50.0] {
+            let mut vt = [0.0f32, 1.0, -1.0, 0.5];
+            vt[lane] = t_edge;
+            let mut out_t = [SENTINEL; 4];
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::tanh(&vt, &mut out_t);
+            }
+            for j in 0..4 {
+                let exp = vt[j].tanh();
+                assert!(
+                    (out_t[j] - exp).abs() <= 1e-6,
+                    "tanh({t_edge}) lane={lane} j={j}: got={} exp={exp}",
+                    out_t[j]
+                );
+            }
         }
-        assert_eq!(out_t[lane], 1.0, "tanh(+50) lane={lane}");
-
-        let mut vn = [0.0f32, 1.0, -1.0, 0.5];
-        vn[lane] = -50.0;
-        let mut out_n = [SENTINEL; 4];
-        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-        unsafe {
-            Sse2Backend::tanh(&vn, &mut out_n);
+        for &g_edge in &[10.1f32, -10.1, 50.0, -50.0] {
+            let mut vg = [0.0f32, 1.0, -1.0, 0.5];
+            vg[lane] = g_edge;
+            let mut out_g = [SENTINEL; 4];
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::gelu(&vg, &mut out_g);
+            }
+            for j in 0..4 {
+                let exp = ref_gelu(vg[j]);
+                assert!(
+                    (out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0),
+                    "gelu({g_edge}) lane={lane} j={j}: got={} exp={exp}",
+                    out_g[j]
+                );
+            }
         }
-        assert_eq!(out_n[lane], -1.0, "tanh(-50) lane={lane}");
-
-        let mut out_g = [SENTINEL; 4];
-        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-        unsafe {
-            Sse2Backend::gelu(&vt, &mut out_g);
-        }
-        assert_eq!(out_g[lane], 50.0, "gelu(+50) lane={lane}");
-
-        let mut out_gn = [SENTINEL; 4];
-        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-        unsafe {
-            Sse2Backend::gelu(&vn, &mut out_gn);
-        }
-        assert_eq!(out_gn[lane], 0.0, "gelu(-50) lane={lane}");
     }
 }
 
