@@ -37,6 +37,68 @@ fn make_q8_0_blk(scale_bits: u16, seed: usize) -> [u8; 34] {
 }
 
 #[test]
+fn q4_k_superblock_into_hand_computed_literal_oracle_all_8_subblocks() {
+    // Independent hand-computed literal oracle (d = 2.0 = 0x4000, dmin = 0.5 = 0x3800):
+    // sc[0..8] = [1, 2, 3, 4, 17, 35, 53, 23], m[0..8] = [5, 6, 7, 8, 18, 36, 54, 24].
+    // qs[chunk*32 + 0] = 0x21 (lo=1, hi=2), qs[chunk*32 + 1] = 0xEF (lo=15, hi=14).
+    let mut sb = [0u8; 144];
+    sb[0..2].copy_from_slice(&0x4000u16.to_le_bytes());
+    sb[2..4].copy_from_slice(&0x3800u16.to_le_bytes());
+    sb[4..16].copy_from_slice(&[
+        1 | (1 << 6),
+        2 | (2 << 6),
+        3 | (3 << 6),
+        4 | (1 << 6),
+        5 | (1 << 6),
+        6 | (2 << 6),
+        7 | (3 << 6),
+        8 | (1 << 6),
+        0x21,
+        0x43,
+        0x65,
+        0x87,
+    ]);
+    for chunk in 0..4usize {
+        sb[16 + chunk * 32] = 0x21;
+        sb[16 + chunk * 32 + 1] = 0xEF;
+    }
+
+    let mut out = [SENTINEL; QK_K];
+    dequantize_q4_k_superblock_into(&sb, &mut out);
+    let expected: [(usize, f32); 16] = [
+        (0, -0.5),
+        (1, 27.5),
+        (32, 5.0),
+        (33, 53.0),
+        (64, 2.5),
+        (65, 86.5),
+        (96, 12.0),
+        (97, 108.0),
+        (128, 25.0),
+        (129, 501.0),
+        (160, 122.0),
+        (161, 962.0),
+        (192, 79.0),
+        (193, 1563.0),
+        (224, 80.0),
+        (225, 632.0),
+    ];
+    for &(idx, want) in &expected {
+        assert_eq!(
+            out[idx].to_bits(),
+            want.to_bits(),
+            "q4k literal idx={idx} got={} want={want}",
+            out[idx]
+        );
+    }
+
+    let par = dequantize_q4_k_parallel(&sb).unwrap();
+    for &(idx, want) in &expected {
+        assert_eq!(par[idx].to_bits(), want.to_bits(), "q4k par idx={idx}");
+    }
+}
+
+#[test]
 fn q4_k_superblock_into_matches_reference_and_guards_bounds() {
     let sb = make_q4k_sb(0x3800, 0x3400, 2);
     let want = dequantize_q4_k_superblock(&sb);
@@ -123,9 +185,9 @@ fn parallel_q4_k_and_q8_0_multi_block_parity_and_errors() {
     let err = dequantize_q4_k_parallel(&[0u8; 145]).expect_err("145 bytes must fail");
     assert!(format!("{err}").contains("not a multiple of super-block size"));
 
-    let mut q8_data = Vec::with_capacity(16 * 34);
-    let mut q8_want = Vec::with_capacity(16 * 32);
-    for b in 0..16usize {
+    let mut q8_data = Vec::with_capacity(34 * 34);
+    let mut q8_want = Vec::with_capacity(34 * 32);
+    for b in 0..34usize {
         let blk = make_q8_0_blk(if b % 2 == 0 { 0x3800 } else { 0xBC00 }, b);
         q8_data.extend_from_slice(&blk);
         q8_want.extend(dequantize_q8_0_block(&blk));
