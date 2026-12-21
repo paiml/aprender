@@ -1,7 +1,7 @@
 use super::{exact_quant_match_rank, split_repo_quant, unique_best_match};
 use crate::commands::pull::{
-    parse_hf_model_target, resolve_gguf_candidates, resolve_hf_filenames, resolve_hf_model,
-    ResolvedModel,
+    map_hf_api_error, parse_hf_model_target, resolve_gguf_candidates, resolve_hf_filenames,
+    resolve_hf_model, ResolvedModel,
 };
 use crate::error::CliError;
 
@@ -256,37 +256,48 @@ fn resolve_hf_model_and_filenames_enforce_quant_fail_closed_and_sharded_default(
         );
     }
 
-    // parse_hf_model_target strips :quant from api_url while preserving quant for selection.
-    assert_eq!(
-        parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF:BF16").expect("target with quant"),
-        (
-            "Qwen4-35B-A3B-GGUF",
-            Some("BF16"),
-            "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF".to_string()
-        )
+    // map_hf_api_error maps 401 to gated-model guidance and other errors to generic API error
+    // (kills 401->403 and deleting the 401 arm).
+    let url = "https://huggingface.co/api/models/org/repo";
+    let err_401 = map_hf_api_error(url, ureq::Error::StatusCode(401));
+    assert!(
+        matches!(err_401, CliError::NetworkError(ref m) if m.contains("HF_TOKEN") && m.contains(url)),
+        "got: {err_401}"
     );
+    let err_404 = map_hf_api_error(url, ureq::Error::StatusCode(404));
+    assert!(
+        matches!(err_404, CliError::NetworkError(ref m) if m.contains("Failed to query HuggingFace API") && m.contains("404")),
+        "got: {err_404}"
+    );
+
+    // parse_hf_model_target strips :quant from api_url while preserving quant for selection.
+    let target_bf16 =
+        parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF:BF16").expect("target with quant");
+    assert_eq!(target_bf16.org, "unsloth");
+    assert_eq!(target_bf16.repo, "Qwen4-35B-A3B-GGUF");
+    assert_eq!(target_bf16.quant, Some("BF16"));
     assert_eq!(
-        parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF").expect("target bare"),
-        (
-            "Qwen4-35B-A3B-GGUF",
-            None,
-            "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF".to_string()
-        )
+        target_bf16.api_url,
+        "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF"
+    );
+
+    let target_bare = parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF").expect("target bare");
+    assert_eq!(target_bare.quant, None);
+    assert_eq!(
+        target_bare.api_url,
+        "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF"
     );
 
     // Zero-GGUF repo with :quant fails closed instead of falling through to SafeTensors.
-    let err = resolve_hf_filenames(
-        &["model.safetensors", "config.json"],
-        "org",
-        "repo",
-        Some("Q4_K_M"),
-    )
-    .expect_err("zero-GGUF repo with :quant must fail closed");
+    let target_q4 = parse_hf_model_target("org", "repo:Q4_K_M").expect("target q4");
+    let err = resolve_hf_filenames(&["model.safetensors", "config.json"], &target_q4)
+        .expect_err("zero-GGUF repo with :quant must fail closed");
     assert!(
         matches!(err, CliError::ValidationFailed(ref m) if m.contains("No GGUF matching quant 'Q4_K_M' found in org/repo")),
         "got: {err}"
     );
-    match resolve_hf_filenames(&["model.safetensors", "config.json"], "org", "repo", None)
+    let target_st = parse_hf_model_target("org", "repo").expect("target st");
+    match resolve_hf_filenames(&["model.safetensors", "config.json"], &target_st)
         .expect("safetensors default")
     {
         ResolvedModel::SingleFile(u) => assert_eq!(u, "hf://org/repo/model.safetensors"),

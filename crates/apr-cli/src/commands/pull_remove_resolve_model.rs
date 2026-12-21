@@ -483,16 +483,28 @@ fn has_known_model_extension(uri: &str) -> bool {
     })
 }
 
-pub(crate) fn parse_hf_model_target<'a>(
-    org: &str,
-    repo_seg: &'a str,
-) -> Result<(&'a str, Option<&'a str>, String)> {
+pub(crate) struct HfModelTarget<'a> {
+    pub(crate) org: &'a str,
+    pub(crate) repo: &'a str,
+    pub(crate) quant: Option<&'a str>,
+    pub(crate) api_url: String,
+}
+
+pub(crate) fn parse_hf_model_target<'a>(org: &'a str, repo_seg: &'a str) -> Result<HfModelTarget<'a>> {
     let (repo, quant) = super::quant_select::split_repo_quant(repo_seg)?;
-    Ok((
+    Ok(HfModelTarget {
+        org,
         repo,
         quant,
-        format!("https://huggingface.co/api/models/{org}/{repo}"),
-    ))
+        api_url: format!("https://huggingface.co/api/models/{org}/{repo}"),
+    })
+}
+
+pub(crate) fn map_hf_api_error(api_url: &str, e: ureq::Error) -> CliError {
+    match &e {
+        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(api_url)),
+        _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
+    }
 }
 
 pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
@@ -516,12 +528,10 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         )));
     }
 
-    let org = parts[0];
-    let (repo, quant, api_url) = parse_hf_model_target(org, parts[1])?;
-    let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(&api_url)),
-        _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
-    })?;
+    let target = parse_hf_model_target(parts[0], parts[1])?;
+    let mut response = hf_get(&target.api_url)?
+        .call()
+        .map_err(|e| map_hf_api_error(&target.api_url, e))?;
 
     let body: serde_json::Value = {
         let text = response.body_mut().read_to_string().map_err(|e| {
@@ -541,15 +551,14 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         .filter_map(|s| s["rfilename"].as_str())
         .collect();
 
-    resolve_hf_filenames(&filenames, org, repo, quant)
+    resolve_hf_filenames(&filenames, &target)
 }
 
 pub(crate) fn resolve_hf_filenames(
     filenames: &[&str],
-    org: &str,
-    repo: &str,
-    quant: Option<&str>,
+    target: &HfModelTarget<'_>,
 ) -> Result<ResolvedModel> {
+    let (org, repo, quant) = (target.org, target.repo, target.quant);
     let gguf_files: Vec<&str> = filenames
         .iter()
         .copied()
