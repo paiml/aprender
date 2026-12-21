@@ -153,6 +153,49 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(unix)]
+struct TempDirGuard(Option<PathBuf>);
+
+#[cfg(unix)]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn configure_nonroot_child(
+    caller_uid: u32,
+    apply_uid_drop: bool,
+    base: &std::path::Path,
+    cmd: &mut Command,
+) -> TempDirGuard {
+    use std::os::unix::fs::chown;
+    use std::os::unix::process::CommandExt;
+    if caller_uid != 0 {
+        return TempDirGuard(None);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let d = base.join(format!(
+        "canary-nonroot-{}-{:?}-{}",
+        std::process::id(),
+        std::thread::current().id(),
+        nanos
+    ));
+    std::fs::create_dir(&d).expect("mkdir nonroot tmpdir");
+    let guard = TempDirGuard(Some(d.clone()));
+    if apply_uid_drop {
+        chown(&d, Some(65534), Some(65534)).expect("chown 65534:65534 nonroot tmpdir");
+        cmd.uid(65534).gid(65534);
+    }
+    cmd.env("TMPDIR", &d).env("EXPECT_TMPDIR", &d);
+    guard
+}
+
 fn run_case(body: &str, expect_stdout: &str) {
     run_case_inner(body, expect_stdout, false);
 }
@@ -163,42 +206,16 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let full = format!("{SETUP}\n{body}");
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
-    struct TempDirGuard(Option<PathBuf>);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            if let Some(d) = self.0.take() {
-                let _ = std::fs::remove_dir_all(d);
-            }
-        }
-    }
-    let mut _drop_tmp = TempDirGuard(None);
     #[cfg(unix)]
-    if drop_root {
-        use std::os::unix::fs::{chown, MetadataExt};
-        use std::os::unix::process::CommandExt;
-        if std::fs::metadata("/proc/self")
+    let _drop_tmp = if drop_root {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self")
             .expect("stat /proc/self")
-            .uid()
-            == 0
-        {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let d = std::env::temp_dir().join(format!(
-                "canary-nonroot-{}-{:?}-{}",
-                std::process::id(),
-                std::thread::current().id(),
-                nanos
-            ));
-            std::fs::create_dir(&d).expect("mkdir nonroot tmpdir");
-            _drop_tmp.0 = Some(d.clone());
-            chown(&d, Some(65534), Some(65534)).expect("chown 65534:65534 nonroot tmpdir");
-            cmd.uid(65534)
-                .gid(65534)
-                .env("TMPDIR", &d)
-                .env("EXPECT_TMPDIR", &d);
-        }
-    }
+            .uid();
+        configure_nonroot_child(uid, uid == 0, &std::env::temp_dir(), &mut cmd)
+    } else {
+        TempDirGuard(None)
+    };
     let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
@@ -479,5 +496,37 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
+    let mut nonroot_cmd = Command::new("true");
+    let nonroot_guard =
+        configure_nonroot_child(1000, false, &std::env::temp_dir(), &mut nonroot_cmd);
+    assert!(nonroot_guard.0.is_none());
+    assert!(nonroot_cmd.get_envs().next().is_none());
+
+    let mut root_cmd = Command::new("true");
+    let created_dir: PathBuf;
+    {
+        let root_guard = configure_nonroot_child(0, false, &std::env::temp_dir(), &mut root_cmd);
+        created_dir = root_guard.0.clone().expect("uid 0 creates tmpdir");
+        assert!(created_dir.is_dir());
+        assert!(created_dir.starts_with(std::env::temp_dir()));
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = root_cmd.get_envs().collect();
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("TMPDIR"),
+            Some(created_dir.as_os_str())
+        )));
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("EXPECT_TMPDIR"),
+            Some(created_dir.as_os_str())
+        )));
+    }
+    assert!(
+        !created_dir.exists(),
+        "TempDirGuard::drop must remove tmpdir"
     );
 }
