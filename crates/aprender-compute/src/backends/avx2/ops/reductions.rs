@@ -266,12 +266,64 @@ pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
     }
 }
 
-/// Kahan sum for numerical stability (delegates to scalar).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static KAHAN_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline(always)]
+fn kahan_step(sum: &mut f32, c: &mut f32, val: f32) {
+    let y = val - *c;
+    let t = *sum + y;
+    *c = (t - *sum) - y;
+    *sum = t;
+}
+
+/// AVX2 8-lane compensated Kahan summation.
 #[inline]
+#[target_feature(enable = "avx2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn sum_kahan(a: &[f32]) -> f32 {
-    unsafe { crate::backends::scalar::ScalarBackend::sum_kahan(a) }
+    let len = a.len();
+    let mut v_sum = _mm256_setzero_ps();
+    let mut v_c = _mm256_setzero_ps();
+    let mut i = 0;
+    while i + 8 <= len {
+        // SAFETY: i + 8 <= a.len(), unaligned load is valid for AVX2.
+        let x = unsafe { _mm256_loadu_ps(a.as_ptr().add(i)) };
+        let y = _mm256_sub_ps(x, v_c);
+        let t = _mm256_add_ps(v_sum, y);
+        v_c = _mm256_sub_ps(_mm256_sub_ps(t, v_sum), y);
+        v_sum = t;
+        #[cfg(test)]
+        KAHAN_FAST_VECS.with(|v| v.set(v.get() + 1));
+        i += 8;
+    }
+    let (mut sums, mut comps) = ([0.0f32; 8], [0.0f32; 8]);
+    // SAFETY: fixed-size 8-element arrays have 32 bytes for _mm256_storeu_ps.
+    unsafe {
+        _mm256_storeu_ps(sums.as_mut_ptr(), v_sum);
+        _mm256_storeu_ps(comps.as_mut_ptr(), v_c);
+    }
+    let (mut sum, mut c) = (0.0f32, 0.0f32);
+    for &s in &sums {
+        kahan_step(&mut sum, &mut c, s);
+    }
+    for &comp in &comps {
+        kahan_step(&mut sum, &mut c, -comp);
+    }
+    for &val in &a[i..len] {
+        kahan_step(&mut sum, &mut c, val);
+    }
+    if !sum.is_finite() {
+        return unsafe { crate::backends::scalar::ScalarBackend::sum_kahan(a) };
+    }
+    sum
 }
+
+#[cfg(test)]
+#[path = "kahan_tests.rs"]
+mod kahan_tests;
 
 #[cfg(test)]
 mod tests {
