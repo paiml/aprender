@@ -37,14 +37,25 @@ fn sample_snapshot(path: &Path, no_gpu: bool, compare: bool) -> ProfileWebSnapsh
     snap
 }
 
+fn connect_bounded(addr: std::net::SocketAddr) -> TcpStream {
+    let s = TcpStream::connect(addr).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    s.set_write_timeout(Some(Duration::from_secs(2)))
+        .expect("write timeout");
+    s
+}
+
 #[test]
-fn snapshot_rejects_missing_file_pins_backend_and_sorts_hotspots() {
+fn snapshot_rejects_missing_file_pins_backend_run_web_limited_and_sorts_hotspots() {
+    assert_eq!(IO_TIMEOUT, Duration::from_secs(2));
+    assert_eq!(MAX_REQ_BYTES, 4096);
+
     let missing = Path::new("/nonexistent/apr-profile-web-missing.gguf");
     assert!(matches!(
         ProfileWebSnapshot::from_model_path(missing, false, false, Vec::new()),
         Err(CliError::FileNotFound(_))
     ));
-    // Also exercise run_web missing-file refusal + dispatch_profile(web: true).
     assert!(matches!(
         run_web(missing, false, 0, false),
         Err(CliError::FileNotFound(_))
@@ -59,18 +70,41 @@ fn snapshot_rejects_missing_file_pins_backend_and_sorts_hotspots() {
 
     let names: Vec<&str> = gpu.hotspots.iter().map(|h| h.name.as_str()).collect();
     assert_eq!(names, vec!["q4k&matvec<\"attn\">", "ffn_gate", "rms_norm"]);
+
+    // Exercise run_web_limited success path (no_gpu/compare arg order + bind + banner).
+    let banner_cpu =
+        run_web_limited(tmp.path(), true, 0, false, Some(0)).expect("run_web_limited cpu");
+    assert!(
+        banner_cpu.starts_with("apr profile --web listening on http://127.0.0.1:"),
+        "got: {banner_cpu}"
+    );
+    assert!(
+        banner_cpu.ends_with(" (tier=cpu compare=false)"),
+        "got: {banner_cpu}"
+    );
+    let banner_gpu =
+        run_web_limited(tmp.path(), false, 0, true, Some(0)).expect("run_web_limited gpu");
+    assert!(
+        banner_gpu.ends_with(" (tier=webgpu compare=true)"),
+        "got: {banner_gpu}"
+    );
 }
 
 #[test]
-fn route_request_pins_all_five_routes_headers_html_escaping_and_errors() {
-    let tmp = tempfile::NamedTempFile::new().expect("temp file");
-    let snap = sample_snapshot(tmp.path(), false, true);
-    let model_esc = esc(&snap.model);
+fn route_request_pins_all_five_routes_headers_html_escaping_sse_json_and_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let special_model = dir.path().join("m&a<\"b\">.gguf");
+    std::fs::write(&special_model, b"stub").expect("write special model");
 
-    // GET / -> exact HTML & COOP/COEP/Content-Length/Connection headers.
+    let mut snap = sample_snapshot(&special_model, false, true);
+    snap.backend = "gpu&<\"x\">".to_string();
+    let model_esc = esc(&snap.model);
+    assert!(model_esc.contains("m&amp;a&lt;&quot;b&quot;&gt;.gguf"));
+
+    // GET / -> exact HTML & COOP/COEP/Content-Length/Connection headers + escaped model & backend.
     let root = route_request("GET / HTTP/1.1", &snap).expect("root");
     let expected_root_body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: webgpu</span><span>compare: llamacpp</span><span>apr_tps: 142.5</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {model_esc}</section><aside>p50: 7.02 ms | p99: 9.45 ms | hotspots: 3</aside></main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: gpu&amp;&lt;&quot;x&quot;&gt;</span><span>compare: llamacpp</span><span>apr_tps: 142.5</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {model_esc}</section><aside>p50: 7.02 ms | p99: 9.45 ms | hotspots: 3</aside></main></body></html>"
     );
     assert_eq!(
         root,
@@ -81,26 +115,39 @@ fn route_request_pins_all_five_routes_headers_html_escaping_and_errors() {
     );
 
     // Single-mode badge when compare_llamacpp == false.
-    let single = sample_snapshot(tmp.path(), true, false);
+    let single = sample_snapshot(&special_model, true, false);
     let root_single = route_request("GET /?tab=1 HTTP/1.1", &single).expect("root single");
     assert!(root_single.contains("<span>tier: cpu</span><span>mode: single</span>"));
 
-    // GET /api/trace/stream -> exact SSE headers & body.
+    // GET /api/trace/stream -> exact SSE headers + single-line JSON (kills to_string_pretty).
     let sse = route_request("GET /api/trace/stream HTTP/1.1", &snap).expect("sse");
-    assert!(sse.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: "));
-    assert!(sse.contains("\r\nConnection: close\r\n\r\nevent: trace\ndata: "));
-    assert!(sse.ends_with("\n\n"));
+    assert!(sse.starts_with(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: "
+    ));
+    let (_, sse_body) = sse.split_once("\r\n\r\n").expect("sse split");
+    let sse_json = sse_body
+        .strip_prefix("event: trace\ndata: ")
+        .and_then(|s| s.strip_suffix("\n\n"))
+        .expect("sse frame");
+    assert!(
+        !sse_json.contains('\n'),
+        "SSE data must be single-line JSON"
+    );
+    let sse_decoded: ProfileWebSnapshot = serde_json::from_str(sse_json).expect("decode sse json");
+    assert_eq!(sse_decoded, snap);
 
     // GET /api/trace/snapshot and /api/export.json -> Cache-Control + valid JSON.
     for path in ["/api/trace/snapshot", "/api/export.json"] {
         let r = route_request(&format!("GET {path} HTTP/1.1"), &snap).expect("json");
-        assert!(r.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\nContent-Length: "));
+        assert!(r.starts_with(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\nContent-Length: "
+        ));
         let (_, body) = r.split_once("\r\n\r\n").expect("body split");
         let decoded: ProfileWebSnapshot = serde_json::from_str(body).expect("decode json");
         assert_eq!(decoded, snap);
     }
 
-    // GET /static-report -> exact HTML-escaped table, no COOP header.
+    // GET /static-report -> exact HTML-escaped model & hotspot table, no COOP header.
     let report = route_request("GET /static-report HTTP/1.1", &snap).expect("report");
     assert!(!report.contains("Cross-Origin-Opener-Policy"));
     let expected_report_body = format!(
@@ -114,7 +161,7 @@ fn route_request_pins_all_five_routes_headers_html_escaping_and_errors() {
         )
     );
 
-    // Exact 404 and 405 responses (status, Content-Type, Content-Length, Connection, body).
+    // Exact 404 and 405 responses.
     assert_eq!(
         route_request("GET /../../etc/passwd HTTP/1.1", &snap).expect("404"),
         "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 10\r\nConnection: close\r\n\r\nNot Found\n"
@@ -126,7 +173,7 @@ fn route_request_pins_all_five_routes_headers_html_escaping_and_errors() {
 }
 
 #[test]
-fn bind_loopback_pins_127_0_0_1_and_server_survives_reset_and_serves_http_sse() {
+fn server_enforces_idle_timeout_4096_cap_and_serves_http_sse_on_loopback() {
     let tmp = tempfile::NamedTempFile::new().expect("temp file");
     let snap = sample_snapshot(tmp.path(), false, true);
     let listener = bind_loopback(0).expect("bind loopback 0");
@@ -134,54 +181,87 @@ fn bind_loopback_pins_127_0_0_1_and_server_survives_reset_and_serves_http_sse() 
     assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
 
     let snap_srv = snap.clone();
-    let handle = thread::spawn(move || serve_on_listener(&listener, &snap_srv, Some(3)));
+    let handle = thread::spawn(move || {
+        serve_on_listener(&listener, &snap_srv, Some(4), Duration::from_millis(80))
+    });
 
-    // Client 1: connects and drops immediately without sending data — server must NOT exit.
-    {
-        let _drop_immediately = TcpStream::connect(addr).expect("connect drop");
-    }
+    // Client 1: stays connected & idle without sending bytes -> server MUST time out after 80ms
+    // and continue serving Client 2 (kills deleting set_read_timeout).
+    let _idle_holder = connect_bounded(addr);
 
-    // Client 2: GET /api/export.json
-    let mut s2 = TcpStream::connect(addr).expect("connect 2");
-    s2.write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        .expect("write 2");
+    // Client 2: sends exactly 4096 'X' bytes without newline while keeping socket open.
+    // With take(4096), server stops at 4096 immediately and writes 405; with take(4097) or no take,
+    // server blocks until timeout and writes nothing (kills 4096->4097 and take removal).
+    let mut s2 = connect_bounded(addr);
+    s2.write_all(&vec![b'X'; MAX_REQ_BYTES as usize])
+        .expect("write 4096");
     let mut r2 = String::new();
-    s2.read_to_string(&mut r2).expect("read 2");
-    let (_, b2) = r2.split_once("\r\n\r\n").expect("split 2");
-    let decoded: ProfileWebSnapshot = serde_json::from_str(b2).expect("decode 2");
-    assert_eq!(decoded, snap);
+    s2.read_to_string(&mut r2).expect("read 405");
+    assert!(
+        r2.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+        "got: {r2}"
+    );
 
-    // Client 3: GET /api/trace/stream
-    let mut s3 = TcpStream::connect(addr).expect("connect 3");
-    s3.write_all(b"GET /api/trace/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    // Client 3: GET /api/export.json
+    let mut s3 = connect_bounded(addr);
+    s3.write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         .expect("write 3");
     let mut r3 = String::new();
     s3.read_to_string(&mut r3).expect("read 3");
-    assert!(r3.contains("Content-Type: text/event-stream\r\n"));
-    assert!(r3.contains("event: trace\ndata: "));
+    let (_, b3) = r3.split_once("\r\n\r\n").expect("split 3");
+    let decoded: ProfileWebSnapshot = serde_json::from_str(b3).expect("decode 3");
+    assert_eq!(decoded, snap);
 
-    assert_eq!(handle.join().expect("join").expect("serve ok"), 3);
+    // Client 4: GET /api/trace/stream
+    let mut s4 = connect_bounded(addr);
+    s4.write_all(b"GET /api/trace/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .expect("write 4");
+    let mut r4 = String::new();
+    s4.read_to_string(&mut r4).expect("read 4");
+    assert!(r4.contains("Content-Type: text/event-stream\r\n"));
+    let (_, b4) = r4.split_once("\r\n\r\n").expect("split 4");
+    let sse_json = b4
+        .strip_prefix("event: trace\ndata: ")
+        .and_then(|s| s.strip_suffix("\n\n"))
+        .expect("sse frame 4");
+    assert_eq!(
+        serde_json::from_str::<ProfileWebSnapshot>(sse_json).expect("decode 4"),
+        snap
+    );
+
+    assert_eq!(handle.join().expect("join").expect("serve ok"), 4);
 }
 
 #[test]
-fn dispatch_profile_web_true_routes_to_run_web_and_refuses_missing_file() {
+fn dispatch_profile_web_true_enters_run_web_and_hits_occupied_port_bind_error() {
     use clap::Parser;
+    let tmp = tempfile::NamedTempFile::new().expect("existing file");
+    let occupied = bind_loopback(0).expect("hold occupied port");
+    let occupied_port = occupied.local_addr().expect("addr").port();
+    let path_str = tmp.path().display().to_string();
+
     thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             let cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
-                "/nonexistent/apr-profile-web-dispatch.gguf",
+                &path_str,
                 "--web",
                 "--port",
-                "8787",
+                &occupied_port.to_string(),
             ])
             .expect("parse apr profile --web");
-            let err = crate::execute_command(&cli).expect_err("missing file must fail");
-            assert!(matches!(err, CliError::FileNotFound(_)), "got {err:?}");
+            let err = crate::execute_command(&cli).expect_err("occupied port must fail bind");
+            match err {
+                CliError::ValidationFailed(msg) => {
+                    assert!(msg.starts_with("bind:"), "expected bind error, got: {msg}");
+                }
+                other => panic!("expected bind ValidationFailed from run_web, got: {other:?}"),
+            }
         })
         .expect("spawn")
         .join()
         .expect("join");
+    drop(occupied);
 }
