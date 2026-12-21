@@ -164,7 +164,7 @@ qa_gate:
   id: F-HYBRID-GATE
   name: "Hybrid retrieval contract (Phases 1-4 — FULL)"
   pass_criteria: "All 4 FALSIFY-HYBRID gates pass — HELIX-IDEA-005 fully shipped"
-  run: "cargo test -p aprender-rag --test falsify_hybrid_002 --test falsify_hybrid_004 --test falsify_hybrid_001 --test falsify_hybrid_003 --no-fail-fast"
+  run: "cargo test -p aprender-rag --test rag_consolidated --no-fail-fast"
   falsification: >
     Rename or delete any test_file / test_name and the
     `aprender-contracts::apr_hybrid_retrieval_contract` integration
