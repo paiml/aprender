@@ -840,6 +840,105 @@ fn run_stream_evts(
     let (toks, text, _, _) = sess
         .generate_streaming(prompt, budget, Some(&mut buf))
         .expect("stream test generate");
+    assert!(
+        !sess.runner.gpu_fully_engaged(),
+        "CPU session must report gpu_fully_engaged == false"
+    );
+    for (used, forced) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut opts = crate::commands::run::RunOptions::default();
+        opts.prompt = Some("hi".to_string());
+        opts.max_tokens = 4;
+        opts.accel_forced = forced;
+        let out =
+            crate::commands::run::execute_qwen4_with_runner(path, &opts, |_, p, max_t, st, af| {
+                assert_eq!(p, "hi");
+                assert_eq!(max_t, 4);
+                assert!(!st);
+                assert_eq!(af, forced);
+                Ok((vec![1, 2], "ok".to_string(), 3, 100.0, used))
+            })
+            .expect("execute_qwen4_with_runner");
+        assert_eq!(out.text, "ok");
+        assert_eq!(out.tokens_generated, Some(2));
+        assert_eq!(out.inference_ms, Some(100.0));
+        assert_eq!(out.tok_per_sec, Some(20.0));
+        assert_eq!(out.generated_tokens, Some(vec![1, 2]));
+        assert!(out.token_texts.is_none());
+        assert!(out.logprobs.is_none());
+        assert!(out.constraint_refusal.is_none());
+        assert_eq!(out.usage.prompt_tokens, Some(3));
+        assert_eq!(out.usage.completion_tokens, Some(2));
+        assert_eq!(out.used_gpu, Some(used));
+        assert_eq!(out.gpu_attempted, Some(forced));
+    }
+    // Pin options.stream = true propagation through execute_qwen4_with_runner.
+    let mut stream_opts = crate::commands::run::RunOptions::default();
+    stream_opts.prompt = Some("hi".to_string());
+    stream_opts.max_tokens = 2;
+    stream_opts.stream = true;
+    let _ =
+        crate::commands::run::execute_qwen4_with_runner(path, &stream_opts, |_, _, _, st, _| {
+            assert!(st, "options.stream=true must be forwarded as true");
+            Ok((vec![1], "ok".to_string(), 1, 10.0, false))
+        })
+        .expect("stream=true runner");
+    // Pin ms > 0.0 sub-millisecond threshold (0.0002 ms) and exact f64 ULP formula (1 / (13.0 / 1000.0)).
+    let tiny_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7, 8, 9],
+        "t".to_string(),
+        1,
+        0.0002,
+        false,
+        true,
+    );
+    assert_eq!(tiny_ms.tok_per_sec, Some(3.0 / (0.0002 / 1000.0)));
+    let ulp_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "u".to_string(),
+        1,
+        13.0,
+        false,
+        true,
+    );
+    assert_eq!(
+        ulp_ms.tok_per_sec.expect("ulp tok_s").to_bits(),
+        (1.0f64 / (13.0f64 / 1000.0)).to_bits(),
+        "tok_per_sec must use tok_len / (ms / 1000.0) exact f64 order"
+    );
+    let small_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "s".to_string(),
+        1,
+        0.001,
+        false,
+        true,
+    );
+    assert!((small_ms.tok_per_sec.expect("tok_s") - 1_000_000.0).abs() < 1e-3);
+    let zero_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "z".to_string(),
+        1,
+        0.0,
+        false,
+        true,
+    );
+    assert_eq!(zero_ms.tok_per_sec, Some(0.0));
+    assert_eq!(zero_ms.tokens_generated, Some(1));
+    assert_eq!(zero_ms.used_gpu, Some(false));
+    assert_eq!(zero_ms.gpu_attempted, Some(true));
+    // Pin run_qwen4_gguf_streaming(..., use_gpu=false) returning used_gpu == false (element 5).
+    let (_, _, _, _, used_gpu_cpu) =
+        run_qwen4_gguf_streaming(path, "2+2", 2, false, false).expect("cpu streaming run");
+    assert!(
+        !used_gpu_cpu,
+        "run_qwen4_gguf_streaming(use_gpu=false) must report used_gpu == false"
+    );
+    #[cfg(not(feature = "cuda"))]
+    {
+        let err = run_qwen4_gguf_streaming(path, "hi", 1, false, true)
+            .expect_err("use_gpu=true without cuda feature must fail closed");
+        assert!(err.to_string().contains("No CUDA forward"));
+    }
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()

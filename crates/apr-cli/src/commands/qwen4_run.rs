@@ -238,23 +238,30 @@ impl Qwen4CpuSession {
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64)> {
+pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
     let mut sess = if use_gpu {
         #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
         #[cfg(not(feature = "cuda"))] { return Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())); }
     } else { Qwen4CpuSession::open(path)? };
-    if stream { let mut out = std::io::stdout().lock(); sess.generate_streaming(prompt, max_tokens, Some(&mut out)) }
-    else { sess.generate_streaming(prompt, max_tokens, None) }
+    let (toks, text, prompt_n, ms) = if stream {
+        let mut out = std::io::stdout().lock();
+        sess.generate_streaming(prompt, max_tokens, Some(&mut out))?
+    } else {
+        sess.generate_streaming(prompt, max_tokens, None)?
+    };
+    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_cpu_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool) -> Result<(Vec<u32>, String, usize, f64)> {
-    run_qwen4_gguf_streaming(path, prompt, max_tokens, stream, false)
+    let (toks, text, prompt_n, ms, _) = run_qwen4_gguf_streaming(path, prompt, max_tokens, stream, false)?;
+    Ok((toks, text, prompt_n, ms))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_cpu(path: &Path, prompt: &str, max_tokens: usize) -> Result<(Vec<u32>, String, usize, f64)> {
-    run_qwen4_gguf_streaming(path, prompt, max_tokens, false, false)
+    let (toks, text, prompt_n, ms, _) = run_qwen4_gguf_streaming(path, prompt, max_tokens, false, false)?;
+    Ok((toks, text, prompt_n, ms))
 }
 
 #[cfg(test)]
