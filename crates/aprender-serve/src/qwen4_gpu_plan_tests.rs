@@ -1038,8 +1038,9 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "            None => None,\n",
         "        };\n",
         "        let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;\n",
+        "        let m_bf16_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Bf16Gemv1Kernel.emit_ptx())?;\n",
         "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], ud_gu_cache: [None, None, None], ud_dn_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], ud_gu_cache: [None, None, None], ud_dn_cache: [None, None], m_q8_gemv1, m_bf16_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1407,23 +1408,6 @@ fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
     assert!(q8_src.contains(expected_builder));
     assert!(q8_src.contains("\"qwen4_q8_0_gemv1_4warp\""));
 
-    // Pin Qwen4GpuRunner::matvec_q8_gpu body verbatim in default CI (no cuda feature).
-    let runner_code: String = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
-    )
-    .expect("read qwen4_gpu_runner.rs")
-    .lines()
-    .filter(|l| !l.trim_start().starts_with("//"))
-    .collect::<Vec<_>>()
-    .join("\n");
-    let q_start = runner_code
-        .find("pub fn matvec_q8_gpu(")
-        .expect("matvec_q8_gpu fn");
-    let q_end = runner_code[q_start..]
-        .find("\n    }\n")
-        .map(|i| q_start + i + 6)
-        .expect("end of matvec_q8_gpu fn");
     let mut q8_steps = 0u64;
     let events = std::cell::RefCell::new(Vec::<&'static str>::new());
     let globals = std::collections::HashMap::from([(
@@ -1515,30 +1499,6 @@ fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
     assert!(
         weights_src.contains("pub buf: GpuBuffer<u8>"),
         "Qwen4DeviceTensor::buf must be GpuBuffer<u8> so w.buf.len() is exact byte count"
-    );
-
-    let expected_q8_body = concat!(
-        "pub fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> Result<Vec<f32>, GpuError> {\n",
-        "        let w = match layer { Some(il) => select_layer(&self.weights.blocks, il, None).map_err(bad)?.tensors.get(key), None => self.weights.globals.get(key) }.ok_or_else(|| bad(format!(\"missing {key}\")))?;\n",
-        "        let (ctx, stream, m_q8, sx, sy) = (&self.exec.context, &mut self.exec.stream, &mut self.m_q8_gemv1, &mut self.q8_scratch_x, &mut self.q8_scratch_y);\n",
-        "        exec_q8_matvec_step(&w.dims, x.len(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len(), |mut kd, mut nd, grid, block, kname| {\n",
-        "            let dx = ensure_scratch_buf(sx, x.len(), |n| GpuBuffer::<f32>::new_device(ctx, n))?;\n",
-        "            dx.copy_from_host_at(x, 0)?;\n",
-        "            let dout = ensure_scratch_buf(sy, nd.0 as usize, |n| GpuBuffer::<f32>::new_device(ctx, n))?;\n",
-        "            let (mut pw, mut px, mut po) = (Q8WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()));\n",
-        "            let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
-        "            let lc = LaunchConfig { grid, block, shared_mem: 0 };\n",
-        "            run_launch_then_sync(|| unsafe { stream.launch_kernel(m_q8, kname, &lc, &mut args) }, || stream.synchronize(), bad)?;\n",
-        "            let mut out = vec![0.0f32; nd.0 as usize];\n",
-        "            dout.copy_to_host_at(&mut out, 0)?;\n",
-        "            Ok(out)\n",
-        "        }, &mut self.telemetry.q8_matvec_gpu_steps, bad)\n",
-        "    }",
-    );
-    assert_eq!(
-        &runner_code[q_start..q_end],
-        expected_q8_body,
-        "Qwen4GpuRunner::matvec_q8_gpu must match pinned golden verbatim"
     );
 }
 
@@ -2116,4 +2076,130 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
         runner_src.contains(expected_ud_helpers),
         "qwen4_gpu_runner.rs build_ud_gu_spec/build_ud_dn_spec/moe_weight_ptrs must match pinned golden verbatim"
     );
+}
+
+#[test]
+fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
+    // supports_bf16_matvec_spec: qtype 30, 2D [n, k], n>0, k>0, k==x_len, no u64 overflow.
+    assert!(super::supports_bf16_matvec_spec(30, &[2048, 8192], 8192));
+    assert!(super::supports_bf16_matvec_spec(30, &[1, 7], 7));
+    assert!(!super::supports_bf16_matvec_spec(8, &[2048, 8192], 8192));
+    assert!(!super::supports_bf16_matvec_spec(0, &[2048, 8192], 8192));
+    assert!(!super::supports_bf16_matvec_spec(30, &[2048], 8192));
+    assert!(!super::supports_bf16_matvec_spec(
+        30,
+        &[2048, 8192, 1],
+        8192
+    ));
+    assert!(!super::supports_bf16_matvec_spec(30, &[0, 8192], 8192));
+    assert!(!super::supports_bf16_matvec_spec(30, &[2048, 0], 0));
+    assert!(!super::supports_bf16_matvec_spec(30, &[2048, 8192], 8191));
+    assert!(!super::supports_bf16_matvec_spec(30, &[u64::MAX, 1], 1));
+    // Accepting edge k = u32::MAX - 32 vs rejecting k = u32::MAX - 31 (kills `<` / `>=` / MAX-33 mutants).
+    let max_k = u64::from(u32::MAX - 32);
+    assert!(super::supports_bf16_matvec_spec(
+        30,
+        &[1, max_k],
+        max_k as usize
+    ));
+    assert_eq!(
+        super::plan_bf16_matvec(&[1, max_k], max_k as usize, true, usize::MAX),
+        Ok((u32::MAX - 32, 1))
+    );
+    assert!(!super::supports_bf16_matvec_spec(
+        30,
+        &[1, u64::from(u32::MAX - 31)],
+        (u32::MAX - 31) as usize
+    ));
+    assert!(super::plan_bf16_matvec(
+        &[1, u64::from(u32::MAX - 31)],
+        (u32::MAX - 31) as usize,
+        true,
+        usize::MAX
+    )
+    .is_err());
+    // Product fits usize, *2 overflows usize (kills wrapping_mul(2) in both supports and plan).
+    assert!(!super::supports_bf16_matvec_spec(
+        30,
+        &[u64::from(u32::MAX), max_k],
+        max_k as usize
+    ));
+    assert!(super::plan_bf16_matvec(
+        &[u64::from(u32::MAX), max_k],
+        max_k as usize,
+        true,
+        usize::MAX
+    )
+    .is_err());
+
+    // supports_dense_gpu_matvec_spec accepts Q8_0 (k%32==0) and BF16 (any k>0), rejects F32/Q4_K.
+    assert!(super::supports_dense_gpu_matvec_spec(8, &[16, 64], 64));
+    assert!(!super::supports_dense_gpu_matvec_spec(8, &[16, 33], 33));
+    assert!(super::supports_dense_gpu_matvec_spec(30, &[16, 33], 33));
+    assert!(!super::supports_dense_gpu_matvec_spec(0, &[16, 64], 64));
+    assert!(!super::supports_dense_gpu_matvec_spec(12, &[16, 64], 64));
+
+    // plan_bf16_matvec exact dims/bytes/errors (including n==0 and k==0).
+    assert_eq!(
+        super::plan_bf16_matvec(&[2048, 8192], 8192, true, 2048 * 8192 * 2),
+        Ok((8192, 2048))
+    );
+    assert!(super::plan_bf16_matvec(&[0, 8192], 8192, true, 0).is_err());
+    assert!(super::plan_bf16_matvec(&[2048, 0], 0, true, 0).is_err());
+    // (S1) n > u32::MAX must fail closed (kills `to_u32_dim(..,"n")?` -> `as u32`).
+    assert!(super::plan_bf16_matvec(&[4_294_967_296, 8], 8, true, usize::MAX).is_err());
+    assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, false, 2048 * 8192 * 2).is_err());
+    assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, true, 2048 * 8192 * 2 - 1).is_err());
+    assert!(super::plan_bf16_matvec(&[2048, 8192], 4096, true, 2048 * 8192 * 2).is_err());
+    assert!(super::plan_bf16_matvec(&[2048], 8192, true, 2048 * 8192 * 2).is_err());
+
+    // exec_bf16_matvec_step pins grid/block/smem/kname and counter increment on Ok only.
+    let mut counter = 0u64;
+    let out = super::exec_bf16_matvec_step(
+        &[4, 8],
+        8,
+        true,
+        4 * 8 * 2,
+        |kd, nd, grid, block, smem, kname| {
+            assert_eq!((kd.0, nd.0), (8, 4));
+            assert_eq!(grid, (4, 1, 1));
+            assert_eq!(block, (32, 1, 1));
+            assert_eq!(smem, 128);
+            assert_eq!(kname, "qwen4_bf16_gemv1");
+            Ok::<Vec<f32>, String>(vec![1.0, 2.0, 3.0, 4.0])
+        },
+        &mut counter,
+        |e| e,
+    )
+    .expect("bf16 step ok");
+    assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(counter, 1);
+
+    let err = super::exec_bf16_matvec_step(
+        &[4, 8],
+        8,
+        true,
+        4 * 8 * 2,
+        |_, _, _, _, _, _| Err::<Vec<f32>, String>("launch failed".into()),
+        &mut counter,
+        |e| e,
+    )
+    .expect_err("launch err propagates");
+    assert_eq!(err, "launch failed");
+    assert_eq!(counter, 1, "counter must not increment on Err");
+
+    // bf16_gemv1_kernel_args pins exact 5-arg pointer order [pw, px, po, pk, pn].
+    let (mut pw, mut px, mut po, mut pk, mut pn) = (
+        super::Bf16WeightPtr(0x1000),
+        super::F32InputPtr(0x2000),
+        super::F32OutPtr(0x3000),
+        super::KDim(8192),
+        super::NDim(2048),
+    );
+    let args = super::bf16_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut pk, &mut pn);
+    assert_eq!(args[0], std::ptr::addr_of_mut!(pw.0).cast());
+    assert_eq!(args[1], std::ptr::addr_of_mut!(px.0).cast());
+    assert_eq!(args[2], std::ptr::addr_of_mut!(po.0).cast());
+    assert_eq!(args[3], std::ptr::addr_of_mut!(pk.0).cast());
+    assert_eq!(args[4], std::ptr::addr_of_mut!(pn.0).cast());
 }

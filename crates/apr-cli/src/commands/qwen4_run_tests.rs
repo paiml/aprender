@@ -1443,3 +1443,55 @@ fn qwen4_stream_stdout_child_helper() {
         }
     }
 }
+
+#[cfg(feature = "inference")]
+#[test]
+fn format_qwen4_gpu_fallback_msg_pins_guard_and_exact_strings() {
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(false, false, Some(("blk.1.ple_key.weight", 30))),
+        None
+    );
+    assert_eq!(format_qwen4_gpu_fallback_msg(false, true, None), None);
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, true, Some(("blk.1.ple_key.weight", 30))),
+        None
+    );
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, false, Some(("blk.1.ple_key.weight", 30))).as_deref(),
+        Some("[qwen4-gpu] CPU fallback tensor: blk.1.ple_key.weight (gguf qtype=30)")
+    );
+    assert_eq!(
+        format_qwen4_gpu_fallback_msg(true, false, None).as_deref(),
+        Some("[qwen4-gpu] CPU fallback occurred (unattributed)")
+    );
+    // Pin finalize_qwen4_run_to behavioral return AND exact stderr output for both
+    // engaged=true and engaged=false (kills engaged->true/false AND writeln! deletion).
+    let mut err_ok = Vec::new();
+    let engaged_true = finalize_qwen4_run_to(
+        (vec![7], "ok".into(), 1, 2.5),
+        true,
+        true,
+        None,
+        &mut err_ok,
+    );
+    assert_eq!(engaged_true, (vec![7], "ok".into(), 1, 2.5, true));
+    assert!(err_ok.is_empty(), "engaged=true must write nothing to err");
+
+    let mut err_fb = Vec::new();
+    let engaged_false = finalize_qwen4_run_to(
+        (vec![8], "fb".into(), 2, 3.5),
+        true,
+        false,
+        Some(("blk.1.ple_key.weight", 30)),
+        &mut err_fb,
+    );
+    assert_eq!(engaged_false, (vec![8], "fb".into(), 2, 3.5, false));
+    assert_eq!(
+        String::from_utf8(err_fb).expect("utf8"),
+        "[qwen4-gpu] CPU fallback tensor: blk.1.ple_key.weight (gguf qtype=30)\n"
+    );
+    assert_eq!(
+        finalize_qwen4_run((vec![9], "w".into(), 1, 1.0), true, true, None),
+        (vec![9], "w".into(), 1, 1.0, true)
+    );
+}

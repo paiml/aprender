@@ -2171,119 +2171,160 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         }
         out
     };
-    let mut gb = GGUFBuilder::new()
-        .add_string("general.architecture", "qwen4exp")
-        .add_u32("split.no", 0)
-        .add_u32("split.count", 1)
-        .add_u32("split.tensors.count", 57)
-        .add_u32("qwen4exp.block_count", 2)
-        .add_u32("qwen4exp.embedding_length", h as u32)
-        .add_u32("qwen4exp.feed_forward_length", nf as u32)
-        .add_u32("qwen4exp.vocab_size", vocab as u32)
-        .add_u32("qwen4exp.context_length", 16)
-        .add_u32("qwen4exp.hyper_connection.count", hc as u32)
-        .add_u32("qwen4exp.hyper_connection.low_rank", lr as u32)
-        .add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)
-        .add_u32("qwen4exp.attention.head_count", nh as u32)
-        .add_u32("qwen4exp.attention.head_count_kv", nkv as u32)
-        .add_u32("qwen4exp.attention.key_length", hd as u32)
-        .add_u32("qwen4exp.attention.value_length", hd as u32)
-        .add_u32("qwen4exp.rope.dimension_count", 4)
-        .add_f32("qwen4exp.rope.freq_base", 10000.0)
-        .add_u32("qwen4exp.attention.indexer.head_count", inh as u32)
-        .add_u32("qwen4exp.attention.indexer.key_length", idh as u32)
-        .add_u32("qwen4exp.attention.indexer.top_k", 8)
-        .add_u32("qwen4exp.ssm.conv_kernel", ck as u32)
-        .add_u32("qwen4exp.ssm.state_size", dk as u32)
-        .add_u32("qwen4exp.ssm.group_count", nk as u32)
-        .add_u32("qwen4exp.ssm.time_step_rank", nv as u32)
-        .add_u32("qwen4exp.ssm.inner_size", (nv * dv) as u32)
-        .add_u32("qwen4exp.expert_count", nx as u32)
-        .add_u32("qwen4exp.expert_used_count", tk as u32)
-        .add_u32("qwen4exp.expert_feed_forward_length", nf as u32)
-        .add_u32("qwen4exp.expert_shared_feed_forward_length", nf as u32)
-        .add_u32("qwen4exp.full_attention_interval", 2)
-        .add_u32(
-            "qwen4exp.embedding_length_per_layer_input",
-            (ple_e / ple_heads) as u32,
-        )
-        .add_u32("qwen4exp.ple.ngram_size", 3)
-        .add_u32("qwen4exp.ple.heads_per_ngram", 2)
-        .add_u32("qwen4exp.ple.conv_kernel", ple_k as u32)
-        .add_u32("qwen4exp.ple.eos_token_id", 0)
-        .add_i32_array("qwen4exp.ple.layers", &[0])
-        .add_i32_array("qwen4exp.ple.layer_multipliers", &[10007, 20011, 30013])
-        .add_i32_array("qwen4exp.ple.head_vocab_sizes", &[5, 7, 11, 13])
-        .add_i32_array("qwen4exp.ple.head_offsets", &[0, 5, 12, 23])
-        .add_f32_tensor(
-            "token_embd.weight",
-            &[vocab as u64, h as u64],
-            &fv(vocab * h, 1, 0.05, 0.0),
-        )
-        .add_f32_tensor(
-            "per_layer_token_embd.weight",
-            &[ple_rows as u64, (ple_e / ple_heads) as u64],
-            &fv(ple_rows * (ple_e / ple_heads), 9, 0.04, 0.0),
-        )
-        .add_f32_tensor("output_hc_norm.weight", &[ch as u64], &fv(ch, 2, 0.01, 1.0))
-        .add_q8_0_tensor(
-            "output_hc_down.weight",
-            &[lr as u64, ch as u64],
-            &q8_mat(lr, ch),
-        )
-        .add_q8_0_tensor(
-            "output_hc_up.weight",
-            &[ch as u64, lr as u64],
-            &q8_mat(ch, lr),
-        )
+    let bf16_mat = |rows: usize, cols: usize, seed: usize| -> Vec<u8> {
+        fv(rows * cols, seed, 0.03, 0.0)
+            .into_iter()
+            .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+            .collect()
+    };
+    let write_hc_ple_gguf = |out_path: &std::path::Path, mode: u8| {
+        let bf16_dense = mode == 1;
+        let f16_fb = mode == 2;
+        let mut gb = GGUFBuilder::new()
+            .add_string("general.architecture", "qwen4exp")
+            .add_u32("split.no", 0)
+            .add_u32("split.count", 1)
+            .add_u32("split.tensors.count", 57)
+            .add_u32("qwen4exp.block_count", 2)
+            .add_u32("qwen4exp.embedding_length", h as u32)
+            .add_u32("qwen4exp.feed_forward_length", nf as u32)
+            .add_u32("qwen4exp.vocab_size", vocab as u32)
+            .add_u32("qwen4exp.context_length", 16)
+            .add_u32("qwen4exp.hyper_connection.count", hc as u32)
+            .add_u32("qwen4exp.hyper_connection.low_rank", lr as u32)
+            .add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6)
+            .add_u32("qwen4exp.attention.head_count", nh as u32)
+            .add_u32("qwen4exp.attention.head_count_kv", nkv as u32)
+            .add_u32("qwen4exp.attention.key_length", hd as u32)
+            .add_u32("qwen4exp.attention.value_length", hd as u32)
+            .add_u32("qwen4exp.rope.dimension_count", 4)
+            .add_f32("qwen4exp.rope.freq_base", 10000.0)
+            .add_u32("qwen4exp.attention.indexer.head_count", inh as u32)
+            .add_u32("qwen4exp.attention.indexer.key_length", idh as u32)
+            .add_u32("qwen4exp.attention.indexer.top_k", 8)
+            .add_u32("qwen4exp.ssm.conv_kernel", ck as u32)
+            .add_u32("qwen4exp.ssm.state_size", dk as u32)
+            .add_u32("qwen4exp.ssm.group_count", nk as u32)
+            .add_u32("qwen4exp.ssm.time_step_rank", nv as u32)
+            .add_u32("qwen4exp.ssm.inner_size", (nv * dv) as u32)
+            .add_u32("qwen4exp.expert_count", nx as u32)
+            .add_u32("qwen4exp.expert_used_count", tk as u32)
+            .add_u32("qwen4exp.expert_feed_forward_length", nf as u32)
+            .add_u32("qwen4exp.expert_shared_feed_forward_length", nf as u32)
+            .add_u32("qwen4exp.full_attention_interval", 2)
+            .add_u32(
+                "qwen4exp.embedding_length_per_layer_input",
+                (ple_e / ple_heads) as u32,
+            )
+            .add_u32("qwen4exp.ple.ngram_size", 3)
+            .add_u32("qwen4exp.ple.heads_per_ngram", 2)
+            .add_u32("qwen4exp.ple.conv_kernel", ple_k as u32)
+            .add_u32("qwen4exp.ple.eos_token_id", 0)
+            .add_i32_array("qwen4exp.ple.layers", &[0])
+            .add_i32_array("qwen4exp.ple.layer_multipliers", &[10007, 20011, 30013])
+            .add_i32_array("qwen4exp.ple.head_vocab_sizes", &[5, 7, 11, 13])
+            .add_i32_array("qwen4exp.ple.head_offsets", &[0, 5, 12, 23])
+            .add_f32_tensor(
+                "token_embd.weight",
+                &[vocab as u64, h as u64],
+                &fv(vocab * h, 1, 0.05, 0.0),
+            )
+            .add_f32_tensor(
+                "per_layer_token_embd.weight",
+                &[ple_rows as u64, (ple_e / ple_heads) as u64],
+                &fv(ple_rows * (ple_e / ple_heads), 9, 0.04, 0.0),
+            )
+            .add_f32_tensor("output_hc_norm.weight", &[ch as u64], &fv(ch, 2, 0.01, 1.0));
+        gb = if f16_fb {
+            gb.add_f16_tensor(
+                "output_hc_down.weight",
+                &[lr as u64, ch as u64],
+                &vec![0u8; lr * ch * 2],
+            )
+            .add_q8_0_tensor(
+                "output_hc_up.weight",
+                &[ch as u64, lr as u64],
+                &q8_mat(ch, lr),
+            )
+        } else if bf16_dense {
+            gb.add_bf16_tensor(
+                "output_hc_down.weight",
+                &[lr as u64, ch as u64],
+                &bf16_mat(lr, ch, 3),
+            )
+            .add_bf16_tensor(
+                "output_hc_up.weight",
+                &[ch as u64, lr as u64],
+                &bf16_mat(ch, lr, 4),
+            )
+        } else {
+            gb.add_q8_0_tensor(
+                "output_hc_down.weight",
+                &[lr as u64, ch as u64],
+                &q8_mat(lr, ch),
+            )
+            .add_q8_0_tensor(
+                "output_hc_up.weight",
+                &[ch as u64, lr as u64],
+                &q8_mat(ch, lr),
+            )
+        }
         .add_q8_0_tensor(
             "output.weight",
             &[vocab as u64, h as u64],
             &q8_mat(vocab, h),
         );
-    for il in 0..2usize {
-        let p = |s: &str| format!("blk.{il}.{s}");
-        gb = gb
-            .add_f32_tensor(
-                &p("hc_attn_norm.weight"),
-                &[ch as u64],
-                &fv(ch, il + 10, 0.01, 1.0),
-            )
-            .add_f32_tensor(
-                &p("hc_ffn_norm.weight"),
-                &[ch as u64],
-                &fv(ch, il + 11, 0.01, 1.0),
-            )
-            .add_q8_0_tensor(
-                &p("hc_attn_down_inject.weight"),
-                &[(lr + hc) as u64, ch as u64],
-                &q8_mat(lr + hc, ch),
-            )
-            .add_q8_0_tensor(
-                &p("hc_ffn_down_inject.weight"),
-                &[(lr + hc) as u64, ch as u64],
-                &q8_mat(lr + hc, ch),
-            )
-            .add_q8_0_tensor(
-                &p("hc_attn_up.weight"),
-                &[ch as u64, lr as u64],
-                &q8_mat(ch, lr),
-            )
-            .add_q8_0_tensor(
-                &p("hc_ffn_up.weight"),
-                &[ch as u64, lr as u64],
-                &q8_mat(ch, lr),
-            )
-            .add_f32_tensor(
-                &p("ffn_gate_inp.weight"),
-                &[nx as u64, h as u64],
-                &fv(nx * h, il + 16, 0.03, 0.0),
-            )
-            .add_f32_tensor(
-                &p("ffn_gate_inp_shexp.weight"),
-                &[1, h as u64],
-                &fv(h, il + 17, 0.03, 0.0),
-            )
+        for il in 0..2usize {
+            let p = |s: &str| format!("blk.{il}.{s}");
+            gb = gb
+                .add_f32_tensor(
+                    &p("hc_attn_norm.weight"),
+                    &[ch as u64],
+                    &fv(ch, il + 10, 0.01, 1.0),
+                )
+                .add_f32_tensor(
+                    &p("hc_ffn_norm.weight"),
+                    &[ch as u64],
+                    &fv(ch, il + 11, 0.01, 1.0),
+                )
+                .add_q8_0_tensor(
+                    &p("hc_attn_down_inject.weight"),
+                    &[(lr + hc) as u64, ch as u64],
+                    &q8_mat(lr + hc, ch),
+                )
+                .add_q8_0_tensor(
+                    &p("hc_ffn_down_inject.weight"),
+                    &[(lr + hc) as u64, ch as u64],
+                    &q8_mat(lr + hc, ch),
+                )
+                .add_q8_0_tensor(
+                    &p("hc_attn_up.weight"),
+                    &[ch as u64, lr as u64],
+                    &q8_mat(ch, lr),
+                )
+                .add_q8_0_tensor(
+                    &p("hc_ffn_up.weight"),
+                    &[ch as u64, lr as u64],
+                    &q8_mat(ch, lr),
+                )
+                .add_f32_tensor(
+                    &p("ffn_gate_inp.weight"),
+                    &[nx as u64, h as u64],
+                    &fv(nx * h, il + 16, 0.03, 0.0),
+                );
+            gb = if f16_fb {
+                gb.add_f16_tensor(
+                    &p("ffn_gate_inp_shexp.weight"),
+                    &[1, h as u64],
+                    &vec![0u8; h * 2],
+                )
+            } else {
+                gb.add_f32_tensor(
+                    &p("ffn_gate_inp_shexp.weight"),
+                    &[1, h as u64],
+                    &fv(h, il + 17, 0.03, 0.0),
+                )
+            }
             .add_q8_0_tensor(
                 &p("ffn_gate_exps.weight"),
                 &[nx as u64, nf as u64, h as u64],
@@ -2293,12 +2334,20 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
                 &p("ffn_up_exps.weight"),
                 &[nx as u64, nf as u64, h as u64],
                 &q8_mat(nx * nf, h),
-            )
-            .add_q8_0_tensor(
-                &p("ffn_down_exps.weight"),
-                &[nx as u64, h as u64, nf as u64],
-                &q8_mat(nx * h, nf),
-            )
+            );
+            gb = if bf16_dense {
+                gb.add_f32_tensor(
+                    &p("ffn_down_exps.weight"),
+                    &[nx as u64, h as u64, nf as u64],
+                    &fv(nx * h * nf, il + 18, 0.03, 0.0),
+                )
+            } else {
+                gb.add_q8_0_tensor(
+                    &p("ffn_down_exps.weight"),
+                    &[nx as u64, h as u64, nf as u64],
+                    &q8_mat(nx * h, nf),
+                )
+            }
             .add_q8_0_tensor(
                 &p("ffn_gate_shexp.weight"),
                 &[nf as u64, h as u64],
@@ -2314,18 +2363,41 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
                 &[h as u64, nf as u64],
                 &q8_mat(h, nf),
             );
-        if il == 0 {
-            gb = gb
-                .add_q8_0_tensor(
-                    &p("ple_key.weight"),
-                    &[ch as u64, ple_e as u64],
-                    &q8_mat(ch, ple_e),
-                )
-                .add_q8_0_tensor(
-                    &p("ple_value.weight"),
-                    &[h as u64, ple_e as u64],
-                    &q8_mat(h, ple_e),
-                )
+            if il == 0 {
+                gb = if f16_fb {
+                    gb.add_f16_tensor(
+                        &p("ple_key.weight"),
+                        &[ch as u64, ple_e as u64],
+                        &vec![0u8; ch * ple_e * 2],
+                    )
+                    .add_q8_0_tensor(
+                        &p("ple_value.weight"),
+                        &[h as u64, ple_e as u64],
+                        &q8_mat(h, ple_e),
+                    )
+                } else if bf16_dense {
+                    gb.add_bf16_tensor(
+                        &p("ple_key.weight"),
+                        &[ch as u64, ple_e as u64],
+                        &bf16_mat(ch, ple_e, 5),
+                    )
+                    .add_bf16_tensor(
+                        &p("ple_value.weight"),
+                        &[h as u64, ple_e as u64],
+                        &bf16_mat(h, ple_e, 6),
+                    )
+                } else {
+                    gb.add_q8_0_tensor(
+                        &p("ple_key.weight"),
+                        &[ch as u64, ple_e as u64],
+                        &q8_mat(ch, ple_e),
+                    )
+                    .add_q8_0_tensor(
+                        &p("ple_value.weight"),
+                        &[h as u64, ple_e as u64],
+                        &q8_mat(h, ple_e),
+                    )
+                }
                 .add_f32_tensor(
                     &p("ple_norm_key.weight"),
                     &[ch as u64],
@@ -2369,61 +2441,201 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
                     &[h as u64, (nv * dv) as u64],
                     &fv(h * nv * dv, 36, 0.03, 0.0),
                 );
-        } else {
-            gb = gb
-                .add_f32_tensor(
-                    &p("attn_q.weight"),
-                    &[(2 * nh * hd) as u64, h as u64],
-                    &fv(2 * nh * hd * h, 40, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("attn_k.weight"),
-                    &[(nkv * hd) as u64, h as u64],
-                    &fv(nkv * hd * h, 41, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("attn_v.weight"),
-                    &[(nkv * hd) as u64, h as u64],
-                    &fv(nkv * hd * h, 42, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("attn_output.weight"),
-                    &[h as u64, (nh * hd) as u64],
-                    &fv(h * nh * hd, 43, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("attn_q_norm.weight"),
-                    &[hd as u64],
-                    &fv(hd, 44, 0.01, 1.0),
-                )
-                .add_f32_tensor(
-                    &p("attn_k_norm.weight"),
-                    &[hd as u64],
-                    &fv(hd, 45, 0.01, 1.0),
-                )
-                .add_f32_tensor(
-                    &p("indexer.q_proj.weight"),
-                    &[(inh * idh) as u64, h as u64],
-                    &fv(inh * idh * h, 46, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("indexer.k_proj.weight"),
-                    &[idh as u64, h as u64],
-                    &fv(idh * h, 47, 0.03, 0.0),
-                )
-                .add_f32_tensor(
-                    &p("indexer.q_norm.weight"),
-                    &[idh as u64],
-                    &fv(idh, 48, 0.01, 1.0),
-                )
-                .add_f32_tensor(
-                    &p("indexer.k_norm.weight"),
-                    &[idh as u64],
-                    &fv(idh, 49, 0.01, 1.0),
-                );
+            } else {
+                gb = gb
+                    .add_f32_tensor(
+                        &p("attn_q.weight"),
+                        &[(2 * nh * hd) as u64, h as u64],
+                        &fv(2 * nh * hd * h, 40, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("attn_k.weight"),
+                        &[(nkv * hd) as u64, h as u64],
+                        &fv(nkv * hd * h, 41, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("attn_v.weight"),
+                        &[(nkv * hd) as u64, h as u64],
+                        &fv(nkv * hd * h, 42, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("attn_output.weight"),
+                        &[h as u64, (nh * hd) as u64],
+                        &fv(h * nh * hd, 43, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("attn_q_norm.weight"),
+                        &[hd as u64],
+                        &fv(hd, 44, 0.01, 1.0),
+                    )
+                    .add_f32_tensor(
+                        &p("attn_k_norm.weight"),
+                        &[hd as u64],
+                        &fv(hd, 45, 0.01, 1.0),
+                    )
+                    .add_f32_tensor(
+                        &p("indexer.q_proj.weight"),
+                        &[(inh * idh) as u64, h as u64],
+                        &fv(inh * idh * h, 46, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("indexer.k_proj.weight"),
+                        &[idh as u64, h as u64],
+                        &fv(idh * h, 47, 0.03, 0.0),
+                    )
+                    .add_f32_tensor(
+                        &p("indexer.q_norm.weight"),
+                        &[idh as u64],
+                        &fv(idh, 48, 0.01, 1.0),
+                    )
+                    .add_f32_tensor(
+                        &p("indexer.k_norm.weight"),
+                        &[idh as u64],
+                        &fv(idh, 49, 0.01, 1.0),
+                    );
+            }
         }
-    }
-    std::fs::write(&path, gb.build()).expect("write q8 hc ple");
+        std::fs::write(out_path, gb.build()).expect("write hc ple");
+    };
+    write_hc_ple_gguf(&path, 0);
+
+    // Pin BF16 (qtype=30) dense GPU dispatch across run_ple, matvec_gpu_or_cpu, and logits_with_hc_gpu
+    // (kills reverting supports_dense_gpu_matvec_spec -> supports_q8_matvec_spec at all 3 sites).
+    let bf16_path = dir.join("tiny_bf16_hc_ple.gguf");
+    write_hc_ple_gguf(&bf16_path, 1);
+    let mut r_bf16 = Qwen4CpuRunner::open(&bf16_path, 8).expect("open bf16 hc ple");
+    let tr_bf16 = Arc::new(Mutex::new(AccelTrace::default()));
+    let mut m_bf16 = MockAccel::ok(Arc::clone(&tr_bf16));
+    m_bf16.q8_out_lens = std::collections::HashMap::from([
+        ("ple_key.weight".to_string(), ch),
+        ("ple_value.weight".to_string(), h),
+        ("output_hc_down.weight".to_string(), lr),
+        ("output_hc_up.weight".to_string(), ch),
+        ("output.weight".to_string(), vocab),
+    ]);
+    r_bf16.gpu = Some(m_bf16);
+    let _ = r_bf16.run_ple(0, 1, &vec![0.1; ch]).expect("bf16 run_ple");
+    assert_eq!(
+        r_bf16.gpu_op_counts(),
+        (2, 0),
+        "BF16 PLE must dispatch to GPU"
+    );
+    assert_eq!(r_bf16.first_cpu_fallback(), None);
+    let _ = r_bf16
+        .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ple_e])
+        .expect("bf16 matvec_gpu_or_cpu");
+    assert_eq!(
+        r_bf16.gpu_op_counts(),
+        (3, 0),
+        "BF16 matvec_gpu_or_cpu must dispatch to GPU"
+    );
+    let _ = r_bf16
+        .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+        .expect("bf16 logits_with_hc_gpu");
+    assert_eq!(
+        r_bf16.gpu_op_counts(),
+        (6, 0),
+        "BF16 logits_with_hc_gpu must dispatch to GPU"
+    );
+    assert_eq!(r_bf16.first_cpu_fallback(), None);
+    assert!(r_bf16.gpu_fully_engaged());
+    let bf16_calls = &tr_bf16.lock().expect("trace").q8_matvec_calls;
+    assert_eq!(
+        *bf16_calls,
+        vec![
+            (Some(0), "ple_key.weight".to_string()),
+            (Some(0), "ple_value.weight".to_string()),
+            (Some(0), "ple_key.weight".to_string()),
+            (None, "output_hc_down.weight".to_string()),
+            (None, "output_hc_up.weight".to_string()),
+            (None, "output.weight".to_string()),
+        ]
+    );
+    // Pin run_moe non-F32 expert qtype fallback recording (ffn_gate_exps is Q8_0=8, ffn_down_exps is F32
+    // so supports_moe_gpu_for_reader returns false -> CPU fallback records exact qtype=8, killing m[1].1 -> 0).
+    let _ = r_bf16
+        .run_moe(0, &vec![0.1; h])
+        .expect("run_moe q8_0 gate fallback");
+    assert_eq!(
+        r_bf16.first_cpu_fallback(),
+        Some(("blk.0.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_Q8_0)),
+        "run_moe fallback must record exact non-F32 ffn_gate_exps qtype (Q8_0=8)"
+    );
+
+    // Pin non-F32 (F16, qtype=1) fallback qtype + tensor name across ALL 4 remaining sites:
+    // matvec_gpu_or_cpu (:458), run_ple (:441), logits_with_hc_gpu (:582), run_moe_with_step shared gate (:611).
+    let f16_fb_path = dir.join("tiny_f16_fb_hc_ple.gguf");
+    write_hc_ple_gguf(&f16_fb_path, 2);
+    let mut r_f16_fb = Qwen4CpuRunner::open(&f16_fb_path, 8).expect("open f16 fb");
+    let mut m_f16_fb = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+    m_f16_fb.q8_out_lens = std::collections::HashMap::from([
+        ("ple_value.weight".to_string(), h),
+        ("output_hc_up.weight".to_string(), ch),
+        ("output.weight".to_string(), vocab),
+        ("ffn_gate_shexp.weight".to_string(), nf),
+        ("ffn_up_shexp.weight".to_string(), nf),
+    ]);
+    r_f16_fb.gpu = Some(m_f16_fb);
+    let _ = r_f16_fb
+        .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ple_e])
+        .expect("f16 matvec_gpu_or_cpu fallback");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F16)),
+        "matvec_gpu_or_cpu fallback must record exact non-zero qtype (F16=1)"
+    );
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .run_ple(0, 1, &vec![0.1; ch])
+        .expect("f16 run_ple fallback");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F16)),
+        "run_ple fallback must record exact non-zero qtype (F16=1)"
+    );
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+        .expect("f16 logits_with_hc_gpu fallback");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some(("output_hc_down.weight", crate::gguf::GGUF_TYPE_F16)),
+        "logits_with_hc_gpu fallback must record exact non-zero qtype (F16=1)"
+    );
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .run_moe_with_step(0, &vec![0.1; h], |_, _, _, _, _| Ok(vec![0.0; h]))
+        .expect("f16 shared-gate fallback");
+    assert_eq!(
+        r_f16_fb.first_cpu_fallback(),
+        Some(("blk.0.ffn_gate_inp_shexp.weight", crate::gguf::GGUF_TYPE_F16)),
+        "run_moe_with_step shared-gate fallback must record exact name + F16 qtype when router is F32"
+    );
+    // Pin CPU-only (gpu == None) guard across ALL 5 sites: none may record first_cpu_fallback
+    // (kills removing `if gpu.is_some()` guard at run_ple :430, matvec_gpu_or_cpu :458,
+    // logits_with_hc_gpu :581, run_moe_with_step :606/:611, and run_moe :628).
+    r_f16_fb.gpu = None;
+    r_f16_fb.reset();
+    let _ = r_f16_fb
+        .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ple_e])
+        .expect("cpu-only f16 matvec_gpu_or_cpu");
+    assert_eq!(r_f16_fb.first_cpu_fallback(), None);
+    let _ = r_f16_fb
+        .run_ple(0, 1, &vec![0.1; ch])
+        .expect("cpu-only f16 run_ple");
+    assert_eq!(r_f16_fb.first_cpu_fallback(), None);
+    let _ = r_f16_fb
+        .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+        .expect("cpu-only f16 logits_with_hc_gpu");
+    assert_eq!(r_f16_fb.first_cpu_fallback(), None);
+    let _ = r_f16_fb
+        .run_moe_with_step(0, &vec![0.1; h], |_, _, _, _, _| Ok(vec![0.0; h]))
+        .expect("cpu-only f16 run_moe_with_step");
+    assert_eq!(r_f16_fb.first_cpu_fallback(), None);
+    let _ = r_f16_fb
+        .run_moe(0, &vec![0.1; h])
+        .expect("cpu-only f16 run_moe");
+    assert_eq!(r_f16_fb.first_cpu_fallback(), None);
 
     let lens = std::collections::HashMap::from([
         ("ple_key.weight".to_string(), ch),
@@ -2612,6 +2824,11 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (3, 2),
             "non-F32 router + shared-gate must increment cpu_fallback_ops by 2"
         );
+        assert_eq!(
+            r_q8_gate.first_cpu_fallback(),
+            Some(("blk.0.ffn_gate_inp.weight", 8)),
+            "first_cpu_fallback must record the FIRST offending tensor and not overwrite"
+        );
         // Pin run_ple CPU fallback branch (c_ops += 1) with GPU attached on F32 ple_key/ple_value.
         let ple_path = dir.join("tiny_ple_f32_fallback.gguf");
         write_tiny_qwen4_gguf(&ple_path, true);
@@ -2626,7 +2843,16 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (0, 2),
             "F32 ple_key + ple_value with GPU attached must record (0, 2)"
         );
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "run_ple fallback must record first offending PLE tensor + qtype"
+        );
         assert!(!r_ple_fb.gpu_fully_engaged());
+        r_ple_fb
+            .reset_checked()
+            .expect("reset_checked clears fallback");
+        assert_eq!(r_ple_fb.first_cpu_fallback(), None);
         // Pin run_ple error commit guard (if res.is_ok()): fail on 2nd mv (ple_value) AFTER ple_key succeeds!
         let mut r_ple_err2 = Qwen4CpuRunner::open(&path, 8).expect("open ple err2");
         let mut m_e2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
@@ -2639,12 +2865,93 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (0, 0),
             "ple_value failure after ple_key success must not commit g_ops"
         );
+        assert_eq!(
+            r_ple_err2.first_cpu_fallback(),
+            None,
+            "run_ple error must not commit first_cpu_fallback"
+        );
         r_q8_gate.gpu = None;
         r_q8_gate.reset();
+        assert_eq!(r_q8_gate.first_cpu_fallback(), None);
+        // Pin first_cpu_fallback on matvec_gpu_or_cpu (F32 fallback), logits_with_hc_gpu, and run_moe.
+        let _ = r_ple_fb
+            .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ch_fb])
+            .expect("matvec_gpu_or_cpu f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        // (S3) Subsequent run_ple and logits_with_hc_gpu calls must NOT clobber earlier first_cpu_fallback.
+        let _ = r_ple_fb
+            .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
+            .expect("logits_with_hc_gpu keeps earlier fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "logits_with_hc_gpu must not clobber earlier first_cpu_fallback"
+        );
+        let _ = r_ple_fb
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("run_ple keeps earlier fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "run_ple must not clobber earlier first_cpu_fallback"
+        );
+        // (S3) Even when run_ple/logits succeed with 0 new fallbacks (first_fb == None), earlier fallback stays intact.
+        let mut r_keep = Qwen4CpuRunner::open(&path, 8).expect("open keep");
+        let mut m_keep = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_keep.q8_out_lens = lens.clone();
+        r_keep.gpu = Some(m_keep);
+        r_keep.note_cpu_fallback("earlier.tensor", 12);
+        let _ = r_keep
+            .run_ple(0, 1, &vec![0.1; ch])
+            .expect("gpu-only run_ple");
+        assert_eq!(
+            r_keep.first_cpu_fallback(),
+            Some(("earlier.tensor", 12)),
+            "GPU-only run_ple (first_fb=None) must not clobber earlier first_cpu_fallback"
+        );
+        let _ = r_keep
+            .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+            .expect("gpu-only logits_with_hc_gpu");
+        assert_eq!(
+            r_keep.first_cpu_fallback(),
+            Some(("earlier.tensor", 12)),
+            "GPU-only logits_with_hc_gpu (first_fb=None) must not clobber earlier first_cpu_fallback"
+        );
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
+            .expect("logits_with_hc_gpu f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("output_hc_down.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .run_moe(0, &vec![0.1; r_ple_fb.hc.hidden])
+            .expect("run_moe f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        // (S2) CPU-only runner (gpu == None) must NOT record first_cpu_fallback in matvec_gpu_or_cpu.
+        r_ple_fb.gpu = None;
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ch_fb])
+            .expect("cpu-only matvec_gpu_or_cpu");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            None,
+            "CPU-only matvec_gpu_or_cpu must not record first_cpu_fallback"
+        );
         let _ = r_q8_gate
             .run_moe_with_step(0, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))
             .expect("cpu-only q8 router+sg");
         assert_eq!(r_q8_gate.gpu_op_counts(), (0, 0));
+        assert_eq!(r_q8_gate.first_cpu_fallback(), None);
 
         // Pin (5) matvec_gpu_or_cpu CPU-branch ? error does not increment cpu_fallback_ops.
         let mut r_cpu_err = Qwen4CpuRunner::open(&path, 8).expect("open cpu err");
