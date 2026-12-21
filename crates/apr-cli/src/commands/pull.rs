@@ -942,6 +942,10 @@ fn unknown_short_name_error(name: &str) -> CliError {
 include!("pull_list.rs");
 include!("pull_remove_resolve_model.rs");
 include!("pull_extract_shard.rs");
+
+#[cfg(test)]
+#[path = "pull_range_resume_tests.rs"]
+mod range_resume_tests;
 include!("pull_04.rs");
 include!("pull_dataset.rs");
 
