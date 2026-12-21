@@ -839,6 +839,7 @@ name = "aprender-gpu"
 version = "0.82.0"
 dependencies = [
  "aprender-common",
+ "aprender-contracts-macros",
  "aprender-simulate",
  "aprender-test-lib",
  "bytemuck",
