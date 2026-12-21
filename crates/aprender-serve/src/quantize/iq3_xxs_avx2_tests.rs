@@ -1,8 +1,30 @@
 use super::{
     dequantize_iq3_xxs, dequantize_iq3_xxs_block, dequantize_iq3_xxs_block_scalar,
-    IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE, IQ3XXS_DEQ_SCALAR_CALLS,
-    IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
+    dequantize_iq3_xxs_dispatch_with, Iq3XxsOps, IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE,
+    IQ3XXS_DEQ_SCALAR_CALLS, IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
 };
+
+struct ShimIq3XxsAvx2;
+
+impl Iq3XxsOps for ShimIq3XxsAvx2 {
+    unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8) {
+        for j in 0..4usize {
+            let m1 = ((g1 >> (8 * j)) & 0xff) as f32;
+            let m2 = ((g2 >> (8 * j)) & 0xff) as f32;
+            let s1 = if (signs & (1u8 << j)) != 0 { -1.0 } else { 1.0 };
+            let s2 = if (signs & (1u8 << (j + 4))) != 0 {
+                -1.0
+            } else {
+                1.0
+            };
+            // SAFETY: Caller guarantees `dst` is writable for 8 f32s.
+            unsafe {
+                *dst.add(j) = (db * m1) * s1;
+                *dst.add(j + 4) = (db * m2) * s2;
+            }
+        }
+    }
+}
 
 fn reset_calls() {
     IQ3XXS_DEQ_AVX2_CALLS.with(|c| c.set(0));
@@ -18,31 +40,9 @@ fn scalar_calls() -> usize {
     IQ3XXS_DEQ_SCALAR_CALLS.with(core::cell::Cell::get)
 }
 
+#[cfg(target_arch = "x86_64")]
 fn queried_feature() -> Option<&'static str> {
     IQ3XXS_DEQ_QUERIED_FEATURE.with(core::cell::Cell::get)
-}
-
-fn assert_avx2_dispatched(expected_blocks: usize, ctx: &str) {
-    assert_eq!(
-        queried_feature(),
-        Some("avx2"),
-        "{ctx}: dispatch guard must query literal \"avx2\""
-    );
-    if crate::isa::permits("avx2") {
-        assert!(
-            is_x86_feature_detected!("avx2"),
-            "{ctx}: x86_64 test host must support AVX2 (fail-closed; set APR_FORCE_ISA=scalar to test scalar)"
-        );
-        assert_eq!(avx2_calls(), expected_blocks, "{ctx}");
-        assert_eq!(
-            scalar_calls(),
-            0,
-            "{ctx}: AVX2 path must not also execute scalar"
-        );
-    } else {
-        assert_eq!(avx2_calls(), 0, "{ctx}");
-        assert_eq!(scalar_calls(), expected_blocks, "{ctx}");
-    }
 }
 
 fn make_iq3xxs_block(d_bits: u16, seed: usize) -> [u8; IQ3_XXS_BLOCK_BYTES] {
@@ -61,6 +61,41 @@ fn reference_block(blk: &[u8; IQ3_XXS_BLOCK_BYTES]) -> [f32; IQ3_XXS_BLOCK_ELEMS
     let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
     dequantize_iq3_xxs_block_scalar(blk, &mut out);
     out
+}
+
+#[test]
+fn iq3_xxs_dispatch_and_sentinel_oob_host_independent() {
+    // Runs on EVERY host via ShimIq3XxsAvx2: kills dispatch true/false, return deletion,
+    // all ib32/l/aux/db/signs/g1/g2/dst.add mutants, and past-end OOB writes unconditionally.
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let blk = make_iq3xxs_block(0x3800, 5);
+    let want = reference_block(&blk);
+
+    for (has_avx2, exp_avx2, exp_scalar) in [(true, 1usize, 0usize), (false, 0, 1)] {
+        let mut buf = vec![SENTINEL; IQ3_XXS_BLOCK_ELEMS + 16];
+        reset_calls();
+        dequantize_iq3_xxs_dispatch_with::<ShimIq3XxsAvx2>(
+            &blk,
+            &mut buf[..IQ3_XXS_BLOCK_ELEMS],
+            has_avx2,
+        );
+        assert_eq!(avx2_calls(), exp_avx2, "has_avx2={has_avx2}");
+        assert_eq!(scalar_calls(), exp_scalar, "has_avx2={has_avx2}");
+        for i in 0..IQ3_XXS_BLOCK_ELEMS {
+            assert_eq!(
+                buf[i].to_bits(),
+                want[i].to_bits(),
+                "has_avx2={has_avx2} i={i}"
+            );
+        }
+        for (j, &s) in buf[IQ3_XXS_BLOCK_ELEMS..].iter().enumerate() {
+            assert_eq!(
+                s.to_bits(),
+                SENTINEL.to_bits(),
+                "OOB write past out[255] at offset +{j}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -85,7 +120,23 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
     reset_calls();
     let got = dequantize_iq3_xxs(&data).unwrap();
     assert_eq!(got.len(), scales.len() * IQ3_XXS_BLOCK_ELEMS);
-    assert_avx2_dispatched(scales.len(), "multi_scale");
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert_eq!(queried_feature(), Some("avx2"));
+        if is_x86_feature_detected!("avx2") && crate::isa::permits("avx2") {
+            assert_eq!(avx2_calls(), scales.len());
+            assert_eq!(scalar_calls(), 0);
+        } else {
+            assert_eq!(avx2_calls(), 0);
+            assert_eq!(scalar_calls(), scales.len());
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        assert_eq!(avx2_calls(), 0);
+        assert_eq!(scalar_calls(), scales.len());
+    }
 
     for (b, blk) in blocks.iter().enumerate() {
         let want = reference_block(blk);
@@ -106,7 +157,6 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
         let nan_want = reference_block(&nan_blk);
         reset_calls();
         let nan_out = dequantize_iq3_xxs(&nan_blk).unwrap();
-        assert_avx2_dispatched(1, &format!("nan_d={nan_d:#06x}"));
         for i in 0..IQ3_XXS_BLOCK_ELEMS {
             assert!(nan_out[i].is_nan(), "nan_d={nan_d:#06x} i={i} must be NaN");
             assert_eq!(
@@ -126,29 +176,7 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
     );
 }
 
-#[test]
-fn iq3_xxs_avx2_sentinel_tail_guards_oob_write() {
-    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
-    let blk = make_iq3xxs_block(0x3800, 5);
-    let want = reference_block(&blk);
-
-    let mut buf = vec![SENTINEL; IQ3_XXS_BLOCK_ELEMS + 16];
-    reset_calls();
-    dequantize_iq3_xxs_block(&blk, &mut buf[..IQ3_XXS_BLOCK_ELEMS]);
-    assert_avx2_dispatched(1, "sentinel");
-
-    for i in 0..IQ3_XXS_BLOCK_ELEMS {
-        assert_eq!(buf[i].to_bits(), want[i].to_bits(), "sentinel i={i}");
-    }
-    for (j, &s) in buf[IQ3_XXS_BLOCK_ELEMS..].iter().enumerate() {
-        assert_eq!(
-            s.to_bits(),
-            SENTINEL.to_bits(),
-            "OOB write past out[255] at offset +{j}"
-        );
-    }
-}
-
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn iq3_xxs_apr_force_isa_scalar_dispatches_scalar_arm() {
     if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
@@ -156,6 +184,7 @@ fn iq3_xxs_apr_force_isa_scalar_dispatches_scalar_arm() {
         let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
         reset_calls();
         dequantize_iq3_xxs_block(&blk, &mut out);
+        assert_eq!(queried_feature(), Some("avx2"));
         assert_eq!(avx2_calls(), 0, "APR_FORCE_ISA=scalar must bypass AVX2");
         assert_eq!(
             scalar_calls(),
