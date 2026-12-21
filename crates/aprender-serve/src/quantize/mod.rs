@@ -109,6 +109,7 @@ pub mod neon_f32_matvec4;
 pub mod neon_iq4nl_matvec4;
 pub mod neon_iq4xs_matvec4;
 pub mod neon_q40_matvec4;
+pub mod neon_q4k_matvec4;
 pub mod neon_q80_matvec4;
 pub mod parallel_dequant;
 pub mod parallel_k;
