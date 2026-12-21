@@ -1240,6 +1240,9 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
     if let Some(early) = dispatch_finetune_early_to(cli, &mut std::io::stdout()) {
         return Some(early);
     }
+    if let Some(res) = crate::commands::learn::dispatch_to(cli, &mut std::io::stdout()) {
+        return Some(res);
+    }
     Some(match cli.command.as_ref() {
         Commands::Merge {
             files,
