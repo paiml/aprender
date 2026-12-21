@@ -467,7 +467,8 @@ pub(crate) fn run_sharded_gguf(
             force,
             existing_manifest.as_ref(),
         )?;
-        download_companion_files(cache_dir, base_url, force)?;
+        // Pure GGUF repos embed tokenizer and chat_template metadata inside the
+        // GGUF header, so do not require SafeTensors companion JSON files.
         write_shard_manifest(&manifest_path, org, repo, file_checksums)?;
     }
 
