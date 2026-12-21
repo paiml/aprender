@@ -22,6 +22,7 @@ pub(crate) trait Qwen4LayerAccel: Send {
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>>;
     fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>>;
     fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>>;
+    fn matvec_q8_multi_gpu(&mut self, il: usize, keys: &[&str], x: &[f32]) -> OpResult<Vec<Vec<f32>>>;
     fn reset_gpu(&mut self) -> OpResult<()>;
     #[cfg(feature = "cuda")]
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { None }
@@ -34,6 +35,7 @@ impl Qwen4LayerAccel for crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner {
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>> { es(self.step_moe_gpu(il, x, ids, wts, sh_h, sg)) }
     fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>> { es(self.lm_head_gpu(x)) }
     fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>> { es(self.matvec_q8_gpu(layer, key, x)) }
+    fn matvec_q8_multi_gpu(&mut self, il: usize, keys: &[&str], x: &[f32]) -> OpResult<Vec<Vec<f32>>> { es(self.matvec_q8_multi_gpu(il, keys, x)) }
     fn reset_gpu(&mut self) -> OpResult<()> { es(self.reset()) }
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { Some(&self.telemetry) }
 }
@@ -310,6 +312,15 @@ impl Qwen4CpuRunner {
         qm(&self.raw(&full)?)?.matvec(x)
     }
     #[rustfmt::skip]
+    fn matvec_gpu_or_cpu_multi(&mut self, il: usize, keys: &[&str], x: &[f32]) -> OpResult<Vec<Vec<f32>>> {
+        if self.gpu.is_some() && !keys.is_empty() && keys.len() <= 3 && keys.iter().all(|&k| {
+            self.reader.locate(&format!("blk.{il}.{k}")).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, x.len()))
+        }) {
+            return self.gpu.as_mut().ok_or("missing gpu")?.matvec_q8_multi_gpu(il, keys, x);
+        }
+        keys.iter().map(|&k| self.matvec_gpu_or_cpu(Some(il), k, x)).collect()
+    }
+    #[rustfmt::skip]
     pub(crate) fn run_gdn_with_step(
         &mut self, il: usize, x: &[f32],
         step_fn: impl FnOnce(&mut Self, &[f32], &[f32], &[f32], &[f32], &[f32]) -> OpResult<Vec<f32>>,
@@ -317,7 +328,8 @@ impl Qwen4CpuRunner {
         let (hkd, n, vr, ck, nv, eps) = { let d = &self.cfg.layer.gdn; (d.head_k_dim, d.num_k_heads * d.head_k_dim, d.num_v_heads * d.head_v_dim, d.conv_kernel, d.num_v_heads, self.cfg.layer.attn.indexer.eps) };
         let rows = 2 * n + vr;
         let f = self.fl(il, "ssm_conv1d.weight ssm_norm.weight")?;
-        let (qkvz, ba) = (self.matvec_gpu_or_cpu(Some(il), "attn_qkv_gate.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "ssm_beta_alpha.weight", x)?);
+        let mut ps = self.matvec_gpu_or_cpu_multi(il, &["attn_qkv_gate.weight", "ssm_beta_alpha.weight"], x)?;
+        let (ba, qkvz) = (ps.pop().ok_or("missing ba")?, ps.pop().ok_or("missing qkvz")?);
         if qkvz.len() != rows + vr || ba.len() != 2 * nv { return Err("GDN projection length mismatch".into()); }
         let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
         let mut next_conv = es(self.state.gdn_mut(il))?.conv_ring.clone();
@@ -344,9 +356,10 @@ impl Qwen4CpuRunner {
         } else {
             if self.gpu.is_some() {
                 let (d, pos) = (self.cfg.layer.attn.head_dim, u32::try_from(self.state.position()).map_err(|_| "pos overflows u32".to_string())?);
+                let mut ps = self.matvec_gpu_or_cpu_multi(il, &["attn_q.weight", "attn_k.weight", "attn_v.weight"], x)?;
+                let (v_raw, k_raw, q_all) = (ps.pop().ok_or("missing v")?, ps.pop().ok_or("missing k")?, ps.pop().ok_or("missing q")?);
                 let (mut q_raw, mut gate) = (Vec::new(), Vec::new());
-                for hd in self.matvec_gpu_or_cpu(Some(il), "attn_q.weight", x)?.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
-                let (k_raw, v_raw) = (self.matvec_gpu_or_cpu(Some(il), "attn_k.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "attn_v.weight", x)?);
+                for hd in q_all.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
                 let attn_out = self.gpu.as_mut().ok_or("missing gpu")?.step_qsa_gpu(il, pos, &q_raw, &k_raw, &v_raw, &gate)?;
                 let out = self.matvec_gpu_or_cpu(Some(il), "attn_output.weight", &attn_out)?;
                 return ensure_finite("attn_output", &out).map(|()| out);
@@ -431,7 +444,8 @@ impl Qwen4CpuRunner {
         let (mut ids, mut wts) = (Vec::with_capacity(routed.len()), Vec::with_capacity(routed.len()));
         for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
         let sg = qm(&m[1])?.matvec(x)?;
-        let (sh_g, sh_u) = (self.matvec_gpu_or_cpu(Some(il), "ffn_gate_shexp.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "ffn_up_shexp.weight", x)?);
+        let mut ps = self.matvec_gpu_or_cpu_multi(il, &["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], x)?;
+        let (sh_u, sh_g) = (ps.pop().ok_or("missing sh_u")?, ps.pop().ok_or("missing sh_g")?);
         let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();
         let out = step_fn(self, &ids, &wts, &sh_h, sigmoid(*sg.first().ok_or("empty shared gate")?))?;
         ensure_finite("moe out", &out).map(|()| out)

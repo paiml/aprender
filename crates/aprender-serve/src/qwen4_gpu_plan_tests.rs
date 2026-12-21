@@ -1664,3 +1664,163 @@ fn qwen4_step_scratch_helpers_and_gdn_qsa_reuse_are_pinned_verbatim() {
         "step_qsa_gpu must not allocate per-step GpuBuffers"
     );
 }
+
+#[test]
+fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[], 32).unwrap_err(),
+        "Q8_0 batched matvec requires 1..=3 weights"
+    );
+    let d1 = [4u64, 32];
+    let d2 = [8u64, 32];
+    let d3 = [17u64, 32];
+    assert_eq!(
+        super::plan_q8_matvec_multi(
+            &[
+                (&d1, true, 4 * 34),
+                (&d2, true, 8 * 34),
+                (&d3, true, 17 * 34),
+                (&d1, true, 4 * 34),
+            ],
+            32
+        )
+        .unwrap_err(),
+        "Q8_0 batched matvec requires 1..=3 weights"
+    );
+    let plans1 = super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34)], 32).expect("1-weight batch");
+    assert_eq!(plans1, vec![(super::KDim(32), super::NDim(4), (1, 1, 1))]);
+    let plans = super::plan_q8_matvec_multi(
+        &[
+            (&d1, true, 4 * 34),
+            (&d2, true, 8 * 34),
+            (&d3, true, 17 * 34),
+        ],
+        32,
+    )
+    .expect("3-weight batch valid");
+    assert_eq!(
+        plans,
+        vec![
+            (super::KDim(32), super::NDim(4), (1, 1, 1)),
+            (super::KDim(32), super::NDim(8), (2, 1, 1)),
+            (super::KDim(32), super::NDim(17), (5, 1, 1)),
+        ]
+    );
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34), (&d2, false, 8 * 34)], 32).unwrap_err(),
+        "Q8_0 matvec GPU requires Q8_0 weight"
+    );
+    let bad_k = [8u64, 64];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34), (&bad_k, true, 8 * 2 * 34)], 32)
+            .unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
+    );
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34 - 1)], 32).unwrap_err(),
+        "resident Q8_0 weight buffer shorter than expected"
+    );
+    let zero_k = [16u64, 0];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&zero_k, true, 0)], 0).unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
+    );
+    let d3d = [16u64, 64, 2];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d3d, true, 16 * 2 * 34)], 64).unwrap_err(),
+        "Q8_0 matvec requires 2D weight"
+    );
+    let big_k = [16u64, 1u64 << 32];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&big_k, true, 0)], 1usize << 32).unwrap_err(),
+        "k overflows u32"
+    );
+    let row_ovf = [16u64, 4_042_322_176];
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&row_ovf, true, 0)], 4_042_322_176).unwrap_err(),
+        "Q8_0 row_bytes overflow"
+    );
+    assert!(!super::supports_q8_matvec_spec(8, &d3d, 64));
+    assert!(!super::supports_q8_matvec_spec(8, &big_k, 1usize << 32));
+    assert!(!super::supports_q8_matvec_spec(8, &row_ovf, 4_042_322_176));
+    assert!(super::supports_q8_matvec_spec(8, &[1, 64], 64));
+    assert_eq!(super::plan_q8_matvec(&[1, 64], 64, true, 68), Ok((64, 1)));
+    assert!(!super::supports_q8_matvec_spec(8, &[16, 32], 64));
+    assert_eq!(
+        super::plan_q8_matvec(&[16, 32], 64, true, 544).unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
+    );
+    assert!(super::supports_q8_matvec_spec(
+        8,
+        &[u64::from(u32::MAX), 32],
+        32
+    ));
+    assert!(!super::supports_q8_matvec_spec(
+        8,
+        &[u64::from(u32::MAX) + 1, 32],
+        32
+    ));
+    assert!(super::supports_q8_matvec_spec(
+        8,
+        &[16, 2_100_000_000],
+        2_100_000_000
+    ));
+    assert_eq!(
+        super::plan_q8_matvec(
+            &[16, 2_100_000_000],
+            2_100_000_000,
+            true,
+            16 * 65_625_000 * 34
+        ),
+        Ok((2_100_000_000, 16))
+    );
+
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let m_start = runner_code
+        .find("pub fn matvec_q8_multi_gpu(")
+        .expect("matvec_q8_multi_gpu fn");
+    let m_end = runner_code[m_start..]
+        .find("\n    }\n")
+        .map(|i| m_start + i + 6)
+        .expect("end of matvec_q8_multi_gpu fn");
+    let expected_multi_body = concat!(
+        "pub fn matvec_q8_multi_gpu(&mut self, il: usize, keys: &[&str], x: &[f32]) -> Result<Vec<Vec<f32>>, GpuError> {\n",
+        "        let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;\n",
+        "        let mut ws = Vec::with_capacity(keys.len());\n",
+        "        for &k in keys { ws.push(blk.tensors.get(k).ok_or_else(|| bad(format!(\"missing {k}\")))?); }\n",
+        "        let specs: Vec<(&[u64], bool, usize)> = ws.iter().map(|w| (w.dims.as_slice(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len())).collect();\n",
+        "        let plans = plan_q8_matvec_multi(&specs, x.len()).map_err(bad)?;\n",
+        "        let [s0, s1, s2, s3, ..] = &mut self.f32_scratch;\n",
+        "        let dx = upload_scratch(&self.exec.context, s0, x)?;\n",
+        "        let mut douts = Vec::with_capacity(plans.len());\n",
+        "        for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans) { douts.push(alloc_scratch(&self.exec.context, slot, nd.0 as usize)?); }\n",
+        "        let (stream, m_q8) = (&mut self.exec.stream, &mut self.m_q8_gemv1);\n",
+        "        run_launch_then_sync(|| {\n",
+        "            for (i, &(mut kd, mut nd, grid)) in plans.iter().enumerate() {\n",
+        "                let (mut pw, mut px, mut po) = (Q8WeightPtr(ws[i].buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(douts[i].as_ptr()));\n",
+        "                let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
+        "                let lc = LaunchConfig { grid, block: (128, 1, 1), shared_mem: 0 };\n",
+        "                unsafe { stream.launch_kernel(m_q8, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args)?; }\n",
+        "            }\n",
+        "            Ok(())\n",
+        "        }, || stream.synchronize(), bad)?;\n",
+        "        let mut outs = Vec::with_capacity(plans.len());\n",
+        "        for (i, &(_, nd, _)) in plans.iter().enumerate() { let mut out = vec![0.0f32; nd.0 as usize]; douts[i].copy_to_host_at(&mut out, 0)?; outs.push(out); }\n",
+        "        self.telemetry.q8_matvec_gpu_steps += plans.len() as u64;\n",
+        "        Ok(outs)\n",
+        "    }",
+    );
+    assert_eq!(
+        &runner_code[m_start..m_end],
+        expected_multi_body,
+        "Qwen4GpuRunner::matvec_q8_multi_gpu must match pinned golden verbatim"
+    );
+}

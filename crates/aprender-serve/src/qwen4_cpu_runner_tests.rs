@@ -679,6 +679,7 @@ struct AccelTrace {
     last_qsa_k: Vec<f32>,
     last_qsa_v: Vec<f32>,
     q8_matvec_calls: Vec<(Option<usize>, String)>,
+    multi_q8_batches: Vec<(usize, Vec<String>)>,
 }
 
 struct MockAccel {
@@ -835,6 +836,21 @@ impl Qwen4LayerAccel for MockAccel {
                     .sum()
             })
             .collect())
+    }
+    fn matvec_q8_multi_gpu(
+        &mut self,
+        il: usize,
+        keys: &[&str],
+        x: &[f32],
+    ) -> OpResult<Vec<Vec<f32>>> {
+        self.trace
+            .lock()
+            .unwrap()
+            .multi_q8_batches
+            .push((il, keys.iter().map(|s| (*s).to_string()).collect()));
+        keys.iter()
+            .map(|&k| self.matvec_q8_gpu(Some(il), k, x))
+            .collect()
     }
     fn reset_gpu(&mut self) -> OpResult<()> {
         self.trace.lock().unwrap().resets += 1;
@@ -1738,6 +1754,52 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
     r_gpu.gpu = Some(mock);
     let (gpu_logits, streams) = r_gpu.forward_token_with_streams(1).expect("q8 gpu forward");
     assert_ne!(gpu_logits, cpu_logits);
+    assert_eq!(
+        tr.lock().unwrap().multi_q8_batches,
+        vec![
+            (
+                0,
+                vec![
+                    "attn_qkv_gate.weight".to_string(),
+                    "ssm_beta_alpha.weight".to_string(),
+                ],
+            ),
+            (
+                1,
+                vec![
+                    "attn_q.weight".to_string(),
+                    "attn_k.weight".to_string(),
+                    "attn_v.weight".to_string(),
+                ],
+            ),
+        ],
+        "GDN pair and QSA triple must batch via matvec_q8_multi_gpu"
+    );
+    {
+        let t = tr.lock().unwrap();
+        assert_ne!(
+            t.last_qsa_k, t.last_qsa_v,
+            "QSA k and v must stay distinct in pop order"
+        );
+        // Pin direction of k vs v from MockAccel's key-hash formula (kills swapping k_raw/v_raw in ps.pop()).
+        let key_ks = |k: &str| {
+            let kh = k
+                .bytes()
+                .fold(1usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+            (kh % 17 + 1) as f32 * 0.01
+        };
+        let (ks_k, ks_v) = (key_ks("attn_k.weight"), key_ks("attn_v.weight"));
+        assert_ne!(ks_k, ks_v);
+        assert_eq!(
+            t.last_qsa_k[0].abs() > t.last_qsa_v[0].abs(),
+            ks_k > ks_v,
+            "QSA k/v pop order reversed: k[0]={} v[0]={} ks_k={} ks_v={}",
+            t.last_qsa_k[0],
+            t.last_qsa_v[0],
+            ks_k,
+            ks_v
+        );
+    }
     // Pin exact MockAccel output formula on hidden_for_logits(&streams) (kills output-discard mutants).
     let hid = r_gpu
         .hidden_for_logits(&streams, "output_hc")
@@ -1774,6 +1836,81 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
         ]
     );
     assert_eq!(tr.lock().unwrap().lm_head_calls, 0);
+    // 4-key and mixed Q8+F32 batches must fall back (never call matvec_q8_multi_gpu).
+    tr.lock().unwrap().multi_q8_batches.clear();
+    let x_probe = vec![0.25_f32; h];
+    let quad_keys = [
+        "attn_q.weight",
+        "attn_k.weight",
+        "attn_v.weight",
+        "attn_output.weight",
+    ];
+    let quad = r_gpu
+        .matvec_gpu_or_cpu_multi(1, &quad_keys, &x_probe)
+        .expect("4-key fallback");
+    assert_eq!(quad.len(), 4);
+    for (i, &k) in quad_keys.iter().enumerate() {
+        assert_eq!(
+            quad[i],
+            r_gpu
+                .matvec_gpu_or_cpu(Some(1), k, &x_probe)
+                .expect("single"),
+            "4-key fallback output[{i}] ({k}) must match per-key call"
+        );
+    }
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    let mixed = r_gpu
+        .matvec_gpu_or_cpu_multi(
+            0,
+            &["attn_qkv_gate.weight", "ffn_gate_inp.weight"],
+            &x_probe,
+        )
+        .expect("mixed Q8+F32 fallback");
+    assert_eq!(mixed.len(), 2);
+    assert_eq!(mixed[0].len(), qkv_rows + nv * dv);
+    assert_eq!(mixed[1].len(), nx);
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    // Empty keys and missing key must bypass matvec_q8_multi_gpu (kills deleting `!keys.is_empty()` and `is_some_and` -> `is_none_or`).
+    let empty_res = r_gpu
+        .matvec_gpu_or_cpu_multi(1, &[], &x_probe)
+        .expect("empty keys fallback");
+    assert!(empty_res.is_empty());
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    let miss_err = r_gpu
+        .matvec_gpu_or_cpu_multi(1, &["nonexistent.weight"], &x_probe)
+        .expect_err("missing key must fail via CPU path");
+    assert!(miss_err.contains("missing tensor"), "{miss_err}");
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    // Mismatched x.len() (h + 1) and non-32-multiple length (33) must bypass matvec_q8_multi_gpu
+    // and return the exact per-key fallback error (kills `k == x_len` and `k % 32 == 0` -> `true`).
+    for bad_len in [h + 1, 33] {
+        let bad_x = vec![0.25_f32; bad_len];
+        let want_err = r_gpu
+            .matvec_gpu_or_cpu(Some(1), "attn_q.weight", &bad_x)
+            .expect_err("single bad x must fail");
+        let got_err = r_gpu
+            .matvec_gpu_or_cpu_multi(1, &["attn_q.weight"], &bad_x)
+            .expect_err("multi bad x must fail via fallback");
+        assert_eq!(got_err, want_err);
+        assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    }
+    // CPU-only runner (gpu: None) must fall back cleanly on Q8_0 multi call (kills `self.gpu.is_some()` -> `true`).
+    let cpu_multi = r_cpu
+        .matvec_gpu_or_cpu_multi(1, &["attn_q.weight", "attn_k.weight"], &x_probe)
+        .expect("cpu-only multi fallback");
+    assert_eq!(cpu_multi.len(), 2);
+    assert_eq!(
+        cpu_multi[0],
+        r_cpu
+            .matvec_gpu_or_cpu(Some(1), "attn_q.weight", &x_probe)
+            .expect("cpu q")
+    );
+    assert_eq!(
+        cpu_multi[1],
+        r_cpu
+            .matvec_gpu_or_cpu(Some(1), "attn_k.weight", &x_probe)
+            .expect("cpu k")
+    );
 
     // Fail-closed on ssm_out.weight (after layer-0 GPU GDN step) and output.weight:
     // CPU state rolls back, device-dirty latch blocks retry until reset(), and post-reset
@@ -2281,6 +2418,39 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     let mut mock = MockAccel::ok(Arc::clone(&tr));
     mock.q8_out_lens = lens.clone();
     r_gpu.gpu = Some(mock);
+    // Pin MoE shared-expert pop order (`sh_g` vs `sh_u`) inside live `run_moe_with_step`:
+    // swapping `(sh_u, sh_g)` changes `silu(sh_g) * sh_u` because `sh_g != sh_u` and `silu` is asymmetric.
+    let x_sh = vec![0.3_f32; h];
+    let sh_h_live = r_gpu
+        .run_moe_with_step(0, &x_sh, |_, _, _, sh_h, _| Ok(sh_h.to_vec()))
+        .expect("run_moe_with_step sh_h");
+    let sh_g_direct = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ffn_gate_shexp.weight", &x_sh)
+        .expect("sh_g direct");
+    let sh_u_direct = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ffn_up_shexp.weight", &x_sh)
+        .expect("sh_u direct");
+    assert_ne!(sh_g_direct, sh_u_direct);
+    let silu_f = |v: f32| v / (1.0 + (-v).exp());
+    let want_sh_h: Vec<f32> = sh_g_direct
+        .iter()
+        .zip(&sh_u_direct)
+        .map(|(&a, &b)| silu_f(a) * b)
+        .collect();
+    let swapped_sh_h: Vec<f32> = sh_u_direct
+        .iter()
+        .zip(&sh_g_direct)
+        .map(|(&a, &b)| silu_f(a) * b)
+        .collect();
+    assert_eq!(
+        sh_h_live, want_sh_h,
+        "run_moe_with_step sh_g/sh_u pop order reversed"
+    );
+    assert_ne!(want_sh_h, swapped_sh_h);
+    // Reset trace before asserting forward_token's exact q8_matvec_calls and multi_q8_batches.
+    tr.lock().unwrap().q8_matvec_calls.clear();
+    tr.lock().unwrap().multi_q8_batches.clear();
+    r_gpu.reset();
     let gpu_logits = r_gpu.forward_token(1).expect("forward");
     assert_eq!(
         tr.lock().unwrap().q8_matvec_calls,
@@ -2303,6 +2473,26 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (None, "output_hc_up.weight".to_string()),
             (None, "output.weight".to_string()),
         ]
+    );
+    assert_eq!(
+        tr.lock().unwrap().multi_q8_batches,
+        vec![
+            (
+                0,
+                vec![
+                    "ffn_gate_shexp.weight".to_string(),
+                    "ffn_up_shexp.weight".to_string(),
+                ],
+            ),
+            (
+                1,
+                vec![
+                    "ffn_gate_shexp.weight".to_string(),
+                    "ffn_up_shexp.weight".to_string(),
+                ],
+            ),
+        ],
+        "MoE shared expert pairs must batch via matvec_q8_multi_gpu"
     );
 
     // Error on ple_key, hc_attn_down_inject, ffn_gate_shexp, output_hc_down must preserve

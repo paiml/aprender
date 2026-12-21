@@ -1,6 +1,6 @@
 //! Q4-CUDA-07b1 (#8079): Device-resident `Qwen4GpuRunner` (resident weights + GDN state + indirect MoE).
 #[rustfmt::skip]
-use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, ensure_scratch_buf, exec_q8_matvec_step, exec_step_and_read, gdn_f32_flags, get_or_init_moe_slot, lm_head_bf16_kernel_args, moe_cache_slot, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step, q8_gemv1_kernel_args, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim, Bf16WeightPtr, F32InputPtr, F32OutPtr, Q8WeightPtr}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4Bf16GemvKernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4Q8_0Gemv1Kernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
+use {super::{qwen4_weights::{upload_qwen4_model, Qwen4ModelDeviceWeights, Qwen4WeightDtype}, CudaExecutor}, crate::{gguf::qwen4_split_reader::Qwen4SplitReader, qwen4_cpu_model::Qwen4CpuModelConfig, qwen4_gpu_plan::{build_qsa_rope_tables, checked_gdn_state_elems, dtype_tag_for, ensure_scratch_buf, exec_q8_matvec_step, exec_step_and_read, gdn_f32_flags, get_or_init_moe_slot, lm_head_bf16_kernel_args, moe_cache_slot, moe_gate_up_args, moe_kernel_names, plan_gdn_step, plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_q8_matvec_multi, plan_qsa_init, plan_qsa_step, q8_gemv1_kernel_args, run_launch_then_sync, run_two_launches_then_sync, select_gdn_layer, select_layer, select_moe_family, select_qsa_layer, to_u32_dim, Bf16WeightPtr, F32InputPtr, F32OutPtr, Q8WeightPtr}}, std::{ffi::c_void, path::Path}, trueno_gpu::{driver::{CudaModule, GpuBuffer, LaunchConfig}, kernels::{gdn::Qwen4FusedGdnDecodeKernel, Kernel, Qwen4Bf16GemvKernel, Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel, Qwen4MoeIndirectGateUpSwigluKernel, Qwen4MoeIndirectGateUpSwigluQ4kKernel, Qwen4Q8_0Gemv1Kernel, Qwen4QsaGqaDecodeGateKernel, Qwen4QsaPrepKvAppendKernel}, GpuError}};
 /// Telemetry for device-resident `Qwen4GpuRunner` execution.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[rustfmt::skip]
@@ -205,6 +205,33 @@ impl Qwen4GpuRunner {
             dout.copy_to_host_at(&mut out, 0)?;
             Ok(out)
         }, &mut self.telemetry.q8_matvec_gpu_steps, bad)
+    }
+    /// Execute 1..=3 block Q8_0 GEMVs sharing input `x` with 1 H2D upload and 1 stream sync.
+    pub fn matvec_q8_multi_gpu(&mut self, il: usize, keys: &[&str], x: &[f32]) -> Result<Vec<Vec<f32>>, GpuError> {
+        let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;
+        let mut ws = Vec::with_capacity(keys.len());
+        for &k in keys { ws.push(blk.tensors.get(k).ok_or_else(|| bad(format!("missing {k}")))?); }
+        let specs: Vec<(&[u64], bool, usize)> = ws.iter().map(|w| (w.dims.as_slice(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len())).collect();
+        let plans = plan_q8_matvec_multi(&specs, x.len()).map_err(bad)?;
+        let [s0, s1, s2, s3, ..] = &mut self.f32_scratch;
+        let dx = upload_scratch(&self.exec.context, s0, x)?;
+        let mut douts = Vec::with_capacity(plans.len());
+        for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans) { douts.push(alloc_scratch(&self.exec.context, slot, nd.0 as usize)?); }
+        let (stream, m_q8) = (&mut self.exec.stream, &mut self.m_q8_gemv1);
+        run_launch_then_sync(|| {
+            for (i, &(mut kd, mut nd, grid)) in plans.iter().enumerate() {
+                let (mut pw, mut px, mut po) = (Q8WeightPtr(ws[i].buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(douts[i].as_ptr()));
+                let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);
+                let lc = LaunchConfig { grid, block: (128, 1, 1), shared_mem: 0 };
+                // SAFETY: All resident Q8_0 weights and scratch buffers were validated above; stream syncs unconditionally.
+                unsafe { stream.launch_kernel(m_q8, "qwen4_q8_0_gemv1_4warp", &lc, &mut args)?; }
+            }
+            Ok(())
+        }, || stream.synchronize(), bad)?;
+        let mut outs = Vec::with_capacity(plans.len());
+        for (i, &(_, nd, _)) in plans.iter().enumerate() { let mut out = vec![0.0f32; nd.0 as usize]; douts[i].copy_to_host_at(&mut out, 0)?; outs.push(out); }
+        self.telemetry.q8_matvec_gpu_steps += plans.len() as u64;
+        Ok(outs)
     }
 }
 
