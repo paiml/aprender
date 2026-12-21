@@ -164,56 +164,91 @@ impl PleGgufState {
         hid: &[f32],
         ids: &[i64],
     ) -> OpResult<Vec<f32>> {
-        let ((c, h, k), dil, e) = (w.shape, w.ngram.ngram_size, w.ngram.embed_dim);
-        let ch = c.checked_mul(h).ok_or("PLE shape overflow")?;
         let [kp, vp] = &w.projs;
+        self.step_with(
+            r,
+            w.ngram,
+            w.shape,
+            w.eps,
+            w.norms,
+            w.conv_w,
+            [(kp.rows(), kp.cols()), (vp.rows(), vp.cols())],
+            hid,
+            ids,
+            |tok| kp.matvec(tok),
+            |tok| vp.matvec(tok),
+        )
+    }
+
+    /// Runs one PLE step with caller-supplied `ple_key`/`ple_value` matvec closures (no raw weight copy).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with(
+        &mut self,
+        r: &Qwen4SplitReader,
+        ngram: &NgramConfig,
+        shape: (usize, usize, usize),
+        eps: f32,
+        norms: [&[f32]; 3],
+        conv_w: &[f32],
+        proj_dims: [(usize, usize); 2],
+        hid: &[f32],
+        ids: &[i64],
+        mut proj_key: impl FnMut(&[f32]) -> OpResult<Vec<f32>>,
+        mut proj_val: impl FnMut(&[f32]) -> OpResult<Vec<f32>>,
+    ) -> OpResult<Vec<f32>> {
+        let ((c, h, k), dil, e) = (shape, ngram.ngram_size, ngram.embed_dim);
+        let ch = c.checked_mul(h).ok_or("PLE shape overflow")?;
         if self.layout != (c, h, k, dil)
-            || w.eps.to_bits() != self.eps.to_bits()
-            || ids.iter().any(|&t| !u64::try_from(t).is_ok_and(|u| u < w.ngram.vocab_size))
-            || w.ngram.validate().is_err()
+            || eps.to_bits() != self.eps.to_bits()
+            || ids.iter().any(|&t| !u64::try_from(t).is_ok_and(|u| u < ngram.vocab_size))
+            || ngram.validate().is_err()
             // Debug covers every field, so a seed/eos/heads/vocab change mid-sequence is refused.
-            || format!("{:?}", self.cfg) != format!("{:?}", w.ngram)
+            || format!("{:?}", self.cfg) != format!("{:?}", ngram)
             || ids.len().checked_mul(ch) != Some(hid.len())
-            || ch.checked_mul(k) != Some(w.conv_w.len())
-            || (kp.rows(), kp.cols(), vp.rows(), vp.cols()) != (ch, e, h, e)
-            || w.norms.iter().any(|nm| nm.len() != ch)
+            || ch.checked_mul(k) != Some(conv_w.len())
+            || proj_dims != [(ch, e), (h, e)]
+            || norms.iter().any(|nm| nm.len() != ch)
         {
             return Err("PLE shape or eps mismatch".into());
         }
-        for s in [hid, w.conv_w, w.norms[0], w.norms[1], w.norms[2]] {
+        for s in [hid, conv_w, norms[0], norms[1], norms[2]] {
             ensure_finite("ple", s)?;
         }
         let mut ng = self.ngram.clone();
         let hashed = match &self.tables {
-            Some(t) => ng.ids_with_tables(w.ngram, ids, t),
-            None => ng.ids(w.ngram, ids),
+            Some(t) => ng.ids_with_tables(ngram, ids, t),
+            None => ng.ids(ngram, ids),
         }
         .map_err(|err| err.to_string())?;
-        let rw = e / w.ngram.head_count().map_err(|err| err.to_string())?;
+        let rw = e / ngram.head_count().map_err(|err| err.to_string())?;
         let (emb, fetched) = self.gather_rows_cached(r, &hashed, rw)?;
         let (mut key, mut val) = (Vec::new(), Vec::new());
         for tok in emb.chunks_exact(e) {
-            key.extend(kp.matvec(tok)?);
-            val.extend(vp.matvec(tok)?);
+            let kr = proj_key(tok)?;
+            let vr = proj_val(tok)?;
+            ensure("ple_key", kr.len(), ch)?;
+            ensure("ple_value", vr.len(), h)?;
+            key.extend(kr);
+            val.extend(vr);
         }
         ensure_finite("ple_key", &key)?;
         ensure_finite("ple_value", &val)?;
-        let key = grouped_rms(&key, w.norms[0], h, w.eps);
-        let qry = grouped_rms(hid, w.norms[1], h, w.eps);
+        let key = grouped_rms(&key, norms[0], h, eps);
+        let qry = grouped_rms(hid, norms[1], h, eps);
         #[cfg(feature = "cuda")]
         #[rustfmt::skip]
         let gv = match crate::cuda::qwen4_ple_cuda::try_gate_val_cuda(&key, &qry, &val, c, h, ids.len())? { Some(v) => v, None => gate_val(&key, &qry, &val, c, h) };
         #[cfg(not(feature = "cuda"))]
         let gv = gate_val(&key, &qry, &val, c, h);
         let mut ext = self.conv.clone();
-        ext.extend(grouped_rms(&gv, w.norms[2], h, w.eps));
+        ext.extend(grouped_rms(&gv, norms[2], h, eps));
         let (skip, mut out) = (self.conv.len(), vec![0.0; hid.len()]);
         for t in 0..ids.len() {
             let base = skip / ch + t;
             for ci in 0..ch {
                 let mut acc = 0.0f32;
                 for j in 0..k {
-                    acc += w.conv_w[ci * k + j] * ext[(base - (k - 1 - j) * dil) * ch + ci];
+                    acc += conv_w[ci * k + j] * ext[(base - (k - 1 - j) * dil) * ch + ci];
                 }
                 out[t * ch + ci] = hid[t * ch + ci] + gv[t * ch + ci] + silu(acc);
             }
