@@ -105,22 +105,29 @@ fn default_empty_learner_predict_returns_zero_without_panic() {
 
 #[test]
 fn valid_observe_and_replay_step_commit_exact_weight_updates() {
-    // weights[0] = 0.36, weights[1] = -0.18; features = [1.0, 0.0, ...] => pred = 0.18
-    // target = 1.18 => error = -1.0, grad[0] = grad[1] = -2.0, lr = 0.001
+    // weights[0]=0.36, weights[1]=-0.18, weights[2]=0.05; features=[1.0, 2.0, 0.0, ...] => pred=0.28
+    // target=1.28 => error=-1.0, grad[0]=-2, grad[1]=-2, grad[2]=-4 (x[1]=2.0 != 1.0), lr=0.001
     let mut learner = OnlineLearner::new();
-    let mut features = vec![0.0_f32; learner.weights().len() - 1];
+    let n_features = learner.weights().len() - 1;
+    let mut features = vec![0.0_f32; n_features];
     features[0] = 1.0;
+    features[1] = 2.0;
 
-    learner.observe(&features, 1.18);
+    learner.observe(&features, 1.28);
     assert!((learner.weights()[0] - 0.362_f32).abs() < 1e-6);
     assert!((learner.weights()[1] - (-0.178_f32)).abs() < 1e-6);
+    assert!((learner.weights()[2] - 0.054_f32).abs() < 1e-6);
     assert!((learner.velocity[0] - 0.002_f32).abs() < 1e-6);
     assert!((learner.velocity[1] - 0.002_f32).abs() < 1e-6);
+    assert!((learner.velocity[2] - 0.004_f32).abs() < 1e-6);
 
-    // replay_step uses replay_lr = 0.0001 => delta = +0.0002 on weights[0] and weights[1]
+    // replay_step replays oldest entry (replay_buffer[0], not last) with replay_lr=0.0001
+    // => delta = +0.0002 on weights[0..=1] and +0.0004 on weights[2]
     let mut replay_learner = OnlineLearner::new();
-    replay_learner.replay_buffer.push((features, 1.18));
+    replay_learner.replay_buffer.push((features, 1.28));
+    replay_learner.replay_buffer.push((vec![0.0_f32; n_features], 100.0));
     replay_learner.replay_step();
     assert!((replay_learner.weights()[0] - 0.3602_f32).abs() < 1e-6);
     assert!((replay_learner.weights()[1] - (-0.1798_f32)).abs() < 1e-6);
+    assert!((replay_learner.weights()[2] - 0.0504_f32).abs() < 1e-6);
 }
