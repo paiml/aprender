@@ -70,10 +70,15 @@ fn sse2_exp_matches_scalar_across_closed_range_and_tails() {
 fn sse2_exp_isolated_guard_boundaries_and_edges() {
     // Regression: old unguarded SSE2 exp overflowed k+127 into sign bit for x=100/-100.
     // Place each edge at every lane index 0..4 to kill lane-0-only movemask mutations.
+    // 1-ULP edges next_up(88.0) = 88.000008 and next_down(-87.0) = -87.000008 leave zero f32 gap.
+    let hi_next = f32::from_bits(88.0_f32.to_bits() + 1);
+    let lo_next = f32::from_bits((-87.0_f32).to_bits() + 1);
     for &edge in &[
+        hi_next,
         88.01f32,
         88.40,
         100.0,
+        lo_next,
         -87.01,
         -87.75,
         -100.0,
@@ -226,7 +231,20 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         assert_eq!(gelu_fast_vecs(), 1, "gelu tail {tail_x}");
         assert_eq!(out_g[4].to_bits(), gelu_exp.to_bits(), "gelu tail({tail_x})");
     }
-    for &tail_x in &[87.0f32, -87.0, 100.0, -100.0] {
+    // Bit-exact fast-path pin at x = 0.0 (kills final +1.0 ULP bump in exp_approx_sse2).
+    let mut zero_out = [SENTINEL; 4];
+    reset_fast();
+    // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+    unsafe { Sse2Backend::exp(&[0.0f32; 4], &mut zero_out) };
+    assert_eq!(fast_vecs(), 1, "exp(0) fast");
+    assert_eq!(zero_out.map(f32::to_bits), [1.0_f32.to_bits(); 4], "exp(0) lanes");
+    // Scalar tail of exp compared both to host tail_x.exp() and to pinned IEEE-754 bits (<=1 ULP).
+    for &(tail_x, pinned_bits) in &[
+        (87.0f32, 0x7e36_d809u32),
+        (-87.0f32, 0x00b3_3687u32),
+        (100.0f32, 0x7f80_0000u32),
+        (-100.0f32, 0x0000_001bu32),
+    ] {
         let v = [0.0f32, 1.0, -1.0, 0.5, tail_x];
         let mut out_e = [SENTINEL; 5];
         reset_fast();
@@ -236,6 +254,11 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         }
         assert_eq!(fast_vecs(), 1, "exp tail {tail_x}");
         assert_eq!(out_e[4].to_bits(), tail_x.exp().to_bits(), "exp tail({tail_x})");
+        assert!(
+            out_e[4].to_bits().abs_diff(pinned_bits) <= 1,
+            "exp tail({tail_x}) pinned: got={:#010x} pinned={pinned_bits:#010x}",
+            out_e[4].to_bits()
+        );
     }
 }
 
@@ -285,10 +308,17 @@ fn sse2_tanh_and_gelu_non_saturated_simd_lanes_and_len6_len9() {
 
 #[test]
 fn sse2_tanh_and_gelu_tight_40_guard_boundaries() {
-    // Tight +-39.99 / +-40.01 guard pins on two_x (tanh: +-19.995 fast, +-20.005 fallback)
-    // and two_inner (gelu: +-7.343 -> +-39.97 fast, +-7.346 -> +-40.01 fallback).
+    // Tight guard pins on two_x (tanh: +-19.998 & +-19.999998 fast, +-20.000002 & +-20.001 fallback)
+    // and two_inner (gelu: +-7.3451 -> +-39.997 fast, +-7.3455 -> +-40.002 fallback).
     let mut out = [SENTINEL; 4];
-    for &(x_fast, x_fall) in &[(19.995f32, 20.005f32), (-19.995f32, -20.005f32)] {
+    let t_hi_in = f32::from_bits(20.0_f32.to_bits() - 1);
+    let t_hi_out = f32::from_bits(20.0_f32.to_bits() + 1);
+    for &(x_fast, x_fall) in &[
+        (19.998f32, 20.001f32),
+        (-19.998f32, -20.001f32),
+        (t_hi_in, t_hi_out),
+        (-t_hi_in, -t_hi_out),
+    ] {
         reset_fast();
         // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
         unsafe { Sse2Backend::tanh(&[x_fast; 4], &mut out) };
@@ -298,7 +328,7 @@ fn sse2_tanh_and_gelu_tight_40_guard_boundaries() {
         unsafe { Sse2Backend::tanh(&[x_fall, 0.0, 0.0, 0.0], &mut out) };
         assert_eq!(tanh_fast_vecs(), 0, "tanh fall {x_fall}");
     }
-    for &(x_fast, x_fall) in &[(7.343f32, 7.346f32), (-7.343f32, -7.346f32)] {
+    for &(x_fast, x_fall) in &[(7.3451f32, 7.3455f32), (-7.3451f32, -7.3455f32)] {
         reset_fast();
         // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
         unsafe { Sse2Backend::gelu(&[x_fast; 4], &mut out) };
