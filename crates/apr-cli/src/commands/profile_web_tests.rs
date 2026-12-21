@@ -540,7 +540,7 @@ fn missing_inference_err_returns_exact_feature_error() {
 
 #[cfg(feature = "inference")]
 #[tokio::test]
-async fn banner_write_failure_ctrl_c_fail_closed_and_run_web_stays_alive() {
+async fn banner_write_failure_surfaces_io_error() {
     use std::io;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
@@ -579,10 +579,21 @@ fn run_web_with_surfaces_signal_err_exits_on_ok_and_run_web_stays_alive() {
 
     let tmp = tempfile::NamedTempFile::new().expect("temp file");
 
-    // run_web_with: Ok(()) signal exits cleanly with exact banner.
-    let mut ok_out = Vec::new();
-    run_web_with(tmp.path(), false, 0, false, &mut ok_out, async { Ok(()) })
-        .expect("Ok signal must exit cleanly");
+    // run_web_with: Ok(()) signal exits cleanly with exact banner (bounded 5s thread kills pending() hang).
+    let p_ok = tmp.path().to_path_buf();
+    let (ok_tx, ok_rx) = std::sync::mpsc::channel::<(Result<(), CliError>, Vec<u8>)>();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let mut out = Vec::new();
+            let res = run_web_with(&p_ok, false, 0, false, &mut out, async { Ok(()) });
+            let _ = ok_tx.send((res, out));
+        })
+        .expect("spawn ok");
+    let (ok_res, ok_out) = ok_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("run_web_with Ok(()) must exit within 5s");
+    ok_res.expect("Ok signal must exit cleanly");
     let ok_banner = String::from_utf8(ok_out).expect("utf8 ok banner");
     assert!(
         ok_banner.starts_with("apr profile --web listening on http://127.0.0.1:")
@@ -590,12 +601,23 @@ fn run_web_with_surfaces_signal_err_exits_on_ok_and_run_web_stays_alive() {
         "unexpected banner: {ok_banner}"
     );
 
-    // run_web_with: Err signal fails closed by returning CliError::Io (zero swallowed ctrl_c error!).
-    let mut err_out = Vec::new();
-    let sig_err = run_web_with(tmp.path(), false, 0, false, &mut err_out, async {
-        Err(io::Error::other("sigfail"))
-    })
-    .expect_err("signal install failure must fail closed");
+    // run_web_with: Err signal fails closed returning CliError::Io within 5s (zero swallowed ctrl_c error).
+    let p_err = tmp.path().to_path_buf();
+    let (err_tx, err_rx) = std::sync::mpsc::channel::<Result<(), CliError>>();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let mut out = Vec::new();
+            let res = run_web_with(&p_err, false, 0, false, &mut out, async {
+                Err(io::Error::other("sigfail"))
+            });
+            let _ = err_tx.send(res);
+        })
+        .expect("spawn err");
+    let sig_err = err_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("run_web_with Err must exit within 5s")
+        .expect_err("signal install failure must fail closed");
     assert!(
         matches!(&sig_err, CliError::Io(e) if e.to_string() == "sigfail"),
         "expected CliError::Io(sigfail), got {sig_err:?}"

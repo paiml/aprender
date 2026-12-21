@@ -1,35 +1,55 @@
 #![cfg(all(unix, feature = "inference"))]
 //! Subprocess E2E test for `apr profile --web` pinning real stderr banner + SIGINT graceful exit.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 #[test]
 fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
     let tmp = tempfile::NamedTempFile::new().expect("temp model file");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_apr"))
-        .args([
-            "profile",
-            tmp.path().to_str().expect("utf8 path"),
-            "--web",
-            "--port",
-            "0",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn apr profile --web");
+    let mut guard = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_apr"))
+            .args([
+                "profile",
+                tmp.path().to_str().expect("utf8 path"),
+                "--web",
+                "--port",
+                "0",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn apr profile --web"),
+    );
 
-    let pid = child.id();
-    let stderr = child.stderr.take().expect("piped stderr");
+    let pid = guard.0.id();
+    let stderr = guard.0.stderr.take().expect("piped stderr");
     let (line_tx, line_rx) = mpsc::channel::<String>();
+    // Drain stderr continuously until EOF (skipping any pre-banner warnings, preventing EPIPE).
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut line = String::new();
-        if reader.read_line(&mut line).is_ok() {
-            let _ = line_tx.send(line);
+        let mut sent = false;
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
+            if !sent && line.starts_with("apr profile --web listening on ") {
+                let _ = line_tx.send(line.clone());
+                sent = true;
+            }
+            line.clear();
         }
     });
 
@@ -44,16 +64,33 @@ fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
     let port: u16 = port_str.parse().expect("valid u16 port");
     assert_ne!(port, 0);
 
-    // Send SIGINT and assert clean exit 0 within 5s (kills tokio::signal::ctrl_c() -> pending()).
-    let kill_status = Command::new("kill")
-        .args(["-INT", &pid.to_string()])
+    // Probe GET /api/trace/snapshot so axum::serve has actively polled its event loop + ctrl_c registration.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to live server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set timeout");
+    stream
+        .write_all(
+            b"GET /api/trace/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .expect("write probe");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).expect("read probe");
+    assert!(
+        String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK\r\n"),
+        "live probe failed"
+    );
+
+    // Send SIGINT via POSIX /bin/sh builtin `kill` (zero unsafe, zero PATH/procps dependency).
+    let sig_status = Command::new("/bin/sh")
+        .args(["-c", r#"kill -INT "$1""#, "_", &pid.to_string()])
         .status()
-        .expect("send SIGINT");
-    assert!(kill_status.success(), "kill -INT failed: {kill_status}");
+        .expect("invoke /bin/sh builtin kill -INT");
+    assert!(sig_status.success(), "kill -INT failed: {sig_status}");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let exit_status = loop {
-        if let Some(st) = child.try_wait().expect("try_wait") {
+        if let Some(st) = guard.0.try_wait().expect("try_wait") {
             break st;
         }
         assert!(
