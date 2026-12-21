@@ -378,19 +378,23 @@ fn sse2_fast_lanes_not_overwritten_by_scalar_tail_loop() {
     assert_ne!(ot[0].to_bits(), (-0.991f32).tanh().to_bits(), "tanh(-0.991) SIMD != scalar");
     assert!(ot[0].to_bits().abs_diff((-0.991f32).tanh().to_bits()) <= 4);
 
-    // Bit-exact gelu fallback (0.133 -> 0x3d96_9a10 vs f32-const 0x3d96_9a11) and scalar tail
-    // (0.17 -> 0x3dc5_9417 vs f32::tanh 0x3dc5_9418) kill precision downgrades on both paths.
-    let (mut gf, mut gt) = ([SENTINEL; 4], [SENTINEL; 5]);
+    // Bit-exact gelu fallback (0.133, 0.07, 0.30) and scalar tail (0.17, 1.0, -1.0) kill
+    // f32/f64 precision downgrades and literal constant drift on both paths.
+    let (mut gf, mut gt) = ([SENTINEL; 4], [SENTINEL; 7]);
     reset_fast();
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe {
-        Sse2Backend::gelu(&[50.0f32, 0.133, 0.0, 0.0], &mut gf);
+        Sse2Backend::gelu(&[50.0f32, 0.133, 0.07, 0.30], &mut gf);
         assert_eq!(gelu_fast_vecs(), 0, "gelu fallback");
-        Sse2Backend::gelu(&[0.0f32, 0.0, 0.0, 0.0, 0.17], &mut gt);
+        Sse2Backend::gelu(&[0.0f32, 0.0, 0.0, 0.0, 0.17, 1.0, -1.0], &mut gt);
         assert_eq!(gelu_fast_vecs(), 1, "gelu tail");
     }
     assert_eq!(gf[1].to_bits(), 0x3d96_9a10, "gelu fallback f64 const pin");
+    assert_eq!(gf[2].to_bits(), 0x3d17_5c41, "gelu fallback 0.07 sqrt literal pin");
+    assert_eq!(gf[3].to_bits(), 0x3e3d_d1e0, "gelu fallback 0.30 coeff literal pin");
     assert_eq!(gt[4].to_bits(), 0x3dc5_9417, "gelu tail f64::tanh pin");
+    assert_eq!(gt[5].to_bits(), 0x3f57_585c, "gelu tail 1.0 coeff literal pin");
+    assert_eq!(gt[6].to_bits(), 0xbe22_9e90, "gelu tail -1.0 sqrt literal pin");
 }
 
 #[test]
