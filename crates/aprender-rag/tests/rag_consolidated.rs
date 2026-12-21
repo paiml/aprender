@@ -78,19 +78,25 @@ const EXPECTED_FILES: &[&str] = &[
 ];
 
 fn collect_rs_rel_paths(
-    root: &std::path::Path,
     dir: &std::path::Path,
-    out: &mut Vec<String>,
+    prefix: &str,
+    out: &mut std::collections::BTreeSet<String>,
 ) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            collect_rs_rel_paths(root, &path, out)?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unexpected symlink in test dir: {prefix}{name}"),
+            ));
+        }
+        if ft.is_dir() {
+            collect_rs_rel_paths(&path, &format!("{prefix}{name}/"), out)?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-            let rel =
-                path.strip_prefix(root).expect("strip prefix").to_string_lossy().replace('\\', "/");
-            out.push(rel);
+            out.insert(format!("{prefix}{name}"));
         }
     }
     Ok(())
@@ -99,12 +105,12 @@ fn collect_rs_rel_paths(
 fn verify_harness(
     listed_stdout: &str,
     ignored_stdout: &str,
-    files: &[String],
+    files: &std::collections::BTreeSet<String>,
 ) -> Result<(), String> {
-    let mut actual: Vec<&str> =
+    let actual: std::collections::BTreeSet<&str> =
         listed_stdout.lines().filter_map(|l| l.strip_suffix(": test")).collect();
-    actual.sort_unstable();
-    if actual != EXPECTED_TESTS {
+    let expected: std::collections::BTreeSet<&str> = EXPECTED_TESTS.iter().copied().collect();
+    if actual != expected {
         return Err(format!("compiled test set mismatch: actual={actual:?}"));
     }
     let ignored_tests: Vec<&str> =
@@ -112,8 +118,9 @@ fn verify_harness(
     if !ignored_tests.is_empty() {
         return Err(format!("ignored tests present: {ignored_tests:?}"));
     }
-    let expected_files: Vec<String> = EXPECTED_FILES.iter().map(|s| (*s).to_string()).collect();
-    if files != expected_files.as_slice() {
+    let expected_files: std::collections::BTreeSet<String> =
+        EXPECTED_FILES.iter().map(|s| (*s).to_string()).collect();
+    if files != &expected_files {
         return Err(format!("file manifest mismatch: {files:?}"));
     }
     Ok(())
@@ -139,11 +146,18 @@ fn run_and_verify_binary(exe: &std::path::Path, mod_dir: &std::path::Path) -> Re
     let ignored_stdout =
         String::from_utf8(ignored.stdout).map_err(|e| format!("utf8 ignored: {e}"))?;
 
-    let mut files = Vec::new();
-    collect_rs_rel_paths(mod_dir, mod_dir, &mut files).map_err(|e| format!("walk dir: {e}"))?;
-    files.sort();
+    let mut files = std::collections::BTreeSet::new();
+    collect_rs_rel_paths(mod_dir, "", &mut files).map_err(|e| format!("walk dir: {e}"))?;
 
     verify_harness(&listed_stdout, &ignored_stdout, &files)
+}
+
+#[cfg(unix)]
+fn write_fake_harness(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, script).expect("write fake harness");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake harness");
 }
 
 #[test]
@@ -155,14 +169,13 @@ fn all_10_consolidated_modules_pin_every_compiled_test() {
 
 #[test]
 fn harness_guard_rejects_rename_ignored_root_and_nested_files() {
-    // Mutually pins the live harness so removing #[test], adding #[ignore], or dropping
-    // `.expect()` on `all_10_consolidated_modules_pin_every_compiled_test` fails immediately.
     let exe = std::env::current_exe().expect("current_exe");
     let mod_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rag_consolidated");
     run_and_verify_binary(&exe, &mod_dir).expect("live harness parity guard");
 
     let valid_list: String = EXPECTED_TESTS.iter().map(|t| format!("{t}: test\n")).collect();
-    let valid_files: Vec<String> = EXPECTED_FILES.iter().map(|s| (*s).to_string()).collect();
+    let valid_files: std::collections::BTreeSet<String> =
+        EXPECTED_FILES.iter().map(|s| (*s).to_string()).collect();
     assert!(verify_harness(&valid_list, "", &valid_files).is_ok());
 
     let renamed = valid_list.replace(
@@ -176,41 +189,71 @@ fn harness_guard_rejects_rename_ignored_root_and_nested_files() {
     assert!(verify_harness(&without_guard, "", &valid_files).is_err());
 
     let mut with_extra = valid_files.clone();
-    with_extra.push("sub/hidden.rs".to_string());
+    with_extra.insert("sub/hidden.rs".to_string());
     assert!(verify_harness(&valid_list, "", &with_extra).is_err());
 
-    // End-to-end killer for deleting `--list --ignored` in `run_and_verify_binary`,
-    // plus recursion and missing-dir error propagation in `collect_rs_rel_paths`.
     let tmp = std::env::temp_dir().join(format!("aprender_rag_guard_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("sub")).expect("mkdir sub");
-    std::fs::write(tmp.join("sub/hidden.rs"), "").expect("write hidden.rs");
-    let list_file = tmp.join("list.txt");
-    std::fs::write(&list_file, &valid_list).expect("write list.txt");
-    let fake_exe = tmp.join("fake-harness.sh");
-    std::fs::write(
-        &fake_exe,
-        format!(
-            "#!/bin/sh\nif [ \"$2\" = \"--ignored\" ]; then\n  echo 'falsify_hybrid_001::hybrid_beats_max_of_legs_by_5pts: test'\nelse\n  cat '{}'\nfi\n",
-            list_file.display()
-        ),
-    )
-    .expect("write fake harness");
+    let walk_root = tmp.join("walk");
+    std::fs::create_dir_all(walk_root.join("sub")).expect("mkdir sub");
+    std::fs::write(walk_root.join("sub/hidden.rs"), "").expect("write hidden.rs");
+    std::fs::write(walk_root.join("README.md"), "").expect("write README.md");
+
+    let mut walked = std::collections::BTreeSet::new();
+    collect_rs_rel_paths(&walk_root, "", &mut walked).expect("walk tmp");
+    let missing_err = collect_rs_rel_paths(&walk_root.join("missing"), "", &mut walked);
+
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_exe, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake harness");
+        let sym_root = tmp.join("walk_sym");
+        std::fs::create_dir_all(&sym_root).expect("mkdir walk_sym");
+        std::os::unix::fs::symlink(walk_root.join("sub"), sym_root.join("linked_sub"))
+            .expect("symlink sub");
+        let mut sym_walked = std::collections::BTreeSet::new();
+        let sym_err = collect_rs_rel_paths(&sym_root, "", &mut sym_walked)
+            .expect_err("must reject symlinked subdirectory");
+        assert!(sym_err.to_string().contains("unexpected symlink"), "unexpected err: {sym_err}");
     }
-    let ignored_err = run_and_verify_binary(&fake_exe, &mod_dir);
-    let mut walked = Vec::new();
-    collect_rs_rel_paths(&tmp, &tmp, &mut walked).expect("walk tmp");
-    let missing_err = collect_rs_rel_paths(&tmp, &tmp.join("missing"), &mut walked);
+
+    #[cfg(unix)]
+    {
+        let list_file = tmp.join("list.txt");
+        std::fs::write(&list_file, &valid_list).expect("write list.txt");
+        let dump = format!(
+            "while IFS= read -r l; do printf '%s\\n' \"$l\"; done < '{}'",
+            list_file.display()
+        );
+
+        let fake_ignored = tmp.join("fake-ignored.sh");
+        write_fake_harness(
+            &fake_ignored,
+            &format!(
+                "#!/bin/sh\nif [ \"$2\" = \"--ignored\" ]; then\n  printf '%s\\n' 'falsify_hybrid_001::hybrid_beats_max_of_legs_by_5pts: test'\nelse\n  {dump}\nfi\n"
+            ),
+        );
+        let err = run_and_verify_binary(&fake_ignored, &mod_dir)
+            .expect_err("must reject executable reporting an ignored test");
+        assert!(err.contains("ignored tests present"), "unexpected err: {err}");
+
+        let fake_list_fail = tmp.join("fake-list-fail.sh");
+        write_fake_harness(&fake_list_fail, &format!("#!/bin/sh\n{dump}\nexit 1\n"));
+        let err = run_and_verify_binary(&fake_list_fail, &mod_dir)
+            .expect_err("must reject non-zero --list exit");
+        assert!(err.contains("--list exited non-zero"), "unexpected err: {err}");
+
+        let fake_ign_fail = tmp.join("fake-ign-fail.sh");
+        write_fake_harness(
+            &fake_ign_fail,
+            &format!(
+                "#!/bin/sh\nif [ \"$2\" = \"--ignored\" ]; then\n  exit 1\nelse\n  {dump}\nfi\n"
+            ),
+        );
+        let err = run_and_verify_binary(&fake_ign_fail, &mod_dir)
+            .expect_err("must reject non-zero --list --ignored exit");
+        assert!(err.contains("--list --ignored exited non-zero"), "unexpected err: {err}");
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
-    assert!(
-        ignored_err.is_err(),
-        "run_and_verify_binary must reject an executable reporting an ignored test"
-    );
-    assert_eq!(walked, vec!["sub/hidden.rs".to_string()]);
+    assert_eq!(walked, std::collections::BTreeSet::from(["sub/hidden.rs".to_string()]));
     assert!(missing_err.is_err());
 }
