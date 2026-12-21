@@ -236,6 +236,41 @@ impl MapLab {
     pub fn export_png(&self) -> Result<String, JsValue> {
         self.canvas.to_data_url()
     }
+
+    /// Initializes `Scene3dBackend` on `canvas_id`, renders a 2-node/1-edge frame, and returns
+    /// the active backend tooltip.
+    pub fn probe_scene3d(&self, canvas_id: &str) -> Result<String, JsValue> {
+        let canvas = lookup_canvas(canvas_id)?;
+        let backend = Scene3dBackend::init(&canvas)
+            .ok_or_else(|| JsValue::from_str("Scene3dBackend::init returned None"))?;
+        let (projected, nodes, edges) = sample_scene3d();
+        backend.draw_frame(
+            canvas.width() as f32,
+            canvas.height() as f32,
+            &projected,
+            &nodes,
+            &edges,
+        );
+        Ok(backend.capability_tooltip().to_string())
+    }
+
+    /// Exercises `webgpu_3d::try_init_webgpu` on `canvas_id` and draws a 2-node/1-edge frame.
+    /// Fails closed when no WebGPU adapter is available so callers never treat a skip as pass.
+    pub async fn probe_webgpu3d(&self, canvas_id: String) -> Result<String, JsValue> {
+        let canvas = lookup_canvas(&canvas_id)?;
+        let state = try_init_webgpu(&canvas)
+            .await
+            .ok_or_else(|| JsValue::from_str("webgpu:no-adapter"))?;
+        let (projected, nodes, edges) = sample_scene3d();
+        state.draw_frame(
+            canvas.width() as f32,
+            canvas.height() as f32,
+            &projected,
+            &nodes,
+            &edges,
+        );
+        Ok("webgpu:rendered".to_string())
+    }
 }
 
 impl MapLab {
@@ -278,41 +313,6 @@ impl MapLab {
         // Reset only once the cache holds the new frame; on failure the old offset still matches the old cache.
         self.pan_offset.set((0.0, 0.0));
         Ok(())
-    }
-
-    /// Initializes `Scene3dBackend` on `canvas_id`, renders a 2-node/1-edge frame, and returns
-    /// the active backend tooltip.
-    pub fn probe_scene3d(&self, canvas_id: &str) -> Result<String, JsValue> {
-        let canvas = lookup_canvas(canvas_id)?;
-        let backend = Scene3dBackend::init(&canvas)
-            .ok_or_else(|| JsValue::from_str("Scene3dBackend::init returned None"))?;
-        let (projected, nodes, edges) = sample_scene3d();
-        backend.draw_frame(
-            canvas.width() as f32,
-            canvas.height() as f32,
-            &projected,
-            &nodes,
-            &edges,
-        );
-        Ok(backend.capability_tooltip().to_string())
-    }
-
-    /// Exercises `webgpu_3d::try_init_webgpu` on `canvas_id` and draws a 2-node/1-edge frame.
-    /// Fails closed when no WebGPU adapter is available so callers never treat a skip as pass.
-    pub async fn probe_webgpu3d(&self, canvas_id: &str) -> Result<String, JsValue> {
-        let canvas = lookup_canvas(canvas_id)?;
-        let state = try_init_webgpu(&canvas)
-            .await
-            .ok_or_else(|| JsValue::from_str("webgpu:no-adapter"))?;
-        let (projected, nodes, edges) = sample_scene3d();
-        state.draw_frame(
-            canvas.width() as f32,
-            canvas.height() as f32,
-            &projected,
-            &nodes,
-            &edges,
-        );
-        Ok("webgpu:rendered".to_string())
     }
 
     /// The 2d context of `canvas`.
