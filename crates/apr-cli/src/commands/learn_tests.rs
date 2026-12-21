@@ -2,6 +2,7 @@ use super::*;
 use crate::{Cli, Commands, ModelOpsCommands};
 use clap::Parser;
 use std::io;
+use std::path::Path;
 
 struct FailWriter;
 impl Write for FailWriter {
@@ -14,6 +15,8 @@ impl Write for FailWriter {
 }
 
 fn make_args(
+    policy: Option<&Path>,
+    verify_sha256: Option<&str>,
     m: u32,
     k: u32,
     n: u32,
@@ -23,6 +26,8 @@ fn make_args(
     reward: Option<f32>,
 ) -> LearnArgs {
     LearnArgs {
+        policy: policy.map(|p| OutputPath::from(p.to_path_buf())),
+        verify_sha256: verify_sha256.map(|s| FreeText::from(s.to_string())),
         m,
         k,
         n,
@@ -34,22 +39,28 @@ fn make_args(
 }
 
 #[test]
-fn run_to_reflects_all_context_fields_and_reward_in_text_and_json() {
+fn run_to_reflects_all_context_fields_reward_and_sha256_in_text_and_json() {
     let mut text = Vec::new();
     run_to(
-        &make_args(4096, 2048, 4, "q4k", 2, 89, None),
+        &make_args(None, None, 4096, 2048, 4, "q4k", 2, 89, None),
         false,
         &mut text,
     )
     .expect("text");
+    let fresh_sha = sha256_hex(
+        &MacroKernelPolicy::new(1.0)
+            .expect("new")
+            .save_apr_bytes()
+            .expect("save"),
+    );
     assert_eq!(
         String::from_utf8(text).expect("utf8"),
-        "arm=0 warps=4 tile=64 prefetch=1 path=0 updates=0 score=0.0000 shape=4096x2048x4 quant=q4k batch=2 sm=89\n"
+        format!("arm=0 warps=4 tile=64 prefetch=1 path=0 updates=0 score=0.0000 shape=4096x2048x4 quant=q4k batch=2 sm=89 sha256={fresh_sha}\n")
     );
 
     let mut j1 = Vec::new();
     run_to(
-        &make_args(1024, 512, 2, "q5k", 3, 121, Some(1.5)),
+        &make_args(None, None, 1024, 512, 2, "q5k", 3, 121, Some(1.5)),
         true,
         &mut j1,
     )
@@ -59,18 +70,18 @@ fn run_to_reflects_all_context_fields_and_reward_in_text_and_json() {
     let ref_ctx = KernelContext([1024, 512, 2], QuantFormat::Q5K, 3, 121);
     ref_pol.observe(&ref_ctx, 0, 1.5).expect("obs");
     let exp_sc = format!("{:.4}", ref_pol.score(&ref_ctx, 0));
+    let exp_sha = sha256_hex(&ref_pol.save_apr_bytes().expect("save"));
     assert_eq!(exp_sc.split('.').nth(1).expect("dp").len(), 4);
     assert_eq!(
         s1,
         format!(
-            "{{\"arm\":0,\"num_warps\":4,\"tile_size\":64,\"prefetch_dist\":1,\"dispatch_path\":0,\"updates\":1,\"score\":{exp_sc},\"m\":1024,\"k\":512,\"n\":2,\"quant\":\"q5k\",\"batch\":3,\"sm_tier\":121}}\n"
+            "{{\"arm\":0,\"num_warps\":4,\"tile_size\":64,\"prefetch_dist\":1,\"dispatch_path\":0,\"updates\":1,\"score\":{exp_sc},\"m\":1024,\"k\":512,\"n\":2,\"quant\":\"q5k\",\"batch\":3,\"sm_tier\":121,\"sha256\":\"{exp_sha}\"}}\n"
         )
     );
 
-    // Different reward produces strictly different score (kills reward -> 0.0).
     let mut j2 = Vec::new();
     run_to(
-        &make_args(1024, 512, 2, "q5k", 3, 121, Some(0.5)),
+        &make_args(None, None, 1024, 512, 2, "q5k", 3, 121, Some(0.5)),
         true,
         &mut j2,
     )
@@ -79,32 +90,273 @@ fn run_to_reflects_all_context_fields_and_reward_in_text_and_json() {
 }
 
 #[test]
+fn sha256_hex_matches_nist_known_answers() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("policy.apr");
+
+    // Step 0: reward-less run on a missing --policy path MUST create the file (kills !p.exists() -> p.exists()).
+    let fresh = dir.path().join("fresh.apr");
+    run_to(
+        &make_args(Some(&fresh), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut Vec::new(),
+    )
+    .expect("create fresh policy");
+    assert!(fresh.exists());
+    let fresh_pol = MacroKernelPolicy::load_apr_bytes(&std::fs::read(&fresh).expect("read fresh"))
+        .expect("load fresh");
+    assert_eq!(fresh_pol.updates, [0, 0, 0, 0]);
+
+    // Step 1: create & persist checkpoint with reward 1.5.
+    let mut out1 = Vec::new();
+    run_to(
+        &make_args(Some(&path), None, 4096, 4096, 1, "q4k", 1, 89, Some(1.5)),
+        false,
+        &mut out1,
+    )
+    .expect("save1");
+    let raw_before = std::fs::read(&path).expect("read1");
+    let sha1 = sha256_hex(&raw_before);
+    assert!(String::from_utf8(out1).expect("utf8").contains("updates=1"));
+
+    // Reward-less run on an existing --policy must NOT rewrite the file (root-independent mtime sentinel).
+    let sentinel = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open for mtime")
+        .set_modified(sentinel)
+        .expect("set mtime");
+    let mtime_before = std::fs::metadata(&path)
+        .expect("meta before")
+        .modified()
+        .expect("modified before");
+    let mut out_ro = Vec::new();
+    run_to(
+        &make_args(Some(&path), Some(&sha1), 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_ro,
+    )
+    .expect("reward-less run must not write existing policy");
+    let mtime_after = std::fs::metadata(&path)
+        .expect("meta after")
+        .modified()
+        .expect("modified after");
+    assert_eq!(mtime_after, mtime_before);
+    assert_eq!(std::fs::read(&path).expect("read after"), raw_before);
+
+    // Step 2: reload with uppercase SHA-256 and add reward 0.5 -> updates=2 persisted on disk.
+    let mut out2 = Vec::new();
+    run_to(
+        &make_args(
+            Some(&path),
+            Some(&sha1.to_uppercase()),
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            Some(0.5),
+        ),
+        false,
+        &mut out2,
+    )
+    .expect("reload+update");
+    assert!(String::from_utf8(out2).expect("utf8").contains("updates=2"));
+    let raw2 = std::fs::read(&path).expect("read2");
+    assert_ne!(raw2, raw_before);
+    let reloaded2 = MacroKernelPolicy::load_apr_bytes(&raw2).expect("load2");
+    assert_eq!(reloaded2.updates, [2, 0, 0, 0]);
+
+    // Saturating total updates: checkpoint with [u64::MAX, 1, 0, 0] must not panic or wrap.
+    let sat_path = dir.path().join("sat.apr");
+    let mut sat_pol = MacroKernelPolicy::new(1.0).expect("new");
+    sat_pol.updates = [u64::MAX, 1, 0, 0];
+    std::fs::write(&sat_path, sat_pol.save_apr_bytes().expect("save sat")).expect("write sat");
+    let mut out_sat = Vec::new();
+    run_to(
+        &make_args(Some(&sat_path), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_sat,
+    )
+    .expect("saturating updates");
+    assert!(String::from_utf8(out_sat)
+        .expect("utf8")
+        .contains(&format!("updates={}", u64::MAX)));
+
+    // Reward-less run on non-canonical on-disk v2 file (extra custom metadata) prints on-disk sha256
+    // so feeding printed sha256 back to --verify-sha256 succeeds.
+    let extra_path = dir.path().join("extra_meta.apr");
+    let base_pol = MacroKernelPolicy::new(1.0).expect("new");
+    let mut flat = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        flat.extend_from_slice(&base_pol.a_mat[i]);
+        flat.extend_from_slice(&base_pol.b_vec[i]);
+        flat.extend_from_slice(&base_pol.theta[i]);
+    }
+    let mut meta = aprender::format::v2::AprV2Metadata::new("apr-learn-policy-v1");
+    meta.custom.insert(
+        "updates".into(),
+        serde_json::Value::Array(vec![serde_json::Value::from(0u64); NUM_ARMS]),
+    );
+    meta.custom.insert(
+        "note".into(),
+        serde_json::Value::String("non-canonical".into()),
+    );
+    let mut writer = aprender::format::v2::AprV2Writer::new(meta);
+    writer.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat);
+    let extra_bytes = writer.write().expect("write extra");
+    let canonical_bytes = base_pol.save_apr_bytes().expect("save canonical");
+    assert_ne!(extra_bytes, canonical_bytes);
+    std::fs::write(&extra_path, &extra_bytes).expect("write extra file");
+    let extra_sha = sha256_hex(&extra_bytes);
+    let mut out_extra = Vec::new();
+    run_to(
+        &make_args(Some(&extra_path), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_extra,
+    )
+    .expect("read extra");
+    let extra_line = String::from_utf8(out_extra).expect("utf8");
+    assert!(extra_line.contains(&format!("sha256={extra_sha}")));
+    // Feeding printed sha256 back to --verify-sha256 must succeed.
+    run_to(
+        &make_args(
+            Some(&extra_path),
+            Some(&extra_sha),
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            None,
+        ),
+        false,
+        &mut Vec::new(),
+    )
+    .expect("roundtrip verify printed sha256");
+
+    // Mismatched SHA-256 fails closed.
+    let e_mis = run_to(
+        &make_args(
+            Some(&path),
+            Some(&"0".repeat(64)),
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            None,
+        ),
+        false,
+        &mut Vec::new(),
+    )
+    .expect_err("mismatch");
+    assert!(e_mis.to_string().contains("policy sha256 mismatch"));
+
+    // Malformed SHA-256 (wrong length + ASCII neighbors) fails closed.
+    for bad in [
+        &"a".repeat(63),
+        &"a".repeat(65),
+        &format!("{}:", "a".repeat(63)),
+        &format!("{}/", "a".repeat(63)),
+        &format!("{}`", "a".repeat(63)),
+        &format!("{}g", "a".repeat(63)),
+        &format!("{}G", "a".repeat(63)),
+    ] {
+        let e = run_to(
+            &make_args(Some(&path), Some(bad), 4096, 4096, 1, "q4k", 1, 89, None),
+            false,
+            &mut Vec::new(),
+        )
+        .expect_err("malformed hex");
+        assert!(e.to_string().contains("verify-sha256 must be 64 hex chars"));
+    }
+
+    // --verify-sha256 without existing --policy fails closed.
+    let missing = dir.path().join("missing.apr");
+    let e_miss = run_to(
+        &make_args(
+            Some(&missing),
+            Some(&sha1),
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            None,
+        ),
+        false,
+        &mut Vec::new(),
+    )
+    .expect_err("missing policy");
+    assert!(e_miss
+        .to_string()
+        .contains("requires an existing --policy file"));
+}
+
+#[test]
 fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     let e_q = run_to(
-        &make_args(4096, 4096, 1, "bogus", 1, 89, None),
+        &make_args(None, None, 4096, 4096, 1, "bogus", 1, 89, None),
         false,
         &mut Vec::new(),
     )
     .expect_err("bad quant");
     assert!(e_q.to_string().contains("unknown quant"));
     let e_r = run_to(
-        &make_args(4096, 4096, 1, "q4k", 1, 89, Some(-0.1)),
+        &make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(-0.1)),
         false,
         &mut Vec::new(),
     )
     .expect_err("neg reward");
     assert!(e_r.to_string().contains("invalid arm or reward"));
     assert!(run_to(
-        &make_args(4096, 4096, 1, "q4k", 1, 89, Some(f32::NAN)),
+        &make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(f32::NAN)),
         false,
         &mut Vec::new()
     )
     .is_err());
-    // Kills swallowing write_all error.
     assert!(run_to(
-        &make_args(4096, 4096, 1, "q4k", 1, 89, None),
+        &make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None),
         false,
         &mut FailWriter
+    )
+    .is_err());
+
+    // Write-failure surfacing: writing checkpoint to an uncreatable directory path fails closed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_path = dir.path().join("no_such_dir").join("policy.apr");
+    assert!(run_to(
+        &make_args(
+            Some(&bad_path),
+            None,
+            4096,
+            4096,
+            1,
+            "q4k",
+            1,
+            89,
+            Some(1.0)
+        ),
+        false,
+        &mut Vec::new()
     )
     .is_err());
 }
@@ -114,25 +366,24 @@ fn cli_parses_defaults_all_quants_and_dispatches_json_vs_text() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
-            // Kills LearnArgs default mutations.
             let def = Cli::try_parse_from(["apr", "learn"]).expect("default learn");
             match def.command.as_ref() {
                 Commands::ModelOps(ModelOpsCommands::Learn(a)) => {
                     assert_eq!((a.m, a.k, a.n, a.batch, a.sm_tier), (4096, 4096, 1, 1, 89));
                     assert_eq!(a.quant, "q4k");
                     assert_eq!(a.reward, None);
+                    assert!(a.policy.is_none());
+                    assert!(a.verify_sha256.is_none());
                 }
                 other => panic!("expected Learn, got {other:?}"),
             }
 
-            // Kills value_parser Q mutations across all 5 quants and rejects uppercase/bad.
             for q in ["q4k", "q5k", "q6k", "iq4nl", "q8_0"] {
                 assert!(Cli::try_parse_from(["apr", "learn", "--quant", q]).is_ok());
             }
             assert!(Cli::try_parse_from(["apr", "learn", "--quant", "Q4K"]).is_err());
             assert!(Cli::try_parse_from(["apr", "learn", "--quant", "q8"]).is_err());
 
-            // Kills dispatch.rs Learn arm deletion and cli.json -> false.
             let mut buf_txt = Vec::new();
             crate::commands::learn::dispatch_to(&def, &mut buf_txt)
                 .expect("dispatched")
@@ -151,10 +402,8 @@ fn cli_parses_defaults_all_quants_and_dispatches_json_vs_text() {
                 .expect("utf8")
                 .starts_with(r#"{"arm":0,"#));
 
-            // Kills dispatch.rs top-level Learn route deletion.
             crate::execute_command(&def).expect("top-level dispatch routes apr learn");
 
-            // Non-Learn command returns None from dispatch_learn_to.
             let other = Cli::try_parse_from(["apr", "surface"]).expect("surface");
             assert!(crate::commands::learn::dispatch_to(&other, &mut Vec::new()).is_none());
         })
