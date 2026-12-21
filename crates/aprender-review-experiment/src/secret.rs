@@ -304,8 +304,29 @@ enum Target {
     Line,
 }
 
+struct LazyRegex {
+    pattern: String,
+    compiled: OnceLock<Result<Regex, String>>,
+}
+
+impl LazyRegex {
+    fn new(pattern: String) -> Self {
+        Self {
+            pattern,
+            compiled: OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> Result<&Regex, &str> {
+        self.compiled
+            .get_or_init(|| build(&self.pattern).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(String::as_str)
+    }
+}
+
 struct Allow {
-    regexes: Vec<Regex>,
+    regexes: Vec<LazyRegex>,
     stopwords: Vec<String>,
     target: Target,
     /// `condition = "AND"` with paths: a path we do not have is a condition we
@@ -318,21 +339,25 @@ impl Allow {
         if self.inert {
             return false;
         }
+        let lower = secret.to_lowercase();
+        if self.stopwords.iter().any(|w| lower.contains(w.as_str())) {
+            return true;
+        }
         let target = match self.target {
             Target::Secret => secret,
             Target::Match => whole,
             Target::Line => line,
         };
-        let lower = secret.to_lowercase();
-        self.regexes.iter().any(|r| r.is_match(target))
-            || self.stopwords.iter().any(|w| lower.contains(w.as_str()))
+        self.regexes
+            .iter()
+            .any(|r| r.get().is_ok_and(|re| re.is_match(target)))
     }
 }
 
-/// One compiled gitleaks rule.
+/// One compiled gitleaks rule (regex compiled lazily after keyword prefilter).
 pub struct Rule {
     pub id: &'static str,
-    regex: Regex,
+    regex: LazyRegex,
     secret_group: Option<usize>,
     entropy: Option<f64>,
     keywords: Vec<String>,
@@ -347,7 +372,10 @@ impl Rule {
                 return false;
             }
         }
-        self.regex.captures_iter(text).any(|caps| {
+        let Ok(regex) = self.regex.get() else {
+            return false;
+        };
+        regex.captures_iter(text).any(|caps| {
             let whole = caps.get(0).map_or("", |m| m.as_str());
             let secret = self
                 .secret_group
@@ -378,15 +406,39 @@ impl Rule {
     }
 }
 
-/// The compiled ruleset.
+/// The parsed ruleset; individual rule and allowlist regexes compile lazily on first use.
 pub struct Gitleaks {
     pub rules: Vec<Rule>,
     global: Allow,
-    /// Rules whose regex failed to compile: must be empty (a test asserts it).
-    pub failed: Vec<(String, String)>,
 }
 
-/// The vendored ruleset, compiled once.
+impl Gitleaks {
+    /// Force compilation of every rule and allowlist regex, returning any `(owner, error)` pairs.
+    #[must_use]
+    pub fn verify_all_compile(&self) -> Vec<(String, String)> {
+        let mut failed = Vec::new();
+        for r in &self.global.regexes {
+            if let Err(e) = r.get() {
+                failed.push(("global allowlist".to_string(), e.to_string()));
+            }
+        }
+        for rule in &self.rules {
+            if let Err(e) = rule.regex.get() {
+                failed.push((rule.id.to_string(), e.to_string()));
+            }
+            for a in &rule.allows {
+                for r in &a.regexes {
+                    if let Err(e) = r.get() {
+                        failed.push((format!("{} allowlist", rule.id), e.to_string()));
+                    }
+                }
+            }
+        }
+        failed
+    }
+}
+
+/// The vendored ruleset, parsed once; rule regexes compile lazily after keyword prefilter.
 ///
 /// # Panics
 /// The vendored TOML does not parse; the sha-pin test catches that first.
@@ -402,22 +454,14 @@ fn build(pattern: &str) -> Result<Regex, regex::Error> {
         .build()
 }
 
-fn allow(def: AllowDef, failed: &mut Vec<(String, String)>, owner: &str) -> Allow {
+fn allow(def: AllowDef) -> Allow {
     let target = match def.regex_target.as_deref() {
         Some("match") => Target::Match,
         Some("line") => Target::Line,
         _ => Target::Secret,
     };
     let and = def.condition.as_deref() == Some("AND");
-    let regexes = def
-        .regexes
-        .iter()
-        .filter_map(|p| {
-            build(p)
-                .map_err(|e| failed.push((format!("{owner} allowlist"), e.to_string())))
-                .ok()
-        })
-        .collect();
+    let regexes = def.regexes.into_iter().map(LazyRegex::new).collect();
     Allow {
         regexes,
         stopwords: def.stopwords.iter().map(|w| w.to_lowercase()).collect(),
@@ -428,7 +472,6 @@ fn allow(def: AllowDef, failed: &mut Vec<(String, String)>, owner: &str) -> Allo
 
 fn compile(toml_text: &str) -> Result<Gitleaks, toml::de::Error> {
     let def: ConfigDef = toml::from_str(toml_text)?;
-    let mut failed = Vec::new();
     let global = def.allowlist.map_or(
         Allow {
             regexes: Vec::new(),
@@ -436,33 +479,22 @@ fn compile(toml_text: &str) -> Result<Gitleaks, toml::de::Error> {
             target: Target::Secret,
             inert: true,
         },
-        |a| allow(a, &mut failed, "global"),
+        allow,
     );
     let mut rules = Vec::new();
     for r in def.rules {
         let Some(pattern) = r.regex else { continue };
         let id: &'static str = Box::leak(r.id.into_boxed_str());
-        match build(&pattern) {
-            Ok(regex) => rules.push(Rule {
-                id,
-                regex,
-                secret_group: r.secret_group,
-                entropy: r.entropy,
-                keywords: r.keywords.iter().map(|k| k.to_lowercase()).collect(),
-                allows: r
-                    .allowlists
-                    .into_iter()
-                    .map(|a| allow(a, &mut failed, id))
-                    .collect(),
-            }),
-            Err(e) => failed.push((id.to_string(), e.to_string())),
-        }
+        rules.push(Rule {
+            id,
+            regex: LazyRegex::new(pattern),
+            secret_group: r.secret_group,
+            entropy: r.entropy,
+            keywords: r.keywords.iter().map(|k| k.to_lowercase()).collect(),
+            allows: r.allowlists.into_iter().map(allow).collect(),
+        });
     }
-    Ok(Gitleaks {
-        rules,
-        global,
-        failed,
-    })
+    Ok(Gitleaks { rules, global })
 }
 
 /// Push one escape sequence (`\` plus the escaped char, which may be

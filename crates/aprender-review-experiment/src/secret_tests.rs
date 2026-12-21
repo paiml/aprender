@@ -228,7 +228,8 @@ fn vendored_gitleaks_toml_is_sha_pinned() {
 #[test]
 fn every_gitleaks_rule_compiles() {
     let gl = gitleaks();
-    assert!(gl.failed.is_empty(), "failed to compile: {:?}", gl.failed);
+    let failed = gl.verify_all_compile();
+    assert!(failed.is_empty(), "failed to compile: {failed:?}");
     let declared = GITLEAKS_TOML
         .lines()
         .filter(|l| l.trim() == "[[rules]]")
@@ -356,4 +357,24 @@ fn gitleaks_semantics_case_table() {
         g.take(DIGITS, 2)
     );
     assert!(gl_rules(&bitbake).contains(&"generic-api-key"), "{bitbake}");
+}
+
+#[test]
+fn lazy_regex_skips_unmatched_rules_and_verify_all_reports_errors() {
+    let gl = compile(
+        r#"
+[[rules]]
+id = "never-matched"
+regex = "[unclosed"
+keywords = ["zz_sentinel_never_present"]
+"#,
+    )
+    .expect("toml parses");
+    // Keyword prefilter rejects before regex compilation, so fires() is false without compiling.
+    assert!(!gl.rules[0].fires("ordinary text", &gl.global));
+    assert!(gl.rules[0].regex.compiled.get().is_none());
+    // verify_all_compile() forces compilation and reports the broken pattern.
+    let failed = gl.verify_all_compile();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, "never-matched");
 }
