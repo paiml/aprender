@@ -82,10 +82,10 @@ check_present_demos_gate() {
 }
 check_hw_matrix_receipt() {
     local ver=$1 sha=$2 root=$3 rel="evidence/hw-matrix-parity/v${ver}-receipt.json"
-    git -C "$root" ls-files --error-unmatch "$rel" "${rel}.sha256" >/dev/null 2>&1 \
-        || { printf 'FAIL hw-matrix: %s (or .sha256) is not git-tracked\n' "$rel" >&2; return 1; }
-    git -C "$root" diff --quiet -- "$rel" "${rel}.sha256" 2>/dev/null \
-        || { printf 'FAIL hw-matrix: %s (or .sha256) has uncommitted edits\n' "$rel" >&2; return 1; }
+    git -C "$root" cat-file -e "HEAD:${rel}" 2>/dev/null && git -C "$root" cat-file -e "HEAD:${rel}.sha256" 2>/dev/null \
+        || { printf 'FAIL hw-matrix: %s (or .sha256) is not committed in HEAD\n' "$rel" >&2; return 1; }
+    git -C "$root" diff --quiet HEAD -- "$rel" "${rel}.sha256" 2>/dev/null \
+        || { printf 'FAIL hw-matrix: %s (or .sha256) has uncommitted edits vs HEAD\n' "$rel" >&2; return 1; }
     bash "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" --expected-sha "$sha" "${root}/${rel}"
 }
 run_all_checks() {
@@ -123,11 +123,11 @@ STUB
     printf 'pmat_version: INVALID\n' > "$td/repo/scripts/invalid_baseline.txt"
     printf 'pmat_version: 3.44.0\n' > "$td/repo/scripts/stamped_baseline.txt"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
-    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m init
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m init
     git -C "$td/repo" tag v0.9.0; git -C "$td/repo" tag v0.82.0; git -C "$td/repo" tag v0.100.0
     printf '// change\n' > "$td/repo/crates/aprender-present-core/lib.rs"
     git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null add -A
-    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q -m present
+    git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m present
     sha=$(git -C "$td/repo" rev-parse HEAD); short_sha=$(git -C "$td/repo" rev-parse --short=8 HEAD)
     nodiff_sha=$(git -C "$td/repo" rev-parse v0.100.0)
     seal_receipt() {
@@ -140,19 +140,21 @@ STUB
     }
     seal_receipt "$sha"
     assert_rc() {
-        local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
-        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" "$td/repo" ) >/dev/null 2>&1 || rc=$?
-        [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
+        local want=$1 label=$2 ver=$3 s=${4:-$sha} pat=${5:-} rc=0 out; n=$((n + 1))
+        [ -n "$pat" ] || { [ "$want" -eq 0 ] && pat="PASS: hw-matrix-parity" || pat="FAIL "; }
+        out=$( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" "$td/repo" 2>&1 ) || rc=$?
+        if [ "$rc" -eq "$want" ] && [[ $out == *"$pat"* ]]; then printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label"
+        else printf 'FAIL row %s (rc=%s want=%s pat=%s) %s :: %s\n' "$n" "$rc" "$want" "$pat" "$label" "$out" >&2; fails=1; fi
     }
     assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos + hw-matrix" 0.101.0
     seal_receipt "$nodiff_sha"
     FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
     seal_receipt "$sha"
-    assert_rc 1 "hw-matrix receipt sha mismatch fails" 0.101.0 "$nodiff_sha"
-    git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null
-    seal_receipt "$sha" nocommit; assert_rc 1 "untracked hw-matrix receipt fails" 0.101.0
+    assert_rc 1 "hw-matrix receipt sha mismatch fails" 0.101.0 "$nodiff_sha" "FAIL hw-matrix:"
+    git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop"
+    seal_receipt "$sha" nocommit; git -C "$td/repo" add -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "staged-but-uncommitted hw-matrix receipt fails" 0.101.0 "$sha" "not committed in HEAD"
     rm -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"
-    assert_rc 1 "missing hw-matrix receipt fails" 0.101.0
+    assert_rc 1 "missing hw-matrix receipt fails" 0.101.0 "$sha" "not committed in HEAD"
     seal_receipt "$sha"
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0

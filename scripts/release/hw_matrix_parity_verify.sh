@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # hw_matrix_parity_verify.sh — Instant (<5s) SHA-256-sealed hardware matrix parity receipt gate.
-# Enforces MatrixGateDecision.lean predicate + real BrickProfiler telemetry (HW-MATRIX-PARITY-001).
-# Scope: verifies receipt SHA-256 seal, schema, non-empty unique cells, correctness=="ok",
-# fell_back==false, apr_tps_100>=llama_tps_100, stretch consistency, and non-derived BrickProfiler
-# fields. Does not re-run SSH hardware benchmarks (done by hw_matrix_parity.sh).
+# Verifies MatrixGateDecision.lean predicate + brick_profile schema fields (HW-MATRIX-PARITY-001).
+# Scope: verifies receipt SHA-256 seal (integrity-only; commit review is trust anchor), schema,
+# non-empty unique cells, correctness=="ok", fell_back==false, apr_tps_100>=llama_tps_100, stretch
+# consistency, and brick_profile.source=="apr_profile_json"/derived==false. Does not re-run SSH runs.
 # Usage: scripts/release/hw_matrix_parity_verify.sh --self-test | [--expected-sha <40-hex>] <receipt.json>
 set -euo pipefail
 SELF_TEST_TD=""
@@ -99,32 +99,33 @@ self_test() {
     assert_case() {
         local want=$1 pat=$2 label=$3 rc=0 out; shift 3; n=$((n + 1))
         out=$(bash "$0" "$@" 2>&1) || rc=$?
-        if [ "$rc" -eq "$want" ] && { [ -z "$pat" ] || [[ $out == *"$pat"* ]]; }; then
+        if [ "$rc" -eq "$want" ] && [ -n "$pat" ] && [[ $out == *"$pat"* ]]; then
             printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label"
         else
-            printf 'FAIL row %s (rc=%s want=%s) %s :: %s\n' "$n" "$rc" "$want" "$label" "$out" >&2; fails=1
+            printf 'FAIL row %s (rc=%s want=%s pat=%s) %s :: %s\n' "$n" "$rc" "$want" "$pat" "$label" "$out" >&2; fails=1
         fi
     }
     assert_jq_fail() {
         write_sealed "$td/$1.json" "$(printf '%s' "$good_json" | jq "$2")"
-        assert_case 1 "" "$3" "$td/$1.json"
+        assert_case 1 "receipt predicate failed" "$3" "$td/$1.json"
     }
     write_sealed "$td/good.json" "$good_json" named
     assert_case 0 "2 cells, 1/2 STRETCH_PASS" "valid sealed receipt (named sha256)" "$td/good.json"
     assert_case 0 "sha=${sha}" "valid receipt with matching --expected-sha" --expected-sha "$sha" "$td/good.json"
-    assert_case 1 "" "mismatched --expected-sha fails" --expected-sha "ffffffffffffffffffffffffffffffffffffffff" "$td/good.json"
-    assert_case 1 "" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"
-    assert_case 1 "" "empty --expected-sha fails" --expected-sha "" "$td/good.json"
+    assert_case 1 "receipt predicate failed" "mismatched --expected-sha fails" --expected-sha "ffffffffffffffffffffffffffffffffffffffff" "$td/good.json"
+    assert_case 1 "malformed --expected-sha" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"
+    assert_case 1 "malformed --expected-sha" "empty --expected-sha fails" --expected-sha "" "$td/good.json"
     write_sealed "$td/bare.json" "$good_json" bare; assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
     cp "$td/good.json" "$td/nonl.json"; printf '%s' "$(hash_file "$td/nonl.json")" > "$td/nonl.json.sha256"; assert_case 0 "PASS: hw-matrix-parity" "valid bare seal without trailing NL" "$td/nonl.json"
     write_sealed "$td/onecell.json" "$(printf '%s' "$good_json" | jq '.cells = [.cells[0]]')"; assert_case 0 "1 cells, 1/1 STRETCH_PASS" "single-cell receipt passes" "$td/onecell.json"
-    cp "$td/good.json" "$td/noseal.json"; assert_case 1 "" "missing .sha256 seal fails" "$td/noseal.json"
+    write_sealed "$td/runserve.json" "$(printf '%s' "$good_json" | jq '.cells[1].host = "gx10" | .cells[1].model = "Qwen4-35B" | .cells[1].mode = "serve"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "same host+model run+serve pair passes" "$td/runserve.json"
+    cp "$td/good.json" "$td/noseal.json"; assert_case 1 "missing or symlinked seal" "missing .sha256 seal fails" "$td/noseal.json"
     cp "$td/good.json" "$td/badhash.json"; printf '0000000000000000000000000000000000000000000000000000000000000000  badhash.json\n' > "$td/badhash.json.sha256"
-    assert_case 1 "" "tampered sha256 digest fails" "$td/badhash.json"
+    assert_case 1 "sha256 mismatch" "tampered sha256 digest fails" "$td/badhash.json"
     cp "$td/good.json" "$td/wrongname.json"; printf '%s  other.json\n' "$(hash_file "$td/wrongname.json")" > "$td/wrongname.json.sha256"
-    assert_case 1 "" "wrong filename in .sha256 fails" "$td/wrongname.json"
+    assert_case 1 "seal filename" "wrong filename in .sha256 fails" "$td/wrongname.json"
     cp "$td/good.json" "$td/twoline.json"; printf '%s  twoline.json\nextra' "$(hash_file "$td/twoline.json")" > "$td/twoline.json.sha256"
-    assert_case 1 "" "two-line seal without trailing NL fails" "$td/twoline.json"
+    assert_case 1 "exactly 1 line" "two-line seal without trailing NL fails" "$td/twoline.json"
     ln -sfn "$td/good.json" "$td/sym.json"; printf '%s\n' "$(hash_file "$td/good.json")" > "$td/sym.json.sha256"
     assert_case 1 "symlink" "symlinked receipt refused (bare seal)" "$td/sym.json"
     cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/bare.json.sha256" "$td/symseal.json.sha256"
@@ -134,24 +135,21 @@ self_test() {
     assert_jq_fail corr '.cells[0].correctness = "mismatch"' "correctness != ok fails"; assert_jq_fail fb '.cells[0].fell_back = true' "fell_back=true fails"
     assert_jq_fail slow '.cells[1].apr_tps_100 = 999' "apr_tps_100 < llama_tps_100 fails"; assert_jq_fail float '.cells[1].apr_tps_100 = 1000.5' "non-integer apr_tps_100 fails"
     assert_jq_fail notmeas '.cells[1].status = "NOT_MEASURED"' "status=NOT_MEASURED fails"; assert_jq_fail derived '.cells[0].brick_profile.derived = true' "derived brick_profile fails (F-PROF-001)"
-    assert_jq_fail nobrick '.cells[0].brick_profile.bricks = []' "empty bricks array fails"; assert_jq_fail badsrc '.cells[0].brick_profile.source = "derived"' "wrong brick_profile.source fails"; assert_jq_fail negms '.cells[0].brick_profile.bricks[0].ms_per_tok = -0.1' "negative ms_per_tok fails"
+    assert_jq_fail nobrick '.cells[0].brick_profile.bricks = []' "empty bricks array fails"; assert_jq_fail badsrc '.cells[0].brick_profile.source = "derived"' "wrong brick_profile.source fails"; assert_jq_fail negms '.cells[0].brick_profile.bricks[0].ms_per_tok = -0.1' "negative ms_per_tok fails"; assert_jq_fail multibrick '.cells[0].brick_profile.bricks = [{"name":"a","ms_per_tok":1.0},{"name":"","ms_per_tok":1.0}]' "second bad brick in multi-brick cell fails"
     assert_jq_fail zero '.cells[1].apr_tps_100 = 0 | .cells[1].llama_tps_100 = 0' "zero tps_100 fails"; assert_jq_fail zerollama '.cells[1].llama_tps_100 = 0' "zero llama_tps_100 fails"
     assert_jq_fail huge '.cells[0].apr_tps_100 = 1000000001' "oversized apr_tps_100 fails"; write_sealed "$td/max1e9.json" "$(printf '%s' "$good_json" | jq '.cells[0].apr_tps_100 = 1000000000')"; assert_case 0 "PASS: hw-matrix-parity" "exact 1e9 apr_tps_100 passes" "$td/max1e9.json"; assert_jq_fail baddev '.cells[1].device = "tpu"' "invalid device fails"
     assert_jq_fail badmode '.cells[1].mode = "bench"' "invalid mode fails"; assert_jq_fail badname '.cells[0].brick_profile.bricks[0].name = 5' "non-string brick name fails"; assert_jq_fail emptybrick '.cells[0].brick_profile.bricks[0].name = ""' "empty brick name fails"; assert_jq_fail emptyhost '.cells[0].host = ""' "empty host fails"; assert_jq_fail emptymodel '.cells[0].model = ""' "empty model fails"
     write_sealed "$td/exactstretch.json" "$(printf '%s' "$good_json" | jq '.cells[1].apr_tps_100 = 1250 | .cells[1].status = "STRETCH_PASS"')"
     assert_case 0 "2/2 STRETCH_PASS" "exact 1.25x (1250/1000) STRETCH_PASS passes" "$td/exactstretch.json"
     assert_jq_fail fakestretch '.cells[1].apr_tps_100 = 1249 | .cells[1].status = "STRETCH_PASS"' "STRETCH_PASS below 1.25x fails"
-    write_sealed "$td/dupkey1.json" "${good_json/\"derived\":false/\"derived\":true,\"derived\":false}"
-    assert_case 1 "" "duplicate JSON key (derived true then false) fails" "$td/dupkey1.json"
-    write_sealed "$td/dupkey2.json" "${good_json/\"correctness\":\"ok\"/\"correctness\":\"mismatch\",\"correctness\":\"ok\"}"
-    assert_case 1 "" "duplicate JSON key (correctness mismatch then ok) fails" "$td/dupkey2.json"
-    write_sealed "$td/dupcont1.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":2}"; assert_case 1 "" "duplicate closed-container key (obj then scalar) fails" "$td/dupcont1.json"
-    write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "" "duplicate prefix key (scalar then obj) fails" "$td/dupcont2.json"
-    write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"
-    assert_case 1 "" "multi-document JSON fails" "$td/multidoc.json"
-    write_sealed "$td/malformed.json" "{not-json"
-    assert_case 1 "" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 45 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    write_sealed "$td/infms.json" "${good_json/\"ms_per_tok\":6.2/\"ms_per_tok\":1e1000}"; assert_case 1 "receipt predicate failed" "infinite ms_per_tok (1e1000) fails" "$td/infms.json"
+    write_sealed "$td/dupkey1.json" "${good_json/\"derived\":false/\"derived\":true,\"derived\":false}"; assert_case 1 "duplicate JSON key" "duplicate JSON key (derived) fails" "$td/dupkey1.json"
+    write_sealed "$td/dupkey2.json" "${good_json/\"correctness\":\"ok\"/\"correctness\":\"mismatch\",\"correctness\":\"ok\"}"; assert_case 1 "duplicate JSON key" "duplicate JSON key (correctness) fails" "$td/dupkey2.json"
+    write_sealed "$td/dupcont1.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":2}"; assert_case 1 "duplicate JSON key" "duplicate closed-container key fails" "$td/dupcont1.json"
+    write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"
+    write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"; assert_case 1 "receipt predicate failed" "multi-document JSON fails" "$td/multidoc.json"
+    write_sealed "$td/malformed.json" "{not-json"; assert_case 1 "duplicate JSON key or invalid stream" "malformed JSON fails" "$td/malformed.json"
+    [ "$n" -eq 48 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
