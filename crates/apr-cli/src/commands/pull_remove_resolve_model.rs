@@ -484,6 +484,23 @@ fn has_known_model_extension(uri: &str) -> bool {
 }
 
 pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
+    resolve_hf_model_with_fetch(uri, |api_url| {
+        let mut response = hf_get(api_url)?.call().map_err(|e| match &e {
+            ureq::Error::StatusCode(401) => {
+                CliError::NetworkError(format_gated_model_error(api_url))
+            }
+            _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
+        })?;
+        response.body_mut().read_to_string().map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to read HuggingFace response: {e}"))
+        })
+    })
+}
+
+pub(crate) fn resolve_hf_model_with_fetch(
+    uri: &str,
+    fetch: impl FnOnce(&str) -> Result<String>,
+) -> Result<ResolvedModel> {
     let uri = normalize_hf_uri(uri);
     let uri = uri.as_str();
 
@@ -508,19 +525,10 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     let (repo, quant) = super::quant_select::split_repo_quant(parts[1])?;
 
     let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
-    let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(&api_url)),
-        _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
+    let text = fetch(&api_url)?;
+    let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        CliError::ValidationFailed(format!("Failed to parse HuggingFace response: {e}"))
     })?;
-
-    let body: serde_json::Value = {
-        let text = response.body_mut().read_to_string().map_err(|e| {
-            CliError::ValidationFailed(format!("Failed to read HuggingFace response: {e}"))
-        })?;
-        serde_json::from_str(&text).map_err(|e| {
-            CliError::ValidationFailed(format!("Failed to parse HuggingFace response: {e}"))
-        })?
-    };
 
     let siblings = body["siblings"]
         .as_array()
@@ -617,22 +625,47 @@ pub(crate) fn resolve_gguf_candidates(
     repo: &str,
     quant: Option<&str>,
 ) -> Result<ResolvedModel> {
-    if let Some(shard_files) = detect_gguf_shards_for_quant(gguf_files, quant)? {
-        return Ok(ResolvedModel::Sharded {
-            org: org.to_string(),
-            repo: repo.to_string(),
-            shard_files,
-        });
-    }
-    if let Some(q) = quant {
-        if let Some(f) = super::quant_select::select_single_gguf_for_quant(gguf_files, q)? {
-            return Ok(ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}")));
+    let Some(q) = quant else {
+        if let Some(shard_files) = detect_gguf_shards(gguf_files) {
+            return Ok(ResolvedModel::Sharded {
+                org: org.to_string(),
+                repo: repo.to_string(),
+                shard_files,
+            });
         }
-        return Err(CliError::ValidationFailed(format!(
-            "No GGUF matching quant '{q}' found in {org}/{repo}"
-        )));
+        return Ok(select_best_gguf(gguf_files, org, repo));
+    };
+
+    let complete = complete_gguf_shard_groups(gguf_files);
+    let mut candidates: Vec<(u8, &str, ResolvedModel)> = Vec::new();
+    for (prefix, shard_files) in &complete {
+        if let Some(rank) = super::quant_select::exact_quant_match_rank(prefix, q) {
+            candidates.push((
+                rank,
+                prefix.as_str(),
+                ResolvedModel::Sharded {
+                    org: org.to_string(),
+                    repo: repo.to_string(),
+                    shard_files: shard_files.clone(),
+                },
+            ));
+        }
     }
-    Ok(select_best_gguf(gguf_files, org, repo))
+    for &f in gguf_files {
+        if parse_gguf_shard_name(f).is_none() {
+            if let Some(rank) = super::quant_select::exact_quant_match_rank(f, q) {
+                candidates.push((
+                    rank,
+                    f,
+                    ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}")),
+                ));
+            }
+        }
+    }
+
+    super::quant_select::unique_best_match(candidates, q)?.ok_or_else(|| {
+        CliError::ValidationFailed(format!("No GGUF matching quant '{q}' found in {org}/{repo}"))
+    })
 }
 
 fn complete_gguf_shard_groups(gguf_files: &[&str]) -> Vec<(String, Vec<String>)> {
@@ -660,14 +693,6 @@ fn complete_gguf_shard_groups(gguf_files: &[&str]) -> Vec<(String, Vec<String>)>
 
 pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
     super::quant_select::pick_gguf_shard_group(&complete_gguf_shard_groups(gguf_files))
-}
-
-pub(crate) fn detect_gguf_shards_for_quant(
-    gguf_files: &[&str],
-    quant: Option<&str>,
-) -> Result<Option<Vec<String>>> {
-    let complete = complete_gguf_shard_groups(gguf_files);
-    super::quant_select::pick_gguf_shard_group_for_quant(&complete, quant)
 }
 
 /// GH-213: Extract unique shard filenames from index.json weight_map, sorted for deterministic order.
