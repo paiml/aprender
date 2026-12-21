@@ -377,7 +377,8 @@ pub(crate) fn gather_ple_row_with(
                 .map_err(|e| e.to_string())?,
         )
     };
-    let vals = dequantize_ple_row(loc.qtype, width, &raw_slice).map_err(|e| e.to_string())?;
+    let vals = dequantize_ple_row(loc.qtype, width, &raw_slice)
+        .expect("PleTableLayout already validated qtype, width, and row_bytes");
     ensure_finite(t, &vals)?;
     Ok(vals)
 }
