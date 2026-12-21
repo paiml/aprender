@@ -542,6 +542,137 @@ fn test_run_invalid_model_size() {
     assert!(result.is_err());
 }
 
+#[test]
+fn test_parse_model_size_rejects_non_positive_non_finite_and_overflow() {
+    for (input, expected_upper) in [
+        ("0B", "0B"),
+        ("-7B", "-7B"),
+        ("0.5e-9B", "0.5E-9B"),
+        ("0.5e-6M", "0.5E-6M"),
+        ("NaNB", "NANB"),
+        ("infB", "INFB"),
+        ("-infB", "-INFB"),
+        ("1e305B", "1E305B"),
+        ("1e11B", "1E11B"),
+    ] {
+        let err = parse_model_size(input).expect_err(input);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid model size: {expected_upper} (must be finite, positive, and fit in u64)"
+            ),
+            "input={input}"
+        );
+    }
+
+    // Exact u64::MAX as f64 boundary (2^64) must be rejected (kills >= -> > mutant).
+    let overflow_num = (u64::MAX as f64) / 1e9;
+    let overflow_str = format!("{overflow_num}B");
+    let parsed_num: f64 = overflow_str
+        .trim_end_matches('B')
+        .parse()
+        .expect("parse overflow_num");
+    assert_eq!(parsed_num * 1e9, u64::MAX as f64);
+    let err = parse_model_size(&overflow_str).expect_err("exact 2^64 must fail");
+    assert!(matches!(err, CliError::ValidationFailed(_)));
+
+    // Exact lower (1.0) and large valid (< 2^64) boundaries must succeed.
+    assert_eq!(parse_model_size("1e-9B").expect("1e-9B"), 1);
+    assert_eq!(parse_model_size("1e-6M").expect("1e-6M"), 1);
+    assert_eq!(
+        parse_model_size("1e10B").expect("1e10B"),
+        10_000_000_000_000_000_000
+    );
+}
+
+#[test]
+fn test_run_rejects_invalid_vram_budget_and_accepts_boundaries() {
+    let exact_overflow_gb = (u64::MAX as f64) / 1e9;
+    assert_eq!(exact_overflow_gb * 1e9, u64::MAX as f64);
+
+    for bad_vram in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        0.0,
+        -16.0,
+        0.5e-9,
+        2e10,
+        exact_overflow_gb,
+    ] {
+        let err = run(
+            None,
+            TuneMethod::Auto,
+            None,
+            bad_vram,
+            true,
+            Some("7B"),
+            false,
+            None,
+            true,
+        )
+        .expect_err("bad vram must fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid VRAM budget: {bad_vram} GB (must be finite, >= 1 byte, and < 2^64 bytes)"
+            ),
+            "bad_vram={bad_vram}"
+        );
+    }
+
+    // Exact lower boundary (1e-9 GB == 1 byte) and large valid boundary (1e10 GB < 2^64 bytes).
+    run(
+        None,
+        TuneMethod::Auto,
+        None,
+        1e-9,
+        true,
+        Some("7B"),
+        false,
+        None,
+        true,
+    )
+    .expect("1e-9 GB boundary must succeed");
+    run(
+        None,
+        TuneMethod::Auto,
+        None,
+        1e10,
+        true,
+        Some("7B"),
+        false,
+        None,
+        true,
+    )
+    .expect("1e10 GB boundary must succeed");
+}
+
+#[test]
+fn test_run_rejects_zero_and_nan_model_size() {
+    for (bad_size, expected_upper) in [("0B", "0B"), ("NaNB", "NANB")] {
+        let err = run(
+            None,
+            TuneMethod::Auto,
+            None,
+            16.0,
+            true,
+            Some(bad_size),
+            false,
+            None,
+            true,
+        )
+        .expect_err(bad_size);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid model size: {expected_upper} (must be finite, positive, and fit in u64)"
+            )
+        );
+    }
+}
+
 // =========================================================================
 // classify tune tests (SPEC-TUNE-2026-001)
 // =========================================================================
