@@ -326,6 +326,9 @@
             ollama: false,
             no_gpu: false,
             compare: None,
+            web: false,
+            port: 8787,
+            compare_llamacpp: false,
         }));
         let result = execute_command(&cli);
         assert!(
