@@ -216,7 +216,8 @@ impl Qwen4CpuRunner {
     /// CPU-hosted F32 router/shared-gate, norm, and conv ops).
     #[must_use]
     pub fn gpu_fully_engaged(&self) -> bool {
-        qwen4_gpu_fully_engaged(self.gpu.is_some(), self.gpu_ops, self.cpu_fallback_ops)
+        let (gpu_ops, cpu_fallback_ops) = self.gpu_op_counts();
+        qwen4_gpu_fully_engaged(self.gpu.is_some(), gpu_ops, cpu_fallback_ops)
     }
     /// Returns the validated model configuration.
     #[rustfmt::skip]

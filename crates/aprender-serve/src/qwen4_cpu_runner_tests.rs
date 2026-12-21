@@ -2710,6 +2710,59 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (2, 0),
             "run_moe error must only count the 2 succeeded shared-expert matvecs, not run_moe"
         );
+
+        // Pin (S5) run_ple with gpu == None must not increment cpu_fallback_ops.
+        let mut r_ple_cpu_only = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple cpu only");
+        let _ = r_ple_cpu_only
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("ple cpu only");
+        assert_eq!(
+            r_ple_cpu_only.gpu_op_counts(),
+            (0, 0),
+            "run_ple with gpu=None must keep gpu_op_counts at (0, 0)"
+        );
+
+        // Pin (S6) run_moe_with_step router & shared-gate ? errors must not increment cpu_fallback_ops.
+        let mut r_moe_s6 = Qwen4CpuRunner::open(&path, 8).expect("open moe s6");
+        let mut m_s6 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_s6.q8_out_lens = lens.clone();
+        r_moe_s6.gpu = Some(m_s6);
+        let q8_router_s6: Raw = (
+            "blk.0.ffn_gate_inp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![nx as u64, h as u64],
+            Arc::from(q8_mat(nx, h)),
+        );
+        r_moe_s6
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp.weight".to_string(), q8_router_s6);
+        assert!(r_moe_s6.run_moe(0, &[0.0]).is_err());
+        assert_eq!(
+            r_moe_s6.gpu_op_counts(),
+            (0, 0),
+            "router matvec error must not increment cpu_fallback_ops"
+        );
+        let bad_q8_sg: Raw = (
+            "blk.0.ffn_gate_inp_shexp.weight".into(),
+            crate::gguf::GGUF_TYPE_Q8_0,
+            vec![1, 64],
+            Arc::from(q8_mat(1, 64)),
+        );
+        r_moe_s6
+            .raw_cache
+            .lock()
+            .unwrap()
+            .1
+            .insert("blk.0.ffn_gate_inp_shexp.weight".to_string(), bad_q8_sg);
+        assert!(r_moe_s6.run_moe(0, &x_sh).is_err());
+        assert_eq!(
+            r_moe_s6.gpu_op_counts(),
+            (0, 1),
+            "shared-gate matvec error after Q8 router must leave cpu_fallback_ops at 1 (not 2)"
+        );
     }
     // Truth-table pins for qwen4_gpu_fully_engaged (kills boundary & conjunct mutants).
     assert!(!qwen4_gpu_fully_engaged(false, 0, 0));
