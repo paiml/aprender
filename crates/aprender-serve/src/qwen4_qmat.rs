@@ -281,7 +281,7 @@ impl<'a> QMat<'a> {
         use crate::quantize::{
             neon_bf16_matvec4 as bf, neon_f16_matvec4 as f16n, neon_f32_matvec4 as f32n,
             neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs, neon_q4k_matvec4 as q4k,
-            neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80,
+            neon_q5k_matvec4 as q5k, neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80,
         };
         let d = (self.cols, self.rows);
         let r = match self.dtype {
@@ -290,10 +290,10 @@ impl<'a> QMat<'a> {
             Dtype::F32 => f32n::f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Q8_0 => q80::q80_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Q4K => q4k::q4k_f32_matvec4_neon_into(self.bytes, x, d, out),
+            Dtype::Q5K => q5k::q5k_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Q6K => q6k::q6k_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, out),
-            _ => return None,
         };
         Some(r.map_err(|e| format!("{}: {e}", self.name)))
     }
