@@ -1,10 +1,11 @@
 use super::{
     build_qsa_rope_tables, checked_gdn_state_elems, combine_launch_sync_generic, dtype_tag_for,
     gdn_f32_flags, get_or_init_moe_slot, lm_head_bf16_kernel_args, moe_cache_slot, plan_gdn_step,
-    plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_qsa_init, plan_qsa_step,
-    select_layer, select_qsa_layer, supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec,
-    supports_moe_gpu_for_reader, supports_moe_gpu_qtypes, to_u32_dim, Bf16WeightPtr, F32InputPtr,
-    F32OutPtr, LmHeadDims, Qwen4WeightDtype,
+    plan_lm_head_init, plan_lm_head_step, plan_moe_step, plan_q8_matvec, plan_qsa_init,
+    plan_qsa_step, q8_gemv1_kernel_args, select_layer, select_qsa_layer,
+    supports_lm_head_gpu_for_reader, supports_lm_head_gpu_spec, supports_moe_gpu_for_reader,
+    supports_moe_gpu_qtypes, supports_q8_matvec_spec, to_u32_dim, Bf16WeightPtr, F32InputPtr,
+    F32OutPtr, LmHeadDims, Q8WeightPtr, Qwen4WeightDtype,
 };
 
 #[test]
@@ -1036,8 +1037,9 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "            }\n",
         "            None => None,\n",
         "        };\n",
-        "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], lm_head_bf16, telemetry })\n",
+        "        let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;\n",
+        "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1295,5 +1297,232 @@ fn moe_cache_slot_and_step_moe_gpu_cache_compile_once_per_dtype() {
         &runner_code[m_start..m_end],
         expected_moe_body,
         "Qwen4GpuRunner::step_moe_gpu must match pinned golden verbatim"
+    );
+}
+
+#[test]
+fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
+    assert!(supports_q8_matvec_spec(8, &[16, 64], 64));
+    assert!(!supports_q8_matvec_spec(0, &[16, 64], 64));
+    assert!(!supports_q8_matvec_spec(12, &[16, 64], 64));
+    assert!(!supports_q8_matvec_spec(30, &[16, 64], 64));
+    assert!(!supports_q8_matvec_spec(8, &[64], 64));
+    assert!(!supports_q8_matvec_spec(8, &[1, 16, 64], 64));
+    assert!(!supports_q8_matvec_spec(8, &[0, 64], 64));
+    assert!(!supports_q8_matvec_spec(8, &[16, 0], 0));
+    assert!(!supports_q8_matvec_spec(8, &[16, 48], 48));
+    assert!(!supports_q8_matvec_spec(8, &[16, 64], 32));
+    assert!(!supports_q8_matvec_spec(
+        8,
+        &[u64::from(u32::MAX) + 1, 32],
+        32
+    ));
+
+    assert_eq!(
+        plan_q8_matvec(&[16, 64], 64, true, 16 * 2 * 34).expect("valid q8 matvec"),
+        (64, 16)
+    );
+    for (label, res, needle) in [
+        (
+            "non-q8",
+            plan_q8_matvec(&[16, 64], 64, false, 16 * 2 * 34),
+            "Q8_0 weight",
+        ),
+        (
+            "non-2d",
+            plan_q8_matvec(&[64], 64, true, 2 * 34),
+            "2D weight",
+        ),
+        ("zero n", plan_q8_matvec(&[0, 64], 64, true, 0), "mismatch"),
+        (
+            "k%32",
+            plan_q8_matvec(&[16, 48], 48, true, 1024),
+            "mismatch",
+        ),
+        (
+            "x_len",
+            plan_q8_matvec(&[16, 64], 32, true, 16 * 2 * 34),
+            "mismatch",
+        ),
+        (
+            "n u32",
+            plan_q8_matvec(&[u64::from(u32::MAX) + 1, 32], 32, true, usize::MAX),
+            "overflows u32",
+        ),
+        (
+            "short",
+            plan_q8_matvec(&[16, 64], 64, true, 16 * 2 * 34 - 1),
+            "shorter than expected",
+        ),
+    ] {
+        let e = res.expect_err(label);
+        assert!(e.contains(needle), "{label}: got {e:?}");
+    }
+
+    let (mut pw, mut px, mut po, mut k, mut n) = (
+        Q8WeightPtr(0x1111_0001),
+        F32InputPtr(0x2222_0002),
+        F32OutPtr(0x3333_0003),
+        super::KDim(2048u32),
+        super::NDim(248_320u32),
+    );
+    let args = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut k, &mut n);
+    // SAFETY: Each pointer in args points directly to the corresponding local variable above.
+    unsafe {
+        assert_eq!(*(args[0].cast::<u64>()), 0x1111_0001);
+        assert_eq!(*(args[1].cast::<u64>()), 0x2222_0002);
+        assert_eq!(*(args[2].cast::<u64>()), 0x3333_0003);
+        assert_eq!(*(args[3].cast::<u32>()), 2048);
+        assert_eq!(*(args[4].cast::<u32>()), 248_320);
+    }
+
+    // Pin Qwen4Q8_0Gemv1Kernel name & .param order in qwen4_q8_gemv_vec.rs from default CI.
+    let q8_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aprender-gpu/src/kernels/fused/qwen4_q8_gemv_vec.rs"),
+    )
+    .expect("read qwen4_q8_gemv_vec.rs");
+    let expected_builder = concat!(
+        "fn build_q8_vec_ptx(name: &str, batch2: bool, four_warp: bool) -> PtxKernel {\n",
+        "    let mut b = PtxKernel::new(name).param(PtxType::U64, \"w_ptr\").param(PtxType::U64, \"x0_ptr\");\n",
+        "    if batch2 { b = b.param(PtxType::U64, \"x1_ptr\"); }\n",
+        "    b = b.param(PtxType::U64, \"y0_ptr\");\n",
+        "    if batch2 { b = b.param(PtxType::U64, \"y1_ptr\"); }\n",
+        "    b.param(PtxType::U32, \"k_dim\").param(PtxType::U32, \"n_dim\").build(move |ctx| emit_q8_vec_body(ctx, batch2, four_warp))\n",
+        "}",
+    );
+    assert!(q8_src.contains(expected_builder));
+    assert!(q8_src.contains("\"qwen4_q8_0_gemv1_4warp\""));
+
+    // Pin Qwen4GpuRunner::matvec_q8_gpu body verbatim in default CI (no cuda feature).
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let q_start = runner_code
+        .find("pub fn matvec_q8_gpu(")
+        .expect("matvec_q8_gpu fn");
+    let q_end = runner_code[q_start..]
+        .find("\n    }\n")
+        .map(|i| q_start + i + 6)
+        .expect("end of matvec_q8_gpu fn");
+    let mut q8_steps = 0u64;
+    let events = std::cell::RefCell::new(Vec::<&'static str>::new());
+    let globals = std::collections::HashMap::from([(
+        "output.weight",
+        (0x1001u64, vec![17u64, 64], true, 17 * 2 * 34),
+    )]);
+    let blocks = [
+        std::collections::HashMap::from([(
+            "ssm_out.weight",
+            (0x2001u64, vec![64u64, 32], true, 64 * 34),
+        )]),
+        std::collections::HashMap::from([(
+            "attn_q.weight",
+            (0x3001u64, vec![33u64, 64], true, 33 * 2 * 34),
+        )]),
+    ];
+    for (layer, key, x_len, want_ptr, want_grid) in [
+        (None, "output.weight", 64usize, 0x1001u64, (5u32, 1, 1)),
+        (Some(0), "ssm_out.weight", 32usize, 0x2001u64, (16u32, 1, 1)),
+        (Some(1), "attn_q.weight", 64usize, 0x3001u64, (9u32, 1, 1)),
+    ] {
+        let &(w_ptr, ref dims, is_q8, w_bytes) = match layer {
+            Some(il) => super::select_layer(&blocks, il, None)
+                .expect("layer")
+                .get(key)
+                .expect("blk tensor"),
+            None => globals.get(key).expect("global tensor"),
+        };
+        let out = super::exec_q8_matvec_step(
+            dims,
+            x_len,
+            is_q8,
+            w_bytes,
+            |mut kd, mut nd, grid, block, kname| {
+                assert_eq!(kd, super::KDim(x_len as u32));
+                assert_eq!(nd, super::NDim(dims[0] as u32));
+                assert_eq!(grid, want_grid);
+                assert_eq!(block, (128, 1, 1));
+                assert_eq!(kname, "qwen4_q8_0_gemv1_4warp");
+                let (mut pw, mut px, mut po) =
+                    (Q8WeightPtr(w_ptr), F32InputPtr(0xAAAA), F32OutPtr(0xBBBB));
+                let args = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);
+                // SAFETY: Local variables outlive the dereference below.
+                unsafe {
+                    assert_eq!(*(args[0].cast::<u64>()), want_ptr);
+                    assert_eq!(*(args[3].cast::<u32>()), x_len as u32);
+                    assert_eq!(*(args[4].cast::<u32>()), dims[0] as u32);
+                }
+                super::run_launch_then_sync(
+                    || {
+                        events.borrow_mut().push("launch");
+                        Ok::<(), String>(())
+                    },
+                    || {
+                        events.borrow_mut().push("sync");
+                        Ok::<(), String>(())
+                    },
+                    |s| s,
+                )?;
+                Ok::<Vec<f32>, String>(vec![1.25f32; nd.0 as usize])
+            },
+            &mut q8_steps,
+            |s| s,
+        )
+        .expect("exec_q8_matvec_step ok");
+        assert_eq!(out, vec![1.25f32; dims[0] as usize]);
+    }
+    assert_eq!(q8_steps, 3);
+    assert_eq!(
+        *events.borrow(),
+        vec!["launch", "sync", "launch", "sync", "launch", "sync"]
+    );
+    assert!(super::exec_q8_matvec_step(
+        &[17, 64],
+        64,
+        true,
+        17 * 2 * 34,
+        |_, _, _, _, _| Err::<Vec<f32>, String>("launch boom".into()),
+        &mut q8_steps,
+        |s| s,
+    )
+    .is_err());
+    assert_eq!(q8_steps, 3, "launch error must not increment steps");
+
+    let weights_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cuda/executor/qwen4_weights.rs"),
+    )
+    .expect("read qwen4_weights.rs");
+    assert!(
+        weights_src.contains("pub buf: GpuBuffer<u8>"),
+        "Qwen4DeviceTensor::buf must be GpuBuffer<u8> so w.buf.len() is exact byte count"
+    );
+
+    let expected_q8_body = concat!(
+        "pub fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> Result<Vec<f32>, GpuError> {\n",
+        "        let w = match layer { Some(il) => select_layer(&self.weights.blocks, il, None).map_err(bad)?.tensors.get(key), None => self.weights.globals.get(key) }.ok_or_else(|| bad(format!(\"missing {key}\")))?;\n",
+        "        let (ctx, stream, m_q8) = (&self.exec.context, &mut self.exec.stream, &mut self.m_q8_gemv1);\n",
+        "        exec_q8_matvec_step(&w.dims, x.len(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len(), |mut kd, mut nd, grid, block, kname| {\n",
+        "            let (dx, dout) = (GpuBuffer::from_host_device(ctx, x)?, GpuBuffer::<f32>::new_device(ctx, nd.0 as usize)?);\n",
+        "            let (mut pw, mut px, mut po) = (Q8WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()));\n",
+        "            let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
+        "            let lc = LaunchConfig { grid, block, shared_mem: 0 };\n",
+        "            run_launch_then_sync(|| unsafe { stream.launch_kernel(m_q8, kname, &lc, &mut args) }, || stream.synchronize(), bad)?;\n",
+        "            let mut out = vec![0.0f32; nd.0 as usize];\n",
+        "            dout.copy_to_host(&mut out)?;\n",
+        "            Ok(out)\n",
+        "        }, &mut self.telemetry.q8_matvec_gpu_steps, bad)\n",
+        "    }",
+    );
+    assert_eq!(
+        &runner_code[q_start..q_end],
+        expected_q8_body,
+        "Qwen4GpuRunner::matvec_q8_gpu must match pinned golden verbatim"
     );
 }
