@@ -167,8 +167,9 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     if drop_root {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
+        cmd.env("TMPDIR", "/tmp");
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/tmp");
+            cmd.uid(65534).gid(65534);
         }
     }
     let out = cmd.output().expect("spawn bash");
@@ -302,6 +303,7 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$WR" = "/tmp" ] || { echo "expected WR=/tmp, got WR=$WR" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -446,5 +448,24 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[test]
+fn setup_creates_nonexistent_tmpdir() {
+    let missing = std::env::temp_dir().join(format!("canary-missing-wr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing);
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
+        .env("TMPDIR", &missing)
+        .output()
+        .expect("spawn bash");
+    let created = missing.is_dir();
+    let _ = std::fs::remove_dir_all(&missing);
+    assert!(
+        out.status.success() && created,
+        "SETUP must create nonexistent TMPDIR: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
