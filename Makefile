@@ -1653,3 +1653,7 @@ release-gate-canary: ## Check the vendored release gate's hashes and its GO/NO-G
 release-train-check: ## Run the pre-release train gate self-test (all failure modes + anti-vacuity)
 	bash scripts/release_train_check.sh --self-test
 .PHONY: release-train-check
+
+thin-workflows-check: ## Run the thin-workflows shrink-only ratchet self-test + live check
+	bash scripts/ci/thin_workflows_ratchet.sh --self-test && bash scripts/ci/thin_workflows_ratchet.sh
+.PHONY: thin-workflows-check
