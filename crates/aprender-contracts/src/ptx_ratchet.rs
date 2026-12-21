@@ -80,9 +80,9 @@ fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
         _ => None,
     } }; }
     ea!(
-        Array, Async, Block, Break, Call, Closure, Const, Continue, ForLoop, Group, If, Let, Lit,
-        Loop, Macro, Match, MethodCall, Paren, Path, RawAddr, Reference, Repeat, Return, Struct,
-        TryBlock, Tuple, Unary, Unsafe, While, Yield
+        Array, Async, Block, Break, Call, Closure, Const, Continue, ForLoop, Group, If, Infer, Let,
+        Lit, Loop, Macro, Match, MethodCall, Paren, Path, RawAddr, Reference, Repeat, Return,
+        Struct, TryBlock, Tuple, Unary, Unsafe, While, Yield
     )
 }
 #[derive(Default)]
@@ -117,25 +117,13 @@ impl Visitor {
         true
     }
 }
+macro_rules! va { ($($m:ident: $t:ty => $ok:expr),* $(,)?) => { $(
+    fn $m(&mut self, n: &'ast $t) { if self.check(&n.attrs, $ok) { $m(self, n); } }
+)* }; }
 impl<'ast> Visit<'ast> for Visitor {
     fn visit_item(&mut self, item: &'ast Item) {
         if item_attrs(item).is_none_or(|(a, ok)| self.check(a, ok)) {
             visit_item(self, item);
-        }
-    }
-    fn visit_impl_item_fn(&mut self, n: &'ast ImplItemFn) {
-        if self.check(&n.attrs, true) {
-            visit_impl_item_fn(self, n);
-        }
-    }
-    fn visit_trait_item_fn(&mut self, n: &'ast TraitItemFn) {
-        if self.check(&n.attrs, true) {
-            visit_trait_item_fn(self, n);
-        }
-    }
-    fn visit_local(&mut self, n: &'ast Local) {
-        if self.check(&n.attrs, false) {
-            visit_local(self, n);
         }
     }
     fn visit_expr(&mut self, e: &'ast Expr) {
@@ -149,6 +137,10 @@ impl<'ast> Visit<'ast> for Visitor {
             self.1 = Some("include! forbidden in kernels".into());
         }
     }
+    va!(visit_impl_item_fn: ImplItemFn => true, visit_trait_item_fn: TraitItemFn => true,
+        visit_local: Local => false, visit_arm: Arm => false, visit_field_value: FieldValue => false,
+        visit_variant: Variant => false, visit_impl_item_const: ImplItemConst => false,
+        visit_trait_item_const: TraitItemConst => false);
 }
 /// Analyze a Rust source string; returns `Ok(true)` if it carries a live production `#[contract(...)]`.
 pub fn analyze_rust_source(src: &str) -> Result<bool, String> {
