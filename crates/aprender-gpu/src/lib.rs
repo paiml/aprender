@@ -162,6 +162,8 @@ pub mod error;
 /// Deliberately NOT under `driver` (which is `#[cfg(feature = "cuda")]` in its
 /// entirety): the policy is pure, so its case table runs in the required check.
 pub mod launch_budget;
+/// Pure-Rust PTX-IR audit runner and SHA-256 receipt emitter (`PV-PTX-LEAN-SYNERGY-001`).
+pub mod ptx_ir_audit;
 /// MHW-ROCM-01: Pure-CPU AMD ROCm/HIP planner, Wave32/64 architecture classifier,
 /// HSACO disk cache key, and zero-SDK `dlopen` soname probe.
 pub mod rocm;

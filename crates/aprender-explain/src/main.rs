@@ -174,6 +174,13 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+
+    /// Emit a deterministic SHA-256 PTX-IR audit receipt (`ptx-ir-audit-v1`)
+    PtxAudit {
+        /// Target SM architecture number (e.g. 89, 121)
+        #[arg(long, default_value_t = 89)]
+        sm: u32,
+    },
 }
 
 fn main() -> ExitCode {
@@ -236,7 +243,34 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             fail_on_bugs,
             json,
         } => run_bugs(&kernel, rows, cols, inner, strict, fail_on_bugs, json),
+
+        Commands::PtxAudit { sm } => run_ptx_audit(sm),
     }
+}
+
+#[rustfmt::skip]
+fn build_ptx_audit_receipt(sm: u32) -> Result<trueno_gpu::ptx_ir_audit::PtxIrAuditReceipt, String> {
+    use trueno_gpu::kernels::MultiWarpVectorizedQ4KGemvKernel;
+    use trueno_gpu::ptx_ir_audit::{audit_ptx_kernels, PtxAuditInput};
+    let tgt = format!("sm_{sm}");
+    let specs: [(&str, String); 6] = [
+        ("gemm_naive", GemmKernel::naive(128, 128, 128).emit_ptx_for_target(&tgt)),
+        ("mwv_q4k_gemv", MultiWarpVectorizedQ4KGemvKernel::new(2048, 4096).emit_ptx_for_target(&tgt)),
+        ("softmax", SoftmaxKernel::new(128).emit_ptx_for_target(&tgt)),
+        ("q4k_gemm", QuantizeKernel::ggml(128, 128, 256).emit_ptx_for_target(&tgt)),
+        ("q5k_gemm", Q5KKernel::new(128, 128, 256).emit_ptx_for_target(&tgt)),
+        ("q6k_gemm", Q6KKernel::new(128, 128, 256).emit_ptx_for_target(&tgt)),
+    ];
+    let inputs: Vec<PtxAuditInput<'_>> = specs.iter().map(|(name, ptx)| PtxAuditInput { name, contract_id: "ptx-codegen-safety-v1", equation: "target_directive_present", ptx, grid: (1, 1, 1), block: (32, 1, 1), shared_mem_bytes: 0, target_sm: sm }).collect();
+    audit_ptx_kernels(&inputs)
+}
+
+#[rustfmt::skip]
+fn run_ptx_audit(sm: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let rec = build_ptx_audit_receipt(sm)?;
+    println!("{}", rec.to_json());
+    if !rec.passed { return Err(format!("ptx-ir-audit failed: {} kernel(s)", rec.failed_count).into()); }
+    Ok(())
 }
 
 fn run_ptx(
@@ -476,3 +510,7 @@ fn generate_kernel_ptx(
 
     Ok(ptx)
 }
+
+#[cfg(test)]
+#[path = "ptx_audit_cli_tests.rs"]
+mod ptx_audit_cli_tests;
