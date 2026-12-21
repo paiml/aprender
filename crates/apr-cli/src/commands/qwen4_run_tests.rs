@@ -840,6 +840,22 @@ fn run_stream_evts(
     let (toks, text, _, _) = sess
         .generate_streaming(prompt, budget, Some(&mut buf))
         .expect("stream test generate");
+    assert!(
+        !sess.used_gpu(),
+        "CPU session must report used_gpu == false"
+    );
+    for (used, forced) in [(false, true), (true, true), (false, false), (true, false)] {
+        let out = crate::commands::run::build_qwen4_inference_output(
+            vec![1, 2],
+            "ok".to_string(),
+            3,
+            100.0,
+            used,
+            forced,
+        );
+        assert_eq!(out.used_gpu, Some(used));
+        assert_eq!(out.gpu_attempted, Some(forced));
+    }
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()

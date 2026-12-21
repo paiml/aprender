@@ -175,14 +175,14 @@ fn glob_first(pattern: &Path) -> Option<PathBuf> {
 /// Inference output with text and metrics
 /// BUG-RUN-001 FIX: Return actual token count from inference engine
 /// GH-250: Enhanced with tok_per_sec and used_gpu for JSON output
-struct InferenceOutput {
+pub(crate) struct InferenceOutput {
     text: String,
     tokens_generated: Option<usize>,
     inference_ms: Option<f64>,
     tok_per_sec: Option<f64>,
-    used_gpu: Option<bool>,
+    pub(crate) used_gpu: Option<bool>,
     /// #3826: whether a GPU backend was ATTEMPTED, whatever the outcome.
-    gpu_attempted: Option<bool>,
+    pub(crate) gpu_attempted: Option<bool>,
     /// GH-250: Generated token IDs for parity checking
     generated_tokens: Option<Vec<u32>>,
     /// Decoded text for each entry of `generated_tokens`, in the same order.
@@ -395,6 +395,38 @@ pub(crate) fn realizar_config(
 /// high-level API. This eliminates ~1500 lines of duplicated code.
 /// BUG-RUN-001 FIX: Now returns InferenceOutput with actual token count
 #[cfg(feature = "inference")]
+pub(crate) fn build_qwen4_inference_output(
+    tokens: Vec<u32>,
+    text: String,
+    prompt_n: usize,
+    ms: f64,
+    used_gpu: bool,
+    accel_forced: bool,
+) -> InferenceOutput {
+    let tok_len = tokens.len();
+    let tok_s = (ms > 0.0)
+        .then(|| tok_len as f64 / (ms / 1000.0))
+        .unwrap_or(0.0);
+    InferenceOutput {
+        text,
+        tokens_generated: Some(tok_len),
+        inference_ms: Some(ms),
+        tok_per_sec: Some(tok_s),
+        used_gpu: Some(used_gpu),
+        gpu_attempted: Some(accel_forced),
+        generated_tokens: Some(tokens),
+        token_texts: None,
+        usage: RunUsage {
+            prompt_tokens: Some(prompt_n),
+            completion_tokens: Some(tok_len),
+            ..Default::default()
+        },
+        logprobs: None,
+        constraint_refusal: None,
+    }
+}
+
+#[cfg(feature = "inference")]
 fn execute_with_realizar(
     model_path: &Path,
     input_path: Option<&PathBuf>,
@@ -404,34 +436,21 @@ fn execute_with_realizar(
     use realizar::infer::run_inference_report;
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
-        let (tokens, text, prompt_n, ms) = super::qwen4_run::run_qwen4_gguf_streaming(
+        let (tokens, text, prompt_n, ms, used_gpu) = super::qwen4_run::run_qwen4_gguf_streaming(
             model_path,
             options.prompt.as_deref().unwrap_or(""),
             options.max_tokens,
             options.stream,
             options.accel_forced,
         )?;
-        let tok_len = tokens.len();
-        let tok_s = (ms > 0.0)
-            .then(|| tok_len as f64 / (ms / 1000.0))
-            .unwrap_or(0.0);
-        return Ok(InferenceOutput {
+        return Ok(build_qwen4_inference_output(
+            tokens,
             text,
-            tokens_generated: Some(tok_len),
-            inference_ms: Some(ms),
-            tok_per_sec: Some(tok_s),
-            used_gpu: Some(options.accel_forced),
-            gpu_attempted: Some(options.accel_forced),
-            generated_tokens: Some(tokens),
-            token_texts: None,
-            usage: RunUsage {
-                prompt_tokens: Some(prompt_n),
-                completion_tokens: Some(tok_len),
-                ..Default::default()
-            },
-            logprobs: None,
-            constraint_refusal: None,
-        });
+            prompt_n,
+            ms,
+            used_gpu,
+            options.accel_forced,
+        ));
     }
 
     let config = realizar_config(model_path, input_path, options)?;
