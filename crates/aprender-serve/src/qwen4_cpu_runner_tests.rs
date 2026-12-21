@@ -3434,15 +3434,24 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     assert_eq!(r.position(), 0);
     assert_eq!(format!("{:?}", r.snapshot_state_for_step()), snap_lite_dbg);
 
-    // Pin ? error propagation in restore_state_for_step for BOTH Full and Lite arms.
+    // Pin ? error propagation AND atomic no-mutation of self.ple in restore_state_for_step.
+    assert!(r.ple.is_some());
     assert!(
         r.restore_state_for_step(RunnerSnapshot::Full(Box::new(st_bad_hc.clone()), None))
             .is_err(),
         "restore_state_for_step(Full) must propagate state.restore() Err"
     );
     assert!(
+        r.ple.is_some(),
+        "restore_state_for_step(Full) Err must leave self.ple unchanged"
+    );
+    assert!(
         r.restore_state_for_step(RunnerSnapshot::Lite(st_bad_hc.snapshot_lite(), None))
             .is_err(),
         "restore_state_for_step(Lite) must propagate state.restore_lite() Err"
+    );
+    assert!(
+        r.ple.is_some(),
+        "restore_state_for_step(Lite) Err must leave self.ple unchanged"
     );
 }
