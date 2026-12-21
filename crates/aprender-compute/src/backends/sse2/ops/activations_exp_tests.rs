@@ -399,9 +399,9 @@ fn sse2_fast_lanes_not_overwritten_by_scalar_tail_loop() {
 
 #[test]
 fn sse2_exp_0ulp_constant_witnesses() {
-    // 0-ULP bit-exact exp SIMD pins across 12 witnesses kill +-1 ULP drift in LOG2_E,
+    // 0-ULP bit-exact exp SIMD pins across 16 witnesses kill +-1 ULP drift in LOG2_E,
     // SSE2_LN2_LO, and SSE2_EXP_POLY[1..=5] on the live SIMD path.
-    let xs: [f32; 12] = [
+    let xs: [f32; 16] = [
         -16.288_957_6,
         -23.220_430_4,
         69.322_876,
@@ -414,8 +414,12 @@ fn sse2_exp_0ulp_constant_witnesses() {
         -30.853_450_8,
         -24.586_517_3,
         13.965_734_5,
+        f32::from_bits(0x42ad_4b61), // LN2_LO +1ulp
+        f32::from_bits(0xc2ab_e6a6), // LN2_LO -1ulp
+        f32::from_bits(0x42ac_a1ca), // POLY[1] +1ulp
+        0.0,
     ];
-    let expected: [u32; 12] = [
+    let expected: [u32; 16] = [
         0x33b5_0503,
         0x2eb5_04f4,
         0x7181_0c6a,
@@ -428,12 +432,16 @@ fn sse2_exp_0ulp_constant_witnesses() {
         0x2933_8141,
         0x2db8_b6ec,
         0x498d_db73,
+        0x7e00_7da4,
+        0x017f_f09d,
+        0x7db8_85e5,
+        0x3f80_0000,
     ];
-    let mut got = [SENTINEL; 12];
+    let mut got = [SENTINEL; 16];
     reset_fast();
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe { Sse2Backend::exp(&xs, &mut got) };
-    assert_eq!(fast_vecs(), 3);
+    assert_eq!(fast_vecs(), 4);
     assert_eq!(got.map(f32::to_bits), expected);
 }
 
