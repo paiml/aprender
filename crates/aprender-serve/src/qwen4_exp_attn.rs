@@ -1026,4 +1026,10 @@ mod step_cache_tests {
     fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_nan() {
         let _ = grouped_rms_norm(&[f32::NAN, 1.0], &[0.0, 0.0], 2, 1e-6);
     }
+
+    #[test]
+    #[should_panic(expected = "Contract rmsnorm: precondition violated")]
+    fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_second_group_nan() {
+        let _ = grouped_rms_norm(&[1.0, 2.0, f32::NAN, 3.0], &[0.0; 4], 2, 1e-6);
+    }
 }
