@@ -445,8 +445,8 @@ fn run_sharded_gguf_uses_quant_scoped_cache_and_rejects_unsafe_shards() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_c = Arc::clone(&seen);
     let handle = std::thread::spawn(move || {
-        // Expect 2 shard downloads + companion requests (return 404 for companions after 2 shards).
-        for i in 0..6 {
+        // Pure GGUF pull fetches only the 2 shards (no companion JSON requests).
+        for _ in 0..2 {
             let Ok((mut s, _)) = listener.accept() else {
                 break;
             };
@@ -458,17 +458,12 @@ fn run_sharded_gguf_uses_quant_scoped_cache_and_rejects_unsafe_shards() {
                 .unwrap_or("")
                 .to_string();
             seen_c.lock().expect("lock").push(line);
-            let resp = if i < 2 {
-                let body = b"fresh-shard-bytes";
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    std::str::from_utf8(body).unwrap()
-                )
-            } else {
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_string()
-            };
+            let body = b"fresh-shard-bytes";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                std::str::from_utf8(body).unwrap()
+            );
             let _ = s.write_all(resp.as_bytes());
         }
     });
@@ -482,7 +477,7 @@ fn run_sharded_gguf_uses_quant_scoped_cache_and_rejects_unsafe_shards() {
         &shards,
         true,
     );
-    drop(handle);
+    handle.join().expect("mock hub thread");
     let reqs = seen.lock().expect("lock");
     assert!(
         reqs.iter().any(|r| r.contains(&shards[0])) && reqs.iter().any(|r| r.contains(&shards[1])),
@@ -517,6 +512,10 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
             ("gemma.block_count".into(), GgufValue::Uint32(18)),
             ("split.no".into(), GgufValue::Uint16(0)),
             ("split.count".into(), GgufValue::Uint16(2)),
+            (
+                "tokenizer.ggml.tokens".into(),
+                GgufValue::ArrayString(vec!["<bos>".into(), "hello".into()]),
+            ),
         ],
     );
     let p1_bytes = make_part(
@@ -536,8 +535,8 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
     let s0 = shards[0].clone();
     let s1 = shards[1].clone();
     let handle = std::thread::spawn(move || {
-        // 2 shard GETs + 4 companion GETs (404).
-        for _ in 0..6 {
+        // F-FUJ-04: Pure-GGUF repo serves ONLY the 2 UD-Q4_K_M shards (NO config.json/tokenizer.json).
+        for _ in 0..2 {
             let Ok((mut s, _)) = listener.accept() else {
                 break;
             };
@@ -563,14 +562,6 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
                 );
                 let _ = s.write_all(hdr.as_bytes());
                 let _ = s.write_all(&p1_bytes);
-            } else if line.contains("config.json") {
-                let body = b"{}";
-                let hdr = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = s.write_all(hdr.as_bytes());
-                let _ = s.write_all(body);
             } else {
                 let _ = s.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -583,7 +574,7 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
     let base = tmp.path().join("hub-cache");
     let quant_dir = quant_shard_cache_dir(&base, "unsloth", "Qwen4-35B", &shards, "main");
 
-    // 1st pull: downloads both valid parts, merges atomically via .part -> model.gguf, records .apr-merged.json, removes parts.
+    // 1st pull: downloads ONLY the 2 GGUF parts (0 companion JSON requests), merges atomically via .part -> model.gguf.
     run_sharded_gguf(
         "unsloth",
         "Qwen4-35B",
@@ -592,7 +583,7 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
         &shards,
         false,
     )
-    .expect("1st pull must succeed and merge valid split GGUF parts");
+    .expect("1st pull must succeed on pure-GGUF repo with no config.json/tokenizer.json");
     handle.join().expect("mock hub thread");
 
     assert!(quant_dir.join("model.gguf").is_file());
@@ -600,16 +591,145 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
     assert!(!quant_dir.join("model.gguf.part").exists());
     assert!(!quant_dir.join(&shards[0]).exists());
     assert!(!quant_dir.join(&shards[1]).exists());
-    assert!(seen.lock().expect("lock").len() >= 2);
+    let reqs = seen.lock().expect("lock");
+    assert_eq!(
+        reqs.len(),
+        2,
+        "pure-GGUF pull must make exactly 2 shard requests, saw: {reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .all(|r| !r.contains("config.json") && !r.contains("tokenizer")),
+        "pure-GGUF pull must never request config.json or tokenizer files, saw: {reqs:?}"
+    );
 
-    // 2nd pull against unreachable endpoint: MUST hit verified merged cache with 0 HTTP requests!
-    run_sharded_gguf(
-        "unsloth",
-        "Qwen4-35B",
-        &base,
-        "http://127.0.0.1:1",
-        &shards,
-        false,
-    )
-    .expect("2nd pull after successful merge must hit cache with 0 HTTP requests");
+    // 2nd pull with --offline scope active: MUST hit verified merged cache with 0 TCP calls.
+    {
+        let _offline = crate::commands::offline::scope(true);
+        run_sharded_gguf(
+            "unsloth",
+            "Qwen4-35B",
+            &base,
+            "http://127.0.0.1:1",
+            &shards,
+            false,
+        )
+        .expect("2nd pull with --offline must hit verified cache with 0 TCP calls");
+    }
+
+    // Cold pull with --offline scope active: MUST fail closed with 0 TCP calls.
+    {
+        let cold_listener = TcpListener::bind("127.0.0.1:0").expect("bind cold mock");
+        let cold_addr = cold_listener.local_addr().expect("cold addr");
+        cold_listener
+            .set_nonblocking(true)
+            .expect("nonblocking cold listener");
+        let cold_base = tmp.path().join("cold-cache");
+        let _offline = crate::commands::offline::scope(true);
+        let err = run_sharded_gguf(
+            "unsloth",
+            "Qwen4-35B",
+            &cold_base,
+            &format!("http://{cold_addr}"),
+            &shards,
+            false,
+        )
+        .expect_err("cold pure-GGUF pull with --offline must fail closed");
+        assert!(
+            err.to_string().to_lowercase().contains("offline"),
+            "offline refusal must explain offline mode, got: {err}"
+        );
+        assert!(
+            matches!(cold_listener.accept(), Err(ref e) if e.kind() == io::ErrorKind::WouldBlock),
+            "cold --offline pull must make 0 TCP connections"
+        );
+    }
+}
+
+#[test]
+fn run_sharded_gguf_rejects_missing_or_empty_embedded_tokenizer() {
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+
+    let make_part = |tensor_name: &str, extra_meta: &[(String, GgufValue)]| -> Vec<u8> {
+        let mut meta = vec![(
+            "general.architecture".into(),
+            GgufValue::String("qwen2".into()),
+        )];
+        meta.extend_from_slice(extra_meta);
+        let tensor = GgufTensor {
+            name: tensor_name.into(),
+            shape: vec![4],
+            dtype: GgmlType::F32,
+            data: vec![0u8; 16],
+        };
+        let mut out = Vec::new();
+        export_tensors_to_gguf(&mut out, &[tensor], &meta).expect("write gguf part");
+        out
+    };
+
+    let cases: [(&str, Vec<(String, GgufValue)>); 2] = [
+        (
+            "missing tokenizer.ggml.tokens",
+            vec![
+                ("split.no".into(), GgufValue::Uint16(0)),
+                ("split.count".into(), GgufValue::Uint16(2)),
+            ],
+        ),
+        (
+            "empty tokenizer.ggml.tokens",
+            vec![
+                ("split.no".into(), GgufValue::Uint16(0)),
+                ("split.count".into(), GgufValue::Uint16(2)),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    GgufValue::ArrayString(Vec::new()),
+                ),
+            ],
+        ),
+    ];
+
+    for (label, p0_meta) in cases {
+        let p0_bytes = make_part("blk.0.weight", &p0_meta);
+        let p1_bytes = make_part("blk.1.weight", &[("split.no".into(), GgufValue::Uint16(1))]);
+        let shards = vec![
+            "UD-Q4_K_M-00001-of-00002.gguf".to_string(),
+            "UD-Q4_K_M-00002-of-00002.gguf".to_string(),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().join("hub-cache");
+        let quant_dir = quant_shard_cache_dir(&base, "unsloth", "Qwen4-35B", &shards, "main");
+        let c0 = write_cached_shard(&quant_dir, &shards[0], &p0_bytes);
+        let c1 = write_cached_shard(&quant_dir, &shards[1], &p1_bytes);
+        write_manifest(
+            &quant_dir,
+            "unsloth/Qwen4-35B",
+            HashMap::from([(shards[0].clone(), c0), (shards[1].clone(), c1)]),
+        );
+
+        let err = run_sharded_gguf(
+            "unsloth",
+            "Qwen4-35B",
+            &base,
+            "http://127.0.0.1:1",
+            &shards,
+            false,
+        )
+        .expect_err(label);
+        assert!(
+            err.to_string().contains("No embedded tokenizer"),
+            "{label}: expected GH-356 embedded tokenizer error, got: {err}"
+        );
+        assert!(
+            !quant_dir.join("model.gguf").exists(),
+            "{label}: must not cache merged model.gguf without tokenizer"
+        );
+        assert!(
+            !quant_dir.join(".apr-merged.json").exists(),
+            "{label}: must not write .apr-merged.json without tokenizer"
+        );
+        assert!(
+            !quant_dir.join("model.gguf.part").exists(),
+            "{label}: must clean up staging model.gguf.part"
+        );
+    }
 }

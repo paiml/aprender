@@ -1039,7 +1039,7 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "        };\n",
         "        let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;\n",
         "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, lm_head_bf16, telemetry })\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1278,8 +1278,9 @@ fn moe_cache_slot_and_step_moe_gpu_cache_compile_once_per_dtype() {
         "        let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;\n",
         "        let (dt, tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;\n",
         "        let (ne_u, nf_u, nx_u32, tk_u, mid_n) = plan_moe_step(tags, ne, nf, nx, tk, [x.len(), top_weights.len(), shexp_hidden.len()], top_ids, w_lens).map_err(bad)?;\n",
-        "        let (dx, dids, dwts) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::from_host_device(&self.exec.context, top_ids)?, GpuBuffer::from_host_device(&self.exec.context, top_weights)?);\n",
-        "        let (dsh, dsg, dmid, dout) = (GpuBuffer::from_host_device(&self.exec.context, shexp_hidden)?, GpuBuffer::from_host_device(&self.exec.context, &[shexp_gate])?, GpuBuffer::<f32>::new_device(&self.exec.context, mid_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, ne)?);\n",
+        "        let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;\n",
+        "        let (dx, dids, dwts) = (upload_scratch(&self.exec.context, s0, x)?, upload_scratch(&self.exec.context, &mut self.u32_scratch, top_ids)?, upload_scratch(&self.exec.context, s1, top_weights)?);\n",
+        "        let (dsh, dsg, dmid, dout) = (upload_scratch(&self.exec.context, s2, shexp_hidden)?, upload_scratch(&self.exec.context, s3, &[shexp_gate])?, alloc_scratch(&self.exec.context, s4, mid_n)?, alloc_scratch(&self.exec.context, s5, ne)?);\n",
         "        let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());\n",
         "        let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());\n",
         "        let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];\n",
@@ -1290,7 +1291,7 @@ fn moe_cache_slot_and_step_moe_gpu_cache_compile_once_per_dtype() {
         "            Ok((n1, LaunchConfig { grid: g1, block: b1, shared_mem: 0 }, m1, n2, LaunchConfig { grid: g2, block: b2, shared_mem: 0 }, m2))\n",
         "        }, bad)?;\n",
         "        let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad);\n",
-        "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)\n",
+        "        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host_at(&mut out, 0)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)\n",
         "    }",
     );
     assert_eq!(
@@ -1558,6 +1559,16 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
     assert_eq!(b3[0], 1);
     assert_eq!(allocs, 1);
 
+    // Exact cap + 1 request (33 > 32) must grow (kills `cap < need` -> `cap + 1 < need`).
+    let b33 = super::ensure_scratch_buf(&mut slot, 33, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![33u8; n])
+    })
+    .expect("cap+1 grow alloc");
+    assert_eq!(b33.len(), 33);
+    assert_eq!(b33[0], 33);
+    assert_eq!(allocs, 2);
+
     // Larger request reallocates to the new capacity.
     let b4 = super::ensure_scratch_buf(&mut slot, 64, |n| {
         allocs += 1;
@@ -1566,7 +1577,7 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
     .expect("grow alloc");
     assert_eq!(b4.len(), 64);
     assert_eq!(b4[0], 4);
-    assert_eq!(allocs, 2);
+    assert_eq!(allocs, 3);
 
     // Failed growth allocation leaves the existing scratch buffer intact.
     assert_eq!(
@@ -1576,7 +1587,80 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
         }),
         Err("oom")
     );
-    assert_eq!(allocs, 3);
+    assert_eq!(allocs, 4);
     assert_eq!(slot.as_ref().expect("preserved").0, 64);
     assert_eq!(slot.as_ref().expect("preserved").1[0], 4);
+}
+
+#[test]
+fn qwen4_step_scratch_helpers_and_gdn_qsa_reuse_are_pinned_verbatim() {
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+
+    let expected_helpers = concat!(
+        "fn upload_scratch<'a, T: Copy>(ctx: &trueno_gpu::driver::CudaContext, slot: &'a mut Option<(usize, GpuBuffer<T>)>, data: &[T]) -> Result<&'a GpuBuffer<T>, GpuError> {\n",
+        "    let b = ensure_scratch_buf(slot, data.len(), |n| GpuBuffer::<T>::new_device(ctx, n))?;\n",
+        "    b.copy_from_host_at(data, 0)?;\n",
+        "    Ok(b)\n",
+        "}\n",
+        "#[rustfmt::skip]\n",
+        "fn alloc_scratch<'a, T>(ctx: &trueno_gpu::driver::CudaContext, slot: &'a mut Option<(usize, GpuBuffer<T>)>, len: usize) -> Result<&'a GpuBuffer<T>, GpuError> {\n",
+        "    ensure_scratch_buf(slot, len, |n| GpuBuffer::<T>::new_device(ctx, n)).map(|b| &*b)\n",
+        "}",
+    );
+    assert!(
+        runner_code.contains(expected_helpers),
+        "upload_scratch/alloc_scratch helpers must match pinned golden verbatim"
+    );
+
+    let gdn_start = runner_code
+        .find("pub fn step_gdn_state_gpu(")
+        .expect("step_gdn_state_gpu fn");
+    let gdn_end = runner_code[gdn_start..]
+        .find("\n    }\n")
+        .map(|i| gdn_start + i + 6)
+        .expect("end of step_gdn_state_gpu");
+    let gdn_body = &runner_code[gdn_start..gdn_end];
+    for needle in [
+        "let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;",
+        "let (dq, dk, dv) = (upload_scratch(&self.exec.context, s0, q)?, upload_scratch(&self.exec.context, s1, k)?, upload_scratch(&self.exec.context, s2, v)?);",
+        "let (dal, dbr, dout) = (upload_scratch(&self.exec.context, s3, alpha)?, upload_scratch(&self.exec.context, s4, beta_raw)?, alloc_scratch(&self.exec.context, s5, v_n)?);",
+        "dout.copy_to_host_at(&mut out, 0)?;",
+    ] {
+        assert!(gdn_body.contains(needle), "step_gdn_state_gpu missing `{needle}`");
+    }
+    assert!(
+        !gdn_body.contains("GpuBuffer::from_host_device")
+            && !gdn_body.contains("GpuBuffer::<f32>::new_device"),
+        "step_gdn_state_gpu must not allocate per-step GpuBuffers"
+    );
+
+    let qsa_start = runner_code
+        .find("pub fn step_qsa_gpu(")
+        .expect("step_qsa_gpu fn");
+    let qsa_end = runner_code[qsa_start..]
+        .find("\n    }\n")
+        .map(|i| qsa_start + i + 6)
+        .expect("end of step_qsa_gpu");
+    let qsa_body = &runner_code[qsa_start..qsa_end];
+    for needle in [
+        "let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;",
+        "let (dq, dk, dv, dg) = (upload_scratch(&self.exec.context, s0, q_raw)?, upload_scratch(&self.exec.context, s1, k_raw)?, upload_scratch(&self.exec.context, s2, v_raw)?, upload_scratch(&self.exec.context, s3, gate)?);",
+        "let (dpos, dq_out, dout) = (upload_scratch(&self.exec.context, &mut self.u32_scratch, &[pos])?, alloc_scratch(&self.exec.context, s4, q_n)?, alloc_scratch(&self.exec.context, s5, q_n)?);",
+        "dout.copy_to_host_at(&mut out, 0)?;",
+    ] {
+        assert!(qsa_body.contains(needle), "step_qsa_gpu missing `{needle}`");
+    }
+    assert!(
+        !qsa_body.contains("GpuBuffer::from_host_device")
+            && !qsa_body.contains("GpuBuffer::<f32>::new_device"),
+        "step_qsa_gpu must not allocate per-step GpuBuffers"
+    );
 }

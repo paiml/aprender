@@ -235,16 +235,16 @@ fn generic_parallel_matvec_routes_q40_through_neon_and_skips_q80() {
         assert!((g - e).abs() <= 1e-4 * (1.0 + e.abs()), "r={r}: {g} vs {e}");
     }
 
-    // Q8_0 (34B/32) must skip the Q4_0 NEON dispatch and hit dot_fn with fma_count == 0.
+    // Q8_0 (34B/32) must NOT hit the Q4_0 NEON kernel (Q4_0 fma_count == 0; Q8_0 routes to its own NEON kernel).
     let w_q80 = vec![0u8; out_d * 2 * 34];
-    let mut got_q80 = vec![0.0f32; out_d];
+    let mut got_q80 = vec![-1.0f32; out_d];
     #[cfg(not(target_arch = "aarch64"))]
     neon_shim::reset_fma_count();
     generic_parallel_matvec_into::<Q8_0Fmt>(&w_q80, &x, in_d, out_d, &mut got_q80, |_, _| Ok(42.0))
         .unwrap();
     #[cfg(not(target_arch = "aarch64"))]
     assert_eq!(neon_shim::fma_count(), 0);
-    assert_eq!(got_q80, vec![42.0f32; out_d]);
+    assert_eq!(got_q80, vec![0.0f32; out_d]);
 
     // Zero-dimension calls (both in_d==0 and out_d==0 independently) must return None cleanly.
     let mut empty = [];

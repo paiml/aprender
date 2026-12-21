@@ -154,15 +154,24 @@ fn repo_root() -> PathBuf {
 }
 
 fn run_case(body: &str, expect_stdout: &str) {
+    run_case_inner(body, expect_stdout, false);
+}
+
+fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let canary = repo_root().join("scripts/nightly_verb_canary.sh");
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
-    let out = Command::new("bash")
-        .arg("-c")
-        .arg(&full)
-        .env("CANARY", &canary)
-        .output()
-        .expect("spawn bash");
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c").arg(&full).env("CANARY", &canary);
+    #[cfg(unix)]
+    if drop_root {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::CommandExt;
+        if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
+            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+        }
+    }
+    let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
@@ -291,7 +300,7 @@ echo "BOUNDARIES PASS"
 
 #[test]
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
-    run_case(
+    run_case_inner(
         r#"
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
@@ -336,6 +345,7 @@ done
 echo "STALE-CLEAR PASS"
 "#,
         "STALE-CLEAR PASS",
+        true,
     );
 }
 

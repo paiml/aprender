@@ -108,6 +108,7 @@ pub use simd::{
 mod state;
 pub mod state_hash;
 pub mod streaming;
+pub mod subscription;
 pub mod theme;
 pub mod validation;
 pub mod virtualization;
@@ -179,6 +180,7 @@ pub use streaming::{
     ConnectionState, DataStream, MessageBuffer, RateLimiter, ReconnectConfig, StreamConfig,
     StreamMessage, StreamSubscription,
 };
+pub use subscription::{EventCx, Subscription, SubscriptionClock, MAX_SUBSCRIPTION_STEP_MS};
 pub use theme::{ColorPalette, ContrastCheck, Radii, Shadows, Spacing, Theme, Typography};
 pub use validation::{
     FieldConfig, FieldState, FormValidator, MaxLength, MinLength, Pattern, PatternType, Range,

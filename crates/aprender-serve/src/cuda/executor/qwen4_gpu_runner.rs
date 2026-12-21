@@ -26,6 +26,16 @@ type MoeCachedPair = (
     CudaModule,
 );
 #[rustfmt::skip]
+fn upload_scratch<'a, T: Copy>(ctx: &trueno_gpu::driver::CudaContext, slot: &'a mut Option<(usize, GpuBuffer<T>)>, data: &[T]) -> Result<&'a GpuBuffer<T>, GpuError> {
+    let b = ensure_scratch_buf(slot, data.len(), |n| GpuBuffer::<T>::new_device(ctx, n))?;
+    b.copy_from_host_at(data, 0)?;
+    Ok(b)
+}
+#[rustfmt::skip]
+fn alloc_scratch<'a, T>(ctx: &trueno_gpu::driver::CudaContext, slot: &'a mut Option<(usize, GpuBuffer<T>)>, len: usize) -> Result<&'a GpuBuffer<T>, GpuError> {
+    ensure_scratch_buf(slot, len, |n| GpuBuffer::<T>::new_device(ctx, n)).map(|b| &*b)
+}
+#[rustfmt::skip]
 fn build_moe_specs(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> Result<(MoeKernelSpec, MoeKernelSpec), GpuError> {
     let (n1, n2) = moe_kernel_names(dt).map_err(bad)?;
     select_moe_family(dt, || { let (k1, k2) = (Qwen4MoeIndirectGateUpSwigluKernel::new(ne, nf, nx, tk), Qwen4MoeIndirectDownSharedKernel::new(ne, nf, nx, tk)); ((n1.into(), k1.emit_ptx(), k1.grid(), k1.block()), (n2.into(), k2.emit_ptx(), k2.grid(), k2.block())) },
@@ -51,6 +61,8 @@ pub struct Qwen4GpuRunner {
     m_q8_gemv1: CudaModule,
     q8_scratch_x: Option<(usize, GpuBuffer<f32>)>,
     q8_scratch_y: Option<(usize, GpuBuffer<f32>)>,
+    f32_scratch: [Option<(usize, GpuBuffer<f32>)>; 6],
+    u32_scratch: Option<(usize, GpuBuffer<u32>)>,
     lm_head_bf16: Option<(Qwen4Bf16GemvKernel, CudaModule)>,
     #[doc = "Live GPU residency and kernel dispatch telemetry."] pub telemetry: Qwen4GpuTelemetry,
 }
@@ -91,7 +103,7 @@ impl Qwen4GpuRunner {
         };
         let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;
         let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };
-        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, lm_head_bf16, telemetry })
+        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, f32_scratch: [None, None, None, None, None, None], u32_scratch: None, lm_head_bf16, telemetry })
     }
     #[doc = "Validated Qwen4 model configuration."] #[must_use] pub fn config(&self) -> &Qwen4CpuModelConfig { &self.cfg }
     #[doc = "Uploaded device-resident weights."] #[must_use] pub fn weights(&self) -> &Qwen4ModelDeviceWeights { &self.weights }
@@ -111,14 +123,15 @@ impl Qwen4GpuRunner {
         let (dt_b, ssm_a) = (blk.tensors.get("ssm_dt.bias").ok_or_else(|| bad("missing ssm_dt.bias"))?, blk.tensors.get("ssm_a").ok_or_else(|| bad("missing ssm_a"))?);
         let (dt_f32, a_f32) = gdn_f32_flags(dt_b.dtype, ssm_a.dtype);
         let (_, v_n) = plan_gdn_step(g.num_k_heads, g.head_k_dim, g.num_v_heads, g.head_v_dim, [q.len(), k.len(), v.len(), alpha.len(), beta_raw.len()], dt_f32, a_f32, dt_b.buf.len(), ssm_a.buf.len()).map_err(bad)?;
-        let (dq, dk, dv) = (GpuBuffer::from_host_device(&self.exec.context, q)?, GpuBuffer::from_host_device(&self.exec.context, k)?, GpuBuffer::from_host_device(&self.exec.context, v)?);
-        let (dal, dbr, dout) = (GpuBuffer::from_host_device(&self.exec.context, alpha)?, GpuBuffer::from_host_device(&self.exec.context, beta_raw)?, GpuBuffer::<f32>::new_device(&self.exec.context, v_n)?);
+        let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;
+        let (dq, dk, dv) = (upload_scratch(&self.exec.context, s0, q)?, upload_scratch(&self.exec.context, s1, k)?, upload_scratch(&self.exec.context, s2, v)?);
+        let (dal, dbr, dout) = (upload_scratch(&self.exec.context, s3, alpha)?, upload_scratch(&self.exec.context, s4, beta_raw)?, alloc_scratch(&self.exec.context, s5, v_n)?);
         let (mut pq, mut pk, mut pv, mut pal, mut pdt, mut pa, mut pbr, mut pst, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), dal.as_ptr(), dt_b.buf.as_ptr(), ssm_a.buf.as_ptr(), dbr.as_ptr(), st.as_ptr(), dout.as_ptr());
         let mut args: [*mut c_void; 9] = [(&mut pq as *mut u64).cast(), (&mut pk as *mut u64).cast(), (&mut pv as *mut u64).cast(), (&mut pal as *mut u64).cast(), (&mut pdt as *mut u64).cast(), (&mut pa as *mut u64).cast(), (&mut pbr as *mut u64).cast(), (&mut pst as *mut u64).cast(), (&mut po as *mut u64).cast()];
         let cfg = LaunchConfig { grid: self.k_gdn.grid(), block: self.k_gdn.block(), shared_mem: self.k_gdn.shared_mem_bytes() };
         // SAFETY: All input/output/weight/state buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_gdn, self.k_gdn.name(), &cfg, &mut args) }, || self.exec.stream.synchronize(), bad);
-        exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_n]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.gdn_gpu_steps)
+        exec_step_and_read(ls, || { let mut out = vec![0.0f32; v_n]; dout.copy_to_host_at(&mut out, 0)?; Ok(out) }, &mut self.telemetry.gdn_gpu_steps)
     }
     /// Execute one fused QSA QK-norm + partial RoPE + KV-append + GQA decode + sigmoid gate step on GPU.
     pub fn step_qsa_gpu(&mut self, il: usize, pos: u32, q_raw: &[f32], k_raw: &[f32], v_raw: &[f32], gate: &[f32]) -> Result<Vec<f32>, GpuError> {
@@ -127,8 +140,9 @@ impl Qwen4GpuRunner {
         let (qn, kn) = (blk.tensors.get("attn_q_norm.weight").ok_or_else(|| bad("missing attn_q_norm.weight"))?, blk.tensors.get("attn_k_norm.weight").ok_or_else(|| bad("missing attn_k_norm.weight"))?);
         let (qn_f32, kn_f32) = gdn_f32_flags(qn.dtype, kn.dtype);
         let (q_n, _) = plan_qsa_step(a.n_heads, a.n_kv, a.head_dim, self.cfg.max_ctx, pos, [q_raw.len(), k_raw.len(), v_raw.len(), gate.len()], qn_f32, kn_f32, qn.buf.len(), kn.buf.len()).map_err(bad)?;
-        let (dq, dk, dv, dg) = (GpuBuffer::from_host_device(&self.exec.context, q_raw)?, GpuBuffer::from_host_device(&self.exec.context, k_raw)?, GpuBuffer::from_host_device(&self.exec.context, v_raw)?, GpuBuffer::from_host_device(&self.exec.context, gate)?);
-        let (dpos, dq_out, dout) = (GpuBuffer::from_host_device(&self.exec.context, &[pos])?, GpuBuffer::<f32>::new_device(&self.exec.context, q_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, q_n)?);
+        let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;
+        let (dq, dk, dv, dg) = (upload_scratch(&self.exec.context, s0, q_raw)?, upload_scratch(&self.exec.context, s1, k_raw)?, upload_scratch(&self.exec.context, s2, v_raw)?, upload_scratch(&self.exec.context, s3, gate)?);
+        let (dpos, dq_out, dout) = (upload_scratch(&self.exec.context, &mut self.u32_scratch, &[pos])?, alloc_scratch(&self.exec.context, s4, q_n)?, alloc_scratch(&self.exec.context, s5, q_n)?);
         let (mut pq, mut pk, mut pv, mut pqn, mut pkn, mut pcos, mut psin, mut ppos, mut pqo, mut pkc, mut pvc, mut pg, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), qn.buf.as_ptr(), kn.buf.as_ptr(), self.rope_cos.as_ptr(), self.rope_sin.as_ptr(), dpos.as_ptr(), dq_out.as_ptr(), kc.as_ptr(), vc.as_ptr(), dg.as_ptr(), dout.as_ptr());
         let mut a1: [*mut c_void; 11] = [(&mut pq as *mut u64).cast(), (&mut pk as *mut u64).cast(), (&mut pv as *mut u64).cast(), (&mut pqn as *mut u64).cast(), (&mut pkn as *mut u64).cast(), (&mut pcos as *mut u64).cast(), (&mut psin as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast()];
         let mut a2: [*mut c_void; 6] = [(&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut po as *mut u64).cast()];
@@ -136,7 +150,7 @@ impl Qwen4GpuRunner {
         let c2 = LaunchConfig { grid: self.k_qsa_dec.grid(), block: self.k_qsa_dec.block(), shared_mem: self.k_qsa_dec.shared_mem_bytes() };
         // SAFETY: All input, norm, RoPE, KV-cache, and output buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_qsa_prep, self.k_qsa_prep.name(), &c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(&mut self.m_qsa_dec, self.k_qsa_dec.name(), &c2, &mut a2) }, || self.exec.stream.synchronize(), bad);
-        exec_step_and_read(ls, || { let mut out = vec![0.0f32; q_n]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.qsa_gpu_steps)
+        exec_step_and_read(ls, || { let mut out = vec![0.0f32; q_n]; dout.copy_to_host_at(&mut out, 0)?; Ok(out) }, &mut self.telemetry.qsa_gpu_steps)
     }
     /// Execute fused indirect-dispatch MoE (Q8_0 or Q4_K) on GPU against layer `il`'s resident weights.
     pub fn step_moe_gpu(&mut self, il: usize, x: &[f32], top_ids: &[u32], top_weights: &[f32], shexp_hidden: &[f32], shexp_gate: f32) -> Result<Vec<f32>, GpuError> {
@@ -144,8 +158,9 @@ impl Qwen4GpuRunner {
         let blk = select_layer(&self.weights.blocks, il, None).map_err(bad)?;
         let (dt, tags, [mut pg, mut pu, mut pd, mut psd], w_lens) = moe_weight_ptrs(blk)?;
         let (ne_u, nf_u, nx_u32, tk_u, mid_n) = plan_moe_step(tags, ne, nf, nx, tk, [x.len(), top_weights.len(), shexp_hidden.len()], top_ids, w_lens).map_err(bad)?;
-        let (dx, dids, dwts) = (GpuBuffer::from_host_device(&self.exec.context, x)?, GpuBuffer::from_host_device(&self.exec.context, top_ids)?, GpuBuffer::from_host_device(&self.exec.context, top_weights)?);
-        let (dsh, dsg, dmid, dout) = (GpuBuffer::from_host_device(&self.exec.context, shexp_hidden)?, GpuBuffer::from_host_device(&self.exec.context, &[shexp_gate])?, GpuBuffer::<f32>::new_device(&self.exec.context, mid_n)?, GpuBuffer::<f32>::new_device(&self.exec.context, ne)?);
+        let [s0, s1, s2, s3, s4, s5] = &mut self.f32_scratch;
+        let (dx, dids, dwts) = (upload_scratch(&self.exec.context, s0, x)?, upload_scratch(&self.exec.context, &mut self.u32_scratch, top_ids)?, upload_scratch(&self.exec.context, s1, top_weights)?);
+        let (dsh, dsg, dmid, dout) = (upload_scratch(&self.exec.context, s2, shexp_hidden)?, upload_scratch(&self.exec.context, s3, &[shexp_gate])?, alloc_scratch(&self.exec.context, s4, mid_n)?, alloc_scratch(&self.exec.context, s5, ne)?);
         let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());
         let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());
         let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];
@@ -157,7 +172,7 @@ impl Qwen4GpuRunner {
         }, bad)?;
         // SAFETY: All resident weight and scratch buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad);
-        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host(&mut out)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)
+        exec_step_and_read(ls, || { let mut out = vec![0.0f32; ne]; dout.copy_to_host_at(&mut out, 0)?; Ok(out) }, &mut self.telemetry.moe_gpu_steps)
     }
     /// Execute BF16 LM-head GEMV (`output.weight`) on GPU against the resident global weight buffer.
     pub fn lm_head_gpu(&mut self, x: &[f32]) -> Result<Vec<f32>, GpuError> {

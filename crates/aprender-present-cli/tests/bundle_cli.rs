@@ -310,6 +310,45 @@ fn score_format_svg_emits_pure_svg_even_with_badge_flag() {
 }
 
 #[test]
+fn check_command_runs_subscription_refresh_schedule() {
+    let cwd = scratch("check-refresh");
+    let manifest = cwd.join("app.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("manifest");
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args(["check", manifest.to_str().expect("utf8")])
+        .output()
+        .expect("run check");
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Refresh ticks/s: 1"),
+        "expected refresh ticks in stdout: {stdout}"
+    );
+
+    let with_data = cwd.join("with_data.yaml");
+    fs::write(
+        &with_data,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\ndata:\n  metrics:\n    source: file://metrics.csv\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("manifest with data");
+    let out_data = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args(["check", with_data.to_str().expect("utf8")])
+        .output()
+        .expect("run check with data");
+    assert!(out_data.status.success(), "{out_data:?}");
+    let stdout_data = String::from_utf8_lossy(&out_data.stdout);
+    assert!(
+        stdout_data.contains("Refresh ticks/s: 4"),
+        "expected 4 refresh ticks/s for data manifest: {stdout_data}"
+    );
+    let _ = fs::remove_dir_all(&cwd);
+}
+
+#[test]
 fn score_format_ppm_emits_pure_ppm_even_with_badge_flag() {
     let dir = scratch("score-ppm");
     let manifest = dir.join("presentar.yaml");
