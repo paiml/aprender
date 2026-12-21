@@ -107,53 +107,54 @@ fn world_at_exact_screen(
     w: f32,
     h: f32,
 ) -> [f32; 3] {
-    let mut lo_x = -20.0_f32;
-    let mut hi_x = 20.0_f32;
-    for _ in 0..64 {
-        let mid = 0.5 * (lo_x + hi_x);
-        if cam
-            .project([mid, 0.0, 3.2], w, h)
-            .is_some_and(|[sx, _, _]| sx < target_sx)
-        {
-            lo_x = mid;
-        } else {
-            hi_x = mid;
+    for pz in [3.2_f32, 2.2, 1.2, 0.2] {
+        let mut lo_x = -20.0_f32;
+        let mut hi_x = 20.0_f32;
+        for _ in 0..64 {
+            let mid = 0.5 * (lo_x + hi_x);
+            if cam
+                .project([mid, 0.0, pz], w, h)
+                .is_some_and(|[sx, _, _]| sx < target_sx)
+            {
+                lo_x = mid;
+            } else {
+                hi_x = mid;
+            }
         }
-    }
-    let rx = [lo_x, hi_x]
-        .into_iter()
-        .find(|&x| {
-            cam.project([x, 0.0, 3.2], w, h)
+        let Some(rx) = [lo_x, hi_x].into_iter().find(|&x| {
+            cam.project([x, 0.0, pz], w, h)
                 .is_some_and(|[sx, _, _]| sx == target_sx)
-        })
-        .expect("exact x");
+        }) else {
+            continue;
+        };
 
-    let mut lo_y = -20.0_f32;
-    let mut hi_y = 20.0_f32;
-    for _ in 0..64 {
-        let mid = 0.5 * (lo_y + hi_y);
-        if cam
-            .project([rx, mid, 3.2], w, h)
-            .is_some_and(|[_, sy, _]| sy > target_sy)
-        {
-            lo_y = mid;
-        } else {
-            hi_y = mid;
+        let mut lo_y = -20.0_f32;
+        let mut hi_y = 20.0_f32;
+        for _ in 0..64 {
+            let mid = 0.5 * (lo_y + hi_y);
+            if cam
+                .project([rx, mid, pz], w, h)
+                .is_some_and(|[_, sy, _]| sy > target_sy)
+            {
+                lo_y = mid;
+            } else {
+                hi_y = mid;
+            }
         }
-    }
-    let ry = [lo_y, hi_y]
-        .into_iter()
-        .find(|&y| {
-            cam.project([rx, y, 3.2], w, h)
+        let Some(ry) = [lo_y, hi_y].into_iter().find(|&y| {
+            cam.project([rx, y, pz], w, h)
                 .is_some_and(|[_, sy, _]| sy == target_sy)
-        })
-        .expect("exact y");
+        }) else {
+            continue;
+        };
 
-    let pos = [rx, ry, 3.2];
-    let [sx, sy, _] = cam.project(pos, w, h).expect("exact screen projection");
-    assert_eq!(sx, target_sx, "exact sx");
-    assert_eq!(sy, target_sy, "exact sy");
-    pos
+        let pos = [rx, ry, pz];
+        let [sx, sy, _] = cam.project(pos, w, h).expect("exact screen projection");
+        assert_eq!(sx, target_sx, "exact sx");
+        assert_eq!(sy, target_sy, "exact sy");
+        return pos;
+    }
+    panic!("no exact world point found for ({target_sx}, {target_sy}) on {w}x{h}");
 }
 
 #[test]
@@ -275,9 +276,30 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], sw, sh, 4);
         assert!(got.is_empty(), "expected 2^-19 16x16 out-of-bounds cull");
     }
+    // 8x4 exact-on-the-edge in-bounds probes (kills inward mutants x <= w - eps, y <= h - eps, etc.).
+    let (mw, mh) = (8.0_f32, 4.0_f32);
+    for (pos, expect_sx, expect_sy) in [
+        (world_at_exact_screen(&cam, -7.5, 2.0, mw, mh), -7.5, 2.0),
+        (
+            world_at_exact_screen(&cam, mw + 7.5, 2.0, mw, mh),
+            mw + 7.5,
+            2.0,
+        ),
+        (world_at_exact_screen(&cam, 4.0, -8.0, mw, mh), 4.0, -8.0),
+        (
+            world_at_exact_screen(&cam, 4.0, mh + 8.0, mw, mh),
+            4.0,
+            mh + 8.0,
+        ),
+    ] {
+        let [sx, sy, _] = cam.project(pos, mw, mh).expect("8x4 on-edge projection");
+        assert_eq!(sx, expect_sx);
+        assert_eq!(sy, expect_sy);
+        let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "a")], mw, mh, 4);
+        assert_eq!(got.len(), 1, "expected exact 8x4 on-edge label present");
+    }
     // 2^-20 grid-minimum left/right/top/bottom cull pins on non-square 8x4 viewport for "a" (w=15).
     let eps20 = 1.0_f32 / 1_048_576.0; // 2^-20
-    let (mw, mh) = (8.0_f32, 4.0_f32);
     for (pos, expect_sx, expect_sy) in [
         (
             world_at_exact_screen(&cam, -7.5 - eps20, 2.0, mw, mh),
