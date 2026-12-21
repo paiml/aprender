@@ -8,6 +8,7 @@ use presentar_core::map::{
     grid_cells, hash_values, paint_cells, Camera2D, Event, Layers, LensId, LiveColumns, MapError,
     Outcome,
 };
+use presentar_core::scene3d::ProjectedNode3d;
 use presentar_core::Rect;
 use std::cell::Cell;
 use wasm_bindgen::prelude::*;
@@ -15,6 +16,8 @@ use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 
 use super::canvas2d::Canvas2DRenderer;
+use super::scene3d::{Scene3dBackend, Scene3dRenderEdge, Scene3dRenderNode};
+use super::webgpu_3d::try_init_webgpu;
 
 /// Cells per row of the lab grid.
 const COLS: usize = 32;
@@ -277,6 +280,41 @@ impl MapLab {
         Ok(())
     }
 
+    /// Initializes `Scene3dBackend` on `canvas_id`, renders a 2-node/1-edge frame, and returns
+    /// the active backend tooltip.
+    pub fn probe_scene3d(&self, canvas_id: &str) -> Result<String, JsValue> {
+        let canvas = lookup_canvas(canvas_id)?;
+        let backend = Scene3dBackend::init(&canvas)
+            .ok_or_else(|| JsValue::from_str("Scene3dBackend::init returned None"))?;
+        let (projected, nodes, edges) = sample_scene3d();
+        backend.draw_frame(
+            canvas.width() as f32,
+            canvas.height() as f32,
+            &projected,
+            &nodes,
+            &edges,
+        );
+        Ok(backend.capability_tooltip().to_string())
+    }
+
+    /// Exercises `webgpu_3d::try_init_webgpu` on `canvas_id` and draws a 2-node/1-edge frame.
+    /// Fails closed when no WebGPU adapter is available so callers never treat a skip as pass.
+    pub async fn probe_webgpu3d(&self, canvas_id: &str) -> Result<String, JsValue> {
+        let canvas = lookup_canvas(canvas_id)?;
+        let state = try_init_webgpu(&canvas)
+            .await
+            .ok_or_else(|| JsValue::from_str("webgpu:no-adapter"))?;
+        let (projected, nodes, edges) = sample_scene3d();
+        state.draw_frame(
+            canvas.width() as f32,
+            canvas.height() as f32,
+            &projected,
+            &nodes,
+            &edges,
+        );
+        Ok("webgpu:rendered".to_string())
+    }
+
     /// The 2d context of `canvas`.
     fn context_of(
         &self,
@@ -289,4 +327,57 @@ impl MapLab {
             .dyn_into::<web_sys::CanvasRenderingContext2d>()
             .map_err(|_| JsValue::from_str("not a CanvasRenderingContext2d"))
     }
+}
+
+fn lookup_canvas(canvas_id: &str) -> Result<HtmlCanvasElement, JsValue> {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?
+        .get_element_by_id(canvas_id)
+        .ok_or_else(|| JsValue::from_str(&format!("canvas '{canvas_id}' not found")))?
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| JsValue::from_str("element is not a canvas"))
+}
+
+fn sample_scene3d() -> (
+    Vec<ProjectedNode3d>,
+    Vec<Scene3dRenderNode>,
+    Vec<Scene3dRenderEdge>,
+) {
+    let projected = vec![
+        ProjectedNode3d {
+            idx: 0,
+            sx: 16.0,
+            sy: 32.0,
+            cam_z: 4.0,
+            radius_px: 6.0,
+        },
+        ProjectedNode3d {
+            idx: 1,
+            sx: 48.0,
+            sy: 32.0,
+            cam_z: 5.0,
+            radius_px: 6.0,
+        },
+    ];
+    let nodes = vec![
+        Scene3dRenderNode {
+            rgb: (0.2, 0.8, 1.0),
+            selected: true,
+            highlighted: false,
+            dimmed: false,
+        },
+        Scene3dRenderNode {
+            rgb: (0.9, 0.5, 0.2),
+            selected: false,
+            highlighted: true,
+            dimmed: false,
+        },
+    ];
+    let edges = vec![Scene3dRenderEdge {
+        from_idx: 0,
+        to_idx: 1,
+        rgba: (0.6, 0.8, 1.0, 0.9),
+    }];
+    (projected, nodes, edges)
 }
