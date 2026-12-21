@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; [ -d "$WR" ] || install -d "$WR"
 W="$(mktemp -d "$WR/canary-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -157,18 +157,26 @@ fn run_case(body: &str, expect_stdout: &str) {
     run_case_inner(body, expect_stdout, false);
 }
 
+fn canary_base_command(canary: &std::path::Path, full: &str) -> Command {
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c")
+        .arg(full)
+        .env("CANARY", canary)
+        .env("TMPDIR", "/tmp");
+    cmd
+}
+
 fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let canary = repo_root().join("scripts/nightly_verb_canary.sh");
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
-    let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(&full).env("CANARY", &canary);
+    let mut cmd = canary_base_command(&canary, &full);
     #[cfg(unix)]
     if drop_root {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+            cmd.uid(65534).gid(65534);
         }
     }
     let out = cmd.output().expect("spawn bash");
@@ -446,5 +454,124 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[test]
+fn canary_base_command_pins_tmpdir_to_tmp() {
+    let cmd = canary_base_command(std::path::Path::new("/bin/true"), "true");
+    let tmpdir = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new("TMPDIR"))
+        .and_then(|(_, v)| v);
+    assert_eq!(
+        tmpdir,
+        Some(std::ffi::OsStr::new("/tmp")),
+        "canary_base_command must pin TMPDIR=/tmp independent of ambient env"
+    );
+}
+
+#[test]
+fn setup_guards_and_creates_nested_tmpdir() {
+    let base_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&base_tmp).expect("ensure CARGO_TARGET_TMPDIR exists");
+
+    // 1. Existing dir short-circuit (stub install exits 99 on PATH).
+    let stub_dir = base_tmp.join(format!("canary-stub-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stub_dir);
+    std::fs::create_dir_all(&stub_dir).expect("create stub bin dir");
+    let stub_install = stub_dir.join("install");
+    std::fs::write(&stub_install, "#!/bin/sh\nexit 99\n").expect("write stub install");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub_install, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub install");
+    }
+    let path_env = format!(
+        "{}:{}",
+        stub_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let existing_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SKIPPED_INSTALL_OK"))
+        .env("TMPDIR", "/tmp")
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn bash with stub install");
+    let _ = std::fs::remove_dir_all(&stub_dir);
+    assert!(
+        existing_out.status.success()
+            && String::from_utf8_lossy(&existing_out.stdout).contains("SKIPPED_INSTALL_OK"),
+        "SETUP must skip install -d when $WR already exists: rc={:?} stderr={}",
+        existing_out.status.code(),
+        String::from_utf8_lossy(&existing_out.stderr)
+    );
+
+    // 2. Two-level nonexistent TMPDIR (<root>/a/b): kills `install -d` -> `mkdir`.
+    let missing_root = base_tmp.join(format!("canary-missing-wr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing_root);
+    let missing = missing_root.join("a").join("b");
+    assert!(!missing_root.exists(), "missing root must not pre-exist");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
+        .env("TMPDIR", &missing)
+        .output()
+        .expect("spawn bash");
+    let created = missing.is_dir();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let _ = std::fs::remove_dir_all(&missing_root);
+    assert!(
+        out.status.success() && created && stdout.contains("CREATED_OK"),
+        "SETUP must create nested nonexistent TMPDIR via install -d: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 3. Regular-file TMPDIR fails inside install -d before mktemp (locale-independent).
+    let file_wr = base_tmp.join(format!("canary-file-wr-{}", std::process::id()));
+    std::fs::write(&file_wr, b"not a dir").expect("create regular file");
+    let file_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
+        .env("TMPDIR", &file_wr)
+        .output()
+        .expect("spawn bash");
+    let _ = std::fs::remove_file(&file_wr);
+    let file_err = String::from_utf8_lossy(&file_out.stderr);
+    let file_stdout = String::from_utf8_lossy(&file_out.stdout);
+    assert!(
+        !file_out.status.success()
+            && !file_stdout.contains("SHOULD_NOT_REACH")
+            && !file_err.contains("mktemp"),
+        "regular-file TMPDIR must fail inside install -d: stdout={file_stdout} stderr={file_err}"
+    );
+}
+
+#[test]
+fn run_case_inner_pins_tmpdir_to_tmp() {
+    if std::env::var("CANARY_PIN_SUBPROC").as_deref() == Ok("1") {
+        run_case_inner(
+            r#"[ "$TMPDIR" = "/tmp" ] && [ "${CANARY_ENV_SENTINEL:-}" = "keep_me" ] && echo "RUN_CASE_TMPDIR_OK""#,
+            "RUN_CASE_TMPDIR_OK",
+            false,
+        );
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let out = Command::new(exe)
+        .arg("--exact")
+        .arg("run_case_inner_pins_tmpdir_to_tmp")
+        .env("CANARY_PIN_SUBPROC", "1")
+        .env("TMPDIR", "/nonexistent-ambient-tmpdir")
+        .env("CANARY_ENV_SENTINEL", "keep_me")
+        .output()
+        .expect("spawn self test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "host-independent TMPDIR=/tmp + env preservation check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
