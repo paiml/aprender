@@ -398,4 +398,34 @@ fn score_timing_pins_order_drift_paired_gate_and_speedup_caps() {
         score_timing(&t_r11),
         TimingVerdict::Inconclusive(TimingNoise::ImplausibleSpeedup)
     );
+
+    // Co-firing checks[] precedence: pin every adjacent gate pair order.
+    let mut cf1 = good_timing();
+    cf1.baseline_us[0] = 480.0;
+    cf1.candidate_us[0] = 240.0;
+    assert_eq!(
+        score_timing(&cf1),
+        TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Base))
+    );
+    let mut cf2 = good_timing();
+    cf2.candidate_us[0] = 240.0;
+    cf2.anchor_us = 900.0;
+    assert_eq!(
+        score_timing(&cf2),
+        TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Cand))
+    );
+    let mut cf3 = good_timing();
+    cf3.anchor_us = 900.0;
+    cf3.cand_first = [true; ROUNDS];
+    assert_eq!(
+        score_timing(&cf3),
+        TimingVerdict::Inconclusive(TimingNoise::BaselineDrift)
+    );
+    let mut cf4 = good_timing();
+    cf4.baseline_us = fill_by_flag(&cf4.cand_first, [1000.0; 6], [1031.0; 6]);
+    cf4.candidate_us = fill_by_flag(&cf4.cand_first, [500.0; 6], [516.0; 6]);
+    assert_eq!(
+        score_timing(&cf4),
+        TimingVerdict::Inconclusive(TimingNoise::OrderEffect(Side::Base))
+    );
 }

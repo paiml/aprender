@@ -18,13 +18,13 @@ pub enum TimingNoise {
 }
 impl TimingNoise {
     pub const fn is_candidate_attributable(self) -> bool {
-        matches!(
-            self,
-            Self::ImplausibleSpeedup
-                | Self::Invalid(Side::Cand)
-                | Self::TailUnstable(Side::Cand)
-                | Self::OrderEffect(Side::Cand)
-        )
+        match self {
+            Self::ImplausibleSpeedup => true,
+            Self::BaselineDrift => false,
+            Self::Invalid(s) | Self::TailUnstable(s) | Self::OrderEffect(s) => {
+                matches!(s, Side::Cand)
+            }
+        }
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,7 +59,6 @@ fn stats12(mut xs: [f64; ROUNDS]) -> Option<(f64, f64, f64)> {
         })
 }
 fn order_drift(xs: &[f64; ROUNDS], flags: &[bool; ROUNDS]) -> bool {
-    const _: () = assert!(ROUNDS == 12);
     let (mut s, mut n) = ([[0.0; 6]; 2], [0usize; 2]);
     for (&x, &fl) in xs.iter().zip(flags) {
         let b = usize::from(fl);
@@ -77,9 +76,7 @@ fn order_drift(xs: &[f64; ROUNDS], flags: &[bool; ROUNDS]) -> bool {
 pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
     use {Side as S, TimingNoise as N, TimingVerdict as V};
     let (b, c, f, a) = (&t.baseline_us, &t.candidate_us, &t.cand_first, t.anchor_us);
-    let Some((min_b, mb, max_b)) = (a.is_finite() && a >= MIN_SAMPLE_US)
-        .then(|| stats12(*b))
-        .flatten()
+    let Some((min_b, mb, max_b)) = stats12(*b).filter(|_| a.is_finite() && a >= MIN_SAMPLE_US)
     else {
         return V::Inconclusive(N::Invalid(S::Base));
     };
@@ -95,28 +92,26 @@ pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
             N::Invalid(S::Cand)
         });
     };
-    let checks = [
+    let gates = [
         (max_b > 2.0 * min_b, N::TailUnstable(S::Base)),
         (max_c > 2.0 * min_c, N::TailUnstable(S::Cand)),
         ((mb - a).abs() > 0.10 * a, N::BaselineDrift),
         (order_drift(b, f), N::OrderEffect(S::Base)),
         (order_drift(c, f), N::OrderEffect(S::Cand)),
     ];
-    if let Some((_, reason)) = checks.into_iter().find(|(hit, _)| *hit) {
-        return V::Inconclusive(reason);
+    if let Some((_, r)) = gates.into_iter().find(|(h, _)| *h) {
+        return V::Inconclusive(r);
     }
     let mut r: [f64; ROUNDS] = std::array::from_fn(|i| b[i].min(a) / c[i]);
     r.sort_by(f64::total_cmp);
     let speedup = 0.5 * (r[5] + r[6]);
     if r[1] < MIN_SPEEDUP {
-        return V::NoSpeedup;
-    }
-    if speedup > MAX_SPEEDUP || r[11] > MAX_SPEEDUP {
-        return V::Inconclusive(N::ImplausibleSpeedup);
-    }
-    V::Verified {
-        reward: (speedup - 1.0) / (speedup + 2.0),
-        speedup,
+        V::NoSpeedup
+    } else if speedup > MAX_SPEEDUP || r[11] > MAX_SPEEDUP {
+        V::Inconclusive(N::ImplausibleSpeedup)
+    } else {
+        let reward = (speedup - 1.0) / (speedup + 2.0);
+        V::Verified { reward, speedup }
     }
 }
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! `apr learn` CLI command (APR-LEARN-001).
 use crate::{error::CliError, Cli, Commands, ModelOpsCommands};
 use aprender::online::learn_policy::*;
-use aprender::online::rlvr_timing::{score_timing, TimingSamples, TimingVerdict, ROUNDS};
+use aprender::online::rlvr_timing::*;
 use aprender::online::rlvr_verifier::{check_parity, check_safety, checked_shape_lens};
 use batuta_common::cli_roles::{FreeText, OutputPath};
 use sha2::{Digest, Sha256};
@@ -73,17 +73,17 @@ fn load_or_new(a: &LearnArgs) -> Result<(MacroKernelPolicy, Option<Vec<u8>>), Cl
         Ok((MacroKernelPolicy::new(1.0).map_err(fail)?, None))
     }
 }
+fn probe_inputs() -> (Vec<f32>, Vec<f32>) {
+    let f = |s: f32, o: f32| (0..32).map(|i| i as f32 * s - o).collect();
+    (f(0.25, 3.75), f(0.3, 4.5))
+}
 fn run_probe_matmul() -> Result<Vec<f32>, CliError> {
-    let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
-    let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
-    aprender::primitives::Matrix::from_vec(2, 16, a_in)
-        .and_then(|ma| ma.matmul(&aprender::primitives::Matrix::from_vec(16, 2, b_in)?))
-        .map(|m| m.as_slice().to_vec())
-        .map_err(fail)
+    let ((a, b), m) = (probe_inputs(), aprender::primitives::Matrix::from_vec);
+    let r = m(2, 16, a).and_then(|x| x.matmul(&m(16, 2, b)?));
+    Ok(r.map_err(fail)?.as_slice().to_vec())
 }
 pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError> {
-    let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
-    let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let (a_in, b_in) = probe_inputs();
     let oracle: Vec<f32> = (0..2)
         .flat_map(|r| {
             let (ai, bi) = (&a_in, &b_in);
@@ -98,32 +98,44 @@ pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError>
         .map_err(|v| fail(format!("parity check failed: {v:?}")))?;
     Ok(cand.iter().copied().sum())
 }
+pub(crate) fn duration_to_us(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1e6
+}
+pub(crate) fn calibrate_reps(
+    mut time_us: impl FnMut(u32) -> Result<f64, CliError>,
+) -> Result<u32, CliError> {
+    let mut reps = 1u32;
+    while reps < (1 << 16) && time_us(reps)? < 2.0 * MIN_SAMPLE_US {
+        reps *= 2;
+    }
+    Ok(reps)
+}
 pub(crate) fn collect_paired_samples(
-    mut measure: impl FnMut(bool) -> Result<f64, CliError>,
+    mut f: impl FnMut(bool) -> Result<f64, CliError>,
 ) -> Result<TimingSamples, CliError> {
-    let mut anc = [measure(false)?, measure(false)?, measure(false)?];
+    let mut anc = [f(false)?, f(false)?, f(false)?];
+    let (mut c, mut b) = ([0.0; ROUNDS], [0.0; ROUNDS]);
     anc.sort_by(f64::total_cmp);
-    let cand_first = [
-        true, false, false, true, true, false, false, true, true, false, false, true,
-    ];
-    let (mut candidate_us, mut baseline_us) = ([0.0; ROUNDS], [0.0; ROUNDS]);
+    let cand_first = std::array::from_fn(|r| matches!(r % 4, 0 | 3));
     for (r, &cf) in cand_first.iter().enumerate() {
-        let (x, y) = (measure(cf)?, measure(!cf)?);
-        (candidate_us[r], baseline_us[r]) = if cf { (x, y) } else { (y, x) };
+        let (x, y) = (f(cf)?, f(!cf)?);
+        (c[r], b[r]) = if cf { (x, y) } else { (y, x) };
     }
     Ok(TimingSamples {
-        candidate_us,
-        baseline_us,
+        candidate_us: c,
+        baseline_us: b,
         cand_first,
         anchor_us: anc[1],
     })
 }
 fn measure_probe_timing() -> Result<TimingSamples, CliError> {
-    collect_paired_samples(|_| {
+    let run = |reps: u32| -> Result<f64, CliError> {
         let t0 = Instant::now();
-        std::hint::black_box(run_probe_matmul()?);
-        Ok(t0.elapsed().as_micros() as f64)
-    })
+        (0..reps).try_for_each(|_| run_probe_matmul().map(|v| drop(std::hint::black_box(v))))?;
+        Ok(duration_to_us(t0.elapsed()))
+    };
+    let reps = calibrate_reps(run)?;
+    collect_paired_samples(|_| run(reps))
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
@@ -133,7 +145,7 @@ pub(crate) fn run_to_with_hooks(
     json: bool,
     out: &mut impl Write,
     cand_override: Option<&[f32]>,
-    timing_override: Option<TimingSamples>,
+    timing: Option<TimingSamples>,
 ) -> Result<(), CliError> {
     if a.reward.is_some() && a.verify_timing {
         return Err(fail("--reward and --verify-timing are mutually exclusive"));
@@ -170,22 +182,19 @@ pub(crate) fn run_to_with_hooks(
     } else {
         None
     };
-    let mut observed = a.reward.is_some();
-    let timing_tag = if a.verify_timing {
-        let samples = timing_override.map_or_else(measure_probe_timing, Ok)?;
-        let verdict = score_timing(&samples);
-        if let Some(r) = verdict.bandit_reward() {
+    let (mut observed, mut timing_tag) = (a.reward.is_some(), None);
+    if a.verify_timing {
+        let v = score_timing(&timing.map_or_else(measure_probe_timing, Ok)?);
+        if let Some(r) = v.bandit_reward() {
             pol.observe(&ctx, arm, r as f32).map_err(fail)?;
             observed = true;
         }
-        Some(match verdict {
+        timing_tag = Some(match v {
             TimingVerdict::Verified { .. } => "verified",
             TimingVerdict::NoSpeedup => "no_speedup",
             TimingVerdict::Inconclusive(_) => "inconclusive",
-        })
-    } else {
-        None
-    };
+        });
+    }
     let bytes = match loaded_raw {
         Some(raw) if !observed => raw,
         _ => {

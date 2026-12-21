@@ -596,6 +596,14 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
             .expect("load updated");
     assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
 
+    // Pin duration_to_us (kills as_millis/as_nanos) and calibrate_reps (kills 2*MIN_SAMPLE_US, < vs <=, reps*=2, 1<<16 cap).
+    assert!((duration_to_us(std::time::Duration::from_nanos(250_500)) - 250.5).abs() < 1e-9);
+    assert_eq!(
+        calibrate_reps(|r| Ok(f64::from(r) * 50.0)).expect("cal 4"),
+        4
+    );
+    assert_eq!(calibrate_reps(|_| Ok(0.0)).expect("cal cap"), 1 << 16);
+
     // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
     let mut out_live = Vec::new();
     run_to(&vt_args, true, &mut out_live).expect("live self-probe");
