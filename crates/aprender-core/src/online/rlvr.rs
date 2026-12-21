@@ -447,6 +447,163 @@ impl VerifiableReward for CodeReward {
     }
 }
 
+/// Deterministic formal-verification outcome for proof-carrying code RLVR (APR-AUDIT-02, #9638).
+///
+/// Intentionally excludes wall-clock / host speedup timing (`native_speedup_x`)
+/// so noisy host measurements never corrupt RLVR policy gradients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormalProofOutcome {
+    /// Four-way 0-ULP execution equivalence across VM, JIT, WASM, and Rust.
+    pub parity_4way: bool,
+    /// Candidate depends on its formal parameters and is not a constant or lookup table.
+    pub is_non_constant: bool,
+    /// Number of hidden input/property checks passed.
+    pub hidden_passed: u32,
+    /// Total number of hidden input/property checks evaluated.
+    pub hidden_total: u32,
+    /// Live Lean proof discharged with zero `sorryAx` / custom axioms.
+    pub sorry_free: bool,
+    /// Total proof obligations extracted for the candidate.
+    pub obligations_total: u32,
+    /// Proof obligations discharged cleanly.
+    pub obligations_proved: u32,
+    /// Runtime bounds/overflow checks safely elided by discharged proofs.
+    pub elided_checks: u32,
+    /// Rattle verification tier (`0`=refused, `1`=parsed, `2`=built-unproved,
+    /// `3`=memory-safe-proved, `4`=contract-proved).
+    pub rattle_tier: u8,
+}
+
+/// Deterministic verifiable reward for proof-carrying code generation (#9638).
+///
+/// Gates all proof, check-elision, and Rattle bonuses multiplicatively on
+/// 4-way semantic parity, non-constancy, and 100% hidden-test pass rate so
+/// unsound or shortcut completions always receive `0.0`.
+#[derive(Debug, Clone, Copy)]
+pub struct FormalProofReward {
+    /// Minimum required hidden input/property checks (default: `8`).
+    pub min_hidden_cases: u32,
+}
+
+impl Default for FormalProofReward {
+    fn default() -> Self {
+        Self {
+            min_hidden_cases: 8,
+        }
+    }
+}
+
+impl FormalProofReward {
+    /// Create a formal-proof verifier with a custom minimum hidden-case floor.
+    #[must_use]
+    pub const fn new(min_hidden_cases: u32) -> Self {
+        Self { min_hidden_cases }
+    }
+
+    /// Compute the deterministic multiplicative RLVR reward in `[0.0, 1.0]`.
+    #[must_use]
+    pub fn score_outcome(&self, outcome: &FormalProofOutcome) -> RewardResult {
+        if !outcome.parity_4way
+            || !outcome.is_non_constant
+            || outcome.hidden_total < self.min_hidden_cases.max(1)
+            || outcome.hidden_passed != outcome.hidden_total
+        {
+            return RewardResult {
+                score: 0.0,
+                correct: false,
+                explanation: Some(format!(
+                    "Rejected: parity_4way={}, is_non_constant={}, hidden={}/{} (min {})",
+                    outcome.parity_4way,
+                    outcome.is_non_constant,
+                    outcome.hidden_passed,
+                    outcome.hidden_total,
+                    self.min_hidden_cases.max(1),
+                )),
+            };
+        }
+
+        let denom = f64::from(outcome.obligations_total.max(1));
+        let proof_frac = if outcome.sorry_free {
+            f64::from(outcome.obligations_proved.min(outcome.obligations_total)) / denom
+        } else {
+            0.0
+        };
+        let elision_frac = (f64::from(outcome.elided_checks) / denom).min(1.0);
+        let rattle_bonus = if outcome.rattle_tier >= 3 { 0.05 } else { 0.0 };
+
+        let score = (0.50 + 0.35 * proof_frac + 0.10 * elision_frac + rattle_bonus).clamp(0.0, 1.0);
+        RewardResult {
+            score,
+            correct: true,
+            explanation: Some(format!(
+                "Verified: score={score:.4} (proof={}/{}, sorry_free={}, elided={}, rattle_tier={})",
+                outcome.obligations_proved,
+                outcome.obligations_total,
+                outcome.sorry_free,
+                outcome.elided_checks,
+                outcome.rattle_tier,
+            )),
+        }
+    }
+
+    /// Parse a structured `key=value` outcome summary (fail-closed on missing/invalid fields).
+    #[must_use]
+    pub fn parse_outcome(text: &str) -> Option<FormalProofOutcome> {
+        let mut parity_4way = None;
+        let mut is_non_constant = None;
+        let mut hidden_passed = None;
+        let mut hidden_total = None;
+        let mut sorry_free = None;
+        let mut obligations_total = None;
+        let mut obligations_proved = None;
+        let mut elided_checks = None;
+        let mut rattle_tier = None;
+
+        for token in text.split(|c: char| c.is_whitespace() || c == ';' || c == ',') {
+            let Some((k, v)) = token.split_once('=') else {
+                continue;
+            };
+            match k.trim() {
+                "parity_4way" => parity_4way = v.trim().parse::<bool>().ok(),
+                "is_non_constant" => is_non_constant = v.trim().parse::<bool>().ok(),
+                "hidden_passed" => hidden_passed = v.trim().parse::<u32>().ok(),
+                "hidden_total" => hidden_total = v.trim().parse::<u32>().ok(),
+                "sorry_free" => sorry_free = v.trim().parse::<bool>().ok(),
+                "obligations_total" => obligations_total = v.trim().parse::<u32>().ok(),
+                "obligations_proved" => obligations_proved = v.trim().parse::<u32>().ok(),
+                "elided_checks" => elided_checks = v.trim().parse::<u32>().ok(),
+                "rattle_tier" => rattle_tier = v.trim().parse::<u8>().ok(),
+                _ => {}
+            }
+        }
+
+        Some(FormalProofOutcome {
+            parity_4way: parity_4way?,
+            is_non_constant: is_non_constant?,
+            hidden_passed: hidden_passed?,
+            hidden_total: hidden_total?,
+            sorry_free: sorry_free?,
+            obligations_total: obligations_total?,
+            obligations_proved: obligations_proved?,
+            elided_checks: elided_checks?,
+            rattle_tier: rattle_tier?,
+        })
+    }
+}
+
+impl VerifiableReward for FormalProofReward {
+    fn verify(&self, _prompt: &str, response: &str) -> RewardResult {
+        match Self::parse_outcome(response) {
+            Some(outcome) => self.score_outcome(&outcome),
+            None => RewardResult {
+                score: 0.0,
+                correct: false,
+                explanation: Some("Unparseable FormalProofOutcome response".to_string()),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "rlvr_tests.rs"]
 mod tests;
