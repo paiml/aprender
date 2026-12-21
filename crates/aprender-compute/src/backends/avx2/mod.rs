@@ -99,10 +99,82 @@ pub(crate) const AVX2_GELU_SQRT_2_PI: f32 = 0.797_884_6;
 pub(crate) const AVX2_GELU_COEFF: f32 = 0.044_715;
 pub(crate) const AVX2_GELU_GUARD: f32 = 7.3;
 
+/// Degree-4 odd-power Horner coefficients for `ln(m) = 2 * t * P(t^2)` on `[sqrt(1/2), sqrt(2)]`.
+pub(crate) const AVX2_LN_POLY: [f32; 5] = [1.0 / 9.0, 1.0 / 7.0, 1.0 / 5.0, 1.0 / 3.0, 1.0];
+/// Mantissa normalization offset (`0x3f80_0000 - 0x3f35_04f3`) and base (`sqrt(1/2)` bits).
+pub(crate) const AVX2_LN_MANT_OFFSET: i32 = 0x004a_fb0d;
+pub(crate) const AVX2_LN_MANT_BASE: i32 = 0x3f35_04f3;
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static TANH_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static GELU_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static LOG_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+unsafe fn scalar_log<const BASE: u8>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        match BASE {
+            0 => super::scalar::ScalarBackend::ln(a, result),
+            1 => super::scalar::ScalarBackend::log2(a, result),
+            _ => super::scalar::ScalarBackend::log10(a, result),
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn log_avx2<const BASE: u8>(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let (min_pos, max_fin) = (_mm256_set1_ps(f32::MIN_POSITIVE), _mm256_set1_ps(f32::MAX));
+        let (one, two) = (_mm256_set1_ps(1.0), _mm256_set1_ps(2.0));
+        let (mant_off, mant_base) =
+            (_mm256_set1_epi32(AVX2_LN_MANT_OFFSET), _mm256_set1_epi32(AVX2_LN_MANT_BASE));
+        let (mant_mask, exp_bias) = (_mm256_set1_epi32(0x007f_ffff), _mm256_set1_epi32(127));
+        let (exp_scale, poly_scale) = match BASE {
+            0 => (_mm256_set1_ps(std::f32::consts::LN_2), one),
+            1 => (one, _mm256_set1_ps(std::f32::consts::LOG2_E)),
+            _ => (
+                _mm256_set1_ps(std::f32::consts::LOG10_2),
+                _mm256_set1_ps(std::f32::consts::LOG10_E),
+            ),
+        };
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_GE_OQ>(x, min_pos),
+                _mm256_cmp_ps::<_CMP_LE_OQ>(x, max_fin),
+            );
+            if _mm256_movemask_ps(ok) == 0xFF {
+                #[cfg(test)]
+                LOG_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let xi = _mm256_add_epi32(_mm256_castps_si256(x), mant_off);
+                let e = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_srli_epi32::<23>(xi), exp_bias));
+                let m = _mm256_castsi256_ps(_mm256_add_epi32(
+                    _mm256_and_si256(xi, mant_mask),
+                    mant_base,
+                ));
+                let t = _mm256_div_ps(_mm256_sub_ps(m, one), _mm256_add_ps(m, one));
+                let t2 = _mm256_mul_ps(t, t);
+                let mut p = _mm256_set1_ps(AVX2_LN_POLY[0]);
+                for &c in &AVX2_LN_POLY[1..] {
+                    p = _mm256_add_ps(_mm256_mul_ps(p, t2), _mm256_set1_ps(c));
+                }
+                let ln_m = _mm256_mul_ps(_mm256_mul_ps(two, t), p);
+                let y = _mm256_add_ps(_mm256_mul_ps(e, exp_scale), _mm256_mul_ps(ln_m, poly_scale));
+                _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
+            } else {
+                scalar_log::<BASE>(&a[i..i + 8], &mut result[i..i + 8]);
+            }
+            i += 8;
+        }
+        if i < len {
+            scalar_log::<BASE>(&a[i..len], &mut result[i..len]);
+        }
+    }
 }
 
 #[inline]
@@ -582,23 +654,25 @@ impl VectorBackend for Avx2Backend {
         }
     }
 
-    // Delegate log functions to scalar backend
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn ln(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::ln(a, result) }
+        unsafe { log_avx2::<0>(a, result) }
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn log2(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::log2(a, result) }
+        unsafe { log_avx2::<1>(a, result) }
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn log10(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::log10(a, result) }
+        unsafe { log_avx2::<2>(a, result) }
     }
 
     // Delegate trig functions to scalar backend
@@ -696,6 +770,10 @@ impl VectorBackend for Avx2Backend {
 #[cfg(test)]
 #[path = "gelu_tests.rs"]
 mod gelu_tests;
+
+#[cfg(test)]
+#[path = "log_tests.rs"]
+mod log_tests;
 #[cfg(test)]
 #[path = "sigmoid_swish_tests.rs"]
 mod sigmoid_swish_tests;
