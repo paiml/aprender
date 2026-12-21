@@ -38,7 +38,10 @@ pub fn resolve_short_name(name: &str) -> Option<String> {
     if name.contains("://") {
         return Some(name.to_string());
     }
-    aliases().get(name).cloned()
+    aliases()
+        .get(name)
+        .or_else(|| aliases().get(&name.to_ascii_lowercase()))
+        .cloned()
 }
 
 /// Borrow the full alias map (used by future `apr registry aliases --json`).
@@ -88,6 +91,10 @@ pub fn did_you_mean(query: &str, max_distance: usize) -> Vec<&'static str> {
     hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     hits.into_iter().map(|(_, k)| k).collect()
 }
+
+#[cfg(test)]
+#[path = "aliases_fuj08_tests.rs"]
+mod fuj08_tests;
 
 #[cfg(test)]
 mod tests {
