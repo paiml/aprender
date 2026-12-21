@@ -15,6 +15,7 @@ mod collator;
 mod dataset_impl;
 mod example;
 mod fetcher;
+mod five_artifact;
 mod options;
 mod split;
 
@@ -28,5 +29,6 @@ pub use collator::DistillationCollator;
 pub use dataset_impl::Dataset;
 pub use example::Example;
 pub use fetcher::HfDatasetFetcher;
+pub use five_artifact::{FiveArtifactDataset, FiveArtifactRecord, TrustTierFilter};
 pub use options::DatasetOptions;
 pub use split::Split;
