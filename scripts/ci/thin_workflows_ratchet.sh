@@ -120,7 +120,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=65
+  local pass=0 expected=66
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -132,11 +132,11 @@ self_test() {
     mkdir -p "$d"; printf -- '%b' "$body" > "$d/a.yml"
     run_row "$nm" "$want" "$d" "$b" "$prev"
   }
-  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/realsym/workflows" "$td/act/workflows" "$td/act/actions/x/y"
+  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/realsym/workflows" "$td/realsym/actions" "$td/act/workflows" "$td/act/actions/x/y"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          echo two\n\n          echo three\n' > "$td/ok/workflows/a.yml"
-  printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"
+  printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"; printf '100000\n' > "$td/b100k.txt"
   printf '03\n' > "$td/b03.txt"; printf '3\n4\n' > "$td/bdup.txt"; : > "$td/bempty.txt"; printf '3 extra\n' > "$td/bextra.txt"
-  run_row "exact-ceiling" 0 "$td/ok/workflows" "$td/b3.txt" "$td/b3.txt"; run_row "shrink-ok" 0 "$td/ok/workflows" "$td/b5.txt" "$td/b5.txt"
+  run_row "exact-ceiling" 0 "$td/ok/workflows" "$td/b3.txt" "$td/b3.txt"; run_row "shrink-ok" 0 "$td/ok/workflows" "$td/b5.txt" "$td/b5.txt"; run_row "six-digit-ceiling-ok" 0 "$td/ok/workflows" "$td/b100k.txt" "$td/b100k.txt"
   run_row "grow-fails" 1 "$td/ok/workflows" "$td/b2.txt" "$td/b2.txt"; run_row "anti-vacuity-empty-dir" 1 "$td/empty/workflows" "$td/b3.txt" "$td/b3.txt"
   run_row "missing-wf-dir" 1 "$td/no-dir" "$td/b3.txt" "$td/b3.txt"; run_row "missing-baseline" 1 "$td/ok/workflows" "$td/no-file.txt" "$td/b3.txt"
   run_row "missing-prev-baseline" 1 "$td/ok/workflows" "$td/b3.txt" "$td/no-prev.txt"; run_row "leading-zero-ceiling" 1 "$td/ok/workflows" "$td/b03.txt" "$td/b3.txt"
@@ -173,7 +173,7 @@ self_test() {
   printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL [bootstrap-ok]: rc=$rc" >&2; return 1; }; pass=$((pass + 1)); printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   printf '2\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; _g add scripts/thin_workflows_baseline.txt && _g commit -qm base2 && _g update-ref refs/remotes/origin/main HEAD; printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [origin-baseline-beats-archive]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; _g add scripts/thin_workflows_baseline.txt scripts/ci/thin_workflows_ratchet.sh && _g commit -qm base3 && _g update-ref refs/remotes/origin/main HEAD; printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [post-bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
-  sed 's/total++/total += 0/g' "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" > "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh.tmp" && mv "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh.tmp" "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh"; printf 'jobs:\n  a:\n    steps:\n      - run: echo 1\n      - run: echo 2\n      - run: echo 3\n      - run: echo 4\n' > "$td/gitrepo/.github/workflows/a.yml"; rc=0; (set -o pipefail; git -C "$td/gitrepo" show origin/main:scripts/ci/thin_workflows_ratchet.sh | THIN_WF_ROOT="$td/gitrepo" bash -s) >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [counter-tamper-origin-main]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
+  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; sed 's/total++/total += 0/g' "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" > "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh.tmp" && mv "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh.tmp" "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh"; printf 'jobs:\n  a:\n    steps:\n      - run: echo 1\n      - run: echo 2\n      - run: echo 3\n      - run: echo 4\n' > "$td/gitrepo/.github/workflows/a.yml"; rc=0; bash "$td/gitrepo/scripts/ci/thin_workflows_ratchet.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL [tampered-head-evades]: rc=$rc" >&2; return 1; }; rc=0; (set -o pipefail; git -C "$td/gitrepo" show origin/main:scripts/ci/thin_workflows_ratchet.sh | THIN_WF_ROOT="$td/gitrepo" bash -s) >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [counter-tamper-origin-main]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
   echo "SELF-TEST PASS ($pass/$expected)"
 }
