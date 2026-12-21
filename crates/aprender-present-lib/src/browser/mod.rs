@@ -4,27 +4,36 @@
 //! and the browser's rendering APIs (WebGPU, WebGL2, Canvas2D).
 
 // WASM-only modules
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod app;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod audio_source;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod canvas2d;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod entry;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod events;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod map_lab;
 #[cfg(target_arch = "wasm32")]
 pub mod scene3d;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod showcase;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod video_dom;
 #[cfg(target_arch = "wasm32")]
 pub mod webgpu_3d;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
+#[cfg(feature = "full")]
+#[cfg(target_arch = "wasm32")]
 pub mod websocket;
 
 // Cross-platform modules (work on native for testing)
@@ -47,12 +56,8 @@ pub mod storage;
 #[cfg(feature = "full")]
 pub mod video_ops;
 
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
-pub use app::App;
 #[cfg(feature = "full")]
 pub use audio_level::bytes_to_samples;
-#[cfg(all(target_arch = "wasm32", feature = "full"))]
-pub use audio_source::AudioLevelSource;
 #[cfg(all(target_arch = "wasm32", feature = "full"))]
 pub use canvas2d::Canvas2DRenderer;
 #[cfg(all(target_arch = "wasm32", feature = "full"))]
@@ -81,6 +86,8 @@ pub use video_dom::VideoLayer;
 pub use video_ops::{reconcile, VideoNode, VideoOp};
 #[cfg(all(target_arch = "wasm32", feature = "full"))]
 pub use websocket::{WebSocketClient, WebSocketError};
+#[cfg(all(target_arch = "wasm32", feature = "full"))]
+pub use {app::App, audio_source::AudioLevelSource};
 
 // Notebook runtime
 #[cfg(feature = "full")]

@@ -768,7 +768,8 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (format != "svg").then(|| println!("Computing quality score for: {}", path.display()));
+    (!matches!(format, "svg" | "ppm"))
+        .then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -820,6 +821,13 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             eprintln!("fnv1a={d:016x}");
             println!("{s}");
         }
+        "ppm" => {
+            let ppm = render_score_ppm(&score).unwrap_or_else(|e| {
+                eprintln!("PPM error: {e}");
+                std::process::exit(1);
+            });
+            print!("{ppm}");
+        }
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -839,7 +847,8 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            (format != "svg").then(|| println!("Badge written to: {}", p.display()));
+            (!matches!(format, "svg" | "ppm"))
+                .then(|| println!("Badge written to: {}", p.display()));
         }
     }
 }
@@ -996,6 +1005,24 @@ fn render_score_svg(s: &QualityScore) -> Result<(String, u64), presentar_core::s
     let l = format!("{:.1}/100 ({})", s.overall, s.grade);
     c.draw_text(&l, P::new(6.0, 16.0), &T::default());
     SvgCanvas::render_with_digest(c.commands(), 100.0, 24.0)
+}
+fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
+    use presentar_core::draw::ImageData;
+    if !(s.overall.is_finite() && (0.0..=100.0).contains(&s.overall)) {
+        return Err("score overall out of range");
+    }
+    let fill = s.overall.round() as u32;
+    let mut rgba = Vec::with_capacity(100 * 24 * 4);
+    for _ in 0..24 {
+        for x in 0..100 {
+            rgba.extend_from_slice(if x < fill {
+                &[0, 255, 0, 255]
+            } else {
+                &[255, 255, 255, 255]
+            });
+        }
+    }
+    Ok(ImageData::new(100, 24, rgba)?.to_ppm())
 }
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {

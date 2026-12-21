@@ -277,6 +277,79 @@ await run("PNG_EQUALS_CANVAS", async () => {
   };
 });
 
+function distinctOpaqueColors(src) {
+  const off = document.createElement("canvas");
+  off.width = src.width;
+  off.height = src.height;
+  const octx = off.getContext("2d");
+  octx.drawImage(src, 0, 0);
+  const d = octx.getImageData(0, 0, off.width, off.height).data;
+  const seen = new Set();
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] > 0) {
+      seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+      if (seen.size >= 2) return seen.size;
+    }
+  }
+  return seen.size;
+}
+
+function hasMultipleOpaqueColors(src) {
+  return distinctOpaqueColors(src) >= 2;
+}
+
+await run("SCENE3D_RENDERS", async () => {
+  // Pin threshold against >= 1 mutant: a 1-colour solid-clear canvas MUST fail hasMultipleOpaqueColors.
+  const clearOnly = document.createElement("canvas");
+  clearOnly.width = 4;
+  clearOnly.height = 4;
+  const clearCtx = clearOnly.getContext("2d");
+  clearCtx.fillStyle = "#112233";
+  clearCtx.fillRect(0, 0, 4, 4);
+  const clearColors = distinctOpaqueColors(clearOnly);
+  const clearRejected = clearColors === 1 && !hasMultipleOpaqueColors(clearOnly);
+
+  const c3 = document.createElement("canvas");
+  c3.id = "lab-scene3d";
+  c3.width = 64;
+  c3.height = 64;
+  document.body.append(c3);
+  try {
+    const tooltip = lab.probe_scene3d("lab-scene3d");
+    const colors = distinctOpaqueColors(c3);
+    const multiColor = hasMultipleOpaqueColors(c3);
+    return {
+      ok: clearRejected && typeof tooltip === "string" && tooltip.startsWith("Active: Presentar ") && multiColor,
+      detail: `tooltip=${tooltip} distinct_colors=${colors} clear_only_rejected=${clearRejected}`,
+    };
+  } finally {
+    c3.remove();
+  }
+});
+
+await run("WEBGPU3D_PROBE", async () => {
+  const cg = document.createElement("canvas");
+  cg.id = "lab-webgpu3d";
+  cg.width = 64;
+  cg.height = 64;
+  document.body.append(cg);
+  try {
+    const status = await lab.probe_webgpu3d("lab-webgpu3d");
+    const colors = distinctOpaqueColors(cg);
+    const multiColor = hasMultipleOpaqueColors(cg);
+    return {
+      ok: status === "webgpu:rendered" && multiColor,
+      detail: `status=${status} distinct_colors=${colors}`,
+    };
+  } catch (e) {
+    const msg = String(e);
+    const label = msg.includes("webgpu:no-adapter") ? `no-adapter: ${msg}` : `error: ${msg}`;
+    return { ok: false, detail: label };
+  } finally {
+    cg.remove();
+  }
+});
+
 // Runs last. The pixel frame is the fixed state (initial values, lens ACTIVE, a fresh document), so
 // its hash must equal golden.txt exactly. The golden line is `sha256 <hex>`; UNMEASURED, or any
 // other value, never passes.

@@ -19,6 +19,7 @@ use crate::error::Result;
 use super::corpus::{CorpusBuffer, CorpusBufferConfig, EvictionPolicy, Sample, SampleSource};
 use super::curriculum::{CurriculumScheduler, LinearCurriculum, ScoredSample};
 use super::drift::{DriftDetector, DriftStatus, ADWIN};
+use super::promotion_gate::{require_abba_promotion, AbbaRound, PromotionConfig};
 use super::OnlineLearner;
 
 /// Result of observing a new sample
@@ -53,6 +54,8 @@ pub struct RetrainConfig {
     pub learning_rate: f64,
     /// Number of epochs for full retraining
     pub retrain_epochs: usize,
+    /// Optional Fable52 ABBA promotion gate enforced before model reset/retrain
+    pub promotion_gate: Option<PromotionConfig>,
 }
 
 impl Default for RetrainConfig {
@@ -66,6 +69,7 @@ impl Default for RetrainConfig {
             save_checkpoint: false,
             learning_rate: 0.01,
             retrain_epochs: 10,
+            promotion_gate: Some(PromotionConfig::default()),
         }
     }
 }
@@ -108,6 +112,8 @@ pub struct RetrainOrchestrator<
     /// Number of features (for validation)
     #[allow(dead_code)]
     n_features: usize,
+    /// Paired ABBA evaluation sessions consumed by `retrain()` when `promotion_gate` is enabled
+    abba_sessions: Vec<Vec<AbbaRound>>,
 }
 
 impl<M: OnlineLearner + std::fmt::Debug> RetrainOrchestrator<M, ADWIN> {
@@ -137,6 +143,7 @@ impl<M: OnlineLearner + std::fmt::Debug, D: DriftDetector + std::fmt::Debug>
             config,
             stats: OrchestratorStats::default(),
             n_features,
+            abba_sessions: Vec::new(),
         }
     }
 
@@ -156,6 +163,14 @@ impl<M: OnlineLearner + std::fmt::Debug, D: DriftDetector + std::fmt::Debug>
             config,
             stats: OrchestratorStats::default(),
             n_features,
+            abba_sessions: Vec::new(),
+        }
+    }
+
+    /// Record a paired ABBA evaluation session to gate the next retrain.
+    pub fn record_abba_session(&mut self, rounds: Vec<AbbaRound>) {
+        if self.config.promotion_gate.is_some() {
+            self.abba_sessions.push(rounds);
         }
     }
 
@@ -272,6 +287,12 @@ impl<M: OnlineLearner + std::fmt::Debug, D: DriftDetector + std::fmt::Debug>
 
         if n_samples == 0 || n_features == 0 {
             return Ok(());
+        }
+
+        if let Some(gate) = self.config.promotion_gate {
+            let sessions = std::mem::take(&mut self.abba_sessions);
+            let refs: Vec<&[AbbaRound]> = sessions.iter().map(Vec::as_slice).collect();
+            require_abba_promotion(&refs, &gate)?;
         }
 
         // Reset model

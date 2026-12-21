@@ -6,7 +6,7 @@ use crate::{
     inference::simd_bf16_to_f32, quantize::dequant::dequantize_f16, qwen4_cpu_model::Qwen4CpuModelConfig,
     qwen4_exp_attn::{ensure_finite, hc_combine, hc_stream_init, sigmoid, AttnCache, HcOut, HcShape, OpResult},
     qwen4_exp_embed::{NgramConfig, PleHashTables}, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape},
-    qwen4_ple_gguf::{decode_ple_conv1d, PleGgufState, PleGgufWeights}, qwen4_qmat::{QExperts, QMat},
+    qwen4_ple_gguf::{decode_ple_conv1d, PleGgufState}, qwen4_qmat::{QExperts, QMat},
     qwen4_qsa_qmat::{qmat_qsa_step, QsaQWeights},
 };
 use std::path::Path;
@@ -21,6 +21,7 @@ pub(crate) trait Qwen4LayerAccel: Send {
     fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>>;
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>>;
     fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>>;
+    fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>>;
     fn reset_gpu(&mut self) -> OpResult<()>;
     #[cfg(feature = "cuda")]
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { None }
@@ -32,6 +33,7 @@ impl Qwen4LayerAccel for crate::cuda::qwen4_gpu_runner::Qwen4GpuRunner {
     fn step_qsa_gpu(&mut self, il: usize, pos: u32, q: &[f32], k: &[f32], v: &[f32], g: &[f32]) -> OpResult<Vec<f32>> { es(self.step_qsa_gpu(il, pos, q, k, v, g)) }
     fn step_moe_gpu(&mut self, il: usize, x: &[f32], ids: &[u32], wts: &[f32], sh_h: &[f32], sg: f32) -> OpResult<Vec<f32>> { es(self.step_moe_gpu(il, x, ids, wts, sh_h, sg)) }
     fn lm_head_gpu(&mut self, x: &[f32]) -> OpResult<Vec<f32>> { es(self.lm_head_gpu(x)) }
+    fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>> { es(self.matvec_q8_gpu(layer, key, x)) }
     fn reset_gpu(&mut self) -> OpResult<()> { es(self.reset()) }
     fn telemetry(&self) -> Option<&crate::cuda::qwen4_gpu_runner::Qwen4GpuTelemetry> { Some(&self.telemetry) }
 }
@@ -243,10 +245,17 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     fn fl(&self, il: usize, ks: &str) -> OpResult<Vec<Vec<f32>>> { ks.split_whitespace().map(|s| self.f32s(&format!("blk.{il}.{s}"))).collect() }
     #[rustfmt::skip]
-    fn hc_mix(&self, il: usize, k: &str, x: &[f32]) -> OpResult<HcOut> {
-        let r = self.rl(il, &format!("{k}_down_inject.weight {k}_up.weight"))?;
+    fn hc_mix_gpu(&mut self, il: usize, k: &str, x: &[f32]) -> OpResult<HcOut> {
         let norm = self.f32s(&format!("blk.{il}.{k}_norm.weight"))?;
-        qmat_hc_mix(&HcQWeights { norm: &norm, down_inject: qm(&r[0])?, up: qm(&r[1])? }, &self.hc, x)
+        let (dk, uk, hc) = (format!("{k}_down_inject.weight"), format!("{k}_up.weight"), self.hc);
+        let s = std::cell::RefCell::new(self);
+        qmat_hc_mix_with(&norm, &hc, x, |_, _, v| s.borrow_mut().matvec_gpu_or_cpu(Some(il), &dk, v), |_, _, v| s.borrow_mut().matvec_gpu_or_cpu(Some(il), &uk, v))
+    }
+    #[rustfmt::skip]
+    fn dim2d(&self, name: &str) -> OpResult<(usize, usize)> {
+        let loc = self.reader.locate(name).ok_or_else(|| format!("missing tensor {name}"))?;
+        let [r, c] = *loc.dims.as_slice() else { return Err(format!("{name}: expected 2D tensor")); };
+        Ok((tu(name, r)?, tu(name, c)?))
     }
     #[rustfmt::skip]
     pub(crate) fn ple_conv1d_cached(&self, il: usize, ch: usize, k: usize) -> OpResult<Vec<f32>> {
@@ -263,33 +272,51 @@ impl Qwen4CpuRunner {
     }
     #[rustfmt::skip]
     fn run_ple(&mut self, il: usize, tok: u32, x: &[f32]) -> OpResult<Vec<f32>> {
-        let ps = self.rl(il, "ple_key.weight ple_value.weight")?;
+        let dims = [self.dim2d(&format!("blk.{il}.ple_key.weight"))?, self.dim2d(&format!("blk.{il}.ple_value.weight"))?];
         let ns = self.fl(il, "ple_norm_key.weight ple_norm_query.weight ple_norm_conv.weight")?;
         let (hc, k) = (self.hc, self.cfg.meta.ple_conv_kernel as usize);
         let cw = self.ple_conv1d_cached(il, hc.count * hc.hidden, k)?;
-        let (ngram, st) = self.ple.as_mut().ok_or("PLE state uninitialized")?;
-        let w = PleGgufWeights { ngram, shape: (hc.count, hc.hidden, k), eps: hc.eps, projs: [qm(&ps[0])?, qm(&ps[1])?], norms: [&ns[0], &ns[1], &ns[2]], conv_w: &cw };
-        st.step(&self.reader, &w, x, &[i64::from(tok)])
+        let mut ple = self.ple.take().ok_or("PLE state uninitialized")?;
+        let gpu = std::cell::RefCell::new(self.gpu.take());
+        let mv = |key: &str, t: &[f32]| -> OpResult<Vec<f32>> {
+            let full = format!("blk.{il}.{key}");
+            if gpu.borrow().is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, t.len())) {
+                return gpu.borrow_mut().as_mut().ok_or("missing gpu")?.matvec_q8_gpu(Some(il), key, t);
+            }
+            qm(&self.raw(&full)?)?.matvec(t)
+        };
+        let res = ple.1.step_with(&self.reader, &ple.0, (hc.count, hc.hidden, k), hc.eps, [&ns[0], &ns[1], &ns[2]], &cw, dims, x, &[i64::from(tok)],
+            |t| mv("ple_key.weight", t), |t| mv("ple_value.weight", t));
+        self.gpu = gpu.into_inner();
+        self.ple = Some(ple);
+        res
+    }
+    #[rustfmt::skip]
+    fn matvec_gpu_or_cpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>> {
+        let full = match layer { Some(il) => format!("blk.{il}.{key}"), None => key.to_string() };
+        if self.gpu.is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, x.len())) {
+            return self.gpu.as_mut().ok_or("missing gpu")?.matvec_q8_gpu(layer, key, x);
+        }
+        qm(&self.raw(&full)?)?.matvec(x)
     }
     #[rustfmt::skip]
     pub(crate) fn run_gdn_with_step(
         &mut self, il: usize, x: &[f32],
         step_fn: impl FnOnce(&mut Self, &[f32], &[f32], &[f32], &[f32], &[f32]) -> OpResult<Vec<f32>>,
     ) -> OpResult<Vec<f32>> {
-        let (d, eps) = (&self.cfg.layer.gdn, self.cfg.layer.attn.indexer.eps);
-        let (n, vr, ck, nv) = (d.num_k_heads * d.head_k_dim, d.num_v_heads * d.head_v_dim, d.conv_kernel, d.num_v_heads);
+        let (hkd, n, vr, ck, nv, eps) = { let d = &self.cfg.layer.gdn; (d.head_k_dim, d.num_k_heads * d.head_k_dim, d.num_v_heads * d.head_v_dim, d.conv_kernel, d.num_v_heads, self.cfg.layer.attn.indexer.eps) };
         let rows = 2 * n + vr;
-        let (r, f) = (self.rl(il, "attn_qkv_gate.weight ssm_beta_alpha.weight ssm_out.weight")?, self.fl(il, "ssm_conv1d.weight ssm_norm.weight")?);
-        let (qkvz, ba) = (qm(&r[0])?.matvec(x)?, qm(&r[1])?.matvec(x)?);
+        let f = self.fl(il, "ssm_conv1d.weight ssm_norm.weight")?;
+        let (qkvz, ba) = (self.matvec_gpu_or_cpu(Some(il), "attn_qkv_gate.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "ssm_beta_alpha.weight", x)?);
         if qkvz.len() != rows + vr || ba.len() != 2 * nv { return Err("GDN projection length mismatch".into()); }
         let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
         let mut next_conv = es(self.state.gdn_mut(il))?.conv_ring.clone();
         crate::gguf::forward_qwen35::causal_conv1d(qkv, &mut next_conv, &f[0], ck, rows, &mut y);
         for v in &mut y { *v = silu(*v); }
-        crate::gguf::forward_qwen35::l2_norm_per_head(&mut y[..2 * n], d.head_k_dim, eps);
+        crate::gguf::forward_qwen35::l2_norm_per_head(&mut y[..2 * n], hkd, eps);
         let o = step_fn(self, &y[..n], &y[n..2 * n], &y[2 * n..], &ba[nv..], &ba[..nv])?;
         let out = crate::qwen4_exp_embed::gated_rms_norm(&o, z, &f[1], eps, crate::qwen4_exp_embed::GateAct::Sigmoid);
-        let y_out = qm(&r[2])?.matvec(&out)?;
+        let y_out = self.matvec_gpu_or_cpu(Some(il), "ssm_out.weight", &out)?;
         ensure_finite("ssm_out", &y_out)?;
         es(self.state.gdn_mut(il))?.conv_ring.copy_from_slice(&next_conv);
         Ok(y_out)
@@ -306,13 +333,12 @@ impl Qwen4CpuRunner {
             qmat_gdn_step(&self.cfg.layer, &w, &mut g.conv_ring, &mut g.recurrent, x)
         } else {
             if self.gpu.is_some() {
-                let r = self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight")?;
                 let (d, pos) = (self.cfg.layer.attn.head_dim, u32::try_from(self.state.position()).map_err(|_| "pos overflows u32".to_string())?);
                 let (mut q_raw, mut gate) = (Vec::new(), Vec::new());
-                for hd in qm(&r[0])?.matvec(x)?.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
-                let (k_raw, v_raw) = (qm(&r[1])?.matvec(x)?, qm(&r[2])?.matvec(x)?);
+                for hd in self.matvec_gpu_or_cpu(Some(il), "attn_q.weight", x)?.chunks_exact(2 * d) { q_raw.extend_from_slice(&hd[..d]); gate.extend_from_slice(&hd[d..]); }
+                let (k_raw, v_raw) = (self.matvec_gpu_or_cpu(Some(il), "attn_k.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "attn_v.weight", x)?);
                 let attn_out = self.gpu.as_mut().ok_or("missing gpu")?.step_qsa_gpu(il, pos, &q_raw, &k_raw, &v_raw, &gate)?;
-                let out = qm(&r[3])?.matvec(&attn_out)?;
+                let out = self.matvec_gpu_or_cpu(Some(il), "attn_output.weight", &attn_out)?;
                 return ensure_finite("attn_output", &out).map(|()| out);
             }
             let (r, f) = (self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight indexer.q_proj.weight indexer.k_proj.weight")?, self.fl(il, "attn_q_norm.weight attn_k_norm.weight indexer.q_norm.weight indexer.k_norm.weight")?);
@@ -323,26 +349,31 @@ impl Qwen4CpuRunner {
     }
     #[rustfmt::skip]
     pub(crate) fn run_qsa_moe_layer(&self, il: usize, cache: &mut AttnCache, mut x: Vec<f32>) -> OpResult<Vec<f32>> {
-        let ah = self.hc_mix(il, "hc_attn", &x)?;
+        let hc_cpu = |k: &str, v: &[f32]| -> OpResult<HcOut> {
+            let r = self.rl(il, &format!("{k}_down_inject.weight {k}_up.weight"))?;
+            let norm = self.f32s(&format!("blk.{il}.{k}_norm.weight"))?;
+            qmat_hc_mix(&HcQWeights { norm: &norm, down_inject: qm(&r[0])?, up: qm(&r[1])? }, &self.hc, v)
+        };
+        let ah = hc_cpu("hc_attn", &x)?;
         let (r, f) = (self.rl(il, "attn_q.weight attn_k.weight attn_v.weight attn_output.weight indexer.q_proj.weight indexer.k_proj.weight")?, self.fl(il, "attn_q_norm.weight attn_k_norm.weight indexer.q_norm.weight indexer.k_norm.weight")?);
         let w = QsaQWeights { qkvo: [qm(&r[0])?, qm(&r[1])?, qm(&r[2])?, qm(&r[3])?], idx_qk: [qm(&r[4])?, qm(&r[5])?], norms: [&f[0], &f[1], &f[2], &f[3]] };
         x = hc_combine(&self.hc, &x, &qmat_qsa_step(&self.cfg.layer, &w, cache, &ah.mixed, self.cfg.max_ctx)?, &ah.inject)?;
-        let fh = self.hc_mix(il, "hc_ffn", &x)?;
+        let fh = hc_cpu("hc_ffn", &x)?;
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
         let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
         hc_combine(&self.hc, &x, &qmat_moe(&self.cfg.layer, &mw, &fh.mixed)?, &fh.inject)
     }
     #[rustfmt::skip]
-    fn hidden_for_logits(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
+    fn hidden_for_logits_with(&self, x: &[f32], pfx: &str, mut mv: impl FnMut(&str, &[f32]) -> OpResult<Vec<f32>>) -> OpResult<Vec<f32>> {
         let (h, c, ch, mut hid) = (self.hc.hidden, self.hc.count, self.hc.count * self.hc.hidden, vec![0.0f32; self.hc.hidden]);
         if x.len() != ch { return Err(format!("logits input len {} != {ch}", x.len())); }
         let (nk, dk, uk) = (format!("{pfx}_norm.weight"), format!("{pfx}_down.weight"), format!("{pfx}_up.weight"));
         if self.reader.locate(&nk).is_some() {
-            let (nm, d, u) = (self.f32s(&nk)?, self.raw(&dk)?, self.raw(&uk)?);
+            let nm = self.f32s(&nk)?;
             if nm.len() != ch { return Err(format!("{nk} len {} != {ch}", nm.len())); }
             let xn: Vec<f32> = x.chunks_exact(h).zip(nm.chunks_exact(h)).flat_map(|(a, b)| rms_norm(a, b, self.hc.eps)).collect();
-            let low: Vec<f32> = qm(&d)?.matvec(&xn)?.into_iter().map(|v| silu(v / c as f32)).collect();
-            let mix = qm(&u)?.matvec(&low)?;
+            let low: Vec<f32> = mv(&dk, &xn)?.into_iter().map(|v| silu(v / c as f32)).collect();
+            let mix = mv(&uk, &low)?;
             if mix.len() != ch { return Err(format!("{uk} output len {} != {ch}", mix.len())); }
             (0..ch).for_each(|i| hid[i % h] += sigmoid(mix[i]) * xn[i] / c as f32);
         } else { (0..ch).for_each(|i| hid[i % h] += x[i] / c as f32); }
@@ -354,6 +385,10 @@ impl Qwen4CpuRunner {
         Ok(hid)
     }
     #[rustfmt::skip]
+    fn hidden_for_logits(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
+        self.hidden_for_logits_with(x, pfx, |k, v| qm(&self.raw(k)?)?.matvec(v))
+    }
+    #[rustfmt::skip]
     pub(crate) fn logits_with_hc(&self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
         let hid = self.hidden_for_logits(x, pfx)?;
         let out = qm(&self.raw("output.weight")?)?.matvec(&hid)?;
@@ -361,10 +396,18 @@ impl Qwen4CpuRunner {
     }
     #[rustfmt::skip]
     fn logits_with_hc_gpu(&mut self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
-        let hid = self.hidden_for_logits(x, pfx)?;
+        let mut gpu = self.gpu.take();
+        let hid_res = self.hidden_for_logits_with(x, pfx, |k, v| {
+            if gpu.is_some() && self.reader.locate(k).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, v.len())) {
+                return gpu.as_mut().ok_or("missing gpu")?.matvec_q8_gpu(None, k, v);
+            }
+            qm(&self.raw(k)?)?.matvec(v)
+        });
+        self.gpu = gpu;
+        let hid = hid_res?;
         let out = if self.gpu.is_some() && crate::qwen4_gpu_plan::supports_lm_head_gpu_for_reader(&self.reader, self.hc.hidden) {
             self.gpu.as_mut().ok_or("missing gpu")?.lm_head_gpu(&hid)?
-        } else { qm(&self.raw("output.weight")?)?.matvec(&hid)? };
+        } else { self.matvec_gpu_or_cpu(None, "output.weight", &hid)? };
         ensure_finite("logits", &out).map(|()| out)
     }
     #[rustfmt::skip]
@@ -372,12 +415,13 @@ impl Qwen4CpuRunner {
         &mut self, il: usize, x: &[f32],
         step_fn: impl FnOnce(&mut Self, &[u32], &[f32], &[f32], f32) -> OpResult<Vec<f32>>,
     ) -> OpResult<Vec<f32>> {
-        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_gate_inp_shexp.weight")?;
+        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_inp_shexp.weight")?;
         let logits = qm(&m[0])?.matvec(x)?;
         let routed = es(crate::qwen4_parity::route_top_k(&logits, self.cfg.layer.top_k, true, crate::qwen4_parity::TieBreakOrder::LowestIndex))?;
         let (mut ids, mut wts) = (Vec::with_capacity(routed.len()), Vec::with_capacity(routed.len()));
         for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
-        let (sg, sh_g, sh_u) = (qm(&m[3])?.matvec(x)?, qm(&m[1])?.matvec(x)?, qm(&m[2])?.matvec(x)?);
+        let sg = qm(&m[1])?.matvec(x)?;
+        let (sh_g, sh_u) = (self.matvec_gpu_or_cpu(Some(il), "ffn_gate_shexp.weight", x)?, self.matvec_gpu_or_cpu(Some(il), "ffn_up_shexp.weight", x)?);
         let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();
         let out = step_fn(self, &ids, &wts, &sh_h, sigmoid(*sg.first().ok_or("empty shared gate")?))?;
         ensure_finite("moe out", &out).map(|()| out)
@@ -396,10 +440,10 @@ impl Qwen4CpuRunner {
         let (hc, nl) = (self.hc, tu("n_layer", self.cfg.meta.n_layer)?);
         for il in 0..nl {
             if self.cfg.meta.ple_layers.contains(&(il as u64)) { x = self.run_ple(il, tok, &x)?; }
-            let ah = self.hc_mix(il, "hc_attn", &x)?;
+            let ah = self.hc_mix_gpu(il, "hc_attn", &x)?;
             let ao = self.run_attn(il, &ah.mixed)?;
             x = hc_combine(&hc, &x, &ao, &ah.inject)?;
-            let fh = self.hc_mix(il, "hc_ffn", &x)?;
+            let fh = self.hc_mix_gpu(il, "hc_ffn", &x)?;
             let mo = self.run_moe(il, &fh.mixed)?;
             x = hc_combine(&hc, &x, &mo, &fh.inject)?;
         }
@@ -423,7 +467,10 @@ impl Qwen4CpuRunner {
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state();
         let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc_gpu(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
-        if res.is_err() { if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); } }
+        if let Err(ref e) = res {
+            if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); }
+            if self.gpu.is_some() { self.last_gpu_reset_error = Some(format!("GPU forward failed (device state dirty; call reset): {e}")); }
+        }
         res
     }
     /// Runs one token through all trunk layers and returns vocabulary logits.

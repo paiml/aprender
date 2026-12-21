@@ -1,8 +1,8 @@
 //! Quantized QSA dense/indexed decode step over [`QMat`] (QWEN4-001, #8079 S3a-3).
 
-use crate::gguf::{forward_qwen35::apply_sigmoid_gate, ops::rms_norm};
+use crate::gguf::{forward_qwen35::apply_sigmoid_gate, ops::rms_norm_into};
 use crate::qwen4_exp_attn::{
-    attend_head, ensure, ensure_finite, rope_token, select_row, AttnCache, IndexerParams, OpResult,
+    attend_heads, ensure, ensure_finite, rope_token, select_row, AttnCache, IndexerParams, OpResult,
 };
 use crate::qwen4_layer_cpu::LayerConfig;
 use crate::qwen4_qmat::QMat;
@@ -31,9 +31,11 @@ fn mv(k: &str, m: QMat<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
     ensure_finite(k, &y).map(|()| y)
 }
 fn nh(x: &[f32], w: &[f32], d: usize, eps: f32) -> Vec<f32> {
-    x.chunks_exact(d)
-        .flat_map(|s| rms_norm(s, w, eps))
-        .collect()
+    let mut out = vec![0.0; x.len()];
+    for (src, dst) in x.chunks_exact(d).zip(out.chunks_exact_mut(d)) {
+        rms_norm_into(src, w, eps, dst);
+    }
+    out
 }
 
 fn check(
@@ -82,9 +84,13 @@ pub fn qmat_qsa_step(
         let (s, c) = (pos as f64 * cfg.rope_theta.powf(-2.0 * j as f64 / rot as f64)).sin_cos();
         (cos[j], cos[j + half], sin[j], sin[j + half]) = (c as f32, c as f32, s as f32, s as f32);
     }
-    let (mut q, mut gate) = (vec![], vec![]);
-    for hd in mv("attn_q", w.qkvo[0], x)?.chunks_exact(2 * d) {
-        q.extend(rms_norm(&hd[..d], w.norms[0], eps));
+    let nq = a.n_heads * d;
+    let (mut q, mut gate) = (vec![0.0; nq], Vec::with_capacity(nq));
+    for (hd, dst) in mv("attn_q", w.qkvo[0], x)?
+        .chunks_exact(2 * d)
+        .zip(q.chunks_exact_mut(d))
+    {
+        rms_norm_into(&hd[..d], w.norms[0], eps, dst);
         gate.extend_from_slice(&hd[d..]);
     }
     let mut k = nh(&mv("attn_k", w.qkvo[1], x)?, w.norms[1], d, eps);
@@ -109,8 +115,7 @@ pub fn qmat_qsa_step(
     let vis = vec![true; pos + 1];
     let cs = (&cache.cos[..], &cache.sin[..]);
     let res = select_row(&ip, idx, &iq, &cache.index_k, &vis, cs).and_then(|sel| {
-        let mut o = vec![];
-        (0..a.n_heads).for_each(|hd| o.extend(attend_head(a, &q, (&cache.k, &cache.v), hd, &sel)));
+        let mut o = attend_heads(a, &q, (&cache.k, &cache.v), &sel);
         apply_sigmoid_gate(&mut o, &gate);
         mv("attn_output", w.qkvo[3], &o)
     });
@@ -181,5 +186,42 @@ mod tests {
         w.idx_qk.swap(0, 1);
         assert!(qmat_qsa_step(&c, &w, &mut cq, &x0, 8).is_err());
         assert_eq!(format!("{cq:?}"), snap);
+    }
+
+    #[test]
+    fn qmat_qsa_inplace_norm_exact_literals_and_nan_rollback() {
+        let fb = |xs: &[f32]| -> Vec<u8> { xs.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let mut c = config(2, [1, 1, 2, 2, 2], [2, 1, 2, 2]);
+        (
+            c.attn.indexer.n_heads,
+            c.attn.indexer.budget,
+            c.attn.indexer.ratio,
+            c.rope_dim,
+        ) = (2, 2, 1, 2);
+        let (qb, kb, vb, ob, iqb, ikb) = (
+            fb(&[
+                3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ]),
+            fb(&[2.0, 0.0, 0.0, 2.0]),
+            fb(&[6.0, 0.0, -4.0, 0.0]),
+            fb(&[1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]),
+            fb(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            fb(&[1.0, 0.0, 0.0, 1.0]),
+        );
+        fn m(r: u64, cl: u64, b: &[u8]) -> QMat<'_> {
+            QMat::new("w", 0, &[r, cl], b).unwrap()
+        }
+        let w = QsaQWeights {
+            qkvo: [m(8, 2, &qb), m(2, 2, &kb), m(2, 2, &vb), m(2, 4, &ob)],
+            idx_qk: [m(4, 2, &iqb), m(2, 2, &ikb)],
+            norms: [&[1.0, 2.0], &[2.0, 1.0], &[1.0, 1.0], &[1.0, 1.0]],
+        };
+        let mut ca = AttnCache::new();
+        let y0 = qmat_qsa_step(&c, &w, &mut ca, &[1.0, 0.0], 4).unwrap();
+        assert!((y0[0] - 6.0).abs() < 1e-5 && (y0[1] + 4.0).abs() < 1e-5);
+        assert!((ca.k[0] - 2.828_426_4).abs() < 1e-5 && ca.k[1] == 0.0);
+        let snap = format!("{ca:?}");
+        assert!(qmat_qsa_step(&c, &w, &mut ca, &[f32::NAN, 0.0], 4).is_err());
+        assert_eq!(format!("{ca:?}"), snap);
     }
 }

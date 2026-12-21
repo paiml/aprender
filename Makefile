@@ -1649,3 +1649,7 @@ nightly-train-self-test:
 release-gate-canary: ## Check the vendored release gate's hashes and its GO/NO-GO case table
 	bash scripts/release_gate_canary.sh
 .PHONY: release-gate-canary
+
+release-train-check: ## Run the pre-release train gate self-test (all failure modes + anti-vacuity)
+	bash scripts/release_train_check.sh --self-test
+.PHONY: release-train-check

@@ -99,22 +99,68 @@ pub(crate) unsafe fn min(a: &[f32]) -> f32 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SSE2_ARG_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) unsafe fn arg_extrema_with_limit<const IS_MAX: bool>(
+    a: &[f32],
+    max_len: usize,
+) -> usize {
+    unsafe {
+        let len = a.len();
+        if len > max_len {
+            return if IS_MAX {
+                crate::backends::scalar::ScalarBackend::argmax(a)
+            } else {
+                crate::backends::scalar::ScalarBackend::argmin(a)
+            };
+        }
+        let (mut best_idx, mut best_val, mut i) = (0usize, a[0], 0usize);
+        let (mut vbest, mut vidx) = (_mm_set1_ps(a[0]), _mm_setzero_si128());
+        let (vinc, mut vcur) = (_mm_set1_epi32(4), _mm_set_epi32(3, 2, 1, 0));
+        while i + 4 <= len {
+            #[cfg(test)]
+            SSE2_ARG_VECS.with(|c| c.set(c.get() + 1));
+            let va = _mm_loadu_ps(a.as_ptr().add(i));
+            let mask = if IS_MAX { _mm_cmpgt_ps(va, vbest) } else { _mm_cmplt_ps(va, vbest) };
+            let imask = _mm_castps_si128(mask);
+            vbest = _mm_or_ps(_mm_and_ps(mask, va), _mm_andnot_ps(mask, vbest));
+            vidx = _mm_or_si128(_mm_and_si128(imask, vcur), _mm_andnot_si128(imask, vidx));
+            vcur = _mm_add_epi32(vcur, vinc);
+            i += 4;
+        }
+        let (mut vals, mut idxs) = ([0.0f32; 4], [0i32; 4]);
+        _mm_storeu_ps(vals.as_mut_ptr(), vbest);
+        _mm_storeu_si128(idxs.as_mut_ptr().cast(), vidx);
+        for j in 0..4 {
+            let (v, idx) = (vals[j], idxs[j] as usize);
+            let better = if IS_MAX { v > best_val } else { v < best_val };
+            if better || (v == best_val && idx < best_idx) {
+                best_val = v;
+                best_idx = idx;
+            }
+        }
+        for (j, &v) in a[i..].iter().enumerate() {
+            let better = if IS_MAX { v > best_val } else { v < best_val };
+            if better {
+                best_val = v;
+                best_idx = i + j;
+            }
+        }
+        best_idx
+    }
+}
+
 /// SSE2 argmax.
 #[inline]
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
-    let _len = a.len();
-    let mut max_idx: usize = 0;
-    let mut max_val = a[0];
-
-    for (i, &val) in a.iter().enumerate() {
-        if val > max_val {
-            max_val = val;
-            max_idx = i;
-        }
-    }
-    max_idx
+    unsafe { arg_extrema_with_limit::<true>(a, i32::MAX as usize) }
 }
 
 /// SSE2 argmin.
@@ -122,17 +168,7 @@ pub(crate) unsafe fn argmax(a: &[f32]) -> usize {
 #[target_feature(enable = "sse2")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub(crate) unsafe fn argmin(a: &[f32]) -> usize {
-    let _len = a.len();
-    let mut min_idx: usize = 0;
-    let mut min_val = a[0];
-
-    for (i, &val) in a.iter().enumerate() {
-        if val < min_val {
-            min_val = val;
-            min_idx = i;
-        }
-    }
-    min_idx
+    unsafe { arg_extrema_with_limit::<false>(a, i32::MAX as usize) }
 }
 
 /// Kahan sum (delegates to scalar).
@@ -151,6 +187,10 @@ unsafe fn horizontal_sum_ps(v: __m128) -> f32 {
     let temp = _mm_add_ss(temp, _mm_shuffle_ps(temp, temp, 1));
     _mm_cvtss_f32(temp)
 }
+
+#[cfg(test)]
+#[path = "reductions_tests.rs"]
+mod tests;
 
 // Helper: horizontal max of 4 floats
 #[inline]

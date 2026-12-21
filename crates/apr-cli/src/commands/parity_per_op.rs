@@ -206,6 +206,7 @@ pub(crate) fn per_op_refusal(architecture: &str) -> Option<String> {
         ParityArm::Dense => return None,
         ParityArm::Hybrid => "hybrid (Qwen3.5)",
         ParityArm::Moe => "routed-expert (qwen3moe)",
+        ParityArm::Qwen4 => "Qwen4 (qwen4exp)",
     };
     Some(format!(
         "apr parity --per-op: architecture '{architecture}' runs the {arm} forward, which has no \

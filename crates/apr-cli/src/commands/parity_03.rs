@@ -125,6 +125,8 @@ pub fn run(file: &Path, prompt: &str, _assert: bool, verbose: bool, json: bool) 
     // from_mapped` below would hand it straight to `dense_loader_refusal`,
     // which is the FAIL this dispatch replaces with a measurement.
     match parity_arm(mapped.model.architecture().unwrap_or_default()) {
+        // #8079: Qwen4 split/single GGUF — CPU vs CUDA (`Qwen4CpuRunner`).
+        ParityArm::Qwen4 => return run_qwen4(file, &tokens, verbose, json),
         ParityArm::Hybrid => return run_hybrid(file, &mapped, &tokens, verbose, json),
         // #3714 R2: the routed-expert pair — the one the runtime F2 guard judges.
         ParityArm::Moe => return run_moe(file, &mapped, &tokens, verbose, json),

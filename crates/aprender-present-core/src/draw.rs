@@ -240,6 +240,46 @@ impl Transform2D {
     }
 }
 
+/// Validated inline RGBA8 pixel buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl ImageData {
+    /// Construct a validated RGBA8 `ImageData` buffer (`width > 0`, `height > 0`, `rgba.len() == width * height * 4`).
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, &'static str> {
+        if width == 0 || height == 0 {
+            return Err("image dimensions must be > 0");
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("image buffer size overflow")?;
+        if rgba.len() != expected {
+            return Err("rgba length mismatch");
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// Encode the RGB channels as a deterministic ASCII Netpbm `P3` image.
+    #[must_use]
+    pub fn to_ppm(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("P3\n{} {}\n255\n", self.width, self.height);
+        for px in self.rgba.chunks_exact(4) {
+            _ = writeln!(out, "{} {} {}", px[0], px[1], px[2]);
+        }
+        out
+    }
+}
+
 /// Drawing primitive - all rendering reduces to these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DrawCommand {
@@ -420,6 +460,10 @@ impl DrawCommand {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "draw_imagedata_tests.rs"]
+mod imagedata_tests;
 
 #[cfg(test)]
 mod tests {

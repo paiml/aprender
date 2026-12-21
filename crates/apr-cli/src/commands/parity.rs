@@ -477,3 +477,5 @@ include!("parity_refusal_tests.rs");
 include!("parity_hybrid.rs");
 include!("parity_hybrid_tests.rs");
 include!("parity_moe.rs");
+include!("parity_qwen4.rs");
+include!("parity_qwen4_tests.rs");

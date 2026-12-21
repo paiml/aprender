@@ -60,6 +60,7 @@ use std::path::Path;
 
 /// Run the complete falsification checklist against a project.
 pub fn evaluate_project(project_path: &Path) -> ChecklistResult {
+    let _scan_cache = helpers::enter_scan_cache();
     let mut result = ChecklistResult::new(project_path);
 
     // Section 1: Sovereign Data Governance (15 items)

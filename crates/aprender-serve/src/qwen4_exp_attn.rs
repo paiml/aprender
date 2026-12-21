@@ -381,41 +381,44 @@ fn project_qkv(
     out
 }
 
-/// Softmax attention (GQA) of one query head over the allowed keys.
-/// `q_tok` is the query row `[n_heads * head_dim]`; `k`/`v` are `[tokens, n_kv * head_dim]`.
-pub(crate) fn attend_head(
+/// Softmax attention (GQA) of all query heads for one token over the allowed keys,
+/// reusing the allowed-key index list and softmax scratch across all heads.
+/// `q_tok` is `[n_heads * head_dim]`; `k`/`v` are `[tokens, n_kv * head_dim]`.
+pub(crate) fn attend_heads(
     a: &AttentionShape,
     q_tok: &[f32],
     kv_rows: (&[f32], &[f32]),
-    head: usize,
     allowed: &[bool],
 ) -> Vec<f32> {
-    let (d, nk) = (a.head_dim, a.n_kv * a.head_dim);
-    let (k, v) = kv_rows;
-    let kv = head / (a.n_heads / a.n_kv);
-    let q = &q_tok[head * d..(head + 1) * d];
+    let (d, nk, group) = (a.head_dim, a.n_kv * a.head_dim, a.n_heads / a.n_kv);
+    let mut out = vec![0f32; a.n_heads * d];
     let keys: Vec<usize> = (0..allowed.len()).filter(|&i| allowed[i]).collect();
     if keys.is_empty() {
         // A query that sees no key (e.g. a left-pad row): zeros, like torch>=2.5 sdpa safe softmax.
         // Eager attention would instead average V over all keys (uniform softmax of equal minima).
-        return vec![0f32; d];
+        return out;
     }
+    let (k, v) = kv_rows;
     let scale = (d as f32).powf(-0.5);
-    let mut w: Vec<f32> = keys
-        .iter()
-        .map(|&j| {
-            crate::qwen4_hc_attn_wasm::dot_f32_fast(q, &k[j * nk + kv * d..j * nk + (kv + 1) * d])
-                * scale
-        })
-        .collect();
-    softmax(&mut w);
-    let mut out = vec![0f32; d];
-    for (&j, &wj) in keys.iter().zip(&w) {
-        crate::qwen4_hc_attn_wasm::axpy_f32_fast(
-            &mut out,
-            &v[j * nk + kv * d..j * nk + (kv + 1) * d],
-            wj,
-        );
+    let mut w = vec![0f32; keys.len()];
+    for head in 0..a.n_heads {
+        let kv = head / group;
+        let q = &q_tok[head * d..(head + 1) * d];
+        for (slot, &j) in w.iter_mut().zip(&keys) {
+            *slot = crate::qwen4_hc_attn_wasm::dot_f32_fast(
+                q,
+                &k[j * nk + kv * d..j * nk + (kv + 1) * d],
+            ) * scale;
+        }
+        softmax(&mut w);
+        let dst = &mut out[head * d..(head + 1) * d];
+        for (&j, &wj) in keys.iter().zip(&w) {
+            crate::qwen4_hc_attn_wasm::axpy_f32_fast(
+                dst,
+                &v[j * nk + kv * d..j * nk + (kv + 1) * d],
+                wj,
+            );
+        }
     }
     out
 }
@@ -445,11 +448,7 @@ pub fn indexed_attention(
         let allowed: Vec<bool> = (0..seq)
             .map(|j| sel[t * seq + j] && visible[t * seq + j])
             .collect();
-        let mut o: Vec<f32> = (0..a.n_heads)
-            .flat_map(|hd| {
-                attend_head(a, &pr.q[t * nq..(t + 1) * nq], (&pr.k, &pr.v), hd, &allowed)
-            })
-            .collect();
+        let mut o = attend_heads(a, &pr.q[t * nq..(t + 1) * nq], (&pr.k, &pr.v), &allowed);
         apply_sigmoid_gate(&mut o, &pr.gate[t * nq..(t + 1) * nq]);
         out.extend(linear(p.o_proj, h, nq, &o));
     }
@@ -569,9 +568,7 @@ pub fn indexed_attention_step(
         },
     };
     let allowed: Vec<bool> = sel.iter().zip(visible).map(|(s, v)| *s && *v).collect();
-    let mut o: Vec<f32> = (0..a.n_heads)
-        .flat_map(|hd| attend_head(a, &pr.q, (&cache.k, &cache.v), hd, &allowed))
-        .collect();
+    let mut o = attend_heads(a, &pr.q, (&cache.k, &cache.v), &allowed);
     apply_sigmoid_gate(&mut o, &pr.gate);
     Ok(linear(
         p.o_proj,
@@ -895,5 +892,25 @@ mod step_cache_tests {
             err.contains("pooled block scores") && err.contains("non-finite"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn attend_heads_reuses_keys_and_scratch_gqa_and_empty_mask() {
+        let mut a = shape(2, 4);
+        (a.n_heads, a.n_kv, a.head_dim) = (4, 2, 4);
+        let mut k = [0.0f32; 24];
+        let mut v = [0.0f32; 24];
+        (k[8], k[12], k[16], k[21]) = (99.0, 99.0, 1.0, 1.0);
+        v[8..16].fill(999.0);
+        (v[0], v[5], v[17], v[22]) = (10.0, 20.0, 10.0, -10.0);
+        let mut q = [0.0f32; 16];
+        (q[4], q[13]) = (2.0, 2.0);
+        let got = attend_heads(&a, &q, (&k, &v), &[true, false, true]);
+        assert_eq!(got.len(), 16);
+        assert!((got[0] - 5.0).abs() < 1e-6 && (got[1] - 5.0).abs() < 1e-6);
+        assert!((got[4] - 2.689_414_3).abs() < 1e-5 && (got[5] - 7.310_586).abs() < 1e-5);
+        assert!((got[9] - 10.0).abs() < 1e-6 && (got[10] + 5.0).abs() < 1e-6);
+        assert!((got[13] - 5.378_828_5).abs() < 1e-5 && (got[14] + 7.310_586).abs() < 1e-5);
+        assert_eq!(attend_heads(&a, &q, (&k, &v), &[false; 3]), vec![0.0; 16]);
     }
 }

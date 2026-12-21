@@ -1,1 +1,3 @@
 crates/aprender-present-lib/src/browser/map_lab.rs -> DELTA_RENDERS
+crates/aprender-present-lib/src/browser/scene3d.rs -> SCENE3D_RENDERS
+crates/aprender-present-lib/src/browser/webgpu_3d.rs -> WEBGPU3D_PROBE
