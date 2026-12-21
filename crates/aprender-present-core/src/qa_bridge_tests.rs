@@ -36,6 +36,7 @@ fn css_rect_validity_contains_and_overlaps_boundaries() {
         CssRect::new(0.0, f32::INFINITY, 10.0, 10.0),
         CssRect::new(0.0, 0.0, f32::INFINITY, 10.0),
         CssRect::new(0.0, 0.0, 10.0, f32::NAN),
+        CssRect::new(0.0, 0.0, 10.0, f32::INFINITY),
     ] {
         assert!(!bad.is_valid());
         assert!(!bad.contains(0.5, 0.5));
@@ -199,6 +200,28 @@ fn detect_same_z_overlaps_fails_closed_on_invalid_rects_and_ignores_disabled() {
         "invalid rect on enabled node bad_zero"
     );
 
+    // First-match ordering: two invalid enabled nodes must report the FIRST one (kills .rev().find).
+    let two_bad = vec![
+        node(
+            "a",
+            HitRole::Button,
+            CssRect::new(0.0, 0.0, 0.0, 10.0),
+            5,
+            true,
+        ),
+        node(
+            "b",
+            HitRole::Button,
+            CssRect::new(0.0, 0.0, 10.0, f32::NAN),
+            5,
+            true,
+        ),
+    ];
+    assert_eq!(
+        detect_same_z_overlaps(&two_bad).unwrap_err(),
+        "invalid rect on enabled node a"
+    );
+
     // Disabled invalid node must NOT trigger Err (kills removing n.enabled && in find).
     let disabled_invalid = vec![
         node(
@@ -250,15 +273,21 @@ fn detect_same_z_overlaps_fails_closed_on_invalid_rects_and_ignores_disabled() {
         ),
     ]);
     let (json, meta) = export_qa_report_json(&overlap_host, 2, (5.0, 5.0)).expect("overlap report");
-    assert!(meta.ends_with(" nodes=2 overlaps=1"), "meta: {meta}");
-    assert!(json.contains(r#""snapshot":{"#), "json: {json}");
-    assert!(json.contains(r#""hit_nodes":["#), "json: {json}");
-    assert!(
-        json.contains(r#""same_z_overlaps":[["a","b"]]"#),
-        "json: {json}"
+    let expected_hash = StateSnapshot::new(2, BTreeMap::new()).state_hash;
+    assert_eq!(meta, format!("qa_hash={expected_hash} nodes=2 overlaps=1"));
+    // Full-string compare pins top-level key order AND all nested JSON field names.
+    let expected_json = format!(
+        r#"{{"snapshot":{{"frame":2,"readouts":{{}},"non_finite_count":0,"state_hash":"{expected_hash}"}},"hit_nodes":[{{"id":"a","role":"button","rect":{{"x":0.0,"y":0.0,"w":20.0,"h":20.0}},"z":1,"enabled":true}},{{"id":"b","role":"button","rect":{{"x":10.0,"y":10.0,"w":20.0,"h":20.0}},"z":1,"enabled":true}}],"same_z_overlaps":[["a","b"]],"first_hit_id":"a","probe":[5.0,5.0]}}"#
     );
-    assert!(json.contains(r#""first_hit_id":"a""#), "json: {json}");
-    assert!(json.contains(r#""probe":[5.0,5.0]"#), "json: {json}");
+    assert_eq!(json, expected_json);
+    assert_eq!(
+        export_qa_report_json(&overlap_host, 2, (f32::NAN, 5.0)).unwrap_err(),
+        "non-finite probe"
+    );
+    assert_eq!(
+        export_qa_report_json(&overlap_host, 2, (5.0, f32::INFINITY)).unwrap_err(),
+        "non-finite probe"
+    );
 }
 
 #[test]

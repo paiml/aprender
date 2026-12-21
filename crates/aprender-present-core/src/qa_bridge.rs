@@ -121,6 +121,9 @@ pub fn export_qa_report_json(
     p: (f32, f32),
 ) -> Result<(String, String), String> {
     let (nodes, snap, (px, py)) = (host.qa_hit_nodes(), host.qa_snapshot(frame), p);
+    if !px.is_finite() || !py.is_finite() {
+        return Err("non-finite probe".into());
+    }
     let overlaps = detect_same_z_overlaps(&nodes)?;
     let first = hit_test(&nodes, px, py).map(|n| n.id.as_str());
     let sj = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
