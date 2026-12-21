@@ -103,6 +103,7 @@ pub mod iq_grids;
 #[path = "ptx_codebook_tests_3931.rs"]
 mod ptx_codebook_tests_3931;
 
+pub mod neon_bf16_matvec4;
 pub mod neon_f16_matvec4;
 pub mod neon_f32_matvec4;
 pub mod neon_iq4nl_matvec4;
