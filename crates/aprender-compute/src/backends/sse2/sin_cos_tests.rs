@@ -93,6 +93,20 @@ fn sse2_sin_and_cos_bit_exact_quadrants_signed_zero_and_range() {
     assert_eq!(cz[0].to_bits(), 0x3f80_0000, "cos(-0.0) == 1.0");
     assert_eq!(cz[1].to_bits(), 0x3f80_0000, "cos(+0.0) == 1.0");
     assert_eq!(cz[3].to_bits(), 0xbf80_0000, "cos(pi) == -1.0");
+
+    // Quadrant-boundary inputs around 2.5*(pi/2) kill +-1 ULP drift of FRAC_2_PI (2/pi).
+    let qb = [
+        f32::from_bits(0x407b_53d2),
+        f32::from_bits(0x407b_53d3),
+        -f32::from_bits(0x407b_53d2),
+        -f32::from_bits(0x407b_53d3),
+    ];
+    let mut cqb = [SENTINEL; 4];
+    reset_fast();
+    // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+    unsafe { Sse2Backend::cos(&qb, &mut cqb) };
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(cqb.map(f32::to_bits), [0xbf35_04f2, 0xbf35_04ee, 0xbf35_04f2, 0xbf35_04ee]);
 }
 
 #[test]
