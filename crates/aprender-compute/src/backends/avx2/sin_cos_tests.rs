@@ -74,6 +74,16 @@ fn avx2_sin_cos_constants_pinned_exact() {
 
 #[test]
 fn avx2_sin_and_cos_match_f64_oracle_within_1ulp_across_lengths_and_tails() {
+    // Pin assert_within_1ulp: accepts 1 ULP and rejects 2 ULP (kills ulp <= 1 -> <= 2/4).
+    assert_within_1ulp(1.0, f32::from_bits(1.0_f32.to_bits() + 1), "1-ulp ok");
+    assert!(
+        std::panic::catch_unwind(|| {
+            assert_within_1ulp(1.0, f32::from_bits(1.0_f32.to_bits() + 2), "2-ulp");
+        })
+        .is_err(),
+        "assert_within_1ulp must reject a 2-ULP delta"
+    );
+
     let base: [f32; 16] = [
         -1024.0,
         -100.5,
@@ -83,7 +93,7 @@ fn avx2_sin_and_cos_match_f64_oracle_within_1ulp_across_lengths_and_tails() {
         -0.7,
         -0.0,
         0.0,
-        0.25,
+        f32::from_bits(0x407b_53d2), // measured 1-ULP cos point vs f64 oracle
         0.7,
         1.570_796_4,
         2.2,
