@@ -297,24 +297,22 @@ impl MapLab {
         Ok(backend.capability_tooltip().to_string())
     }
 
-    /// Exercises `webgpu_3d::try_init_webgpu` on `canvas_id` and draws a 2-node/1-edge frame when
-    /// a WebGPU adapter is available.
+    /// Exercises `webgpu_3d::try_init_webgpu` on `canvas_id` and draws a 2-node/1-edge frame.
+    /// Fails closed when no WebGPU adapter is available so callers never treat a skip as pass.
     pub async fn probe_webgpu3d(&self, canvas_id: &str) -> Result<String, JsValue> {
         let canvas = lookup_canvas(canvas_id)?;
-        match try_init_webgpu(&canvas).await {
-            Some(state) => {
-                let (projected, nodes, edges) = sample_scene3d();
-                state.draw_frame(
-                    canvas.width() as f32,
-                    canvas.height() as f32,
-                    &projected,
-                    &nodes,
-                    &edges,
-                );
-                Ok("webgpu:rendered".to_string())
-            }
-            None => Ok("webgpu:unavailable".to_string()),
-        }
+        let state = try_init_webgpu(&canvas)
+            .await
+            .ok_or_else(|| JsValue::from_str("webgpu:no-adapter"))?;
+        let (projected, nodes, edges) = sample_scene3d();
+        state.draw_frame(
+            canvas.width() as f32,
+            canvas.height() as f32,
+            &projected,
+            &nodes,
+            &edges,
+        );
+        Ok("webgpu:rendered".to_string())
     }
 
     /// The 2d context of `canvas`.

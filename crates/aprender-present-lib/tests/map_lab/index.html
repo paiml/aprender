@@ -282,12 +282,15 @@ await run("SCENE3D_RENDERS", async () => {
   c3.id = "lab-scene3d";
   c3.width = 64;
   c3.height = 64;
+  const blankUrl = c3.toDataURL();
   document.body.append(c3);
   try {
     const tooltip = lab.probe_scene3d("lab-scene3d");
+    const drawnUrl = c3.toDataURL();
+    const drewPixels = drawnUrl !== blankUrl;
     return {
-      ok: typeof tooltip === "string" && tooltip.startsWith("Active: Presentar "),
-      detail: `tooltip=${tooltip}`,
+      ok: typeof tooltip === "string" && tooltip.startsWith("Active: Presentar ") && drewPixels,
+      detail: `tooltip=${tooltip} drew_pixels=${drewPixels}`,
     };
   } finally {
     c3.remove();
@@ -299,13 +302,18 @@ await run("WEBGPU3D_PROBE", async () => {
   cg.id = "lab-webgpu3d";
   cg.width = 64;
   cg.height = 64;
+  const blankUrl = cg.toDataURL();
   document.body.append(cg);
   try {
     const status = await lab.probe_webgpu3d("lab-webgpu3d");
+    const drawnUrl = cg.toDataURL();
+    const drewPixels = drawnUrl !== blankUrl;
     return {
-      ok: status === "webgpu:rendered" || status === "webgpu:unavailable",
-      detail: `status=${status}`,
+      ok: status === "webgpu:rendered" && drewPixels,
+      detail: `status=${status} drew_pixels=${drewPixels}`,
     };
+  } catch (e) {
+    return { ok: false, detail: `skip:no-adapter (${String(e)})` };
   } finally {
     cg.remove();
   }
