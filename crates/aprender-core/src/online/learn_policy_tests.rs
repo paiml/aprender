@@ -17,16 +17,11 @@ impl LearnEnvironment for FixedEnv {
 }
 
 fn sample_ctx() -> KernelContext {
-    KernelContext {
-        shape: [4096, 4096, 1],
-        quant: QuantFormat::Q4K,
-        batch: 1,
-        sm_tier: 89,
-    }
+    KernelContext([4096, 4096, 1], QuantFormat::Q4K, 1, 89)
 }
 
 #[test]
-fn for_arm_pins_all_16_action_literals() {
+fn for_arm_pins_all_16_action_literals_and_clamps_oob() {
     assert_eq!(
         KernelAction::for_arm(0),
         KernelAction {
@@ -63,10 +58,20 @@ fn for_arm_pins_all_16_action_literals() {
             dispatch_path: 3
         }
     );
+    assert_eq!(
+        KernelAction::for_arm(4),
+        KernelAction {
+            num_warps: 4,
+            tile_size: 128,
+            prefetch_dist: 2,
+            dispatch_path: 3
+        }
+    );
+    assert_eq!(KernelAction::for_arm(99), KernelAction::for_arm(3));
 }
 
 #[test]
-fn quant_format_parse_and_codes() {
+fn quant_format_parse_and_codes_are_case_sensitive() {
     let cases = [
         ("q4k", QuantFormat::Q4K, 0.2_f32),
         ("q5k", QuantFormat::Q5K, 0.4),
@@ -76,33 +81,20 @@ fn quant_format_parse_and_codes() {
     ];
     for (s, q, code) in cases {
         assert_eq!(QuantFormat::parse(s).expect("parse"), q);
-        let c = KernelContext {
-            shape: [0, 0, 0],
-            quant: q,
-            batch: 0,
-            sm_tier: 0,
-        };
+        let c = KernelContext([0, 0, 0], q, 0, 0);
         assert!((c.features()[3] - code).abs() < 1e-6);
     }
     assert!(QuantFormat::parse("unknown").is_err());
+    assert!(QuantFormat::parse("Q4K").is_err());
+    assert!(QuantFormat::parse("Q8_0").is_err());
 }
 
 #[test]
 fn kernel_context_features_exact_and_finite_at_zero() {
-    let zero = KernelContext {
-        shape: [0, 0, 0],
-        quant: QuantFormat::Q4K,
-        batch: 0,
-        sm_tier: 0,
-    };
+    let zero = KernelContext([0, 0, 0], QuantFormat::Q4K, 0, 0);
     assert_eq!(zero.features(), [0.0, 0.0, 0.0, 0.2, 0.0, 0.0]);
 
-    let c = KernelContext {
-        shape: [10, 20, 30],
-        quant: QuantFormat::Iq4Nl,
-        batch: 4,
-        sm_tier: 121,
-    };
+    let c = KernelContext([10, 20, 30], QuantFormat::Iq4Nl, 4, 121);
     let f = c.features();
     assert!((f[0] - 11.0_f32.ln()).abs() < 1e-6);
     assert!((f[1] - 21.0_f32.ln()).abs() < 1e-6);
@@ -134,18 +126,12 @@ fn policy_new_validates_lambda_and_initializes_diagonal() {
 fn observe_accumulates_all_6_dims_and_solves_ridge() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
     let ctx1 = sample_ctx();
-    let ctx2 = KernelContext {
-        shape: [128, 256, 4],
-        quant: QuantFormat::Q8_0,
-        batch: 2,
-        sm_tier: 121,
-    };
+    let ctx2 = KernelContext([128, 256, 4], QuantFormat::Q8_0, 2, 121);
     let (x1, x2) = (ctx1.features(), ctx2.features());
     pol.observe(&ctx1, 2, 1.5).expect("obs1");
     pol.observe(&ctx2, 2, 0.5).expect("obs2");
     assert_eq!(pol.updates[2], 2);
 
-    // Kills b[i] += x[i]*r -> = or + AND Gram loops 0..6 -> 0..5.
     let a = &pol.a_mat[2];
     let b = &pol.b_vec[2];
     let t = &pol.theta[2];
@@ -162,12 +148,15 @@ fn observe_accumulates_all_6_dims_and_solves_ridge() {
 }
 
 #[test]
-fn select_uses_dot_product_not_sum_and_tiebreaks_to_zero() {
+fn select_handles_all_negative_scores_dot_vs_sum_and_tiebreak() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
     let ctx = sample_ctx();
     assert_eq!(pol.select(&ctx).0, 0);
 
-    // Kills `u * v` -> `u + v` mutant in select().
+    pol.theta = [[-5.0; 6], [-1.0; 6], [-3.0; 6], [-4.0; 6]];
+    assert_eq!(pol.select(&ctx).0, 1);
+
+    pol.theta = [[0.0; 6]; 4];
     pol.theta[1] = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     pol.theta[2] = [0.0, 0.0, 20.0, 0.0, 0.0, 0.0];
     let (arm, act) = pol.select(&ctx);
@@ -194,20 +183,22 @@ fn observe_rejects_invalid_and_saturates_updates_and_catches_overflow() {
 }
 
 #[test]
-fn step_env_drives_learn_environment_and_fails_closed() {
+fn step_env_drives_winning_arm_and_fails_closed() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
     let ctx = sample_ctx();
+    pol.theta[2] = [1.0; 6];
     let mut env = FixedEnv {
         ctx,
         reward: 2.0,
         seen: None,
     };
     let (arm, act, r) = pol.step_env(&mut env).expect("step");
-    assert_eq!(arm, 0);
-    assert_eq!(act, KernelAction::for_arm(0));
-    assert_eq!(env.seen, Some(KernelAction::for_arm(0)));
+    assert_eq!(arm, 2);
+    assert_eq!(act, KernelAction::for_arm(2));
+    assert_eq!(env.seen, Some(KernelAction::for_arm(2)));
     assert_eq!(r, 2.0);
-    assert_eq!(pol.updates[0], 1);
+    assert_eq!(pol.updates[2], 1);
+    assert_eq!(pol.updates[0], 0);
 
     let mut bad_env = FixedEnv {
         ctx,

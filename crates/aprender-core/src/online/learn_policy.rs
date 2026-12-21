@@ -21,20 +21,12 @@ impl QuantFormat {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KernelContext {
-    pub shape: [u32; 3],
-    pub quant: QuantFormat,
-    pub batch: u32,
-    pub sm_tier: u32,
-}
+pub struct KernelContext(pub [u32; 3], pub QuantFormat, pub u32, pub u32);
 impl KernelContext {
     pub fn features(&self) -> [f32; 6] {
-        let (l, [m, k, n]) = (|v: u32| (v as f32 + 1.0).ln(), self.shape);
-        let (q, t) = (
-            f32::from(self.quant as u8) * 0.2,
-            self.sm_tier as f32 / 100.0,
-        );
-        [l(m), l(k), l(n), q, l(self.batch), t]
+        let (l, [m, k, n]) = (|v: u32| (v as f32 + 1.0).ln(), self.0);
+        let (q, t) = (f32::from(self.1 as u8) * 0.2, self.3 as f32 / 100.0);
+        [l(m), l(k), l(n), q, l(self.2), t]
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,18 +76,21 @@ impl MacroKernelPolicy {
         }
         let (mut a, z) = ([0.0f32; 36], [[0.0; 6]; 4]);
         (0..6).for_each(|i| a[i * 6 + i] = lambda);
-        let (a_mat, b_vec, theta, updates) = ([a; 4], z, z, [0; 4]);
         Ok(Self {
-            a_mat,
-            b_vec,
-            theta,
-            updates,
+            a_mat: [a; 4],
+            b_vec: z,
+            theta: z,
+            updates: [0; 4],
         })
     }
+    pub fn score(&self, ctx: &KernelContext, arm: usize) -> f32 {
+        let (x, t) = (ctx.features(), &self.theta[arm]);
+        (0..6).map(|i| x[i] * t[i]).sum()
+    }
     pub fn select(&self, ctx: &KernelContext) -> (usize, KernelAction) {
-        let (x, mut bi, mut bs) = (ctx.features(), 0, f32::NEG_INFINITY);
-        for (i, t) in self.theta.iter().enumerate() {
-            let s: f32 = x.iter().zip(t).map(|(u, v)| u * v).sum();
+        let (mut bi, mut bs) = (0, f32::NEG_INFINITY);
+        for i in 0..NUM_ARMS {
+            let s = self.score(ctx, i);
             if s > bs {
                 (bi, bs) = (i, s);
             }
@@ -124,11 +119,11 @@ impl MacroKernelPolicy {
     }
     pub fn step_env(
         &mut self,
-        env: &mut impl LearnEnvironment,
+        e: &mut impl LearnEnvironment,
     ) -> Result<(usize, KernelAction, f32)> {
-        let ctx = env.context();
+        let ctx = e.context();
         let (arm, act) = self.select(&ctx);
-        let r = env.evaluate(act);
+        let r = e.evaluate(act);
         self.observe(&ctx, arm, r).map(|()| (arm, act, r))
     }
 }
