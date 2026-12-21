@@ -115,8 +115,9 @@ self_test() {
     assert_case 1 "" "mismatched --expected-sha fails" --expected-sha "ffffffffffffffffffffffffffffffffffffffff" "$td/good.json"
     assert_case 1 "" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"
     assert_case 1 "" "empty --expected-sha fails" --expected-sha "" "$td/good.json"
-    write_sealed "$td/bare.json" "$good_json" bare
-    assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
+    write_sealed "$td/bare.json" "$good_json" bare; assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
+    cp "$td/good.json" "$td/nonl.json"; printf '%s' "$(hash_file "$td/nonl.json")" > "$td/nonl.json.sha256"; assert_case 0 "PASS: hw-matrix-parity" "valid bare seal without trailing NL" "$td/nonl.json"
+    write_sealed "$td/onecell.json" "$(printf '%s' "$good_json" | jq '.cells = [.cells[0]]')"; assert_case 0 "1 cells, 1/1 STRETCH_PASS" "single-cell receipt passes" "$td/onecell.json"
     cp "$td/good.json" "$td/noseal.json"; assert_case 1 "" "missing .sha256 seal fails" "$td/noseal.json"
     cp "$td/good.json" "$td/badhash.json"; printf '0000000000000000000000000000000000000000000000000000000000000000  badhash.json\n' > "$td/badhash.json.sha256"
     assert_case 1 "" "tampered sha256 digest fails" "$td/badhash.json"
@@ -135,8 +136,9 @@ self_test() {
     assert_jq_fail corr '.cells[0].correctness = "mismatch"' "correctness != ok fails"
     assert_jq_fail fb '.cells[0].fell_back = true' "fell_back=true fails"
     assert_jq_fail slow '.cells[1].apr_tps_100 = 999' "apr_tps_100 < llama_tps_100 fails"
-    assert_jq_fail zero '.cells[1].apr_tps_100 = 0 | .cells[1].llama_tps_100 = 0' "zero tps_100 fails"
-    assert_jq_fail badmode '.cells[1].mode = "bench"' "invalid mode fails"
+    assert_jq_fail zero '.cells[1].apr_tps_100 = 0 | .cells[1].llama_tps_100 = 0' "zero tps_100 fails"; assert_jq_fail zerollama '.cells[1].llama_tps_100 = 0' "zero llama_tps_100 fails"
+    assert_jq_fail huge '.cells[0].apr_tps_100 = 1000000001' "oversized apr_tps_100 fails"; assert_jq_fail baddev '.cells[1].device = "tpu"' "invalid device fails"
+    assert_jq_fail badmode '.cells[1].mode = "bench"' "invalid mode fails"; assert_jq_fail badname '.cells[0].brick_profile.bricks[0].name = 5' "non-string brick name fails"
     assert_jq_fail float '.cells[1].apr_tps_100 = 1000.5' "non-integer apr_tps_100 fails"
     assert_jq_fail notmeas '.cells[1].status = "NOT_MEASURED"' "status=NOT_MEASURED fails"
     write_sealed "$td/exactstretch.json" "$(printf '%s' "$good_json" | jq '.cells[1].apr_tps_100 = 1250 | .cells[1].status = "STRETCH_PASS"')"
@@ -150,11 +152,13 @@ self_test() {
     assert_case 1 "" "duplicate JSON key (derived true then false) fails" "$td/dupkey1.json"
     write_sealed "$td/dupkey2.json" "${good_json/\"correctness\":\"ok\"/\"correctness\":\"mismatch\",\"correctness\":\"ok\"}"
     assert_case 1 "" "duplicate JSON key (correctness mismatch then ok) fails" "$td/dupkey2.json"
+    write_sealed "$td/dupcont1.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":2}"; assert_case 1 "" "duplicate closed-container key (obj then scalar) fails" "$td/dupcont1.json"
+    write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "" "duplicate prefix key (scalar then obj) fails" "$td/dupcont2.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"
     assert_case 1 "" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"
     assert_case 1 "" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 33 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 41 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
