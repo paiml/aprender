@@ -1,7 +1,7 @@
 //! `syn`-based PTX kernel `#[contract(...)]` single-file AST analyzer (PV-PTX-LEAN-SYNERGY-001 PR 4b-1).
 use proc_macro2::{TokenStream, TokenTree as TT};
 use std::result::Result;
-use syn::{parse::Parser, punctuated::Punctuated, visit::*, *};
+use syn::{ext::IdentExt, parse::Parser, punctuated::Punctuated, visit::*, *};
 type Exprs = Punctuated<Expr, Token![,]>;
 const H: &[&str] = &["test", "bench", "rstest", "test_case"];
 fn parse_exprs(l: &MetaList) -> Option<Exprs> {
@@ -48,7 +48,7 @@ fn has_inc(ts: TokenStream) -> bool {
     let bang = |i| matches!(t.get(i + 1), Some(TT::Punct(p)) if p.as_char() == '!');
     t.iter().enumerate().any(|(i, x)| match x {
         TT::Group(g) => has_inc(g.stream()),
-        TT::Ident(id) => id == "include" && bang(i),
+        TT::Ident(id) => id.unraw() == "include" && bang(i),
         _ => false,
     })
 }
@@ -112,7 +112,7 @@ impl Visitor {
         let bad = |a: &Attribute| {
             a.meta.path().is_ident("path")
                 || matches!(&a.meta, Meta::List(l) if l.path.is_ident("cfg_attr")
-                    && parse_exprs(l).into_iter().flatten().skip(1).any(|e| cfg_path(&e)))
+                    && parse_exprs(l).is_none_or(|xs| xs.iter().skip(1).any(cfg_path)))
         };
         if attrs.iter().any(bad) {
             self.1 = Some("#[path] forbidden on production items in kernels".into());
@@ -156,8 +156,8 @@ impl<'ast> Visit<'ast> for Visitor {
         }
     }
     fn visit_macro(&mut self, m: &'ast Macro) {
-        let is_inc = m.path.segments.last().is_some_and(|s| s.ident == "include");
-        if is_inc || has_inc(m.tokens.clone()) {
+        let inc = |s: &PathSegment| s.ident.unraw() == "include";
+        if m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()) {
             self.1 = Some("include! forbidden in kernels".into());
         }
     }
