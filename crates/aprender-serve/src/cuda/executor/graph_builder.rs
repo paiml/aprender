@@ -244,6 +244,7 @@ pub fn build_layer_graph(
         OpParams::default(),
     );
 
+    g.mark_output(residual_2);
     (g, residual_2)
 }
 

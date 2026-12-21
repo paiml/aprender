@@ -1007,6 +1007,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/pv> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv audit"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv axioms"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv book"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv census"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv certify"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1111,6 +1112,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "verify-structure"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "716a72de4118ecefbdcbe2affa6309e53b5b006e22d05370cf946a2536ca57d8"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "axioms"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/name> "pv"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8eddfc25d64a109a842fc8aecc05df93cbf70b923b380187abb8bddf5b47a5b4"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -13204,6 +13206,11 @@
 <https://ont.paiml.dev/v1alpha1/contract/type-preservation-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Kernel> .
 <https://ont.paiml.dev/v1alpha1/contract/type-preservation-v1> <https://ont.paiml.dev/v1alpha1/file> "contracts/depyler/type-preservation-v1.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/type-preservation-v1> <https://ont.paiml.dev/v1alpha1/id> "type-preservation-v1"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/unified-model-invocation-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/contract/unified-model-invocation-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
+<https://ont.paiml.dev/v1alpha1/contract/unified-model-invocation-v1> <https://ont.paiml.dev/v1alpha1/file> "contracts/unified-model-invocation-v1.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/unified-model-invocation-v1> <https://ont.paiml.dev/v1alpha1/id> "unified-model-invocation-v1"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/unified-model-invocation-v1> <https://ont.paiml.dev/v1alpha1/kind> "pattern"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/unified-specs-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/contract/unified-specs-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
 <https://ont.paiml.dev/v1alpha1/contract/unified-specs-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Kernel> .
@@ -14463,6 +14470,13 @@
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grid_search_tuning.rs> <https://ont.paiml.dev/v1alpha1/example/modelCurrent> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grid_search_tuning.rs> <https://ont.paiml.dev/v1alpha1/example/name> "grid_search_tuning"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grid_search_tuning.rs> <https://ont.paiml.dev/v1alpha1/example/namesQwen35> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Example> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <https://ont.paiml.dev/v1alpha1/example/crate> "aprender-core"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <https://ont.paiml.dev/v1alpha1/example/file> "crates/aprender-core/examples/grpo.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <https://ont.paiml.dev/v1alpha1/example/modelCurrent> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <https://ont.paiml.dev/v1alpha1/example/name> "grpo"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/grpo.rs> <https://ont.paiml.dev/v1alpha1/example/namesQwen35> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/hex_forensics.rs> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/hex_forensics.rs> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Example> .
 <https://ont.paiml.dev/v1alpha1/example/crates/aprender-core/examples/hex_forensics.rs> <https://ont.paiml.dev/v1alpha1/example/crate> "aprender-core"^^<http://www.w3.org/2001/XMLSchema#string> .
