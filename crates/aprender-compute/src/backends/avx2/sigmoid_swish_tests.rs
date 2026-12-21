@@ -141,9 +141,11 @@ fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
 #[test]
 fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
     assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
-    // Isolated all-finite 8-lane guard-boundary vectors just outside [-50.0, 50.0] placed at EVERY
-    // lane 0..8 kill hi/lo bound mutations (to 0.001) and single-bit movemask mutations.
-    for &edge in &[50.001f32, -50.001f32] {
+    // Isolated all-finite 8-lane guard-boundary vectors 1 ULP outside [-50.0, 50.0] placed at
+    // EVERY lane 0..8 kill any f32 hi/lo bound drift and single-bit movemask mutations.
+    let hi_next = f32::from_bits(50.0_f32.to_bits() + 1);
+    let lo_next = f32::from_bits((-50.0_f32).to_bits() + 1);
+    for &edge in &[hi_next, lo_next] {
         for lane in 0..8usize {
             let mut v = [0.0f32, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 0.25];
             v[lane] = edge;
@@ -168,8 +170,29 @@ fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
             assert_eq!(ow, ew, "swish edge={edge} lane={lane}");
         }
     }
-    // Multi-cleared mask vectors (0xFC: 2 lanes out-of-range; 0x00: all 8 out-of-range).
-    for v in [[50.001f32, 50.001, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0], [-50.001f32; 8]] {
+}
+
+#[test]
+fn avx2_sigmoid_all_255_masks_and_nan_ordered_guard() {
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    let hi_next = f32::from_bits(50.0_f32.to_bits() + 1);
+    let lo_next = f32::from_bits((-50.0_f32).to_bits() + 1);
+    // Exhaustive 255-mask table (all masks 0x00..0xFE): kills every movemask != 0xFF mutation.
+    for mask in 0u8..255u8 {
+        let mut v = [0.0f32; 8];
+        for lane in 0..8usize {
+            v[lane] = if (mask >> lane) & 1 == 1 {
+                if lane % 2 == 0 {
+                    50.0
+                } else {
+                    -50.0
+                }
+            } else if lane % 2 == 0 {
+                hi_next
+            } else {
+                lo_next
+            };
+        }
         let (mut os, mut es) = ([SENTINEL; 8], [0.0f32; 8]);
         reset_fast();
         // SAFETY: AVX2 support verified above and slice lengths match.
@@ -177,9 +200,21 @@ fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
             Avx2Backend::sigmoid(&v, &mut os);
             ScalarBackend::sigmoid(&v, &mut es);
         }
-        assert_eq!(fast_vecs(), 0);
-        assert_eq!(os, es);
+        assert_eq!(fast_vecs(), 0, "mask={mask:#04x}");
+        assert_eq!(os, es, "mask={mask:#04x}");
     }
+    // NaN lane in swish (no pre-contract panic): ordered comparator rejects NaN so fast_vecs == 0
+    // even in debug builds before contract_post_silu! panics (kills _CMP_*_OQ -> _CMP_*_UQ).
+    let mut nan_out = [SENTINEL; 8];
+    let nan_in = [f32::NAN, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
+    reset_fast();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe {
+            Avx2Backend::swish(&nan_in, &mut nan_out);
+        }
+    }));
+    assert_eq!(fast_vecs(), 0, "NaN must not take AVX2 fast path");
 }
 
 #[cfg(debug_assertions)]
