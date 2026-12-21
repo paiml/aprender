@@ -42,18 +42,8 @@ impl<Id: Ord> SelectionBus<Id> {
     pub fn select(&mut self, id: Id) -> bool {
         let changed = self.selected.insert(id);
         if changed {
-            self.revision += 1;
+            self.revision = self.revision.saturating_add(1);
         }
         changed
-    }
-
-    /// Replace the selection with `ids`. Returns `true` and advances `revision` iff the set changed.
-    pub fn replace(&mut self, ids: BTreeSet<Id>) -> bool {
-        if self.selected == ids {
-            return false;
-        }
-        self.selected = ids;
-        self.revision += 1;
-        true
     }
 }

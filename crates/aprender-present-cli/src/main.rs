@@ -798,7 +798,11 @@ fn check_manifest(path: &PathBuf) {
             println!("  Version: {}", manifest.version);
             println!("  Data sources: {}", manifest.data.len());
             println!("  Sections: {}", manifest.layout.sections.len());
-            println!("  Unique sections: {}", bus.selected().len());
+            println!(
+                "  Unique sections: {} (rev {})",
+                bus.selected().len(),
+                bus.revision()
+            );
             println!("  Refresh ticks/s: {ticks}");
         }
         Err(e) => {

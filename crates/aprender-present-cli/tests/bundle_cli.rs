@@ -346,7 +346,7 @@ fn check_command_runs_subscription_refresh_schedule() {
         "expected 4 refresh ticks/s for data manifest: {stdout_data}"
     );
     assert!(
-        stdout_data.contains("  Unique sections: 0\n"),
+        stdout_data.contains("  Unique sections: 0 (rev 0)\n"),
         "expected 0 unique sections in stdout: {stdout_data}"
     );
 
@@ -367,8 +367,8 @@ fn check_command_runs_subscription_refresh_schedule() {
         "expected 4 sections in stdout: {stdout_sec}"
     );
     assert!(
-        stdout_sec.contains("  Unique sections: 2\n"),
-        "expected 2 unique sections in stdout: {stdout_sec}"
+        stdout_sec.contains("  Unique sections: 2 (rev 2)\n"),
+        "expected 2 unique sections (rev 2) in stdout: {stdout_sec}"
     );
     let _ = fs::remove_dir_all(&cwd);
 }
