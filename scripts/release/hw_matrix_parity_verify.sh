@@ -118,7 +118,7 @@ self_test() {
     write_sealed "$td/bare.json" "$good_json" bare; assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
     cp "$td/good.json" "$td/nonl.json"; printf '%s' "$(hash_file "$td/nonl.json")" > "$td/nonl.json.sha256"; assert_case 0 "PASS: hw-matrix-parity" "valid bare seal without trailing NL" "$td/nonl.json"
     write_sealed "$td/onecell.json" "$(printf '%s' "$good_json" | jq '.cells = [.cells[0]]')"; assert_case 0 "1 cells, 1/1 STRETCH_PASS" "single-cell receipt passes" "$td/onecell.json"
-    write_sealed "$td/runserve.json" "$(printf '%s' "$good_json" | jq '.cells[1].host = .cells[0].host | .cells[1].model = .cells[0].model | .cells[1].mode = "serve"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "same host+model run+serve pair passes" "$td/runserve.json"
+    write_sealed "$td/runserve.json" "$(printf '%s' "$good_json" | jq '.cells[1].host = .cells[0].host | .cells[1].model = .cells[0].model | .cells[1].mode = "serve"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "same host+model run+serve pair passes" "$td/runserve.json"; write_sealed "$td/sep.json" "$(printf '%s' "$good_json" | jq '.cells[0].host = "ab" | .cells[0].model = "c" | .cells[1].host = "a" | .cells[1].model = "bc" | .cells[1].mode = "run"')"; assert_case 0 "2 cells, 1/2 STRETCH_PASS" "colliding host+model concat passes (u0000 sep)" "$td/sep.json"
     cp "$td/good.json" "$td/noseal.json"; assert_case 1 "missing or symlinked seal" "missing .sha256 seal fails" "$td/noseal.json"
     cp "$td/good.json" "$td/badhash.json"; printf '0000000000000000000000000000000000000000000000000000000000000000  badhash.json\n' > "$td/badhash.json.sha256"; assert_case 1 "sha256 mismatch" "tampered sha256 digest fails" "$td/badhash.json"
     cp "$td/good.json" "$td/wrongname.json"; printf '%s  other.json\n' "$(hash_file "$td/wrongname.json")" > "$td/wrongname.json.sha256"; assert_case 1 "seal filename" "wrong filename in .sha256 fails" "$td/wrongname.json"
@@ -126,7 +126,7 @@ self_test() {
     ln -sfn "$td/good.json" "$td/sym.json"; printf '%s\n' "$(hash_file "$td/good.json")" > "$td/sym.json.sha256"; assert_case 1 "symlink" "symlinked receipt refused (bare seal)" "$td/sym.json"
     cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/bare.json.sha256" "$td/symseal.json.sha256"; assert_case 1 "symlink" "symlinked .sha256 refused" "$td/symseal.json"
     assert_jq_fail empty '.cells = []' "empty cells fails (anti-vacuity)"; assert_jq_fail schema '.schema_version = "v0"' "wrong schema_version fails"
-    assert_jq_fail badsha '.git_sha = "deadbeef"' "short git_sha fails"; assert_jq_fail dup '.cells += [.cells[0]]' "duplicate (host,model,mode) cell fails"
+    assert_jq_fail badsha '.git_sha = "deadbeef"' "short git_sha fails"; assert_jq_fail longsha '.git_sha = (.git_sha + "0")' "41-char git_sha fails"; assert_jq_fail dup '.cells += [.cells[0]]' "duplicate (host,model,mode) cell fails"
     assert_jq_fail corr '.cells[0].correctness = "mismatch"' "correctness != ok fails"; assert_jq_fail fb '.cells[0].fell_back = true' "fell_back=true fails"
     assert_jq_fail slow '.cells[1].apr_tps_100 = 999' "apr_tps_100 < llama_tps_100 fails"; assert_jq_fail float '.cells[1].apr_tps_100 = 1000.5' "non-integer apr_tps_100 fails"
     assert_jq_fail notmeas '.cells[1].status = "NOT_MEASURED"' "status=NOT_MEASURED fails"; assert_jq_fail derived '.cells[0].brick_profile.derived = true' "derived brick_profile fails (F-PROF-001)"
@@ -144,7 +144,7 @@ self_test() {
     write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"; assert_case 1 "receipt predicate failed" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"; assert_case 1 "duplicate JSON key or invalid stream" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 48 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 50 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 

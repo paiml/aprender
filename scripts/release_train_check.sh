@@ -151,13 +151,13 @@ STUB
     FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
     seal_receipt "$sha"
     assert_rc 1 "hw-matrix receipt sha mismatch fails" 0.101.0 "$nodiff_sha" "FAIL hw-matrix:"
-    seal_receipt "$nodiff_sha" nocommit; assert_rc 1 "committed-then-edited hw-matrix receipt fails" 0.101.0 "$nodiff_sha" "has uncommitted edits vs HEAD"; git -C "$td/repo" checkout -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; printf '0000000000000000000000000000000000000000000000000000000000000000  v0.101.0-receipt.json\n' > "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "committed receipt with edited .sha256 fails" 0.101.0 "$sha" "has uncommitted edits vs HEAD"
+    seal_receipt "$nodiff_sha" nocommit; assert_rc 1 "committed-then-edited hw-matrix receipt fails" 0.101.0 "$nodiff_sha" "has uncommitted edits vs HEAD"; git -C "$td/repo" add -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "staged edit to committed hw-matrix receipt fails" 0.101.0 "$nodiff_sha" "has uncommitted edits vs HEAD"; git -C "$td/repo" reset -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; git -C "$td/repo" checkout -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; printf '0000000000000000000000000000000000000000000000000000000000000000  v0.101.0-receipt.json\n' > "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "committed receipt with edited .sha256 fails" 0.101.0 "$sha" "has uncommitted edits vs HEAD"
     git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop-seal"; seal_receipt "$sha" nocommit; assert_rc 1 "committed receipt with untracked .sha256 fails" 0.101.0 "$sha" "not committed in HEAD"
-    git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop"
+    seal_receipt "$sha"; git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop-rcpt"; seal_receipt "$sha" nocommit; assert_rc 1 "committed .sha256 with untracked receipt fails" 0.101.0 "$sha" "not committed in HEAD"; git -C "$td/repo" rm -qf evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "drop"
     seal_receipt "$sha" nocommit; git -C "$td/repo" add -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; assert_rc 1 "staged-but-uncommitted hw-matrix receipt fails" 0.101.0 "$sha" "not committed in HEAD"
     rm -f "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"
     assert_rc 1 "missing hw-matrix receipt fails" 0.101.0 "$sha" "not committed in HEAD"
-    seal_receipt "$sha"; n=$((n + 1)); local drc=0 dout=""; dout=$( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"not committed in HEAD"* ]] && printf 'ok   row %s (rc=%s) default hw_root ignores REPO_ROOT\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root :: %s\n' "$n" "$dout" >&2; fails=1; }
+    seal_receipt "$sha"; n=$((n + 1)); local drc=0 dout=""; dout=$( cd "$td/repo" && export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"not committed in HEAD"* ]] && printf 'ok   row %s (rc=%s) default hw_root ignores cwd and REPO_ROOT\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root :: %s\n' "$n" "$dout" >&2; fails=1; }
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
     FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
@@ -193,7 +193,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 31 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 33 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in
