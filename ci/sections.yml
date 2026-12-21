@@ -1552,7 +1552,7 @@ jobs:
         run: bash scripts/tests/make_contracts_propagates.sh
       - name: "Release train pre-flight gate self-test"
         run: bash scripts/release_train_check.sh --self-test
-      - name: "PTX kernel #[contract] shrink-only ratchet (PV-PTX-LEAN-SYNERGY-001)"
+      - name: "PTX kernel #[contract] unannotated-file ceiling gate (PV-PTX-LEAN-SYNERGY-001)"
         run: |
           set -euo pipefail
           bash scripts/ci/ptx_contract_ratchet.sh --self-test
