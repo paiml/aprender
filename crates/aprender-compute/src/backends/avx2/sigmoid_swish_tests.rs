@@ -98,12 +98,23 @@ fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
     assert_eq!(fast_vecs(), 1);
     assert_eq!(sig_got[0], 0.5);
     assert_eq!(sig_got[3], 1.0);
-    // At x = -ln(2)/2, r = ln(2)/2 maximizes the r^6/720 term; pin tight accuracy (<= 6e-8 abs).
-    let sig_half_ln2_exp = 1.0_f64 / (1.0 + (0.346_573_6_f64).exp());
+    // Pin EXP_POLY_COEFFS[0] == 1/720 bit-exact and verify live sigmoid at x = -9.5*ln(2)
+    // (where k=10, r=-ln(2)/2, exp(r)=1/sqrt(2), so 1/720->1/700 shifts output by >1 ULP).
+    assert_eq!(super::EXP_POLY_COEFFS[0].to_bits(), (1.0_f32 / 720.0).to_bits());
+    let x_half_ln2 = [-6.584_898_f32; 8];
+    let mut sig_half_ln2 = [SENTINEL; 8];
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe {
+        Avx2Backend::sigmoid(&x_half_ln2, &mut sig_half_ln2);
+    }
+    let sig_exact_f32 = (1.0_f64 / (1.0 + (6.584_898_f64).exp())) as f32;
+    assert_eq!(sig_half_ln2[0].to_bits(), 0x3ab4_c50b, "sig(-9.5*ln2) exact bits");
     assert!(
-        (f64::from(sig_got[5]) - sig_half_ln2_exp).abs() <= 6e-8,
-        "sig(-ln2/2): got={} exp={sig_half_ln2_exp}",
-        sig_got[5]
+        sig_half_ln2[0].to_bits().abs_diff(sig_exact_f32.to_bits()) <= 1,
+        "sig(-9.5*ln2): got={} ({:#010x}) exp={sig_exact_f32} ({:#010x})",
+        sig_half_ln2[0],
+        sig_half_ln2[0].to_bits(),
+        sig_exact_f32.to_bits()
     );
     assert_eq!(&sig_got[8..], &sig_exp[8..]);
 
