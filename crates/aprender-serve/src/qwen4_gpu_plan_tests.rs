@@ -2052,19 +2052,37 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
         [1, 1, 1, 1, 2, 3, 4, 5, 5, 5, 5, 6, 7, 8, 9, 9, 9]
     );
 
-    // Default-CI verbatim pin on cuda/executor/qwen4_gpu_runner.rs UD kernel arms and moe_weight_ptrs.
+    // Default-CI full-block verbatim pin on cuda/executor/qwen4_gpu_runner.rs:45-68
+    // (build_ud_gu_spec, build_ud_dn_spec, moe_weight_ptrs — kills scrutinee, Err text, tensor key, and tag mutants).
     let runner_src = include_str!("cuda/executor/qwen4_gpu_runner.rs");
-    for needle in [
-        "Qwen4WeightDtype::IQ4XS => { let k = Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
-        "Qwen4WeightDtype::Q4K => { let k = Qwen4MoeIndirectGateUpSwigluQ4k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
-        "Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectGateUpSwigluQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
-        "Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectDownSharedQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
-        "Qwen4WeightDtype::Q6K => { let k = Qwen4MoeIndirectDownSharedQ6k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }",
-        "Ok(([wg.dtype, wd.dtype], tags, [wg.buf.as_ptr(), wu.buf.as_ptr(), wd.buf.as_ptr(), wsd.buf.as_ptr()], [wg.buf.len(), wu.buf.len(), wd.buf.len(), wsd.buf.len()]))",
-    ] {
-        assert!(
-            runner_src.contains(needle),
-            "qwen4_gpu_runner.rs must match pinned UD spec line: {needle}"
-        );
-    }
+    let expected_ud_helpers = concat!(
+        "#[rustfmt::skip]\n",
+        "fn build_ud_gu_spec(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> Result<MoeKernelSpec, GpuError> {\n",
+        "    match dt {\n",
+        "        Qwen4WeightDtype::IQ4XS => { let k = Qwen4MoeIndirectGateUpSwigluIq4xs4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }\n",
+        "        Qwen4WeightDtype::Q4K => { let k = Qwen4MoeIndirectGateUpSwigluQ4k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }\n",
+        "        Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectGateUpSwigluQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }\n",
+        "        _ => Err(bad(\"UD MoE gate/up requires IQ4XS, Q4K, or Q5K\")),\n",
+        "    }\n",
+        "}\n",
+        "#[rustfmt::skip]\n",
+        "fn build_ud_dn_spec(dt: Qwen4WeightDtype, ne: u32, nf: u32, nx: u32, tk: u32) -> Result<MoeKernelSpec, GpuError> {\n",
+        "    match dt {\n",
+        "        Qwen4WeightDtype::Q5K => { let k = Qwen4MoeIndirectDownSharedQ5k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }\n",
+        "        Qwen4WeightDtype::Q6K => { let k = Qwen4MoeIndirectDownSharedQ6k4Kernel::new(ne, nf, nx, tk); Ok((k.name().into(), k.emit_ptx(), k.grid(), k.block())) }\n",
+        "        _ => Err(bad(\"UD MoE down requires Q5K or Q6K\")),\n",
+        "    }\n",
+        "}\n",
+        "#[rustfmt::skip]\n",
+        "fn moe_weight_ptrs(blk: &super::qwen4_weights::Qwen4BlockDeviceWeights) -> Result<([Qwen4WeightDtype; 2], [u8; 4], [u64; 4], [usize; 4]), GpuError> {\n",
+        "    let get = |k: &str| blk.tensors.get(k).ok_or_else(|| bad(format!(\"missing {k}\")));\n",
+        "    let (wg, wu, wd, wsd) = (get(\"ffn_gate_exps.weight\")?, get(\"ffn_up_exps.weight\")?, get(\"ffn_down_exps.weight\")?, get(\"ffn_down_shexp.weight\")?);\n",
+        "    let tags = [dtype_tag_for(wg.dtype), dtype_tag_for(wu.dtype), dtype_tag_for(wd.dtype), dtype_tag_for(wsd.dtype)];\n",
+        "    Ok(([wg.dtype, wd.dtype], tags, [wg.buf.as_ptr(), wu.buf.as_ptr(), wd.buf.as_ptr(), wsd.buf.as_ptr()], [wg.buf.len(), wu.buf.len(), wd.buf.len(), wsd.buf.len()]))\n",
+        "}",
+    );
+    assert!(
+        runner_src.contains(expected_ud_helpers),
+        "qwen4_gpu_runner.rs build_ud_gu_spec/build_ud_dn_spec/moe_weight_ptrs must match pinned golden verbatim"
+    );
 }
