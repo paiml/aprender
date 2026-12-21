@@ -20,6 +20,7 @@ die() { say "STOP $*"; exit 1; }
 BASE="${3:-}"; NEXTDEV="${ONE_CMD_NEXTDEV:-bash scripts/release/next_dev_bump.sh}"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || { echo "STOP no green nightly sha (arg 3, 40 hex); a release never builds from main HEAD" >&2; exit 2; }
 git merge-base --is-ancestor "$BASE" origin/main || die "$BASE is not on origin/main"
+env -u RELEASE_TRAIN_ROOT -u RELEASE_TRAIN_REPO -u RELEASE_TRAIN_DEMOS_REPO bash "$HERE/../release_train_check.sh" "$V" "$BASE" || die "release-train preflight refused $V at $BASE; no tag"
 git checkout -q -b "$BR" "$BASE" || die "cannot create $BR at $BASE"
 $BUMP "$V" || die "bump $V failed"
 git commit -q -am "chore(release): bump to $V" || die "bump commit failed"
