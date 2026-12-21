@@ -1559,6 +1559,16 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
     assert_eq!(b3[0], 1);
     assert_eq!(allocs, 1);
 
+    // Exact cap + 1 request (33 > 32) must grow (kills `cap < need` -> `cap + 1 < need`).
+    let b33 = super::ensure_scratch_buf(&mut slot, 33, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![33u8; n])
+    })
+    .expect("cap+1 grow alloc");
+    assert_eq!(b33.len(), 33);
+    assert_eq!(b33[0], 33);
+    assert_eq!(allocs, 2);
+
     // Larger request reallocates to the new capacity.
     let b4 = super::ensure_scratch_buf(&mut slot, 64, |n| {
         allocs += 1;
@@ -1567,7 +1577,7 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
     .expect("grow alloc");
     assert_eq!(b4.len(), 64);
     assert_eq!(b4[0], 4);
-    assert_eq!(allocs, 2);
+    assert_eq!(allocs, 3);
 
     // Failed growth allocation leaves the existing scratch buffer intact.
     assert_eq!(
@@ -1577,7 +1587,7 @@ fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
         }),
         Err("oom")
     );
-    assert_eq!(allocs, 3);
+    assert_eq!(allocs, 4);
     assert_eq!(slot.as_ref().expect("preserved").0, 64);
     assert_eq!(slot.as_ref().expect("preserved").1[0], 4);
 }
