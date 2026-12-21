@@ -21,6 +21,7 @@ use std::arch::x86_64::*;
 #[cfg(test)]
 thread_local! {
     pub(crate) static FLOOR_CEIL_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static ROUND_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 #[inline]
@@ -64,6 +65,39 @@ unsafe fn floor_or_ceil<const CEIL: bool>(a: &[f32], result: &mut [f32]) {
         }
         if i < len {
             scalar_floor_or_ceil::<CEIL>(&a[i..len], &mut result[i..len]);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn round_sse2(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let abs_mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let sign_bit = _mm_set1_ps(-0.0);
+        let limit = _mm_set1_ps(8_388_608.0);
+        // 0.5 - 2^-25 (largest f32 < 0.5): avoids double-rounding 0.49999997 + 0.5 -> 1.0
+        // while 0.5 + 0x3eff_ffff rounds to 1.0 under round-to-nearest-even.
+        let half_minus_ulp = _mm_set1_ps(f32::from_bits(0x3EFF_FFFF));
+        while i + 4 <= len {
+            let x = _mm_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm_cmplt_ps(_mm_and_ps(x, abs_mask), limit);
+            if _mm_movemask_ps(ok) == 0xF {
+                #[cfg(test)]
+                ROUND_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let sign = _mm_and_ps(x, sign_bit);
+                let shifted = _mm_add_ps(x, _mm_or_ps(half_minus_ulp, sign));
+                let y = _mm_cvtepi32_ps(_mm_cvttps_epi32(shifted));
+                _mm_storeu_ps(result.as_mut_ptr().add(i), _mm_or_ps(y, sign));
+            } else {
+                super::scalar::ScalarBackend::round(&a[i..i + 4], &mut result[i..i + 4]);
+            }
+            i += 4;
+        }
+        if i < len {
+            super::scalar::ScalarBackend::round(&a[i..len], &mut result[i..len]);
         }
     }
 }
@@ -348,15 +382,17 @@ impl VectorBackend for Sse2Backend {
     unsafe fn ceil(a: &[f32], result: &mut [f32]) {
         unsafe { floor_or_ceil::<true>(a, result) }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn round(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::round(a, result);
-        }
+        unsafe { round_sse2(a, result) }
     }
 }
 
 #[cfg(test)]
 mod floor_ceil_tests;
+#[cfg(test)]
+mod round_tests;
 #[cfg(test)]
 mod tests;
