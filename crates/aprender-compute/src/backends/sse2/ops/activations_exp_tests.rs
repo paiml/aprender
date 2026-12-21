@@ -231,13 +231,25 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         assert_eq!(gelu_fast_vecs(), 1, "gelu tail {tail_x}");
         assert_eq!(out_g[4].to_bits(), gelu_exp.to_bits(), "gelu tail({tail_x})");
     }
-    // Bit-exact fast-path pin at x = 0.0 (kills final +1.0 ULP bump in exp_approx_sse2).
+    // Bit-exact exp(0) == 1.0 kills 1-ULP bump of the final 1.0 constant; exp(0.25) with r != 0
+    // kills dropping or duplicating the final `p = p * r + 1.0` Horner step (O(r) delta).
     let mut zero_out = [SENTINEL; 4];
     reset_fast();
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe { Sse2Backend::exp(&[0.0f32; 4], &mut zero_out) };
     assert_eq!(fast_vecs(), 1, "exp(0) fast");
     assert_eq!(zero_out.map(f32::to_bits), [1.0_f32.to_bits(); 4], "exp(0) lanes");
+
+    let mut qtr_out = [SENTINEL; 4];
+    reset_fast();
+    // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+    unsafe { Sse2Backend::exp(&[0.25f32; 4], &mut qtr_out) };
+    assert_eq!(fast_vecs(), 1, "exp(0.25) fast");
+    let qtr_ref = (0.25_f64.exp() as f32).to_bits();
+    assert!(
+        qtr_out.iter().all(|v| v.to_bits().abs_diff(qtr_ref) <= 2),
+        "exp(0.25) lanes: got={qtr_out:?} ref={qtr_ref:#010x}"
+    );
     // Scalar tail of exp compared both to host tail_x.exp() and to pinned IEEE-754 bits (<=1 ULP).
     for &(tail_x, pinned_bits) in &[
         (87.0f32, 0x7e36_d809u32),
@@ -328,7 +340,12 @@ fn sse2_tanh_and_gelu_tight_40_guard_boundaries() {
         unsafe { Sse2Backend::tanh(&[x_fall, 0.0, 0.0, 0.0], &mut out) };
         assert_eq!(tanh_fast_vecs(), 0, "tanh fall {x_fall}");
     }
-    for &(x_fast, x_fall) in &[(7.3451f32, 7.3455f32), (-7.3451f32, -7.3455f32)] {
+    for &(x_fast, x_fall) in &[
+        (7.3451f32, 7.3455f32),
+        (-7.3451f32, -7.3455f32),
+        (7.3453f32, 7.34535f32),
+        (-7.3453f32, -7.34535f32),
+    ] {
         reset_fast();
         // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
         unsafe { Sse2Backend::gelu(&[x_fast; 4], &mut out) };
