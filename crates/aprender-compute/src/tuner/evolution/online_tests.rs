@@ -141,3 +141,39 @@ fn valid_observe_and_replay_step_commit_exact_weight_updates() {
     assert!((replay_learner.weights()[1] - (-0.1798_f32)).abs() < 1e-6);
     assert!((replay_learner.weights()[2] - 0.0504_f32).abs() < 1e-6);
 }
+
+#[test]
+fn predict_clamps_negative_and_observe_handles_replay_and_eviction() {
+    // 1. predict() clamps negative raw dot product (0.36 + (-0.18)*10.0 = -1.44 -> 0.0)
+    let learner = OnlineLearner::new();
+    assert_eq!(learner.predict(&[10.0]), 0.0);
+    assert!((learner.predict(&[1.0]) - 0.18_f32).abs() < 1e-6);
+
+    // 2. Periodic replay fires on 10th update (num_updates % 10 == 0)
+    let mut periodic = OnlineLearner::new();
+    let n_features = periodic.weights().len() - 1;
+    let mut features = vec![0.0_f32; n_features];
+    features[0] = 1.0;
+    for _ in 0..9 {
+        periodic.observe(&features, 1.28);
+    }
+    let pred_before_10 = periodic.predict(&features);
+    let err_10 = pred_before_10 - 1.28;
+    let expected_v0_no_replay = 0.9 * periodic.velocity[0] - 0.001 * (2.0 * err_10);
+    let expected_w0_no_replay = periodic.weights()[0] + expected_v0_no_replay;
+    periodic.observe(&features, 1.28);
+    assert_eq!(periodic.num_updates(), 10);
+    assert!(
+        (periodic.weights()[0] - expected_w0_no_replay).abs() > 1e-5,
+        "10th observe must trigger replay_step changing weights[0]"
+    );
+
+    // 3. Replay buffer caps at 100 entries and evicts oldest (remove(0))
+    let mut capped = OnlineLearner::new();
+    for i in 1..=101 {
+        capped.observe(&features, i as f32);
+    }
+    assert_eq!(capped.replay_buffer.len(), 100);
+    assert_eq!(capped.replay_buffer[0].1, 2.0);
+    assert_eq!(capped.replay_buffer[99].1, 101.0);
+}
