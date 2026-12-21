@@ -26,38 +26,7 @@ use crate::quantize::{
 use crate::qwen4_exp_attn::OpResult;
 use rayon::prelude::*;
 use std::ops::Range;
-
-/// Zero-allocation SIMD dot product matching `trueno::Vector::from_slice(a).dot(&Vector::from_slice(b))`.
-/// Caller must pass `backend = trueno::select_best_available_backend()`.
-fn dot_f32_simd(name: &str, backend: trueno::Backend, a: &[f32], b: &[f32]) -> OpResult<f32> {
-    use trueno::backends::{scalar::ScalarBackend, VectorBackend};
-    if a.len() != b.len() {
-        return Err(format!(
-            "{name}: dot length mismatch: {} vs {}",
-            a.len(),
-            b.len()
-        ));
-    }
-    // SAFETY: `backend` is returned by `trueno::select_best_available_backend()` (CPU feature
-    // checked) and `a.len() == b.len()` is checked above.
-    Ok(unsafe {
-        match backend {
-            #[cfg(target_arch = "x86_64")]
-            trueno::Backend::AVX512 => trueno::backends::avx512::Avx512Backend::dot(a, b),
-            #[cfg(target_arch = "x86_64")]
-            trueno::Backend::AVX2 => trueno::backends::avx2::Avx2Backend::dot(a, b),
-            #[cfg(target_arch = "x86_64")]
-            trueno::Backend::SSE2 | trueno::Backend::AVX => {
-                trueno::backends::sse2::Sse2Backend::dot(a, b)
-            },
-            #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-            trueno::Backend::NEON => trueno::backends::neon::NeonBackend::dot(a, b),
-            #[cfg(target_arch = "wasm32")]
-            trueno::Backend::WasmSIMD => trueno::backends::wasm::WasmBackend::dot(a, b),
-            _ => ScalarBackend::dot(a, b),
-        }
-    })
-}
+use trueno::Vector;
 
 /// The storage types a [`QMat`] can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,15 +258,15 @@ impl<'a> QMat<'a> {
         if let Some(res) = self.matvec_fused_q5k_q6k(x, &mut out) {
             return res.map(|()| out);
         }
-        let backend = trueno::select_best_available_backend();
+        let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
             .enumerate()
             .try_for_each_init(
-                || vec![0.0; self.cols],
+                || Vector::from_vec(vec![0.0; self.cols]),
                 |buf, (index, o)| {
-                    self.decode_row(index, buf)?;
-                    *o = dot_f32_simd(self.name, backend, x, buf)?;
+                    self.decode_row(index, buf.as_mut_slice())?;
+                    *o = x.dot(buf).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
             )?;
@@ -759,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn matvec_fallback_dot_f32_simd_is_bit_exact_with_trueno_vector_dot() {
+    fn matvec_fallback_reuses_vector_buf_bit_exact() {
         struct ResetGuard(bool);
         impl Drop for ResetGuard {
             fn drop(&mut self) {
@@ -772,7 +741,7 @@ mod tests {
                 .map(|i| (i as f32 + 1.0) / (i as f32 + 3.0) - 0.5)
                 .collect()
         };
-        let f32_b: Vec<u8> = (0..74)
+        let f32_b: Vec<u8> = (0..32 * 37)
             .flat_map(|i| ((i as f32 + 1.0) / (i as f32 + 7.0) - 0.3).to_le_bytes())
             .collect();
         let f16_b: Vec<u8> = (0..64).flat_map(|i| [0x11 + (i as u8 & 7), 0x38]).collect();
@@ -786,7 +755,7 @@ mod tests {
                 .collect()
         };
         let raw_cases: [(u32, usize, usize, Vec<u8>); 6] = [
-            (F32, 2, 37, f32_b),
+            (F32, 32, 37, f32_b),
             (1, 2, 32, f16_b),
             (BF16, 2, 37, fixture(BF16, 3, 2, 37).bytes),
             (Q8_0, 2, 64, fixture(Q8_0, 7, 2, 64).bytes),
@@ -797,85 +766,24 @@ mod tests {
             let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
             let x = non_dyadic(cols);
             let got = m.matvec(&x).unwrap();
-            let xv = trueno::Vector::from_slice(&x);
+            let xv = Vector::from_slice(&x);
             for r in 0..rows {
                 let row = m.row(r).unwrap();
-                let want = xv.dot(&trueno::Vector::from_slice(&row)).unwrap();
+                let want = xv.dot(&Vector::from_slice(&row)).unwrap();
                 assert_eq!(got[r].to_bits(), want.to_bits(), "qtype={qtype} row={r}");
             }
         }
-        let b = trueno::select_best_available_backend();
-        let ref_dot = |bk: trueno::Backend, a: &[f32], c: &[f32]| {
-            trueno::Vector::from_slice_with_backend(a, bk)
-                .dot(&trueno::Vector::from_slice_with_backend(c, bk))
-                .unwrap()
-                .to_bits()
-        };
-        assert_eq!(dot_f32_simd("t", b, &[], &[]).unwrap().to_bits(), 0);
-        let (za, zb) = ([-0.0f32, 0.0], [1.0f32, -1.0]);
-        assert_eq!(
-            dot_f32_simd("t", b, &za, &zb).unwrap().to_bits(),
-            ref_dot(b, &za, &zb)
-        );
-        // Scalar ((a0+a1)+(a2+a3)=0.3) vs SSE2 ((v0+v2)+(v1+v3)=0.0) separator.
-        let (a_sc, ones4) = ([1e7f32, -1e7, 0.3, 0.0], [1.0f32; 4]);
-        let sc_bits = dot_f32_simd("t", trueno::Backend::Scalar, &a_sc, &ones4)
-            .unwrap()
-            .to_bits();
-        assert_eq!(sc_bits, ref_dot(trueno::Backend::Scalar, &a_sc, &ones4));
-        // 16-elem SSE2 (~4.2) vs AVX2 (~3.6) separator.
-        let a_16 = [
-            1e7f32, 0.3, 0.3, 0.3, -1e7, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3,
-        ];
-        assert_eq!(
-            dot_f32_simd("t", b, &a_16, &[1.0; 16]).unwrap().to_bits(),
-            ref_dot(b, &a_16, &[1.0; 16])
-        );
-        #[cfg(target_arch = "x86_64")]
-        {
-            let sse_sc = dot_f32_simd("t", trueno::Backend::SSE2, &a_sc, &ones4)
-                .unwrap()
-                .to_bits();
-            assert_eq!(sse_sc, ref_dot(trueno::Backend::SSE2, &a_sc, &ones4));
-            assert_ne!(sc_bits, sse_sc, "Scalar and SSE2 must differ on a_sc");
-            assert_eq!(
-                dot_f32_simd("t", trueno::Backend::AVX, &a_sc, &ones4)
-                    .unwrap()
-                    .to_bits(),
-                sse_sc
-            );
-            if std::is_x86_feature_detected!("avx2") {
-                let sse16 = dot_f32_simd("t", trueno::Backend::SSE2, &a_16, &[1.0; 16])
-                    .unwrap()
-                    .to_bits();
-                let avx16 = dot_f32_simd("t", trueno::Backend::AVX2, &a_16, &[1.0; 16])
-                    .unwrap()
-                    .to_bits();
-                assert_eq!(avx16, ref_dot(trueno::Backend::AVX2, &a_16, &[1.0; 16]));
-                assert_ne!(sse16, avx16, "SSE2 and AVX2 must differ on a_16");
-            }
-            if std::is_x86_feature_detected!("avx512f") {
-                let mut a_32 = [0.0f32; 32];
-                (a_32[0], a_32[8], a_32[16]) = (1e7, -1e7, 0.3);
-                let avx512 = dot_f32_simd("t", trueno::Backend::AVX512, &a_32, &[1.0; 32])
-                    .unwrap()
-                    .to_bits();
-                assert_eq!(avx512, ref_dot(trueno::Backend::AVX512, &a_32, &[1.0; 32]));
-                assert_ne!(
-                    avx512,
-                    ref_dot(trueno::Backend::AVX2, &a_32, &[1.0; 32]),
-                    "AVX512 and AVX2 must differ on a_32"
-                );
-            }
-        }
-        assert_eq!(
-            dot_f32_simd("t", b, &[1.0], &[1.0, 2.0]).unwrap_err(),
-            "t: dot length mismatch: 1 vs 2"
-        );
-        assert_eq!(
-            dot_f32_simd("t", b, &[1.0, 2.0], &[1.0]).unwrap_err(),
-            "t: dot length mismatch: 2 vs 1"
-        );
+        // Signed-zero bit parity across fallback matvec.
+        let z_bytes: Vec<u8> = [-0.0f32, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let zm = QMat::new("z", F32, &[1, 2], &z_bytes).unwrap();
+        let zx = [1.0f32, -1.0];
+        let want_z = Vector::from_slice(&zx)
+            .dot(&Vector::from_slice(&[-0.0f32, 0.0]))
+            .unwrap();
+        assert_eq!(zm.matvec(&zx).unwrap()[0].to_bits(), want_z.to_bits());
     }
 }
 
