@@ -1,0 +1,366 @@
+use super::*;
+use tempfile::TempDir;
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+struct FailWriter;
+impl std::io::Write for FailWriter {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("disk full"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn good_json() -> String {
+    format!(
+        r#"{{"schema_version":"hw-matrix-parity-v1","git_sha":"{SHA}","cells":[{{"host":"gx10","model":"Qwen4-35B-A3B-Q8_0","mode":"run","device":"cuda","correctness":"ok","fell_back":false,"apr_tps_100":7000,"llama_tps_100":5530,"status":"STRETCH_PASS","brick_profile":{{"source":"apr_profile_json","derived":false,"bricks":[{{"name":"moe","ms_per_tok":6.2}}]}}}},{{"host":"mini","model":"Qwen3.5-4B-Q4_K_M","mode":"serve","device":"cpu","correctness":"ok","fell_back":false,"apr_tps_100":1000,"llama_tps_100":1000,"status":"PASS","brick_profile":{{"source":"apr_profile_json","derived":false,"bricks":[{{"name":"q4k","ms_per_tok":0.0}}]}}}}]}}"#
+    )
+}
+
+fn write_sealed(dir: &Path, name: &str, json: &str, mode: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, json).expect("write receipt");
+    let h = sha256_hex(json.as_bytes());
+    let seal = match mode {
+        "bare" => format!("{h}\n"),
+        "bare_nonl" => h,
+        "binary" => format!("{h}  *{name}\n"),
+        "tab" => format!("{h}\t{name}\n"),
+        _ => format!("{h}  {name}\n"),
+    };
+    std::fs::write(seal_path_for(&p), seal).expect("write seal");
+    p
+}
+
+#[test]
+fn valid_receipts_and_cli_dispatch_pass() {
+    // Independent known-answer SHA-256 vector (empty bytes & "abc")
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let td = TempDir::new().expect("tempdir");
+    let j = good_json();
+    for mode in ["named", "bare", "bare_nonl", "binary", "tab"] {
+        let p = write_sealed(td.path(), &format!("{mode}.json"), &j, mode);
+        let mut buf = Vec::new();
+        run_with_writer(&p, Some(SHA), &mut buf).expect(mode);
+        let out = String::from_utf8(buf).expect("utf8");
+        assert_eq!(
+            out,
+            format!("PASS: hw-matrix-parity (2 cells, 1/2 STRETCH_PASS, sha={SHA})\n")
+        );
+    }
+
+    // PASS status at >=1.25x still counts in arithmetic stretch summary; exact 1.25x STRETCH_PASS passes; 1e9 passes
+    let exact = j
+        .replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":1250"#)
+        .replace(r#""status":"PASS""#, r#""status":"STRETCH_PASS""#);
+    let p = write_sealed(td.path(), "exact.json", &exact, "named");
+    let mut buf = Vec::new();
+    run_with_writer(&p, None, &mut buf).expect("exact 1.25x");
+    assert!(String::from_utf8(buf).unwrap().contains("2/2 STRETCH_PASS"));
+
+    let pass_stretch = j.replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":1300"#);
+    let p2 = write_sealed(td.path(), "ps.json", &pass_stretch, "named");
+    let mut buf2 = Vec::new();
+    run_with_writer(&p2, None, &mut buf2).expect("pass stretch");
+    assert!(String::from_utf8(buf2)
+        .unwrap()
+        .contains("2/2 STRETCH_PASS"));
+
+    let max1e9 = j.replace(r#""apr_tps_100":7000"#, r#""apr_tps_100":1000000000"#);
+    let p3 = write_sealed(td.path(), "max1e9.json", &max1e9, "named");
+    run_with_writer(&p3, None, &mut Vec::new()).expect("exact 1e9");
+
+    // Same host+model with run+serve pair is allowed (unique on (host, model, mode))
+    let run_serve = j.replace(r#""host":"mini""#, r#""host":"gx10""#).replace(
+        r#""model":"Qwen3.5-4B-Q4_K_M""#,
+        r#""model":"Qwen4-35B-A3B-Q8_0""#,
+    );
+    let p4 = write_sealed(td.path(), "rs.json", &run_serve, "named");
+    run_with_writer(&p4, None, &mut Vec::new()).expect("run+serve pair");
+
+    // Writer IO error propagates
+    let err = run_with_writer(&p, None, &mut FailWriter).expect_err("writer io");
+    assert!(err.to_string().contains("disk full"));
+
+    // Live CLI dispatch
+    assert_eq!(
+        crate::run_cli_code([
+            "pv",
+            "hw-matrix-verify",
+            "--expected-sha",
+            SHA,
+            p.to_str().unwrap()
+        ]),
+        0
+    );
+    assert_eq!(
+        crate::run_cli_code([
+            "pv",
+            "hw-matrix-verify",
+            "--expected-sha",
+            "ffffffffffffffffffffffffffffffffffffffff",
+            p.to_str().unwrap()
+        ]),
+        1
+    );
+}
+
+#[test]
+fn rejects_bad_seals_symlinks_and_sha_mismatches() {
+    let td = TempDir::new().expect("tempdir");
+    let j = good_json();
+    let p = write_sealed(td.path(), "ok.json", &j, "named");
+
+    for bad_exp in ["", "0123", &format!("{SHA}0"), &SHA.to_uppercase()] {
+        let err = run_with_writer(&p, Some(bad_exp), &mut Vec::new()).expect_err(bad_exp);
+        assert!(err.to_string().contains("malformed --expected-sha"));
+    }
+    let err = run_with_writer(
+        &p,
+        Some("ffffffffffffffffffffffffffffffffffffffff"),
+        &mut Vec::new(),
+    )
+    .expect_err("sha mismatch");
+    assert!(err.to_string().contains("git_sha mismatch"));
+
+    let missing = td.path().join("missing.json");
+    assert!(run_with_writer(&missing, None, &mut Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("missing receipt"));
+
+    let noseal = td.path().join("noseal.json");
+    std::fs::write(&noseal, &j).unwrap();
+    assert!(run_with_writer(&noseal, None, &mut Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("missing seal"));
+
+    let h = sha256_hex(j.as_bytes());
+    for (name, seal, want) in [
+        ("empty.json", "".to_string(), "exactly 1 line"),
+        (
+            "two.json",
+            format!("{h}  two.json\nextra"),
+            "exactly 1 line",
+        ),
+        ("cr.json", format!("{h}\r\n"), "exactly 1 line"),
+        (
+            "upper.json",
+            format!("{}\n", h.to_uppercase()),
+            "malformed seal",
+        ),
+        (
+            "upper_named.json",
+            format!("{}  upper_named.json\n", h.to_uppercase()),
+            "malformed seal",
+        ),
+        ("sp.json", format!("{h} \n"), "malformed seal"),
+        ("bs.json", format!("{h}\\\n"), "malformed seal"),
+        (
+            "trail.json",
+            format!("{h}  trail.json extra\n"),
+            "malformed seal",
+        ),
+        (
+            "nospace.json",
+            format!("{h}nospace.json\n"),
+            "malformed seal",
+        ),
+        ("wrong.json", format!("{h}  other.json\n"), "seal filename"),
+        (
+            "badhash.json",
+            format!("{}  badhash.json\n", "0".repeat(64)),
+            "sha256 mismatch",
+        ),
+    ] {
+        let fp = td.path().join(name);
+        std::fs::write(&fp, &j).unwrap();
+        std::fs::write(seal_path_for(&fp), seal).unwrap();
+        let err = run_with_writer(&fp, None, &mut Vec::new()).expect_err(name);
+        assert!(err.to_string().contains(want), "{name}: {err}");
+    }
+
+    #[cfg(unix)]
+    {
+        let sym = td.path().join("sym.json");
+        std::os::unix::fs::symlink(&p, &sym).unwrap();
+        std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
+        assert!(run_with_writer(&sym, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string()
+            .contains("non-regular or symlinked receipt"));
+
+        let symseal_r = td.path().join("symseal.json");
+        std::fs::write(&symseal_r, &j).unwrap();
+        std::os::unix::fs::symlink(seal_path_for(&p), seal_path_for(&symseal_r)).unwrap();
+        assert!(run_with_writer(&symseal_r, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string()
+            .contains("non-regular or symlinked seal"));
+    }
+}
+
+#[test]
+fn rejects_invalid_json_duplicates_and_predicate_violations() {
+    let td = TempDir::new().expect("tempdir");
+    let j = good_json();
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "malformed",
+            "{not-json".into(),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+        (
+            "multidoc",
+            format!("{j}\n{{\"x\":1}}"),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+        (
+            "unknown",
+            j.replacen("{", r#"{"extra":1,"#, 1),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+        (
+            "dupkey",
+            j.replace(r#""derived":false"#, r#""derived":true,"derived":false"#),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+        (
+            "schema",
+            j.replace("hw-matrix-parity-v1", "v0"),
+            "wrong schema_version",
+        ),
+        ("badsha", j.replace(SHA, "deadbeef"), "malformed git_sha"),
+        (
+            "empty",
+            format!(r#"{{"schema_version":"hw-matrix-parity-v1","git_sha":"{SHA}","cells":[]}}"#),
+            "anti-vacuity",
+        ),
+        (
+            "dupcell",
+            j.replace(r#""host":"mini""#, r#""host":"gx10""#)
+                .replace(
+                    r#""model":"Qwen3.5-4B-Q4_K_M""#,
+                    r#""model":"Qwen4-35B-A3B-Q8_0""#,
+                )
+                .replace(r#""mode":"serve""#, r#""mode":"run""#),
+            "duplicate cell",
+        ),
+        (
+            "emptyhost",
+            j.replace(r#""host":"gx10""#, r#""host":"""#),
+            "non-empty",
+        ),
+        (
+            "emptymodel",
+            j.replace(r#""model":"Qwen4-35B-A3B-Q8_0""#, r#""model":"""#),
+            "non-empty",
+        ),
+        (
+            "badmode",
+            j.replace(r#""mode":"run""#, r#""mode":"bench""#),
+            "invalid mode",
+        ),
+        (
+            "baddev",
+            j.replace(r#""device":"cuda""#, r#""device":"tpu""#),
+            "invalid device",
+        ),
+        (
+            "badstatus",
+            j.replace(r#""status":"PASS""#, r#""status":"NOT_MEASURED""#),
+            "invalid status",
+        ),
+        (
+            "corr",
+            j.replace(r#""correctness":"ok""#, r#""correctness":"mismatch""#),
+            "correctness",
+        ),
+        (
+            "fb",
+            j.replace(r#""fell_back":false"#, r#""fell_back":true"#),
+            "fell back",
+        ),
+        (
+            "slow",
+            j.replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":999"#),
+            "throughput",
+        ),
+        (
+            "zero_apr",
+            j.replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":0"#),
+            "throughput",
+        ),
+        (
+            "zero_llama",
+            j.replace(r#""llama_tps_100":1000"#, r#""llama_tps_100":0"#),
+            "throughput",
+        ),
+        (
+            "huge_apr",
+            j.replace(r#""apr_tps_100":7000"#, r#""apr_tps_100":1000000001"#),
+            "throughput",
+        ),
+        (
+            "huge_llama",
+            j.replace(r#""llama_tps_100":5530"#, r#""llama_tps_100":1000000001"#),
+            "throughput",
+        ),
+        (
+            "float_tps",
+            j.replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":1000.5"#),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+        (
+            "fakestretch",
+            j.replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":1249"#)
+                .replace(r#""status":"PASS""#, r#""status":"STRETCH_PASS""#),
+            "invalid status or STRETCH_PASS",
+        ),
+        (
+            "badsrc",
+            j.replace(r#""source":"apr_profile_json""#, r#""source":"derived""#),
+            "brick_profile",
+        ),
+        (
+            "derived",
+            j.replace(r#""derived":false"#, r#""derived":true"#),
+            "brick_profile",
+        ),
+        (
+            "nobrick",
+            j.replace(r#"[{"name":"moe","ms_per_tok":6.2}]"#, "[]"),
+            "brick_profile",
+        ),
+        (
+            "emptybrick",
+            j.replace(r#""name":"moe""#, r#""name":"""#),
+            "invalid brick entry",
+        ),
+        (
+            "negms",
+            j.replace(r#""ms_per_tok":6.2"#, r#""ms_per_tok":-0.1"#),
+            "invalid brick entry",
+        ),
+        (
+            "infms",
+            j.replace(r#""ms_per_tok":6.2"#, r#""ms_per_tok":1e1000"#),
+            "invalid hw-matrix-parity-v1 JSON",
+        ),
+    ];
+    for (name, body, want) in cases {
+        let p = write_sealed(td.path(), &format!("{name}.json"), &body, "named");
+        let err = run_with_writer(&p, None, &mut Vec::new()).expect_err(name);
+        assert!(err.to_string().contains(want), "{name}: got {err}");
+    }
+}
