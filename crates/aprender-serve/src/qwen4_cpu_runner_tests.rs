@@ -2558,6 +2558,7 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         1024
     );
     assert!(parse_meminfo_available_bytes("MemAvailable 2048 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes(" MemAvailable: 2048 kB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable:\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
@@ -2635,6 +2636,17 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         .expect("below threshold")
         .expect("ple present");
     assert!(!st_no.has_resident_table());
+
+    let (_, mut st_direct) = init_ple_with_avail_ram(&r, &cfg, hc, None)
+        .expect("init direct")
+        .expect("ple present");
+    assert!(
+        st_direct
+            .preload_resident_if_fits(&r, Some(need))
+            .expect("preload ok"),
+        "preload_resident_if_fits must return Ok(true) on successful preload"
+    );
+    assert!(st_direct.has_resident_table());
 
     let (_, mut st_yes) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need))
         .expect("at threshold")
