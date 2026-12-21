@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; [ -d "$WR" ] || install -d "$WR"
 W="$(mktemp -d "$WR/canary-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -162,13 +162,16 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
     let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(&full).env("CANARY", &canary);
+    cmd.arg("-c")
+        .arg(&full)
+        .env("CANARY", &canary)
+        .env("TMPDIR", "/tmp");
     #[cfg(unix)]
     if drop_root {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
+            cmd.uid(65534).gid(65534);
         }
     }
     let out = cmd.output().expect("spawn bash");
@@ -302,6 +305,8 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$WR" = "/tmp" ] || { echo "expected WR=/tmp, got WR=$WR" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "expected non-root uid (65534 under root), got 0" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -446,5 +451,45 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[test]
+fn setup_creates_nonexistent_tmpdir() {
+    let missing = std::env::temp_dir().join(format!("canary-missing-wr-{}", std::process::id()));
+    if missing.exists() {
+        std::fs::remove_dir_all(&missing).expect("clean stale missing dir");
+    }
+    assert!(!missing.exists(), "missing dir must not pre-exist");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
+        .env("TMPDIR", &missing)
+        .env("LC_ALL", "C")
+        .output()
+        .expect("spawn bash");
+    let created = missing.is_dir();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let _ = std::fs::remove_dir_all(&missing);
+    assert!(
+        out.status.success() && created && stdout.contains("CREATED_OK"),
+        "SETUP must create nonexistent TMPDIR: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let file_wr = std::env::temp_dir().join(format!("canary-file-wr-{}", std::process::id()));
+    std::fs::write(&file_wr, b"not a dir").expect("create regular file");
+    let file_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
+        .env("TMPDIR", &file_wr)
+        .env("LC_ALL", "C")
+        .output()
+        .expect("spawn bash");
+    let _ = std::fs::remove_file(&file_wr);
+    let file_err = String::from_utf8_lossy(&file_out.stderr);
+    assert!(
+        !file_out.status.success() && file_err.contains("File exists"),
+        "regular-file TMPDIR must fail inside install -d (not mktemp): stderr={file_err}"
     );
 }
