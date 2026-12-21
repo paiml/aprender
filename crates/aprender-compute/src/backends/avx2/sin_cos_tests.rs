@@ -220,6 +220,13 @@ fn avx2_sin_and_cos_oversized_result_and_short_result_panics() {
     run_sin_cos_or_scalar(&a, &mut gs, &mut gc, has_avx2, 1);
     assert_eq!(&gs[9..], &[SENTINEL; 3]);
     assert_eq!(&gc[9..], &[SENTINEL; 3]);
+
+    // a=9, result=16 kills mutating `while i + 8 <= len` to `while i + 8 <= result.len()`:
+    // at i=8, 8+8 <= 16 would run a 2nd SIMD vector, overwrite result[9..16], and bump fast_vecs to 2.
+    let (mut gs16, mut gc16) = ([SENTINEL; 16], [SENTINEL; 16]);
+    run_sin_cos_or_scalar(&a, &mut gs16, &mut gc16, has_avx2, 1);
+    assert_eq!(&gs16[9..], &[SENTINEL; 7]);
+    assert_eq!(&gc16[9..], &[SENTINEL; 7]);
     if !has_avx2 {
         return;
     }
