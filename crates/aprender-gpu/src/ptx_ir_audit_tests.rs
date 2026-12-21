@@ -144,9 +144,9 @@ fn audit_is_order_independent_and_rejects_vacuity_and_bad_metadata() {
 
 #[test]
 fn known_bad_ptx_and_boundary_violations_fail_audit() {
-    // 1. target_present: indented directives pass, bad/missing/dup directives fail.
+    // 1. target_present: indented directives + non-target .targetX pass; bad/missing/dup/prefix fail.
     let mut indented = six_good();
-    indented[0].ptx = "  .version 8.0\n  .target sm_89\n  .address_size 64\n";
+    indented[0].ptx = "  .version 8.0\n.targetX\n  .target sm_89\n  .address_size 64\n";
     assert!(audit_ptx_kernels(&indented).expect("indented ok").passed);
 
     for bad_ptx in [
@@ -158,6 +158,7 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         ".version 8.0\n.target sm_89\n.address_size 640\n",
         ".version 8.0\n.address_size 64\n",
         ".version 8.0\n.target sm_70\n.address_size 64\n",
+        ".version 8.0\n.target sm_890\n.address_size 64\n",
         ".version 8.0\n.target sm_89\n.target sm_89\n.address_size 64\n",
     ] {
         let mut inp = six_good();
@@ -168,12 +169,14 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         assert!(!rec.kernels[0].target_present);
     }
 
-    // 2. barrier_safe: statement-level CFG back-edge loops (all barrier ops, exit;, ret;,
-    //    multi-statement lines, label+inst lines, unknown targets, .rfind vs .find).
+    // 2. barrier_safe: statement-level CFG back-edge loops (all barrier ops, exit;, ret;, ret.uni;,
+    //    brx.*, multi-statement lines, label+inst lines, block comments, unknown targets, .rfind).
     for (lbl, bar_inst, exit_inst, esc_lbl) in [
         ("k_loop", "bar.sync 0;", "@%p0 bra exit;", "exit"),
         ("k_loop", "bar.arrive 0, 32;", "@!%p0 bra exit;", "exit"),
         ("k_loop", "bar.warp.sync 0;", "@%p0 bra exit;", "exit"),
+        ("k_loop", "bar.cta.sync 0;", "@%p0 bra exit;", "exit"),
+        ("k_loop", "bar.cta.arrive 0;", "@%p0 bra exit;", "exit"),
         (
             "k_loop",
             "bar.red.and.b32 %r0, 0, %p1;",
@@ -181,7 +184,19 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
             "exit",
         ),
         ("k_loop", "barrier.sync 0;", "@%p0 bra exit;", "exit"),
+        (
+            "k_loop",
+            "barrier.sync.aligned 0;",
+            "@%p0 bra exit;",
+            "exit",
+        ),
         ("k_loop", "barrier.cta.sync 0;", "@%p0 bra exit;", "exit"),
+        (
+            "k_loop",
+            "barrier.cta.sync.aligned 0;",
+            "@%p0 bra exit;",
+            "exit",
+        ),
         (
             "k_loop",
             "barrier.cluster.arrive;",
@@ -191,7 +206,9 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         ("k_loop", "bar.sync 0;", "bra.uni exit;", "exit"),
         ("k_loop", "bar.sync 0;", "@%p0 bra $L__BB0_9;", "$L__BB0_9"),
         ("head", "bar.sync 0;", "@%p0 bra exit;", "exit"),
+        (".loop_x", "bar.sync 0;", "@%p0 bra exit;", "exit"),
         ("$L__BB0_2", "bar.sync 0;", "@%p0 ret;", "exit"),
+        ("k_loop", "bar.sync 0;", "@%p0 ret.uni;", "exit"),
         ("k_loop", "bar.sync 0;", "@%p0 exit;", "exit"),
         ("k_loop", "bar.sync 0;", "brx.idx %r0, tbl;", "exit"),
         ("k_loop", "bar.sync 0;", "ret ;", "exit"),
@@ -215,12 +232,20 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
         assert!(!rec_bar.kernels[0].barrier_safe);
     }
 
-    // Multi-statement lines, label+inst lines, two-barrier rfind pin, and unknown target pin.
+    // Multi-statement lines, label+inst, block comments, malformed/chained labels, brx back-edge, p<hdr.
     for extra_bad in [
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit; bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbar.sync 0; bra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop: @%p0 bra exit;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nmid: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nm: n: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nx y: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nx\ty: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\n: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\n/* b */ bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 /* x */ bra exit;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbar.sync 0;\nbrx.idx %r0, tbl;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\npre:\nmov.u32 %r0, 0;\nk_loop:\n@%p0 bra pre;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\n@%p0 bra exit;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra nowhere;\nbar.sync 0;\nbra k_loop;\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nbar.sync 0;\nk_loop:\n@%p0 bra exit;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
@@ -233,20 +258,20 @@ fn known_bad_ptx_and_boundary_violations_fail_audit() {
     }
 
     // Safe cases: exit after last barrier, internal branch (incl. bra hdr killing p<hdr->p<=hdr),
-    // post-loop exit, directive label, non-loop label, no barrier.
+    // post-loop exit, comments, non-barrier bar.xyz/barrier.xyz, brx without barrier, no barrier.
     for safe_ptx in [
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\n@%p0 bra exit;\nbra k_loop;\nk_loop_done:\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra k_loop;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra inner;\ninner:\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop: bar.sync 0;\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\nbar.sync 0;\nbra k_loop;\nk_loop_done:\n@%p0 bra exit;\nexit:\nret;\n",
-        ".version 8.0\n.target sm_89\n.address_size 64\n.loop_x:\n@%p0 bra exit;\nbar.sync 0;\nbra .loop_x;\nexit:\nret;\n",
-        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nx y: bar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n// a; ret;\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n/* a; ret; */\nbar.sync 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbar.xyz 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbarrier.xyz 0;\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra tail;\nbar.sync 0;\ntail:\nbra k_loop;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nstart:\n@%p0 bra exit;\nbar.sync 0;\nexit:\nret;\n",
+        ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbrx.idx %r0, tbl;\nexit:\nret;\n",
         ".version 8.0\n.target sm_89\n.address_size 64\nk_loop:\n@%p0 bra exit;\nbra k_loop;\nexit:\nret;\n",
     ] {
         let mut inp = six_good();
