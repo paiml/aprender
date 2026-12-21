@@ -127,8 +127,22 @@ fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4
     }
 }
 #[rustfmt::skip]
+pub(crate) fn init_ple_with_avail_ram(
+    r: &Qwen4SplitReader,
+    c: &Qwen4CpuModelConfig,
+    hc: HcShape,
+    avail_ram_bytes: Option<u64>,
+) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    let mut ple = init_ple_from_md(r.metadata(), c, hc)?;
+    if let Some((_, st)) = &mut ple {
+        let _ = st.preload_resident_if_fits(r, avail_ram_bytes)?;
+    }
+    Ok(ple)
+}
+#[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    init_ple_from_md(r.metadata(), c, hc)
+    let avail = crate::qwen4_ple_gguf::host_available_ram_bytes_from(Path::new("/proc/meminfo")).ok();
+    init_ple_with_avail_ram(r, c, hc, avail)
 }
 
 #[rustfmt::skip]

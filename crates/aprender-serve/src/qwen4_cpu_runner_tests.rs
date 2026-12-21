@@ -2532,3 +2532,42 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_reset() {
+    let dir = std::env::temp_dir().join(format!("apr-q4-ple-res-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("tiny_ple.gguf");
+    write_tiny_qwen4_gguf(&path, true);
+    let r = Qwen4SplitReader::open_from_shard(&path).expect("open");
+    let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(&r, 8, 2048).expect("cfg");
+    let l = &cfg.layer;
+    let hc = HcShape {
+        hidden: l.attn.indexer.hidden,
+        count: l.hc_count,
+        lowrank: l.hc_lowrank,
+        eps: l.attn.indexer.eps,
+    };
+    let table_len = r
+        .locate(crate::gguf::qwen4exp_load::ENGRAM_TENSOR)
+        .expect("ple table")
+        .byte_len;
+    let need = table_len + crate::qwen4_ple_gguf::PLE_RESIDENT_HEADROOM_BYTES;
+
+    let (_, st_no) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need - 1))
+        .expect("below threshold")
+        .expect("ple present");
+    assert!(!st_no.has_resident_table());
+
+    let (_, mut st_yes) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need))
+        .expect("at threshold")
+        .expect("ple present");
+    assert!(st_yes.has_resident_table());
+    st_yes.reset();
+    assert!(
+        st_yes.has_resident_table(),
+        "reset() must preserve preloaded resident PLE table"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
