@@ -1743,6 +1743,37 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
     assert!(!super::supports_q8_matvec_spec(8, &d3d, 64));
     assert!(!super::supports_q8_matvec_spec(8, &big_k, 1usize << 32));
     assert!(!super::supports_q8_matvec_spec(8, &row_ovf, 4_042_322_176));
+    assert!(super::supports_q8_matvec_spec(8, &[1, 64], 64));
+    assert_eq!(super::plan_q8_matvec(&[1, 64], 64, true, 68), Ok((64, 1)));
+    assert!(!super::supports_q8_matvec_spec(8, &[16, 32], 64));
+    assert_eq!(
+        super::plan_q8_matvec(&[16, 32], 64, true, 544).unwrap_err(),
+        "Q8_0 matvec dim or input length mismatch"
+    );
+    assert!(super::supports_q8_matvec_spec(
+        8,
+        &[u64::from(u32::MAX), 32],
+        32
+    ));
+    assert!(!super::supports_q8_matvec_spec(
+        8,
+        &[u64::from(u32::MAX) + 1, 32],
+        32
+    ));
+    assert!(super::supports_q8_matvec_spec(
+        8,
+        &[16, 2_100_000_000],
+        2_100_000_000
+    ));
+    assert_eq!(
+        super::plan_q8_matvec(
+            &[16, 2_100_000_000],
+            2_100_000_000,
+            true,
+            16 * 65_625_000 * 34
+        ),
+        Ok((2_100_000_000, 16))
+    );
 
     let runner_code: String = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
