@@ -397,3 +397,75 @@ fn score_format_ppm_emits_pure_ppm_even_with_badge_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
+    let dir = scratch("score-scene3d-svg");
+    let manifest = dir.join("app.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("write manifest");
+    let badge = dir.join("badge.svg");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+        ])
+        .output()
+        .expect("run score --format scene3d-svg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let svg = String::from_utf8(out.stdout).expect("utf8");
+    let trimmed = svg.trim();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        trimmed.starts_with(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="320.00" height="180.00" viewBox="0 0 320.00 180.00">"#
+        ),
+        "got: {trimmed}"
+    );
+    assert!(trimmed.ends_with("</svg>"), "got: {trimmed}");
+    assert_eq!(trimmed.matches("<circle ").count(), 3, "got: {trimmed}");
+    for label in ["Struct", "Overall", "Perf"] {
+        assert!(
+            trimmed.contains(&format!(">{label}</text>")),
+            "missing label {label} in {trimmed}"
+        );
+    }
+    let expected_digest = format!(
+        "fnv1a={:016x}",
+        presentar_core::svg::SvgCanvas::fnv1a_64(trimmed.as_bytes())
+    );
+    assert!(
+        stderr.contains(&expected_digest),
+        "expected {expected_digest} in stderr: {stderr}"
+    );
+
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format scene3d-svg --badge");
+    assert!(out_badge.status.success());
+    let svg_badge = String::from_utf8(out_badge.stdout).expect("utf8");
+    assert!(!svg_badge.contains("Badge written"));
+    assert_eq!(svg_badge.trim(), trimmed);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
