@@ -323,8 +323,8 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     pub(crate) fn restore_state_for_step(&mut self, s: RunnerSnapshot) -> OpResult<()> {
         match s {
-            RunnerSnapshot::Full(st, ple) => { es(self.state.restore(&st))?; self.ple = ple; }
-            RunnerSnapshot::Lite(st, ple) => { es(self.state.restore_lite(st))?; self.ple = ple; }
+            RunnerSnapshot::Full(st, ple) => { es(self.state.restore(&st))?; self.ple = ple; #[cfg(test)] { self.last_step_used_lite_snapshot = false; } }
+            RunnerSnapshot::Lite(st, ple) => { es(self.state.restore_lite(st))?; self.ple = ple; #[cfg(test)] { self.last_step_used_lite_snapshot = true; } }
         }
         Ok(())
     }
@@ -626,10 +626,6 @@ impl Qwen4CpuRunner {
         if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
         let snap = self.snapshot_state_for_step();
-        #[cfg(test)]
-        {
-            self.last_step_used_lite_snapshot = matches!(snap, RunnerSnapshot::Lite(_, _));
-        }
         let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc_gpu(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
         if let Err(ref e) = res {
             if let Err(re) = self.restore_state_for_step(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); }

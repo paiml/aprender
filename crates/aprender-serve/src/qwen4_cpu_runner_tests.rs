@@ -3368,10 +3368,6 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let ple_before_cpu = format!("{:?}", r.ple);
     let snap_full = r.snapshot_state_for_step();
     let _ = r.forward_token(0).expect("cpu fwd ok");
-    assert!(
-        !r.last_step_used_lite_snapshot,
-        "CPU-mode forward_token_with_streams must take Full snapshot"
-    );
     assert_eq!(r.position(), 1);
     assert_ne!(
         format!("{:?}", r.ple),
@@ -3380,11 +3376,46 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     );
     r.restore_state_for_step(snap_full)
         .expect("restore full runner");
+    assert!(!r.last_step_used_lite_snapshot);
     assert_eq!(r.position(), 0);
     assert_eq!(
         format!("{:?}", r.ple),
         ple_before_cpu,
         "Full restore must restore self.ple on CPU mode"
+    );
+
+    // Trigger real forward_token_with_streams error in GPU mode -> restore_state_for_step
+    // must consume RunnerSnapshot::Lite (kills replacing snapshot_state_for_step() with Full).
+    let mut m_fail = MockAccel::ok(std::sync::Arc::new(std::sync::Mutex::new(
+        AccelTrace::default(),
+    )));
+    m_fail.fail_qsa = true;
+    r.gpu = Some(m_fail);
+    assert!(r.forward_token(0).is_err());
+    assert!(
+        r.last_step_used_lite_snapshot,
+        "GPU-mode forward_token_with_streams rollback must consume RunnerSnapshot::Lite"
+    );
+    r.gpu = None;
+    r.reset();
+
+    // Trigger real forward_token_with_streams error in CPU mode -> restore_state_for_step
+    // must consume RunnerSnapshot::Full (kills replacing snapshot_state_for_step() with Lite).
+    let mut r_cpu_err = Qwen4CpuRunner::open(&path, 8).expect("open cpu err");
+    r_cpu_err.last_step_used_lite_snapshot = true;
+    r_cpu_err.raw_cache.lock().unwrap().1.insert(
+        "output_hc_down.weight".to_string(),
+        (
+            "output_hc_down.weight".into(),
+            crate::gguf::GGUF_TYPE_F32,
+            vec![1, 1],
+            std::sync::Arc::from(0.0f32.to_le_bytes().to_vec()),
+        ),
+    );
+    assert!(r_cpu_err.forward_token(0).is_err());
+    assert!(
+        !r_cpu_err.last_step_used_lite_snapshot,
+        "CPU-mode forward_token_with_streams rollback must consume RunnerSnapshot::Full"
     );
 
     let trace = std::sync::Arc::new(std::sync::Mutex::new(AccelTrace::default()));
@@ -3396,13 +3427,10 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let snap_lite = r.snapshot_state_for_step();
     let snap_lite_dbg = format!("{snap_lite:?}");
     let _ = r.forward_token(0).expect("fwd ok");
-    assert!(
-        r.last_step_used_lite_snapshot,
-        "GPU-mode forward_token_with_streams must take Lite snapshot"
-    );
     assert_eq!(r.position(), 1);
     r.restore_state_for_step(snap_lite)
         .expect("restore lite runner");
+    assert!(r.last_step_used_lite_snapshot);
     assert_eq!(r.position(), 0);
     assert_eq!(format!("{:?}", r.snapshot_state_for_step()), snap_lite_dbg);
 }
