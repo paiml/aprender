@@ -277,25 +277,63 @@ impl<'a> QMat<'a> {
         crate::quantize::neon_iq4xs_matvec4::tests::force_neon_iq4()
     }
     #[cfg(any(test, target_arch = "aarch64"))]
-    pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+    pub(crate) const NEON_PAR_TILE_ROWS: usize = 64;
+
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub(crate) fn matvec_neon_tile(
+        &self,
+        bytes: &[u8],
+        x: &[f32],
+        out: &mut [f32],
+    ) -> OpResult<()> {
         use crate::quantize::{
             neon_bf16_matvec4 as bf, neon_f16_matvec4 as f16n, neon_f32_matvec4 as f32n,
             neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs, neon_q4k_matvec4 as q4k,
             neon_q5k_matvec4 as q5k, neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80,
         };
-        let d = (self.cols, self.rows);
+        let d = (self.cols, out.len());
         let r = match self.dtype {
-            Dtype::Bf16 => bf::bf16_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::F16 => f16n::f16_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::F32 => f32n::f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Q8_0 => q80::q80_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Q4K => q4k::q4k_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Q5K => q5k::q5k_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Q6K => q6k::q6k_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, out),
-            Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, out),
+            Dtype::Bf16 => bf::bf16_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::F16 => f16n::f16_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::F32 => f32n::f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Q8_0 => q80::q80_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Q4K => q4k::q4k_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Q5K => q5k::q5k_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Q6K => q6k::q6k_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(bytes, x, d, out),
+            Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(bytes, x, d, out),
         };
-        Some(r.map_err(|e| format!("{}: {e}", self.name)))
+        r.map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+        self.matvec_neon_iq4_counted(x, out, None)
+    }
+
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub(crate) fn matvec_neon_iq4_counted(
+        &self,
+        x: &[f32],
+        out: &mut [f32],
+        tile_counter: Option<&std::sync::atomic::AtomicUsize>,
+    ) -> Option<OpResult<()>> {
+        if self.rows <= Self::NEON_PAR_TILE_ROWS {
+            return Some(self.matvec_neon_tile(self.bytes, x, out));
+        }
+        let tile_bytes = Self::NEON_PAR_TILE_ROWS * self.row_bytes;
+        let res = out
+            .par_chunks_mut(Self::NEON_PAR_TILE_ROWS)
+            .enumerate()
+            .try_for_each(|(ti, chunk)| {
+                let start = ti * tile_bytes;
+                let end = start + chunk.len() * self.row_bytes;
+                if let Some(c) = tile_counter {
+                    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.matvec_neon_tile(&self.bytes[start..end], x, chunk)
+            });
+        Some(res)
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
@@ -670,3 +708,7 @@ mod tests {
 #[cfg(test)]
 #[path = "qwen4_qmat_dtypes_tests.rs"]
 mod dtypes_tests;
+
+#[cfg(test)]
+#[path = "qwen4_qmat_neon_par_tests.rs"]
+mod neon_par_tests;
