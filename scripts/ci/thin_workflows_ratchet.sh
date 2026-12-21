@@ -38,7 +38,7 @@ count_run_lines() {
         rest = substr(line, ind + 1)
         if (rest ~ /^-[[:space:]]+/) { match(rest, /^-[[:space:]]+/); ind += RLENGTH; rest = substr(rest, RLENGTH + 1) }
         sub(/^(&[^[:space:]]+[[:space:]]+)*["'\'']?run["'\'']?[[:space:]]*:[[:space:]]*/, "", rest)
-        if (rest ~ /^\*/ || rest ~ /^\$\{\{[[:space:]]*(env|inputs)\./) { bad = 1 }
+        if (rest ~ /^\*/ || rest ~ /\$\{\{[[:space:]]*(env|inputs)\./) { bad = 1 }
         in_run = 1; base = ind
         if (rest != "" && rest !~ /^#/ && rest !~ /^[|>]([+-]?[1-9]?|[1-9]?[+-]?)([[:space:]]*(#.*)?)?$/) { total++ }
       }
@@ -50,7 +50,7 @@ count_run_lines() {
 read_ceiling() {
   local file="$1" val="" n=0 line
   [ -f "$file" ] && [ -r "$file" ] || { echo "FAIL: missing/unreadable baseline: $file" >&2; return 1; }
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in ""|\#*) continue ;; esac
     n=$((n + 1)); val="$line"
@@ -120,7 +120,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=66
+  local pass=0 expected=71
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -134,9 +134,9 @@ self_test() {
   }
   mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/realsym/workflows" "$td/realsym/actions" "$td/act/workflows" "$td/act/actions/x/y"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          echo two\n\n          echo three\n' > "$td/ok/workflows/a.yml"
-  printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"; printf '100000\n' > "$td/b100k.txt"
-  printf '03\n' > "$td/b03.txt"; printf '3\n4\n' > "$td/bdup.txt"; : > "$td/bempty.txt"; printf '3 extra\n' > "$td/bextra.txt"
-  run_row "exact-ceiling" 0 "$td/ok/workflows" "$td/b3.txt" "$td/b3.txt"; run_row "shrink-ok" 0 "$td/ok/workflows" "$td/b5.txt" "$td/b5.txt"; run_row "six-digit-ceiling-ok" 0 "$td/ok/workflows" "$td/b100k.txt" "$td/b100k.txt"
+  printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"; printf '0\n' > "$td/b0.txt"; printf '100000\n' > "$td/b100k.txt"; printf '1000000\n' > "$td/b1m.txt"
+  printf '03\n' > "$td/b03.txt"; printf '3\n4\n' > "$td/bdup.txt"; printf '3\n4' > "$td/bunterm.txt"; printf '# c\r\n3\r\n' > "$td/bcrlf.txt"; : > "$td/bempty.txt"; printf '3 extra\n' > "$td/bextra.txt"
+  run_row "exact-ceiling" 0 "$td/ok/workflows" "$td/b3.txt" "$td/b3.txt"; run_row "shrink-ok" 0 "$td/ok/workflows" "$td/b5.txt" "$td/b5.txt"; run_row "six-digit-ceiling-ok" 0 "$td/ok/workflows" "$td/b100k.txt" "$td/b100k.txt"; run_row "seven-digit-ceiling-fails" 1 "$td/ok/workflows" "$td/b1m.txt" "$td/b1m.txt"; run_row "unterm-baseline-fails" 1 "$td/ok/workflows" "$td/bunterm.txt" "$td/b3.txt"; run_row "comment-crlf-baseline-ok" 0 "$td/ok/workflows" "$td/bcrlf.txt" "$td/bcrlf.txt"
   run_row "grow-fails" 1 "$td/ok/workflows" "$td/b2.txt" "$td/b2.txt"; run_row "anti-vacuity-empty-dir" 1 "$td/empty/workflows" "$td/b3.txt" "$td/b3.txt"
   run_row "missing-wf-dir" 1 "$td/no-dir" "$td/b3.txt" "$td/b3.txt"; run_row "missing-baseline" 1 "$td/ok/workflows" "$td/no-file.txt" "$td/b3.txt"
   run_row "missing-prev-baseline" 1 "$td/ok/workflows" "$td/b3.txt" "$td/no-prev.txt"; run_row "leading-zero-ceiling" 1 "$td/ok/workflows" "$td/b03.txt" "$td/b3.txt"
@@ -153,7 +153,7 @@ self_test() {
   wf_row "comment-run-ignored-and-ws-blank" 0 '# run: echo 1\njobs:\n  a:\n    steps:\n      - run: |\n          echo 1\n          \n' "$td/b1.txt" "$td/b1.txt"
   wf_row "indent-boundary-sibling-ok" 0 'jobs:\n  a:\n    steps:\n      - name: a\n        run: |\n          echo 1\n        if: always()\n' "$td/b1.txt" "$td/b1.txt"; wf_row "multi-anchor-uses-refused" 1 'jobs:\n  a:\n    steps:\n      - &a &b uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-alias-value-refused" 1 'x: &sh |\n  echo 1\n  echo 2\njobs:\n  a:\n    steps:\n      - run: *sh\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-env-expr-refused" 1 'jobs:\n  a:\n    env:\n      X: |\n        echo 1\n    steps:\n      - run: ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-body-env-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-inline-inputs-refused" 1 'jobs:\n  a:\n    steps:\n      - run: echo ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "zero-ceiling-ok" 0 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n' "$td/b0.txt" "$td/b0.txt"; wf_row "run-body-env-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "local-uses-outside-github-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"; wf_row "local-uses-traversal-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/../../ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "anchored-uses-refused" 1 'jobs:\n  a:\n    steps:\n      - &a uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"; wf_row "anchored-quoted-uses-refused" 1 'jobs:\n  a:\n    steps:\n      - &a "uses": ./ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "scalar-cont" 1 'jobs:\n  a:\n    steps:\n      - run: echo 1 &&\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"; wf_row "next-line-val" 1 'jobs:\n  a:\n    steps:\n      - run:\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
