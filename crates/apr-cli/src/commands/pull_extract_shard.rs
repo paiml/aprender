@@ -221,7 +221,18 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
         ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(url)),
         _ => CliError::NetworkError(format!("Download failed: {e}")),
     })?;
+    let started = std::time::Instant::now();
+    download_response_with_progress(response, path, &mut io::stdout(), &mut || {
+        started.elapsed().as_secs_f64()
+    })
+}
 
+pub(crate) fn download_response_with_progress(
+    response: ureq::http::Response<ureq::Body>,
+    path: &Path,
+    progress: &mut dyn io::Write,
+    elapsed: &mut dyn FnMut() -> f64,
+) -> Result<FileChecksum> {
     let total = response
         .headers()
         .get("Content-Length")
@@ -231,14 +242,8 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
 
     let mut file = std::fs::File::create(path)?;
     let mut reader = response.into_body().into_reader();
-    let started = std::time::Instant::now();
-    let (downloaded, hash) = stream_download_with_progress(
-        &mut reader,
-        &mut file,
-        &mut io::stdout(),
-        total,
-        &mut || started.elapsed().as_secs_f64(),
-    )?;
+    let (downloaded, hash) =
+        stream_download_with_progress(&mut reader, &mut file, progress, total, elapsed)?;
 
     // GH-213: Verify Content-Length match (catches incomplete transfers)
     if total > 0 && downloaded != total {

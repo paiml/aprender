@@ -1,9 +1,10 @@
 use super::{
-    download_file_with_progress, emit_download_progress, format_download_progress,
+    download_response_with_progress, emit_download_progress, format_download_progress,
     stream_download_with_progress,
 };
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::time::{Duration, Instant};
 
 #[test]
 fn formats_percent_gb_mbps_and_eta_minutes_and_seconds() {
@@ -73,6 +74,11 @@ fn handles_completion_clamping_zero_and_non_finite_elapsed() {
     assert_eq!(
         format_download_progress(1_000_000_000, 2_000_000_000, 1e-6),
         "50% • 1.00/2.00 GB • 1000000000.0 MB/s • ETA 0s"
+    );
+    // 1-byte total kills `total > 0` -> `total > 1`.
+    assert_eq!(
+        format_download_progress(1, 1, 1.0),
+        "100% • 0.00/0.00 GB • 0.0 MB/s • ETA 0s"
     );
     // Overflow-safe u128 percentage on huge u64 totals (exact 49%, not 50%).
     let huge = format_download_progress(u64::MAX / 2, u64::MAX, 10.0);
@@ -179,6 +185,12 @@ fn emit_download_progress_gates_10pct_buckets_newlines_at_100_and_propagates_err
     let mut b4 = 0;
     assert!(emit_download_progress(&mut out2, u64::MAX / 2, u64::MAX, 10.0, &mut b4).expect("ok"));
     assert_eq!(b4, 4);
+
+    // 1-byte total kills `total == 0` -> `total <= 1` in emit_download_progress.
+    let mut b5 = 0;
+    let mut out3 = Vec::new();
+    assert!(emit_download_progress(&mut out3, 1, 1, 1.0, &mut b5).expect("ok"));
+    assert_eq!(b5, 10);
 }
 
 struct ChunkedReader<'a> {
@@ -274,31 +286,62 @@ fn stream_download_propagates_progress_file_and_reader_errors() {
 }
 
 #[test]
-fn download_file_with_progress_local_http_returns_exact_size_and_blake3() {
+fn download_response_with_progress_captures_nonzero_mbps_and_blake3_over_local_http() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dst = tmp.path().join("model.gguf");
-    let body = b"0123456789abcdef";
+    let body = vec![b'z'; 100_000];
     let mut resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
-    resp.extend_from_slice(body);
+    resp.extend_from_slice(&body);
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
     let addr = listener.local_addr().expect("addr");
     let handle = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "mock server accept timed out");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let mut req_buf = [0u8; 2048];
         let _ = stream.read(&mut req_buf);
         let _ = stream.write_all(&resp);
         let _ = stream.flush();
     });
 
-    let ck = download_file_with_progress(&format!("http://{addr}/model.gguf"), &dst)
-        .expect("local HTTP download must succeed");
+    // Proxy-disabled, timeout-bounded agent (host-independent on proxied hosts).
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    let http_resp = agent
+        .get(&format!("http://{addr}/model.gguf"))
+        .call()
+        .expect("local HTTP GET");
+    let mut progress = Vec::new();
+    let mut clock = || 1.0_f64;
+    let ck = download_response_with_progress(http_resp, &dst, &mut progress, &mut clock)
+        .expect("download_response_with_progress must succeed");
     handle.join().expect("server thread");
-    assert_eq!(ck.size, 16);
-    assert_eq!(ck.blake3, blake3::hash(body).to_hex().to_string());
+
+    assert_eq!(ck.size, 100_000);
+    assert_eq!(ck.blake3, blake3::hash(&body).to_hex().to_string());
     assert_eq!(std::fs::read(&dst).expect("read dst"), body);
+    let prog_s = String::from_utf8(progress).expect("utf8");
+    assert!(
+        prog_s.contains("100% • 0.00/0.00 GB • 0.1 MB/s • ETA 0s\n"),
+        "expected non-zero MB/s 100% progress line, got: {prog_s:?}"
+    );
 }
