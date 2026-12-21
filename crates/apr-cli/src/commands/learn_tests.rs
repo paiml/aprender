@@ -90,9 +90,34 @@ fn run_to_reflects_all_context_fields_reward_and_sha256_in_text_and_json() {
 }
 
 #[test]
+fn sha256_hex_matches_nist_known_answers() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
 fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("policy.apr");
+
+    // Step 0: reward-less run on a missing --policy path MUST create the file (kills !p.exists() -> p.exists()).
+    let fresh = dir.path().join("fresh.apr");
+    run_to(
+        &make_args(Some(&fresh), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut Vec::new(),
+    )
+    .expect("create fresh policy");
+    assert!(fresh.exists());
+    let fresh_pol = MacroKernelPolicy::load_apr_bytes(&std::fs::read(&fresh).expect("read fresh"))
+        .expect("load fresh");
+    assert_eq!(fresh_pol.updates, [0, 0, 0, 0]);
 
     // Step 1: create & persist checkpoint with reward 1.5.
     let mut out1 = Vec::new();
@@ -102,14 +127,22 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
         &mut out1,
     )
     .expect("save1");
-    let sha1 = sha256_hex(&std::fs::read(&path).expect("read1"));
+    let raw_before = std::fs::read(&path).expect("read1");
+    let sha1 = sha256_hex(&raw_before);
     assert!(String::from_utf8(out1).expect("utf8").contains("updates=1"));
 
-    // Reward-less run on an existing --policy must NOT rewrite the file (kills filter -> true).
-    let raw_before = std::fs::read(&path).expect("read before");
-    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-    perms.set_readonly(true);
-    std::fs::set_permissions(&path, perms.clone()).expect("set ro");
+    // Reward-less run on an existing --policy must NOT rewrite the file (root-independent mtime sentinel).
+    let sentinel = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open for mtime")
+        .set_modified(sentinel)
+        .expect("set mtime");
+    let mtime_before = std::fs::metadata(&path)
+        .expect("meta before")
+        .modified()
+        .expect("modified before");
     let mut out_ro = Vec::new();
     run_to(
         &make_args(Some(&path), Some(&sha1), 4096, 4096, 1, "q4k", 1, 89, None),
@@ -117,11 +150,14 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
         &mut out_ro,
     )
     .expect("reward-less run must not write existing policy");
+    let mtime_after = std::fs::metadata(&path)
+        .expect("meta after")
+        .modified()
+        .expect("modified after");
+    assert_eq!(mtime_after, mtime_before);
     assert_eq!(std::fs::read(&path).expect("read after"), raw_before);
-    perms.set_readonly(false);
-    std::fs::set_permissions(&path, perms).expect("restore rw");
 
-    // Step 2: reload with uppercase SHA-256 and add reward 0.5 -> updates=2.
+    // Step 2: reload with uppercase SHA-256 and add reward 0.5 -> updates=2 persisted on disk.
     let mut out2 = Vec::new();
     run_to(
         &make_args(
@@ -140,6 +176,10 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
     )
     .expect("reload+update");
     assert!(String::from_utf8(out2).expect("utf8").contains("updates=2"));
+    let raw2 = std::fs::read(&path).expect("read2");
+    assert_ne!(raw2, raw_before);
+    let reloaded2 = MacroKernelPolicy::load_apr_bytes(&raw2).expect("load2");
+    assert_eq!(reloaded2.updates, [2, 0, 0, 0]);
 
     // Mismatched SHA-256 fails closed.
     let e_mis = run_to(
