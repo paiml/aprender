@@ -31,12 +31,48 @@ pub(crate) const SSE2_SIN_POLY: [f32; 4] =
     [1.0 / 362_880.0, -1.0 / 5040.0, 1.0 / 120.0, -1.0 / 6.0];
 pub(crate) const SSE2_COS_POLY: [f32; 4] = [1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5];
 
+/// Minimum `|cos(x)|` threshold (~1e-3, exact `|cos_simd(f32::from_bits(0x3fc8_ef16))|`)
+/// for the SSE2 `tan(x) = sin(x) / cos(x)` fast path.
+pub(crate) const SSE2_TAN_COS_MIN: f32 = f32::from_bits(0x3a83_1288);
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static FLOOR_CEIL_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static ROUND_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static LOG_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static SINCOS_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static TAN_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn tan_sse2(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let abs_mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let (limit, cos_min) = (_mm_set1_ps(1024.0), _mm_set1_ps(SSE2_TAN_COS_MIN));
+        while i + 4 <= len {
+            let x = _mm_loadu_ps(a.as_ptr().add(i));
+            let in_range = _mm_movemask_ps(_mm_cmple_ps(_mm_and_ps(x, abs_mask), limit)) == 0xF;
+            if in_range {
+                let c = sincos_eval_f32x4::<true>(x);
+                if _mm_movemask_ps(_mm_cmpge_ps(_mm_and_ps(c, abs_mask), cos_min)) == 0xF {
+                    #[cfg(test)]
+                    TAN_FAST_VECS.with(|v| v.set(v.get() + 1));
+                    let s = sincos_eval_f32x4::<false>(x);
+                    _mm_storeu_ps(result.as_mut_ptr().add(i), _mm_div_ps(s, c));
+                    i += 4;
+                    continue;
+                }
+            }
+            super::scalar::ScalarBackend::tan(&a[i..i + 4], &mut result[i..i + 4]);
+            i += 4;
+        }
+        if i < len {
+            super::scalar::ScalarBackend::tan(&a[i..len], &mut result[i..len]);
+        }
+    }
 }
 
 #[inline]
@@ -508,11 +544,11 @@ impl VectorBackend for Sse2Backend {
     unsafe fn cos(a: &[f32], result: &mut [f32]) {
         unsafe { sin_or_cos_sse2::<true>(a, result) }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn tan(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::tan(a, result);
-        }
+        unsafe { tan_sse2(a, result) }
     }
     #[inline]
     #[target_feature(enable = "sse2")]
@@ -542,5 +578,7 @@ mod log_tests;
 mod round_tests;
 #[cfg(test)]
 mod sin_cos_tests;
+#[cfg(test)]
+mod tan_tests;
 #[cfg(test)]
 mod tests;
