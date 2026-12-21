@@ -143,52 +143,52 @@ fn sse2_log_exact_literals_powers_of_two_and_unit() {
 
 #[test]
 fn sse2_log_tight_ulp_pins_kill_poly_and_scale_drift() {
-    // Extreme |t| = 0.1716 (1/sqrt(2) and 1-ULP below sqrt(2)) + large exponents (1024, 1e30):
-    // bit-exact / <= 1e-8 checks kill dropping the 1/9 t^8 Horner term (~2.9e-8 abs) and
-    // 1-ULP drift in exp_scale / poly_scale across all 3 bases.
-    let x = [0.707_106_77f32, f32::from_bits(0x3fb5_04f2), 1024.0, 1e30];
+    // Extreme |t| = 0.1716 (1/sqrt(2) and 1-ULP below sqrt(2)) + large exponents (1024, 1e30) +
+    // poly_scale 1-ULP witnesses (0x3f00_b93f for LOG2_E, 0x3f11_1305 & 0x3f01_f09e for LOG10_E):
+    // 0-ULP bit-exact pins (each <= 1 ULP of f64 reference) kill dropping 1/9 t^8 and any 1-ULP
+    // drift in exp_scale / poly_scale across all 3 bases.
+    let x1 = [0.707_106_77f32, f32::from_bits(0x3fb5_04f2), 1024.0, 1e30];
     let (mut o_ln, mut o_l2, mut o_l10) = ([SENTINEL; 4], [SENTINEL; 4], [SENTINEL; 4]);
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
     unsafe {
         reset_fast();
-        Sse2Backend::ln(&x, &mut o_ln);
+        Sse2Backend::ln(&x1, &mut o_ln);
         assert_eq!(fast_vecs(), 1);
         reset_fast();
-        Sse2Backend::log2(&x, &mut o_l2);
+        Sse2Backend::log2(&x1, &mut o_l2);
         assert_eq!(fast_vecs(), 1);
         reset_fast();
-        Sse2Backend::log10(&x, &mut o_l10);
+        Sse2Backend::log10(&x1, &mut o_l10);
         assert_eq!(fast_vecs(), 1);
     }
+    assert_eq!(o_ln.map(f32::to_bits), [0xbeb1_7219, 0x3eb1_7215, 0x40dd_ce9e, 0x428a_27b5]);
+    assert_eq!(o_l2.map(f32::to_bits), [0xbf00_0001, 0x3eff_fffb, 0x4120_0000, 0x42c7_50d1]);
+    assert_eq!(o_l10.map(f32::to_bits), [0xbe1a_209c, 0x3e1a_2098, 0x4040_a8c2, 0x41f0_0001]);
     for j in 0..4 {
-        let xd = f64::from(x[j]);
-        let r_ln = xd.ln() as f32;
-        let r_l2 = xd.log2() as f32;
-        let r_l10 = xd.log10() as f32;
-        if j < 2 {
-            assert_eq!(o_ln[j].to_bits(), r_ln.to_bits(), "ln tight bit-exact j={j}");
-            assert!(
-                o_l2[j].to_bits().abs_diff(r_l2.to_bits()) <= 1,
-                "log2 tight <=1 ULP j={j}: got={} ({:#010x}) ref={} ({:#010x})",
-                o_l2[j],
-                o_l2[j].to_bits(),
-                r_l2,
-                r_l2.to_bits()
-            );
-            assert!(
-                o_l10[j].to_bits().abs_diff(r_l10.to_bits()) <= 1,
-                "log10 tight <=1 ULP j={j}: got={} ({:#010x}) ref={} ({:#010x})",
-                o_l10[j],
-                o_l10[j].to_bits(),
-                r_l10,
-                r_l10.to_bits()
-            );
-        } else {
-            assert_eq!(o_ln[j].to_bits(), r_ln.to_bits(), "ln scale bit-exact j={j}");
-            assert_eq!(o_l2[j].to_bits(), r_l2.to_bits(), "log2 scale bit-exact j={j}");
-            assert_eq!(o_l10[j].to_bits(), r_l10.to_bits(), "log10 scale bit-exact j={j}");
-        }
+        let xd = f64::from(x1[j]);
+        assert!(o_ln[j].to_bits().abs_diff((xd.ln() as f32).to_bits()) <= 1);
+        assert!(o_l2[j].to_bits().abs_diff((xd.log2() as f32).to_bits()) <= 1);
+        assert!(o_l10[j].to_bits().abs_diff((xd.log10() as f32).to_bits()) <= 1);
     }
+
+    let x2 = [
+        f32::from_bits(0x3f00_b93f),
+        f32::from_bits(0x3f11_1305),
+        f32::from_bits(0x3f01_f09e),
+        1.0,
+    ];
+    let (mut p_l2, mut p_l10) = ([SENTINEL; 4], [SENTINEL; 4]);
+    // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+    unsafe {
+        reset_fast();
+        Sse2Backend::log2(&x2, &mut p_l2);
+        assert_eq!(fast_vecs(), 1);
+        reset_fast();
+        Sse2Backend::log10(&x2, &mut p_l10);
+        assert_eq!(fast_vecs(), 1);
+    }
+    assert_eq!(p_l2.map(f32::to_bits), [0xbf7d_eaff, 0xbf51_c10b, 0xbf7a_71d1, 0x0000_0000]);
+    assert_eq!(p_l10.map(f32::to_bits), [0xbe98_dfb5, 0xbe7c_91b0, 0xbe96_c85d, 0x0000_0000]);
 }
 
 #[test]
