@@ -26,6 +26,11 @@ mod integration;
 #[path = "rag_consolidated/property_tests.rs"]
 mod property_tests;
 
+fn has_uncommented_mod_decl(src: &str, stem: &str) -> bool {
+    let want = format!("mod {stem};");
+    src.lines().any(|line| line.trim() == want)
+}
+
 #[test]
 fn all_11_consolidated_modules_are_declared() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -46,8 +51,21 @@ fn all_11_consolidated_modules_are_declared() {
     assert_eq!(files.len(), 11, "expected 11 modules in rag_consolidated/");
     for stem in &files {
         assert!(
-            harness.contains(&format!("mod {stem};")),
-            "rag_consolidated.rs missing `mod {stem};`"
+            has_uncommented_mod_decl(&harness, stem),
+            "rag_consolidated.rs missing uncommented `mod {stem};`"
         );
     }
+}
+
+#[test]
+fn commented_out_mod_decl_is_rejected() {
+    assert!(!has_uncommented_mod_decl(
+        "// #[path = \"rag_consolidated/integration.rs\"]\n// mod integration;\n",
+        "integration",
+    ));
+    assert!(!has_uncommented_mod_decl("/* mod integration; */\n", "integration",));
+    assert!(has_uncommented_mod_decl(
+        "#[path = \"rag_consolidated/integration.rs\"]\nmod integration;\n",
+        "integration",
+    ));
 }

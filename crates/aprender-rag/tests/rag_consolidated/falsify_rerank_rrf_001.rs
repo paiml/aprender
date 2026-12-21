@@ -6,7 +6,7 @@
 //! Contract: `contracts/apr-rerank-v1.yaml` v1.2.0.
 //!
 //! Discharge strategy: reuse the same 5-doc fixture as
-//! `falsify_hybrid_001.rs` (intentional duplication so each
+//! `rag_consolidated/falsify_hybrid_001.rs` (intentional duplication so each
 //! falsifier file is self-contained per the project's
 //! falsifier-first cascade pattern). Compute nDCG@3 for the
 //! single-leg results and the RRF-fused result; assert RRF beats
