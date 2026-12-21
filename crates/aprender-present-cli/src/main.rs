@@ -786,11 +786,23 @@ fn check_manifest(path: &PathBuf) {
     match presentar_yaml::Manifest::from_yaml(&content) {
         Ok(manifest) => {
             let ticks = verify_refresh_schedule(manifest.data.len());
+            let mut bus = presentar_core::SelectionBus::new();
+            for s in &manifest.layout.sections {
+                let id = s.id.trim();
+                if !id.is_empty() {
+                    bus.select(id);
+                }
+            }
             println!("Manifest valid!");
             println!("  Name: {}", manifest.name);
             println!("  Version: {}", manifest.version);
             println!("  Data sources: {}", manifest.data.len());
             println!("  Sections: {}", manifest.layout.sections.len());
+            println!(
+                "  Unique sections: {} (rev {})",
+                bus.selected().len(),
+                bus.revision()
+            );
             println!("  Refresh ticks/s: {ticks}");
         }
         Err(e) => {

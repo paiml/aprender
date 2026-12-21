@@ -1,0 +1,39 @@
+use presentar_core::SelectionBus;
+
+#[test]
+fn selection_bus_select_tracks_ordered_ids_and_revisions() {
+    let mut bus: SelectionBus<u64> = SelectionBus::default();
+    assert_eq!(bus.revision(), 0);
+    assert!(bus.selected().is_empty());
+
+    // Inserting a new id returns true and increments revision by 1.
+    assert!(bus.select(42));
+    assert_eq!(bus.revision(), 1);
+    assert_eq!(bus.selected().iter().copied().collect::<Vec<_>>(), vec![42]);
+
+    // Inserting a duplicate id is a no-op (returns false, revision unchanged).
+    assert!(!bus.select(42));
+    assert_eq!(bus.revision(), 1);
+
+    // Ascending deterministic ordering regardless of insertion order.
+    assert!(bus.select(7));
+    assert_eq!(bus.revision(), 2);
+    assert_eq!(
+        bus.selected().iter().copied().collect::<Vec<_>>(),
+        vec![7, 42]
+    );
+
+    // JSON round-trip preserves both selected set and revision.
+    assert!(bus.select(99));
+    let json = serde_json::to_string(&bus).expect("serialize");
+    let decoded: SelectionBus<u64> = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(decoded, bus);
+    assert_eq!(decoded.revision(), 3);
+
+    // Revision saturates at u64::MAX instead of wrapping.
+    let mut maxed: SelectionBus<u64> =
+        serde_json::from_str(r#"{"selected":[],"revision":18446744073709551615}"#)
+            .expect("deserialize maxed");
+    assert!(maxed.select(1));
+    assert_eq!(maxed.revision(), u64::MAX);
+}
