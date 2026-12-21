@@ -1,0 +1,270 @@
+use super::*;
+use crate::contract_walk::{exit_code_for, ZeroContracts, ZERO_CONTRACTS_EXIT};
+use crate::run_cli_code;
+
+const VALID_CONTRACT_YAML: &str = r#"metadata:
+  version: 1.0.0
+  description: Test PTX contract
+equations:
+  target_directive_present:
+    formula: ptx contains .target
+    lean_theorem: Theorems.TargetDirectivePresent
+  unlinked_eq:
+    formula: no lean theorem
+  blank_lean_eq:
+    formula: blank lean theorem
+    lean_theorem: "   "
+"#;
+
+fn hex64(ch: char) -> String {
+    std::iter::repeat_n(ch, 64).collect()
+}
+
+fn valid_kernels(n: usize) -> Vec<KernelAuditEntry> {
+    (0..n)
+        .map(|i| KernelAuditEntry {
+            name: format!("kernel_{i:02}"),
+            contract_id: "ptx-codegen-safety-v1".to_string(),
+            equation: "target_directive_present".to_string(),
+            target_present: true,
+            barrier_safe: true,
+            tile_valid: true,
+            launch_bounds_valid: true,
+            ptx_sha256: hex64('a'),
+        })
+        .collect()
+}
+
+fn valid_receipt(kernels: Vec<KernelAuditEntry>) -> PtxAuditReceipt {
+    let sha = canonical_kernels_sha256(&kernels).expect("canonical sha");
+    let n = kernels.len();
+    PtxAuditReceipt {
+        schema_version: SCHEMA_VERSION.to_string(),
+        min_kernels_required: MIN_KERNELS_FLOOR,
+        audited_count: n,
+        failed_count: 0,
+        passed: true,
+        kernels,
+        receipt_sha256: sha,
+    }
+}
+
+fn write_fixture(
+    receipt: &PtxAuditReceipt,
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir");
+    std::fs::write(cdir.join("ptx-codegen-safety-v1.yaml"), VALID_CONTRACT_YAML)
+        .expect("write yaml");
+    let rpath = dir.path().join("receipt.json");
+    std::fs::write(&rpath, serde_json::to_string_pretty(receipt).expect("json"))
+        .expect("write json");
+    (dir, rpath, cdir)
+}
+
+#[test]
+fn valid_receipt_passes_and_cli_dispatches_zero() {
+    let r = valid_receipt(valid_kernels(6));
+    let (_d, rpath, cdir) = write_fixture(&r);
+    run(&rpath, &cdir).expect("valid receipt should pass");
+    let code = run_cli_code([
+        "pv",
+        "ptx-audit",
+        rpath.to_str().expect("utf8"),
+        "--contracts",
+        cdir.to_str().expect("utf8"),
+    ]);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn empty_contracts_dir_declines_with_exit_2() {
+    let r = valid_receipt(valid_kernels(6));
+    let (d, rpath, _) = write_fixture(&r);
+    let empty = d.path().join("empty_contracts");
+    std::fs::create_dir_all(&empty).expect("mkdir");
+    let err = run(&rpath, &empty).expect_err("empty corpus must decline");
+    assert!(err.downcast_ref::<ZeroContracts>().is_some());
+    assert_eq!(exit_code_for(err.as_ref()), ZERO_CONTRACTS_EXIT);
+}
+
+#[test]
+fn rejects_bad_schema_version_and_unknown_fields() {
+    let mut r = valid_receipt(valid_kernels(6));
+    r.schema_version = "ptx-ir-audit-v2".to_string();
+    let (_d, rpath, cdir) = write_fixture(&r);
+    let err = run(&rpath, &cdir).expect_err("bad schema");
+    assert!(err.to_string().contains("schema_version"));
+    assert_eq!(exit_code_for(err.as_ref()), 1);
+
+    // Unknown top-level field rejected by deny_unknown_fields.
+    let mut val = serde_json::to_value(valid_receipt(valid_kernels(6))).expect("val");
+    val["extra"] = serde_json::json!(1);
+    std::fs::write(&rpath, serde_json::to_string(&val).expect("s")).expect("w");
+    assert!(run(&rpath, &cdir).is_err());
+}
+
+#[test]
+fn rejects_anti_vacuity_and_count_mismatches() {
+    // min_kernels_required < 6
+    let mut r = valid_receipt(valid_kernels(6));
+    r.min_kernels_required = 5;
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("floor")
+        .to_string()
+        .contains("floor"));
+
+    // audited_count != kernels.len()
+    let mut r = valid_receipt(valid_kernels(6));
+    r.audited_count = 7;
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("len")
+        .to_string()
+        .contains("kernels.len()"));
+
+    // audited_count < min_kernels_required (with floor >= 6)
+    let mut r = valid_receipt(valid_kernels(6));
+    r.min_kernels_required = 7;
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("min")
+        .to_string()
+        .contains("min_kernels_required"));
+
+    // failed_count != 0
+    let mut r = valid_receipt(valid_kernels(6));
+    r.failed_count = 1;
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("failed")
+        .to_string()
+        .contains("failed_count"));
+
+    // passed == false
+    let mut r = valid_receipt(valid_kernels(6));
+    r.passed = false;
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("passed")
+        .to_string()
+        .contains("passed"));
+}
+
+#[test]
+fn rejects_unsorted_duplicate_and_tampered_sha() {
+    // Unsorted
+    let mut ks = valid_kernels(6);
+    ks.swap(0, 1);
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("unsorted")
+        .to_string()
+        .contains("sorted"));
+
+    // Duplicate name
+    let mut ks = valid_kernels(6);
+    ks[1].name = ks[0].name.clone();
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("dup")
+        .to_string()
+        .contains("sorted"));
+
+    // Tampered receipt_sha256
+    let mut r = valid_receipt(valid_kernels(6));
+    r.receipt_sha256 = hex64('0');
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("sha")
+        .to_string()
+        .contains("receipt_sha256"));
+
+    // Uppercase hex rejected
+    let mut r = valid_receipt(valid_kernels(6));
+    r.receipt_sha256 = r.receipt_sha256.to_ascii_uppercase();
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir).is_err());
+}
+
+#[test]
+fn rejects_each_ptx_flag_and_invalid_kernel_fields() {
+    for flag in 0..4 {
+        let mut ks = valid_kernels(6);
+        match flag {
+            0 => ks[2].target_present = false,
+            1 => ks[2].barrier_safe = false,
+            2 => ks[2].tile_valid = false,
+            _ => ks[2].launch_bounds_valid = false,
+        }
+        let r = valid_receipt(ks);
+        let (_d, rpath, cdir) = write_fixture(&r);
+        let err = run(&rpath, &cdir).expect_err("flag false");
+        assert!(err.to_string().contains("failed PTX checks"));
+    }
+
+    // Empty name
+    let mut ks = valid_kernels(6);
+    ks[0].name = "   ".to_string();
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("empty name")
+        .to_string()
+        .contains("empty"));
+
+    // Bad ptx_sha256 (wrong len and uppercase)
+    for bad_sha in [
+        hex64('A'),
+        "abc".to_string(),
+        format!("{}g", &hex64('a')[..63]),
+    ] {
+        let mut ks = valid_kernels(6);
+        ks[0].ptx_sha256 = bad_sha;
+        let r = valid_receipt(ks);
+        let (_d, rpath, cdir) = write_fixture(&r);
+        assert!(run(&rpath, &cdir)
+            .expect_err("bad ptx sha")
+            .to_string()
+            .contains("ptx_sha256"));
+    }
+}
+
+#[test]
+fn rejects_missing_contract_equation_or_lean_theorem() {
+    // Unknown contract_id
+    let mut ks = valid_kernels(6);
+    ks[0].contract_id = "nonexistent-v1".to_string();
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("contract")
+        .to_string()
+        .contains("unknown contract_id"));
+
+    // Unknown equation
+    let mut ks = valid_kernels(6);
+    ks[0].equation = "missing_eq".to_string();
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("eq")
+        .to_string()
+        .contains("unknown equation"));
+
+    // Missing lean_theorem and whitespace-only lean_theorem
+    for eq in ["unlinked_eq", "blank_lean_eq"] {
+        let mut ks = valid_kernels(6);
+        ks[0].equation = eq.to_string();
+        let r = valid_receipt(ks);
+        let (_d, rpath, cdir) = write_fixture(&r);
+        assert!(run(&rpath, &cdir)
+            .expect_err("lean")
+            .to_string()
+            .contains("lean_theorem"));
+    }
+}
