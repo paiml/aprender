@@ -761,15 +761,54 @@ impl presentar_core::State for RefreshCheck {
     }
 }
 
-fn verify_refresh_schedule(sources: usize) -> u64 {
+impl presentar_core::MvuApp for RefreshCheck {
+    type Msg = ();
+    fn update(&mut self, (): ()) -> Vec<()> {
+        self.ticks += 1;
+        Vec::new()
+    }
+    fn subscriptions(&self) -> presentar_core::Subscription<()> {
+        presentar_core::Subscription::EveryMs {
+            interval_ms: self.interval_ms,
+            on_tick: |_| (),
+        }
+    }
+    fn state_node(&self) -> presentar_core::state_hash::StateNode {
+        presentar_core::state_hash::StateNode {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            visible: true,
+            dirty: false,
+            label: format!("refresh:{}:{}", self.interval_ms, self.ticks),
+            children: Vec::new(),
+        }
+    }
+}
+
+fn verify_refresh_schedule(sources: usize) -> (u64, u64, u64, String) {
+    let interval_ms = if sources > 0 { 250 } else { 1_000 };
     let exec = presentar_core::default_executor();
     let mut store = presentar_core::Store::new(RefreshCheck {
-        interval_ms: if sources > 0 { 250 } else { 1_000 },
+        interval_ms,
         ticks: 0,
     });
     let _ = exec.step_store(&mut store, 0.0);
     let _ = exec.step_store(&mut store, 1_000.0);
-    store.state().ticks
+
+    let mut mvu = presentar_core::MvuController::new(RefreshCheck {
+        interval_ms,
+        ticks: 0,
+    });
+    mvu.dispatch(()).expect("RefreshCheck dispatch is finite");
+    mvu.tick(0.0).expect("RefreshCheck t0 tick is finite");
+    mvu.tick(1_000.0)
+        .expect("RefreshCheck t1000 tick is finite");
+    let snap = presentar_core::parity_soak::snapshot_from_mvu(&mvu, Vec::new())
+        .expect("RefreshCheck snapshot is finite");
+    let short_hash: String = snap.state_hash.iter().map(|b| format!("{b:02x}")).collect();
+    (store.state().ticks, mvu.app().ticks, mvu.seq(), short_hash)
 }
 
 fn check_manifest(path: &PathBuf) {
@@ -785,7 +824,8 @@ fn check_manifest(path: &PathBuf) {
 
     match presentar_yaml::Manifest::from_yaml(&content) {
         Ok(manifest) => {
-            let ticks = verify_refresh_schedule(manifest.data.len());
+            let (ticks, mvu_ticks, mvu_seq, mvu_hash) =
+                verify_refresh_schedule(manifest.data.len());
             let mut bus = presentar_core::SelectionBus::new();
             for s in &manifest.layout.sections {
                 let id = s.id.trim();
@@ -804,6 +844,7 @@ fn check_manifest(path: &PathBuf) {
                 bus.revision()
             );
             println!("  Refresh ticks/s: {ticks}");
+            println!("  Refresh MVU: ticks={mvu_ticks} seq={mvu_seq} hash={mvu_hash}");
         }
         Err(e) => {
             eprintln!("Manifest invalid: {}", e);
@@ -813,7 +854,7 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
+    (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
         .then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
@@ -873,6 +914,11 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             });
             print!("{ppm}");
         }
+        "trace-json" => {
+            let (json, meta) = render_score_trace_json(&manifest, &score);
+            eprintln!("{meta}");
+            println!("{json}");
+        }
         "scene3d-svg" => {
             let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
                 eprintln!("Scene3D SVG error: {e}");
@@ -900,7 +946,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
+            (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
                 .then(|| println!("Badge written to: {}", p.display()));
         }
     }
@@ -1079,6 +1125,38 @@ fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
 }
 fn format_fnv1a(digest: u64) -> String {
     format!("fnv1a={digest:016x}")
+}
+
+fn render_score_trace_json(
+    manifest: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> (String, String) {
+    let mut ctrl = presentar_core::MvuController::new(presentar_core::TraceMonitorApp::new(
+        presentar_core::MAX_TRACE_FRAMES,
+    ));
+    let frame = presentar_core::BrickTraceFrame {
+        brick_name: manifest.name.clone(),
+        brick_ms: s.overall as f32,
+        alloc_count: manifest.layout.sections.len() as u64,
+        h2d_count: manifest.data.len() as u64,
+        sync_count: 1,
+        tok_s: s.performance as f32,
+    };
+    ctrl.dispatch(presentar_core::TraceMsg::Sample(frame))
+        .expect("finite score frame");
+    ctrl.dispatch(presentar_core::TraceMsg::SelectBrick(0))
+        .expect("valid brick selection");
+    let digest = ctrl.digest().expect("finite trace state");
+    let app = ctrl.app();
+    let json = app.export_json().expect("serialize trace monitor");
+    let meta = format!(
+        "trace_digest={} frames={} paused={} selected={:?}",
+        digest.to_hex(),
+        app.frames().len(),
+        app.paused(),
+        app.selected_brick()
+    );
+    (json, meta)
 }
 fn scene3d_node_radius(pagerank: f32) -> f32 {
     4.0 + pagerank * 6.0

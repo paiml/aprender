@@ -39,6 +39,36 @@ pub fn dequantize_iq4_xs_block(block: &[u8], out: &mut [f32]) {
     let scales_h = u16::from_le_bytes([block[2], block[3]]);
     let scales_l = &block[4..8];
     let qs = &block[8..IQ4_XS_BLOCK_BYTES];
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! check_iq4xs_isa {
+            ($feat:tt) => {{
+                #[cfg(test)]
+                IQ4XS_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                crate::isa::cpu_feature!($feat)
+            }};
+        }
+        if check_iq4xs_isa!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection; scales_l == 4B, qs == 128B, out >= 256 f32s.
+            unsafe { dequantize_iq4_xs_block_avx2(d, scales_h, scales_l, qs, out) };
+        } else {
+            dequantize_iq4_xs_block_scalar(d, scales_h, scales_l, qs, out);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    dequantize_iq4_xs_block_scalar(d, scales_h, scales_l, qs, out);
+}
+
+#[inline]
+fn dequantize_iq4_xs_block_scalar(
+    d: f32,
+    scales_h: u16,
+    scales_l: &[u8],
+    qs: &[u8],
+    out: &mut [f32],
+) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    IQ4XS_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
     for ib in 0..8 {
         let ls =
             ((scales_l[ib / 2] >> (4 * (ib % 2))) & 0xf) as u16 | ((scales_h >> (2 * ib)) & 3) << 4;
@@ -50,6 +80,70 @@ pub fn dequantize_iq4_xs_block(block: &[u8], out: &mut [f32]) {
         }
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support, `scales_l.len() >= 4`, `qs.len() >= 128`, `out.len() >= 256`.
+unsafe fn dequantize_iq4_xs_block_avx2(
+    d: f32,
+    scales_h: u16,
+    scales_l: &[u8],
+    qs: &[u8],
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    IQ4XS_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let lut = _mm_loadu_si128(KVALUES_IQ4NL.as_ptr().cast());
+    let m0f = _mm_set1_epi8(0x0F);
+    let qptr = qs.as_ptr();
+    let dst = out.as_mut_ptr();
+    for ib in 0..8 {
+        let ls =
+            ((scales_l[ib / 2] >> (4 * (ib % 2))) & 0xf) as u16 | ((scales_h >> (2 * ib)) & 3) << 4;
+        let vd = _mm256_set1_ps(d * (f32::from(ls) - 32.0));
+        let raw = _mm_loadu_si128(qptr.add(16 * ib).cast());
+        let lo = _mm_shuffle_epi8(lut, _mm_and_si128(raw, m0f));
+        let hi = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16::<4>(raw), m0f));
+        let base = dst.add(32 * ib);
+        _mm256_storeu_ps(
+            base,
+            _mm256_mul_ps(vd, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo))),
+        );
+        _mm256_storeu_ps(
+            base.add(8),
+            _mm256_mul_ps(
+                vd,
+                _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo))),
+            ),
+        );
+        _mm256_storeu_ps(
+            base.add(16),
+            _mm256_mul_ps(vd, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi))),
+        );
+        _mm256_storeu_ps(
+            base.add(24),
+            _mm256_mul_ps(
+                vd,
+                _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi))),
+            ),
+        );
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static IQ4XS_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static IQ4XS_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static IQ4XS_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "iq4_xs_avx2_tests.rs"]
+mod avx2_tests;
 
 /// Dequantize a whole `IQ4_XS` byte run (a multiple of [`IQ4_XS_BLOCK_BYTES`]).
 ///

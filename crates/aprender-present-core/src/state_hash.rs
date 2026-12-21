@@ -94,16 +94,28 @@ fn hash_node(
     node: &StateNode,
     path: &str,
 ) -> Result<(), StateHashError> {
+    // Exhaustive destructuring (no `..` wildcard) ensures adding any field to `StateNode`
+    // is a compile error until explicitly canonicalized into the BLAKE3 digest.
+    let StateNode {
+        x,
+        y,
+        width,
+        height,
+        visible,
+        dirty,
+        label,
+        children,
+    } = node;
     hasher.update(b"\x1en");
-    hash_f32(hasher, node.x, "x", path)?;
-    hash_f32(hasher, node.y, "y", path)?;
-    hash_f32(hasher, node.width, "width", path)?;
-    hash_f32(hasher, node.height, "height", path)?;
-    hasher.update(&[u8::from(node.visible), u8::from(node.dirty)]);
-    hasher.update(&(node.label.len() as u64).to_le_bytes());
-    hasher.update(node.label.as_bytes());
-    hasher.update(&(node.children.len() as u64).to_le_bytes());
-    for (idx, child) in node.children.iter().enumerate() {
+    hash_f32(hasher, *x, "x", path)?;
+    hash_f32(hasher, *y, "y", path)?;
+    hash_f32(hasher, *width, "width", path)?;
+    hash_f32(hasher, *height, "height", path)?;
+    hasher.update(&[u8::from(*visible), u8::from(*dirty)]);
+    hasher.update(&(label.len() as u64).to_le_bytes());
+    hasher.update(label.as_bytes());
+    hasher.update(&(children.len() as u64).to_le_bytes());
+    for (idx, child) in children.iter().enumerate() {
         let child_path = format!("{path}/{idx}");
         hash_node(hasher, child, &child_path)?;
     }

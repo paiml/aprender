@@ -328,6 +328,14 @@ fn check_command_runs_subscription_refresh_schedule() {
         stdout.contains("Refresh ticks/s: 1"),
         "expected refresh ticks in stdout: {stdout}"
     );
+    let mvu_a = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=2 seq=2 hash="))
+        .expect("expected Refresh MVU line for 0-source manifest");
+    assert_eq!(
+        mvu_a,
+        "fda89232c16e2d6f94d23bd55b9a6c6c241c1eb2631a27ff5cc50ee01a14d432"
+    );
 
     let with_data = cwd.join("with_data.yaml");
     fs::write(
@@ -344,6 +352,18 @@ fn check_command_runs_subscription_refresh_schedule() {
     assert!(
         stdout_data.contains("Refresh ticks/s: 4"),
         "expected 4 refresh ticks/s for data manifest: {stdout_data}"
+    );
+    let mvu_b = stdout_data
+        .lines()
+        .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=5 seq=5 hash="))
+        .expect("expected Refresh MVU line for 1-source manifest");
+    assert_eq!(
+        mvu_b,
+        "372e6f975223ad296fc2b80cdc7f7bf3a4fc65f65240c5e5111a26f2b6ba2a7d"
+    );
+    assert_ne!(
+        mvu_a, mvu_b,
+        "distinct MVU schedules must produce distinct digests"
     );
     assert!(
         stdout_data.contains("  Unique sections: 0 (rev 0)\n"),
@@ -498,6 +518,65 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
     let svg_badge = String::from_utf8(out_badge.stdout).expect("utf8");
     assert!(!svg_badge.contains("Badge written"));
     assert_eq!(svg_badge, svg);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn score_format_trace_json_emits_mvu_trace_and_digest() {
+    let dir = scratch("score-trace-json");
+    let manifest = dir.join("presentar.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"1.0\"\nname: \"TraceDemo\"\nversion: \"1.0.0\"\ndata:\n  gpu:\n    source: file://gpu.csv\nlayout:\n  type: stack\n  sections:\n    - id: s1\n      widgets: []\n    - id: s2\n      widgets: []\n",
+    )
+    .expect("write manifest");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "trace-json",
+        ])
+        .output()
+        .expect("run score --format trace-json");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    assert_eq!(
+        stdout,
+        "{\"frames\":[{\"brick_name\":\"TraceDemo\",\"brick_ms\":61.866665,\"alloc_count\":2,\"h2d_count\":1,\"sync_count\":1,\"tok_s\":20.0}],\"paused\":false,\"selected_brick\":0,\"capacity\":256}\n"
+    );
+
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert_eq!(
+        stderr,
+        "trace_digest=712c992d49ff0d01da39538af9d1b66aad0ecf9df17e2c64865d2ff175aaa406 frames=1 paused=false selected=Some(0)\n"
+    );
+
+    // --badge must not corrupt pure JSON stdout.
+    let badge = dir.join("badge.svg");
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "trace-json",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format trace-json --badge");
+    assert!(out_badge.status.success());
+    let stdout_badge = String::from_utf8(out_badge.stdout).expect("utf8 badge stdout");
+    assert!(!stdout_badge.contains("Badge written"));
+    assert_eq!(stdout_badge, stdout);
     let badge_contents = fs::read_to_string(&badge).expect("read badge");
     assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
 
