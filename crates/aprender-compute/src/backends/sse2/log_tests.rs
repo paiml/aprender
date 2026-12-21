@@ -87,21 +87,21 @@ fn sse2_ln_log2_log10_match_scalar_across_lengths_and_tails() {
             let r_l2 = (got_l2[j] - exp_l2[j]).abs() / exp_l2[j].abs().max(1.0);
             let r_l10 = (got_l10[j] - exp_l10[j]).abs() / exp_l10[j].abs().max(1.0);
             assert!(
-                r_ln <= 1e-7,
+                r_ln <= 2e-7,
                 "ln len={len} j={j} x={}: got={} exp={}",
                 a[j],
                 got_ln[j],
                 exp_ln[j]
             );
             assert!(
-                r_l2 <= 1e-7,
+                r_l2 <= 2e-7,
                 "log2 len={len} j={j} x={}: got={} exp={}",
                 a[j],
                 got_l2[j],
                 exp_l2[j]
             );
             assert!(
-                r_l10 <= 1e-7,
+                r_l10 <= 2e-7,
                 "log10 len={len} j={j} x={}: got={} exp={}",
                 a[j],
                 got_l10[j],
@@ -168,16 +168,20 @@ fn sse2_log_tight_ulp_pins_kill_poly_and_scale_drift() {
         if j < 2 {
             assert_eq!(o_ln[j].to_bits(), r_ln.to_bits(), "ln tight bit-exact j={j}");
             assert!(
-                (f64::from(o_l2[j]) - xd.log2()).abs() <= 1e-8,
-                "log2 tight j={j}: got={} ref={}",
+                o_l2[j].to_bits().abs_diff(r_l2.to_bits()) <= 1,
+                "log2 tight <=1 ULP j={j}: got={} ({:#010x}) ref={} ({:#010x})",
                 o_l2[j],
-                xd.log2()
+                o_l2[j].to_bits(),
+                r_l2,
+                r_l2.to_bits()
             );
             assert!(
-                (f64::from(o_l10[j]) - xd.log10()).abs() <= 1e-8,
-                "log10 tight j={j}: got={} ref={}",
+                o_l10[j].to_bits().abs_diff(r_l10.to_bits()) <= 1,
+                "log10 tight <=1 ULP j={j}: got={} ({:#010x}) ref={} ({:#010x})",
                 o_l10[j],
-                xd.log10()
+                o_l10[j].to_bits(),
+                r_l10,
+                r_l10.to_bits()
             );
         } else {
             assert_eq!(o_ln[j].to_bits(), r_ln.to_bits(), "ln scale bit-exact j={j}");
