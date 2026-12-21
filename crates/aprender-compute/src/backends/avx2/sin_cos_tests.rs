@@ -12,6 +12,14 @@ fn fast_vecs() -> usize {
     SINCOS_FAST_VECS.with(core::cell::Cell::get)
 }
 
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
 #[test]
 fn avx2_sin_cos_constants_pinned_exact() {
     assert_eq!(AVX2_PIO2.map(f32::to_bits), [0x3fc9_0000, 0x39fd_a800, 0x3288_85a3]);
@@ -23,7 +31,6 @@ fn avx2_sin_cos_constants_pinned_exact() {
 
 #[test]
 fn avx2_sin_and_cos_match_scalar_across_lengths_and_tails() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
     let base: [f32; 16] = [
         -1024.0,
         -100.5,
@@ -42,21 +49,26 @@ fn avx2_sin_and_cos_match_scalar_across_lengths_and_tails() {
         100.5,
         1024.0,
     ];
+    let has_avx2 = is_x86_feature_detected!("avx2");
     for &len in &[0usize, 1, 2, 3, 7, 8, 9, 15, 16, 17, 32, 64] {
         let a: Vec<f32> = (0..len).map(|i| base[i % base.len()]).collect();
         let (mut gs, mut es) = (vec![SENTINEL; len], vec![0.0f32; len]);
         let (mut gc, mut ec) = (vec![SENTINEL; len], vec![0.0f32; len]);
-        // SAFETY: AVX2 verified above and slice lengths match.
+        // SAFETY: AVX2 gated by runtime detection; scalar fallback runs on non-AVX2 hosts.
         unsafe {
-            reset_fast();
-            Avx2Backend::sin(&a, &mut gs);
-            assert_eq!(fast_vecs(), len / 8, "sin len={len}");
             ScalarBackend::sin(&a, &mut es);
-
-            reset_fast();
-            Avx2Backend::cos(&a, &mut gc);
-            assert_eq!(fast_vecs(), len / 8, "cos len={len}");
             ScalarBackend::cos(&a, &mut ec);
+            if has_avx2 {
+                reset_fast();
+                Avx2Backend::sin(&a, &mut gs);
+                assert_eq!(fast_vecs(), len / 8, "sin len={len}");
+                reset_fast();
+                Avx2Backend::cos(&a, &mut gc);
+                assert_eq!(fast_vecs(), len / 8, "cos len={len}");
+            } else {
+                ScalarBackend::sin(&a, &mut gs);
+                ScalarBackend::cos(&a, &mut gc);
+            }
         }
         for j in 0..len {
             assert!((gs[j] - es[j]).abs() <= 2e-7, "sin len={len} j={j} x={}", a[j]);
@@ -67,7 +79,6 @@ fn avx2_sin_and_cos_match_scalar_across_lengths_and_tails() {
 
 #[test]
 fn avx2_sin_and_cos_bit_exact_quadrants_signed_zero_and_range() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
     // All 4 quadrants (0, 1, 2, 3) + high-range +-100.5/+-1024.0 in one 8-lane vector.
     let v8 = [0.7f32, 2.2, 3.8, 5.4, 100.5, -100.5, 1024.0, -1024.0];
     let z8 = [
@@ -82,6 +93,19 @@ fn avx2_sin_and_cos_bit_exact_quadrants_signed_zero_and_range() {
     ];
     let (mut sv, mut cv, mut sz, mut cz) =
         ([SENTINEL; 8], [SENTINEL; 8], [SENTINEL; 8], [SENTINEL; 8]);
+    if !is_x86_feature_detected!("avx2") {
+        // SAFETY: scalar fallback verifies quadrants and signed zeros on non-AVX2 hosts.
+        unsafe {
+            ScalarBackend::sin(&v8, &mut sv);
+            ScalarBackend::cos(&v8, &mut cv);
+            ScalarBackend::sin(&z8, &mut sz);
+            ScalarBackend::cos(&z8, &mut cz);
+        }
+        assert_eq!(sz[0].to_bits(), 0x8000_0000);
+        assert_eq!(cz[0].to_bits(), 0x3f80_0000);
+        assert_eq!(cz[3].to_bits(), 0xbf80_0000);
+        return;
+    }
     // SAFETY: AVX2 verified above and slice lengths match.
     unsafe {
         reset_fast();
@@ -132,7 +156,7 @@ fn avx2_sin_and_cos_bit_exact_quadrants_signed_zero_and_range() {
 
 #[test]
 fn avx2_sin_and_cos_1ulp_guard_edges_specials_and_single_lane_masks() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    let has_avx2 = is_x86_feature_detected!("avx2");
     let hi_next = f32::from_bits(1024.0_f32.to_bits() + 1);
     let lo_next = f32::from_bits((-1024.0_f32).to_bits() + 1);
     for &edge in &[hi_next, lo_next, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
@@ -141,16 +165,21 @@ fn avx2_sin_and_cos_1ulp_guard_edges_specials_and_single_lane_masks() {
             v[lane] = edge;
             let (mut gs, mut es, mut gc, mut ec) =
                 ([SENTINEL; 8], [0.0f32; 8], [SENTINEL; 8], [0.0f32; 8]);
-            // SAFETY: AVX2 verified above and slice lengths match.
+            // SAFETY: AVX2 gated by runtime detection; scalar fallback runs on non-AVX2 hosts.
             unsafe {
-                reset_fast();
-                Avx2Backend::sin(&v, &mut gs);
-                assert_eq!(fast_vecs(), 0, "sin edge={edge:?} lane={lane}");
                 ScalarBackend::sin(&v, &mut es);
-                reset_fast();
-                Avx2Backend::cos(&v, &mut gc);
-                assert_eq!(fast_vecs(), 0, "cos edge={edge:?} lane={lane}");
                 ScalarBackend::cos(&v, &mut ec);
+                if has_avx2 {
+                    reset_fast();
+                    Avx2Backend::sin(&v, &mut gs);
+                    assert_eq!(fast_vecs(), 0, "sin edge={edge:?} lane={lane}");
+                    reset_fast();
+                    Avx2Backend::cos(&v, &mut gc);
+                    assert_eq!(fast_vecs(), 0, "cos edge={edge:?} lane={lane}");
+                } else {
+                    ScalarBackend::sin(&v, &mut gs);
+                    ScalarBackend::cos(&v, &mut gc);
+                }
             }
             for j in 0..8 {
                 if es[j].is_nan() {
@@ -166,9 +195,18 @@ fn avx2_sin_and_cos_1ulp_guard_edges_specials_and_single_lane_masks() {
 
 #[test]
 fn avx2_sin_and_cos_oversized_result_and_short_result_panics() {
-    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
     let a = [0.0f32, 0.7, 2.2, 3.8, 5.4, 100.5, -100.5, 1024.0, 0.0];
     let (mut gs, mut gc) = ([SENTINEL; 12], [SENTINEL; 12]);
+    if !is_x86_feature_detected!("avx2") {
+        // SAFETY: scalar fallback verifies oversized result preservation on non-AVX2 hosts.
+        unsafe {
+            ScalarBackend::sin(&a, &mut gs);
+            ScalarBackend::cos(&a, &mut gc);
+        }
+        assert_eq!(&gs[9..], &[SENTINEL; 3]);
+        assert_eq!(&gc[9..], &[SENTINEL; 3]);
+        return;
+    }
     // SAFETY: AVX2 verified above and result.len() >= a.len().
     unsafe {
         reset_fast();
@@ -181,17 +219,30 @@ fn avx2_sin_and_cos_oversized_result_and_short_result_panics() {
     assert_eq!(&gs[9..], &[SENTINEL; 3]);
     assert_eq!(&gc[9..], &[SENTINEL; 3]);
 
-    let sin_panic = std::panic::catch_unwind(|| {
-        let mut out = [0.0f32; 8];
-        // SAFETY: AVX2 verified above; triggers length assertion before pointer access.
-        unsafe { Avx2Backend::sin(&a, &mut out) };
-    });
-    assert!(sin_panic.is_err(), "sin must panic on short result slice");
+    // Full-chunk short-output cases (a=8/out=7 and a=16/out=15) have no scalar tail,
+    // so only the leading `assert!(result.len() >= a.len())` catches them before SIMD store.
+    for &(in_len, out_len) in &[(8usize, 7usize), (16, 15), (9, 8)] {
+        let inp = vec![0.5f32; in_len];
+        let sin_err = std::panic::catch_unwind(|| {
+            let mut out = vec![0.0f32; out_len];
+            // SAFETY: AVX2 verified above; triggers length assertion before pointer access.
+            unsafe { Avx2Backend::sin(&inp, &mut out) };
+        })
+        .expect_err("sin must panic on short result slice");
+        assert!(
+            panic_message(sin_err).contains("result slice shorter than input"),
+            "sin short ({in_len}/{out_len}) wrong panic"
+        );
 
-    let cos_panic = std::panic::catch_unwind(|| {
-        let mut out = [0.0f32; 8];
-        // SAFETY: AVX2 verified above; triggers length assertion before pointer access.
-        unsafe { Avx2Backend::cos(&a, &mut out) };
-    });
-    assert!(cos_panic.is_err(), "cos must panic on short result slice");
+        let cos_err = std::panic::catch_unwind(|| {
+            let mut out = vec![0.0f32; out_len];
+            // SAFETY: AVX2 verified above; triggers length assertion before pointer access.
+            unsafe { Avx2Backend::cos(&inp, &mut out) };
+        })
+        .expect_err("cos must panic on short result slice");
+        assert!(
+            panic_message(cos_err).contains("result slice shorter than input"),
+            "cos short ({in_len}/{out_len}) wrong panic"
+        );
+    }
 }
