@@ -94,9 +94,52 @@ unsafe fn sigmoid_or_swish<const SWISH: bool>(a: &[f32], result: &mut [f32]) {
     }
 }
 
+/// AVX2 GELU approximation constants (matching `ScalarBackend::gelu`).
+pub(crate) const AVX2_GELU_SQRT_2_PI: f32 = 0.797_884_6;
+pub(crate) const AVX2_GELU_COEFF: f32 = 0.044_715;
+pub(crate) const AVX2_GELU_GUARD: f32 = 7.3;
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static TANH_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static GELU_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn gelu_avx2(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    contract_pre_gelu!(a);
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let (lo, hi) = (_mm256_set1_ps(-AVX2_GELU_GUARD), _mm256_set1_ps(AVX2_GELU_GUARD));
+        let (half, one) = (_mm256_set1_ps(0.5), _mm256_set1_ps(1.0));
+        let (s2p, coeff) = (_mm256_set1_ps(AVX2_GELU_SQRT_2_PI), _mm256_set1_ps(AVX2_GELU_COEFF));
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(a.as_ptr().add(i));
+            let ok = _mm256_and_ps(
+                _mm256_cmp_ps::<_CMP_GE_OQ>(x, lo),
+                _mm256_cmp_ps::<_CMP_LE_OQ>(x, hi),
+            );
+            if _mm256_movemask_ps(ok) == 0xFF {
+                #[cfg(test)]
+                GELU_FAST_VECS.with(|c| c.set(c.get() + 1));
+                let x3 = _mm256_mul_ps(_mm256_mul_ps(x, x), x);
+                let inner = _mm256_mul_ps(s2p, _mm256_add_ps(x, _mm256_mul_ps(coeff, x3)));
+                let e = exp_f32x8(_mm256_add_ps(inner, inner));
+                let tanh_v = _mm256_div_ps(_mm256_sub_ps(e, one), _mm256_add_ps(e, one));
+                let y = _mm256_mul_ps(half, _mm256_mul_ps(x, _mm256_add_ps(one, tanh_v)));
+                _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
+            } else {
+                super::scalar::ScalarBackend::gelu(&a[i..i + 8], &mut result[i..i + 8]);
+            }
+            i += 8;
+        }
+        if i < len {
+            super::scalar::ScalarBackend::gelu(&a[i..len], &mut result[i..len]);
+        }
+    }
+    contract_post_gelu!(result);
 }
 
 #[inline]
@@ -469,9 +512,10 @@ impl VectorBackend for Avx2Backend {
     }
 
     #[inline]
+    #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn gelu(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::gelu(a, result) }
+        unsafe { gelu_avx2(a, result) }
     }
 
     #[inline]
@@ -643,6 +687,9 @@ impl VectorBackend for Avx2Backend {
     }
 }
 
+#[cfg(test)]
+#[path = "gelu_tests.rs"]
+mod gelu_tests;
 #[cfg(test)]
 #[path = "sigmoid_swish_tests.rs"]
 mod sigmoid_swish_tests;
