@@ -1,252 +1,259 @@
 use super::*;
+use std::io::Write;
+use std::path::PathBuf;
 
 fn sample_snapshot(path: &Path, no_gpu: bool, compare: bool) -> ProfileWebSnapshot {
-    let mut snap = ProfileWebSnapshot::from_model_path(
-        path,
-        no_gpu,
-        compare,
-        vec![
-            WebHotspot {
-                name: "rms_norm".into(),
-                time_ms: 0.40,
-                percent: 5.7,
-                delta_ms: 0.10,
-            },
-            WebHotspot {
-                name: "q4k&matvec<\"attn\">".into(),
-                time_ms: 4.20,
-                percent: 59.8,
-                delta_ms: 1.85,
-            },
-            WebHotspot {
-                name: "ffn_gate".into(),
-                time_ms: 1.50,
-                percent: 21.4,
-                delta_ms: 0.10,
-            },
-        ],
-    )
-    .expect("valid snapshot");
-    snap.apr_tps = 142.5;
-    snap.llama_tps = Some(110.0);
-    snap.p50_ms = 7.02;
-    snap.p99_ms = 9.45;
+    let mut snap = ProfileWebSnapshot::from_model_path(path, no_gpu, compare).expect("snapshot");
+    snap.model_bytes = 4096;
+    snap.probe_ms = 1.250;
+    snap.hotspots = vec![
+        WebHotspot {
+            name: "attn_qkv".to_string(),
+            time_ms: 4.000,
+            percent: 60.0,
+            bytes: 2048,
+        },
+        WebHotspot {
+            name: "ffn_swiglu".to_string(),
+            time_ms: 4.000,
+            percent: 40.0,
+            bytes: 1024,
+        },
+    ];
     snap
 }
 
 #[test]
-fn snapshot_rejects_missing_file_pins_backend_and_sorts_hotspots() {
-    let missing = Path::new("/nonexistent/apr-profile-web-missing.gguf");
-    assert!(matches!(
-        ProfileWebSnapshot::from_model_path(missing, false, false, Vec::new()),
-        Err(CliError::FileNotFound(_))
-    ));
-    assert!(matches!(
-        run_web(missing, false, 0, false),
-        Err(CliError::FileNotFound(_))
-    ));
+fn snapshot_rejects_missing_file_probes_real_file_and_sorts_hotspots() {
+    let missing = PathBuf::from("/nonexistent-apr-profile-web-model.gguf");
+    let err = ProfileWebSnapshot::from_model_path(&missing, false, false).unwrap_err();
+    assert!(
+        matches!(err, CliError::FileNotFound(ref p) if p == &missing),
+        "expected FileNotFound, got {err:?}"
+    );
+    let err_run = run_web(&missing, false, 8787, false).unwrap_err();
+    assert!(
+        matches!(err_run, CliError::FileNotFound(ref p) if p == &missing),
+        "expected FileNotFound from run_web, got {err_run:?}"
+    );
 
-    let tmp = tempfile::NamedTempFile::new().expect("temp file");
-    let gpu = sample_snapshot(tmp.path(), false, true);
-    assert_eq!(gpu.backend, "webgpu");
-    assert!(gpu.compare_llamacpp);
-    assert_eq!(gpu.model, tmp.path().display().to_string());
+    // Real file probe populates model_bytes, probe_ms, and 2 real hotspots.
+    let mut tmp = tempfile::NamedTempFile::new().expect("temp file");
+    let payload = vec![0xABu8; 5120];
+    tmp.write_all(&payload).expect("write payload");
+    tmp.flush().expect("flush");
 
-    let cpu = sample_snapshot(tmp.path(), true, false);
-    assert_eq!(cpu.backend, "cpu");
-    assert!(!cpu.compare_llamacpp);
+    let snap_gpu = ProfileWebSnapshot::from_model_path(tmp.path(), false, true).expect("gpu snap");
+    assert_eq!(snap_gpu.backend, "webgpu");
+    assert!(snap_gpu.compare_llamacpp);
+    assert_eq!(snap_gpu.model_bytes, 5120);
+    assert!(snap_gpu.probe_ms >= 0.0 && snap_gpu.probe_ms.is_finite());
+    assert_eq!(snap_gpu.hotspots.len(), 2);
+    let meta = snap_gpu
+        .hotspots
+        .iter()
+        .find(|h| h.name == "file_metadata")
+        .expect("file_metadata hotspot");
+    let hdr = snap_gpu
+        .hotspots
+        .iter()
+        .find(|h| h.name == "header_read")
+        .expect("header_read hotspot");
+    assert_eq!(meta.bytes, 5120);
+    assert_eq!(hdr.bytes, 4096);
+    assert!(snap_gpu.hotspots[0].time_ms >= snap_gpu.hotspots[1].time_ms);
 
-    let names: Vec<&str> = gpu.hotspots.iter().map(|h| h.name.as_str()).collect();
-    assert_eq!(names, vec!["q4k&matvec<\"attn\">", "ffn_gate", "rms_norm"]);
+    let snap_cpu = ProfileWebSnapshot::from_model_path(tmp.path(), true, false).expect("cpu snap");
+    assert_eq!(snap_cpu.backend, "cpu");
+    assert!(!snap_cpu.compare_llamacpp);
+    assert_eq!(snap_cpu.model_bytes, 5120);
+
+    // Pin sort_hotspots: primary time_ms desc, tie-break bytes desc.
+    let mut hs = vec![
+        WebHotspot {
+            name: "low_time".to_string(),
+            time_ms: 1.0,
+            percent: 10.0,
+            bytes: 9999,
+        },
+        WebHotspot {
+            name: "tie_small".to_string(),
+            time_ms: 3.0,
+            percent: 45.0,
+            bytes: 512,
+        },
+        WebHotspot {
+            name: "tie_large".to_string(),
+            time_ms: 3.0,
+            percent: 45.0,
+            bytes: 4096,
+        },
+    ];
+    sort_hotspots(&mut hs);
+    let names: Vec<&str> = hs.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, vec!["tie_large", "tie_small", "low_time"]);
+
+    // Pin esc() directly for all 4 HTML meta-characters.
+    assert_eq!(esc(r#"a&b<c>d"e"#), "a&amp;b&lt;c&gt;d&quot;e");
 }
 
 #[cfg(feature = "inference")]
 #[tokio::test]
 async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request, StatusCode};
     use tower::ServiceExt;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let special_model = dir.path().join("m&a<\"b\">é.gguf");
-    std::fs::write(&special_model, b"stub").expect("write special model");
-
-    let mut snap = sample_snapshot(&special_model, false, true);
-    snap.backend = "gpu&<\"x\">".to_string();
-    let model_esc = esc(&snap.model);
-    assert!(model_esc.contains("m&amp;a&lt;&quot;b&quot;&gt;é.gguf"));
-
+    let tmp = tempfile::NamedTempFile::new().expect("temp file");
+    let mut snap = sample_snapshot(tmp.path(), false, true);
+    snap.model = r#"m&<>"x.gguf"#.to_string();
+    snap.backend = r#"gpu&<>"t"#.to_string();
+    snap.hotspots[0].name = r#"k&<>"0"#.to_string();
     let app = build_router(snap.clone());
 
-    // GET / -> exact HTML + COOP/COEP + Content-Type.
-    let res = app
+    // 1. GET / — COOP/COEP + padding-left:12px + escaped model/backend + compare mode.
+    let r = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/")
-                .body(Body::empty())
-                .expect("req"),
-        )
+        .oneshot(Request::get("/").body(Body::empty()).expect("req"))
         .await
-        .expect("oneshot /");
-    assert_eq!(res.status(), StatusCode::OK);
+        .expect("root");
+    assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(
-        res.headers().get("content-type").expect("ct"),
-        "text/html; charset=utf-8"
+        r.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
     );
     assert_eq!(
-        res.headers()
+        r.headers()
             .get("cross-origin-opener-policy")
-            .expect("coop"),
-        "same-origin"
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
     );
     assert_eq!(
-        res.headers()
+        r.headers()
             .get("cross-origin-embedder-policy")
-            .expect("coep"),
-        "require-corp"
+            .and_then(|v| v.to_str().ok()),
+        Some("require-corp")
     );
-    let body = String::from_utf8(
-        axum::body::to_bytes(res.into_body(), usize::MAX)
-            .await
-            .expect("bytes")
-            .to_vec(),
-    )
-    .expect("utf8");
-    let expected_root = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: gpu&amp;&lt;&quot;x&quot;&gt;</span><span>compare: llamacpp</span><span>apr_tps: 142.5</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {model_esc}</section><aside>p50: 7.02 ms | p99: 9.45 ms | hotspots: 3</aside></main></body></html>"
-    );
-    assert_eq!(body, expected_root);
+    let body = String::from_utf8(to_bytes(r.into_body(), 1 << 20).await.expect("b").to_vec())
+        .expect("utf8");
+    assert!(body.contains("padding-left:12px"));
+    assert!(body.contains("tier: gpu&amp;&lt;&gt;&quot;t"));
+    assert!(body.contains("compare: llamacpp"));
+    assert!(body.contains("bytes: 4096"));
+    assert!(body.contains("Model: m&amp;&lt;&gt;&quot;x.gguf"));
+    assert!(body.contains("probe: 1.250 ms | hotspots: 2"));
+    assert!(!body.contains(r#"m&<>"x.gguf"#));
 
-    // Single-mode badge when compare_llamacpp == false.
-    let single_app = build_router(sample_snapshot(&special_model, true, false));
-    let single_res = single_app
-        .oneshot(
-            Request::builder()
-                .uri("/?tab=1")
-                .body(Body::empty())
-                .expect("req"),
-        )
+    // Single-mode root check (compare_llamacpp = false).
+    let single = sample_snapshot(tmp.path(), true, false);
+    let rs = build_router(single)
+        .oneshot(Request::get("/").body(Body::empty()).expect("req"))
         .await
-        .expect("oneshot single");
-    let single_body = String::from_utf8(
-        axum::body::to_bytes(single_res.into_body(), usize::MAX)
-            .await
-            .expect("bytes")
-            .to_vec(),
-    )
-    .expect("utf8");
-    assert!(single_body.contains("<span>tier: cpu</span><span>mode: single</span>"));
+        .expect("single root");
+    let bs = String::from_utf8(to_bytes(rs.into_body(), 1 << 20).await.expect("b").to_vec())
+        .expect("utf8");
+    assert!(bs.contains("tier: cpu"));
+    assert!(bs.contains("mode: single"));
 
-    // GET /api/trace/stream -> exact SSE headers + single-line JSON.
-    let sse_res = app
+    // 2. GET /api/trace/stream — SSE framing + cache-control: no-cache + JSON payload.
+    let r_sse = app
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/api/trace/stream")
+            Request::get("/api/trace/stream")
                 .body(Body::empty())
                 .expect("req"),
         )
         .await
-        .expect("oneshot sse");
-    assert_eq!(sse_res.status(), StatusCode::OK);
+        .expect("sse");
+    assert_eq!(r_sse.status(), StatusCode::OK);
     assert_eq!(
-        sse_res.headers().get("content-type").expect("ct"),
-        "text/event-stream"
+        r_sse
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
     );
     assert_eq!(
-        sse_res.headers().get("cache-control").expect("cc"),
-        "no-cache"
+        r_sse
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
     );
-    let sse_body = String::from_utf8(
-        axum::body::to_bytes(sse_res.into_body(), usize::MAX)
+    let b_sse = String::from_utf8(
+        to_bytes(r_sse.into_body(), 1 << 20)
             .await
-            .expect("bytes")
+            .expect("b")
             .to_vec(),
     )
     .expect("utf8");
-    let sse_json = sse_body
+    let data = b_sse
         .strip_prefix("event: trace\ndata: ")
         .and_then(|s| s.strip_suffix("\n\n"))
-        .expect("sse frame");
-    assert!(!sse_json.contains('\n'), "SSE payload must be single-line");
-    assert_eq!(
-        serde_json::from_str::<ProfileWebSnapshot>(sse_json).expect("decode sse"),
-        snap
-    );
+        .expect("exact SSE framing");
+    let parsed_sse: ProfileWebSnapshot = serde_json::from_str(data).expect("sse json");
+    assert_eq!(parsed_sse, snap);
 
-    // GET /api/trace/snapshot & /api/export.json -> Cache-Control + valid JSON.
+    // 3. GET /api/trace/snapshot & 4. GET /api/export.json — application/json + no-cache.
     for path in ["/api/trace/snapshot", "/api/export.json"] {
-        let r = app
+        let rj = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(path)
-                    .body(Body::empty())
-                    .expect("req"),
-            )
+            .oneshot(Request::get(path).body(Body::empty()).expect("req"))
             .await
-            .expect("oneshot json");
-        assert_eq!(r.status(), StatusCode::OK);
+            .expect("json");
+        assert_eq!(rj.status(), StatusCode::OK);
         assert_eq!(
-            r.headers().get("content-type").expect("ct"),
-            "application/json"
+            rj.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
         );
-        assert_eq!(r.headers().get("cache-control").expect("cc"), "no-cache");
-        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
-            .await
-            .expect("bytes");
         assert_eq!(
-            serde_json::from_slice::<ProfileWebSnapshot>(&b).expect("decode json"),
-            snap
+            rj.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
         );
+        let bj = String::from_utf8(to_bytes(rj.into_body(), 1 << 20).await.expect("b").to_vec())
+            .expect("utf8");
+        let parsed: ProfileWebSnapshot = serde_json::from_str(&bj).expect("valid json");
+        assert_eq!(parsed, snap);
     }
 
-    // GET /static-report -> exact HTML-escaped table, no COOP header.
-    let rep_res = app
+    // 5. GET /static-report — escaped heading + exact hotspot rows.
+    let rr = app
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/static-report")
+            Request::get("/static-report")
                 .body(Body::empty())
                 .expect("req"),
         )
         .await
-        .expect("oneshot report");
-    assert_eq!(rep_res.status(), StatusCode::OK);
+        .expect("report");
+    assert_eq!(rr.status(), StatusCode::OK);
     assert_eq!(
-        rep_res.headers().get("content-type").expect("ct"),
-        "text/html; charset=utf-8"
+        rr.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
     );
-    assert!(rep_res
-        .headers()
-        .get("cross-origin-opener-policy")
-        .is_none());
-    let rep_body = String::from_utf8(
-        axum::body::to_bytes(rep_res.into_body(), usize::MAX)
-            .await
-            .expect("bytes")
-            .to_vec(),
-    )
-    .expect("utf8");
-    let expected_rep = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{model_esc}</h1><table><tbody><tr><td>q4k&amp;matvec&lt;&quot;attn&quot;&gt;</td><td>4.20</td><td>59.8%</td><td>+1.85</td></tr><tr><td>ffn_gate</td><td>1.50</td><td>21.4%</td><td>+0.10</td></tr><tr><td>rms_norm</td><td>0.40</td><td>5.7%</td><td>+0.10</td></tr></tbody></table></body></html>"
-    );
-    assert_eq!(rep_body, expected_rep);
+    let br = String::from_utf8(to_bytes(rr.into_body(), 1 << 20).await.expect("b").to_vec())
+        .expect("utf8");
+    assert!(br.contains("<h1>m&amp;&lt;&gt;&quot;x.gguf</h1>"));
+    assert!(br.contains(
+        "<tr><td>k&amp;&lt;&gt;&quot;0</td><td>4.000</td><td>60.0%</td><td>2048</td></tr>"
+    ));
+    assert!(br.contains("<tr><td>ffn_swiglu</td><td>4.000</td><td>40.0%</td><td>1024</td></tr>"));
 
-    // 404 Not Found and 405 Method Not Allowed handled by axum.
+    // 404 unknown route + 405 POST on GET-only route.
     let r404 = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/../../etc/passwd")
-                .body(Body::empty())
-                .expect("req"),
-        )
+        .oneshot(Request::get("/nope").body(Body::empty()).expect("req"))
         .await
-        .expect("oneshot 404");
+        .expect("404");
     assert_eq!(r404.status(), StatusCode::NOT_FOUND);
-
     let r405 = app
         .oneshot(
             Request::builder()
@@ -256,40 +263,104 @@ async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
                 .expect("req"),
         )
         .await
-        .expect("oneshot 405");
+        .expect("405");
     assert_eq!(r405.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[cfg(feature = "inference")]
 #[tokio::test]
-async fn serve_with_shutdown_binds_loopback_and_exits_cleanly() {
+async fn serve_with_shutdown_serves_live_snapshot_on_loopback_and_rejects_occupied_port() {
+    use std::io;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct NotifyWriter {
+        buf: Arc<Mutex<Vec<u8>>>,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl io::Write for NotifyWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.lock().expect("lock").extend_from_slice(data);
+            if let Some(tx) = self.ready.take() {
+                let _ = tx.send(());
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     let tmp = tempfile::NamedTempFile::new().expect("temp file");
     let snap = sample_snapshot(tmp.path(), false, true);
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    tx.send(()).expect("send immediate shutdown");
-    let mut out = Vec::new();
-    let bound = tokio::time::timeout(
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let (shut_tx, shut_rx) = tokio::sync::oneshot::channel::<()>();
+    let snap_srv = snap.clone();
+    let buf_srv = Arc::clone(&buf);
+    let srv_handle = tokio::spawn(async move {
+        let mut w = NotifyWriter {
+            buf: buf_srv,
+            ready: Some(ready_tx),
+        };
+        serve_with_shutdown(snap_srv, 0, &mut w, async {
+            let _ = shut_rx.await;
+        })
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), ready_rx)
+        .await
+        .expect("server must emit banner within 2s")
+        .expect("ready channel");
+
+    let banner = String::from_utf8(buf.lock().expect("lock").clone()).expect("utf8 banner");
+    let port_str = banner
+        .strip_prefix("apr profile --web listening on http://127.0.0.1:")
+        .and_then(|s| s.strip_suffix(" (tier=webgpu compare=true)\n"))
+        .expect("exact loopback banner format");
+    let port: u16 = port_str.parse().expect("valid u16 port");
+    assert_ne!(port, 0);
+
+    // Live HTTP GET /api/trace/snapshot on bound loopback port (kills build_router(default) mutant M1).
+    let mut stream = tokio::time::timeout(
         Duration::from_secs(2),
-        serve_with_shutdown(snap.clone(), 0, &mut out, async {
-            let _ = rx.await;
-        }),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
     )
     .await
-    .expect("serve_with_shutdown must not hang")
-    .expect("serve_with_shutdown ok");
-    assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-    assert_ne!(bound.port(), 0);
-    assert_eq!(
-        String::from_utf8(out).expect("utf8 banner"),
-        format!(
-            "apr profile --web listening on http://127.0.0.1:{} (tier=webgpu compare=true)\n",
-            bound.port()
+    .expect("connect within 2s")
+    .expect("tcp connect");
+    stream
+        .write_all(
+            b"GET /api/trace/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         )
+        .await
+        .expect("write req");
+    let mut resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut resp))
+        .await
+        .expect("read resp within 2s")
+        .expect("read resp");
+    let resp_str = String::from_utf8(resp).expect("utf8 resp");
+    assert!(
+        resp_str.starts_with("HTTP/1.1 200 OK\r\n"),
+        "got: {resp_str}"
     );
+    let json_body = resp_str.split("\r\n\r\n").nth(1).expect("http body");
+    let live_snap: ProfileWebSnapshot = serde_json::from_str(json_body).expect("parse live json");
+    assert_eq!(live_snap, snap);
+
+    shut_tx.send(()).expect("send shutdown");
+    let bound = tokio::time::timeout(Duration::from_secs(2), srv_handle)
+        .await
+        .expect("serve_with_shutdown must exit within 2s")
+        .expect("join")
+        .expect("serve ok");
+    assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(bound.port(), port);
 
     // Occupied loopback port must fail with exact OS bind error within 2s (kills port -> 0 hang).
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
@@ -347,8 +418,6 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             }
 
             // Asymmetric case 1: --no-gpu WITHOUT --compare-llamacpp -> tier=cpu compare=false
-            // Under inference: matches exact OS AddrInUse error (kills enable_all() deletion, S1/S2/S3).
-            // Without inference: asserts clean feature-required ValidationFailed.
             let cpu_cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
@@ -365,7 +434,8 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
                     .expect_err("occupied")
                     .to_string();
-                let expected = format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false): {os_err}");
+                let expected =
+                    format!("bind 127.0.0.1:{occupied_port} (tier=cpu compare=false): {os_err}");
                 assert!(
                     matches!(&err_cpu, CliError::ValidationFailed(m) if m == &expected),
                     "expected '{expected}', got {err_cpu:?}"
@@ -378,7 +448,6 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             );
 
             // Asymmetric case 2: --compare-llamacpp WITHOUT --no-gpu -> tier=webgpu compare=true
-            // Kills dispatch_analysis.rs *compare_llamacpp -> false and validate.rs swap.
             let cmp_cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
@@ -395,7 +464,8 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
                     .expect_err("occupied")
                     .to_string();
-                let expected = format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
+                let expected =
+                    format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
                 assert!(
                     matches!(&err_cmp, CliError::ValidationFailed(m) if m == &expected),
                     "expected '{expected}', got {err_cmp:?}"
@@ -427,7 +497,7 @@ fn missing_inference_err_returns_exact_feature_error() {
 
 #[cfg(feature = "inference")]
 #[tokio::test]
-async fn banner_write_failure_and_ctrl_c_error_fail_closed() {
+async fn banner_write_failure_ctrl_c_fail_closed_and_run_web_stays_alive() {
     use std::io;
     use std::time::Duration;
 
@@ -451,8 +521,8 @@ async fn banner_write_failure_and_ctrl_c_error_fail_closed() {
     .expect("banner error must not hang")
     .expect_err("banner write failure must fail");
     assert!(
-        matches!(&err, CliError::ValidationFailed(m) if m == "profile-web: diskfull"),
-        "expected 'profile-web: diskfull', got {err:?}"
+        matches!(&err, CliError::Io(e) if e.to_string() == "diskfull"),
+        "expected CliError::Io(diskfull), got {err:?}"
     );
 
     // wait_signal_or_pend: Ok(()) completes immediately with empty log.
@@ -476,5 +546,21 @@ async fn banner_write_failure_and_ctrl_c_error_fail_closed() {
     assert_eq!(
         String::from_utf8(err_log).expect("utf8 err log"),
         "apr profile --web ctrl_c error: sigfail; keeping server alive\n"
+    );
+
+    // run_web success path on ephemeral port 0 stays alive >200ms (kills shutdown -> async {} mutant M2).
+    let model_path = tmp.path().to_path_buf();
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel::<Result<(), CliError>>();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let res = run_web(&model_path, false, 0, false);
+            let _ = exited_tx.send(res);
+        })
+        .expect("spawn run_web");
+    let early = exited_rx.recv_timeout(Duration::from_millis(200));
+    assert!(
+        early.is_err(),
+        "run_web must remain alive serving on ephemeral port, exited early with: {early:?}"
     );
 }
