@@ -14,8 +14,8 @@ hash_file() {
 }
 
 verify_receipt() {
-    local expected_sha=$1 receipt=$2 seal base line want_hash want_name actual_hash summary
-    if [ -n "$expected_sha" ] && [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
+    local require_sha=$1 expected_sha=$2 receipt=$3 seal base line want_hash want_name actual_hash summary
+    if [ "$require_sha" -eq 1 ] && [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
         printf 'FAIL hw-matrix: malformed --expected-sha "%s"\n' "$expected_sha" >&2; return 1
     fi
     if [ -L "$receipt" ] || [ ! -f "$receipt" ]; then
@@ -40,6 +40,16 @@ verify_receipt() {
     fi
     actual_hash=$(hash_file "$receipt")
     [ "$actual_hash" = "$want_hash" ] || { printf 'FAIL hw-matrix: sha256 mismatch (%s != %s)\n' "$actual_hash" "$want_hash" >&2; return 1; }
+    jq -n --stream -e '
+        reduce inputs as $in ({seen:{}, closed:{}, dup:false};
+            if ($in | length) == 2 then
+                ($in[0]) as $p | ($p | tojson) as $ps | (.seen) as $s | (.closed) as $c |
+                if $s[$ps] or $c[$ps] or ([range(1; $p | length) | ($p[0:.] | tojson)] | any($s[.] or $c[.])) then .dup = true
+                else .seen[$ps] = true end
+            elif ($in[0] | length) > 1 then .closed[($in[0][0:-1] | tojson)] = true
+            else . end
+        ) | .dup | not
+    ' "$receipt" >/dev/null 2>&1 || { printf 'FAIL hw-matrix: duplicate JSON key or invalid stream in %s\n' "$receipt" >&2; return 1; }
     summary=$(jq -s -er --arg exp "$expected_sha" '
         def pos_int: (type == "number") and (. == floor) and (. > 0) and (. <= 1000000000);
         def ok_brick:
@@ -71,6 +81,7 @@ verify_receipt() {
             | "PASS: hw-matrix-parity (\($n) cells, \($s)/\($n) STRETCH_PASS, sha=\(.git_sha))"
           else error("predicate_failed") end
     ' "$receipt" 2>/dev/null) || { printf 'FAIL hw-matrix: receipt predicate failed on %s\n' "$receipt" >&2; return 1; }
+    [ -n "$summary" ] || { printf 'FAIL hw-matrix: empty summary on %s\n' "$receipt" >&2; return 1; }
     printf '%s\n' "$summary"
 }
 
@@ -103,6 +114,7 @@ self_test() {
     assert_case 0 "sha=${sha}" "valid receipt with matching --expected-sha" --expected-sha "$sha" "$td/good.json"
     assert_case 1 "" "mismatched --expected-sha fails" --expected-sha "ffffffffffffffffffffffffffffffffffffffff" "$td/good.json"
     assert_case 1 "" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"
+    assert_case 1 "" "empty --expected-sha fails" --expected-sha "" "$td/good.json"
     write_sealed "$td/bare.json" "$good_json" bare
     assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
     cp "$td/good.json" "$td/noseal.json"; assert_case 1 "" "missing .sha256 seal fails" "$td/noseal.json"
@@ -112,9 +124,9 @@ self_test() {
     assert_case 1 "" "wrong filename in .sha256 fails" "$td/wrongname.json"
     cp "$td/good.json" "$td/twoline.json"; printf '%s  twoline.json\nextra' "$(hash_file "$td/twoline.json")" > "$td/twoline.json.sha256"
     assert_case 1 "" "two-line seal without trailing NL fails" "$td/twoline.json"
-    ln -s "$td/good.json" "$td/sym.json"; cp "$td/good.json.sha256" "$td/sym.json.sha256"
+    ln -sfn "$td/good.json" "$td/sym.json"; cp "$td/good.json.sha256" "$td/sym.json.sha256"
     assert_case 1 "" "symlinked receipt refused" "$td/sym.json"
-    cp "$td/good.json" "$td/symseal.json"; ln -s "$td/good.json.sha256" "$td/symseal.json.sha256"
+    cp "$td/good.json" "$td/symseal.json"; ln -sfn "$td/good.json.sha256" "$td/symseal.json.sha256"
     assert_case 1 "" "symlinked .sha256 refused" "$td/symseal.json"
     assert_jq_fail empty '.cells = []' "empty cells fails (anti-vacuity)"
     assert_jq_fail schema '.schema_version = "v0"' "wrong schema_version fails"
@@ -132,16 +144,20 @@ self_test() {
     assert_jq_fail nobrick '.cells[0].brick_profile.bricks = []' "empty bricks array fails"
     assert_jq_fail badsrc '.cells[0].brick_profile.source = "derived"' "wrong brick_profile.source fails"
     assert_jq_fail negms '.cells[0].brick_profile.bricks[0].ms_per_tok = -0.1' "negative ms_per_tok fails"
+    write_sealed "$td/dupkey1.json" "${good_json/\"derived\":false/\"derived\":true,\"derived\":false}"
+    assert_case 1 "" "duplicate JSON key (derived true then false) fails" "$td/dupkey1.json"
+    write_sealed "$td/dupkey2.json" "${good_json/\"correctness\":\"ok\"/\"correctness\":\"mismatch\",\"correctness\":\"ok\"}"
+    assert_case 1 "" "duplicate JSON key (correctness mismatch then ok) fails" "$td/dupkey2.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"
     assert_case 1 "" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"
     assert_case 1 "" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 29 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 32 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
 case "${1:-}" in
     --self-test) [ "$#" -eq 1 ] || { printf 'usage: %s --self-test\n' "$0" >&2; exit 2; }; self_test ;;
-    --expected-sha) [ "$#" -eq 3 ] || { printf 'usage: %s --expected-sha <40-hex> <receipt.json>\n' "$0" >&2; exit 2; }; verify_receipt "$2" "$3" ;;
-    *) [ "$#" -eq 1 ] || { printf 'usage: %s --self-test | [--expected-sha <40-hex>] <receipt.json>\n' "$0" >&2; exit 2; }; verify_receipt "" "$1" ;;
+    --expected-sha) [ "$#" -eq 3 ] || { printf 'usage: %s --expected-sha <40-hex> <receipt.json>\n' "$0" >&2; exit 2; }; verify_receipt 1 "$2" "$3" ;;
+    *) [ "$#" -eq 1 ] || { printf 'usage: %s --self-test | [--expected-sha <40-hex>] <receipt.json>\n' "$0" >&2; exit 2; }; verify_receipt 0 "" "$1" ;;
 esac
