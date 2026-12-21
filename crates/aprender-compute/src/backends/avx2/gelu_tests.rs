@@ -90,6 +90,37 @@ fn avx2_gelu_bit_exact_interior_and_overwrite_witnesses() {
     assert_eq!(fast_vecs(), 1);
     assert!(mout[..8].iter().all(|v| v.to_bits() == 0xbd39_f7b0));
     assert_eq!(mout[8..], [50.0f32; 8]);
+
+    // 0-ULP witnesses killing every +-1 ULP mutant on exp_f32x8 constants
+    // (EXP_POLY_COEFFS[0..=5], LOG2_E, ln2_lo) verified on x86_64 AVX2:
+    let exp_w_in: [f32; 8] = [
+        f32::from_bits(0xbe27_419a), // kills poly[0]+1, poly[1]-1, poly[2]+1, poly[3]-1, poly[4]+1, poly[5]-1
+        f32::from_bits(0xbe41_a0c9), // kills poly[0]-1, poly[1]+1, poly[2]-1, poly[3]+1, poly[4]-1, poly[5]+1
+        f32::from_bits(0xbf23_cc45), // kills LOG2_E - 1 ULP
+        f32::from_bits(0xbfb2_f46d), // kills LOG2_E + 1 ULP
+        f32::from_bits(0xbedc_8baf), // kills ln2_lo + 1 ULP
+        f32::from_bits(0xbf9c_3ae5), // kills ln2_lo - 1 ULP
+        0.0,
+        0.0,
+    ];
+    let exp_w_bits: [u32; 8] = [
+        0xbd91_8e4c,
+        0xbda4_96cb,
+        0xbe2b_237a,
+        0xbde8_8716,
+        0xbe13_0954,
+        0xbe0b_1dd1,
+        0x0000_0000,
+        0x0000_0000,
+    ];
+    let mut exp_w_out = [SENTINEL; 8];
+    reset_fast();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe { Avx2Backend::gelu(&exp_w_in, &mut exp_w_out) };
+    assert_eq!(fast_vecs(), 1);
+    for (j, (&got, &want)) in exp_w_out.iter().zip(&exp_w_bits).enumerate() {
+        assert_eq!(got.to_bits(), want, "exp_f32x8 witness lane {j}");
+    }
 }
 
 #[test]
