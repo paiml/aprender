@@ -235,12 +235,9 @@ impl<'a> QMat<'a> {
             target_arch = "aarch64",
             all(target_arch = "wasm32", target_feature = "simd128")
         ))]
-        #[allow(unused_mut)]
-        let mut run_earlier = true;
+        let run_earlier = true;
         #[cfg(test)]
-        if SKIP_WASM_IN_TEST.with(core::cell::Cell::get) {
-            run_earlier = false;
-        }
+        let run_earlier = run_earlier && !SKIP_WASM_IN_TEST.with(core::cell::Cell::get);
         #[cfg(any(test, target_arch = "aarch64"))]
         if run_earlier && Self::neon_iq4_enabled() {
             if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
