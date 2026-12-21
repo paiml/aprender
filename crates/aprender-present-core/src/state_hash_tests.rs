@@ -98,6 +98,18 @@ fn d3_single_field_mutation_changes_digest() {
     mut_x.x = 1.0;
     assert_ne!(hash_state_node(&mut_x).expect("x"), base);
 
+    let mut mut_y = base_tree.clone();
+    mut_y.y = 1.0;
+    assert_ne!(hash_state_node(&mut_y).expect("y"), base);
+
+    let mut mut_w = base_tree.clone();
+    mut_w.width = 801.0;
+    assert_ne!(hash_state_node(&mut_w).expect("width"), base);
+
+    let mut mut_h = base_tree.clone();
+    mut_h.height = 601.0;
+    assert_ne!(hash_state_node(&mut_h).expect("height"), base);
+
     let mut mut_vis = base_tree.clone();
     mut_vis.visible = false;
     assert_ne!(hash_state_node(&mut_vis).expect("visible"), base);

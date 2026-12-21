@@ -1,6 +1,34 @@
 //! Falsification tests for #8970 PT-2 (dirty-subtree skipping & O(1) virtualized window).
 
 use crate::dirty_layout::{compute_virtual_window, DirtySubtreeTracker};
+use crate::state_hash::{hash_state_node, StateNode};
+use proptest::prelude::*;
+
+fn render_slot(idx: usize, val: i32) -> StateNode {
+    StateNode {
+        x: (idx as f32) * 10.0,
+        y: (val as f32) * 2.0,
+        width: 100.0,
+        height: 24.0,
+        visible: val >= 0,
+        dirty: false,
+        label: format!("slot-{idx}:{val}"),
+        children: Vec::new(),
+    }
+}
+
+fn root_node(children: Vec<StateNode>) -> StateNode {
+    StateNode {
+        x: 0.0,
+        y: 0.0,
+        width: 800.0,
+        height: 600.0,
+        visible: true,
+        dirty: false,
+        label: "root".to_string(),
+        children,
+    }
+}
 
 #[test]
 fn pt2_dirty_subtree_tracks_only_modified_nodes_and_clears() {
@@ -28,4 +56,65 @@ fn pt2_virtual_window_is_o1_bounded_for_100k_rows() {
     // Zero height or zero rows returns empty window cleanly.
     assert_eq!(compute_virtual_window(100, 0, 0, 400, 2).visible_count(), 0);
     assert_eq!(compute_virtual_window(0, 20, 0, 400, 2).visible_count(), 0);
+}
+
+proptest! {
+    /// MVU-FALSIFY-001 (O3): incremental dirty-subtree rendering MUST match full rendering
+    /// bit-for-bit on BLAKE3 StateDigest across arbitrary mutation sequences.
+    #[test]
+    fn incremental_render_matches_full_render_digest(
+        ops in prop::collection::vec((0usize..8, -50i32..50), 1..48)
+    ) {
+        const N: usize = 8;
+        let mut model = [0i32; N];
+        let mut tracker = DirtySubtreeTracker::new(N);
+        let mut cached: Vec<StateNode> = (0..N).map(|i| render_slot(i, 0)).collect();
+
+        for (idx, val) in ops {
+            model[idx] = val;
+            assert!(tracker.mark_dirty(idx));
+
+            let mut touched = 0usize;
+            for i in 0..N {
+                if tracker.is_dirty(i) {
+                    cached[i] = render_slot(i, model[i]);
+                    touched += 1;
+                }
+            }
+            prop_assert_eq!(touched, 1);
+            tracker.clear_all();
+
+            let full: Vec<StateNode> = (0..N).map(|i| render_slot(i, model[i])).collect();
+            let inc_digest = hash_state_node(&root_node(cached.clone())).expect("inc digest");
+            let full_digest = hash_state_node(&root_node(full)).expect("full digest");
+            prop_assert_eq!(inc_digest, full_digest);
+        }
+    }
+}
+
+/// MVU-FALSIFY-001 (O3): skipping a single `mark_dirty` MUST cause incremental vs full
+/// StateDigest divergence (proves the oracle catches missed dirty invalidations).
+#[test]
+fn skip_one_dirty_mark_mutant_diverges_from_full_render() {
+    const N: usize = 4;
+    let mut model = [0i32; N];
+    let mut tracker = DirtySubtreeTracker::new(N);
+    let mut cached: Vec<StateNode> = (0..N).map(|i| render_slot(i, 0)).collect();
+
+    // Mutate node 2 WITHOUT calling tracker.mark_dirty(2) (planted skip_dirty mutant).
+    model[2] = 7;
+    for i in 0..N {
+        if tracker.is_dirty(i) {
+            cached[i] = render_slot(i, model[i]);
+        }
+    }
+    tracker.clear_all();
+
+    let full: Vec<StateNode> = (0..N).map(|i| render_slot(i, model[i])).collect();
+    let inc_digest = hash_state_node(&root_node(cached)).expect("inc digest");
+    let full_digest = hash_state_node(&root_node(full)).expect("full digest");
+    assert_ne!(
+        inc_digest, full_digest,
+        "skipping mark_dirty must diverge from full render"
+    );
 }
