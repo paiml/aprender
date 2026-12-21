@@ -1136,6 +1136,31 @@ fn grown_capacity(
     capacity.min(context_length).max(positions)
 }
 
+/// Resolves whether the Qwen3.5 CUDA decode graph (#4233) should be enabled from env vars.
+///
+/// Defaults to `true` unless `CPU_RMSNORM=1`, `CORRECTNESS_MODE=1`, or
+/// `QWEN35_CUDA_GRAPH` is explicitly set to `"0"`, `"false"`, `"off"`, or `"no"` (ASCII case-insensitive).
+#[must_use]
+pub fn qwen35_decode_graph_from_env(mut get: impl FnMut(&str) -> Option<String>) -> bool {
+    if ["CPU_RMSNORM", "CORRECTNESS_MODE"]
+        .into_iter()
+        .any(|k| get(k).as_deref() == Some("1"))
+    {
+        return false;
+    }
+    !matches!(
+        get("QWEN35_CUDA_GRAPH")
+            .as_deref()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
 #[cfg(test)]
 #[path = "qwen35_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "qwen35_session_graph_env_tests.rs"]
+mod graph_env_tests;
