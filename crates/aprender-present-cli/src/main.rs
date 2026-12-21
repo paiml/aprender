@@ -946,7 +946,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
+            (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
                 .then(|| println!("Badge written to: {}", p.display()));
         }
     }

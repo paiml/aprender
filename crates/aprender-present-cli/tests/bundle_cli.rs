@@ -560,5 +560,25 @@ fn score_format_trace_json_emits_mvu_trace_and_digest() {
         "trace_digest=712c992d49ff0d01da39538af9d1b66aad0ecf9df17e2c64865d2ff175aaa406 frames=1 paused=false selected=Some(0)\n"
     );
 
+    // --badge must not corrupt pure JSON stdout.
+    let badge = dir.join("badge.svg");
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "trace-json",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format trace-json --badge");
+    assert!(out_badge.status.success());
+    let stdout_badge = String::from_utf8(out_badge.stdout).expect("utf8 badge stdout");
+    assert!(!stdout_badge.contains("Badge written"));
+    assert_eq!(stdout_badge, stdout);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
     let _ = fs::remove_dir_all(&dir);
 }

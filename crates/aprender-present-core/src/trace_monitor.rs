@@ -1,7 +1,7 @@
-//! Pure-Rust MVU real-time tracing monitor (`TraceMonitorApp`) for `apr profile --serve-trace`.
+//! Pure-Rust MVU trace monitor (`TraceMonitorApp`).
 //!
-//! Stores real hardware/runtime `BrickTraceFrame` samples (`F-PROF-001..006`) in a bounded
-//! ring buffer with zero `Instant::now()` reads in `update`/`state_node`.
+//! Stores [`BrickTraceFrame`] samples in a bounded ring buffer with zero `Instant::now()`
+//! reads in `update`/`state_node`.
 
 use crate::mvu::MvuApp;
 use crate::state_hash::StateNode;
@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 /// Default ring-buffer capacity for [`TraceMonitorApp`].
 pub const MAX_TRACE_FRAMES: usize = 256;
 
-/// One real hardware/runtime tracing frame emitted by `BrickProfiler` + `apr trace`.
+/// Single trace frame recorded by [`TraceMonitorApp`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrickTraceFrame {
     pub brick_name: String,
@@ -31,7 +31,7 @@ pub enum TraceMsg {
     SelectBrick(usize),
 }
 
-/// Pure-Rust MVU state for real-time `BrickProfiler` + GPU trace visualization.
+/// Pure-Rust MVU state for bounded trace-frame monitoring.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraceMonitorApp {
     frames: VecDeque<BrickTraceFrame>,
