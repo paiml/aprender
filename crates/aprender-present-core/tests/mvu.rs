@@ -1,0 +1,190 @@
+use presentar_core::parity_soak::{snapshot_from_mvu, verify_cross_target_parity, ParityLayoutBox};
+use presentar_core::state_hash::{StateHashError, StateNode};
+use presentar_core::{MvuApp, MvuController, MvuError, Subscription, MAX_MVU_REENTRY};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TestMsg {
+    Push(char),
+    Branch,
+    Chain(usize),
+    SetNaN,
+    Tick(u64),
+}
+
+struct TraceApp {
+    log: String,
+    x: f32,
+    interval_ms: u64,
+}
+
+impl TraceApp {
+    fn new(interval_ms: u64) -> Self {
+        Self {
+            log: String::new(),
+            x: 0.0,
+            interval_ms,
+        }
+    }
+}
+
+impl MvuApp for TraceApp {
+    type Msg = TestMsg;
+
+    fn update(&mut self, msg: Self::Msg) -> Vec<Self::Msg> {
+        match msg {
+            TestMsg::Push(c) => {
+                self.log.push(c);
+                if c == 'A' {
+                    vec![TestMsg::Push('C')]
+                } else {
+                    Vec::new()
+                }
+            }
+            TestMsg::Branch => {
+                self.log.push('S');
+                vec![TestMsg::Push('A'), TestMsg::Push('B')]
+            }
+            TestMsg::Chain(rem) => {
+                self.log.push('.');
+                if rem > 0 {
+                    vec![TestMsg::Chain(rem - 1)]
+                } else {
+                    Vec::new()
+                }
+            }
+            TestMsg::SetNaN => {
+                self.x = f32::NAN;
+                Vec::new()
+            }
+            TestMsg::Tick(t) => {
+                self.log.push_str(&format!("[{t}]"));
+                Vec::new()
+            }
+        }
+    }
+
+    fn subscriptions(&self) -> Subscription<Self::Msg> {
+        if self.interval_ms == 0 {
+            Subscription::None
+        } else {
+            Subscription::EveryMs {
+                interval_ms: self.interval_ms,
+                on_tick: TestMsg::Tick,
+            }
+        }
+    }
+
+    fn state_node(&self) -> StateNode {
+        StateNode {
+            x: self.x,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            visible: true,
+            dirty: false,
+            label: self.log.clone(),
+            children: Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn mvu_controller_enforces_fifo_reentry_and_sequence_numbers() {
+    let mut ctrl = MvuController::new(TraceApp::new(0));
+    assert_eq!(ctrl.seq(), 0);
+    let d0 = ctrl.digest().expect("initial digest");
+
+    // Branch -> enqueues [A, B]; A enqueues C at the BACK of the FIFO queue -> S, A, B, C.
+    let steps = ctrl.dispatch(TestMsg::Branch).expect("fifo drain");
+    assert_eq!(ctrl.app().log, "SABC");
+    assert_eq!(ctrl.seq(), 4);
+    assert_eq!(steps.len(), 4);
+    assert_eq!(
+        steps.iter().map(|s| s.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(
+        steps.iter().map(|s| s.msg.clone()).collect::<Vec<_>>(),
+        vec![
+            TestMsg::Branch,
+            TestMsg::Push('A'),
+            TestMsg::Push('B'),
+            TestMsg::Push('C'),
+        ]
+    );
+    assert_ne!(steps[0].digest, d0);
+    assert_ne!(steps[0].digest, steps[1].digest);
+    assert_eq!(steps[3].digest, ctrl.digest().expect("final digest"));
+}
+
+#[test]
+fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
+    // Exactly MAX_MVU_REENTRY steps (initial + 63 follow-ups) succeeds.
+    let mut ok_ctrl = MvuController::new(TraceApp::new(0));
+    let steps = ok_ctrl
+        .dispatch(TestMsg::Chain(MAX_MVU_REENTRY - 1))
+        .expect("exact limit succeeds");
+    assert_eq!(steps.len(), MAX_MVU_REENTRY);
+    assert_eq!(ok_ctrl.seq(), MAX_MVU_REENTRY as u64);
+
+    // MAX_MVU_REENTRY + 1 fails closed AND clears leftover queue.
+    let mut err_ctrl = MvuController::new(TraceApp::new(0));
+    let err = err_ctrl
+        .dispatch(TestMsg::Chain(MAX_MVU_REENTRY))
+        .expect_err("limit + 1 must fail");
+    assert_eq!(
+        err,
+        MvuError::ReentryLimitExceeded {
+            limit: MAX_MVU_REENTRY
+        }
+    );
+    assert!(err.to_string().contains("64"));
+
+    // Subsequent dispatch runs cleanly without leftover Chain messages in the queue.
+    let after = err_ctrl
+        .dispatch(TestMsg::Push('Z'))
+        .expect("queue cleared after limit error");
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].msg, TestMsg::Push('Z'));
+}
+
+#[test]
+fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically() {
+    let mut nan_ctrl = MvuController::new(TraceApp::new(0));
+    let err = nan_ctrl
+        .dispatch(TestMsg::SetNaN)
+        .expect_err("NaN must fail closed");
+    assert!(matches!(
+        err,
+        MvuError::StateHash(StateHashError::NonFiniteFloat { field: "x", .. })
+    ));
+    assert!(err.to_string().contains("non-finite"));
+    assert_eq!(nan_ctrl.seq(), 0);
+
+    // Virtual-clock ticks produce byte-identical TargetRenderSnapshots.
+    let mut a = MvuController::new(TraceApp::new(250));
+    let mut b = MvuController::new(TraceApp::new(250));
+    assert!(a.tick(0.0).expect("t0").is_empty());
+    assert!(b.tick(0.0).expect("t0").is_empty());
+    let sa = a.tick(500.0).expect("t500");
+    let sb = b.tick(500.0).expect("t500");
+    assert_eq!(sa.len(), 2);
+    assert_eq!(sa, sb);
+    assert_eq!(a.app().log, "[250][500]");
+
+    let boxes = vec![ParityLayoutBox {
+        id: "root".into(),
+        x: 0,
+        y: 0,
+        w: 10,
+        h: 10,
+    }];
+    let snap_a = snapshot_from_mvu(&a, boxes.clone()).expect("snap a");
+    let snap_b = snapshot_from_mvu(&b, boxes.clone()).expect("snap b");
+    verify_cross_target_parity(&snap_a, &snap_b).expect("parity must hold");
+
+    // Diverging one controller breaks parity.
+    b.dispatch(TestMsg::Push('X')).expect("diverge b");
+    let snap_b2 = snapshot_from_mvu(&b, boxes).expect("snap b2");
+    assert!(verify_cross_target_parity(&snap_a, &snap_b2).is_err());
+}

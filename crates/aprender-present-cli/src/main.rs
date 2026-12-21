@@ -761,15 +761,68 @@ impl presentar_core::State for RefreshCheck {
     }
 }
 
+impl presentar_core::MvuApp for RefreshCheck {
+    type Msg = u64;
+    fn update(&mut self, _: u64) -> Vec<u64> {
+        self.ticks += 1;
+        Vec::new()
+    }
+    fn subscriptions(&self) -> presentar_core::Subscription<u64> {
+        presentar_core::Subscription::EveryMs {
+            interval_ms: self.interval_ms,
+            on_tick: |t| t,
+        }
+    }
+    fn state_node(&self) -> presentar_core::state_hash::StateNode {
+        presentar_core::state_hash::StateNode {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            visible: true,
+            dirty: false,
+            label: format!("refresh:{}:{}", self.interval_ms, self.ticks),
+            children: Vec::new(),
+        }
+    }
+}
+
 fn verify_refresh_schedule(sources: usize) -> u64 {
+    let interval_ms = if sources > 0 { 250 } else { 1_000 };
     let exec = presentar_core::default_executor();
     let mut store = presentar_core::Store::new(RefreshCheck {
-        interval_ms: if sources > 0 { 250 } else { 1_000 },
+        interval_ms,
         ticks: 0,
     });
     let _ = exec.step_store(&mut store, 0.0);
     let _ = exec.step_store(&mut store, 1_000.0);
-    store.state().ticks
+
+    let run_mvu = || {
+        let mut c = presentar_core::MvuController::new(RefreshCheck {
+            interval_ms,
+            ticks: 0,
+        });
+        let _ = c.dispatch(0);
+        let _ = c.tick(0.0);
+        let _ = c.tick(1_000.0);
+        c
+    };
+    let (mvu_a, mvu_b) = (run_mvu(), run_mvu());
+    let (Ok(sa), Ok(sb)) = (
+        presentar_core::parity_soak::snapshot_from_mvu(&mvu_a, Vec::new()),
+        presentar_core::parity_soak::snapshot_from_mvu(&mvu_b, Vec::new()),
+    ) else {
+        return 0;
+    };
+    if presentar_core::parity_soak::verify_cross_target_parity(&sa, &sb).is_err() {
+        return 0;
+    }
+    let mvu_ticks = mvu_a.seq().saturating_sub(1);
+    store
+        .state()
+        .ticks
+        .min(mvu_ticks)
+        .min(mvu_a.app().ticks.saturating_sub(1))
 }
 
 fn check_manifest(path: &PathBuf) {

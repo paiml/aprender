@@ -89,6 +89,8 @@ pub mod history;
 pub mod html;
 pub mod lifecycle;
 pub mod map;
+pub mod mvu;
+pub use mvu::{MvuApp, MvuController, MvuError, MvuStep, MAX_MVU_REENTRY};
 pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;

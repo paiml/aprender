@@ -20,6 +20,18 @@ pub struct TargetRenderSnapshot {
     pub boxes: Vec<ParityLayoutBox>,
 }
 
+/// Build a [`TargetRenderSnapshot`] from a live [`crate::mvu::MvuController`].
+pub fn snapshot_from_mvu<A: crate::mvu::MvuApp>(
+    controller: &crate::mvu::MvuController<A>,
+    boxes: Vec<ParityLayoutBox>,
+) -> Result<TargetRenderSnapshot, crate::mvu::MvuError> {
+    let digest = controller.digest()?;
+    Ok(TargetRenderSnapshot {
+        state_hash: *digest.as_bytes(),
+        boxes,
+    })
+}
+
 /// Verify that WASM and TUI snapshots match bit-for-bit on `state_hash` and layout boxes.
 pub fn verify_cross_target_parity(
     wasm: &TargetRenderSnapshot,
