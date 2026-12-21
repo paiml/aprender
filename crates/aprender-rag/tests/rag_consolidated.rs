@@ -85,7 +85,7 @@ fn collect_rs_rel_paths(
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type()?.is_dir() {
             collect_rs_rel_paths(root, &path, out)?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
             let rel =
@@ -119,72 +119,98 @@ fn verify_harness(
     Ok(())
 }
 
+fn run_and_verify_binary(exe: &std::path::Path, mod_dir: &std::path::Path) -> Result<(), String> {
+    let listed = std::process::Command::new(exe)
+        .args(["--list", "--format", "terse"])
+        .output()
+        .map_err(|e| format!("spawn --list: {e}"))?;
+    if !listed.status.success() {
+        return Err("--list exited non-zero".to_string());
+    }
+    let listed_stdout = String::from_utf8(listed.stdout).map_err(|e| format!("utf8: {e}"))?;
+
+    let ignored = std::process::Command::new(exe)
+        .args(["--list", "--ignored", "--format", "terse"])
+        .output()
+        .map_err(|e| format!("spawn --list --ignored: {e}"))?;
+    if !ignored.status.success() {
+        return Err("--list --ignored exited non-zero".to_string());
+    }
+    let ignored_stdout =
+        String::from_utf8(ignored.stdout).map_err(|e| format!("utf8 ignored: {e}"))?;
+
+    let mut files = Vec::new();
+    collect_rs_rel_paths(mod_dir, mod_dir, &mut files).map_err(|e| format!("walk dir: {e}"))?;
+    files.sort();
+
+    verify_harness(&listed_stdout, &ignored_stdout, &files)
+}
+
 #[test]
 fn all_10_consolidated_modules_pin_every_compiled_test() {
     let exe = std::env::current_exe().expect("current_exe");
-
-    let listed = std::process::Command::new(&exe)
-        .args(["--list", "--format", "terse"])
-        .output()
-        .expect("run self --list");
-    assert!(listed.status.success(), "--list exited non-zero");
-    let listed_stdout = String::from_utf8(listed.stdout).expect("utf8 --list stdout");
-
-    let ignored = std::process::Command::new(&exe)
-        .args(["--list", "--ignored", "--format", "terse"])
-        .output()
-        .expect("run self --list --ignored");
-    assert!(ignored.status.success(), "--list --ignored exited non-zero");
-    let ignored_stdout = String::from_utf8(ignored.stdout).expect("utf8 --list --ignored");
-
     let mod_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rag_consolidated");
-    let mut files = Vec::new();
-    collect_rs_rel_paths(&mod_dir, &mod_dir, &mut files).expect("walk rag_consolidated");
-    files.sort();
-
-    verify_harness(&listed_stdout, &ignored_stdout, &files).expect("harness parity guard");
+    run_and_verify_binary(&exe, &mod_dir).expect("harness parity guard");
 }
 
 #[test]
 fn harness_guard_rejects_rename_ignored_root_and_nested_files() {
+    // Mutually pins the live harness so removing #[test], adding #[ignore], or dropping
+    // `.expect()` on `all_10_consolidated_modules_pin_every_compiled_test` fails immediately.
+    let exe = std::env::current_exe().expect("current_exe");
+    let mod_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rag_consolidated");
+    run_and_verify_binary(&exe, &mod_dir).expect("live harness parity guard");
+
     let valid_list: String = EXPECTED_TESTS.iter().map(|t| format!("{t}: test\n")).collect();
     let valid_files: Vec<String> = EXPECTED_FILES.iter().map(|s| (*s).to_string()).collect();
     assert!(verify_harness(&valid_list, "", &valid_files).is_ok());
 
-    // Kills non-first test rename / count-preserving delete+add
     let renamed = valid_list.replace(
         "falsify_hybrid_001::hybrid_beats_max_of_legs_by_5pts",
         "falsify_hybrid_001::decoy_test",
     );
     assert!(verify_harness(&renamed, "", &valid_files).is_err());
 
-    // Kills dropping root-level tests (including deleting the guard test itself)
     let without_guard =
         valid_list.replace("all_10_consolidated_modules_pin_every_compiled_test: test\n", "");
     assert!(verify_harness(&without_guard, "", &valid_files).is_err());
 
-    // Kills deleting the --list --ignored check
-    assert!(verify_harness(
-        &valid_list,
-        "falsify_hybrid_001::hybrid_beats_max_of_legs_by_5pts: test\n",
-        &valid_files,
-    )
-    .is_err());
-
-    // Kills deleting the file manifest check
     let mut with_extra = valid_files.clone();
     with_extra.push("sub/hidden.rs".to_string());
     assert!(verify_harness(&valid_list, "", &with_extra).is_err());
 
-    // Kills removing recursion or error propagation in collect_rs_rel_paths
+    // End-to-end killer for deleting `--list --ignored` in `run_and_verify_binary`,
+    // plus recursion and missing-dir error propagation in `collect_rs_rel_paths`.
     let tmp = std::env::temp_dir().join(format!("aprender_rag_guard_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("sub")).expect("mkdir sub");
     std::fs::write(tmp.join("sub/hidden.rs"), "").expect("write hidden.rs");
+    let list_file = tmp.join("list.txt");
+    std::fs::write(&list_file, &valid_list).expect("write list.txt");
+    let fake_exe = tmp.join("fake-harness.sh");
+    std::fs::write(
+        &fake_exe,
+        format!(
+            "#!/bin/sh\nif [ \"$2\" = \"--ignored\" ]; then\n  echo 'falsify_hybrid_001::hybrid_beats_max_of_legs_by_5pts: test'\nelse\n  cat '{}'\nfi\n",
+            list_file.display()
+        ),
+    )
+    .expect("write fake harness");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_exe, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake harness");
+    }
+    let ignored_err = run_and_verify_binary(&fake_exe, &mod_dir);
     let mut walked = Vec::new();
     collect_rs_rel_paths(&tmp, &tmp, &mut walked).expect("walk tmp");
     let missing_err = collect_rs_rel_paths(&tmp, &tmp.join("missing"), &mut walked);
     let _ = std::fs::remove_dir_all(&tmp);
+    assert!(
+        ignored_err.is_err(),
+        "run_and_verify_binary must reject an executable reporting an ignored test"
+    );
     assert_eq!(walked, vec!["sub/hidden.rs".to_string()]);
     assert!(missing_err.is_err());
 }
