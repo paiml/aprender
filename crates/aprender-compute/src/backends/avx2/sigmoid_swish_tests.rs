@@ -2,6 +2,8 @@ use super::{Avx2Backend, SIGMOID_FAST_VECS};
 use crate::backends::scalar::ScalarBackend;
 use crate::backends::VectorBackend;
 
+const SENTINEL: f32 = -999.0;
+
 fn reset_fast() {
     SIGMOID_FAST_VECS.with(|c| c.set(0));
 }
@@ -12,14 +14,11 @@ fn fast_vecs() -> usize {
 
 #[test]
 fn avx2_sigmoid_and_swish_match_scalar_across_closed_range_and_tails() {
-    if !is_x86_feature_detected!("avx2") {
-        return;
-    }
-    // Empty slices are handled cleanly as a no-op by Avx2Backend (ScalarBackend::sigmoid asserts !is_empty).
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    // Empty swish is a no-op matching ScalarBackend::swish(&[], &mut []).
     reset_fast();
     // SAFETY: AVX2 support verified above and slice lengths match.
     unsafe {
-        Avx2Backend::sigmoid(&[], &mut []);
         Avx2Backend::swish(&[], &mut []);
     }
     assert_eq!(fast_vecs(), 0);
@@ -31,7 +30,7 @@ fn avx2_sigmoid_and_swish_match_scalar_across_closed_range_and_tails() {
             })
             .collect();
 
-        let (mut sig_got, mut sig_exp) = (vec![f32::NAN; len], vec![0.0f32; len]);
+        let (mut sig_got, mut sig_exp) = (vec![SENTINEL; len], vec![0.0f32; len]);
         reset_fast();
         // SAFETY: AVX2 support verified above and slice lengths match.
         unsafe {
@@ -43,13 +42,13 @@ fn avx2_sigmoid_and_swish_match_scalar_across_closed_range_and_tails() {
             let (g, e) = (sig_got[i], sig_exp[i]);
             let rel = (g - e).abs() / e.abs().max(1e-30);
             assert!(
-                rel <= 1e-6,
+                rel <= 3e-7,
                 "sigmoid len={len} i={i} x={}: got={g} exp={e} rel={rel:.2e}",
                 a[i]
             );
         }
 
-        let (mut sw_got, mut sw_exp) = (vec![f32::NAN; len], vec![0.0f32; len]);
+        let (mut sw_got, mut sw_exp) = (vec![SENTINEL; len], vec![0.0f32; len]);
         reset_fast();
         // SAFETY: AVX2 support verified above and slice lengths match.
         unsafe {
@@ -60,101 +59,75 @@ fn avx2_sigmoid_and_swish_match_scalar_across_closed_range_and_tails() {
         for i in 0..len {
             let (g, e) = (sw_got[i], sw_exp[i]);
             let rel = (g - e).abs() / e.abs().max(1e-30);
-            assert!(rel <= 1e-6, "swish len={len} i={i} x={}: got={g} exp={e} rel={rel:.2e}", a[i]);
+            assert!(rel <= 3e-7, "swish len={len} i={i} x={}: got={g} exp={e} rel={rel:.2e}", a[i]);
         }
-    }
-}
-
-fn ref_sig_or_swish(x: f32, swish: bool) -> f32 {
-    if x < -50.0 {
-        0.0
-    } else if x > 50.0 {
-        if swish {
-            x
-        } else {
-            1.0
-        }
-    } else {
-        let s = 1.0 / (1.0 + (-x).exp());
-        if swish {
-            x * s
-        } else {
-            s
-        }
-    }
-}
-
-fn assert_lane_eq(got: f32, exp: f32, label: &str, j: usize) {
-    if exp.is_nan() {
-        assert!(got.is_nan(), "{label} lane {j}");
-    } else {
-        assert_eq!(got, exp, "{label} lane {j}");
     }
 }
 
 #[test]
 fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
-    if !is_x86_feature_detected!("avx2") {
-        return;
-    }
-    // Lanes 0..8: all inside [-50, 50] (fast path, including exact boundaries -50.0 and 50.0).
-    // Lanes 8..16: mixed special values (fallback chunk). Lane 16: scalar tail.
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    // Lanes 0..8: all inside [-50, 50] (fast path, including exact boundaries -50.0, 50.0, and -ln(2)/2).
+    // Lanes 8..16: finite out-of-range values triggering fallback chunk. Lane 16: scalar tail.
     let a = [
         0.0f32,
         1.0,
         -1.0,
         50.0,
         -50.0,
-        2.0,
+        -0.346_573_6,
         -2.0,
         0.5,
         50.01,
         -50.01,
         100.0,
         -100.0,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NAN,
+        1e20,
+        -1e20,
+        75.0,
         -0.5,
         3.0,
     ];
-    let mut sig_got = vec![f32::NAN; a.len()];
+    let (mut sig_got, mut sig_exp) = (vec![SENTINEL; a.len()], vec![0.0f32; a.len()]);
     reset_fast();
     // SAFETY: AVX2 support verified above and slice lengths match.
     unsafe {
         Avx2Backend::sigmoid(&a, &mut sig_got);
+        ScalarBackend::sigmoid(&a, &mut sig_exp);
     }
     assert_eq!(fast_vecs(), 1);
     assert_eq!(sig_got[0], 0.5);
     assert_eq!(sig_got[3], 1.0);
-    for (j, &x) in a.iter().enumerate().skip(8) {
-        assert_lane_eq(sig_got[j], ref_sig_or_swish(x, false), "sig", j);
-    }
+    // At x = -ln(2)/2, r = ln(2)/2 maximizes the r^6/720 term; pin tight accuracy (<= 6e-8 abs).
+    let sig_half_ln2_exp = 1.0_f64 / (1.0 + (0.346_573_6_f64).exp());
+    assert!(
+        (f64::from(sig_got[5]) - sig_half_ln2_exp).abs() <= 6e-8,
+        "sig(-ln2/2): got={} exp={sig_half_ln2_exp}",
+        sig_got[5]
+    );
+    assert_eq!(&sig_got[8..], &sig_exp[8..]);
 
-    let mut sw_got = vec![f32::NAN; a.len()];
+    let (mut sw_got, mut sw_exp) = (vec![SENTINEL; a.len()], vec![0.0f32; a.len()]);
     reset_fast();
     // SAFETY: AVX2 support verified above and slice lengths match.
     unsafe {
         Avx2Backend::swish(&a, &mut sw_got);
+        ScalarBackend::swish(&a, &mut sw_exp);
     }
     assert_eq!(fast_vecs(), 1);
     assert_eq!(sw_got[0], 0.0);
     assert_eq!(sw_got[3], 50.0);
-    for (j, &x) in a.iter().enumerate().skip(8) {
-        assert_lane_eq(sw_got[j], ref_sig_or_swish(x, true), "swish", j);
-    }
+    assert_eq!(&sw_got[8..], &sw_exp[8..]);
 }
 
 #[test]
 fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
-    if !is_x86_feature_detected!("avx2") {
-        return;
-    }
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
     // Isolated all-finite 8-lane guard-boundary vectors just outside [-50.0, 50.0]
-    // kill hi 50.0->50.1 and lo -50.0->-50.1 mutations; NaN-initialized output checks all 8 lanes.
+    // kill hi 50.0->50.1 and lo -50.0->-50.1 mutations; non-NaN sentinel checks all 8 lanes.
     for &edge in &[50.01f32, -50.01f32] {
         let v = [edge, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
-        let (mut os, mut es) = ([f32::NAN; 8], [0.0f32; 8]);
+        let (mut os, mut es) = ([SENTINEL; 8], [0.0f32; 8]);
         reset_fast();
         // SAFETY: AVX2 support verified above and slice lengths match.
         unsafe {
@@ -164,7 +137,7 @@ fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
         assert_eq!(fast_vecs(), 0, "sig edge={edge}");
         assert_eq!(os, es, "sig edge={edge}");
 
-        let (mut ow, mut ew) = ([f32::NAN; 8], [0.0f32; 8]);
+        let (mut ow, mut ew) = ([SENTINEL; 8], [0.0f32; 8]);
         reset_fast();
         // SAFETY: AVX2 support verified above and slice lengths match.
         unsafe {
@@ -173,5 +146,29 @@ fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
         }
         assert_eq!(fast_vecs(), 0, "swish edge={edge}");
         assert_eq!(ow, ew, "swish edge={edge}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "Contract sigmoid: precondition violated")]
+fn avx2_sigmoid_empty_violates_contract_like_scalar() {
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    // SAFETY: AVX2 support verified above.
+    unsafe {
+        Avx2Backend::sigmoid(&[], &mut []);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "Contract silu: postcondition violated")]
+fn avx2_swish_infinity_violates_postcontract_like_scalar() {
+    assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
+    let mut out = [SENTINEL; 8];
+    let inp = [f32::INFINITY, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe {
+        Avx2Backend::swish(&inp, &mut out);
     }
 }

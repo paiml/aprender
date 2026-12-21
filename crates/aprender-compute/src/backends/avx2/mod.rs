@@ -53,24 +53,13 @@ unsafe fn exp_f32x8(x: __m256) -> __m256 {
 }
 
 #[inline]
-fn scalar_sig_or_swish<const SWISH: bool>(a: &[f32], out: &mut [f32]) {
-    for (&x, dst) in a.iter().zip(out.iter_mut()) {
-        *dst = if x < -50.0 {
-            0.0
-        } else if x > 50.0 {
-            if SWISH {
-                x
-            } else {
-                1.0
-            }
+unsafe fn scalar_fallback<const SWISH: bool>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        if SWISH {
+            super::scalar::ScalarBackend::swish(a, result);
         } else {
-            let s = 1.0 / (1.0 + (-x).exp());
-            if SWISH {
-                x * s
-            } else {
-                s
-            }
-        };
+            super::scalar::ScalarBackend::sigmoid(a, result);
+        }
     }
 }
 
@@ -95,12 +84,12 @@ unsafe fn sigmoid_or_swish<const SWISH: bool>(a: &[f32], result: &mut [f32]) {
                 let y = if SWISH { _mm256_mul_ps(x, sig) } else { sig };
                 _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
             } else {
-                scalar_sig_or_swish::<SWISH>(&a[i..i + 8], &mut result[i..i + 8]);
+                scalar_fallback::<SWISH>(&a[i..i + 8], &mut result[i..i + 8]);
             }
             i += 8;
         }
         if i < len {
-            scalar_sig_or_swish::<SWISH>(&a[i..len], &mut result[i..len]);
+            scalar_fallback::<SWISH>(&a[i..len], &mut result[i..len]);
         }
     }
 }
@@ -438,6 +427,7 @@ impl VectorBackend for Avx2Backend {
     #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn sigmoid(a: &[f32], result: &mut [f32]) {
+        contract_pre_sigmoid!(a);
         unsafe { sigmoid_or_swish::<false>(a, result) }
     }
 
@@ -451,7 +441,9 @@ impl VectorBackend for Avx2Backend {
     #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn swish(a: &[f32], result: &mut [f32]) {
+        contract_pre_silu!();
         unsafe { sigmoid_or_swish::<true>(a, result) }
+        contract_post_silu!(result);
     }
 
     #[inline]
