@@ -3305,6 +3305,34 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     );
     assert_eq!(st_bad_kind.position(), 0);
     assert!(st_bad_kind.hc_residual().iter().all(|&v| v == 5.5));
+    // 3b. Atomic conv_ring no-partial-mutation: [Gdn, Gdn] snap into [Gdn, Qsa] target must
+    //     fail at layer 1 AND leave layer 0 conv_ring untouched at 9.0.
+    let mut st_two_gdn = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![LayerStateKind::Gdn, LayerStateKind::Gdn],
+        ..shape.clone()
+    })
+    .expect("two gdn");
+    st_two_gdn.gdn_mut(0).expect("gdn0").conv_ring.fill(1.5);
+    st_two_gdn.gdn_mut(1).expect("gdn1").conv_ring.fill(1.5);
+    let snap_two_gdn = st_two_gdn.snapshot_lite();
+    let mut st_gdn_qsa = Qwen4RequestState::new(shape.clone()).expect("gdn qsa");
+    st_gdn_qsa.gdn_mut(0).expect("gdn0").conv_ring.fill(9.0);
+    assert_eq!(
+        st_gdn_qsa.restore_lite(snap_two_gdn),
+        Err(StateError::LayerKindMismatch {
+            layer: 1,
+            expected: "gdn",
+        })
+    );
+    assert!(
+        st_gdn_qsa
+            .gdn_mut(0)
+            .expect("gdn0")
+            .conv_ring
+            .iter()
+            .all(|&v| v == 9.0),
+        "layer 0 conv_ring must remain 9.0 when layer 1 validation fails"
+    );
     // 4. Successful restore with GDN at layer 1 ([Qsa, Gdn]) kills get_mut(i) -> get_mut(0),
     //    plus layer-index-out-of-bounds Err with atomic no-partial-mutation check.
     let mut st_two = Qwen4RequestState::new(Qwen4StateShape {
