@@ -169,13 +169,19 @@ fn empty_cockpit_honors_left_padding_and_fallback_formatting() {
     assert_eq!(texts[3], (12.0, 232.0, "tok/s:0.0 alloc:0 h2d:0 sync:0"));
 
     cfg.tier = RenderTier::Canvas2d;
-    cfg.fallback_reason = Some("no webgpu".to_string());
-    let cmds2 = render_trace_cockpit(&app, &cfg).expect("valid");
-    let first_text = cmds2.iter().find_map(|c| match c {
-        DrawCommand::Text { content, .. } => Some(content.as_str()),
-        _ => None,
-    });
-    assert_eq!(first_text, Some("tier:canvas2d (no webgpu) | LIVE"));
+    for (reason, expected) in [
+        ("no webgpu", "tier:canvas2d (no webgpu) | LIVE"),
+        ("x", "tier:canvas2d (x) | LIVE"),
+        (" ", "tier:canvas2d ( ) | LIVE"),
+    ] {
+        cfg.fallback_reason = Some(reason.to_string());
+        let cmds2 = render_trace_cockpit(&app, &cfg).expect("valid");
+        let first_text = cmds2.iter().find_map(|c| match c {
+            DrawCommand::Text { content, .. } => Some(content.as_str()),
+            _ => None,
+        });
+        assert_eq!(first_text, Some(expected));
+    }
 }
 
 #[test]
