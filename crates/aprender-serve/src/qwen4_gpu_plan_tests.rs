@@ -1039,7 +1039,7 @@ fn supports_lm_head_gpu_and_plan_step_pin_all_boundaries() {
         "        };\n",
         "        let m_q8_gemv1 = CudaModule::from_ptx(&exec.context, &Qwen4Q8_0Gemv1Kernel::new(32, 1).emit_ptx())?;\n",
         "        let telemetry = Qwen4GpuTelemetry { total_device_bytes: weights.total_device_bytes as u64, trunk_blocks: weights.blocks.len(), mtp_loaded: weights.mtp_block.is_some(), gdn_gpu_steps: 0, qsa_gpu_steps: 0, moe_gpu_steps: 0, lm_head_gpu_steps: 0, q8_matvec_gpu_steps: 0 };\n",
-        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, lm_head_bf16, telemetry })\n",
+        "        Ok(Self { exec, cfg, weights, gdn_states, k_gdn, m_gdn, qsa_kv, qsa_kv_elems, rope_cos, rope_sin, k_qsa_prep, m_qsa_prep, k_qsa_dec, m_qsa_dec, moe_cache: [None, None], m_q8_gemv1, q8_scratch_x: None, q8_scratch_y: None, lm_head_bf16, telemetry })\n",
         "    }",
     );
     assert_eq!(
@@ -1507,15 +1507,17 @@ fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
     let expected_q8_body = concat!(
         "pub fn matvec_q8_gpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> Result<Vec<f32>, GpuError> {\n",
         "        let w = match layer { Some(il) => select_layer(&self.weights.blocks, il, None).map_err(bad)?.tensors.get(key), None => self.weights.globals.get(key) }.ok_or_else(|| bad(format!(\"missing {key}\")))?;\n",
-        "        let (ctx, stream, m_q8) = (&self.exec.context, &mut self.exec.stream, &mut self.m_q8_gemv1);\n",
+        "        let (ctx, stream, m_q8, sx, sy) = (&self.exec.context, &mut self.exec.stream, &mut self.m_q8_gemv1, &mut self.q8_scratch_x, &mut self.q8_scratch_y);\n",
         "        exec_q8_matvec_step(&w.dims, x.len(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len(), |mut kd, mut nd, grid, block, kname| {\n",
-        "            let (dx, dout) = (GpuBuffer::from_host_device(ctx, x)?, GpuBuffer::<f32>::new_device(ctx, nd.0 as usize)?);\n",
+        "            let dx = ensure_scratch_buf(sx, x.len(), |n| GpuBuffer::<f32>::new_device(ctx, n))?;\n",
+        "            dx.copy_from_host_at(x, 0)?;\n",
+        "            let dout = ensure_scratch_buf(sy, nd.0 as usize, |n| GpuBuffer::<f32>::new_device(ctx, n))?;\n",
         "            let (mut pw, mut px, mut po) = (Q8WeightPtr(w.buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(dout.as_ptr()));\n",
         "            let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
         "            let lc = LaunchConfig { grid, block, shared_mem: 0 };\n",
         "            run_launch_then_sync(|| unsafe { stream.launch_kernel(m_q8, kname, &lc, &mut args) }, || stream.synchronize(), bad)?;\n",
         "            let mut out = vec![0.0f32; nd.0 as usize];\n",
-        "            dout.copy_to_host(&mut out)?;\n",
+        "            dout.copy_to_host_at(&mut out, 0)?;\n",
         "            Ok(out)\n",
         "        }, &mut self.telemetry.q8_matvec_gpu_steps, bad)\n",
         "    }",
@@ -1525,4 +1527,56 @@ fn q8_matvec_plan_args_and_runner_pin_all_boundaries() {
         expected_q8_body,
         "Qwen4GpuRunner::matvec_q8_gpu must match pinned golden verbatim"
     );
+}
+
+#[test]
+fn ensure_scratch_buf_reuses_grows_and_preserves_on_alloc_error() {
+    let mut slot: Option<(usize, Vec<u8>)> = None;
+    let mut allocs = 0usize;
+    let b1 = super::ensure_scratch_buf(&mut slot, 32, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![1u8; n])
+    })
+    .expect("initial alloc");
+    assert_eq!(b1.len(), 32);
+    assert_eq!(allocs, 1);
+
+    // Smaller and exact-cap requests reuse without reallocating (kills `<` -> `<=` mutant).
+    let b2 = super::ensure_scratch_buf(&mut slot, 16, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![2u8; n])
+    })
+    .expect("smaller reuse");
+    assert_eq!(b2.len(), 32);
+    assert_eq!(b2[0], 1);
+    let b3 = super::ensure_scratch_buf(&mut slot, 32, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![3u8; n])
+    })
+    .expect("exact-cap reuse");
+    assert_eq!(b3.len(), 32);
+    assert_eq!(b3[0], 1);
+    assert_eq!(allocs, 1);
+
+    // Larger request reallocates to the new capacity.
+    let b4 = super::ensure_scratch_buf(&mut slot, 64, |n| {
+        allocs += 1;
+        Ok::<Vec<u8>, &str>(vec![4u8; n])
+    })
+    .expect("grow alloc");
+    assert_eq!(b4.len(), 64);
+    assert_eq!(b4[0], 4);
+    assert_eq!(allocs, 2);
+
+    // Failed growth allocation leaves the existing scratch buffer intact.
+    assert_eq!(
+        super::ensure_scratch_buf(&mut slot, 128, |_| {
+            allocs += 1;
+            Err::<Vec<u8>, &str>("oom")
+        }),
+        Err("oom")
+    );
+    assert_eq!(allocs, 3);
+    assert_eq!(slot.as_ref().expect("preserved").0, 64);
+    assert_eq!(slot.as_ref().expect("preserved").1[0], 4);
 }
