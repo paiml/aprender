@@ -154,7 +154,7 @@ fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
 fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
     // All-in-range SIMD chunks AND scalar tails (len=1, 4, 5, 7) pin both fast path and tail 0.044_715.
     // gelu(±7.3) has two_inner=±39.41 (fast), gelu(±7.35) has ±40.06 (fallback), pinning ±40 within [39.41, 40.06].
-    let in_range_t = [20.0f32, -20.0, 19.99, -19.99, 0.7, -0.7, 0.25];
+    let in_range_t = [20.0f32, -20.0, 19.99, -19.99, -0.991, -1.187, 0.25];
     let in_range_g = [7.3f32, -7.3, 6.5, -6.5, 1.0, -1.0, 2.0];
     for &len in &[1usize, 4, 5, 7] {
         let mut out_t = vec![SENTINEL; len];
@@ -219,7 +219,8 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         assert_eq!(out_g[4].to_bits(), gelu_exp.to_bits(), "gelu tail({tail_x})");
     }
     for &(tail_x, exp_bits) in &[
-        (0.5f32, (0.5_f64.exp() as f32).to_bits()),
+        (87.0f32, (87.0_f64.exp() as f32).to_bits()),
+        (-87.0f32, ((-87.0_f64).exp() as f32).to_bits()),
         (100.0f32, f32::INFINITY.to_bits()),
         (-100.0f32, ((-100.0_f64).exp() as f32).to_bits()),
     ] {
