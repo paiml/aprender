@@ -463,3 +463,130 @@ fn finetune_run_rejects_invalid_vram_in_plan_and_early_dispatch_modes() {
         );
     }
 }
+
+#[test]
+fn validate_learning_rate_rejects_invalid_and_accepts_f32_boundaries() {
+    assert_eq!(validate_learning_rate(None).expect("None"), None);
+
+    for bad_lr in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        1e40,
+        0.0,
+        -1e-4,
+        1e-50,
+    ] {
+        let err = validate_learning_rate(Some(bad_lr)).expect_err("bad lr must fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid --learning-rate: {bad_lr} (must be finite and representable as a positive f32)"
+            ),
+            "bad_lr={bad_lr}"
+        );
+    }
+
+    let min_subnormal = f64::from(f32::from_bits(1));
+    let max_f32 = f64::from(f32::MAX);
+    assert_eq!(
+        validate_learning_rate(Some(min_subnormal)).expect("min subnormal f32"),
+        Some(min_subnormal)
+    );
+    assert_eq!(
+        validate_learning_rate(Some(max_f32)).expect("f32::MAX"),
+        Some(max_f32)
+    );
+}
+
+#[test]
+fn finetune_run_rejects_invalid_learning_rate_and_accepts_valid() {
+    for (merge_mode, bad_lr) in [
+        (false, 0.0),
+        (false, f64::NAN),
+        (false, 1e40),
+        (false, 1e-50),
+        (true, -1e-4),
+    ] {
+        let err = run(
+            None,
+            "auto",
+            None,
+            16.0,
+            true,
+            None,
+            None,
+            None,
+            merge_mode,
+            1,
+            Some(bad_lr),
+            Some("7B"),
+            None,
+            2,
+            "auto",
+            false,
+            None,
+            false,
+            None,
+            "auto",
+            None,
+            None,
+            None,
+            None,
+            0,
+            &[],
+            None,
+            true,
+            false,
+            100,
+            None,
+            None,
+            None,
+        )
+        .expect_err("bad lr must fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation failed: Invalid --learning-rate: {bad_lr} (must be finite and representable as a positive f32)"
+            ),
+            "merge_mode={merge_mode} bad_lr={bad_lr}"
+        );
+    }
+
+    run(
+        None,
+        "auto",
+        None,
+        16.0,
+        true,
+        None,
+        None,
+        None,
+        false,
+        1,
+        Some(2e-4),
+        Some("7B"),
+        None,
+        2,
+        "auto",
+        false,
+        None,
+        false,
+        None,
+        "auto",
+        None,
+        None,
+        None,
+        None,
+        0,
+        &[],
+        None,
+        true,
+        false,
+        100,
+        None,
+        None,
+        None,
+    )
+    .expect("valid learning rate in plan mode must succeed");
+}
