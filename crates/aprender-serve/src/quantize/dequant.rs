@@ -148,16 +148,60 @@ pub(crate) fn dequantize_q8_0_into(data: &[u8], result: &mut [f32]) -> Result<()
         .iter()
         .zip(result.as_chunks_mut::<BLOCK_SIZE>().0.iter_mut())
     {
-        // Read scale (f16 -> f32)
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-        // Dequantize the 32 int8 values
-        for (o, &byte) in out.iter_mut().zip(&block[2..]) {
-            *o = scale * f32::from(i8::from_le_bytes([byte]));
+        let qs = &block[2..];
+        #[cfg(target_arch = "x86_64")]
+        if crate::isa::cpu_feature!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection; qs == 32B and out == 32 f32s.
+            unsafe { dequantize_q8_0_block_avx2(scale, qs, out) };
+        } else {
+            dequantize_q8_0_block_scalar(scale, qs, out);
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        dequantize_q8_0_block_scalar(scale, qs, out);
     }
 
     Ok(())
 }
+
+#[inline]
+fn dequantize_q8_0_block_scalar(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    Q80_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for (o, &byte) in out.iter_mut().zip(qs) {
+        *o = scale * f32::from(i8::from_le_bytes([byte]));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support, `qs.len() >= 32`, and `out.len() == 32`.
+unsafe fn dequantize_q8_0_block_avx2(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    Q80_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let vs = _mm256_set1_ps(scale);
+    let qptr = qs.as_ptr();
+    let dst = out.as_mut_ptr();
+    for g in 0..4 {
+        let q8 = _mm_loadl_epi64(qptr.add(g * 8).cast());
+        let q32 = _mm256_cvtepi8_epi32(q8);
+        _mm256_storeu_ps(dst.add(g * 8), _mm256_mul_ps(vs, _mm256_cvtepi32_ps(q32)));
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static Q80_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q80_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "dequant_q80_avx2_tests.rs"]
+mod avx2_q80_tests;
 
 /// Convert IEEE 754 half-precision (f16) to single-precision (f32)
 ///
