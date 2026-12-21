@@ -490,6 +490,12 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
         .expect_err("unannotated file must fail");
     assert!(err.to_string().contains("missing #[contract]"));
 
+    let bad_file = dir.path().join("broken.rs");
+    std::fs::write(&bad_file, "fn broken(").expect("write broken");
+    let err =
+        run_ratchet_with_writer(&bad_file, &mut Vec::new()).expect_err("parse error must fail");
+    assert!(err.to_string().contains("parse error:"));
+
     let missing = dir.path().join("missing.rs");
     let err =
         run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");

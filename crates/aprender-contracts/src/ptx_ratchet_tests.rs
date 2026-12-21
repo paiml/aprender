@@ -129,7 +129,8 @@ fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
         r#"fn f() { #[cfg(test)] &{ #[contract("c")] fn g() {} }; }"#,
         r#"fn f() { let _ = #[cfg(test)] S { a: { #[contract("c")] fn g() {} } }; }"#,
         r#"fn f() { if #[cfg(test)] let Some(_) = Some({ #[contract("c")] fn g() {} }) {} }"#,
-        r#"fn f() { let _ = #[cfg(test)] m!({ #[contract("c")] fn g() {} }); }"#,
+        r#"fn f() { let _ = #[cfg(test)] include!("x.rs"); }"#,
+        r#"fn f() { let _ = #[cfg(test)] try { #[contract("c")] fn g() {} 1 }; }"#,
         r#"fn f() { loop { #[cfg(test)] break { #[contract("c")] fn g() {} }; } }"#,
         r#"fn f() { loop { #[cfg(test)] continue; } }"#,
         r#"fn f() { let _ = #[cfg(test)] 0..{ #[contract("c")] fn g() {} 1 }; }"#,
@@ -212,7 +213,9 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
     }
     for src in [
         r#"#[cfg(!!)] mod p { #[contract("c")] pub fn f() {} }"#,
-        r#"fn f() { #[cfg(!!)] _ = 1; }"#,
+        r#"fn f() { #[cfg(!!)] _; }"#,
+        r#"fn f() { loop { #[cfg(!!)] continue; } }"#,
+        r#"fn f() { #[cfg(!!)] yield 1; }"#,
         r#"fn f() { #[cfg(!!)] foo!(); }"#,
         r#"struct S<#[cfg(!!)] T>(T);"#,
         r#"struct S<#[cfg(!!)] 'a>(&'a u8);"#,
