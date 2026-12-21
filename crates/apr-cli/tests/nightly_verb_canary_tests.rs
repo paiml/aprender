@@ -210,12 +210,25 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
     #[cfg(unix)]
-    let drop_tmp = if drop_root {
+    let drop_tmp = {
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
-        configure_nonroot_child(uid, uid == Some(0), &std::env::temp_dir(), &mut cmd)
-    } else {
-        TempDirGuard(None)
+        let guard = if drop_root {
+            configure_nonroot_child(uid, uid == Some(0), &std::env::temp_dir(), &mut cmd)
+        } else {
+            TempDirGuard(None)
+        };
+        assert!(
+            drop_root || guard.0.is_none(),
+            "drop_root=false must not create nonroot tmpdir"
+        );
+        if let Some(ref d) = guard.0 {
+            assert!(
+                d.starts_with(std::env::temp_dir()),
+                "nonroot tmpdir must live under std::env::temp_dir()"
+            );
+        }
+        guard
     };
     let out = cmd.output().expect("spawn bash");
     #[cfg(unix)]
@@ -350,11 +363,12 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
-[ "$(id -u)" -ne 0 ] || { echo "must not run as uid 0" >&2; exit 1; }
 if [ -n "${EXPECT_TMPDIR:-}" ]; then
   [ "$(id -u)" -eq 65534 ] || { echo "expected uid 65534, got $(id -u)" >&2; exit 1; }
   [ "$(id -g)" -eq 65534 ] || { echo "expected gid 65534, got $(id -g)" >&2; exit 1; }
   [ -f "$EXPECT_TMPDIR/.sentinel" ] || { echo "sentinel missing under EXPECT_TMPDIR=$EXPECT_TMPDIR" >&2; exit 1; }
+  [ "$(stat -c '%u:%g' "$EXPECT_TMPDIR")" = "65534:65534" ] || { echo "bad tmpdir owner" >&2; exit 1; }
+  [ "$(stat -c '%u:%g' "$EXPECT_TMPDIR/.sentinel")" = "65534:65534" ] || { echo "bad sentinel owner" >&2; exit 1; }
   case "$W" in "$EXPECT_TMPDIR"/*) ;; *) echo "W=$W not under EXPECT_TMPDIR=$EXPECT_TMPDIR" >&2; exit 1 ;; esac
 fi
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
@@ -561,4 +575,16 @@ fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
         !created_dir.exists(),
         "TempDirGuard::drop must remove non-empty tmpdir via remove_dir_all"
     );
+
+    if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
+        let mut drop_cmd = Command::new("true");
+        let drop_guard =
+            configure_nonroot_child(Some(0), true, &std::env::temp_dir(), &mut drop_cmd);
+        let d = drop_guard.0.as_ref().expect("root drop creates tmpdir");
+        let dm = std::fs::metadata(d).expect("stat chowned tmpdir");
+        let sm = std::fs::metadata(d.join(".sentinel")).expect("stat chowned sentinel");
+        assert_eq!((dm.uid(), dm.gid()), (65534, 65534));
+        assert_eq!((sm.uid(), sm.gid()), (65534, 65534));
+        drop(drop_guard);
+    }
 }
