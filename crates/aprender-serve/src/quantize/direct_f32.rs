@@ -49,9 +49,18 @@ pub fn fused_q4k_parallel_matvec_f32_into(
         });
     }
     let padded_in_dim = super_blocks_per_row * QK_K;
-    let mut padded = activations.to_vec();
-    padded.resize(padded_in_dim, 0.0);
-    let acts = &padded[..];
+    let padded: Vec<f32>;
+    let acts = if in_dim == padded_in_dim {
+        activations
+    } else {
+        #[cfg(test)]
+        PADDED_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut buf = Vec::with_capacity(padded_in_dim);
+        buf.extend_from_slice(activations);
+        buf.resize(padded_in_dim, 0.0);
+        padded = buf;
+        &padded
+    };
     output[..out_dim]
         .par_chunks_mut(64)
         .enumerate()
@@ -65,3 +74,11 @@ pub fn fused_q4k_parallel_matvec_f32_into(
         });
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) static PADDED_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+#[path = "direct_f32_tests.rs"]
+mod tests;
