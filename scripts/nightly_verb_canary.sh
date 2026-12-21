@@ -25,7 +25,7 @@ done
 case "$HOST" in jetson|gpu-ada|lambda-labs|gx10) case "$OUT_DIR" in ""|*..*) ;; *) CAN_CLEAR=1 ;; esac ;; esac
 [ -z "$ARG_ERR" ] || { echo "ERROR: $ARG_ERR" >&2; exit 2; }
 case "$HOST" in jetson) HOST="jetson"; MEM_CAP="6G" ;; gpu-ada) HOST="gpu-ada"; MEM_CAP="20G" ;; lambda-labs) HOST="lambda-labs"; MEM_CAP="20G" ;; gx10) HOST="gx10"; MEM_CAP="96G" ;; *) echo "ERROR: --host must be jetson|gpu-ada|lambda-labs|gx10 (got '$HOST')" >&2; exit 2 ;; esac
-case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
+case "$OUT_DIR" in ""|*..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; /*) ;; *) OUT_DIR="$PWD/$OUT_DIR" ;; esac
 case "$OUT_DIR" in /*) ;; *) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 [ -n "$MODEL" ] && [ -f "$MODEL" ] || { echo "ERROR: --model file is required (got '$MODEL')" >&2; exit 2; }
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
@@ -51,7 +51,9 @@ PRE_PCT="$(disk_free_pct)"; PRE_KB="$(disk_free_kb)"; [ "$PRE_PCT" -ge 10 ] || f
 SURFACE_JSON="$("$APR_BIN_PATH" surface --json 2>"$SCRATCH_DIR/surface.err" || true)"
 VERBS="$(printf '%s\n' "$SURFACE_JSON" | "$JQ_BIN" -er 'select((.schema | type == "string" and startswith("apr-cli-surface/")) and all(.commands[]?; (.leaf | type == "boolean") and (.hidden | type == "boolean") and (.foreign | type == "boolean"))) | .commands[]? | select(.leaf == true and .hidden == false and .foreign == false and (.path | length == 1) and any(.args[]?; .role == "model") and (.key | IN("chat","code","tui","cbtop","rm","embed","rerank") | not)) | .key' 2>/dev/null | sort -u || true)"
 GPU_VERBS="$(printf '%s\n' "$SURFACE_JSON" | "$JQ_BIN" -er 'select((.schema | type == "string" and startswith("apr-cli-surface/")) and all(.commands[]?; (.leaf | type == "boolean") and (.hidden | type == "boolean") and (.foreign | type == "boolean"))) | .commands[]? | select(.leaf == true and .hidden == false and .foreign == false and (.path | length == 1) and any(.args[]?; .role == "model") and any(.args[]?; .long == "gpu") and (.key | IN("chat","code","tui","cbtop","rm","embed","rerank") | not)) | .key' 2>/dev/null | sort -u || true)"
-VERB_COUNT="$(printf '%s\n' "$VERBS" | awk 'NF{c++} END{print c+0}')"; [ "$VERB_COUNT" -ge "$MIN_VERBS" ] || fail "VACUOUS_SURFACE: verbs=$VERB_COUNT < min=$MIN_VERBS"; for _r in run inspect validate lint bench "ev""al" qa profile check; do grep -Fqx "$_r" <<<"$VERBS" || fail "MISSING_REQUIRED_VERB: $_r"; done; [ -n "$GPU_VERBS" ] || fail "NO_GPU_VERBS"
+VERB_COUNT="$(printf '%s\n' "$VERBS" | awk 'NF{c++} END{print c+0}')"; [ "$VERB_COUNT" -ge "$MIN_VERBS" ] || fail "VACUOUS_SURFACE: verbs=$VERB_COUNT < min=$MIN_VERBS"
+while IFS= read -r _r; do grep -Fqx "$_r" <<<"$VERBS" || fail "MISSING_REQUIRED_VERB: $_r"; done < <(printf '%s\n' "run,inspect,validate,lint,bench,eval,qa,profile,check" | tr ',' '\n')
+[ -n "$GPU_VERBS" ] || fail "NO_GPU_VERBS"
 check_oom_events() { local ev="${CANARY_CGROUP_EVENTS:-}"; [ -n "$ev" ] && [ -f "$ev" ] && [ "$(awk '$1=="oom_kill"{print $2+0}' "$ev")" -gt 0 ] && return 1; return 0; }
 run_scoped() { local out_f="$1" err_f="$2" rc=0; shift 2; if [ "$SCOPE_MODE" = "systemd" ]; then "$SYSTEMD_RUN_BIN" --user --scope --collect -p "MemoryMax=$MEM_CAP" -p MemorySwapMax=0 -p RuntimeMaxSec=900 -- "$@" </dev/null >"$out_f" 2>"$err_f" || rc=$?; else "$@" </dev/null >"$out_f" 2>"$err_f" || rc=$?; fi; return "$rc"; }
 VERBS_RUN=0; OOM_KILLS=0; NOT_MEASURED=0
