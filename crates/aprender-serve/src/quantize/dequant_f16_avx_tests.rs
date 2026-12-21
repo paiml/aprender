@@ -1,0 +1,220 @@
+use super::{
+    dequantize_f16, dequantize_f16_dispatch_with, f16_to_f32, F16cOps, F16_QUERIED_FEATURES,
+    F16_SCALAR_CALLS, F16_SIMD_CALLS, F16_SIMD_VECS,
+};
+
+struct ShimF16c;
+
+impl F16cOps for ShimF16c {
+    unsafe fn cvt8(src: *const u8, dst: *mut f32) {
+        for lane in 0..8usize {
+            // SAFETY: Caller guarantees 16 readable bytes at `src` and 8 writable f32s at `dst`.
+            let lo = unsafe { *src.add(lane * 2) };
+            let hi = unsafe { *src.add(lane * 2 + 1) };
+            unsafe { *dst.add(lane) = f16_to_f32(u16::from_le_bytes([lo, hi])) };
+        }
+    }
+}
+
+fn reset_calls() {
+    F16_SIMD_CALLS.with(|c| c.set(0));
+    F16_SIMD_VECS.with(|c| c.set(0));
+    F16_SCALAR_CALLS.with(|c| c.set(0));
+    F16_QUERIED_FEATURES.with(|f| f.set([None, None]));
+}
+
+fn simd_calls() -> usize {
+    F16_SIMD_CALLS.with(core::cell::Cell::get)
+}
+
+fn simd_vecs() -> usize {
+    F16_SIMD_VECS.with(core::cell::Cell::get)
+}
+
+fn scalar_calls() -> usize {
+    F16_SCALAR_CALLS.with(core::cell::Cell::get)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn queried_features() -> [Option<&'static str>; 2] {
+    F16_QUERIED_FEATURES.with(core::cell::Cell::get)
+}
+
+#[test]
+fn dequantize_f16_dispatch_matrix_host_independent() {
+    // Runs on EVERY host (including non-F16C x86_64 and non-x86_64):
+    // kills && -> ||, return deletion, and scalar fallback deletion unconditionally.
+    let vals: [u16; 9] = [
+        0x3C00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800, 0xBC00,
+    ];
+    let mut data = Vec::with_capacity(vals.len() * 2);
+    for &h in &vals {
+        data.extend_from_slice(&h.to_le_bytes());
+    }
+    let cases = [
+        (true, true, 1usize, 1usize, 0usize),
+        (true, false, 0, 0, 1),
+        (false, true, 0, 0, 1),
+        (false, false, 0, 0, 1),
+    ];
+    for (has_f16c, has_avx, exp_simd, exp_vecs, exp_scalar) in cases {
+        let mut out = vec![0.0f32; vals.len()];
+        reset_calls();
+        dequantize_f16_dispatch_with::<ShimF16c>(&data, &mut out, has_f16c, has_avx);
+        assert_eq!(simd_calls(), exp_simd, "({has_f16c},{has_avx}) simd_calls");
+        assert_eq!(simd_vecs(), exp_vecs, "({has_f16c},{has_avx}) simd_vecs");
+        assert_eq!(
+            scalar_calls(),
+            exp_scalar,
+            "({has_f16c},{has_avx}) scalar_calls"
+        );
+        for (i, &g) in out.iter().enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                f16_to_f32(vals[i]).to_bits(),
+                "({has_f16c},{has_avx}) i={i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dequantize_f16_simd_loop_offsets_and_sentinel_oob_host_independent() {
+    // Runs on EVERY host via ShimF16c:
+    // kills while i+8<=n -> <, <=n+1 OOB write, src.add(i*2), dst.add(i), i+=8, and remainder offsets.
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let vals: [u16; 17] = [
+        0x0000, 0x8000, 0x0001, 0x03FF, 0x0400, 0x3C00, 0xBC00, 0x4000, 0x7BFF, 0x7C00, 0xFC00,
+        0x3555, 0xB800, 0x5640, 0xC200, 0x0007, 0x3E00,
+    ];
+    for len in [0usize, 1, 2, 7, 8, 9, 15, 16, 17] {
+        let mut data = Vec::with_capacity(len * 2);
+        for &h in &vals[..len] {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        let mut buf = vec![SENTINEL; len + 16];
+        reset_calls();
+        dequantize_f16_dispatch_with::<ShimF16c>(&data, &mut buf[..len], true, true);
+        assert_eq!(simd_calls(), 1, "len={len}");
+        assert_eq!(simd_vecs(), len / 8, "len={len}");
+        assert_eq!(scalar_calls(), 0, "len={len}");
+        for (i, &g) in buf[..len].iter().enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                f16_to_f32(vals[i]).to_bits(),
+                "len={len} i={i}"
+            );
+        }
+        for (j, &s) in buf[len..].iter().enumerate() {
+            assert_eq!(
+                s.to_bits(),
+                SENTINEL.to_bits(),
+                "OOB write past out[..{len}] at offset +{j}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dequantize_f16_exhaustive_all_65536_bit_patterns_and_odd_length_error() {
+    let mut data = Vec::with_capacity(65_536 * 2);
+    for h in 0..=u16::MAX {
+        data.extend_from_slice(&h.to_le_bytes());
+    }
+    reset_calls();
+    let got = dequantize_f16(&data).unwrap();
+    assert_eq!(got.len(), 65_536);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Both literals are always queried unconditionally (no short-circuit hiding "avx").
+        assert_eq!(queried_features(), [Some("f16c"), Some("avx")]);
+        if is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("avx")
+            && crate::isa::permits("f16c")
+            && crate::isa::permits("avx")
+        {
+            assert_eq!(simd_calls(), 1);
+            assert_eq!(simd_vecs(), 65_536 / 8);
+            assert_eq!(scalar_calls(), 0);
+        } else {
+            assert_eq!(simd_calls(), 0);
+            assert_eq!(simd_vecs(), 0);
+            assert_eq!(scalar_calls(), 1);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        assert_eq!(simd_calls(), 0);
+        assert_eq!(scalar_calls(), 1);
+    }
+
+    for (h, &g) in got.iter().enumerate() {
+        let w = f16_to_f32(h as u16);
+        if w.is_nan() {
+            assert!(g.is_nan(), "h={h:#06x} expected NaN, got {g}");
+        } else {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "h={h:#06x} got={:#010x} want={:#010x}",
+                g.to_bits(),
+                w.to_bits()
+            );
+        }
+    }
+
+    let err = dequantize_f16(&[0u8; 3]).expect_err("odd byte length must fail");
+    assert!(
+        format!("{err}").contains("not a multiple of 2 bytes"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm() {
+    if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
+        let vals: [u16; 9] = [
+            0x0000, 0x8000, 0x0001, 0x3C00, 0xBC00, 0x7BFF, 0x7C00, 0xFC00, 0x3800,
+        ];
+        let mut data = Vec::with_capacity(vals.len() * 2);
+        for &h in &vals {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        reset_calls();
+        let got = dequantize_f16(&data).unwrap();
+        assert_eq!(queried_features(), [Some("f16c"), Some("avx")]);
+        assert_eq!(simd_calls(), 0, "APR_FORCE_ISA=scalar must bypass F16C");
+        assert_eq!(simd_vecs(), 0, "APR_FORCE_ISA=scalar must run 0 SIMD vecs");
+        assert_eq!(
+            scalar_calls(),
+            1,
+            "APR_FORCE_ISA=scalar must run scalar arm"
+        );
+        for (i, &g) in got.iter().enumerate() {
+            assert_eq!(g.to_bits(), f16_to_f32(vals[i]).to_bits(), "scalar i={i}");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let out = std::process::Command::new(exe)
+        .env(crate::isa::ENV, "scalar")
+        .args([
+            "--exact",
+            "quantize::dequant::avx_f16_tests::dequantize_f16_apr_force_isa_scalar_dispatches_scalar_arm",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn APR_FORCE_ISA=scalar child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "APR_FORCE_ISA=scalar child failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child must execute 1 test, got:\n{stdout}"
+    );
+}

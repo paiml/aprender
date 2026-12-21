@@ -309,15 +309,112 @@ pub fn dequantize_f16(data: &[u8]) -> Result<Vec<f32>> {
     }
 
     let num_values = data.len() / 2;
-    let mut result = Vec::with_capacity(num_values);
+    let mut result = vec![0.0f32; num_values];
 
-    for chunk in data.as_chunks::<2>().0 {
-        let h = u16::from_le_bytes([chunk[0], chunk[1]]);
-        result.push(f16_to_f32(h));
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! check_f16c_isa {
+            ($slot:expr, $feat:tt) => {{
+                #[cfg(test)]
+                F16_QUERIED_FEATURES.with(|f| {
+                    let mut cur = f.get();
+                    cur[$slot] = Some($feat);
+                    f.set(cur);
+                });
+                crate::isa::cpu_feature!($feat)
+            }};
+        }
+        let has_f16c = check_f16c_isa!(0, "f16c");
+        let has_avx = check_f16c_isa!(1, "avx");
+        dequantize_f16_dispatch_with::<HwF16c>(data, &mut result, has_f16c, has_avx);
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    dequantize_f16_scalar(data, &mut result);
 
     Ok(result)
 }
+
+trait F16cOps {
+    /// Convert 8 little-endian IEEE-754 half-precision floats at `src` into 8 `f32`s at `dst`.
+    ///
+    /// # Safety
+    /// Caller guarantees `src` is readable for 16 bytes, `dst` is writable for 8 `f32`s,
+    /// and any required target CPU features are available.
+    unsafe fn cvt8(src: *const u8, dst: *mut f32);
+}
+
+#[cfg(target_arch = "x86_64")]
+struct HwF16c;
+
+#[cfg(target_arch = "x86_64")]
+impl F16cOps for HwF16c {
+    #[inline]
+    #[target_feature(enable = "f16c", enable = "avx")]
+    #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+    unsafe fn cvt8(src: *const u8, dst: *mut f32) {
+        use std::arch::x86_64::*;
+        let h8 = _mm_loadu_si128(src.cast());
+        _mm256_storeu_ps(dst, _mm256_cvtph_ps(h8));
+    }
+}
+
+#[inline]
+fn dequantize_f16_dispatch_with<B: F16cOps>(
+    data: &[u8],
+    out: &mut [f32],
+    has_f16c: bool,
+    has_avx: bool,
+) {
+    if has_f16c && has_avx {
+        // SAFETY: Caller verified `has_f16c && has_avx` and `data.len() == 2 * out.len()`.
+        unsafe { dequantize_f16_simd::<B>(data, out) };
+        return;
+    }
+    dequantize_f16_scalar(data, out);
+}
+
+#[inline]
+fn dequantize_f16_scalar(data: &[u8], out: &mut [f32]) {
+    #[cfg(test)]
+    F16_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for (o, chunk) in out.iter_mut().zip(data.as_chunks::<2>().0) {
+        *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+}
+
+#[inline]
+#[allow(unsafe_op_in_unsafe_fn)]
+// SAFETY: Caller guarantees `B::cvt8` preconditions and `data.len() == 2 * out.len()`.
+unsafe fn dequantize_f16_simd<B: F16cOps>(data: &[u8], out: &mut [f32]) {
+    #[cfg(test)]
+    F16_SIMD_CALLS.with(|c| c.set(c.get() + 1));
+
+    let n = out.len();
+    let mut i = 0usize;
+    let src = data.as_ptr();
+    let dst = out.as_mut_ptr();
+    while i + 8 <= n {
+        #[cfg(test)]
+        F16_SIMD_VECS.with(|c| c.set(c.get() + 1));
+        B::cvt8(src.add(i * 2), dst.add(i));
+        i += 8;
+    }
+    for (o, chunk) in out[i..].iter_mut().zip(data[i * 2..].as_chunks::<2>().0) {
+        *o = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static F16_SIMD_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_SIMD_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static F16_QUERIED_FEATURES: core::cell::Cell<[Option<&'static str>; 2]> = const { core::cell::Cell::new([None, None]) };
+}
+
+#[cfg(test)]
+#[path = "dequant_f16_avx_tests.rs"]
+mod avx_f16_tests;
 
 /// Dequantize `Q4_1` format weights
 ///
