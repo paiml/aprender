@@ -123,6 +123,12 @@ fn avx2_sum_kahan_tail_uses_kahan_compensation() {
     assert_eq!(fast_vecs(), 1);
     assert_eq!(got_fc.to_bits(), 16_777_220.0_f32.to_bits());
     assert_eq!(got_fc.to_bits(), exp_fc.to_bits());
+
+    // Horizontal merge order killer: forward merge of [1.0, 16_777_218.0, 0..0] gives
+    // 16_777_218.0 (0x4b80_0001), whereas reversed merge gives 16_777_220.0 (0x4b80_0002).
+    let order = [1.0_f32, 16_777_218.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    // SAFETY: AVX2 support verified above.
+    assert_eq!(unsafe { sum_kahan(&order) }.to_bits(), 16_777_218.0_f32.to_bits());
 }
 
 #[test]
@@ -136,6 +142,27 @@ fn avx2_sum_kahan_non_finite_falls_back_to_scalar_bit_exact() {
     let neg_inf = [1.0_f32, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, f32::NEG_INFINITY];
     let nan_in = [f32::NAN, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
     let overflow = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, f32::MAX, f32::MAX];
+    // SIMD cancels lane 0 (MAX - MAX) and overflows to +Inf only on tail a[16]=MAX;
+    // Scalar overflows at index 1 then poisons c -> NaN. Kills !sum.is_finite() -> sum.is_nan().
+    let inf_vs_scalar_nan = [
+        f32::MAX,
+        f32::MAX,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -f32::MAX,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        f32::MAX,
+    ];
 
     // SAFETY: AVX2 support verified above.
     unsafe {
@@ -146,5 +173,7 @@ fn avx2_sum_kahan_non_finite_falls_back_to_scalar_bit_exact() {
         assert!(sum_kahan(&nan_in).is_nan());
         assert_eq!(sum_kahan(&overflow).to_bits(), ScalarBackend::sum_kahan(&overflow).to_bits());
         assert_eq!(sum_kahan(&overflow).to_bits(), f32::INFINITY.to_bits());
+        assert!(ScalarBackend::sum_kahan(&inf_vs_scalar_nan).is_nan());
+        assert!(sum_kahan(&inf_vs_scalar_nan).is_nan());
     }
 }
