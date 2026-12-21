@@ -840,6 +840,137 @@ fn run_stream_evts(
     let (toks, text, _, _) = sess
         .generate_streaming(prompt, budget, Some(&mut buf))
         .expect("stream test generate");
+    assert!(
+        !sess.runner.gpu_fully_engaged(),
+        "CPU session must report gpu_fully_engaged == false"
+    );
+    for (used, forced) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut opts = crate::commands::run::RunOptions::default();
+        opts.prompt = Some("hi".to_string());
+        opts.max_tokens = 4;
+        opts.accel_forced = forced;
+        let out =
+            crate::commands::run::execute_qwen4_with_runner(path, &opts, |_, p, max_t, st, af| {
+                assert_eq!(p, "hi");
+                assert_eq!(max_t, 4);
+                assert!(!st);
+                assert_eq!(af, forced);
+                Ok((vec![1, 2], "ok".to_string(), 3, 100.0, used))
+            })
+            .expect("execute_qwen4_with_runner");
+        assert_eq!(out.text, "ok");
+        assert_eq!(out.tokens_generated, Some(2));
+        assert_eq!(out.inference_ms, Some(100.0));
+        assert_eq!(out.tok_per_sec, Some(20.0));
+        assert_eq!(out.generated_tokens, Some(vec![1, 2]));
+        assert!(out.token_texts.is_none());
+        assert!(out.logprobs.is_none());
+        assert!(out.constraint_refusal.is_none());
+        assert_eq!(out.usage.prompt_tokens, Some(3));
+        assert_eq!(out.usage.completion_tokens, Some(2));
+        assert_eq!(out.used_gpu, Some(used));
+        assert_eq!(out.gpu_attempted, Some(forced));
+    }
+    // Pin options.stream = true and options.prompt = None propagation through execute_qwen4_with_runner.
+    let mut stream_opts = crate::commands::run::RunOptions::default();
+    stream_opts.prompt = None;
+    stream_opts.max_tokens = 2;
+    stream_opts.stream = true;
+    let _ =
+        crate::commands::run::execute_qwen4_with_runner(path, &stream_opts, |_, p, _, st, _| {
+            assert_eq!(p, "", "options.prompt=None must forward empty prompt");
+            assert!(st, "options.stream=true must be forwarded as true");
+            Ok((vec![1], "ok".to_string(), 1, 10.0, false))
+        })
+        .expect("stream=true runner");
+    // Pin ms > 0.0 at f64::from_bits(1) (smallest positive IEEE-754 subnormal: kills ms > T for ALL T > 0).
+    let min_pos_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "m".to_string(),
+        1,
+        f64::from_bits(1),
+        false,
+        true,
+    );
+    assert!(
+        min_pos_ms.tok_per_sec.expect("min_pos tok_s") > 0.0,
+        "smallest positive subnormal ms must take the ms > 0.0 branch"
+    );
+    // Pin execute_qwen4_with_runner Err propagation (kills run_fn ? -> unwrap_or_default).
+    let runner_err =
+        crate::commands::run::execute_qwen4_with_runner(path, &stream_opts, |_, _, _, _, _| {
+            Err(crate::error::CliError::ValidationFailed(
+                "runner boom".into(),
+            ))
+        })
+        .err()
+        .expect("execute_qwen4_with_runner must propagate runner Err");
+    assert!(runner_err.to_string().contains("runner boom"));
+    // Pin run_qwen4_gguf_streaming generate_streaming Err propagation on empty prompt.
+    assert!(
+        run_qwen4_gguf_streaming(path, "", 2, false, false).is_err(),
+        "empty prompt must propagate generate_streaming Err"
+    );
+    let tiny_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7, 8, 9],
+        "t".to_string(),
+        1,
+        0.0002,
+        false,
+        true,
+    );
+    assert_eq!(tiny_ms.tok_per_sec, Some(3.0 / (0.0002 / 1000.0)));
+    let ulp_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "u".to_string(),
+        1,
+        13.0,
+        false,
+        true,
+    );
+    assert_eq!(
+        ulp_ms.tok_per_sec.expect("ulp tok_s").to_bits(),
+        (1.0f64 / (13.0f64 / 1000.0)).to_bits(),
+        "tok_per_sec must use tok_len / (ms / 1000.0) exact f64 order"
+    );
+    let small_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "s".to_string(),
+        1,
+        0.001,
+        false,
+        true,
+    );
+    assert!((small_ms.tok_per_sec.expect("tok_s") - 1_000_000.0).abs() < 1e-3);
+    let zero_ms = crate::commands::run::build_qwen4_inference_output(
+        vec![7],
+        "z".to_string(),
+        1,
+        0.0,
+        false,
+        true,
+    );
+    assert_eq!(
+        zero_ms.tok_per_sec.expect("zero tok_s").to_bits(),
+        0.0f64.to_bits(),
+        "ms == 0.0 must produce positive +0.0 tok_per_sec"
+    );
+    assert_eq!(zero_ms.tokens_generated, Some(1));
+    assert_eq!(zero_ms.used_gpu, Some(false));
+    assert_eq!(zero_ms.gpu_attempted, Some(true));
+    // Pin run_qwen4_gguf_streaming(..., use_gpu=false) returning used_gpu == false (element 5).
+    let (_, _, _, _, used_gpu_cpu) =
+        run_qwen4_gguf_streaming(path, "2+2", 2, false, false).expect("cpu streaming run");
+    assert!(
+        !used_gpu_cpu,
+        "run_qwen4_gguf_streaming(use_gpu=false) must report used_gpu == false"
+    );
+    #[cfg(not(feature = "cuda"))]
+    {
+        let err = run_qwen4_gguf_streaming(path, "hi", 1, false, true)
+            .expect_err("use_gpu=true without cuda feature must fail closed");
+        assert!(err.to_string().contains("No CUDA forward"));
+    }
     let evts: Vec<serde_json::Value> = String::from_utf8(buf)
         .expect("utf8")
         .lines()
@@ -1048,12 +1179,29 @@ fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
     let exe = std::env::current_exe().expect("current_exe");
     let helper = "commands::qwen4_run::tests::qwen4_stream_stdout_child_helper";
     let run_child = |flag: &str| {
-        let out = std::process::Command::new(&exe)
+        let mut child = std::process::Command::new(&exe)
             .args(["--exact", helper, "--nocapture"])
             .env("APR_FUJ04_STREAM_PATH", path)
             .env("APR_FUJ04_STREAM_FLAG", flag)
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .expect("spawn stream child");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if child.try_wait().expect("try_wait").is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("stream child ({flag}) timed out after 30s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let out = child
+            .wait_with_output()
+            .expect("collect stream child output");
         assert!(
             out.status.success(),
             "child failed: {}",
@@ -1086,6 +1234,17 @@ fn assert_stream_stdout_subprocess(path: &Path, tokens: &[u32]) {
     assert!(
         evts_cpu.is_empty(),
         "F2: run_qwen4_gguf_cpu wrapper must NOT stream NDJSON to OS stdout: {evts_cpu:?}"
+    );
+    let evts_s_on = run_child("streaming_true");
+    assert_eq!(
+        evts_s_on.len(),
+        tokens.len(),
+        "run_qwen4_gguf_streaming(stream=true) must emit NDJSON to OS stdout: {evts_s_on:?}"
+    );
+    let evts_s_off = run_child("streaming_false");
+    assert!(
+        evts_s_off.is_empty(),
+        "run_qwen4_gguf_streaming(stream=false) must NOT emit NDJSON to OS stdout: {evts_s_off:?}"
     );
 }
 
@@ -1268,6 +1427,16 @@ fn qwen4_stream_stdout_child_helper() {
         if mode == "cpu_wrapper" {
             let _ =
                 run_qwen4_gguf_cpu(Path::new(&path), "2+2", 2).expect("run_qwen4_gguf_cpu child");
+        } else if mode == "streaming_true" || mode == "streaming_false" {
+            let (_, _, _, _, used) = run_qwen4_gguf_streaming(
+                Path::new(&path),
+                "2+2",
+                2,
+                mode == "streaming_true",
+                false,
+            )
+            .expect("run_qwen4_gguf_streaming child");
+            assert!(!used);
         } else {
             let _ = run_qwen4_gguf_cpu_streaming(Path::new(&path), "2+2", 2, mode == "true")
                 .expect("run_qwen4_gguf_cpu_streaming child");

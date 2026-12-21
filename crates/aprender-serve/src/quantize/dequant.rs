@@ -59,36 +59,100 @@ pub fn dequantize_q4_0(data: &[u8]) -> Result<Vec<f32>> {
     let num_blocks = data.len() / BLOCK_BYTES;
     let mut result = vec![0.0f32; num_blocks * BLOCK_SIZE];
 
-    for block_idx in 0..num_blocks {
-        let block_start = block_idx * BLOCK_BYTES;
-        let out_start = block_idx * BLOCK_SIZE;
-
-        // Read scale (f16, per GGML spec)
-        let scale_bytes = &data[block_start..block_start + 2];
-        let scale = half::f16::from_le_bytes([scale_bytes[0], scale_bytes[1]]).to_f32();
-
-        // Read quantized values (16 bytes)
-        let quants_start = block_start + 2;
-        let quants = &data[quants_start..quants_start + 16];
-
-        // Dequantize following candle's layout:
-        // - Positions 0-15: low nibbles of bytes 0-15
-        // - Positions 16-31: high nibbles of bytes 0-15
-        for (j, &byte) in quants.iter().enumerate() {
-            // Low 4 bits go to position j
-            #[allow(clippy::cast_possible_wrap)]
-            let low = (byte & 0x0F) as i16 - 8;
-            result[out_start + j] = scale * (low as f32);
-
-            // High 4 bits go to position j + 16
-            #[allow(clippy::cast_possible_wrap)]
-            let high = (byte >> 4) as i16 - 8;
-            result[out_start + j + 16] = scale * (high as f32);
+    for (block, out) in data
+        .as_chunks::<BLOCK_BYTES>()
+        .0
+        .iter()
+        .zip(result.as_chunks_mut::<BLOCK_SIZE>().0.iter_mut())
+    {
+        let scale = half::f16::from_le_bytes([block[0], block[1]]).to_f32();
+        let qs = &block[2..];
+        #[cfg(target_arch = "x86_64")]
+        {
+            macro_rules! check_q40_isa {
+                ($feat:tt) => {{
+                    #[cfg(test)]
+                    Q40_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                    crate::isa::cpu_feature!($feat)
+                }};
+            }
+            if check_q40_isa!("avx2") {
+                // SAFETY: AVX2 verified by runtime feature detection; qs == 16B and out == 32 f32s.
+                unsafe { dequantize_q4_0_block_avx2(scale, qs, out) };
+            } else {
+                dequantize_q4_0_block_scalar(scale, qs, out);
+            }
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        dequantize_q4_0_block_scalar(scale, qs, out);
     }
 
     Ok(result)
 }
+
+#[inline]
+fn dequantize_q4_0_block_scalar(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    Q40_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for (j, &byte) in qs.iter().enumerate() {
+        let low = (byte & 0x0F) as i16 - 8;
+        out[j] = scale * f32::from(low);
+        let high = (byte >> 4) as i16 - 8;
+        out[j + 16] = scale * f32::from(high);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support, `qs.len() >= 16`, and `out.len() == 32`.
+unsafe fn dequantize_q4_0_block_avx2(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    Q40_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let raw = _mm_loadu_si128(qs.as_ptr().cast());
+    let m0f = _mm_set1_epi8(0x0F);
+    let bias = _mm_set1_epi8(8);
+    let lo = _mm_sub_epi8(_mm_and_si128(raw, m0f), bias);
+    let hi = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16::<4>(raw), m0f), bias);
+    let vs = _mm256_set1_ps(scale);
+    let dst = out.as_mut_ptr();
+    _mm256_storeu_ps(
+        dst,
+        _mm256_mul_ps(vs, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo))),
+    );
+    _mm256_storeu_ps(
+        dst.add(8),
+        _mm256_mul_ps(
+            vs,
+            _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(lo))),
+        ),
+    );
+    _mm256_storeu_ps(
+        dst.add(16),
+        _mm256_mul_ps(vs, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi))),
+    );
+    _mm256_storeu_ps(
+        dst.add(24),
+        _mm256_mul_ps(
+            vs,
+            _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(hi))),
+        ),
+    );
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static Q40_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q40_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q40_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "dequant_q40_avx2_tests.rs"]
+mod avx2_q40_tests;
 
 /// Dequantize `Q8_0` format weights
 ///
@@ -148,16 +212,70 @@ pub(crate) fn dequantize_q8_0_into(data: &[u8], result: &mut [f32]) -> Result<()
         .iter()
         .zip(result.as_chunks_mut::<BLOCK_SIZE>().0.iter_mut())
     {
-        // Read scale (f16 -> f32)
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-        // Dequantize the 32 int8 values
-        for (o, &byte) in out.iter_mut().zip(&block[2..]) {
-            *o = scale * f32::from(i8::from_le_bytes([byte]));
+        let qs = &block[2..];
+        #[cfg(target_arch = "x86_64")]
+        {
+            macro_rules! check_q80_isa {
+                ($feat:tt) => {{
+                    #[cfg(test)]
+                    Q80_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                    crate::isa::cpu_feature!($feat)
+                }};
+            }
+            if check_q80_isa!("avx2") {
+                // SAFETY: AVX2 verified by runtime feature detection; qs == 32B and out == 32 f32s.
+                unsafe { dequantize_q8_0_block_avx2(scale, qs, out) };
+            } else {
+                dequantize_q8_0_block_scalar(scale, qs, out);
+            }
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        dequantize_q8_0_block_scalar(scale, qs, out);
     }
 
     Ok(())
 }
+
+#[inline]
+fn dequantize_q8_0_block_scalar(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    Q80_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+    for (o, &byte) in out.iter_mut().zip(qs) {
+        *o = scale * f32::from(i8::from_le_bytes([byte]));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support, `qs.len() >= 32`, and `out.len() == 32`.
+unsafe fn dequantize_q8_0_block_avx2(scale: f32, qs: &[u8], out: &mut [f32; BLOCK_SIZE]) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    Q80_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let vs = _mm256_set1_ps(scale);
+    let qptr = qs.as_ptr();
+    let dst = out.as_mut_ptr();
+    for g in 0..4 {
+        let q8 = _mm_loadl_epi64(qptr.add(g * 8).cast());
+        let q32 = _mm256_cvtepi8_epi32(q8);
+        _mm256_storeu_ps(dst.add(g * 8), _mm256_mul_ps(vs, _mm256_cvtepi32_ps(q32)));
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static Q80_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q80_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q80_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "dequant_q80_avx2_tests.rs"]
+mod avx2_q80_tests;
 
 /// Convert IEEE 754 half-precision (f16) to single-precision (f32)
 ///

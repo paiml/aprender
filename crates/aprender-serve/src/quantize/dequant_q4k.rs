@@ -1,4 +1,3 @@
-
 /// Dequantize `Q4_K` format weights
 pub fn dequantize_q4_k(data: &[u8]) -> Result<Vec<f32>> {
     let mut result = vec![0.0f32; data.len() / 144 * QK_K];
@@ -26,47 +25,120 @@ pub(crate) fn dequantize_q4_k_into(data: &[u8], result: &mut [f32]) -> Result<()
     let num_super_blocks = data.len() / SUPER_BLOCK_BYTES;
     check_into_len("Q4_K", result.len(), num_super_blocks * QK_K)?;
 
-    for sb_idx in 0..num_super_blocks {
-        let sb_start = sb_idx * SUPER_BLOCK_BYTES;
-        let out_start = sb_idx * QK_K;
-
-        let d = read_f16(&data[sb_start..sb_start + 2]);
-        let dmin = read_f16(&data[sb_start + 2..sb_start + 4]);
-
-        let mut scales = [0u8; 12];
-        scales.copy_from_slice(&data[sb_start + 4..sb_start + 16]);
-
-        let qs_start = sb_start + 16;
-        let qs = &data[qs_start..qs_start + 128];
-
-        let mut ys_index = out_start;
-
-        for j in (0..QK_K).step_by(64) {
-            let q = &qs[j / 2..j / 2 + 32];
-
-            let is = j / 32;
-            let (sc1, m1) = extract_scale_min(&scales, is);
-            let d1 = d * sc1;
-            let dm1 = dmin * m1;
-
-            let (sc2, m2) = extract_scale_min(&scales, is + 1);
-            let d2 = d * sc2;
-            let dm2 = dmin * m2;
-
-            for &byte in q {
-                result[ys_index] = d1 * (byte & 0xF) as f32 - dm1;
-                ys_index += 1;
+    for (sb, out) in data
+        .as_chunks::<SUPER_BLOCK_BYTES>()
+        .0
+        .iter()
+        .zip(result.as_chunks_mut::<QK_K>().0.iter_mut())
+    {
+        #[cfg(target_arch = "x86_64")]
+        {
+            macro_rules! check_q4k_isa {
+                ($feat:tt) => {{
+                    #[cfg(test)]
+                    Q4K_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                    crate::isa::cpu_feature!($feat)
+                }};
             }
-
-            for &byte in q {
-                result[ys_index] = d2 * (byte >> 4) as f32 - dm2;
-                ys_index += 1;
+            if check_q4k_isa!("avx2") {
+                // SAFETY: AVX2 verified by runtime feature detection; sb == 144B, out == 256 f32s.
+                unsafe { dequantize_q4_k_block_avx2(sb, out) };
+            } else {
+                dequantize_q4_k_block_scalar(sb, out);
             }
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        dequantize_q4_k_block_scalar(sb, out);
     }
 
     Ok(())
 }
+
+#[inline]
+fn dequantize_q4_k_block_scalar(sb: &[u8; 144], out: &mut [f32; QK_K]) {
+    #[cfg(all(test, target_arch = "x86_64"))]
+    Q4K_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+
+    let d = read_f16(&sb[0..2]);
+    let dmin = read_f16(&sb[2..4]);
+    let mut scales = [0u8; 12];
+    scales.copy_from_slice(&sb[4..16]);
+    let qs = &sb[16..144];
+
+    for chunk in 0..4 {
+        let q = &qs[chunk * 32..(chunk + 1) * 32];
+        let (sc1, m1) = extract_scale_min(&scales, chunk * 2);
+        let (d1, dm1) = (d * sc1, dmin * m1);
+        let (sc2, m2) = extract_scale_min(&scales, chunk * 2 + 1);
+        let (d2, dm2) = (d * sc2, dmin * m2);
+        let base = chunk * 64;
+        for (i, &byte) in q.iter().enumerate() {
+            out[base + i] = d1 * f32::from(byte & 0xF) - dm1;
+            out[base + 32 + i] = d2 * f32::from(byte >> 4) - dm2;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support; `sb` is 144 bytes and `out` is 256 f32s.
+unsafe fn dequantize_q4_k_block_avx2(sb: &[u8; 144], out: &mut [f32; QK_K]) {
+    use std::arch::x86_64::*;
+    #[cfg(test)]
+    Q4K_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let d = read_f16(&sb[0..2]);
+    let dmin = read_f16(&sb[2..4]);
+    let mut scales = [0u8; 12];
+    scales.copy_from_slice(&sb[4..16]);
+    let qptr = sb.as_ptr().add(16);
+    let dst = out.as_mut_ptr();
+    let m0f = _mm_set1_epi8(0x0F);
+
+    for chunk in 0..4 {
+        let (sc1, m1) = extract_scale_min(&scales, chunk * 2);
+        let (vd1, vdm1) = (_mm256_set1_ps(d * sc1), _mm256_set1_ps(dmin * m1));
+        let (sc2, m2) = extract_scale_min(&scales, chunk * 2 + 1);
+        let (vd2, vdm2) = (_mm256_set1_ps(d * sc2), _mm256_set1_ps(dmin * m2));
+        let base = dst.add(chunk * 64);
+        for half in 0..2 {
+            let raw = _mm_loadu_si128(qptr.add(chunk * 32 + half * 16).cast());
+            let lo = _mm_and_si128(raw, m0f);
+            let hi = _mm_and_si128(_mm_srli_epi16::<4>(raw), m0f);
+            let lo0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(lo));
+            let lo1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(lo)));
+            let hi0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(hi));
+            let hi1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(hi)));
+            let off = half * 16;
+            _mm256_storeu_ps(base.add(off), _mm256_sub_ps(_mm256_mul_ps(vd1, lo0), vdm1));
+            _mm256_storeu_ps(
+                base.add(off + 8),
+                _mm256_sub_ps(_mm256_mul_ps(vd1, lo1), vdm1),
+            );
+            _mm256_storeu_ps(
+                base.add(32 + off),
+                _mm256_sub_ps(_mm256_mul_ps(vd2, hi0), vdm2),
+            );
+            _mm256_storeu_ps(
+                base.add(40 + off),
+                _mm256_sub_ps(_mm256_mul_ps(vd2, hi1), vdm2),
+            );
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static Q4K_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q4K_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q4K_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "dequant_q4k_avx2_tests.rs"]
+mod avx2_q4k_tests;
 
 /// Dequantize `Q5_K` format weights
 ///
@@ -349,7 +421,11 @@ pub fn dequantize_q3_k(data: &[u8]) -> Result<Vec<f32>> {
                         let idx = i + 16 * scale_index;
                         #[allow(clippy::cast_possible_wrap)]
                         let low = ((qs_half[idx] >> shift) & 3) as i8;
-                        let high = if u32::from(hmask[idx]) & m == 0 { 4i8 } else { 0i8 };
+                        let high = if u32::from(hmask[idx]) & m == 0 {
+                            4i8
+                        } else {
+                            0i8
+                        };
                         result[out_grp + i] = dl * f32::from(low - high);
                     }
                     is += 1;
