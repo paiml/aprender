@@ -1,6 +1,6 @@
 //! Default-CI unit tests for Qwen3.5 CUDA decode graph default-ON env resolution (#4233 / #8079).
 
-use super::qwen35_decode_graph_from_env;
+use super::{qwen35_decode_graph_from_env, QWEN35_GRAPH_OPT_OUT_VALUES};
 use std::collections::HashMap;
 
 fn env_eval(pairs: &[(&str, &str)]) -> bool {
@@ -10,13 +10,17 @@ fn env_eval(pairs: &[(&str, &str)]) -> bool {
 
 #[test]
 fn qwen35_decode_graph_defaults_on_and_honors_opt_out_and_diagnostic_knobs() {
+    // Pin the exact opt-out set (kills adding or removing ANY opt-out token).
+    assert_eq!(QWEN35_GRAPH_OPT_OUT_VALUES, &["0", "false", "off", "no"]);
+
     // Default ON when no env vars are set.
     assert!(env_eval(&[]));
 
-    // Explicit opt-in, empty, unknown, and non-opt-out values keep graph ON
+    // Explicit opt-in, empty, unknown, and near-miss values keep graph ON
     // (kills empty/unknown -> OFF and extra-token opt-out mutations).
     for v in [
-        "1", "true", "on", "yes", "TRUE", " 1 ", "", "   ", "2", "n", "disabled",
+        "1", "true", "on", "yes", "TRUE", " 1 ", "", "   ", "2", "n", "disabled", "of", "00",
+        "nope", "disable", "f",
     ] {
         assert!(
             env_eval(&[("QWEN35_CUDA_GRAPH", v)]),

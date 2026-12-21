@@ -1136,10 +1136,13 @@ fn grown_capacity(
     capacity.min(context_length).max(positions)
 }
 
+/// Exact lowercase opt-out values for `QWEN35_CUDA_GRAPH` (#4233).
+pub const QWEN35_GRAPH_OPT_OUT_VALUES: &[&str] = &["0", "false", "off", "no"];
+
 /// Resolves whether the Qwen3.5 CUDA decode graph (#4233) should be enabled from env vars.
 ///
 /// Defaults to `true` unless `CPU_RMSNORM=1`, `CORRECTNESS_MODE=1`, or
-/// `QWEN35_CUDA_GRAPH` is explicitly set to `"0"`, `"false"`, `"off"`, or `"no"` (ASCII case-insensitive).
+/// `QWEN35_CUDA_GRAPH` is in [`QWEN35_GRAPH_OPT_OUT_VALUES`] (trimmed, ASCII case-insensitive).
 #[must_use]
 pub fn qwen35_decode_graph_from_env(mut get: impl FnMut(&str) -> Option<String>) -> bool {
     if ["CPU_RMSNORM", "CORRECTNESS_MODE"]
@@ -1148,13 +1151,10 @@ pub fn qwen35_decode_graph_from_env(mut get: impl FnMut(&str) -> Option<String>)
     {
         return false;
     }
-    !matches!(
-        get("QWEN35_CUDA_GRAPH")
-            .as_deref()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("0" | "false" | "off" | "no")
-    )
+    !get("QWEN35_CUDA_GRAPH").is_some_and(|v| {
+        let norm = v.trim().to_ascii_lowercase();
+        QWEN35_GRAPH_OPT_OUT_VALUES.contains(&norm.as_str())
+    })
 }
 
 #[cfg(test)]
