@@ -161,7 +161,6 @@ impl Drop for DenyFeatureGuard {
 pub fn gate(feature: &str) -> bool {
     #[cfg(test)]
     if TEST_DENY_FEATURE.with(|d| d.get() == Some(feature)) {
-        REFUSED.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     let ok = permits(feature);

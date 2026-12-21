@@ -361,9 +361,8 @@ mod forced {
 
 #[test]
 fn deny_feature_guard_denies_only_named_feature_and_restores_on_drop() {
-    use super::{gate, permits, refused, DenyFeatureGuard};
+    use super::{gate, permits, DenyFeatureGuard};
 
-    let before = refused();
     let base_avx2 = permits("avx2");
     let base_fma = permits("fma");
     let base_sse41 = permits("sse4.1");
@@ -372,10 +371,6 @@ fn deny_feature_guard_denies_only_named_feature_and_restores_on_drop() {
     {
         let _deny_avx2 = DenyFeatureGuard::new("avx2");
         assert!(!gate("avx2"), "denied feature must return false");
-        assert!(
-            refused() > before,
-            "denying a feature must increment refused()"
-        );
         assert_eq!(
             gate("fma"),
             base_fma,
