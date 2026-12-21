@@ -1664,3 +1664,81 @@ fn qwen4_step_scratch_helpers_and_gdn_qsa_reuse_are_pinned_verbatim() {
         "step_qsa_gpu must not allocate per-step GpuBuffers"
     );
 }
+
+#[test]
+fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[], 32).unwrap_err(),
+        "Q8_0 batched matvec requires 1..=3 weights"
+    );
+    let d1 = [4u64, 32];
+    let d2 = [8u64, 32];
+    let d3 = [17u64, 32];
+    assert_eq!(
+        super::plan_q8_matvec_multi(
+            &[
+                (&d1, true, 4 * 34),
+                (&d2, true, 8 * 34),
+                (&d3, true, 17 * 34),
+                (&d1, true, 4 * 34),
+            ],
+            32
+        )
+        .unwrap_err(),
+        "Q8_0 batched matvec requires 1..=3 weights"
+    );
+    let plans = super::plan_q8_matvec_multi(
+        &[
+            (&d1, true, 4 * 34),
+            (&d2, true, 8 * 34),
+            (&d3, true, 17 * 34),
+        ],
+        32,
+    )
+    .expect("3-weight batch valid");
+    assert_eq!(
+        plans,
+        vec![
+            (super::KDim(32), super::NDim(4), (1, 1, 1)),
+            (super::KDim(32), super::NDim(8), (2, 1, 1)),
+            (super::KDim(32), super::NDim(17), (5, 1, 1)),
+        ]
+    );
+    assert_eq!(
+        super::plan_q8_matvec_multi(&[(&d1, true, 4 * 34), (&d2, false, 8 * 34)], 32).unwrap_err(),
+        "Q8_0 matvec GPU requires Q8_0 weight"
+    );
+
+    let runner_code: String = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/cuda/executor/qwen4_gpu_runner.rs"),
+    )
+    .expect("read qwen4_gpu_runner.rs")
+    .lines()
+    .filter(|l| !l.trim_start().starts_with("//"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let m_start = runner_code
+        .find("pub fn matvec_q8_multi_gpu(")
+        .expect("matvec_q8_multi_gpu fn");
+    let m_end = runner_code[m_start..]
+        .find("\n    }\n")
+        .map(|i| m_start + i + 6)
+        .expect("end of matvec_q8_multi_gpu fn");
+    let m_body = &runner_code[m_start..m_end];
+    for needle in [
+        "plan_q8_matvec_multi(&specs, x.len()).map_err(bad)?;",
+        "let dx = upload_scratch(&self.exec.context, s0, x)?;",
+        "for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans)",
+        "run_launch_then_sync(|| {",
+        "stream.launch_kernel(m_q8, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args)?;",
+        "}, || stream.synchronize(), bad)?;",
+        "douts[i].copy_to_host_at(&mut out, 0)?;",
+        "self.telemetry.q8_matvec_gpu_steps += plans.len() as u64;",
+    ] {
+        assert!(
+            m_body.contains(needle),
+            "matvec_q8_multi_gpu missing `{needle}`"
+        );
+    }
+}

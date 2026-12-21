@@ -196,6 +196,14 @@ pub(crate) fn exec_q8_matvec_step<E>(
     Ok(out)
 }
 #[rustfmt::skip]
+pub(crate) fn plan_q8_matvec_multi(specs: &[(&[u64], bool, usize)], x_len: usize) -> Result<Vec<(KDim, NDim, (u32, u32, u32))>, String> {
+    if specs.is_empty() || specs.len() > 3 { return Err("Q8_0 batched matvec requires 1..=3 weights".into()); }
+    specs.iter().map(|&(dims, is_q8, bytes)| {
+        let (k_u, n_u) = plan_q8_matvec(dims, x_len, is_q8, bytes)?;
+        Ok((KDim(k_u), NDim(n_u), (n_u.div_ceil(4), 1, 1)))
+    }).collect()
+}
+#[rustfmt::skip]
 pub(crate) fn select_qsa_layer<'a, B, S>(blocks: &'a [B], caches: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
     let blk = blocks.get(il).ok_or_else(|| "invalid layer index".to_string())?;
     Ok((blk, caches.get(il).and_then(Option::as_ref).ok_or_else(|| "layer is not QSA".to_string())?))
