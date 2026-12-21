@@ -20,7 +20,8 @@ use crate::quantize::dequant::{dequantize_q4_k_into, dequantize_q8_0_into};
 use crate::quantize::iq4_nl::dequantize_iq4_nl;
 use crate::quantize::{
     dequantize_f16, dequantize_iq4_xs, dequantize_q5_k, dequantize_q6_k,
-    fused_q4k_parallel_matvec_f32_into,
+    fused_q4k_parallel_matvec_f32_into, fused_q5k_parallel_matvec_into,
+    fused_q6k_parallel_matvec_into,
 };
 use crate::qwen4_exp_attn::OpResult;
 use rayon::prelude::*;
@@ -244,6 +245,9 @@ impl<'a> QMat<'a> {
         if let Some(res) = self.matvec_wasm(x, &mut out) {
             return res.map(|()| out);
         }
+        if let Some(res) = self.matvec_fused_q5k_q6k(x, &mut out) {
+            return res.map(|()| out);
+        }
         let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
@@ -334,6 +338,15 @@ impl<'a> QMat<'a> {
                 self.matvec_neon_tile(&self.bytes[start..end], x, chunk)
             });
         Some(res)
+    }
+
+    pub(crate) fn matvec_fused_q5k_q6k(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
+        let r = match self.dtype {
+            Dtype::Q5K => fused_q5k_parallel_matvec_into(self.bytes, x, self.cols, self.rows, out),
+            Dtype::Q6K => fused_q6k_parallel_matvec_into(self.bytes, x, self.cols, self.rows, out),
+            _ => return None,
+        };
+        Some(r.map_err(|e| format!("{}: {e}", self.name)))
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
@@ -712,3 +725,7 @@ mod dtypes_tests;
 #[cfg(test)]
 #[path = "qwen4_qmat_neon_par_tests.rs"]
 mod neon_par_tests;
+
+#[cfg(test)]
+#[path = "qwen4_qmat_fused_k_tests.rs"]
+mod fused_k_tests;

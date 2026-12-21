@@ -1,0 +1,96 @@
+use super::QMat;
+
+fn quant_bytes(rows: usize, qtype: u32, row_bytes: usize) -> Vec<u8> {
+    let mut out = vec![0u8; rows * row_bytes];
+    for (r, row) in out.chunks_exact_mut(row_bytes).enumerate() {
+        for (j, byte) in row.iter_mut().enumerate() {
+            *byte = ((r * 13 + j * 7 + qtype as usize) & 0x7F) as u8;
+        }
+        if qtype == 13 {
+            // Q5_K: leading f16 d (~0.5, distinct per row) and dmin (0.25)
+            row[0] = ((r & 0x3F) as u8) | 0x01;
+            row[1] = 0x38;
+            row[2] = 0x00;
+            row[3] = 0x34;
+        } else if qtype == 14 {
+            // Q6_K: trailing f16 d (~0.5, distinct per row) at bytes 208..210
+            row[208] = ((r & 0x3F) as u8) | 0x01;
+            row[209] = 0x38;
+        }
+    }
+    out
+}
+
+fn scalar_oracle(m: &QMat<'_>, x: &[f32]) -> Vec<f32> {
+    let mut row_buf = vec![0.0f32; m.cols()];
+    (0..m.rows())
+        .map(|r| {
+            m.decode_row(r, &mut row_buf).unwrap();
+            row_buf
+                .iter()
+                .zip(x)
+                .map(|(&w, &a)| (w as f64) * (a as f64))
+                .sum::<f64>() as f32
+        })
+        .collect()
+}
+
+#[test]
+fn fused_q5k_q6k_matches_scalar_oracle_across_70_rows() {
+    let x: Vec<f32> = (0..256).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect();
+    for (qtype, row_bytes, name) in [(13u32, 176usize, "q5k"), (14u32, 210usize, "q6k")] {
+        let bytes = quant_bytes(70, qtype, row_bytes);
+        let m = QMat::new(name, qtype, &[70, 256], &bytes).unwrap();
+        let mut got = vec![-999.0f32; 70];
+        m.matvec_fused_q5k_q6k(&x, &mut got)
+            .expect("Some")
+            .expect("Ok");
+        let want = scalar_oracle(&m, &x);
+        for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            let tol = 1e-4_f32 * w.abs().max(1.0);
+            assert!((g - w).abs() <= tol, "{name} row={r}: got={g} want={w}");
+        }
+        assert!(
+            got.windows(2).any(|w| w[0] != w[1]),
+            "{name} rows must differ"
+        );
+    }
+}
+
+#[test]
+fn fused_q5k_q6k_returns_none_for_other_dtypes() {
+    const OTHERS: [(u32, usize, usize); 7] = [
+        (0, 16, 64),    // F32
+        (1, 16, 32),    // F16
+        (30, 16, 32),   // BF16
+        (8, 32, 34),    // Q8_0
+        (12, 256, 144), // Q4_K
+        (20, 32, 18),   // IQ4_NL
+        (23, 256, 136), // IQ4_XS
+    ];
+    for (qtype, cols, row_bytes) in OTHERS {
+        let bytes = vec![0u8; 2 * row_bytes];
+        let m = QMat::new("other", qtype, &[2, cols as u64], &bytes).unwrap();
+        let x = vec![1.0f32; cols];
+        let mut out = vec![-999.0f32; 2];
+        assert!(
+            m.matvec_fused_q5k_q6k(&x, &mut out).is_none(),
+            "qtype={qtype}"
+        );
+        assert_eq!(out, [-999.0f32; 2]);
+    }
+}
+
+#[test]
+fn fused_q5k_q6k_propagates_errors_with_tensor_name() {
+    for (qtype, row_bytes, name) in [(13u32, 176usize, "bad_q5k"), (14u32, 210usize, "bad_q6k")] {
+        let bytes = quant_bytes(2, qtype, row_bytes);
+        let m = QMat::new(name, qtype, &[2, 256], &bytes).unwrap();
+        let mut out = vec![0.0f32; 2];
+        let err = m
+            .matvec_fused_q5k_q6k(&[1.0f32; 16], &mut out)
+            .expect("Some")
+            .unwrap_err();
+        assert!(err.starts_with(&format!("{name}: ")), "got: {err}");
+    }
+}
