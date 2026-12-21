@@ -41,6 +41,9 @@ fn pv(args: &[&str]) -> Run {
     let scratch = tempfile::tempdir().expect("scratch cwd is creatable");
     let out = Command::new(pv_bin())
         .current_dir(scratch.path())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(args)
         .output()
         .expect("failed to spawn pv");
@@ -175,15 +178,61 @@ fn a_bad_valid_under_rejects_even_with_no_kernel_contract() {
     assert_rejects_with("valid-under-nonkernel-bad", "PV-ONT-014");
 }
 
+const FULL_VALID_UNDER_KERNEL: &str = r#"metadata:
+  version: "1.0.0"
+  kind: kernel
+  author: PAIML Engineering
+  description: ONT-7 full-run fixture
+  references:
+    - "ONT-7 fixture"
+  valid_under:
+    world: committed
+    toolchain: { rust: "1.93" }
+    host_class: [x86_64-linux]
+    backend: [cpu, cuda]
+    features: [cuda]
+equations:
+  identity:
+    formula: "out = x"
+    domain: "x in R^n"
+    codomain: "out in R^n"
+    invariants: ["len(out) = len(x)"]
+    preconditions: ["len(x) > 0"]
+    postconditions: ["len(out) = len(x)"]
+proof_obligations:
+  - type: invariant
+    property: "length preserved"
+    formal: "len(out) = len(x)"
+falsification_tests:
+  - id: FALSIFY-VU-001
+    rule: "length preserved"
+    prediction: "output length equals input length"
+    if_fails: "length mismatch"
+kani_harnesses:
+  - id: KANI-VU-001
+    obligation: "length preserved"
+    property: "len(out) = len(x)"
+"#;
+
 /// R-8: a new ONT gate is COMPUTED in every run and armed per repo, like sigma, relations and shapes.
+/// Runs against an isolated `<tmp>/contracts` schema-valid kernel fixture here; the real `contracts/`
+/// tree full-run check lives in `repo_tree_pv::the_repo_corpus_passes_the_valid_under_gate` (#5914).
 #[test]
 fn the_full_lint_run_computes_valid_under() {
+    let tmp = tempfile::tempdir().expect("corpus root is creatable");
+    let dir = tmp.path().join("contracts");
+    std::fs::create_dir(&dir).expect("contracts subdir is creatable");
+    let src = PathBuf::from(fixture("valid-under-ok"));
+    std::fs::copy(src.join("ontology.yaml"), dir.join("ontology.yaml")).expect("Σ copies");
+    std::fs::write(dir.join("fixture-vu-v1.yaml"), FULL_VALID_UNDER_KERNEL)
+        .expect("fixture writes");
     let r = pv(&[
         "lint",
-        repo_contracts().to_str().expect("utf-8 path"),
+        dir.to_str().expect("utf-8 path"),
         "--format",
         "json",
     ]);
+    assert_eq!(r.code, 0, "{}", show(&r));
     let v = json_of(&r);
     let gate = v["gates"]
         .as_array()
@@ -191,7 +240,27 @@ fn the_full_lint_run_computes_valid_under() {
         .iter()
         .find(|g| g["name"] == "valid-under")
         .unwrap_or_else(|| panic!("the full run did not compute valid-under\n{}", show(&r)));
+    assert_eq!(gate["passed"], true, "{}", show(&r));
     assert_eq!(gate["verdict"], "Pass", "{}", show(&r));
+    assert_eq!(gate["extra"]["kernel_contracts"], 1, "{}", show(&r));
+    assert_eq!(
+        gate["extra"]["contracts_with_valid_under"],
+        1,
+        "{}",
+        show(&r)
+    );
+    assert_eq!(
+        gate["extra"]["contracts_without_valid_under"],
+        0,
+        "{}",
+        show(&r)
+    );
+    assert_eq!(
+        gate["extra"]["by_world"],
+        serde_json::json!(["committed=1"]),
+        "{}",
+        show(&r)
+    );
 }
 
 #[test]
