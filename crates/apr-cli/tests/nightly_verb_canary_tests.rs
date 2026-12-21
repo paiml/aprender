@@ -207,7 +207,7 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
     #[cfg(unix)]
-    let _drop_tmp = if drop_root {
+    let drop_tmp = if drop_root {
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self")
             .expect("stat /proc/self")
@@ -217,6 +217,8 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
         TempDirGuard(None)
     };
     let out = cmd.output().expect("spawn bash");
+    #[cfg(unix)]
+    drop(drop_tmp);
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
@@ -502,19 +504,30 @@ echo "EXTRAS PASS"
 #[cfg(unix)]
 #[test]
 fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
+    use std::os::unix::fs::MetadataExt;
+    let self_uid = std::fs::metadata("/proc/self")
+        .expect("stat /proc/self")
+        .uid();
+
     let mut nonroot_cmd = Command::new("true");
     let nonroot_guard =
         configure_nonroot_child(1000, false, &std::env::temp_dir(), &mut nonroot_cmd);
     assert!(nonroot_guard.0.is_none());
     assert!(nonroot_cmd.get_envs().next().is_none());
 
-    let mut root_cmd = Command::new("true");
+    let mut root_cmd = Command::new("bash");
+    root_cmd.args(["-c", "test -d \"$TMPDIR\" && : > \"$TMPDIR/leftover\""]);
     let created_dir: PathBuf;
     {
         let root_guard = configure_nonroot_child(0, false, &std::env::temp_dir(), &mut root_cmd);
         created_dir = root_guard.0.clone().expect("uid 0 creates tmpdir");
         assert!(created_dir.is_dir());
         assert!(created_dir.starts_with(std::env::temp_dir()));
+        assert_eq!(
+            std::fs::metadata(&created_dir).expect("stat tmpdir").uid(),
+            self_uid,
+            "apply_uid_drop=false must not chown tmpdir"
+        );
         let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = root_cmd.get_envs().collect();
         assert!(envs.contains(&(
             std::ffi::OsStr::new("TMPDIR"),
@@ -524,9 +537,16 @@ fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
             std::ffi::OsStr::new("EXPECT_TMPDIR"),
             Some(created_dir.as_os_str())
         )));
+        let st = root_cmd.status().expect("spawn child");
+        assert!(
+            st.success(),
+            "child must see live TMPDIR and write leftover"
+        );
+        assert!(created_dir.join("leftover").is_file());
+        drop(root_guard);
     }
     assert!(
         !created_dir.exists(),
-        "TempDirGuard::drop must remove tmpdir"
+        "TempDirGuard::drop must remove non-empty tmpdir via remove_dir_all"
     );
 }
