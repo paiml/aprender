@@ -1,5 +1,9 @@
-use super::{emit_download_progress, format_download_progress, stream_download_with_progress};
-use std::io;
+use super::{
+    download_file_with_progress, emit_download_progress, format_download_progress,
+    stream_download_with_progress,
+};
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
 
 #[test]
 fn formats_percent_gb_mbps_and_eta_minutes_and_seconds() {
@@ -59,6 +63,16 @@ fn handles_completion_clamping_zero_and_non_finite_elapsed() {
     assert_eq!(
         format_download_progress(0, 1_000_000_000, 1.0),
         "0% • 0.00/1.00 GB • 0.0 MB/s • ETA --"
+    );
+    // downloaded > 0 with total == 0 (unknown Content-Length): ETA -- and no u64 underflow.
+    assert_eq!(
+        format_download_progress(500_000_000, 0, 1.0),
+        "0% • 0.50/0.00 GB • 500.0 MB/s • ETA --"
+    );
+    // Tiny positive elapsed (1e-6s) kills `elapsed_secs > 0.0` -> `> 1e-3`.
+    assert_eq!(
+        format_download_progress(1_000_000_000, 2_000_000_000, 1e-6),
+        "50% • 1.00/2.00 GB • 1000000000.0 MB/s • ETA 0s"
     );
     // Overflow-safe u128 percentage on huge u64 totals (exact 49%, not 50%).
     let huge = format_download_progress(u64::MAX / 2, u64::MAX, 10.0);
@@ -257,4 +271,34 @@ fn stream_download_propagates_progress_file_and_reader_errors() {
         stream_download_with_progress(&mut FailingReader, &mut file2, &mut prog2, 16, &mut clock)
             .expect_err("reader failure must return NetworkError");
     assert!(err_r.to_string().contains("Read failed"), "got: {err_r}");
+}
+
+#[test]
+fn download_file_with_progress_local_http_returns_exact_size_and_blake3() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dst = tmp.path().join("model.gguf");
+    let body = b"0123456789abcdef";
+    let mut resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    resp.extend_from_slice(body);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut req_buf = [0u8; 2048];
+        let _ = stream.read(&mut req_buf);
+        let _ = stream.write_all(&resp);
+        let _ = stream.flush();
+    });
+
+    let ck = download_file_with_progress(&format!("http://{addr}/model.gguf"), &dst)
+        .expect("local HTTP download must succeed");
+    handle.join().expect("server thread");
+    assert_eq!(ck.size, 16);
+    assert_eq!(ck.blake3, blake3::hash(body).to_hex().to_string());
+    assert_eq!(std::fs::read(&dst).expect("read dst"), body);
 }
