@@ -121,7 +121,7 @@ fn the_repo_corpus_passes_the_valid_under_gate() {
 fn the_repo_corpus_computes_ont_consistency_unarmed() {
     let v = report();
     let g = gate("ont-consistency");
-    assert_eq!(g["verdict"], "Pass", "{g}");
+    assert_eq!(g["passed"], true, "{g}");
     let not_armed: Vec<&str> = v["not_armed"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect())

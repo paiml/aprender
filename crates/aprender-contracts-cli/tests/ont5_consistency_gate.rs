@@ -282,6 +282,7 @@ fn the_full_run_computes_the_gate_unarmed() {
         .unwrap_or_else(|| panic!("ont-consistency not computed\n{}", show(&r)));
     assert_eq!(gate["passed"], true, "{gate}");
     assert_eq!(gate["verdict"], "Pass", "{gate}");
+    assert_eq!(gate["extra"]["checkable_n"], 1, "{gate}");
     let not_armed: Vec<&str> = v["not_armed"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
