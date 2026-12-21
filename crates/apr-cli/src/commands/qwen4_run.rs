@@ -249,7 +249,14 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
+    let engaged = sess.runner.gpu_fully_engaged();
+    if use_gpu && !engaged {
+        match sess.runner.first_cpu_fallback() {
+            Some((name, qtype)) => eprintln!("[qwen4-gpu] CPU fallback tensor: {name} (gguf qtype={qtype})"),
+            None => eprintln!("[qwen4-gpu] CPU fallback occurred (unattributed)"),
+        }
+    }
+    Ok((toks, text, prompt_n, ms, engaged))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]

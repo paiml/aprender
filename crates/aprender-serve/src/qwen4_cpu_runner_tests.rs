@@ -2612,6 +2612,11 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (3, 2),
             "non-F32 router + shared-gate must increment cpu_fallback_ops by 2"
         );
+        assert_eq!(
+            r_q8_gate.first_cpu_fallback(),
+            Some(("blk.0.ffn_gate_inp.weight", 8)),
+            "first_cpu_fallback must record the FIRST offending tensor and not overwrite"
+        );
         // Pin run_ple CPU fallback branch (c_ops += 1) with GPU attached on F32 ple_key/ple_value.
         let ple_path = dir.join("tiny_ple_f32_fallback.gguf");
         write_tiny_qwen4_gguf(&ple_path, true);
@@ -2626,7 +2631,16 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (0, 2),
             "F32 ple_key + ple_value with GPU attached must record (0, 2)"
         );
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "run_ple fallback must record first offending PLE tensor + qtype"
+        );
         assert!(!r_ple_fb.gpu_fully_engaged());
+        r_ple_fb
+            .reset_checked()
+            .expect("reset_checked clears fallback");
+        assert_eq!(r_ple_fb.first_cpu_fallback(), None);
         // Pin run_ple error commit guard (if res.is_ok()): fail on 2nd mv (ple_value) AFTER ple_key succeeds!
         let mut r_ple_err2 = Qwen4CpuRunner::open(&path, 8).expect("open ple err2");
         let mut m_e2 = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
