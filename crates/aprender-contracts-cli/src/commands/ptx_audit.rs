@@ -177,8 +177,7 @@ pub fn run(receipt_path: &Path, contracts_dir: &Path) -> AuditResult {
 pub fn run_ratchet_with_writer(d: &Path, m: usize, w: &mut impl std::io::Write) -> AuditResult {
     let (t, a) = provable_contracts::ptx_ratchet::scan_kernels_dir(d, m).map_err(gate_err)?;
     let u = t - a;
-    writeln!(w, "ptx-ratchet: ok annotated={a}/{t} unannotated={u}/{m}")?;
-    Ok(())
+    writeln!(w, "ptx-ratchet: ok annotated={a}/{t} unannotated={u}/{m}").map_err(Into::into)
 }
 
 #[cfg(test)]
