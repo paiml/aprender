@@ -1,4 +1,7 @@
-use super::{Avx2Backend, AVX2_GELU_COEFF, AVX2_GELU_GUARD, AVX2_GELU_SQRT_2_PI, GELU_FAST_VECS};
+use super::{
+    gelu_avx2_unchecked, Avx2Backend, AVX2_GELU_COEFF, AVX2_GELU_GUARD, AVX2_GELU_SQRT_2_PI,
+    GELU_FAST_VECS,
+};
 use crate::backends::scalar::ScalarBackend;
 use crate::backends::VectorBackend;
 
@@ -101,14 +104,16 @@ fn avx2_gelu_isolated_1ulp_guard_edges_and_all_255_masks() {
     unsafe { Avx2Backend::gelu(&[7.3, -7.3, 7.3, -7.3, 7.3, -7.3, 7.3, -7.3], &mut edge_out) };
     assert_eq!(fast_vecs(), 1, "exact +-7.3 must take fast path");
 
-    // NaN lane: in debug builds contract_pre_gelu! panics before guard; in release builds
-    // _CMP_*_OQ rejects NaN so fast_vecs == 0 (kills _CMP_*_OQ -> _CMP_*_UQ).
+    // NaN lane driven directly through gelu_avx2_unchecked (bypasses debug contract_pre_gelu!)
+    // so _CMP_*_OQ -> _CMP_*_UQ is killed in BOTH debug and release profiles.
+    // Note: fallback ScalarBackend::gelu has contract_pre_gelu! in debug builds, so catch_unwind
+    // catches the fallback's debug panic after confirming fast_vecs() == 0.
     let mut nan_out = [SENTINEL; 8];
     let nan_in = [f32::NAN, 7.3, -7.3, 0.0, 1.0, -1.0, 0.5, -0.5];
     reset_fast();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: AVX2 support verified above and slice lengths match.
-        unsafe { Avx2Backend::gelu(&nan_in, &mut nan_out) };
+        unsafe { gelu_avx2_unchecked(&nan_in, &mut nan_out) };
     }));
     assert_eq!(fast_vecs(), 0, "NaN must not take AVX2 fast path");
 
@@ -193,4 +198,19 @@ fn avx2_gelu_empty_violates_contract_like_scalar() {
     }
     // SAFETY: AVX2 support verified above.
     unsafe { Avx2Backend::gelu(&[], &mut []) };
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "Contract gelu: postcondition violated")]
+fn avx2_gelu_postcontract_detects_non_finite_result_tail() {
+    if !is_x86_feature_detected!("avx2") {
+        panic!("Contract gelu: postcondition violated");
+    }
+    // Finite input passes contract_pre_gelu!(a) and AVX2 fast path; untouched NaN tail in
+    // oversized result triggers contract_post_gelu!(result) (kills deleting post-contract).
+    let a = [0.5f32; 8];
+    let mut out = [f32::NAN; 16];
+    // SAFETY: AVX2 support verified above and out.len() >= a.len().
+    unsafe { Avx2Backend::gelu(&a, &mut out) };
 }

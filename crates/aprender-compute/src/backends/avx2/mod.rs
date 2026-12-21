@@ -107,9 +107,7 @@ thread_local! {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn gelu_avx2(a: &[f32], result: &mut [f32]) {
-    assert!(result.len() >= a.len(), "result slice shorter than input");
-    contract_pre_gelu!(a);
+pub(crate) unsafe fn gelu_avx2_unchecked(a: &[f32], result: &mut [f32]) {
     unsafe {
         let (len, mut i) = (a.len(), 0);
         let (lo, hi) = (_mm256_set1_ps(-AVX2_GELU_GUARD), _mm256_set1_ps(AVX2_GELU_GUARD));
@@ -139,6 +137,14 @@ unsafe fn gelu_avx2(a: &[f32], result: &mut [f32]) {
             super::scalar::ScalarBackend::gelu(&a[i..len], &mut result[i..len]);
         }
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn gelu_avx2(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    contract_pre_gelu!(a);
+    unsafe { gelu_avx2_unchecked(a, result) };
     contract_post_gelu!(result);
 }
 
