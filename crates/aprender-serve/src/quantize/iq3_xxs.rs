@@ -35,20 +35,7 @@ pub fn dequantize_iq3_xxs_block(block: &[u8], out: &mut [f32]) {
         out.len()
     );
 
-    #[cfg(target_arch = "x86_64")]
-    {
-        macro_rules! check_iq3xxs_isa {
-            ($feat:tt) => {{
-                #[cfg(test)]
-                IQ3XXS_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
-                crate::isa::cpu_feature!($feat)
-            }};
-        }
-        let has_avx2 = check_iq3xxs_isa!("avx2");
-        dequantize_iq3_xxs_dispatch_with::<HwIq3XxsAvx2>(block, out, has_avx2);
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    dequantize_iq3_xxs_block_scalar(block, out);
+    dequantize_iq3_xxs_with::<DefaultIq3XxsOps>(block, out);
 }
 
 const IQ3XXS_BIT_MASKS: [i32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
@@ -59,6 +46,8 @@ fn pack_iq3xxs_pair(g1: u32, g2: u32) -> i64 {
 }
 
 trait Iq3XxsOps {
+    fn has_avx2() -> bool;
+
     /// Dequantize 8 `IQ3_XXS` elements from grid words `g1`/`g2`, sign mask `signs`, and scale `db`.
     ///
     /// # Safety
@@ -67,10 +56,41 @@ trait Iq3XxsOps {
 }
 
 #[cfg(target_arch = "x86_64")]
+type DefaultIq3XxsOps = HwIq3XxsAvx2;
+
+#[cfg(not(target_arch = "x86_64"))]
+struct DefaultIq3XxsOps;
+
+#[cfg(not(target_arch = "x86_64"))]
+impl Iq3XxsOps for DefaultIq3XxsOps {
+    #[inline]
+    fn has_avx2() -> bool {
+        false
+    }
+    unsafe fn store8(_dst: *mut f32, _db: f32, _g1: u32, _g2: u32, _signs: u8) {
+        unreachable!("has_avx2 is false on non-x86_64");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 struct HwIq3XxsAvx2;
 
 #[cfg(target_arch = "x86_64")]
+macro_rules! check_iq3xxs_isa {
+    ($feat:tt) => {{
+        #[cfg(test)]
+        IQ3XXS_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+        crate::isa::cpu_feature!($feat)
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
 impl Iq3XxsOps for HwIq3XxsAvx2 {
+    #[inline]
+    fn has_avx2() -> bool {
+        check_iq3xxs_isa!("avx2")
+    }
+
     #[inline]
     #[target_feature(enable = "avx2")]
     #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
@@ -94,8 +114,8 @@ impl Iq3XxsOps for HwIq3XxsAvx2 {
 }
 
 #[inline]
-fn dequantize_iq3_xxs_dispatch_with<B: Iq3XxsOps>(block: &[u8], out: &mut [f32], has_avx2: bool) {
-    if has_avx2 {
+fn dequantize_iq3_xxs_with<B: Iq3XxsOps>(block: &[u8], out: &mut [f32]) {
+    if B::has_avx2() {
         // SAFETY: Caller verified `has_avx2`, `block.len() >= 98`, and `out.len() >= 256`.
         unsafe { dequantize_iq3_xxs_block_simd::<B>(block, out) };
         return;

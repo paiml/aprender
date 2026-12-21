@@ -1,13 +1,15 @@
 use super::{
     dequantize_iq3_xxs, dequantize_iq3_xxs_block, dequantize_iq3_xxs_block_scalar,
-    dequantize_iq3_xxs_dispatch_with, pack_iq3xxs_pair, Iq3XxsOps, IQ3XXS_BIT_MASKS,
-    IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE, IQ3XXS_DEQ_SCALAR_CALLS,
-    IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
+    dequantize_iq3_xxs_with, pack_iq3xxs_pair, Iq3XxsOps, IQ3XXS_BIT_MASKS, IQ3XXS_DEQ_AVX2_CALLS,
+    IQ3XXS_DEQ_QUERIED_FEATURE, IQ3XXS_DEQ_SCALAR_CALLS, IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
 };
 
-struct ShimIq3XxsAvx2;
+struct ShimIq3XxsAvx2<const AVX2: bool>;
 
-impl Iq3XxsOps for ShimIq3XxsAvx2 {
+impl<const AVX2: bool> Iq3XxsOps for ShimIq3XxsAvx2<AVX2> {
+    fn has_avx2() -> bool {
+        AVX2
+    }
     unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8) {
         let bytes = (pack_iq3xxs_pair(g1, g2) as u64).to_le_bytes();
         let signs_i32 = i32::from(signs);
@@ -69,22 +71,18 @@ fn iq3_xxs_dispatch_and_sentinel_oob_host_independent() {
     let blk = make_iq3xxs_block(0x3800, 5);
     let want = reference_block(&blk);
 
-    for (has_avx2, exp_avx2, exp_scalar) in [(true, 1usize, 0usize), (false, 0, 1)] {
+    let cases: [(fn(&[u8], &mut [f32]), usize, usize); 2] = [
+        (dequantize_iq3_xxs_with::<ShimIq3XxsAvx2<true>>, 1, 0),
+        (dequantize_iq3_xxs_with::<ShimIq3XxsAvx2<false>>, 0, 1),
+    ];
+    for (idx, (dispatch, exp_avx2, exp_scalar)) in cases.iter().enumerate() {
         let mut buf = vec![SENTINEL; IQ3_XXS_BLOCK_ELEMS + 16];
         reset_calls();
-        dequantize_iq3_xxs_dispatch_with::<ShimIq3XxsAvx2>(
-            &blk,
-            &mut buf[..IQ3_XXS_BLOCK_ELEMS],
-            has_avx2,
-        );
-        assert_eq!(avx2_calls(), exp_avx2, "has_avx2={has_avx2}");
-        assert_eq!(scalar_calls(), exp_scalar, "has_avx2={has_avx2}");
+        dispatch(&blk, &mut buf[..IQ3_XXS_BLOCK_ELEMS]);
+        assert_eq!(avx2_calls(), *exp_avx2, "case={idx}");
+        assert_eq!(scalar_calls(), *exp_scalar, "case={idx}");
         for i in 0..IQ3_XXS_BLOCK_ELEMS {
-            assert_eq!(
-                buf[i].to_bits(),
-                want[i].to_bits(),
-                "has_avx2={has_avx2} i={i}"
-            );
+            assert_eq!(buf[i].to_bits(), want[i].to_bits(), "case={idx} i={i}");
         }
         for (j, &s) in buf[IQ3_XXS_BLOCK_ELEMS..].iter().enumerate() {
             assert_eq!(
@@ -169,8 +167,35 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
 
     let err = dequantize_iq3_xxs(&[0u8; IQ3_XXS_BLOCK_BYTES + 1]).expect_err("99 bytes must fail");
     assert!(
-        format!("{err}").contains("not a multiple of block size"),
+        format!("{err}").contains("IQ3_XXS data length 99 is not a multiple of block size 98"),
         "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn iq3_xxs_block_accepts_oversized_and_unaligned_buffers() {
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let blk = make_iq3xxs_block(0x3800, 13);
+    let want = reference_block(&blk);
+
+    // block.len() == 99 and out.len() == 257 kill >= -> == on both guards,
+    // and out_buf[1..258] (4-byte unaligned for AVX2 32-byte store) kills storeu -> store.
+    let mut blk99 = Vec::with_capacity(IQ3_XXS_BLOCK_BYTES + 1);
+    blk99.extend_from_slice(&blk);
+    blk99.push(0xAA);
+    let mut out_buf = vec![SENTINEL; IQ3_XXS_BLOCK_ELEMS + 2];
+    dequantize_iq3_xxs_block(&blk99, &mut out_buf[1..]);
+    assert_eq!(out_buf[0].to_bits(), SENTINEL.to_bits());
+    for i in 0..IQ3_XXS_BLOCK_ELEMS {
+        assert_eq!(
+            out_buf[1 + i].to_bits(),
+            want[i].to_bits(),
+            "oversized i={i}"
+        );
+    }
+    assert_eq!(
+        out_buf[1 + IQ3_XXS_BLOCK_ELEMS].to_bits(),
+        SENTINEL.to_bits()
     );
 }
 
@@ -186,16 +211,25 @@ fn iq3_xxs_block_panics_on_short_input_buffer() {
 #[should_panic(expected = "IQ3_XXS block needs")]
 fn iq3_xxs_block_panics_on_short_output_buffer() {
     let block = [0u8; IQ3_XXS_BLOCK_BYTES];
-    let mut short_out = [0.0f32; 10];
+    let mut short_out = [0.0f32; IQ3_XXS_BLOCK_ELEMS - 1];
     dequantize_iq3_xxs_block(&block, &mut short_out);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn iq3_xxs_deny_feature_guard_forces_scalar() {
+    assert_eq!(
+        super::HwIq3XxsAvx2::has_avx2(),
+        is_x86_feature_detected!("avx2") && crate::isa::permits("avx2"),
+        "HwIq3XxsAvx2::has_avx2 must match host avx2 && isa::permits"
+    );
     let blk = make_iq3xxs_block(0x3C00, 9);
     let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
     let _guard = crate::isa::DenyFeatureGuard::new("avx2");
+    assert!(
+        !super::HwIq3XxsAvx2::has_avx2(),
+        "denied avx2 must return false"
+    );
     reset_calls();
     dequantize_iq3_xxs_block(&blk, &mut out);
     assert_eq!(queried_feature(), Some("avx2"));
