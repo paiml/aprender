@@ -21,13 +21,14 @@ pub fn mwv_warp_count() -> u32 {
 #[allow(unused_imports)]
 use trueno_gpu::kernels::{
     backward::GemmBackwardAKernel, Activation, ArgMaxFinalKernel, ArgMaxKernel, AttentionKernel,
-    BatchedHwDp4aQ4KGemvKernel, BatchedHwDp4aQ6KGemvKernel, BatchedIncrementalAttentionKernel,
-    BatchedMwvQ4KGemvKernel, BatchedMwvQ6KGemvKernel, BatchedQ4KGemvKernel, BatchedQ5KGemvKernel,
-    BatchedQ6KGemvKernel, BatchedQ8_0GemvKernel, BatchedResidualAddKernel, BatchedRopeKernel,
-    BatchedSwigluKernel, BatchedVectorizedRmsNormKernel, BiasActivationKernel,
-    ChunkedTiledQ4KGemvKernel, CoalescedGemvKernel, CoalescedQ4KGemvKernel, CoalescedQ6KGemvKernel,
-    Dp4aQ4KGemmKernel, Dp4aQ4KGemvKernel, Dp4aQ6KGemvKernel, ElementwiseMulKernel,
-    Fp16Q4KGemvKernel, FusedFp32Q4KGemvKernel, FusedGateUpKernel, FusedGateUpQ4KGemvKernel,
+    BatchedFusedResidualRmsNormKernel, BatchedHwDp4aQ4KGemvKernel, BatchedHwDp4aQ6KGemvKernel,
+    BatchedIncrementalAttentionKernel, BatchedMwvQ4KGemvKernel, BatchedMwvQ6KGemvKernel,
+    BatchedQ4KGemvKernel, BatchedQ5KGemvKernel, BatchedQ6KGemvKernel, BatchedQ8_0GemvKernel,
+    BatchedResidualAddKernel, BatchedRopeKernel, BatchedSwigluKernel,
+    BatchedVectorizedRmsNormKernel, BiasActivationKernel, ChunkedTiledQ4KGemvKernel,
+    CoalescedGemvKernel, CoalescedQ4KGemvKernel, CoalescedQ6KGemvKernel, Dp4aQ4KGemmKernel,
+    Dp4aQ4KGemvKernel, Dp4aQ6KGemvKernel, ElementwiseMulKernel, Fp16Q4KGemvKernel,
+    FusedFp32Q4KGemvKernel, FusedGateUpKernel, FusedGateUpQ4KGemvKernel,
     FusedGateUpSwigluHwDp4aQ4KGemvKernel, FusedQKVHwDp4aQ4KGemvKernel, FusedQKVKernel,
     FusedResidualRmsNormKernel, FusedRmsNormGateUpSwigluQ4KKernel, FusedRmsNormQ4KGemvKernel,
     FusedSwigluKernel, GeluKernel, GemmKernel, GemvKernel, HalfWarpDp4aQ4KGemvKernel,
@@ -46,9 +47,7 @@ use trueno_gpu::kernels::{
 // GH-143: WMMA kernel types only available on x86_64 (not on aarch64/Blackwell GB10)
 #[cfg(target_arch = "x86_64")]
 #[allow(unused_imports)]
-use trueno_gpu::kernels::{
-    BatchedFusedResidualRmsNormKernel, InterleavedWmmaQ4KGemmKernel, W4a16WmmaQ4KGemmKernel,
-};
+use trueno_gpu::kernels::{InterleavedWmmaQ4KGemmKernel, W4a16WmmaQ4KGemmKernel};
 
 include!("kernel_type.rs");
 include!("kernel_generator.rs");

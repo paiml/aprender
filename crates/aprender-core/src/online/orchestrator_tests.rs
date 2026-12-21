@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod tests {
     use super::super::OnlineLinearRegression;
@@ -82,6 +81,7 @@ mod tests {
             min_samples: 5,
             curriculum_learning: false,
             retrain_epochs: 1,
+            promotion_gate: None,
             ..Default::default()
         };
 
@@ -226,6 +226,7 @@ mod tests {
             curriculum_stages: 3,
             retrain_epochs: 3,
             incremental_updates: false,
+            promotion_gate: None,
             ..Default::default()
         };
 
@@ -396,6 +397,7 @@ mod tests {
             min_samples: 5,
             curriculum_learning: false,
             retrain_epochs: 1,
+            promotion_gate: None,
             ..Default::default()
         };
 
@@ -428,6 +430,7 @@ mod tests {
             curriculum_learning: false,
             retrain_epochs: 2,
             incremental_updates: false,
+            promotion_gate: None,
             ..Default::default()
         };
 

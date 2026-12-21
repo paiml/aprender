@@ -2,7 +2,7 @@
 
 use crate::gguf::{
     forward_qwen35::{causal_conv1d, delta_rule_recurrence_gqa, l2_norm_per_head, silu, softplus},
-    ops::rms_norm,
+    ops::rms_norm_into,
 };
 use crate::qwen4_exp_attn::{ensure, ensure_finite, sigmoid, HcOut, HcShape, OpResult};
 use crate::qwen4_exp_embed::{gated_rms_norm, GateAct};
@@ -56,9 +56,13 @@ pub fn qmat_hc_mix(w: &HcQWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut
     )?;
     sl("streams", x, ch)?;
     sl("hc_norm", w.norm, ch)?;
-    let (mut xn, mut mixed) = (Vec::with_capacity(ch), vec![0.0; h]);
-    for (a, b) in x.chunks_exact(h).zip(w.norm.chunks_exact(h)) {
-        xn.extend(rms_norm(a, b, s.eps));
+    let (mut xn, mut mixed) = (vec![0.0; ch], vec![0.0; h]);
+    for ((a, b), dst) in x
+        .chunks_exact(h)
+        .zip(w.norm.chunks_exact(h))
+        .zip(xn.chunks_exact_mut(h))
+    {
+        rms_norm_into(a, b, s.eps, dst);
     }
     let di_r = s.lowrank.checked_add(c).ok_or("hc overflow")?;
     let di = mv("hc_down_inject", w.down_inject, di_r, ch, &xn)?;
@@ -72,9 +76,11 @@ pub fn qmat_hc_mix(w: &HcQWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut
 }
 
 fn swiglu(w: [QMat<'_>; 3], x: &[f32], s: f32, out: &mut [f32]) -> OpResult<()> {
-    let (g, u) = (w[0].matvec(x)?, w[1].matvec(x)?);
-    let m: Vec<_> = g.into_iter().zip(u).map(|(a, b)| silu(a) * b).collect();
-    let d = w[2].matvec(&m)?;
+    let (mut g, u) = (w[0].matvec(x)?, w[1].matvec(x)?);
+    for (a, b) in g.iter_mut().zip(u) {
+        *a = silu(*a) * b;
+    }
+    let d = w[2].matvec(&g)?;
     out.iter_mut().zip(d).for_each(|(o, v)| *o += s * v);
     Ok(())
 }
@@ -361,5 +367,53 @@ mod tests {
             "ssm_out",
         );
         assert_eq!((cq, rq), (cq0, rq0));
+    }
+
+    #[test]
+    fn qmat_hc_mix_and_moe_inplace_match_exact_literals() {
+        let f32b = |xs: &[f32]| -> Vec<u8> { xs.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let z12 = f32b(&[0.0; 12]);
+        let z4 = f32b(&[0.0; 4]);
+        let s = HcShape {
+            hidden: 2,
+            count: 2,
+            lowrank: 1,
+            eps: 1e-6,
+        };
+        let hw = HcQWeights {
+            norm: &[1.0, 2.0, 2.0, 1.0],
+            down_inject: QMat::new("di", 0, &[3, 4], &z12).unwrap(),
+            up: QMat::new("up", 0, &[4, 1], &z4).unwrap(),
+        };
+        let ho = qmat_hc_mix(&hw, &s, &[3.0, 0.0, 0.0, 4.0]).unwrap();
+        assert!((ho.mixed[0] - 0.353_553_38).abs() < 1e-6);
+        assert!((ho.mixed[1] - 0.353_553_38).abs() < 1e-6);
+        assert_eq!(ho.inject, vec![1.0, 1.0]);
+        let mut c = config(2, [1, 1, 2, 2, 2], [1, 1, 2, 2]);
+        (c.expert_ffn, c.num_experts, c.top_k) = (2, 1, 1);
+        let (rb, gb, ub, db, z2) = (
+            f32b(&[1.0, 0.0]),
+            f32b(&[2.0, 0.0, 0.0, 0.0]),
+            f32b(&[3.0, 0.0, 0.0, 0.0]),
+            f32b(&[1.0, 0.0, 0.0, 1.0]),
+            f32b(&[0.0, 0.0]),
+        );
+        let mq = MoeQWeights {
+            router: QMat::new("r", 0, &[1, 2], &rb).unwrap(),
+            experts: [
+                QExperts::new("eg", 0, &[1, 2, 2], &gb).unwrap(),
+                QExperts::new("eu", 0, &[1, 2, 2], &ub).unwrap(),
+                QExperts::new("ed", 0, &[1, 2, 2], &db).unwrap(),
+            ],
+            shared: [
+                QMat::new("sg", 0, &[2, 2], &z4).unwrap(),
+                QMat::new("su", 0, &[2, 2], &db).unwrap(),
+                QMat::new("sd", 0, &[2, 2], &db).unwrap(),
+            ],
+            shared_gate: QMat::new("sgt", 0, &[1, 2], &z2).unwrap(),
+        };
+        let out = qmat_moe(&c, &mq, &[1.0, 0.0]).unwrap();
+        assert!((out[0] - 5.284_782_4).abs() < 1e-5 && out[1] == 0.0);
+        no(qmat_moe(&c, &mq, &[f32::NAN, 0.0]), "non-finite");
     }
 }
