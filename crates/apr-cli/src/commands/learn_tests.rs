@@ -38,6 +38,7 @@ fn make_args(
         num_warps: None,
         tile_size: None,
         verify_parity: false,
+        verify_timing: false,
     }
 }
 
@@ -420,20 +421,113 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     let bound_k16 = 1e-4 * 4.0 + 1e-4 * g0.abs();
     let mut cand_k15_kill = oracle_ref.clone();
     cand_k15_kill[0] = (g0 + bound_k16 - 5e-6) as f32;
-    run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill))
+    run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill), None)
         .expect("within k=16 atol, outside k=15");
     let mut cand_k17_kill = oracle_ref.clone();
     cand_k17_kill[0] = (g0 + bound_k16 + 5e-6) as f32;
-    let e_k17 = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill))
+    let e_k17 = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill), None)
         .expect_err("outside k=16 atol, inside k=17");
     assert!(e_k17
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
-    let e_par = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]))
-        .expect_err("bad parity via run_to_with_probe");
+    let e_par = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]), None)
+        .expect_err("bad parity via run_to_with_hooks");
     assert!(e_par
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
+
+    // --verify-timing + --reward are mutually exclusive.
+    let mut conflict = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(1.0));
+    conflict.verify_timing = true;
+    let e_conf = run_to(&conflict, false, &mut Vec::new()).expect_err("mutually exclusive");
+    assert!(e_conf.to_string().contains("mutually exclusive"));
+
+    // Deterministic --verify-timing paths via run_to_with_hooks (zero host dependence).
+    let flags = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let mut vt_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_args.verify_timing = true;
+    // Verified (2x -> reward=0.25 -> updates=1, score > 0).
+    let mut out_v = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_v,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("verified timing");
+    let sv = String::from_utf8(out_v).expect("utf8");
+    assert!(
+        sv.contains("updates=1 ")
+            && !sv.contains("score=0.0000")
+            && sv.ends_with(" timing_verdict=verified\n")
+    );
+
+    // NoSpeedup (1.0x -> reward=0.0 -> updates=1, score=0.0000).
+    let mut out_ns = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        true,
+        &mut out_ns,
+        None,
+        Some(TimingSamples {
+            candidate_us: [1000.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("no speedup");
+    let sns = String::from_utf8(out_ns).expect("utf8");
+    assert!(
+        sns.contains("\"updates\":1,\"score\":0.0000")
+            && sns.ends_with(",\"timing_verdict\":\"no_speedup\"}\n")
+    );
+
+    // Host Inconclusive (BaselineDrift -> bandit_reward=None -> updates=0).
+    let mut out_inc = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_inc,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0,
+        }),
+    )
+    .expect("host inconclusive");
+    let sinc = String::from_utf8(out_inc).expect("utf8");
+    assert!(sinc.contains("updates=0 ") && sinc.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Candidate-attributable Inconclusive (TailUnstable(Cand) -> bandit_reward=Some(0.0) -> updates=1).
+    let mut cand_bad = [500.0; ROUNDS];
+    cand_bad[0] = 1001.0;
+    let mut out_ca = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_ca,
+        None,
+        Some(TimingSamples {
+            candidate_us: cand_bad,
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("cand-attributable inconclusive");
+    let sca = String::from_utf8(out_ca).expect("utf8");
+    assert!(sca.contains("updates=1 ") && sca.ends_with(" timing_verdict=inconclusive\n"));
 }
 
 #[test]
