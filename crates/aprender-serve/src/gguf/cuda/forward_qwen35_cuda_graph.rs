@@ -93,105 +93,58 @@ impl Qwen35CudaModel<'_> {
         })
     }
 
-    /// Shared graphed-step runner: uploads `row` and `pos`, replays or captures
-    /// into `logits_buf`, runs `finish`, and drains the stream on `Err` (surfacing
-    /// any sync failure rather than swallowing it) before `pos` / `row` drop.
-    fn run_graphed_step<T>(
-        &mut self,
-        token: u32,
-        state: &mut Qwen35CudaState,
-        position: usize,
-        finish: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
+    /// Shared graphed-step runner: uploads `row` and `pos`, replays or captures into `logits_buf`,
+    /// runs `finish`, syncs on both `Ok` and `Err`, restores buffers, and advances `kv_len` on `Ok`.
+    #[rustfmt::skip]
+    fn run_graphed_step<T>(&mut self, token: u32, state: &mut Qwen35CudaState, position: usize, finish: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let row = self.embedding_row(token, state, position)?;
         let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
-        let mut graph = match self.decode_graph.take() {
-            Some(g) => g,
-            None => self.new_decode_graph()?,
-        };
-        let result = crate::gguf::qwen35_session::qwen35_finalize_graphed_step(
-            self.graph_step_to_logits(&mut graph, &row, &pos, state, position)
-                .and_then(|()| finish(self)),
-            || {
-                self.executor
-                    .sync_stream()
-                    .map_err(|e| gpu_err("qwen35_cuda_graph_sync", &e))
-            },
-        );
-        self.decode_graph = Some(graph);
-        self.embed_row = row;
-        let out = result?;
-        state.kv_len = state.kv_len.max(position + 1);
-        Ok(out)
+        let mut graph = match self.decode_graph.take() { Some(g) => g, None => self.new_decode_graph()? };
+        let result = self.graph_step_to_logits(&mut graph, &row, &pos, state, position).and_then(|()| finish(self));
+        let exec = &mut self.executor;
+        crate::gguf::qwen35_session::qwen35_complete_graphed_step(&mut self.decode_graph, graph, &mut self.embed_row, row, &mut state.kv_len, position, result, || exec.sync_stream().map_err(|e| gpu_err("qwen35_cuda_graph_sync", &e)))
     }
-
-    /// [`Self::forward_single`] through the captured graph: capture on the first
-    /// token of a state, replay on every token after it.
-    pub(super) fn forward_single_graphed(
-        &mut self,
-        token: u32,
-        state: &mut Qwen35CudaState,
-        position: usize,
-    ) -> Result<Vec<f32>> {
+    /// [`Self::forward_single`] through the captured graph: capture on first token, replay after.
+    #[rustfmt::skip]
+    pub(super) fn forward_single_graphed(&mut self, token: u32, state: &mut Qwen35CudaState, position: usize) -> Result<Vec<f32>> {
         self.run_graphed_step(token, state, position, |this| {
-            // The ONE sync of the whole token, in front of the ONE download. It also
-            // retires the async uploads, whose host slices live until here.
-            this.executor
-                .sync_stream()
-                .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
+            this.executor.sync_stream().map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
             let mut logits = vec![0.0f32; this.dims.vocab_size as usize];
-            this.logits_buf
-                .copy_to_host(&mut logits)
-                .map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
+            this.logits_buf.copy_to_host(&mut logits).map_err(|e| gpu_err("qwen35_cuda_forward", &e))?;
             Ok(logits)
         })
     }
-
-    /// [`Self::forward_single_greedy`] through the captured graph: replays the
-    /// whole step as one `cuGraphLaunch` and runs device argmax (4-byte D2H).
-    pub(super) fn forward_single_graphed_greedy(
-        &mut self,
-        token: u32,
-        state: &mut Qwen35CudaState,
-        position: usize,
-    ) -> Result<u32> {
+    /// [`Self::forward_single_greedy`] through the captured graph: 4-byte device argmax.
+    #[rustfmt::skip]
+    pub(super) fn forward_single_graphed_greedy(&mut self, token: u32, state: &mut Qwen35CudaState, position: usize) -> Result<u32> {
         self.run_graphed_step(token, state, position, |this| {
-            this.executor
-                .gpu_argmax(this.logits_buf.as_ptr(), this.dims.vocab_size)
-                .map_err(|e| gpu_err("qwen35_cuda_greedy", &e))
+            this.executor.gpu_argmax(this.logits_buf.as_ptr(), this.dims.vocab_size).map_err(|e| gpu_err("qwen35_cuda_greedy", &e))
         })
     }
 
-    fn graph_step_to_logits(
-        &mut self,
-        graph: &mut Qwen35DecodeGraph,
-        row: &[f32],
-        pos: &[u32; 1],
-        state: &mut Qwen35CudaState,
-        position: usize,
-    ) -> Result<()> {
+    #[rustfmt::skip]
+    fn graph_step_to_logits(&mut self, graph: &mut Qwen35DecodeGraph, row: &[f32], pos: &[u32; 1], state: &mut Qwen35CudaState, position: usize) -> Result<()> {
         let key = Self::graph_state_key(state);
-        self.executor
-            .upload_on_stream(&mut graph.io.hidden, row)
-            .and_then(|()| self.executor.upload_on_stream(&mut graph.io.pos, pos))
-            .map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e))?;
-
-        match graph.exec.as_ref().filter(|_| graph.key == key) {
-            Some(exec) => {
-                self.executor
-                    .launch_graph_exec(exec)
-                    .map_err(|e| gpu_err("qwen35_cuda_graph_replay", &e))?;
-                if graph.replays == 0 {
-                    eprintln!(
-                        "[aprender#4233] qwen35 decode graph: replay launched ({} kernels, position {position})",
-                        graph.kernels
-                    );
-                }
-                graph.replays += 1;
-                Ok(())
+        let should_replay = crate::gguf::qwen35_session::qwen35_should_replay_graph(graph.exec.is_some(), &graph.key, &key);
+        let mut ctx = (self, graph, state);
+        let replayed = crate::gguf::qwen35_session::qwen35_graph_replay_or_capture(
+            &mut ctx, should_replay,
+            |(this, g, _)| this.executor.upload_on_stream(&mut g.io.hidden, row).map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e)),
+            |(this, g, _)| this.executor.upload_on_stream(&mut g.io.pos, pos).map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e)),
+            |(this, g, _)| {
+                let exec = g.exec.as_ref().ok_or_else(|| crate::error::RealizarError::InvalidShape { reason: "qwen35_cuda_graph_replay: missing exec".into() })?;
+                this.executor.launch_graph_exec(exec).map_err(|e| gpu_err("qwen35_cuda_graph_replay", &e))
             },
-            None => self.graph_capture(graph, key, state, position),
+            |(this, g, st)| this.graph_capture(g, key, st, position),
+        )?;
+        let (_, graph, _) = ctx;
+        if replayed {
+            if graph.replays == 0 {
+                eprintln!("[aprender#4233] qwen35 decode graph: replay launched ({} kernels, position {position})", graph.kernels);
+            }
+            graph.replays += 1;
         }
+        Ok(())
     }
 
     /// Run the step eagerly with recording on, then build the graph from the

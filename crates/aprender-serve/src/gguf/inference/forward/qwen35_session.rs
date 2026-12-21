@@ -849,10 +849,11 @@ impl Qwen35Forward {
     fn degrade_graph_or_fall_back(&mut self, reason: &str) -> Result<()> {
         #[cfg(feature = "cuda")] let active = matches!(&self.backend, Backend::Gpu(g) if g.model.decode_graph_active());
         #[cfg(not(feature = "cuda"))] let active = false;
-        qwen35_degrade_or_fallback(active, || {
+        qwen35_degrade_or_fallback(self, active, |s| {
             eprintln!("[aprender#4233] qwen35 decode graph failed ({reason}); disabling graph and retrying eager GPU");
-            #[cfg(feature = "cuda")] if let Backend::Gpu(g) = &mut self.backend { g.model.set_decode_graph(false); }
-        }, || self.fall_back_to_cpu(reason))
+            #[cfg(feature = "cuda")] if let Backend::Gpu(g) = &mut s.backend { g.model.set_decode_graph(false); }
+            #[cfg(not(feature = "cuda"))] let _ = s;
+        }, |s| s.fall_back_to_cpu(reason))
     }
 
     /// Move the session to the CPU forward, printing why, and size its state
@@ -1005,7 +1006,7 @@ impl crate::session::ArchForward for Qwen35Forward {
     fn forward_greedy(&mut self, tokens: &[u32], start: usize, read_logits: bool) -> Result<Option<crate::session::GreedyStep>> {
         #[cfg(feature = "cuda")] {
             let (on_gpu, validated, kv_len) = match &self.backend {
-                Backend::Gpu(g) => (true, g.validated, g.state.as_ref().map(|s| s.kv_len)),
+                Backend::Gpu(g) => (true, g.validated, g.state.as_ref().map(|s| s.kv_len())),
                 Backend::Cpu(_) => (false, false, None),
             };
             if !qwen35_use_device_greedy(on_gpu, validated, kv_len, start, tokens.len(), read_logits) { return Ok(None); }
@@ -1184,8 +1185,8 @@ pub(crate) fn qwen35_decode_graph_from_env<F: Fn(&str) -> Option<String>>(env: F
 pub(crate) const fn qwen35_decode_graph_active(use_decode_graph: bool, timing_on: bool) -> bool { use_decode_graph && !timing_on }
 /// Pure degrade-or-fallback router (default-CI testable).
 #[rustfmt::skip]
-pub(crate) fn qwen35_degrade_or_fallback(graph_active: bool, disable_graph: impl FnOnce(), fall_back: impl FnOnce() -> Result<()>) -> Result<()> {
-    if graph_active { disable_graph(); Ok(()) } else { fall_back() }
+pub(crate) fn qwen35_degrade_or_fallback<C>(ctx: &mut C, graph_active: bool, disable_graph: impl FnOnce(&mut C), fall_back: impl FnOnce(&mut C) -> Result<()>) -> Result<()> {
+    if graph_active { disable_graph(ctx); Ok(()) } else { fall_back(ctx) }
 }
 /// Pure device-greedy dispatch + error recovery router (default-CI testable).
 #[rustfmt::skip]
@@ -1195,7 +1196,7 @@ pub(crate) fn qwen35_greedy_step_or_recover(tokens: &[u32], start: usize, try_gp
         Err(e) => { let logits = recover_logits(&format!("the GPU forward failed at position {start}: {e}"))?; Ok(crate::session::GreedyStep { token: crate::gguf::ops::argmax(&logits), logits: None }) }
     }
 }
-/// Unconditionally retires pending stream uploads on both `Ok` and `Err` before host slices drop.
+/// Unconditionally retires pending stream uploads on both `Ok` and `Err`, advancing `kv_len` only on `Ok`.
 #[rustfmt::skip]
 pub(crate) fn qwen35_finalize_graphed_step<T>(result: Result<T>, sync_stream: impl FnOnce() -> Result<()>) -> Result<T> {
     match result {
@@ -1205,6 +1206,35 @@ pub(crate) fn qwen35_finalize_graphed_step<T>(result: Result<T>, sync_stream: im
             Err(sync_err) => Err(RealizarError::UnsupportedOperation { operation: "qwen35_cuda_graph_sync".to_string(), reason: format!("{primary}; error-path sync_stream failed: {sync_err}") }),
         },
     }
+}
+/// Finalizes a graphed step, restores reusable buffers, and advances `kv_len` on `Ok` (default-CI testable).
+#[rustfmt::skip]
+pub(crate) fn qwen35_complete_graphed_step<G, R, T>(
+    graph_slot: &mut Option<G>, graph: G, row_slot: &mut R, row: R,
+    kv_len: &mut usize, position: usize, result: Result<T>, sync_stream: impl FnOnce() -> Result<()>,
+) -> Result<T> {
+    let out = qwen35_finalize_graphed_step(result, sync_stream);
+    *graph_slot = Some(graph);
+    *row_slot = row;
+    let v = out?;
+    *kv_len = (*kv_len).max(position + 1);
+    Ok(v)
+}
+/// Returns true iff a captured graph exists and matches the current state buffer key (default-CI testable).
+#[must_use]
+#[rustfmt::skip]
+pub(crate) fn qwen35_should_replay_graph(has_exec: bool, cached_key: &[u64], key: &[u64]) -> bool {
+    has_exec && cached_key == key
+}
+/// Uploads per-token inputs then replays a matching captured graph or captures a fresh one (default-CI testable).
+#[rustfmt::skip]
+pub(crate) fn qwen35_graph_replay_or_capture<C>(
+    ctx: &mut C, should_replay: bool,
+    upload_hidden: impl FnOnce(&mut C) -> Result<()>, upload_pos: impl FnOnce(&mut C) -> Result<()>,
+    replay: impl FnOnce(&mut C) -> Result<()>, capture: impl FnOnce(&mut C) -> Result<()>,
+) -> Result<bool> {
+    upload_hidden(ctx)?; upload_pos(ctx)?;
+    if should_replay { replay(ctx)?; Ok(true) } else { capture(ctx)?; Ok(false) }
 }
 /// Gate for [`Qwen35Forward::forward_greedy`]: single decode token after validated GPU prefill.
 #[must_use]

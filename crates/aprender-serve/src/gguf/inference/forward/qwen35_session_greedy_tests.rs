@@ -3,8 +3,9 @@
 //! `qwen35_greedy_step_or_recover`, and `qwen35_finalize_graphed_step`).
 
 use super::{
-    qwen35_decode_graph_active, qwen35_decode_graph_enabled, qwen35_decode_graph_from_env,
-    qwen35_degrade_or_fallback, qwen35_finalize_graphed_step, qwen35_greedy_step_or_recover,
+    qwen35_complete_graphed_step, qwen35_decode_graph_active, qwen35_decode_graph_enabled,
+    qwen35_decode_graph_from_env, qwen35_degrade_or_fallback, qwen35_finalize_graphed_step,
+    qwen35_graph_replay_or_capture, qwen35_greedy_step_or_recover, qwen35_should_replay_graph,
     qwen35_use_device_greedy,
 };
 use crate::error::RealizarError;
@@ -60,34 +61,38 @@ fn qwen35_decode_graph_active_truth_table() {
 
 #[test]
 fn qwen35_degrade_or_fallback_disables_graph_before_cpu_fallback() {
-    let (mut disabled, mut fell_back) = (false, false);
+    let mut state = (false, false);
     qwen35_degrade_or_fallback(
+        &mut state,
         true,
-        || disabled = true,
-        || {
-            fell_back = true;
+        |s| s.0 = true,
+        |s| {
+            s.1 = true;
             Ok(())
         },
     )
     .expect("graph disarm succeeds");
-    assert!(disabled && !fell_back);
+    assert!(state.0 && !state.1);
 
-    let (mut disabled, mut fell_back) = (false, false);
+    let mut state = (false, false);
     qwen35_degrade_or_fallback(
+        &mut state,
         false,
-        || disabled = true,
-        || {
-            fell_back = true;
+        |s| s.0 = true,
+        |s| {
+            s.1 = true;
             Ok(())
         },
     )
     .expect("cpu fallback succeeds");
-    assert!(!disabled && fell_back);
+    assert!(!state.0 && state.1);
 
+    let mut dummy = ();
     let err = qwen35_degrade_or_fallback(
+        &mut dummy,
         false,
-        || {},
-        || {
+        |_| {},
+        |_| {
             Err(RealizarError::InvalidShape {
                 reason: "fb".into(),
             })
@@ -237,10 +242,11 @@ fn qwen35_cuda_glue_seams_are_pinned_verbatim() {
         "fn degrade_graph_or_fall_back(&mut self, reason: &str) -> Result<()> {\n",
         "        #[cfg(feature = \"cuda\")] let active = matches!(&self.backend, Backend::Gpu(g) if g.model.decode_graph_active());\n",
         "        #[cfg(not(feature = \"cuda\"))] let active = false;\n",
-        "        qwen35_degrade_or_fallback(active, || {\n",
+        "        qwen35_degrade_or_fallback(self, active, |s| {\n",
         "            eprintln!(\"[aprender#4233] qwen35 decode graph failed ({reason}); disabling graph and retrying eager GPU\");\n",
-        "            #[cfg(feature = \"cuda\")] if let Backend::Gpu(g) = &mut self.backend { g.model.set_decode_graph(false); }\n",
-        "        }, || self.fall_back_to_cpu(reason))\n",
+        "            #[cfg(feature = \"cuda\")] if let Backend::Gpu(g) = &mut s.backend { g.model.set_decode_graph(false); }\n",
+        "            #[cfg(not(feature = \"cuda\"))] let _ = s;\n",
+        "        }, |s| s.fall_back_to_cpu(reason))\n",
         "    }",
     );
     assert!(
@@ -265,7 +271,7 @@ fn qwen35_cuda_glue_seams_are_pinned_verbatim() {
         "fn forward_greedy(&mut self, tokens: &[u32], start: usize, read_logits: bool) -> Result<Option<crate::session::GreedyStep>> {\n",
         "        #[cfg(feature = \"cuda\")] {\n",
         "            let (on_gpu, validated, kv_len) = match &self.backend {\n",
-        "                Backend::Gpu(g) => (true, g.validated, g.state.as_ref().map(|s| s.kv_len)),\n",
+        "                Backend::Gpu(g) => (true, g.validated, g.state.as_ref().map(|s| s.kv_len())),\n",
         "                Backend::Cpu(_) => (false, false, None),\n",
         "            };\n",
         "            if !qwen35_use_device_greedy(on_gpu, validated, kv_len, start, tokens.len(), read_logits) { return Ok(None); }\n",
@@ -297,24 +303,39 @@ fn qwen35_cuda_glue_seams_are_pinned_verbatim() {
         graph.contains(graph_env_golden),
         "graph_enabled() must delegate std::env::var to qwen35_decode_graph_from_env"
     );
-    let finalize_golden = concat!(
-        "        let result = crate::gguf::qwen35_session::qwen35_finalize_graphed_step(\n",
-        "            self.graph_step_to_logits(&mut graph, &row, &pos, state, position)\n",
-        "                .and_then(|()| finish(self)),\n",
-        "            || {\n",
-        "                self.executor\n",
-        "                    .sync_stream()\n",
-        "                    .map_err(|e| gpu_err(\"qwen35_cuda_graph_sync\", &e))\n",
-        "            },\n",
-        "        );",
-    );
+    let finalize_golden = "crate::gguf::qwen35_session::qwen35_complete_graphed_step(&mut self.decode_graph, graph, &mut self.embed_row, row, &mut state.kv_len, position, result, || exec.sync_stream().map_err(|e| gpu_err(\"qwen35_cuda_graph_sync\", &e)))";
     assert!(
         graph.contains(finalize_golden),
-        "run_graphed_step must finalize through qwen35_finalize_graphed_step with sync_stream()"
+        "run_graphed_step must delegate completion/restore/kv_len advance to qwen35_complete_graphed_step"
+    );
+    assert!(
+        graph.contains("this.logits_buf.copy_to_host(&mut logits).map_err(|e| gpu_err(\"qwen35_cuda_forward\", &e))?;"),
+        "forward_single_graphed must copy_to_host(&mut logits)"
+    );
+    assert!(
+        graph.contains("this.executor.gpu_argmax(this.logits_buf.as_ptr(), this.dims.vocab_size).map_err(|e| gpu_err(\"qwen35_cuda_greedy\", &e))"),
+        "forward_single_graphed_greedy must run gpu_argmax over full dims.vocab_size"
+    );
+    assert!(
+        graph.contains("this.executor.upload_on_stream(&mut g.io.hidden, row)")
+            && graph.contains("this.executor.upload_on_stream(&mut g.io.pos, pos)")
+            && graph.contains("this.graph_capture(g, key, st, position)"),
+        "graph_step_to_logits must upload hidden + pos and delegate capture"
     );
 
-    // (g) forward_qwen35_cuda.rs decode_graph_active routing in forward_single + forward_single_greedy
+    // (g) forward_qwen35_cuda.rs decode_graph_active body + routing in forward_single + forward_single_greedy
     let cuda = read_code("src/gguf/cuda/forward_qwen35_cuda.rs");
+    assert!(
+        cuda.contains(concat!(
+            "    pub const fn decode_graph_active(&self) -> bool {\n",
+            "        crate::gguf::qwen35_session::qwen35_decode_graph_active(\n",
+            "            self.use_decode_graph,\n",
+            "            self.timing_on,\n",
+            "        )\n",
+            "    }",
+        )),
+        "decode_graph_active must pass (use_decode_graph, timing_on) to qwen35_decode_graph_active"
+    );
     assert!(cuda.contains(concat!(
         "        if self.decode_graph_active() {\n",
         "            return self.forward_single_graphed(token, state, position);\n",
@@ -325,4 +346,133 @@ fn qwen35_cuda_glue_seams_are_pinned_verbatim() {
         "            return self.forward_single_graphed_greedy(token, state, position);\n",
         "        }",
     )));
+}
+
+#[test]
+fn qwen35_complete_graphed_step_restores_slots_and_advances_kv_len_on_ok_only() {
+    let (mut g_slot, mut r_slot, mut kv_len) = (None, vec![0.0f32], 3usize);
+    let out = qwen35_complete_graphed_step(
+        &mut g_slot,
+        "graph",
+        &mut r_slot,
+        vec![1.0, 2.0],
+        &mut kv_len,
+        5,
+        Ok(77u32),
+        || Ok(()),
+    )
+    .expect("ok complete");
+    assert_eq!(out, 77);
+    assert_eq!(g_slot, Some("graph"));
+    assert_eq!(r_slot, vec![1.0, 2.0]);
+    assert_eq!(kv_len, 6, "kv_len must advance to max(3, 5+1) = 6");
+
+    // Preserves larger kv_len when position + 1 < kv_len.
+    let _ = qwen35_complete_graphed_step(
+        &mut g_slot,
+        "g2",
+        &mut r_slot,
+        vec![3.0],
+        &mut kv_len,
+        2,
+        Ok(88u32),
+        || Ok(()),
+    )
+    .expect("ok smaller pos");
+    assert_eq!(kv_len, 6);
+
+    // On Err: still restores graph_slot and row_slot, does NOT advance kv_len.
+    g_slot = None;
+    let err = qwen35_complete_graphed_step::<&str, Vec<f32>, u32>(
+        &mut g_slot,
+        "g3",
+        &mut r_slot,
+        vec![4.0],
+        &mut kv_len,
+        10,
+        Err(RealizarError::InvalidShape {
+            reason: "step boom".into(),
+        }),
+        || Ok(()),
+    )
+    .expect_err("err propagates");
+    assert!(err.to_string().contains("step boom"));
+    assert_eq!(g_slot, Some("g3"));
+    assert_eq!(r_slot, vec![4.0]);
+    assert_eq!(kv_len, 6, "kv_len must NOT advance on Err");
+}
+
+#[test]
+fn qwen35_graph_replay_or_capture_pins_key_match_uploads_and_capture_err() {
+    assert!(qwen35_should_replay_graph(true, &[1, 2], &[1, 2]));
+    assert!(!qwen35_should_replay_graph(true, &[1, 2], &[1, 3]));
+    assert!(!qwen35_should_replay_graph(false, &[1, 2], &[1, 2]));
+
+    // Matching key replays after hidden + pos uploads in order.
+    let mut trace: Vec<&str> = Vec::new();
+    let replayed = qwen35_graph_replay_or_capture(
+        &mut trace,
+        true,
+        |t| {
+            t.push("hidden");
+            Ok(())
+        },
+        |t| {
+            t.push("pos");
+            Ok(())
+        },
+        |t| {
+            t.push("replay");
+            Ok(())
+        },
+        |t| {
+            t.push("capture");
+            Ok(())
+        },
+    )
+    .expect("replay ok");
+    assert!(replayed);
+    assert_eq!(trace, vec!["hidden", "pos", "replay"]);
+
+    // Non-matching key captures after hidden + pos uploads, and propagates capture Err.
+    let mut trace2: Vec<&str> = Vec::new();
+    let err = qwen35_graph_replay_or_capture(
+        &mut trace2,
+        false,
+        |t| {
+            t.push("hidden");
+            Ok(())
+        },
+        |t| {
+            t.push("pos");
+            Ok(())
+        },
+        |_| panic!("replay must not run when should_replay=false"),
+        |t| {
+            t.push("capture");
+            Err(RealizarError::InvalidShape {
+                reason: "cap boom".into(),
+            })
+        },
+    )
+    .expect_err("capture err must propagate");
+    assert!(err.to_string().contains("cap boom"));
+    assert_eq!(trace2, vec!["hidden", "pos", "capture"]);
+
+    // Hidden upload error stops before pos/replay/capture.
+    let mut trace3: Vec<&str> = Vec::new();
+    let err = qwen35_graph_replay_or_capture(
+        &mut trace3,
+        true,
+        |_| {
+            Err(RealizarError::InvalidShape {
+                reason: "hid boom".into(),
+            })
+        },
+        |_| panic!("pos must not run after hidden err"),
+        |_| panic!("replay must not run after hidden err"),
+        |_| panic!("capture must not run after hidden err"),
+    )
+    .expect_err("hidden err must propagate");
+    assert!(err.to_string().contains("hid boom"));
 }
