@@ -5,11 +5,11 @@
 # publish are stubs on PATH that append their argv to $CALLS; nothing real is touched.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
-SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"
+SRC="${ONE_CMD_SRC:-$HERE/one_command.sh}"; unset TRAIN_FAIL CRUX_FAIL SHACHECKS_FAIL NEXTDEV_FAIL NOTMAIN NOBASE BASEARG PARENT_SHA BUMP_FILES DECOY SHA_CHECKS_TSV SHA_CHECKS_EVENT SHA_CHECKS_REPO DBG ONE_CMD_TRIES ONE_CMD_SHACHECKS ONE_CMD_INFRA ONE_CMD_SRC
 if [ "${1:-}" = --mutants ]; then
-  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0
+  M=$(mktemp -d) || exit 2; trap 'rm -rf -- "${M:?}"' EXIT; miss=0; bash "$0" >/dev/null || { echo "FAIL unmutated baseline"; exit 1; }
   mut() { sed "$2" "$HERE/one_command.sh" > "$M/m.sh"; cmp -s "$HERE/one_command.sh" "$M/m.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
-    ONE_CMD_SRC="$M/m.sh" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
+    ONE_CMD_SRC="$M/m.sh" bash "$0" --no-train-selftest > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mut sha-check-dropped 's/^\[ "\$tested" = "\$SHA" \] .*$/:/'
   mut first-match-unanchored "s/^tested=.*\$/tested=\$(gh run view \"\$id\" --repo \"\$INFRA\" --log | sed -n 's\/.*tested-sha: *\/\/p' | head -1)/"
   mut success-check-dropped 's/^\[ "\$c" = success \] .*$/:/'
@@ -27,6 +27,8 @@ if [ "${1:-}" = --mutants ]; then
   mut base-ignored 's/^git checkout -q -b "\$BR" "\$BASE"/git checkout -q -b "$BR"/'
   mut base-shape-unchecked 's/^\[\[ \$BASE =~ .*$/:/'
   mut base-off-main-allowed 's/^git merge-base --is-ancestor .*$/:/'
+  mut train-check-dropped 's/^env -u RELEASE_TRAIN_ROOT .*$/:/'
+  mut train-env-unstripped 's/^env -u RELEASE_TRAIN_ROOT -u RELEASE_TRAIN_REPO -u RELEASE_TRAIN_DEMOS_REPO -u GIT_DIR -u GIT_WORK_TREE //'; mut train-env-root 's/ -u RELEASE_TRAIN_ROOT//'; mut train-env-repo 's/ -u RELEASE_TRAIN_REPO//'; mut train-env-demos 's/ -u RELEASE_TRAIN_DEMOS_REPO//'; mut train-env-gitdir 's/ -u GIT_DIR//'; mut train-env-gitwt 's/ -u GIT_WORK_TREE//'
   mut next-dev-skipped 's/^late=0; \$NEXTDEV "\$V" || /late=0; : || /'
   mut next-dev-red-swallowed 's/^\[ "\$late" = 0 \] || die .*$/:/'
   mut next-dev-before-tag 's/^\$ARM "\$T" 120 || die/$NEXTDEV "$V"; &/'
@@ -47,11 +49,12 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub bump 'exit 0'
   mkstub crux '[ -z "${CRUX_FAIL:-}" ] || exit 1; exit 0'
   mkstub shachecks '[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
+  mkstub train '[ -z "${RELEASE_TRAIN_REPO:-}${RELEASE_TRAIN_ROOT:-}${RELEASE_TRAIN_DEMOS_REPO:-}${GIT_DIR:-}${GIT_WORK_TREE:-}" ] || exit 3; [ -z "${TRAIN_FAIL:-}" ] || exit 1; exit 0'
   mkstub publish 'echo "publish_env crux=${MODEL_LADDER_CRUX_DIR:-} cert=${CRUX_CERT:-}" >> "$CALLS"; exit 0'
   mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
-  mkdir -p "$T/tmp"
+  mkdir -p "$T/tmp" "$T/s/release"; cp "$SRC" "$T/s/release/one_command.sh"; cp "$BIN/train" "$T/s/release_train_check.sh"
   local a=(0.73.0 "$dry"); [ -n "${NOBASE:-}" ] || a+=("${BASEARG:-$BASE}")
-  PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$SRC" "${a[@]}" > "$T/out" 2>&1
+  PATH=$BIN:$PATH RELEASE_TRAIN_ROOT=/evil RELEASE_TRAIN_REPO=evil/fork RELEASE_TRAIN_DEMOS_REPO=evil/demos GIT_DIR=/evil/.git GIT_WORK_TREE=/evil ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$T/s/release/one_command.sh" "${a[@]}" > "$T/out" 2>&1
   local rc=$?; [ -n "${DBG:-}" ] && cat "$T/out"
   [ -z "$(ls -A "$T/tmp")" ] || { echo "FAIL $name: scratch dir left behind"; fails=$((fails+1)); return; }
   [ "$rc" = "$wrc" ] || { echo "FAIL $name: rc=$rc want $wrc"; fails=$((fails+1)); return; }
@@ -67,6 +70,7 @@ row builds-from-nightly-sha    0 '^git checkout -q -b release/0\.73\.0 '$BASE'$'
 NOBASE=1 row no-sha-never-builds 2 ''                         '^(git checkout|bump|git tag|publish|nextdev)' 0 success $SHA
 BASEARG=main row branch-name-is-not-a-sha 2 ''                '^(git checkout|bump|git tag|publish|nextdev)' 0 success $SHA
 NOTMAIN=1 row sha-off-main-stops 1 ''                         '^(git checkout|bump|git tag|publish|nextdev)' 0 success $SHA
+TRAIN_FAIL=1 row red-train-preflight-no-tag 1 '^train 0\.73\.0 '$BASE'$' '^(git checkout|bump|git tag|publish|nextdev)' 0 success $SHA
 # T5: the next-dev bump opens the moment the tag is pushed; a failure there does not stop publish, but the run is red
 row green-opens-next-dev       0 '^nextdev 0\.73\.0$'         'ZZZ'                0 success $SHA
 tag_at=$(grep -nE '^git push origin v0\.73\.0$' "$CALLS" | cut -d: -f1); dev_at=$(grep -nE '^nextdev ' "$CALLS" | cut -d: -f1)
@@ -91,5 +95,5 @@ row crux-env-handed-to-publish 0 '^publish_env crux=.*/models-crux/'$SHA' cert=.
 crux_at=$(grep -nE '^crux ' "$CALLS" | cut -d: -f1); tag_at2=$(grep -nE '^git tag ' "$CALLS" | cut -d: -f1)
 if [ -n "$crux_at" ] && [ -n "$tag_at2" ] && [ "$crux_at" -lt "$tag_at2" ]; then echo "ok   crux-before-tag"
 else echo "FAIL crux-before-tag: crux line ${crux_at:-none}, tag line ${tag_at2:-none}"; fails=$((fails+1)); fi
-[ "$fails" = 0 ] && { echo "all rows held"; exit 0; }
+[ "${1:-}" = "--no-train-selftest" ] || RELEASE_TRAIN_ROOT=/evil RELEASE_TRAIN_REPO=evil/fork RELEASE_TRAIN_DEMOS_REPO=evil/demos GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent bash "$HERE/../release_train_check.sh" --self-test >/dev/null || { echo "FAIL release_train_check --self-test"; fails=$((fails+1)); }; [ "$fails" = 0 ] && { echo "all rows held"; exit 0; }
 echo "$fails row(s) failed"; exit 1
