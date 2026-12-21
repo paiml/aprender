@@ -349,17 +349,20 @@ pub fn apply_partial_neox_rope(
     freq_base: f32,
 ) {
     let half = n_rot / 2;
+    if half == 0 || num_heads == 0 {
+        return;
+    }
     let theta_scale = freq_base.powf(-2.0 / n_rot as f32);
-    for h in 0..num_heads {
-        let base = h * head_dim;
-        let mut theta = pos as f32;
-        for j in 0..half {
-            let (sin, cos) = theta.sin_cos();
+    let mut theta = pos as f32;
+    for j in 0..half {
+        let (sin, cos) = theta.sin_cos();
+        for h in 0..num_heads {
+            let base = h * head_dim;
             let (a, b) = (x[base + j], x[base + j + half]);
             x[base + j] = a * cos - b * sin;
             x[base + j + half] = a * sin + b * cos;
-            theta *= theta_scale;
         }
+        theta *= theta_scale;
     }
 }
 
@@ -3651,5 +3654,40 @@ mod qwen35_eager_ceiling_tests {
         );
         assert!(n_out[0].is_nan() && n_out[1].is_nan());
         assert!((n_out[3] - 2.0 * r1 * super::silu(1.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_partial_neox_rope_multi_head_and_zero_guards() {
+        let orig = [
+            1.0f32, -2.0, 3.0, -4.0, 5.0, -6.0, -0.5, 1.5, -2.5, 3.5, 7.0, -8.0,
+        ];
+        let mut x = orig;
+        super::apply_partial_neox_rope(&mut x, 2, 6, 4, 3, 10_000.0);
+        let (s0, c0) = 3.0f32.sin_cos();
+        let (s1, c1) = (3.0f32 * 10_000.0f32.powf(-0.5)).sin_cos();
+        for h in 0..2 {
+            let b = h * 6;
+            let want = [
+                orig[b] * c0 - orig[b + 2] * s0,
+                orig[b + 1] * c1 - orig[b + 3] * s1,
+                orig[b] * s0 + orig[b + 2] * c0,
+                orig[b + 1] * s1 + orig[b + 3] * c1,
+            ];
+            for j in 0..4 {
+                assert!((x[b + j] - want[j]).abs() < 1e-6, "h={h} j={j}");
+            }
+            assert_eq!(&x[b + 4..b + 6], &orig[b + 4..b + 6]);
+        }
+        // Boundary: num_heads=1, n_rot=2 (half=1) rotates; n_rot=0/1 and num_heads=0 are no-ops.
+        let mut h1 = [2.0f32, -3.0];
+        super::apply_partial_neox_rope(&mut h1, 1, 2, 2, 1, 10_000.0);
+        let (sr, cr) = 1.0f32.sin_cos();
+        assert!((h1[0] - (2.0 * cr + 3.0 * sr)).abs() < 1e-6);
+        assert!((h1[1] - (2.0 * sr - 3.0 * cr)).abs() < 1e-6);
+        let mut noop = [1.0f32, 2.0];
+        super::apply_partial_neox_rope(&mut noop, 1, 2, 0, 3, 10_000.0);
+        super::apply_partial_neox_rope(&mut noop, 1, 2, 1, 3, 10_000.0);
+        super::apply_partial_neox_rope(&mut noop, 0, 2, 2, 3, 10_000.0);
+        assert_eq!(noop, [1.0, 2.0]);
     }
 }
