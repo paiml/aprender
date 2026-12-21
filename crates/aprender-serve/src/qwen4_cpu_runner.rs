@@ -5,13 +5,20 @@ use crate::{
     gguf::{forward_qwen35::silu, ops::rms_norm, qwen4_split_reader::*, GGUFValue, GGUF_TYPE_BF16, GGUF_TYPE_F16, GGUF_TYPE_F32},
     inference::simd_bf16_to_f32, quantize::dequant::dequantize_f16, qwen4_cpu_model::Qwen4CpuModelConfig,
     qwen4_exp_attn::{ensure_finite, hc_combine, hc_stream_init, sigmoid, AttnCache, HcOut, HcShape, OpResult},
-    qwen4_exp_embed::{NgramConfig, PleHashTables}, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape},
+    qwen4_exp_embed::{NgramConfig, PleHashTables}, qwen4_layer_qmat::*, qwen4_p1_state::{LayerStateKind, Qwen4LiteSnapshot, Qwen4RequestState, Qwen4StateShape},
     qwen4_ple_gguf::{decode_ple_conv1d, PleGgufState}, qwen4_qmat::{QExperts, QMat},
     qwen4_qsa_qmat::{qmat_qsa_step, QsaQWeights},
 };
 use std::path::Path;
 
 type Raw = (String, u32, Vec<u64>, std::sync::Arc<[u8]>);
+
+/// Rollback snapshot for [`Qwen4CpuRunner::forward_token_with_streams`].
+#[derive(Debug)]
+pub(crate) enum RunnerSnapshot {
+    Full(Box<Qwen4RequestState>, Option<(NgramConfig, PleGgufState)>),
+    Lite(Qwen4LiteSnapshot, Option<(NgramConfig, PleGgufState)>),
+}
 
 /// Internal device accelerator seam implemented by `Qwen4GpuRunner` (CUDA) and test doubles.
 #[allow(clippy::too_many_arguments)]
@@ -81,6 +88,8 @@ pub struct Qwen4CpuRunner {
     cpu_fallback_ops: u64,
     f32_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
     raw_cache: std::sync::Mutex<(usize, std::collections::HashMap<String, Raw>)>,
+    #[cfg(test)]
+    last_step_used_lite_snapshot: bool,
 }
 
 /// Returns `true` iff a GPU accelerator is attached, at least one GPU-capable
@@ -231,6 +240,8 @@ impl Qwen4CpuRunner {
             cpu_fallback_ops: 0,
             f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             raw_cache: std::sync::Mutex::new((0, std::collections::HashMap::new())),
+            #[cfg(test)]
+            last_step_used_lite_snapshot: false,
         })
     }
     /// Returns true when the PLE embedding table was preloaded into RAM.
@@ -304,6 +315,19 @@ impl Qwen4CpuRunner {
     pub(crate) fn snapshot_state(&self) -> (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>) { (self.state.snapshot(), self.ple.clone()) }
     #[rustfmt::skip]
     pub(crate) fn restore_state(&mut self, s: (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>)) -> OpResult<()> { es(self.state.restore(&s.0))?; self.ple = s.1; Ok(()) }
+    #[rustfmt::skip]
+    pub(crate) fn snapshot_state_for_step(&self) -> RunnerSnapshot {
+        if self.gpu.is_some() { RunnerSnapshot::Lite(self.state.snapshot_lite(), self.ple.clone()) }
+        else { RunnerSnapshot::Full(Box::new(self.state.snapshot()), self.ple.clone()) }
+    }
+    #[rustfmt::skip]
+    pub(crate) fn restore_state_for_step(&mut self, s: RunnerSnapshot) -> OpResult<()> {
+        match s {
+            RunnerSnapshot::Full(st, ple) => { es(self.state.restore(&st))?; self.ple = ple; #[cfg(test)] { self.last_step_used_lite_snapshot = false; } }
+            RunnerSnapshot::Lite(st, ple) => { es(self.state.restore_lite(st))?; self.ple = ple; #[cfg(test)] { self.last_step_used_lite_snapshot = true; } }
+        }
+        Ok(())
+    }
     #[rustfmt::skip]
     pub(crate) fn raw(&self, n: &str) -> OpResult<Raw> {
         if let Some(hit) = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?.1.get(n) {
@@ -601,10 +625,10 @@ impl Qwen4CpuRunner {
         if let Some(e) = &self.last_gpu_reset_error { return Err(format!("prior GPU reset failed: {e}")); }
         if self.state.position() >= self.cfg.max_ctx { return Err(format!("context limit {} reached", self.cfg.max_ctx)); }
         let x = hc_stream_init(&self.hc, &self.embed_row(token_id)?);
-        let snap = self.snapshot_state();
+        let snap = self.snapshot_state_for_step();
         let res = self.step_trunk(token_id, x).and_then(|s| Ok((self.logits_with_hc_gpu(&s, "output_hc")?, s)).and_then(|o| es(self.state.advance_token(i64::from(token_id))).map(|_| o)));
         if let Err(ref e) = res {
-            if let Err(re) = self.restore_state(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); }
+            if let Err(re) = self.restore_state_for_step(snap) { eprintln!("[apr] Qwen4 state rollback failed: {re}"); }
             if self.gpu.is_some() { self.last_gpu_reset_error = Some(format!("GPU forward failed (device state dirty; call reset): {e}")); }
         }
         res
