@@ -8,6 +8,7 @@ use crate::GpuError;
 struct PinRecordingDispatcher {
     events: Vec<&'static str>,
     bufs: HashMap<u64, Vec<f32>>,
+    fused_add_ptrs: Vec<(u64, u64)>,
 }
 
 impl PinRecordingDispatcher {
@@ -94,14 +95,15 @@ impl KernelDispatch for PinRecordingDispatcher {
         _: &TensorNode,
         _: u64,
         _: u64,
-        _: u64,
-        _: u64,
+        res_out: u64,
+        norm_out: u64,
         _: u32,
         _: u32,
         _: f32,
         _: usize,
     ) -> Result<usize, GpuError> {
         self.events.push("fused_add_rmsnorm");
+        self.fused_add_ptrs.push((res_out, norm_out));
         Ok(1)
     }
     fn dispatch_fused_swiglu(
@@ -174,8 +176,8 @@ fn marked_silu_output_prevents_swiglu_fusion_and_writes_intermediate_buffer() {
 
     // Unmarked: fuses to 1 launch and elides the intermediate 0x3000 write.
     let mut d_unmarked = PinRecordingDispatcher {
-        events: Vec::new(),
         bufs: init.clone(),
+        ..Default::default()
     };
     assert_eq!(execute_graph(&g, &mut d_unmarked).unwrap(), 1);
     assert_eq!(d_unmarked.events, vec!["fused_swiglu"]);
@@ -187,8 +189,8 @@ fn marked_silu_output_prevents_swiglu_fusion_and_writes_intermediate_buffer() {
     // Marked as host-observed output: must NOT fuse and must write exact silu(gate) to 0x3000.
     assert!(g.mark_output(silu));
     let mut d_marked = PinRecordingDispatcher {
-        events: Vec::new(),
         bufs: init,
+        ..Default::default()
     };
     assert_eq!(execute_graph(&g, &mut d_marked).unwrap(), 2);
     assert_eq!(d_marked.events, vec!["silu", "mul"]);
@@ -234,6 +236,7 @@ fn marked_add_output_still_fuses_add_rmsnorm_because_residual_is_written() {
     let mut d = PinRecordingDispatcher::default();
     assert_eq!(execute_graph(&g, &mut d).unwrap(), 1);
     assert_eq!(d.events, vec!["fused_add_rmsnorm"]);
+    assert_eq!(d.fused_add_ptrs, vec![(0x3000, 0x4000)]);
 }
 
 #[test]
