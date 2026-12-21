@@ -10,6 +10,8 @@ use super::BrickTuner;
 impl BrickTuner {
     /// APR format magic bytes (APR1 = uncompressed)
     const APR_MAGIC: [u8; 4] = *b"APR1";
+    /// Maximum allowed APR1 JSON metadata payload size (16 MiB)
+    const MAX_APR_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
     /// Serialize to JSON
     pub fn to_json(&self) -> Result<String, TunerError> {
@@ -121,6 +123,12 @@ impl BrickTuner {
         let mut len_bytes = [0u8; 4];
         file.read_exact(&mut len_bytes).map_err(|e| TunerError::Io(e.to_string()))?;
         let len = u32::from_le_bytes(len_bytes) as usize;
+        if len == 0 || len > Self::MAX_APR_METADATA_BYTES {
+            return Err(TunerError::InvalidFormat(format!(
+                "APR1 metadata length {len} out of bounds (1..={})",
+                Self::MAX_APR_METADATA_BYTES
+            )));
+        }
 
         // Read JSON metadata
         let mut json_bytes = vec![0u8; len];
@@ -129,6 +137,10 @@ impl BrickTuner {
         // Read and verify CRC32
         let mut crc_bytes = [0u8; 4];
         file.read_exact(&mut crc_bytes).map_err(|e| TunerError::Io(e.to_string()))?;
+        let mut trailing = [0u8; 1];
+        if file.read(&mut trailing).map_err(|e| TunerError::Io(e.to_string()))? != 0 {
+            return Err(TunerError::InvalidFormat("Trailing bytes after APR1 CRC32".to_string()));
+        }
         let stored_crc = u32::from_le_bytes(crc_bytes);
 
         let mut computed_crc = 0u32;
@@ -153,3 +165,7 @@ impl BrickTuner {
         self.save_apr(Self::cache_path())
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;
