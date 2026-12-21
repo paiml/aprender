@@ -309,42 +309,10 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Green-train release check, dispatch merged release PR, or open release/vX.Y.Z PR
+      - name: Green-train release check, dispatch publish/release, or open release/vX.Y.Z PR
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          LAST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
-          [ -n "$LAST_TAG" ] || { echo "::error::no final vX.Y.Z tag found"; exit 1; }
-          SHA=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=20" \
-            --jq '.workflow_runs[] | select(.conclusion == "success") | .head_sha' | head -n 1)
-          [ -n "$SHA" ] || { echo "No completed green ci.yml run on main; skipping."; exit 0; }
-          COMMITS=$(git rev-list --count "${LAST_TAG}..${SHA}")
-          [ "$COMMITS" -gt 0 ] || { echo "No new commits since ${LAST_TAG}; skipping."; exit 0; }
-          CARGO_VER=$(git show "${SHA}:Cargo.toml" | awk '/^\[workspace\.package\]/{i=1;next} /^\[/{i=0} i&&$1=="version"{v=$0;sub(/^[^"]*"/,"",v);sub(/".*$/,"",v);print v;exit}')
-          if [ -n "$CARGO_VER" ] && [ "v${CARGO_VER}" != "$LAST_TAG" ] && ! git rev-parse --verify "refs/tags/v${CARGO_VER}" >/dev/null 2>&1; then
-            bash scripts/release_train_check.sh --self-test
-            bash scripts/release_train_check.sh "$CARGO_VER" "$SHA"
-            gh workflow run release.yml --repo "${{ github.repository }}" --ref main \
-              -f version="$CARGO_VER" -f sha="$SHA" -f dry_run=false
-            exit 0
-          fi
-          VERSION=$(awk -F. '{printf "%d.%d.0", $1, $2+1}' <<< "${LAST_TAG#v}")
-          BRANCH="release/v${VERSION}"
-          EXISTING=$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
-          if [ -n "$EXISTING" ]; then
-            echo "SKIP: open release PR #${EXISTING} (${BRANCH}) already exists; not rewriting head."
-            exit 0
-          fi
-          bash scripts/release_train_check.sh --self-test
-          bash scripts/release_train_check.sh "$VERSION" "$SHA"
-          git config user.name "aprender-release"
-          git config user.email "noreply@paiml.com"
-          git checkout -B "$BRANCH" "$SHA"
-          bash scripts/bump-version.sh "$VERSION"
-          git add -A
-          git commit -m "chore(release): prepare v${VERSION}"
-          git push -u origin "$BRANCH"
-          gh pr create --repo "${{ github.repository }}" --base main --head "$BRANCH" \
-            --title "chore(release): v${VERSION}" \
-            --body "Automated green-train release PR for \`v${VERSION}\` from green \`main\` commit \`${SHA}\` (${COMMITS} commits since \`${LAST_TAG}\`). Verified by \`scripts/release_train_check.sh\`."
+          bash scripts/release/release_train_run.sh --self-test
+          bash scripts/release/release_train_run.sh
