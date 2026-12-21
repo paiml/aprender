@@ -1556,7 +1556,11 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci-check-thin-workflows.sh --self-test
-          bash scripts/ci-check-thin-workflows.sh
+          if git cat-file -e origin/main:scripts/ci-check-thin-workflows.sh 2>/dev/null; then
+            git show origin/main:scripts/ci-check-thin-workflows.sh | THIN_WF_ROOT="$PWD" bash -s
+          else
+            bash scripts/ci-check-thin-workflows.sh
+          fi
       # Fleet hygiene case tables (docs/specifications/ci-fleet-hygiene.md §6): the queue
       # steward, the packing/history ledgers, the tier ledger and the roadmap resolve-dirty
       # runner each ship a hermetic --selftest; check_guards_are_wired.sh refuses a script

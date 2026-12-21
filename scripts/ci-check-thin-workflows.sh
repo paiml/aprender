@@ -3,7 +3,7 @@
 # and `.github/actions/**/action.y*ml`. Out of scope (disclosed): docker://, Dockerfile RUN, github-script JS,
 # dynamic shell indirection (secrets/vars/matrix/format()/env['X']/quoted env.X/body env.X+flag/eval/bash -c), flow uses:, `- - run:`.
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${THIN_WF_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 count_run_lines() {
   local f="$1"
@@ -112,7 +112,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=59
+  local pass=0 expected=60
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -164,6 +164,10 @@ self_test() {
   printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; git -C "$td/gitrepo" add scripts/thin_workflows_baseline.txt && git -C "$td/gitrepo" commit -qm base2 && git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
   printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [post-bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
+  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; git -C "$td/gitrepo" add scripts/ci-check-thin-workflows.sh && git -C "$td/gitrepo" commit -qm script && git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
+  sed 's/total++/total += 0/g' "$td/gitrepo/scripts/ci-check-thin-workflows.sh" > "$td/gitrepo/scripts/ci-check-thin-workflows.sh.tmp" && mv "$td/gitrepo/scripts/ci-check-thin-workflows.sh.tmp" "$td/gitrepo/scripts/ci-check-thin-workflows.sh"
+  printf 'jobs:\n  a:\n    steps:\n      - run: echo 1\n      - run: echo 2\n      - run: echo 3\n      - run: echo 4\n' > "$td/gitrepo/.github/workflows/a.yml"
+  rc=0; (set -o pipefail; git -C "$td/gitrepo" show origin/main:scripts/ci-check-thin-workflows.sh | THIN_WF_ROOT="$td/gitrepo" bash -s) >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [counter-tamper-origin-main]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
   echo "SELF-TEST PASS ($pass/$expected)"
 }
