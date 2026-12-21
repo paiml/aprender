@@ -176,6 +176,15 @@ impl PrivilegeTarget for Command {
 }
 
 #[cfg(unix)]
+fn parse_proc_status_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|tok| tok.parse::<u32>().ok())
+}
+
+#[cfg(unix)]
 fn is_uid_root(uid: Option<u32>) -> bool {
     uid == Some(0)
 }
@@ -211,10 +220,12 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
     #[cfg(unix)]
-    let is_root = {
-        use std::os::unix::fs::MetadataExt;
-        is_uid_root(std::fs::metadata("/proc/self").ok().map(|m| m.uid()))
-    };
+    let is_root = is_uid_root(
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(parse_proc_status_uid),
+    );
     #[cfg(not(unix))]
     let is_root = false;
     let mut cmd = build_canary_command_for(&canary, &full, drop_root, is_root);
@@ -350,7 +361,7 @@ fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
 [ "$WR" = "/tmp" ] || { echo "expected WR=/tmp, got WR=$WR" >&2; exit 1; }
-[ "$(id -u)" -ne 0 ] && [ "$(id -g)" -ne 0 ] || { echo "expected non-root uid/gid, got $(id -u):$(id -g)" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "expected non-root uid, got 0" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -528,6 +539,15 @@ fn apply_drop_root_sets_both_uid_and_gid_independently() {
             self.gid = Some(gid);
         }
     }
+    assert_eq!(
+        parse_proc_status_uid("Name:\tbash\nUid:\t0\t0\nGid:\t1000\t1000\n"),
+        Some(0)
+    );
+    assert_eq!(
+        parse_proc_status_uid("Name:\tbash\nUid:\t1000\t1000\nGid:\t0\t0\n"),
+        Some(1000)
+    );
+    assert_eq!(parse_proc_status_uid("Gid:\t0\t0\n"), None);
     assert!(is_uid_root(Some(0)));
     assert!(!is_uid_root(Some(1000)));
     assert!(!is_uid_root(Some(65534)));
@@ -545,12 +565,37 @@ fn apply_drop_root_sets_both_uid_and_gid_independently() {
     let mut not_root = MockPriv::default();
     apply_drop_root(&mut not_root, true, false);
     assert_eq!((not_root.uid, not_root.gid), (None, None));
+
+    // Also proves build_canary_command_for actually calls apply_drop_root(&mut cmd, ...):
+    let mut real_cmd = build_canary_command_for(
+        std::path::Path::new("/bin/true"),
+        "echo $(id -u):$(id -g)",
+        true,
+        true,
+    );
+    let current_is_root = is_uid_root(
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(parse_proc_status_uid),
+    );
+    if current_is_root {
+        let out = real_cmd.output().expect("spawn dropped child under root");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65534:65534");
+    } else {
+        let err = real_cmd
+            .output()
+            .expect_err("non-root spawn with apply_drop_root must fail EPERM");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
 }
 
 #[test]
 fn setup_guards_and_creates_nested_tmpdir() {
+    let base_tmp = PathBuf::from("/tmp");
     // 1. Existing dir short-circuit (host-UID-independent: stub install exits 99).
-    let stub_dir = std::env::temp_dir().join(format!("canary-stub-install-{}", std::process::id()));
+    let stub_dir = base_tmp.join(format!("canary-stub-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stub_dir);
     std::fs::create_dir_all(&stub_dir).expect("create stub bin dir");
     let stub_install = stub_dir.join("install");
@@ -583,8 +628,7 @@ fn setup_guards_and_creates_nested_tmpdir() {
     );
 
     // 2. Two-level nonexistent TMPDIR (<root>/a/b): kills `install -d` -> `mkdir` (missing parent).
-    let missing_root =
-        std::env::temp_dir().join(format!("canary-missing-wr-{}", std::process::id()));
+    let missing_root = base_tmp.join(format!("canary-missing-wr-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing_root);
     let missing = missing_root.join("a").join("b");
     assert!(!missing_root.exists(), "missing root must not pre-exist");
@@ -604,7 +648,7 @@ fn setup_guards_and_creates_nested_tmpdir() {
     );
 
     // 3. Regular-file TMPDIR fails inside install -d before mktemp (locale-independent).
-    let file_wr = std::env::temp_dir().join(format!("canary-file-wr-{}", std::process::id()));
+    let file_wr = base_tmp.join(format!("canary-file-wr-{}", std::process::id()));
     std::fs::write(&file_wr, b"not a dir").expect("create regular file");
     let file_out = Command::new("bash")
         .arg("-c")
