@@ -31,10 +31,11 @@ count_run_lines() {
         rest = substr(line, ind + 1)
         if (rest ~ /^-[[:space:]]+/) { match(rest, /^-[[:space:]]+/); ind += RLENGTH; rest = substr(rest, RLENGTH + 1) }
         sub(/^(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:[[:space:]]*/, "", rest)
+        if (rest ~ /^\*/) { bad = 1 }
         in_run = 1; base = ind
         if (rest != "" && rest !~ /^#/ && rest !~ /^[|>]([+-]?[1-9]?|[1-9]?[+-]?)([[:space:]]*(#.*)?)?$/) { total++ }
       } else {
-        fl = line; gsub(/\$\{\{[^}]*\}\}/, "", fl); sub(/#.*$/, "", fl)
+        fl = line; gsub(/\$\{\{[^}]*\}\}/, "", fl); gsub(/"[^"]*"|'\''[^'\'']*'\''/, "", fl); sub(/#.*$/, "", fl)
         fdepth += gsub(/[\[{]/, "", fl) - gsub(/[\]}]/, "", fl)
         if (fdepth < 0) { fdepth = 0 }
       }
@@ -57,16 +58,19 @@ read_ceiling() {
 }
 
 measure_dir() {
-  local wf_dir="$1" act_dir n=0 total=0 f c
+  local wf_dir="$1" act_dir list_tmp n=0 total=0 f c
   [ -d "$wf_dir" ] || { echo "FAIL: missing workflows dir: $wf_dir" >&2; return 1; }
   act_dir="$(dirname "$wf_dir")/actions"
-  shopt -s nullglob
-  for f in "$wf_dir"/*.yml "$wf_dir"/*.yaml "$act_dir"/*/action.yml "$act_dir"/*/action.yaml; do
+  list_tmp="$(mktemp "${TMPDIR:-/tmp}/thin-wf-files-XXXXXX")"
+  find "$wf_dir" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) > "$list_tmp"
+  [ -d "$act_dir" ] && find "$act_dir" \( -name 'action.yml' -o -name 'action.yaml' \) >> "$list_tmp"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
     n=$((n + 1))
-    c="$(count_run_lines "$f")" || { shopt -u nullglob; return 1; }
+    c="$(count_run_lines "$f")" || { rm -f "$list_tmp"; return 1; }
     total=$((total + c))
-  done
-  shopt -u nullglob
+  done < "$list_tmp"
+  rm -f "$list_tmp"
   [ "$n" -gt 0 ] || { echo "FAIL: anti-vacuity: 0 workflow/action files in $wf_dir" >&2; return 1; }
   printf '%s %s\n' "$n" "$total"
 }
@@ -104,7 +108,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=40
+  local pass=0 expected=42
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -116,7 +120,7 @@ self_test() {
     mkdir -p "$d"; printf -- '%b' "$body" > "$d/a.yml"
     run_row "$nm" "$want" "$d" "$b" "$prev"
   }
-  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/act/workflows" "$td/act/actions/x"
+  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/act/workflows" "$td/act/actions/x/y"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          echo two\n\n          echo three\n' > "$td/ok/workflows/a.yml"
   printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"
   printf '03\n' > "$td/b03.txt"; printf '3\n4\n' > "$td/bdup.txt"; : > "$td/bempty.txt"; printf '3 extra\n' > "$td/bextra.txt"
@@ -134,27 +138,23 @@ self_test() {
   wf_row "flow-seq-refused" 1 'jobs:\n  a:\n    steps: [run: echo 1]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-hash-refused" 1 'jobs:\n  a:\n    steps: [{name: "x#y", run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-multiline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        run: echo 1\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "flow-multiline-midline-refused" 1 'jobs:\n  a:\n    steps: [\n      { name: x, run: echo hi }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "flow-multiline-midline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: x, run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "flow-quoted-bracket-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: "]]}",\n        run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "run-alias-value-refused" 1 'x: &sh |\n  echo 1\n  echo 2\njobs:\n  a:\n    steps:\n      - run: *sh\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "scalar-cont" 1 'jobs:\n  a:\n    steps:\n      - run: echo 1 &&\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
   wf_row "next-line-val" 1 'jobs:\n  a:\n    steps:\n      - run:\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
   ln -s "$td/nonexistent.yml" "$td/sym/workflows/broken.yml"
   run_row "dangling-symlink-refused" 1 "$td/sym/workflows" "$td/b3.txt" "$td/b3.txt"
-  wf_row "hex-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\x72un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "unicode-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "hex-mid-refused" 1 'jobs:\n  a:\n    steps:\n      - "r\\x75n": echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "tagged-key-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "anchor-tag-refused" 1 'jobs:\n  a:\n    steps:\n      - &a !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "tag-anchor-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo &a run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "tag-unicode-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "explicit-key-refused" 1 'jobs:\n  a:\n    steps:\n      - ? run\n        : echo hi\n' "$td/b3.txt" "$td/b3.txt"
-  wf_row "alias-key-refused" 1 'jobs:\n  a:\n    steps:\n      - &k run: echo 1\n      - *k : echo 2\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "merge-key-refused" 1 'jobs:\n  a:\n    steps:\n      - <<: *base\n' "$td/b5.txt" "$td/b5.txt"
-  wf_row "anchored-counted" 1 'jobs:\n  a:\n    steps:\n      - &a run: echo 1\n      - &b run: echo 2\n' "$td/b1.txt" "$td/b1.txt"
-  wf_row "spaced-counted" 1 'jobs:\n  a:\n    steps:\n      - run : echo 1\n      - run : echo 2\n' "$td/b1.txt" "$td/b1.txt"
+  wf_row "hex-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\x72un": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "unicode-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
+  wf_row "hex-mid-refused" 1 'jobs:\n  a:\n    steps:\n      - "r\\x75n": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "tagged-key-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
+  wf_row "anchor-tag-refused" 1 'jobs:\n  a:\n    steps:\n      - &a !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "tag-anchor-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo &a run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
+  wf_row "tag-unicode-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "explicit-key-refused" 1 'jobs:\n  a:\n    steps:\n      - ? run\n        : echo hi\n' "$td/b3.txt" "$td/b3.txt"
+  wf_row "alias-key-refused" 1 'jobs:\n  a:\n    steps:\n      - &k run: echo 1\n      - *k : echo 2\n' "$td/b5.txt" "$td/b5.txt"; wf_row "merge-key-refused" 1 'jobs:\n  a:\n    steps:\n      - <<: *base\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "anchored-counted" 1 'jobs:\n  a:\n    steps:\n      - &a run: echo 1\n      - &b run: echo 2\n' "$td/b1.txt" "$td/b1.txt"; wf_row "spaced-counted" 1 'jobs:\n  a:\n    steps:\n      - run : echo 1\n      - run : echo 2\n' "$td/b1.txt" "$td/b1.txt"
   wf_row "quoted-counted" 1 'jobs:\n  a:\n    steps:\n      - "run": echo 1\n      - '\''run'\'': echo 2\n' "$td/b1.txt" "$td/b1.txt"
   cp "$td/ok/workflows/a.yml" "$td/act/workflows/a.yml"
-  printf 'runs:\n  using: composite\n  steps:\n    - run: echo action\n' > "$td/act/actions/x/action.yml"
-  run_row "composite-action-counted" 1 "$td/act/workflows" "$td/b3.txt" "$td/b3.txt"
+  printf 'runs:\n  using: composite\n  steps:\n    - run: echo action\n' > "$td/act/actions/x/y/action.yml"
+  run_row "composite-action-nested-counted" 1 "$td/act/workflows" "$td/b3.txt" "$td/b3.txt"
   # Real-git origin/main bootstrap + post-bootstrap tests
   mkdir -p "$td/gitrepo/.github/workflows" "$td/gitrepo/scripts"
   cp "$td/ok/workflows/a.yml" "$td/gitrepo/.github/workflows/a.yml"
