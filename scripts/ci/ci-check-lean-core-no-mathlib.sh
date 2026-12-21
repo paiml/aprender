@@ -33,20 +33,24 @@ check_lean_file() {
         out = out c; i++
       }
       gsub(/«|»/, "", out); gsub(/λ|Σ|Π/, " ", out)
-      if ((pending_imp && out ~ /^[[:space:]]*(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) ||
-          out ~ /(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) {
-        print "FAIL: Mathlib/non-Core import forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
+      mod = ""
+      if (pending_imp && out ~ /[^[:space:]]/) {
+        mod = out; sub(/^[[:space:]]*(all[[:space:]]+)?/, "", mod); sub(/[[:space:]].*$/, "", mod)
+      } else if (out ~ /(^|[[:space:]])import[[:space:]]+[^[:space:]]/) {
+        mod = out; sub(/^.*(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?/, "", mod); sub(/[[:space:]].*$/, "", mod)
+      }
+      if (mod != "" && mod !~ /^(Init|Std|ProvableContractsCore)(\.|$)/) {
+        print "FAIL: non-allowlisted import " mod " in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
         bad = 1
       }
-      if (out ~ /[^[:space:]]/) {
-        pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0
-      }
-      if (out ~ /(^|[^[:alnum:]_])(sorry|sorryAx|admit|axiom|native_decide|unsafe|implemented_by|extern|ofReduceBool|trustCompiler|skipKernelTC|mkSorry|elab|macro)([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/) {
-        print "FAIL: forbidden escape/axiom in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
+      if (out ~ /[^[:space:]]/) { pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0 }
+      if (out ~ /(^|[^[:alnum:]_])(sorry|sorryAx|admit|axiom|native_decide|unsafe|implemented_by|extern|ofReduceBool|ofReduceNat|reduceBool|reduceNat|trustCompiler|skipKernelTC|mkSorry|run_cmd|run_elab|initialize|elab|elab_rules|macro|macro_rules)([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/ ||
+          out ~ /(^|[[:space:]])#eval([^[:alnum:]_]|$)/) {
+        print "FAIL: forbidden escape/metaprogramming in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
         bad = 1
       }
     }
-    END { if (bad) { exit 1 } }
+    END { if (depth > 0) { print "FAIL: unterminated block comment in " fname > "/dev/stderr"; bad = 1 }; if (bad) { exit 1 } }
   '
 }
 
@@ -76,7 +80,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=54
+  local pass=0 expected=65
   run_row() {
     local nm="$1" want="$2" d="$3" rc=0
     bash "$0" --_internal-test "$d" >/dev/null 2>&1 || rc=$?
@@ -96,6 +100,7 @@ self_test() {
   mkdir -p "$td/rootimp/ProvableContractsCore"; printf -- 'import Mathlib\n' > "$td/rootimp/ProvableContractsCore.lean"; printf -- 'theorem t : True := trivial\n' > "$td/rootimp/ProvableContractsCore/A.lean"; run_row "root-import-mathlib" 1 "$td/rootimp"
   case_row "import-mathlib" 1 'import Mathlib\n'; case_row "bom-import-mathlib" 1 '\xef\xbb\xbfimport Mathlib\n'
   case_row "import-mathlib-sub" 1 'import Mathlib.Data.Real.Basic\n'; case_row "import-noncore-lib" 1 'import ProvableContracts.Basic\n'
+  case_row "import-batteries-fail" 1 'import Batteries.Data.List.Basic\n'; case_row "import-aesop-fail" 1 'import Aesop\n'
   case_row "public-import-mathlib" 1 '  public import Mathlib.Tactic\n'; case_row "import-all-mathlib" 1 'import all Mathlib.Data.Nat.Basic\n'
   case_row "multiline-import-mathlib" 1 'import\n  Mathlib.Data.Nat.Basic\n'; case_row "guillemet-mathlib" 1 'import «Mathlib».Data.Nat.Basic\n'
   case_row "line-comment-ok" 0 '-- import Mathlib\ntheorem t : True := trivial\n'; case_row "block-comment-ok" 0 '/- import Mathlib -/\ntheorem t : True := trivial\n'
@@ -114,6 +119,11 @@ self_test() {
   case_row "native-decide-fail" 1 'theorem t : 1 = 1 := by native_decide\n'; case_row "unsafe-fail" 1 'unsafe def u : Nat := 0\n'
   case_row "implemented-by-fail" 1 '@[implemented_by f] def g : Nat := 0\n'; case_row "extern-fail" 1 '@[extern "c_fn"] opaque h : Nat\n'
   case_row "ofReduceBool-fail" 1 'theorem t : False := Lean.ofReduceBool\n'; case_row "trustCompiler-fail" 1 'theorem t : False := Lean.trustCompiler\n'
+  case_row "ofReduceNat-fail" 1 'theorem t : False := Lean.ofReduceNat\n'; case_row "reduceBool-fail" 1 'def b := Lean.reduceBool\n'
+  case_row "run-cmd-fail" 1 'run_cmd Lean.addDecl x\n'; case_row "hash-eval-fail" 1 '#eval 1 + 1\n'
+  case_row "initialize-fail" 1 'initialize pure ()\n'; case_row "run-elab-fail" 1 'run_elab pure ()\n'
+  case_row "elab-rules-fail" 1 'elab_rules : term | `(0) => pure ()\n'; case_row "macro-rules-fail" 1 'macro_rules | `(0) => `(1)\n'
+  case_row "unterminated-block-comment-fail" 1 '/- open comment\naxiom bad : False\n'
   case_row "skipKernelTC-fail" 1 'set_option debug.skipKernelTC true\n'; case_row "mkSorry-fail" 1 'def x := mkSorry\n'
   case_row "elab-fail" 1 'elab "boom" : term => pure ()\n'; case_row "macro-fail" 1 'macro "boom" : term => `(0)\n'
   case_row "ident-ascii-boundary-ok" 0 'theorem sorry_free : True := trivial\n'; case_row "ident-unicode-subscript-ok" 0 'theorem sorry₁ : True := trivial\n'
