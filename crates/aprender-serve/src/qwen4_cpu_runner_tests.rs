@@ -2313,27 +2313,35 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
                     &p("ffn_up_exps.weight"),
                     &[nx as u64, nf as u64, h as u64],
                     &q8_mat(nx * nf, h),
+                );
+            gb = if bf16_dense {
+                gb.add_f32_tensor(
+                    &p("ffn_down_exps.weight"),
+                    &[nx as u64, h as u64, nf as u64],
+                    &fv(nx * h * nf, il + 18, 0.03, 0.0),
                 )
-                .add_q8_0_tensor(
+            } else {
+                gb.add_q8_0_tensor(
                     &p("ffn_down_exps.weight"),
                     &[nx as u64, h as u64, nf as u64],
                     &q8_mat(nx * h, nf),
                 )
-                .add_q8_0_tensor(
-                    &p("ffn_gate_shexp.weight"),
-                    &[nf as u64, h as u64],
-                    &q8_mat(nf, h),
-                )
-                .add_q8_0_tensor(
-                    &p("ffn_up_shexp.weight"),
-                    &[nf as u64, h as u64],
-                    &q8_mat(nf, h),
-                )
-                .add_q8_0_tensor(
-                    &p("ffn_down_shexp.weight"),
-                    &[h as u64, nf as u64],
-                    &q8_mat(h, nf),
-                );
+            }
+            .add_q8_0_tensor(
+                &p("ffn_gate_shexp.weight"),
+                &[nf as u64, h as u64],
+                &q8_mat(nf, h),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_up_shexp.weight"),
+                &[nf as u64, h as u64],
+                &q8_mat(nf, h),
+            )
+            .add_q8_0_tensor(
+                &p("ffn_down_shexp.weight"),
+                &[h as u64, nf as u64],
+                &q8_mat(h, nf),
+            );
             if il == 0 {
                 gb = if bf16_dense {
                     gb.add_bf16_tensor(
@@ -2500,10 +2508,27 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     assert_eq!(r_bf16.first_cpu_fallback(), None);
     assert!(r_bf16.gpu_fully_engaged());
     let bf16_calls = &tr_bf16.lock().expect("trace").q8_matvec_calls;
-    assert!(bf16_calls.contains(&(Some(0), "ple_key.weight".to_string())));
-    assert!(bf16_calls.contains(&(Some(0), "ple_value.weight".to_string())));
-    assert!(bf16_calls.contains(&(None, "output_hc_down.weight".to_string())));
-    assert!(bf16_calls.contains(&(None, "output_hc_up.weight".to_string())));
+    assert_eq!(
+        *bf16_calls,
+        vec![
+            (Some(0), "ple_key.weight".to_string()),
+            (Some(0), "ple_value.weight".to_string()),
+            (Some(0), "ple_key.weight".to_string()),
+            (None, "output_hc_down.weight".to_string()),
+            (None, "output_hc_up.weight".to_string()),
+            (None, "output.weight".to_string()),
+        ]
+    );
+    // Pin run_moe non-F32 expert qtype fallback recording (ffn_gate_exps is Q8_0=8, ffn_down_exps is F32
+    // so supports_moe_gpu_for_reader returns false -> CPU fallback records exact qtype=8, killing m[1].1 -> 0).
+    let _ = r_bf16
+        .run_moe(0, &vec![0.1; h])
+        .expect("run_moe q8_0 gate fallback");
+    assert_eq!(
+        r_bf16.first_cpu_fallback(),
+        Some(("blk.0.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_Q8_0)),
+        "run_moe fallback must record exact non-F32 ffn_gate_exps qtype (Q8_0=8)"
+    );
 
     let lens = std::collections::HashMap::from([
         ("ple_key.weight".to_string(), ch),
