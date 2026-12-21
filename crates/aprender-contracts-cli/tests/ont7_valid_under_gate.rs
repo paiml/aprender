@@ -41,9 +41,6 @@ fn pv(args: &[&str]) -> Run {
     let scratch = tempfile::tempdir().expect("scratch cwd is creatable");
     let out = Command::new(pv_bin())
         .current_dir(scratch.path())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(args)
         .output()
         .expect("failed to spawn pv");

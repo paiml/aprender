@@ -100,16 +100,19 @@ fn the_repo_corpus_passes_the_evidence_gate() {
 fn the_repo_corpus_passes_the_valid_under_gate() {
     let g = gate("valid-under");
     assert_eq!(g["passed"], true, "{g}");
-    assert!(
-        g["extra"]["kernel_contracts"].as_u64().unwrap_or(0) > 0,
-        "kernel_contracts>0: {g}"
+    assert_ne!(
+        g["extra"]["kernel_contracts"]
+            .as_u64()
+            .expect("kernel_contracts is u64"),
+        0,
+        "{g}"
     );
-    assert!(
+    assert_ne!(
         g["extra"]["contracts_with_valid_under"]
             .as_u64()
-            .unwrap_or(0)
-            > 0,
-        "contracts_with_valid_under>0: {g}"
+            .expect("contracts_with_valid_under is u64"),
+        0,
+        "{g}"
     );
 }
 
