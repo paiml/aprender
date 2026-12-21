@@ -571,4 +571,69 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
         "got: {e10}"
     );
     assert!(!dst10.exists());
+
+    // (11) 206 with a DIFFERENT valid 64-hex ETag + valid remainder must fail ETag mismatch.
+    let dst11 = tmp.path().join("diff_etag_206.gguf");
+    let part11 = tmp.path().join("diff_etag_206.gguf.part");
+    let ep11 = tmp.path().join("diff_etag_206.gguf.part.etag");
+    std::fs::write(&part11, &full[..6]).expect("part11");
+    std::fs::write(&ep11, &good_etag).expect("ep11");
+    let mut r11 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {wrong_etag}\r\nContent-Range: bytes 6-15/16\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    r11.extend_from_slice(&full[6..]);
+    let (u11, _, h11) = serve_once(r11);
+    let e11 = download_file_with_progress(&u11, &dst11).expect_err("206 ETag mismatch must fail");
+    h11.join().expect("h11");
+    assert!(e11.to_string().contains("ETag mismatch"), "got: {e11}");
+    assert!(!dst11.exists());
+
+    // (12) Kills `if cl > 0` branch swap: CL=10 takes precedence over Content-Range /99.
+    let dst12 = tmp.path().join("cl_over_cr.gguf");
+    let part12 = tmp.path().join("cl_over_cr.gguf.part");
+    let ep12 = tmp.path().join("cl_over_cr.gguf.part.etag");
+    std::fs::write(&part12, &full[..6]).expect("part12");
+    std::fs::write(&ep12, &good_etag).expect("ep12");
+    let mut r12 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {good_etag}\r\nContent-Range: bytes 6-15/99\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    r12.extend_from_slice(&full[6..]);
+    let (u12, _, h12) = serve_once(r12);
+    let ck12 = download_file_with_progress(&u12, &dst12).expect("CL=10 must win over /99");
+    h12.join().expect("h12");
+    assert_eq!(ck12.size, 16);
+
+    // (13) Kills `if resume > 0` removal on 416: fresh 416 (resume==0) preserves orphan .etag.
+    let dst13 = tmp.path().join("fresh416_orphan.gguf");
+    let ep13 = tmp.path().join("fresh416_orphan.gguf.part.etag");
+    std::fs::write(&ep13, &good_etag).expect("ep13");
+    let (u13, _, h13) =
+        serve_once(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n".to_vec());
+    let e13 = download_file_with_progress(&u13, &dst13).expect_err("fresh 416 must fail");
+    h13.join().expect("h13");
+    assert!(e13.to_string().contains("416"), "got: {e13}");
+    assert!(ep13.exists(), "resume==0 416 must not delete orphan .etag");
+
+    // (14) Kills `downloaded != total` -> `<`: 206 without CL with 14-byte body (downloaded=20 > total=16).
+    let dst14 = tmp.path().join("overlong_206.gguf");
+    let part14 = tmp.path().join("overlong_206.gguf.part");
+    let ep14 = tmp.path().join("overlong_206.gguf.part.etag");
+    std::fs::write(&part14, &full[..6]).expect("part14");
+    std::fs::write(&ep14, &good_etag).expect("ep14");
+    let mut r14 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {good_etag}\r\nContent-Range: bytes 6-15/16\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    r14.extend_from_slice(&full[6..]);
+    r14.extend_from_slice(b"XXXX");
+    let (u14, _, h14) = serve_once(r14);
+    let e14 = download_file_with_progress(&u14, &dst14).expect_err("overlong 206 must fail");
+    h14.join().expect("h14");
+    assert!(
+        e14.to_string().contains("Download incomplete"),
+        "expected Download incomplete (downloaded > total), got: {e14}"
+    );
+    assert!(!dst14.exists());
 }
