@@ -142,7 +142,9 @@ impl<'ast> Visit<'ast> for Visitor {
         visit_variant: Variant => false, visit_impl_item_const: ImplItemConst => false,
         visit_trait_item_const: TraitItemConst => false, visit_stmt_macro: StmtMacro => false,
         visit_field: Field => false, visit_const_param: ConstParam => false,
-        visit_type_param: TypeParam => false, visit_lifetime_param: LifetimeParam => false);
+        visit_type_param: TypeParam => false, visit_lifetime_param: LifetimeParam => false,
+        visit_impl_item_type: ImplItemType => false, visit_trait_item_type: TraitItemType => false,
+        visit_pat_type: PatType => false, visit_foreign_item_fn: ForeignItemFn => false);
 }
 /// Analyze a Rust source string; returns `Ok(true)` if it carries a live production `#[contract(...)]`.
 pub fn analyze_rust_source(src: &str) -> Result<bool, String> {
