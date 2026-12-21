@@ -176,4 +176,18 @@ fn avx2_sum_kahan_non_finite_falls_back_to_scalar_bit_exact() {
         assert!(ScalarBackend::sum_kahan(&inf_vs_scalar_nan).is_nan());
         assert!(sum_kahan(&inf_vs_scalar_nan).is_nan());
     }
+
+    // Kills both unconditional-scalar fallback and `!sum.is_finite() -> !sum.is_normal()`:
+    // SIMD cancels +1e20/-1e20 in lane 0, preserves +1.0 in lane 1, and adds tail -1.0 -> 0.0
+    // (0.0_f32.is_normal() == false), whereas Scalar loses +1.0 to 1e20 and returns -1.0.
+    let zero_vs_scalar_neg1 = [
+        1e20_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1e20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0,
+    ];
+    reset_fast();
+    // SAFETY: AVX2 support verified above.
+    let got_z = unsafe { sum_kahan(&zero_vs_scalar_neg1) };
+    let exp_z = unsafe { ScalarBackend::sum_kahan(&zero_vs_scalar_neg1) };
+    assert_eq!(fast_vecs(), 2);
+    assert_eq!(got_z.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(exp_z.to_bits(), (-1.0_f32).to_bits());
 }
