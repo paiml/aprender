@@ -106,7 +106,7 @@ unsafe fn tanh_avx2(a: &[f32], result: &mut [f32]) {
     unsafe {
         let (len, mut i) = (a.len(), 0);
         let (lo, hi) = (_mm256_set1_ps(-20.0), _mm256_set1_ps(20.0));
-        let (one, two) = (_mm256_set1_ps(1.0), _mm256_set1_ps(2.0));
+        let (one, two, sign_bit) = (_mm256_set1_ps(1.0), _mm256_set1_ps(2.0), _mm256_set1_ps(-0.0));
         while i + 8 <= len {
             let x = _mm256_loadu_ps(a.as_ptr().add(i));
             let ok = _mm256_and_ps(
@@ -117,7 +117,8 @@ unsafe fn tanh_avx2(a: &[f32], result: &mut [f32]) {
                 #[cfg(test)]
                 TANH_FAST_VECS.with(|c| c.set(c.get() + 1));
                 let exp_2x = exp_f32x8(_mm256_mul_ps(two, x));
-                let y = _mm256_div_ps(_mm256_sub_ps(exp_2x, one), _mm256_add_ps(exp_2x, one));
+                let raw = _mm256_div_ps(_mm256_sub_ps(exp_2x, one), _mm256_add_ps(exp_2x, one));
+                let y = _mm256_or_ps(raw, _mm256_and_ps(x, sign_bit));
                 _mm256_storeu_ps(result.as_mut_ptr().add(i), y);
             } else {
                 super::scalar::ScalarBackend::tanh(&a[i..i + 8], &mut result[i..i + 8]);

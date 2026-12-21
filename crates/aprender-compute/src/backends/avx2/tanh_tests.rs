@@ -66,15 +66,19 @@ fn avx2_tanh_non_saturated_literals_and_simd_vs_tail_witness() {
         );
     }
 
-    let mut w = [SENTINEL; 8];
+    let mut w = [SENTINEL; 9];
+    let mut w_in = [-0.991f32; 9];
+    w_in[8] = 50.0;
     reset_fast();
     // SAFETY: AVX2 support verified above and slice lengths match.
-    unsafe { Avx2Backend::tanh(&[-0.991f32; 8], &mut w) };
+    unsafe { Avx2Backend::tanh(&w_in, &mut w) };
     assert_eq!(fast_vecs(), 1);
+    // SIMD lane 0 before scalar tail kills tail loop `i..len` -> `0..len` overwrite.
     assert_eq!(w[0].to_bits(), 0xbf41_fe6b, "SIMD fast lane bits (scalar is 0xbf41fe6c)");
+    assert_eq!(w[8].to_bits(), 1.0_f32.to_bits(), "tail lane 8");
     assert_ne!(w[0].to_bits(), (-0.991f32).tanh().to_bits());
 
-    // 0-ULP bit-exact interior pins (kills 1-ULP drift of `one`/`two`) + explicit tanh(-0.0) == +0.0.
+    // 0-ULP bit-exact interior pins + IEEE-754 sign-preserving tanh(-0.0) == -0.0 (0x80000000).
     let interior = [0.5f32, 1.0, -1.0, 2.0, -0.5, 0.25, -2.0, -0.0];
     let mut iout = [SENTINEL; 8];
     reset_fast();
@@ -91,20 +95,20 @@ fn avx2_tanh_non_saturated_literals_and_simd_vs_tail_witness() {
             0xbeec_9a9f,
             0x3e7a_cbf4,
             0xbf76_ca83,
-            0x0000_0000,
+            0x8000_0000,
         ]
     );
 
-    // Fallback chunk followed by in-range SIMD chunk kills `&a[i..i+8]` -> `&a[i..len]`.
-    let mut mixed = [50.0f32; 16];
-    mixed[8..].fill(-0.991);
+    // SIMD chunk followed by fallback chunk kills fallback prefix `i..i+8` -> `0..i+8` overwrite.
+    let mut mixed = [-0.991f32; 16];
+    mixed[8..].fill(50.0);
     let mut mout = [SENTINEL; 16];
     reset_fast();
     // SAFETY: AVX2 support verified above and slice lengths match.
     unsafe { Avx2Backend::tanh(&mixed, &mut mout) };
-    assert_eq!(fast_vecs(), 1, "chunk 0 fallback, chunk 1 SIMD");
-    assert_eq!(mout[..8], [1.0f32; 8]);
-    assert!(mout[8..].iter().all(|v| v.to_bits() == 0xbf41_fe6b));
+    assert_eq!(fast_vecs(), 1, "chunk 0 SIMD, chunk 1 fallback");
+    assert!(mout[..8].iter().all(|v| v.to_bits() == 0xbf41_fe6b));
+    assert_eq!(mout[8..], [1.0f32; 8]);
 }
 
 #[test]
