@@ -229,3 +229,34 @@ fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically()
     let snap_b2 = snapshot_from_mvu(&b, boxes).expect("snap b2");
     assert!(verify_cross_target_parity(&snap_a, &snap_b2).is_err());
 }
+
+struct DefaultSubApp(u32);
+
+impl MvuApp for DefaultSubApp {
+    type Msg = u32;
+    fn update(&mut self, msg: Self::Msg) -> Vec<Self::Msg> {
+        self.0 += msg;
+        Vec::new()
+    }
+    fn state_node(&self) -> StateNode {
+        StateNode {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            visible: true,
+            dirty: false,
+            label: self.0.to_string(),
+            children: Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn mvu_app_default_subscriptions_emits_no_ticks() {
+    let mut ctrl = MvuController::new(DefaultSubApp(0));
+    assert!(ctrl.tick(0.0).expect("t0").is_empty());
+    assert!(ctrl.tick(500.0).expect("t500").is_empty());
+    assert_eq!(ctrl.seq(), 0);
+    assert_eq!(ctrl.app().0, 0);
+}
