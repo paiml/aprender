@@ -593,9 +593,19 @@ fn out_dir_normalizes_relative_preserves_absolute_and_rejects_bad() {
     std::fs::write(&abs_file, b"x").expect("write abs_file");
     let scr = dir.join("scr");
 
+    let clean_bash = || {
+        let mut cmd = Command::new("bash");
+        for (k, _) in std::env::vars() {
+            if k == "APR_BIN" || k.starts_with("CANARY_") {
+                cmd.env_remove(&k);
+            }
+        }
+        cmd
+    };
+
     // 1. Relative --out (plain & single-dot) is normalized to $PWD/<rel> (kills *..*->*.*).
     for (name, path) in [("rel_file", &rel_file), ("rel.d", &dot_file)] {
-        let rel = Command::new("bash")
+        let rel = clean_bash()
             .arg(&canary)
             .args(["--host", "jetson", "--out", name, "--model"])
             .arg(&canary)
@@ -611,8 +621,8 @@ fn out_dir_normalizes_relative_preserves_absolute_and_rejects_bad() {
         );
     }
 
-    // 2. Absolute --out is NOT prefixed with $PWD (fails on regular file at exact abs_file).
-    let abs = Command::new("bash")
+    // 2. Absolute --out is NOT prefixed with $PWD (kills /*)->PWD-prefix mutant).
+    let abs = clean_bash()
         .arg(&canary)
         .args(["--host", "jetson", "--out"])
         .arg(&abs_file)
@@ -624,20 +634,18 @@ fn out_dir_normalizes_relative_preserves_absolute_and_rejects_bad() {
         .output()
         .expect("run absolute --out");
     let abs_err = String::from_utf8_lossy(&abs.stderr);
+    let doubled = format!("{}/{}", dir.display(), abs_file.display());
     assert!(
-        !abs.status.success() && abs_err.contains(abs_file.to_string_lossy().as_ref()),
+        !abs.status.success()
+            && abs_err.contains(abs_file.to_string_lossy().as_ref())
+            && !abs_err.contains(&doubled)
+            && !abs_err.contains("//"),
         "absolute --out must not get PWD prefix: stderr={abs_err}"
     );
 
     // 3. Empty and .. --out paths are rejected with rc=2 (strip ambient APR_BIN/CANARY_*).
     for bad in ["", "/tmp/a/../b"] {
-        let mut cmd = Command::new("bash");
-        for (k, _) in std::env::vars() {
-            if k == "APR_BIN" || k.starts_with("CANARY_") {
-                cmd.env_remove(&k);
-            }
-        }
-        let out = cmd
+        let out = clean_bash()
             .arg(&canary)
             .args(["--host", "jetson", "--out", bad, "--model"])
             .arg(&canary)
