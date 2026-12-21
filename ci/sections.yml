@@ -1559,6 +1559,8 @@ jobs:
           if git cat-file -e origin/main:scripts/ci-check-thin-workflows.sh 2>/dev/null; then
             git show origin/main:scripts/ci-check-thin-workflows.sh | THIN_WF_ROOT="$PWD" bash -s
           else
+            git rev-parse --verify origin/main >/dev/null
+            printf 'ef1fb96caeeee657804acaa43475256c9c241428b4594fe3a8b538a7f1788a0e  scripts/ci-check-thin-workflows.sh\n' | sha256sum -c -
             bash scripts/ci-check-thin-workflows.sh
           fi
       # Fleet hygiene case tables (docs/specifications/ci-fleet-hygiene.md §6): the queue
