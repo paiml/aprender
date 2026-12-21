@@ -23,4 +23,8 @@ fn render_score_cockpit_svg_pins_parity_50_boundary() {
     assert!(svg_ulp.contains("apr:20.0 llama:20.0 (1.00x DIVERGE)"));
     let (svg_eq, _) = render_score_cockpit_svg(&m, &make_score(50.0)).expect("50.0");
     assert!(svg_eq.contains("apr:20.0 llama:20.0 (1.00x MATCH)"));
+    assert_eq!(
+        format_fnv1a(0x0000_0000_0000_00ab),
+        "fnv1a=00000000000000ab"
+    );
 }

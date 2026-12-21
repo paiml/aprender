@@ -352,3 +352,44 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
     assert!(svg.contains("<svg "));
     assert_ne!(digest, 0);
 }
+
+#[test]
+fn second_viewport_800x300_scales_geometry_dynamically() {
+    let mut app = TraceMonitorApp::new(8);
+    app.update(TraceMsg::Sample(sample_frame("qsa", 2.0, 120.0, 1, 2, 3)));
+    app.update(TraceMsg::Sample(sample_frame("moe", 4.0, 150.0, 7, 8, 9)));
+    app.update(TraceMsg::SelectBrick(1));
+    let mut wide_cfg = base_cfg();
+    wide_cfg.width = 800.0;
+    wide_cfg.height = 300.0;
+    wide_cfg.compare = Some(CompareSummary {
+        apr_tps: 150.0,
+        llama_tps: 120.0,
+        parity_match: true,
+    });
+    let wide_cmds = render_trace_cockpit(&app, &wide_cfg).expect("wide valid");
+    assert!(wide_cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Rect { bounds, .. }
+            if bounds.x == 12.0 && bounds.y == 64.0 && (bounds.width - 376.0).abs() < 1e-3
+    )));
+    assert!(wide_cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
+            if content == "apr:150.0 llama:120.0 (1.25x MATCH)"
+                && position.x == 400.0
+                && position.y == 22.0
+    )));
+    assert!(wide_cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
+            if content == "selected: moe (4.0ms)" && position.x == 412.0 && position.y == 60.0
+    )));
+    assert!(wide_cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
+            if content == "tok/s:150.0 alloc:7 h2d:8 sync:9"
+                && position.x == 12.0
+                && position.y == 292.0
+    )));
+}
