@@ -4,7 +4,8 @@ set -euo pipefail
 if [ "${1:-}" = "--self-test" ]; then
   bash -n "$0"
   _st() { local want=$1 pat=$2 rc=0 o; shift 2; o="$("$@" 2>&1)" || rc=$?; [ "$rc" -eq "$want" ] && grep -Fq -- "$pat" <<<"$o" || { echo "SELF-TEST FAIL (rc=$rc want=$want pat=$pat): $o" >&2; exit 1; }; }
-  if ( _st 0 "IMPOSSIBLE_PAT" true ) 2>/dev/null || ( _st 2 "ok" echo ok ) 2>/dev/null; then echo "SELF-TEST META FAIL" >&2; exit 1; fi
+  if ( _st 0 "IMPOSSIBLE_PAT" true ) 2>/dev/null; then echo "SELF-TEST META FAIL (pat)" >&2; exit 1; fi
+  if ( _st 2 "ok" echo ok ) 2>/dev/null; then echo "SELF-TEST META FAIL (rc)" >&2; exit 1; fi
   _st 2 "CANARY_ALLOW_TEST_HOOKS=1" env -u CANARY_ALLOW_TEST_HOOKS CANARY_HEAD_SHA=1 bash "$0" --host jetson
   _st 2 "--min-verbs must be >= 1" bash "$0" --host jetson --model "$0" --min-verbs 00
   _st 2 "unknown arg: --bogus" bash "$0" --bogus
@@ -15,7 +16,9 @@ if [ "${1:-}" = "--self-test" ]; then
   _self="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
   _td="$(mktemp -d "${TMPDIR:-/var/tmp}/nvc-st.XXXXXX")"; trap 'rm -rf "${_td:?}"' EXIT
   printf 'x\n' > "$_td/rel_file"
+  printf 'x\n' > "$_td/abs_file"
   ( cd "$_td" && _st 1 "$_td/rel_file" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" bash "$_self" --host jetson --out rel_file --model "$_self" )
+  ( cd "$_td" && _st 1 "$_td/abs_file" env CANARY_ALLOW_TEST_HOOKS=1 CANARY_SCRATCH_ROOT="$_td/scr" bash "$_self" --host jetson --out "$_td/abs_file" --model "$_self" )
   printf '#!/usr/bin/env bash\ncase "${1:-}" in --version) echo 1234567;; surface) echo "${STUB_SURF}";; esac\n' > "$_td/apr"
   printf '#!/usr/bin/env bash\necho "$*" > "${SRUN_LOG}"; exit 1\n' > "$_td/srun"; chmod +x "$_td/apr" "$_td/srun"
   _mk_surf() { printf '{"schema":"apr-cli-surface/v1","commands":['; local s="" v; for v in $1; do printf '%s{"key":"%s","leaf":true,"hidden":false,"foreign":false,"path":["%s"],"args":[{"role":"model","long":"gpu"}]}' "$s" "$v" "$v"; s=","; done; printf ']}\n'; }
