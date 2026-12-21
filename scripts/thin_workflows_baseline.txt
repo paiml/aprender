@@ -1,0 +1,5 @@
+# tool_version=none
+# Shrink-only ceiling for total inline `run:` shell lines across `.github/workflows/*.{yml,yaml}` and `.github/actions/**/action.{yml,yaml}`.
+# Regenerate after extracting inline shell to `scripts/ci/*.sh`:
+#   bash scripts/ci/thin_workflows_ratchet.sh --print-baseline
+4533
