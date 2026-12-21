@@ -147,8 +147,9 @@ impl PleGgufState {
     }
 
     /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.
+    #[cfg(test)]
     #[must_use]
-    pub fn has_resident_table(&self) -> bool {
+    pub(crate) fn has_resident_table(&self) -> bool {
         self.resident_table.is_some()
     }
 

@@ -2640,6 +2640,12 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
     let (_, mut st_direct) = init_ple_with_avail_ram(&r, &cfg, hc, None)
         .expect("init direct")
         .expect("ple present");
+    assert_eq!(
+        st_direct.preload_resident_if_fits(&r, Some(need - 1)),
+        Ok(false),
+        "preload_resident_if_fits must return Ok(false) below RAM threshold"
+    );
+    assert!(!st_direct.has_resident_table());
     assert!(
         st_direct
             .preload_resident_if_fits(&r, Some(need))

@@ -213,7 +213,8 @@ impl Qwen4CpuRunner {
         })
     }
     /// Returns true when the PLE embedding table was preloaded into RAM.
-    pub fn ple_table_is_resident(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn ple_table_is_resident(&self) -> bool {
         self.ple
             .as_ref()
             .is_some_and(|(_, st)| st.has_resident_table())
