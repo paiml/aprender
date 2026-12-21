@@ -61,6 +61,10 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
+fn compact_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 fn parse_path_attr(line: &str) -> Option<&str> {
     line.strip_prefix("#[path = \"")?.strip_suffix("\"]")
 }
@@ -69,27 +73,52 @@ fn parse_mod_stem(line: &str) -> Option<&str> {
     line.strip_prefix("mod ")?.strip_suffix(';')
 }
 
-/// Returns sorted stems of unconditionally compiled `#[path = "<subdir>/<stem>.rs"] mod <stem>;`
-/// declarations (rejects comments, `#[cfg(...)]`-gated modules, and mismatched `#[path]` attributes).
+fn is_item_start(line: &str, compact: &str) -> bool {
+    const PREFIXES: &[&str] = &["fn ", "pub fn ", "const ", "static "];
+    compact.starts_with("#[test]") || PREFIXES.iter().any(|p| line.starts_with(p))
+}
+
+fn check_mod_line<'a>(
+    line: &'a str,
+    compact: &str,
+    subdir: &str,
+    pending_path: &mut Option<&'a str>,
+    has_cfg: &mut bool,
+    out: &mut Vec<String>,
+) {
+    if compact.starts_with("#[cfg") {
+        *has_cfg = true;
+    } else if let Some(path) = parse_path_attr(line) {
+        *pending_path = Some(path);
+    } else if !compact.starts_with("#[") && !compact.starts_with("#![") {
+        if let Some(stem) = parse_mod_stem(line) {
+            if !*has_cfg && *pending_path == Some(format!("{subdir}/{stem}.rs").as_str()) {
+                out.push(stem.to_string());
+            }
+        }
+        *pending_path = None;
+        *has_cfg = false;
+    }
+}
+
+/// Returns sorted stems of unconditionally compiled top-level
+/// `#[path = "<subdir>/<stem>.rs"] mod <stem>;` declarations before the first item/test body.
+/// Rejects comments, crate-level `#![cfg(...)]`, item-level `#[cfg(...)]` (including spaced
+/// `#[ cfg(...)]`), mismatched `#[path]`, and anything inside functions/raw strings.
 fn active_mod_decls(src: &str, subdir: &str) -> Vec<String> {
     let clean = strip_comments(src);
     let mut out = Vec::new();
     let mut pending_path: Option<&str> = None;
     let mut has_cfg = false;
     for line in clean.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if line.starts_with("#[cfg") {
-            has_cfg = true;
-        } else if let Some(path) = parse_path_attr(line) {
-            pending_path = Some(path);
-        } else if !line.starts_with("#[") {
-            if let Some(stem) = parse_mod_stem(line) {
-                if !has_cfg && pending_path == Some(format!("{subdir}/{stem}.rs").as_str()) {
-                    out.push(stem.to_string());
-                }
-            }
-            pending_path = None;
-            has_cfg = false;
+        let compact = compact_ws(line);
+        if compact.starts_with("#![cfg") {
+            return Vec::new();
         }
+        if is_item_start(line, &compact) {
+            break;
+        }
+        check_mod_line(line, &compact, subdir, &mut pending_path, &mut has_cfg, &mut out);
     }
     out.sort();
     out
@@ -120,22 +149,34 @@ fn all_11_consolidated_modules_are_declared() {
 }
 
 #[test]
-fn mod_decl_guard_kills_comments_cfg_swapped_path_and_preserves_indent() {
+fn mod_decl_guard_kills_bypass_mutants_and_preserves_indent() {
     let sub = "rag_consolidated";
+    let valid = "#[path = \"rag_consolidated/a.rs\"]\nmod a;\n";
+    // Line & multi-line block comments rejected
+    assert!(active_mod_decls("// #[path = \"rag_consolidated/a.rs\"]\n// mod a;\n", sub).is_empty());
     assert!(
-        active_mod_decls("// #[path = \"rag_consolidated/a.rs\"]\n// mod a;\n", sub,).is_empty()
+        active_mod_decls("/*\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n*/\n", sub).is_empty()
     );
-    assert!(
-        active_mod_decls("/*\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n*/\n", sub,).is_empty()
-    );
-    assert!(active_mod_decls("#[cfg(any())]\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n", sub,)
-        .is_empty());
+    // Crate-level #![cfg(...)] (with or without inner space) rejects entire harness
+    assert!(active_mod_decls(&format!("#![cfg(any())]\n{valid}"), sub).is_empty());
+    assert!(active_mod_decls(&format!("#![ cfg(feature = \"never\")]\n{valid}"), sub).is_empty());
+    // Item-level #[cfg(...)] (before/after #[path], with or without space) rejected
+    assert!(active_mod_decls(&format!("#[cfg(any())]\n{valid}"), sub).is_empty());
+    assert!(active_mod_decls(&format!("#[ cfg(any())]\n{valid}"), sub).is_empty());
     assert!(active_mod_decls(
         "#[path = \"rag_consolidated/a.rs\"]\n#[cfg(feature = \"never\")]\nmod a;\n",
         sub,
     )
     .is_empty());
-    assert!(active_mod_decls("#[path = \"rag_consolidated/b.rs\"]\nmod a;\n", sub,).is_empty());
+    // Swapped #[path] rejected
+    assert!(active_mod_decls("#[path = \"rag_consolidated/b.rs\"]\nmod a;\n", sub).is_empty());
+    // Raw string inside a function body is never counted as a module declaration
+    assert!(active_mod_decls(
+        "fn decoy() {\n    let _ = r#\"\n#[path = \"rag_consolidated/a.rs\"]\nmod a;\n\"#;\n}\n",
+        sub,
+    )
+    .is_empty());
+    // Indented valid declaration accepted (pins .trim())
     assert_eq!(
         active_mod_decls("  #[path = \"rag_consolidated/a.rs\"]\n  mod a;\n", sub),
         vec!["a".to_string()],
