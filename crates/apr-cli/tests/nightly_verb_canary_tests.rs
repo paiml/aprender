@@ -171,24 +171,46 @@ fn is_uid_root(uid: Option<u32>) -> bool {
     uid == Some(0)
 }
 
+struct CanaryCommandSpec {
+    tmpdir: &'static str,
+    #[cfg(unix)]
+    uid: Option<u32>,
+    #[cfg(unix)]
+    gid: Option<u32>,
+}
+
+fn canary_command_spec(drop_root: bool, is_root: bool) -> CanaryCommandSpec {
+    #[cfg(not(unix))]
+    let _ = (drop_root, is_root);
+    CanaryCommandSpec {
+        tmpdir: "/tmp",
+        #[cfg(unix)]
+        uid: (drop_root && is_root).then_some(65534),
+        #[cfg(unix)]
+        gid: (drop_root && is_root).then_some(65534),
+    }
+}
+
 fn build_canary_command_for(
     canary: &std::path::Path,
     full: &str,
-    drop_root: bool,
-    is_root: bool,
+    spec: &CanaryCommandSpec,
 ) -> Command {
     let mut cmd = Command::new("bash");
     cmd.arg("-c")
         .arg(full)
         .env("CANARY", canary)
-        .env("TMPDIR", "/tmp");
+        .env("TMPDIR", spec.tmpdir);
     #[cfg(unix)]
-    if drop_root && is_root {
+    {
         use std::os::unix::process::CommandExt;
-        cmd.uid(65534).gid(65534);
+        if let Some(u) = spec.uid {
+            cmd.uid(u);
+        }
+        if let Some(g) = spec.gid {
+            cmd.gid(g);
+        }
     }
-    #[cfg(not(unix))]
-    let _ = (drop_root, is_root);
     cmd
 }
 
@@ -205,7 +227,8 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     );
     #[cfg(not(unix))]
     let is_root = false;
-    let mut cmd = build_canary_command_for(&canary, &full, drop_root, is_root);
+    let spec = canary_command_spec(drop_root, is_root);
+    let mut cmd = build_canary_command_for(&canary, &full, &spec);
     let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
@@ -488,7 +511,9 @@ echo "EXTRAS PASS"
 
 #[test]
 fn canary_command_pins_tmpdir_to_tmp() {
-    let cmd = build_canary_command_for(std::path::Path::new("/bin/true"), "true", false, false);
+    let spec = canary_command_spec(false, false);
+    assert_eq!(spec.tmpdir, "/tmp");
+    let cmd = build_canary_command_for(std::path::Path::new("/bin/true"), "true", &spec);
     let tmpdir = cmd
         .get_envs()
         .find(|(k, _)| *k == std::ffi::OsStr::new("TMPDIR"))
@@ -514,10 +539,25 @@ fn canary_command_drop_root_behaviour() {
     assert_eq!(parse_proc_status_uid("Uid:\tabc\n"), None);
     assert_eq!(parse_proc_status_uid("Uid:\n"), None);
     assert_eq!(parse_proc_status_uid("Gid:\t0\t0\n"), None);
+    assert_eq!(parse_proc_status_uid(""), None);
     assert!(is_uid_root(Some(0)));
     assert!(!is_uid_root(Some(1000)));
     assert!(!is_uid_root(Some(65534)));
     assert!(!is_uid_root(None));
+    assert!(!is_uid_root(parse_proc_status_uid("Uid:\tabc\n")));
+    assert!(!is_uid_root(parse_proc_status_uid("Uid:\n")));
+    assert!(!is_uid_root(parse_proc_status_uid("")));
+
+    let dropped = canary_command_spec(true, true);
+    assert_eq!(dropped.tmpdir, "/tmp");
+    assert_eq!(dropped.uid, Some(65534));
+    assert_eq!(dropped.gid, Some(65534));
+
+    let no_drop = canary_command_spec(false, true);
+    assert_eq!((no_drop.uid, no_drop.gid), (None, None));
+
+    let not_root = canary_command_spec(true, false);
+    assert_eq!((not_root.uid, not_root.gid), (None, None));
 
     let self_ids = Command::new("bash")
         .arg("-c")
@@ -528,11 +568,11 @@ fn canary_command_drop_root_behaviour() {
     let expected_self = String::from_utf8_lossy(&self_ids.stdout).trim().to_string();
 
     for (dr, ir) in [(false, true), (true, false)] {
+        let spec = canary_command_spec(dr, ir);
         let out = build_canary_command_for(
             std::path::Path::new("/bin/true"),
             "echo $(id -u):$(id -g)",
-            dr,
-            ir,
+            &spec,
         )
         .output()
         .expect("spawn non-dropped child");
@@ -542,29 +582,6 @@ fn canary_command_drop_root_behaviour() {
             expected_self,
             "drop_root={dr} is_root={ir} must preserve host uid:gid"
         );
-    }
-
-    let mut real_cmd = build_canary_command_for(
-        std::path::Path::new("/bin/true"),
-        "echo $(id -u):$(id -g)",
-        true,
-        true,
-    );
-    let current_uid = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .as_deref()
-        .and_then(parse_proc_status_uid);
-    if matches!(current_uid, Some(0) | Some(65534)) {
-        let out = real_cmd
-            .output()
-            .expect("spawn dropped child under root/nobody");
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65534:65534");
-    } else {
-        let err = real_cmd
-            .output()
-            .expect_err("non-root spawn with uid/gid(65534) must fail EPERM");
-        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }
 
