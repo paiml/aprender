@@ -618,6 +618,7 @@ fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
     assert!(trimmed.ends_with("</svg>"));
     assert!(trimmed.contains(r#"x="12.00" y="22.00""#));
     assert!(trimmed.contains("tier:canvas2d (cli-svg) | LIVE"));
+    assert!(trimmed.contains("apr:20.0 llama:20.0 (1.00x MATCH)"));
     assert!(trimmed.contains("selected: TraceDemo (61.9ms)"));
     assert!(trimmed.contains("tok/s:20.0 alloc:2 h2d:1 sync:1"));
 

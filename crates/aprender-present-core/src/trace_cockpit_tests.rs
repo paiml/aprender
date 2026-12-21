@@ -108,6 +108,8 @@ fn viewport_validation_enforces_exact_minimums_and_finiteness() {
         (319.9, 200.0),
         (320.0, 199.9),
         (f32::NAN, 240.0),
+        (f32::INFINITY, 240.0),
+        (640.0, f32::NAN),
         (640.0, f32::INFINITY),
     ] {
         let mut cfg = base_cfg();
@@ -237,6 +239,13 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
     assert!(cmds.iter().any(|c| matches!(
         c,
         DrawCommand::Text { content, position, .. }
+            if content == "apr:150.0 llama:120.0 (1.25x MATCH)"
+                && position.x == 320.0
+                && position.y == 22.0
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DrawCommand::Text { content, position, .. }
             if content == "qsa 2.0ms" && position.x == 12.0 && position.y == 58.0
     )));
     assert!(cmds.iter().any(|c| matches!(
@@ -267,6 +276,7 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
         0,
         0,
     )));
+    zero_only.update(TraceMsg::SelectBrick(2));
     let zero_cmds = render_trace_cockpit(&zero_only, &base_cfg()).expect("zero-only valid");
     let zero_bars: Vec<f32> = zero_cmds
         .iter()
@@ -286,6 +296,28 @@ fn populated_cockpit_caps_bars_highlights_selection_and_renders_svg() {
     assert!(zero_texts.contains(&"idle 0.0ms"));
     assert!(zero_texts.contains(&"neg 0.0ms"));
     assert!(zero_texts.contains(&"inf 0.0ms"));
+    assert!(zero_texts.contains(&"selected: inf (0.0ms)"));
+
+    // Pin clean_ms inside max_ms fold: [4.0, INFINITY] must scale 4.0 to full 296.0 (not 2.0).
+    let mut mixed_inf = TraceMonitorApp::new(4);
+    mixed_inf.update(TraceMsg::Sample(sample_frame("ok", 4.0, 10.0, 0, 0, 0)));
+    mixed_inf.update(TraceMsg::Sample(sample_frame(
+        "inf",
+        f32::INFINITY,
+        10.0,
+        0,
+        0,
+        0,
+    )));
+    let mixed_cmds = render_trace_cockpit(&mixed_inf, &base_cfg()).expect("mixed inf valid");
+    let mixed_w: Vec<f32> = mixed_cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCommand::Rect { bounds, .. } if bounds.x >= 12.0 => Some(bounds.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mixed_w, vec![296.0, 2.0]);
 
     // Pin .fold(1.0, f32::max): brick_ms = 0.5 scales against 1.0 floor (0.5 * 296 = 148.0).
     let mut sub_one = TraceMonitorApp::new(4);
