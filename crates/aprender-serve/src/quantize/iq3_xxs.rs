@@ -51,6 +51,13 @@ pub fn dequantize_iq3_xxs_block(block: &[u8], out: &mut [f32]) {
     dequantize_iq3_xxs_block_scalar(block, out);
 }
 
+const IQ3XXS_BIT_MASKS: [i32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+#[inline]
+fn pack_iq3xxs_pair(g1: u32, g2: u32) -> i64 {
+    (u64::from(g1) | (u64::from(g2) << 32)) as i64
+}
+
 trait Iq3XxsOps {
     /// Dequantize 8 `IQ3_XXS` elements from grid words `g1`/`g2`, sign mask `signs`, and scale `db`.
     ///
@@ -69,8 +76,8 @@ impl Iq3XxsOps for HwIq3XxsAvx2 {
     #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
     unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8) {
         use std::arch::x86_64::*;
-        let v_bit_masks = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
-        let packed = (u64::from(g1) | (u64::from(g2) << 32)) as i64;
+        let v_bit_masks = _mm256_loadu_si256(IQ3XXS_BIT_MASKS.as_ptr().cast());
+        let packed = pack_iq3xxs_pair(g1, g2);
         let mag = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_cvtsi64_si128(packed)));
         let neg_mask = _mm256_cmpgt_epi32(
             _mm256_and_si256(_mm256_set1_epi32(i32::from(signs)), v_bit_masks),

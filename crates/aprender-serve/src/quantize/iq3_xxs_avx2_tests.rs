@@ -1,27 +1,25 @@
 use super::{
     dequantize_iq3_xxs, dequantize_iq3_xxs_block, dequantize_iq3_xxs_block_scalar,
-    dequantize_iq3_xxs_dispatch_with, Iq3XxsOps, IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE,
-    IQ3XXS_DEQ_SCALAR_CALLS, IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
+    dequantize_iq3_xxs_dispatch_with, pack_iq3xxs_pair, Iq3XxsOps, IQ3XXS_BIT_MASKS,
+    IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE, IQ3XXS_DEQ_SCALAR_CALLS,
+    IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
 };
 
 struct ShimIq3XxsAvx2;
 
 impl Iq3XxsOps for ShimIq3XxsAvx2 {
     unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8) {
-        for j in 0..4usize {
-            let m1 = ((g1 >> (8 * j)) & 0xff) as f32;
-            let m2 = ((g2 >> (8 * j)) & 0xff) as f32;
-            let s1 = if (signs & (1u8 << j)) != 0 { -1.0 } else { 1.0 };
-            let s2 = if (signs & (1u8 << (j + 4))) != 0 {
+        let bytes = (pack_iq3xxs_pair(g1, g2) as u64).to_le_bytes();
+        let signs_i32 = i32::from(signs);
+        for lane in 0..8usize {
+            let mag = f32::from(bytes[lane]);
+            let sign = if (signs_i32 & IQ3XXS_BIT_MASKS[lane]) > 0 {
                 -1.0
             } else {
                 1.0
             };
             // SAFETY: Caller guarantees `dst` is writable for 8 f32s.
-            unsafe {
-                *dst.add(j) = (db * m1) * s1;
-                *dst.add(j + 4) = (db * m2) * s2;
-            }
+            unsafe { *dst.add(lane) = (db * mag) * sign };
         }
     }
 }
@@ -174,6 +172,23 @@ fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
         format!("{err}").contains("not a multiple of block size"),
         "unexpected error: {err}"
     );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn iq3_xxs_deny_feature_guard_forces_scalar() {
+    let blk = make_iq3xxs_block(0x3C00, 9);
+    let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
+    let _guard = crate::isa::DenyFeatureGuard::new("avx2");
+    reset_calls();
+    dequantize_iq3_xxs_block(&blk, &mut out);
+    assert_eq!(queried_feature(), Some("avx2"));
+    assert_eq!(avx2_calls(), 0, "DenyFeatureGuard(avx2) must bypass AVX2");
+    assert_eq!(scalar_calls(), 1, "DenyFeatureGuard(avx2) must run scalar");
+    let want = reference_block(&blk);
+    for i in 0..IQ3_XXS_BLOCK_ELEMS {
+        assert_eq!(out[i].to_bits(), want[i].to_bits(), "denied i={i}");
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
