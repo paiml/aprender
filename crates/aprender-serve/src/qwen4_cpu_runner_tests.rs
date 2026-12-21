@@ -2537,9 +2537,22 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
 fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
     use crate::qwen4_ple_gguf::{
-        gather_ple_row, gather_ple_row_with, host_available_ram_bytes, parse_mem_available_bytes,
-        should_preload_ple_table, PleGgufState, PLE_PRELOAD_HEADROOM_BYTES,
+        gather_ple_row, gather_ple_row_with, host_available_ram_bytes_from,
+        parse_mem_available_bytes, should_preload_ple_table, wrap_resident_table, PleGgufState,
+        PLE_PRELOAD_HEADROOM_BYTES,
     };
+
+    // Pin zero-copy Arc<Vec<u8>> ownership transfer (kills Arc::new(bytes.clone())).
+    let owned = vec![1u8, 2, 3, 4];
+    let raw_ptr = owned.as_ptr();
+    let wrapped = wrap_resident_table(owned);
+    assert_eq!(wrapped.as_ptr(), raw_ptr);
+
+    #[cfg(target_os = "linux")]
+    assert!(
+        host_available_ram_bytes_from(Path::new("/proc/meminfo")).is_some_and(|v| v > 0),
+        "Linux /proc/meminfo must report positive MemAvailable bytes"
+    );
 
     assert_eq!(PLE_PRELOAD_HEADROOM_BYTES, 8 * 1024 * 1024 * 1024);
     assert!(!should_preload_ple_table(0, u64::MAX));
@@ -2575,23 +2588,44 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     write_tiny_qwen4_gguf(&no_ple_path, false);
 
     let runner = Qwen4CpuRunner::open(&ple_path, 8).expect("open ple runner");
-    let table_len = runner
+    let loc = runner
         .reader()
         .locate(ENGRAM_TENSOR)
-        .expect("engram tensor")
-        .byte_len;
-    assert!(table_len > 0);
-    if host_available_ram_bytes().is_some_and(|a| should_preload_ple_table(table_len, a)) {
-        assert!(
-            runner.ple.as_ref().expect("ple").1.has_resident_table(),
-            "init_ple must preload PLE table when host RAM exceeds table + 8 GiB headroom"
-        );
-    }
+        .expect("engram tensor");
+    let table_len = loc.byte_len;
+    let total_rows = loc.dims[0];
+    assert!(table_len > 0 && total_rows > 1);
 
-    // Hermetic init_ple_with_budget tests (run on every OS regardless of host RAM):
-    // None budget -> no preload; below budget -> no preload; at budget -> preloaded.
+    // Hermetic meminfo-file injection through init_ple_from_meminfo (runs on every OS):
+    // missing path -> no preload; below-budget meminfo -> no preload; at-budget meminfo -> preloaded.
     let hc = runner.hc_shape();
     let cfg = runner.config();
+    let missing_mi = dir.join("no_meminfo");
+    assert_eq!(host_available_ram_bytes_from(&missing_mi), None);
+    let (_, st_mi_none) = init_ple_from_meminfo(runner.reader(), cfg, hc, &missing_mi)
+        .expect("init_ple missing meminfo")
+        .expect("ple present");
+    assert!(!st_mi_none.has_resident_table());
+
+    let low_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES - 1) / 1024;
+    let low_mi = dir.join("meminfo_low");
+    std::fs::write(&low_mi, format!("MemAvailable: {low_kb} kB\n")).expect("write low meminfo");
+    assert_eq!(host_available_ram_bytes_from(&low_mi), Some(low_kb * 1024));
+    let (_, st_mi_low) = init_ple_from_meminfo(runner.reader(), cfg, hc, &low_mi)
+        .expect("init_ple low meminfo")
+        .expect("ple present");
+    assert!(!st_mi_low.has_resident_table());
+
+    let fit_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES).div_ceil(1024);
+    let fit_mi = dir.join("meminfo_fit");
+    std::fs::write(&fit_mi, format!("MemAvailable: {fit_kb} kB\n")).expect("write fit meminfo");
+    assert_eq!(host_available_ram_bytes_from(&fit_mi), Some(fit_kb * 1024));
+    let (_, st_mi_fit) = init_ple_from_meminfo(runner.reader(), cfg, hc, &fit_mi)
+        .expect("init_ple fit meminfo")
+        .expect("ple present");
+    assert!(st_mi_fit.has_resident_table());
+
+    // Exact byte-level budget boundaries via init_ple_with_budget:
     let (_, st_none) = init_ple_with_budget(runner.reader(), cfg, hc, None)
         .expect("init_ple None")
         .expect("ple present");
@@ -2663,6 +2697,12 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     let row1_ram =
         gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 1, Some(&raw_table)).expect("ram row");
     assert_eq!(row1_ram, row1_disk);
+    // Exact final row (end == buf.len()) kills `end <= buf.len()` -> `end < buf.len()` mutant.
+    let last_row = (total_rows - 1) as i64;
+    let last_disk = gather_ple_row(runner.reader(), ENGRAM_TENSOR, last_row).expect("disk last");
+    let last_ram = gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, last_row, Some(&raw_table))
+        .expect("ram last row must succeed when end == buf.len()");
+    assert_eq!(last_ram, last_disk);
     assert_eq!(
         gather_ple_row_with(runner.reader(), ENGRAM_TENSOR, 0, Some(&[0u8; 1])).unwrap_err(),
         "PLE resident slice out of bounds"

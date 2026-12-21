@@ -56,11 +56,17 @@ pub(crate) fn parse_mem_available_bytes(meminfo: &str) -> Option<u64> {
     meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024))
 }
 
-/// Returns host available RAM in bytes from `/proc/meminfo` when present.
+/// Reads `MemAvailable:` bytes from a `/proc/meminfo`-formatted file path.
 #[must_use]
 #[rustfmt::skip]
-pub(crate) fn host_available_ram_bytes() -> Option<u64> {
-    std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_mem_available_bytes(&s))
+pub(crate) fn host_available_ram_bytes_from(path: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok().and_then(|s| parse_mem_available_bytes(&s))
+}
+
+/// Wraps an owned PLE table buffer in an `Arc` without copying its backing allocation.
+#[must_use]
+pub(crate) fn wrap_resident_table(bytes: Vec<u8>) -> std::sync::Arc<Vec<u8>> {
+    std::sync::Arc::new(bytes)
 }
 
 /// Decode/prefill PLE state carrying n-gram history and dilated causal conv history.
@@ -138,7 +144,7 @@ impl PleGgufState {
     pub fn preload_table_with_budget(&mut self, r: &Qwen4SplitReader, avail_ram_bytes: u64) -> OpResult<bool> {
         let Some(loc) = r.locate(ENGRAM_TENSOR) else { return Ok(false); };
         if !should_preload_ple_table(loc.byte_len, avail_ram_bytes) { return Ok(false); }
-        self.table_bytes = Some(std::sync::Arc::new(r.read_tensor_bytes(ENGRAM_TENSOR).map_err(|e| e.to_string())?));
+        self.table_bytes = Some(wrap_resident_table(r.read_tensor_bytes(ENGRAM_TENSOR).map_err(|e| e.to_string())?));
         Ok(true)
     }
     /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.

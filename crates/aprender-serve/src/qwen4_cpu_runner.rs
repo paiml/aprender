@@ -129,16 +129,16 @@ fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4
 #[rustfmt::skip]
 pub(crate) fn init_ple_with_budget(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape, avail_ram_bytes: Option<u64>) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
     let mut ple = init_ple_from_md(r.metadata(), c, hc)?;
-    if let (Some((_, st)), Some(avail)) = (&mut ple, avail_ram_bytes) {
-        if let Err(e) = st.preload_table_with_budget(r, avail) {
-            eprintln!("[apr] PLE RAM preload skipped (using lazy pread): {e}");
-        }
-    }
+    if let (Some((_, st)), Some(avail)) = (&mut ple, avail_ram_bytes) { let _ = st.preload_table_with_budget(r, avail); }
     Ok(ple)
 }
 #[rustfmt::skip]
+pub(crate) fn init_ple_from_meminfo(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape, meminfo: &Path) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    init_ple_with_budget(r, c, hc, crate::qwen4_ple_gguf::host_available_ram_bytes_from(meminfo))
+}
+#[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    init_ple_with_budget(r, c, hc, crate::qwen4_ple_gguf::host_available_ram_bytes())
+    init_ple_from_meminfo(r, c, hc, Path::new("/proc/meminfo"))
 }
 
 #[rustfmt::skip]
