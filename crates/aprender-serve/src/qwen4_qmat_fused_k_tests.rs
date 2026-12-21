@@ -1,49 +1,16 @@
-use super::{QMat, FUSED_K_CALLS, SKIP_WASM_IN_TEST};
+use super::{Dtype, QMat, FUSED_K_CALLS, SKIP_WASM_IN_TEST};
 
-struct SkipWasmGuard;
-impl SkipWasmGuard {
+struct SkipEarlierArmsGuard;
+impl SkipEarlierArmsGuard {
     fn new() -> Self {
         SKIP_WASM_IN_TEST.with(|f| f.set(true));
         Self
     }
 }
-impl Drop for SkipWasmGuard {
+impl Drop for SkipEarlierArmsGuard {
     fn drop(&mut self) {
         SKIP_WASM_IN_TEST.with(|f| f.set(false));
     }
-}
-
-#[test]
-fn qmat_matvec_routes_q5k_and_q6k_through_fused_parallel_arm() {
-    #[cfg(target_arch = "aarch64")]
-    return; // ARM64 routes all 9 dtypes through matvec_neon_iq4 before matvec_fused_q5k_q6k.
-
-    let _guard = SkipWasmGuard::new();
-    let x: Vec<f32> = (0..256).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect();
-    for (qtype, row_bytes, name) in [(13u32, 176usize, "q5k_mv"), (14u32, 210usize, "q6k_mv")] {
-        let bytes = quant_bytes(4, qtype, row_bytes);
-        let m = QMat::new(name, qtype, &[4, 256], &bytes).unwrap();
-        FUSED_K_CALLS.with(|c| c.set(0));
-        let got = m.matvec(&x).unwrap();
-        assert_eq!(
-            FUSED_K_CALLS.with(core::cell::Cell::get),
-            1,
-            "{name} must hit fused arm"
-        );
-        let want = scalar_oracle(&m, &x);
-        for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
-            assert!(
-                (g - w).abs() <= 1e-4_f32 * w.abs().max(1.0),
-                "{name} row={r}"
-            );
-        }
-    }
-    // Non-Q5K/Q6K dtype (Q8_0) must not increment FUSED_K_CALLS.
-    let q8_bytes = vec![0u8; 2 * 34];
-    let q8 = QMat::new("q8_mv", 8, &[2, 32], &q8_bytes).unwrap();
-    FUSED_K_CALLS.with(|c| c.set(0));
-    let _ = q8.matvec(&[1.0f32; 32]).unwrap();
-    assert_eq!(FUSED_K_CALLS.with(core::cell::Cell::get), 0);
 }
 
 fn quant_bytes(rows: usize, qtype: u32, row_bytes: usize) -> Vec<u8> {
@@ -79,6 +46,51 @@ fn scalar_oracle(m: &QMat<'_>, x: &[f32]) -> Vec<f32> {
                 .sum::<f64>() as f32
         })
         .collect()
+}
+
+#[test]
+fn qmat_matvec_routes_q5k_and_q6k_through_fused_parallel_arm() {
+    let _guard = SkipEarlierArmsGuard::new();
+    let x: Vec<f32> = (0..256).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect();
+    for (qtype, row_bytes, name) in [(13u32, 176usize, "q5k_mv"), (14u32, 210usize, "q6k_mv")] {
+        let bytes = quant_bytes(4, qtype, row_bytes);
+        let m = QMat::new(name, qtype, &[4, 256], &bytes).unwrap();
+        FUSED_K_CALLS.with(|c| c.set(0));
+        let got = m.matvec(&x).unwrap();
+        assert_eq!(
+            FUSED_K_CALLS.with(core::cell::Cell::get),
+            1,
+            "{name} must hit fused arm"
+        );
+        let want = scalar_oracle(&m, &x);
+        for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-4_f32 * w.abs().max(1.0),
+                "{name} row={r}"
+            );
+        }
+    }
+    // Non-Q5K/Q6K dtype (Q8_0) must not increment FUSED_K_CALLS.
+    let q8_bytes = vec![0u8; 2 * 34];
+    let q8 = QMat::new("q8_mv", 8, &[2, 32], &q8_bytes).unwrap();
+    FUSED_K_CALLS.with(|c| c.set(0));
+    let _ = q8.matvec(&[1.0f32; 32]).unwrap();
+    assert_eq!(FUSED_K_CALLS.with(core::cell::Cell::get), 0);
+
+    // Error propagation through QMat::matvec (kills falling through on Err at return res.map).
+    let short_q5k = vec![0u8; 176];
+    let bad = QMat {
+        name: "bad_q5k_mv",
+        dtype: Dtype::Q5K,
+        rows: 2,
+        cols: 256,
+        row_bytes: 176,
+        bytes: &short_q5k,
+    };
+    FUSED_K_CALLS.with(|c| c.set(0));
+    let err = bad.matvec(&x).unwrap_err();
+    assert_eq!(FUSED_K_CALLS.with(core::cell::Cell::get), 1);
+    assert!(err.starts_with("bad_q5k_mv: "), "got: {err}");
 }
 
 #[test]

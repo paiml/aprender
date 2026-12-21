@@ -231,7 +231,7 @@ impl<'a> QMat<'a> {
         }
         let mut out = vec![0.0; self.rows];
         #[cfg(any(test, target_arch = "aarch64"))]
-        if Self::neon_iq4_enabled() {
+        if Self::neon_iq4_enabled() && !Self::skip_wasm_for_test() {
             if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
                 return res.map(|()| out);
             }
@@ -342,7 +342,7 @@ impl<'a> QMat<'a> {
         Some(res)
     }
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(test)))]
+    #[cfg(not(test))]
     const fn skip_wasm_for_test() -> bool {
         false
     }
