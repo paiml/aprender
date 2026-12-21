@@ -158,40 +158,27 @@ STUB
     assert_rc 1 "missing hw-matrix receipt fails" 0.101.0 "$sha" "not committed in origin/main"
     seal_receipt "$sha" headonly; assert_rc 1 "feature-branch HEAD commit not in origin/main fails" 0.101.0 "$sha" "not committed in origin/main"; seal_receipt "$sha"; git -C "$td/repo" update-index --skip-worktree evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; seal_receipt "$nodiff_sha" nocommit; assert_rc 1 "skip-worktree working-tree edit cannot bypass origin/main blob verification" 0.101.0 "$nodiff_sha" "FAIL hw-matrix:"; git -C "$td/repo" update-index --no-skip-worktree evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256; git -C "$td/repo" checkout -q HEAD -- evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256
     install -d "$td/defrepo/scripts/release"; install -m 755 "$0" "$td/defrepo/scripts/release_train_check.sh"; install -m 755 "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" "$td/defrepo/scripts/release/hw_matrix_parity_verify.sh"; git -C "$td/defrepo" -c core.hooksPath=/dev/null init -q; git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false add -A && git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm init && git -C "$td/defrepo" update-ref refs/remotes/origin/main HEAD; n=$((n + 1)); local drc=0 dout=""; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/defrepo/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"not committed in origin/main"* ]] && printf 'ok   row %s (rc=%s) default hw_root ignores cwd and REPO_ROOT (negative control)\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root neg :: %s\n' "$n" "$dout" >&2; fails=1; }; install -d "$td/defrepo/evidence/hw-matrix-parity"; install -m 644 "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json" "$td/defrepo/evidence/hw-matrix-parity/v0.101.0-receipt.json"; install -m 644 "$td/repo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256" "$td/defrepo/evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256"; git -C "$td/defrepo" -c core.hooksPath=/dev/null add -A && git -C "$td/defrepo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm rcpt && git -C "$td/defrepo" update-ref refs/remotes/origin/main HEAD; git -C "$td/repo" update-index --force-remove evidence/hw-matrix-parity/v0.101.0-receipt.json evidence/hw-matrix-parity/v0.101.0-receipt.json.sha256 >/dev/null && git -C "$td/repo" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm drop2 && git -C "$td/repo" update-ref refs/remotes/origin/main HEAD; n=$((n + 1)); drc=0; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/defrepo/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 0 ] && [[ $dout == *"PASS: hw-matrix-parity"* ]] && printf 'ok   row %s (rc=%s) default hw_root uses SCRIPT_DIR/.. even when cwd lacks receipt (positive control)\n' "$n" "$drc" || { printf 'FAIL row %s default hw_root pos :: %s\n' "$n" "$dout" >&2; fails=1; }; seal_receipt "$sha"; printf '#!/usr/bin/env bash\necho "FAIL: stubbed verifier self-test" >&2; exit 1\n' > "$td/defrepo/scripts/release/hw_matrix_parity_verify.sh"; n=$((n + 1)); drc=0; dout=$( bash "$td/defrepo/scripts/release_train_check.sh" --self-test 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"stubbed verifier self-test"* ]] && printf 'ok   row %s (rc=%s) failing verifier --self-test propagates rc=1\n' "$n" "$drc" || { printf 'FAIL row %s verifier self-test propagation :: %s\n' "$n" "$dout" >&2; fails=1; }; TMPDIR="$td/no_such_tmp_dir" assert_rc 1 "unwritable TMPDIR fails mktemp cleanly" 0.101.0 "$sha" "FAIL hw-matrix: mktemp failed"; install -d "$td/nogit/scripts/release"; install -m 755 "$0" "$td/nogit/scripts/release_train_check.sh"; install -m 755 "${SCRIPT_DIR}/release/hw_matrix_parity_verify.sh" "$td/nogit/scripts/release/hw_matrix_parity_verify.sh"; n=$((n + 1)); drc=0; dout=$( sh -c 'cd "$1" && shift && exec "$@"' _ "$td/repo" env GIT_CEILING_DIRECTORIES="$td" PATH="$td/bin:$PATH" RELEASE_TRAIN_ROOT="$td/repo" bash "$td/nogit/scripts/release_train_check.sh" 0.101.0 "$sha" 2>&1 ) || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"hw_root unavailable"* ]] && printf 'ok   row %s (rc=%s) script outside git repo refuses empty hw_root\n' "$n" "$drc" || { printf 'FAIL row %s nogit hw_root :: %s\n' "$n" "$dout" >&2; fails=1; }; ( fails=0; assert_rc 1 "neg-rc" 0.101.0 "$sha" "PASS: hw-matrix-parity" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( fails=0; assert_rc 0 "neg-pat" 0.101.0 "$sha" "NO_SUCH_SUBSTR" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( fails=0; assert_rc 0 "neg-glob" 0.101.0 "$sha" "PASS: hw-matrix-*" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( run_all_checks() { printf 'silent-err\n'; return 1; }; fails=0; assert_rc 1 "neg-def-fail" 0.101.0 "$sha" "" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) && ( run_all_checks() { printf 'silent-ok\n'; return 0; }; fails=0; assert_rc 0 "neg-def-pass" 0.101.0 "$sha" "" >/dev/null 2>&1; [ "$fails" -eq 1 ] ) || { printf 'FAIL assert_rc negative control\n' >&2; fails=1; }
-    assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
-    FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
-    FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0
-    assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
-    assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00
-    assert_rc 1 "oversized semver component fails" 99999999999999999999999.0.0
+    assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha" "FAIL main-sha:"
+    FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0 "$sha" "FAIL main-sha:"
+    FX_GATE=failure assert_rc 1 "failed gate job fails" 0.101.0 "$sha" "FAIL main-sha:"
+    assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0 "$sha" "FAIL version:"
+    assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00 "$sha" "FAIL version:"
+    assert_rc 1 "oversized semver component fails" 99999999999999999999999.0.0 "$sha" "FAIL version:"
     assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0 "$sha" "FAIL version:"; assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0 "$sha" "FAIL version:"
-    FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
-    FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.101.0
-    FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.101.0
-    FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.101.0
-    FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.101.0
-    printf '# tool_version=none\npmat_version: 3.40.0\n' > "$td/repo/scripts/none_baseline.txt"
-    assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.101.0
-    printf '# tool_version=none\rpmat_version: 3.40.0\r' > "$td/repo/scripts/none_baseline.txt"
-    assert_rc 1 "CR-only hidden pmat_version drift fails" 0.101.0
-    printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"
-    printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "second drifted header in same file fails" 0.101.0
-    printf '# tool_version=pmat 3.44.0\n  # tool_version=pmat 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "indented drifted tool_version header fails" 0.101.0
-    printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    assert_rc 1 "malformed tool_version header fails" 0.101.0
-    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"
-    assert_rc 1 "headerless baseline fails" 0.101.0
-    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"
-    assert_rc 1 "bashrs-only (missing pmat) fails" 0.101.0
-    rm -f "$td/repo/scripts/"*baseline*.txt
-    assert_rc 1 "zero baselines fails (anti-vacuity)" 0.101.0
-    git -C "$td/repo" tag -d v0.9.0 v0.82.0 v0.100.0 >/dev/null
-    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
-    printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
-    assert_rc 1 "no final tag fails" 0.101.0
+    FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0 "$sha" "FAIL crates.io:"
+    FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.101.0 "$sha" "FAIL crates.io:"
+    FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.101.0 "$sha" "FAIL crates.io:"
+    FX_DEMOS_WF=disabled assert_rc 1 "present-demos ci.yml disabled fails" 0.101.0 "$sha" "FAIL present-demos:"
+    FX_DEMOS_RUN=failure assert_rc 1 "present-demos red fails" 0.101.0 "$sha" "FAIL present-demos:"
+    printf '# tool_version=none\npmat_version: 3.40.0\n' > "$td/repo/scripts/none_baseline.txt"; assert_rc 1 "hidden pmat_version drift after tool_version=none fails" 0.101.0 "$sha" "FAIL tools:"
+    printf '# tool_version=none\rpmat_version: 3.40.0\r' > "$td/repo/scripts/none_baseline.txt"; assert_rc 1 "CR-only hidden pmat_version drift fails" 0.101.0 "$sha" "FAIL tools:"
+    printf '# tool_version=none (grep)\n0\n' > "$td/repo/scripts/none_baseline.txt"; printf '# tool_version=pmat 3.44.0\npmat_version: 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"; assert_rc 1 "second drifted header in same file fails" 0.101.0 "$sha" "FAIL tools:"
+    printf '# tool_version=pmat 3.44.0\n  # tool_version=pmat 3.40.0\n' > "$td/repo/scripts/pmat_baseline.txt"; assert_rc 1 "indented drifted tool_version header fails" 0.101.0 "$sha" "FAIL tools:"
+    printf '# tool_version=pmat v3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; assert_rc 1 "malformed tool_version header fails" 0.101.0 "$sha" "FAIL tools:"
+    printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; printf '0\n' > "$td/repo/scripts/headerless_baseline.txt"; assert_rc 1 "headerless baseline fails" 0.101.0 "$sha" "FAIL tools:"
+    rm -f "$td/repo/scripts/headerless_baseline.txt" "$td/repo/scripts/pmat_baseline.txt" "$td/repo/scripts/stamped_baseline.txt"; assert_rc 1 "bashrs-only (missing pmat) fails" 0.101.0 "$sha" "FAIL tools:"
+    rm -f "$td/repo/scripts/"*baseline*.txt; assert_rc 1 "zero baselines fails (anti-vacuity)" 0.101.0 "$sha" "FAIL tools:"
+    git -C "$td/repo" tag -d v0.9.0 v0.82.0 v0.100.0 >/dev/null; printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"; printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"; assert_rc 1 "no final tag fails" 0.101.0 "$sha" "FAIL version:"
     [ "$n" -eq 39 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
