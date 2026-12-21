@@ -229,6 +229,14 @@ fn validate_graph(graph: &ComputeGraph, max_size: usize) -> Result<Vec<usize>, c
         };
         sizes.push(size);
     }
+    for &out_idx in &graph.outputs {
+        if out_idx >= graph.nodes.len() {
+            return Err(crate::GpuError::InvalidParameter(format!(
+                "output node {out_idx} out of bounds (len {})",
+                graph.nodes.len()
+            )));
+        }
+    }
     Ok(sizes)
 }
 
@@ -275,6 +283,7 @@ fn swiglu_up_input(graph: &ComputeGraph, idx: usize) -> Option<usize> {
         || mul.op != TensorOp::Mul
         || silu.shape[0] != mul.shape[0]
         || silu.shape[2] != mul.shape[2]
+        || graph.is_output(idx)
         || consumer_count(graph, idx) != 1
     {
         return None;
@@ -427,6 +436,10 @@ mod fusion_tests;
 #[cfg(test)]
 #[path = "executor_swiglu_fusion_tests.rs"]
 mod swiglu_fusion_tests;
+
+#[cfg(test)]
+#[path = "executor_output_pin_tests.rs"]
+mod output_pin_tests;
 
 #[cfg(test)]
 #[path = "executor_validation_tests.rs"]
