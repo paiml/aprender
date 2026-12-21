@@ -124,11 +124,11 @@ fn avx2_log_exact_literals_powers_of_two_and_unit() {
 }
 
 #[test]
-fn avx2_log_tight_ulp_pins_kill_poly_and_scale_drift() {
+fn avx2_log_tight_ulp_pins_kill_scale_and_poly3_drift() {
     assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
-    // 0-ULP bit-exact pins (same IEEE-754 lane arithmetic as Sse2Backend) across all 8 lanes:
-    // lanes 0..4 cover extreme |t|=0.1716 and large exponents (1024, 1e30);
-    // lanes 4..8 cover LOG2_E and LOG10_E 1-ULP witnesses.
+    // 0-ULP bit-exact pins killing 1-ULP drift in exp_scale/poly_scale (LN_2, LOG2_E, LOG10_2,
+    // LOG10_E), MANT_OFFSET/MANT_BASE, and AVX2_LN_POLY[3..=4]; AVX2_LN_POLY[0..=2] are pinned
+    // directly in avx2_log_constants_pinned_exact (their +-1 ULP deltas are sub-ULP in f32).
     let x = [
         0.707_106_77f32,
         f32::from_bits(0x3fb5_04f2),
@@ -182,6 +182,25 @@ fn avx2_log_tight_ulp_pins_kill_poly_and_scale_drift() {
             0x0000_0000,
         ]
     );
+
+    // Exact 0-ULP witnesses for AVX2_LN_POLY[3] (1/3 +1 ULP and -1 ULP):
+    let p3_in = [
+        f32::from_bits(0x3f35_0540), // poly[3]+1 -> 0xbeb1_713f (head: 0xbeb1_713e)
+        f32::from_bits(0x3f35_07f0), // poly[3]-1 -> 0xbeb1_69a4 (head: 0xbeb1_69a5)
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+    ];
+    let mut p3_out = [SENTINEL; 8];
+    reset_fast();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe { Avx2Backend::ln(&p3_in, &mut p3_out) };
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(p3_out[0].to_bits(), 0xbeb1_713e);
+    assert_eq!(p3_out[1].to_bits(), 0xbeb1_69a5);
 }
 
 #[test]
