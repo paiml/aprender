@@ -2552,6 +2552,12 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
             .expect("valid meminfo"),
         2048 * 1024
     );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable: 1 kB\nMemAvailable: 2 kB\n")
+            .expect("first match"),
+        1024
+    );
+    assert!(parse_meminfo_available_bytes("MemAvailable 2048 kB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable:\n").is_err());
     assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
@@ -2701,6 +2707,11 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &dir.join("no_meminfo"))
             .expect("open runner missing");
     assert!(!runner_missing.ple_table_is_resident());
+    let mf_bad = dir.join("meminfo_bad");
+    std::fs::write(&mf_bad, "MemAvailable:\n").expect("write bad meminfo");
+    let runner_bad = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_bad)
+        .expect("malformed meminfo must fall open to disk path");
+    assert!(!runner_bad.ple_table_is_resident());
     let runner_src = include_str!("qwen4_cpu_runner.rs");
     let open_idx = runner_src
         .find("pub fn open_with_ctx_limit(")
