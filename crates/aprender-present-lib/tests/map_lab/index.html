@@ -294,7 +294,21 @@ function distinctOpaqueColors(src) {
   return seen.size;
 }
 
+function hasMultipleOpaqueColors(src) {
+  return distinctOpaqueColors(src) >= 2;
+}
+
 await run("SCENE3D_RENDERS", async () => {
+  // Pin threshold against >= 1 mutant: a 1-colour solid-clear canvas MUST fail hasMultipleOpaqueColors.
+  const clearOnly = document.createElement("canvas");
+  clearOnly.width = 4;
+  clearOnly.height = 4;
+  const clearCtx = clearOnly.getContext("2d");
+  clearCtx.fillStyle = "#112233";
+  clearCtx.fillRect(0, 0, 4, 4);
+  const clearColors = distinctOpaqueColors(clearOnly);
+  const clearRejected = clearColors === 1 && !hasMultipleOpaqueColors(clearOnly);
+
   const c3 = document.createElement("canvas");
   c3.id = "lab-scene3d";
   c3.width = 64;
@@ -303,9 +317,10 @@ await run("SCENE3D_RENDERS", async () => {
   try {
     const tooltip = lab.probe_scene3d("lab-scene3d");
     const colors = distinctOpaqueColors(c3);
+    const multiColor = hasMultipleOpaqueColors(c3);
     return {
-      ok: typeof tooltip === "string" && tooltip.startsWith("Active: Presentar ") && colors >= 2,
-      detail: `tooltip=${tooltip} distinct_colors=${colors}`,
+      ok: clearRejected && typeof tooltip === "string" && tooltip.startsWith("Active: Presentar ") && multiColor,
+      detail: `tooltip=${tooltip} distinct_colors=${colors} clear_only_rejected=${clearRejected}`,
     };
   } finally {
     c3.remove();
@@ -321,12 +336,15 @@ await run("WEBGPU3D_PROBE", async () => {
   try {
     const status = await lab.probe_webgpu3d("lab-webgpu3d");
     const colors = distinctOpaqueColors(cg);
+    const multiColor = hasMultipleOpaqueColors(cg);
     return {
-      ok: status === "webgpu:rendered" && colors >= 2,
+      ok: status === "webgpu:rendered" && multiColor,
       detail: `status=${status} distinct_colors=${colors}`,
     };
   } catch (e) {
-    return { ok: false, detail: `skip:no-adapter (${String(e)})` };
+    const msg = String(e);
+    const label = msg.includes("webgpu:no-adapter") ? `no-adapter: ${msg}` : `error: ${msg}`;
+    return { ok: false, detail: label };
   } finally {
     cg.remove();
   }
