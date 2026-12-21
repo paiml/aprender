@@ -23,8 +23,27 @@ fn queried_feature() -> Option<&'static str> {
     Q5K_DEQ_QUERIED_FEATURE.with(core::cell::Cell::get)
 }
 
-fn expect_avx2() -> bool {
-    is_x86_feature_detected!("avx2") && crate::isa::permits("avx2")
+fn assert_avx2_dispatched(expected_blocks: usize, ctx: &str) {
+    assert_eq!(
+        queried_feature(),
+        Some("avx2"),
+        "{ctx}: dispatch guard must query literal \"avx2\""
+    );
+    if crate::isa::permits("avx2") {
+        assert!(
+            is_x86_feature_detected!("avx2"),
+            "{ctx}: x86_64 test host must support AVX2 (fail-closed; set APR_FORCE_ISA=scalar to test scalar)"
+        );
+        assert_eq!(avx2_calls(), expected_blocks, "{ctx}");
+        assert_eq!(
+            scalar_calls(),
+            0,
+            "{ctx}: AVX2 path must not also execute scalar"
+        );
+    } else {
+        assert_eq!(avx2_calls(), 0, "{ctx}");
+        assert_eq!(scalar_calls(), expected_blocks, "{ctx}");
+    }
 }
 
 fn make_q5k_block(d_bits: u16, dmin_bits: u16, seed: usize) -> [u8; Q5_K_SB_BYTES] {
@@ -58,18 +77,7 @@ fn q5_k_avx2_bit_exact_all_8_qh_bits_and_high_bit_scales() {
     reset_calls();
     let got = dequantize_q5_k(&sb).unwrap();
     assert_eq!(got.len(), QK_K);
-    assert_eq!(
-        queried_feature(),
-        Some("avx2"),
-        "dispatch guard must query literal \"avx2\""
-    );
-    if expect_avx2() {
-        assert_eq!(avx2_calls(), 1);
-        assert_eq!(scalar_calls(), 0, "AVX2 path must not also execute scalar");
-    } else {
-        assert_eq!(avx2_calls(), 0);
-        assert_eq!(scalar_calls(), 1);
-    }
+    assert_avx2_dispatched(1, "single_block");
     let want = reference_q5k_block(&sb);
     for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
         assert_eq!(g.to_bits(), w.to_bits(), "lane {i}");
@@ -134,13 +142,7 @@ fn q5_k_avx2_multi_block_special_scales_and_shape_error() {
     }
     reset_calls();
     let got = dequantize_q5_k(&data).unwrap();
-    if expect_avx2() {
-        assert_eq!(avx2_calls(), pairs.len());
-        assert_eq!(scalar_calls(), 0);
-    } else {
-        assert_eq!(avx2_calls(), 0);
-        assert_eq!(scalar_calls(), pairs.len());
-    }
+    assert_avx2_dispatched(pairs.len(), "multi_block");
     for (b, blk) in blocks.iter().enumerate() {
         let want = reference_q5k_block(blk);
         let base = b * QK_K;
@@ -155,18 +157,20 @@ fn q5_k_avx2_multi_block_special_scales_and_shape_error() {
         }
     }
 
-    let nan_blk = make_q5k_block(0x7E00, 0x3800, 0);
-    let nan_want = reference_q5k_block(&nan_blk);
-    let nan_out = dequantize_q5_k(&nan_blk).unwrap();
-    for i in 0..QK_K {
-        assert!(nan_out[i].is_nan(), "nan_blk i={i} must be NaN");
-        assert_eq!(
-            nan_out[i].to_bits(),
-            nan_want[i].to_bits(),
-            "nan_blk i={i} got={:#010x} want={:#010x}",
-            nan_out[i].to_bits(),
-            nan_want[i].to_bits()
-        );
+    for nan_d in [0x7E00u16, 0xFE00u16] {
+        let nan_blk = make_q5k_block(nan_d, 0x3800, 0);
+        let nan_want = reference_q5k_block(&nan_blk);
+        let nan_out = dequantize_q5_k(&nan_blk).unwrap();
+        for i in 0..QK_K {
+            assert!(nan_out[i].is_nan(), "nan_d={nan_d:#06x} i={i} must be NaN");
+            assert_eq!(
+                nan_out[i].to_bits(),
+                nan_want[i].to_bits(),
+                "nan_d={nan_d:#06x} i={i} got={:#010x} want={:#010x}",
+                nan_out[i].to_bits(),
+                nan_want[i].to_bits()
+            );
+        }
     }
 
     let err = dequantize_q5_k(&[0u8; Q5_K_SB_BYTES + 1]).expect_err("177 bytes must fail");
@@ -184,8 +188,12 @@ fn q5_k_avx2_sentinel_tail_guards_oob_write() {
 
     let mut buf = vec![SENTINEL; QK_K + 16];
     let dst: &mut [f32; QK_K] = (&mut buf[..QK_K]).try_into().unwrap();
-    if expect_avx2() {
-        // SAFETY: expect_avx2() verifies AVX2 support; blk is 176 bytes, dst is 256 f32s.
+    if crate::isa::permits("avx2") {
+        assert!(
+            is_x86_feature_detected!("avx2"),
+            "sentinel: x86_64 test host must support AVX2 (fail-closed)"
+        );
+        // SAFETY: AVX2 support verified above; blk is 176 bytes, dst is 256 f32s.
         unsafe { super::dequantize_q5_k_block_avx2(&blk, dst) };
     } else {
         super::dequantize_q5_k_block_scalar(&blk, dst);
