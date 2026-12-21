@@ -1552,6 +1552,8 @@ jobs:
         run: bash scripts/tests/make_contracts_propagates.sh
       - name: "Release train pre-flight gate self-test"
         run: bash scripts/release_train_check.sh --self-test
+      - name: "Thin workflows inline run: shrink-only ratchet"
+        run: bash scripts/ci-check-thin-workflows.sh --self-test && bash scripts/ci-check-thin-workflows.sh
       # Fleet hygiene case tables (docs/specifications/ci-fleet-hygiene.md §6): the queue
       # steward, the packing/history ledgers, the tier ledger and the roadmap resolve-dirty
       # runner each ship a hermetic --selftest; check_guards_are_wired.sh refuses a script
