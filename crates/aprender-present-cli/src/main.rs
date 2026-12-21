@@ -1065,6 +1065,9 @@ fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
     }
     Ok(ImageData::new(100, 24, rgba)?.to_ppm())
 }
+fn scene3d_node_radius(pagerank: f32) -> f32 {
+    4.0 + pagerank * 6.0
+}
 fn render_score_scene3d_svg(
     s: &QualityScore,
 ) -> Result<(String, u64), presentar_core::svg::SvgError> {
@@ -1091,7 +1094,7 @@ fn render_score_scene3d_svg(
     let mut c = presentar_core::RecordingCanvas::new();
     for h in project_hud_labels(&cam, &nodes, 320.0, 180.0, nodes.len()) {
         if let Some(n) = nodes.get(h.idx) {
-            let r = 4.0 + n.pagerank * 6.0;
+            let r = scene3d_node_radius(n.pagerank);
             c.fill_circle(
                 P::new(h.x + h.width * 0.5, h.y + h.height * 0.5),
                 r,
@@ -2050,5 +2053,12 @@ layout:
         print_bundle_size(&dir);
         assert!(!dir.join("pkg/presentar_bg.wasm").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scene3d_node_radius_exact_f32() {
+        assert_eq!(scene3d_node_radius(0.0), 4.0_f32);
+        assert_eq!(scene3d_node_radius(0.5), 7.0_f32);
+        assert_eq!(scene3d_node_radius(1.0), 10.0_f32);
     }
 }
