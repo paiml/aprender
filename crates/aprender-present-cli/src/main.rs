@@ -801,7 +801,7 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (!matches!(format, "svg" | "ppm"))
+    (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
         .then(|| println!("Computing quality score for: {}", path.display()));
 
     let content = match fs::read_to_string(path) {
@@ -861,6 +861,14 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             });
             print!("{ppm}");
         }
+        "scene3d-svg" => {
+            let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
+                eprintln!("Scene3D SVG error: {e}");
+                std::process::exit(1);
+            });
+            eprintln!("fnv1a={d:016x}");
+            println!("{s}");
+        }
         _ => {
             println!();
             println!("Quality Score: {:.1}/100 ({})", score.overall, score.grade);
@@ -880,7 +888,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
         if format != "badge" {
             let badge = generate_badge(&score);
             fs::write(p, badge).expect("write badge");
-            (!matches!(format, "svg" | "ppm"))
+            (!matches!(format, "svg" | "ppm" | "scene3d-svg"))
                 .then(|| println!("Badge written to: {}", p.display()));
         }
     }
@@ -1056,6 +1064,43 @@ fn render_score_ppm(s: &QualityScore) -> Result<String, &'static str> {
         }
     }
     Ok(ImageData::new(100, 24, rgba)?.to_ppm())
+}
+fn render_score_scene3d_svg(
+    s: &QualityScore,
+) -> Result<(String, u64), presentar_core::svg::SvgError> {
+    use presentar_core::presentar_scene3d::{project_hud_labels, Camera3D, Node3d};
+    use presentar_core::{svg::SvgCanvas, widget::TextStyle as T, Canvas, Color, Point as P};
+    let cam = Camera3D::default();
+    let nodes = [
+        Node3d::new(
+            [-1.6, -0.4, 0.0],
+            (s.structural / 25.0) as f32,
+            0,
+            0,
+            "Struct",
+        ),
+        Node3d::new([0.0, 0.7, 0.0], (s.overall / 100.0) as f32, 0, 0, "Overall"),
+        Node3d::new(
+            [1.6, -0.4, 0.0],
+            (s.performance / 20.0) as f32,
+            0,
+            0,
+            "Perf",
+        ),
+    ];
+    let mut c = presentar_core::RecordingCanvas::new();
+    for h in project_hud_labels(&cam, &nodes, 320.0, 180.0, nodes.len()) {
+        if let Some(n) = nodes.get(h.idx) {
+            let r = 4.0 + n.pagerank * 6.0;
+            c.fill_circle(
+                P::new(h.x + h.width * 0.5, h.y + h.height * 0.5),
+                r,
+                Color::GREEN,
+            );
+            c.draw_text(&n.label, P::new(h.x, h.y + 12.0), &T::default());
+        }
+    }
+    SvgCanvas::render_with_digest(c.commands(), 320.0, 180.0)
 }
 fn generate_badge(score: &QualityScore) -> String {
     let color = match score.overall as u32 {
