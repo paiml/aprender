@@ -1,6 +1,6 @@
 use super::{
-    dequantize_iq4_xs, dequantize_iq4_xs_block, IQ4XS_AVX2_CALLS, IQ4XS_FORCE_SCALAR,
-    IQ4XS_SCALAR_CALLS, IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS,
+    dequantize_iq4_xs, dequantize_iq4_xs_block, IQ4XS_AVX2_CALLS, IQ4XS_SCALAR_CALLS,
+    IQ4_XS_BLOCK_BYTES, IQ4_XS_BLOCK_ELEMS,
 };
 use crate::quantize::f16_to_f32_lut;
 
@@ -13,19 +13,6 @@ const EXPECTED_KVALUES: [f32; 16] = [
     89.0, 113.0,
 ];
 
-struct ForceScalarGuard;
-impl ForceScalarGuard {
-    fn enter() -> Self {
-        IQ4XS_FORCE_SCALAR.with(|f| f.set(true));
-        Self
-    }
-}
-impl Drop for ForceScalarGuard {
-    fn drop(&mut self) {
-        IQ4XS_FORCE_SCALAR.with(|f| f.set(false));
-    }
-}
-
 fn reset_calls() {
     IQ4XS_AVX2_CALLS.with(|c| c.set(0));
     IQ4XS_SCALAR_CALLS.with(|c| c.set(0));
@@ -37,6 +24,10 @@ fn avx2_calls() -> usize {
 
 fn scalar_calls() -> usize {
     IQ4XS_SCALAR_CALLS.with(core::cell::Cell::get)
+}
+
+fn expect_avx2() -> bool {
+    is_x86_feature_detected!("avx2") && crate::isa::permits("avx2")
 }
 
 fn make_asymmetric_block(d_bits: u16, seed: usize) -> ([u8; IQ4_XS_BLOCK_BYTES], [i32; 8]) {
@@ -69,41 +60,7 @@ fn make_asymmetric_block(d_bits: u16, seed: usize) -> ([u8; IQ4_XS_BLOCK_BYTES],
     (block, signed_ls)
 }
 
-#[test]
-fn iq4_xs_avx2_and_scalar_dispatch_bit_exact_all_16_literal_lut_entries() {
-    // Runs on every x86_64 host (AVX2 or scalar fallback).
-    // d = -0.25 (f16 0xB400); asymmetric scales_h/scales_l across all 8 sub-blocks.
-    let (block, signed_ls) = make_asymmetric_block(0xB400, 0);
-    let mut out = [SENTINEL; IQ4_XS_BLOCK_ELEMS + 8];
-    reset_calls();
-    dequantize_iq4_xs_block(&block, &mut out);
-    if is_x86_feature_detected!("avx2") {
-        assert_eq!(avx2_calls(), 1);
-        assert_eq!(
-            scalar_calls(),
-            0,
-            "AVX2 path must not also execute scalar loop"
-        );
-    } else {
-        assert_eq!(avx2_calls(), 0);
-        assert_eq!(scalar_calls(), 1);
-    }
-
-    // Drive the `else` scalar arm through `dequantize_iq4_xs_block` via ForceScalarGuard
-    // so deleting the else arm fails on AVX2 hosts too, and verify guard restores on drop.
-    let mut scalar_out = [SENTINEL; IQ4_XS_BLOCK_ELEMS + 8];
-    {
-        let _guard = ForceScalarGuard::enter();
-        reset_calls();
-        dequantize_iq4_xs_block(&block, &mut scalar_out);
-        assert_eq!(avx2_calls(), 0);
-        assert_eq!(scalar_calls(), 1);
-    }
-    assert!(
-        !IQ4XS_FORCE_SCALAR.with(core::cell::Cell::get),
-        "ForceScalarGuard must restore IQ4XS_FORCE_SCALAR to false on drop"
-    );
-
+fn assert_asymmetric_output(out: &[f32], signed_ls: &[i32; 8]) {
     let d = -0.25f32;
     for (ib, &ls_signed) in signed_ls.iter().enumerate() {
         let dl = d * (ls_signed as f32);
@@ -122,20 +79,70 @@ fn iq4_xs_avx2_and_scalar_dispatch_bit_exact_all_16_literal_lut_entries() {
                 want_hi.to_bits(),
                 "ib={ib} hi={j}"
             );
-            assert_eq!(
-                scalar_out[32 * ib + j].to_bits(),
-                want_lo.to_bits(),
-                "scalar ib={ib} lo={j}"
-            );
-            assert_eq!(
-                scalar_out[32 * ib + j + 16].to_bits(),
-                want_hi.to_bits(),
-                "scalar ib={ib} hi={j}"
-            );
         }
     }
     assert_eq!(&out[IQ4_XS_BLOCK_ELEMS..], &[SENTINEL; 8]);
-    assert_eq!(&scalar_out[IQ4_XS_BLOCK_ELEMS..], &[SENTINEL; 8]);
+}
+
+#[test]
+fn iq4_xs_avx2_bit_exact_all_16_literal_lut_entries() {
+    let (block, signed_ls) = make_asymmetric_block(0xB400, 0);
+    let mut out = [SENTINEL; IQ4_XS_BLOCK_ELEMS + 8];
+    reset_calls();
+    dequantize_iq4_xs_block(&block, &mut out);
+    if expect_avx2() {
+        assert_eq!(avx2_calls(), 1);
+        assert_eq!(
+            scalar_calls(),
+            0,
+            "AVX2 path must not also execute scalar loop"
+        );
+    } else {
+        assert_eq!(avx2_calls(), 0);
+        assert_eq!(scalar_calls(), 1);
+    }
+    assert_asymmetric_output(&out, &signed_ls);
+}
+
+#[test]
+fn iq4_xs_apr_force_isa_scalar_dispatches_scalar_arm() {
+    // Forces `crate::isa::cpu_feature!("avx2")` to return `false` in a child process
+    // via `APR_FORCE_ISA=scalar`, killing both mutating `cpu_feature!("avx2") -> true`
+    // and deleting the `else` scalar arm on AVX2 hosts.
+    if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
+        let (block, signed_ls) = make_asymmetric_block(0xB400, 0);
+        let mut out = [SENTINEL; IQ4_XS_BLOCK_ELEMS + 8];
+        reset_calls();
+        dequantize_iq4_xs_block(&block, &mut out);
+        assert_eq!(avx2_calls(), 0, "APR_FORCE_ISA=scalar must bypass AVX2");
+        assert_eq!(
+            scalar_calls(),
+            1,
+            "APR_FORCE_ISA=scalar must run scalar arm"
+        );
+        assert_asymmetric_output(&out, &signed_ls);
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let out = std::process::Command::new(exe)
+        .env(crate::isa::ENV, "scalar")
+        .args([
+            "--exact",
+            "quantize::iq4_xs::avx2_tests::iq4_xs_apr_force_isa_scalar_dispatches_scalar_arm",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn APR_FORCE_ISA=scalar child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "APR_FORCE_ISA=scalar child failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child must execute 1 test, got:\n{stdout}"
+    );
 }
 
 #[test]
@@ -151,7 +158,7 @@ fn iq4_xs_avx2_multi_block_and_special_f16_scales() {
     }
     reset_calls();
     let got = dequantize_iq4_xs(&data).unwrap();
-    if is_x86_feature_detected!("avx2") {
+    if expect_avx2() {
         assert_eq!(avx2_calls(), scale_bits.len());
         assert_eq!(scalar_calls(), 0);
     } else {

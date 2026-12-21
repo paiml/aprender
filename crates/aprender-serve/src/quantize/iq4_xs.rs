@@ -40,7 +40,7 @@ pub fn dequantize_iq4_xs_block(block: &[u8], out: &mut [f32]) {
     let scales_l = &block[4..8];
     let qs = &block[8..IQ4_XS_BLOCK_BYTES];
     #[cfg(target_arch = "x86_64")]
-    if crate::isa::cpu_feature!("avx2") && !force_scalar_for_test() {
+    if crate::isa::cpu_feature!("avx2") {
         // SAFETY: AVX2 verified by runtime feature detection; scales_l == 4B, qs == 128B, out >= 256 f32s.
         unsafe { dequantize_iq4_xs_block_avx2(d, scales_h, scales_l, qs, out) };
     } else {
@@ -48,19 +48,6 @@ pub fn dequantize_iq4_xs_block(block: &[u8], out: &mut [f32]) {
     }
     #[cfg(not(target_arch = "x86_64"))]
     dequantize_iq4_xs_block_scalar(d, scales_h, scales_l, qs, out);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn force_scalar_for_test() -> bool {
-    #[cfg(test)]
-    {
-        IQ4XS_FORCE_SCALAR.with(core::cell::Cell::get)
-    }
-    #[cfg(not(test))]
-    {
-        false
-    }
 }
 
 #[inline]
@@ -142,7 +129,6 @@ unsafe fn dequantize_iq4_xs_block_avx2(
 thread_local! {
     pub(crate) static IQ4XS_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static IQ4XS_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    pub(crate) static IQ4XS_FORCE_SCALAR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
