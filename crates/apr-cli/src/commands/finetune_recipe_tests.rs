@@ -474,6 +474,7 @@ fn validate_learning_rate_rejects_invalid_and_accepts_f32_boundaries() {
         f64::NEG_INFINITY,
         1e40,
         0.0,
+        -0.0,
         -1e-4,
         1e-50,
     ] {
@@ -487,6 +488,11 @@ fn validate_learning_rate_rejects_invalid_and_accepts_f32_boundaries() {
         );
     }
 
+    // Non-f32-exact f64 value must be returned un-narrowed (kills `Ok(Some(lr as f32 as f64))`).
+    assert_eq!(
+        validate_learning_rate(Some(2e-4)).expect("2e-4"),
+        Some(2e-4)
+    );
     let min_subnormal = f64::from(f32::from_bits(1));
     let max_f32 = f64::from(f32::MAX);
     assert_eq!(
