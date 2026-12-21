@@ -86,7 +86,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=122 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
+  local pass=0 expected=124 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
   local M_OK="PASS: ProvableContractsCore clean" M_IMP="FAIL: non-allowlisted import" M_ESC="FAIL: forbidden escape/metaprogramming" M_ATTR="FAIL: attribute forbidden" M_LF="FAIL: non-allowlisted lakefile line" M_GUIL="FAIL: guillemet forbidden"
   run_row() { local nm="$1" want="$2" msg="$3" d="$4" rc=0 out=""; out="$(bash "$0" --_internal-test "$d" 2>&1)" || rc=$?; [ "$rc" -eq "$want" ] && printf '%s\n' "$out" | grep -qF -- "$msg" || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want msg=$msg out=$out" >&2; return 1; }; pass=$((pass + 1)); }
   case_row() { local nm="$1" want="$2" msg="$3" body="$4" d="$td/$1"; mkdir -p "$d/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$d/lakefile.lean"; printf -- 'import ProvableContractsCore.A\n' > "$d/ProvableContractsCore.lean"; printf -- '%b' "$body" > "$d/ProvableContractsCore/A.lean"; run_row "$nm" "$want" "$msg" "$d"; }
@@ -101,9 +101,9 @@ self_test() {
   case_row "import-batteries-fail" 1 "$M_IMP" 'import Batteries.Data.List.Basic\n'; case_row "import-aesop-fail" 1 "$M_IMP" 'import Aesop\n'
   case_row "import-multi-same-line-fail" 1 "$M_IMP" 'import Mathlib import Init\n'; case_row "import-multi-cmt-fail" 1 "$M_IMP" 'import Mathlib /- x -/ import Init\n'
   case_row "public-import-mathlib" 1 "$M_IMP" '  public import Mathlib.Tactic\n'; case_row "import-all-mathlib" 1 "$M_IMP" 'import all Mathlib.Data.Nat.Basic\n'
-  case_row "multiline-import-mathlib" 1 "$M_IMP" 'import\n  Mathlib.Data.Nat.Basic\n'; case_row "guillemet-mathlib" 1 "$M_GUIL" 'import «Mathlib».Data.Nat.Basic\n'
+  case_row "multiline-import-mathlib" 1 "$M_IMP" 'import\n  Mathlib.Data.Nat.Basic\n'; case_row "multiline-import-boundary-fail" 1 "$M_IMP ProvableContractsCoreX" 'import\n  ProvableContractsCoreX\n'; case_row "guillemet-mathlib" 1 "$M_GUIL" 'import «Mathlib».Data.Nat.Basic\n'
   case_row "line-comment-ok" 0 "$M_OK" '-- import Mathlib\ntheorem t : True := trivial\n'; case_row "block-comment-ok" 0 "$M_OK" '/- import Mathlib -/\ntheorem t : True := trivial\n'
-  case_row "nested-block-comment-ok" 0 "$M_OK" '/- outer /- inner -/ import Mathlib -/\ntheorem t : True := trivial\n'; case_row "after-block-comment-fail" 1 "$M_IMP" '/- ok -/ import Mathlib\n'
+  case_row "nested-block-comment-ok" 0 "$M_OK" '/- outer /- inner -/ import Mathlib -/\ntheorem t : True := trivial\n'; case_row "after-block-comment-fail" 1 "$M_IMP" '/- ok -/ import Mathlib\n'; case_row "block-comment-nospace-import-fail" 1 "$M_IMP Mathlib" '/- x -/import Mathlib\n'
   case_row "cr-only-mathlib-fail" 1 "$M_IMP" '-- ok\rimport Mathlib.Data.Nat.Basic\r'; case_row "multiline-string-sorry-fail" 1 "$M_ESC" 'def s := "line1\nline2"; theorem t : False := by sorry\n'
   case_row "multiline-string-dashdash-fail" 1 "FAIL: ambiguous -- after quote" 'def s := "a\n-- x"; axiom bad : False\n'; case_row "multiline-string-blockc-fail" 1 "FAIL: ambiguous /- after quote" 'def s := "a\n/- x -/"; axiom bad : False\n'; case_row "sole-ambig-blockc-fail" 1 "FAIL: ambiguous /- after quote" 'def s := "a"\n/- ok -/\n'
   case_row "interp-comment-sorry-fail" 1 "FAIL: ambiguous -- after quote" 'def s := s!"{ "--" }"; theorem t : False := by sorry\n'; case_row "interp-block-sorry-fail" 1 "FAIL: ambiguous /- after quote" 'def s := s!"{ "/-" }"; theorem t : False := by sorry\n'
