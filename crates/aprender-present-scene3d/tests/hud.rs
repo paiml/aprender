@@ -275,4 +275,21 @@ fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], sw, sh, 4);
         assert!(got.is_empty(), "expected 2^-19 16x16 out-of-bounds cull");
     }
+    // 2^-20 grid-minimum left-edge cull pin for minimum-width 1-char label "a" (label_w = 15.0).
+    let eps20 = 1.0_f32 / 1_048_576.0; // 2^-20
+    let p_min_left = world_at_exact_screen(&cam, -7.5 - eps20, 4.0, 8.0, 8.0);
+    let [sx, sy, _] = cam.project(p_min_left, 8.0, 8.0).expect("8x8 projection");
+    assert_eq!(sx, -7.5 - eps20);
+    assert_eq!(sy, 4.0);
+    assert!(
+        project_hud_labels(
+            &cam,
+            &[Node3d::new(p_min_left, 0.5, 0, 0, "a")],
+            8.0,
+            8.0,
+            4
+        )
+        .is_empty(),
+        "expected 2^-20 left-edge out-of-bounds cull for 1-char label"
+    );
 }
