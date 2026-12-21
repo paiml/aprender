@@ -1552,6 +1552,11 @@ jobs:
         run: bash scripts/tests/make_contracts_propagates.sh
       - name: "Release train pre-flight gate self-test"
         run: bash scripts/release_train_check.sh --self-test
+      - name: "PTX kernel #[contract] shrink-only ratchet (PV-PTX-LEAN-SYNERGY-001)"
+        run: |
+          set -euo pipefail
+          bash scripts/ci/ptx_contract_ratchet.sh --self-test
+          bash scripts/ci/ptx_contract_ratchet.sh
       # Fleet hygiene case tables (docs/specifications/ci-fleet-hygiene.md §6): the queue
       # steward, the packing/history ledgers, the tier ledger and the roadmap resolve-dirty
       # runner each ship a hermetic --selftest; check_guards_are_wired.sh refuses a script

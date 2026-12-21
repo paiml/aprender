@@ -1,0 +1,2 @@
+# PV-PTX-LEAN-SYNERGY-001 shrink-only ceiling for unannotated non-test kernel files under crates/aprender-gpu/src/kernels/
+172
