@@ -31,6 +31,7 @@ mod property_tests;
 ///   commented out, `#[cfg]`-gated, or hidden inside a nested module/raw string.
 /// - Directory scan asserts `tests/rag_consolidated/*.rs` matches the exact 11-module manifest.
 #[test]
+#[allow(unused_imports)]
 fn all_11_consolidated_modules_are_compiled() {
     use falsify_hybrid_001 as _;
     use falsify_hybrid_002 as _;
