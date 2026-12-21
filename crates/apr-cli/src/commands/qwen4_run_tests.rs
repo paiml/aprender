@@ -883,18 +883,33 @@ fn run_stream_evts(
             Ok((vec![1], "ok".to_string(), 1, 10.0, false))
         })
         .expect("stream=true runner");
-    // Pin ms > 0.0 at f64::MIN_POSITIVE (kills any ms > T for T > 0) and exact f64 ULP formula.
+    // Pin ms > 0.0 at f64::from_bits(1) (smallest positive IEEE-754 subnormal: kills ms > T for ALL T > 0).
     let min_pos_ms = crate::commands::run::build_qwen4_inference_output(
         vec![7],
         "m".to_string(),
         1,
-        f64::MIN_POSITIVE,
+        f64::from_bits(1),
         false,
         true,
     );
     assert!(
         min_pos_ms.tok_per_sec.expect("min_pos tok_s") > 0.0,
-        "f64::MIN_POSITIVE ms must take the ms > 0.0 branch"
+        "smallest positive subnormal ms must take the ms > 0.0 branch"
+    );
+    // Pin execute_qwen4_with_runner Err propagation (kills run_fn ? -> unwrap_or_default).
+    let runner_err =
+        crate::commands::run::execute_qwen4_with_runner(path, &stream_opts, |_, _, _, _, _| {
+            Err(crate::error::CliError::ValidationFailed(
+                "runner boom".into(),
+            ))
+        })
+        .err()
+        .expect("execute_qwen4_with_runner must propagate runner Err");
+    assert!(runner_err.to_string().contains("runner boom"));
+    // Pin run_qwen4_gguf_streaming generate_streaming Err propagation on empty prompt.
+    assert!(
+        run_qwen4_gguf_streaming(path, "", 2, false, false).is_err(),
+        "empty prompt must propagate generate_streaming Err"
     );
     let tiny_ms = crate::commands::run::build_qwen4_inference_output(
         vec![7, 8, 9],
