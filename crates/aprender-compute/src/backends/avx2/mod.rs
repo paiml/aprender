@@ -53,13 +53,24 @@ unsafe fn exp_f32x8(x: __m256) -> __m256 {
 }
 
 #[inline]
-unsafe fn scalar_sig_or_swish<const SWISH: bool>(a: &[f32], out: &mut [f32]) {
-    unsafe {
-        if SWISH {
-            super::scalar::ScalarBackend::swish(a, out);
+fn scalar_sig_or_swish<const SWISH: bool>(a: &[f32], out: &mut [f32]) {
+    for (&x, dst) in a.iter().zip(out.iter_mut()) {
+        *dst = if x < -50.0 {
+            0.0
+        } else if x > 50.0 {
+            if SWISH {
+                x
+            } else {
+                1.0
+            }
         } else {
-            super::scalar::ScalarBackend::sigmoid(a, out);
-        }
+            let s = 1.0 / (1.0 + (-x).exp());
+            if SWISH {
+                x * s
+            } else {
+                s
+            }
+        };
     }
 }
 
