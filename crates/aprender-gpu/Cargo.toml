@@ -17,6 +17,7 @@ categories = ["algorithms", "mathematics", "science"]
 # Users: `use trueno::brick::{ComputeBrick, ComputeBackend};`
 thiserror = "2.0"
 batuta-common = { workspace = true }
+sha2 = { workspace = true }
 # Dynamic library loading for libcuda.so/nvcuda.dll
 # OWN THE STACK: We write our own CUDA FFI in driver/sys.rs (~400 lines)
 # Citation: RustBelt [1] proves Rust's type system safely encapsulates unsafe FFI

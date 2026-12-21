@@ -847,6 +847,7 @@ dependencies = [
  "libloading",
  "pollster",
  "proptest",
+ "sha2 0.10.9",
  "thiserror 2.0.18",
  "wasm-bindgen",
  "wgpu 24.0.5",
