@@ -1934,8 +1934,23 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
     assert!(!supports_moe_gpu_qtypes([12, 13, 13, 8], ne, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 12, 8], ne, nf));
     assert!(!supports_moe_gpu_qtypes([12, 12, 13, 12], ne, nf));
+    // Zero dims must be refused in UD arm (kills `ne > 0 && nf > 0` deletion).
+    assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], 0, nf));
+    assert!(!supports_moe_gpu_qtypes([12, 12, 13, 8], ne, 0));
+    // Misaligned nf (128 % 256 != 0) must fail plan_moe_step even with huge weight buffers.
+    assert!(plan_moe_step(
+        [2, 2, 3, 1],
+        256,
+        128,
+        4,
+        2,
+        [256, 2, 128],
+        &[0, 3],
+        [usize::MAX; 4],
+    )
+    .is_err());
 
-    // Pin B=4 argument layout with pad slots for zero write races on lane 0.
+    // Pin B=4 argument layout: lanes 1..3 alias one pad address benignly by value identity.
     assert_eq!(
         ud_gu4_args(1u64, 2, 3, 4, 5, 6),
         [1, 1, 1, 1, 2, 3, 4, 5, 6, 6, 6]
