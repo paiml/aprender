@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::lens::Lens;
 use super::{check_finite, EntityId, MapError};
-use crate::{Command, State};
+use crate::{Command, SelectionBus, State};
 
 /// A validated value range `lo..=hi`: both bounds finite and `lo <= hi`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,7 +63,7 @@ impl ValueRange {
 /// The linked brush state: the map selection and the scatter highlight.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BrushState {
-    selection: BTreeSet<EntityId>,
+    selection: SelectionBus<EntityId>,
     highlight: Option<(f64, f64)>,
 }
 
@@ -86,7 +86,12 @@ impl BrushMessage {
 impl BrushState {
     /// Entity ids the map has selected through the scatter brush.
     pub const fn selection(&self) -> &BTreeSet<EntityId> {
-        &self.selection
+        self.selection.selected()
+    }
+
+    /// Monotone revision of the linked selection bus.
+    pub const fn selection_revision(&self) -> u64 {
+        self.selection.revision()
     }
 
     /// Value range the scatter highlights, if the legend has been brushed.
@@ -100,7 +105,9 @@ impl State for BrushState {
 
     fn update(&mut self, msg: BrushMessage) -> Command<BrushMessage> {
         match msg {
-            BrushMessage::Scatter(ids) => self.selection = ids,
+            BrushMessage::Scatter(ids) => {
+                self.selection.replace(ids);
+            }
             BrushMessage::Legend(range) => self.highlight = Some((range.lo(), range.hi())),
         }
         Command::None
