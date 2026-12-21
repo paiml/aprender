@@ -1,5 +1,4 @@
 //! Loopback-only HTTP + SSE server for `apr profile --web` (`APR-PROFILE-WASM-MVU-001`).
-
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -76,43 +75,45 @@ pub(crate) fn run_web_with_sink(
     let l = bind_loopback(port)?;
     let b = l.local_addr().map_err(|e| web_err("addr", e))?.port();
     let t = &snap.backend;
-    let msg =
+    let m =
         format!("apr profile --web listening on http://127.0.0.1:{b} (tier={t} compare={cmp})\n");
-    out.write_all(msg.as_bytes())
+    out.write_all(m.as_bytes())
         .map_err(|e| web_err("banner", e))?;
-    let max = limit
-        .map(|(n, tx)| tx.send(b).map(|()| n).map_err(|e| web_err("ready", e)))
-        .transpose()?;
-    serve_on_listener(&l, &snap, max, IO_TIMEOUT)
+    let max = match limit {
+        Some((n, tx)) => Some(tx.send(b).map(|()| n).map_err(|e| web_err("ready", e))?),
+        None => None,
+    };
+    serve_on_listener(&l, &snap, max, IO_TIMEOUT, &mut |e| eprintln!("{e}"))
 }
-fn handle_conn(mut s: TcpStream, snap: &ProfileWebSnapshot, t: Duration) {
-    let ok = s.set_read_timeout(Some(t)).is_ok() && s.set_write_timeout(Some(t)).is_ok();
-    let Ok(c) = s.try_clone() else { return };
-    if !ok {
-        return;
-    }
+fn handle_conn(mut s: TcpStream, snap: &ProfileWebSnapshot, t: Duration) -> Result<(), String> {
+    let r = s.set_read_timeout(Some(t));
+    r.and_then(|()| s.set_write_timeout(Some(t)))
+        .map_err(|e| format!("timeout error: {e}"))?;
+    let c = s.try_clone().map_err(|e| format!("clone error: {e}"))?;
     let mut line = String::new();
     let mut br = BufReader::new(c.take(MAX_REQ_BYTES));
-    if br.read_line(&mut line).is_err() {
-        return;
-    }
-    let Ok(out) = route_request(line.trim(), snap) else {
-        return;
-    };
-    if let Err(e) = s.write_all(out.as_bytes()) {
-        eprintln!("apr profile --web write error: {e}");
-    }
+    br.read_line(&mut line)
+        .map_err(|e| format!("read error: {e}"))?;
+    let out = route_request(line.trim(), snap).map_err(|e| format!("route error: {e}"))?;
+    s.write_all(out.as_bytes())
+        .map_err(|e| format!("write error: {e}"))
 }
 pub(crate) fn serve_on_listener(
     l: &TcpListener,
     snap: &ProfileWebSnapshot,
     max: Option<usize>,
     t: Duration,
+    log: &mut dyn FnMut(&str),
 ) -> Result<usize, CliError> {
     let mut n = 0usize;
     for conn in l.incoming() {
-        let Ok(s) = conn else { continue };
-        handle_conn(s, snap, t);
+        match conn {
+            Ok(s) => handle_conn(s, snap, t).unwrap_or_else(|e| log(&e)),
+            Err(e) => {
+                log(&format!("accept error: {e}"));
+                continue;
+            }
+        }
         n += 1;
         if max.is_some_and(|m| n >= m) {
             break;

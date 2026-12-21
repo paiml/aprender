@@ -71,32 +71,34 @@ fn snapshot_rejects_missing_file_pins_backend_run_web_limited_and_sorts_hotspots
     let names: Vec<&str> = gpu.hotspots.iter().map(|h| h.name.as_str()).collect();
     assert_eq!(names, vec!["q4k&matvec<\"attn\">", "ffn_gate", "rms_norm"]);
 
-    // Exercise run_web_with_sink end-to-end: real bound port != 0, captured banner, real client,
-    // and verified backend=cpu + compare=true (kills ng/cmp swap, port=0, writeln!/serve deletion).
+    // Exercise run_web_with_sink end-to-end with limit=2: real bound port != 0, captured banner,
+    // 2 real clients verifying served==2 (kills map(|()| n) -> 0/1, ng/cmp swap, port=0, banner/serve deletion).
     let (tx, rx) = std::sync::mpsc::channel();
     let model_path = tmp.path().to_path_buf();
     let srv = thread::spawn(move || {
         let mut out = Vec::new();
-        let served = run_web_with_sink(&model_path, true, 0, true, &mut out, Some((1, tx)))
+        let served = run_web_with_sink(&model_path, true, 0, true, &mut out, Some((2, tx)))
             .expect("run_web_with_sink ok");
         (served, String::from_utf8(out).expect("utf8 banner"))
     });
     let bound_port = rx.recv_timeout(Duration::from_secs(2)).expect("bound port");
     assert_ne!(bound_port, 0);
-    let mut cli = connect_bounded(std::net::SocketAddr::from((
-        Ipv4Addr::LOCALHOST,
-        bound_port,
-    )));
-    cli.write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        .expect("write");
-    let mut raw = String::new();
-    cli.read_to_string(&mut raw).expect("read");
-    let (_, body) = raw.split_once("\r\n\r\n").expect("split");
-    let decoded: ProfileWebSnapshot = serde_json::from_str(body).expect("decode");
-    assert_eq!(decoded.backend, "cpu");
-    assert!(decoded.compare_llamacpp);
+    for _ in 0..2 {
+        let mut cli = connect_bounded(std::net::SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            bound_port,
+        )));
+        cli.write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .expect("write");
+        let mut raw = String::new();
+        cli.read_to_string(&mut raw).expect("read");
+        let (_, body) = raw.split_once("\r\n\r\n").expect("split");
+        let decoded: ProfileWebSnapshot = serde_json::from_str(body).expect("decode");
+        assert_eq!(decoded.backend, "cpu");
+        assert!(decoded.compare_llamacpp);
+    }
     let (served, banner) = srv.join().expect("join");
-    assert_eq!(served, 1);
+    assert_eq!(served, 2);
     assert_eq!(
         banner,
         format!("apr profile --web listening on http://127.0.0.1:{bound_port} (tier=cpu compare=true)\n")
@@ -127,13 +129,14 @@ fn snapshot_rejects_missing_file_pins_backend_run_web_limited_and_sorts_hotspots
 #[test]
 fn route_request_pins_all_five_routes_headers_html_escaping_sse_json_and_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let special_model = dir.path().join("m&a<\"b\">.gguf");
+    // Multi-byte UTF-8 'é' ensures body.len() != body.chars().count() (kills Content-Length mutant).
+    let special_model = dir.path().join("m&a<\"b\">é.gguf");
     std::fs::write(&special_model, b"stub").expect("write special model");
 
     let mut snap = sample_snapshot(&special_model, false, true);
     snap.backend = "gpu&<\"x\">".to_string();
     let model_esc = esc(&snap.model);
-    assert!(model_esc.contains("m&amp;a&lt;&quot;b&quot;&gt;.gguf"));
+    assert!(model_esc.contains("m&amp;a&lt;&quot;b&quot;&gt;é.gguf"));
 
     // GET / -> exact HTML & COOP/COEP/Content-Length/Connection headers + escaped model & backend.
     let root = route_request("GET / HTTP/1.1", &snap).expect("root");
@@ -216,12 +219,34 @@ fn server_enforces_idle_timeout_4096_cap_and_serves_http_sse_on_loopback() {
 
     let snap_srv = snap.clone();
     let handle = thread::spawn(move || {
-        serve_on_listener(&listener, &snap_srv, Some(5), Duration::from_millis(80))
+        let mut errs = Vec::new();
+        let n = serve_on_listener(
+            &listener,
+            &snap_srv,
+            Some(6),
+            Duration::from_millis(80),
+            &mut |m| errs.push(m.to_string()),
+        );
+        (n, errs)
     });
 
     // Client 1: stays connected & idle without sending bytes -> server MUST time out after 80ms
     // and continue serving Client 2 (kills deleting set_read_timeout).
     let _idle_holder = connect_bounded(addr);
+
+    // Client 1b: sends partial "GET /api/export.json" WITHOUT CRLF and holds open.
+    // read_line times out -> returns Err before route_request -> client receives 0 bytes
+    // (kills neutralizing read_line().is_err()).
+    let mut partial = connect_bounded(addr);
+    partial
+        .write_all(b"GET /api/export.json")
+        .expect("write partial");
+    let mut partial_resp = String::new();
+    let _ = partial.read_to_string(&mut partial_resp);
+    assert!(
+        partial_resp.is_empty(),
+        "partial no-CRLF request must not be routed: {partial_resp}"
+    );
 
     // Client 2: sends exactly 4096 'X' bytes without newline while keeping socket open.
     // Kills 4096->4097 and removing take().
@@ -287,15 +312,25 @@ fn server_enforces_idle_timeout_4096_cap_and_serves_http_sse_on_loopback() {
         snap
     );
 
-    assert_eq!(handle.join().expect("join").expect("serve ok"), 5);
+    let (served_n, srv_errs) = handle.join().expect("join");
+    assert_eq!(served_n.expect("serve ok"), 6);
+    assert!(
+        srv_errs.iter().any(|e| e.starts_with("read error:")),
+        "expected read error log, got: {srv_errs:?}"
+    );
 
     // Fail-closed timeout error: Duration::ZERO fails set_read_timeout (InvalidInput) -> server
-    // drops connection without serving response (kills swallowing timeout Err with let _ =).
+    // drops connection without serving response and logs timeout error.
     let l_zero = bind_loopback(0).expect("bind zero");
     let addr_zero = l_zero.local_addr().expect("addr zero");
     let snap_zero = snap.clone();
-    let h_zero =
-        thread::spawn(move || serve_on_listener(&l_zero, &snap_zero, Some(1), Duration::ZERO));
+    let h_zero = thread::spawn(move || {
+        let mut errs = Vec::new();
+        let n = serve_on_listener(&l_zero, &snap_zero, Some(1), Duration::ZERO, &mut |m| {
+            errs.push(m.to_string())
+        });
+        (n, errs)
+    });
     let mut sz = connect_bounded(addr_zero);
     let _ = sz.write_all(b"GET /api/export.json HTTP/1.1\r\n\r\n");
     let mut rz = String::new();
@@ -304,28 +339,44 @@ fn server_enforces_idle_timeout_4096_cap_and_serves_http_sse_on_loopback() {
         rz.is_empty(),
         "fail-closed zero timeout must not serve: {rz}"
     );
-    assert_eq!(h_zero.join().expect("join zero").expect("zero ok"), 1);
+    let (z_n, z_errs) = h_zero.join().expect("join zero");
+    assert_eq!(z_n.expect("zero ok"), 1);
+    assert!(
+        z_errs.iter().any(|e| e.starts_with("timeout error:")),
+        "expected timeout error log, got: {z_errs:?}"
+    );
 
     // Real write-timeout killer: 8 MiB response exceeds OS loopback send+recv buffer while client
-    // never reads. With set_write_timeout(Some(80ms)), write_all times out and server finishes
-    // within 2s; deleting set_write_timeout or using None blocks write_all past recv_timeout.
+    // never reads. With set_write_timeout(Some(80ms)), write_all times out, logs write error,
+    // and server finishes within 2s (kills deleting set_write_timeout or using None).
     let mut big_snap = snap.clone();
     big_snap.model = "M".repeat(8 * 1024 * 1024);
     let l_big = bind_loopback(0).expect("bind big");
     let addr_big = l_big.local_addr().expect("addr big");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let h_big = thread::spawn(move || {
-        let r = serve_on_listener(&l_big, &big_snap, Some(1), Duration::from_millis(80));
-        let _ = done_tx.send(r);
+        let mut errs = Vec::new();
+        let r = serve_on_listener(
+            &l_big,
+            &big_snap,
+            Some(1),
+            Duration::from_millis(80),
+            &mut |m| errs.push(m.to_string()),
+        );
+        let _ = done_tx.send((r, errs));
     });
     let mut non_reader = connect_bounded(addr_big);
     non_reader
         .write_all(b"GET /api/export.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         .expect("write big req");
-    let res = done_rx
+    let (res, big_errs) = done_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("write_timeout must unblock server within 2s");
     assert_eq!(res.expect("serve big ok"), 1);
+    assert!(
+        big_errs.iter().any(|e| e.starts_with("write error:")),
+        "expected write error log, got: {big_errs:?}"
+    );
     drop(non_reader);
     h_big.join().expect("join big");
 }
@@ -341,6 +392,23 @@ fn dispatch_profile_web_true_enters_run_web_and_hits_occupied_port_bind_error() 
     thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
+            // Pin --serve alias and default port 8787 (kills alias deletion & default_value_t mutation).
+            let alias_cli = crate::Cli::try_parse_from(["apr", "profile", &path_str, "--serve"])
+                .expect("parse --serve alias");
+            match *alias_cli.command {
+                crate::Commands::Extended(crate::ExtendedCommands::Profile {
+                    web,
+                    port,
+                    compare_llamacpp,
+                    ..
+                }) => {
+                    assert!(web);
+                    assert_eq!(port, 8787);
+                    assert!(!compare_llamacpp);
+                }
+                other => panic!("expected Extended::Profile, got {other:?}"),
+            }
+
             let cli = crate::Cli::try_parse_from([
                 "apr",
                 "profile",
