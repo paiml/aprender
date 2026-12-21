@@ -172,9 +172,14 @@ unsafe fn sincos_eval_f32x8<const COS: bool>(x: __m256) -> __m256 {
 }
 
 #[inline]
+pub(crate) fn check_sin_cos_len(a_len: usize, result_len: usize) {
+    assert!(result_len >= a_len, "result slice shorter than input");
+}
+
+#[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn sin_or_cos_avx2<const COS: bool>(a: &[f32], result: &mut [f32]) {
-    assert!(result.len() >= a.len(), "result slice shorter than input");
+    check_sin_cos_len(a.len(), result.len());
     unsafe {
         let (len, mut i) = (a.len(), 0);
         let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
