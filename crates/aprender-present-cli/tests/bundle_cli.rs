@@ -434,10 +434,67 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
     );
     assert!(trimmed.ends_with("</svg>"), "got: {trimmed}");
     assert_eq!(trimmed.matches("<circle ").count(), 3, "got: {trimmed}");
-    for label in ["Struct", "Overall", "Perf"] {
+    let cam = presentar_core::presentar_scene3d::Camera3D::default();
+    let expected_nodes = [
+        presentar_core::presentar_scene3d::Node3d::new([-1.6, -0.4, 0.0], 0.0, 0, 0, "Struct"),
+        presentar_core::presentar_scene3d::Node3d::new([0.0, 0.7, 0.0], 0.0, 0, 0, "Overall"),
+        presentar_core::presentar_scene3d::Node3d::new([1.6, -0.4, 0.0], 0.0, 0, 0, "Perf"),
+    ];
+    let hud = presentar_core::presentar_scene3d::project_hud_labels(
+        &cam,
+        &expected_nodes,
+        320.0,
+        180.0,
+        6,
+    );
+    assert_eq!(hud.len(), 3);
+    // Query JSON score for exact radius parity (4.0 + normalized * 6.0).
+    let json_out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run score --format json");
+    assert!(json_out.status.success());
+    let json_str = String::from_utf8(json_out.stdout).expect("utf8");
+    let json_line = json_str.lines().find(|l| l.starts_with('{')).expect("json");
+    let extract = |k: &str| -> f64 {
+        let pat = format!(r#""{k}": "#);
+        let rest = json_line.split(&pat).nth(1).expect("key");
+        rest.split([',', '}'])
+            .next()
+            .expect("val")
+            .parse()
+            .expect("f64")
+    };
+    let radii = [
+        4.0 + (extract("structural") / 25.0).clamp(0.0, 1.0) * 6.0,
+        4.0 + (extract("score") / 100.0).clamp(0.0, 1.0) * 6.0,
+        4.0 + (extract("performance") / 20.0).clamp(0.0, 1.0) * 6.0,
+    ];
+    for h in hud {
+        let label = &expected_nodes[h.idx].label;
+        let expected_circle = format!(
+            r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="rgba(0,255,0,1.000)"/>"#,
+            h.x + h.width * 0.5,
+            h.y + h.height * 0.5,
+            radii[h.idx]
+        );
+        let expected_text = format!(
+            r#"<text x="{:.2}" y="{:.2}" font-size="16.00" fill="rgba(0,0,0,1.000)">{label}</text>"#,
+            h.x,
+            h.y + 12.0
+        );
         assert!(
-            trimmed.contains(&format!(">{label}</text>")),
-            "missing label {label} in {trimmed}"
+            trimmed.contains(&expected_circle),
+            "missing circle {expected_circle} in {trimmed}"
+        );
+        assert!(
+            trimmed.contains(&expected_text),
+            "missing text {expected_text} in {trimmed}"
         );
     }
     let expected_digest = format!(
