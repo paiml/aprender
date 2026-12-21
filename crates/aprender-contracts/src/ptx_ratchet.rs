@@ -20,11 +20,9 @@ fn cfg_path(e: &Expr) -> bool {
 fn ce(e: &Expr) -> Option<bool> {
     let f = |xs: &Exprs, id: bool| {
         let vs: Vec<_> = xs.iter().map(ce).collect();
-        if vs.contains(&Some(!id)) {
-            Some(!id)
-        } else {
-            vs.iter().all(|v| *v == Some(id)).then_some(id)
-        }
+        vs.contains(&Some(!id))
+            .then_some(!id)
+            .or_else(|| vs.iter().all(|v| *v == Some(id)).then_some(id))
     };
     match e {
         Expr::Lit(ExprLit {
@@ -91,9 +89,11 @@ fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
         Expr::Paren(x) => &x.attrs,
         Expr::Tuple(x) => &x.attrs,
         Expr::Array(x) => &x.attrs,
-        Expr::Assign(x) => &x.attrs,
+        Expr::Assign(x) => return expr_attrs(&x.left),
         Expr::Return(x) => &x.attrs,
-        Expr::Binary(x) => &x.attrs,
+        Expr::Binary(x) => return expr_attrs(&x.left),
+        Expr::Path(x) => &x.attrs,
+        Expr::Lit(x) => &x.attrs,
         Expr::Unary(x) => &x.attrs,
         Expr::Reference(x) => &x.attrs,
         Expr::Struct(x) => &x.attrs,
