@@ -546,8 +546,29 @@ fn nonroot_tmpdir_guard_sets_envs_and_cleans_up_on_drop() {
         created_dir = root_guard.0.clone().expect("uid 0 creates tmpdir");
         assert!(created_dir.is_dir());
         assert!(created_dir.starts_with(std::env::temp_dir()));
+        let dir_meta = std::fs::metadata(&created_dir).expect("stat tmpdir");
+        let sent_meta = std::fs::metadata(created_dir.join(".sentinel")).expect("stat sentinel");
+        assert_ne!(
+            dir_meta.uid(),
+            65534,
+            "apply_uid_drop=false must not chown dir to 65534"
+        );
+        assert_ne!(
+            dir_meta.gid(),
+            65534,
+            "apply_uid_drop=false must not chgrp dir to 65534"
+        );
+        assert_ne!(
+            sent_meta.uid(),
+            65534,
+            "apply_uid_drop=false must not chown sentinel to 65534"
+        );
+        assert_ne!(
+            sent_meta.gid(),
+            65534,
+            "apply_uid_drop=false must not chgrp sentinel to 65534"
+        );
         if let Ok(self_meta) = std::fs::metadata("/proc/self") {
-            let dir_meta = std::fs::metadata(&created_dir).expect("stat tmpdir");
             assert_eq!(
                 (dir_meta.uid(), dir_meta.gid()),
                 (self_meta.uid(), self_meta.gid()),
