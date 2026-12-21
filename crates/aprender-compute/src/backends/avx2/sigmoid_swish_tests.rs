@@ -98,6 +98,13 @@ fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
     assert_eq!(fast_vecs(), 1);
     assert_eq!(sig_got[0], 0.5);
     assert_eq!(sig_got[3], 1.0);
+    // Lane 5 (x = -ln(2)/2) reference check (abs <= 6e-8).
+    let sig_half_ln2_exp = 1.0_f64 / (1.0 + (0.346_573_6_f64).exp());
+    assert!(
+        (f64::from(sig_got[5]) - sig_half_ln2_exp).abs() <= 6e-8,
+        "sig(-ln2/2): got={} exp={sig_half_ln2_exp}",
+        sig_got[5]
+    );
     // Pin EXP_POLY_COEFFS[0] == 1/720 bit-exact and verify live sigmoid at x = -9.5*ln(2)
     // (where k=10, r=-ln(2)/2, exp(r)=1/sqrt(2), so 1/720->1/700 shifts output by >1 ULP).
     assert_eq!(super::EXP_POLY_COEFFS[0].to_bits(), (1.0_f32 / 720.0).to_bits());
