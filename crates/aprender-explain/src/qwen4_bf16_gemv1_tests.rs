@@ -78,57 +78,118 @@ fn qwen4_bf16_gemv1_ptx_pins_params_64bit_offset_and_warp_reduce() {
         "row_el ({row_el_reg}) must be multiplied by 2 bytes/BF16 in 64-bit"
     );
 
-    // BF16 load width (u16 -> u32 << 16 via smem bitcast), k*2 / k*4 wide offsets, FMA, and k += 32 step.
+    // (S4) Pin smem lane stride (`lane * 4`), `acc = 0.0`, `k_loop` done guard (`setp.ge.u32`),
+    // distinct `k*2`, `k*4`, and `row*4` wide strides, BF16 unpack, FMA, and `k += 32`.
+    assert!(
+        lines.iter().any(|l| {
+            (l.starts_with("mul.lo.u32 ") && l.ends_with(&format!(", {lane_reg}, 4;")))
+                || (l.starts_with("shl.b32 ") && l.ends_with(&format!(", {lane_reg}, 2;")))
+        }),
+        "missing smem lane stride (lane * 4)"
+    );
+    let acc_reg = lines
+        .iter()
+        .find_map(|l| {
+            let low = l.to_ascii_lowercase();
+            (low.starts_with("mov.f32 ")
+                && (low.ends_with(", 0f00000000;") || low.ends_with(", 0.0;")))
+            .then(|| {
+                l.split_whitespace()
+                    .nth(1)
+                    .expect("acc reg")
+                    .trim_end_matches(',')
+            })
+        })
+        .expect("missing acc init mov.f32 <acc>, 0.0");
+    let loop_idx = lines
+        .iter()
+        .position(|l| *l == "k_loop:")
+        .expect("missing k_loop:");
+    let done_idx = lines
+        .iter()
+        .position(|l| *l == "k_done:")
+        .expect("missing k_done:");
+    let loop_lines = &lines[loop_idx..done_idx];
+    let done_line = loop_lines
+        .iter()
+        .find(|l| l.starts_with("setp.ge.u32 ") && l.ends_with(&format!(", {k_dim_reg};")))
+        .expect("k_loop must use exact setp.ge.u32 <done>, <k>, <k_dim>; (not gt)");
+    let k_reg = done_line.split(',').nth(1).expect("k reg").trim();
+    assert!(
+        loop_lines
+            .iter()
+            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(&format!(", {k_reg}, 2;"))),
+        "missing k*2 wide offset on {k_reg}"
+    );
+    assert!(
+        loop_lines
+            .iter()
+            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(&format!(", {k_reg}, 4;"))),
+        "missing k*4 wide offset on {k_reg}"
+    );
+    assert!(
+        lines[done_idx..]
+            .iter()
+            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(&format!(", {row_reg}, 4;"))),
+        "missing row*4 output stride on {row_reg}"
+    );
     let c16_reg = lines
         .iter()
         .find_map(|l| l.strip_prefix("mov.u32 ")?.strip_suffix(", 16;"))
         .expect("mov.u32 <c16>, 16;")
         .trim();
-    assert!(lines.iter().any(|l| l.starts_with("ld.global.u16 ")));
-    assert!(lines.iter().any(|l| l.starts_with("cvt.u32.u16 ")));
+    assert!(loop_lines.iter().any(|l| l.starts_with("ld.global.u16 ")));
+    assert!(loop_lines.iter().any(|l| l.starts_with("cvt.u32.u16 ")));
     assert!(
-        lines
+        loop_lines
             .iter()
             .any(|l| l.starts_with("shl.b32 ") && l.ends_with(&format!(", {c16_reg};"))),
         "BF16 unpack must shift left by 16 ({c16_reg})"
     );
-    assert!(lines.iter().any(|l| l.starts_with("st.shared.u32 ")));
-    assert!(lines.iter().any(|l| l.starts_with("ld.shared.f32 ")));
-    assert!(lines.iter().any(|l| l.starts_with("ld.global.f32 ")));
-    assert!(lines.iter().any(|l| l.starts_with("fma.rn.f32 ")));
+    assert!(loop_lines.iter().any(|l| l.starts_with("st.shared.u32 ")));
+    assert!(loop_lines.iter().any(|l| l.starts_with("ld.shared.f32 ")));
+    assert!(loop_lines.iter().any(|l| l.starts_with("ld.global.f32 ")));
+    assert!(loop_lines
+        .iter()
+        .any(|l| l.starts_with(&format!("fma.rn.f32 {acc_reg},"))));
     assert!(
-        lines
+        loop_lines
             .iter()
-            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(", 2;")),
-        "missing k*2 wide offset"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("mul.wide.u32 ") && l.ends_with(", 4;")),
-        "missing k*4 wide offset"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("add.u32 ") && l.ends_with(", 32;")),
-        "missing k += 32 loop stride"
+            .any(|l| l.starts_with("add.u32 ") && l.ends_with(&format!(", {k_reg}, 32;"))),
+        "missing k += 32 loop stride on {k_reg}"
     );
 
-    // Warp shfl reduction [16,8,4,2,1] with full-warp mask 0xffffffff.
-    let shfl_deltas: Vec<u32> = lines
+    // Warp shfl reduction [16,8,4,2,1] with full-warp mask 0xffffffff and exact add.f32 chain.
+    let shfl_post: Vec<(usize, &str)> = lines[done_idx..]
         .iter()
-        .filter(|l| l.starts_with("shfl.sync.down."))
-        .map(|l| {
-            let parts: Vec<&str> = l
-                .split(',')
-                .map(|s| s.trim().trim_end_matches(';'))
-                .collect();
-            let mask = parts[4].to_ascii_lowercase();
-            assert!(mask == "0xffffffff" || mask == "4294967295");
-            parts[2].parse::<u32>().expect("numeric shfl delta")
-        })
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("shfl.sync.down."))
+        .map(|(i, l)| (done_idx + i, *l))
         .collect();
+    let mut shfl_deltas = Vec::with_capacity(5);
+    let mut cur_sum = acc_reg;
+    for &(si, sl) in &shfl_post {
+        let parts: Vec<&str> = sl
+            .split(',')
+            .map(|s| s.trim().trim_end_matches(';'))
+            .collect();
+        let mask = parts[4].to_ascii_lowercase();
+        assert!(mask == "0xffffffff" || mask == "4294967295");
+        shfl_deltas.push(parts[2].parse::<u32>().expect("numeric shfl delta"));
+        let shfl_dst = parts[0].split_whitespace().nth(1).expect("shfl dst");
+        assert_eq!(parts[1], cur_sum, "shfl src must chain from {cur_sum}");
+        let add_line = lines[si + 1];
+        assert!(
+            add_line.starts_with("add.f32 ")
+                && add_line.ends_with(&format!(", {cur_sum}, {shfl_dst};")),
+            "expected add.f32 <next>, {cur_sum}, {shfl_dst}; got `{add_line}`"
+        );
+        cur_sum = add_line
+            .split_whitespace()
+            .nth(1)
+            .expect("add dst")
+            .trim_end_matches(',');
+    }
     assert_eq!(shfl_deltas, vec![16, 8, 4, 2, 1]);
 
     // Lane-0 guard before st.global.f32 (`setp.ne.u32 <nl0>, <lane>, <z0>;` + `@<nl0> bra exit;`).

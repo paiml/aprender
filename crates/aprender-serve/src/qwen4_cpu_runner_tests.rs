@@ -2669,6 +2669,45 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             r_ple_fb.first_cpu_fallback(),
             Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32))
         );
+        // (S3) Subsequent run_ple and logits_with_hc_gpu calls must NOT clobber earlier first_cpu_fallback.
+        let _ = r_ple_fb
+            .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
+            .expect("logits_with_hc_gpu keeps earlier fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "logits_with_hc_gpu must not clobber earlier first_cpu_fallback"
+        );
+        let _ = r_ple_fb
+            .run_ple(0, 1, &vec![0.1; ch_fb])
+            .expect("run_ple keeps earlier fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32)),
+            "run_ple must not clobber earlier first_cpu_fallback"
+        );
+        // (S3) Even when run_ple/logits succeed with 0 new fallbacks (first_fb == None), earlier fallback stays intact.
+        let mut r_keep = Qwen4CpuRunner::open(&path, 8).expect("open keep");
+        let mut m_keep = MockAccel::ok(Arc::new(Mutex::new(AccelTrace::default())));
+        m_keep.q8_out_lens = lens.clone();
+        r_keep.gpu = Some(m_keep);
+        r_keep.note_cpu_fallback("earlier.tensor", 12);
+        let _ = r_keep
+            .run_ple(0, 1, &vec![0.1; ch])
+            .expect("gpu-only run_ple");
+        assert_eq!(
+            r_keep.first_cpu_fallback(),
+            Some(("earlier.tensor", 12)),
+            "GPU-only run_ple (first_fb=None) must not clobber earlier first_cpu_fallback"
+        );
+        let _ = r_keep
+            .logits_with_hc_gpu(&vec![0.1; ch], "output_hc")
+            .expect("gpu-only logits_with_hc_gpu");
+        assert_eq!(
+            r_keep.first_cpu_fallback(),
+            Some(("earlier.tensor", 12)),
+            "GPU-only logits_with_hc_gpu (first_fb=None) must not clobber earlier first_cpu_fallback"
+        );
         r_ple_fb.reset();
         let _ = r_ple_fb
             .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
@@ -2684,6 +2723,17 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
         assert_eq!(
             r_ple_fb.first_cpu_fallback(),
             Some(("blk.0.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        // (S2) CPU-only runner (gpu == None) must NOT record first_cpu_fallback in matvec_gpu_or_cpu.
+        r_ple_fb.gpu = None;
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ch_fb])
+            .expect("cpu-only matvec_gpu_or_cpu");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            None,
+            "CPU-only matvec_gpu_or_cpu must not record first_cpu_fallback"
         );
         let _ = r_q8_gate
             .run_moe_with_step(0, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))

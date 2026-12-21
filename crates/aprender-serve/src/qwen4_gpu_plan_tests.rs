@@ -2203,6 +2203,8 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
     );
     assert!(super::plan_bf16_matvec(&[0, 8192], 8192, true, 0).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 0], 0, true, 0).is_err());
+    // (S1) n > u32::MAX must fail closed (kills `to_u32_dim(..,"n")?` -> `as u32`).
+    assert!(super::plan_bf16_matvec(&[4_294_967_296, 8], 8, true, usize::MAX).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, false, 2048 * 8192 * 2).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, true, 2048 * 8192 * 2 - 1).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 4096, true, 2048 * 8192 * 2).is_err());
