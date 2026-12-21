@@ -12,7 +12,7 @@ check_lean_file() {
   tr '\r' '\n' < "$f" | LC_ALL=C.UTF-8 awk -v fname="$f" -v mode="$mode" '
     BEGIN { depth = 0; bad = 0; pending_imp = 0; seen_q = 0; sec = ""; seen_core = 0; core_src = 0 }
     {
-      s = $0; if (NR == 1) { sub(/^\xef\xbb\xbf/, "", s) }; n = length(s); out = ""; i = 1
+      s = $0; sub(/^\xef\xbb\xbf/, "", s); n = length(s); out = ""; i = 1
       while (i <= n) {
         c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
         if (depth > 0) { if (c2 == "/-") { depth++; i += 2; continue }; if (c2 == "-/") { depth--; i += 2; out = out " "; continue }; i++; continue }
@@ -86,7 +86,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=117 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
+  local pass=0 expected=120 lf_ok='import Lake\nlean_lib ProvableContractsCore where\n  srcDir := "."\n'
   local M_OK="PASS: ProvableContractsCore clean" M_IMP="FAIL: non-allowlisted import" M_ESC="FAIL: forbidden escape/metaprogramming" M_ATTR="FAIL: attribute forbidden" M_LF="FAIL: non-allowlisted lakefile line" M_GUIL="FAIL: guillemet forbidden"
   run_row() { local nm="$1" want="$2" msg="$3" d="$4" rc=0 out=""; out="$(bash "$0" --_internal-test "$d" 2>&1)" || rc=$?; [ "$rc" -eq "$want" ] && printf '%s\n' "$out" | grep -qF -- "$msg" || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want msg=$msg out=$out" >&2; return 1; }; pass=$((pass + 1)); }
   case_row() { local nm="$1" want="$2" msg="$3" body="$4" d="$td/$1"; mkdir -p "$d/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$d/lakefile.lean"; printf -- 'import ProvableContractsCore.A\n' > "$d/ProvableContractsCore.lean"; printf -- '%b' "$body" > "$d/ProvableContractsCore/A.lean"; run_row "$nm" "$want" "$msg" "$d"; }
@@ -96,7 +96,7 @@ self_test() {
   mkdir -p "$td/noroot/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$td/noroot/lakefile.lean"; printf -- 'theorem t : True := trivial\n' > "$td/noroot/ProvableContractsCore/A.lean"; run_row "missing-root" 1 "FAIL: missing/unreadable/symlink" "$td/noroot"
   mkdir -p "$td/symroot/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$td/symroot/lakefile.lean"; printf -- 'theorem t : True := trivial\n' > "$td/symroot/ProvableContractsCore/A.lean"; printf -- 'import ProvableContractsCore.A\n' > "$td/symroot/real.lean"; ln -s "$td/symroot/real.lean" "$td/symroot/ProvableContractsCore.lean"; run_row "symlink-root-fail" 1 "FAIL: missing/unreadable/symlink" "$td/symroot"
   mkdir -p "$td/rootimp/ProvableContractsCore"; printf -- '%b' "$lf_ok" > "$td/rootimp/lakefile.lean"; printf -- 'import Mathlib\n' > "$td/rootimp/ProvableContractsCore.lean"; printf -- 'theorem t : True := trivial\n' > "$td/rootimp/ProvableContractsCore/A.lean"; run_row "root-import-mathlib" 1 "$M_IMP" "$td/rootimp"
-  case_row "import-mathlib" 1 "$M_IMP" 'import Mathlib\n'; case_row "bom-import-mathlib" 1 "$M_IMP" '\xef\xbb\xbfimport Mathlib\n'; case_row "import-initfoo-fail" 1 "$M_IMP Initfoo" 'import Initfoo\n'; case_row "import-stdfoo-fail" 1 "$M_IMP Stdfoo" 'import Stdfoo\n'
+  case_row "import-mathlib" 1 "$M_IMP" 'import Mathlib\n'; case_row "bom-import-mathlib" 1 "$M_IMP" '\xef\xbb\xbfimport Mathlib\n'; case_row "cr-bom-mathlib-fail" 1 "$M_IMP" '\r\xef\xbb\xbfimport Mathlib\n'; case_row "import-initfoo-fail" 1 "$M_IMP Initfoo" 'import Initfoo\n'; case_row "import-stdfoo-fail" 1 "$M_IMP Stdfoo" 'import Stdfoo\n'
   case_row "import-mathlib-sub" 1 "$M_IMP" 'import Mathlib.Data.Real.Basic\n'; case_row "import-noncore-lib" 1 "$M_IMP" 'import ProvableContracts.Basic\n'
   case_row "import-batteries-fail" 1 "$M_IMP" 'import Batteries.Data.List.Basic\n'; case_row "import-aesop-fail" 1 "$M_IMP" 'import Aesop\n'
   case_row "import-multi-same-line-fail" 1 "$M_IMP" 'import Mathlib import Init\n'; case_row "import-multi-cmt-fail" 1 "$M_IMP" 'import Mathlib /- x -/ import Init\n'
@@ -112,7 +112,7 @@ self_test() {
   case_row "unicode-angle-sorry-fail" 1 "$M_ESC" 'theorem t : True ∧ False := ⟨trivial, sorry⟩\n'; case_row "unicode-arrow-sorry-fail" 1 "$M_ESC" 'def f := fun (_ : Nat) →sorry\n'
   case_row "unicode-angle-native-decide-fail" 1 "$M_ESC" 'theorem t : 1 = 1 := ⟨native_decide⟩\n'; case_row "unicode-lambda-sorry-fail" 1 "$M_ESC" 'def f := sorryλ x => x\n'
   case_row "unicode-sigma-sorry-fail" 1 "$M_ESC" 'def f := sorryΣ x => x\n'; case_row "unicode-pi-sorry-fail" 1 "$M_ESC" 'def f := sorryΠ x => x\n'
-  case_row "guillemet-sorry-fail" 1 "$M_GUIL" 'theorem t : False := by «sorry»\n'; case_row "guillemet-dashdash-fail" 1 "$M_GUIL" 'def «--» : Nat := 0\ntheorem t : False := sorry\n'; case_row "guillemet-blockc-fail" 1 "$M_GUIL" 'def «/-» : Nat := 0\ntheorem t : False := sorry\ndef «-/» : Nat := 0\n'; case_row "sorry-fail" 1 "$M_ESC" 'theorem t : False := by sorry\n'
+  case_row "guillemet-sorry-fail" 1 "$M_GUIL" 'theorem t : False := by «sorry»\n'; case_row "lone-rguillemet-fail" 1 "$M_GUIL" 'def x» : Nat := 0\n'; case_row "guillemet-dashdash-fail" 1 "$M_GUIL" 'def «--» : Nat := 0\ntheorem t : False := sorry\n'; case_row "guillemet-blockc-fail" 1 "$M_GUIL" 'def «/-» : Nat := 0\ntheorem t : False := sorry\ndef «-/» : Nat := 0\n'; case_row "sorry-fail" 1 "$M_ESC" 'theorem t : False := by sorry\n'
   case_row "sorryAx-fail" 1 "$M_ESC" 'theorem t : False := sorryAx False false\n'; case_row "admit-fail" 1 "$M_ESC" 'theorem t : False := by admit\n'
   case_row "axiom-fail" 1 "$M_ESC" 'axiom bad : False\n'; case_row "axiom-multiline-fail" 1 "$M_ESC" 'axiom\n  bad : False\n'
   case_row "native-decide-fail" 1 "$M_ESC" 'theorem t : 1 = 1 := by native_decide\n'; case_row "decide-plus-native-fail" 1 "$M_ESC" 'theorem t : 1 = 1 := by decide +native\n'
@@ -144,7 +144,7 @@ self_test() {
   local real_awk lrc=0 lout="" drout="" drc=0; real_awk="$(command -v awk)"; mkdir -p "$td/no-utf8-bin"
   printf '#!/usr/bin/env bash\ncase "$*" in *-v\\ fname=*) exec "%s" "$@" ;; *) exit 1 ;; esac\n' "$real_awk" > "$td/no-utf8-bin/awk"; chmod +x "$td/no-utf8-bin/awk"
   lout="$(PATH="$td/no-utf8-bin:$PATH" bash "$0" --_internal-test "$td/clean-core" 2>&1)" || lrc=$?; [ "$lrc" -eq 1 ] && printf '%s\n' "$lout" | grep -qF "FAIL: C.UTF-8 locale unavailable" || { echo "SELF-TEST FAIL [locale-probe-fail-closed]: rc=$lrc out=$lout" >&2; return 1; }; pass=$((pass + 1))
-  drout="$(bash "$0" 2>&1)" || drc=$?; [ "$drc" -eq 0 ] && printf '%s\n' "$drout" | grep -qF "$M_OK" || { echo "SELF-TEST FAIL [default-dispatch-live]: rc=$drc out=$drout" >&2; return 1; }; pass=$((pass + 1))
+  drout="$(bash "$0" 2>&1)" || drc=$?; [ "$drc" -eq 0 ] && printf '%s\n' "$drout" | grep -qF "$M_OK" || { echo "SELF-TEST FAIL [default-dispatch-live]: rc=$drc out=$drout" >&2; return 1; }; pass=$((pass + 1)); mkdir -p "$td/defbad/scripts/ci" "$td/defbad/crates/aprender-contracts-staging/lean/ProvableContractsCore"; cp "$0" "$td/defbad/scripts/ci/ci-check-lean-core-no-mathlib.sh"; printf -- '%b' "$lf_ok" > "$td/defbad/crates/aprender-contracts-staging/lean/lakefile.lean"; printf -- 'import ProvableContractsCore.A\n' > "$td/defbad/crates/aprender-contracts-staging/lean/ProvableContractsCore.lean"; printf -- 'import Mathlib\n' > "$td/defbad/crates/aprender-contracts-staging/lean/ProvableContractsCore/A.lean"; drc=0; drout="$(bash "$td/defbad/scripts/ci/ci-check-lean-core-no-mathlib.sh" 2>&1)" || drc=$?; [ "$drc" -eq 1 ] && printf '%s\n' "$drout" | grep -qF "$M_IMP" || { echo "SELF-TEST FAIL [default-dispatch-bad]: rc=$drc out=$drout" >&2; return 1; }; pass=$((pass + 1))
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
   echo "SELF-TEST PASS ($pass/$expected)"
 }
