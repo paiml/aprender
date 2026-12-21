@@ -28,6 +28,3 @@ pub use multi_warp_vectorized::{BatchedMwvQ4KGemvKernel, MultiWarpVectorizedQ4KG
 pub use mwv_dp4a::MwvDp4aQ4KGemvKernel;
 pub use vectorized_kernel::VectorizedQ4KGemvKernel;
 pub use wide_kernel::WideQ4KGemvKernel;
-
-#[cfg(test)]
-mod fused_dp4a_scale_tests;

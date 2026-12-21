@@ -64,3 +64,6 @@ pub use ptx::{
 pub use simd::{SimdAnalyzer, SimdArch, SimdInstructionCounts};
 pub use tui::{run_tui, TuiApp};
 pub use wgpu::{WgpuAnalyzer, WorkgroupSize};
+
+#[cfg(test)]
+mod fused_dp4a_scale_tests;

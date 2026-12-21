@@ -1,12 +1,17 @@
-//! PTX structural regression pins for P1a (`FALSIFY-Q4K-ADA-PARITY-001`):
+//! Default-CI PTX structural regression pins for P1a (`FALSIFY-Q4K-ADA-PARITY-001`).
+//!
+//! Lives in `aprender-explain` (which enables `aprender-gpu/cuda` unconditionally) so
+//! default CI (`cargo test --lib`) runs these pure-Rust PTX codegen checks without a GPU:
 //! 1. `FusedGateUpSwigluHwDp4aQ4KGemvKernel`: high-block `dmin` low-4-bit extraction
 //!    must shift `sc811 >> 4` (not `sc47 >> 6`) for both gate and up weights.
 //! 2. `FusedQKVHwDp4aQ4KGemvKernel`: same `sc811 >> 4` invariant for both K and V.
 //! 3. `Q8QuantizeKernel`: all 10 `shfl.sync.down` reductions (5 for `max_abs`, 5 for
-//!    `sum`) must execute BEFORE the lane-0 branch `@!%p bra exit;`.
+//!    `sum`) must execute BEFORE the lane-0 branch `@!%p bra exit;`, and the only
+//!    earlier exit branch is block-uniform (`%ctaid.x >= num_blocks`).
 
-use super::{FusedGateUpSwigluHwDp4aQ4KGemvKernel, FusedQKVHwDp4aQ4KGemvKernel};
-use crate::kernels::quantize::{Kernel, Q8QuantizeKernel};
+use trueno_gpu::kernels::{
+    FusedGateUpSwigluHwDp4aQ4KGemvKernel, FusedQKVHwDp4aQ4KGemvKernel, Kernel, Q8QuantizeKernel,
+};
 
 /// Extracts the destination register of each `ld.global.u32` inside the super-block
 /// scale-loading prelude (first 6 loads: `sc03_a, sc47_a, sc811_a, sc03_b, sc47_b, sc811_b`)
@@ -106,11 +111,22 @@ fn q8_quantize_runs_all_warp_shuffles_before_lane0_branch() {
     let lines: Vec<&str> = ptx.lines().map(str::trim).collect();
 
     // Locate the lane-0 guard branch (`@!%p... bra exit;`), distinct from the
-    // initial block OOB guard (`@%p... bra exit;`).
+    // initial block-uniform OOB guard (`@%p... bra exit;` on `%ctaid.x >= num_blocks`).
     let lane0_branch_idx = lines
         .iter()
         .position(|l| l.starts_with("@!%p") && l.ends_with("bra exit;"))
         .expect("q8_quantize must contain @!%p... bra exit; lane-0 branch");
+
+    // Verify the ONLY branch before lane0_branch_idx is the block-uniform CTA OOB guard.
+    let prior_branches: Vec<&&str> = lines[..lane0_branch_idx]
+        .iter()
+        .filter(|l| l.contains("bra "))
+        .collect();
+    assert_eq!(
+        prior_branches.len(),
+        1,
+        "only the block-uniform CTA OOB guard may branch before shfl.sync.down"
+    );
 
     let shfl_before = lines[..lane0_branch_idx]
         .iter()
