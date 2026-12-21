@@ -1733,21 +1733,38 @@ fn plan_q8_matvec_multi_and_runner_pin_all_boundaries() {
         .find("\n    }\n")
         .map(|i| m_start + i + 6)
         .expect("end of matvec_q8_multi_gpu fn");
-    let m_body = &runner_code[m_start..m_end];
-    for needle in [
-        "plan_q8_matvec_multi(&specs, x.len()).map_err(bad)?;",
-        "let dx = upload_scratch(&self.exec.context, s0, x)?;",
-        "for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans)",
-        "run_launch_then_sync(|| {",
-        "let (mut pw, mut px, mut po) = (Q8WeightPtr(ws[i].buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(douts[i].as_ptr()));",
-        "stream.launch_kernel(m_q8, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args)?;",
-        "}, || stream.synchronize(), bad)?;",
-        "douts[i].copy_to_host_at(&mut out, 0)?;",
-        "self.telemetry.q8_matvec_gpu_steps += plans.len() as u64;",
-    ] {
-        assert!(
-            m_body.contains(needle),
-            "matvec_q8_multi_gpu missing `{needle}`"
-        );
-    }
+    let expected_multi_body = concat!(
+        "pub fn matvec_q8_multi_gpu(&mut self, layer: Option<usize>, keys: &[&str], x: &[f32]) -> Result<Vec<Vec<f32>>, GpuError> {\n",
+        "        let mut ws = Vec::with_capacity(keys.len());\n",
+        "        for &k in keys {\n",
+        "            let w = match layer { Some(il) => select_layer(&self.weights.blocks, il, None).map_err(bad)?.tensors.get(k), None => self.weights.globals.get(k) }.ok_or_else(|| bad(format!(\"missing {k}\")))?;\n",
+        "            ws.push(w);\n",
+        "        }\n",
+        "        let specs: Vec<(&[u64], bool, usize)> = ws.iter().map(|w| (w.dims.as_slice(), w.dtype == Qwen4WeightDtype::Q8_0, w.buf.len())).collect();\n",
+        "        let plans = plan_q8_matvec_multi(&specs, x.len()).map_err(bad)?;\n",
+        "        let [s0, s1, s2, s3, ..] = &mut self.f32_scratch;\n",
+        "        let dx = upload_scratch(&self.exec.context, s0, x)?;\n",
+        "        let mut douts = Vec::with_capacity(plans.len());\n",
+        "        for (slot, &(_, nd, _)) in [s1, s2, s3].into_iter().zip(&plans) { douts.push(alloc_scratch(&self.exec.context, slot, nd.0 as usize)?); }\n",
+        "        let (stream, m_q8) = (&mut self.exec.stream, &mut self.m_q8_gemv1);\n",
+        "        run_launch_then_sync(|| {\n",
+        "            for (i, &(mut kd, mut nd, grid)) in plans.iter().enumerate() {\n",
+        "                let (mut pw, mut px, mut po) = (Q8WeightPtr(ws[i].buf.as_ptr()), F32InputPtr(dx.as_ptr()), F32OutPtr(douts[i].as_ptr()));\n",
+        "                let mut args: [*mut c_void; 5] = q8_gemv1_kernel_args(&mut pw, &mut px, &mut po, &mut kd, &mut nd);\n",
+        "                let lc = LaunchConfig { grid, block: (128, 1, 1), shared_mem: 0 };\n",
+        "                unsafe { stream.launch_kernel(m_q8, \"qwen4_q8_0_gemv1_4warp\", &lc, &mut args)?; }\n",
+        "            }\n",
+        "            Ok(())\n",
+        "        }, || stream.synchronize(), bad)?;\n",
+        "        let mut outs = Vec::with_capacity(plans.len());\n",
+        "        for (i, &(_, nd, _)) in plans.iter().enumerate() { let mut out = vec![0.0f32; nd.0 as usize]; douts[i].copy_to_host_at(&mut out, 0)?; outs.push(out); }\n",
+        "        self.telemetry.q8_matvec_gpu_steps += plans.len() as u64;\n",
+        "        Ok(outs)\n",
+        "    }",
+    );
+    assert_eq!(
+        &runner_code[m_start..m_end],
+        expected_multi_body,
+        "Qwen4GpuRunner::matvec_q8_multi_gpu must match pinned golden verbatim"
+    );
 }

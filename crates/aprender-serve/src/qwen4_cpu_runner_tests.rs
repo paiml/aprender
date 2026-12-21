@@ -1781,6 +1781,24 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
             t.last_qsa_k, t.last_qsa_v,
             "QSA k and v must stay distinct in pop order"
         );
+        // Pin direction of k vs v from MockAccel's key-hash formula (kills swapping k_raw/v_raw in ps.pop()).
+        let key_ks = |k: &str| {
+            let kh = k
+                .bytes()
+                .fold(1usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
+            (kh % 17 + 1) as f32 * 0.01
+        };
+        let (ks_k, ks_v) = (key_ks("attn_k.weight"), key_ks("attn_v.weight"));
+        assert_ne!(ks_k, ks_v);
+        assert_eq!(
+            t.last_qsa_k[0].abs() > t.last_qsa_v[0].abs(),
+            ks_k > ks_v,
+            "QSA k/v pop order reversed: k[0]={} v[0]={} ks_k={} ks_v={}",
+            t.last_qsa_k[0],
+            t.last_qsa_v[0],
+            ks_k,
+            ks_v
+        );
     }
     // Pin exact MockAccel output formula on hidden_for_logits(&streams) (kills output-discard mutants).
     let hid = r_gpu
@@ -1845,6 +1863,17 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
     assert_eq!(mixed.len(), 2);
     assert_eq!(mixed[0].len(), qkv_rows + nv * dv);
     assert_eq!(mixed[1].len(), nx);
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    // Empty keys and missing key must bypass matvec_q8_multi_gpu (kills deleting `!keys.is_empty()` and `is_some_and` -> `is_none_or`).
+    let empty_res = r_gpu
+        .matvec_gpu_or_cpu_multi(Some(1), &[], &x_probe)
+        .expect("empty keys fallback");
+    assert!(empty_res.is_empty());
+    assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    let miss_err = r_gpu
+        .matvec_gpu_or_cpu_multi(Some(1), &["nonexistent.weight"], &x_probe)
+        .expect_err("missing key must fail via CPU path");
+    assert!(miss_err.contains("missing tensor"), "{miss_err}");
     assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
 
     // Fail-closed on ssm_out.weight (after layer-0 GPU GDN step) and output.weight:
@@ -2353,6 +2382,39 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     let mut mock = MockAccel::ok(Arc::clone(&tr));
     mock.q8_out_lens = lens.clone();
     r_gpu.gpu = Some(mock);
+    // Pin MoE shared-expert pop order (`sh_g` vs `sh_u`) inside live `run_moe_with_step`:
+    // swapping `(sh_u, sh_g)` changes `silu(sh_g) * sh_u` because `sh_g != sh_u` and `silu` is asymmetric.
+    let x_sh = vec![0.3_f32; h];
+    let sh_h_live = r_gpu
+        .run_moe_with_step(0, &x_sh, |_, _, _, sh_h, _| Ok(sh_h.to_vec()))
+        .expect("run_moe_with_step sh_h");
+    let sh_g_direct = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ffn_gate_shexp.weight", &x_sh)
+        .expect("sh_g direct");
+    let sh_u_direct = r_gpu
+        .matvec_gpu_or_cpu(Some(0), "ffn_up_shexp.weight", &x_sh)
+        .expect("sh_u direct");
+    assert_ne!(sh_g_direct, sh_u_direct);
+    let silu_f = |v: f32| v / (1.0 + (-v).exp());
+    let want_sh_h: Vec<f32> = sh_g_direct
+        .iter()
+        .zip(&sh_u_direct)
+        .map(|(&a, &b)| silu_f(a) * b)
+        .collect();
+    let swapped_sh_h: Vec<f32> = sh_u_direct
+        .iter()
+        .zip(&sh_g_direct)
+        .map(|(&a, &b)| silu_f(a) * b)
+        .collect();
+    assert_eq!(
+        sh_h_live, want_sh_h,
+        "run_moe_with_step sh_g/sh_u pop order reversed"
+    );
+    assert_ne!(want_sh_h, swapped_sh_h);
+    // Reset trace before asserting forward_token's exact q8_matvec_calls and multi_q8_batches.
+    tr.lock().unwrap().q8_matvec_calls.clear();
+    tr.lock().unwrap().multi_q8_batches.clear();
+    r_gpu.reset();
     let gpu_logits = r_gpu.forward_token(1).expect("forward");
     assert_eq!(
         tr.lock().unwrap().q8_matvec_calls,
