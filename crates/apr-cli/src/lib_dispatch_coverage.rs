@@ -560,6 +560,9 @@
             ollama: false,
             no_gpu: true,
             compare: None,
+            web: false,
+            port: 8787,
+            compare_llamacpp: false,
         }));
         let result = dispatch_profiling_commands(&cli);
         assert!(result.is_some(), "Profile should be handled by profiling dispatcher");

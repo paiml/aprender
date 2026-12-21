@@ -308,6 +308,9 @@
             ollama: false,
             no_gpu: false,
             compare: None,
+            web: false,
+            port: 8787,
+            compare_llamacpp: false,
         });
         let paths = extract_model_paths(&cmd);
         assert_eq!(paths, vec![PathBuf::from("model.apr")]);
