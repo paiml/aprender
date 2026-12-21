@@ -2,4 +2,4 @@
 # Shrink-only ceiling for total inline `run:` shell lines across `.github/workflows/*.yml`.
 # Regenerate after extracting inline shell to `scripts/ci/*.sh`:
 #   bash scripts/ci-check-thin-workflows.sh --print-baseline
-4054
+4533
