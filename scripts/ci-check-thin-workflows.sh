@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Shrink-only budget hygiene ratchet on literal inline `run:` lines across `.github/workflows/**/*.y*ml`
-# and `.github/actions/**/action.y*ml` (out of scope: docker://, github-script JS, dynamic shell eval/vars/secrets/matrix).
+# Shrink-only budget hygiene ratchet on literal inline `run:` lines across `.github/workflows/**/*.{yml,yaml,json}`
+# and `.github/actions/**/action.y*ml`. Out of scope (disclosed): docker://, Dockerfile RUN, github-script JS,
+# dynamic shell indirection (secrets/vars/matrix/format()/env['X']/quoted env.X/body env.X+flag/eval/bash -c), flow uses:, `- - run:`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -8,7 +9,7 @@ count_run_lines() {
   local f="$1"
   [ -f "$f" ] && [ -r "$f" ] || { echo "FAIL: unreadable or dangling YAML: $f" >&2; return 1; }
   tr '\r' '\n' < "$f" | awk -v fname="$f" '
-    BEGIN { in_run = 0; base = -1; total = 0; bad = 0; fdepth = 0 }
+    BEGIN { in_run = 0; base = -1; total = 0; bad = 0; fdepth = 0; in_dq = 0 }
     {
       line = $0
       if (in_run) {
@@ -26,7 +27,7 @@ count_run_lines() {
           line ~ /^[[:space:]]*(-[[:space:]]+)?(\?|\*[^[:space:]]+[[:space:]]*:|<<[[:space:]]*:)/ ||
           line ~ /[\[{].*["'\'']?run["'\'']?[[:space:]]*:/ ||
           (fdepth > 0 && line ~ /["'\'']?run["'\'']?[[:space:]]*:/) ||
-          (line ~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\// &&
+          (line ~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?[[:space:]]*\.\// &&
            (line ~ /\.\./ || line !~ /^[[:space:]]*(-[[:space:]]+)?["'\'']?uses["'\'']?[[:space:]]*:[[:space:]]*["'\'']?\.\/\.github\/(workflows|actions)\//))) {
         bad = 1
       }
@@ -39,9 +40,13 @@ count_run_lines() {
         in_run = 1; base = ind
         if (rest != "" && rest !~ /^#/ && rest !~ /^[|>]([+-]?[1-9]?|[1-9]?[+-]?)([[:space:]]*(#.*)?)?$/) { total++ }
       } else {
-        fl = line; gsub(/\$\{\{[^}]*\}\}/, "", fl); gsub(/"[^"]*"|'\''[^'\'']*'\''/, "", fl); sub(/#.*$/, "", fl)
-        fdepth += gsub(/[\[{]/, "", fl) - gsub(/[\]}]/, "", fl)
-        if (fdepth < 0) { fdepth = 0 }
+        fl = line; gsub(/\$\{\{[^}]*\}\}/, "", fl); fn = length(fl)
+        for (fi = 1; fi <= fn; fi++) {
+          fc = substr(fl, fi, 1)
+          if (in_dq) { if (fc == "\\" && fi < fn) { fi++ } else if (fc == "\"") { in_dq = 0 }; continue }
+          if (fc == "#") { break }; if (fc == "\"") { in_dq = 1; continue }
+          if (fc == "{" || fc == "[") { fdepth++ } else if ((fc == "}" || fc == "]") && fdepth > 0) { fdepth-- }
+        }
       }
     }
     END { if (bad) { print "FAIL: disallowed YAML/run construct in " fname > "/dev/stderr"; exit 3 }; print total + 0 }
@@ -68,7 +73,7 @@ measure_dir() {
   syms="$(find "$wf_dir" -type l)"; [ -d "$act_dir" ] && syms="${syms}$(find "$act_dir" -type l)"
   [ -z "$syms" ] || { echo "FAIL: symlinks forbidden in workflow/action dirs: $syms" >&2; return 1; }
   list_tmp="$(mktemp "${TMPDIR:-/tmp}/thin-wf-files-XXXXXX")"
-  find "$wf_dir" \( -name '*.yml' -o -name '*.yaml' \) > "$list_tmp"
+  find "$wf_dir" \( -name '*.yml' -o -name '*.yaml' -o -name '*.json' \) > "$list_tmp"
   [ -d "$act_dir" ] && find "$act_dir" \( -name 'action.yml' -o -name 'action.yaml' \) >> "$list_tmp"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -114,7 +119,7 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=47
+  local pass=0 expected=49
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
@@ -126,7 +131,7 @@ self_test() {
     mkdir -p "$d"; printf -- '%b' "$body" > "$d/a.yml"
     run_row "$nm" "$want" "$d" "$b" "$prev"
   }
-  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/act/workflows" "$td/act/actions/x/y"
+  mkdir -p "$td/ok/workflows" "$td/empty/workflows" "$td/sym/workflows" "$td/realsym/workflows" "$td/act/workflows" "$td/act/actions/x/y"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          echo two\n\n          echo three\n' > "$td/ok/workflows/a.yml"
   printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"
   printf '03\n' > "$td/b03.txt"; printf '3\n4\n' > "$td/bdup.txt"; : > "$td/bempty.txt"; printf '3 extra\n' > "$td/bextra.txt"
@@ -136,18 +141,17 @@ self_test() {
   run_row "missing-prev-baseline" 1 "$td/ok/workflows" "$td/b3.txt" "$td/no-prev.txt"; run_row "leading-zero-ceiling" 1 "$td/ok/workflows" "$td/b03.txt" "$td/b3.txt"
   run_row "multi-line-baseline" 1 "$td/ok/workflows" "$td/bdup.txt" "$td/b3.txt"; run_row "vacuous-baseline" 1 "$td/ok/workflows" "$td/bempty.txt" "$td/b3.txt"
   run_row "malformed-extra-col" 1 "$td/ok/workflows" "$td/bextra.txt" "$td/b3.txt"
-  wf_row "cr-only-grow" 1 'jobs:\ra:\r  steps:\r    - run: |\r        echo 1\r        echo 2\r' "$td/b1.txt" "$td/b1.txt"
-  wf_row "list-dash-run-block" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
-  wf_row "hash-in-quoted-body" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          echo "\n          # $(touch pwn)\n          "\n' "$td/b2.txt" "$td/b2.txt"
-  wf_row "block-indent-2" 1 'jobs:\n  a:\n    steps:\n      - run: |-2\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
+  wf_row "cr-only-grow" 1 'jobs:\ra:\r  steps:\r    - run: |\r        echo 1\r        echo 2\r' "$td/b1.txt" "$td/b1.txt"; wf_row "list-dash-run-block" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
+  wf_row "hash-in-quoted-body" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          echo "\n          # $(touch pwn)\n          "\n' "$td/b2.txt" "$td/b2.txt"; wf_row "block-indent-2" 1 'jobs:\n  a:\n    steps:\n      - run: |-2\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
   wf_row "flow-map-refused" 1 'jobs:\n  a:\n    steps: [{run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-seq-refused" 1 'jobs:\n  a:\n    steps: [run: echo 1]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-hash-refused" 1 'jobs:\n  a:\n    steps: [{name: "x#y", run: echo 1}]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-multiline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        run: echo 1\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "flow-multiline-midline-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: x, run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"; wf_row "flow-quoted-bracket-refused" 1 'jobs:\n  a:\n    steps: [\n      {\n        name: "]]}",\n        run: echo hi\n      }\n    ]\n' "$td/b5.txt" "$td/b5.txt"
+  wf_row "flow-multiline-dq-bracket-refused" 1 'jobs:\n  a:\n    steps: [ "x\n      ]", { name: y, run: echo 1 } ]\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-alias-value-refused" 1 'x: &sh |\n  echo 1\n  echo 2\njobs:\n  a:\n    steps:\n      - run: *sh\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-env-expr-refused" 1 'jobs:\n  a:\n    env:\n      X: |\n        echo 1\n    steps:\n      - run: ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "run-inputs-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: ${{ inputs.cmd }}\n' "$td/b5.txt" "$td/b5.txt"; wf_row "run-body-env-expr-refused" 1 'jobs:\n  a:\n    steps:\n      - run: |\n          ${{ env.X }}\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "local-uses-outside-github-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./ci/act\n' "$td/b5.txt" "$td/b5.txt"; wf_row "local-uses-traversal-refused" 1 'jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/../../ci/act\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "scalar-cont" 1 'jobs:\n  a:\n    steps:\n      - run: echo 1 &&\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"; wf_row "next-line-val" 1 'jobs:\n  a:\n    steps:\n      - run:\n          echo 1\n          echo 2\n' "$td/b1.txt" "$td/b1.txt"
-  ln -s "$td/nonexistent.yml" "$td/sym/workflows/broken.yml"; run_row "dangling-symlink-refused" 1 "$td/sym/workflows" "$td/b3.txt" "$td/b3.txt"
+  ln -s "$td/nonexistent.yml" "$td/sym/workflows/broken.yml"; run_row "dangling-symlink-refused" 1 "$td/sym/workflows" "$td/b3.txt" "$td/b3.txt"; ln -s "$td/ok/workflows/a.yml" "$td/realsym/workflows/live.yml"; run_row "live-symlink-refused" 1 "$td/realsym/workflows" "$td/b3.txt" "$td/b3.txt"
   wf_row "hex-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\x72un": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "unicode-escape-refused" 1 'jobs:\n  a:\n    steps:\n      - "\\u0072un": echo hi\n' "$td/b3.txt" "$td/b3.txt"
   wf_row "hex-mid-refused" 1 'jobs:\n  a:\n    steps:\n      - "r\\x75n": echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "tagged-key-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
   wf_row "anchor-tag-refused" 1 'jobs:\n  a:\n    steps:\n      - &a !foo run: echo hi\n' "$td/b3.txt" "$td/b3.txt"; wf_row "tag-anchor-refused" 1 'jobs:\n  a:\n    steps:\n      - !foo &a run: echo hi\n' "$td/b3.txt" "$td/b3.txt"
@@ -155,27 +159,13 @@ self_test() {
   wf_row "alias-key-refused" 1 'jobs:\n  a:\n    steps:\n      - &k run: echo 1\n      - *k : echo 2\n' "$td/b5.txt" "$td/b5.txt"; wf_row "merge-key-refused" 1 'jobs:\n  a:\n    steps:\n      - <<: *base\n' "$td/b5.txt" "$td/b5.txt"
   wf_row "anchored-counted" 1 'jobs:\n  a:\n    steps:\n      - &a run: echo 1\n      - &b run: echo 2\n' "$td/b1.txt" "$td/b1.txt"; wf_row "spaced-counted" 1 'jobs:\n  a:\n    steps:\n      - run : echo 1\n      - run : echo 2\n' "$td/b1.txt" "$td/b1.txt"
   wf_row "quoted-counted" 1 'jobs:\n  a:\n    steps:\n      - "run": echo 1\n      - '\''run'\'': echo 2\n' "$td/b1.txt" "$td/b1.txt"
-  cp "$td/ok/workflows/a.yml" "$td/act/workflows/a.yml"
-  printf 'runs:\n  using: composite\n  steps:\n    - run: echo action\n' > "$td/act/actions/x/y/action.yml"
-  run_row "composite-action-nested-counted" 1 "$td/act/workflows" "$td/b3.txt" "$td/b3.txt"
-  # Real-git origin/main bootstrap + post-bootstrap tests
-  mkdir -p "$td/gitrepo/.github/workflows" "$td/gitrepo/scripts"
-  cp "$td/ok/workflows/a.yml" "$td/gitrepo/.github/workflows/a.yml"; cp "$0" "$td/gitrepo/scripts/ci-check-thin-workflows.sh"
-  git -C "$td/gitrepo" init -q && git -C "$td/gitrepo" config user.email t@t && git -C "$td/gitrepo" config user.name t
-  git -C "$td/gitrepo" add .github/workflows/a.yml && git -C "$td/gitrepo" commit -qm base
-  git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
-  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"
-  local rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL [bootstrap-ok]: rc=$rc want=0" >&2; return 1; }; pass=$((pass + 1))
-  printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"
-  rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [bootstrap-raise]: rc=$rc want=1" >&2; return 1; }; pass=$((pass + 1))
-  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"
-  git -C "$td/gitrepo" add scripts/thin_workflows_baseline.txt && git -C "$td/gitrepo" commit -qm base2
-  git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
-  printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"
-  rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [post-bootstrap-raise]: rc=$rc want=1" >&2; return 1; }; pass=$((pass + 1))
+  cp "$td/ok/workflows/a.yml" "$td/act/workflows/a.yml"; printf 'runs:\n  using: composite\n  steps:\n    - run: echo action\n' > "$td/act/actions/x/y/action.yml"; run_row "composite-action-nested-counted" 1 "$td/act/workflows" "$td/b3.txt" "$td/b3.txt"
+  mkdir -p "$td/gitrepo/.github/workflows" "$td/gitrepo/scripts"; cp "$td/ok/workflows/a.yml" "$td/gitrepo/.github/workflows/a.yml"; cp "$0" "$td/gitrepo/scripts/ci-check-thin-workflows.sh"
+  git -C "$td/gitrepo" init -q && git -C "$td/gitrepo" config user.email t@t && git -C "$td/gitrepo" config user.name t && git -C "$td/gitrepo" add .github/workflows/a.yml && git -C "$td/gitrepo" commit -qm base && git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
+  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; local rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL [bootstrap-ok]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
+  printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
+  printf '3\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; git -C "$td/gitrepo" add scripts/thin_workflows_baseline.txt && git -C "$td/gitrepo" commit -qm base2 && git -C "$td/gitrepo" update-ref refs/remotes/origin/main HEAD
+  printf '4\n' > "$td/gitrepo/scripts/thin_workflows_baseline.txt"; rc=0; bash "$td/gitrepo/scripts/ci-check-thin-workflows.sh" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL [post-bootstrap-raise]: rc=$rc" >&2; return 1; }; pass=$((pass + 1))
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
   echo "SELF-TEST PASS ($pass/$expected)"
 }
