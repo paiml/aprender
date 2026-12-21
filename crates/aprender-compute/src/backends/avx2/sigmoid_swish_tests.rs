@@ -141,29 +141,32 @@ fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
 #[test]
 fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
     assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
-    // Isolated all-finite 8-lane guard-boundary vectors just outside [-50.0, 50.0]
-    // kill hi 50.0->50.1 and lo -50.0->-50.1 mutations; non-NaN sentinel checks all 8 lanes.
+    // Isolated all-finite 8-lane guard-boundary vectors just outside [-50.0, 50.0] placed at EVERY
+    // lane 0..8 kill hi/lo bound mutations and movemask == 0xFF -> == 0x7F mutations.
     for &edge in &[50.01f32, -50.01f32] {
-        let v = [edge, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0];
-        let (mut os, mut es) = ([SENTINEL; 8], [0.0f32; 8]);
-        reset_fast();
-        // SAFETY: AVX2 support verified above and slice lengths match.
-        unsafe {
-            Avx2Backend::sigmoid(&v, &mut os);
-            ScalarBackend::sigmoid(&v, &mut es);
-        }
-        assert_eq!(fast_vecs(), 0, "sig edge={edge}");
-        assert_eq!(os, es, "sig edge={edge}");
+        for lane in 0..8usize {
+            let mut v = [0.0f32, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 0.25];
+            v[lane] = edge;
+            let (mut os, mut es) = ([SENTINEL; 8], [0.0f32; 8]);
+            reset_fast();
+            // SAFETY: AVX2 support verified above and slice lengths match.
+            unsafe {
+                Avx2Backend::sigmoid(&v, &mut os);
+                ScalarBackend::sigmoid(&v, &mut es);
+            }
+            assert_eq!(fast_vecs(), 0, "sig edge={edge} lane={lane}");
+            assert_eq!(os, es, "sig edge={edge} lane={lane}");
 
-        let (mut ow, mut ew) = ([SENTINEL; 8], [0.0f32; 8]);
-        reset_fast();
-        // SAFETY: AVX2 support verified above and slice lengths match.
-        unsafe {
-            Avx2Backend::swish(&v, &mut ow);
-            ScalarBackend::swish(&v, &mut ew);
+            let (mut ow, mut ew) = ([SENTINEL; 8], [0.0f32; 8]);
+            reset_fast();
+            // SAFETY: AVX2 support verified above and slice lengths match.
+            unsafe {
+                Avx2Backend::swish(&v, &mut ow);
+                ScalarBackend::swish(&v, &mut ew);
+            }
+            assert_eq!(fast_vecs(), 0, "swish edge={edge} lane={lane}");
+            assert_eq!(ow, ew, "swish edge={edge} lane={lane}");
         }
-        assert_eq!(fast_vecs(), 0, "swish edge={edge}");
-        assert_eq!(ow, ew, "swish edge={edge}");
     }
 }
 
@@ -194,30 +197,33 @@ fn avx2_swish_infinity_violates_postcontract_like_scalar() {
 #[test]
 fn avx2_sigmoid_and_swish_short_result_respects_min_len() {
     assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
-    // Kills dropping `.min(result.len())` in `sigmoid_or_swish` (16 inputs, 8-lane result).
+    // Kills dropping `.min(result.len())` in `sigmoid_or_swish` safely: 16-float sentinel backing
+    // buffer with `&mut buf[..8]` passed in, asserting `buf[8..]` stays sentinel.
     let a =
         [0.0f32, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, 4.0, -4.0, 5.0, -5.0, 6.0, -6.0, 7.0, -7.0];
-    let (mut sig_out, mut sig_exp) = ([SENTINEL; 8], [0.0f32; 8]);
+    let (mut sig_buf, mut sig_exp) = ([SENTINEL; 16], [0.0f32; 8]);
     reset_fast();
     // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 8`.
     unsafe {
-        Avx2Backend::sigmoid(&a, &mut sig_out);
+        Avx2Backend::sigmoid(&a, &mut sig_buf[..8]);
         ScalarBackend::sigmoid(&a[..8], &mut sig_exp);
     }
     assert_eq!(fast_vecs(), 1);
+    assert_eq!(&sig_buf[8..], &[SENTINEL; 8], "sigmoid overwrote past result.len()");
     for i in 0..8 {
-        assert!((sig_out[i] - sig_exp[i]).abs() <= 3e-7);
+        assert!((sig_buf[i] - sig_exp[i]).abs() <= 3e-7);
     }
 
-    let (mut sw_out, mut sw_exp) = ([SENTINEL; 8], [0.0f32; 8]);
+    let (mut sw_buf, mut sw_exp) = ([SENTINEL; 16], [0.0f32; 8]);
     reset_fast();
     // SAFETY: AVX2 support verified above; kernel clamps to `a.len().min(result.len()) == 8`.
     unsafe {
-        Avx2Backend::swish(&a, &mut sw_out);
+        Avx2Backend::swish(&a, &mut sw_buf[..8]);
         ScalarBackend::swish(&a[..8], &mut sw_exp);
     }
     assert_eq!(fast_vecs(), 1);
+    assert_eq!(&sw_buf[8..], &[SENTINEL; 8], "swish overwrote past result.len()");
     for i in 0..8 {
-        assert!((sw_out[i] - sw_exp[i]).abs() <= 3e-7 * sw_exp[i].abs().max(1.0));
+        assert!((sw_buf[i] - sw_exp[i]).abs() <= 3e-7 * sw_exp[i].abs().max(1.0));
     }
 }
