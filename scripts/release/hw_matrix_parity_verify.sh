@@ -113,7 +113,7 @@ self_test() {
     assert_case 0 "2 cells, 1/2 STRETCH_PASS" "valid sealed receipt (named sha256)" "$td/good.json"
     assert_case 0 "sha=${sha}" "valid receipt with matching --expected-sha" --expected-sha "$sha" "$td/good.json"
     assert_case 1 "receipt predicate failed" "mismatched --expected-sha fails" --expected-sha "ffffffffffffffffffffffffffffffffffffffff" "$td/good.json"
-    assert_case 1 "malformed --expected-sha" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"
+    assert_case 1 "malformed --expected-sha" "malformed --expected-sha fails" --expected-sha "01234567" "$td/good.json"; assert_case 1 "malformed --expected-sha" "41-char --expected-sha fails" --expected-sha "${sha}0" "$td/good.json"
     assert_case 1 "malformed --expected-sha" "empty --expected-sha fails" --expected-sha "" "$td/good.json"
     write_sealed "$td/bare.json" "$good_json" bare; assert_case 0 "PASS: hw-matrix-parity" "valid sealed receipt (bare sha256)" "$td/bare.json"
     cp "$td/good.json" "$td/nonl.json"; printf '%s' "$(hash_file "$td/nonl.json")" > "$td/nonl.json.sha256"; assert_case 0 "PASS: hw-matrix-parity" "valid bare seal without trailing NL" "$td/nonl.json"
@@ -141,10 +141,10 @@ self_test() {
     write_sealed "$td/dupkey1.json" "${good_json/\"derived\":false/\"derived\":true,\"derived\":false}"; assert_case 1 "duplicate JSON key" "duplicate JSON key (derived) fails" "$td/dupkey1.json"
     write_sealed "$td/dupkey2.json" "${good_json/\"correctness\":\"ok\"/\"correctness\":\"mismatch\",\"correctness\":\"ok\"}"; assert_case 1 "duplicate JSON key" "duplicate JSON key (correctness) fails" "$td/dupkey2.json"
     write_sealed "$td/dupcont1.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":2}"; assert_case 1 "duplicate JSON key" "duplicate closed-container key fails" "$td/dupcont1.json"
-    write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"
+    write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"; write_sealed "$td/dupcont3.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":{\"b\":2}}"; assert_case 1 "duplicate JSON key" "duplicate container key (disjoint leaves) fails" "$td/dupcont3.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"; assert_case 1 "receipt predicate failed" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"; assert_case 1 "duplicate JSON key or invalid stream" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 50 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 52 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
