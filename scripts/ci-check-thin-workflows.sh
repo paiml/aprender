@@ -13,9 +13,6 @@ count_run_lines() {
     BEGIN { in_run = 0; base = -1; total = 0; bad = 0 }
     {
       line = $0
-      if (line ~ /\\x72un|!!str[[:space:]]+run[[:space:]]*:|^[[:space:]]*\?[[:space:]]+["'\'']?run["'\'']?[[:space:]]*$/) {
-        bad = 1
-      }
       if (in_run) {
         if (line ~ /^[[:space:]]*$/) { next }
         match(line, /^[[:space:]]*/)
@@ -24,6 +21,13 @@ count_run_lines() {
           next
         }
         in_run = 0; base = -1
+      }
+      if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?"[^"]*\\[^"]*"[[:space:]]*:/ ||
+          line ~ /\{[^}]*"[^"]*\\[^"]*"[[:space:]]*:/ ||
+          line ~ /^[[:space:]]*(-[[:space:]]+)?![^[:space:]]+[[:space:]]+["'\'']?run["'\'']?[[:space:]]*:/ ||
+          line ~ /\{[^}]*![^[:space:]]+[[:space:]]+["'\'']?run["'\'']?[[:space:]]*:/ ||
+          line ~ /^[[:space:]]*(-[[:space:]]+)?\?[[:space:]]+/) {
+        bad = 1
       }
       if (line ~ /^[[:space:]]*(-[[:space:]]+)?(&[^[:space:]]+[[:space:]]+)?["'\'']?run["'\'']?[[:space:]]*:/) {
         match(line, /^[[:space:]]*/); ind = RLENGTH
@@ -97,14 +101,14 @@ check_ratchet() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/thin-wf-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=21
+  local pass=0 expected=28
   run_row() {
     local nm="$1" want="$2" d="$3" b="$4" prev="$5" rc=0
     bash "$0" --_internal-test "$d" "$b" "$prev" >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq "$want" ] || { echo "SELF-TEST FAIL [$nm]: rc=$rc want=$want" >&2; return 1; }
     pass=$((pass + 1))
   }
-  mkdir -p "$td/ok" "$td/empty" "$td/cr" "$td/list" "$td/ind2" "$td/flow" "$td/cont" "$td/next" "$td/sym" "$td/obf"
+  mkdir -p "$td/ok" "$td/empty" "$td/cr" "$td/list" "$td/ind2" "$td/flow" "$td/cont" "$td/next" "$td/sym" "$td/obf" "$td/uni" "$td/hexm" "$td/tag" "$td/exp" "$td/anc" "$td/spc" "$td/quo"
   printf 'jobs:\n  a:\n    steps:\n      - run: echo one\n      - name: b\n        run: |\n          # comment\n          echo two\n\n          echo three\n' > "$td/ok/a.yml"
   printf '3\n' > "$td/b3.txt"; printf '5\n' > "$td/b5.txt"; printf '2\n' > "$td/b2.txt"; printf '1\n' > "$td/b1.txt"
   run_row "exact-ceiling" 0 "$td/ok" "$td/b3.txt" "$td/b3.txt"
@@ -135,6 +139,20 @@ self_test() {
   run_row "dangling-symlink-refused" 1 "$td/sym" "$td/b3.txt" "$td/b3.txt"
   printf 'jobs:\n  a:\n    steps:\n      - "\\x72un": echo hi\n' > "$td/obf/o.yml"
   run_row "obfuscated-key-refused" 1 "$td/obf" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - "\\u0072un": echo hi\n' > "$td/uni/u.yml"
+  run_row "unicode-escape-key-refused" 1 "$td/uni" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - "r\\x75n": echo hi\n' > "$td/hexm/h.yml"
+  run_row "hex-mid-escape-key-refused" 1 "$td/hexm" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - !foo run: echo hi\n' > "$td/tag/t.yml"
+  run_row "tagged-key-refused" 1 "$td/tag" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - ? run\n        : echo hi\n' > "$td/exp/e.yml"
+  run_row "explicit-key-refused" 1 "$td/exp" "$td/b3.txt" "$td/b3.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - &a run: echo 1\n      - &b run: echo 2\n' > "$td/anc/a.yml"
+  run_row "anchored-key-counted" 1 "$td/anc" "$td/b1.txt" "$td/b1.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - run : echo 1\n      - run : echo 2\n' > "$td/spc/s.yml"
+  run_row "spaced-key-counted" 1 "$td/spc" "$td/b1.txt" "$td/b1.txt"
+  printf 'jobs:\n  a:\n    steps:\n      - "run": echo 1\n      - '\''run'\'': echo 2\n' > "$td/quo/q.yml"
+  run_row "quoted-key-counted" 1 "$td/quo" "$td/b1.txt" "$td/b1.txt"
   run_row "ceiling-raise-refused" 1 "$td/ok" "$td/b5.txt" "$td/b3.txt"
   run_row "ceiling-shrink-ok" 0 "$td/ok" "$td/b3.txt" "$td/b5.txt"
   [ "$pass" -eq "$expected" ] || { echo "SELF-TEST COUNT MISMATCH: $pass != $expected" >&2; return 1; }
