@@ -320,43 +320,25 @@ pub(crate) fn delta_rule_head(
         return;
     }
     let head_v_dim = out_h.len();
-    // 1. S_h *= exp(gate_val)
     let exp_gate = gate_val.exp();
-    for s in s_h.iter_mut() {
-        *s *= exp_gate;
-    }
-
-    // 2. delta = (v_h - S_h^T * k_h) * beta_val
-    // Note: s_h[j * head_k_dim + i] is S[i][j].
-    // So row j of s_h in memory is column j of S.
-    // sum = dot(row j of s_h, k_h)
-    let mut delta = vec![0.0; head_v_dim];
-    for j in 0..head_v_dim {
-        let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
-        let mut sum = 0.0;
-        for i in 0..head_k_dim {
-            sum += row_j[i] * k_h[i];
-        }
-        delta[j] = (v_h[j] - sum) * beta_val;
-    }
-
-    // 3. S_h += k_h * delta^T
+    // Row-fused zero-allocation pass: each row_j stays L1-resident across decay,
+    // dot(row_j, k_h), rank-1 update, and dot(row_j, q_h) (bit-identical to 4-pass).
     for j in 0..head_v_dim {
         let row_j = &mut s_h[j * head_k_dim..(j + 1) * head_k_dim];
-        let d_j = delta[j];
+        let mut sk = 0.0f32;
         for i in 0..head_k_dim {
-            row_j[i] += k_h[i] * d_j;
+            let s = row_j[i] * exp_gate;
+            row_j[i] = s;
+            sk += s * k_h[i];
         }
-    }
-
-    // 4. out_h = S_h^T * q_h * scale
-    for j in 0..head_v_dim {
-        let row_j = &s_h[j * head_k_dim..(j + 1) * head_k_dim];
-        let mut sum = 0.0;
+        let d_j = (v_h[j] - sk) * beta_val;
+        let mut sq = 0.0f32;
         for i in 0..head_k_dim {
-            sum += row_j[i] * q_h[i];
+            let s = row_j[i] + k_h[i] * d_j;
+            row_j[i] = s;
+            sq += s * q_h[i];
         }
-        out_h[j] = sum * scale;
+        out_h[j] = sq * scale;
     }
 }
 
@@ -3544,5 +3526,36 @@ mod qwen35_eager_ceiling_tests {
         assert!(zeroed_state_rows(1, usize::MAX / 2).is_err());
         let rows = zeroed_state_rows(2, 3).ok().expect("small rows reserve");
         assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 6);
+    }
+
+    /// Row-fused zero-allocation `delta_rule_head` matches hand-computed dyadic values across
+    /// rectangular `head_v_dim=2, head_k_dim=3`, negative state/keys, decay `exp(-ln 2)=0.5`,
+    /// `beta=0.5`, and `scale=0.25`.
+    #[test]
+    fn delta_rule_head_row_fused_matches_reference_state_and_output() {
+        let q = [2.0f32, 0.5, -1.0];
+        let k = [1.0f32, -2.0, 0.5];
+        let v = [5.0f32, -3.0];
+        let mut s = [4.0f32, -2.0, 2.0, -6.0, 2.0, 4.0];
+        let mut out = [0.0f32; 2];
+        super::delta_rule_head(
+            &q,
+            &k,
+            &v,
+            0.5,
+            -std::f32::consts::LN_2,
+            &mut s,
+            &mut out,
+            3,
+            0.25,
+        );
+        let want_s = [2.25f32, -1.5, 1.125, -2.5, 0.0, 2.25];
+        let want_o = [0.656_25f32, -1.812_5];
+        for (i, (&got, &want)) in s.iter().zip(&want_s).enumerate() {
+            assert!((got - want).abs() < 1e-6, "s[{i}]: got={got} want={want}");
+        }
+        for (j, (&got, &want)) in out.iter().zip(&want_o).enumerate() {
+            assert!((got - want).abs() < 1e-6, "out[{j}]: got={got} want={want}");
+        }
     }
 }

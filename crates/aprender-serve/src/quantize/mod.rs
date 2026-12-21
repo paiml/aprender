@@ -103,11 +103,15 @@ pub mod iq_grids;
 #[path = "ptx_codebook_tests_3931.rs"]
 mod ptx_codebook_tests_3931;
 
+pub mod neon_bf16_matvec4;
 pub mod neon_f16_matvec4;
 pub mod neon_f32_matvec4;
 pub mod neon_iq4nl_matvec4;
 pub mod neon_iq4xs_matvec4;
 pub mod neon_q40_matvec4;
+pub mod neon_q4k_matvec4;
+pub mod neon_q5k_matvec4;
+pub mod neon_q6k_matvec4;
 pub mod neon_q80_matvec4;
 pub mod parallel_dequant;
 pub mod parallel_k;

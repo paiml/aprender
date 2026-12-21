@@ -119,28 +119,233 @@ pub trait KernelDispatch {
         output_ptr: u64,
         n_elements: usize,
     ) -> Result<(), crate::GpuError>;
+
+    /// Dispatch a fused residual Add + RmsNorm pair (`residual_out = a + b`,
+    /// `norm_out = rmsnorm(residual_out)`).
+    ///
+    /// Returns the number of kernel launches performed. The default
+    /// implementation falls back to [`Self::dispatch_add`] followed by
+    /// [`Self::dispatch_rms_norm`] and returns `2`; implementors with a fused
+    /// kernel override this method to launch once and return `1`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_fused_residual_rmsnorm(
+        &mut self,
+        norm_node: &TensorNode,
+        a_ptr: u64,
+        b_ptr: u64,
+        residual_out_ptr: u64,
+        norm_out_ptr: u64,
+        hidden_dim: u32,
+        m: u32,
+        epsilon: f32,
+        n_elements: usize,
+    ) -> Result<usize, crate::GpuError> {
+        self.dispatch_add(a_ptr, b_ptr, residual_out_ptr, n_elements)?;
+        self.dispatch_rms_norm(
+            norm_node,
+            residual_out_ptr,
+            norm_out_ptr,
+            hidden_dim,
+            m,
+            epsilon,
+        )?;
+        Ok(2)
+    }
+
+    /// Dispatch a fused SwiGLU pair (`out = silu(gate) * up`), eliding the
+    /// single-consumer intermediate write to `silu_tmp_ptr`.
+    ///
+    /// Returns the number of kernel launches performed. The default
+    /// implementation falls back to [`Self::dispatch_silu`] followed by
+    /// [`Self::dispatch_mul`] and returns `2`; implementors with a fused
+    /// kernel override this method to launch once and return `1`.
+    fn dispatch_fused_swiglu(
+        &mut self,
+        gate_ptr: u64,
+        up_ptr: u64,
+        silu_tmp_ptr: u64,
+        output_ptr: u64,
+        n_elements: usize,
+    ) -> Result<usize, crate::GpuError> {
+        self.dispatch_silu(gate_ptr, silu_tmp_ptr, n_elements)?;
+        self.dispatch_mul(silu_tmp_ptr, up_ptr, output_ptr, n_elements)?;
+        Ok(2)
+    }
+}
+
+fn required_inputs(op: TensorOp) -> usize {
+    match op {
+        TensorOp::None => 0,
+        TensorOp::MulMat | TensorOp::RmsNorm | TensorOp::Rope | TensorOp::Copy | TensorOp::Silu => {
+            1
+        }
+        TensorOp::Add | TensorOp::Mul => 2,
+        TensorOp::SoftMax => 3,
+    }
+}
+
+fn checked_size(
+    a: u32,
+    b: u32,
+    elem_bytes: usize,
+    max_size: usize,
+) -> Result<usize, crate::GpuError> {
+    (a as usize)
+        .checked_mul(b as usize)
+        .and_then(|n| n.checked_mul(elem_bytes))
+        .filter(|&n| n <= max_size)
+        .ok_or_else(|| {
+            crate::GpuError::InvalidParameter(format!(
+                "tensor size {a} * {b} * {elem_bytes} exceeds limit {max_size}"
+            ))
+        })
+}
+
+fn validate_graph(graph: &ComputeGraph, max_size: usize) -> Result<Vec<usize>, crate::GpuError> {
+    let mut sizes = Vec::with_capacity(graph.nodes.len());
+    for (node_idx, node) in graph.nodes.iter().enumerate() {
+        let req = required_inputs(node.op);
+        if node.inputs.len() < req {
+            return Err(crate::GpuError::InvalidParameter(format!(
+                "node {node_idx} ({:?}) requires {req} input(s), got {}",
+                node.op,
+                node.inputs.len()
+            )));
+        }
+        for &input_idx in &node.inputs {
+            if input_idx >= node_idx {
+                return Err(crate::GpuError::InvalidParameter(format!(
+                    "node {node_idx} ({:?}) input {input_idx} must precede node",
+                    node.op
+                )));
+            }
+        }
+        let size = match node.op {
+            TensorOp::Copy => checked_size(node.shape[0], node.shape[1], 4, max_size)?,
+            TensorOp::Add | TensorOp::Mul | TensorOp::Silu => {
+                checked_size(node.shape[0], node.shape[2], 1, max_size)?
+            }
+            _ => 0,
+        };
+        sizes.push(size);
+    }
+    for &out_idx in &graph.outputs {
+        if out_idx >= graph.nodes.len() {
+            return Err(crate::GpuError::InvalidParameter(format!(
+                "output node {out_idx} out of bounds (len {})",
+                graph.nodes.len()
+            )));
+        }
+    }
+    Ok(sizes)
 }
 
 /// Execute a compute graph using the provided kernel dispatcher.
 ///
-/// Walks nodes in topological order. Leaf nodes (TensorOp::None) are
-/// skipped -- they represent input tensors whose data is already on device.
+/// Validates input arity, topological ordering, and `usize` element/byte-size
+/// arithmetic upfront before dispatching any kernel. Leaf nodes
+/// (`TensorOp::None`) are skipped -- they represent input tensors whose data
+/// is already on device.
 ///
 /// Returns the number of kernel launches performed.
 pub fn execute_graph<D: KernelDispatch>(
     graph: &ComputeGraph,
     dispatcher: &mut D,
 ) -> Result<usize, crate::GpuError> {
-    let mut n_launches = 0;
+    execute_graph_with_limit(graph, dispatcher, usize::MAX)
+}
 
-    for node in &graph.nodes {
+fn can_fuse_add_rmsnorm(graph: &ComputeGraph, idx: usize) -> bool {
+    let Some(norm) = graph.nodes.get(idx + 1) else {
+        return false;
+    };
+    let add = &graph.nodes[idx];
+    add.op == TensorOp::Add
+        && norm.op == TensorOp::RmsNorm
+        && norm.inputs.first() == Some(&idx)
+        && add.shape[0] == norm.shape[0]
+        && add.shape[2] == norm.shape[2]
+        && add.data_ptr != norm.data_ptr
+}
+
+fn consumer_count(graph: &ComputeGraph, producer_idx: usize) -> usize {
+    graph.nodes[producer_idx + 1..]
+        .iter()
+        .flat_map(|n| n.inputs.iter())
+        .filter(|&&inp| inp == producer_idx)
+        .count()
+}
+
+fn swiglu_up_input(graph: &ComputeGraph, idx: usize) -> Option<usize> {
+    let mul = graph.nodes.get(idx + 1)?;
+    let silu = &graph.nodes[idx];
+    if silu.op != TensorOp::Silu
+        || mul.op != TensorOp::Mul
+        || silu.shape[0] != mul.shape[0]
+        || silu.shape[2] != mul.shape[2]
+        || graph.is_output(idx)
+        || consumer_count(graph, idx) != 1
+    {
+        return None;
+    }
+    if mul.inputs[0] == idx {
+        Some(mul.inputs[1])
+    } else if mul.inputs[1] == idx {
+        Some(mul.inputs[0])
+    } else {
+        None
+    }
+}
+
+fn execute_graph_with_limit<D: KernelDispatch>(
+    graph: &ComputeGraph,
+    dispatcher: &mut D,
+    max_size: usize,
+) -> Result<usize, crate::GpuError> {
+    let sizes = validate_graph(graph, max_size)?;
+    let mut n_launches = 0;
+    let mut idx = 0;
+
+    while idx < graph.nodes.len() {
+        if can_fuse_add_rmsnorm(graph, idx) {
+            let add = &graph.nodes[idx];
+            let norm = &graph.nodes[idx + 1];
+            n_launches += dispatcher.dispatch_fused_residual_rmsnorm(
+                norm,
+                graph.nodes[add.inputs[0]].data_ptr,
+                graph.nodes[add.inputs[1]].data_ptr,
+                add.data_ptr,
+                norm.data_ptr,
+                norm.shape[0],
+                norm.shape[2],
+                norm.params.scalar,
+                sizes[idx],
+            )?;
+            idx += 2;
+            continue;
+        }
+        if let Some(up_idx) = swiglu_up_input(graph, idx) {
+            let silu = &graph.nodes[idx];
+            let mul = &graph.nodes[idx + 1];
+            n_launches += dispatcher.dispatch_fused_swiglu(
+                graph.nodes[silu.inputs[0]].data_ptr,
+                graph.nodes[up_idx].data_ptr,
+                silu.data_ptr,
+                mul.data_ptr,
+                sizes[idx],
+            )?;
+            idx += 2;
+            continue;
+        }
+
+        let node = &graph.nodes[idx];
+        let size = sizes[idx];
         match node.op {
             TensorOp::None => {
                 // Leaf node -- input data already on device, nothing to dispatch
             }
             TensorOp::MulMat => {
-                let input_idx = node.inputs.first().copied().unwrap_or(0);
-                let input_ptr = graph.nodes[input_idx].data_ptr;
+                let input_ptr = graph.nodes[node.inputs[0]].data_ptr;
                 dispatcher.dispatch_mul_mat(
                     node,
                     input_ptr,
@@ -152,8 +357,7 @@ pub fn execute_graph<D: KernelDispatch>(
                 n_launches += 1;
             }
             TensorOp::RmsNorm => {
-                let input_idx = node.inputs.first().copied().unwrap_or(0);
-                let input_ptr = graph.nodes[input_idx].data_ptr;
+                let input_ptr = graph.nodes[node.inputs[0]].data_ptr;
                 dispatcher.dispatch_rms_norm(
                     node,
                     input_ptr,
@@ -165,17 +369,13 @@ pub fn execute_graph<D: KernelDispatch>(
                 n_launches += 1;
             }
             TensorOp::Add => {
-                let a_idx = node.inputs.first().copied().unwrap_or(0);
-                let b_idx = node.inputs.get(1).copied().unwrap_or(0);
-                let a_ptr = graph.nodes[a_idx].data_ptr;
-                let b_ptr = graph.nodes[b_idx].data_ptr;
-                let n_elements = (node.shape[0] * node.shape[2]) as usize;
-                dispatcher.dispatch_add(a_ptr, b_ptr, node.data_ptr, n_elements)?;
+                let a_ptr = graph.nodes[node.inputs[0]].data_ptr;
+                let b_ptr = graph.nodes[node.inputs[1]].data_ptr;
+                dispatcher.dispatch_add(a_ptr, b_ptr, node.data_ptr, size)?;
                 n_launches += 1;
             }
             TensorOp::Rope => {
-                let input_idx = node.inputs.first().copied().unwrap_or(0);
-                let input_ptr = graph.nodes[input_idx].data_ptr;
+                let input_ptr = graph.nodes[node.inputs[0]].data_ptr;
                 // positions passed via params.int_param as base position
                 dispatcher.dispatch_rope(
                     node,
@@ -189,14 +389,11 @@ pub fn execute_graph<D: KernelDispatch>(
             TensorOp::SoftMax => {
                 // Attention is dispatched as a compound operation
                 // The dispatcher handles Q/K/V/output internally
-                let q_idx = node.inputs.first().copied().unwrap_or(0);
-                let k_idx = node.inputs.get(1).copied().unwrap_or(0);
-                let v_idx = node.inputs.get(2).copied().unwrap_or(0);
                 dispatcher.dispatch_attention(
                     node,
-                    graph.nodes[q_idx].data_ptr,
-                    graph.nodes[k_idx].data_ptr,
-                    graph.nodes[v_idx].data_ptr,
+                    graph.nodes[node.inputs[0]].data_ptr,
+                    graph.nodes[node.inputs[1]].data_ptr,
+                    graph.nodes[node.inputs[2]].data_ptr,
                     node.data_ptr,
                     node.shape[2],                  // m
                     node.params.int_param as usize, // layer_idx
@@ -204,39 +401,49 @@ pub fn execute_graph<D: KernelDispatch>(
                 n_launches += 1;
             }
             TensorOp::Copy => {
-                let src_idx = node.inputs.first().copied().unwrap_or(0);
-                let src_ptr = graph.nodes[src_idx].data_ptr;
-                let size = (node.shape[0] * node.shape[1] * 4) as usize; // f32
+                let src_ptr = graph.nodes[node.inputs[0]].data_ptr;
                 dispatcher.dispatch_copy(src_ptr, node.data_ptr, size)?;
                 n_launches += 1;
             }
             TensorOp::Mul => {
-                let a_idx = node.inputs.first().copied().unwrap_or(0);
-                let b_idx = node.inputs.get(1).copied().unwrap_or(0);
-                let n_elements = (node.shape[0] * node.shape[2]) as usize;
                 dispatcher.dispatch_mul(
-                    graph.nodes[a_idx].data_ptr,
-                    graph.nodes[b_idx].data_ptr,
+                    graph.nodes[node.inputs[0]].data_ptr,
+                    graph.nodes[node.inputs[1]].data_ptr,
                     node.data_ptr,
-                    n_elements,
+                    size,
                 )?;
                 n_launches += 1;
             }
             TensorOp::Silu => {
-                let input_idx = node.inputs.first().copied().unwrap_or(0);
-                let n_elements = (node.shape[0] * node.shape[2]) as usize;
                 dispatcher.dispatch_silu(
-                    graph.nodes[input_idx].data_ptr,
+                    graph.nodes[node.inputs[0]].data_ptr,
                     node.data_ptr,
-                    n_elements,
+                    size,
                 )?;
                 n_launches += 1;
             }
         }
+        idx += 1;
     }
 
     Ok(n_launches)
 }
+
+#[cfg(test)]
+#[path = "executor_fusion_tests.rs"]
+mod fusion_tests;
+
+#[cfg(test)]
+#[path = "executor_swiglu_fusion_tests.rs"]
+mod swiglu_fusion_tests;
+
+#[cfg(test)]
+#[path = "executor_output_pin_tests.rs"]
+mod output_pin_tests;
+
+#[cfg(test)]
+#[path = "executor_validation_tests.rs"]
+mod validation_tests;
 
 #[cfg(test)]
 mod tests {

@@ -382,3 +382,28 @@ fn falsify_spl_005_a_refused_body_writes_nothing() {
         "a refused capture left a blob"
     );
 }
+
+#[test]
+fn top_k_indices_matches_full_sort_oracle() {
+    let cases: &[(&[f32], &[usize])] = &[
+        (&[5.0, 1.0, 5.0], &[1, 2, 3]),
+        (&[5.0, 2.0, 2.0, 1.0], &[1, 2, 4]),
+        (&[-0.0, 0.0, -0.0, 0.0, -1.0], &[1, 2, 3, 5]),
+        (&[1.0, 2.0, 3.0, 4.0, 5.0], &[1, 3, 5]),
+    ];
+    for &(logits, ks) in cases {
+        for &k in ks {
+            let mut want: Vec<usize> = (0..logits.len()).collect();
+            want.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+            want.truncate(k);
+            assert_eq!(top_k_indices(logits, k), want, "logits={logits:?} k={k}");
+        }
+    }
+    let big = row(7, 500);
+    for k in [1, 20, 50] {
+        let mut want: Vec<usize> = (0..big.len()).collect();
+        want.sort_by(|&a, &b| big[b].total_cmp(&big[a]).then(a.cmp(&b)));
+        want.truncate(k);
+        assert_eq!(top_k_indices(&big, k), want, "big k={k}");
+    }
+}

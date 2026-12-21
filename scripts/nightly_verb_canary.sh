@@ -41,7 +41,7 @@ install -d "$OUT_DIR" "$SCRATCH_ROOT"; SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/c
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
 APR_BIN_PATH="$(command -v "$APR_BIN" 2>/dev/null || true)"; [ -n "$APR_BIN_PATH" ] && [ -f "$APR_BIN_PATH" ] && [ -x "$APR_BIN_PATH" ] || fail "MISSING_APR_BIN: '$APR_BIN'"
 HEAD_SHA="${CANARY_HEAD_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
-BIN_SHA="$("$APR_BIN_PATH" --version 2>&1 | awk '{for(i=1;i<=NF;i++){t=$i; gsub(/[^0-9a-f]/,"",t); if(t ~ /^[0-9a-f]{7,40}$/ && length(t)>=7){print t; exit}}}' || true)"
+BIN_SHA="$("$APR_BIN_PATH" --version 2>&1 | awk '{for(i=1;i<=NF;i++){t=$i; gsub(/[^0-9a-f]/,"",t); if(t ~ /^[0-9a-f]+$/ && length(t)>=7 && length(t)<=40){print t; exit}}}' || true)"
 [ -n "$BIN_SHA" ] && [ "$BIN_SHA" = "$HEAD_SHA" ] || fail "STALE_BINARY: binary_sha='${BIN_SHA:-none}' != head_sha='$HEAD_SHA'"
 disk_free_pct() { [ -n "${CANARY_DISK_FREE_PCT:-}" ] && printf '%s\n' "$CANARY_DISK_FREE_PCT" || df -Pk "$OUT_DIR" | awk 'NR==2{gsub(/%/,"",$5); print 100-$5}'; }
 disk_free_kb() { if [ -n "${CANARY_DISK_FREE_KB_CMD:-}" ]; then bash -c "$CANARY_DISK_FREE_KB_CMD"; elif [ -n "${CANARY_DISK_FREE_KB:-}" ]; then printf '%s\n' "$CANARY_DISK_FREE_KB"; else df -Pk "$OUT_DIR" | awk 'NR==2{print $4}'; fi; }
