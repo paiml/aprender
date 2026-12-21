@@ -194,11 +194,30 @@ fn dequantize_f16_exhaustive_all_65536_bit_patterns_and_odd_length_error() {
         }
     }
 
+    // Odd-offset (1-byte unaligned) slice kills _mm_loadu_si128 -> _mm_load_si128.
+    let mut padded = vec![0xAAu8; 1 + 16];
+    let unaligned_vals: [u16; 8] = [
+        0x3C00, 0xBC00, 0x4000, 0x3555, 0x0001, 0x7BFF, 0x7C00, 0xFC00,
+    ];
+    for (k, &h) in unaligned_vals.iter().enumerate() {
+        padded[1 + k * 2..1 + k * 2 + 2].copy_from_slice(&h.to_le_bytes());
+    }
+    let unaligned_out = dequantize_f16(&padded[1..17]).unwrap();
+    for (k, &g) in unaligned_out.iter().enumerate() {
+        assert_eq!(
+            g.to_bits(),
+            f16_to_f32(unaligned_vals[k]).to_bits(),
+            "unaligned k={k}"
+        );
+    }
+
     for odd_len in [3usize, 5] {
         let bad = vec![0u8; odd_len];
         let err = dequantize_f16(&bad).expect_err("odd byte length must fail");
         assert!(
-            format!("{err}").contains(&format!("length {odd_len} is not a multiple of 2 bytes")),
+            format!("{err}").contains(&format!(
+                "F16 data length {odd_len} is not a multiple of 2 bytes"
+            )),
             "unexpected error: {err}"
         );
     }
