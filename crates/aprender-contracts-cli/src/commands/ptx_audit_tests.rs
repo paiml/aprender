@@ -431,3 +431,30 @@ fn literal_wire_json_pins_schema_version_and_field_names() {
         .to_string()
         .contains("schema_version"));
 }
+
+#[test]
+fn propagates_writer_io_error_and_pins_default_contracts_arg() {
+    struct FailWriter;
+    impl std::io::Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let r = valid_receipt(valid_kernels(6));
+    let (_d, rpath, cdir) = write_fixture(&r);
+    let err = run_with_writer(&rpath, &cdir, &mut FailWriter)
+        .expect_err("writer IO error must propagate");
+    assert!(err.to_string().contains("disk full"));
+
+    let cli = <crate::Cli as clap::Parser>::try_parse_from(["pv", "ptx-audit", "r.json"])
+        .expect("parse default --contracts");
+    assert!(matches!(
+        cli.command,
+        crate::cli::Commands::PtxAudit { ref contracts, .. }
+            if contracts == std::path::Path::new("contracts")
+    ));
+}
