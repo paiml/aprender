@@ -762,15 +762,15 @@ impl presentar_core::State for RefreshCheck {
 }
 
 impl presentar_core::MvuApp for RefreshCheck {
-    type Msg = u64;
-    fn update(&mut self, _: u64) -> Vec<u64> {
+    type Msg = ();
+    fn update(&mut self, (): ()) -> Vec<()> {
         self.ticks += 1;
         Vec::new()
     }
-    fn subscriptions(&self) -> presentar_core::Subscription<u64> {
+    fn subscriptions(&self) -> presentar_core::Subscription<()> {
         presentar_core::Subscription::EveryMs {
             interval_ms: self.interval_ms,
-            on_tick: |t| t,
+            on_tick: |_| (),
         }
     }
     fn state_node(&self) -> presentar_core::state_hash::StateNode {
@@ -801,7 +801,7 @@ fn verify_refresh_schedule(sources: usize) -> Result<(u64, u64, u64, String), St
         interval_ms,
         ticks: 0,
     });
-    mvu.dispatch(0).map_err(|e| e.to_string())?;
+    mvu.dispatch(()).map_err(|e| e.to_string())?;
     mvu.tick(0.0).map_err(|e| e.to_string())?;
     mvu.tick(1_000.0).map_err(|e| e.to_string())?;
     let snap = presentar_core::parity_soak::snapshot_from_mvu(&mvu, Vec::new())

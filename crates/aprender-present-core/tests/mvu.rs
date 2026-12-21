@@ -254,9 +254,14 @@ impl MvuApp for DefaultSubApp {
 
 #[test]
 fn mvu_app_default_subscriptions_emits_no_ticks() {
+    assert!(matches!(
+        DefaultSubApp(0).subscriptions(),
+        Subscription::None
+    ));
     let mut ctrl = MvuController::new(DefaultSubApp(0));
-    assert!(ctrl.tick(0.0).expect("t0").is_empty());
-    assert!(ctrl.tick(500.0).expect("t500").is_empty());
+    for t in [0.0, 1_000.0, 2_000.0, 3_000.0] {
+        assert!(ctrl.tick(t).expect("tick").is_empty());
+    }
     assert_eq!(ctrl.seq(), 0);
     assert_eq!(ctrl.app().0, 0);
 }
