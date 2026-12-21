@@ -332,8 +332,10 @@ fn check_command_runs_subscription_refresh_schedule() {
         .lines()
         .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=2 seq=2 hash="))
         .expect("expected Refresh MVU line for 0-source manifest");
-    assert_eq!(mvu_a.len(), 16);
-    assert!(mvu_a.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(
+        mvu_a,
+        "fda89232c16e2d6f94d23bd55b9a6c6c241c1eb2631a27ff5cc50ee01a14d432"
+    );
 
     let with_data = cwd.join("with_data.yaml");
     fs::write(
@@ -355,8 +357,10 @@ fn check_command_runs_subscription_refresh_schedule() {
         .lines()
         .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=5 seq=5 hash="))
         .expect("expected Refresh MVU line for 1-source manifest");
-    assert_eq!(mvu_b.len(), 16);
-    assert!(mvu_b.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(
+        mvu_b,
+        "372e6f975223ad296fc2b80cdc7f7bf3a4fc65f65240c5e5111a26f2b6ba2a7d"
+    );
     assert_ne!(
         mvu_a, mvu_b,
         "distinct MVU schedules must produce distinct digests"

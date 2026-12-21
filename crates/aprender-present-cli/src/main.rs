@@ -806,10 +806,7 @@ fn verify_refresh_schedule(sources: usize) -> Result<(u64, u64, u64, String), St
     mvu.tick(1_000.0).map_err(|e| e.to_string())?;
     let snap = presentar_core::parity_soak::snapshot_from_mvu(&mvu, Vec::new())
         .map_err(|e| e.to_string())?;
-    let short_hash: String = snap.state_hash[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let short_hash: String = snap.state_hash.iter().map(|b| format!("{b:02x}")).collect();
     Ok((store.state().ticks, mvu.app().ticks, mvu.seq(), short_hash))
 }
 

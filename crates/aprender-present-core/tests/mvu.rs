@@ -145,6 +145,11 @@ fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
             limit: MAX_MVU_REENTRY
         })
     );
+    assert_eq!(
+        boundary_err.app().log.len(),
+        MAX_MVU_REENTRY,
+        "re-entry cap must reject before executing step 65"
+    );
 
     // FanOut enqueues two siblings per step so queued entries remain at step 64;
     // hitting the cap MUST fail closed AND clear all leftover siblings.
@@ -180,6 +185,12 @@ fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically()
     ));
     assert!(err.to_string().contains("non-finite"));
     assert_eq!(nan_ctrl.seq(), 0);
+    let snap_err = snapshot_from_mvu(&nan_ctrl, Vec::new())
+        .expect_err("snapshot_from_mvu must fail closed on NaN state");
+    assert!(matches!(
+        snap_err,
+        MvuError::StateHash(StateHashError::NonFiniteFloat { field: "x", .. })
+    ));
 
     // StateHash error MUST also clear queued follow-ups ('L' must not run after recovery).
     let recovered = nan_ctrl
@@ -209,6 +220,8 @@ fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically()
     }];
     let snap_a = snapshot_from_mvu(&a, boxes.clone()).expect("snap a");
     let snap_b = snapshot_from_mvu(&b, boxes.clone()).expect("snap b");
+    assert_eq!(snap_a.boxes, boxes);
+    assert_eq!(snap_b.boxes, boxes);
     verify_cross_target_parity(&snap_a, &snap_b).expect("parity must hold");
 
     // Diverging one controller breaks parity.
