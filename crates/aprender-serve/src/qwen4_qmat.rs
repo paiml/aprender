@@ -28,13 +28,15 @@ use rayon::prelude::*;
 use std::ops::Range;
 
 /// Zero-allocation SIMD dot product matching `trueno::Vector::from_slice(a).dot(&Vector::from_slice(b))`.
-/// Caller must pass `backend = trueno::select_best_available_backend()` and `a.len() == b.len()`.
-fn dot_f32_simd(backend: trueno::Backend, a: &[f32], b: &[f32]) -> f32 {
+/// Caller must pass `backend = trueno::select_best_available_backend()`.
+fn dot_f32_simd(backend: trueno::Backend, a: &[f32], b: &[f32]) -> OpResult<f32> {
     use trueno::backends::{scalar::ScalarBackend, VectorBackend};
-    debug_assert_eq!(a.len(), b.len());
+    if a.len() != b.len() {
+        return Err(format!("dot length mismatch: {} vs {}", a.len(), b.len()));
+    }
     // SAFETY: `backend` is returned by `trueno::select_best_available_backend()` (CPU feature
-    // checked) and `a.len() == b.len()` is enforced by `QMat::matvec` (`x.len() == self.cols`).
-    unsafe {
+    // checked) and `a.len() == b.len()` is checked above.
+    Ok(unsafe {
         match backend {
             #[cfg(target_arch = "x86_64")]
             trueno::Backend::AVX512 => trueno::backends::avx512::Avx512Backend::dot(a, b),
@@ -50,7 +52,7 @@ fn dot_f32_simd(backend: trueno::Backend, a: &[f32], b: &[f32]) -> f32 {
             trueno::Backend::WasmSIMD => trueno::backends::wasm::WasmBackend::dot(a, b),
             _ => ScalarBackend::dot(a, b),
         }
-    }
+    })
 }
 
 /// The storage types a [`QMat`] can read.
@@ -291,7 +293,8 @@ impl<'a> QMat<'a> {
                 || vec![0.0; self.cols],
                 |buf, (index, o)| {
                     self.decode_row(index, buf)?;
-                    *o = dot_f32_simd(backend, x, buf);
+                    *o =
+                        dot_f32_simd(backend, x, buf).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
             )?;
@@ -761,10 +764,43 @@ mod tests {
             }
         }
         let _guard = ResetGuard(SKIP_WASM_IN_TEST.with(|c| c.replace(true)));
-        for (qtype, rows, cols) in [(Q8_0, 4usize, 64usize), (F32, 4, 37)] {
-            let f = fixture(qtype, 7, rows, cols);
-            let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &f.bytes).unwrap();
-            let x = vector(cols);
+        let non_dyadic = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (i as f32 + 1.0) / (i as f32 + 3.0) - 0.5)
+                .collect()
+        };
+        // All 6 fallback dtypes: F32, F16(1), BF16, Q8_0, IQ4_NL(20), IQ4_XS(23).
+        let f32_b: Vec<u8> = (0..2 * 37)
+            .flat_map(|i| ((i as f32 + 1.0) / (i as f32 + 7.0) - 0.3).to_le_bytes())
+            .collect();
+        let f16_b: Vec<u8> = (0..2 * 32)
+            .flat_map(|i| [0x11 + (i as u8 & 7), 0x38])
+            .collect();
+        let iq4nl_b: Vec<u8> = (0..4u8)
+            .flat_map(|b| {
+                [0x00, 0x38]
+                    .into_iter()
+                    .chain((0..16u8).map(move |i| b.wrapping_mul(11).wrapping_add(i)))
+            })
+            .collect();
+        let iq4xs_b: Vec<u8> = (0..2u8)
+            .flat_map(|b| {
+                [0x00, 0x38]
+                    .into_iter()
+                    .chain((0..134u8).map(move |i| b.wrapping_mul(13).wrapping_add(i)))
+            })
+            .collect();
+        let raw_cases: [(u32, usize, usize, Vec<u8>); 6] = [
+            (F32, 2, 37, f32_b),
+            (1, 2, 32, f16_b),
+            (BF16, 2, 37, fixture(BF16, 3, 2, 37).bytes),
+            (Q8_0, 2, 64, fixture(Q8_0, 7, 2, 64).bytes),
+            (20, 2, 64, iq4nl_b),
+            (23, 2, 256, iq4xs_b),
+        ];
+        for (qtype, rows, cols, bytes) in raw_cases {
+            let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
+            let x = non_dyadic(cols);
             let got = m.matvec(&x).unwrap();
             let xv = trueno::Vector::from_slice(&x);
             for r in 0..rows {
@@ -774,13 +810,25 @@ mod tests {
             }
         }
         let b = trueno::select_best_available_backend();
-        assert_eq!(dot_f32_simd(b, &[], &[]).to_bits(), 0.0f32.to_bits());
-        let (a, c) = (
-            [-0.0f32, 2.0, -3.5, 4.0, -1.25],
-            [1.0f32, -0.5, 2.0, 0.25, -4.0],
+        assert_eq!(
+            dot_f32_simd(b, &[], &[]).unwrap().to_bits(),
+            0.0f32.to_bits()
         );
-        let scalar = dot_f32_simd(trueno::Backend::Scalar, &a, &c);
-        assert!((dot_f32_simd(b, &a, &c) - scalar).abs() < 1e-6);
+        let (za, zb) = ([-0.0f32, 0.0], [1.0f32, -1.0]);
+        let z_want = trueno::Vector::from_slice(&za)
+            .dot(&trueno::Vector::from_slice(&zb))
+            .unwrap();
+        assert_eq!(
+            dot_f32_simd(b, &za, &zb).unwrap().to_bits(),
+            z_want.to_bits()
+        );
+        assert_eq!(
+            dot_f32_simd(trueno::Backend::Scalar, &za, &zb)
+                .unwrap()
+                .to_bits(),
+            z_want.to_bits()
+        );
+        assert!(dot_f32_simd(b, &[1.0], &[1.0, 2.0]).is_err());
     }
 }
 
