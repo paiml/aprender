@@ -2583,19 +2583,7 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
     let table_len = loc.byte_len;
     let total_rows = loc.dims[0];
     assert!(table_len > 0 && total_rows > 1);
-    let expected_host_preload = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|s| parse_mem_available_bytes(&s))
-        .is_some_and(|avail| should_preload_ple_table(table_len, avail));
-    assert_eq!(
-        runner.ple.as_ref().expect("ple").1.has_resident_table(),
-        expected_host_preload,
-        "Qwen4CpuRunner::open -> init_ple must match /proc/meminfo MemAvailable"
-    );
-    assert_eq!(
-        runner.ple.as_ref().expect("ple").1.last_preload_error(),
-        None
-    );
+    assert_eq!(runner.ple_preload_error(), None);
 
     // Hermetic meminfo-file injection through init_ple_from_meminfo (runs on every OS):
     // missing path -> no preload; below-budget meminfo -> no preload; at-budget meminfo -> preloaded.
@@ -2759,5 +2747,91 @@ fn ple_ram_preload_budget_parser_resident_gather_and_init_ple_boundaries() {
         .expect("step_with must use preloaded table_bytes after disk truncation");
     assert_eq!(step_out.len(), ch);
     assert!(step_out.iter().all(|v| v.is_finite()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn init_ple_open_respects_meminfo_env_and_logs_preload_fallback() {
+    use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
+    use crate::qwen4_ple_gguf::PLE_PRELOAD_HEADROOM_BYTES;
+
+    if let Ok(mode) = std::env::var("APR_PLE_SUBPROC_MODE") {
+        let gguf = std::path::PathBuf::from(std::env::var("APR_PLE_SUBPROC_GGUF").expect("gguf"));
+        match mode.as_str() {
+            "low" => {
+                let r = Qwen4CpuRunner::open(&gguf, 8).expect("open low");
+                assert!(!r.ple.as_ref().expect("ple").1.has_resident_table());
+                assert_eq!(r.ple_preload_error(), None);
+            },
+            "fit" => {
+                let r = Qwen4CpuRunner::open(&gguf, 8).expect("open fit");
+                assert!(r.ple.as_ref().expect("ple").1.has_resident_table());
+                assert_eq!(r.ple_preload_error(), None);
+            },
+            "io_err" => {
+                let r = Qwen4CpuRunner::open(&gguf, 8).expect("open base");
+                let hc = r.hc_shape();
+                let cfg = r.config().clone();
+                let trunc = gguf.with_file_name("trunc_subproc.gguf");
+                std::fs::copy(&gguf, &trunc).expect("copy");
+                let reader = Qwen4SplitReader::open_from_shard(&trunc).expect("open trunc");
+                std::fs::write(&trunc, b"").expect("truncate");
+                let (_, st) = init_ple_with_budget(&reader, &cfg, hc, Some(u64::MAX))
+                    .expect("fallback must not fail open")
+                    .expect("ple present");
+                assert!(!st.has_resident_table());
+                assert!(st.last_preload_error().is_some_and(|e| !e.is_empty()));
+            },
+            other => panic!("unexpected mode {other}"),
+        }
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("qwen4-ple-subproc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ple_path = dir.join("tiny_ple.gguf");
+    write_tiny_qwen4_gguf(&ple_path, true);
+    let table_len = Qwen4SplitReader::open_from_shard(&ple_path)
+        .expect("open")
+        .locate(ENGRAM_TENSOR)
+        .expect("engram")
+        .byte_len;
+    let low_mi = dir.join("meminfo_low");
+    let fit_mi = dir.join("meminfo_fit");
+    let low_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES - 1) / 1024;
+    let fit_kb = (table_len + PLE_PRELOAD_HEADROOM_BYTES).div_ceil(1024);
+    std::fs::write(&low_mi, format!("MemAvailable: {low_kb} kB\n")).expect("write low");
+    std::fs::write(&fit_mi, format!("MemAvailable: {fit_kb} kB\n")).expect("write fit");
+
+    let exe = std::env::current_exe().expect("current_exe");
+    for (mode, mi) in [("low", &low_mi), ("fit", &fit_mi), ("io_err", &low_mi)] {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "qwen4_cpu_runner::tests::init_ple_open_respects_meminfo_env_and_logs_preload_fallback",
+                "--nocapture",
+            ])
+            .env("APR_PLE_SUBPROC_MODE", mode)
+            .env("APR_PLE_SUBPROC_GGUF", &ple_path)
+            .env("APR_PLE_MEMINFO_PATH", mi)
+            .output()
+            .expect("spawn child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success()
+                && stdout.contains("running 1 test")
+                && stdout.contains("1 passed"),
+            "mode={mode} failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            out.status
+        );
+        if mode == "io_err" {
+            assert!(
+                stderr.contains("[apr] PLE RAM preload skipped (using lazy pread):"),
+                "expected preload fallback log on stderr, got: {stderr}"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

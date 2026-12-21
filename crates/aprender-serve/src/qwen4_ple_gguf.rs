@@ -150,7 +150,7 @@ impl PleGgufState {
     }
     /// Returns the last non-fatal preload error recorded during initialization, if any.
     #[must_use]
-    pub(crate) fn last_preload_error(&self) -> Option<&str> {
+    pub fn last_preload_error(&self) -> Option<&str> {
         self.last_preload_error.as_deref()
     }
     /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.

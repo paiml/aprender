@@ -130,7 +130,10 @@ fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4
 pub(crate) fn init_ple_with_budget(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape, avail_ram_bytes: Option<u64>) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
     let mut ple = init_ple_from_md(r.metadata(), c, hc)?;
     if let (Some((_, st)), Some(avail)) = (&mut ple, avail_ram_bytes) {
-        if let Err(e) = st.preload_table_with_budget(r, avail) { st.record_preload_error(e); }
+        if let Err(e) = st.preload_table_with_budget(r, avail) {
+            eprintln!("[apr] PLE RAM preload skipped (using lazy pread): {e}");
+            st.record_preload_error(e);
+        }
     }
     Ok(ple)
 }
@@ -140,7 +143,8 @@ pub(crate) fn init_ple_from_meminfo(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfi
 }
 #[rustfmt::skip]
 fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    init_ple_from_meminfo(r, c, hc, Path::new("/proc/meminfo"))
+    let p = std::env::var_os("APR_PLE_MEMINFO_PATH").map_or_else(|| std::path::PathBuf::from("/proc/meminfo"), std::path::PathBuf::from);
+    init_ple_from_meminfo(r, c, hc, &p)
 }
 
 #[rustfmt::skip]
@@ -206,6 +210,13 @@ impl Qwen4CpuRunner {
     /// Returns the underlying split-GGUF tensor reader.
     #[rustfmt::skip]
     pub fn reader(&self) -> &Qwen4SplitReader { &self.reader }
+    /// Returns any non-fatal PLE RAM preload error recorded when opening the runner.
+    #[must_use]
+    pub fn ple_preload_error(&self) -> Option<&str> {
+        self.ple
+            .as_ref()
+            .and_then(|(_, st)| st.last_preload_error())
+    }
     /// Resets per-request recurrent, KV-cache, and PLE decode state to cold zeros.
     #[rustfmt::skip]
     pub fn reset(&mut self) {
