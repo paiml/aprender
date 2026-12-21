@@ -73,6 +73,38 @@ fn avx2_tanh_non_saturated_literals_and_simd_vs_tail_witness() {
     assert_eq!(fast_vecs(), 1);
     assert_eq!(w[0].to_bits(), 0xbf41_fe6b, "SIMD fast lane bits (scalar is 0xbf41fe6c)");
     assert_ne!(w[0].to_bits(), (-0.991f32).tanh().to_bits());
+
+    // 0-ULP bit-exact interior pins (kills 1-ULP drift of `one`/`two`) + explicit tanh(-0.0) == +0.0.
+    let interior = [0.5f32, 1.0, -1.0, 2.0, -0.5, 0.25, -2.0, -0.0];
+    let mut iout = [SENTINEL; 8];
+    reset_fast();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe { Avx2Backend::tanh(&interior, &mut iout) };
+    assert_eq!(fast_vecs(), 1);
+    assert_eq!(
+        iout.map(f32::to_bits),
+        [
+            0x3eec_9a9e,
+            0x3f42_f7d6,
+            0xbf42_f7d5,
+            0x3f76_ca83,
+            0xbeec_9a9f,
+            0x3e7a_cbf4,
+            0xbf76_ca83,
+            0x0000_0000,
+        ]
+    );
+
+    // Fallback chunk followed by in-range SIMD chunk kills `&a[i..i+8]` -> `&a[i..len]`.
+    let mut mixed = [50.0f32; 16];
+    mixed[8..].fill(-0.991);
+    let mut mout = [SENTINEL; 16];
+    reset_fast();
+    // SAFETY: AVX2 support verified above and slice lengths match.
+    unsafe { Avx2Backend::tanh(&mixed, &mut mout) };
+    assert_eq!(fast_vecs(), 1, "chunk 0 fallback, chunk 1 SIMD");
+    assert_eq!(mout[..8], [1.0f32; 8]);
+    assert!(mout[8..].iter().all(|v| v.to_bits() == 0xbf41_fe6b));
 }
 
 #[test]
