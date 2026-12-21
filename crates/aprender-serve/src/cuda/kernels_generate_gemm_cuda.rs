@@ -67,6 +67,9 @@ impl CudaKernels {
             KernelType::Gemv { k, n } => GemvKernel::new(*k, *n).emit_ptx_for_target(target),
             KernelType::CoalescedGemv { k, n } => CoalescedGemvKernel::new(*k, *n).emit_ptx_for_target(target),
             KernelType::Q5KGemv { k, n } => Q5KGemvKernel::new(*k, *n).emit_ptx_for_target(target),
+            KernelType::MwvQ5KGemv { k, n, num_warps } => {
+                MultiWarpQ5KGemvKernel::with_warps(*k, *n, *num_warps).emit_ptx_for_target(target)
+            },
             KernelType::BatchedQ5KGemv { k, n, m } => {
                 BatchedQ5KGemvKernel { k: *k, n: *n, m: *m }.emit_ptx_for_target(target)
             },
