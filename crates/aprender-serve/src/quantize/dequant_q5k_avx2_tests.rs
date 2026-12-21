@@ -1,13 +1,16 @@
 use super::{
-    dequantize_q5_k, dequantize_q5_k_block_dispatch_with, for_each_q5k_value, Q5kOps,
-    Q5K_DEQ_AVX2_CALLS, Q5K_DEQ_QUERIED_FEATURE, Q5K_DEQ_SCALAR_CALLS, QK_K,
+    dequantize_q5_k, dequantize_q5_k_with, for_each_q5k_value, Q5kOps, Q5K_DEQ_AVX2_CALLS,
+    Q5K_DEQ_QUERIED_FEATURE, Q5K_DEQ_SCALAR_CALLS, QK_K,
 };
 
 const Q5_K_SB_BYTES: usize = 176;
 
-struct ShimQ5kAvx2;
+struct ShimQ5kAvx2<const AVX2: bool>;
 
-impl Q5kOps for ShimQ5kAvx2 {
+impl<const AVX2: bool> Q5kOps for ShimQ5kAvx2<AVX2> {
+    fn has_avx2() -> bool {
+        AVX2
+    }
     unsafe fn dequant_half16(
         dst: *mut f32,
         ql16: *const u8,
@@ -80,19 +83,18 @@ fn q5_k_dispatch_loop_and_sentinel_oob_host_independent() {
     let sb = make_q5k_block(0x3800, 0x3400, 3);
     let want = reference_q5k_block(&sb);
 
-    for (has_avx2, exp_avx2, exp_scalar) in [(true, 1usize, 0usize), (false, 0, 1)] {
+    let cases: [(fn(&[u8], &mut [f32]), usize, usize); 2] = [
+        (dequantize_q5_k_with::<ShimQ5kAvx2<true>>, 1, 0),
+        (dequantize_q5_k_with::<ShimQ5kAvx2<false>>, 0, 1),
+    ];
+    for (idx, (dispatch, exp_avx2, exp_scalar)) in cases.iter().enumerate() {
         let mut buf = vec![SENTINEL; QK_K + 16];
-        let dst: &mut [f32; QK_K] = (&mut buf[..QK_K]).try_into().unwrap();
         reset_calls();
-        dequantize_q5_k_block_dispatch_with::<ShimQ5kAvx2>(&sb, dst, has_avx2);
-        assert_eq!(avx2_calls(), exp_avx2, "has_avx2={has_avx2}");
-        assert_eq!(scalar_calls(), exp_scalar, "has_avx2={has_avx2}");
+        dispatch(&sb, &mut buf[..QK_K]);
+        assert_eq!(avx2_calls(), *exp_avx2, "case={idx}");
+        assert_eq!(scalar_calls(), *exp_scalar, "case={idx}");
         for i in 0..QK_K {
-            assert_eq!(
-                buf[i].to_bits(),
-                want[i].to_bits(),
-                "has_avx2={has_avx2} i={i}"
-            );
+            assert_eq!(buf[i].to_bits(), want[i].to_bits(), "case={idx} i={i}");
         }
         for (j, &s) in buf[QK_K..].iter().enumerate() {
             assert_eq!(
@@ -169,9 +171,26 @@ fn q5_k_avx2_multi_block_special_scales_and_shape_error() {
         }
     }
 
+    // 1-byte unaligned input + 4-byte unaligned output kills loadu->load and storeu->store.
+    let unaligned_sb = make_q5k_block(0x3800, 0x3400, 9);
+    let unaligned_want = reference_q5k_block(&unaligned_sb);
+    let mut padded_in = vec![0xAAu8; 1 + Q5_K_SB_BYTES];
+    padded_in[1..].copy_from_slice(&unaligned_sb);
+    let mut padded_out = vec![f32::from_bits(0xDEADBEEF); 1 + QK_K + 1];
+    dequantize_q5_k_with::<super::DefaultQ5kOps>(&padded_in[1..], &mut padded_out[1..1 + QK_K]);
+    assert_eq!(padded_out[0].to_bits(), 0xDEADBEEF);
+    assert_eq!(padded_out[1 + QK_K].to_bits(), 0xDEADBEEF);
+    for i in 0..QK_K {
+        assert_eq!(
+            padded_out[1 + i].to_bits(),
+            unaligned_want[i].to_bits(),
+            "unaligned i={i}"
+        );
+    }
+
     let err = dequantize_q5_k(&[0u8; Q5_K_SB_BYTES + 1]).expect_err("177 bytes must fail");
     assert!(
-        format!("{err}").contains("not a multiple of super-block size"),
+        format!("{err}").contains("Q5_K data length 177 is not a multiple of super-block size 176"),
         "unexpected error: {err}"
     );
 }
@@ -179,8 +198,17 @@ fn q5_k_avx2_multi_block_special_scales_and_shape_error() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn q5_k_deny_feature_guard_forces_scalar() {
+    assert_eq!(
+        super::HwQ5kAvx2::has_avx2(),
+        is_x86_feature_detected!("avx2") && crate::isa::permits("avx2"),
+        "HwQ5kAvx2::has_avx2 must match host avx2 && isa::permits"
+    );
     let sb = make_q5k_block(0x3800, 0x3400, 5);
     let _guard = crate::isa::DenyFeatureGuard::new("avx2");
+    assert!(
+        !super::HwQ5kAvx2::has_avx2(),
+        "denied avx2 must return false"
+    );
     reset_calls();
     let got = dequantize_q5_k(&sb).unwrap();
     assert_eq!(queried_feature(), Some("avx2"));

@@ -158,32 +158,13 @@ pub fn dequantize_q5_k(data: &[u8]) -> Result<Vec<f32>> {
     }
 
     let mut result = vec![0.0f32; data.len() / SUPER_BLOCK_BYTES * QK_K];
-    #[cfg(target_arch = "x86_64")]
-    let use_avx2 = {
-        macro_rules! check_q5k_dequant_isa {
-            ($feat:tt) => {{
-                #[cfg(test)]
-                Q5K_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
-                crate::isa::cpu_feature!($feat)
-            }};
-        }
-        check_q5k_dequant_isa!("avx2")
-    };
-    #[cfg(not(target_arch = "x86_64"))]
-    let use_avx2 = false;
-    for (sb, out) in data
-        .as_chunks::<SUPER_BLOCK_BYTES>()
-        .0
-        .iter()
-        .zip(result.as_chunks_mut::<QK_K>().0.iter_mut())
-    {
-        dequantize_q5_k_block_dispatch_with::<DefaultQ5kOps>(sb, out, use_avx2);
-    }
-
+    dequantize_q5_k_with::<DefaultQ5kOps>(data, &mut result);
     Ok(result)
 }
 
 trait Q5kOps {
+    fn has_avx2() -> bool;
+
     /// Dequantize 16 low-nibble + 16 high-nibble `Q5_K` values into `dst[0..16]` and `dst[32..48]`.
     ///
     /// # Safety
@@ -206,6 +187,10 @@ struct DefaultQ5kOps;
 
 #[cfg(not(target_arch = "x86_64"))]
 impl Q5kOps for DefaultQ5kOps {
+    #[inline]
+    fn has_avx2() -> bool {
+        false
+    }
     unsafe fn dequant_half16(
         _dst: *mut f32,
         _ql16: *const u8,
@@ -213,7 +198,7 @@ impl Q5kOps for DefaultQ5kOps {
         _masks: [u8; 2],
         _scales: [f32; 4],
     ) {
-        unreachable!("use_avx2 is always false on non-x86_64");
+        unreachable!("has_avx2 is always false on non-x86_64");
     }
 }
 
@@ -221,7 +206,20 @@ impl Q5kOps for DefaultQ5kOps {
 struct HwQ5kAvx2;
 
 #[cfg(target_arch = "x86_64")]
+macro_rules! check_q5k_dequant_isa {
+    ($feat:tt) => {{
+        #[cfg(test)]
+        Q5K_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+        crate::isa::cpu_feature!($feat)
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
 impl Q5kOps for HwQ5kAvx2 {
+    #[inline]
+    fn has_avx2() -> bool {
+        check_q5k_dequant_isa!("avx2")
+    }
     #[inline]
     #[target_feature(enable = "avx2")]
     #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
@@ -266,17 +264,21 @@ impl Q5kOps for HwQ5kAvx2 {
 }
 
 #[inline]
-fn dequantize_q5_k_block_dispatch_with<B: Q5kOps>(
-    sb: &[u8; 176],
-    out: &mut [f32; QK_K],
-    has_avx2: bool,
-) {
-    if has_avx2 {
-        // SAFETY: Caller verified `has_avx2`; `sb` is 176 bytes and `out` is 256 f32s.
-        unsafe { dequantize_q5_k_block_simd::<B>(sb, out) };
-        return;
+fn dequantize_q5_k_with<B: Q5kOps>(data: &[u8], result: &mut [f32]) {
+    let use_avx2 = B::has_avx2();
+    for (sb, out) in data
+        .as_chunks::<176>()
+        .0
+        .iter()
+        .zip(result.as_chunks_mut::<QK_K>().0.iter_mut())
+    {
+        if use_avx2 {
+            // SAFETY: Caller verified `has_avx2`; `sb` is 176 bytes and `out` is 256 f32s.
+            unsafe { dequantize_q5_k_block_simd::<B>(sb, out) };
+        } else {
+            dequantize_q5_k_block_scalar(sb, out);
+        }
     }
-    dequantize_q5_k_block_scalar(sb, out);
 }
 
 #[inline]
