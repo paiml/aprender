@@ -105,11 +105,96 @@ pub(crate) const AVX2_LN_POLY: [f32; 5] = [1.0 / 9.0, 1.0 / 7.0, 1.0 / 5.0, 1.0 
 pub(crate) const AVX2_LN_MANT_OFFSET: i32 = 0x004a_fb0d;
 pub(crate) const AVX2_LN_MANT_BASE: i32 = 0x3f35_04f3;
 
+/// 3-part Cody-Waite `pi/2` split and degree-9/8 Horner polynomials for `sin`/`cos` on `|r| <= pi/4`.
+pub(crate) const AVX2_PIO2: [f32; 3] =
+    [f32::from_bits(0x3fc9_0000), f32::from_bits(0x39fd_a800), f32::from_bits(0x3288_85a3)];
+pub(crate) const AVX2_SIN_POLY: [f32; 4] =
+    [1.0 / 362_880.0, -1.0 / 5040.0, 1.0 / 120.0, -1.0 / 6.0];
+pub(crate) const AVX2_COS_POLY: [f32; 4] = [1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5];
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static TANH_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static GELU_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static LOG_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static SINCOS_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+unsafe fn scalar_sin_or_cos<const COS: bool>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        if COS {
+            super::scalar::ScalarBackend::cos(a, result);
+        } else {
+            super::scalar::ScalarBackend::sin(a, result);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn sincos_eval_f32x8<const COS: bool>(x: __m256) -> __m256 {
+    let qi = _mm256_cvtps_epi32(_mm256_mul_ps(x, _mm256_set1_ps(std::f32::consts::FRAC_2_PI)));
+    let qf = _mm256_cvtepi32_ps(qi);
+    let r = _mm256_sub_ps(
+        _mm256_sub_ps(
+            _mm256_sub_ps(x, _mm256_mul_ps(qf, _mm256_set1_ps(AVX2_PIO2[0]))),
+            _mm256_mul_ps(qf, _mm256_set1_ps(AVX2_PIO2[1])),
+        ),
+        _mm256_mul_ps(qf, _mm256_set1_ps(AVX2_PIO2[2])),
+    );
+    let r2 = _mm256_mul_ps(r, r);
+    let mut sp = _mm256_set1_ps(AVX2_SIN_POLY[0]);
+    for &c in &AVX2_SIN_POLY[1..] {
+        sp = _mm256_add_ps(_mm256_mul_ps(sp, r2), _mm256_set1_ps(c));
+    }
+    let sin_r = _mm256_add_ps(r, _mm256_mul_ps(_mm256_mul_ps(r, r2), sp));
+    let mut cp = _mm256_set1_ps(AVX2_COS_POLY[0]);
+    for &c in &AVX2_COS_POLY[1..] {
+        cp = _mm256_add_ps(_mm256_mul_ps(cp, r2), _mm256_set1_ps(c));
+    }
+    let cos_r = _mm256_add_ps(_mm256_set1_ps(1.0), _mm256_mul_ps(r2, cp));
+    let (one_i, two_i) = (_mm256_set1_epi32(1), _mm256_set1_epi32(2));
+    let q_eff = if COS { _mm256_add_epi32(qi, one_i) } else { qi };
+    let use_cos = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(q_eff, one_i), one_i));
+    let mag = _mm256_blendv_ps(sin_r, cos_r, use_cos);
+    let sign = _mm256_castsi256_ps(_mm256_slli_epi32::<30>(_mm256_and_si256(q_eff, two_i)));
+    let y = _mm256_xor_ps(mag, sign);
+    if COS {
+        y
+    } else {
+        let neg0 = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_EQ_OQ>(x, _mm256_setzero_ps()),
+            _mm256_and_ps(x, _mm256_set1_ps(-0.0)),
+        );
+        _mm256_or_ps(y, neg0)
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn sin_or_cos_avx2<const COS: bool>(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let abs_mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let limit = _mm256_set1_ps(1024.0);
+        while i + 8 <= len {
+            let x = _mm256_loadu_ps(a.as_ptr().add(i));
+            let in_range = _mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(x, abs_mask), limit);
+            if _mm256_movemask_ps(in_range) == 0xFF {
+                #[cfg(test)]
+                SINCOS_FAST_VECS.with(|c| c.set(c.get() + 1));
+                _mm256_storeu_ps(result.as_mut_ptr().add(i), sincos_eval_f32x8::<COS>(x));
+            } else {
+                scalar_sin_or_cos::<COS>(&a[i..i + 8], &mut result[i..i + 8]);
+            }
+            i += 8;
+        }
+        if i < len {
+            scalar_sin_or_cos::<COS>(&a[i..len], &mut result[i..len]);
+        }
+    }
 }
 
 #[inline]
@@ -675,17 +760,18 @@ impl VectorBackend for Avx2Backend {
         unsafe { log_avx2::<2>(a, result) }
     }
 
-    // Delegate trig functions to scalar backend
     #[inline]
-    // SAFETY: caller ensures preconditions are met for this unsafe function
+    #[target_feature(enable = "avx2")]
+    // SAFETY: caller ensures AVX2 availability and valid slices for this unsafe function
     unsafe fn sin(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::sin(a, result) }
+        unsafe { sin_or_cos_avx2::<false>(a, result) }
     }
 
     #[inline]
-    // SAFETY: caller ensures preconditions are met for this unsafe function
+    #[target_feature(enable = "avx2")]
+    // SAFETY: caller ensures AVX2 availability and valid slices for this unsafe function
     unsafe fn cos(a: &[f32], result: &mut [f32]) {
-        unsafe { super::scalar::ScalarBackend::cos(a, result) }
+        unsafe { sin_or_cos_avx2::<true>(a, result) }
     }
 
     #[inline]
@@ -777,6 +863,9 @@ mod log_tests;
 #[cfg(test)]
 #[path = "sigmoid_swish_tests.rs"]
 mod sigmoid_swish_tests;
+#[cfg(test)]
+#[path = "sin_cos_tests.rs"]
+mod sin_cos_tests;
 #[cfg(test)]
 #[path = "tanh_tests.rs"]
 mod tanh_tests;
