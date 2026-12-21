@@ -60,9 +60,15 @@ fn load_apr2_rejects_zero_and_oversized_payload_length() {
 }
 
 #[test]
-fn save_apr2_rejects_oversized_payload_before_creating_file() {
+fn save_apr2_enforces_exact_64_mib_boundary_without_truncating_existing_file() {
     let dir = TempDir::new("save_bounds");
-    let path = dir.0.join("oversized.apr");
+    let exact_path = dir.0.join("exact_64mib.apr");
+    let existing_path = dir.0.join("existing.apr");
+    let missing_path = dir.0.join("oversized.apr");
+
+    // Pre-write a valid APR2 file to verify oversized save_apr never truncates it
+    TunerDataCollector::new().save_apr(&existing_path).expect("seed valid file");
+    let sentinel = std::fs::read(&existing_path).expect("read sentinel");
 
     let mut collector = TunerDataCollector::new();
     collector.samples.push(TrainingSample {
@@ -71,15 +77,41 @@ fn save_apr2_rejects_oversized_payload_before_creating_file() {
         best_kernel: KernelType::TiledQ4K,
         bottleneck: BottleneckClass::MemoryBound,
         timestamp: "2026-12-21T00:00:00Z".to_string(),
-        hardware_id: "x".repeat(64 * 1024 * 1024),
+        hardware_id: String::new(),
     });
+    let base_len = serde_json::to_string(&collector.samples).expect("base json").len();
 
-    let err = collector.save_apr(&path).expect_err("save_apr must reject > 64 MiB payload");
-    assert!(
-        matches!(err, TunerError::InvalidFormat(ref msg) if msg.contains("out of bounds")),
-        "expected InvalidFormat(out of bounds), got {err:?}"
+    // Exact 67_108_864-byte JSON payload is accepted (kills len >= MAX mutant)
+    collector.samples[0].hardware_id = "x".repeat(67_108_864 - base_len);
+    assert_eq!(serde_json::to_string(&collector.samples).expect("exact json").len(), 67_108_864);
+    collector.save_apr(&exact_path).expect("exact 64 MiB payload must succeed");
+    assert_eq!(
+        std::fs::metadata(&exact_path).expect("meta").len(),
+        (4 + 4 + 67_108_864 + 4) as u64
     );
-    assert!(!path.exists(), "oversized save_apr must not create/truncate target file");
+
+    // 67_108_865-byte JSON payload is rejected without creating missing file or truncating existing file
+    collector.samples[0].hardware_id.push('x');
+    assert_eq!(serde_json::to_string(&collector.samples).expect("over json").len(), 67_108_865);
+
+    let err_missing = collector.save_apr(&missing_path).expect_err("64 MiB + 1 must fail");
+    assert!(
+        matches!(err_missing, TunerError::InvalidFormat(ref msg) if msg.contains("out of bounds")),
+        "expected InvalidFormat(out of bounds), got {err_missing:?}"
+    );
+    assert!(!missing_path.exists(), "oversized save_apr must not create target file");
+
+    let err_existing =
+        collector.save_apr(&existing_path).expect_err("64 MiB + 1 over existing file must fail");
+    assert!(
+        matches!(err_existing, TunerError::InvalidFormat(ref msg) if msg.contains("out of bounds")),
+        "expected InvalidFormat(out of bounds), got {err_existing:?}"
+    );
+    assert_eq!(
+        std::fs::read(&existing_path).expect("read existing"),
+        sentinel,
+        "oversized save_apr must leave pre-existing file bytes untouched"
+    );
 }
 
 #[test]
