@@ -59,10 +59,20 @@ fn silu(v: f32) -> f32 {
 /// ... here simply: each `group`-sized chunk of `x` is normalised with the
 /// matching slice of `weight` (`weight.len() == x.len()`).
 fn grouped_rms_norm(x: &[f32], weight: &[f32], group: usize, eps: f32) -> Vec<f32> {
-    x.chunks_exact(group)
+    if group == 0 {
+        return Vec::new();
+    }
+    let n = x.len().min(weight.len());
+    let mut out = vec![0.0; n - (n % group)];
+    for ((xg, wg), dst) in x
+        .chunks_exact(group)
         .zip(weight.chunks_exact(group))
-        .flat_map(|(xg, wg)| rms_norm_unit_offset(xg, wg, eps))
-        .collect()
+        .zip(out.chunks_exact_mut(group))
+    {
+        contract_pre_rmsnorm!(xg);
+        rms_norm_unit_offset_into(xg, wg, eps, dst);
+    }
+    out
 }
 
 /// Partial rotate-half RoPE on every head of one token with given cos/sin
@@ -961,5 +971,69 @@ mod step_cache_tests {
         );
         assert!(hc_stream_init(&HcShape { hidden: 0, ..si }, &[1.0, 2.0]).is_empty());
         assert!(hc_stream_init(&HcShape { count: 0, ..si }, &[1.0, 2.0]).is_empty());
+    }
+
+    #[test]
+    fn grouped_rms_norm_into_reference_values_and_boundaries() {
+        let (x, w, eps) = ([3.0f32, -4.0, 0.0, 2.0], [1.0f32, -0.5, 0.5, 2.0], 1e-6f32);
+        let got = grouped_rms_norm(&x, &w, 2, eps);
+        let (inv0, inv1) = (1.0 / (12.5 + eps).sqrt(), 1.0 / (2.0 + eps).sqrt());
+        let want = [6.0 * inv0, -2.0 * inv0, 0.0, 6.0 * inv1];
+        for (&g, &e) in got.iter().zip(&want) {
+            assert!((g - e).abs() < 1e-6, "got={g} want={e}");
+        }
+        assert!(grouped_rms_norm(&x, &w, 0, eps).is_empty());
+        assert_eq!(grouped_rms_norm(&[-3.0], &[1.0], 1, 0.0), vec![-2.0]);
+        assert_eq!(
+            grouped_rms_norm(
+                &[3.0, -4.0, 0.0, 2.0, 9.0],
+                &[1.0, -0.5, 0.5, 2.0, 9.0],
+                2,
+                eps
+            ),
+            got
+        );
+        assert_eq!(grouped_rms_norm(&x, &w[..2], 2, eps), got[..2]);
+        assert_eq!(grouped_rms_norm(&x[..2], &w, 2, eps), got[..2]);
+        assert_eq!(
+            grouped_rms_norm(&[0.0, 0.0], &[1.0, 1.0], 2, eps),
+            vec![0.0, 0.0]
+        );
+        let small = grouped_rms_norm(&[1e-3, 0.0], &[0.0, 0.0], 2, eps);
+        assert!((small[0] - 1e-3 / (5e-7 + eps).sqrt()).abs() < 1e-6);
+        for (group, count) in [(1usize, 3usize), (2, 2), (5, 3), (8, 2)] {
+            let n = group * count;
+            let xs: Vec<f32> = (0..n).map(|i| (i as f32 - 3.5) * 0.75).collect();
+            let ws: Vec<f32> = (0..n).map(|i| (i as f32 % 5.0 - 2.0) * 0.25).collect();
+            let reference: Vec<f32> = xs
+                .chunks_exact(group)
+                .zip(ws.chunks_exact(group))
+                .flat_map(|(xg, wg)| rms_norm_unit_offset(xg, wg, eps))
+                .collect();
+            let actual = grouped_rms_norm(&xs, &ws, group, eps);
+            let got_bits: Vec<u32> = actual.iter().map(|v| v.to_bits()).collect();
+            let ref_bits: Vec<u32> = reference.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(got_bits, ref_bits, "group={group} count={count}");
+        }
+        let neg0 = grouped_rms_norm(&[-0.0, 1.0], &[1.0, 1.0], 2, eps);
+        let neg0_ref = rms_norm_unit_offset(&[-0.0, 1.0], &[1.0, 1.0], eps);
+        assert_eq!(neg0[0].to_bits(), neg0_ref[0].to_bits());
+        assert_eq!(neg0[1].to_bits(), neg0_ref[1].to_bits());
+        assert_eq!(
+            grouped_rms_norm(&[1.0, 2.0, f32::NAN], &[0.0, 0.0, 0.0], 2, eps),
+            grouped_rms_norm(&[1.0, 2.0], &[0.0, 0.0], 2, eps)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Contract rmsnorm: precondition violated")]
+    fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_nan() {
+        let _ = grouped_rms_norm(&[f32::NAN, 1.0], &[0.0, 0.0], 2, 1e-6);
+    }
+
+    #[test]
+    #[should_panic(expected = "Contract rmsnorm: precondition violated")]
+    fn grouped_rms_norm_enforces_contract_pre_rmsnorm_on_second_group_nan() {
+        let _ = grouped_rms_norm(&[1.0, 2.0, f32::NAN, 3.0], &[0.0; 4], 2, 1e-6);
     }
 }
