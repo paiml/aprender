@@ -44,11 +44,18 @@ fn snapshot_rejects_missing_file_probes_real_file_and_sorts_hotspots() {
     tmp.flush().expect("flush");
 
     let snap_gpu = ProfileWebSnapshot::from_model_path(tmp.path(), false, true).expect("gpu snap");
+    assert_eq!(snap_gpu.model, tmp.path().display().to_string());
     assert_eq!(snap_gpu.backend, "webgpu");
     assert!(snap_gpu.compare_llamacpp);
     assert_eq!(snap_gpu.model_bytes, 5120);
     assert!(snap_gpu.probe_ms >= 0.0 && snap_gpu.probe_ms.is_finite());
     assert_eq!(snap_gpu.hotspots.len(), 2);
+    let sum_ms = snap_gpu.hotspots[0].time_ms + snap_gpu.hotspots[1].time_ms;
+    assert!((snap_gpu.probe_ms - sum_ms).abs() < 1e-9);
+    if sum_ms > 0.0 {
+        let sum_pct = snap_gpu.hotspots[0].percent + snap_gpu.hotspots[1].percent;
+        assert!((sum_pct - 100.0).abs() < 1e-6);
+    }
     let meta = snap_gpu
         .hotspots
         .iter()
@@ -62,6 +69,19 @@ fn snapshot_rejects_missing_file_probes_real_file_and_sorts_hotspots() {
     assert_eq!(meta.bytes, 5120);
     assert_eq!(hdr.bytes, 4096);
     assert!(snap_gpu.hotspots[0].time_ms >= snap_gpu.hotspots[1].time_ms);
+
+    // Deterministic timing pin: kills S1 (*100.0), S2 (probe_ms sum), S5 (stat/read swap), and sort_hotspots removal.
+    let det = ProfileWebSnapshot::from_probe(tmp.path(), (false, true), (5120, 1.0), (4096, 3.0));
+    assert_eq!(det.model, tmp.path().display().to_string());
+    assert_eq!(det.probe_ms, 4.0);
+    assert_eq!(det.hotspots[0].name, "header_read");
+    assert_eq!(det.hotspots[0].time_ms, 3.0);
+    assert_eq!(det.hotspots[0].percent, 75.0);
+    assert_eq!(det.hotspots[0].bytes, 4096);
+    assert_eq!(det.hotspots[1].name, "file_metadata");
+    assert_eq!(det.hotspots[1].time_ms, 1.0);
+    assert_eq!(det.hotspots[1].percent, 25.0);
+    assert_eq!(det.hotspots[1].bytes, 5120);
 
     let snap_cpu = ProfileWebSnapshot::from_model_path(tmp.path(), true, false).expect("cpu snap");
     assert_eq!(snap_cpu.backend, "cpu");
@@ -546,6 +566,17 @@ async fn banner_write_failure_ctrl_c_fail_closed_and_run_web_stays_alive() {
     assert_eq!(
         String::from_utf8(err_log).expect("utf8 err log"),
         "apr profile --web ctrl_c error: sigfail; keeping server alive\n"
+    );
+
+    // wait_signal_or_pend with FailWriter must not panic and still pend (kills let _ = -> .expect() S6).
+    let timed_out_fail = tokio::time::timeout(
+        Duration::from_millis(50),
+        wait_signal_or_pend(async { Err(io::Error::other("sigfail")) }, &mut FailWriter),
+    )
+    .await;
+    assert!(
+        timed_out_fail.is_err(),
+        "Err signal with FailWriter must pend without panicking"
     );
 
     // run_web success path on ephemeral port 0 stays alive >200ms (kills shutdown -> async {} mutant M2).

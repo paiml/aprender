@@ -19,23 +19,40 @@ pub(crate) struct ProfileWebSnapshot {
     pub(crate) hotspots: Vec<WebHotspot>,
 }
 pub(crate) fn missing_inference_err() -> Result<(), CliError> {
-    Err(CliError::ValidationFailed(
-        "feature: apr profile --web requires `inference`".into(),
-    ))
+    let m = "feature: apr profile --web requires `inference`";
+    Err(CliError::ValidationFailed(m.into()))
 }
 pub(crate) fn sort_hotspots(hs: &mut [WebHotspot]) {
     hs.sort_by(|a, b| b.time_ms.total_cmp(&a.time_ms).then(b.bytes.cmp(&a.bytes)));
 }
-fn hotspot(name: &str, ms: f64, d: f64, bytes: u64) -> WebHotspot {
-    let (name, percent) = (name.to_string(), (ms / d) * 100.0);
-    WebHotspot {
-        name,
-        time_ms: ms,
-        percent,
-        bytes,
-    }
-}
 impl ProfileWebSnapshot {
+    pub(crate) fn from_probe(
+        p: &Path,
+        (no_gpu, cmp): (bool, bool),
+        stat: (u64, f64),
+        hdr: (u64, f64),
+    ) -> Self {
+        let (probe_ms, d) = (stat.1 + hdr.1, (stat.1 + hdr.1).max(1e-9));
+        let mk = |n: &str, ms: f64, bytes: u64| WebHotspot {
+            name: n.into(),
+            time_ms: ms,
+            percent: (ms / d) * 100.0,
+            bytes,
+        };
+        let mut hotspots = vec![
+            mk("file_metadata", stat.1, stat.0),
+            mk("header_read", hdr.1, hdr.0),
+        ];
+        sort_hotspots(&mut hotspots);
+        Self {
+            model: p.display().to_string(),
+            backend: ["webgpu", "cpu"][usize::from(no_gpu)].to_string(),
+            compare_llamacpp: cmp,
+            model_bytes: stat.0,
+            probe_ms,
+            hotspots,
+        }
+    }
     pub(crate) fn from_model_path(p: &Path, no_gpu: bool, cmp: bool) -> Result<Self, CliError> {
         if !p.exists() {
             return Err(CliError::FileNotFound(p.to_path_buf()));
@@ -44,23 +61,8 @@ impl ProfileWebSnapshot {
         let bytes = std::fs::metadata(p)?.len();
         let (stat_ms, t1) = (t0.elapsed().as_secs_f64() * 1e3, Instant::now());
         let read_n = std::fs::File::open(p)?.read(&mut buf)? as u64;
-        let read_ms = t1.elapsed().as_secs_f64() * 1e3;
-        let (probe_ms, d) = (stat_ms + read_ms, (stat_ms + read_ms).max(1e-9));
-        let mut hotspots = vec![
-            hotspot("file_metadata", stat_ms, d, bytes),
-            hotspot("header_read", read_ms, d, read_n),
-        ];
-        sort_hotspots(&mut hotspots);
-        let model = p.display().to_string();
-        let backend = ["webgpu", "cpu"][usize::from(no_gpu)].to_string();
-        Ok(Self {
-            model,
-            backend,
-            compare_llamacpp: cmp,
-            model_bytes: bytes,
-            probe_ms,
-            hotspots,
-        })
+        let hdr = (read_n, t1.elapsed().as_secs_f64() * 1e3);
+        Ok(Self::from_probe(p, (no_gpu, cmp), (bytes, stat_ms), hdr))
     }
 }
 fn esc(v: &str) -> String {
