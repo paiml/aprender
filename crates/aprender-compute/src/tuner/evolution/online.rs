@@ -42,39 +42,48 @@ impl OnlineLearner {
         }
     }
 
-    /// Create learner with custom learning rate
+    /// Create learner with custom learning rate (non-positive or non-finite values are ignored)
     pub fn with_learning_rate(mut self, lr: f32) -> Self {
-        self.learning_rate = lr;
+        if lr.is_finite() && lr > 0.0 {
+            self.learning_rate = lr;
+        }
         self
     }
 
-    /// Observe a new sample and update weights (SGD step)
+    /// Observe a new sample and update weights (SGD step).
+    ///
+    /// Ignores non-finite inputs and updates that would produce non-finite
+    /// weights, leaving learner state untouched.
     pub fn observe(&mut self, features: &[f32], actual_throughput: f32) {
-        if features.len() + 1 != self.weights.len() {
-            return; // Dimension mismatch
+        if features.len() + 1 != self.weights.len()
+            || !actual_throughput.is_finite()
+            || !features.iter().all(|x| x.is_finite())
+        {
+            return;
         }
 
         // Forward pass: predict
         let predicted = self.predict(features);
         let error = predicted - actual_throughput;
 
-        // Update EMA loss
+        // Compute candidate EMA loss and momentum SGD update atomically
         let alpha = 0.1;
-        self.ema_loss = alpha * error.abs() + (1.0 - alpha) * self.ema_loss;
-
-        // Backward pass: compute gradients
-        // For linear model: dL/dw_i = 2 * error * x_i
-        let mut gradients = vec![0.0; self.weights.len()];
-        gradients[0] = 2.0 * error; // bias gradient
+        let next_ema = alpha * error.abs() + (1.0 - alpha) * self.ema_loss;
+        let mut next_velocity = self.velocity.clone();
+        let mut next_weights = self.weights.clone();
+        next_velocity[0] = self.momentum * next_velocity[0] - self.learning_rate * (2.0 * error);
+        next_weights[0] += next_velocity[0];
         for (i, &x) in features.iter().enumerate() {
-            gradients[i + 1] = 2.0 * error * x;
+            let grad = 2.0 * error * x;
+            next_velocity[i + 1] = self.momentum * next_velocity[i + 1] - self.learning_rate * grad;
+            next_weights[i + 1] += next_velocity[i + 1];
         }
-
-        // Momentum SGD update
-        for i in 0..self.weights.len() {
-            self.velocity[i] = self.momentum * self.velocity[i] - self.learning_rate * gradients[i];
-            self.weights[i] += self.velocity[i];
+        if !next_weights.iter().all(|w| w.is_finite()) {
+            return;
         }
+        self.ema_loss = next_ema;
+        self.velocity = next_velocity;
+        self.weights = next_weights;
 
         // Add to replay buffer
         if self.replay_buffer.len() >= self.replay_buffer_size {
@@ -105,19 +114,26 @@ impl OnlineLearner {
 
         // Smaller learning rate for replay
         let replay_lr = self.learning_rate * 0.1;
-        self.weights[0] -= replay_lr * 2.0 * error;
+        let mut next_weights = self.weights.clone();
+        next_weights[0] -= replay_lr * 2.0 * error;
         for (i, &x) in features.iter().enumerate() {
-            self.weights[i + 1] -= replay_lr * 2.0 * error * x;
+            next_weights[i + 1] -= replay_lr * 2.0 * error * x;
+        }
+        if next_weights.iter().all(|w| w.is_finite()) {
+            self.weights = next_weights;
         }
     }
 
     /// Predict throughput
     pub fn predict(&self, features: &[f32]) -> f32 {
+        let Some(&bias) = self.weights.first() else {
+            return 0.0;
+        };
         if features.is_empty() {
-            return self.weights[0]; // bias-only prediction
+            return bias; // bias-only prediction
         }
         contract_pre_predict!(features);
-        let mut result = self.weights[0]; // bias
+        let mut result = bias;
         for (i, &x) in features.iter().enumerate() {
             if i + 1 < self.weights.len() {
                 result += self.weights[i + 1] * x;
@@ -146,3 +162,7 @@ impl OnlineLearner {
         self.ema_loss < 0.15 // 15% MAPE threshold
     }
 }
+
+#[cfg(test)]
+#[path = "online_tests.rs"]
+mod tests;
