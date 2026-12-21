@@ -12,11 +12,11 @@ check_lean_file() {
   local f="$1"
   [ -f "$f" ] && [ -r "$f" ] || { echo "FAIL: unreadable or dangling Lean file: $f" >&2; return 1; }
   tr '\r' '\n' < "$f" | LC_ALL=C.UTF-8 awk -v fname="$f" '
-    BEGIN { depth = 0; bad = 0; pending_imp = 0 }
+    BEGIN { depth = 0; bad = 0; pending_imp = 0; seen_q = 0 }
     {
       s = $0
       if (NR == 1) { sub(/^\xef\xbb\xbf/, "", s) }
-      n = length(s); out = ""; i = 1; seen_q = 0
+      n = length(s); out = ""; i = 1
       while (i <= n) {
         c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
         if (depth > 0) {
@@ -55,6 +55,8 @@ check_lean_file() {
 
 check_dir() {
   local lean_dir="$1" root_file sub_dir list_tmp f n=0
+  printf '⟨sorry⟩\n' | LC_ALL=C.UTF-8 awk 'BEGIN{ok=0} /(^|[^[:alnum:]_])sorry([^[:alnum:]_'\''₀₁₂₃₄₅₆₇₈₉]|$)/{ok=1} END{exit(ok?0:1)}' 2>/dev/null \
+    || { echo "FAIL: C.UTF-8 locale unavailable for Unicode-aware awk guard" >&2; return 1; }
   root_file="$lean_dir/ProvableContractsCore.lean"
   sub_dir="$lean_dir/ProvableContractsCore"
   [ -f "$root_file" ] && [ -r "$root_file" ] || { echo "FAIL: missing/unreadable $root_file" >&2; return 1; }
@@ -75,7 +77,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=43
+  local pass=0 expected=45
   run_row() {
     local nm="$1" want="$2" d="$3" rc=0
     bash "$0" --_internal-test "$d" >/dev/null 2>&1 || rc=$?
@@ -111,6 +113,8 @@ self_test() {
   case_row "after-block-comment-fail" 1 '/- ok -/ import Mathlib\n'
   case_row "cr-only-mathlib-fail" 1 'import Init\rimport Mathlib.Data.Nat.Basic\r'
   case_row "multiline-string-sorry-fail" 1 'def s := "line1\nline2"; theorem t : False := by sorry\n'
+  case_row "multiline-string-dashdash-fail" 1 'def s := "a\n-- x"; axiom bad : False\n'
+  case_row "multiline-string-blockc-fail" 1 'def s := "a\n/- x -/"; axiom bad : False\n'
   case_row "interp-comment-sorry-fail" 1 'def s := s!"{ "--" }"; theorem t : False := by sorry\n'
   case_row "interp-block-sorry-fail" 1 'def s := s!"{ "/-" }"; theorem t : False := by sorry\n'
   case_row "raw-string-slash-sorry-fail" 1 'def s := r"C:\\"\ntheorem t : False := by sorry\n'
