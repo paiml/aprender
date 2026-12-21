@@ -397,3 +397,106 @@ fn score_format_ppm_emits_pure_ppm_even_with_badge_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
+    let dir = scratch("score-scene3d-svg");
+    let manifest = dir.join("app.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("write manifest");
+    let badge = dir.join("badge.svg");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+        ])
+        .output()
+        .expect("run score --format scene3d-svg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let svg = String::from_utf8(out.stdout).expect("utf8");
+    assert!(
+        svg.ends_with("</svg>\n"),
+        "expected trailing newline: {svg:?}"
+    );
+    let trimmed = svg.trim();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        trimmed.starts_with(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="320.00" height="180.00" viewBox="0 0 320.00 180.00">"#
+        ),
+        "got: {trimmed}"
+    );
+    assert_eq!(trimmed.matches("<circle ").count(), 3, "got: {trimmed}");
+    // Exact deterministic scores for empty-sections manifest:
+    // structural=7.0/25 -> r=5.68, overall=49.0/100 -> r=6.94, performance=20.0/20 -> r=10.00.
+    let cam = presentar_core::presentar_scene3d::Camera3D::default();
+    let expected_nodes = [
+        presentar_core::presentar_scene3d::Node3d::new([-1.6, -0.4, 0.0], 0.0, 0, 0, "Struct"),
+        presentar_core::presentar_scene3d::Node3d::new([0.0, 0.7, 0.0], 0.0, 0, 0, "Overall"),
+        presentar_core::presentar_scene3d::Node3d::new([1.6, -0.4, 0.0], 0.0, 0, 0, "Perf"),
+    ];
+    let expected_radii = ["5.68", "6.94", "10.00"];
+    let hud = presentar_core::presentar_scene3d::project_hud_labels(
+        &cam,
+        &expected_nodes,
+        320.0,
+        180.0,
+        expected_nodes.len(),
+    );
+    assert_eq!(hud.len(), 3);
+    for h in hud {
+        let label = &expected_nodes[h.idx].label;
+        let expected_circle = format!(
+            r#"<circle cx="{:.2}" cy="{:.2}" r="{}" fill="rgba(0,255,0,1.000)"/>"#,
+            h.x + h.width * 0.5,
+            h.y + h.height * 0.5,
+            expected_radii[h.idx]
+        );
+        let expected_text = format!(
+            r#"<text x="{:.2}" y="{:.2}" font-size="16.00" fill="rgba(0,0,0,1.000)">{label}</text>"#,
+            h.x,
+            h.y + 12.0
+        );
+        assert!(
+            trimmed.contains(&expected_circle),
+            "missing circle {expected_circle} in {trimmed}"
+        );
+        assert!(
+            trimmed.contains(&expected_text),
+            "missing text {expected_text} in {trimmed}"
+        );
+    }
+    let digest = presentar_core::svg::SvgCanvas::fnv1a_64(trimmed.as_bytes());
+    assert_eq!(digest, 0x3068_6624_f03e_9de3);
+    assert_eq!(stderr, "fnv1a=30686624f03e9de3\n", "stderr: {stderr:?}");
+
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format scene3d-svg --badge");
+    assert!(out_badge.status.success());
+    let svg_badge = String::from_utf8(out_badge.stdout).expect("utf8");
+    assert!(!svg_badge.contains("Badge written"));
+    assert_eq!(svg_badge, svg);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

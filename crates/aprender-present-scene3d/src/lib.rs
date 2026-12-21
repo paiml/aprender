@@ -21,6 +21,7 @@ extern crate alloc;
 
 pub mod camera;
 pub mod codec;
+pub mod hud;
 pub mod log_ring;
 pub mod raycast;
 pub mod shaders;
@@ -32,6 +33,7 @@ pub use codec::{
     pack_node_meta, CodecError, EdgeGpu, Graph3dBin, NodeGpu, GRAPH_BIN_HEADER_LEN,
     GRAPH_BIN_MAGIC, GRAPH_BIN_VERSION,
 };
+pub use hud::{project_hud_labels, HudLabel};
 pub use log_ring::{LogEvent, LogRing, LOG_RING_CAPACITY};
 pub use raycast::{node_sphere_radius, raycast_node, Node3d};
 pub use shaders::{
