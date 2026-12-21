@@ -1,0 +1,191 @@
+use super::{
+    dequantize_iq3_xxs, dequantize_iq3_xxs_block, dequantize_iq3_xxs_block_scalar,
+    IQ3XXS_DEQ_AVX2_CALLS, IQ3XXS_DEQ_QUERIED_FEATURE, IQ3XXS_DEQ_SCALAR_CALLS,
+    IQ3_XXS_BLOCK_BYTES, IQ3_XXS_BLOCK_ELEMS,
+};
+
+fn reset_calls() {
+    IQ3XXS_DEQ_AVX2_CALLS.with(|c| c.set(0));
+    IQ3XXS_DEQ_SCALAR_CALLS.with(|c| c.set(0));
+    IQ3XXS_DEQ_QUERIED_FEATURE.with(|f| f.set(None));
+}
+
+fn avx2_calls() -> usize {
+    IQ3XXS_DEQ_AVX2_CALLS.with(core::cell::Cell::get)
+}
+
+fn scalar_calls() -> usize {
+    IQ3XXS_DEQ_SCALAR_CALLS.with(core::cell::Cell::get)
+}
+
+fn queried_feature() -> Option<&'static str> {
+    IQ3XXS_DEQ_QUERIED_FEATURE.with(core::cell::Cell::get)
+}
+
+fn assert_avx2_dispatched(expected_blocks: usize, ctx: &str) {
+    assert_eq!(
+        queried_feature(),
+        Some("avx2"),
+        "{ctx}: dispatch guard must query literal \"avx2\""
+    );
+    if crate::isa::permits("avx2") {
+        assert!(
+            is_x86_feature_detected!("avx2"),
+            "{ctx}: x86_64 test host must support AVX2 (fail-closed; set APR_FORCE_ISA=scalar to test scalar)"
+        );
+        assert_eq!(avx2_calls(), expected_blocks, "{ctx}");
+        assert_eq!(
+            scalar_calls(),
+            0,
+            "{ctx}: AVX2 path must not also execute scalar"
+        );
+    } else {
+        assert_eq!(avx2_calls(), 0, "{ctx}");
+        assert_eq!(scalar_calls(), expected_blocks, "{ctx}");
+    }
+}
+
+fn make_iq3xxs_block(d_bits: u16, seed: usize) -> [u8; IQ3_XXS_BLOCK_BYTES] {
+    let mut blk = [0u8; IQ3_XXS_BLOCK_BYTES];
+    blk[0..2].copy_from_slice(&d_bits.to_le_bytes());
+    for i in 0..64usize {
+        blk[2 + i] = ((i * 17 + seed * 31 + 3) & 0xFF) as u8;
+    }
+    for i in 0..32usize {
+        blk[66 + i] = ((i * 53 + seed * 19 + 0xA5) & 0xFF) as u8;
+    }
+    blk
+}
+
+fn reference_block(blk: &[u8; IQ3_XXS_BLOCK_BYTES]) -> [f32; IQ3_XXS_BLOCK_ELEMS] {
+    let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
+    dequantize_iq3_xxs_block_scalar(blk, &mut out);
+    out
+}
+
+#[test]
+fn iq3_xxs_avx2_bit_exact_all_subblocks_signs_and_scales() {
+    let scales: [u16; 8] = [
+        0x3C00, // +1.0
+        0xBC00, // -1.0
+        0x3555, // ~0.3333
+        0x0000, // +0.0
+        0x8000, // -0.0
+        0x0001, // smallest subnormal
+        0x7C00, // +Inf
+        0xFC00, // -Inf
+    ];
+    let mut data = Vec::with_capacity(scales.len() * IQ3_XXS_BLOCK_BYTES);
+    let mut blocks = Vec::with_capacity(scales.len());
+    for (idx, &d_bits) in scales.iter().enumerate() {
+        let blk = make_iq3xxs_block(d_bits, idx);
+        data.extend_from_slice(&blk);
+        blocks.push(blk);
+    }
+    reset_calls();
+    let got = dequantize_iq3_xxs(&data).unwrap();
+    assert_eq!(got.len(), scales.len() * IQ3_XXS_BLOCK_ELEMS);
+    assert_avx2_dispatched(scales.len(), "multi_scale");
+
+    for (b, blk) in blocks.iter().enumerate() {
+        let want = reference_block(blk);
+        let base = b * IQ3_XXS_BLOCK_ELEMS;
+        for i in 0..IQ3_XXS_BLOCK_ELEMS {
+            assert_eq!(
+                got[base + i].to_bits(),
+                want[i].to_bits(),
+                "blk={b} i={i} got={:#010x} want={:#010x}",
+                got[base + i].to_bits(),
+                want[i].to_bits()
+            );
+        }
+    }
+
+    for nan_d in [0x7E00u16, 0xFE00u16] {
+        let nan_blk = make_iq3xxs_block(nan_d, 7);
+        let nan_want = reference_block(&nan_blk);
+        reset_calls();
+        let nan_out = dequantize_iq3_xxs(&nan_blk).unwrap();
+        assert_avx2_dispatched(1, &format!("nan_d={nan_d:#06x}"));
+        for i in 0..IQ3_XXS_BLOCK_ELEMS {
+            assert!(nan_out[i].is_nan(), "nan_d={nan_d:#06x} i={i} must be NaN");
+            assert_eq!(
+                nan_out[i].to_bits(),
+                nan_want[i].to_bits(),
+                "nan_d={nan_d:#06x} i={i} got={:#010x} want={:#010x}",
+                nan_out[i].to_bits(),
+                nan_want[i].to_bits()
+            );
+        }
+    }
+
+    let err = dequantize_iq3_xxs(&[0u8; IQ3_XXS_BLOCK_BYTES + 1]).expect_err("99 bytes must fail");
+    assert!(
+        format!("{err}").contains("not a multiple of block size"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn iq3_xxs_avx2_sentinel_tail_guards_oob_write() {
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let blk = make_iq3xxs_block(0x3800, 5);
+    let want = reference_block(&blk);
+
+    let mut buf = vec![SENTINEL; IQ3_XXS_BLOCK_ELEMS + 16];
+    reset_calls();
+    dequantize_iq3_xxs_block(&blk, &mut buf[..IQ3_XXS_BLOCK_ELEMS]);
+    assert_avx2_dispatched(1, "sentinel");
+
+    for i in 0..IQ3_XXS_BLOCK_ELEMS {
+        assert_eq!(buf[i].to_bits(), want[i].to_bits(), "sentinel i={i}");
+    }
+    for (j, &s) in buf[IQ3_XXS_BLOCK_ELEMS..].iter().enumerate() {
+        assert_eq!(
+            s.to_bits(),
+            SENTINEL.to_bits(),
+            "OOB write past out[255] at offset +{j}"
+        );
+    }
+}
+
+#[test]
+fn iq3_xxs_apr_force_isa_scalar_dispatches_scalar_arm() {
+    if std::env::var(crate::isa::ENV).as_deref() == Ok("scalar") {
+        let blk = make_iq3xxs_block(0x3C00, 11);
+        let mut out = [0.0f32; IQ3_XXS_BLOCK_ELEMS];
+        reset_calls();
+        dequantize_iq3_xxs_block(&blk, &mut out);
+        assert_eq!(avx2_calls(), 0, "APR_FORCE_ISA=scalar must bypass AVX2");
+        assert_eq!(
+            scalar_calls(),
+            1,
+            "APR_FORCE_ISA=scalar must run scalar arm"
+        );
+        let want = reference_block(&blk);
+        for i in 0..IQ3_XXS_BLOCK_ELEMS {
+            assert_eq!(out[i].to_bits(), want[i].to_bits(), "scalar i={i}");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let out = std::process::Command::new(exe)
+        .env(crate::isa::ENV, "scalar")
+        .args([
+            "--exact",
+            "quantize::iq3_xxs::avx2_iq3_xxs_tests::iq3_xxs_apr_force_isa_scalar_dispatches_scalar_arm",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn APR_FORCE_ISA=scalar child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "APR_FORCE_ISA=scalar child failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child must execute 1 test, got:\n{stdout}"
+    );
+}
