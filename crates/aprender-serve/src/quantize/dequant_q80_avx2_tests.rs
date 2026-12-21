@@ -1,4 +1,7 @@
-use super::{dequantize_q8_0, dequantize_q8_0_into, f16_to_f32, Q80_AVX2_CALLS, Q80_SCALAR_CALLS};
+use super::{
+    dequantize_q8_0, dequantize_q8_0_into, f16_to_f32, Q80_AVX2_CALLS, Q80_QUERIED_FEATURE,
+    Q80_SCALAR_CALLS,
+};
 
 const Q8_0_BLOCK_BYTES: usize = 34;
 const Q8_0_BLOCK_ELEMS: usize = 32;
@@ -6,6 +9,11 @@ const Q8_0_BLOCK_ELEMS: usize = 32;
 fn reset_calls() {
     Q80_AVX2_CALLS.with(|c| c.set(0));
     Q80_SCALAR_CALLS.with(|c| c.set(0));
+    Q80_QUERIED_FEATURE.with(|f| f.set(None));
+}
+
+fn queried_feature() -> Option<&'static str> {
+    Q80_QUERIED_FEATURE.with(core::cell::Cell::get)
 }
 
 fn avx2_calls() -> usize {
@@ -35,6 +43,11 @@ fn q8_0_avx2_bit_exact_all_256_i8_values() {
     let mut out = vec![-999.0f32; 8 * Q8_0_BLOCK_ELEMS];
     reset_calls();
     dequantize_q8_0_into(&data, &mut out).unwrap();
+    assert_eq!(
+        queried_feature(),
+        Some("avx2"),
+        "dispatch guard must query literal \"avx2\""
+    );
     if expect_avx2() {
         assert_eq!(avx2_calls(), 8);
         assert_eq!(scalar_calls(), 0, "AVX2 path must not also execute scalar");
@@ -137,6 +150,24 @@ fn q8_0_avx2_special_f16_scales_and_shape_errors() {
     let nan_out = dequantize_q8_0(&nan_blk).unwrap();
     assert!(nan_out.iter().all(|v| v.is_nan()));
 
-    assert!(dequantize_q8_0_into(&[0u8; Q8_0_BLOCK_BYTES - 1], &mut [0.0f32; 32]).is_err());
-    assert!(dequantize_q8_0_into(&[0u8; Q8_0_BLOCK_BYTES], &mut [0.0f32; 31]).is_err());
+    // 35 bytes = 1 full block + 1 trailing byte into 32-float out:
+    // num_blocks == 1 satisfies check_into_len, so only is_multiple_of(34) rejects it.
+    let err_35 = dequantize_q8_0_into(&[0u8; Q8_0_BLOCK_BYTES + 1], &mut [0.0f32; 32])
+        .expect_err("35 bytes must fail is_multiple_of");
+    assert!(
+        format!("{err_35}").contains("not a multiple of block size"),
+        "unexpected error: {err_35}"
+    );
+    let err_33 = dequantize_q8_0_into(&[0u8; Q8_0_BLOCK_BYTES - 1], &mut [0.0f32; 32])
+        .expect_err("33 bytes must fail");
+    assert!(
+        format!("{err_33}").contains("not a multiple of block size"),
+        "unexpected error: {err_33}"
+    );
+    let err_out = dequantize_q8_0_into(&[0u8; Q8_0_BLOCK_BYTES], &mut [0.0f32; 31])
+        .expect_err("31-float output must fail check_into_len");
+    assert!(
+        format!("{err_out}").contains("Q8_0"),
+        "unexpected error: {err_out}"
+    );
 }

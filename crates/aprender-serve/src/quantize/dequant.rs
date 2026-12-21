@@ -151,11 +151,20 @@ pub(crate) fn dequantize_q8_0_into(data: &[u8], result: &mut [f32]) -> Result<()
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let qs = &block[2..];
         #[cfg(target_arch = "x86_64")]
-        if crate::isa::cpu_feature!("avx2") {
-            // SAFETY: AVX2 verified by runtime feature detection; qs == 32B and out == 32 f32s.
-            unsafe { dequantize_q8_0_block_avx2(scale, qs, out) };
-        } else {
-            dequantize_q8_0_block_scalar(scale, qs, out);
+        {
+            macro_rules! check_q80_isa {
+                ($feat:tt) => {{
+                    #[cfg(test)]
+                    Q80_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+                    crate::isa::cpu_feature!($feat)
+                }};
+            }
+            if check_q80_isa!("avx2") {
+                // SAFETY: AVX2 verified by runtime feature detection; qs == 32B and out == 32 f32s.
+                unsafe { dequantize_q8_0_block_avx2(scale, qs, out) };
+            } else {
+                dequantize_q8_0_block_scalar(scale, qs, out);
+            }
         }
         #[cfg(not(target_arch = "x86_64"))]
         dequantize_q8_0_block_scalar(scale, qs, out);
@@ -197,6 +206,7 @@ unsafe fn dequantize_q8_0_block_avx2(scale: f32, qs: &[u8], out: &mut [f32; BLOC
 thread_local! {
     pub(crate) static Q80_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static Q80_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static Q80_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
