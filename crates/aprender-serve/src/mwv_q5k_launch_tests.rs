@@ -1,5 +1,27 @@
 use super::plan_mwv_q5k_launch;
 
+/// Verifies `block` appears as exact whole lines in `src`, not commented out
+/// (neither `//` nor enclosing `/* ... */`) and not preceded by a `#[cfg` attribute.
+fn assert_active_block(label: &str, src: &str, block: &str) {
+    let needle = format!("\n{block}\n");
+    let pos = src
+        .find(&needle)
+        .unwrap_or_else(|| panic!("{label}: missing exact whole-line block:\n{block}"));
+    let before = &src[..pos];
+    let open_bc = before.matches("/*").count();
+    let close_bc = before.matches("*/").count();
+    assert_eq!(
+        open_bc, close_bc,
+        "{label}: block appears inside an unclosed /* */ comment"
+    );
+    if let Some(prev) = before.lines().rev().find(|l| !l.trim().is_empty()) {
+        assert!(
+            !prev.trim_start().starts_with("#[cfg"),
+            "{label}: unexpected #[cfg...] attribute `{prev}` immediately before block"
+        );
+    }
+}
+
 #[test]
 fn plan_mwv_q5k_launch_clamps_warps_and_separates_cache_keys_and_block_dims() {
     // Zero warps clamps to 1 warp / 32 threads (kills `.max(1)` removal).
@@ -16,59 +38,102 @@ fn plan_mwv_q5k_launch_clamps_warps_and_separates_cache_keys_and_block_dims() {
     // Distinct k, n, warps pin argument order (kills k/n swap).
     assert_eq!(plan_mwv_q5k_launch(1024, 128, 6), (6, [1024, 128, 6], 192));
 
-    // Default-CI verbatim pin on cuda/executor/device.rs::q5k_gemv_into dispatch & LaunchConfig.
+    // Default-CI active whole-line pin on lib.rs module declaration.
+    assert_active_block(
+        "lib.rs",
+        include_str!("lib.rs"),
+        "pub(crate) mod mwv_q5k_launch;",
+    );
+
+    // Default-CI active whole-line pin on cuda/executor/device.rs::q5k_gemv_into setup & launch args.
     let dev_src = include_str!("cuda/executor/device.rs");
-    let fn_idx = dev_src
+    assert_active_block(
+        "device.rs setup",
+        dev_src,
+        concat!(
+            "        // Multi-warp Q5_K GEMV with hoisted scale/qh/qs loads (Stage 2a)\n",
+            "        let (num_warps, key_dims, block_x) =\n",
+            "            crate::mwv_q5k_launch::plan_mwv_q5k_launch(k, n, self.gpu_profile.mwv_warps);\n",
+            "        let kernel_type = KernelType::MwvQ5KGemv { k, n, num_warps };\n",
+            "        let kernel_name = self.kernels.kernel_name(&kernel_type);\n",
+            "        let cache_key = module_key!(\n",
+            "            self, \"mwv_q5k_gemv_{}_{}_{}\", key_dims[0], key_dims[1], key_dims[2]\n",
+            "        );\n",
+            "        let config = LaunchConfig::grid_2d(n, 1, block_x, 1);",
+        ),
+    );
+    let q5k_fn_start = dev_src
         .find("pub fn q5k_gemv_into(")
         .expect("q5k_gemv_into");
-    let body = &dev_src[fn_idx..fn_idx + 900];
-    let expected_setup = concat!(
-        "        // Multi-warp Q5_K GEMV with hoisted scale/qh/qs loads (Stage 2a)\n",
-        "        let (num_warps, key_dims, block_x) =\n",
-        "            crate::mwv_q5k_launch::plan_mwv_q5k_launch(k, n, self.gpu_profile.mwv_warps);\n",
-        "        let kernel_type = KernelType::MwvQ5KGemv { k, n, num_warps };\n",
-        "        let kernel_name = self.kernels.kernel_name(&kernel_type);\n",
-        "        let cache_key = module_key!(\n",
-        "            self, \"mwv_q5k_gemv_{}_{}_{}\", key_dims[0], key_dims[1], key_dims[2]\n",
-        "        );\n",
-        "        let config = LaunchConfig::grid_2d(n, 1, block_x, 1);",
-    );
-    assert!(
-        body.contains(expected_setup),
-        "device.rs::q5k_gemv_into launch setup must match pinned golden verbatim"
+    assert_active_block(
+        "device.rs launch args",
+        &dev_src[q5k_fn_start..],
+        concat!(
+            "                    std::ptr::from_mut(&mut ptr_output) as *mut std::ffi::c_void,\n",
+            "                    std::ptr::from_mut(&mut ptr_weights) as *mut std::ffi::c_void,\n",
+            "                    std::ptr::from_mut(&mut ptr_input) as *mut std::ffi::c_void,\n",
+            "                    std::ptr::from_mut(&mut k_val) as *mut std::ffi::c_void,\n",
+            "                    std::ptr::from_mut(&mut n_val) as *mut std::ffi::c_void,",
+        ),
     );
 
     // Default-CI full-file verbatim pin on aprender-gpu multi_warp.rs (141 lines).
-    // Because aprender-gpu/src/lib.rs:143 gates `pub mod kernels` behind `feature = "cuda"`,
-    // this pins every line of MultiWarpQ5KGemvKernel in default (non-CUDA) CI while
-    // multi_warp_tests.rs executes the 392-line PTX golden + warp sweeps under `--features cuda`.
     let mw_src = include_str!("../../aprender-gpu/src/kernels/quantize/q5k/multi_warp.rs");
     assert_eq!(mw_src.trim_end(), EXPECTED_MULTI_WARP_RS.trim_end());
 
-    // Default-CI verbatim pins on cuda-gated dispatch arms and re-exports.
-    assert!(include_str!("cuda/kernel.rs")
-        .contains("KernelType::MwvQ5KGemv { .. } => \"mwv_q5k_gemv\","));
-    assert!(include_str!("cuda/kernel_type.rs").contains(concat!(
-        "    MwvQ5KGemv {\n",
-        "        k: u32,\n",
-        "        n: u32,\n",
-        "        num_warps: u32,\n",
-        "    },",
-    )));
-    assert!(include_str!("cuda/kernels_generate_gemm_cuda.rs").contains(concat!(
-        "            KernelType::MwvQ5KGemv { k, n, num_warps } => {\n",
-        "                MultiWarpQ5KGemvKernel::with_warps(*k, *n, *num_warps).emit_ptx_for_target(target)\n",
-        "            },",
-    )));
-    assert!(include_str!("cuda/kernels.rs").contains("MultiWarpQ5KGemvKernel,"));
-    assert!(
-        include_str!("../../aprender-gpu/src/kernels/mod.rs").contains("MultiWarpQ5KGemvKernel,")
+    // Default-CI active whole-line pins on all 7 cuda-gated dispatch arms and re-exports.
+    assert_active_block(
+        "cuda/kernel.rs",
+        include_str!("cuda/kernel.rs"),
+        "            KernelType::MwvQ5KGemv { .. } => \"mwv_q5k_gemv\",",
     );
-    assert!(include_str!("../../aprender-gpu/src/kernels/quantize/mod.rs")
-        .contains("BatchedQ5KGemvKernel, MultiWarpQ5KGemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel,"));
+    assert_active_block(
+        "cuda/kernel_type.rs",
+        include_str!("cuda/kernel_type.rs"),
+        concat!(
+            "    /// Multi-warp Q5_K GEMV with hoisted scale/qh/qs loads (Stage 2a)\n",
+            "    MwvQ5KGemv {\n",
+            "        k: u32,\n",
+            "        n: u32,\n",
+            "        num_warps: u32,\n",
+            "    },",
+        ),
+    );
+    assert_active_block(
+        "cuda/kernels_generate_gemm_cuda.rs",
+        include_str!("cuda/kernels_generate_gemm_cuda.rs"),
+        concat!(
+            "            KernelType::MwvQ5KGemv { k, n, num_warps } => {\n",
+            "                MultiWarpQ5KGemvKernel::with_warps(*k, *n, *num_warps).emit_ptx_for_target(target)\n",
+            "            },",
+        ),
+    );
+    assert_active_block(
+        "cuda/kernels.rs",
+        include_str!("cuda/kernels.rs"),
+        "    MultiWarpIncrementalAttentionKernel, MultiWarpQ5KGemvKernel, MultiWarpQ6KGemvKernel,",
+    );
+    assert_active_block(
+        "aprender-gpu/src/kernels/mod.rs",
+        include_str!("../../aprender-gpu/src/kernels/mod.rs"),
+        "    InterleavedWmmaQ4KGemmKernel, Iq4XsDequantKernel, MultiWarpQ5KGemvKernel,",
+    );
+    assert_active_block(
+        "aprender-gpu/src/kernels/quantize/mod.rs",
+        include_str!("../../aprender-gpu/src/kernels/quantize/mod.rs"),
+        concat!(
+            "pub use q5k::{\n",
+            "    BatchedQ5KGemvKernel, MultiWarpQ5KGemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel,\n",
+            "};",
+        ),
+    );
     let q5k_mod = include_str!("../../aprender-gpu/src/kernels/quantize/q5k/mod.rs");
-    assert!(q5k_mod.contains("mod multi_warp;"));
-    assert!(q5k_mod.contains("pub use multi_warp::MultiWarpQ5KGemvKernel;"));
+    assert_active_block("q5k/mod.rs mod", q5k_mod, "mod multi_warp;");
+    assert_active_block(
+        "q5k/mod.rs pub use",
+        q5k_mod,
+        "pub use multi_warp::MultiWarpQ5KGemvKernel;",
+    );
 }
 
 const EXPECTED_MULTI_WARP_RS: &str = r##"//! Multi-warp Q5_K GEMV kernel with hoisted scale/qh/qs loads.
