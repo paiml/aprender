@@ -114,9 +114,13 @@ impl OnlineLearner {
 
         // Smaller learning rate for replay
         let replay_lr = self.learning_rate * 0.1;
-        self.weights[0] -= replay_lr * 2.0 * error;
+        let mut next_weights = self.weights.clone();
+        next_weights[0] -= replay_lr * 2.0 * error;
         for (i, &x) in features.iter().enumerate() {
-            self.weights[i + 1] -= replay_lr * 2.0 * error * x;
+            next_weights[i + 1] -= replay_lr * 2.0 * error * x;
+        }
+        if next_weights.iter().all(|w| w.is_finite()) {
+            self.weights = next_weights;
         }
     }
 
