@@ -1089,7 +1089,7 @@ fn render_score_scene3d_svg(
         ),
     ];
     let mut c = presentar_core::RecordingCanvas::new();
-    for h in project_hud_labels(&cam, &nodes, 320.0, 180.0, 6) {
+    for h in project_hud_labels(&cam, &nodes, 320.0, 180.0, nodes.len()) {
         if let Some(n) = nodes.get(h.idx) {
             let r = 4.0 + n.pagerank.clamp(0.0, 1.0) * 6.0;
             c.fill_circle(

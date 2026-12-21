@@ -96,120 +96,143 @@ fn separates_non_overlapping_nodes_respects_cap_and_culls_offscreen() {
     assert_eq!(capped.len(), 2);
 }
 
-fn world_at_screen(cam: &Camera3D, sx: f32, sy: f32, w: f32, h: f32) -> [f32; 3] {
-    let (eye, dir) = cam.screen_ray(sx, sy, w, h);
-    [
-        eye[0] + dir[0] * 4.0,
-        eye[1] + dir[1] * 4.0,
-        eye[2] + dir[2] * 4.0,
-    ]
+fn world_at_exact_screen(
+    cam: &Camera3D,
+    target_sx: f32,
+    target_sy: f32,
+    w: f32,
+    h: f32,
+) -> [f32; 3] {
+    let mut lo_x = -20.0_f32;
+    let mut hi_x = 20.0_f32;
+    for _ in 0..64 {
+        let mid = 0.5 * (lo_x + hi_x);
+        if cam
+            .project([mid, 0.0, 0.2], w, h)
+            .is_some_and(|[sx, _, _]| sx < target_sx)
+        {
+            lo_x = mid;
+        } else {
+            hi_x = mid;
+        }
+    }
+    let rx = [lo_x, hi_x]
+        .into_iter()
+        .find(|&x| {
+            cam.project([x, 0.0, 0.2], w, h)
+                .is_some_and(|[sx, _, _]| sx == target_sx)
+        })
+        .unwrap_or(hi_x);
+
+    let mut lo_y = -20.0_f32;
+    let mut hi_y = 20.0_f32;
+    for _ in 0..64 {
+        let mid = 0.5 * (lo_y + hi_y);
+        if cam
+            .project([rx, mid, 0.2], w, h)
+            .is_some_and(|[_, sy, _]| sy > target_sy)
+        {
+            lo_y = mid;
+        } else {
+            hi_y = mid;
+        }
+    }
+    let ry = [lo_y, hi_y]
+        .into_iter()
+        .find(|&y| {
+            cam.project([rx, y, 0.2], w, h)
+                .is_some_and(|[_, sy, _]| sy == target_sy)
+        })
+        .unwrap_or(hi_y);
+
+    let pos = [rx, ry, 0.2];
+    let [sx, sy, _] = cam.project(pos, w, h).expect("exact screen projection");
+    assert_eq!(sx, target_sx, "exact sx");
+    assert_eq!(sy, target_sy, "exact sy");
+    pos
 }
 
 #[test]
 fn exact_aabb_geometry_cap_touching_edges_and_viewport_boundaries() {
-    let cam = Camera3D::default();
-    let (w, h) = (320.0_f32, 200.0_f32);
+    let mut cam = Camera3D::default();
+    cam.orbit(-cam.yaw(), -cam.pitch());
+    let (w, h) = (256.0_f32, 128.0_f32);
 
-    // 1. Exact center projection: pins 7.0/8.0/16.0 constants and half-width/height offsets.
-    let center = [Node3d::new(cam.target(), 0.5, 0, 0, "abcd")];
+    // 1. Exact center projection + padded label trim: pins 7.0/8.0/16.0, offsets, and .trim().
+    let center = [Node3d::new(cam.target(), 0.5, 0, 0, "  abcd  ")];
     let placed = project_hud_labels(&cam, &center, w, h, 4);
     assert_eq!(placed.len(), 1);
     let l = placed[0];
-    assert!((l.width - 36.0).abs() < 1e-4, "w={}", l.width);
-    assert!((l.height - 16.0).abs() < 1e-4, "h={}", l.height);
-    assert!((l.x - 142.0).abs() < 1e-3, "x={}", l.x);
-    assert!((l.y - 92.0).abs() < 1e-3, "y={}", l.y);
+    assert_eq!(l.width, 36.0);
+    assert_eq!(l.height, 16.0);
+    assert_eq!(l.x, 110.0);
+    assert_eq!(l.y, 56.0);
 
     // 2. >32-char label cap: pins min(32) -> 32 * 7.0 + 8.0 = 232.0.
     let long_label = "a".repeat(40);
     let long_nodes = [Node3d::new(cam.target(), 0.5, 0, 0, long_label)];
     let placed_long = project_hud_labels(&cam, &long_nodes, w, h, 4);
     assert_eq!(placed_long.len(), 1);
-    assert!((placed_long[0].width - 232.0).abs() < 1e-4);
+    assert_eq!(placed_long[0].width, 232.0);
 
-    // 3. Touching-edge AABB (horizontal & vertical): non-overlapping vs 1px overlap.
+    // 3. Bit-exact touching-edge AABB (horizontal & vertical, both orderings) vs 1px overlap.
     // Label "ab" has width = 2*7 + 8 = 22.0, height = 16.0.
-    let p0 = world_at_screen(&cam, 100.0, 100.0, w, h);
-    let p_touch_x = world_at_screen(&cam, 122.05, 100.0, w, h);
-    let p_hit_x = world_at_screen(&cam, 121.0, 100.0, w, h);
-    let p_touch_y = world_at_screen(&cam, 100.0, 116.05, w, h);
-    let p_hit_y = world_at_screen(&cam, 100.0, 115.0, w, h);
-    assert_eq!(
-        project_hud_labels(
+    let p0 = world_at_exact_screen(&cam, 100.0, 64.0, w, h);
+    let p_touch_x = world_at_exact_screen(&cam, 122.0, 64.0, w, h);
+    let p_hit_x = world_at_exact_screen(&cam, 121.0, 64.0, w, h);
+    let p_touch_y = world_at_exact_screen(&cam, 100.0, 80.0, w, h);
+    let p_hit_y = world_at_exact_screen(&cam, 100.0, 79.0, w, h);
+    for pair in [
+        [p0, p_touch_x],
+        [p_touch_x, p0],
+        [p0, p_touch_y],
+        [p_touch_y, p0],
+    ] {
+        let got = project_hud_labels(
             &cam,
             &[
-                Node3d::new(p0, 0.5, 0, 0, "ab"),
-                Node3d::new(p_touch_x, 0.5, 0, 0, "ab"),
+                Node3d::new(pair[0], 0.5, 0, 0, "ab"),
+                Node3d::new(pair[1], 0.5, 0, 0, "ab"),
             ],
             w,
             h,
-            4
-        )
-        .len(),
-        2
-    );
-    assert_eq!(
-        project_hud_labels(
+            4,
+        );
+        assert_eq!(got.len(), 2, "touching edges must not overlap");
+    }
+    for pair in [[p0, p_hit_x], [p0, p_hit_y]] {
+        let got = project_hud_labels(
             &cam,
             &[
-                Node3d::new(p0, 0.5, 0, 0, "ab"),
-                Node3d::new(p_hit_x, 0.5, 0, 0, "ab"),
+                Node3d::new(pair[0], 0.5, 0, 0, "ab"),
+                Node3d::new(pair[1], 0.5, 0, 0, "ab"),
             ],
             w,
             h,
-            4
-        )
-        .len(),
-        1
-    );
-    assert_eq!(
-        project_hud_labels(
-            &cam,
-            &[
-                Node3d::new(p0, 0.5, 0, 0, "ab"),
-                Node3d::new(p_touch_y, 0.5, 0, 0, "ab"),
-            ],
-            w,
-            h,
-            4
-        )
-        .len(),
-        2
-    );
-    assert_eq!(
-        project_hud_labels(
-            &cam,
-            &[
-                Node3d::new(p0, 0.5, 0, 0, "ab"),
-                Node3d::new(p_hit_y, 0.5, 0, 0, "ab"),
-            ],
-            w,
-            h,
-            4
-        )
-        .len(),
-        1
-    );
+            4,
+        );
+        assert_eq!(got.len(), 1, "1px overlap must cull second label");
+    }
 
-    // 4. Viewport boundary edges (left, right, top, bottom) for "ab" (w=22, half=11; h=16, half=8).
+    // 4. Bit-exact viewport boundary edges (left, right, top, bottom) for "ab" (w=22, h=16).
     let edge_in = [
-        world_at_screen(&cam, -10.5, 100.0, w, h), // x + 22 = +0.5 >= 0
-        world_at_screen(&cam, w + 10.5, 100.0, w, h), // x = w - 0.5 <= w
-        world_at_screen(&cam, 160.0, -7.5, w, h),  // y + 16 = +0.5 >= 0
-        world_at_screen(&cam, 160.0, h + 7.5, w, h), // y = h - 0.5 <= h
+        world_at_exact_screen(&cam, -11.0, 64.0, w, h), // x + 22 == 0.0
+        world_at_exact_screen(&cam, w + 11.0, 64.0, w, h), // x == w
+        world_at_exact_screen(&cam, 128.0, -8.0, w, h), // y + 16 == 0.0
+        world_at_exact_screen(&cam, 128.0, h + 8.0, w, h), // y == h
     ];
     for pos in edge_in {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], w, h, 4);
-        assert_eq!(got.len(), 1, "expected in-bounds label at {pos:?}");
+        assert_eq!(got.len(), 1, "expected exact-boundary in-bounds label");
     }
     let edge_out = [
-        world_at_screen(&cam, -12.0, 100.0, w, h), // x + 22 = -1.0 < 0
-        world_at_screen(&cam, w + 12.0, 100.0, w, h), // x = w + 1.0 > w
-        world_at_screen(&cam, 160.0, -9.0, w, h),  // y + 16 = -1.0 < 0
-        world_at_screen(&cam, 160.0, h + 9.0, w, h), // y = h + 1.0 > h
+        world_at_exact_screen(&cam, -11.5, 64.0, w, h), // x + 22 == -0.5 < 0
+        world_at_exact_screen(&cam, w + 11.5, 64.0, w, h), // x == w + 0.5 > w
+        world_at_exact_screen(&cam, 128.0, -8.5, w, h), // y + 16 == -0.5 < 0
+        world_at_exact_screen(&cam, 128.0, h + 8.5, w, h), // y == h + 0.5 > h
     ];
     for pos in edge_out {
         let got = project_hud_labels(&cam, &[Node3d::new(pos, 0.5, 0, 0, "ab")], w, h, 4);
-        assert!(got.is_empty(), "expected out-of-bounds cull at {pos:?}");
+        assert!(got.is_empty(), "expected out-of-bounds cull");
     }
 }

@@ -470,10 +470,19 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
             .parse()
             .expect("f64")
     };
+    let scores = [
+        extract("structural"),
+        extract("score"),
+        extract("performance"),
+    ];
+    assert!(
+        scores.iter().all(|&v| v > 0.0),
+        "all three scores must be nonzero to pin radius scaling: {scores:?}"
+    );
     let radii = [
-        4.0 + (extract("structural") / 25.0).clamp(0.0, 1.0) * 6.0,
-        4.0 + (extract("score") / 100.0).clamp(0.0, 1.0) * 6.0,
-        4.0 + (extract("performance") / 20.0).clamp(0.0, 1.0) * 6.0,
+        4.0 + (scores[0] / 25.0).clamp(0.0, 1.0) * 6.0,
+        4.0 + (scores[1] / 100.0).clamp(0.0, 1.0) * 6.0,
+        4.0 + (scores[2] / 20.0).clamp(0.0, 1.0) * 6.0,
     ];
     for h in hud {
         let label = &expected_nodes[h.idx].label;
