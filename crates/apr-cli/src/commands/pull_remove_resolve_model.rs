@@ -1,4 +1,3 @@
-
 /// The complete stdout of `apr rm`, in whichever mode was asked for.
 ///
 /// `None` means "write nothing to stdout": the not-found case under `--json`.
@@ -42,7 +41,6 @@ pub fn remove(model_ref: &str, json: bool) -> Result<()> {
     let removed = fetcher
         .remove(model_ref)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to remove model: {e}")))?;
-
 
     if removed {
         if let Some(out) = remove_stdout(model_ref, true, json) {
@@ -261,9 +259,13 @@ fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result
         match hf_get(&url)?.call() {
             Ok(response) => {
                 let mut body = Vec::new();
-                response.into_body().into_reader().read_to_end(&mut body).map_err(|e| {
-                    CliError::NetworkError(format!("Failed to read {filename}: {e}"))
-                })?;
+                response
+                    .into_body()
+                    .into_reader()
+                    .read_to_end(&mut body)
+                    .map_err(|e| {
+                        CliError::NetworkError(format!("Failed to read {filename}: {e}"))
+                    })?;
                 std::fs::write(&sibling_path, &body).map_err(|e| {
                     CliError::ValidationFailed(format!(
                         "Failed to write {}: {e}",
@@ -337,19 +339,13 @@ fn convert_safetensors_formats(safetensors_path: &Path) -> Result<()> {
     // If both already exist (from a previous pull), just note it
     if apr_path.exists() && gguf_path.exists() {
         println!();
-        println!(
-            "  {} APR and GGUF formats available",
-            "✓".green(),
-        );
+        println!("  {} APR and GGUF formats available", "✓".green(),);
         return Ok(());
     }
 
     // GH-352: Hint instead of eagerly converting (which loads entire model into RAM)
     println!();
-    println!(
-        "  {} To convert formats, run:",
-        "ℹ".cyan(),
-    );
+    println!("  {} To convert formats, run:", "ℹ".cyan(),);
     if !apr_path.exists() {
         println!(
             "    apr convert {} --format apr",
@@ -409,11 +405,14 @@ fn normalize_hf_uri(uri: &str) -> String {
 fn select_best_gguf(gguf_files: &[&str], org: &str, repo: &str) -> ResolvedModel {
     let quantization_priority = ["q4_k_m", "q4_k_s", "q4_0", "q8_0"];
     for quant in quantization_priority {
-        let matches: Vec<_> = gguf_files.iter().filter(|f| f.to_lowercase().contains(quant)).collect();
+        let matches: Vec<_> = gguf_files
+            .iter()
+            .filter(|f| f.to_lowercase().contains(quant))
+            .collect();
         if matches.len() == 1 {
             return ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{}", matches[0]));
         } else if matches.len() > 1 {
-            // For now, if there are multiple parts (sharded GGUF), just pick the first one 
+            // For now, if there are multiple parts (sharded GGUF), just pick the first one
             // (Note: full sharded GGUF support in `apr pull` might require more work, but this avoids random picking).
             // Usually the first shard contains metadata, but it's not a full model.
             // A better fix for sharded GGUF is to download all parts, but pacha single-file streaming doesn't support that yet.
@@ -437,7 +436,8 @@ fn resolve_sharded_safetensors(org: &str, repo: &str) -> Result<ResolvedModel> {
 
     let mut index_body = Vec::new();
     index_response
-        .into_body().into_reader()
+        .into_body()
+        .into_reader()
         .read_to_end(&mut index_body)
         .map_err(|e| CliError::NetworkError(format!("Failed to read model index: {e}")))?;
 
@@ -505,13 +505,11 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     }
 
     let org = parts[0];
-    let repo = parts[1];
+    let (repo, quant) = super::quant_select::split_repo_quant(parts[1])?;
 
     let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
-        ureq::Error::StatusCode(401) => {
-            CliError::NetworkError(format_gated_model_error(&api_url))
-        }
+        ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(&api_url)),
         _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
     })?;
 
@@ -540,17 +538,13 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         .collect();
 
     if !gguf_files.is_empty() {
-        // #1893: a complete sharded-GGUF set (`model-NNNNN-of-MMMMM.gguf`, no
-        // index.json) must download ALL parts — not a single `select_best_gguf`
-        // pick, which would silently grab one part and produce a broken model.
-        if let Some(shard_files) = detect_gguf_shards(&gguf_files) {
-            return Ok(ResolvedModel::Sharded {
-                org: org.to_string(),
-                repo: repo.to_string(),
-                shard_files,
-            });
-        }
-        return Ok(select_best_gguf(&gguf_files, org, repo));
+        return resolve_gguf_candidates(&gguf_files, org, repo, quant);
+    }
+
+    if let Some(q) = quant {
+        return Err(CliError::ValidationFailed(format!(
+            "No GGUF matching quant '{q}' found in {org}/{repo}"
+        )));
     }
 
     if filenames.contains(&"model.safetensors.index.json") {
@@ -566,9 +560,7 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
 
 /// GH-357: Handle repos with no GGUF/SafeTensors — detect PyTorch-only repos.
 fn resolve_hf_model_fallback(filenames: &[&str], org: &str, repo: &str) -> Result<ResolvedModel> {
-    let has_bin_files = filenames
-        .iter()
-        .any(|f| f.to_lowercase().ends_with(".bin"));
+    let has_bin_files = filenames.iter().any(|f| f.to_lowercase().ends_with(".bin"));
     if has_bin_files {
         return Err(CliError::ValidationFailed(format!(
             "{org}/{repo} only has PyTorch .bin weights (no SafeTensors or GGUF).\n\
@@ -610,7 +602,38 @@ fn parse_gguf_shard_name(name: &str) -> Option<(String, u32, u32)> {
 /// (`total >= 2` and all parts `1..=total` present). Returns `None` for a
 /// single-file GGUF, unrelated multi-quant GGUFs, or an incomplete set — so the
 /// caller falls back to single-file selection (`select_best_gguf`).
+pub(crate) fn resolve_gguf_candidates(
+    gguf_files: &[&str],
+    org: &str,
+    repo: &str,
+    quant: Option<&str>,
+) -> Result<ResolvedModel> {
+    if let Some(shard_files) = detect_gguf_shards_for_quant(gguf_files, quant) {
+        return Ok(ResolvedModel::Sharded {
+            org: org.to_string(),
+            repo: repo.to_string(),
+            shard_files,
+        });
+    }
+    if let Some(q) = quant {
+        if let Some(f) = super::quant_select::select_single_gguf_for_quant(gguf_files, q) {
+            return Ok(ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}")));
+        }
+        return Err(CliError::ValidationFailed(format!(
+            "No GGUF matching quant '{q}' found in {org}/{repo}"
+        )));
+    }
+    Ok(select_best_gguf(gguf_files, org, repo))
+}
+
 pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
+    detect_gguf_shards_for_quant(gguf_files, None)
+}
+
+pub(crate) fn detect_gguf_shards_for_quant(
+    gguf_files: &[&str],
+    quant: Option<&str>,
+) -> Option<Vec<String>> {
     use std::collections::BTreeMap;
     // (prefix, total) -> { part_no -> original_filename }
     let mut groups: BTreeMap<(String, u32), BTreeMap<u32, String>> = BTreeMap::new();
@@ -631,7 +654,7 @@ pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
             .then(|| (p, parts.into_values().collect()))
         })
         .collect();
-    super::quant_select::pick_gguf_shard_group(&complete)
+    super::quant_select::pick_gguf_shard_group_for_quant(&complete, quant)
 }
 
 /// GH-213: Extract unique shard filenames from index.json weight_map, sorted for deterministic order.
@@ -720,7 +743,8 @@ mod rm_list_namespace_tests {
     #[test]
     fn removes_by_the_hf_reference_that_was_pulled() {
         let dir = temp_cache("hfref");
-        let uri = "hf://Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf";
+        let uri =
+            "hf://Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf";
         let model = touch(&dir, &format!("{}.gguf", cache_stem_for_ref(uri)));
 
         remove_from_cache_dir(&dir, uri).expect("no error");
@@ -809,7 +833,10 @@ mod sharded_gguf_tests {
         let got = detect_gguf_shards(&files).expect("complete set must be detected");
         assert_eq!(
             got,
-            vec!["m-00001-of-00002.gguf".to_string(), "m-00002-of-00002.gguf".to_string()],
+            vec![
+                "m-00001-of-00002.gguf".to_string(),
+                "m-00002-of-00002.gguf".to_string()
+            ],
             "FT-SHGGUF-001: parts returned sorted by part number regardless of input order"
         );
     }
@@ -832,7 +859,10 @@ mod sharded_gguf_tests {
     #[test]
     fn single_file_is_not_sharded() {
         assert_eq!(detect_gguf_shards(&["model.gguf"]), None);
-        assert_eq!(detect_gguf_shards(&["qwen2.5-coder-1.5b-q4_k_m.gguf"]), None);
+        assert_eq!(
+            detect_gguf_shards(&["qwen2.5-coder-1.5b-q4_k_m.gguf"]),
+            None
+        );
     }
 
     /// FT-SHGGUF-004: unrelated multi-quant GGUFs (not a shard set) → None.
