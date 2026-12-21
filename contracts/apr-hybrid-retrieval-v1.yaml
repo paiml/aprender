@@ -91,7 +91,7 @@ falsification_conditions:
       runs against a 6-chunk fixture with deterministic
       `MockEmbedder::new(64)` content-derived embeddings; the
       manual side and the trait side must produce the same Vec.
-    test_file: crates/aprender-rag/tests/falsify_hybrid_002.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_hybrid_002.rs
     test_name: trait_method_matches_explicit_combine
     status: ENFORCED
 
@@ -109,7 +109,7 @@ falsification_conditions:
       `APR_BM25_BUILD_BUDGET_MS`. Falsifies "indexing is
       super-linear in corpus size" or "the indexer does work
       proportional to vocabulary squared".
-    test_file: crates/aprender-rag/tests/falsify_hybrid_004.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_hybrid_004.rs
     test_name: bm25_batch_index_within_budget
     status: ENFORCED
 
@@ -131,7 +131,7 @@ falsification_conditions:
       is statistically equivalent to one of the legs" — i.e., the
       fusion isn't actually adding signal beyond what each leg
       provides alone.
-    test_file: crates/aprender-rag/tests/falsify_hybrid_001.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_hybrid_001.rs
     test_name: hybrid_beats_max_of_legs_by_5pts
     status: ENFORCED
 
@@ -154,7 +154,7 @@ falsification_conditions:
       that path lands (today's apr-cli inference uses model-specific
       BPE/SentencePiece tokenizers that aren't yet exposed via a
       shared trait).
-    test_file: crates/aprender-rag/tests/falsify_hybrid_003.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_hybrid_003.rs
     test_name: bm25_uses_injected_tokenizer
     status: ENFORCED
 

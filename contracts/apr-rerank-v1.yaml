@@ -97,7 +97,7 @@ falsification_conditions:
       every output score is distinct (no HashMap iteration-order
       ambiguity in the sort tie-breaker). Falsifies "RRF accidentally
       weights one input more than another".
-    test_file: crates/aprender-rag/tests/falsify_rerank_rrf_002.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_rrf_002.rs
     test_name: rrf_is_input_order_invariant
     status: ENFORCED
 
@@ -111,7 +111,7 @@ falsification_conditions:
       leaks even at λ=1" — i.e., off-by-one errors in the lambda
       multiplier or sign mistakes that would let diversity bleed
       into the relevance-only extreme.
-    test_file: crates/aprender-rag/tests/falsify_rerank_mmr_002.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_mmr_002.rs
     test_name: mmr_lambda_one_is_identity
     status: ENFORCED
 
@@ -130,7 +130,7 @@ falsification_conditions:
       gate so a future implementation that gains diversity by
       excluding relevant items fails the test. Falsifies "MMR
       trades recall for nothing measurable".
-    test_file: crates/aprender-rag/tests/falsify_rerank_mmr_001.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_mmr_001.rs
     test_name: mmr_increases_diversity_within_recall_budget
     status: ENFORCED
 
@@ -148,7 +148,7 @@ falsification_conditions:
       shipped against the same hand-crafted fixture as HYBRID-001
       to share the labelled-corpus prerequisite (BEIR opt-in
       remains a future amendment).
-    test_file: crates/aprender-rag/tests/falsify_rerank_rrf_001.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_rrf_001.rs
     test_name: rrf_beats_single_retriever_ndcg10
     status: ENFORCED
 
@@ -168,7 +168,7 @@ falsification_conditions:
       without routing through the canonical inference path is
       caught at the source level even before the test that
       exercises it runs.
-    test_file: crates/aprender-rag/tests/falsify_rerank_xenc_002.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_xenc_002.rs
     test_name: rerank_module_does_not_fork_inference_stack
     status: ENFORCED
 
@@ -189,7 +189,7 @@ falsification_conditions:
       candidate count. Tunable via `APR_RERANK_BUDGET_MS`.
       Falsifies "rerank latency is unbounded" and locks in the
       contractual ceiling that future cross-encoder swaps must hit.
-    test_file: crates/aprender-rag/tests/falsify_rerank_xenc_001.rs
+    test_file: crates/aprender-rag/tests/rag_consolidated/falsify_rerank_xenc_001.rs
     test_name: rerank_top_100_within_budget
     status: ENFORCED
 
