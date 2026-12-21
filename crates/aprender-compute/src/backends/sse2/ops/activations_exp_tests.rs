@@ -1,0 +1,189 @@
+use super::{SSE2_EXP_FAST_VECS, SSE2_EXP_POLY, SSE2_GELU_FAST_VECS, SSE2_TANH_FAST_VECS};
+use crate::backends::sse2::Sse2Backend;
+use crate::backends::VectorBackend;
+
+const SENTINEL: f32 = -999.0;
+
+fn reset_fast() {
+    SSE2_EXP_FAST_VECS.with(|c| c.set(0));
+    SSE2_GELU_FAST_VECS.with(|c| c.set(0));
+    SSE2_TANH_FAST_VECS.with(|c| c.set(0));
+}
+
+fn fast_vecs() -> usize {
+    SSE2_EXP_FAST_VECS.with(core::cell::Cell::get)
+}
+
+fn gelu_fast_vecs() -> usize {
+    SSE2_GELU_FAST_VECS.with(core::cell::Cell::get)
+}
+
+fn tanh_fast_vecs() -> usize {
+    SSE2_TANH_FAST_VECS.with(core::cell::Cell::get)
+}
+
+#[test]
+fn sse2_exp_poly_coefficients_match_exact_factorials() {
+    let expected: [f32; 6] = [1.0 / 720.0, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 1.0 / 2.0, 1.0];
+    for (i, (&got, &exp)) in SSE2_EXP_POLY.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(got.to_bits(), exp.to_bits(), "coeff[{i}]");
+    }
+}
+
+#[test]
+fn sse2_exp_matches_scalar_across_closed_range_and_tails() {
+    for &len in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 64] {
+        let a: Vec<f32> = (0..len)
+            .map(|i| {
+                (-87.0 + (i as f32) * (175.0 / (len.saturating_sub(1).max(1) as f32))).min(88.0)
+            })
+            .collect();
+        let mut got = vec![SENTINEL; len];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::exp(&a, &mut got);
+        }
+        assert_eq!(fast_vecs(), len / 4, "len={len}");
+        for i in 0..len {
+            let e = a[i].exp();
+            let rel = (got[i] - e).abs() / e.abs().max(1e-38);
+            assert!(
+                rel <= 3e-7,
+                "len={len} i={i} x={}: got={} exp={e} rel={rel:.2e}",
+                a[i],
+                got[i]
+            );
+        }
+    }
+}
+
+#[test]
+fn sse2_exp_isolated_guard_boundaries_and_edges() {
+    // Regression: old unguarded SSE2 exp overflowed k+127 into sign bit for x=100/-100.
+    // Place each edge at every lane index 0..4 to kill lane-0-only movemask mutations.
+    for &edge in &[
+        88.01f32,
+        88.40,
+        100.0,
+        -87.01,
+        -87.75,
+        -100.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
+        for lane in 0..4usize {
+            let mut v = [0.0f32, 1.0, -1.0, 0.5];
+            v[lane] = edge;
+            let mut got = [SENTINEL; 4];
+            reset_fast();
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::exp(&v, &mut got);
+            }
+            assert_eq!(fast_vecs(), 0, "edge={edge} lane={lane}");
+            for j in 0..4 {
+                let e = v[j].exp();
+                if e.is_nan() {
+                    assert!(got[j].is_nan(), "edge={edge} lane={lane} j={j}: got={}", got[j]);
+                } else {
+                    assert_eq!(
+                        got[j].to_bits(),
+                        e.to_bits(),
+                        "edge={edge} lane={lane} j={j}: got={} exp={e}",
+                        got[j]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sse2_tanh_and_gelu_guard_large_inputs_across_lanes() {
+    // Regression: unguarded tanh(±45/±50) / gelu(±10.1/±50) overflowed exp_approx_sse2.
+    // Check ALL 4 lanes (including in-range 1.0, -1.0, 0.5) to kill fallback constant mutations (0.044715->0.04).
+    let ref_gelu = |x: f32| -> f32 {
+        0.5 * x * (1.0 + (0.797_884_56_f64 * f64::from(x + 0.044_715 * x * x * x)).tanh() as f32)
+    };
+    for lane in 0..4usize {
+        for &t_edge in &[20.05f32, -20.05, 45.0, -45.0, 50.0, -50.0] {
+            let mut vt = [0.0f32, 1.0, -1.0, 0.5];
+            vt[lane] = t_edge;
+            let mut out_t = [SENTINEL; 4];
+            reset_fast();
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::tanh(&vt, &mut out_t);
+            }
+            assert_eq!(tanh_fast_vecs(), 0, "tanh({t_edge}) lane={lane} must take fallback");
+            for j in 0..4 {
+                let exp = vt[j].tanh();
+                assert!(
+                    (out_t[j] - exp).abs() <= 1e-6,
+                    "tanh({t_edge}) lane={lane} j={j}: got={} exp={exp}",
+                    out_t[j]
+                );
+            }
+        }
+        for &g_edge in &[7.5f32, -7.5, 10.1, -10.1, 50.0, -50.0] {
+            let mut vg = [0.0f32, 1.0, -1.0, 0.5];
+            vg[lane] = g_edge;
+            let mut out_g = [SENTINEL; 4];
+            reset_fast();
+            // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+            unsafe {
+                Sse2Backend::gelu(&vg, &mut out_g);
+            }
+            assert_eq!(gelu_fast_vecs(), 0, "gelu({g_edge}) lane={lane} must take fallback");
+            for j in 0..4 {
+                let exp = ref_gelu(vg[j]);
+                assert!(
+                    (out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0),
+                    "gelu({g_edge}) lane={lane} j={j}: got={} exp={exp}",
+                    out_g[j]
+                );
+            }
+        }
+    }
+    // All-in-range SIMD chunks AND scalar tails (len=1, 4, 5, 7) pin both fast path and tail 0.044_715.
+    let in_range_t = [20.0f32, -20.0, 0.5, -0.5, 1.0, -1.0, 0.25];
+    let in_range_g = [1.0f32, -1.0, 0.5, -0.5, 1.0, -1.0, 2.0];
+    for &len in &[1usize, 4, 5, 7] {
+        let mut out_t = vec![SENTINEL; len];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::tanh(&in_range_t[..len], &mut out_t);
+        }
+        assert_eq!(tanh_fast_vecs(), len / 4, "tanh in-range len={len}");
+        for j in 0..len {
+            let exp = in_range_t[j].tanh();
+            assert!((out_t[j] - exp).abs() <= 1e-5, "tanh len={len} j={j}");
+        }
+
+        let mut out_g = vec![SENTINEL; len];
+        reset_fast();
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+        unsafe {
+            Sse2Backend::gelu(&in_range_g[..len], &mut out_g);
+        }
+        assert_eq!(gelu_fast_vecs(), len / 4, "gelu in-range len={len}");
+        for j in 0..len {
+            let exp = ref_gelu(in_range_g[j]);
+            assert!((out_g[j] - exp).abs() <= 1e-5 * exp.abs().max(1.0), "gelu len={len} j={j}");
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "result slice shorter than input")]
+fn sse2_exp_panics_when_result_too_short() {
+    let a = [0.5f32; 4];
+    let mut out = [0.0f32; 3];
+    // SAFETY: SSE2 is baseline on x86_64.
+    unsafe {
+        Sse2Backend::exp(&a, &mut out);
+    }
+}
