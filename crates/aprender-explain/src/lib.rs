@@ -52,6 +52,9 @@ pub mod simd;
 pub mod tui;
 pub mod wgpu;
 
+#[cfg(test)]
+mod mwv_q5k_tests;
+
 pub use analyzer::{AnalysisReport, Analyzer, MudaWarning, RegisterUsage};
 pub use compare::{compare_analyses, format_comparison_json, format_comparison_text};
 pub use diff::{compare_reports, format_diff_json, format_diff_text, DiffReport, DiffThresholds};

@@ -344,6 +344,7 @@ mod model_loader_tests_02;
 #[cfg(test)]
 mod model_loader_tests_load_error;
 pub mod moe;
+pub(crate) mod mwv_q5k_launch;
 /// Observability: metrics, tracing, and A/B testing
 ///
 /// Safe numeric casts for observability metrics:
