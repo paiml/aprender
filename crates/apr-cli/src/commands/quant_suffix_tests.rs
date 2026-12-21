@@ -78,14 +78,23 @@ fn exact_quant_match_rank_is_strict_on_delimiters_and_ud_prefix() {
         exact_quant_match_rank("cloud-Q4_K_M.gguf", "Q4_K_M"),
         Some(1)
     );
+    // Digit before "ud-Q4_K_M" is alphanumeric, not a UD- delimiter (kills is_ascii_alphabetic).
+    assert_eq!(exact_quant_match_rank("1ud-Q4_K_M.gguf", "Q4_K_M"), Some(1));
+    // UD- basename mismatch still falls through to exact directory-segment match (rank 2).
+    assert_eq!(
+        exact_quant_match_rank("Q4_K_M/UD-Q4_K_M.gguf", "Q4_K_M"),
+        Some(2)
+    );
 
-    // Strict suffix: underscore sub-tokens (:K_M, :0) and UD-mismatch after any delimiter must NEVER match.
+    // Strict suffix: underscore/space sub-tokens (:K_M, :0, space) and UD-mismatch after any non-ASCII-alphanumeric delimiter must NEVER match.
     for (name, quant) in [
         ("model-Q4_K_M.gguf", "K_M"),
         ("model-Q5_K_M.gguf", "K_M"),
         ("q4_0.gguf", "0"),
         ("model-Q4_0.gguf", "0"),
         ("model-Q8_0.gguf", "0"),
+        ("model Q4_K_M.gguf", "Q4_K_M"),
+        ("\u{00e9}ud-Q4_K_M.gguf", "Q4_K_M"),
         ("model-UD-Q4_K_M.gguf", "Q4_K_M"),
         ("Qwen4_UD-Q4_K_M.gguf", "Q4_K_M"),
         ("Qwen4.UD-Q4_K_M.gguf", "Q4_K_M"),
