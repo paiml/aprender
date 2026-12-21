@@ -37,6 +37,7 @@ fn qwen35_decode_graph_defaults_on_and_honors_opt_out_and_diagnostic_knobs() {
         "\tfalse\n",
         " Off ",
         " no ",
+        "\u{a0}no",
     ] {
         assert!(
             !env_eval(&[("QWEN35_CUDA_GRAPH", v)]),
@@ -45,8 +46,8 @@ fn qwen35_decode_graph_defaults_on_and_honors_opt_out_and_diagnostic_knobs() {
     }
 
     // Diagnostic knobs use exact == "1" matching all 9 readers in aprender-serve
-    // (kills adding .trim() or non-"1" matches on CPU_RMSNORM / CORRECTNESS_MODE).
-    for v in ["0", "false", "true", " 1 ", "1 ", " 1"] {
+    // (kills adding .trim(), matching "", or non-"1" matches on CPU_RMSNORM / CORRECTNESS_MODE).
+    for v in ["", "0", "false", "true", " 1 ", "1 ", " 1"] {
         assert!(
             env_eval(&[("CPU_RMSNORM", v)]),
             "CPU_RMSNORM={v:?} must keep graph ON"
