@@ -194,11 +194,14 @@ fn dequantize_f16_exhaustive_all_65536_bit_patterns_and_odd_length_error() {
         }
     }
 
-    let err = dequantize_f16(&[0u8; 3]).expect_err("odd byte length must fail");
-    assert!(
-        format!("{err}").contains("not a multiple of 2 bytes"),
-        "unexpected error: {err}"
-    );
+    for odd_len in [3usize, 5] {
+        let bad = vec![0u8; odd_len];
+        let err = dequantize_f16(&bad).expect_err("odd byte length must fail");
+        assert!(
+            format!("{err}").contains(&format!("length {odd_len} is not a multiple of 2 bytes")),
+            "unexpected error: {err}"
+        );
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -211,8 +214,23 @@ fn dequantize_f16_deny_feature_guard_isolates_avx_and_f16c() {
     for &h in &vals {
         data.extend_from_slice(&h.to_le_bytes());
     }
+    assert_eq!(
+        super::HwF16c::has_f16c(),
+        is_x86_feature_detected!("f16c") && crate::isa::permits("f16c"),
+        "HwF16c::has_f16c must match host f16c && isa::permits"
+    );
+    assert_eq!(
+        super::HwF16c::has_avx(),
+        is_x86_feature_detected!("avx") && crate::isa::permits("avx"),
+        "HwF16c::has_avx must match host avx && isa::permits"
+    );
     for denied in ["avx", "f16c"] {
         let _guard = crate::isa::DenyFeatureGuard::new(denied);
+        if denied == "f16c" {
+            assert!(!super::HwF16c::has_f16c(), "denied f16c must return false");
+        } else {
+            assert!(!super::HwF16c::has_avx(), "denied avx must return false");
+        }
         reset_calls();
         let got = dequantize_f16(&data).unwrap();
         assert_eq!(
