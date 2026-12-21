@@ -31,8 +31,9 @@ pub(crate) const SSE2_SIN_POLY: [f32; 4] =
     [1.0 / 362_880.0, -1.0 / 5040.0, 1.0 / 120.0, -1.0 / 6.0];
 pub(crate) const SSE2_COS_POLY: [f32; 4] = [1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5];
 
-/// Minimum `|cos(x)|` threshold for the SSE2 `tan(x) = sin(x) / cos(x)` fast path.
-pub(crate) const SSE2_TAN_COS_MIN: f32 = 1e-3;
+/// Minimum `|cos(x)|` threshold (~1e-3, exact `|cos_simd(f32::from_bits(0x3fc8_ef16))|`)
+/// for the SSE2 `tan(x) = sin(x) / cos(x)` fast path.
+pub(crate) const SSE2_TAN_COS_MIN: f32 = f32::from_bits(0x3a83_1288);
 
 #[cfg(test)]
 thread_local! {

@@ -88,18 +88,22 @@ fn sse2_tan_1ulp_range_and_pole_guards_across_lanes() {
     // 1-ULP range edges +-next_up(1024.0), +-Inf, NaN, and pole/near-pole (cos < 1e-3) fallback.
     let hi_next = f32::from_bits(1024.0_f32.to_bits() + 1);
     let lo_next = f32::from_bits((-1024.0_f32).to_bits() + 1);
-    // Near-pole fast path check: cos(1.5697) = 1.096e-3 >= 1e-3 takes fast path.
+    // Exact pole-guard boundary: x_at has |cos_simd(x_at)| == SSE2_TAN_COS_MIN (0x3a83_1288)
+    // bit-exact (takes fast path; kills _mm_cmpge_ps -> _mm_cmpgt_ps), while x_out (1 ULP
+    // closer to pi/2) has |cos_simd| < SSE2_TAN_COS_MIN and falls back.
+    let x_at = f32::from_bits(0x3fc8_ef16);
+    let x_out = f32::from_bits(0x3fc8_ef17);
     let mut fast_near = [SENTINEL; 4];
     reset_fast();
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
-    unsafe { Sse2Backend::tan(&[1.5697f32, -1.5697, 1.5697, -1.5697], &mut fast_near) };
-    assert_eq!(fast_vecs(), 1, "cos(1.5697) >= 1e-3 must take fast path");
+    unsafe { Sse2Backend::tan(&[x_at, -x_at, x_at, -x_at], &mut fast_near) };
+    assert_eq!(fast_vecs(), 1, "|cos_simd(x_at)| == SSE2_TAN_COS_MIN must take fast path");
 
     for &edge in &[
         hi_next,
         lo_next,
-        1.5699f32,
-        -1.5699,
+        x_out,
+        -x_out,
         std::f32::consts::FRAC_PI_2,
         f32::INFINITY,
         f32::NEG_INFINITY,
