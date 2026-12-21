@@ -164,8 +164,7 @@ STUB
     assert_rc 1 "version <= last tag (v0.100.0) fails" 0.100.0
     assert_rc 1 "leading-zero version 0.100.00 fails" 0.100.00
     assert_rc 1 "oversized semver component fails" 99999999999999999999999.0.0
-    assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0
-    assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0
+    assert_rc 1 "0.83.0 < v0.100.0 kills hardcoded v0.82.0 / lexical tag sort" 0.83.0 "$sha" "FAIL version:"; assert_rc 1 "0.9.0 < v0.100.0 numeric semver fails" 0.9.0 "$sha" "FAIL version:"
     FX_CRATES=200 assert_rc 1 "already on crates.io (200) fails" 0.101.0
     FX_CRATES=503 assert_rc 1 "crates.io 503 fails closed" 0.101.0
     FX_CRATES=000 assert_rc 1 "crates.io 000 timeout fails closed" 0.101.0
