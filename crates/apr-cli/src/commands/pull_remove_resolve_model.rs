@@ -491,6 +491,9 @@ pub(crate) struct HfModelTarget<'a> {
 }
 
 pub(crate) fn parse_hf_model_target<'a>(org: &'a str, repo_seg: &'a str) -> Result<HfModelTarget<'a>> {
+    if org.is_empty() {
+        return Err(CliError::ValidationFailed("Empty HuggingFace organization name".to_string()));
+    }
     let (repo, quant) = super::quant_select::split_repo_quant(repo_seg)?;
     Ok(HfModelTarget {
         org,
@@ -648,31 +651,29 @@ pub(crate) fn resolve_gguf_candidates(
     };
 
     let complete = complete_gguf_shard_groups(gguf_files);
-    let mut candidates: Vec<(u8, &str, ResolvedModel)> = Vec::new();
-    for (prefix, shard_files) in &complete {
-        if let Some(rank) = super::quant_select::exact_quant_match_rank(prefix, q) {
-            candidates.push((
-                rank,
-                prefix.as_str(),
-                ResolvedModel::Sharded {
+    let mut candidates: Vec<(u8, &str, ResolvedModel)> = complete
+        .iter()
+        .filter_map(|(prefix, shard_files)| {
+            super::quant_select::exact_quant_match_rank(prefix, q).map(|rank| {
+                let model = ResolvedModel::Sharded {
                     org: org.to_string(),
                     repo: repo.to_string(),
                     shard_files: shard_files.clone(),
-                },
-            ));
-        }
-    }
-    for &f in gguf_files {
-        if parse_gguf_shard_name(f).is_none() {
-            if let Some(rank) = super::quant_select::exact_quant_match_rank(f, q) {
-                candidates.push((
-                    rank,
-                    f,
-                    ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}")),
-                ));
-            }
-        }
-    }
+                };
+                (rank, prefix.as_str(), model)
+            })
+        })
+        .collect();
+    candidates.extend(
+        gguf_files
+            .iter()
+            .copied()
+            .filter(|f| parse_gguf_shard_name(f).is_none())
+            .filter_map(|f| {
+                super::quant_select::exact_quant_match_rank(f, q)
+                    .map(|rank| (rank, f, ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}"))))
+            }),
+    );
 
     super::quant_select::unique_best_match(candidates, q)?.ok_or_else(|| {
         CliError::ValidationFailed(format!("No GGUF matching quant '{q}' found in {org}/{repo}"))
