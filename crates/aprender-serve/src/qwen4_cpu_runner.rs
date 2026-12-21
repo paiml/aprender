@@ -11,7 +11,7 @@ use crate::{
 };
 use std::path::Path;
 
-type Raw = (String, u32, Vec<u64>, Vec<u8>);
+type Raw = (String, u32, Vec<u64>, std::sync::Arc<[u8]>);
 
 /// Internal device accelerator seam implemented by `Qwen4GpuRunner` (CUDA) and test doubles.
 #[allow(clippy::too_many_arguments)]
@@ -47,15 +47,23 @@ pub(crate) const fn should_cache_f32_len(len: usize) -> bool {
     len <= F32_CACHE_MAX_ELEMS
 }
 
-/// Max byte length per cached raw small tensor (`256 KiB`; skips large weight matrices).
-const RAW_CACHE_MAX_BYTES: usize = 262_144;
-/// Max cached raw tensors per runner (`<= 128 MiB` worst-case footprint).
+/// Max byte length per cached raw tensor (`2 MiB`; covers 2 MiB `ffn_gate_inp.weight` routers).
+const RAW_CACHE_MAX_BYTES: usize = 2_097_152;
+/// Max cached raw tensors per runner.
 const RAW_CACHE_MAX_ENTRIES: usize = 512;
+/// Hard total byte budget for `raw_cache` (`128 MiB` worst-case footprint).
+const RAW_CACHE_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
-/// Returns `true` when a raw tensor fits both the byte budget and the entry cap.
+/// Returns `true` when a raw tensor fits per-tensor, entry-count, and total-byte cache budgets.
 #[must_use]
-pub(crate) const fn should_cache_raw(byte_len: usize, current_entries: usize) -> bool {
-    byte_len <= RAW_CACHE_MAX_BYTES && current_entries < RAW_CACHE_MAX_ENTRIES
+pub(crate) const fn should_cache_raw(
+    byte_len: usize,
+    current_entries: usize,
+    current_bytes: usize,
+) -> bool {
+    byte_len <= RAW_CACHE_MAX_BYTES
+        && current_entries < RAW_CACHE_MAX_ENTRIES
+        && current_bytes <= RAW_CACHE_MAX_TOTAL_BYTES.saturating_sub(byte_len)
 }
 
 /// Quantized CPU forward runner for `qwen4exp` split-GGUF models.
@@ -68,7 +76,7 @@ pub struct Qwen4CpuRunner {
     gpu: Option<Box<dyn Qwen4LayerAccel>>,
     last_gpu_reset_error: Option<String>,
     f32_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
-    raw_cache: std::sync::Mutex<std::collections::HashMap<String, Raw>>,
+    raw_cache: std::sync::Mutex<(usize, std::collections::HashMap<String, Raw>)>,
 }
 
 #[rustfmt::skip]
@@ -159,7 +167,7 @@ impl Qwen4CpuRunner {
             gpu: None,
             last_gpu_reset_error: None,
             f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
-            raw_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            raw_cache: std::sync::Mutex::new((0, std::collections::HashMap::new())),
         })
     }
     /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
@@ -211,14 +219,15 @@ impl Qwen4CpuRunner {
     pub(crate) fn restore_state(&mut self, s: (Qwen4RequestState, Option<(NgramConfig, PleGgufState)>)) -> OpResult<()> { es(self.state.restore(&s.0))?; self.ple = s.1; Ok(()) }
     #[rustfmt::skip]
     pub(crate) fn raw(&self, n: &str) -> OpResult<Raw> {
-        if let Some(hit) = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?.get(n) {
+        if let Some(hit) = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?.1.get(n) {
             return Ok(hit.clone());
         }
         let loc = self.reader.locate(n).ok_or_else(|| format!("missing tensor {n}"))?;
-        let raw: Raw = (n.into(), loc.qtype, loc.dims.clone(), es(self.reader.read_tensor_bytes(n))?);
+        let raw: Raw = (n.into(), loc.qtype, loc.dims.clone(), std::sync::Arc::from(es(self.reader.read_tensor_bytes(n))?));
         let mut guard = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?;
-        if should_cache_raw(raw.3.len(), guard.len()) {
-            guard.insert(n.to_string(), raw.clone());
+        let (total_bytes, map) = &mut *guard;
+        if should_cache_raw(raw.3.len(), map.len(), *total_bytes) && map.insert(n.to_string(), raw.clone()).is_none() {
+            *total_bytes += raw.3.len();
         }
         Ok(raw)
     }
@@ -227,8 +236,9 @@ impl Qwen4CpuRunner {
         if let Some(hit) = self.f32_cache.lock().map_err(|_| "f32 cache poisoned".to_string())?.get(n) {
             return Ok(hit.clone());
         }
-        let (_, qt, _, b) = self.raw(n)?;
-        let v = match qt {
+        let loc = self.reader.locate(n).ok_or_else(|| format!("missing tensor {n}"))?;
+        let b = es(self.reader.read_tensor_bytes(n))?;
+        let v = match loc.qtype {
             GGUF_TYPE_F32 => b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
             GGUF_TYPE_F16 => es(dequantize_f16(&b))?,
             GGUF_TYPE_BF16 => simd_bf16_to_f32(&b),

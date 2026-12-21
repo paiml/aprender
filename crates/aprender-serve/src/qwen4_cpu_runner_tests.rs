@@ -1813,47 +1813,53 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
 
 #[test]
 fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
-    // Exact literal boundary pins for should_cache_raw(byte_len, current_entries).
-    assert!(should_cache_raw(262_144, 0));
-    assert!(!should_cache_raw(262_145, 0));
-    assert!(should_cache_raw(262_144, 511));
-    assert!(!should_cache_raw(262_144, 512));
+    // Exact literal boundary pins for should_cache_raw(byte_len, current_entries, current_bytes).
+    const TWO_MIB: usize = 2_097_152;
+    const CAP_128_MIB: usize = 128 * 1024 * 1024;
+    assert!(should_cache_raw(TWO_MIB, 0, 0));
+    assert!(!should_cache_raw(TWO_MIB + 1, 0, 0));
+    assert!(should_cache_raw(TWO_MIB, 511, 0));
+    assert!(!should_cache_raw(TWO_MIB, 512, 0));
+    assert!(should_cache_raw(TWO_MIB, 0, CAP_128_MIB - TWO_MIB));
+    assert!(!should_cache_raw(TWO_MIB, 0, CAP_128_MIB - TWO_MIB + 1));
+    assert!(!should_cache_raw(1, 0, usize::MAX));
 
     let dir = std::env::temp_dir().join(format!("qwen4-raw-cache-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("m_raw.gguf");
-    let oversized_bytes: Vec<u8> = vec![1.0_f32; 65_537]
+    let oversized_bytes: Vec<u8> = vec![1.0_f32; 524_289]
         .into_iter()
         .flat_map(f32::to_le_bytes)
         .collect();
-    assert_eq!(oversized_bytes.len(), 262_148);
+    assert_eq!(oversized_bytes.len(), TWO_MIB + 4);
     write_tiny_qwen4_gguf_extra(
         &path,
         false,
-        &[("oversized_raw.weight", vec![65_537], oversized_bytes)],
+        &[("oversized_raw.weight", vec![524_289], oversized_bytes)],
     );
     let r = Qwen4CpuRunner::open(&path, 8).expect("open raw cache fixture");
 
-    // First small raw read populates raw_cache.
+    // First small raw read populates raw_cache and tracks exact total_bytes.
     let first = r
         .raw("blk.0.hc_attn_down_inject.weight")
         .expect("first small raw read");
     assert!(!first.3.is_empty());
-    assert!(r
-        .raw_cache
-        .lock()
-        .unwrap()
-        .contains_key("blk.0.hc_attn_down_inject.weight"));
+    {
+        let guard = r.raw_cache.lock().unwrap();
+        assert!(guard.1.contains_key("blk.0.hc_attn_down_inject.weight"));
+        assert_eq!(guard.0, first.3.len());
+    }
 
-    // Oversized (262_148 > 262_144) succeeds but MUST NOT be cached.
+    // Oversized (2 MiB + 4 > 2 MiB) succeeds but MUST NOT be cached.
     let big = r
         .raw("oversized_raw.weight")
         .expect("oversized raw read ok");
-    assert_eq!(big.3.len(), 262_148);
+    assert_eq!(big.3.len(), TWO_MIB + 4);
     assert!(!r
         .raw_cache
         .lock()
         .unwrap()
+        .1
         .contains_key("oversized_raw.weight"));
 
     // Missing tensor returns Err and never populates raw_cache.
@@ -1865,35 +1871,63 @@ fn raw_caches_small_tensors_enforces_byte_and_entry_caps_and_skips_missing() {
         .raw_cache
         .lock()
         .unwrap()
+        .1
         .contains_key("no_such_raw.weight"));
+
+    // Total-byte-cap enforcement: bumping total_bytes to 128 MiB blocks caching new tensors.
+    let saved_total = {
+        let mut guard = r.raw_cache.lock().unwrap();
+        let prev = guard.0;
+        guard.0 = CAP_128_MIB;
+        prev
+    };
+    let at_byte_cap = r
+        .raw("blk.0.hc_attn_up.weight")
+        .expect("read at total-byte cap ok");
+    assert!(!at_byte_cap.3.is_empty());
+    assert!(!r
+        .raw_cache
+        .lock()
+        .unwrap()
+        .1
+        .contains_key("blk.0.hc_attn_up.weight"));
+    r.raw_cache.lock().unwrap().0 = saved_total;
 
     // Fill raw_cache to the 512-entry cap: a new valid small tensor succeeds but is NOT cached.
     {
         let mut guard = r.raw_cache.lock().unwrap();
         let mut idx = 0usize;
-        while guard.len() < 512 {
-            guard.insert(format!("dummy_{idx}"), (String::new(), 0, vec![], vec![]));
+        while guard.1.len() < 512 {
+            guard.1.insert(
+                format!("dummy_{idx}"),
+                (String::new(), 0, vec![], std::sync::Arc::from(&[][..])),
+            );
             idx += 1;
         }
-        assert_eq!(guard.len(), 512);
+        assert_eq!(guard.1.len(), 512);
     }
     let at_cap = r
         .raw("blk.0.hc_ffn_down_inject.weight")
         .expect("small raw read at 512-entry cap ok");
     assert!(!at_cap.3.is_empty());
-    assert_eq!(r.raw_cache.lock().unwrap().len(), 512);
+    assert_eq!(r.raw_cache.lock().unwrap().1.len(), 512);
     assert!(!r
         .raw_cache
         .lock()
         .unwrap()
+        .1
         .contains_key("blk.0.hc_ffn_down_inject.weight"));
 
-    // Truncate backing GGUF in-place: cached entry hits with exact parity; uncached entries fail.
+    // Truncate backing GGUF in-place: cached entry hits zero-copy (Arc::ptr_eq); uncached entries fail.
     std::fs::write(&path, b"").expect("truncate raw cache gguf");
     let second = r
         .raw("blk.0.hc_attn_down_inject.weight")
         .expect("cached raw hit after file truncation");
     assert_eq!(second, first);
+    assert!(
+        std::sync::Arc::ptr_eq(&first.3, &second.3),
+        "cache hit must share Arc<[u8]> without copying"
+    );
     assert!(r.raw("oversized_raw.weight").is_err());
     assert!(r.raw("blk.0.hc_ffn_down_inject.weight").is_err());
     let _ = std::fs::remove_dir_all(&dir);
