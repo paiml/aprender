@@ -13,44 +13,41 @@ has_contract_attr() {
     LC_ALL=C awk '
         BEGIN { depth = 0; in_str = 0; raw_h = -1; found = 0 }
         {
-            nl = split($0, lines, /\r/)
-            for (li = 1; li <= nl; li++) {
-                s = lines[li]; gsub(/\xef\xbb\xbf/, "", s); n = length(s); out = ""; i = 1
-                while (i <= n) {
-                    c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
-                    if (depth > 0) {
-                        if (c2 == "/*") { depth++; i += 2; continue }
-                        if (c2 == "*/") { depth--; i += 2; out = out " "; continue }
-                        i++; continue
-                    }
-                    if (raw_h >= 0) {
-                        if (c == "\"") {
-                            ok = 1; for (k = 1; k <= raw_h; k++) { if (substr(s, i + k, 1) != "#") { ok = 0; break } }
-                            if (ok) { i += 1 + raw_h; raw_h = -1; continue }
-                        }
-                        i++; continue
-                    }
-                    if (in_str) {
-                        if (c == "\\") { i += 2; continue }
-                        if (c == "\"") { in_str = 0 }
-                        i++; continue
-                    }
-                    if (c2 == "//") { break }
+            s = $0; sub(/\r$/, "", s); gsub(/\xef\xbb\xbf/, "", s); n = length(s); out = ""; i = 1
+            while (i <= n) {
+                c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
+                if (depth > 0) {
                     if (c2 == "/*") { depth++; i += 2; continue }
-                    if ((c == "r" || c2 == "br") && (i == 1 || substr(s, i - 1, 1) !~ /[[:alnum:]_]/)) {
-                        j = i + ((c2 == "br") ? 2 : 1); h = 0
-                        while (j <= n && substr(s, j, 1) == "#") { h++; j++ }
-                        if (j <= n && substr(s, j, 1) == "\"") { raw_h = h; i = j + 1; continue }
-                    }
-                    if (c == "\x27") {
-                        if (i + 3 <= n && substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "\x27") { i += 4; continue }
-                        if (i + 2 <= n && substr(s, i + 1, 1) != "\\" && substr(s, i + 2, 1) == "\x27") { i += 3; continue }
-                    }
-                    if (c == "\"") { in_str = 1; i++; continue }
-                    out = out c; i++
+                    if (c2 == "*/") { depth--; i += 2; out = out " "; continue }
+                    i++; continue
                 }
-                if (out ~ /(^|[^[:alnum:]_])#\[[[:space:]]*(aprender_contracts_macros::)?contract[[:space:]]*\(/) { found = 1; exit 0 }
+                if (raw_h >= 0) {
+                    if (c == "\"") {
+                        ok = 1; for (k = 1; k <= raw_h; k++) { if (substr(s, i + k, 1) != "#") { ok = 0; break } }
+                        if (ok) { i += 1 + raw_h; raw_h = -1; continue }
+                    }
+                    i++; continue
+                }
+                if (in_str) {
+                    if (c == "\\") { i += 2; continue }
+                    if (c == "\"") { in_str = 0 }
+                    i++; continue
+                }
+                if (c2 == "//") { break }
+                if (c2 == "/*") { depth++; i += 2; continue }
+                if ((c == "r" || c2 == "br" || c2 == "cr") && (i == 1 || substr(s, i - 1, 1) !~ /[[:alnum:]_]/)) {
+                    j = i + ((c2 == "br" || c2 == "cr") ? 2 : 1); h = 0
+                    while (j <= n && substr(s, j, 1) == "#") { h++; j++ }
+                    if (j <= n && substr(s, j, 1) == "\"") { raw_h = h; i = j + 1; continue }
+                }
+                if (c == "\x27") {
+                    if (i + 3 <= n && substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "\x27") { i += 4; continue }
+                    if (i + 2 <= n && substr(s, i + 1, 1) != "\\" && substr(s, i + 2, 1) == "\x27") { i += 3; continue }
+                }
+                if (c == "\"") { in_str = 1; i++; continue }
+                out = out c; i++
             }
+            if (out ~ /(^|[^[:alnum:]_])#\[[[:space:]]*(aprender_contracts_macros::)?contract[[:space:]]*\(/) { found = 1; exit 0 }
         }
         END { exit(found ? 0 : 1) }
     ' "$1"
@@ -127,10 +124,10 @@ self_test() {
     mk_case nestbc 0 '/* a /* b */ #[contract("c")] */\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "nested block-commented contract ignored" --_internal-test "$td/nestbc"
     mk_case strlit 0 'const S: &str = "#[contract(\"c\")]";\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "string-literal contract ignored" --_internal-test "$td/strlit"
     mk_case escstr 0 'const S: &str = "a\\"#[contract(\\"c\\")]";\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "escaped-quote string contract ignored" --_internal-test "$td/escstr"
-    mk_case rawstr 0 'const R: &str = r#"" #[contract("c")]"#;\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "raw string contract ignored" --_internal-test "$td/rawstr"; mk_case rawml 0 'const R: &str = r#"\n#[contract("c")]\n"#;\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "multiline raw string contract ignored" --_internal-test "$td/rawml"
+    mk_case rawstr 0 'const R: &str = r#"" #[contract("c")]"#;\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "raw string contract ignored" --_internal-test "$td/rawstr"; mk_case rawcstr 0 'const R: &CStr = cr#"" #[contract("c")]"#;\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "raw C-string cr# contract ignored" --_internal-test "$td/rawcstr"; mk_case rawml 0 'const R: &str = r#"\n#[contract("c")]\n"#;\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "multiline raw string contract ignored" --_internal-test "$td/rawml"
     mk_case charq 0 "const Q: char = '\"';\n#[contract(\"c\")]\npub fn k() {}\n"; assert_row 0 "1/1 annotated" "char quote literal before contract passes" --_internal-test "$td/charq"; mk_case esccharq 0 'const Q: char = '\''\"'\'';\nconst S: &str = "#[contract(\"x\")]";\n'; assert_row 1 "exceeds ceiling" "escaped char quote does not desync string scanner" --_internal-test "$td/esccharq"
     mk_case bigf 0 '#[contract("c")]\npub fn k() {}\n'; awk 'BEGIN{for(i=0;i<2500;i++) print "// padding line to exceed 64KB pipe buffer 0123456789abcdef"}' >> "$td/bigf/crates/aprender-gpu/src/kernels/k.rs"; assert_row 0 "1/1 annotated" ">100KB file with early contract does not SIGPIPE" --_internal-test "$td/bigf"
-    mk_case myattr 0 '#[my_contract("c")]\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "non-contract attr #[my_contract] ignored" --_internal-test "$td/myattr"; mk_case crline 0 '// cmt\r#[contract("c")]\rpub fn k() {}\r'; assert_row 0 "1/1 annotated" "CR-only line ending before contract passes" --_internal-test "$td/crline"
+    mk_case myattr 0 '#[my_contract("c")]\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "non-contract attr #[my_contract] ignored" --_internal-test "$td/myattr"; mk_case crline 0 '// cmt\r#[contract("c")]\npub fn k() {}\n'; assert_row 1 "exceeds ceiling" "bare CR inside line comment stays comment (rustc semantics)" --_internal-test "$td/crline"; mk_case crlfline 0 '// cmt\r\n#[contract("c")]\r\npub fn k() {}\r\n'; assert_row 0 "1/1 annotated" "CRLF line ending before contract passes" --_internal-test "$td/crlfline"
     mk_case nested 0 '#[contract("c")]\npub fn k() {}\n'; install -d "$td/nested/crates/aprender-gpu/src/kernels/gemm/basic"; printf 'pub fn s() {}\n' > "$td/nested/crates/aprender-gpu/src/kernels/gemm/basic/mod.rs"; assert_row 1 "exceeds ceiling" "subdir mod.rs kernel scanned" --_internal-test "$td/nested"
     mk_case excl 0 '#[contract("c")]\npub fn k() {}\n'; install -d "$td/excl/crates/aprender-gpu/src/kernels/tests"; printf 'fn t() {}\n' > "$td/excl/crates/aprender-gpu/src/kernels/tests/t.rs"; assert_row 0 "1/1 annotated" "tests/ subdir excluded" --_internal-test "$td/excl"
     install -d "$td/empty/crates/aprender-gpu/src/kernels/tests" "$td/empty/scripts/ci"; printf '0\n' > "$td/empty/scripts/ci/ptx_contract_unannotated_max.txt"; printf 'fn t() {}\n' > "$td/empty/crates/aprender-gpu/src/kernels/tests/t.rs"; assert_row 1 "anti-vacuity: 0 kernel files" "0 kernel files fails anti-vacuity" --_internal-test "$td/empty"
@@ -146,7 +143,7 @@ self_test() {
     assert_row 2 "usage:" "--self-test extra arg returns rc=2" --self-test extra; assert_row 2 "usage:" "--_internal-test missing arg returns rc=2" --_internal-test; assert_row 2 "usage:" "empty arg returns rc=2" ""; assert_row 2 "usage:" "unknown arg returns rc=2" --unknown
     assert_row 0 "PASS: ptx-contract-ratchet" "default no-arg dispatch passes on live repo"
     install -d "$td/defbad/scripts/ci" "$td/defbad/crates/aprender-gpu/src/kernels"; install -m 755 "$0" "$td/defbad/scripts/ci/ptx_contract_ratchet.sh"; printf '0\n' > "$td/defbad/scripts/ci/ptx_contract_unannotated_max.txt"; printf 'pub fn bad() {}\n' > "$td/defbad/crates/aprender-gpu/src/kernels/bad.rs"; n=$((n + 1)); local drc=0 dout=""; dout="$(bash "$td/defbad/scripts/ci/ptx_contract_ratchet.sh" 2>&1)" || drc=$?; [ "$drc" -eq 1 ] && [[ $dout == *"exceeds ceiling"* ]] && printf 'ok   row %s (rc=%s) default dispatch fails on violating tree\n' "$n" "$drc" || { printf 'FAIL row %s default-bad :: %s\n' "$n" "$dout" >&2; fails=1; }
-    [ "$n" -eq 37 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 39 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
