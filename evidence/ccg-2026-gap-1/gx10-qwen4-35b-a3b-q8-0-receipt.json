@@ -1,0 +1,60 @@
+{
+  "receipt_id": "ccg-2026-gap-1-gx10-qwen4-35b-a3b-q8-0",
+  "ticket": "#8079",
+  "captured_utc": "2026-12-21T03:04Z",
+  "host": "gx10",
+  "gpu": "NVIDIA GB10",
+  "cuda_driver": "590.48.01",
+  "arch": "sm_121",
+  "apr_commit": "b0589e47d706ebd1b448bda5f6fb7bc3665eecd0",
+  "model": {
+    "name": "Qwen4-35B-A3B-Q8_0",
+    "architecture": "qwen4exp",
+    "shards": [
+      {
+        "file": "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "sha256": "6c05843b3969dfe5cddd363859390cbd3c945442feee71928c03a15ac539ba04"
+      },
+      {
+        "file": "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+        "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      }
+    ]
+  },
+  "apr_run_gpu": {
+    "command": "./target/release/apr run ~/models/qwen4-35b-a3b/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --gpu --prompt \"2 + 2 =\" --max-tokens 8 --json",
+    "exit_code": 0,
+    "status": "ok",
+    "used_gpu": true,
+    "fell_back": false,
+    "text": " 4\nA. 错 B",
+    "tokens": [220, 19, 198, 32, 13, 220, 96740, 417],
+    "prefill_tokens": 5,
+    "prefill_ms": 1064.978737,
+    "pp_tok_s": 4.694929416229275,
+    "decode_tokens": 7,
+    "decode_ms": 1508.7736810000001,
+    "tg_tok_s": 4.639529498791674,
+    "nan_count": 0,
+    "oom": false
+  },
+  "apr_parity_gpu_vs_cpu": {
+    "command": "./target/release/apr parity ~/models/qwen4-35b-a3b/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --prompt \"2 + 2 =\" --assert --json",
+    "exit_code": 0,
+    "tokens": 5,
+    "passed": 5,
+    "failed": 0,
+    "parity": true,
+    "min_cosine_similarity": 1.0,
+    "max_abs_diff": 0.000011920928955078125,
+    "max_kl_divergence": 7.716809835454522e-12,
+    "top1_argmax_match": "5/5",
+    "metrics": [
+      {"position": 0, "token_id": 17, "cpu_argmax": 15, "gpu_argmax": 15, "max_abs_diff": 4.76837158203125e-6, "cosine_similarity": 1.0, "kl_divergence": 5.630689706981419e-13, "verdict": "Pass"},
+      {"position": 1, "token_id": 478, "cpu_argmax": 21189, "gpu_argmax": 21189, "max_abs_diff": 8.344650268554688e-6, "cosine_similarity": 1.0, "kl_divergence": 4.333506746664051e-12, "verdict": "Pass"},
+      {"position": 2, "token_id": 220, "cpu_argmax": 17, "gpu_argmax": 17, "max_abs_diff": 0.000010967254638671875, "cosine_similarity": 1.0, "kl_divergence": 2.4961338794110824e-12, "verdict": "Pass"},
+      {"position": 3, "token_id": 17, "cpu_argmax": 478, "gpu_argmax": 478, "max_abs_diff": 0.000011920928955078125, "cosine_similarity": 1.0, "kl_divergence": 2.2866117195624582e-12, "verdict": "Pass"},
+      {"position": 4, "token_id": 283, "cpu_argmax": 220, "gpu_argmax": 220, "max_abs_diff": 0.000011801719665527344, "cosine_similarity": 1.0, "kl_divergence": 7.716809835454522e-12, "verdict": "Pass"}
+    ]
+  }
+}
