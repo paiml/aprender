@@ -230,8 +230,19 @@ impl<'a> QMat<'a> {
             ));
         }
         let mut out = vec![0.0; self.rows];
+        #[cfg(any(
+            test,
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        #[allow(unused_mut)]
+        let mut run_earlier = true;
+        #[cfg(test)]
+        if SKIP_WASM_IN_TEST.with(core::cell::Cell::get) {
+            run_earlier = false;
+        }
         #[cfg(any(test, target_arch = "aarch64"))]
-        if Self::neon_iq4_enabled() && !Self::skip_wasm_for_test() {
+        if run_earlier && Self::neon_iq4_enabled() {
             if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
                 return res.map(|()| out);
             }
@@ -242,7 +253,7 @@ impl<'a> QMat<'a> {
             return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
-        if !Self::skip_wasm_for_test() {
+        if run_earlier {
             if let Some(res) = self.matvec_wasm(x, &mut out) {
                 return res.map(|()| out);
             }
@@ -340,15 +351,6 @@ impl<'a> QMat<'a> {
                 self.matvec_neon_tile(&self.bytes[start..end], x, chunk)
             });
         Some(res)
-    }
-
-    #[cfg(not(test))]
-    const fn skip_wasm_for_test() -> bool {
-        false
-    }
-    #[cfg(test)]
-    fn skip_wasm_for_test() -> bool {
-        SKIP_WASM_IN_TEST.with(core::cell::Cell::get)
     }
 
     pub(crate) fn matvec_fused_q5k_q6k(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {

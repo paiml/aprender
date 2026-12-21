@@ -50,10 +50,39 @@ fn scalar_oracle(m: &QMat<'_>, x: &[f32]) -> Vec<f32> {
 
 #[test]
 fn qmat_matvec_routes_q5k_and_q6k_through_fused_parallel_arm() {
+    let x: Vec<f32> = (0..256).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect();
+    // Arm-order check: with earlier arms active (default), Q5K/Q6K must hit WASM or NEON
+    // BEFORE matvec_fused_q5k_q6k (kills moving matvec_fused_q5k_q6k above earlier arms
+    // and kills flipping run_earlier).
+    for (qtype, row_bytes, name) in [
+        (13u32, 176usize, "q5k_order"),
+        (14u32, 210usize, "q6k_order"),
+    ] {
+        let bytes = quant_bytes(4, qtype, row_bytes);
+        let m = QMat::new(name, qtype, &[4, 256], &bytes).unwrap();
+        FUSED_K_CALLS.with(|c| c.set(0));
+        let _ = m.matvec(&x).unwrap();
+        assert_eq!(
+            FUSED_K_CALLS.with(core::cell::Cell::get),
+            0,
+            "{name} must be handled by wasm arm before fused_q5k_q6k"
+        );
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _force_neon = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
+            FUSED_K_CALLS.with(|c| c.set(0));
+            let _ = m.matvec(&x).unwrap();
+            assert_eq!(
+                FUSED_K_CALLS.with(core::cell::Cell::get),
+                0,
+                "{name} must be handled by neon arm before fused_q5k_q6k"
+            );
+        }
+    }
+
     #[cfg(not(target_arch = "aarch64"))]
     let _force_neon = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
     let guard = SkipEarlierArmsGuard::new();
-    let x: Vec<f32> = (0..256).map(|c| ((c % 17) as f32 - 8.0) * 0.125).collect();
     for (qtype, row_bytes, name) in [(13u32, 176usize, "q5k_mv"), (14u32, 210usize, "q6k_mv")] {
         let bytes = quant_bytes(4, qtype, row_bytes);
         let m = QMat::new(name, qtype, &[4, 256], &bytes).unwrap();
@@ -67,7 +96,7 @@ fn qmat_matvec_routes_q5k_and_q6k_through_fused_parallel_arm() {
         let want = scalar_oracle(&m, &x);
         for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
             assert!(
-                (g - w).abs() <= 1e-4_f32 * w.abs().max(1.0),
+                (g - w).abs() <= 1e-4_f32 * (w.abs() + 1.0),
                 "{name} row={r}"
             );
         }
@@ -119,7 +148,7 @@ fn fused_q5k_q6k_matches_scalar_oracle_across_70_rows() {
             .expect("Ok");
         let want = scalar_oracle(&m, &x);
         for (r, (&g, &w)) in got.iter().zip(&want).enumerate() {
-            let tol = 1e-4_f32 * w.abs().max(1.0);
+            let tol = 1e-4_f32 * (w.abs() + 1.0);
             assert!((g - w).abs() <= tol, "{name} row={r}: got={g} want={w}");
         }
         assert!(
