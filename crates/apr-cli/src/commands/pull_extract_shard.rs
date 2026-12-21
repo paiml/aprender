@@ -184,6 +184,34 @@ pub(crate) fn emit_download_progress(
     Ok(true)
 }
 
+pub(crate) fn stream_download_with_progress(
+    reader: &mut dyn Read,
+    file: &mut dyn io::Write,
+    progress: &mut dyn io::Write,
+    total: u64,
+    elapsed: &mut dyn FnMut() -> f64,
+) -> Result<(u64, blake3::Hash)> {
+    let mut hasher = blake3::Hasher::new();
+    let mut downloaded: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_bucket: u64 = 0;
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| CliError::NetworkError(format!("Read failed: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        file.write_all(chunk)?;
+        hasher.update(chunk);
+        downloaded += n as u64;
+        emit_download_progress(progress, downloaded, total, elapsed(), &mut last_bucket)?;
+    }
+    Ok((downloaded, hasher.finalize()))
+}
+
 /// GH-213: Download a file with progress, computing BLAKE3 hash incrementally.
 ///
 /// Returns a `FileChecksum` with the downloaded size and BLAKE3 hash.
@@ -203,32 +231,14 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
 
     let mut file = std::fs::File::create(path)?;
     let mut reader = response.into_body().into_reader();
-    let mut hasher = blake3::Hasher::new();
-    let mut downloaded: u64 = 0;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut last_bucket: u64 = 0;
     let started = std::time::Instant::now();
-
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| CliError::NetworkError(format!("Read failed: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        let chunk = &buf[..n];
-        io::Write::write_all(&mut file, chunk)?;
-        hasher.update(chunk);
-        downloaded += n as u64;
-
-        emit_download_progress(
-            &mut io::stdout(),
-            downloaded,
-            total,
-            started.elapsed().as_secs_f64(),
-            &mut last_bucket,
-        )?;
-    }
+    let (downloaded, hash) = stream_download_with_progress(
+        &mut reader,
+        &mut file,
+        &mut io::stdout(),
+        total,
+        &mut || started.elapsed().as_secs_f64(),
+    )?;
 
     // GH-213: Verify Content-Length match (catches incomplete transfers)
     if total > 0 && downloaded != total {
@@ -244,7 +254,7 @@ fn download_file_with_progress(url: &str, path: &Path) -> Result<FileChecksum> {
 
     Ok(FileChecksum {
         size: downloaded,
-        blake3: hasher.finalize().to_hex().to_string(),
+        blake3: hash.to_hex().to_string(),
     })
 }
 

@@ -1,4 +1,4 @@
-use super::{emit_download_progress, format_download_progress};
+use super::{emit_download_progress, format_download_progress, stream_download_with_progress};
 use std::io;
 
 #[test]
@@ -28,6 +28,11 @@ fn formats_percent_gb_mbps_and_eta_minutes_and_seconds() {
     assert_eq!(
         format_download_progress(2, 3, 1.0),
         "66% • 0.00/0.00 GB • 0.0 MB/s • ETA 1s"
+    );
+    // Pin .round() vs .round_ties_even(): rem = 2.5 -> 3s (ties-even gives 2s).
+    assert_eq!(
+        format_download_progress(2, 3, 5.0),
+        "66% • 0.00/0.00 GB • 0.0 MB/s • ETA 3s"
     );
 }
 
@@ -150,4 +155,51 @@ fn emit_download_progress_gates_10pct_buckets_newlines_at_100_and_propagates_err
     let mut b4 = 0;
     assert!(emit_download_progress(&mut out2, u64::MAX / 2, u64::MAX, 10.0, &mut b4).expect("ok"));
     assert_eq!(b4, 4);
+}
+
+struct ChunkedReader<'a> {
+    chunks: &'a [&'a [u8]],
+    idx: usize,
+}
+impl io::Read for ChunkedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(c) = self.chunks.get(self.idx) else {
+            return Ok(0);
+        };
+        self.idx += 1;
+        buf[..c.len()].copy_from_slice(c);
+        Ok(c.len())
+    }
+}
+
+#[test]
+fn stream_download_with_progress_emits_monotonic_buckets_with_live_elapsed() {
+    // 4 chunks <= 64 KiB (50k, 25k, 2.5k, 22.5k; total 100k): 50%, 75%, 77% (same bucket 7), 100%.
+    let c1 = vec![b'a'; 50_000];
+    let c2 = vec![b'b'; 25_000];
+    let c3 = vec![b'c'; 2_500];
+    let c4 = vec![b'd'; 22_500];
+    let chunks: &[&[u8]] = &[&c1, &c2, &c3, &c4];
+    let mut reader = ChunkedReader { chunks, idx: 0 };
+    let mut file = Vec::new();
+    let mut progress = Vec::new();
+    let mut ticks = [0.5_f64, 0.75, 0.775, 1.0].into_iter();
+    let mut clock = || ticks.next().unwrap_or(1.0);
+
+    let (downloaded, hash) =
+        stream_download_with_progress(&mut reader, &mut file, &mut progress, 100_000, &mut clock)
+            .expect("stream must succeed");
+
+    assert_eq!(downloaded, 100_000);
+    assert_eq!(file.len(), 100_000);
+    assert_eq!(hash, blake3::hash(&file));
+    let out = String::from_utf8(progress).expect("utf8");
+    // Chunk 1 (50%, 0.5s): 0.1 MB/s, ETA 1s (0.5 rounds to 1).
+    // Chunk 2 (75%, 0.75s): 0.1 MB/s, ETA 0s (0.25 rounds to 0).
+    // Chunk 3 (77%, bucket 7 again): MUST NOT emit (kills fresh last_bucket each iteration).
+    // Chunk 4 (100%, 1.0s): 0.1 MB/s, ETA 0s + trailing newline.
+    assert_eq!(
+        out,
+        "\r50% • 0.00/0.00 GB • 0.1 MB/s • ETA 1s\r75% • 0.00/0.00 GB • 0.1 MB/s • ETA 0s\r100% • 0.00/0.00 GB • 0.1 MB/s • ETA 0s\n"
+    );
 }
