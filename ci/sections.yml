@@ -1542,6 +1542,11 @@ jobs:
       # see scripts/check_no_timing_in_required.sh).
       - name: "guard_tree.sh's parallel dispatcher case table (PMAT-1098)"
         run: bash scripts/tests/guard_tree_parallel_test.sh
+      - name: "ProvableContractsCore Mathlib-free guard (PV-PARETO-001)"
+        run: |
+          set -euo pipefail
+          bash scripts/ci/ci-check-lean-core-no-mathlib.sh --self-test
+          bash scripts/ci/ci-check-lean-core-no-mathlib.sh
       # PVL-001 EV-4 (aprender#4168): `make contracts` propagates pv's exit.
       # Under .ONESHELL a recipe's status is its LAST line's, so a failing
       # `pv lint | tail -5` exited 0. The table runs the recipes EXTRACTED from
