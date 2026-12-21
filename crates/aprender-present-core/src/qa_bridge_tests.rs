@@ -198,6 +198,66 @@ fn detect_same_z_overlaps_fails_closed_on_invalid_rects_and_ignores_disabled() {
         detect_same_z_overlaps(&zero_node).unwrap_err(),
         "invalid rect on enabled node bad_zero"
     );
+
+    // Disabled invalid node must NOT trigger Err (kills removing n.enabled && in find).
+    let disabled_invalid = vec![
+        node(
+            "d",
+            HitRole::Button,
+            CssRect::new(0.0, 0.0, 0.0, 10.0),
+            5,
+            false,
+        ),
+        node(
+            "ok",
+            HitRole::Button,
+            CssRect::new(0.0, 0.0, 10.0, 10.0),
+            5,
+            true,
+        ),
+    ];
+    assert!(detect_same_z_overlaps(&disabled_invalid)
+        .expect("disabled invalid must be ignored")
+        .is_empty());
+
+    // export_qa_report_json: propagates Err on invalid enabled node AND reports non-empty overlaps + exact JSON keys.
+    struct StubHost(Vec<HitNode>);
+    impl QaAppHost for StubHost {
+        fn qa_hit_nodes(&self) -> Vec<HitNode> {
+            self.0.clone()
+        }
+        fn qa_snapshot(&self, frame: u64) -> StateSnapshot {
+            StateSnapshot::new(frame, BTreeMap::new())
+        }
+    }
+    let err = export_qa_report_json(&StubHost(nan_node), 1, (5.0, 5.0)).unwrap_err();
+    assert_eq!(err, "invalid rect on enabled node bad_nan");
+
+    let overlap_host = StubHost(vec![
+        node(
+            "a",
+            HitRole::Button,
+            CssRect::new(0.0, 0.0, 20.0, 20.0),
+            1,
+            true,
+        ),
+        node(
+            "b",
+            HitRole::Button,
+            CssRect::new(10.0, 10.0, 20.0, 20.0),
+            1,
+            true,
+        ),
+    ]);
+    let (json, meta) = export_qa_report_json(&overlap_host, 2, (5.0, 5.0)).expect("overlap report");
+    assert!(meta.ends_with(" nodes=2 overlaps=1"), "meta: {meta}");
+    assert!(json.contains(r#""snapshot":{"#), "json: {json}");
+    assert!(json.contains(r#""hit_nodes":["#), "json: {json}");
+    assert!(
+        json.contains(r#""same_z_overlaps":[["a","b"]]"#),
+        "json: {json}"
+    );
+    assert!(json.contains(r#""first_hit_id":"a""#), "json: {json}");
 }
 
 #[test]
@@ -314,7 +374,28 @@ fn trace_monitor_app_qa_host_pins_exact_geometry_z_order_and_snapshots() {
     assert!(hit_test(&nodes, 92.0, 12.0).is_none());
     assert_eq!(hit_test(&nodes, 20.0, 29.9).expect("bottom").id, "qa-pause");
     assert!(hit_test(&nodes, 20.0, 30.0).is_none());
-    assert_eq!(hit_test(&nodes, 110.0, 12.0).expect("reset").id, "qa-reset");
+
+    // Pin exact reset button edges (x=100, y=6, w=80, h=24 -> [100,180) x [6,30)).
+    assert!(hit_test(&nodes, 99.9, 12.0).is_none());
+    assert_eq!(
+        hit_test(&nodes, 100.5, 12.0).expect("reset L").id,
+        "qa-reset"
+    );
+    assert_eq!(
+        hit_test(&nodes, 179.9, 12.0).expect("reset R").id,
+        "qa-reset"
+    );
+    assert!(hit_test(&nodes, 180.0, 12.0).is_none());
+    assert!(hit_test(&nodes, 110.0, 5.999).is_none());
+    assert_eq!(
+        hit_test(&nodes, 110.0, 6.0).expect("reset T").id,
+        "qa-reset"
+    );
+    assert_eq!(
+        hit_test(&nodes, 110.0, 29.9).expect("reset B").id,
+        "qa-reset"
+    );
+    assert!(hit_test(&nodes, 110.0, 30.0).is_none());
 
     // Pin exact readout bar edges (x=12, y=48+16*i, w=200, h=14 -> [12,212) x [48,62) and [64,78)).
     assert_eq!(
