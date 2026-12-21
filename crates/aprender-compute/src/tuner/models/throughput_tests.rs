@@ -96,4 +96,10 @@ fn data_collector_filters_invalid_samples_so_train_if_ready_succeeds() {
     assert_eq!(collector.prepare_training_data().len(), min_samples);
     let trained = collector.train_if_ready().expect("valid samples must still train");
     assert_eq!(trained.sample_count, min_samples);
+
+    // auto_retrain() (via prepare_weighted_training_data in drift.rs) also filters poisoned samples
+    collector.enable_online_learning();
+    let mut tuner = crate::tuner::BrickTuner::new();
+    assert!(collector.auto_retrain(&mut tuner), "auto_retrain must succeed after filtering");
+    assert_eq!(tuner.sample_count, min_samples);
 }

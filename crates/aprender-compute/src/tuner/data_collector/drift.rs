@@ -181,8 +181,8 @@ impl TunerDataCollector {
             .filter_map(|(i, s)| {
                 let feedback = self.get_feedback(i);
 
-                // Skip rejected samples (they had bad throughput measurements)
-                if feedback == UserFeedback::Rejected {
+                // Skip rejected or invalid (non-finite / non-positive) samples
+                if feedback == UserFeedback::Rejected || !Self::is_valid_training_sample(s) {
                     return None;
                 }
 
