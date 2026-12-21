@@ -420,6 +420,26 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
     Ok(())
 }
 
+fn verify_gguf_embedded_tokenizer(path: &Path) -> Result<()> {
+    let reader = aprender::format::gguf::GgufReader::from_file_header(path).map_err(|e| {
+        CliError::ValidationFailed(format!(
+            "Merged GGUF failed header validation ({}): {e}",
+            path.display()
+        ))
+    })?;
+    let has_tokens = matches!(
+        reader.metadata.get("tokenizer.ggml.tokens"),
+        Some(aprender::format::gguf::GgufValue::ArrayString(tokens)) if !tokens.is_empty()
+    );
+    if !has_tokens {
+        return Err(CliError::ValidationFailed(format!(
+            "GH-356: No embedded tokenizer (tokenizer.ggml.tokens) found in GGUF {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// #1893: Download a sharded GGUF model. Unlike sharded SafeTensors there is no
 /// `index.json` and no format conversion — fetch all `-of-` parts and point
 /// usage at the first part (GGUF split loaders open part 1 and discover the
@@ -485,7 +505,10 @@ pub(crate) fn run_sharded_gguf(
     let part_paths: Vec<std::path::PathBuf> =
         shard_files.iter().map(|f| cache_dir.join(f)).collect();
     let staging_path = cache_dir.join("model.gguf.part");
-    match aprender::format::gguf::merge_gguf_shards(&part_paths, &staging_path) {
+    match aprender::format::gguf::merge_gguf_shards(&part_paths, &staging_path)
+        .map_err(|e| CliError::ValidationFailed(format!("{e}")))
+        .and_then(|()| verify_gguf_embedded_tokenizer(&staging_path))
+    {
         Ok(()) => {
             std::fs::rename(&staging_path, &merged_path)?;
             super::gguf_shard_cache::record_merged_gguf_checksum(

@@ -512,6 +512,10 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
             ("gemma.block_count".into(), GgufValue::Uint32(18)),
             ("split.no".into(), GgufValue::Uint16(0)),
             ("split.count".into(), GgufValue::Uint16(2)),
+            (
+                "tokenizer.ggml.tokens".into(),
+                GgufValue::ArrayString(vec!["<bos>".into(), "hello".into()]),
+            ),
         ],
     );
     let p1_bytes = make_part(
@@ -638,6 +642,94 @@ fn run_sharded_gguf_successful_merge_and_zero_http_second_pull() {
         assert!(
             matches!(cold_listener.accept(), Err(ref e) if e.kind() == io::ErrorKind::WouldBlock),
             "cold --offline pull must make 0 TCP connections"
+        );
+    }
+}
+
+#[test]
+fn run_sharded_gguf_rejects_missing_or_empty_embedded_tokenizer() {
+    use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
+
+    let make_part = |tensor_name: &str, extra_meta: &[(String, GgufValue)]| -> Vec<u8> {
+        let mut meta = vec![(
+            "general.architecture".into(),
+            GgufValue::String("qwen2".into()),
+        )];
+        meta.extend_from_slice(extra_meta);
+        let tensor = GgufTensor {
+            name: tensor_name.into(),
+            shape: vec![4],
+            dtype: GgmlType::F32,
+            data: vec![0u8; 16],
+        };
+        let mut out = Vec::new();
+        export_tensors_to_gguf(&mut out, &[tensor], &meta).expect("write gguf part");
+        out
+    };
+
+    let cases: [(&str, Vec<(String, GgufValue)>); 2] = [
+        (
+            "missing tokenizer.ggml.tokens",
+            vec![
+                ("split.no".into(), GgufValue::Uint16(0)),
+                ("split.count".into(), GgufValue::Uint16(2)),
+            ],
+        ),
+        (
+            "empty tokenizer.ggml.tokens",
+            vec![
+                ("split.no".into(), GgufValue::Uint16(0)),
+                ("split.count".into(), GgufValue::Uint16(2)),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    GgufValue::ArrayString(Vec::new()),
+                ),
+            ],
+        ),
+    ];
+
+    for (label, p0_meta) in cases {
+        let p0_bytes = make_part("blk.0.weight", &p0_meta);
+        let p1_bytes = make_part("blk.1.weight", &[("split.no".into(), GgufValue::Uint16(1))]);
+        let shards = vec![
+            "UD-Q4_K_M-00001-of-00002.gguf".to_string(),
+            "UD-Q4_K_M-00002-of-00002.gguf".to_string(),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().join("hub-cache");
+        let quant_dir = quant_shard_cache_dir(&base, "unsloth", "Qwen4-35B", &shards, "main");
+        let c0 = write_cached_shard(&quant_dir, &shards[0], &p0_bytes);
+        let c1 = write_cached_shard(&quant_dir, &shards[1], &p1_bytes);
+        write_manifest(
+            &quant_dir,
+            "unsloth/Qwen4-35B",
+            HashMap::from([(shards[0].clone(), c0), (shards[1].clone(), c1)]),
+        );
+
+        let err = run_sharded_gguf(
+            "unsloth",
+            "Qwen4-35B",
+            &base,
+            "http://127.0.0.1:1",
+            &shards,
+            false,
+        )
+        .expect_err(label);
+        assert!(
+            err.to_string().contains("No embedded tokenizer"),
+            "{label}: expected GH-356 embedded tokenizer error, got: {err}"
+        );
+        assert!(
+            !quant_dir.join("model.gguf").exists(),
+            "{label}: must not cache merged model.gguf without tokenizer"
+        );
+        assert!(
+            !quant_dir.join(".apr-merged.json").exists(),
+            "{label}: must not write .apr-merged.json without tokenizer"
+        );
+        assert!(
+            !quant_dir.join("model.gguf.part").exists(),
+            "{label}: must clean up staging model.gguf.part"
         );
     }
 }
