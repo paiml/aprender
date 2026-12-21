@@ -212,7 +212,7 @@ impl Kernel for FusedGateUpSwigluHwDp4aQ4KGemvKernel {
                 let t = ctx.and_u32(t, c_mask_2bit);
                 let scg_hi_top = ctx.shl_u32_imm(t, 4);
                 let scg_hi4 = ctx.or_u32(scg_hi_low, scg_hi_top);
-                let mng_hi_raw = ctx.shr_u32_imm(scg47, 6);
+                let mng_hi_raw = ctx.shr_u32_imm(scg811, 4);
                 let mng_hi_low = ctx.and_u32(mng_hi_raw, c_mask_4bit);
                 let t = ctx.shr_u32_imm(scg47, 6);
                 let t = ctx.and_u32(t, c_mask_2bit);
@@ -235,7 +235,7 @@ impl Kernel for FusedGateUpSwigluHwDp4aQ4KGemvKernel {
                 let t = ctx.and_u32(t, c_mask_2bit);
                 let scu_hi_top = ctx.shl_u32_imm(t, 4);
                 let scu_hi4 = ctx.or_u32(scu_hi_low, scu_hi_top);
-                let mnu_hi_raw = ctx.shr_u32_imm(scu47, 6);
+                let mnu_hi_raw = ctx.shr_u32_imm(scu811, 4);
                 let mnu_hi_low = ctx.and_u32(mnu_hi_raw, c_mask_4bit);
                 let t = ctx.shr_u32_imm(scu47, 6);
                 let t = ctx.and_u32(t, c_mask_2bit);

@@ -226,7 +226,7 @@ impl Kernel for FusedQKVHwDp4aQ4KGemvKernel {
                 let t = ctx.and_u32(t, c_mask_2bit);
                 let sck_hi_top = ctx.shl_u32_imm(t, 4);
                 let sck_hi4 = ctx.or_u32(sck_hi_low, sck_hi_top);
-                let mnk_hi_raw = ctx.shr_u32_imm(sck47, 6);
+                let mnk_hi_raw = ctx.shr_u32_imm(sck811, 4);
                 let mnk_hi_low = ctx.and_u32(mnk_hi_raw, c_mask_4bit);
                 let t = ctx.shr_u32_imm(sck47, 6);
                 let t = ctx.and_u32(t, c_mask_2bit);
@@ -248,7 +248,7 @@ impl Kernel for FusedQKVHwDp4aQ4KGemvKernel {
                 let t = ctx.and_u32(t, c_mask_2bit);
                 let scv_hi_top = ctx.shl_u32_imm(t, 4);
                 let scv_hi4 = ctx.or_u32(scv_hi_low, scv_hi_top);
-                let mnv_hi_raw = ctx.shr_u32_imm(scv47, 6);
+                let mnv_hi_raw = ctx.shr_u32_imm(scv811, 4);
                 let mnv_hi_low = ctx.and_u32(mnv_hi_raw, c_mask_4bit);
                 let t = ctx.shr_u32_imm(scv47, 6);
                 let t = ctx.and_u32(t, c_mask_2bit);
