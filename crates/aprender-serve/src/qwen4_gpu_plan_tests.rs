@@ -2152,6 +2152,17 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
     assert!(!super::supports_bf16_matvec_spec(30, &[2048, 0], 0));
     assert!(!super::supports_bf16_matvec_spec(30, &[2048, 8192], 8191));
     assert!(!super::supports_bf16_matvec_spec(30, &[u64::MAX, 1], 1));
+    // Accepting edge k = u32::MAX - 32 vs rejecting k = u32::MAX - 31 (kills `<` / `>=` / MAX-33 mutants).
+    let max_k = u64::from(u32::MAX - 32);
+    assert!(super::supports_bf16_matvec_spec(
+        30,
+        &[1, max_k],
+        max_k as usize
+    ));
+    assert_eq!(
+        super::plan_bf16_matvec(&[1, max_k], max_k as usize, true, usize::MAX),
+        Ok((u32::MAX - 32, 1))
+    );
     assert!(!super::supports_bf16_matvec_spec(
         30,
         &[1, u64::from(u32::MAX - 31)],
@@ -2164,6 +2175,19 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
         usize::MAX
     )
     .is_err());
+    // Product fits usize, *2 overflows usize (kills wrapping_mul(2) in both supports and plan).
+    assert!(!super::supports_bf16_matvec_spec(
+        30,
+        &[u64::from(u32::MAX), max_k],
+        max_k as usize
+    ));
+    assert!(super::plan_bf16_matvec(
+        &[u64::from(u32::MAX), max_k],
+        max_k as usize,
+        true,
+        usize::MAX
+    )
+    .is_err());
 
     // supports_dense_gpu_matvec_spec accepts Q8_0 (k%32==0) and BF16 (any k>0), rejects F32/Q4_K.
     assert!(super::supports_dense_gpu_matvec_spec(8, &[16, 64], 64));
@@ -2172,11 +2196,13 @@ fn bf16_matvec_spec_plan_exec_and_args_pin_all_boundaries() {
     assert!(!super::supports_dense_gpu_matvec_spec(0, &[16, 64], 64));
     assert!(!super::supports_dense_gpu_matvec_spec(12, &[16, 64], 64));
 
-    // plan_bf16_matvec exact dims/bytes/errors.
+    // plan_bf16_matvec exact dims/bytes/errors (including n==0 and k==0).
     assert_eq!(
         super::plan_bf16_matvec(&[2048, 8192], 8192, true, 2048 * 8192 * 2),
         Ok((8192, 2048))
     );
+    assert!(super::plan_bf16_matvec(&[0, 8192], 8192, true, 0).is_err());
+    assert!(super::plan_bf16_matvec(&[2048, 0], 0, true, 0).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, false, 2048 * 8192 * 2).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 8192, true, 2048 * 8192 * 2 - 1).is_err());
     assert!(super::plan_bf16_matvec(&[2048, 8192], 4096, true, 2048 * 8192 * 2).is_err());

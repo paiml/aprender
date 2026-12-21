@@ -2653,8 +2653,38 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
             (0, 0),
             "ple_value failure after ple_key success must not commit g_ops"
         );
+        assert_eq!(
+            r_ple_err2.first_cpu_fallback(),
+            None,
+            "run_ple error must not commit first_cpu_fallback"
+        );
         r_q8_gate.gpu = None;
         r_q8_gate.reset();
+        assert_eq!(r_q8_gate.first_cpu_fallback(), None);
+        // Pin first_cpu_fallback on matvec_gpu_or_cpu (F32 fallback), logits_with_hc_gpu, and run_moe.
+        let _ = r_ple_fb
+            .matvec_gpu_or_cpu(Some(0), "ple_key.weight", &vec![0.1; ch_fb])
+            .expect("matvec_gpu_or_cpu f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ple_key.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .logits_with_hc_gpu(&vec![0.1; ch_fb], "output_hc")
+            .expect("logits_with_hc_gpu f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("output_hc_down.weight", crate::gguf::GGUF_TYPE_F32))
+        );
+        r_ple_fb.reset();
+        let _ = r_ple_fb
+            .run_moe(0, &vec![0.1; r_ple_fb.hc.hidden])
+            .expect("run_moe f32 fallback");
+        assert_eq!(
+            r_ple_fb.first_cpu_fallback(),
+            Some(("blk.0.ffn_gate_exps.weight", crate::gguf::GGUF_TYPE_F32))
+        );
         let _ = r_q8_gate
             .run_moe_with_step(0, &x_sh, |_, _, _, _, _| Ok(vec![0.0; h]))
             .expect("cpu-only q8 router+sg");
