@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; [ -d "$WR" ] || install -d "$WR"
 W="$(mktemp -d "$WR/canary-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -157,20 +157,55 @@ fn run_case(body: &str, expect_stdout: &str) {
     run_case_inner(body, expect_stdout, false);
 }
 
+#[cfg(unix)]
+fn parse_proc_status_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|tok| tok.parse::<u32>().ok())
+}
+
+#[cfg(unix)]
+fn is_uid_root(uid: Option<u32>) -> bool {
+    uid == Some(0)
+}
+
+fn build_canary_command_for(
+    canary: &std::path::Path,
+    full: &str,
+    drop_root: bool,
+    is_root: bool,
+) -> Command {
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c")
+        .arg(full)
+        .env("CANARY", canary)
+        .env("TMPDIR", "/tmp");
+    #[cfg(unix)]
+    if drop_root && is_root {
+        use std::os::unix::process::CommandExt;
+        cmd.uid(65534).gid(65534);
+    }
+    #[cfg(not(unix))]
+    let _ = (drop_root, is_root);
+    cmd
+}
+
 fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let canary = repo_root().join("scripts/nightly_verb_canary.sh");
     assert!(canary.is_file(), "missing {}", canary.display());
     let full = format!("{SETUP}\n{body}");
-    let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(&full).env("CANARY", &canary);
     #[cfg(unix)]
-    if drop_root {
-        use std::os::unix::fs::MetadataExt;
-        use std::os::unix::process::CommandExt;
-        if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            cmd.uid(65534).gid(65534).env("TMPDIR", "/var/tmp");
-        }
-    }
+    let is_root = is_uid_root(
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(parse_proc_status_uid),
+    );
+    #[cfg(not(unix))]
+    let is_root = false;
+    let mut cmd = build_canary_command_for(&canary, &full, drop_root, is_root);
     let out = cmd.output().expect("spawn bash");
     assert!(
         out.status.success(),
@@ -302,6 +337,8 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$WR" = "/tmp" ] || { echo "expected WR=/tmp, got WR=$WR" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "expected non-root uid, got 0" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
@@ -446,5 +483,165 @@ grep -Fq '"verbs_run":10,"not_measured":0,"oom_kill":0' "$W/eo-ok/verb-canary/ca
 echo "EXTRAS PASS"
 "#,
         "EXTRAS PASS",
+    );
+}
+
+#[test]
+fn canary_command_pins_tmpdir_to_tmp() {
+    let cmd = build_canary_command_for(std::path::Path::new("/bin/true"), "true", false, false);
+    let tmpdir = cmd
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new("TMPDIR"))
+        .and_then(|(_, v)| v);
+    assert_eq!(
+        tmpdir,
+        Some(std::ffi::OsStr::new("/tmp")),
+        "build_canary_command_for must pin TMPDIR=/tmp independent of ambient env"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn canary_command_drop_root_behaviour() {
+    assert_eq!(
+        parse_proc_status_uid("Name:\tbash\nUid:\t0\t1000\t1000\nGid:\t1000\t0\t0\n"),
+        Some(0)
+    );
+    assert_eq!(
+        parse_proc_status_uid("Name:\tbash\nUid:\t1000\t0\t0\nGid:\t0\t1000\t1000\n"),
+        Some(1000)
+    );
+    assert_eq!(parse_proc_status_uid("Uid:\tabc\n"), None);
+    assert_eq!(parse_proc_status_uid("Uid:\n"), None);
+    assert_eq!(parse_proc_status_uid("Gid:\t0\t0\n"), None);
+    assert!(is_uid_root(Some(0)));
+    assert!(!is_uid_root(Some(1000)));
+    assert!(!is_uid_root(Some(65534)));
+    assert!(!is_uid_root(None));
+
+    let self_ids = Command::new("bash")
+        .arg("-c")
+        .arg("echo $(id -u):$(id -g)")
+        .output()
+        .expect("query host uid:gid");
+    assert!(self_ids.status.success());
+    let expected_self = String::from_utf8_lossy(&self_ids.stdout).trim().to_string();
+
+    for (dr, ir) in [(false, true), (true, false)] {
+        let out = build_canary_command_for(
+            std::path::Path::new("/bin/true"),
+            "echo $(id -u):$(id -g)",
+            dr,
+            ir,
+        )
+        .output()
+        .expect("spawn non-dropped child");
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            expected_self,
+            "drop_root={dr} is_root={ir} must preserve host uid:gid"
+        );
+    }
+
+    let mut real_cmd = build_canary_command_for(
+        std::path::Path::new("/bin/true"),
+        "echo $(id -u):$(id -g)",
+        true,
+        true,
+    );
+    let current_uid = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .as_deref()
+        .and_then(parse_proc_status_uid);
+    if matches!(current_uid, Some(0) | Some(65534)) {
+        let out = real_cmd
+            .output()
+            .expect("spawn dropped child under root/nobody");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65534:65534");
+    } else {
+        let err = real_cmd
+            .output()
+            .expect_err("non-root spawn with uid/gid(65534) must fail EPERM");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn setup_guards_and_creates_nested_tmpdir() {
+    let base_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&base_tmp).expect("ensure CARGO_TARGET_TMPDIR exists");
+
+    // 1. Existing dir short-circuit (stub install exits 99 on PATH).
+    let stub_dir = base_tmp.join(format!("canary-stub-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stub_dir);
+    std::fs::create_dir_all(&stub_dir).expect("create stub bin dir");
+    let stub_install = stub_dir.join("install");
+    std::fs::write(&stub_install, "#!/bin/sh\nexit 99\n").expect("write stub install");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub_install, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub install");
+    }
+    let path_env = format!(
+        "{}:{}",
+        stub_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let existing_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SKIPPED_INSTALL_OK"))
+        .env("TMPDIR", "/tmp")
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn bash with stub install");
+    let _ = std::fs::remove_dir_all(&stub_dir);
+    assert!(
+        existing_out.status.success()
+            && String::from_utf8_lossy(&existing_out.stdout).contains("SKIPPED_INSTALL_OK"),
+        "SETUP must skip install -d when $WR already exists: rc={:?} stderr={}",
+        existing_out.status.code(),
+        String::from_utf8_lossy(&existing_out.stderr)
+    );
+
+    // 2. Two-level nonexistent TMPDIR (<root>/a/b): kills `install -d` -> `mkdir`.
+    let missing_root = base_tmp.join(format!("canary-missing-wr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing_root);
+    let missing = missing_root.join("a").join("b");
+    assert!(!missing_root.exists(), "missing root must not pre-exist");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
+        .env("TMPDIR", &missing)
+        .output()
+        .expect("spawn bash");
+    let created = missing.is_dir();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let _ = std::fs::remove_dir_all(&missing_root);
+    assert!(
+        out.status.success() && created && stdout.contains("CREATED_OK"),
+        "SETUP must create nested nonexistent TMPDIR via install -d: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 3. Regular-file TMPDIR fails inside install -d before mktemp (locale-independent).
+    let file_wr = base_tmp.join(format!("canary-file-wr-{}", std::process::id()));
+    std::fs::write(&file_wr, b"not a dir").expect("create regular file");
+    let file_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
+        .env("TMPDIR", &file_wr)
+        .output()
+        .expect("spawn bash");
+    let _ = std::fs::remove_file(&file_wr);
+    let file_err = String::from_utf8_lossy(&file_out.stderr);
+    let file_stdout = String::from_utf8_lossy(&file_out.stdout);
+    assert!(
+        !file_out.status.success()
+            && !file_stdout.contains("SHOULD_NOT_REACH")
+            && !file_err.contains("mktemp"),
+        "regular-file TMPDIR must fail inside install -d: stdout={file_stdout} stderr={file_err}"
     );
 }
