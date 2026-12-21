@@ -1881,6 +1881,19 @@ fn q8_dense_projections_and_lm_head_dispatch_to_accel_and_fail_closed() {
         .expect_err("missing key must fail via CPU path");
     assert!(miss_err.contains("missing tensor"), "{miss_err}");
     assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    // Mismatched x.len() (h + 1) and non-32-multiple length (33) must bypass matvec_q8_multi_gpu
+    // and return the exact per-key fallback error (kills `k == x_len` and `k % 32 == 0` -> `true`).
+    for bad_len in [h + 1, 33] {
+        let bad_x = vec![0.25_f32; bad_len];
+        let want_err = r_gpu
+            .matvec_gpu_or_cpu(Some(1), "attn_q.weight", &bad_x)
+            .expect_err("single bad x must fail");
+        let got_err = r_gpu
+            .matvec_gpu_or_cpu_multi(1, &["attn_q.weight"], &bad_x)
+            .expect_err("multi bad x must fail via fallback");
+        assert_eq!(got_err, want_err);
+        assert!(tr.lock().unwrap().multi_q8_batches.is_empty());
+    }
 
     // Fail-closed on ssm_out.weight (after layer-0 GPU GDN step) and output.weight:
     // CPU state rolls back, device-dirty latch blocks retry until reset(), and post-reset
