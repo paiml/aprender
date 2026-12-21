@@ -181,6 +181,22 @@ fn run_to_persists_reloads_and_verifies_sha256_fail_closed() {
     let reloaded2 = MacroKernelPolicy::load_apr_bytes(&raw2).expect("load2");
     assert_eq!(reloaded2.updates, [2, 0, 0, 0]);
 
+    // Saturating total updates: checkpoint with [u64::MAX, 1, 0, 0] must not panic or wrap.
+    let sat_path = dir.path().join("sat.apr");
+    let mut sat_pol = MacroKernelPolicy::new(1.0).expect("new");
+    sat_pol.updates = [u64::MAX, 1, 0, 0];
+    std::fs::write(&sat_path, sat_pol.save_apr_bytes().expect("save sat")).expect("write sat");
+    let mut out_sat = Vec::new();
+    run_to(
+        &make_args(Some(&sat_path), None, 4096, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut out_sat,
+    )
+    .expect("saturating updates");
+    assert!(String::from_utf8(out_sat)
+        .expect("utf8")
+        .contains(&format!("updates={}", u64::MAX)));
+
     // Mismatched SHA-256 fails closed.
     let e_mis = run_to(
         &make_args(

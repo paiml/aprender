@@ -86,7 +86,10 @@ pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<
         act.prefetch_dist,
         act.dispatch_path,
     );
-    let (u, sc) = (pol.updates.iter().sum::<u64>(), pol.score(&ctx, arm));
+    let (u, sc) = (
+        pol.updates.iter().copied().fold(0u64, u64::saturating_add),
+        pol.score(&ctx, arm),
+    );
     if json {
         writeln!(out, "{{\"arm\":{arm},\"num_warps\":{w},\"tile_size\":{t},\"prefetch_dist\":{p},\"dispatch_path\":{d},\"updates\":{u},\"score\":{sc:.4},\"m\":{m},\"k\":{k},\"n\":{n},\"quant\":\"{q}\",\"batch\":{b},\"sm_tier\":{sm},\"sha256\":\"{sha}\"}}")
     } else {
