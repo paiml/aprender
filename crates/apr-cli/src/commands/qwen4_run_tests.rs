@@ -1136,6 +1136,10 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
         vec![248_044]
     );
     assert_eq!(
+        qwen4_stop_tokens(&make_gguf(Some(248_046), None), 248_320).expect("tokenizer only"),
+        vec![248_046]
+    );
+    assert_eq!(
         qwen4_stop_tokens(&make_gguf(None, None), 248_320).expect("no stops"),
         Vec::<u32>::new()
     );
@@ -1143,6 +1147,11 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
     assert_eq!(
         qwen4_stop_tokens(&make_gguf(Some(9), Some(GGUFValue::UInt32(8))), 10).expect("in vocab"),
         vec![9, 8]
+    );
+    assert_eq!(
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::UInt32(9))), 10)
+            .expect("ple at n_vocab - 1"),
+        vec![9]
     );
     assert_eq!(
         qwen4_stop_tokens(&make_gguf(Some(10), None), 10).expect("tokenizer eos >= vocab ignored"),
@@ -1159,9 +1168,19 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
         vec![248_044]
     );
     assert_eq!(
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int32(0))), 248_320)
+            .expect("i32 zero ple"),
+        vec![0]
+    );
+    assert_eq!(
         qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int64(248_044))), 248_320)
             .expect("i64 ple"),
         vec![248_044]
+    );
+    assert_eq!(
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int64(0))), 248_320)
+            .expect("i64 zero ple"),
+        vec![0]
     );
     for (bad, vocab) in [
         (GGUFValue::UInt32(10), 10),
