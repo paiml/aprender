@@ -3,6 +3,11 @@
 //! Uses a standalone `#[global_allocator]` wrapper so per-row heap allocations
 //! (both row-sized `cols * 4` bytes and arbitrary-sized scratch allocations)
 //! fail deterministically across host architectures.
+//!
+//! Scope note: `.with_min_len(16)` in `matvec_cpu_fallback` is pre-existing from
+//! `origin/main` (moved unchanged from `QMat::matvec`); increasing that Rayon
+//! chunk-size heuristic (`16 -> 32/64`) only reduces leaf count and stays inside
+//! the `2..=5` row-buffer bound by design.
 
 use realizar::qwen4_qmat::QMat;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -73,10 +78,10 @@ fn matvec_cpu_fallback_allocates_at_most_one_row_buffer_per_worker() {
         (2..=5).contains(&row_allocs),
         "expected 2..=5 allocations of {ROW_BYTES}B (1 x + 1..=4 workers), got {row_allocs}"
     );
-    // Any per-row allocation of any size adds >= 64 allocations.
+    // Tight ceiling on total allocations of any size (1 x + 1..=4 workers + tiny rayon overhead).
     assert!(
-        total_allocs < ROWS,
-        "expected < {ROWS} total allocations across {ROWS} rows, got {total_allocs}"
+        total_allocs <= 12,
+        "expected <= 12 total allocations across {ROWS} rows, got {total_allocs}"
     );
 
     let xv = Vector::from_slice(&x);
