@@ -1105,89 +1105,91 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
         qwen4_stop_tokens(
             &make_gguf(Some(248_046), Some(GGUFValue::UInt32(248_044))),
             248_320
-        ),
+        )
+        .expect("dual stop"),
         vec![248_046, 248_044]
     );
     assert_eq!(
         qwen4_stop_tokens(
             &make_gguf(Some(248_044), Some(GGUFValue::UInt32(248_044))),
             248_320
-        ),
+        )
+        .expect("dedup stop"),
         vec![248_044]
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::UInt32(248_044))), 248_320),
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::UInt32(248_044))), 248_320)
+            .expect("ple only"),
         vec![248_044]
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, None), 248_320),
+        qwen4_stop_tokens(&make_gguf(None, None), 248_320).expect("no stops"),
         Vec::<u32>::new()
     );
-    // Exact vocab boundaries: n_vocab - 1 accepted, n_vocab and > u32::MAX rejected.
+    // Exact vocab boundaries: n_vocab - 1 accepted; out-of-vocab / wrong-type ple eos fails closed.
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(Some(9), Some(GGUFValue::UInt32(8))), 10),
+        qwen4_stop_tokens(&make_gguf(Some(9), Some(GGUFValue::UInt32(8))), 10).expect("in vocab"),
         vec![9, 8]
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(Some(10), Some(GGUFValue::UInt32(10))), 10),
+        qwen4_stop_tokens(&make_gguf(Some(10), None), 10).expect("tokenizer eos >= vocab ignored"),
         Vec::<u32>::new()
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::UInt64(248_044))), 248_320),
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::UInt64(248_044))), 248_320)
+            .expect("u64 ple"),
         vec![248_044]
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int32(248_044))), 248_320),
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int32(248_044))), 248_320)
+            .expect("i32 ple"),
         vec![248_044]
     );
     assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int32(-1))), 248_320),
-        Vec::<u32>::new()
-    );
-    assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int64(248_044))), 248_320),
+        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int64(248_044))), 248_320)
+            .expect("i64 ple"),
         vec![248_044]
     );
-    assert_eq!(
-        qwen4_stop_tokens(&make_gguf(None, Some(GGUFValue::Int64(-1))), 248_320),
-        Vec::<u32>::new()
-    );
-    assert_eq!(
-        qwen4_stop_tokens(
-            &make_gguf(None, Some(GGUFValue::String("248044".into()))),
-            248_320
-        ),
-        Vec::<u32>::new()
-    );
-    assert_eq!(
-        qwen4_stop_tokens(
-            &make_gguf(None, Some(GGUFValue::UInt64(u64::from(u32::MAX) + 1))),
-            u32::MAX
-        ),
-        Vec::<u32>::new()
-    );
+    for (bad, vocab) in [
+        (GGUFValue::UInt32(10), 10),
+        (GGUFValue::Int32(-1), 248_320),
+        (GGUFValue::Int64(-1), 248_320),
+        (GGUFValue::Int64(248_044 - (1i64 << 32)), 248_320),
+        (GGUFValue::String("248044".into()), 248_320),
+        (GGUFValue::UInt64(u64::from(u32::MAX) + 1), u32::MAX),
+    ] {
+        let err = qwen4_stop_tokens(&make_gguf(None, Some(bad)), vocab)
+            .expect_err("invalid qwen4exp.ple.eos_token_id must fail closed");
+        assert!(
+            err.to_string()
+                .contains("invalid qwen4exp.ple.eos_token_id"),
+            "unexpected error: {err}"
+        );
+    }
 
-    // Streaming stops on second stop token (ple eos) at both step 0 and mid-generation.
+    // Streaming stops on second stop token (ple eos) at both step 0 and mid-generation,
+    // pinning decode_tokens and is_final.
     let logits_for = |winner: usize| {
         let mut v = vec![-1.0f32; 8];
         v[winner] = 10.0;
         v
     };
     let mut emitted0 = Vec::new();
-    let (gen0, _) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(
+    let (gen0, m0) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(
         &[1],
         4,
         &[6, 4],
         |_| Ok::<_, String>(logits_for(4)),
-        |t, _| emitted0.push(t),
+        |t, f| emitted0.push((t, f)),
     )
     .expect("step 0 ple eos");
     assert!(gen0.is_empty() && emitted0.is_empty());
+    assert_eq!(m0.decode_tokens, 0);
 
     let seq = [2usize, 3, 4, 5];
     let mut step = 0usize;
     let mut emitted = Vec::new();
-    let (gen, _) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(
+    let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(
         &[1],
         4,
         &[6, 4],
@@ -1196,15 +1198,34 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
             step += 1;
             Ok::<_, String>(logits_for(w))
         },
-        |t, _| emitted.push(t),
+        |t, f| emitted.push((t, f)),
     )
     .expect("mid-gen ple eos");
     assert_eq!(gen, vec![2, 3]);
-    assert_eq!(emitted, vec![2, 3]);
+    assert_eq!(emitted, vec![(2, false), (3, false)]);
+    assert_eq!(m.decode_tokens, 2);
     assert_eq!(
         step, 3,
         "must stop forwarding immediately upon hitting ple eos"
     );
+
+    let mut step_b2 = 0usize;
+    let mut emitted_b2 = Vec::new();
+    let (gen_b2, m_b2) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(
+        &[1],
+        2,
+        &[6, 4],
+        |_| {
+            let w = seq[step_b2];
+            step_b2 += 1;
+            Ok::<_, String>(logits_for(w))
+        },
+        |t, f| emitted_b2.push((t, f)),
+    )
+    .expect("budget=2 exact");
+    assert_eq!(gen_b2, vec![2, 3]);
+    assert_eq!(emitted_b2, vec![(2, false), (3, true)]);
+    assert_eq!(m_b2.decode_tokens, 1);
 }
 
 #[cfg(feature = "inference")]

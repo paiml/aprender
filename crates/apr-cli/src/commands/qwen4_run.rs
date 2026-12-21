@@ -38,21 +38,27 @@ pub(crate) fn resolve_qwen4_ctx(requested: Option<usize>, meta_ctx: Option<u64>)
 }
 
 /// Collects valid in-vocab stop tokens for `qwen4exp` (`tokenizer.ggml.eos_token_id` and `qwen4exp.ple.eos_token_id`).
+/// Fails closed if `qwen4exp.ple.eos_token_id` is present with a non-integer type or out-of-vocab ID.
 #[cfg(feature = "inference")]
 #[rustfmt::skip]
-pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) -> Vec<u32> {
+pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) -> Result<Vec<u32>> {
     use realizar::gguf::GGUFValue;
     let mut stops = Vec::with_capacity(2);
     if let Some(e) = gguf.eos_token_id().filter(|&e| e < n_vocab) { stops.push(e); }
-    let ple_eos = match gguf.metadata.get("qwen4exp.ple.eos_token_id") {
-        Some(GGUFValue::UInt32(v)) => Some(*v),
-        Some(GGUFValue::UInt64(v)) => u32::try_from(*v).ok(),
-        Some(GGUFValue::Int32(v)) => u32::try_from(*v).ok(),
-        Some(GGUFValue::Int64(v)) => u32::try_from(*v).ok(),
-        _ => None,
-    };
-    if let Some(e) = ple_eos.filter(|&e| e < n_vocab && !stops.contains(&e)) { stops.push(e); }
-    stops
+    if let Some(raw) = gguf.metadata.get("qwen4exp.ple.eos_token_id") {
+        let e = match raw {
+            GGUFValue::UInt32(v) => Ok(*v),
+            GGUFValue::UInt64(v) => u32::try_from(*v).map_err(|_| ()),
+            GGUFValue::Int32(v) => u32::try_from(*v).map_err(|_| ()),
+            GGUFValue::Int64(v) => u32::try_from(*v).map_err(|_| ()),
+            _ => Err(()),
+        }
+        .ok()
+        .filter(|&e| e < n_vocab)
+        .ok_or_else(|| CliError::ValidationFailed(format!("invalid qwen4exp.ple.eos_token_id for n_vocab={n_vocab}")))?;
+        if !stops.contains(&e) { stops.push(e); }
+    }
+    Ok(stops)
 }
 
 #[cfg(feature = "inference")]
@@ -202,7 +208,7 @@ impl Qwen4CpuSession {
         if prompt_tokens.len() >= self.max_ctx {
             return Err(CliError::ValidationFailed(format!("Qwen4 prompt length {} >= max context {}", prompt_tokens.len(), self.max_ctx)));
         }
-        let (stops, budget) = (qwen4_stop_tokens(&self.gguf, self.n_vocab), max_tokens.min(self.max_ctx - prompt_tokens.len()));
+        let (stops, budget) = (qwen4_stop_tokens(&self.gguf, self.n_vocab)?, max_tokens.min(self.max_ctx - prompt_tokens.len()));
         self.runner
             .reset_checked()
             .map_err(|e| CliError::ValidationFailed(format!("Qwen4 reset failed: {e}")))?;
