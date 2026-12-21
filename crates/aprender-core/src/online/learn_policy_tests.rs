@@ -192,6 +192,15 @@ fn observe_rejects_invalid_and_saturates_updates_and_catches_overflow() {
     let e_ovf = pol.observe(&ctx, 0, f32::MAX).expect_err("overflow");
     assert!(e_ovf.to_string().contains("non-finite theta"));
 
+    // Mixed finite/non-finite theta: x = [0, 0, 0, 0.2, 0, 2.0], so A is diagonal on dims 0,1,2,4
+    // (giving finite theta[0]=theta[1]=theta[2]=theta[4]=0.0) while b[5]=2.0*f32::MAX overflows.
+    // Kills `theta.iter().any(|v| !v.is_finite())` -> `.all(...)`.
+    let sparse = KernelContext([0, 0, 0], QuantFormat::Q4K, 0, 200);
+    let e_mix = pol
+        .observe(&sparse, 1, f32::MAX)
+        .expect_err("mixed non-finite theta");
+    assert!(e_mix.to_string().contains("non-finite theta"));
+
     assert!(pol.observe(&ctx, 0, 0.0).is_ok());
     assert_eq!(pol.updates[0], 1);
 
