@@ -266,7 +266,7 @@ fn score_format_svg_emits_pure_svg_even_with_badge_flag() {
     let label = trimmed[text_start..]
         .split('>')
         .nth(1)
-        .and_then(|s| s.strip_suffix("</text></svg>"))
+        .and_then(|s| s.strip_suffix("</text"))
         .expect("score label");
     let score_str = label.split("/100 (").next().expect("score prefix");
     let score_val: f64 = score_str.parse().expect("numeric score");
