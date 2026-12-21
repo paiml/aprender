@@ -145,21 +145,59 @@ fn q5_k_avx2_multi_block_special_scales_and_shape_error() {
         let want = reference_q5k_block(blk);
         let base = b * QK_K;
         for i in 0..QK_K {
-            if want[i].is_nan() {
-                assert!(got[base + i].is_nan());
-            } else {
-                assert_eq!(got[base + i].to_bits(), want[i].to_bits());
-            }
+            assert_eq!(
+                got[base + i].to_bits(),
+                want[i].to_bits(),
+                "blk={b} i={i} got={:#010x} want={:#010x}",
+                got[base + i].to_bits(),
+                want[i].to_bits()
+            );
         }
     }
 
     let nan_blk = make_q5k_block(0x7E00, 0x3800, 0);
+    let nan_want = reference_q5k_block(&nan_blk);
     let nan_out = dequantize_q5_k(&nan_blk).unwrap();
-    assert!(nan_out.iter().all(|v| v.is_nan()));
+    for i in 0..QK_K {
+        assert!(nan_out[i].is_nan(), "nan_blk i={i} must be NaN");
+        assert_eq!(
+            nan_out[i].to_bits(),
+            nan_want[i].to_bits(),
+            "nan_blk i={i} got={:#010x} want={:#010x}",
+            nan_out[i].to_bits(),
+            nan_want[i].to_bits()
+        );
+    }
 
     let err = dequantize_q5_k(&[0u8; Q5_K_SB_BYTES + 1]).expect_err("177 bytes must fail");
     assert!(
         format!("{err}").contains("not a multiple of super-block size"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn q5_k_avx2_sentinel_tail_guards_oob_write() {
+    const SENTINEL: f32 = f32::from_bits(0xDEADBEEF);
+    let blk = make_q5k_block(0x3800, 0x3400, 3);
+    let want = reference_q5k_block(&blk);
+
+    let mut buf = vec![SENTINEL; QK_K + 16];
+    let dst: &mut [f32; QK_K] = (&mut buf[..QK_K]).try_into().unwrap();
+    if expect_avx2() {
+        // SAFETY: expect_avx2() verifies AVX2 support; blk is 176 bytes, dst is 256 f32s.
+        unsafe { super::dequantize_q5_k_block_avx2(&blk, dst) };
+    } else {
+        super::dequantize_q5_k_block_scalar(&blk, dst);
+    }
+    for i in 0..QK_K {
+        assert_eq!(buf[i].to_bits(), want[i].to_bits(), "sentinel i={i}");
+    }
+    for (j, &s) in buf[QK_K..].iter().enumerate() {
+        assert_eq!(
+            s.to_bits(),
+            SENTINEL.to_bits(),
+            "OOB write past out[255] at offset +{j}"
+        );
+    }
 }
