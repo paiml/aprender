@@ -439,6 +439,65 @@ impl Qwen4RequestState {
         *self = snap.clone();
         Ok(())
     }
+
+    /// Lightweight snapshot for GPU-accelerated decode: copies only CPU-mutated
+    /// `position`, GDN `conv_ring`s, and `hc_residual`, skipping untouched CPU
+    /// `gdn.recurrent` matrices (~63 MB on 35B) and QSA KV caches.
+    #[must_use]
+    pub fn snapshot_lite(&self) -> Qwen4LiteSnapshot {
+        let gdn_conv_rings = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| match l {
+                LayerState::Gdn(g) => Some((i, g.conv_ring.clone())),
+                LayerState::Qsa(_) => None,
+            })
+            .collect();
+        Qwen4LiteSnapshot {
+            position: self.position,
+            gdn_conv_rings,
+            hc_residual: self.hc_residual.clone(),
+        }
+    }
+
+    /// Restores a [`Qwen4LiteSnapshot`]. Refuses mismatched residual or conv-ring shapes.
+    pub fn restore_lite(&mut self, snap: Qwen4LiteSnapshot) -> Result<(), StateError> {
+        check_len(snap.hc_residual.len(), self.hc_residual.len())?;
+        for (i, ring) in &snap.gdn_conv_rings {
+            match self.layers.get(*i) {
+                Some(LayerState::Gdn(g)) => check_len(ring.len(), g.conv_ring.len())?,
+                Some(LayerState::Qsa(_)) => {
+                    return Err(StateError::LayerKindMismatch {
+                        layer: *i,
+                        expected: "gdn",
+                    });
+                },
+                None => {
+                    return Err(StateError::LayerIndexOutOfBounds {
+                        layer: *i,
+                        num_layers: self.layers.len(),
+                    });
+                },
+            }
+        }
+        self.position = snap.position;
+        self.hc_residual = snap.hc_residual;
+        for (i, ring) in snap.gdn_conv_rings {
+            if let Some(LayerState::Gdn(g)) = self.layers.get_mut(i) {
+                g.conv_ring = ring;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Lightweight rollback snapshot for GPU-accelerated Qwen4 decode (`CCG-1.6l`).
+#[derive(Debug, Clone)]
+pub struct Qwen4LiteSnapshot {
+    position: usize,
+    gdn_conv_rings: Vec<(usize, Vec<f32>)>,
+    hc_residual: Vec<f32>,
 }
 
 /// `num_slots` independent request states.
