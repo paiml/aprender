@@ -420,16 +420,27 @@ fn test_kernel_name_q5k_gemv() {
 #[test]
 fn test_kernel_name_and_ptx_mwv_q5k_gemv() {
     let kernels = CudaKernels::new();
-    let kernel = KernelType::MwvQ5KGemv {
-        k: 4096,
-        n: 2048,
-        num_warps: 4,
-    };
-    assert_eq!(kernels.kernel_name(&kernel), "mwv_q5k_gemv");
-    let ptx = kernels.generate_ptx(&kernel);
-    assert!(ptx.contains(".visible .entry mwv_q5k_gemv"));
-    assert!(ptx.contains("bar.sync"));
-    assert_eq!(ptx.matches("ld.shared.f32").count(), 4);
+    for warps in [1u32, 3, 4] {
+        let kernel = KernelType::MwvQ5KGemv {
+            k: 4096,
+            n: 2048,
+            num_warps: warps,
+        };
+        assert_eq!(kernels.kernel_name(&kernel), "mwv_q5k_gemv");
+        let ptx = kernels.generate_ptx(&kernel);
+        assert!(ptx.contains(".visible .entry mwv_q5k_gemv"));
+        assert!(ptx.contains("bar.sync 0;"));
+        assert_eq!(ptx.matches("ld.shared.f32").count(), warps as usize);
+    }
+    // Pin q5k_gemv_into dispatch & LaunchConfig in executor/device.rs.
+    let dev_src = include_str!("executor/device.rs");
+    let fn_idx = dev_src
+        .find("pub fn q5k_gemv_into(")
+        .expect("q5k_gemv_into");
+    let body = &dev_src[fn_idx..fn_idx + 720];
+    assert!(body.contains("let num_warps = self.gpu_profile.mwv_warps.max(1);"));
+    assert!(body.contains("KernelType::MwvQ5KGemv { k, n, num_warps }"));
+    assert!(body.contains("LaunchConfig::grid_2d(n, 1, num_warps * 32, 1)"));
 }
 
 #[test]
