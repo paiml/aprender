@@ -113,18 +113,13 @@ pub(crate) fn collect_paired_samples(
 fn measure_probe_timing() -> Result<TimingSamples, CliError> {
     let a = aprender::primitives::Matrix::from_vec(16, 32, vec![0.25; 512]).map_err(fail)?;
     let b = aprender::primitives::Matrix::from_vec(32, 16, vec![-0.5; 512]).map_err(fail)?;
-    let run = |reps: u32| -> Result<f64, CliError> {
+    collect_paired_samples(|_| {
         let t0 = Instant::now();
-        (0..reps)
+        (0..8)
             .try_for_each(|_| a.matmul(&b).map(|m| drop(std::hint::black_box(m))))
             .map_err(fail)?;
         Ok(t0.elapsed().as_secs_f64() * 1e6)
-    };
-    let mut reps = 1u32;
-    while reps < 64 && run(reps)? < 500.0 {
-        reps *= 2;
-    }
-    collect_paired_samples(|_| run(reps))
+    })
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)

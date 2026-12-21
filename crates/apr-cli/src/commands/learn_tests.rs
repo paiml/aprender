@@ -550,9 +550,51 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
         assert_eq!(call_log[2 * r + 1], !cf);
     }
 
-    // Exercise live run_to -> measure_probe_timing (A/A null self-probe, no wall-clock timing assertion).
+    // Policy persistence with --verify-timing: Verified writes updated checkpoint (kills !observed -> a.reward.is_none());
+    // host-Inconclusive leaves existing policy untouched.
+    let vt_pol = dir.path().join("vt_policy.apr");
+    let init_bytes = MacroKernelPolicy::new(1.0)
+        .expect("new")
+        .save_apr_bytes()
+        .expect("save");
+    std::fs::write(&vt_pol, &init_bytes).expect("write init");
+    let mut vt_pol_args = make_args(Some(&vt_pol), None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_pol_args.verify_timing = true;
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0, // host-Inconclusive (BaselineDrift) -> must not rewrite
+        }),
+    )
+    .expect("host inconclusive preserves policy");
+    assert_eq!(std::fs::read(&vt_pol).expect("read"), init_bytes);
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0, // Verified -> must persist updates=[1,0,0,0]
+        }),
+    )
+    .expect("verified persists policy");
+    let updated_pol =
+        MacroKernelPolicy::load_apr_bytes(&std::fs::read(&vt_pol).expect("read updated"))
+            .expect("load updated");
+    assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
+
+    // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
     let mut out_live = Vec::new();
-    run_to(&vt_args, true, &mut out_live).expect("live A/A self-probe");
+    run_to(&vt_args, true, &mut out_live).expect("live self-probe");
     assert!(String::from_utf8(out_live)
         .expect("utf8")
         .contains("\"timing_verdict\":\""));

@@ -31,7 +31,6 @@ fn timing_noise_classification_and_bandit_reward_cover_every_variant() {
         TimingNoise::TailUnstable(Side::Base),
         TimingNoise::OrderEffect(Side::Base),
         TimingNoise::BaselineDrift,
-        TimingNoise::InfraError,
     ] {
         assert!(!host.is_candidate_attributable());
         assert_eq!(TimingVerdict::Inconclusive(host).bandit_reward(), None);
@@ -117,7 +116,38 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
     t_anc100.candidate_us = [100.0; ROUNDS];
     assert_eq!(score_timing(&t_anc100), TimingVerdict::NoSpeedup);
 
-    // Sub-floor candidate: mb.min(a) vs mb.max(a) pin (base=1100, anchor=1000, cand=21 -> 47.6x Invalid, not 52.4x Implausible).
+    // Sub-floor candidate: exact 50x (> vs >=), mb.min(a), non-uniform cs[5]/cs[6], NaN/+INF, <=0.
+    let mut t_sub50 = good_timing();
+    t_sub50.candidate_us = [20.0; ROUNDS]; // 1000/20 == 50.0 -> Invalid(Cand), kills > -> >=
+    assert_eq!(
+        score_timing(&t_sub50),
+        TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
+    );
+    let mut t_cs5 = good_timing();
+    t_cs5.candidate_us = [
+        19.0, 19.0, 19.0, 19.0, 19.0, 19.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0,
+    ]; // median 509.5 -> Invalid(Cand); mutant cs[5]=19 -> ImplausibleSpeedup
+    assert_eq!(
+        score_timing(&t_cs5),
+        TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
+    );
+    let mut t_cs6 = good_timing();
+    t_cs6.candidate_us = [
+        10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0,
+    ]; // median 19.0 -> 52.6x ImplausibleSpeedup; mutant cs[6]=28 -> 35.7x Invalid(Cand)
+    assert_eq!(
+        score_timing(&t_cs6),
+        TimingVerdict::Inconclusive(TimingNoise::ImplausibleSpeedup)
+    );
+    for bad_c in [f64::INFINITY, f64::NAN] {
+        let mut t_nf = good_timing();
+        t_nf.candidate_us = [10.0; ROUNDS];
+        t_nf.candidate_us[11] = bad_c; // kills dropping v.is_finite()
+        assert_eq!(
+            score_timing(&t_nf),
+            TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
+        );
+    }
     let mut t_min_a = good_timing();
     t_min_a.anchor_us = 1000.0;
     t_min_a.baseline_us = [1100.0; ROUNDS];
@@ -143,7 +173,7 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
     );
 
-    // Tail unstable boundaries: exact 2.0x passes (> vs >=), >2.0x rejects Base & Cand, low-outlier kills xs[0]->xs[1].
+    // Tail unstable boundaries: exact 2.0x passes (> vs >=), >2.0x rejects Base & Cand, low-outliers kill xs[0]->xs[1] on BOTH sides.
     let mut t_b2x = good_timing();
     t_b2x.baseline_us[0] = 2000.0;
     assert!(matches!(
@@ -156,8 +186,14 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         score_timing(&t_c2x),
         TimingVerdict::Verified { .. }
     ));
+    let mut t_low_b = good_timing();
+    t_low_b.baseline_us[0] = 480.0; // 1000/480 > 2.0; kills xs[0]->xs[1] on baseline
+    assert_eq!(
+        score_timing(&t_low_b),
+        TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Base))
+    );
     let mut t_low_c = good_timing();
-    t_low_c.candidate_us[0] = 240.0; // 500/240 > 2.0; kills xs[0]->xs[1]
+    t_low_c.candidate_us[0] = 240.0; // 500/240 > 2.0; kills xs[0]->xs[1] on candidate
     assert_eq!(
         score_timing(&t_low_c),
         TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Cand))

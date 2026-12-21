@@ -1,5 +1,4 @@
 //! Anti-hack RLVR Gate 3 timing verifier (balanced 12-round A/B + anchor) (APR-LEARN-001).
-use crate::online::rl_veto::VerifiableOutcome;
 pub const ROUNDS: usize = 12;
 pub const MIN_SAMPLE_US: f64 = 100.0;
 pub const MIN_SPEEDUP: f64 = 1.05;
@@ -16,7 +15,6 @@ pub enum TimingNoise {
     OrderEffect(Side),
     BaselineDrift,
     ImplausibleSpeedup,
-    InfraError,
 }
 impl TimingNoise {
     pub const fn is_candidate_attributable(self) -> bool {
@@ -116,15 +114,10 @@ pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
     if speedup > MAX_SPEEDUP || r[11] > MAX_SPEEDUP {
         return V::Inconclusive(N::ImplausibleSpeedup);
     }
-    let out = VerifiableOutcome {
-        verified: true,
-        shaped_reward: (speedup - 1.0) / (speedup + 2.0),
-    };
-    out.effective_reward()
-        .map_or(V::Inconclusive(N::InfraError), |reward| V::Verified {
-            reward,
-            speedup,
-        })
+    V::Verified {
+        reward: (speedup - 1.0) / (speedup + 2.0),
+        speedup,
+    }
 }
 #[cfg(test)]
 #[path = "rlvr_timing_tests.rs"]
