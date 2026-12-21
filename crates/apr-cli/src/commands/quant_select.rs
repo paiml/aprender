@@ -60,31 +60,66 @@ pub(crate) fn pick_gguf_shard_group(c: &[(String, Vec<String>)]) -> Option<Vec<S
         .map(|(_, f)| f.clone())
 }
 
+pub(crate) fn exact_quant_match_rank(name: &str, quant: &str) -> Option<u8> {
+    let (low, q) = (name.to_ascii_lowercase(), quant.to_ascii_lowercase());
+    let trim = low.strip_suffix(".gguf").unwrap_or(&low);
+    if q.is_empty() {
+        return None;
+    }
+    let b = trim.rsplit('/').next().unwrap_or(trim);
+    if b == q {
+        return Some(0);
+    }
+    let ud_mismatch =
+        !q.starts_with("ud-") && (b.ends_with(&format!("-ud-{q}")) || b == format!("ud-{q}"));
+    if !ud_mismatch && (b.ends_with(&format!("-{q}")) || b.ends_with(&format!(".{q}"))) {
+        return Some(1);
+    }
+    trim.rsplit_once('/')
+        .is_some_and(|(d, _)| d.split('/').any(|s| s == q))
+        .then_some(2)
+}
+
+fn unique_best_match<'a, T>(mut matches: Vec<(u8, &'a str, T)>, quant: &str) -> Result<Option<T>> {
+    let Some(best_rank) = matches.iter().map(|(r, _, _)| *r).min() else {
+        return Ok(None);
+    };
+    matches.retain(|(r, _, _)| *r == best_rank);
+    if matches.len() > 1 {
+        let mut names: Vec<&str> = matches.iter().map(|(_, n, _)| *n).collect();
+        names.sort_unstable();
+        return Err(CliError::ValidationFailed(format!(
+            "Ambiguous quant '{quant}' matches multiple GGUF candidates: {}",
+            names.join(", ")
+        )));
+    }
+    Ok(matches.into_iter().next().map(|(_, _, v)| v))
+}
+
 pub(crate) fn pick_gguf_shard_group_for_quant(
     c: &[(String, Vec<String>)],
     quant: Option<&str>,
-) -> Option<Vec<String>> {
+) -> Result<Option<Vec<String>>> {
     let Some(q) = quant else {
-        return pick_gguf_shard_group(c);
+        return Ok(pick_gguf_shard_group(c));
     };
-    c.iter()
-        .filter_map(|(p, f)| {
-            quant_match_rank(p, q).map(|r| ((r, p.to_ascii_lowercase(), p.as_str()), f))
-        })
-        .min_by_key(|(k, _)| k.clone())
-        .map(|(_, f)| f.clone())
+    let matches = c
+        .iter()
+        .filter_map(|(p, f)| exact_quant_match_rank(p, q).map(|r| (r, p.as_str(), f.clone())))
+        .collect();
+    unique_best_match(matches, q)
 }
 
 pub(crate) fn select_single_gguf_for_quant<'a>(
     gguf_files: &[&'a str],
     quant: &str,
-) -> Option<&'a str> {
-    gguf_files
+) -> Result<Option<&'a str>> {
+    let matches = gguf_files
         .iter()
         .copied()
-        .filter_map(|f| quant_match_rank(f, quant).map(|r| ((r, f.to_ascii_lowercase(), f), f)))
-        .min_by_key(|(k, _)| k.clone())
-        .map(|(_, f)| f)
+        .filter_map(|f| exact_quant_match_rank(f, quant).map(|r| (r, f, f)))
+        .collect();
+    unique_best_match(matches, quant)
 }
 
 #[cfg(test)]

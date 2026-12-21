@@ -531,6 +531,15 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         .filter_map(|s| s["rfilename"].as_str())
         .collect();
 
+    resolve_hf_filenames(&filenames, org, repo, quant)
+}
+
+pub(crate) fn resolve_hf_filenames(
+    filenames: &[&str],
+    org: &str,
+    repo: &str,
+    quant: Option<&str>,
+) -> Result<ResolvedModel> {
     let gguf_files: Vec<&str> = filenames
         .iter()
         .copied()
@@ -551,11 +560,11 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
         return resolve_sharded_safetensors(org, repo);
     }
 
-    if let Some(model) = find_safetensors_file(&filenames, org, repo) {
+    if let Some(model) = find_safetensors_file(filenames, org, repo) {
         return Ok(model);
     }
 
-    resolve_hf_model_fallback(&filenames, org, repo)
+    resolve_hf_model_fallback(filenames, org, repo)
 }
 
 /// GH-357: Handle repos with no GGUF/SafeTensors — detect PyTorch-only repos.
@@ -608,7 +617,7 @@ pub(crate) fn resolve_gguf_candidates(
     repo: &str,
     quant: Option<&str>,
 ) -> Result<ResolvedModel> {
-    if let Some(shard_files) = detect_gguf_shards_for_quant(gguf_files, quant) {
+    if let Some(shard_files) = detect_gguf_shards_for_quant(gguf_files, quant)? {
         return Ok(ResolvedModel::Sharded {
             org: org.to_string(),
             repo: repo.to_string(),
@@ -616,7 +625,7 @@ pub(crate) fn resolve_gguf_candidates(
         });
     }
     if let Some(q) = quant {
-        if let Some(f) = super::quant_select::select_single_gguf_for_quant(gguf_files, q) {
+        if let Some(f) = super::quant_select::select_single_gguf_for_quant(gguf_files, q)? {
             return Ok(ResolvedModel::SingleFile(format!("hf://{org}/{repo}/{f}")));
         }
         return Err(CliError::ValidationFailed(format!(
@@ -626,14 +635,7 @@ pub(crate) fn resolve_gguf_candidates(
     Ok(select_best_gguf(gguf_files, org, repo))
 }
 
-pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
-    detect_gguf_shards_for_quant(gguf_files, None)
-}
-
-pub(crate) fn detect_gguf_shards_for_quant(
-    gguf_files: &[&str],
-    quant: Option<&str>,
-) -> Option<Vec<String>> {
+fn complete_gguf_shard_groups(gguf_files: &[&str]) -> Vec<(String, Vec<String>)> {
     use std::collections::BTreeMap;
     // (prefix, total) -> { part_no -> original_filename }
     let mut groups: BTreeMap<(String, u32), BTreeMap<u32, String>> = BTreeMap::new();
@@ -645,7 +647,7 @@ pub(crate) fn detect_gguf_shards_for_quant(
                 .insert(part, f.to_string());
         }
     }
-    let complete: Vec<(String, Vec<String>)> = groups
+    groups
         .into_iter()
         .filter_map(|((p, total), parts)| {
             (total >= 2
@@ -653,7 +655,18 @@ pub(crate) fn detect_gguf_shards_for_quant(
                 && (1..=total).all(|n| parts.contains_key(&n)))
             .then(|| (p, parts.into_values().collect()))
         })
-        .collect();
+        .collect()
+}
+
+pub(crate) fn detect_gguf_shards(gguf_files: &[&str]) -> Option<Vec<String>> {
+    super::quant_select::pick_gguf_shard_group(&complete_gguf_shard_groups(gguf_files))
+}
+
+pub(crate) fn detect_gguf_shards_for_quant(
+    gguf_files: &[&str],
+    quant: Option<&str>,
+) -> Result<Option<Vec<String>>> {
+    let complete = complete_gguf_shard_groups(gguf_files);
     super::quant_select::pick_gguf_shard_group_for_quant(&complete, quant)
 }
 
