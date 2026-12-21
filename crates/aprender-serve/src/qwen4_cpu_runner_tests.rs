@@ -3379,7 +3379,7 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let snap_layer2 = st_three.snapshot_lite();
     let mut st_one = Qwen4RequestState::new(Qwen4StateShape {
         layer_kinds: vec![LayerStateKind::Gdn],
-        ..shape
+        ..shape.clone()
     })
     .expect("one layer");
     st_one.hc_residual_mut().fill(5.5);
@@ -3399,6 +3399,54 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     );
     assert_eq!(st_one.position(), 0);
     assert!(st_one.hc_residual().iter().all(|&v| v == 5.5));
+    // 4b. [Gdn, Gdn, Gdn] snap (3 rings) into [Gdn, Gdn] target (2 layers) kills
+    //     num_layers: self.layers.len() -> snap.gdn_conv_rings.len() (would yield 3).
+    let st_three_gdn = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![
+            LayerStateKind::Gdn,
+            LayerStateKind::Gdn,
+            LayerStateKind::Gdn,
+        ],
+        ..shape.clone()
+    })
+    .expect("three gdn");
+    assert_eq!(
+        st_two_gdn.restore_lite(st_three_gdn.snapshot_lite()),
+        Err(StateError::LayerIndexOutOfBounds {
+            layer: 2,
+            num_layers: 2,
+        })
+    );
+    // 4c. Both hc_residual and conv_ring mismatched -> hc check_len runs first (16 vs 8).
+    let mut st_bad_both = Qwen4RequestState::new(Qwen4StateShape {
+        hidden_dim: 8,
+        gdn_conv_dim: 8,
+        ..shape.clone()
+    })
+    .expect("bad both");
+    assert_eq!(
+        st_bad_both.restore_lite(snap.clone()),
+        Err(StateError::LengthMismatch {
+            expected: 16,
+            actual: 8,
+        })
+    );
+    // 4d. Full restore / max_abs_diff check_compatible pins: hc hidden_dim-only diff + layer count diff.
+    assert_eq!(
+        st_bad_hc.max_abs_diff(&st),
+        Err(StateError::InvalidConfig("hc shape differs"))
+    );
+    assert_eq!(
+        st_bad_hc.restore(&st.snapshot()),
+        Err(StateError::InvalidConfig("hc shape differs"))
+    );
+    assert_eq!(
+        st_two.restore(&st_three.snapshot()),
+        Err(StateError::LengthMismatch {
+            expected: 2,
+            actual: 3,
+        })
+    );
 
     // Runner-level Full vs Lite dispatch + PLE rollback on BOTH CPU (Full) and GPU (Lite) modes.
     let tmp = tempfile::tempdir().expect("tempdir");
