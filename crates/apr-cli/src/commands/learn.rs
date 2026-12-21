@@ -1,10 +1,12 @@
 //! `apr learn` CLI command (APR-LEARN-001).
 use crate::{error::CliError, Cli, Commands, ModelOpsCommands};
 use aprender::online::learn_policy::*;
+use aprender::online::rlvr_timing::{score_timing, TimingSamples, TimingVerdict, ROUNDS};
 use aprender::online::rlvr_verifier::{check_parity, check_safety, checked_shape_lens};
 use batuta_common::cli_roles::{FreeText, OutputPath};
 use sha2::{Digest, Sha256};
 use std::io::Write;
+use std::time::Instant;
 const Q: [&str; 5] = ["q4k", "q5k", "q6k", "iq4nl", "q8_0"];
 #[derive(clap::Args, Debug)]
 pub struct LearnArgs {
@@ -32,6 +34,8 @@ pub struct LearnArgs {
     pub tile_size: Option<u16>,
     #[arg(long)]
     pub verify_parity: bool,
+    #[arg(long)]
+    pub verify_timing: bool,
 }
 fn fail(e: impl std::fmt::Display) -> CliError {
     CliError::ValidationFailed(e.to_string())
@@ -69,6 +73,14 @@ fn load_or_new(a: &LearnArgs) -> Result<(MacroKernelPolicy, Option<Vec<u8>>), Cl
         Ok((MacroKernelPolicy::new(1.0).map_err(fail)?, None))
     }
 }
+fn run_probe_matmul() -> Result<Vec<f32>, CliError> {
+    let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    aprender::primitives::Matrix::from_vec(2, 16, a_in)
+        .and_then(|ma| ma.matmul(&aprender::primitives::Matrix::from_vec(16, 2, b_in)?))
+        .map(|m| m.as_slice().to_vec())
+        .map_err(fail)
+}
 pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError> {
     let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
     let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
@@ -86,15 +98,46 @@ pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError>
         .map_err(|v| fail(format!("parity check failed: {v:?}")))?;
     Ok(cand.iter().copied().sum())
 }
-pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
-    run_to_with_probe(a, json, out, None)
+pub(crate) fn collect_paired_samples(
+    mut measure: impl FnMut(bool) -> Result<f64, CliError>,
+) -> Result<TimingSamples, CliError> {
+    let mut anc = [measure(false)?, measure(false)?, measure(false)?];
+    anc.sort_by(f64::total_cmp);
+    let cand_first = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let (mut candidate_us, mut baseline_us) = ([0.0; ROUNDS], [0.0; ROUNDS]);
+    for (r, &cf) in cand_first.iter().enumerate() {
+        let (x, y) = (measure(cf)?, measure(!cf)?);
+        (candidate_us[r], baseline_us[r]) = if cf { (x, y) } else { (y, x) };
+    }
+    Ok(TimingSamples {
+        candidate_us,
+        baseline_us,
+        cand_first,
+        anchor_us: anc[1],
+    })
 }
-pub(crate) fn run_to_with_probe(
+fn measure_probe_timing() -> Result<TimingSamples, CliError> {
+    collect_paired_samples(|_| {
+        let t0 = Instant::now();
+        std::hint::black_box(run_probe_matmul()?);
+        Ok(t0.elapsed().as_micros() as f64)
+    })
+}
+pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
+    run_to_with_hooks(a, json, out, None, None)
+}
+pub(crate) fn run_to_with_hooks(
     a: &LearnArgs,
     json: bool,
     out: &mut impl Write,
     cand_override: Option<&[f32]>,
+    timing_override: Option<TimingSamples>,
 ) -> Result<(), CliError> {
+    if a.reward.is_some() && a.verify_timing {
+        return Err(fail("--reward and --verify-timing are mutually exclusive"));
+    }
     let quant = QuantFormat::parse(&a.quant).map_err(fail)?;
     let (m, k, n, b, sm, q) = (a.m, a.k, a.n, a.batch, a.sm_tier, &a.quant);
     checked_shape_lens((m, k, n)).ok_or_else(|| fail("invalid shape dimensions"))?;
@@ -119,20 +162,32 @@ pub(crate) fn run_to_with_probe(
         let cand_slice = match cand_override {
             Some(c) => c,
             None => {
-                let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
-                let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
-                owned = aprender::primitives::Matrix::from_vec(2, 16, a_in)
-                    .and_then(|ma| ma.matmul(&aprender::primitives::Matrix::from_vec(16, 2, b_in)?))
-                    .map_err(fail)?;
-                owned.as_slice()
+                owned = run_probe_matmul()?;
+                &owned
             }
         };
         Some(verify_probe_against_oracle(cand_slice)?)
     } else {
         None
     };
+    let mut observed = a.reward.is_some();
+    let timing_tag = if a.verify_timing {
+        let samples = timing_override.map_or_else(measure_probe_timing, Ok)?;
+        let verdict = score_timing(&samples);
+        if let Some(r) = verdict.bandit_reward() {
+            pol.observe(&ctx, arm, r as f32).map_err(fail)?;
+            observed = true;
+        }
+        Some(match verdict {
+            TimingVerdict::Verified { .. } => "verified",
+            TimingVerdict::NoSpeedup => "no_speedup",
+            TimingVerdict::Inconclusive(_) => "inconclusive",
+        })
+    } else {
+        None
+    };
     let bytes = match loaded_raw {
-        Some(raw) if a.reward.is_none() => raw,
+        Some(raw) if !observed => raw,
         _ => {
             let b = pol.save_apr_bytes().map_err(fail)?;
             if let Some(path) = a.policy.as_deref() {
@@ -154,10 +209,12 @@ pub(crate) fn run_to_with_probe(
     );
     if json {
         let pj = parity_sum.map_or(String::new(), |s| format!(",\"parity_sum\":{s:.2}"));
-        writeln!(out, "{{\"arm\":{arm},\"num_warps\":{w},\"tile_size\":{t},\"prefetch_dist\":{p},\"dispatch_path\":{d},\"updates\":{u},\"score\":{sc:.4},\"m\":{m},\"k\":{k},\"n\":{n},\"quant\":\"{q}\",\"batch\":{b},\"sm_tier\":{sm},\"sha256\":\"{sha}\"{pj}}}")
+        let tj = timing_tag.map_or(String::new(), |v| format!(",\"timing_verdict\":\"{v}\""));
+        writeln!(out, "{{\"arm\":{arm},\"num_warps\":{w},\"tile_size\":{t},\"prefetch_dist\":{p},\"dispatch_path\":{d},\"updates\":{u},\"score\":{sc:.4},\"m\":{m},\"k\":{k},\"n\":{n},\"quant\":\"{q}\",\"batch\":{b},\"sm_tier\":{sm},\"sha256\":\"{sha}\"{pj}{tj}}}")
     } else {
         let pv = parity_sum.map_or(String::new(), |s| format!(" parity_sum={s:.2}"));
-        writeln!(out, "arm={arm} warps={w} tile={t} prefetch={p} path={d} updates={u} score={sc:.4} shape={m}x{k}x{n} quant={q} batch={b} sm={sm} sha256={sha}{pv}")
+        let tv = timing_tag.map_or(String::new(), |v| format!(" timing_verdict={v}"));
+        writeln!(out, "arm={arm} warps={w} tile={t} prefetch={p} path={d} updates={u} score={sc:.4} shape={m}x{k}x{n} quant={q} batch={b} sm={sm} sha256={sha}{pv}{tv}")
     }
     .map_err(fail)
 }
