@@ -24,11 +24,92 @@ pub(crate) const SSE2_LN_POLY: [f32; 5] = [1.0 / 9.0, 1.0 / 7.0, 1.0 / 5.0, 1.0 
 pub(crate) const SSE2_LN_MANT_OFFSET: i32 = 0x004a_fb0d;
 pub(crate) const SSE2_LN_MANT_BASE: i32 = 0x3f35_04f3;
 
+/// 3-part Cody-Waite `pi/2` split and degree-9/8 Horner polynomials for `sin`/`cos` on `|r| <= pi/4`.
+pub(crate) const SSE2_PIO2: [f32; 3] =
+    [f32::from_bits(0x3fc9_0000), f32::from_bits(0x39fd_a800), f32::from_bits(0x3288_85a3)];
+pub(crate) const SSE2_SIN_POLY: [f32; 4] =
+    [1.0 / 362_880.0, -1.0 / 5040.0, 1.0 / 120.0, -1.0 / 6.0];
+pub(crate) const SSE2_COS_POLY: [f32; 4] = [1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5];
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static FLOOR_CEIL_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static ROUND_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static LOG_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static SINCOS_FAST_VECS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[inline]
+unsafe fn scalar_sin_or_cos<const COS: bool>(a: &[f32], result: &mut [f32]) {
+    unsafe {
+        if COS {
+            super::scalar::ScalarBackend::cos(a, result);
+        } else {
+            super::scalar::ScalarBackend::sin(a, result);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn sincos_eval_f32x4<const COS: bool>(x: __m128) -> __m128 {
+    let qi = _mm_cvtps_epi32(_mm_mul_ps(x, _mm_set1_ps(std::f32::consts::FRAC_2_PI)));
+    let qf = _mm_cvtepi32_ps(qi);
+    let r = _mm_sub_ps(
+        _mm_sub_ps(
+            _mm_sub_ps(x, _mm_mul_ps(qf, _mm_set1_ps(SSE2_PIO2[0]))),
+            _mm_mul_ps(qf, _mm_set1_ps(SSE2_PIO2[1])),
+        ),
+        _mm_mul_ps(qf, _mm_set1_ps(SSE2_PIO2[2])),
+    );
+    let r2 = _mm_mul_ps(r, r);
+    let mut sp = _mm_set1_ps(SSE2_SIN_POLY[0]);
+    for &c in &SSE2_SIN_POLY[1..] {
+        sp = _mm_add_ps(_mm_mul_ps(sp, r2), _mm_set1_ps(c));
+    }
+    let sin_r = _mm_add_ps(r, _mm_mul_ps(_mm_mul_ps(r, r2), sp));
+    let mut cp = _mm_set1_ps(SSE2_COS_POLY[0]);
+    for &c in &SSE2_COS_POLY[1..] {
+        cp = _mm_add_ps(_mm_mul_ps(cp, r2), _mm_set1_ps(c));
+    }
+    let cos_r = _mm_add_ps(_mm_set1_ps(1.0), _mm_mul_ps(r2, cp));
+    let (one_i, two_i) = (_mm_set1_epi32(1), _mm_set1_epi32(2));
+    let q_eff = if COS { _mm_add_epi32(qi, one_i) } else { qi };
+    let use_cos = _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(q_eff, one_i), one_i));
+    let mag = _mm_or_ps(_mm_and_ps(use_cos, cos_r), _mm_andnot_ps(use_cos, sin_r));
+    let sign = _mm_castsi128_ps(_mm_slli_epi32::<30>(_mm_and_si128(q_eff, two_i)));
+    let y = _mm_xor_ps(mag, sign);
+    if COS {
+        y
+    } else {
+        let neg0 = _mm_and_ps(_mm_cmpeq_ps(x, _mm_setzero_ps()), _mm_and_ps(x, _mm_set1_ps(-0.0)));
+        _mm_or_ps(y, neg0)
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn sin_or_cos_sse2<const COS: bool>(a: &[f32], result: &mut [f32]) {
+    assert!(result.len() >= a.len(), "result slice shorter than input");
+    unsafe {
+        let (len, mut i) = (a.len(), 0);
+        let abs_mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        let limit = _mm_set1_ps(1024.0);
+        while i + 4 <= len {
+            let x = _mm_loadu_ps(a.as_ptr().add(i));
+            if _mm_movemask_ps(_mm_cmple_ps(_mm_and_ps(x, abs_mask), limit)) == 0xF {
+                #[cfg(test)]
+                SINCOS_FAST_VECS.with(|c| c.set(c.get() + 1));
+                _mm_storeu_ps(result.as_mut_ptr().add(i), sincos_eval_f32x4::<COS>(x));
+            } else {
+                scalar_sin_or_cos::<COS>(&a[i..i + 4], &mut result[i..i + 4]);
+            }
+            i += 4;
+        }
+        if i < len {
+            scalar_sin_or_cos::<COS>(&a[i..len], &mut result[i..len]);
+        }
+    }
 }
 
 #[inline]
@@ -415,17 +496,17 @@ impl VectorBackend for Sse2Backend {
     unsafe fn log10(a: &[f32], result: &mut [f32]) {
         unsafe { log_sse2::<2>(a, result) }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn sin(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::sin(a, result);
-        }
+        unsafe { sin_or_cos_sse2::<false>(a, result) }
     }
+    #[inline]
+    #[target_feature(enable = "sse2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn cos(a: &[f32], result: &mut [f32]) {
-        unsafe {
-            super::scalar::ScalarBackend::cos(a, result);
-        }
+        unsafe { sin_or_cos_sse2::<true>(a, result) }
     }
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn tan(a: &[f32], result: &mut [f32]) {
@@ -459,5 +540,7 @@ mod floor_ceil_tests;
 mod log_tests;
 #[cfg(test)]
 mod round_tests;
+#[cfg(test)]
+mod sin_cos_tests;
 #[cfg(test)]
 mod tests;
