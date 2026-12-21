@@ -163,24 +163,34 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     let full = format!("{SETUP}\n{body}");
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&full).env("CANARY", &canary);
-    let mut drop_tmp: Option<PathBuf> = None;
+    struct TempDirGuard(Option<PathBuf>);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            if let Some(d) = self.0.take() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+    let mut _drop_tmp = TempDirGuard(None);
     #[cfg(unix)]
     if drop_root {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
         use std::os::unix::process::CommandExt;
         if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
-            let d = std::env::temp_dir().join(format!("canary-nonroot-{}", std::process::id()));
-            std::fs::create_dir_all(&d).expect("mkdir nonroot tmpdir");
-            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777))
-                .expect("chmod 0777 nonroot tmpdir");
+            let d = std::env::temp_dir().join(format!(
+                "canary-nonroot-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir(&d).expect("mkdir nonroot tmpdir");
+            _drop_tmp.0 = Some(d.clone());
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod 0700 nonroot tmpdir");
+            chown(&d, Some(65534), Some(65534)).expect("chown 65534:65534 nonroot tmpdir");
             cmd.uid(65534).gid(65534).env("TMPDIR", &d);
-            drop_tmp = Some(d);
         }
     }
     let out = cmd.output().expect("spawn bash");
-    if let Some(d) = drop_tmp {
-        let _ = std::fs::remove_dir_all(d);
-    }
     assert!(
         out.status.success(),
         "failed:\nstdout:\n{}\nstderr:\n{}",
