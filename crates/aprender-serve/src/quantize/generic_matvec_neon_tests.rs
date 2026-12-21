@@ -1,7 +1,7 @@
 use super::super::dequant::{
     dequantize_q4_0, dequantize_q4_k, dequantize_q5_k, dequantize_q6_k, dequantize_q8_0,
 };
-use super::super::format_trait::{Q4_0Fmt, Q8_0Fmt, QuantBlockFormat, Q4K, Q5K, Q6K};
+use super::super::format_trait::{Q4_0Fmt, Q8_0Fmt, QuantBlockFormat, QuantFamily, Q4K, Q5K, Q6K};
 use super::{generic_parallel_matvec_into, neon_matvec4_dispatch};
 use crate::error::Result;
 
@@ -12,8 +12,38 @@ fn panic_dot(_: &[u8], _: &[f32]) -> Result<f32> {
 struct UnknownFmt;
 impl QuantBlockFormat for UnknownFmt {
     const FORMAT_ID: &'static str = "UNKNOWN";
+    const FAMILY: QuantFamily = QuantFamily::Simple;
     const ELEMENTS_PER_SUPERBLOCK: usize = 32;
     const SUPERBLOCK_BYTES: usize = 99;
+    const SUBBLOCKS_PER_SUPERBLOCK: usize = 1;
+    const ELEMENTS_PER_SUBBLOCK: usize = 32;
+    const QUANT_BITS: u8 = 4;
+    const HAS_DMIN: bool = false;
+    const QUANT_SIGNED: bool = false;
+    const ZERO_OFFSET: i32 = 0;
+    const ULP_TOLERANCE: u32 = 1;
+    const BITS_PER_WEIGHT: f32 = 4.0;
+    const D_OFFSET: usize = 0;
+    const DMIN_OFFSET: usize = 0;
+    const SCALES_OFFSET: usize = 0;
+    const SCALES_BYTES: usize = 0;
+    const QS_OFFSET: usize = 0;
+    const QS_BYTES: usize = 0;
+    fn read_d(_: &[u8]) -> f32 {
+        0.0
+    }
+    fn read_dmin(_: &[u8]) -> f32 {
+        0.0
+    }
+    fn extract_subblock_scale(_: &[u8], _: usize) -> f32 {
+        0.0
+    }
+    fn extract_subblock_min(_: &[u8], _: usize) -> f32 {
+        0.0
+    }
+    fn dequant_value(_: &[u8], _: usize) -> f32 {
+        0.0
+    }
 }
 
 fn synth_blocks(rows: usize, sb_bytes: usize, d_off: usize) -> Vec<u8> {
