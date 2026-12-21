@@ -3367,6 +3367,16 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         .all(|&v| v == 6.25));
     assert!(st_two.hc_residual().iter().all(|&v| v == 4.5));
 
+    let st_three = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![
+            LayerStateKind::Qsa,
+            LayerStateKind::Qsa,
+            LayerStateKind::Gdn,
+        ],
+        ..shape.clone()
+    })
+    .expect("three layers");
+    let snap_layer2 = st_three.snapshot_lite();
     let mut st_one = Qwen4RequestState::new(Qwen4StateShape {
         layer_kinds: vec![LayerStateKind::Gdn],
         ..shape
@@ -3377,6 +3387,13 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         st_one.restore_lite(snap_layer1),
         Err(StateError::LayerIndexOutOfBounds {
             layer: 1,
+            num_layers: 1,
+        })
+    );
+    assert_eq!(
+        st_one.restore_lite(snap_layer2),
+        Err(StateError::LayerIndexOutOfBounds {
+            layer: 2,
             num_layers: 1,
         })
     );
