@@ -3368,6 +3368,10 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let ple_before_cpu = format!("{:?}", r.ple);
     let snap_full = r.snapshot_state_for_step();
     let _ = r.forward_token(0).expect("cpu fwd ok");
+    assert!(
+        !r.last_step_used_lite_snapshot,
+        "CPU-mode forward_token_with_streams must take Full snapshot"
+    );
     assert_eq!(r.position(), 1);
     assert_ne!(
         format!("{:?}", r.ple),
@@ -3392,6 +3396,10 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     let snap_lite = r.snapshot_state_for_step();
     let snap_lite_dbg = format!("{snap_lite:?}");
     let _ = r.forward_token(0).expect("fwd ok");
+    assert!(
+        r.last_step_used_lite_snapshot,
+        "GPU-mode forward_token_with_streams must take Lite snapshot"
+    );
     assert_eq!(r.position(), 1);
     r.restore_state_for_step(snap_lite)
         .expect("restore lite runner");
