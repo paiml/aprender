@@ -214,7 +214,15 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         .to_string()
         .contains("non-regular"));
 
-    #[cfg(unix)]
+    let non_utf8_seal = td.path().join("badseal.json");
+    std::fs::write(&non_utf8_seal, &j).unwrap();
+    std::fs::write(seal_path_for(&non_utf8_seal), [0xff_u8]).unwrap();
+    assert!(run_with_writer(&non_utf8_seal, None, &mut Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("seal not UTF-8"));
+
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
         let bad_utf8 = td.path().join(std::ffi::OsStr::from_bytes(b"bad\xff.json"));
@@ -224,7 +232,10 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             .unwrap_err()
             .to_string()
             .contains("non-UTF-8 filename"));
+    }
 
+    #[cfg(unix)]
+    {
         let sym = td.path().join("sym.json");
         std::os::unix::fs::symlink(&p, &sym).unwrap();
         std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
@@ -378,6 +389,14 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
         (
             "emptybrick",
             j.replace(r#""name":"moe""#, r#""name":"""#),
+            "invalid brick entry",
+        ),
+        (
+            "second_bad_brick",
+            j.replace(
+                r#"[{"name":"moe","ms_per_tok":6.2}]"#,
+                r#"[{"name":"moe","ms_per_tok":6.2},{"name":"","ms_per_tok":1.0}]"#,
+            ),
             "invalid brick entry",
         ),
         (

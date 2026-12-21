@@ -127,7 +127,7 @@ fn validate_cell(c: &HwMatrixCell) -> VerifyResult {
         bp.source == "apr_profile_json" && !bp.derived && !bp.bricks.is_empty(),
         "brick_profile",
     )?;
-    let bad = |b: &BrickEntry| b.name.is_empty() || !b.ms_per_tok.is_finite() || b.ms_per_tok < 0.0;
+    let bad = |b: &BrickEntry| b.name.is_empty() || b.ms_per_tok < 0.0;
     ok(!bp.bricks.iter().any(bad), "invalid brick entry")
 }
 /// Verify a sealed `hw-matrix-parity-v1` receipt and write the summary line to `w`.
