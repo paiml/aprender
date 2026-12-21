@@ -205,18 +205,28 @@ fn silu(x: f32) -> f32 {
 /// Gated RMSNorm (`Qwen4ExpTextRMSNormGated`): `w * rmsnorm(x) * act(gate)`,
 /// per row of `weight.len()`. The weight is plain `w`, not `1 + w`.
 pub fn gated_rms_norm(x: &[f32], gate: &[f32], weight: &[f32], eps: f32, act: GateAct) -> Vec<f32> {
-    let d = weight.len().max(1);
-    let mut out = Vec::with_capacity(x.len());
+    let d = weight.len();
+    if d == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(x.len().min(gate.len()));
     for (xr, zr) in x.chunks(d).zip(gate.chunks(d)) {
-        let ms = xr.iter().map(|v| v * v).sum::<f32>() / xr.len() as f32;
+        let ms = crate::qwen4_hc_attn_wasm::dot_f32_fast(xr, xr) / xr.len() as f32;
         let inv = (ms + eps).sqrt().recip();
-        out.extend(xr.iter().zip(zr).zip(weight).map(|((&v, &z), &w)| {
-            let g = match act {
-                GateAct::Sigmoid => sigmoid(z),
-                GateAct::Silu => silu(z),
-            };
-            w * (v * inv) * g
-        }));
+        match act {
+            GateAct::Sigmoid => out.extend(
+                xr.iter()
+                    .zip(zr)
+                    .zip(weight)
+                    .map(|((&v, &z), &w)| w * (v * inv) * sigmoid(z)),
+            ),
+            GateAct::Silu => out.extend(
+                xr.iter()
+                    .zip(zr)
+                    .zip(weight)
+                    .map(|((&v, &z), &w)| w * (v * inv) * silu(z)),
+            ),
+        }
     }
     out
 }
@@ -1411,5 +1421,73 @@ mod tests {
             st1.step(&p2, &[0.0; 8], &[1]),
             Err(NgramError::Config { field: "conv", .. })
         ));
+    }
+
+    #[test]
+    fn gated_rms_norm_reference_values_and_boundaries() {
+        let (x, g, w, eps) = (
+            [3.0, -4.0, 0.0, 2.0],
+            [0.0, -2.0, 1.0, 2.0],
+            [2.0, -0.5],
+            1e-6,
+        );
+        let sig = gated_rms_norm(&x, &g, &w, eps, GateAct::Sigmoid);
+        let sil = gated_rms_norm(&x, &g, &w, eps, GateAct::Silu);
+        let (inv0, inv1) = (
+            (12.5f32 + eps).sqrt().recip(),
+            (2.0f32 + eps).sqrt().recip(),
+        );
+        let exp_sig = [
+            3.0 * inv0,
+            2.0 * inv0 * sigmoid(-2.0),
+            0.0,
+            -inv1 * sigmoid(2.0),
+        ];
+        let exp_sil = [0.0, 2.0 * inv0 * silu(-2.0), 0.0, -inv1 * silu(2.0)];
+        for ((&got, &want), (&g2, &w2)) in sig.iter().zip(&exp_sig).zip(sil.iter().zip(&exp_sil)) {
+            assert!((got - want).abs() < 1e-6, "sigmoid {got} vs {want}");
+            assert!((g2 - w2).abs() < 1e-6, "silu {g2} vs {w2}");
+        }
+        assert!(gated_rms_norm(&x, &g, &[], eps, GateAct::Sigmoid).is_empty());
+        assert_eq!(
+            gated_rms_norm(&[-2.0], &[0.0], &[3.0], 0.0, GateAct::Sigmoid),
+            vec![-1.5]
+        );
+        assert_eq!(
+            gated_rms_norm(&[0.0, 0.0], &[1.0, 1.0], &[1.0, 1.0], eps, GateAct::Sigmoid),
+            vec![0.0, 0.0]
+        );
+        let small = gated_rms_norm(
+            &[1e-3, 0.0],
+            &[0.0, 0.0],
+            &[1.0, 1.0],
+            eps,
+            GateAct::Sigmoid,
+        );
+        assert!((small[0] - 0.5 * 1e-3 * (5e-7f32 + eps).sqrt().recip()).abs() < 1e-6);
+        assert_eq!(
+            gated_rms_norm(&x, &g[..2], &w, eps, GateAct::Sigmoid),
+            sig[..2]
+        );
+        // Odd-tail length (d=5): exercises odd-tail scalar path on host and simd4+tail on wasm32.
+        let (xo, go, wo) = (
+            [1.0, -2.0, 3.0, -4.0, 5.0],
+            [0.5, -0.5, 1.0, -1.0, 0.25],
+            [1.0, 0.5, -1.0, 2.0, 0.25],
+        );
+        let odd = gated_rms_norm(&xo, &go, &wo, eps, GateAct::Silu);
+        let invo = (55.0f32 / 5.0 + eps).sqrt().recip();
+        for i in 0..5 {
+            assert!((odd[i] - wo[i] * (xo[i] * invo) * silu(go[i])).abs() < 1e-6);
+        }
+        let nan_out = gated_rms_norm(
+            &[f32::NAN, 1.0, 0.0, 2.0],
+            &[0.0; 4],
+            &[1.0, 1.0],
+            eps,
+            GateAct::Sigmoid,
+        );
+        assert!(nan_out[0].is_nan() && nan_out[1].is_nan());
+        assert!((nan_out[3] - inv1).abs() < 1e-6);
     }
 }
