@@ -619,7 +619,7 @@ fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
     assert!(trimmed.ends_with("</svg>"));
     assert!(trimmed.contains(r#"x="12.00" y="22.00""#));
     assert!(trimmed.contains("tier:canvas2d (cli-svg) | LIVE"));
-    assert!(trimmed.contains("apr:20.0 llama:20.0 (1.00x MATCH)"));
+    assert!(!trimmed.contains("llama:"));
     assert!(trimmed.contains("selected: TraceDemo (61.9ms)"));
     assert!(trimmed.contains("tok/s:20.0 alloc:2 h2d:1 sync:1"));
 
@@ -669,26 +669,6 @@ fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
     assert_eq!(bad_out.status.code(), Some(1));
     let bad_err = String::from_utf8(bad_out.stderr).expect("utf8 bad stderr");
     assert_eq!(bad_err, "Cockpit SVG error: invalid SVG control-char\n");
-
-    // Low-score manifest (< 50.0) must emit DIVERGE in CLI cockpit-svg output.
-    let low_manifest = dir.join("low.yaml");
-    fs::write(
-        &low_manifest,
-        "presentar: \"1.0\"\nname: \"Low\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
-    )
-    .expect("write low manifest");
-    let low_out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
-        .args([
-            "score",
-            low_manifest.to_str().expect("utf8"),
-            "--format",
-            "cockpit-svg",
-        ])
-        .output()
-        .expect("run low cockpit-svg");
-    assert!(low_out.status.success());
-    let low_svg = String::from_utf8(low_out.stdout).expect("utf8 low svg");
-    assert!(low_svg.contains("apr:20.0 llama:20.0 (1.00x DIVERGE)"));
 
     let _ = fs::remove_dir_all(&dir);
 }

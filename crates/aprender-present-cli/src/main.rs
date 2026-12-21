@@ -1187,20 +1187,14 @@ fn render_score_cockpit_svg(
     m: &presentar_yaml::Manifest,
     s: &QualityScore,
 ) -> Result<(String, u64), presentar_core::svg::SvgError> {
-    use presentar_core::{
-        render_trace_cockpit, svg::SvgCanvas, CockpitConfig, CompareSummary, RenderTier,
-    };
+    use presentar_core::{render_trace_cockpit, svg::SvgCanvas, CockpitConfig, RenderTier};
     let ctrl = build_score_trace_ctrl(m, s);
     let cfg = CockpitConfig {
         width: 640.0,
         height: 240.0,
         tier: RenderTier::Canvas2d,
         fallback_reason: Some("cli-svg".to_string()),
-        compare: Some(CompareSummary {
-            apr_tps: s.performance as f32, // 0..100 quality sub-score proxy (not live tok/s)
-            llama_tps: 20.0,               // fixed baseline reference constant (not live llama.cpp)
-            parity_match: s.overall >= 50.0,
-        }),
+        compare: None,
     };
     let cmds = render_trace_cockpit(ctrl.app(), &cfg).expect("valid cockpit viewport");
     SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height)
