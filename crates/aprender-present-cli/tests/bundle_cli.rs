@@ -582,3 +582,112 @@ fn score_format_trace_json_emits_mvu_trace_and_digest() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_format_cockpit_svg_emits_left_padded_svg_and_digest() {
+    let dir = scratch("score-cockpit-svg");
+    let manifest = dir.join("presentar.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"1.0\"\nname: \"TraceDemo\"\nversion: \"1.0.0\"\ndata:\n  gpu:\n    source: file://gpu.csv\nlayout:\n  type: stack\n  sections:\n    - id: s1\n      widgets: []\n    - id: s2\n      widgets: []\n",
+    )
+    .expect("write manifest");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "cockpit-svg",
+        ])
+        .output()
+        .expect("run score --format cockpit-svg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let trimmed = stdout.trim();
+    assert!(
+        trimmed.starts_with(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="640.00" height="240.00" viewBox="0 0 640.00 240.00">"#
+        ),
+        "got: {trimmed}"
+    );
+    assert!(trimmed.ends_with("</svg>"));
+    assert!(trimmed.contains(r#"x="12.00" y="22.00""#));
+    assert!(trimmed.contains("tier:canvas2d (cli-svg) | LIVE"));
+    assert!(trimmed.contains("apr:20.0 llama:20.0 (1.00x MATCH)"));
+    assert!(trimmed.contains("selected: TraceDemo (61.9ms)"));
+    assert!(trimmed.contains("tok/s:20.0 alloc:2 h2d:1 sync:1"));
+
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    let expected_digest = format!(
+        "fnv1a={:016x}\n",
+        presentar_core::svg::SvgCanvas::fnv1a_64(trimmed.as_bytes())
+    );
+    assert_eq!(stderr, expected_digest);
+
+    let badge = dir.join("badge.svg");
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "cockpit-svg",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format cockpit-svg --badge");
+    assert!(out_badge.status.success());
+    let stdout_badge = String::from_utf8(out_badge.stdout).expect("utf8 badge stdout");
+    assert!(!stdout_badge.contains("Badge written"));
+    assert_eq!(stdout_badge, stdout);
+    assert!(fs::read_to_string(&badge)
+        .expect("read badge")
+        .contains("<svg"));
+
+    // Control char in manifest name must return clean exit code 1 (not panic 101).
+    let bad_manifest = dir.join("bad.yaml");
+    fs::write(
+        &bad_manifest,
+        "presentar: \"1.0\"\nname: \"Bad\\u0001Name\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
+    )
+    .expect("write bad manifest");
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            bad_manifest.to_str().expect("utf8"),
+            "--format",
+            "cockpit-svg",
+        ])
+        .output()
+        .expect("run bad cockpit-svg");
+    assert_eq!(bad_out.status.code(), Some(1));
+    let bad_err = String::from_utf8(bad_out.stderr).expect("utf8 bad stderr");
+    assert_eq!(bad_err, "Cockpit SVG error: invalid SVG control-char\n");
+
+    // Low-score manifest (< 50.0) must emit DIVERGE in CLI cockpit-svg output.
+    let low_manifest = dir.join("low.yaml");
+    fs::write(
+        &low_manifest,
+        "presentar: \"1.0\"\nname: \"Low\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
+    )
+    .expect("write low manifest");
+    let low_out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            low_manifest.to_str().expect("utf8"),
+            "--format",
+            "cockpit-svg",
+        ])
+        .output()
+        .expect("run low cockpit-svg");
+    assert!(low_out.status.success());
+    let low_svg = String::from_utf8(low_out.stdout).expect("utf8 low svg");
+    assert!(low_svg.contains("apr:20.0 llama:20.0 (1.00x DIVERGE)"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
