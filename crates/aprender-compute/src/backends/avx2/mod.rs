@@ -441,7 +441,6 @@ impl VectorBackend for Avx2Backend {
     #[target_feature(enable = "avx2")]
     // SAFETY: caller ensures preconditions are met for this unsafe function
     unsafe fn swish(a: &[f32], result: &mut [f32]) {
-        contract_pre_silu!();
         unsafe { sigmoid_or_swish::<true>(a, result) }
         contract_post_silu!(result);
     }
