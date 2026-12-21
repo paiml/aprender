@@ -328,6 +328,12 @@ fn check_command_runs_subscription_refresh_schedule() {
         stdout.contains("Refresh ticks/s: 1"),
         "expected refresh ticks in stdout: {stdout}"
     );
+    let mvu_a = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=2 seq=2 hash="))
+        .expect("expected Refresh MVU line for 0-source manifest");
+    assert_eq!(mvu_a.len(), 16);
+    assert!(mvu_a.chars().all(|c| c.is_ascii_hexdigit()));
 
     let with_data = cwd.join("with_data.yaml");
     fs::write(
@@ -344,6 +350,16 @@ fn check_command_runs_subscription_refresh_schedule() {
     assert!(
         stdout_data.contains("Refresh ticks/s: 4"),
         "expected 4 refresh ticks/s for data manifest: {stdout_data}"
+    );
+    let mvu_b = stdout_data
+        .lines()
+        .find_map(|l| l.strip_prefix("  Refresh MVU: ticks=5 seq=5 hash="))
+        .expect("expected Refresh MVU line for 1-source manifest");
+    assert_eq!(mvu_b.len(), 16);
+    assert!(mvu_b.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(
+        mvu_a, mvu_b,
+        "distinct MVU schedules must produce distinct digests"
     );
     let _ = fs::remove_dir_all(&cwd);
 }

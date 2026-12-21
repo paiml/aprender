@@ -787,7 +787,7 @@ impl presentar_core::MvuApp for RefreshCheck {
     }
 }
 
-fn verify_refresh_schedule(sources: usize) -> u64 {
+fn verify_refresh_schedule(sources: usize) -> Result<(u64, u64, u64, String), String> {
     let interval_ms = if sources > 0 { 250 } else { 1_000 };
     let exec = presentar_core::default_executor();
     let mut store = presentar_core::Store::new(RefreshCheck {
@@ -797,32 +797,20 @@ fn verify_refresh_schedule(sources: usize) -> u64 {
     let _ = exec.step_store(&mut store, 0.0);
     let _ = exec.step_store(&mut store, 1_000.0);
 
-    let run_mvu = || {
-        let mut c = presentar_core::MvuController::new(RefreshCheck {
-            interval_ms,
-            ticks: 0,
-        });
-        let _ = c.dispatch(0);
-        let _ = c.tick(0.0);
-        let _ = c.tick(1_000.0);
-        c
-    };
-    let (mvu_a, mvu_b) = (run_mvu(), run_mvu());
-    let (Ok(sa), Ok(sb)) = (
-        presentar_core::parity_soak::snapshot_from_mvu(&mvu_a, Vec::new()),
-        presentar_core::parity_soak::snapshot_from_mvu(&mvu_b, Vec::new()),
-    ) else {
-        return 0;
-    };
-    if presentar_core::parity_soak::verify_cross_target_parity(&sa, &sb).is_err() {
-        return 0;
-    }
-    let mvu_ticks = mvu_a.seq().saturating_sub(1);
-    store
-        .state()
-        .ticks
-        .min(mvu_ticks)
-        .min(mvu_a.app().ticks.saturating_sub(1))
+    let mut mvu = presentar_core::MvuController::new(RefreshCheck {
+        interval_ms,
+        ticks: 0,
+    });
+    mvu.dispatch(0).map_err(|e| e.to_string())?;
+    mvu.tick(0.0).map_err(|e| e.to_string())?;
+    mvu.tick(1_000.0).map_err(|e| e.to_string())?;
+    let snap = presentar_core::parity_soak::snapshot_from_mvu(&mvu, Vec::new())
+        .map_err(|e| e.to_string())?;
+    let short_hash: String = snap.state_hash[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((store.state().ticks, mvu.app().ticks, mvu.seq(), short_hash))
 }
 
 fn check_manifest(path: &PathBuf) {
@@ -838,13 +826,21 @@ fn check_manifest(path: &PathBuf) {
 
     match presentar_yaml::Manifest::from_yaml(&content) {
         Ok(manifest) => {
-            let ticks = verify_refresh_schedule(manifest.data.len());
+            let (ticks, mvu_ticks, mvu_seq, mvu_hash) =
+                match verify_refresh_schedule(manifest.data.len()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("Refresh schedule MVU error: {e}");
+                        std::process::exit(1);
+                    }
+                };
             println!("Manifest valid!");
             println!("  Name: {}", manifest.name);
             println!("  Version: {}", manifest.version);
             println!("  Data sources: {}", manifest.data.len());
             println!("  Sections: {}", manifest.layout.sections.len());
             println!("  Refresh ticks/s: {ticks}");
+            println!("  Refresh MVU: ticks={mvu_ticks} seq={mvu_seq} hash={mvu_hash}");
         }
         Err(e) => {
             eprintln!("Manifest invalid: {}", e);

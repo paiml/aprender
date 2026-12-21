@@ -110,7 +110,13 @@ impl<A: MvuApp> MvuController<A> {
             }
             let follow_ups = self.app.update(msg.clone());
             self.queue.extend(follow_ups);
-            let digest = self.digest()?;
+            let digest = match self.digest() {
+                Ok(d) => d,
+                Err(err) => {
+                    self.queue.clear();
+                    return Err(err);
+                }
+            };
             self.seq = self.seq.saturating_add(1);
             steps.push(MvuStep {
                 seq: self.seq,

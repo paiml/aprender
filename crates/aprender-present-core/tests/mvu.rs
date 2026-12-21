@@ -7,7 +7,9 @@ enum TestMsg {
     Push(char),
     Branch,
     Chain(usize),
-    SetNaN,
+    FanOut,
+    SetNaNWithFollowUp,
+    ClearNaN,
     Tick(u64),
 }
 
@@ -52,8 +54,17 @@ impl MvuApp for TraceApp {
                     Vec::new()
                 }
             }
-            TestMsg::SetNaN => {
+            TestMsg::FanOut => {
+                self.log.push('F');
+                vec![TestMsg::FanOut, TestMsg::Push('S')]
+            }
+            TestMsg::SetNaNWithFollowUp => {
                 self.x = f32::NAN;
+                vec![TestMsg::Push('L')]
+            }
+            TestMsg::ClearNaN => {
+                self.x = 0.0;
+                self.log.push('R');
                 Vec::new()
             }
             TestMsg::Tick(t) => {
@@ -119,7 +130,7 @@ fn mvu_controller_enforces_fifo_reentry_and_sequence_numbers() {
 
 #[test]
 fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
-    // Exactly MAX_MVU_REENTRY steps (initial + 63 follow-ups) succeeds.
+    // Exactly MAX_MVU_REENTRY steps (initial + 63 follow-ups) succeeds; +1 fails closed.
     let mut ok_ctrl = MvuController::new(TraceApp::new(0));
     let steps = ok_ctrl
         .dispatch(TestMsg::Chain(MAX_MVU_REENTRY - 1))
@@ -127,11 +138,20 @@ fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
     assert_eq!(steps.len(), MAX_MVU_REENTRY);
     assert_eq!(ok_ctrl.seq(), MAX_MVU_REENTRY as u64);
 
-    // MAX_MVU_REENTRY + 1 fails closed AND clears leftover queue.
+    let mut boundary_err = MvuController::new(TraceApp::new(0));
+    assert_eq!(
+        boundary_err.dispatch(TestMsg::Chain(MAX_MVU_REENTRY)),
+        Err(MvuError::ReentryLimitExceeded {
+            limit: MAX_MVU_REENTRY
+        })
+    );
+
+    // FanOut enqueues two siblings per step so queued entries remain at step 64;
+    // hitting the cap MUST fail closed AND clear all leftover siblings.
     let mut err_ctrl = MvuController::new(TraceApp::new(0));
     let err = err_ctrl
-        .dispatch(TestMsg::Chain(MAX_MVU_REENTRY))
-        .expect_err("limit + 1 must fail");
+        .dispatch(TestMsg::FanOut)
+        .expect_err("fan-out must hit re-entry cap");
     assert_eq!(
         err,
         MvuError::ReentryLimitExceeded {
@@ -140,7 +160,7 @@ fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
     );
     assert!(err.to_string().contains("64"));
 
-    // Subsequent dispatch runs cleanly without leftover Chain messages in the queue.
+    // Subsequent dispatch runs cleanly with zero leftover FanOut/Push('S') siblings.
     let after = err_ctrl
         .dispatch(TestMsg::Push('Z'))
         .expect("queue cleared after limit error");
@@ -152,7 +172,7 @@ fn mvu_controller_reentry_cap_exact_boundary_and_queue_reset() {
 fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically() {
     let mut nan_ctrl = MvuController::new(TraceApp::new(0));
     let err = nan_ctrl
-        .dispatch(TestMsg::SetNaN)
+        .dispatch(TestMsg::SetNaNWithFollowUp)
         .expect_err("NaN must fail closed");
     assert!(matches!(
         err,
@@ -160,6 +180,14 @@ fn mvu_controller_fails_closed_on_non_finite_state_and_ticks_deterministically()
     ));
     assert!(err.to_string().contains("non-finite"));
     assert_eq!(nan_ctrl.seq(), 0);
+
+    // StateHash error MUST also clear queued follow-ups ('L' must not run after recovery).
+    let recovered = nan_ctrl
+        .dispatch(TestMsg::ClearNaN)
+        .expect("queue cleared after state_hash error");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].msg, TestMsg::ClearNaN);
+    assert_eq!(nan_ctrl.app().log, "R");
 
     // Virtual-clock ticks produce byte-identical TargetRenderSnapshots.
     let mut a = MvuController::new(TraceApp::new(250));
