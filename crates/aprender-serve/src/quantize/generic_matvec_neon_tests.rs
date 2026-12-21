@@ -84,31 +84,32 @@ fn generic_parallel_matvec_routes_all_5_formats_through_neon() {
     #[cfg(not(target_arch = "aarch64"))]
     let _g = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
 
-    let rows = 5usize;
     let x32: Vec<f32> = (0..32).map(|i| (i as f32 - 15.0) * 0.05).collect();
     let x30: Vec<f32> = x32[..30].to_vec();
     let x256: Vec<f32> = (0..256).map(|i| (i as f32 * 0.11).sin() * 0.25).collect();
     let x200: Vec<f32> = x256[..200].to_vec();
 
-    let w_q40 = synth_blocks(rows, 18, 0);
-    assert_matvec_matches::<Q4_0Fmt>(&w_q40, &x32, rows, dequantize_q4_0);
-    assert_matvec_matches::<Q4_0Fmt>(&w_q40, &x30, rows, dequantize_q4_0);
+    for &rows in &[5usize, 9] {
+        let w_q40 = synth_blocks(rows, 18, 0);
+        assert_matvec_matches::<Q4_0Fmt>(&w_q40, &x32, rows, dequantize_q4_0);
+        assert_matvec_matches::<Q4_0Fmt>(&w_q40, &x30, rows, dequantize_q4_0);
 
-    let w_q80 = synth_blocks(rows, 34, 0);
-    assert_matvec_matches::<Q8_0Fmt>(&w_q80, &x32, rows, dequantize_q8_0);
-    assert_matvec_matches::<Q8_0Fmt>(&w_q80, &x30, rows, dequantize_q8_0);
+        let w_q80 = synth_blocks(rows, 34, 0);
+        assert_matvec_matches::<Q8_0Fmt>(&w_q80, &x32, rows, dequantize_q8_0);
+        assert_matvec_matches::<Q8_0Fmt>(&w_q80, &x30, rows, dequantize_q8_0);
 
-    let w_q4k = synth_blocks(rows, 144, 0);
-    assert_matvec_matches::<Q4K>(&w_q4k, &x256, rows, dequantize_q4_k);
-    assert_matvec_matches::<Q4K>(&w_q4k, &x200, rows, dequantize_q4_k);
+        let w_q4k = synth_blocks(rows, 144, 0);
+        assert_matvec_matches::<Q4K>(&w_q4k, &x256, rows, dequantize_q4_k);
+        assert_matvec_matches::<Q4K>(&w_q4k, &x200, rows, dequantize_q4_k);
 
-    let w_q5k = synth_blocks(rows, 176, 0);
-    assert_matvec_matches::<Q5K>(&w_q5k, &x256, rows, dequantize_q5_k);
-    assert_matvec_matches::<Q5K>(&w_q5k, &x200, rows, dequantize_q5_k);
+        let w_q5k = synth_blocks(rows, 176, 0);
+        assert_matvec_matches::<Q5K>(&w_q5k, &x256, rows, dequantize_q5_k);
+        assert_matvec_matches::<Q5K>(&w_q5k, &x200, rows, dequantize_q5_k);
 
-    let w_q6k = synth_blocks(rows, 210, 208);
-    assert_matvec_matches::<Q6K>(&w_q6k, &x256, rows, dequantize_q6_k);
-    assert_matvec_matches::<Q6K>(&w_q6k, &x200, rows, dequantize_q6_k);
+        let w_q6k = synth_blocks(rows, 210, 208);
+        assert_matvec_matches::<Q6K>(&w_q6k, &x256, rows, dequantize_q6_k);
+        assert_matvec_matches::<Q6K>(&w_q6k, &x200, rows, dequantize_q6_k);
+    }
 }
 
 #[test]
