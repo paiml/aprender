@@ -14,7 +14,7 @@ fn fast_vecs() -> usize {
 
 #[test]
 fn sse2_tan_matches_scalar_across_lengths_and_tails() {
-    assert_eq!(SSE2_TAN_COS_MIN.to_bits(), 1e-3_f32.to_bits());
+    assert_eq!(SSE2_TAN_COS_MIN.to_bits(), 0x3a83_1288);
     let base: [f32; 16] = [
         -1024.0,
         -100.5,
@@ -93,6 +93,12 @@ fn sse2_tan_1ulp_range_and_pole_guards_across_lanes() {
     // closer to pi/2) has |cos_simd| < SSE2_TAN_COS_MIN and falls back.
     let x_at = f32::from_bits(0x3fc8_ef16);
     let x_out = f32::from_bits(0x3fc8_ef17);
+    let mut c_at = [0.0f32; 4];
+    // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
+    unsafe { Sse2Backend::cos(&[x_at, -x_at, x_at, -x_at], &mut c_at) };
+    for &c in &c_at {
+        assert_eq!(c.abs().to_bits(), SSE2_TAN_COS_MIN.to_bits());
+    }
     let mut fast_near = [SENTINEL; 4];
     reset_fast();
     // SAFETY: SSE2 is baseline on x86_64 and slice lengths match.
