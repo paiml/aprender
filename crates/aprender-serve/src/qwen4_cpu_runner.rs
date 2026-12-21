@@ -16,7 +16,7 @@ type Raw = (String, u32, Vec<u64>, std::sync::Arc<[u8]>);
 /// Rollback snapshot for [`Qwen4CpuRunner::forward_token_with_streams`].
 #[derive(Debug)]
 pub(crate) enum RunnerSnapshot {
-    Full(Qwen4RequestState, Option<(NgramConfig, PleGgufState)>),
+    Full(Box<Qwen4RequestState>, Option<(NgramConfig, PleGgufState)>),
     Lite(Qwen4LiteSnapshot, Option<(NgramConfig, PleGgufState)>),
 }
 
@@ -314,7 +314,7 @@ impl Qwen4CpuRunner {
     #[rustfmt::skip]
     pub(crate) fn snapshot_state_for_step(&self) -> RunnerSnapshot {
         if self.gpu.is_some() { RunnerSnapshot::Lite(self.state.snapshot_lite(), self.ple.clone()) }
-        else { RunnerSnapshot::Full(self.state.snapshot(), self.ple.clone()) }
+        else { RunnerSnapshot::Full(Box::new(self.state.snapshot()), self.ple.clone()) }
     }
     #[rustfmt::skip]
     pub(crate) fn restore_state_for_step(&mut self, s: RunnerSnapshot) -> OpResult<()> {
