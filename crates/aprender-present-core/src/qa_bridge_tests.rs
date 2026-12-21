@@ -360,11 +360,22 @@ fn trace_monitor_app_qa_host_pins_exact_geometry_z_order_and_snapshots() {
     assert_eq!(nodes.len(), 4);
     assert!(detect_same_z_overlaps(&nodes).expect("valid").is_empty());
     assert!(nodes.iter().all(|n| n.rect.x >= 12.0));
-    // Pin z-order directly (buttons z=10, readouts z=0).
+    // Pin exact roles, rects, and z-order directly (kills sub-0.1 & role mutants).
+    assert_eq!(nodes[0].role, HitRole::Button);
+    assert_eq!(nodes[1].role, HitRole::Button);
+    assert_eq!(nodes[2].role, HitRole::Readout);
+    assert_eq!(nodes[3].role, HitRole::Readout);
+    assert_eq!(nodes[0].rect, CssRect::new(12.0, 6.0, 80.0, 24.0));
+    assert_eq!(nodes[1].rect, CssRect::new(100.0, 6.0, 80.0, 24.0));
+    assert_eq!(nodes[2].rect, CssRect::new(12.0, 48.0, 200.0, 14.0));
+    assert_eq!(nodes[3].rect, CssRect::new(12.0, 64.0, 200.0, 14.0));
     assert_eq!(nodes[0].z, 10);
     assert_eq!(nodes[1].z, 10);
     assert_eq!(nodes[2].z, 0);
     assert_eq!(nodes[3].z, 0);
+    // Pin full-precision probe serialization (kills 12.04 -> 12.0 rounding).
+    let (probe_json, _) = export_qa_report_json(&app, 1, (12.04, 6.04)).expect("probe json");
+    assert!(probe_json.contains(r#""probe":[12.04,6.04]"#));
 
     // Pin exact pause button edges (x=12, y=6, w=80, h=24 -> [12,92) x [6,30)).
     assert_eq!(hit_test(&nodes, 12.0, 12.0).expect("left").id, "qa-pause");

@@ -128,7 +128,7 @@ pub fn export_qa_report_json(
     let oj = serde_json::to_string(&overlaps).map_err(|e| e.to_string())?;
     let fj = serde_json::to_string(&first).map_err(|e| e.to_string())?;
     let json = format!(
-        r#"{{"snapshot":{sj},"hit_nodes":{nj},"same_z_overlaps":{oj},"first_hit_id":{fj},"probe":[{px:.1},{py:.1}]}}"#
+        r#"{{"snapshot":{sj},"hit_nodes":{nj},"same_z_overlaps":{oj},"first_hit_id":{fj},"probe":[{px:?},{py:?}]}}"#
     );
     let (sh, nl, ol) = (&snap.state_hash, nodes.len(), overlaps.len());
     Ok((json, format!("qa_hash={sh} nodes={nl} overlaps={ol}")))
