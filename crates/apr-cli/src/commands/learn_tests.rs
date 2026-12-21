@@ -596,13 +596,22 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
             .expect("load updated");
     assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
 
-    // Pin duration_to_us (kills as_millis/as_nanos) and calibrate_reps (kills 2*MIN_SAMPLE_US, < vs <=, reps*=2, 1<<16 cap).
+    // Pin duration_to_us (kills as_millis/as_nanos) and measure_calibrated
+    // (kills 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap, run(reps)->run(1), Ok(0.0)).
     assert!((duration_to_us(std::time::Duration::from_nanos(250_500)) - 250.5).abs() < 1e-9);
-    assert_eq!(
-        calibrate_reps(|r| Ok(f64::from(r) * 50.0)).expect("cal 4"),
-        4
-    );
-    assert_eq!(calibrate_reps(|_| Ok(0.0)).expect("cal cap"), 1 << 16);
+    let cal50 = measure_calibrated(|r| Ok(f64::from(r) * 50.0)).expect("cal 50");
+    assert_eq!(cal50.anchor_us, 200.0);
+    let cal70 = measure_calibrated(|r| Ok(f64::from(r) * 70.0)).expect("cal 70");
+    assert_eq!(cal70.anchor_us, 280.0);
+    assert_eq!(cal70.candidate_us, [280.0; ROUNDS]);
+    assert_eq!(cal70.baseline_us, [280.0; ROUNDS]);
+    let mut last_reps = 0u32;
+    let _ = measure_calibrated(|r| {
+        last_reps = r;
+        Ok(0.0)
+    })
+    .expect("cal cap");
+    assert_eq!(last_reps, 1 << 16);
 
     // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
     let mut out_live = Vec::new();

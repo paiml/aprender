@@ -147,6 +147,14 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         score_timing(&t_cs5),
         TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
     );
+    let mut t_cs5_all_sub = good_timing();
+    t_cs5_all_sub.candidate_us = [
+        10.0, 10.0, 10.0, 10.0, 10.0, 19.0, 40.0, 40.0, 40.0, 40.0, 40.0, 40.0,
+    ]; // median 29.5 -> 33.9x Invalid(Cand); mutant cs[5]=19 -> 52.6x ImplausibleSpeedup
+    assert_eq!(
+        score_timing(&t_cs5_all_sub),
+        TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
+    );
     let mut t_cs6 = good_timing();
     t_cs6.candidate_us = [
         10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0,

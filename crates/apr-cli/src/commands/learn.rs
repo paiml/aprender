@@ -101,15 +101,6 @@ pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError>
 pub(crate) fn duration_to_us(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1e6
 }
-pub(crate) fn calibrate_reps(
-    mut time_us: impl FnMut(u32) -> Result<f64, CliError>,
-) -> Result<u32, CliError> {
-    let mut reps = 1u32;
-    while reps < (1 << 16) && time_us(reps)? < 2.0 * MIN_SAMPLE_US {
-        reps *= 2;
-    }
-    Ok(reps)
-}
 pub(crate) fn collect_paired_samples(
     mut f: impl FnMut(bool) -> Result<f64, CliError>,
 ) -> Result<TimingSamples, CliError> {
@@ -128,14 +119,21 @@ pub(crate) fn collect_paired_samples(
         anchor_us: anc[1],
     })
 }
+pub(crate) fn measure_calibrated(
+    mut run: impl FnMut(u32) -> Result<f64, CliError>,
+) -> Result<TimingSamples, CliError> {
+    let mut reps = 1u32;
+    while reps < (1 << 16) && run(reps)? < 2.0 * MIN_SAMPLE_US {
+        reps *= 2;
+    }
+    collect_paired_samples(|_| run(reps))
+}
 fn measure_probe_timing() -> Result<TimingSamples, CliError> {
-    let run = |reps: u32| -> Result<f64, CliError> {
+    measure_calibrated(|reps| {
         let t0 = Instant::now();
         (0..reps).try_for_each(|_| run_probe_matmul().map(|v| drop(std::hint::black_box(v))))?;
         Ok(duration_to_us(t0.elapsed()))
-    };
-    let reps = calibrate_reps(run)?;
-    collect_paired_samples(|_| run(reps))
+    })
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
