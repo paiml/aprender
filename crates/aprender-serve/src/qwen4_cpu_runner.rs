@@ -127,8 +127,33 @@ fn init_ple_from_md(md: &std::collections::HashMap<String, GGUFValue>, c: &Qwen4
     }
 }
 #[rustfmt::skip]
-fn init_ple(r: &Qwen4SplitReader, c: &Qwen4CpuModelConfig, hc: HcShape) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
-    init_ple_from_md(r.metadata(), c, hc)
+pub(crate) fn init_ple_with_avail_ram(
+    r: &Qwen4SplitReader,
+    c: &Qwen4CpuModelConfig,
+    hc: HcShape,
+    avail_ram_bytes: Option<u64>,
+) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    let mut ple = init_ple_from_md(r.metadata(), c, hc)?;
+    if let Some((_, st)) = &mut ple {
+        let _ = st.preload_resident_if_fits(r, avail_ram_bytes)?;
+    }
+    Ok(ple)
+}
+#[rustfmt::skip]
+pub(crate) fn init_ple_from_meminfo_path(
+    r: &Qwen4SplitReader,
+    c: &Qwen4CpuModelConfig,
+    hc: HcShape,
+    meminfo_path: &Path,
+) -> OpResult<Option<(NgramConfig, PleGgufState)>> {
+    let avail = match crate::qwen4_ple_gguf::host_available_ram_bytes_from(meminfo_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            eprintln!("[apr] PLE resident preload skipped ({}): {e}", meminfo_path.display());
+            None
+        }
+    };
+    init_ple_with_avail_ram(r, c, hc, avail)
 }
 
 #[rustfmt::skip]
@@ -154,12 +179,27 @@ impl Qwen4CpuRunner {
     /// Opens a split or single-file `qwen4exp` GGUF bounded by `max_allowed_ctx` (`1..=32768`).
     #[rustfmt::skip]
     pub fn open_with_ctx_limit(path: &Path, max_ctx: usize, max_allowed_ctx: usize) -> OpResult<Self> {
+        Self::open_with_ctx_limit_and_meminfo(
+            path,
+            max_ctx,
+            max_allowed_ctx,
+            Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH),
+        )
+    }
+    /// Opens a split or single-file `qwen4exp` GGUF using an explicit meminfo path for PLE preloading.
+    #[rustfmt::skip]
+    pub fn open_with_ctx_limit_and_meminfo(
+        path: &Path,
+        max_ctx: usize,
+        max_allowed_ctx: usize,
+        meminfo_path: &Path,
+    ) -> OpResult<Self> {
         let reader = es(Qwen4SplitReader::open_from_shard(path))?;
         let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(&reader, max_ctx, max_allowed_ctx)?;
         let l = &cfg.layer;
         let hc = HcShape { hidden: l.attn.indexer.hidden, count: l.hc_count, lowrank: l.hc_lowrank, eps: l.attn.indexer.eps };
         let state = es(Qwen4RequestState::new_with_ctx_limit(make_shape(&cfg, hc, max_ctx)?, max_allowed_ctx))?;
-        let ple = init_ple(&reader, &cfg, hc)?;
+        let ple = init_ple_from_meminfo_path(&reader, &cfg, hc, meminfo_path)?;
         Ok(Self {
             reader,
             cfg,
@@ -171,6 +211,12 @@ impl Qwen4CpuRunner {
             f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             raw_cache: std::sync::Mutex::new((0, std::collections::HashMap::new())),
         })
+    }
+    /// Returns true when the PLE embedding table was preloaded into RAM.
+    pub fn ple_table_is_resident(&self) -> bool {
+        self.ple
+            .as_ref()
+            .is_some_and(|(_, st)| st.has_resident_table())
     }
     /// Opens a split/single `qwen4exp` GGUF with a device-resident CUDA QSA accelerator (#8079).
     #[cfg(feature = "cuda")]

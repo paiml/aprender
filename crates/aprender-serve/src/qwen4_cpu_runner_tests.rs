@@ -2532,3 +2532,292 @@ fn q8_hc_shexp_and_ple_projections_dispatch_to_accel_and_fail_closed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_reset() {
+    use crate::gguf::qwen4exp_load::ENGRAM_TENSOR;
+    use crate::qwen4_ple_gguf::{
+        gather_ple_row, gather_ple_row_with, host_available_ram_bytes_from,
+        parse_meminfo_available_bytes, should_preload_ple_table, PLE_RESIDENT_HEADROOM_BYTES,
+        PROC_MEMINFO_PATH,
+    };
+
+    // Pin literal constants (kills changing 8 GiB headroom or /proc/meminfo path).
+    assert_eq!(PROC_MEMINFO_PATH, "/proc/meminfo");
+    assert_eq!(PLE_RESIDENT_HEADROOM_BYTES, 8 * 1024 * 1024 * 1024);
+
+    // 1. parse_meminfo_available_bytes: valid, missing, non-numeric, wrong unit, overflow.
+    assert_eq!(
+        parse_meminfo_available_bytes("MemTotal: 1000 kB\nMemAvailable: 2048 kB\n")
+            .expect("valid meminfo"),
+        2048 * 1024
+    );
+    assert_eq!(
+        parse_meminfo_available_bytes("MemAvailable: 1 kB\nMemAvailable: 2 kB\n")
+            .expect("first match"),
+        1024
+    );
+    assert!(parse_meminfo_available_bytes("MemAvailable 2048 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes(" MemAvailable: 2048 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemTotal: 1000 kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable:\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: abc kB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: 2048 MB\n").is_err());
+    assert!(parse_meminfo_available_bytes("MemAvailable: 18446744073709551615 kB\n").is_err());
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+
+    // 2. host_available_ram_bytes_from: isolated tempdir file + missing file.
+    let mf_small = dir.join("meminfo_small");
+    std::fs::write(&mf_small, "MemAvailable: 1024 kB\n").expect("write small meminfo");
+    assert_eq!(
+        host_available_ram_bytes_from(&mf_small).expect("read meminfo"),
+        1024 * 1024
+    );
+    assert!(host_available_ram_bytes_from(&dir.join("missing")).is_err());
+
+    // 3. should_preload_ple_table exact boundaries (0, None, need - 1, need, overflow).
+    let tbl = 1024u64;
+    let need_tbl = tbl + 8 * 1024 * 1024 * 1024;
+    assert!(!should_preload_ple_table(0, Some(need_tbl)));
+    assert!(!should_preload_ple_table(tbl, None));
+    assert!(!should_preload_ple_table(tbl, Some(need_tbl - 1)));
+    assert!(should_preload_ple_table(tbl, Some(need_tbl)));
+    assert!(!should_preload_ple_table(u64::MAX, Some(u64::MAX)));
+
+    // 4. gather_ple_row_with exact parity across ALL rows (0, interior, rows-1) + bounds.
+    let gguf = dir.join("ple_res.gguf");
+    let rows = 4u64;
+    let width = 8usize;
+    let data: Vec<f32> = (0..(rows as usize * width))
+        .map(|i| (i as f32 + 1.0) * 0.25)
+        .collect();
+    let bytes = crate::gguf::format_factory::GGUFBuilder::new()
+        .add_u32("split.no", 0)
+        .add_u32("split.count", 1)
+        .add_u32("split.tensors.count", 1)
+        .add_f32_tensor(ENGRAM_TENSOR, &[rows, width as u64], &data)
+        .build();
+    std::fs::write(&gguf, bytes).expect("write gguf");
+    let r_rows = Qwen4SplitReader::open_from_shard(&gguf).expect("open");
+    let raw = r_rows.read_tensor_bytes(ENGRAM_TENSOR).expect("read raw");
+    for row in 0..rows as i64 {
+        let disk = gather_ple_row(&r_rows, ENGRAM_TENSOR, row).expect("disk row");
+        let res = gather_ple_row_with(&r_rows, ENGRAM_TENSOR, row, Some(&raw)).expect("res row");
+        assert_eq!(res, disk, "resident row {row} must match disk bit-for-bit");
+    }
+    assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, rows as i64, Some(&raw)).is_err());
+    assert!(gather_ple_row_with(&r_rows, ENGRAM_TENSOR, -1, Some(&raw)).is_err());
+    assert!(gather_ple_row_with(
+        &r_rows,
+        ENGRAM_TENSOR,
+        (rows - 1) as i64,
+        Some(&raw[..raw.len() - 1])
+    )
+    .is_err());
+
+    // 5. init_ple_with_avail_ram + init_ple_from_meminfo_path + missing-ENGRAM preload_resident_if_fits.
+    let path = dir.join("tiny_ple.gguf");
+    write_tiny_qwen4_gguf(&path, true);
+    let r = Qwen4SplitReader::open_from_shard(&path).expect("open");
+    let cfg = Qwen4CpuModelConfig::from_reader_with_ctx_limit(&r, 8, 2048).expect("cfg");
+    let l = &cfg.layer;
+    let hc = HcShape {
+        hidden: l.attn.indexer.hidden,
+        count: l.hc_count,
+        lowrank: l.hc_lowrank,
+        eps: l.attn.indexer.eps,
+    };
+    let table_len = r.locate(ENGRAM_TENSOR).expect("ple table").byte_len;
+    let need = table_len + 8 * 1024 * 1024 * 1024;
+
+    let (_, st_no) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need - 1))
+        .expect("below threshold")
+        .expect("ple present");
+    assert!(!st_no.has_resident_table());
+
+    let (_, mut st_direct) = init_ple_with_avail_ram(&r, &cfg, hc, None)
+        .expect("init direct")
+        .expect("ple present");
+    assert!(
+        st_direct
+            .preload_resident_if_fits(&r, Some(need))
+            .expect("preload ok"),
+        "preload_resident_if_fits must return Ok(true) on successful preload"
+    );
+    assert!(st_direct.has_resident_table());
+
+    let (_, mut st_yes) = init_ple_with_avail_ram(&r, &cfg, hc, Some(need))
+        .expect("at threshold")
+        .expect("ple present");
+    assert!(st_yes.has_resident_table());
+    st_yes.reset();
+    assert!(
+        st_yes.has_resident_table(),
+        "reset() must preserve preloaded resident PLE table"
+    );
+
+    // Production path wiring via init_ple_from_meminfo_path: sufficient, insufficient, missing file.
+    let mf_big = dir.join("meminfo_big");
+    let big_kb = (need / 1024) + 1024;
+    std::fs::write(&mf_big, format!("MemAvailable: {big_kb} kB\n")).expect("write big meminfo");
+    let (_, st_path_yes) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_big)
+        .expect("path big")
+        .expect("ple present");
+    assert!(st_path_yes.has_resident_table());
+    let (_, st_path_no) = init_ple_from_meminfo_path(&r, &cfg, hc, &mf_small)
+        .expect("path small")
+        .expect("ple present");
+    assert!(!st_path_no.has_resident_table());
+    let (_, st_path_missing) = init_ple_from_meminfo_path(&r, &cfg, hc, &dir.join("no_meminfo"))
+        .expect("path missing")
+        .expect("ple present");
+    assert!(!st_path_missing.has_resident_table());
+
+    // Absent ENGRAM_TENSOR must return Ok(false) and leave resident_table unset.
+    let no_ple_path = dir.join("tiny_no_ple.gguf");
+    write_tiny_qwen4_gguf(&no_ple_path, false);
+    let r_no_ple = Qwen4SplitReader::open_from_shard(&no_ple_path).expect("open no ple");
+    let (_, mut st_absent) = init_ple_with_avail_ram(&r, &cfg, hc, None)
+        .expect("init without preload")
+        .expect("ple present");
+    assert!(!st_absent
+        .preload_resident_if_fits(&r_no_ple, Some(u64::MAX))
+        .expect("absent engram ok(false)"));
+    assert!(!st_absent.has_resident_table());
+
+    // Truncated backing file on disk must fail closed (Err) instead of returning Ok(false).
+    let trunc_path = dir.join("tiny_ple_trunc.gguf");
+    write_tiny_qwen4_gguf(&trunc_path, true);
+    let r_trunc = Qwen4SplitReader::open_from_shard(&trunc_path).expect("open trunc");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&trunc_path)
+        .expect("open write")
+        .set_len(0)
+        .expect("truncate");
+    let (_, mut st_trunc) = init_ple_with_avail_ram(&r_trunc, &cfg, hc, None)
+        .expect("init trunc")
+        .expect("ple present");
+    assert!(
+        st_trunc
+            .preload_resident_if_fits(&r_trunc, Some(need))
+            .is_err(),
+        "truncated PLE tensor file must fail closed on preload"
+    );
+    assert!(!st_trunc.has_resident_table());
+    assert!(
+        init_ple_with_avail_ram(&r_trunc, &cfg, hc, Some(need)).is_err(),
+        "init_ple_with_avail_ram must propagate preload_resident_if_fits Err on truncated file"
+    );
+
+    // 6. Runner-level open_with_ctx_limit_and_meminfo observable + open_with_ctx_limit wiring pin.
+    let runner_big = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_big)
+        .expect("open runner big");
+    assert!(runner_big.ple_table_is_resident());
+    let runner_small = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_small)
+        .expect("open runner small");
+    assert!(!runner_small.ple_table_is_resident());
+    let runner_missing =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &dir.join("no_meminfo"))
+            .expect("open runner missing");
+    assert!(!runner_missing.ple_table_is_resident());
+    let mf_bad = dir.join("meminfo_bad");
+    std::fs::write(&mf_bad, "MemAvailable:\n").expect("write bad meminfo");
+    let runner_bad = Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&path, 8, 2048, &mf_bad)
+        .expect("malformed meminfo must fall open to disk path");
+    assert!(!runner_bad.ple_table_is_resident());
+    let runner_no_ple =
+        Qwen4CpuRunner::open_with_ctx_limit_and_meminfo(&no_ple_path, 8, 2048, &mf_big)
+            .expect("open runner without PLE");
+    assert!(
+        !runner_no_ple.ple_table_is_resident(),
+        "runner without PLE tensor must report ple_table_is_resident() == false"
+    );
+    let runner_src = include_str!("qwen4_cpu_runner.rs");
+    let open_idx = runner_src
+        .find("pub fn open_with_ctx_limit(")
+        .expect("open_with_ctx_limit fn");
+    let open_body = &runner_src[open_idx..open_idx + 320];
+    assert!(
+        open_body.contains("Path::new(crate::qwen4_ple_gguf::PROC_MEMINFO_PATH)"),
+        "open_with_ctx_limit must pass PROC_MEMINFO_PATH to open_with_ctx_limit_and_meminfo"
+    );
+
+    // 7. Resident gather_rows_cached pin: after removing the backing file, resident step_with
+    //    must still succeed bit-identically while disk-backed step_with fails.
+    let del_path = dir.join("tiny_ple_del.gguf");
+    write_tiny_qwen4_gguf(&del_path, true);
+    let r_del = Qwen4SplitReader::open_from_shard(&del_path).expect("open del");
+    let (ng_del, mut st_del_res) = init_ple_with_avail_ram(&r_del, &cfg, hc, Some(need))
+        .expect("init del res")
+        .expect("ple present");
+    let (_, mut st_del_disk) = init_ple_with_avail_ram(&r_del, &cfg, hc, None)
+        .expect("init del disk")
+        .expect("ple present");
+    let ple_shape = (hc.count, hc.hidden, cfg.meta.ple_conv_kernel as usize);
+    let ch = hc.count * hc.hidden;
+    let ones_ch = vec![1.0f32; ch];
+    let conv_w = vec![0.1f32; cfg.meta.ple_conv_kernel as usize * ch];
+    let hid = vec![0.5f32; ch];
+    let ref_out = st_del_disk
+        .step_with(
+            &r_del,
+            &ng_del,
+            ple_shape,
+            hc.eps,
+            [&ones_ch, &ones_ch, &ones_ch],
+            &conv_w,
+            [(ch, ng_del.embed_dim), (hc.hidden, ng_del.embed_dim)],
+            &hid,
+            &[1],
+            |tok| Ok(vec![tok.iter().sum::<f32>(); ch]),
+            |tok| Ok(vec![tok.iter().sum::<f32>(); hc.hidden]),
+        )
+        .expect("disk step before delete");
+    st_del_disk.reset();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&del_path)
+        .expect("open del for truncate")
+        .set_len(0)
+        .expect("truncate backing file");
+    let res_out = st_del_res
+        .step_with(
+            &r_del,
+            &ng_del,
+            ple_shape,
+            hc.eps,
+            [&ones_ch, &ones_ch, &ones_ch],
+            &conv_w,
+            [(ch, ng_del.embed_dim), (hc.hidden, ng_del.embed_dim)],
+            &hid,
+            &[1],
+            |tok| Ok(vec![tok.iter().sum::<f32>(); ch]),
+            |tok| Ok(vec![tok.iter().sum::<f32>(); hc.hidden]),
+        )
+        .expect("resident step must succeed after backing file removal");
+    assert_eq!(
+        res_out, ref_out,
+        "resident gather must match disk bit-for-bit"
+    );
+    assert!(
+        st_del_disk
+            .step_with(
+                &r_del,
+                &ng_del,
+                ple_shape,
+                hc.eps,
+                [&ones_ch, &ones_ch, &ones_ch],
+                &conv_w,
+                [(ch, ng_del.embed_dim), (hc.hidden, ng_del.embed_dim)],
+                &hid,
+                &[1],
+                |tok| Ok(vec![tok.iter().sum::<f32>(); ch]),
+                |tok| Ok(vec![tok.iter().sum::<f32>(); hc.hidden]),
+            )
+            .is_err(),
+        "disk-backed step must fail after backing file removal"
+    );
+}

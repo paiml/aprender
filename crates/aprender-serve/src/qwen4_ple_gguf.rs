@@ -39,6 +39,50 @@ const fn can_cache_ple_row(current_len: usize) -> bool {
     current_len < PLE_ROW_CACHE_MAX_ROWS
 }
 
+/// Default Linux `/proc/meminfo` path used to query available host RAM.
+pub(crate) const PROC_MEMINFO_PATH: &str = "/proc/meminfo";
+
+/// Minimum free host RAM headroom (8 GiB) kept untouched when preloading the PLE table.
+pub(crate) const PLE_RESIDENT_HEADROOM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Parses `MemAvailable: <N> kB` from Linux `/proc/meminfo` text into bytes.
+pub(crate) fn parse_meminfo_available_bytes(content: &str) -> OpResult<u64> {
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let mut parts = rest.split_whitespace();
+            let kb: u64 = parts
+                .next()
+                .ok_or("MemAvailable missing value")?
+                .parse()
+                .map_err(|_| "MemAvailable non-numeric".to_string())?;
+            if parts.next() != Some("kB") {
+                return Err("MemAvailable expected kB unit".into());
+            }
+            return kb
+                .checked_mul(1024)
+                .ok_or_else(|| "MemAvailable bytes overflow".to_string());
+        }
+    }
+    Err("MemAvailable not found in meminfo".into())
+}
+
+/// Reads available host RAM in bytes from a `/proc/meminfo`-formatted file.
+pub(crate) fn host_available_ram_bytes_from(path: &std::path::Path) -> OpResult<u64> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_meminfo_available_bytes(&text)
+}
+
+/// Returns `true` iff `table_bytes > 0` and `avail_ram_bytes >= table_bytes + 8 GiB`.
+#[must_use]
+pub(crate) fn should_preload_ple_table(table_bytes: u64, avail_ram_bytes: Option<u64>) -> bool {
+    avail_ram_bytes.is_some_and(|avail| {
+        table_bytes > 0
+            && table_bytes
+                .checked_add(PLE_RESIDENT_HEADROOM_BYTES)
+                .is_some_and(|need| avail >= need)
+    })
+}
+
 /// Decode/prefill PLE state carrying n-gram history and dilated causal conv history.
 #[derive(Debug, Clone)]
 pub struct PleGgufState {
@@ -49,6 +93,7 @@ pub struct PleGgufState {
     tables: Option<PleHashTables>,
     eps: f32,
     row_cache: std::collections::HashMap<i64, Vec<f32>>,
+    resident_table: Option<std::sync::Arc<[u8]>>,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -97,7 +142,34 @@ impl PleGgufState {
             tables: None,
             eps,
             row_cache: std::collections::HashMap::new(),
+            resident_table: None,
         })
+    }
+
+    /// Returns `true` when `per_layer_token_embd.weight` is preloaded in host RAM.
+    #[must_use]
+    pub fn has_resident_table(&self) -> bool {
+        self.resident_table.is_some()
+    }
+
+    /// Preloads `per_layer_token_embd.weight` into RAM when `avail_ram_bytes` fits
+    /// `table_bytes + 8 GiB` headroom, avoiding per-token file `pread` amplification.
+    pub fn preload_resident_if_fits(
+        &mut self,
+        r: &Qwen4SplitReader,
+        avail_ram_bytes: Option<u64>,
+    ) -> OpResult<bool> {
+        let Some(loc) = r.locate(ENGRAM_TENSOR) else {
+            return Ok(false);
+        };
+        if !should_preload_ple_table(loc.byte_len, avail_ram_bytes) {
+            return Ok(false);
+        }
+        let bytes = r
+            .read_tensor_bytes(ENGRAM_TENSOR)
+            .map_err(|e| e.to_string())?;
+        self.resident_table = Some(std::sync::Arc::from(bytes));
+        Ok(true)
     }
 
     /// Fresh zero-initialized PLE state using explicit GGUF hash tables (`qwen4exp.ple.*`).
@@ -131,7 +203,8 @@ impl PleGgufState {
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(rv);
             } else {
-                let rv = gather_ple_row(r, ENGRAM_TENSOR, row)?;
+                let rv =
+                    gather_ple_row_with(r, ENGRAM_TENSOR, row, self.resident_table.as_deref())?;
                 ensure("ple_row", rv.len(), rw)?;
                 emb.extend_from_slice(&rv);
                 if can_cache_ple_row(self.row_cache.len() + fetched.len()) {
@@ -266,6 +339,16 @@ impl PleGgufState {
 /// Refuses missing tensors, non-2D shapes, unsupported qtypes, negative or out-of-range row
 /// indices, byte-offset overflow, and non-finite decoded values.
 pub fn gather_ple_row(r: &Qwen4SplitReader, t: &str, row: i64) -> OpResult<Vec<f32>> {
+    gather_ple_row_with(r, t, row, None)
+}
+
+/// Gathers and dequantizes one PLE row, slicing `resident` when preloaded or reading via `r`.
+pub(crate) fn gather_ple_row_with(
+    r: &Qwen4SplitReader,
+    t: &str,
+    row: i64,
+    resident: Option<&[u8]>,
+) -> OpResult<Vec<f32>> {
     let loc = r.locate(t).ok_or_else(|| format!("missing {t}"))?;
     let [rows, w64] = *loc.dims.as_slice() else {
         return Err(format!("{t}: non-2D dims {:?}", loc.dims));
@@ -278,10 +361,24 @@ pub fn gather_ple_row(r: &Qwen4SplitReader, t: &str, row: i64) -> OpResult<Vec<f
     let off = (row as u64)
         .checked_mul(lay.row_bytes as u64)
         .ok_or("PLE offset overflow")?;
-    let raw = r
-        .read_tensor_range(t, off, lay.row_bytes)
-        .map_err(|e| e.to_string())?;
-    let vals = dequantize_ple_row(loc.qtype, width, &raw).map_err(|e| e.to_string())?;
+    let vals = if let Some(buf) = resident {
+        let start = usize::try_from(off).map_err(|_| "PLE offset overflows usize".to_string())?;
+        let end = start
+            .checked_add(lay.row_bytes)
+            .ok_or("PLE end offset overflow")?;
+        if end > buf.len() {
+            return Err(format!(
+                "{t}: resident buffer too short ({} < {end})",
+                buf.len()
+            ));
+        }
+        dequantize_ple_row(loc.qtype, width, &buf[start..end]).map_err(|e| e.to_string())?
+    } else {
+        let raw = r
+            .read_tensor_range(t, off, lay.row_bytes)
+            .map_err(|e| e.to_string())?;
+        dequantize_ple_row(loc.qtype, width, &raw).map_err(|e| e.to_string())?
+    };
     ensure_finite(t, &vals)?;
     Ok(vals)
 }
