@@ -268,10 +268,14 @@ fn rejects_mismatched_content_range_on_206() {
     let dst = tmp.path().join("model.gguf");
     let part = tmp.path().join("model.gguf.part");
     let etag_file = tmp.path().join("model.gguf.part.etag");
+    let etag = sha256_etag(b"1234560123456789");
     std::fs::write(&part, b"123456").expect("seed part");
-    std::fs::write(&etag_file, "\"v1\"").expect("seed etag");
+    std::fs::write(&etag_file, &etag).expect("seed etag");
 
-    let bad_206 = b"HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 0-15/16\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789".to_vec();
+    let bad_206 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {etag}\r\nContent-Range: bytes 0-15/16\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"
+    )
+    .into_bytes();
     let (url1, _req1, h1) = serve_once(bad_206);
     let err =
         download_file_with_progress(&url1, &dst).expect_err("mismatched Content-Range must fail");
@@ -279,6 +283,103 @@ fn rejects_mismatched_content_range_on_206() {
     assert!(
         err.to_string().contains("Content-Range mismatch"),
         "got: {err}"
+    );
+    assert!(!dst.exists());
+}
+
+#[test]
+fn refuses_resume_and_416_commit_when_etag_is_not_64_hex_sha256() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dst = tmp.path().join("model.gguf");
+    let part = tmp.path().join("model.gguf.part");
+    let etag_file = tmp.path().join("model.gguf.part.etag");
+    let full = b"0123456789abcdef";
+
+    // Case 1: 40-hex git SHA in .part.etag must NOT trigger Range resume; restarts with 200.
+    std::fs::write(&part, &full[..6]).expect("seed part");
+    std::fs::write(&etag_file, "\"0123456789abcdef0123456789abcdef01234567\"").expect("40-hex");
+    let mut resp200 = format!(
+        "HTTP/1.1 200 OK\r\nETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        full.len()
+    )
+    .into_bytes();
+    resp200.extend_from_slice(full);
+    let (url1, req1, h1) = serve_once(resp200);
+    let ck = download_file_with_progress(&url1, &dst).expect("fresh 200 succeeds");
+    h1.join().expect("server 1");
+    let req_lower = req1.lock().expect("lock").to_ascii_lowercase();
+    assert!(
+        !req_lower.contains("range:"),
+        "must not send Range for 40-hex ETag: {req_lower}"
+    );
+    assert_eq!(ck.size, full.len() as u64);
+    assert!(
+        !etag_file.exists(),
+        "non-64-hex ETag must not persist .etag"
+    );
+
+    // Case 2: 416 with matching bytes */16 but 40-hex .part.etag must fail closed and delete .part.
+    std::fs::remove_file(&dst).expect("rm dst");
+    std::fs::write(&part, full).expect("seed full part");
+    std::fs::write(&etag_file, "\"0123456789abcdef0123456789abcdef01234567\"").expect("40-hex");
+    let resp416 = b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */16\r\nConnection: close\r\n\r\n".to_vec();
+    let (url2, _req2, h2) = serve_once(resp416);
+    let err = download_file_with_progress(&url2, &dst).expect_err("416 without 64-hex must fail");
+    h2.join().expect("server 2");
+    assert!(err.to_string().contains("416"), "got: {err}");
+    assert!(!dst.exists(), "must not promote unverified .part on 416");
+    assert!(!part.exists(), "must delete unverified .part on 416");
+    assert!(!etag_file.exists());
+}
+
+#[test]
+fn rejects_206_without_etag_or_unsolicited_206_and_checks_content_range_total() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dst = tmp.path().join("model.gguf");
+    let part = tmp.path().join("model.gguf.part");
+    let etag_file = tmp.path().join("model.gguf.part.etag");
+    let full = b"0123456789abcdef";
+    let etag = sha256_etag(full);
+
+    // Case 1: 206 with missing ETag header must be rejected.
+    std::fs::write(&part, &full[..6]).expect("seed part");
+    std::fs::write(&etag_file, &etag).expect("seed etag");
+    let no_etag_206 = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-15/16\r\nContent-Length: 10\r\nConnection: close\r\n\r\n6789abcdef".to_vec();
+    let (url1, _req1, h1) = serve_once(no_etag_206);
+    let err1 = download_file_with_progress(&url1, &dst).expect_err("206 without ETag must fail");
+    h1.join().expect("server 1");
+    assert!(err1.to_string().contains("ETag mismatch"), "got: {err1}");
+    assert!(!dst.exists());
+
+    // Case 2: unsolicited 206 when .part exists with NO .part.etag must be rejected.
+    std::fs::remove_file(&etag_file).expect("rm etag");
+    let unsolicited_206 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {etag}\r\nContent-Range: bytes 6-15/16\r\nContent-Length: 10\r\nConnection: close\r\n\r\n6789abcdef"
+    )
+    .into_bytes();
+    let (url2, _req2, h2) = serve_once(unsolicited_206);
+    let err2 = download_file_with_progress(&url2, &dst).expect_err("unsolicited 206 must fail");
+    h2.join().expect("server 2");
+    assert!(
+        err2.to_string().contains("Unexpected HTTP 206"),
+        "got: {err2}"
+    );
+    assert!(!dst.exists());
+
+    // Case 3: 206 without Content-Length checks Content-Range /<total> and rejects truncation.
+    std::fs::write(&part, &full[..6]).expect("reseed part");
+    std::fs::write(&etag_file, &etag).expect("reseed etag");
+    let trunc_no_cl = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {etag}\r\nContent-Range: bytes 6-15/16\r\nConnection: close\r\n\r\n6789"
+    )
+    .into_bytes();
+    let (url3, _req3, h3) = serve_once(trunc_no_cl);
+    let err3 =
+        download_file_with_progress(&url3, &dst).expect_err("truncated 206 without CL must fail");
+    h3.join().expect("server 3");
+    assert!(
+        err3.to_string().contains("Download incomplete"),
+        "got: {err3}"
     );
     assert!(!dst.exists());
 }
