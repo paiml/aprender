@@ -548,3 +548,12 @@ fn setup_guards_and_creates_nested_tmpdir() {
         "regular-file TMPDIR must fail inside install -d: stdout={file_stdout} stderr={file_err}"
     );
 }
+
+#[test]
+fn run_case_inner_pins_tmpdir_to_tmp() {
+    run_case_inner(
+        r#"[ "$TMPDIR" = "/tmp" ] && echo "RUN_CASE_TMPDIR_OK""#,
+        "RUN_CASE_TMPDIR_OK",
+        false,
+    );
+}
