@@ -537,4 +537,38 @@ fn kills_200_416_sha_401_weak_and_invalid_etag_mutants() {
     h8.join().expect("h8");
     assert!(e8.to_string().contains("416"), "got: {e8}");
     assert!(!dst8.exists() && !part8.exists() && !ep8.exists());
+
+    // (9) Unwritable .part.etag path (pre-existing directory) propagates write error on 200.
+    let dst9 = tmp.path().join("etag_dir.gguf");
+    let ep9 = tmp.path().join("etag_dir.gguf.part.etag");
+    std::fs::create_dir(&ep9).expect("mkdir ep9");
+    let mut r9 = format!(
+        "HTTP/1.1 200 OK\r\nETag: {good_etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        full.len()
+    )
+    .into_bytes();
+    r9.extend_from_slice(full);
+    let (u9, _, h9) = serve_once(r9);
+    let _ = download_file_with_progress(&u9, &dst9).expect_err("unwritable .etag must fail");
+    h9.join().expect("h9");
+    assert!(!dst9.exists());
+
+    // (10) Kills dropping '-' from "bytes {resume}-": resume=1 must reject "bytes 10-15/16".
+    let dst10 = tmp.path().join("dash_pin.gguf");
+    let part10 = tmp.path().join("dash_pin.gguf.part");
+    let ep10 = tmp.path().join("dash_pin.gguf.part.etag");
+    std::fs::write(&part10, &full[..1]).expect("part10");
+    std::fs::write(&ep10, &good_etag).expect("ep10");
+    let r10 = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {good_etag}\r\nContent-Range: bytes 10-15/16\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef"
+    )
+    .into_bytes();
+    let (u10, _, h10) = serve_once(r10);
+    let e10 = download_file_with_progress(&u10, &dst10).expect_err("bytes 10- must not match 1-");
+    h10.join().expect("h10");
+    assert!(
+        e10.to_string().contains("Content-Range mismatch"),
+        "got: {e10}"
+    );
+    assert!(!dst10.exists());
 }

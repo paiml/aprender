@@ -321,7 +321,7 @@ pub(crate) fn download_file_with_progress(url: &str, path: &Path) -> Result<File
         };
         let f = std::fs::File::create(&part)?;
         if let Some(ref raw) = resp_etag {
-            let _ = std::fs::write(&ep, raw);
+            std::fs::write(&ep, raw)?;
         }
         (f, 0, cl, sha)
     };
