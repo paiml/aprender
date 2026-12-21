@@ -194,5 +194,5 @@ fn the_tracked_repo_graph_is_fresh() {
     assert_eq!(r.code, 0, "{}", show(&r));
     let v: serde_json::Value = serde_json::from_str(&r.stdout).expect("stdout is JSON");
     assert!(v["triples"].as_u64().unwrap_or(0) > 5000, "{}", show(&r));
-    assert_eq!(v["shapes_n"], 76, "{}", show(&r));
+    assert_eq!(v["shapes_n"], 77, "{}", show(&r));
 }
