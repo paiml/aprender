@@ -340,9 +340,11 @@ install -d "$W/empty-stat-bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$W/emp
 assert_fail_rc 3 "unwritable-empty-stat" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/ro-out" env PATH="$W/empty-stat-bin:$PATH" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/ro-out"
 [ ! -w "$W/ro-out" ] || { echo "ro-out was chmodded despite empty stat" >&2; exit 1; }
 chmod 0755 "$W/ro-out"
-install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"
+install -d "$W/sym-out"; echo intact > "$W/sym-target.txt"; echo intact2 > "$W/sym-sha-target.txt"
+ln -s "$W/sym-target.txt" "$W/sym-out/canary-jetson.json.tmp"; ln -s "$W/sym-sha-target.txt" "$W/sym-out/canary-jetson.json.sha256.tmp"
 seed_pass "$W/sym-out"
 [ "$(cat "$W/sym-target.txt")" = "intact" ] || { echo "planted .tmp symlink was followed!" >&2; exit 1; }
+[ "$(cat "$W/sym-sha-target.txt")" = "intact2" ] || { echo "planted .sha256.tmp symlink was followed!" >&2; exit 1; }
 install -d "$W/dir-out/canary-jetson.json"
 assert_fail_rc 3 "dir-receipt-unremovable" "FAIL [jetson] STALE_RECEIPT_UNREMOVABLE: $W/dir-out" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$W/dir-out"
 [ ! -e "$W/dir-out/canary-jetson.json.tmp" ] || { echo "dir receipt leaked .tmp" >&2; exit 1; }
@@ -574,4 +576,87 @@ fn run_case_inner_pins_tmpdir_to_tmp() {
         out.status.success() && stdout.contains("1 passed"),
         "host-independent TMPDIR=/tmp + env preservation check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+}
+
+#[test]
+fn out_dir_normalizes_relative_preserves_absolute_and_rejects_bad() {
+    let canary = repo_root().join("scripts/nightly_verb_canary.sh");
+    let base_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = base_tmp.join(format!("canary-out-norm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test dir");
+    let rel_file = dir.join("rel_file");
+    let dot_file = dir.join("rel.d");
+    let abs_file = dir.join("abs_file");
+    std::fs::write(&rel_file, b"x").expect("write rel_file");
+    std::fs::write(&dot_file, b"x").expect("write rel.d");
+    std::fs::write(&abs_file, b"x").expect("write abs_file");
+    let scr = dir.join("scr");
+
+    let clean_bash = || {
+        let mut cmd = Command::new("bash");
+        for (k, _) in std::env::vars() {
+            if k == "APR_BIN" || k.starts_with("CANARY_") {
+                cmd.env_remove(&k);
+            }
+        }
+        cmd
+    };
+
+    // 1. Relative --out (plain & single-dot) is normalized to $PWD/<rel> (kills *..*->*.*).
+    for (name, path) in [("rel_file", &rel_file), ("rel.d", &dot_file)] {
+        let rel = clean_bash()
+            .arg(&canary)
+            .args(["--host", "jetson", "--out", name, "--model"])
+            .arg(&canary)
+            .current_dir(&dir)
+            .env("CANARY_ALLOW_TEST_HOOKS", "1")
+            .env("CANARY_SCRATCH_ROOT", &scr)
+            .output()
+            .expect("run relative --out");
+        let rel_err = String::from_utf8_lossy(&rel.stderr);
+        assert!(
+            !rel.status.success() && rel_err.contains(path.to_string_lossy().as_ref()),
+            "relative --out '{name}' must normalize to PWD/{name}: stderr={rel_err}"
+        );
+    }
+
+    // 2. Absolute --out is NOT prefixed with $PWD (kills /*)->PWD-prefix mutant).
+    let abs = clean_bash()
+        .arg(&canary)
+        .args(["--host", "jetson", "--out"])
+        .arg(&abs_file)
+        .arg("--model")
+        .arg(&canary)
+        .current_dir(&dir)
+        .env("CANARY_ALLOW_TEST_HOOKS", "1")
+        .env("CANARY_SCRATCH_ROOT", &scr)
+        .output()
+        .expect("run absolute --out");
+    let abs_err = String::from_utf8_lossy(&abs.stderr);
+    let doubled = format!("{}/{}", dir.display(), abs_file.display());
+    assert!(
+        !abs.status.success()
+            && abs_err.contains(abs_file.to_string_lossy().as_ref())
+            && !abs_err.contains(&doubled)
+            && !abs_err.contains("//"),
+        "absolute --out must not get PWD prefix: stderr={abs_err}"
+    );
+
+    // 3. Empty and .. --out paths are rejected with rc=2 (strip ambient APR_BIN/CANARY_*).
+    for bad in ["", "/tmp/a/../b"] {
+        let out = clean_bash()
+            .arg(&canary)
+            .args(["--host", "jetson", "--out", bad, "--model"])
+            .arg(&canary)
+            .output()
+            .expect("run bad --out");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "bad --out '{bad}': {err}");
+        assert!(
+            err.contains("invalid --out path"),
+            "bad --out '{bad}': {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
