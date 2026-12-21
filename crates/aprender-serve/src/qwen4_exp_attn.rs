@@ -1019,6 +1019,10 @@ mod step_cache_tests {
         let neg0_ref = rms_norm_unit_offset(&[-0.0, 1.0], &[1.0, 1.0], eps);
         assert_eq!(neg0[0].to_bits(), neg0_ref[0].to_bits());
         assert_eq!(neg0[1].to_bits(), neg0_ref[1].to_bits());
+        assert_eq!(
+            grouped_rms_norm(&[1.0, 2.0, f32::NAN], &[0.0, 0.0, 0.0], 2, eps),
+            grouped_rms_norm(&[1.0, 2.0], &[0.0, 0.0], 2, eps)
+        );
     }
 
     #[test]
