@@ -36,6 +36,21 @@ static FALLBACK_BUF_REUSES: std::sync::atomic::AtomicUsize = std::sync::atomic::
 thread_local! {
     static FALLBACK_LAST_PTR: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
+#[cfg(test)]
+fn record_fallback_init(name: &str) {
+    if name == "dot_test_reuse" {
+        FALLBACK_BUF_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+#[cfg(test)]
+fn record_fallback_reuse(name: &str, buf_ptr: usize, rhs_ptr: usize) {
+    if name == "dot_test_reuse"
+        && rhs_ptr == buf_ptr
+        && FALLBACK_LAST_PTR.with(|c| c.replace(rhs_ptr)) == rhs_ptr
+    {
+        FALLBACK_BUF_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// The storage types a [`QMat`] can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,21 +289,18 @@ impl<'a> QMat<'a> {
             .try_for_each_init(
                 || {
                     #[cfg(test)]
-                    FALLBACK_BUF_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    record_fallback_init(self.name);
                     Vector::from_vec(vec![0.0; self.cols])
                 },
                 |buf, (index, o)| {
                     self.decode_row(index, buf.as_mut_slice())?;
                     let rhs: &Vector<f32> = buf;
                     #[cfg(test)]
-                    {
-                        let p = rhs.as_slice().as_ptr() as usize;
-                        if p == buf.as_slice().as_ptr() as usize
-                            && FALLBACK_LAST_PTR.with(|c| c.replace(p)) == p
-                        {
-                            FALLBACK_BUF_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
+                    record_fallback_reuse(
+                        self.name,
+                        buf.as_slice().as_ptr() as usize,
+                        rhs.as_slice().as_ptr() as usize,
+                    );
                     *o = x.dot(rhs).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
@@ -786,33 +798,31 @@ mod tests {
             (23, 2, 256, mk_blk(2, 13, 134)),
         ];
         for (qtype, rows, cols, bytes) in raw_cases {
-            let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
+            use std::sync::atomic::Ordering::Relaxed;
+            let name = if qtype == F32 {
+                "dot_test_reuse"
+            } else {
+                "dot_test"
+            };
+            let m = QMat::new(name, qtype, &[rows as u64, cols as u64], &bytes).unwrap();
             let x = non_dyadic(cols);
-            let init0 = FALLBACK_BUF_INITS.load(std::sync::atomic::Ordering::Relaxed);
-            let reuse0 = FALLBACK_BUF_REUSES.load(std::sync::atomic::Ordering::Relaxed);
+            let (init0, reuse0) = (
+                FALLBACK_BUF_INITS.load(Relaxed),
+                FALLBACK_BUF_REUSES.load(Relaxed),
+            );
             let got = m.matvec(&x).unwrap();
             if qtype == F32 {
-                let inits = FALLBACK_BUF_INITS.load(std::sync::atomic::Ordering::Relaxed) - init0;
-                let reuses =
-                    FALLBACK_BUF_REUSES.load(std::sync::atomic::Ordering::Relaxed) - reuse0;
-                assert!(
-                    (1..=16).contains(&inits),
-                    "expected <=16 worker inits for {rows} rows, got {inits}"
-                );
-                assert!(
-                    reuses >= rows - 4,
-                    "expected >= {} buffer reuses for {rows} rows, got {reuses}",
-                    rows - 4
-                );
+                let inits = FALLBACK_BUF_INITS.load(Relaxed) - init0;
+                let reuses = FALLBACK_BUF_REUSES.load(Relaxed) - reuse0;
+                assert!((1..=4).contains(&inits), "inits={inits}");
+                assert!(reuses >= rows - 4, "reuses={reuses}");
             }
             let xv = Vector::from_slice(&x);
             for r in 0..rows {
-                let row = m.row(r).unwrap();
-                let want = xv.dot(&Vector::from_slice(&row)).unwrap();
+                let want = xv.dot(&Vector::from_slice(&m.row(r).unwrap())).unwrap();
                 assert_eq!(got[r].to_bits(), want.to_bits(), "qtype={qtype} row={r}");
             }
         }
-        // Signed-zero bit parity across fallback matvec.
         let z_bytes: Vec<u8> = [-0.0f32, 0.0]
             .into_iter()
             .flat_map(f32::to_le_bytes)
