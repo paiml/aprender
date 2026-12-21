@@ -1362,7 +1362,7 @@ jobs:
     name: serve-hub-canary (F-UMD-06 resident serve + offline Hub)
     if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'serve-hub-canary')
     concurrency:
-      group: perf-gpu-ada
+      group: perf-yoga
       cancel-in-progress: false
     runs-on: [self-hosted, Linux, X64, gpu, cuda, ada]
     timeout-minutes: 45
@@ -1379,7 +1379,7 @@ jobs:
           set -euo pipefail
           bash scripts/nightly_serve_and_hub_canary.sh --self-test
           [ -n "$CANARY_MODEL_PATH" ] && [ -f "$CANARY_MODEL_PATH" ] || { echo "::error::missing provisioned model: $CANARY_MODEL_PATH"; exit 1; }
-          APR_BIN="${APR_BIN:-$(command -v apr || echo "${GITHUB_WORKSPACE}/target/release/apr")}"
+          APR_BIN="${APR_BIN:-${GITHUB_WORKSPACE}/target/release/apr}"
           [ -x "$APR_BIN" ] || { cargo build --release -p apr-cli --bin apr --features cuda && APR_BIN="${GITHUB_WORKSPACE}/target/release/apr"; }
           [ -x "$APR_BIN" ] || { echo "::error::missing apr binary: $APR_BIN"; exit 1; }
           flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock env APR_BIN="$APR_BIN" bash scripts/nightly_serve_and_hub_canary.sh --model "$CANARY_MODEL_PATH" --out "${RUNNER_TEMP:-/var/tmp}/serve-hub-out"
