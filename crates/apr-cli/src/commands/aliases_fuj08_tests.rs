@@ -2,9 +2,21 @@ use super::*;
 
 #[test]
 fn qwen4_35b_a3b_alias_resolves_exact_and_case_folded() {
-    let expected = Some("hf://unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M".to_string());
-    assert_eq!(resolve_short_name("qwen4:35b-a3b"), expected);
+    let expected = Some("hf://unsloth/Qwen4-35B-A3B-GGUF".to_string());
+    let resolved = resolve_short_name("qwen4:35b-a3b");
+    assert_eq!(resolved, expected);
     assert_eq!(resolve_short_name("Qwen4:35B-A3B"), expected);
+
+    // Must reject untrimmed whitespace (pins no implicit trim in resolve_short_name).
+    assert_eq!(resolve_short_name("qwen4:35b-a3b "), None);
+    assert_eq!(resolve_short_name(" qwen4:35b-a3b"), None);
+
+    // Resolved URI must split cleanly into org/repo for resolve_hf_model (no colon in repo segment).
+    let uri = resolved.expect("resolved URI");
+    let stripped = uri.strip_prefix("hf://").expect("hf:// scheme");
+    let parts: Vec<&str> = stripped.split('/').collect();
+    assert_eq!(parts, vec!["unsloth", "Qwen4-35B-A3B-GGUF"]);
+    assert!(!parts[1].contains(':'));
 }
 
 #[test]

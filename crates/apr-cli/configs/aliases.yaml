@@ -25,6 +25,6 @@ qwen2.5-coder-1.5b: hf://Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
 # on RTX 4090; 50.3% SWE-Bench Verified; 256K native context. See
 # `aprender-orchestrate/src/agent/manifest.rs::is_preferred_default_model`.
 qwen3-coder: hf://unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
-"qwen4:35b-a3b": hf://unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+"qwen4:35b-a3b": hf://unsloth/Qwen4-35B-A3B-GGUF
 gemma: hf://google/gemma-7b-it
 gemma2: hf://google/gemma-2-9b-it
