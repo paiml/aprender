@@ -1,6 +1,6 @@
 use super::{exact_quant_match_rank, split_repo_quant, unique_best_match};
 use crate::commands::pull::{
-    resolve_gguf_candidates, resolve_hf_filenames, resolve_hf_model, resolve_hf_model_with_fetch,
+    parse_hf_model_target, resolve_gguf_candidates, resolve_hf_filenames, resolve_hf_model,
     ResolvedModel,
 };
 use crate::error::CliError;
@@ -38,7 +38,7 @@ fn split_repo_quant_parses_valid_and_rejects_invalid_specifiers() {
     for bad in ["repo:", ":Q4_K_M", "repo:a:b", "repo:.", "repo:.."] {
         let err = split_repo_quant(bad).expect_err(&format!("must reject {bad}"));
         assert!(
-            matches!(err, CliError::ValidationFailed(ref m) if m.contains("Invalid quant specifier")),
+            matches!(err, CliError::ValidationFailed(ref m) if m.contains(&format!("Invalid quant specifier in '{bad}'"))),
             "for {bad} got: {err}"
         );
     }
@@ -140,7 +140,7 @@ fn unique_best_match_ranks_and_fails_closed_on_ambiguity() {
     let err = unique_best_match(vec![(1, "b-q4_k_m", "b"), (1, "a-q4_k_m", "a")], "q4_k_m")
         .expect_err("same-rank tie must fail closed");
     assert!(
-        matches!(err, CliError::ValidationFailed(ref m) if m.contains("Ambiguous quant 'q4_k_m'") && m.contains("a-q4_k_m, b-q4_k_m")),
+        matches!(err, CliError::ValidationFailed(ref m) if m.contains("Ambiguous quant 'q4_k_m' matches multiple GGUF candidates: a-q4_k_m, b-q4_k_m")),
         "got: {err}"
     );
 }
@@ -204,14 +204,45 @@ fn resolve_gguf_candidates_handles_cross_kind_rank_ambiguity_and_ud_shards() {
         "got: {ud_err}"
     );
 
-    // Incomplete shard part is never selected as a SingleFile.
-    let incomplete = ["model-Q4_K_M-00001-of-00002.gguf"];
-    let inc_err = resolve_gguf_candidates(&incomplete, "org", "repo", Some("Q4_K_M"))
-        .expect_err("incomplete shard must fail closed");
-    assert!(
-        matches!(inc_err, CliError::ValidationFailed(ref m) if m.contains("No GGUF matching quant 'Q4_K_M'")),
-        "got: {inc_err}"
-    );
+    // Incomplete, single-part, non-contiguous, and over-complete shards never match as sharded or SingleFile.
+    for bad_shards in [
+        vec!["model-Q4_K_M-00001-of-00002.gguf"],
+        vec!["m-Q4_K_M-00001-of-00001.gguf"],
+        vec![
+            "m-Q4_K_M-00001-of-00002.gguf",
+            "m-Q4_K_M-00003-of-00002.gguf",
+        ],
+        vec![
+            "m-Q4_K_M-00001-of-00002.gguf",
+            "m-Q4_K_M-00002-of-00002.gguf",
+            "m-Q4_K_M-00003-of-00002.gguf",
+        ],
+    ] {
+        let inc_err = resolve_gguf_candidates(&bad_shards, "org", "repo", Some("Q4_K_M"))
+            .expect_err("invalid shard set must fail closed");
+        assert!(
+            matches!(inc_err, CliError::ValidationFailed(ref m) if m.contains("No GGUF matching quant 'Q4_K_M'")),
+            "for {bad_shards:?} got: {inc_err}"
+        );
+    }
+
+    // Dir-scoped shard parts must not be double-counted as SingleFile (kills parse_gguf_shard_name(f).is_none()).
+    let dir_shards = [
+        "Q4_K_M/m-00001-of-00002.gguf",
+        "Q4_K_M/m-00002-of-00002.gguf",
+    ];
+    match resolve_gguf_candidates(&dir_shards, "org", "repo", Some("Q4_K_M")).expect("dir shards") {
+        ResolvedModel::Sharded { shard_files, .. } => {
+            assert_eq!(
+                shard_files,
+                vec![
+                    "Q4_K_M/m-00001-of-00002.gguf",
+                    "Q4_K_M/m-00002-of-00002.gguf"
+                ]
+            );
+        }
+        other => panic!("expected Sharded, got {other:?}"),
+    }
 }
 
 #[test]
@@ -225,58 +256,31 @@ fn resolve_hf_model_and_filenames_enforce_quant_fail_closed_and_sharded_default(
         );
     }
 
-    // End-to-end resolve_hf_model_with_fetch pins exact api_url (repo without :quant)
-    // AND quant passthrough to resolve_hf_filenames (kills api_url=parts[1] and quant=None mutants).
-    let sharded_json = serde_json::json!({"siblings":[
-        {"rfilename":"BF16-00001-of-00002.gguf"},
-        {"rfilename":"BF16-00002-of-00002.gguf"},
-        {"rfilename":"UD-Q4_K_M-00001-of-00002.gguf"},
-        {"rfilename":"UD-Q4_K_M-00002-of-00002.gguf"}
-    ]});
-    let mut seen_url = String::new();
-    match resolve_hf_model_with_fetch("hf://unsloth/Qwen4-35B-A3B-GGUF:BF16", |url| {
-        seen_url = url;
-        Ok(sharded_json)
-    })
-    .expect("resolve BF16 via fetch")
-    {
-        ResolvedModel::Sharded {
-            org,
-            repo,
-            shard_files,
-        } => {
-            assert_eq!(
-                seen_url,
-                "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF"
-            );
-            assert_eq!(org, "unsloth");
-            assert_eq!(repo, "Qwen4-35B-A3B-GGUF");
-            assert_eq!(
-                shard_files,
-                vec!["BF16-00001-of-00002.gguf", "BF16-00002-of-00002.gguf"]
-            );
-        }
-        other => panic!("expected Sharded, got {other:?}"),
-    }
-
-    // Missing siblings array fails closed with "No files found in repository".
-    let missing_err =
-        resolve_hf_model_with_fetch("hf://org/repo:Q4_K_M", |_| Ok(serde_json::json!({})))
-            .expect_err("missing siblings must fail");
-    assert!(
-        matches!(missing_err, CliError::ValidationFailed(ref m) if m.contains("No files found in repository")),
-        "got: {missing_err}"
+    // parse_hf_model_target strips :quant from api_url while preserving quant for selection.
+    assert_eq!(
+        parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF:BF16").expect("target with quant"),
+        (
+            "Qwen4-35B-A3B-GGUF",
+            Some("BF16"),
+            "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF".to_string()
+        )
+    );
+    assert_eq!(
+        parse_hf_model_target("unsloth", "Qwen4-35B-A3B-GGUF").expect("target bare"),
+        (
+            "Qwen4-35B-A3B-GGUF",
+            None,
+            "https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF".to_string()
+        )
     );
 
     // Zero-GGUF repo with :quant fails closed instead of falling through to SafeTensors.
-    let st_json = serde_json::json!({"siblings":[
-        {"rfilename":"model.safetensors"},
-        {"rfilename":"config.json"}
-    ]});
-    let err = resolve_hf_model_with_fetch("hf://org/repo:Q4_K_M", |url| {
-        assert_eq!(url, "https://huggingface.co/api/models/org/repo");
-        Ok(st_json)
-    })
+    let err = resolve_hf_filenames(
+        &["model.safetensors", "config.json"],
+        "org",
+        "repo",
+        Some("Q4_K_M"),
+    )
     .expect_err("zero-GGUF repo with :quant must fail closed");
     assert!(
         matches!(err, CliError::ValidationFailed(ref m) if m.contains("No GGUF matching quant 'Q4_K_M' found in org/repo")),

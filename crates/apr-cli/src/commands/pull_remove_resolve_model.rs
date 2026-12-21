@@ -483,14 +483,19 @@ fn has_known_model_extension(uri: &str) -> bool {
     })
 }
 
-pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
-    resolve_hf_model_with_fetch(uri, fetch_hf_api_body)
+pub(crate) fn parse_hf_model_target<'a>(
+    org: &str,
+    repo_seg: &'a str,
+) -> Result<(&'a str, Option<&'a str>, String)> {
+    let (repo, quant) = super::quant_select::split_repo_quant(repo_seg)?;
+    Ok((
+        repo,
+        quant,
+        format!("https://huggingface.co/api/models/{org}/{repo}"),
+    ))
 }
 
-pub(crate) fn resolve_hf_model_with_fetch(
-    uri: &str,
-    fetch: impl FnOnce(String) -> Result<serde_json::Value>,
-) -> Result<ResolvedModel> {
+pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     let uri = normalize_hf_uri(uri);
     let uri = uri.as_str();
 
@@ -512,24 +517,7 @@ pub(crate) fn resolve_hf_model_with_fetch(
     }
 
     let org = parts[0];
-    let (repo, quant) = super::quant_select::split_repo_quant(parts[1])?;
-
-    let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
-    let body = fetch(api_url)?;
-
-    let siblings = body["siblings"]
-        .as_array()
-        .ok_or_else(|| CliError::ValidationFailed("No files found in repository".to_string()))?;
-
-    let filenames: Vec<&str> = siblings
-        .iter()
-        .filter_map(|s| s["rfilename"].as_str())
-        .collect();
-
-    resolve_hf_filenames(&filenames, org, repo, quant)
-}
-
-fn fetch_hf_api_body(api_url: String) -> Result<serde_json::Value> {
+    let (repo, quant, api_url) = parse_hf_model_target(org, parts[1])?;
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => CliError::NetworkError(format_gated_model_error(&api_url)),
         _ => CliError::NetworkError(format!("Failed to query HuggingFace API: {e}")),
@@ -543,7 +531,17 @@ fn fetch_hf_api_body(api_url: String) -> Result<serde_json::Value> {
             CliError::ValidationFailed(format!("Failed to parse HuggingFace response: {e}"))
         })?
     };
-    Ok(body)
+
+    let siblings = body["siblings"]
+        .as_array()
+        .ok_or_else(|| CliError::ValidationFailed("No files found in repository".to_string()))?;
+
+    let filenames: Vec<&str> = siblings
+        .iter()
+        .filter_map(|s| s["rfilename"].as_str())
+        .collect();
+
+    resolve_hf_filenames(&filenames, org, repo, quant)
 }
 
 pub(crate) fn resolve_hf_filenames(
