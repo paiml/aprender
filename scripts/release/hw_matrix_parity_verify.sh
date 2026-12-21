@@ -139,7 +139,7 @@ self_test() {
     write_sealed "$td/dupcont2.json" "${good_json%\}},\"x\":1,\"x\":{\"a\":2}}"; assert_case 1 "duplicate JSON key" "duplicate prefix key fails" "$td/dupcont2.json"; write_sealed "$td/dupcont3.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":{\"b\":2}}"; assert_case 1 "duplicate JSON key" "duplicate container key (disjoint leaves) fails" "$td/dupcont3.json"; write_sealed "$td/dupcont4.json" "${good_json%\}},\"x\":{\"a\":1},\"x\":{\"b\":{\"c\":2}}}"; assert_case 1 "duplicate JSON key" "multi-prefix duplicate container key fails" "$td/dupcont4.json"
     write_sealed "$td/multidoc.json" "${good_json}"$'\n'"{\"extra\":true}"; assert_case 1 "receipt predicate failed" "multi-document JSON fails" "$td/multidoc.json"
     write_sealed "$td/malformed.json" "{not-json"; assert_case 1 "duplicate JSON key or invalid stream" "malformed JSON fails" "$td/malformed.json"
-    [ "$n" -eq 77 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    local want_rows=77; [ "$n" -eq "$want_rows" ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASS (%s/%s)\n' "$n" "$n"
 }
 
