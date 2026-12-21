@@ -3203,3 +3203,139 @@ fn init_ple_with_avail_ram_preloads_at_exact_threshold_and_preserves_across_rese
         "disk-backed step must fail after backing file removal"
     );
 }
+
+#[test]
+fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() {
+    use crate::qwen4_p1_state::{LayerStateKind, Qwen4RequestState, Qwen4StateShape, StateError};
+
+    let shape = Qwen4StateShape {
+        layer_kinds: vec![LayerStateKind::Gdn, LayerStateKind::Qsa],
+        max_ctx: 8,
+        gdn_num_v_heads: 2,
+        gdn_key_dim: 2,
+        gdn_val_dim: 2,
+        gdn_conv_dim: 4,
+        gdn_conv_kernel: 2,
+        qsa_num_kv_heads: 1,
+        qsa_head_dim: 2,
+        hc_streams: 2,
+        hidden_dim: 4,
+        ngram_config: None,
+        ple_conv_kernel: 2,
+        ple_conv_dilation: 1,
+        ple_dim: 4,
+    };
+    let mut st = Qwen4RequestState::new(shape.clone()).expect("state");
+    st.gdn_mut(0).expect("gdn0").conv_ring.fill(1.5);
+    st.gdn_mut(0).expect("gdn0").recurrent.fill(2.5);
+    st.hc_residual_mut().fill(3.5);
+    st.advance_token(0).expect("pos=1");
+
+    let snap = st.snapshot_lite();
+    // Mutate position, conv_ring, hc_residual, AND gdn.recurrent.
+    st.advance_token(1).expect("pos=2");
+    st.gdn_mut(0).expect("gdn0").conv_ring.fill(9.0);
+    st.gdn_mut(0).expect("gdn0").recurrent.fill(7.0);
+    st.hc_residual_mut().fill(8.0);
+
+    st.restore_lite(snap.clone()).expect("restore lite ok");
+    assert_eq!(st.position(), 1);
+    assert!(st
+        .gdn_mut(0)
+        .expect("gdn0")
+        .conv_ring
+        .iter()
+        .all(|&v| v == 1.5));
+    assert!(st.hc_residual().iter().all(|&v| v == 3.5));
+    // Prove gdn.recurrent was NOT cloned or overwritten by lite snapshot/restore.
+    assert!(st
+        .gdn_mut(0)
+        .expect("gdn0")
+        .recurrent
+        .iter()
+        .all(|&v| v == 7.0));
+
+    // Fail-closed error arms on mismatched shapes:
+    // 1. hc_residual length mismatch.
+    let mut st_bad_hc = Qwen4RequestState::new(Qwen4StateShape {
+        hidden_dim: 8,
+        ..shape.clone()
+    })
+    .expect("bad hc");
+    assert_eq!(
+        st_bad_hc.restore_lite(snap.clone()),
+        Err(StateError::LengthMismatch {
+            expected: 16,
+            actual: 8,
+        })
+    );
+    // 2. conv_ring length mismatch on GDN layer 0.
+    let mut st_bad_conv = Qwen4RequestState::new(Qwen4StateShape {
+        gdn_conv_dim: 8,
+        ..shape.clone()
+    })
+    .expect("bad conv");
+    assert_eq!(
+        st_bad_conv.restore_lite(snap.clone()),
+        Err(StateError::LengthMismatch {
+            expected: 8,
+            actual: 4,
+        })
+    );
+    // 3. Layer kind mismatch (layer 0 is Qsa instead of Gdn).
+    let mut st_bad_kind = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![LayerStateKind::Qsa, LayerStateKind::Gdn],
+        ..shape.clone()
+    })
+    .expect("bad kind");
+    assert_eq!(
+        st_bad_kind.restore_lite(snap.clone()),
+        Err(StateError::LayerKindMismatch {
+            layer: 0,
+            expected: "gdn",
+        })
+    );
+    // 4. Layer index out of bounds (snapshot has GDN at layer 1, target has only 1 layer).
+    let st_two = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![LayerStateKind::Qsa, LayerStateKind::Gdn],
+        ..shape.clone()
+    })
+    .expect("two layers");
+    let snap_layer1 = st_two.snapshot_lite();
+    let mut st_one = Qwen4RequestState::new(Qwen4StateShape {
+        layer_kinds: vec![LayerStateKind::Gdn],
+        ..shape
+    })
+    .expect("one layer");
+    assert_eq!(
+        st_one.restore_lite(snap_layer1),
+        Err(StateError::LayerIndexOutOfBounds {
+            layer: 1,
+            num_layers: 1,
+        })
+    );
+
+    // Runner-level Full vs Lite dispatch + PLE rollback on GPU mode.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("tiny_lite.gguf");
+    write_tiny_qwen4_gguf(&path, true);
+    let mut r = Qwen4CpuRunner::open(&path, 8).expect("open");
+    assert!(matches!(
+        r.snapshot_state_for_step(),
+        RunnerSnapshot::Full(_, _)
+    ));
+    let trace = std::sync::Arc::new(std::sync::Mutex::new(AccelTrace::default()));
+    r.gpu = Some(MockAccel::ok(trace));
+    assert!(matches!(
+        r.snapshot_state_for_step(),
+        RunnerSnapshot::Lite(_, _)
+    ));
+    let snap_lite = r.snapshot_state_for_step();
+    let snap_lite_dbg = format!("{snap_lite:?}");
+    let _ = r.forward_token(0).expect("fwd ok");
+    assert_eq!(r.position(), 1);
+    r.restore_state_for_step(snap_lite)
+        .expect("restore lite runner");
+    assert_eq!(r.position(), 0);
+    assert_eq!(format!("{:?}", r.snapshot_state_for_step()), snap_lite_dbg);
+}
