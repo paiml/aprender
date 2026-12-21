@@ -20,6 +20,11 @@ fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
 }
 
+fn boundary_hex64() -> String {
+    // Exercises '0', '9', 'a', 'f' boundaries so off-by-one hex range mutants die.
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string()
+}
+
 fn valid_kernels(n: usize) -> Vec<KernelAuditEntry> {
     (0..n)
         .map(|i| KernelAuditEntry {
@@ -30,7 +35,7 @@ fn valid_kernels(n: usize) -> Vec<KernelAuditEntry> {
             barrier_safe: true,
             tile_valid: true,
             launch_bounds_valid: true,
-            ptx_sha256: hex64('a'),
+            ptx_sha256: boundary_hex64(),
         })
         .collect()
 }
@@ -100,9 +105,30 @@ fn rejects_bad_schema_version_and_unknown_fields() {
 
     // Unknown top-level field rejected by deny_unknown_fields.
     let mut val = serde_json::to_value(valid_receipt(valid_kernels(6))).expect("val");
-    val["extra"] = serde_json::json!(1);
+    val["extra"] = serde_json::Value::from(1);
     std::fs::write(&rpath, serde_json::to_string(&val).expect("s")).expect("w");
     assert!(run(&rpath, &cdir).is_err());
+
+    // Unknown per-kernel field rejected by deny_unknown_fields.
+    let mut val = serde_json::to_value(valid_receipt(valid_kernels(6))).expect("val");
+    val["kernels"][0]["extra_k"] = serde_json::Value::from(true);
+    std::fs::write(&rpath, serde_json::to_string(&val).expect("s")).expect("w");
+    assert!(run(&rpath, &cdir).is_err());
+
+    // Missing receipt file fails with exit 1.
+    let missing = rpath.with_file_name("does-not-exist.json");
+    let err = run(&missing, &cdir).expect_err("missing receipt");
+    assert_eq!(exit_code_for(err.as_ref()), 1);
+    assert_eq!(
+        run_cli_code([
+            "pv",
+            "ptx-audit",
+            missing.to_str().expect("utf8"),
+            "--contracts",
+            cdir.to_str().expect("utf8"),
+        ]),
+        1
+    );
 }
 
 #[test]
