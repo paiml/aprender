@@ -35,6 +35,9 @@ fn make_args(
         batch,
         sm_tier,
         reward,
+        num_warps: None,
+        tile_size: None,
+        verify_parity: false,
     }
 }
 
@@ -359,6 +362,78 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
         &mut Vec::new()
     )
     .is_err());
+
+    // Invalid shape (zero or > MAX_SHAPE_ELEMS) fails closed.
+    let e_zero = run_to(
+        &make_args(None, None, 0, 4096, 1, "q4k", 1, 89, None),
+        false,
+        &mut Vec::new(),
+    )
+    .expect_err("zero shape");
+    assert!(e_zero.to_string().contains("invalid shape dimensions"));
+    let e_big = run_to(
+        &make_args(None, None, 4096, 4097, 1, "q4k", 1, 89, None),
+        false,
+        &mut Vec::new(),
+    )
+    .expect_err("oversized shape");
+    assert!(e_big.to_string().contains("invalid shape dimensions"));
+
+    // Unsafe user-proposed action fails closed via check_safety (kills check_safety deletion).
+    let mut bad_act = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    bad_act.num_warps = Some(13);
+    bad_act.tile_size = Some(256);
+    let e_safe = run_to(&bad_act, false, &mut Vec::new()).expect_err("unsafe smem");
+    assert!(e_safe
+        .to_string()
+        .contains("unsafe kernel action: SafetyBounds"));
+
+    // Live differential parity check via --verify-parity emits exact 2-dp parity_sum.
+    let a_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let oracle_ref: Vec<f32> = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_ref, &b_ref);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .collect();
+    let exp_sum: f32 = oracle_ref.iter().copied().sum();
+    let exp_2dp = format!("{exp_sum:.2}");
+    let mut vp_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vp_args.verify_parity = true;
+    let mut vp_txt = Vec::new();
+    run_to(&vp_args, false, &mut vp_txt).expect("verify parity text");
+    assert!(String::from_utf8(vp_txt)
+        .expect("utf8")
+        .ends_with(&format!(" parity_sum={exp_2dp}\n")));
+    let mut vp_json = Vec::new();
+    run_to(&vp_args, true, &mut vp_json).expect("verify parity json");
+    assert!(String::from_utf8(vp_json)
+        .expect("utf8")
+        .ends_with(&format!(",\"parity_sum\":{exp_2dp}}}\n")));
+    // Pin k=16 vs k=15/k=17 atol window through run_to_with_probe.
+    let g0 = f64::from(oracle_ref[0]);
+    let bound_k16 = 1e-4 * 4.0 + 1e-4 * g0.abs();
+    let mut cand_k15_kill = oracle_ref.clone();
+    cand_k15_kill[0] = (g0 + bound_k16 - 5e-6) as f32;
+    run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill))
+        .expect("within k=16 atol, outside k=15");
+    let mut cand_k17_kill = oracle_ref.clone();
+    cand_k17_kill[0] = (g0 + bound_k16 + 5e-6) as f32;
+    let e_k17 = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill))
+        .expect_err("outside k=16 atol, inside k=17");
+    assert!(e_k17
+        .to_string()
+        .contains("parity check failed: Rejected(ParityMismatch)"));
+    let e_par = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]))
+        .expect_err("bad parity via run_to_with_probe");
+    assert!(e_par
+        .to_string()
+        .contains("parity check failed: Rejected(ParityMismatch)"));
 }
 
 #[test]

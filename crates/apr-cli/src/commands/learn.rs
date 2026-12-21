@@ -1,6 +1,7 @@
 //! `apr learn` CLI command (APR-LEARN-001).
 use crate::{error::CliError, Cli, Commands, ModelOpsCommands};
 use aprender::online::learn_policy::*;
+use aprender::online::rlvr_verifier::{check_parity, check_safety, checked_shape_lens};
 use batuta_common::cli_roles::{FreeText, OutputPath};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -25,6 +26,12 @@ pub struct LearnArgs {
     pub sm_tier: u32,
     #[arg(long)]
     pub reward: Option<f32>,
+    #[arg(long)]
+    pub num_warps: Option<u8>,
+    #[arg(long)]
+    pub tile_size: Option<u16>,
+    #[arg(long)]
+    pub verify_parity: bool,
 }
 fn fail(e: impl std::fmt::Display) -> CliError {
     CliError::ValidationFailed(e.to_string())
@@ -62,17 +69,67 @@ fn load_or_new(a: &LearnArgs) -> Result<(MacroKernelPolicy, Option<Vec<u8>>), Cl
         Ok((MacroKernelPolicy::new(1.0).map_err(fail)?, None))
     }
 }
+pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError> {
+    let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let oracle: Vec<f32> = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_in, &b_in);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .collect();
+    check_parity((2, 16, 2), cand, &oracle)
+        .map_err(|v| fail(format!("parity check failed: {v:?}")))?;
+    Ok(cand.iter().copied().sum())
+}
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
+    run_to_with_probe(a, json, out, None)
+}
+pub(crate) fn run_to_with_probe(
+    a: &LearnArgs,
+    json: bool,
+    out: &mut impl Write,
+    cand_override: Option<&[f32]>,
+) -> Result<(), CliError> {
     let quant = QuantFormat::parse(&a.quant).map_err(fail)?;
     let (m, k, n, b, sm, q) = (a.m, a.k, a.n, a.batch, a.sm_tier, &a.quant);
+    checked_shape_lens((m, k, n)).ok_or_else(|| fail("invalid shape dimensions"))?;
     let ctx = KernelContext([m, k, n], quant, b, sm);
     let (mut pol, loaded_raw) = load_or_new(a)?;
-    let (arm, act) = match a.reward {
+    let (arm, mut act) = match a.reward {
         Some(r) => {
             let (i, act, _) = pol.step_env(&mut (ctx, r)).map_err(fail)?;
             (i, act)
         }
         None => pol.select(&ctx),
+    };
+    if let Some(w) = a.num_warps {
+        act.num_warps = w;
+    }
+    if let Some(t) = a.tile_size {
+        act.tile_size = t;
+    }
+    check_safety(act).map_err(|e| fail(format!("unsafe kernel action: {e:?}")))?;
+    let parity_sum = if a.verify_parity {
+        let owned;
+        let cand_slice = match cand_override {
+            Some(c) => c,
+            None => {
+                let a_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+                let b_in: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+                owned = aprender::primitives::Matrix::from_vec(2, 16, a_in)
+                    .and_then(|ma| ma.matmul(&aprender::primitives::Matrix::from_vec(16, 2, b_in)?))
+                    .map_err(fail)?;
+                owned.as_slice()
+            }
+        };
+        Some(verify_probe_against_oracle(cand_slice)?)
+    } else {
+        None
     };
     let bytes = match loaded_raw {
         Some(raw) if a.reward.is_none() => raw,
@@ -96,9 +153,11 @@ pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<
         pol.score(&ctx, arm),
     );
     if json {
-        writeln!(out, "{{\"arm\":{arm},\"num_warps\":{w},\"tile_size\":{t},\"prefetch_dist\":{p},\"dispatch_path\":{d},\"updates\":{u},\"score\":{sc:.4},\"m\":{m},\"k\":{k},\"n\":{n},\"quant\":\"{q}\",\"batch\":{b},\"sm_tier\":{sm},\"sha256\":\"{sha}\"}}")
+        let pj = parity_sum.map_or(String::new(), |s| format!(",\"parity_sum\":{s:.2}"));
+        writeln!(out, "{{\"arm\":{arm},\"num_warps\":{w},\"tile_size\":{t},\"prefetch_dist\":{p},\"dispatch_path\":{d},\"updates\":{u},\"score\":{sc:.4},\"m\":{m},\"k\":{k},\"n\":{n},\"quant\":\"{q}\",\"batch\":{b},\"sm_tier\":{sm},\"sha256\":\"{sha}\"{pj}}}")
     } else {
-        writeln!(out, "arm={arm} warps={w} tile={t} prefetch={p} path={d} updates={u} score={sc:.4} shape={m}x{k}x{n} quant={q} batch={b} sm={sm} sha256={sha}")
+        let pv = parity_sum.map_or(String::new(), |s| format!(" parity_sum={s:.2}"));
+        writeln!(out, "arm={arm} warps={w} tile={t} prefetch={p} path={d} updates={u} score={sc:.4} shape={m}x{k}x{n} quant={q} batch={b} sm={sm} sha256={sha}{pv}")
     }
     .map_err(fail)
 }
