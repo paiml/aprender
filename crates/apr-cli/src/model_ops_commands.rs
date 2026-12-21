@@ -249,6 +249,8 @@ pub enum ModelOpsCommands {
         #[arg(long, value_name = "DIR")]
         dataset: Option<InputFile>,
     },
+    /// Deterministic contextual bandit policy for kernel/inference RL (APR-LEARN-001)
+    Learn(crate::commands::learn::LearnArgs),
 }
 
 #[cfg(all(test, feature = "training"))]

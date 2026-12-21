@@ -116,6 +116,7 @@ pub(crate) mod kernel_explain;
 pub(crate) mod kernel_parity;
 pub(crate) mod kv_timeline_classifier;
 pub(crate) mod kv_timeline_lint;
+pub mod learn;
 pub(crate) mod lint;
 pub(crate) mod lint_error;
 // Poka-yoke for the *-lint family error surface (#2377-8/-9): scans the family's
