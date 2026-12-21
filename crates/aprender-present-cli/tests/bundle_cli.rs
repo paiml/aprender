@@ -474,7 +474,7 @@ fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
         );
     }
     let digest = presentar_core::svg::SvgCanvas::fnv1a_64(trimmed.as_bytes());
-    let expected_digest = format!("fnv1a={digest:016x}");
+    let expected_digest = format!("fnv1a={digest:x}");
     assert_eq!(stderr.trim(), expected_digest, "stderr: {stderr}");
 
     let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))

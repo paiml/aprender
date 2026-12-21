@@ -9,8 +9,12 @@ fn rejects_invalid_viewports_zero_cap_and_blank_labels() {
         Node3d::new([0.0, 0.0, 0.0], 0.5, 0, 0, "ok"),
     ];
     assert!(project_hud_labels(&cam, &nodes, 0.0, 200.0, 8).is_empty());
+    assert!(project_hud_labels(&cam, &nodes, 200.0, 0.0, 8).is_empty());
+    assert!(project_hud_labels(&cam, &nodes, -1.0, 200.0, 8).is_empty());
     assert!(project_hud_labels(&cam, &nodes, 200.0, -1.0, 8).is_empty());
     assert!(project_hud_labels(&cam, &nodes, f32::NAN, 200.0, 8).is_empty());
+    assert!(project_hud_labels(&cam, &nodes, 200.0, f32::NAN, 8).is_empty());
+    assert!(project_hud_labels(&cam, &nodes, f32::INFINITY, 200.0, 8).is_empty());
     assert!(project_hud_labels(&cam, &nodes, 200.0, f32::INFINITY, 8).is_empty());
     assert!(project_hud_labels(&cam, &nodes, 320.0, 200.0, 0).is_empty());
 

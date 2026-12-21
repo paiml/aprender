@@ -866,7 +866,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
                 eprintln!("Scene3D SVG error: {e}");
                 std::process::exit(1);
             });
-            eprintln!("fnv1a={d:016x}");
+            eprintln!("fnv1a={d:x}");
             println!("{s}");
         }
         _ => {
