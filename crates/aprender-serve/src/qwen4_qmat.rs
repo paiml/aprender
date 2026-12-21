@@ -29,10 +29,14 @@ use std::ops::Range;
 
 /// Zero-allocation SIMD dot product matching `trueno::Vector::from_slice(a).dot(&Vector::from_slice(b))`.
 /// Caller must pass `backend = trueno::select_best_available_backend()`.
-fn dot_f32_simd(backend: trueno::Backend, a: &[f32], b: &[f32]) -> OpResult<f32> {
+fn dot_f32_simd(name: &str, backend: trueno::Backend, a: &[f32], b: &[f32]) -> OpResult<f32> {
     use trueno::backends::{scalar::ScalarBackend, VectorBackend};
     if a.len() != b.len() {
-        return Err(format!("dot length mismatch: {} vs {}", a.len(), b.len()));
+        return Err(format!(
+            "{name}: dot length mismatch: {} vs {}",
+            a.len(),
+            b.len()
+        ));
     }
     // SAFETY: `backend` is returned by `trueno::select_best_available_backend()` (CPU feature
     // checked) and `a.len() == b.len()` is checked above.
@@ -293,8 +297,7 @@ impl<'a> QMat<'a> {
                 || vec![0.0; self.cols],
                 |buf, (index, o)| {
                     self.decode_row(index, buf)?;
-                    *o =
-                        dot_f32_simd(backend, x, buf).map_err(|e| format!("{}: {e}", self.name))?;
+                    *o = dot_f32_simd(self.name, backend, x, buf)?;
                     Ok::<(), String>(())
                 },
             )?;
@@ -811,7 +814,7 @@ mod tests {
         }
         let b = trueno::select_best_available_backend();
         assert_eq!(
-            dot_f32_simd(b, &[], &[]).unwrap().to_bits(),
+            dot_f32_simd("t", b, &[], &[]).unwrap().to_bits(),
             0.0f32.to_bits()
         );
         let (za, zb) = ([-0.0f32, 0.0], [1.0f32, -1.0]);
@@ -819,35 +822,61 @@ mod tests {
             .dot(&trueno::Vector::from_slice(&zb))
             .unwrap();
         assert_eq!(
-            dot_f32_simd(b, &za, &zb).unwrap().to_bits(),
+            dot_f32_simd("t", b, &za, &zb).unwrap().to_bits(),
             z_want.to_bits()
         );
-        assert_eq!(
-            dot_f32_simd(trueno::Backend::Scalar, &za, &zb)
-                .unwrap()
-                .to_bits(),
-            z_want.to_bits()
-        );
-        // 16-element lane-width separator: lane 0 (1e7) & lane 4 (-1e7) cancel in 4-wide SSE2
-        // before absorbing 0.3 at index 8/12, whereas 8-wide AVX2 absorbs 0.3 into +-1e7 first.
+        // 16-element lane-width separator: Scalar (~3.3), 4-wide SSE2/NEON (~4.2), 8-wide AVX2 (~3.6).
         let a_lane = [
             1e7f32, 0.3, 0.3, 0.3, -1e7, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3,
         ];
         let b_lane = [1.0f32; 16];
-        let lane_want = trueno::Vector::from_slice(&a_lane)
-            .dot(&trueno::Vector::from_slice(&b_lane))
-            .unwrap();
+        let ref_dot = |bk: trueno::Backend| {
+            trueno::Vector::from_slice_with_backend(&a_lane, bk)
+                .dot(&trueno::Vector::from_slice_with_backend(&b_lane, bk))
+                .unwrap()
+                .to_bits()
+        };
         assert_eq!(
-            dot_f32_simd(b, &a_lane, &b_lane).unwrap().to_bits(),
-            lane_want.to_bits()
+            dot_f32_simd("t", b, &a_lane, &b_lane).unwrap().to_bits(),
+            ref_dot(b)
         );
         assert_eq!(
-            dot_f32_simd(b, &[1.0], &[1.0, 2.0]).unwrap_err(),
-            "dot length mismatch: 1 vs 2"
+            dot_f32_simd("t", trueno::Backend::Scalar, &a_lane, &b_lane)
+                .unwrap()
+                .to_bits(),
+            ref_dot(trueno::Backend::Scalar)
+        );
+        #[cfg(target_arch = "x86_64")]
+        {
+            let sse_bits = ref_dot(trueno::Backend::SSE2);
+            assert_eq!(
+                dot_f32_simd("t", trueno::Backend::SSE2, &a_lane, &b_lane)
+                    .unwrap()
+                    .to_bits(),
+                sse_bits
+            );
+            assert_eq!(
+                dot_f32_simd("t", trueno::Backend::AVX, &a_lane, &b_lane)
+                    .unwrap()
+                    .to_bits(),
+                sse_bits
+            );
+            if std::is_x86_feature_detected!("avx512f") {
+                assert_eq!(
+                    dot_f32_simd("t", trueno::Backend::AVX512, &a_lane, &b_lane)
+                        .unwrap()
+                        .to_bits(),
+                    ref_dot(trueno::Backend::AVX512)
+                );
+            }
+        }
+        assert_eq!(
+            dot_f32_simd("t", b, &[1.0], &[1.0, 2.0]).unwrap_err(),
+            "t: dot length mismatch: 1 vs 2"
         );
         assert_eq!(
-            dot_f32_simd(b, &[1.0, 2.0], &[1.0]).unwrap_err(),
-            "dot length mismatch: 2 vs 1"
+            dot_f32_simd("t", b, &[1.0, 2.0], &[1.0]).unwrap_err(),
+            "t: dot length mismatch: 2 vs 1"
         );
     }
 }
