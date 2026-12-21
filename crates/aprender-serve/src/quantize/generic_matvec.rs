@@ -175,7 +175,7 @@ pub(super) const fn neon_chunk_byte_range(
     (start, start + chunk_rows * bytes_per_row)
 }
 
-#[cfg(any(test, target_arch = "aarch64"))]
+#[cfg(test)]
 pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
     w: &[u8],
     acts: &[f32],

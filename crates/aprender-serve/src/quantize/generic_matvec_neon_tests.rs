@@ -258,3 +258,24 @@ fn fused_q4k_parallel_matvec_routes_through_neon_fp32_path_and_rejects_short_wei
         crate::quantize::fused_q4k_parallel_matvec_into(&[0u8; 100], &x, 256, 4, &mut out).is_err()
     );
 }
+
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn fused_q4k_parallel_matvec_uses_q8k_path_when_neon_guard_is_disabled() {
+    // Without ForceNeonGuard on non-aarch64, neon_matvec4_enabled() is false so the Q8K path runs
+    // (quantizing 0.05 to 0 under the 100.0 outlier, > 1.0 error). Kills `if neon_matvec4_enabled()` -> `if true`.
+    let mut x = vec![0.05f32; 256];
+    x[0] = 100.0;
+    let w = synth_blocks(9, 144, 0);
+    let mut got = vec![-999.0f32; 9];
+    crate::quantize::fused_q4k_parallel_matvec_into(&w, &x, 256, 9, &mut got)
+        .expect("fused_q4k q8k");
+    let dq = dequantize_q4_k(&w[..144]).expect("dequant");
+    let exp: f32 = dq.iter().zip(x.iter()).map(|(&a, &b)| a * b).sum();
+    assert!(
+        (got[0] - exp).abs() > 1.0,
+        "expected Q8K quantization error (> 1.0) without ForceNeonGuard, got={} exp={}",
+        got[0],
+        exp
+    );
+}
