@@ -7,7 +7,7 @@
 use crate::gguf::ggml_type_table;
 use crate::gguf::qwen4_ple_dequant::{dequantize_ple_row, PleTableLayout};
 use crate::gguf::qwen4_split_reader::Qwen4SplitReader;
-use crate::gguf::{forward_qwen35::silu, ops::rms_norm, qwen4exp_load::ENGRAM_TENSOR};
+use crate::gguf::{forward_qwen35::silu, ops::rms_norm_into, qwen4exp_load::ENGRAM_TENSOR};
 use crate::gguf::{GGUF_TYPE_F16, GGUF_TYPE_F32};
 use crate::quantize::dequant::dequantize_f16;
 use crate::qwen4_exp_attn::{ensure, ensure_finite, sigmoid, OpResult};
@@ -52,10 +52,18 @@ pub struct PleGgufState {
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
-    x.chunks_exact(h)
+    if h == 0 || w.len() < h {
+        return Vec::new();
+    }
+    let mut out = vec![0.0; x.len() - x.len() % h];
+    for ((g, wg), dst) in x
+        .chunks_exact(h)
         .zip(w.chunks_exact(h).cycle())
-        .flat_map(|(g, wg)| rms_norm(g, wg, eps))
-        .collect()
+        .zip(out.chunks_exact_mut(h))
+    {
+        rms_norm_into(g, wg, eps, dst);
+    }
+    out
 }
 
 fn gate_val(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize) -> Vec<f32> {
@@ -63,7 +71,7 @@ fn gate_val(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize) -> Vec<f3
     for (t, vr) in val.chunks_exact(h).enumerate() {
         for s in 0..c {
             let b = t * ch + s * h;
-            let r = (0..h).map(|d| key[b + d] * qry[b + d]).sum::<f32>() / sc;
+            let r = crate::qwen4_hc_attn_wasm::dot_f32_fast(&key[b..b + h], &qry[b..b + h]) / sc;
             let g = sigmoid(r.abs().max(1e-6).sqrt() * if r == 0.0 { 0.0 } else { r.signum() });
             gv.extend(vr.iter().map(|v| g * v));
         }
@@ -629,5 +637,63 @@ mod tests {
         assert!(st.row_cache.is_empty());
         assert!(st.step(&r, &w, &hid1, &[5]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grouped_rms_inplace_and_gate_val_dot_match_reference_values() {
+        let w = [1.0f32, 2.0, 2.0, 1.0];
+        let gr = grouped_rms(
+            &[3.0, 0.0, 0.0, 4.0, -1.0, 0.0, 0.0, 0.0, 99.0],
+            &w,
+            2,
+            1e-6,
+        );
+        assert_eq!(gr.len(), 8);
+        assert!((gr[0] - 1.414_213_4).abs() < 3e-7 && gr[1] == 0.0);
+        assert!(gr[2] == 0.0 && (gr[3] - 1.414_213_5).abs() < 3e-7);
+        // Negative cycled group 2 kills .cycle() removal and abs()/negation; group 3 kills eps=0.
+        assert!((gr[4] + 1.414_212_2).abs() < 3e-7 && gr[5] == 0.0);
+        assert_eq!(&gr[6..8], &[0.0, 0.0]);
+        // Small-norm group makes eps=1e-6 load-bearing (kills eps 1e-6 -> 5e-6 shift by ~0.39).
+        let gr_eps = grouped_rms(&[1e-3, 0.0], &[1.0, 1.0], 2, 1e-6);
+        assert_eq!(gr_eps.len(), 2);
+        assert!((gr_eps[0] - 0.816_496_6).abs() < 1e-6 && gr_eps[1] == 0.0);
+        assert!(grouped_rms(&[1.0, 2.0, 3.0, 4.0], &[], 2, 1e-6).is_empty());
+        assert!(grouped_rms(&[1.0, 2.0], &[1.0, 2.0], 0, 1e-6).is_empty());
+
+        // Covers r=4 (kills dropping .sqrt()), r=0.5e-8 (kills .max(1e-6) mutants), r=0, r=-1.
+        let key = [
+            4.0f32, 0.0, 0.0, 0.0, 1e-8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0,
+        ];
+        let qry = [
+            2.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 0.0, 0.0,
+        ];
+        let gv = gate_val(&key, &qry, &[10.0, -2.0, 0.0, 4.0], 4, 4);
+        assert_eq!(gv.len(), 16);
+        assert!((gv[0] - 8.807_971).abs() < 1e-5 && (gv[1] + 1.761_594_2).abs() < 1e-5);
+        assert!((gv[4] - 5.002_5).abs() < 1e-5 && (gv[5] + 1.000_5).abs() < 1e-5);
+        assert!((gv[8] - 5.0).abs() < 1e-6 && (gv[9] + 1.0).abs() < 1e-6);
+        assert!((gv[12] - 2.689_414_3).abs() < 1e-5 && (gv[13] + 0.537_882_86).abs() < 1e-5);
+
+        // Two-row c=2, h=4 (ch=8) with non-zero entries only at indices 11 and 14 kills
+        // t*ch -> t, t*ch -> t*h, and t*ch -> 0 stride mutants.
+        let mut k2 = [0.0f32; 16];
+        let mut q2 = [0.0f32; 16];
+        (k2[11], q2[11], k2[14], q2[14]) = (4.0, 2.0, -2.0, 1.0);
+        let gv2 = gate_val(&k2, &q2, &[10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0], 2, 4);
+        assert_eq!(gv2.len(), 16);
+        assert!((gv2[0] - 5.0).abs() < 1e-6 && (gv2[4] - 5.0).abs() < 1e-6);
+        assert!((gv2[8] - 8.807_971).abs() < 1e-5 && (gv2[12] - 2.689_414_3).abs() < 1e-5);
+
+        // Odd length h=5 verifies non-multiple-of-4 gate_val dot on host scalar dot_f32_fast.
+        let gv5 = gate_val(
+            &[1.0, 1.0, 1.0, 1.0, 5.0],
+            &[1.0, 0.0, 0.0, 0.0, 1.0],
+            &[10.0, 0.0, 0.0, 0.0, 1.0],
+            1,
+            5,
+        );
+        assert_eq!(gv5.len(), 5);
+        assert!((gv5[0] - 8.372_726).abs() < 1e-5 && (gv5[4] - 0.837_272_6).abs() < 1e-5);
     }
 }

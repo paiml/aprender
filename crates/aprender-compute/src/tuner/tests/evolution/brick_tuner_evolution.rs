@@ -332,3 +332,86 @@ fn kernel_from_index_roundtrip() {
         assert_eq!(back, i, "KernelType::from_index({}).to_index() should be {}", i, i);
     }
 }
+
+#[test]
+fn bandit_update_ignores_non_finite_and_overflow_rewards() {
+    let mut bandit = KernelBandit::new();
+    let k = KernelType::TiledQ4K;
+    let idx = k.to_index();
+
+    bandit.update(k, 1.5);
+    assert_eq!(bandit.arms[idx].pulls, 1);
+    assert_eq!(bandit.total_pulls, 1);
+    assert_eq!(bandit.arms[idx].total_reward, 1.5);
+    assert_eq!(bandit.arms[idx].total_reward_sq, 2.25);
+
+    // Non-finite rewards keep accumulators finite while advancing pulls (0-reward pull)
+    for (step, bad) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY].into_iter().enumerate() {
+        bandit.update(k, bad);
+        let expected_pulls = (step as u32) + 2;
+        assert_eq!(bandit.arms[idx].pulls, expected_pulls);
+        assert_eq!(bandit.total_pulls, expected_pulls);
+        assert_eq!(bandit.arms[idx].total_reward, 1.5);
+        assert_eq!(bandit.arms[idx].total_reward_sq, 2.25);
+    }
+
+    // No UCB1 livelock: 16 select()+update(NaN) iterations visit all 16 distinct arms
+    let mut explore = KernelBandit::new();
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..KernelBandit::NUM_KERNELS {
+        let picked = explore.select();
+        visited.insert(picked.to_index());
+        explore.update(picked, f32::NAN);
+    }
+    assert_eq!(visited.len(), KernelBandit::NUM_KERNELS);
+    assert_eq!(explore.total_pulls as usize, KernelBandit::NUM_KERNELS);
+    assert!(explore
+        .arms
+        .iter()
+        .all(|a| a.pulls == 1 && a.total_reward == 0.0 && a.total_reward_sq == 0.0));
+
+    // 4x 1e19 updates: 4th overflows sq (4e38 -> inf) while total_reward (4e19) & mean (1e19) stay exact
+    let mut large = KernelBandit::new();
+    for _ in 0..4 {
+        large.update(k, 1e19_f32);
+    }
+    assert_eq!(large.arms[idx].pulls, 4);
+    assert_eq!(large.arms[idx].total_reward, 4e19_f32);
+    assert_eq!(large.arms[idx].mean(), 1e19_f32);
+    assert!(large.arms[idx].total_reward_sq.is_finite());
+
+    // Overflowing total_reward (f32::MAX + f32::MAX) leaves total_reward finite at f32::MAX
+    let mut max_rew = KernelBandit::new();
+    max_rew.arms[idx].total_reward = f32::MAX;
+    max_rew.update(k, f32::MAX);
+    assert_eq!(max_rew.arms[idx].pulls, 1);
+    assert_eq!(max_rew.arms[idx].total_reward, f32::MAX);
+    assert_eq!(max_rew.arms[idx].total_reward_sq, 0.0);
+
+    // Boundary: pulls == u32::MAX - 1 succeeds to u32::MAX, then saturates without wrap/panic
+    let mut near_max = KernelBandit::new();
+    near_max.arms[idx].pulls = u32::MAX - 1;
+    near_max.update(k, 1.0);
+    assert_eq!(near_max.arms[idx].pulls, u32::MAX);
+    assert_eq!(near_max.total_pulls, 1);
+    assert_eq!(near_max.arms[idx].total_reward, 1.0);
+    assert_eq!(near_max.arms[idx].total_reward_sq, 1.0);
+
+    // Next update at u32::MAX leaves state untouched
+    near_max.update(k, 2.0);
+    assert_eq!(near_max.arms[idx].pulls, u32::MAX);
+    assert_eq!(near_max.total_pulls, 1);
+    assert_eq!(near_max.arms[idx].total_reward, 1.0);
+
+    let mut max_total = KernelBandit::new();
+    max_total.total_pulls = u32::MAX;
+    max_total.update(k, 1.0);
+    assert_eq!(max_total.arms[idx].pulls, 0);
+    assert_eq!(max_total.total_pulls, u32::MAX);
+    assert_eq!(max_total.arms[idx].total_reward, 0.0);
+
+    // Empty default bandit does not panic
+    let mut empty = KernelBandit::default();
+    empty.update(k, 1.0);
+    assert_eq!(empty.total_pulls, 0);
+}

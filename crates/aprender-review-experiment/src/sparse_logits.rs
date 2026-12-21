@@ -65,6 +65,23 @@ pub struct TokenLogits {
     pub topk_mass: f16,
 }
 
+/// Return the indices of the top-`k` finite logits in descending `total_cmp`
+/// order, breaking ties by ascending index — identical to full sort + truncate.
+fn top_k_indices(logits: &[f32], k: usize) -> Vec<usize> {
+    let mut top: Vec<usize> = (0..k).collect();
+    top.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+    let mut worst_val = logits[top[k - 1]];
+    for (i, &v) in logits.iter().enumerate().skip(k) {
+        if v.total_cmp(&worst_val).is_gt() {
+            let pos = top.partition_point(|&j| !logits[j].total_cmp(&v).is_lt());
+            top.insert(pos, i);
+            top.pop();
+            worst_val = logits[top[k - 1]];
+        }
+    }
+    top
+}
+
 impl TokenLogits {
     /// Build from a full-vocab logit row at T = 1.0. `None` when `k` is 0,
     /// exceeds the vocab, or a logit is not finite.
@@ -77,10 +94,7 @@ impl TokenLogits {
         let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let sum: f64 = logits.iter().map(|&x| f64::from(x - max).exp()).sum();
         let lse = f64::from(max) + sum.ln();
-        let mut order: Vec<usize> = (0..logits.len()).collect();
-        // Descending logit, ascending id on ties: deterministic.
-        order.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
-        order.truncate(k);
+        let order = top_k_indices(logits, k);
         let lp: Vec<f64> = order.iter().map(|&i| f64::from(logits[i]) - lse).collect();
         let mass: f64 = lp.iter().map(|x| x.exp()).sum();
         Some(Self {

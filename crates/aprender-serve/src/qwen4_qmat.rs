@@ -229,16 +229,16 @@ impl<'a> QMat<'a> {
             ));
         }
         let mut out = vec![0.0; self.rows];
-        if self.dtype == Dtype::Q4K {
-            fused_q4k_parallel_matvec_f32_into(self.bytes, x, self.cols, self.rows, &mut out)
-                .map_err(|e| format!("{}: {e}", self.name))?;
-            return Ok(out);
-        }
         #[cfg(any(test, target_arch = "aarch64"))]
         if Self::neon_iq4_enabled() {
             if let Some(res) = self.matvec_neon_iq4(x, &mut out) {
                 return res.map(|()| out);
             }
+        }
+        if self.dtype == Dtype::Q4K {
+            fused_q4k_parallel_matvec_f32_into(self.bytes, x, self.cols, self.rows, &mut out)
+                .map_err(|e| format!("{}: {e}", self.name))?;
+            return Ok(out);
         }
         #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
         if let Some(res) = self.matvec_wasm(x, &mut out) {
@@ -279,14 +279,17 @@ impl<'a> QMat<'a> {
     #[cfg(any(test, target_arch = "aarch64"))]
     pub(crate) fn matvec_neon_iq4(&self, x: &[f32], out: &mut [f32]) -> Option<OpResult<()>> {
         use crate::quantize::{
-            neon_f16_matvec4 as f16n, neon_f32_matvec4 as f32n, neon_iq4nl_matvec4 as nl,
-            neon_iq4xs_matvec4 as xs, neon_q80_matvec4 as q80,
+            neon_bf16_matvec4 as bf, neon_f16_matvec4 as f16n, neon_f32_matvec4 as f32n,
+            neon_iq4nl_matvec4 as nl, neon_iq4xs_matvec4 as xs, neon_q4k_matvec4 as q4k,
+            neon_q80_matvec4 as q80,
         };
         let d = (self.cols, self.rows);
         let r = match self.dtype {
+            Dtype::Bf16 => bf::bf16_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::F16 => f16n::f16_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::F32 => f32n::f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Q8_0 => q80::q80_f32_matvec4_neon_into(self.bytes, x, d, out),
+            Dtype::Q4K => q4k::q4k_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Nl => nl::iq4nl_f32_matvec4_neon_into(self.bytes, x, d, out),
             Dtype::Iq4Xs => xs::iq4xs_f32_matvec4_neon_into(self.bytes, x, d, out),
             _ => return None,
