@@ -255,11 +255,16 @@ pub(crate) fn format_qwen4_gpu_fallback_msg(
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn finalize_qwen4_run(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>) -> (Vec<u32>, String, usize, f64, bool) {
+pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>, err: &mut W) -> (Vec<u32>, String, usize, f64, bool) {
     if let Some(msg) = format_qwen4_gpu_fallback_msg(use_gpu, engaged, first_fallback) {
-        eprintln!("{msg}");
+        let _ = writeln!(err, "{msg}");
     }
     (run.0, run.1, run.2, run.3, engaged)
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn finalize_qwen4_run(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>) -> (Vec<u32>, String, usize, f64, bool) {
+    finalize_qwen4_run_to(run, use_gpu, engaged, first_fallback, &mut std::io::stderr())
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
