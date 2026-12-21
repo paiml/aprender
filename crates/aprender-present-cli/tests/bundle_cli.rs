@@ -397,3 +397,84 @@ fn score_format_ppm_emits_pure_ppm_even_with_badge_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_command_scene3d_svg_format_renders_projected_hud_and_digest() {
+    let dir = scratch("score-scene3d-svg");
+    let manifest = dir.join("app.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\ndescription: demo\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("write manifest");
+    let badge = dir.join("badge.svg");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+        ])
+        .output()
+        .expect("run score --format scene3d-svg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let svg = String::from_utf8(out.stdout).expect("utf8");
+    const EXPECTED_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320.00\" height=\"180.00\" viewBox=\"0 0 320.00 180.00\"><circle cx=\"240.74\" cy=\"134.87\" r=\"10.00\" fill=\"rgba(0,255,0,1.000)\"/><text x=\"222.74\" y=\"138.87\" font-size=\"16.00\" fill=\"rgba(0,0,0,1.000)\">Perf</text><circle cx=\"160.00\" cy=\"53.92\" r=\"7.66\" fill=\"rgba(0,255,0,1.000)\"/><text x=\"131.50\" y=\"57.92\" font-size=\"16.00\" fill=\"rgba(0,0,0,1.000)\">Overall</text><circle cx=\"107.25\" cy=\"91.81\" r=\"5.68\" fill=\"rgba(0,255,0,1.000)\"/><text x=\"82.25\" y=\"95.81\" font-size=\"16.00\" fill=\"rgba(0,0,0,1.000)\">Struct</text></svg>\n";
+    assert_eq!(svg, EXPECTED_SVG);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Leading-zero digest (< 2^60) kills reverting scene3d-svg stderr to unpadded {d:x}.
+    let digest = presentar_core::svg::SvgCanvas::fnv1a_64(svg.trim().as_bytes());
+    assert_eq!(digest, 0x0904_80fa_2f83_4097);
+    assert_eq!(stderr, "fnv1a=090480fa2f834097\n", "stderr: {stderr:?}");
+
+    // Also pin a leading-zero digest (< 2^60) and trailing newline through the --format svg arm.
+    let svg_manifest = dir.join("svg_leading_zero.yaml");
+    fs::write(
+        &svg_manifest,
+        "presentar: \"0.1\"\nname: demo\nversion: \"1.0.0\"\ndescription: demo\ndata:\n  metrics:\n    source: file://metrics.csv\nlayout:\n  type: dashboard\n  sections: []\n",
+    )
+    .expect("write svg manifest");
+    let out_svg = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            svg_manifest.to_str().expect("utf8"),
+            "--format",
+            "svg",
+        ])
+        .output()
+        .expect("run score --format svg");
+    assert!(out_svg.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_svg.stdout).ends_with("</svg>\n"),
+        "expected trailing newline on --format svg stdout"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_svg.stderr),
+        "fnv1a=047fd81c82b79440\n"
+    );
+
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "scene3d-svg",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format scene3d-svg --badge");
+    assert!(out_badge.status.success());
+    let svg_badge = String::from_utf8(out_badge.stdout).expect("utf8");
+    assert!(!svg_badge.contains("Badge written"));
+    assert_eq!(svg_badge, svg);
+    let badge_contents = fs::read_to_string(&badge).expect("read badge");
+    assert!(badge_contents.contains("<svg"), "badge: {badge_contents}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
