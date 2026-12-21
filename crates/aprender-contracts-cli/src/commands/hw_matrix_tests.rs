@@ -224,13 +224,11 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         .to_string()
         .contains("seal not UTF-8"));
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let bad_utf8 = td.path().join(std::ffi::OsStr::from_bytes(b"bad\xff.json"));
-        std::fs::write(&bad_utf8, &j).unwrap();
-        std::fs::write(seal_path_for(&bad_utf8), format!("{h}\n")).unwrap();
-        assert!(run_with_writer(&bad_utf8, None, &mut Vec::new())
+        let bad_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"bad\xff.json"));
+        assert!(run_with_writer(bad_utf8, None, &mut Vec::new())
             .unwrap_err()
             .to_string()
             .contains("non-UTF-8 filename"));

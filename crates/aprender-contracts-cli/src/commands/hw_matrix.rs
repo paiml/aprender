@@ -135,13 +135,13 @@ pub fn run_with_writer(p: &Path, exp: Option<&str>, w: &mut dyn std::io::Write) 
     if let Some(e) = exp {
         ok(hex_ok(e, 40), format!("malformed --expected-sha \"{e}\""))?;
     }
-    let raw = read_regular(p, "receipt")?;
-    let seal = String::from_utf8(read_regular(&seal_path_for(p), "seal")?)
-        .map_err(|e| rej(format!("seal not UTF-8: {e}")))?;
     let name = p
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| rej("non-UTF-8 filename"))?;
+    let raw = read_regular(p, "receipt")?;
+    let seal = String::from_utf8(read_regular(&seal_path_for(p), "seal")?)
+        .map_err(|e| rej(format!("seal not UTF-8: {e}")))?;
     let want = parse_seal(&seal, name)?;
     let got = sha256_hex(&raw);
     ok(got == want, format!("sha256 mismatch ({got} != {want})"))?;
