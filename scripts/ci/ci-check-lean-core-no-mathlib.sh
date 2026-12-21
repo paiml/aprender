@@ -9,9 +9,9 @@ check_lean_file() {
   local f="$1"
   [ -f "$f" ] && [ -r "$f" ] || { echo "FAIL: unreadable or dangling Lean file: $f" >&2; return 1; }
   tr '\r' '\n' < "$f" | awk -v fname="$f" '
-    BEGIN { depth = 0; bad = 0; pending_imp = 0 }
+    BEGIN { depth = 0; instr = 0; interp = 0; ibrace = 0; bad = 0; pending_imp = 0 }
     {
-      s = $0; n = length(s); out = ""; i = 1; instr = 0
+      s = $0; n = length(s); out = ""; i = 1
       while (i <= n) {
         c = substr(s, i, 1); c2 = (i < n) ? substr(s, i, 2) : ""
         if (depth > 0) {
@@ -19,10 +19,14 @@ check_lean_file() {
           if (c2 == "-/") { depth--; i += 2; out = out " "; continue }
           i++; continue
         }
-        if (instr) {
+        if (instr && ibrace == 0) {
           if (c == "\\" && i < n) { i += 2; continue }
-          if (c == "\"") { instr = 0; out = out " " }
+          if (interp && c == "{") { ibrace = 1; out = out " "; i++; continue }
+          if (c == "\"") { instr = 0; interp = 0; out = out " " }
           i++; continue
+        }
+        if (ibrace > 0) {
+          if (c == "{") { ibrace++ } else if (c == "}") { ibrace--; if (ibrace == 0) { out = out " "; i++; continue } }
         }
         if (c2 == "--") { break }
         if (c2 == "/-") { depth++; i += 2; continue }
@@ -30,19 +34,19 @@ check_lean_file() {
           if (substr(s, i + 1, 1) == "\\" && substr(s, i + 3, 1) == "'"'"'") { i += 4; out = out " "; continue }
           if (substr(s, i + 2, 1) == "'"'"'") { i += 3; out = out " "; continue }
         }
-        if (c == "\"") { instr = 1; i++; continue }
+        if (c == "\"") { instr = 1; interp = (i > 1 && substr(s, i - 1, 1) == "!") ? 1 : 0; i++; continue }
         out = out c; i++
       }
-      imp = out; gsub(/«|»/, "", imp)
-      if ((pending_imp && imp ~ /^[[:space:]]*(all[[:space:]]+)?Mathlib([.[:space:]]|$)/) ||
-          imp ~ /(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?Mathlib([.[:space:]]|$)/) {
-        print "FAIL: Mathlib import forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
+      gsub(/«|»/, "", out)
+      if ((pending_imp && out ~ /^[[:space:]]*(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) ||
+          out ~ /(^|[[:space:]])import[[:space:]]+(all[[:space:]]+)?(Mathlib|ProvableContracts)([.[:space:]]|$)/) {
+        print "FAIL: Mathlib/non-Core import forbidden in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
         bad = 1
       }
       if (out ~ /[^[:space:]]/) {
-        pending_imp = (imp ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0
+        pending_imp = (out ~ /(^|[[:space:]])import([[:space:]]+all)?[[:space:]]*$/) ? 1 : 0
       }
-      if (out ~ /(^|[^A-Za-z0-9_'\''])(sorry|admit|axiom|native_decide|unsafe|implemented_by|extern)([^A-Za-z0-9_'\'']|$)/) {
+      if (out ~ /(^|[^A-Za-z0-9_'\''])(sorry|sorryAx|admit|axiom|native_decide|unsafe|implemented_by|extern|ofReduceBool|trustCompiler)([^A-Za-z0-9_'\'']|$)/) {
         print "FAIL: forbidden escape/axiom in ProvableContractsCore: " fname ":" NR > "/dev/stderr"
         bad = 1
       }
@@ -73,7 +77,7 @@ check_dir() {
 self_test() {
   local td; td="$(mktemp -d "${TMPDIR:-/tmp}/lean-core-st-XXXXXX")"
   trap 'rm -rf "${td:-}"' RETURN
-  local pass=0 expected=26
+  local pass=0 expected=31
   run_row() {
     local nm="$1" want="$2" d="$3" rc=0
     bash "$0" --_internal-test "$d" >/dev/null 2>&1 || rc=$?
@@ -97,6 +101,7 @@ self_test() {
   run_row "root-import-mathlib" 1 "$td/rootimp"
   case_row "import-mathlib" 1 'import Mathlib\n'
   case_row "import-mathlib-sub" 1 'import Mathlib.Data.Real.Basic\n'
+  case_row "import-noncore-lib" 1 'import ProvableContracts.Basic\n'
   case_row "public-import-mathlib" 1 '  public import Mathlib.Tactic\n'
   case_row "import-all-mathlib" 1 'import all Mathlib.Data.Nat.Basic\n'
   case_row "multiline-import-mathlib" 1 'import\n  Mathlib.Data.Nat.Basic\n'
@@ -106,8 +111,12 @@ self_test() {
   case_row "nested-block-comment-ok" 0 '/- outer /- inner -/ import Mathlib -/\ntheorem t : True := trivial\n'
   case_row "after-block-comment-fail" 1 '/- ok -/ import Mathlib\n'
   case_row "cr-only-mathlib-fail" 1 'import Init\rimport Mathlib.Data.Nat.Basic\r'
+  case_row "multiline-string-sorry-fail" 1 'def s := "line1\nline2"; theorem t : False := by sorry\n'
+  case_row "interp-string-sorry-fail" 1 'def s : String := s!"{by sorry}"\n'
   case_row "char-lit-quote-sorry-fail" 1 'def q : Char := '\''"'\''; theorem t : False := by sorry\n'
+  case_row "guillemet-sorry-fail" 1 'theorem t : False := by «sorry»\n'
   case_row "sorry-fail" 1 'theorem t : False := by sorry\n'
+  case_row "sorryAx-fail" 1 'theorem t : False := sorryAx False false\n'
   case_row "admit-fail" 1 'theorem t : False := by admit\n'
   case_row "axiom-fail" 1 'axiom bad : False\n'
   case_row "axiom-multiline-fail" 1 'axiom\n  bad : False\n'
