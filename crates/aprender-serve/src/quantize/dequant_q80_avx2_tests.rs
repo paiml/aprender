@@ -40,9 +40,12 @@ fn q8_0_avx2_bit_exact_all_256_i8_values() {
             data[off + 2 + j] = val.to_le_bytes()[0];
         }
     }
-    let mut out = vec![-999.0f32; 8 * Q8_0_BLOCK_ELEMS];
+    // Allocate a 16-float sentinel guard past the 8-block slice so `for g in 0..4` -> `0..5`
+    // overwriting past the last block is caught immediately.
+    let mut buf = vec![-999.0f32; 8 * Q8_0_BLOCK_ELEMS + 16];
+    let out_len = 8 * Q8_0_BLOCK_ELEMS;
     reset_calls();
-    dequantize_q8_0_into(&data, &mut out).unwrap();
+    dequantize_q8_0_into(&data, &mut buf[..out_len]).unwrap();
     assert_eq!(
         queried_feature(),
         Some("avx2"),
@@ -55,10 +58,15 @@ fn q8_0_avx2_bit_exact_all_256_i8_values() {
         assert_eq!(avx2_calls(), 0);
         assert_eq!(scalar_calls(), 8);
     }
-    for (idx, &got) in out.iter().enumerate() {
+    for (idx, &got) in buf[..out_len].iter().enumerate() {
         let want = -0.25f32 * f32::from((idx as i32 - 128) as i8);
         assert_eq!(got.to_bits(), want.to_bits(), "lane {idx}");
     }
+    assert_eq!(
+        &buf[out_len..],
+        &[-999.0f32; 16],
+        "dequantize_q8_0_into must not write past output slice end"
+    );
 }
 
 #[test]
