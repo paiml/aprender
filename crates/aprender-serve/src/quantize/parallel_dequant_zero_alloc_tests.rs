@@ -40,7 +40,11 @@ fn make_q8_0_blk(scale_bits: u16, seed: usize) -> [u8; 34] {
 fn q4_k_superblock_into_hand_computed_literal_oracle_all_8_subblocks() {
     // Independent hand-computed literal oracle (d = 2.0 = 0x4000, dmin = 0.5 = 0x3800):
     // sc[0..8] = [1, 2, 3, 4, 17, 35, 53, 23], m[0..8] = [5, 6, 7, 8, 18, 36, 54, 24].
-    // qs[chunk*32 + 0] = 0x21 (lo=1, hi=2), qs[chunk*32 + 1] = 0xEF (lo=15, hi=14).
+    // qs[chunk*32 + 0] = 0x31 (lo=1, hi=3, bit 4 set -> kills (byte>>4)&0xE and byte&0x1F),
+    // qs[chunk*32 + 1] = 0xFF (lo=15, hi=15), qs[chunk*32 + 2] = 0x00 (zero nibble -> -dm),
+    // qs[chunk*32 + 3..32] filled with distinct non-zero nibbles so all 256 lanes are verified.
+    let sc_vals: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 17.0, 35.0, 53.0, 23.0];
+    let m_vals: [f32; 8] = [5.0, 6.0, 7.0, 8.0, 18.0, 36.0, 54.0, 24.0];
     let mut sb = [0u8; 144];
     sb[0..2].copy_from_slice(&0x4000u16.to_le_bytes());
     sb[2..4].copy_from_slice(&0x3800u16.to_le_bytes());
@@ -59,29 +63,43 @@ fn q4_k_superblock_into_hand_computed_literal_oracle_all_8_subblocks() {
         0x87,
     ]);
     for chunk in 0..4usize {
-        sb[16 + chunk * 32] = 0x21;
-        sb[16 + chunk * 32 + 1] = 0xEF;
+        sb[16 + chunk * 32] = 0x31;
+        sb[16 + chunk * 32 + 1] = 0xFF;
+        sb[16 + chunk * 32 + 2] = 0x00;
+        for l in 3..32usize {
+            let lo = (((l * 7 + chunk * 11) % 15) + 1) as u8;
+            let hi = (((l * 5 + chunk * 3) % 15) + 1) as u8;
+            sb[16 + chunk * 32 + l] = lo | (hi << 4);
+        }
     }
 
     let mut out = [SENTINEL; QK_K];
     dequantize_q4_k_superblock_into(&sb, &mut out);
-    let expected: [(usize, f32); 16] = [
+    let expected: [(usize, f32); 24] = [
         (0, -0.5),
         (1, 27.5),
-        (32, 5.0),
-        (33, 53.0),
+        (2, -2.5),
+        (32, 9.0),
+        (33, 57.0),
+        (34, -3.0),
         (64, 2.5),
         (65, 86.5),
-        (96, 12.0),
-        (97, 108.0),
+        (66, -3.5),
+        (96, 20.0),
+        (97, 116.0),
+        (98, -4.0),
         (128, 25.0),
         (129, 501.0),
-        (160, 122.0),
-        (161, 962.0),
+        (130, -9.0),
+        (160, 192.0),
+        (161, 1032.0),
+        (162, -18.0),
         (192, 79.0),
         (193, 1563.0),
-        (224, 80.0),
-        (225, 632.0),
+        (194, -27.0),
+        (224, 126.0),
+        (225, 678.0),
+        (226, -12.0),
     ];
     for &(idx, want) in &expected {
         assert_eq!(
@@ -92,9 +110,22 @@ fn q4_k_superblock_into_hand_computed_literal_oracle_all_8_subblocks() {
         );
     }
 
+    // Independently verify all 256 lanes from known sc_vals/m_vals without calling superblock_into.
     let par = dequantize_q4_k_parallel(&sb).unwrap();
-    for &(idx, want) in &expected {
-        assert_eq!(par[idx].to_bits(), want.to_bits(), "q4k par idx={idx}");
+    for chunk in 0..4usize {
+        let (d1, dm1) = (2.0 * sc_vals[chunk * 2], 0.5 * m_vals[chunk * 2]);
+        let (d2, dm2) = (2.0 * sc_vals[chunk * 2 + 1], 0.5 * m_vals[chunk * 2 + 1]);
+        for l in 0..32usize {
+            let byte = sb[16 + chunk * 32 + l];
+            let want_lo = d1 * f32::from(byte & 0x0F) - dm1;
+            let want_hi = d2 * f32::from(byte >> 4) - dm2;
+            let idx_lo = chunk * 64 + l;
+            let idx_hi = chunk * 64 + 32 + l;
+            assert_eq!(out[idx_lo].to_bits(), want_lo.to_bits(), "into lo {idx_lo}");
+            assert_eq!(out[idx_hi].to_bits(), want_hi.to_bits(), "into hi {idx_hi}");
+            assert_eq!(par[idx_lo].to_bits(), want_lo.to_bits(), "par lo {idx_lo}");
+            assert_eq!(par[idx_hi].to_bits(), want_hi.to_bits(), "par hi {idx_hi}");
+        }
     }
 }
 
