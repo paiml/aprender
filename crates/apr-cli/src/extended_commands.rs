@@ -266,7 +266,7 @@ pub enum ExtendedCommands {
         /// Compare against another model format (F-PROFILE-011)
         #[arg(long, value_name = "FILE")]
         compare: Option<ModelPath>,
-        /// Serve loopback-only real-time web tracing cockpit on 127.0.0.1
+        /// Serve loopback-only web profile snapshot cockpit on 127.0.0.1
         #[arg(long, alias = "serve")]
         web: bool,
         /// Port for `--web` loopback tracing server (default: 8787)

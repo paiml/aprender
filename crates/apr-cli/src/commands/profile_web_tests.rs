@@ -34,6 +34,27 @@ fn snapshot_rejects_missing_file_probes_real_files_and_sorts_hotspots() {
         "expected FileNotFound from run_web, got {err_run:?}"
     );
 
+    // Directory path must fail with CliError::Io (kills !p.exists() -> !p.is_file()).
+    let dir = tempfile::tempdir().expect("temp dir");
+    let err_dir = ProfileWebSnapshot::from_model_path(dir.path(), false, false).unwrap_err();
+    assert!(
+        matches!(err_dir, CliError::Io(_)),
+        "expected CliError::Io for directory, got {err_dir:?}"
+    );
+
+    // 1-byte file: header_read == 100.0% (kills bytes.max(1) -> bytes.max(2) giving 50.0%).
+    let mut f1 = tempfile::NamedTempFile::new().expect("1b file");
+    f1.write_all(&[0x42u8]).expect("write 1b");
+    f1.flush().expect("flush");
+    let s1 = ProfileWebSnapshot::from_model_path(f1.path(), false, false).expect("1b snap");
+    assert_eq!(s1.model_bytes, 1);
+    assert_eq!(s1.hotspots[0].name, "header_read");
+    assert_eq!(s1.hotspots[0].bytes, 1);
+    assert_eq!(s1.hotspots[0].percent, 100.0);
+    assert_eq!(s1.hotspots[1].name, "body_remaining");
+    assert_eq!(s1.hotspots[1].bytes, 0);
+    assert_eq!(s1.hotspots[1].percent, 0.0);
+
     // 0-byte file: exercises bytes.max(1) floor so percents are finite 0.0 (kills floor removal -> NaN).
     let empty_file = tempfile::NamedTempFile::new().expect("empty file");
     let empty_snap =
@@ -145,6 +166,7 @@ async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
     );
     let body = String::from_utf8(to_bytes(r.into_body(), 1 << 20).await.expect("b").to_vec())
         .expect("utf8");
+    assert!(body.contains("padding:12px 16px"));
     assert!(body.contains("padding-left:12px"));
     assert!(body.contains("tier: gpu&amp;&lt;&gt;&quot;t"));
     assert!(body.contains("compare: llamacpp"));
@@ -203,6 +225,10 @@ async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
         .strip_prefix("event: trace\ndata: ")
         .and_then(|s| s.strip_suffix("\n\n"))
         .expect("exact SSE framing");
+    assert!(
+        !data.contains('\n'),
+        "SSE data payload must be single-line JSON"
+    );
     let parsed_sse: ProfileWebSnapshot = serde_json::from_str(data).expect("sse json");
     assert_eq!(parsed_sse, snap);
 
@@ -258,24 +284,33 @@ async fn router_pins_all_five_routes_headers_escaping_sse_json_and_errors() {
     let pos1 = br.find(row1).expect("row1 present");
     assert!(pos0 < pos1, "hotspot rows must preserve order");
 
-    // 404 unknown route + 405 POST on GET-only route.
+    // 404 unknown route + 405 POST on ALL 5 GET-only routes (kills get -> any).
     let r404 = app
         .clone()
         .oneshot(Request::get("/nope").body(Body::empty()).expect("req"))
         .await
         .expect("404");
     assert_eq!(r404.status(), StatusCode::NOT_FOUND);
-    let r405 = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/export.json")
-                .body(Body::empty())
-                .expect("req"),
-        )
-        .await
-        .expect("405");
-    assert_eq!(r405.status(), StatusCode::METHOD_NOT_ALLOWED);
+    for path in [
+        "/",
+        "/api/trace/stream",
+        "/api/trace/snapshot",
+        "/api/export.json",
+        "/static-report",
+    ] {
+        let r405 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("405");
+        assert_eq!(r405.status(), StatusCode::METHOD_NOT_ALLOWED, "path={path}");
+    }
 }
 
 #[cfg(feature = "inference")]
