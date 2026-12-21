@@ -136,9 +136,9 @@ impl ThroughputRegressor {
             total_ape += ((predicted - target) / target.max(1.0)).abs();
         }
         let next_mape = total_ape / n;
-        if !next_weights.iter().all(|w| w.is_finite()) || !next_mape.is_finite() {
+        if !next_weights.iter().all(|w| w.is_finite()) {
             return Err(TunerError::TrainingFailed(
-                "non-finite weights or MAPE during training".to_string(),
+                "non-finite weights during training".to_string(),
             ));
         }
 

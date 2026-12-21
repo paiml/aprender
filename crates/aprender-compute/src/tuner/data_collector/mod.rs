@@ -104,9 +104,6 @@ impl TunerDataCollector {
         kernel: KernelType,
     ) -> Option<()> {
         let throughput_tps = profiler.tokens_per_sec()?;
-        if !throughput_tps.is_finite() || throughput_tps <= 0.0 {
-            return None;
-        }
         let features = self.extractor.extract(profiler, config);
         let bottleneck = features.bottleneck_class.unwrap_or(BottleneckClass::Unknown);
 

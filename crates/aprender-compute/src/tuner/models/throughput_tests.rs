@@ -33,7 +33,8 @@ fn train_enforces_min_samples_updates_mape_and_is_invariant_to_duplicate_count()
     assert!((reg10.mape - 0.5_f32).abs() < 1e-5);
     assert!((reg10.mape - reg20.mape).abs() < 1e-5);
 
-    // Non-default starting weights: kills MAPE loop using old self.weights & deleting self.mape = next_mape
+    // Non-default starting weights: kills MAPE loop using old self.weights, deleting self.mape = next_mape,
+    // AND GD epoch loop using &self.weights instead of &next_weights (N1: true w[0]~-44.5 vs mutant ~-4994.5)
     let mut reg_nondefault = ThroughputRegressor::new();
     reg_nondefault.weights[0] = 5.0;
     reg_nondefault.mape = 0.99;
@@ -43,11 +44,21 @@ fn train_enforces_min_samples_updates_mape_and_is_invariant_to_duplicate_count()
 
     // target = 0.5 exercises target.max(1.0) == 1.0 (kills removing .max(1.0))
     reg_nondefault.train(&valid_dataset(10, 0.5)).expect("target=0.5 must succeed");
+    assert!(
+        reg_nondefault.weights[0] > -100.0,
+        "GD must read next_weights each epoch, got w[0]={}",
+        reg_nondefault.weights[0]
+    );
     let new_pred = reg_nondefault.predict_raw(&x);
     let expected_mape = ((new_pred - 0.5_f32) / 1.0_f32).abs();
     assert!((reg_nondefault.mape - expected_mape).abs() < 1e-5);
     assert!((reg_nondefault.mape - old_mape).abs() > 1e-2);
     assert!((reg_nondefault.mape - 0.99).abs() > 1e-2);
+
+    // Unclamped predict_raw_with scale constant (* 1000.0) pinned directly (kills N2)
+    let mut reg_scale = ThroughputRegressor::new();
+    reg_scale.weights[0] = 0.5;
+    assert_eq!(reg_scale.predict_raw(&[]), 500.0);
 
     // Large target (5000.0) produces negative residual (predicted < target): kills removing .abs()
     let mut reg_neg_res = ThroughputRegressor::new();
@@ -102,7 +113,7 @@ fn train_rejects_non_finite_non_positive_and_overflow_atomically() {
     // Divergent/overflowing GD (f32::MAX target) fails atomically with exact error message
     let err = reg.train(&valid_dataset(10, f32::MAX)).expect_err("overflow must fail");
     assert!(
-        matches!(err, TunerError::TrainingFailed(ref m) if m == "non-finite weights or MAPE during training"),
+        matches!(err, TunerError::TrainingFailed(ref m) if m == "non-finite weights during training"),
         "got {err:?}"
     );
     assert_eq!(reg.weights, initial_weights);
@@ -126,21 +137,24 @@ fn data_collector_filters_invalid_samples_and_counts_valid_for_ready_to_train() 
     for _ in 0..(min_samples - 1) {
         collector.samples.push(sample(150.0, TunerFeatures::default()));
     }
-    // Inject poisoned samples (0.0, negative, NaN, +Inf throughput, and +Inf feature)
+    // Inject poisoned samples (0.0, negative, NaN, +Inf throughput, index-0 NaN & index-7 +Inf features)
     collector.samples.push(sample(0.0, TunerFeatures::default()));
     collector.samples.push(sample(-5.0, TunerFeatures::default()));
     collector.samples.push(sample(f32::NAN, TunerFeatures::default()));
     collector.samples.push(sample(f32::INFINITY, TunerFeatures::default()));
-    let mut bad_feat = TunerFeatures::default();
-    bad_feat.seq_len_log = f32::INFINITY;
-    collector.samples.push(sample(150.0, bad_feat));
+    let mut bad_feat0 = TunerFeatures::default();
+    bad_feat0.model_params_b = f32::NAN;
+    collector.samples.push(sample(150.0, bad_feat0));
+    let mut bad_feat7 = TunerFeatures::default();
+    bad_feat7.seq_len_log = f32::INFINITY;
+    collector.samples.push(sample(150.0, bad_feat7));
 
-    // Raw len is min_samples + 4, but only min_samples - 1 are valid -> not ready yet
+    // Raw len is min_samples + 5, but only min_samples - 1 are valid -> not ready yet
     assert!(!collector.ready_to_train());
     assert!(collector.train_if_ready().is_none());
 
-    // Adding 1 valid sample in (0.0, 1.0) reaches min_samples valid samples (kills >= 1.0 mutant)
-    collector.samples.push(sample(0.5, TunerFeatures::default()));
+    // Adding 1 valid sample with f32::MIN_POSITIVE reaches min_samples (kills > c for any c > 0)
+    collector.samples.push(sample(f32::MIN_POSITIVE, TunerFeatures::default()));
     assert!(collector.ready_to_train());
     assert_eq!(collector.prepare_training_data().len(), min_samples);
 
@@ -152,4 +166,16 @@ fn data_collector_filters_invalid_samples_and_counts_valid_for_ready_to_train() 
     let mut tuner = crate::tuner::BrickTuner::new();
     assert!(collector.auto_retrain(&mut tuner), "auto_retrain must succeed after filtering");
     assert_eq!(tuner.sample_count, min_samples);
+
+    // Collector-level f32::MAX overflow: train_if_ready -> None, auto_retrain -> false, weights untouched
+    let mut ovf_collector = TunerDataCollector::new();
+    for _ in 0..min_samples {
+        ovf_collector.samples.push(sample(f32::MAX, TunerFeatures::default()));
+    }
+    assert!(ovf_collector.train_if_ready().is_none());
+    ovf_collector.enable_online_learning();
+    let mut ovf_tuner = crate::tuner::BrickTuner::new();
+    let orig_weights = ovf_tuner.throughput.weights.clone();
+    assert!(!ovf_collector.auto_retrain(&mut ovf_tuner));
+    assert_eq!(ovf_tuner.throughput.weights, orig_weights);
 }
