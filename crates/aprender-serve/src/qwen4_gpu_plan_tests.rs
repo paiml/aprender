@@ -1875,6 +1875,35 @@ fn ud_q4km_mixed_moe_plan_slots_args_and_supports_are_pinned() {
             assert!(supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], ne, nf));
             assert!(!supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], 128, nf));
             assert!(!supports_moe_gpu_qtypes([gu_qt, gu_qt, dn_qt, 8], ne, 128));
+            // Misaligned ne=128 or nf=128 must fail plan_moe_step for EVERY UD gu_tag/dn_tag combo.
+            assert_eq!(
+                plan_moe_step(
+                    tags,
+                    128,
+                    nf,
+                    nx,
+                    tk,
+                    [128, tk, nf],
+                    &[0, 3],
+                    [usize::MAX; 4]
+                )
+                .unwrap_err(),
+                "MoE dims not aligned to quant block"
+            );
+            assert_eq!(
+                plan_moe_step(
+                    tags,
+                    ne,
+                    128,
+                    nx,
+                    tk,
+                    [ne, tk, 128],
+                    &[0, 3],
+                    [usize::MAX; 4]
+                )
+                .unwrap_err(),
+                "MoE dims not aligned to quant block"
+            );
             let gu_b = nx * nf * (ne / 256) * gu_bb;
             let dn_b = nx * ne * (nf / 256) * dn_bb;
             let sh_b = ne * (nf / 32) * 34;
