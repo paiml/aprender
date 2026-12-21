@@ -176,18 +176,30 @@ fn run_case_inner(body: &str, expect_stdout: &str, drop_root: bool) {
     if drop_root {
         use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
         use std::os::unix::process::CommandExt;
-        if std::fs::metadata("/proc/self").ok().map(|m| m.uid()) == Some(0) {
+        let caller_uid = std::fs::metadata("/proc/self")
+            .expect("stat /proc/self")
+            .uid();
+        if caller_uid == 0 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
             let d = std::env::temp_dir().join(format!(
-                "canary-nonroot-{}-{:?}",
+                "canary-nonroot-{}-{:?}-{}",
                 std::process::id(),
-                std::thread::current().id()
+                std::thread::current().id(),
+                nanos
             ));
             std::fs::create_dir(&d).expect("mkdir nonroot tmpdir");
             _drop_tmp.0 = Some(d.clone());
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
                 .expect("chmod 0700 nonroot tmpdir");
             chown(&d, Some(65534), Some(65534)).expect("chown 65534:65534 nonroot tmpdir");
-            cmd.uid(65534).gid(65534).env("TMPDIR", &d);
+            cmd.uid(65534)
+                .gid(65534)
+                .env("TMPDIR", &d)
+                .env("EXPECT_CHILD_UID", "65534");
+        } else {
+            cmd.env("EXPECT_CHILD_UID", caller_uid.to_string());
         }
     }
     let out = cmd.output().expect("spawn bash");
@@ -321,6 +333,7 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$(id -u)" -ne 0 ] && [ "$(id -u)" = "${EXPECT_CHILD_UID:?EXPECT_CHILD_UID unset}" ] || { echo "unexpected uid=$(id -u) want=${EXPECT_CHILD_UID:-unset}" >&2; exit 1; }
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
