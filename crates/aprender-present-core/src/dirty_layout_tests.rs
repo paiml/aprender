@@ -101,32 +101,46 @@ proptest! {
     }
 }
 
+fn apply_incremental(tracker: &mut DirtySubtreeTracker, model: &[i32], cached: &mut [StateNode]) {
+    for i in 0..model.len() {
+        if tracker.is_dirty(i) {
+            cached[i] = render_slot(i, model[i]);
+        }
+    }
+    tracker.clear_all();
+}
+
 /// MVU-FALSIFY-001 (O3): skipping a single `mark_dirty` MUST cause incremental vs full
 /// StateDigest divergence (proves the oracle catches missed dirty invalidations).
 #[test]
 fn skip_one_dirty_mark_mutant_diverges_from_full_render() {
     const N: usize = 4;
     let mut model = [0i32; N];
-    let mut tracker = DirtySubtreeTracker::new(N);
-    let mut cached: Vec<StateNode> = (0..N).map(|i| render_slot(i, 0)).collect();
-
-    // Mutate node 0 WITH tracker.mark_dirty(0), and node 2 WITHOUT tracker.mark_dirty(2).
+    let base_cached: Vec<StateNode> = (0..N).map(|i| render_slot(i, 0)).collect();
     model[0] = 3;
-    assert!(tracker.mark_dirty(0));
     model[2] = 7;
-    for i in 0..N {
-        if tracker.is_dirty(i) {
-            cached[i] = render_slot(i, model[i]);
-        }
-    }
-    assert_eq!(tracker.dirty_count(), 1);
-    tracker.clear_all();
-
     let full: Vec<StateNode> = (0..N).map(|i| render_slot(i, model[i])).collect();
-    let inc_digest = hash_state_node(&root_node(cached)).expect("inc digest");
     let full_digest = hash_state_node(&root_node(full)).expect("full digest");
+
+    // Control: marking BOTH mutated nodes (0 and 2) produces exact full_digest parity.
+    let mut tracker_ok = DirtySubtreeTracker::new(N);
+    let mut cached_ok = base_cached.clone();
+    assert!(tracker_ok.mark_dirty(0));
+    assert!(tracker_ok.mark_dirty(2));
+    assert_eq!(tracker_ok.dirty_count(), 2);
+    apply_incremental(&mut tracker_ok, &model, &mut cached_ok);
+    let ok_digest = hash_state_node(&root_node(cached_ok)).expect("ok digest");
+    assert_eq!(ok_digest, full_digest, "marking both nodes must match full");
+
+    // Mutant: omitting mark_dirty(2) makes the exact same pass diverge from full_digest.
+    let mut tracker_skip = DirtySubtreeTracker::new(N);
+    let mut cached_skip = base_cached;
+    assert!(tracker_skip.mark_dirty(0));
+    assert_eq!(tracker_skip.dirty_count(), 1);
+    apply_incremental(&mut tracker_skip, &model, &mut cached_skip);
+    let skip_digest = hash_state_node(&root_node(cached_skip)).expect("skip digest");
     assert_ne!(
-        inc_digest, full_digest,
-        "skipping mark_dirty must diverge from full render"
+        skip_digest, full_digest,
+        "omitting mark_dirty(2) must diverge from full render"
     );
 }
