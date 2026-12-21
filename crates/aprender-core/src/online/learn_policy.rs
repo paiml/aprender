@@ -1,5 +1,6 @@
 //! Deterministic contextual bandit policy for `apr learn` (APR-LEARN-001).
 use crate::error::{AprenderError, Result};
+use crate::format::v2::{AprV2Metadata, AprV2Reader, AprV2Writer};
 use crate::primitives::{Matrix, Vector};
 pub const NUM_ARMS: usize = 4;
 #[repr(u8)]
@@ -125,6 +126,47 @@ impl MacroKernelPolicy {
         let (arm, act) = self.select(&ctx);
         let r = e.evaluate(act);
         self.observe(&ctx, arm, r).map(|()| (arm, act, r))
+    }
+    pub fn save_apr_bytes(&self) -> Result<Vec<u8>> {
+        let mut flat = Vec::with_capacity(NUM_ARMS * 48);
+        for i in 0..NUM_ARMS {
+            flat.extend_from_slice(&self.a_mat[i]);
+            flat.extend_from_slice(&self.b_vec[i]);
+            flat.extend_from_slice(&self.theta[i]);
+        }
+        let mut meta = AprV2Metadata::new("apr-learn-policy-v1");
+        meta.custom
+            .insert("updates".into(), serde_json::json!(self.updates));
+        let mut w = AprV2Writer::new(meta);
+        w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat);
+        w.write().map_err(|e| err(format!("apr write: {e}")))
+    }
+    pub fn load_apr_bytes(bytes: &[u8]) -> Result<Self> {
+        let r = AprV2Reader::from_bytes(bytes).map_err(|e| err(format!("apr read: {e}")))?;
+        let flat = (r.metadata().model_type == "apr-learn-policy-v1")
+            .then(|| r.get_f32_tensor("bandit.state"))
+            .flatten()
+            .filter(|v| v.len() == NUM_ARMS * 48 && v.iter().all(|x| x.is_finite()))
+            .ok_or_else(|| err("invalid policy checkpoint"))?;
+        let upd = r
+            .metadata()
+            .custom
+            .get("updates")
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == NUM_ARMS)
+            .and_then(|a| a.iter().map(|v| v.as_u64()).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| err("invalid policy updates"))?;
+        let mut out = Self::new(1.0)?;
+        for (i, row) in flat.chunks_exact(48).enumerate() {
+            if (0..6).any(|d| row[d * 6 + d] <= 0.0) {
+                return Err(err("non-positive diagonal in A"));
+            }
+            out.a_mat[i].copy_from_slice(&row[..36]);
+            out.b_vec[i].copy_from_slice(&row[36..42]);
+            out.theta[i].copy_from_slice(&row[42..48]);
+            out.updates[i] = upd[i];
+        }
+        Ok(out)
     }
 }
 #[cfg(test)]
