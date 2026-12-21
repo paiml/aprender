@@ -80,6 +80,10 @@ impl Kernel for MultiWarpQ6KGemvKernel {
         "mwv_q6k_gemv"
     }
 
+    #[provable_contracts_macros::contract(
+        "ptx-codegen-safety-v1",
+        equation = "target_directive_present"
+    )]
     fn build_ptx(&self) -> PtxKernel {
         build_mwv_q6k("mwv_q6k_gemv", self.num_warps, 1)
     }

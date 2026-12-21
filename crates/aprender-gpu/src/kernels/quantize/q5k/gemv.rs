@@ -26,6 +26,10 @@ impl Kernel for Q5KGemvKernel {
         "q5k_gemv_warp_reduce"
     }
 
+    #[provable_contracts_macros::contract(
+        "ptx-codegen-safety-v1",
+        equation = "target_directive_present"
+    )]
     fn build_ptx(&self) -> PtxKernel {
         build_q5k("q5k_gemv_warp_reduce", 1)
     }

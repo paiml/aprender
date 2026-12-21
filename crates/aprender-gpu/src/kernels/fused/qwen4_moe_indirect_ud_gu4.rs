@@ -106,6 +106,10 @@ fn emit_k4_row_dot4(ctx: &mut KernelBuilder<'_>, w_row: VirtualReg, xs: [Virtual
 }
 
 #[rustfmt::skip]
+#[provable_contracts_macros::contract(
+    "ptx-codegen-safety-v1",
+    equation = "target_directive_present"
+)]
 fn build_gu4_ptx(kname: &str, n_embd: u32, n_ff: u32, num_experts: u32, sb_bytes: u32, kind: u8) -> PtxKernel {
     let sbs = n_embd / SB_SIZE; let row_bytes = sbs * sb_bytes; let expert_bytes = checked_expert_bytes(n_ff, n_embd, sb_bytes);
     PtxKernel::new(kname)

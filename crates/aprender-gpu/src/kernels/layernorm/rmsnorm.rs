@@ -195,6 +195,10 @@ impl Kernel for VectorizedRmsNormKernel {
         "rmsnorm_vectorized"
     }
 
+    #[provable_contracts_macros::contract(
+        "ptx-codegen-safety-v1",
+        equation = "target_directive_present"
+    )]
     fn build_ptx(&self) -> PtxKernel {
         build_vectorized_rmsnorm("rmsnorm_vectorized", self.hidden_size, self.epsilon, false)
     }
@@ -344,7 +348,7 @@ fn build_vectorized_rmsnorm(
                 ctx.label("norm_loop");
                 let loop_idx2 = ctx.add_u32_reg(idx2, tid);
                 let in_bounds2 = ctx.setp_lt_u32(loop_idx2, hidden_u32);
-                ctx.branch_if_not(in_bounds2, "exit");
+                ctx.branch_if_not(in_bounds2, "norm_loop_end");
 
                 // Load input and gamma
                 let elem_offset2 = ctx.mul_wide_u32_reg(loop_idx2, four);
@@ -364,7 +368,7 @@ fn build_vectorized_rmsnorm(
                 ctx.add_u32_inplace(idx2, 256);
                 ctx.branch("norm_loop");
 
-                ctx.label("exit");
+                ctx.label("norm_loop_end");
                 ctx.ret();
             })
 }

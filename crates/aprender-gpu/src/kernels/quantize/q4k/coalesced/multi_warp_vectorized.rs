@@ -37,6 +37,10 @@ impl Kernel for MultiWarpVectorizedQ4KGemvKernel {
         "mwv_q4k_gemv"
     }
 
+    #[provable_contracts_macros::contract(
+        "ptx-codegen-safety-v1",
+        equation = "target_directive_present"
+    )]
     fn build_ptx(&self) -> PtxKernel {
         build_mwv_q4k("mwv_q4k_gemv", self.num_warps, 1, false)
     }

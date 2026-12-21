@@ -162,3 +162,47 @@ fn test_barrier_safety_boundary_conditions() {
         );
     }
 }
+
+/// PV-PTX-LEAN-SYNERGY-001 PR 3a: Top 6 Qwen4/Qwen3.5 decode kernels pass barrier safety
+/// and emit the requested `.target` and `.address_size 64` directives.
+#[test]
+fn test_barrier_safety_top6_qwen4_decode_kernels() {
+    use crate::kernels::gdn::Qwen4FusedGdnDecodeKernel;
+    use crate::kernels::{
+        MultiWarpQ6KGemvKernel, MultiWarpVectorizedQ4KGemvKernel, Q5KGemvKernel,
+        Qwen4MoeIndirectGateUpSwigluQ4k4Kernel, VectorizedRmsNormKernel,
+    };
+    let kernels: [&dyn Kernel; 6] = [
+        &MultiWarpVectorizedQ4KGemvKernel::new(2048, 4096),
+        &Q5KGemvKernel::new(2048, 4096),
+        &MultiWarpQ6KGemvKernel::new(2048, 4096),
+        &Qwen4MoeIndirectGateUpSwigluQ4k4Kernel::new(2048, 512, 128, 8),
+        &Qwen4FusedGdnDecodeKernel::new(16, 128, 32, 128),
+        &VectorizedRmsNormKernel::new(2048),
+    ];
+    for k in kernels {
+        let ptx = k.emit_ptx_for_target("sm_89");
+        assert!(
+            ptx.contains(".target sm_89"),
+            "{}: missing .target sm_89",
+            k.name()
+        );
+        assert!(
+            ptx.contains(".address_size 64"),
+            "{}: missing .address_size 64",
+            k.name()
+        );
+        let res = k.analyze_barrier_safety();
+        assert!(
+            res.is_safe,
+            "{} must be barrier-safe: {:?}",
+            k.name(),
+            res.violations
+        );
+    }
+    let rms_ptx = VectorizedRmsNormKernel::new(2048).emit_ptx_for_target("sm_89");
+    assert!(
+        rms_ptx.contains("norm_loop_end:"),
+        "rmsnorm_vectorized post-barrier loop must exit via norm_loop_end"
+    );
+}

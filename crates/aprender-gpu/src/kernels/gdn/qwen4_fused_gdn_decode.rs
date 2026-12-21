@@ -44,6 +44,10 @@ impl Qwen4FusedGdnDecodeKernel {
 impl Kernel for Qwen4FusedGdnDecodeKernel {
     fn name(&self) -> &str { "qwen4_fused_gdn_decode" }
 
+    #[provable_contracts_macros::contract(
+        "ptx-codegen-safety-v1",
+        equation = "target_directive_present"
+    )]
     fn build_ptx(&self) -> PtxKernel {
         let (nk, dk, nv, dv) = (self.num_k_heads, self.head_k_dim, self.num_v_heads, self.head_v_dim);
         let scale = 1.0_f32 / (dk as f32).sqrt();
