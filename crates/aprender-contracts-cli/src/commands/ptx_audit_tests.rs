@@ -226,23 +226,41 @@ fn rejects_anti_vacuity_and_count_mismatches() {
 
 #[test]
 fn rejects_unsorted_duplicate_and_tampered_sha() {
-    // Unsorted
+    // Unsorted (head and tail pairs)
     let mut ks = valid_kernels(6);
     ks.swap(0, 1);
     let r = valid_receipt(ks);
     let (_d, rpath, cdir) = write_fixture(&r);
     assert!(run(&rpath, &cdir)
-        .expect_err("unsorted")
+        .expect_err("unsorted head")
         .to_string()
         .contains("sorted"));
 
-    // Duplicate name
+    let mut ks = valid_kernels(6);
+    ks.swap(4, 5);
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("unsorted tail")
+        .to_string()
+        .contains("sorted"));
+
+    // Duplicate name (head and tail pairs)
     let mut ks = valid_kernels(6);
     ks[1].name = ks[0].name.clone();
     let r = valid_receipt(ks);
     let (_d, rpath, cdir) = write_fixture(&r);
     assert!(run(&rpath, &cdir)
-        .expect_err("dup")
+        .expect_err("dup head")
+        .to_string()
+        .contains("sorted"));
+
+    let mut ks = valid_kernels(6);
+    ks[5].name = ks[4].name.clone();
+    let r = valid_receipt(ks);
+    let (_d, rpath, cdir) = write_fixture(&r);
+    assert!(run(&rpath, &cdir)
+        .expect_err("dup tail")
         .to_string()
         .contains("sorted"));
 
@@ -297,10 +315,11 @@ fn rejects_each_ptx_flag_and_invalid_kernel_fields() {
         .to_string()
         .contains("empty"));
 
-    // Bad ptx_sha256 (wrong len and uppercase)
+    // Bad ptx_sha256 (uppercase, short, >64 chars, non-hex)
     for bad_sha in [
         hex64('A'),
         "abc".to_string(),
+        format!("{}a", boundary_hex64()),
         format!("{}g", &hex64('a')[..63]),
     ] {
         let mut ks = valid_kernels(6);
@@ -347,4 +366,48 @@ fn rejects_missing_contract_equation_or_lean_theorem() {
             .to_string()
             .contains("lean_theorem"));
     }
+
+    // Duplicate contract stem across subdirectories must fail closed (never last-wins).
+    let r = valid_receipt(valid_kernels(6));
+    let (_d, rpath, cdir) = write_fixture(&r);
+    let sub = cdir.join("dup_sub");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    std::fs::write(sub.join("ptx-codegen-safety-v1.yaml"), VALID_CONTRACT_YAML).expect("write");
+    assert!(run(&rpath, &cdir)
+        .expect_err("dup stem")
+        .to_string()
+        .contains("duplicate contract stem"));
+}
+
+#[test]
+fn literal_wire_json_pins_schema_version_and_field_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cdir = dir.path().join("contracts");
+    std::fs::create_dir_all(&cdir).expect("mkdir");
+    std::fs::write(cdir.join("ptx-codegen-safety-v1.yaml"), VALID_CONTRACT_YAML).expect("yaml");
+    let entries: Vec<String> = (0..6)
+        .map(|i| {
+            format!(
+                r#"{{"name":"k{i}","contract_id":"ptx-codegen-safety-v1","equation":"target_directive_present","target_present":true,"barrier_safe":true,"tile_valid":true,"launch_bounds_valid":true,"ptx_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}"#
+            )
+        })
+        .collect();
+    let kernels_json = format!("[{}]", entries.join(","));
+    let digest = Sha256::digest(kernels_json.as_bytes());
+    let sha: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let ok_json = format!(
+        r#"{{"schema_version":"ptx-ir-audit-v1","min_kernels_required":6,"audited_count":6,"failed_count":0,"passed":true,"kernels":{kernels_json},"receipt_sha256":"{sha}"}}"#
+    );
+    let rpath = dir.path().join("literal.json");
+    std::fs::write(&rpath, ok_json).expect("write ok");
+    run(&rpath, &cdir).expect("literal ptx-ir-audit-v1 JSON must pass");
+
+    let bad_json = format!(
+        r#"{{"schema_version":"ptx-ir-audit-wrong","min_kernels_required":6,"audited_count":6,"failed_count":0,"passed":true,"kernels":{kernels_json},"receipt_sha256":"{sha}"}}"#
+    );
+    std::fs::write(&rpath, bad_json).expect("write bad");
+    assert!(run(&rpath, &cdir)
+        .expect_err("wrong literal schema")
+        .to_string()
+        .contains("schema_version"));
 }
