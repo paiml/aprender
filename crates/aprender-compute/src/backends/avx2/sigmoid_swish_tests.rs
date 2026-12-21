@@ -142,8 +142,8 @@ fn avx2_sigmoid_and_swish_literals_edges_and_fallback_lanes() {
 fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
     assert!(is_x86_feature_detected!("avx2"), "AVX2 required on x86_64 test runner");
     // Isolated all-finite 8-lane guard-boundary vectors just outside [-50.0, 50.0] placed at EVERY
-    // lane 0..8 kill hi/lo bound mutations and movemask == 0xFF -> == 0x7F mutations.
-    for &edge in &[50.01f32, -50.01f32] {
+    // lane 0..8 kill hi/lo bound mutations (to 0.001) and single-bit movemask mutations.
+    for &edge in &[50.001f32, -50.001f32] {
         for lane in 0..8usize {
             let mut v = [0.0f32, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 0.25];
             v[lane] = edge;
@@ -167,6 +167,18 @@ fn avx2_sigmoid_and_swish_isolated_guard_boundaries() {
             assert_eq!(fast_vecs(), 0, "swish edge={edge} lane={lane}");
             assert_eq!(ow, ew, "swish edge={edge} lane={lane}");
         }
+    }
+    // Multi-cleared mask vectors (0xFC: 2 lanes out-of-range; 0x00: all 8 out-of-range).
+    for v in [[50.001f32, 50.001, 0.0, 1.0, -1.0, 0.5, -0.5, 2.0], [-50.001f32; 8]] {
+        let (mut os, mut es) = ([SENTINEL; 8], [0.0f32; 8]);
+        reset_fast();
+        // SAFETY: AVX2 support verified above and slice lengths match.
+        unsafe {
+            Avx2Backend::sigmoid(&v, &mut os);
+            ScalarBackend::sigmoid(&v, &mut es);
+        }
+        assert_eq!(fast_vecs(), 0);
+        assert_eq!(os, es);
     }
 }
 
