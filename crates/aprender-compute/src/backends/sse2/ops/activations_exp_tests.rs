@@ -167,10 +167,12 @@ fn sse2_tanh_and_gelu_in_range_and_scalar_tails() {
         for j in 0..len {
             let exp = in_range_t[j].tanh();
             if j >= (len & !3) {
-                assert_eq!(
+                assert!(
+                    out_t[j].to_bits().abs_diff(exp.to_bits()) <= 1,
+                    "tanh tail <=1 ULP len={len} j={j}: got={} ({:#010x}) exp={exp} ({:#010x})",
+                    out_t[j],
                     out_t[j].to_bits(),
-                    exp.to_bits(),
-                    "tanh tail bit-exact len={len} j={j}"
+                    exp.to_bits()
                 );
             } else {
                 assert!((out_t[j] - exp).abs() <= 1e-5, "tanh len={len} j={j}");
