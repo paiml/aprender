@@ -1405,6 +1405,9 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             dataset.as_deref(),
             cli.json,
         ),
+        Commands::ModelOps(ModelOpsCommands::Learn(args)) => {
+            crate::commands::learn::run_to(args, cli.json, &mut std::io::stdout())
+        }
         Commands::Pull {
             model_ref,
             repo,

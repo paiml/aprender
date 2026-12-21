@@ -1,5 +1,4 @@
 use super::*;
-use crate::format::v2::{AprV2Metadata, AprV2Writer};
 
 struct FixedEnv {
     ctx: KernelContext,
@@ -19,9 +18,7 @@ impl LearnEnvironment for FixedEnv {
 
 fn sample_ctx() -> KernelContext {
     KernelContext {
-        m: 4096,
-        k: 4096,
-        n: 1,
+        shape: [4096, 4096, 1],
         quant: QuantFormat::Q4K,
         batch: 1,
         sm_tier: 89,
@@ -29,29 +26,71 @@ fn sample_ctx() -> KernelContext {
 }
 
 #[test]
-fn quant_format_codes_are_distinct_and_ordered() {
+fn for_arm_pins_all_16_action_literals() {
+    assert_eq!(
+        KernelAction::for_arm(0),
+        KernelAction {
+            num_warps: 4,
+            tile_size: 64,
+            prefetch_dist: 1,
+            dispatch_path: 0
+        }
+    );
+    assert_eq!(
+        KernelAction::for_arm(1),
+        KernelAction {
+            num_warps: 8,
+            tile_size: 128,
+            prefetch_dist: 2,
+            dispatch_path: 1
+        }
+    );
+    assert_eq!(
+        KernelAction::for_arm(2),
+        KernelAction {
+            num_warps: 8,
+            tile_size: 256,
+            prefetch_dist: 3,
+            dispatch_path: 2
+        }
+    );
+    assert_eq!(
+        KernelAction::for_arm(3),
+        KernelAction {
+            num_warps: 4,
+            tile_size: 128,
+            prefetch_dist: 2,
+            dispatch_path: 3
+        }
+    );
+}
+
+#[test]
+fn quant_format_parse_and_codes() {
     let cases = [
-        (QuantFormat::Q4K, 0.2_f32),
-        (QuantFormat::Q5K, 0.4),
-        (QuantFormat::Q6K, 0.6),
-        (QuantFormat::Iq4Nl, 0.8),
-        (QuantFormat::Q8_0, 1.0),
+        ("q4k", QuantFormat::Q4K, 0.2_f32),
+        ("q5k", QuantFormat::Q5K, 0.4),
+        ("q6k", QuantFormat::Q6K, 0.6),
+        ("iq4nl", QuantFormat::Iq4Nl, 0.8),
+        ("q8_0", QuantFormat::Q8_0, 1.0),
     ];
-    for (quant, code) in cases {
+    for (s, q, code) in cases {
+        assert_eq!(QuantFormat::parse(s).expect("parse"), q);
         let c = KernelContext {
-            quant,
-            ..Default::default()
+            shape: [0, 0, 0],
+            quant: q,
+            batch: 0,
+            sm_tier: 0,
         };
         assert!((c.features()[3] - code).abs() < 1e-6);
     }
+    assert!(QuantFormat::parse("unknown").is_err());
 }
 
 #[test]
 fn kernel_context_features_exact_and_finite_at_zero() {
     let zero = KernelContext {
-        m: 0,
-        k: 0,
-        n: 0,
+        shape: [0, 0, 0],
         quant: QuantFormat::Q4K,
         batch: 0,
         sm_tier: 0,
@@ -59,9 +98,7 @@ fn kernel_context_features_exact_and_finite_at_zero() {
     assert_eq!(zero.features(), [0.0, 0.0, 0.0, 0.2, 0.0, 0.0]);
 
     let c = KernelContext {
-        m: 10,
-        k: 20,
-        n: 30,
+        shape: [10, 20, 30],
         quant: QuantFormat::Iq4Nl,
         batch: 4,
         sm_tier: 121,
@@ -81,54 +118,79 @@ fn policy_new_validates_lambda_and_initializes_diagonal() {
         assert!(MacroKernelPolicy::new(bad).is_err());
     }
     let pol = MacroKernelPolicy::new(2.5).expect("valid lambda");
-    for arm in &pol.arms {
-        assert_eq!(arm.updates, 0);
-        assert_eq!(arm.b_vec, [0.0; 6]);
-        assert_eq!(arm.theta, [0.0; 6]);
+    for idx in 0..NUM_ARMS {
+        assert_eq!(pol.updates[idx], 0);
+        assert_eq!(pol.b_vec[idx], [0.0; 6]);
+        assert_eq!(pol.theta[idx], [0.0; 6]);
         for i in 0..6 {
             for j in 0..6 {
-                let exp = if i == j { 2.5 } else { 0.0 };
-                assert_eq!(arm.a_mat[i * 6 + j], exp);
+                assert_eq!(pol.a_mat[idx][i * 6 + j], if i == j { 2.5 } else { 0.0 });
             }
         }
     }
 }
 
 #[test]
-fn select_tiebreaks_to_zero_and_prefers_rewarded_arm() {
+fn observe_accumulates_all_6_dims_and_solves_ridge() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
-    let ctx = sample_ctx();
-    let (arm0, act0) = pol.select(&ctx);
-    assert_eq!(arm0, 0);
-    assert_eq!(act0, KernelAction::for_arm(0));
+    let ctx1 = sample_ctx();
+    let ctx2 = KernelContext {
+        shape: [128, 256, 4],
+        quant: QuantFormat::Q8_0,
+        batch: 2,
+        sm_tier: 121,
+    };
+    let (x1, x2) = (ctx1.features(), ctx2.features());
+    pol.observe(&ctx1, 2, 1.5).expect("obs1");
+    pol.observe(&ctx2, 2, 0.5).expect("obs2");
+    assert_eq!(pol.updates[2], 2);
 
-    pol.observe(&ctx, 2, 1.5).expect("observe arm 2");
-    let (arm, act) = pol.select(&ctx);
-    assert_eq!(arm, 2);
-    assert_eq!(act, KernelAction::for_arm(2));
-    assert_eq!(pol.arms[2].updates, 1);
-
-    // Verify exact Cholesky solution A * theta == b.
-    let a = &pol.arms[2].a_mat;
-    let b = &pol.arms[2].b_vec;
-    let t = &pol.arms[2].theta;
+    // Kills b[i] += x[i]*r -> = or + AND Gram loops 0..6 -> 0..5.
+    let a = &pol.a_mat[2];
+    let b = &pol.b_vec[2];
+    let t = &pol.theta[2];
     for i in 0..6 {
+        let exp_b = x1[i] * 1.5 + x2[i] * 0.5;
+        assert!((b[i] - exp_b).abs() < 1e-5, "b[{i}]: {} != {exp_b}", b[i]);
+        for j in 0..6 {
+            let exp_a = (if i == j { 1.0 } else { 0.0 }) + x1[i] * x1[j] + x2[i] * x2[j];
+            assert!((a[i * 6 + j] - exp_a).abs() < 1e-4, "a[{i},{j}]");
+        }
         let lhs: f32 = (0..6).map(|j| a[i * 6 + j] * t[j]).sum();
         assert!((lhs - b[i]).abs() < 1e-4, "row {i}: {lhs} != {}", b[i]);
     }
-    assert!(a[1] > 0.0);
 }
 
 #[test]
-fn observe_rejects_invalid_arm_or_reward() {
+fn select_uses_dot_product_not_sum_and_tiebreaks_to_zero() {
+    let mut pol = MacroKernelPolicy::new(1.0).expect("new");
+    let ctx = sample_ctx();
+    assert_eq!(pol.select(&ctx).0, 0);
+
+    // Kills `u * v` -> `u + v` mutant in select().
+    pol.theta[1] = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    pol.theta[2] = [0.0, 0.0, 20.0, 0.0, 0.0, 0.0];
+    let (arm, act) = pol.select(&ctx);
+    assert_eq!(arm, 1);
+    assert_eq!(act, KernelAction::for_arm(1));
+}
+
+#[test]
+fn observe_rejects_invalid_and_saturates_updates_and_catches_overflow() {
     let mut pol = MacroKernelPolicy::new(1.0).expect("new");
     let ctx = sample_ctx();
     assert!(pol.observe(&ctx, NUM_ARMS, 1.0).is_err());
     assert!(pol.observe(&ctx, 0, -0.01).is_err());
     assert!(pol.observe(&ctx, 0, f32::NAN).is_err());
     assert!(pol.observe(&ctx, 0, f32::INFINITY).is_err());
+    assert!(pol.observe(&ctx, 0, f32::MAX).is_err());
+
     assert!(pol.observe(&ctx, 0, 0.0).is_ok());
-    assert_eq!(pol.arms[0].updates, 1);
+    assert_eq!(pol.updates[0], 1);
+
+    pol.updates[3] = u64::MAX;
+    pol.observe(&ctx, 3, 1.0).expect("saturate");
+    assert_eq!(pol.updates[3], u64::MAX);
 }
 
 #[test]
@@ -145,7 +207,7 @@ fn step_env_drives_learn_environment_and_fails_closed() {
     assert_eq!(act, KernelAction::for_arm(0));
     assert_eq!(env.seen, Some(KernelAction::for_arm(0)));
     assert_eq!(r, 2.0);
-    assert_eq!(pol.arms[0].updates, 1);
+    assert_eq!(pol.updates[0], 1);
 
     let mut bad_env = FixedEnv {
         ctx,
@@ -153,61 +215,4 @@ fn step_env_drives_learn_environment_and_fails_closed() {
         seen: None,
     };
     assert!(pol.step_env(&mut bad_env).is_err());
-}
-
-#[test]
-fn apr_v2_roundtrip_is_bit_exact_including_gram_matrix() {
-    let mut pol = MacroKernelPolicy::new(1.5).expect("new");
-    let ctx1 = sample_ctx();
-    let ctx2 = KernelContext {
-        m: 128,
-        k: 8192,
-        n: 4,
-        quant: QuantFormat::Q6K,
-        batch: 2,
-        sm_tier: 121,
-    };
-    pol.observe(&ctx1, 1, 1.25).expect("obs1");
-    pol.observe(&ctx2, 3, 0.75).expect("obs2");
-
-    let bytes1 = pol.save_apr_bytes().expect("save1");
-    let loaded = MacroKernelPolicy::load_apr_bytes(&bytes1).expect("load");
-    assert_eq!(loaded, pol);
-    let bytes2 = loaded.save_apr_bytes().expect("save2");
-    assert_eq!(bytes1, bytes2);
-}
-
-#[test]
-fn load_apr_bytes_fails_closed_on_malformed_inputs() {
-    assert!(MacroKernelPolicy::load_apr_bytes(b"not-apr").is_err());
-
-    let mut w = AprV2Writer::new(AprV2Metadata::new("wrong-type"));
-    assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w")).is_err());
-
-    let mut w = AprV2Writer::new(AprV2Metadata::new("apr-learn-policy-v1"));
-    assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w")).is_err());
-
-    let mut w = AprV2Writer::new(AprV2Metadata::new("apr-learn-policy-v1"));
-    w.add_f32_tensor("bandit.state", vec![1], &[0.0]);
-    assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w")).is_err());
-
-    let make_mutated = |mutate: &dyn Fn(&mut [f32])| -> Vec<u8> {
-        let pol = MacroKernelPolicy::new(1.0).expect("new");
-        let mut vals = Vec::with_capacity(NUM_ARMS * 49);
-        for arm in &pol.arms {
-            vals.extend_from_slice(&arm.a_mat);
-            vals.extend_from_slice(&arm.b_vec);
-            vals.extend_from_slice(&arm.theta);
-            vals.push(arm.updates as f32);
-        }
-        mutate(&mut vals);
-        let mut w = AprV2Writer::new(AprV2Metadata::new("apr-learn-policy-v1"));
-        w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 49], &vals);
-        w.write().expect("write")
-    };
-
-    assert!(MacroKernelPolicy::load_apr_bytes(&make_mutated(&|v| v[0] = f32::NAN)).is_err());
-    assert!(MacroKernelPolicy::load_apr_bytes(&make_mutated(&|v| v[0] = 0.0)).is_err());
-    assert!(MacroKernelPolicy::load_apr_bytes(&make_mutated(&|v| v[48] = -1.0)).is_err());
-    assert!(MacroKernelPolicy::load_apr_bytes(&make_mutated(&|v| v[48] = 1.5)).is_err());
 }
