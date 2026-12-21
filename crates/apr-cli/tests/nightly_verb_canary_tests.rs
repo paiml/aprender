@@ -310,6 +310,8 @@ echo "BOUNDARIES PASS"
 fn nightly_verb_canary_clears_stale_receipt_on_every_exit() {
     run_case_inner(
         r#"
+[ "$(id -u)" -ne 0 ] || { echo "must not run as uid 0" >&2; exit 1; }
+case "$WR" in /tmp/canary-nonroot-*) [ "$(id -u)" -eq 65534 ] && [ "$(id -g)" -eq 65534 ] || { echo "expected 65534:65534, got $(id -u):$(id -g)" >&2; exit 1; } ;; esac
 seed_pass() { "${BE[@]}" bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$1" >/dev/null; }
 assert_gone() { if [ -e "$1/canary-jetson.json" ] || [ -e "$1/canary-jetson.json.sha256" ]; then echo "stale PASS receipt survived $2" >&2; exit 1; fi; }
 seed_pass "$OUT"; assert_fail_rc 1 "fail-clears-stale-receipt" "VERB_FAILED: verb=bench rc=1" env FAKE_VERB_RC=1 bash "$CANARY" --host jetson --model "$M" --probe-35b "$PROBE" --out "$OUT"; assert_gone "$OUT" "FAIL"
