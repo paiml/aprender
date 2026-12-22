@@ -42,7 +42,7 @@ The full registry checks for nine tools:
 When a required transpiler is missing, Batuta provides actionable installation instructions:
 
 ```bash
-$ batuta transpile
+$ aprender-orchestrate transpile
 
 Error: No transpiler available for Python
 Install Depyler: cargo install depyler

@@ -1,7 +1,7 @@
 #!/bin/bash
-# Golden Trace Capture Script for batuta
+# Golden Trace Capture Script for aprender-orchestrate
 #
-# Captures syscall traces for batuta (orchestration framework) examples using aprender-profile.
+# Captures syscall traces for aprender-orchestrate (orchestration framework) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -30,7 +30,7 @@ cargo build --release --example backend_selection --example pipeline_demo --exam
 # Create traces directory
 mkdir -p "$TRACES_DIR"
 
-echo -e "${BLUE}=== Capturing Golden Traces for batuta ===${NC}"
+echo -e "${BLUE}=== Capturing Golden Traces for aprender-orchestrate ===${NC}"
 echo -e "Examples: ./target/release/examples/"
 echo -e "Output: $TRACES_DIR/"
 echo ""
@@ -108,11 +108,11 @@ echo ""
 echo -e "${GREEN}Generating analysis report...${NC}"
 
 cat > "$TRACES_DIR/ANALYSIS.md" << 'EOF'
-# Golden Trace Analysis Report - batuta
+# Golden Trace Analysis Report - aprender-orchestrate
 
 ## Overview
 
-This directory contains golden traces captured from batuta (orchestration framework for converting projects to Rust) examples.
+This directory contains golden traces captured from aprender-orchestrate (orchestration framework for converting projects to Rust) examples.
 
 ## Trace Files
 
@@ -264,7 +264,6 @@ Renacer can detect:
 5. **Optimize pipeline coordination** based on trace analysis
 
 Generated: $(date)
-batuta Version: 0.1.0
 EOF
 echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 

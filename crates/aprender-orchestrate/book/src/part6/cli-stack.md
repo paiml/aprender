@@ -248,7 +248,6 @@ aprender-orchestrate stack drift [OPTIONS]
 | `--fix` | Generate fix commands for drift issues |
 | `--workspace <PATH>` | Workspace root containing stack crates |
 | `--format <FORMAT>` | Output format: `text` (default), `json` |
-| `--quiet, -q` | Only output if drift detected |
 
 ### Startup Self-Drift Check
 
@@ -327,7 +326,7 @@ Add to your CI pipeline to catch drift early:
 
 ```yaml
 - name: Check Stack Drift
-  run: cargo run --quiet -- stack drift --quiet
+  run: cargo run --quiet -- stack drift
   # Exits 0 if no drift, 1 if drift detected
 ```
 
@@ -448,13 +447,14 @@ This command evaluates each stack component against the Stack Quality Matrix, wh
 ### Usage
 
 ```bash
-aprender-orchestrate stack quality [OPTIONS] [COMPONENT]
+aprender-orchestrate stack quality [OPTIONS]
 ```
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
+| `--component <NAME>` | Specific component to check (default: all) |
 | `--strict` | Require A+ grade for all components |
 | `--format <FORMAT>` | Output format: `text` (default), `json` |
 | `--verify-hero` | Verify hero image exists and meets requirements |
@@ -501,7 +501,7 @@ aprender-orchestrate stack quality
 # Overall Stack Grade: A
 
 # Check specific component with verbose output
-aprender-orchestrate stack quality trueno --verbose
+aprender-orchestrate stack quality --component trueno --verbose
 
 # Strict mode for CI (fails if any component below A+)
 aprender-orchestrate stack quality --strict

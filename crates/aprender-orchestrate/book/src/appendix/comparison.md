@@ -121,8 +121,8 @@ This appendix provides a comprehensive comparison between the traditional Python
 
 ```bash
 # Load any HuggingFace model
-batuta pacha pull meta-llama/Llama-3-8B-Instruct-GGUF
-batuta pacha pull mistralai/Mistral-7B-v0.1  # SafeTensors
+aprender-orchestrate pacha pull meta-llama/Llama-3-8B-Instruct-GGUF
+aprender-orchestrate pacha pull mistralai/Mistral-7B-v0.1  # SafeTensors
 
 # Convert and import with provenance
 batuta pacha import model.safetensors --sign --encrypt

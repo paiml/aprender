@@ -473,13 +473,15 @@ mod tests {
         let root = env!("CARGO_MANIFEST_DIR");
         let mut files = 0;
         let mut found = Vec::new();
-        for dir in ["src", "examples"] {
-            for entry in glob::glob(&format!("{root}/{dir}/**/*.rs")).expect("valid pattern") {
+        for pattern in ["src/**/*.rs", "examples/**/*.rs", "examples/**/*.toml", "scripts/*.sh"] {
+            let rust = pattern.ends_with(".rs");
+            for entry in glob::glob(&format!("{root}/{pattern}")).expect("valid pattern") {
                 let path = entry.expect("readable path");
                 let text = std::fs::read_to_string(&path).expect("readable source");
                 files += 1;
                 for (index, line) in text.lines().enumerate() {
-                    let comment = line.trim_start().starts_with("//");
+                    // Manifests and scripts give their hints in comments.
+                    let comment = rust && line.trim_start().starts_with("//");
                     let kept = KEPT.iter().any(|k| line.contains(&format!("{OLD_NAME}{k}")));
                     if !comment && !kept && old.iter().any(|name| line.contains(name)) {
                         found.push(format!("{}:{}: {line}", path.display(), index + 1));
@@ -489,5 +491,65 @@ mod tests {
         }
         assert!(files > 100, "only {files} files were read");
         assert!(found.is_empty(), "old program name in printed text:\n{}", found.join("\n"));
+    }
+
+    /// The `stack` page of the book, or `None` in a published crate, which
+    /// does not ship `book/`. Anywhere else a missing page is an error.
+    fn stack_guide() -> Option<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let packaged = root.join(".cargo_vcs_info.json").exists();
+        (!packaged).then(|| {
+            std::fs::read_to_string(root.join("book/src/part6/cli-stack.md")).expect("stack guide")
+        })
+    }
+
+    /// The arguments of a command line in the guide, or `None` for other lines
+    /// and for usage lines such as `stack drift [OPTIONS]`.
+    fn guide_command(line: &str) -> Option<Vec<String>> {
+        // CI, hook and Makefile snippets put other text before `cargo run`.
+        let args = match line.split_once("cargo run --quiet -- ") {
+            Some((_, args)) => args,
+            None => line.strip_prefix("aprender-orchestrate ")?,
+        };
+        let args = args.split(" | ").next().unwrap_or(args);
+        let usage = args.contains('[') || args.contains('<');
+        (!usage).then(|| args.split_whitespace().map(|a| a.trim_matches('"').to_string()).collect())
+    }
+
+    #[test]
+    fn every_command_in_the_stack_guide_parses() {
+        let Some(guide) = stack_guide() else { return };
+        let mut checked = 0;
+        for (index, line) in guide.lines().enumerate() {
+            let Some(args) = guide_command(line) else { continue };
+            let argv = std::iter::once("aprender-orchestrate".to_string()).chain(args);
+            if let Err(error) = Cli::try_parse_from(argv) {
+                panic!("cli-stack.md:{}: {line}\n{error}", index + 1);
+            }
+            checked += 1;
+        }
+        assert!(checked > 30, "only {checked} commands were read");
+    }
+
+    #[test]
+    fn every_option_in_the_stack_guide_exists() {
+        let Some(guide) = stack_guide() else { return };
+        let cli = Cli::command();
+        let stack = cli.find_subcommand("stack").expect("stack command");
+        let mut section = None;
+        let mut checked = 0;
+        for (index, line) in guide.lines().enumerate() {
+            if let Some(name) = line.strip_prefix("## `aprender-orchestrate stack ") {
+                section = stack.find_subcommand(name.trim_end_matches('`'));
+                assert!(section.is_some(), "cli-stack.md:{}: {line}", index + 1);
+            }
+            let Some(row) = line.strip_prefix("| `--") else { continue };
+            let option = row.split(['`', ' ', ',']).next().expect("option name");
+            let known = |c: &clap::Command| c.get_arguments().any(|a| a.get_long() == Some(option));
+            let found = section.is_some_and(known) || known(&cli);
+            assert!(found, "cli-stack.md:{}: no such option --{option}", index + 1);
+            checked += 1;
+        }
+        assert!(checked > 30, "only {checked} options were read");
     }
 }
