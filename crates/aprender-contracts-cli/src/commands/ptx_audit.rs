@@ -172,6 +172,20 @@ pub fn run_with_writer(
 pub fn run(receipt_path: &Path, contracts_dir: &Path) -> AuditResult {
     run_with_writer(receipt_path, contracts_dir, &mut std::io::stdout())
 }
+/// Analyze a single regular Rust kernel `.rs` file for a live production `#[contract(...)]`.
+pub fn run_ratchet_with_writer(f: &Path, w: &mut impl std::io::Write) -> AuditResult {
+    let p = f.display();
+    let io = |x: std::io::Error| gate_err(format!("read {p}: {x}"));
+    let md = std::fs::symlink_metadata(f).map_err(io)?;
+    if !md.file_type().is_file() {
+        return Err(gate_err(format!("{p}: not a regular file")));
+    }
+    let src = std::fs::read_to_string(f).map_err(io)?;
+    if !provable_contracts::ptx_ratchet::analyze_rust_source(&src).map_err(gate_err)? {
+        return Err(gate_err(format!("{p}: missing #[contract]")));
+    }
+    writeln!(w, "ptx-ratchet: ok {p}").map_err(Into::into)
+}
 
 #[cfg(test)]
 #[path = "ptx_audit_tests.rs"]
