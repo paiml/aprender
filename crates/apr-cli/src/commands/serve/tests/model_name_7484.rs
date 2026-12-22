@@ -105,10 +105,20 @@ async fn gguf_serve_router_reports_store_name_and_rejects_unknown_model() {
 
 #[test]
 fn dispatch_run_threads_store_name_into_serve_config() {
-    let src = include_str!("../../../dispatch_run.rs");
+    // `model_name::resolve` finds the store name; dispatch_run.rs hands it to `dispatch_serve`.
+    let dispatch: String = include_str!("../../../dispatch_run.rs")
+        .split_whitespace()
+        .collect();
     assert!(
-        src.contains("store_name_for_path") && src.contains("model_name"),
+        dispatch.contains("let(path,model_name)=crate::commands::serve::model_name::resolve(")
+            && dispatch.contains("dispatch_serve(&path,model_name,"),
         "dispatch_run.rs must preserve store name into ServerConfig.model_name"
+    );
+    let resolver = include_str!("../model_name.rs");
+    assert!(
+        resolver.contains("store_name_for_path(&path)")
+            && resolver.contains("Some(arg.to_string())"),
+        "model_name.rs must return the store name with the path"
     );
 }
 
