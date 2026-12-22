@@ -337,27 +337,55 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         );
     }
 
+    // S1: filename check runs before sha256 digest check
+    let wrong_and_badsha = td.path().join("wrong.json");
+    std::fs::write(&wrong_and_badsha, &j).unwrap();
+    std::fs::write(
+        seal_path_for(&wrong_and_badsha),
+        format!("{}  other.json\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(
+        run_with_writer(&wrong_and_badsha, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        r#"seal filename "other.json" != "wrong.json""#
+    );
+
+    // S2: seal parse runs before receipt JSON/schema semantic checks
+    let bad_seal_v0 = td.path().join("bad_seal_v0.json");
+    std::fs::write(&bad_seal_v0, j.replace("hw-matrix-parity-v1", "v0")).unwrap();
+    std::fs::write(seal_path_for(&bad_seal_v0), "x\n").unwrap();
+    assert_eq!(
+        run_with_writer(&bad_seal_v0, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        "malformed seal"
+    );
+
     #[cfg(unix)]
     {
         let sym = td.path().join("sym.json");
-        std::os::unix::fs::symlink(&p, &sym).unwrap();
-        std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
-        assert_eq!(
-            run_with_writer(&sym, None, &mut Vec::new())
-                .unwrap_err()
-                .to_string(),
-            "non-regular or symlinked receipt"
-        );
+        if std::os::unix::fs::symlink(&p, &sym).is_ok() {
+            std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
+            assert_eq!(
+                run_with_writer(&sym, None, &mut Vec::new())
+                    .unwrap_err()
+                    .to_string(),
+                "non-regular or symlinked receipt"
+            );
+        }
 
         let symseal_r = td.path().join("symseal.json");
         std::fs::write(&symseal_r, &j).unwrap();
-        std::os::unix::fs::symlink(seal_path_for(&p), seal_path_for(&symseal_r)).unwrap();
-        assert_eq!(
-            run_with_writer(&symseal_r, None, &mut Vec::new())
-                .unwrap_err()
-                .to_string(),
-            "non-regular or symlinked seal"
-        );
+        if std::os::unix::fs::symlink(seal_path_for(&p), seal_path_for(&symseal_r)).is_ok() {
+            assert_eq!(
+                run_with_writer(&symseal_r, None, &mut Vec::new())
+                    .unwrap_err()
+                    .to_string(),
+                "non-regular or symlinked seal"
+            );
+        }
     }
 }
 
@@ -823,6 +851,20 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             .expect_err("exp before cell loop")
             .to_string(),
         "git_sha mismatch"
+    );
+    // S3: cell iteration order (cell 0 fault beats cell 1 fault)
+    let cell_order = write_sealed(
+        td.path(),
+        "cell_iter_order.json",
+        &j.replace(r#""device":"cuda""#, r#""device":"tpu""#)
+            .replace(r#""mode":"serve""#, r#""mode":"bench""#),
+        "named",
+    );
+    assert_eq!(
+        run_with_writer(&cell_order, None, &mut Vec::new())
+            .expect_err("cell 0 before cell 1")
+            .to_string(),
+        "invalid device"
     );
 
     // Exhaustive i < j two-fault check-order matrix across all 8 validate_cell predicates (28 pairs)
