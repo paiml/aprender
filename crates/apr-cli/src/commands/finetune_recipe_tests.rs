@@ -503,6 +503,22 @@ fn validate_learning_rate_rejects_invalid_and_accepts_f32_boundaries() {
         validate_learning_rate(Some(max_f32)).expect("f32::MAX"),
         Some(max_f32)
     );
+
+    // Values just outside the f32 range that still round to its edges. Each must be accepted
+    // and returned un-narrowed. The guards keep each input on the far side of its boundary,
+    // so the test cannot go vacuous if the constants change.
+    let just_below_min_subnormal = 1e-45;
+    assert!(just_below_min_subnormal < f64::from(f32::from_bits(1)));
+    assert_eq!(
+        validate_learning_rate(Some(just_below_min_subnormal)).expect("rounds to min subnormal"),
+        Some(just_below_min_subnormal)
+    );
+    let just_above_f32_max = 3.4028235e38;
+    assert!(just_above_f32_max > f64::from(f32::MAX));
+    assert_eq!(
+        validate_learning_rate(Some(just_above_f32_max)).expect("rounds to f32::MAX"),
+        Some(just_above_f32_max)
+    );
 }
 
 #[test]
