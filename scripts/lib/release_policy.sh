@@ -29,7 +29,7 @@
 RP_KEYS="name since date quote hosts thinking larger_rows red_row_needs ticket_owner release_notes"
 # RP_OPT_KEYS: read when present, never required; rp_rollup_ticket requires rollup_ticket where it is used.
 RP_OPT_KEYS="rollup_ticket"
-# The markers of the nightly's checklist in the rollup ticket's body (the nightly writes them, this reads them).
+# The markers of the nightly's checklist in the rollup ticket's body (this reads them; the nightly writer that fills them lands in a later PR).
 RP_BEG='<!-- models-nightly-reds:begin -->'
 RP_END='<!-- models-nightly-reds:end -->'
 # RP_AWK_DIR: where the .awk programs live. Overridable only so a mutation run can point a
@@ -95,7 +95,7 @@ rp_ticket_owner() {
     printf '%s\n' "$owner"
 }
 
-# rp_rollup_ticket LADDER -> stdout: the one issue (#N) whose body holds the nightly's red-row checklist
+# rp_rollup_ticket LADDER -> stdout: the one issue (#N) whose body holds the red-row checklist
 # (release_policy.rollup_ticket, quotes removed). rc 2 + RP_WHY when the ladder or its block cannot be read,
 # the key is absent, or the value is not #N. Missing or malformed: nothing is written, and known failures say so.
 rp_rollup_ticket() {
@@ -110,20 +110,30 @@ rp_rollup_ticket() {
     printf '%s\n' "$ticket"
 }
 
-# rp_reds BODY -> stdout: "row on host<TAB>why" per checklist row between the markers of BODY (a ticket body).
-# rc 2 + RP_WHY when the markers are not exactly one begin then one end, or the block is absent. A green
-# bundle's block names no row, so it reads as no rows (rc 0).
+# rp_reds BODY -> stdout: "row<TAB>why" per checklist row between the markers of BODY (a ticket body).
+# The block's grammar (the nightly writer, in a later PR, must write exactly this): blank lines aside, its FIRST line is models-nightly@<40-hex>,
+# then EITHER one "none red at <same commit>" line (green) OR one or more "- [ ] row on host: why" rows (red), never
+# both. Anything else, or a missing part, is rc 2 + RP_WHY (not measured). CRLF is accepted; a ticked [x] row is red.
 rp_reds() {
     local out
     RP_WHY=""
     out=$(awk -v b="$RP_BEG" -v e="$RP_END" '
+        function fail(m) { print "ERR\t" m; exit 2 }
         { l = $0; sub(/\r$/, "", l) }
-        l == b { if (ph != 0) { print "ERR\tthe begin marker is duplicated or out of order"; exit 2 } ph = 1; next }
-        l == e { if (ph != 1) { print "ERR\tthe end marker is out of order, duplicated or has no begin"; exit 2 } ph = 2; next }
-        ph == 1 && /^- \[[ x]\] / { s = substr(l, 7); i = index(s, ": ")
-            if (i < 2) { print "ERR\tunreadable checklist row: " l; exit 2 }
-            printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 2) }
-        END { if (ph != 2) print "ERR\tthe models nightly block is absent or not closed"; if (ph != 2) exit 2 }' <<< "$1" 2>&1)
+        l == b { if (ph != 0) fail("the begin marker is duplicated or out of order"); ph = 1; next }
+        l == e { if (ph != 1) fail("the end marker is out of order, duplicated or has no begin"); ph = 2; next }
+        ph != 1 || l ~ /^[ \t]*$/ { next }
+        cm == "" { if (l !~ /^models-nightly@[0-9a-f]+$/ || length(l) != 55) fail("the block does not start with models-nightly@<40-hex>: " l); cm = substr(l, 16); next }
+        l == "none red at " cm { nn++; next }
+        l ~ /^none red at / { fail("the block says none red at another commit: " l) }
+        /^- \[[ x]\] / { s = substr(l, 7); i = index(s, ": ")
+            if (i < 2) fail("unreadable checklist row: " l)
+            nr++; printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 2); next }
+        { fail("unknown line in the block: " l) }
+        END { if (ph != 2) fail("the models nightly block is absent or not closed")
+            if (cm == "") fail("the block has no models-nightly@<40-hex> line")
+            if (nn && nr) fail("the block holds both none red and checklist rows")
+            if (!nn && !nr) fail("the block names neither none red nor a row") }' <<< "$1" 2>&1)
     if [ $? != 0 ]; then
         RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { print $2; exit }'); RP_WHY=${RP_WHY:-the models nightly block could not be read}; return 2
     fi

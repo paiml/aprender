@@ -674,8 +674,8 @@ jobs:
           path: ${{ steps.ladder.outputs.bundle }}
           if-no-files-found: error
           retention-days: 30
-      - name: Write the red-row checklist of the rollup ticket (green clears it)
-        if: (steps.ladder.outputs.state == 'red' || steps.ladder.outputs.state == 'green') && steps.ladder.outputs.bundle != ''
+      - name: Open or update the issue of each red row
+        if: steps.ladder.outputs.state == 'red' && steps.ladder.outputs.bundle != ''
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.ladder.outputs.bundle }}

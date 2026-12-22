@@ -99,7 +99,7 @@ ladder:
   # `emergency_scopes` entry for a version this policy already covers is RED: one release, one ruling.
   # `ticket_owner` is the one owner every nightly red-row ticket names: the issue whose owner fixes the
   # check or brings it back. Quoted, because an unquoted # starts a YAML comment.
-  # `rollup_ticket` is the one open issue whose body holds the nightly's red rows as a checklist, between
+  # `rollup_ticket` is the one open issue whose body holds the red rows as a checklist (written by the nightly once its writer lands), between
   # the markers <!-- models-nightly-reds:begin --> and :end. One ticket, so no row opens its own issue.
   release_policy:
     name: crux-smoke

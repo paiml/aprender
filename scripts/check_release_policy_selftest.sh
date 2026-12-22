@@ -114,11 +114,12 @@ TMPDIR="$tmp/no-such-dir" row mktemp-failed 2 0 "$ladder" 0.71.0 'mktemp failed'
 
 # rp_known_failures: the release notes' known-failures list. A gh stub answers the rollup ticket's view (KF_VIEW,
 # a JSON body; KF_VIEW_FAIL=1 fails it) and the nightly issue search (KF_JSON; KF_FAIL=1 fails it).
+A=$(printf "a%.0s" $(seq 40)); B=$(printf "b%.0s" $(seq 40))
 cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "issue view" ]; then
     [ "${KF_VIEW_FAIL:-}" != 1 ] || exit 1
-    printf '%s\n' "${KF_VIEW:-{\"body\":\"<!-- models-nightly-reds:begin -->\\n<!-- models-nightly-reds:end -->\\n\"\}}"
+    printf '%s\n' "${KF_VIEW:-{\"body\":\"<!-- models-nightly-reds:begin -->\\nmodels-nightly@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nnone red at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n<!-- models-nightly-reds:end -->\\n\"\}}"
     exit 0
 fi
 [ "${KF_FAIL:-}" != 1 ] || exit 1
@@ -150,14 +151,59 @@ kf kf-full-search-unread    0 "$ladder" "$(jq -nc '[range(1000) | {number: (. + 
 kf kf-999-rows-listed       0 "$ladder" "$(jq -nc '[range(999) | {number: (. + 1), title: "models-nightly red: r\(.) on gx10"}]')" "" \
     '^- r998 on gx10: red in the models nightly, #999$' 'not measured'
 # the rollup ticket's checklist: its rows are listed under #9392; a row an old per-row ticket also names is listed once
-KFV='{"body":"<!-- models-nightly-reds:begin -->\n- [ ] fx-1 on gx10: why\n<!-- models-nightly-reds:end -->\n"}' \
+# The rollup body grammar (rp_reds): the begin marker, then models-nightly@<40-hex>, then EITHER "none red at <same
+# 40-hex>" (green) OR checklist rows; the end marker. kv wraps a block as the issue JSON; nm wraps the lines.
+kv() { jq -nc --arg b "$1" '{body:$b}'; }
+nm() { printf '<!-- models-nightly-reds:begin -->\n%s\n<!-- models-nightly-reds:end -->\n' "$1"; }
+NK=$(plant nokr '/^  known_red:$/,/^      ruling:/d')
+NOT='could not be read when this release was cut \(not measured\)'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why")") \
     kf kf-rollup-row-listed 0 "$ladder" '[]' "" '^- fx-1 on gx10: red in the models nightly, #9392$' 'not measured'
-KFV='{"body":"<!-- models-nightly-reds:begin -->\n- [ ] fx-1 on gx10: why\n<!-- models-nightly-reds:end -->\n"}' \
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why")") \
     kf kf-rollup-row-listed-once 0 "$ladder" '[{"number":12,"title":"models-nightly red: fx-1 on gx10"}]' "" \
     '^- fx-1 on gx10: red in the models nightly, #9392$' '#12'
-KFVF=1 kf kf-rollup-unread-said 0 "$ladder" '[]' "" 'could not be read when this release was cut \(not measured\)' '^- none$'
-KFV='{"body":"<!-- models-nightly-reds:begin -->\n"}' \
-    kf kf-rollup-unclosed-said 0 "$ladder" '[]' "" 'could not be read when this release was cut \(not measured\)' '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why
+- [x] fx-2 on mini: ticked is red too")") \
+    kf kf-rollup-two-rows-red 0 "$NK" '[]' "" '^- fx-2 on mini: red in the models nightly, #9392$' 'not measured'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A")") \
+    kf kf-rollup-green-none 0 "$NK" '[]' "" '^- none$' 'not measured'
+KFVF=1 kf kf-rollup-unread-said 0 "$ladder" '[]' "" "$NOT" '^- none$'
+# Each malformed block is "not measured": the rows and "- none" are both absent.
+KFV=$(kv "$(nm "")") \
+    kf kf-empty-block-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A")") \
+    kf kf-only-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@aaaaaaaa")") \
+    kf kf-truncated-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+hello there")") \
+    kf kf-unknown-text-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $B")") \
+    kf kf-none-red-other-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A
+- [ ] fx-1 on gx10: why")") \
+    kf kf-both-forms-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "- [ ] fx-1 on gx10: why")") \
+    kf kf-red-without-commit-line-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(nm "models-nightly@aaaaaaaa
+- [ ] fx-1 on gx10: why")") \
+    kf kf-short-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A
+hello there")") \
+    kf kf-none-red-plus-unknown-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $B
+- [ ] fx-1 on gx10: why")") \
+    kf kf-none-red-other-with-row-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\n- [ ] fx-1 on gx10: why' "$A")") \
+    kf kf-rollup-unclosed-said 0 "$ladder" '[]' "" "$NOT" '^- none$'
 
 # rp_ticket_owner: the one owner every nightly red-row ticket names. No owner, no ticket.
 # own NAME WANT_RC LADDER PATTERN  (rc 0: PATTERN matches stdout; rc 2: PATTERN matches RP_WHY)
