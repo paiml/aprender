@@ -79,6 +79,10 @@ pub(crate) fn q8_gemv1_kernel_args(w: &mut Q8WeightPtr, x: &mut F32InputPtr, y: 
     [(&raw mut w.0).cast(), (&raw mut x.0).cast(), (&raw mut y.0).cast(), (&raw mut k.0).cast(), (&raw mut n.0).cast()]
 }
 #[rustfmt::skip]
+pub(crate) fn bf16_gemv1_kernel_args(w: &mut Bf16WeightPtr, x: &mut F32InputPtr, y: &mut F32OutPtr, k: &mut KDim, n: &mut NDim) -> [*mut std::ffi::c_void; 5] {
+    [(&raw mut w.0).cast(), (&raw mut x.0).cast(), (&raw mut y.0).cast(), (&raw mut k.0).cast(), (&raw mut n.0).cast()]
+}
+#[rustfmt::skip]
 pub(crate) fn exec_step_and_read<T, E>(launch_sync: Result<(), E>, read: impl FnOnce() -> Result<T, E>, steps: &mut u64) -> Result<T, E> { launch_sync?; let out = read()?; *steps += 1; Ok(out) }
 #[rustfmt::skip]
 pub(crate) fn select_gdn_layer<'a, B, S>(blocks: &'a [B], states: &'a [Option<S>], il: usize) -> Result<(&'a B, &'a S), String> {
@@ -180,6 +184,37 @@ pub(crate) fn supports_q8_matvec_spec(qtype: u32, dims: &[u64], x_len: usize) ->
     qtype == 8 && n > 0 && k > 0 && k == x_len as u64 && k % 32 == 0
         && u32::try_from(n).is_ok()
         && u32::try_from(k).ok().and_then(|ku| (ku / 32).checked_mul(34)).is_some()
+}
+#[rustfmt::skip]
+pub(crate) fn supports_bf16_matvec_spec(qtype: u32, dims: &[u64], x_len: usize) -> bool {
+    let [n, k] = *dims else { return false };
+    qtype == 30 && n > 0 && k > 0 && k <= u64::from(u32::MAX - 32) && k == x_len as u64
+        && u32::try_from(n).ok().zip(u32::try_from(k).ok()).and_then(|(r, c)| (r as usize).checked_mul(c as usize)?.checked_mul(2)).is_some()
+}
+#[rustfmt::skip]
+pub(crate) fn supports_dense_gpu_matvec_spec(qtype: u32, dims: &[u64], x_len: usize) -> bool {
+    supports_q8_matvec_spec(qtype, dims, x_len) || supports_bf16_matvec_spec(qtype, dims, x_len)
+}
+#[rustfmt::skip]
+pub(crate) fn plan_bf16_matvec(dims: &[u64], x_len: usize, w_is_bf16: bool, w_bytes: usize) -> Result<(u32, u32), String> {
+    if !w_is_bf16 { return Err("BF16 matvec GPU requires BF16 weight".into()); }
+    let [n, k] = *dims else { return Err("BF16 matvec requires 2D weight".into()) };
+    if n == 0 || k == 0 || k > u64::from(u32::MAX - 32) || k != x_len as u64 { return Err("BF16 matvec dim or input length mismatch".into()); }
+    let (n_u, k_u) = (to_u32_dim(usize::try_from(n).map_err(|_| "n overflows usize".to_string())?, "n")?, to_u32_dim(x_len, "k")?);
+    let want = (n_u as usize).checked_mul(k_u as usize).and_then(|e| e.checked_mul(2)).ok_or_else(|| "BF16 weight size overflow".to_string())?;
+    if w_bytes < want { return Err("resident BF16 weight buffer shorter than expected".into()); }
+    Ok((k_u, n_u))
+}
+#[rustfmt::skip]
+pub(crate) fn exec_bf16_matvec_step<E>(
+    dims: &[u64], x_len: usize, w_is_bf16: bool, w_bytes: usize,
+    launch_and_read: impl FnOnce(KDim, NDim, (u32, u32, u32), (u32, u32, u32), u32, &'static str) -> Result<Vec<f32>, E>,
+    steps: &mut u64, map_err: impl FnOnce(String) -> E,
+) -> Result<Vec<f32>, E> {
+    let (k_u, n_u) = plan_bf16_matvec(dims, x_len, w_is_bf16, w_bytes).map_err(map_err)?;
+    let out = launch_and_read(KDim(k_u), NDim(n_u), (n_u, 1, 1), (32, 1, 1), 128, "qwen4_bf16_gemv1")?;
+    *steps += 1;
+    Ok(out)
 }
 #[rustfmt::skip]
 pub(crate) fn plan_q8_matvec(dims: &[u64], x_len: usize, w_is_q8: bool, w_bytes: usize) -> Result<(u32, u32), String> {
