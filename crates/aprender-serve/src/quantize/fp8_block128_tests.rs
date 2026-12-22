@@ -342,3 +342,22 @@ fn quantize_with_absmax_rejects_bad_amax_non_finite_and_under_reported_amax() {
     assert!(quantize_with_absmax(&[0.0, 1e-6], &[0.0], [1, 2], [1, 2]).is_err());
     assert!(quantize_with_absmax(&[1.0, -4.001], &[4.0], [1, 2], [1, 2]).is_err());
 }
+
+#[test]
+fn underflowing_scale_with_nonzero_element_fails_closed() {
+    // 1e-44 / 448 underflows to 0.0 in f32; the nonzero element must not encode to 0x00.
+    assert!(quantize_with_absmax(&[1e-44], &[1e-44], [1, 1], [1, 1]).is_err());
+    assert!(quantize_blocks(&[1e-44], [1, 1], [1, 1]).is_err());
+}
+
+#[test]
+fn underflow_boundary_is_exact_at_subnormal_tie() {
+    // 224 * 2^-149 / 448 == 2^-150 exactly: a tie that rounds to even (0), so Err.
+    let tie = f32::from_bits(224);
+    assert!(quantize_with_absmax(&[tie], &[tie], [1, 1], [1, 1]).is_err());
+    // 225 * 2^-149 / 448 rounds up to 2^-149 (from_bits(1)), so Ok with a nonzero byte.
+    let just_above = f32::from_bits(225);
+    let (q, sc) = quantize_with_absmax(&[just_above], &[just_above], [1, 1], [1, 1]).unwrap();
+    assert_eq!(sc, vec![f32::from_bits(1)]);
+    assert_eq!(q, vec![0x76]);
+}
