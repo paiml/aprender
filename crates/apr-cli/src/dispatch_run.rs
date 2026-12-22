@@ -277,22 +277,11 @@ pub(crate) fn dispatch_serve_subcommand(command: &ServeCommands, json: bool, ver
                     "serve run needs a model file".to_string(),
                 ));
             };
-            // aprender#7481 (U-02): a name that is not a file on disk resolves through the
-            // one model store (`apr serve run org/repo`), the same store `apr run` writes to.
-            let stored = if file.exists() {
-                None
-            } else {
-                crate::commands::pull::store_path_for_name(&file.to_string_lossy())
-            };
-            let explicit_store_name = stored
-                .as_ref()
-                .map(|_| file.to_string_lossy().into_owned());
-            let file: &std::path::Path = stored.as_deref().unwrap_or(file.as_path());
-            crate::error::resolve_model_path(file).and_then(|r| {
-            let model_name = explicit_store_name
-                .or_else(|| crate::commands::pull::store_name_for_path(&r));
+            // A path on disk, a stored model (aprender#7481 U-02), or a name to download.
+            let offline = crate::commands::offline::network_forbidden();
+            let (path, model_name) = crate::commands::serve::model_name::resolve(file.as_path(), offline)?;
             dispatch_serve(
-                &r,
+                &path,
                 model_name,
                 *port,
                 host,
@@ -315,7 +304,6 @@ pub(crate) fn dispatch_serve_subcommand(command: &ServeCommands, json: bool, ver
                 tp.as_deref(),
                 cluster.as_deref(),
             )
-        })
         },
     }
 }

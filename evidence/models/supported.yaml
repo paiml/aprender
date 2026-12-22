@@ -78,7 +78,7 @@ models:
 - name: qwen2.5-coder-1.5b
   family: qwen2.5
   size: 1.5b
-  cited_by_count: 41
+  cited_by_count: 42
   cited_by:
   - docs/BEATS.md:131
   - docs/BEATS.md:138
@@ -88,11 +88,11 @@ models:
   - book/src/cli/run.md:19
   - book/src/cli/serve.md:17
   - book/src/cli/serve.md:19
+  - book/src/cli/serve.md:23
   - book/src/cli/tokenize.md:17
   - book/src/cli/tokenize.md:19
   - book/src/examples/ptx-parity-validation.md:136
-  - book/src/examples/qa-falsification.md:34
-  # … and 29 more
+  # … and 30 more
 - name: qwen2.5-coder-1.5b-instruct
   family: qwen2.5
   size: 1.5b
