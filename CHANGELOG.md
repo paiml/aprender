@@ -12,9 +12,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Old program names replaced (#9744)**: `aprender-orchestrate` traces with `aprender-profile` instead of `renacer`, and `aprender-qa-runner` asks `aprender-orchestrate` instead of `batuta`. The golden trace and chaos scripts, `make profile`, and the hints, help text and examples of `aprender-orchestrate` now name `aprender-profile`, `aprender-orchestrate` and `aprender-contracts-cli`, as do the guides that describe them. The remaining book pages follow in `#9753`.
 - **`aprender-orchestrate validate --trace-syscalls` can trace (#9744)**: it now passes `--` before the program, which the tracer requires. Before, every trace ended in "Syscall tracing error".
 
+## [0.83.0] - 2026-12-22
+
+Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
+Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
+
+### Breaking changes
+
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`; the later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756` and `#9751` were not in that run.
+
+- **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
+- **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
+- **aprender-contracts** (2 major, 2 minor): `LintReport` (`cache_trust`, `verdict_certificate`) and `CacheEntry` (`payload_sha256`) gained fields, so literals must set them. `EntityStyle` gained six variants and `verdict::Reason` gained `UnapprovedAxiom` and `UncleanCache`, so exhaustive matches need arms. `lint::cache::{content_hash, cache_get, cache_dir}` and `CacheStats::hit_rate` are now `#[must_use]`.
+- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms` and `PtxAudit`; `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
+- **apr-cli** (2 major): `ServeCommands::Run` gained `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Matches and literals must handle them.
+- **aprender-test-cli** (1 major): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`; literals must set them.
+
+Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc failed to build for the baseline); `aprender-contracts-macros` and `aprender-present-cli` (no library target).
+
+### Added
+
+- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`); decode graph on by default (`#9709`); DP4A auto-detection (`#9712`).
+- **Multi-hardware**: Metal MSL kernels (`#9213`), ROCm HSACO cache and HIP kernels (`#9223`, `#9220`), TCP pipeline stages and hybrid MoE routing (`#9226`, `#9221`), `--tp` planner (`#9291`), parity contract (`#9175`).
+- **WASM SIMD128**: batched prefill and fused decode GEMVs for every quant format (`#9174`, `#9238`–`#9361`).
+- **Native SIMD**: AVX2 dequant and math kernels (`#9635`, `#9582`), SSE2 math (`#9572`, `#9584`), NEON 4-row GEMVs (`#9437`, `#9452`, `#9524`).
+- **Presentation**: MVU controller (`#9599`), SvgCanvas and PPM output (`#9454`, `#9477`), 3D scene engine (`#9400`).
+- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`).
+- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`).
+- **Serve and CLI**: Qwen4 `max_ctx` above 2048 (`#9234`), Prometheus SLOs (`#9243`), streaming telemetry (`#9284`), fail-closed unknown `general.architecture` (`#9331`, `#9332`).
+- **Tooling**: nightly verb canary (`#9371`); `release_train_check.sh` (`#9486`).
+
+### Changed
+
+- **Qwen4 performance (CCG-1.6 and CCG-3.1)**: scratch reuse, caches and vectorized norms and RoPE (`#9527`, `#9525`, `#9534`, `#9573`); the commit reports "+201% gx10 tok/s" for PLE preload (`#9631`).
+- **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
+
 ### Fixed
 
+- **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
+- **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
+- **GPU correctness**: fused DP4A `dmin_hi` shift and Q8_1 warp-shuffle UB (`#9699`); graph input validation (`#9497`); `n_ops` underflow (`#9504`); `BatchedFusedResidualRmsNorm` PTX on all arches (`#9450`).
+- **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
+- **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
+- **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
 
 ## [0.82.0] - 2026-12-19
 
