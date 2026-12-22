@@ -22,6 +22,7 @@ fn detects_live_production_contract_attributes() {
         r#"#[cfg(any(test, unix))] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[allow(test)] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[cfg(a, b)] mod p { #[contract("c")] pub fn f() {} }"#,
+        r#"#[cfg()] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[cfg(test, unix)] mod p { #[contract("c")] pub fn f() {} }"#,
         r#"#[contract("c")] #[cfg_attr(all(), doc = "x")] mod o;"#,
         r#"#[contract("c")] #[cfg_attr(all(), doc(a, path = "x"))] mod o;"#,
@@ -208,6 +209,7 @@ fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
         r#"#[test] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[r#test] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[tokio :: test] async fn t() { #[contract("c")] fn inner() {} }"#,
+        r#"#[tokio::test] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[rstest] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[test_case(1)] fn t() { #[contract("c")] fn inner() {} }"#,
         r#"#[bench] fn b() { #[contract("c")] fn inner() {} }"#,
@@ -234,6 +236,7 @@ fn refuses_include_in_any_position_and_macro_body_with_exact_error() {
         r#"#[test_custom] fn f() { include!("../other.rs"); }"#,
         r#"#[custom_test] fn f() { include!("../other.rs"); }"#,
         r#"fn f() { include!("a.rs"); } #[cfg(!!)] mod p {}"#,
+        r#"fn f() { include!("a.rs"); } pub default unsafe impl union { }"#,
     ] {
         let err = analyze_rust_source(src).expect_err(&format!("expected err for src={src}"));
         assert_eq!(err, "include! forbidden in kernels", "src={src}");
@@ -326,6 +329,7 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
     }
     for bad in [
         r#"fn f() { let _ = #[cfg(test)] ..{ #[contract("c")] fn g() {} 1 }; }"#,
+        r#"fn f(x: (u8,)) { let (#[cfg(!!)] A | B,) = x; }"#,
         "fn broken(",
     ] {
         let want = format!("parse error: {}", syn::parse_file(bad).err().unwrap());
