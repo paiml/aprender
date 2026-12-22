@@ -7,10 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-22
+
+Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work (`#9396`–`#9712`), multi-hardware kernels for Apple Metal, AMD ROCm and WASM SIMD128, the `aprender-present` rendering crates, the APR-LEARN-001 learning core, and the `pv` provable-contract entity and axiom gates.
+Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
+
+### Breaking changes
+
+Measured with `cargo-semver-checks` against 0.82.0 at commit `0af29f1503` (two later commits, `b2a6af398c` and `1454327949`, were not part of that run). Six crates break:
+
+- **aprender-serve** (3 major checks):
+  - `Qwen4CpuRunner` is no longer `Sync`, `UnwindSafe` or `RefUnwindSafe`. Code that shared the runner across threads or needed unwind safety must wrap it (for example in a `Mutex`) or re-check its bounds.
+  - New public fields on `HybridPlacementPlan` (`num_layers`, `hidden_dim`) and `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`). Struct literals of these types must now set the new fields.
+  - `GpuProfile` gained a private field `detected_cc`, so struct-expression construction is no longer possible outside the crate.
+- **aprender-gpu** (1 major check): `ComputeGraph` gained public field `outputs`. Struct literals must set it.
+- **aprender-contracts** (2 major, 2 minor checks):
+  - `LintReport` gained `cache_trust` and `verdict_certificate`; `CacheEntry` gained `payload_sha256`. Struct literals must now set them.
+  - `EntityStyle` gained `Readme`, `Makefile`, `Shader`, `FinetuneRecipe`, `Mp4Media` and `WebgpuSim`, and `verdict::Reason` gained `UnapprovedAxiom` and `UncleanCache`. Exhaustive `match` arms must cover them.
+  - `lint::cache::content_hash`, `cache_get`, `cache_dir` and `CacheStats::hit_rate` are now `#[must_use]`; callers that ignore the return value get a warning.
+- **aprender-contracts-cli** (2 major checks): `Commands` gained `Axioms` and `PtxAudit`; `StyleAction::Validate` gained field `artifact`. Exhaustive matches and `Validate` literals must handle them.
+- **apr-cli** (2 major checks): `ServeCommands::Run` gained fields `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Exhaustive matches and `Run` literals must handle them.
+- **aprender-test-cli** (1 major check): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`. Struct literals must now set them.
+
+Not measured in this run, so no statement is made about them:
+
+- `aprender-core`, `aprender` and `aprender-orchestrate`: rustdoc failed to build for the semver baseline, in both attempts.
+- `aprender-contracts-macros` and `aprender-present-cli`: no library target, so no API surface to check.
+
+Other crates measured with no semver break: `aprender-compute`, `aprender-distribute`, `aprender-explain`, `aprender-present-core`, `aprender-present-lib`, `aprender-present-scene3d`, `aprender-train`.
+
+### Added
+
+- **Qwen4 CUDA Runner & Decode Graph (`#9172`–`#9712`)**:
+  - Qwen4 QSA GPU KV-cache, RoPE tables and `step_qsa_gpu` in `Qwen4GpuRunner` (`#9396`); GPU PLE gate/value kernel with a live `PleGgufState::step` CUDA hook (`#9399`); GDN and indirect MoE dispatch wired into `Qwen4CpuRunner` (`#9414`).
+  - Resident Q8_0 GEMV for dense projections and the LM head (`#9484`), Q8_0 HC, shared-expert and PLE projections on the GPU (`#9499`), sibling Q8_0 GEMVs batched into one GPU sync (`#9550`), BF16 LM-head GEMV through `Qwen4LayerAccel` (`#9446`), and a `Qwen4Bf16Gemv1Kernel` for dense BF16 projections (`#9707`).
+  - UD-Q4_K_M mixed-quant indirect MoE kernels in `Qwen4GpuRunner` (`#9630`); the commit reports "0.07 -> 8.62 tok/s gx10, 123x". PLE table preloaded into RAM when host memory fits (`#9631`), reported as "+201% gx10 tok/s".
+  - Qwen3.5 CUDA decode graph on by default, with an opt-out and a diagnostic guard (`#9709`). HwDp4a Q4_K auto-detection on discrete sm_75..sm_9x GPUs (`#9712`).
+  - Qwen4 CPU-vs-CUDA parity arm (`#9517`), `qwen4:35b-a3b` family alias (`#9526`), and a Qwen3.5 batched-prefill parity test (`#9319`).
+- **Multi-Hardware Support**:
+  - Apple Silicon Metal: MSL RMSNorm, RoPE and SwiGLU kernels with f64 oracles (`#9213`).
+  - AMD ROCm: HSACO atomic disk cache and Wave32/64 decode-graph plan validator (`#9223`); GDN recurrent step and MoE weighted-accumulate kernels (`#9220`); RADV vs ROCm dispatch router on `BackendRegistry` (`#9285`).
+  - Heterogeneous distribution: asymmetric pipeline-parallel cluster planner with CRC32C activation framing (`#9180`); `PipelineStageRunner` over TCP (`#9226`).
+  - Hybrid MoE hot/cold routing with a PCIe budget guard (`#9221`). Multi-backend parity contract with a SHACL receipt gate (`#9175`).
+  - `--tp auto|N` planner and serve gate (`#9291`); `--cluster` peer-list parser (`#9302`).
+  - Quant-tag ranking for GGUF shard selection (`#9325`); quant-scoped shard cache with streaming BLAKE3 verification (`#9298`).
+- **Embedded `wasm32::simd128` Kernels (`#9174`, `#9186`, `#9201`, `#9224`, `#9228`, `#9229`, `#9238`, `#9245`–`#9247`, `#9278`, `#9289`, `#9297`, `#9305`, `#9310`, `#9316`, `#9329`, `#9337`, `#9341`, `#9353`, `#9361`)**:
+  - 4-token register-resident batched prefill GEMMs for `Q4_K`, `Q5_K`, `Q6_K` and `Q8_0` (`WASM-EMBED-13`–`15`).
+  - Fused 4-row decode GEMVs for `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `Q4_0`, `Q4_K x Q8_K` with bsums, F32, F16, BF16, IQ4_NL and IQ4_XS, and routing of `QMat::matvec` through them.
+  - Fused RMSNorm with Q8_K quantization, SwiGLU with Q8_0/Q8_K quantization, and per-head QK-RMSNorm with NeoX RoPE.
+- **Native CPU SIMD (AVX2, SSE2, NEON)**:
+  - AVX2 dequantization for `Q4_K` (`#9635`), `Q4_0` (`#9627`), `Q8_0` (`#9617`), `Q5_K` (`#9652`), `F16` (`#9650`), `IQ4_NL` (`#9620`), `IQ4_XS` (`#9612`) and `IQ3_XXS` (`#9648`).
+  - AVX2 math: `exp_f32x8` (`#9464`), `sigmoid` and `swish` (`#9482`), `gelu` (`#9582`), `tanh` (`#9558`), `ln`, `log2`, `log10` (`#9596`), `sum_kahan` (`#9594`).
+  - SSE2 math: `sin` and `cos` (`#9572`), `tan` (`#9580`), `ln`, `log2`, `log10` (`#9553`), `sum_kahan` (`#9584`), `round` (`#9547`), `floor` and `ceil` (`#9510`), `argmax` and `argmin` (`#9471`).
+  - NEON: parallel `QMat::matvec` across 64-row tiles (`#9592`); 4-row decode GEMVs for `F32` (`#9437`), `F16` (`#9443`), `BF16` (`#9434`), `Q4_0` (`#9449`), `Q4_K` (`#9452`), `Q5_K` (`#9516`), `Q6_K` (`#9512`), `Q8_0` (`#9444`), `IQ4_NL` (`#9372`) and `IQ4_XS` (`#9381`); dispatch of all five `QuantBlockFormat`s in `generic_parallel_matvec_into` (`#9524`).
+  - `Q5_K` and `Q6_K` dispatched to fused parallel kernels in `QMat::matvec` (`#9610`).
+- **Presentation Engine (`aprender-present-*`)**:
+  - MVU: canonical `MvuApp` and FIFO virtual-clock `MvuController` (`#9599`); exhaustive `StateNode` destructuring with a dirty-layout proptest (`#9623`); `TraceMonitorApp` wired into `score --format trace-json` (`#9632`).
+  - `SelectionBus` with revision tracking, wired into `check` (`#9579`); typed `EventCx`, `Subscription` and stall-clamped clock (`#9500`); `DirtySubtreeTracker` in `Mounted` (`#9496`).
+  - Output formats: `ImageData` RGBA8 with `score --format ppm` (`#9477`); deterministic `SvgCanvas` with `score --format svg` (`#9454`).
+  - 3D: HUD label AABB projection and `scene3d-svg` poster (`#9559`); pure-Rust 3D scene engine with a WebGPU to WebGL2 to Canvas2D WASM renderer (`#9400`); `aprender-present-scene3d` leaf crate and a Node-free `probador record --walkthrough` (`#9440`, `#9441`).
+- **APR-LEARN-001 Learning Core and SRL Verifiers**:
+  - RLVR anti-hack verifier core (`#9695`); APR v2 checkpoint persistence with SHA-256 verification in `apr learn` (`#9683`); `MacroKernelPolicy` contextual bandit in `apr learn` (`#9676`).
+  - GRPO loss with group-relative advantages, PPO clipping and KL penalty (`#9453`); fail-closed lexicographic binary veto for verifiable rewards (`#9460`); Fable52 ABBA promotion gate on by default in `RetrainOrchestrator::retrain` (`#9485`).
+- **Provable Contracts (`pv`) Entity Styles, Axioms and Trust**:
+  - Axioms: `AxiomScanner` (`PV-AXM-01`); `pv axioms` CLI with N-Triples extractor and keyed ratchet (`#9207`); spec-vs-proof isolation gate in `pv lint` (`#9194`); misleading-contract soundness gate (`#9198`).
+  - Entity model: unified 6-domain `EntityDomain`, `EntityKind` and 3-tier `VerifierTier` (`#9230`); anti-theater validation (`#9306`, `#9314`); on-disk artifact SHA-256 verification in `pv lint` Gate 1 (`#9326`); `#[trusted]` TCB axiom attribute (`#9345`); `VerdictCertificate`, a 5-stratum `ProofUnitBundle` and a TCB isolation gate (`#9233`).
+  - New entity styles: `Shader` (`#9367`), `Makefile` (`#9357`), `Readme` (`#9333`), `Mp4Media` (`#9380`), `FinetuneRecipe` (`#9376`), `WebgpuSim` (`#9386`); Tier 1 WGSL shader verifier (`#9383`), exact integer-MiB fine-tuning recipe verifier (`#9387`), fail-closed Dockerfile verifier (`#9321`).
+  - `pv ptx-audit` receipt verifier (`#9668`).
+- **Unified Model Invocation and CLI Gates**: `unified-model-invocation-v1` contract (`#9244`); local invocation gate with a type-sealed `InvocationToken` on `inspect` (`#9322`); fail-closed refusals under 100 ms for `embed`, `rerank` and `tune` (`#9277`).
+- **Serve and CLI Features**:
+  - Qwen4 `max_ctx` above 2048 via `open_32k` and split-shard discovery (`#9234`); CPU PLE with a `ple.seed` fallback and a CUDA+CPU hybrid spill session (`#9236`).
+  - Prometheus TTFT, TPOT, MTP acceptance and CUDA graph replay SLOs (`#9243`); honest OpenAI SSE completion model ID (`#9239`).
+  - Real Qwen4 per-token streaming callback with incremental UTF-8 and split pp/tg JSON telemetry (`#9284`).
+  - Typed launch plan and manual CUDA-graph recording for `batched_fused_residual_rmsnorm_into` (`#9445`).
+- **Fail-Closed Architecture Detection**: GGUF reader and APR writers reject a missing or invalid `general.architecture` (`#9332`); `GGUFConfig` and `GGUFTransformer` fail fast on an unknown architecture (`#9331`); `qwen4` and `qwen4exp` entries in `arch-constraints-v1.yaml` (`#9317`).
+- **Release and CI Tooling**: pure bash and awk `release_train_check.sh` with self-test and Makefile target (`#9486`); nightly verb canary (`#9371`); `lean` resident serve and Hub canary (`#9311`); `aprender-present-scene3d` added to the cascade (`#9535`).
+
+### Changed
+
+- **Qwen4 Performance (CCG-1.6 series, CCG-3.1 series)**:
+  - GPU scratch buffers reused across GDN, QSA and MoE steps (`#9527`, `#9508`); grow-on-demand scratch in `matvec_q8_gpu` (`#9508`); cached MoE CUDA modules per dtype (`#9463`); zero-copy raw cache for router tensors with a 128 MiB cap (`#9525`).
+  - Lightweight GPU rollback snapshot that skips the CPU GDN recurrence clone (`#9656`).
+  - CPU paths vectorized or allocation-free: `gated_rms_norm` (`#9534`, `#9567`), `grouped_rms_norm` (`#9578`), `causal_conv1d` (`#9555`), `l2_norm` (`#9560`), `apply_partial_neox_rope` (`#9573`), QSA attention (`#9515`, `#9459`), `qmat_qsa_step` (`#9479`), `qwen4_layer_qmat` (`#9467`), PLE (`#9491`, `#9451`).
+  - Caches for small tensors in `Qwen4CpuRunner` (`#9468`, `#9436`, `#9448`) and per-shard file handles via `pread` (`#9428`).
+  - `Silu+Mul` single-consumer fusion hook (`#9506`); adjacent `Add+RmsNorm` fusion (`#9502`); `delta_rule_head` fused into one zero-allocation pass (`#9507`).
+  - Per-layer post-FFN `stream.synchronize()` gated to Blackwell cc>=100 or unknown compute capability (`#9438`).
+- **Qwen4 Telemetry**: attribution of fused FFN gate+up+SwiGLU and separate SwiGLU in `BrickProfiler` (`#9413`).
+- **Compute and Profiling**: `FixedSpanRing` zero-alloc ring wired into `BrickProfiler` (`#9356`); unified wasm32/WASI/native `MonotonicClock` (`#9335`); synthetic `BrickTuner::calibrate` disabled per F-DS-05 (`#9426`); `hc_combine` via `axpy_f32_fast` (`#9528`); `launch_counters` without per-launch `String` allocation (`#9520`).
+- **Performance of Tooling**: `pv` lint pass deduplicated out of two contract gates (`#9685`, `#9681`); `knob_corpus` used in `lint_findings_on_failure`, which the commit reports as "126.6s -> 0.08s" (`#9465`); tree-wide scan cache in `falsification::evaluate_project` (`#9505`); `current_exe` SHA-256 cached in `build_provenance` (`#9469`); `top_k_indices` replaces a full sort in `TokenLogits` (`#9494`); gitleaks regexes compiled lazily, which the commit reports as "31.8x faster" (`#9483`); `RAYON_NUM_THREADS=2` cap in `pr_fast_cargo.sh` (`#9462`); `affected_set.sh` keeps dev-dependencies one hop (`#9457`).
+- **CI Capability Labels**: eight active non-docker PR jobs moved from tier2 to the `ci` capability label (`#9407`); PR runner contracts and parity scripts accept the `ci` label (`#9375`).
+- **Contracts**: `contracts/contracts.nt` refreshed via `pv extract`, `shapes_n` 76 to 77 (`#9519`)
+
 ### Fixed
 
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
+- **GPU Kernel Correctness**: fused DP4A Q4_K `dmin_hi` shift and Q8_1 warp-shuffle UB (`#9699`); `ComputeGraph` input arity, order and size-overflow validation (`#9497`); `n_ops` and `n_leafs` kept consistent without underflow (`#9504`); `BatchedFusedResidualRmsNormKernel` PTX emitted on all host arches (`#9450`); SwiGLU elision prevented by tracking host-observed graph outputs (`#9514`); CPU vs GPU fallback op counts tracked for honest `used_gpu`/`fell_back` telemetry (`#9625`).
+- **Qwen4 Generation**: generation stops on `qwen4exp.ple.eos_token_id` (`#9586`).
+- **SSE2 and AVX2 Numerics**: `exp_approx_sse2` Horner recurrence fixed and overflow guarded for exp, gelu and tanh (`#9576`); deterministic first-index tie-breaking in AVX2 `argmax`/`argmin` (`#9456`).
+- **Fail-Closed Input Validation**: invalid `--vram` in `apr finetune` (`#9588`) and non-positive, non-finite or overflowing `tune --vram` and `--model` (`#9570`); `KernelBandit::update` guarded against non-finite rewards and counter overflow (`#9493`); `NUM_KERNELS` aligned with `KernelType::COUNT` (`#9435`); `BrickTuner::load_apr` and `TunerDataCollector` bound metadata length and reject trailing bytes (`#9501`, `#9503`).
+- **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
+- **CLI Output**: clean stdout and stderr routing, split pp/tg banner and truthful bench `compute_class` (`#9294`); SafeTensors companion JSON downloads skipped on pure-GGUF sharded pulls (`#9523`).
+- **Memory Guard**: pre-allocation WGPU F32 dequant OOM guard and weight-budget selector (`#9240`).
+- **Contracts Macros**: PV-AXM-06: early `return` and `?` no longer bypass `#[ensures]` and `#[invariant]` (`#9193`); `pv axioms` declared in `apr-cli-commands-v1.yaml` (`#9531`); `pv` census and misleading-contract gates corrected (`#9511`).
+- **Presentation**: `map9_cfg_form` baseline restored and real scene3d and webgpu_3d lab probes wired (`#9511`).
+- **CI and Canaries**: apr-cli nightly canary tree-reader tests wired into `explicit-test-commands.d` (`#9509`); `APR_BIN` pinned and a per-runner concurrency group in serve-hub-canary (`#9536`); canary child tests pin `TMPDIR` and guard `SETUP install -d` (`#9598`); uid/gid 65534 drop for read-only canary assertions when run as root (`#9532`); portable `awk` interval in canary (`#9518`); bashrs 7.4.2 SEC001/SEC010 errors cleared in the nightly canary (`#9642`, `#9678`, `#9653`).
+- **Docs**: README added to `aprender-present-scene3d` (`#9533`).
 
 ## [0.82.0] - 2026-12-19
 

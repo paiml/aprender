@@ -100,13 +100,13 @@ File Treemap:    Pareto-style large file visualization
 
 ```toml
 [dependencies]
-aprender-viz = "0.82.0"
+aprender-viz = "0.83.0"
 
 # With GPU acceleration
-aprender-viz = { version = "0.82.0", features = ["gpu"] }
+aprender-viz = { version = "0.83.0", features = ["gpu"] }
 
 # With system monitoring (powers ttop)
-aprender-viz = { version = "0.82.0", features = ["monitor"] }
+aprender-viz = { version = "0.83.0", features = ["monitor"] }
 ```
 
 ### Quick Start
