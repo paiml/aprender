@@ -26,6 +26,7 @@
 set -euo pipefail
 case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+GATED_WAIT='${{ !cancelled() && steps.fat-start.outcome == '"'"'success'"'"' }}'
 
 # steps_of <file> <substring>: "<line>|<if or NONE>|<flags>" per step whose non-comment text holds it.
 # flags is "-", or "coe" (a continue-on-error that is not false) and/or "mask" (`|| true`, `|| :`,
@@ -123,6 +124,26 @@ gate_wiring() { # <file>
     return "$rc"
 }
 
+# PR-only fat wait: it must run only after its start step succeeded, so a skipped start (an earlier step
+# failed, no driver.pid) cannot crash the wait and hide the real error. The job stays red from the failed step.
+start_gate_probe() { # <file> -> ok/FAIL lines, returns 1 on a defect
+    local rc=0
+    if grep -qxF '        id: fat-start' "$1"; then echo "ok   PR-only start step has id: fat-start"; else echo "FAIL no PR-only start step with id: fat-start in $1"; rc=1; fi
+    if grep -qxF "        if: $GATED_WAIT" "$1"; then echo "ok   PR-only wait runs only after the start step succeeded"; else echo "FAIL PR-only wait is not gated on steps.fat-start.outcome == 'success' in $1"; rc=1; fi
+    return "$rc"
+}
+# A started driver that fails must make `wait` exit non-zero (red), whatever the results say.
+started_fail_probe() { # <fat_driver.py> -> ok/FAIL, returns 1 on a defect
+    local d=$1 b dp rc=0 r=0
+    b=$(mktemp -d "${TMPDIR:-/tmp}/fat-started-fail.XXXXXX")
+    true & dp=$!; wait "$dp" 2> /dev/null || true
+    printf '%s' "$dp" > "$b/driver.pid"; printf '1' > "$b/driver.rc"; : > "$b/driver.out"
+    printf '{"guard-tree":{"result":"failure"}}' > "$b/results.json"
+    python3 "$d" wait --base "$b" --results "$b/results.json" > /dev/null 2>&1 || r=$?
+    if [ "$r" != 0 ]; then echo "ok   a started driver that failed makes wait exit $r (red)"; else echo "FAIL a started driver that failed made wait exit 0 (green)"; rc=1; fi
+    rm -f "${b:?}/driver.pid" "${b:?}/driver.rc" "${b:?}/driver.out" "${b:?}/results.json"; rmdir "${b:?}"
+    return "$rc"
+}
 # r4 item 4: behavioural proof, not a grep. A real `fat_driver.py wait` is polling a live driver; a
 # SIGTERM to it (what a cancelled run sends) must make it exit within 20 s AND take the driver down.
 cancel_run_probe() { # <fat_driver.py> -> ok/FAIL, returns 1 on a defect
@@ -174,8 +195,9 @@ check() { # <file>
             k=$((k + 1)); ln=${row%%|*}; cond=${row#*|}; flg=${cond##*|}; cond=${cond%|*}
             if [ "$flg" != - ]; then echo "FAIL $label step at line $ln is neutered ($flg): continue-on-error or a masked exit status lets it pass when it should fail"; rc=1; fi
             if [ "$want" = '!cancelled()' ]; then
-                if [ "$cond" = '${{ !cancelled() }}' ]; then echo "ok   $label step at line $ln is cancel-aware"
-                else echo "FAIL $label step at line $ln has if: '$cond', wanted exactly \${{ !cancelled() }}"; rc=1; fi
+                # the PR-only wait may also require its start step to have succeeded (a skipped start has no driver.pid)
+                if [ "$cond" = '${{ !cancelled() }}' ] || [ "$cond" = "$GATED_WAIT" ]; then echo "ok   $label step at line $ln is cancel-aware"
+                else echo "FAIL $label step at line $ln has if: '$cond', wanted exactly \${{ !cancelled() }} or \${{ !cancelled() && steps.fat-start.outcome == 'success' }}"; rc=1; fi
             else
                 if [ "$cond" = 'always()' ]; then echo "ok   $label step at line $ln keeps always()"
                 else echo "FAIL $label step at line $ln has if: '$cond', wanted exactly always()"; rc=1; fi
@@ -214,6 +236,10 @@ self_test() {
     row 1 "MUTANT: a wait with NO if: is caught" x x name NONE "$C" "$A" "$A"
     row 1 "MUTANT: BARE !cancelled() (no \${{ }}) is caught: exact match" x x name '!cancelled()' "$C" "$A" "$A"
     row 1 "MUTANT: a compound condition is caught: exact match" x x name '${{ !cancelled() && true }}' "$C" "$A" "$A"
+    row 0 "PR-only wait gated on its start step's success passes" x x name "$GATED_WAIT" "$C" "$A" "$A"
+    row 1 "MUTANT: a wait that runs when the start step was SKIPPED is caught" x x name '${{ !cancelled() && steps.fat-start.outcome == '"'"'skipped'"'"' }}' "$C" "$A" "$A"
+    row 1 "MUTANT: a wait gated on a start step that is not 'success' is caught" x x name '${{ !cancelled() && steps.fat-start.outcome != '"'"'failure'"'"' }}' "$C" "$A" "$A"
+    row 1 "MUTANT: a wait gated on the start step with always() is caught" x x name '${{ always() && steps.fat-start.outcome == '"'"'success'"'"' }}' "$C" "$A" "$A"
     row 1 "MUTANT: first teardown loses always() is caught" x x name "$C" "$C" "$C" "$A"
     row 1 "MUTANT: the SECOND teardown loses always() is caught" x x name "$C" "$C" "$A" "$C"
     row 1 "MUTANT: a teardown with NO if: is caught" x x name "$C" "$C" NONE "$A"
@@ -298,11 +324,28 @@ self_test() {
     r=0; out=$(cancel_run_probe "$td/mut-wait.py" 2>&1) || r=$?
     if [ "$r" = 1 ] && grep -q "never installed a SIGTERM handler" <<< "$out"; then echo "ok   self-test: MUTANT wait that does not forward the cancel is caught (it never installs the handler)"; else echo "FAIL self-test: mutant wait not caught (rc $r): $out"; rc=1; fi
     rm -f "${td:?}/mut-wait.py"
+    # PR-only wait gated on its start step: control passes; a skipped-start mutant (plain wait) and a missing id are RED
+    r=0; out=$(start_gate_probe "$ROOT/.github/workflows/ci.yml" 2>&1) || r=$?; echo "$out"; { [ "$r" = 0 ] && case "$out" in *FAIL*) false ;; esac; } || { echo "FAIL self-test: control start_gate_probe (rc $r)"; rc=1; }
+    sed -e 's/^        if: \${{ !cancelled() && steps.fat-start.outcome == .success. }}$/        if: ${{ !cancelled() }}/' "$ROOT/.github/workflows/ci.yml" > "$td/mut-sg.yml"
+    r=0; out=$(start_gate_probe "$td/mut-sg.yml" 2>&1) || r=$?
+    if [ "$r" = 1 ]; then echo "ok   self-test: MUTANT wait without the start-step gate is caught"; else echo "FAIL self-test: mutant wait gate not caught (rc $r)"; rc=1; fi
+    sed '/^        id: fat-start$/d' "$ROOT/.github/workflows/ci.yml" > "$td/mut-sg.yml"
+    r=0; out=$(start_gate_probe "$td/mut-sg.yml" 2>&1) || r=$?
+    if [ "$r" = 1 ]; then echo "ok   self-test: MUTANT start step without id is caught"; else echo "FAIL self-test: mutant start id not caught (rc $r)"; rc=1; fi
+    rm -f "${td:?}/mut-sg.yml"
+    # a started driver that fails is red: control against the real driver, and a mutant wait that ignores driver.rc
+    r=0; out=$(started_fail_probe "$ROOT/scripts/ci/fat_driver.py" 2>&1) || r=$?; echo "$out"; { [ "$r" = 0 ] && case "$out" in *FAIL*) false ;; esac; } || { echo "FAIL self-test: control started_fail_probe (rc $r)"; rc=1; }
+    sed 's/    return int(rc_file.read_text()) if rc_file.exists() else 1/    return 0/' "$ROOT/scripts/ci/fat_driver.py" > "$td/mut-rc.py"
+    if ! cmp -s "$ROOT/scripts/ci/fat_driver.py" "$td/mut-rc.py"; then
+        r=0; out=$(started_fail_probe "$td/mut-rc.py" 2>&1) || r=$?
+        if [ "$r" = 1 ]; then echo "ok   self-test: MUTANT wait that ignores a failed driver is caught"; else echo "FAIL self-test: mutant wait ignoring driver.rc not caught (rc $r)"; rc=1; fi
+    else echo "FAIL self-test: the driver.rc mutant is a no-op"; rc=1; fi
+    rm -f "${td:?}/mut-rc.py"
     rm -f "${td:?}/f.yml"; rmdir "${td:?}"
     return "$rc"
 }
 
 case "${1:-}" in
     --self-test) self_test ;;
-    *) wf=${1:-$ROOT/.github/workflows/ci.yml}; rc=0; check "$wf" || rc=$?; { gate_probe "$wf" || { r=$?; [ "$rc" -ge "$r" ] || rc=$r; }; sig_probe "$ROOT/scripts/ci/fat_driver.py" || { [ "$rc" -ge 1 ] || rc=1; }; gate_wiring "$wf" || { [ "$rc" -ge 1 ] || rc=1; }; cancel_run_probe "$ROOT/scripts/ci/fat_driver.py" || { [ "$rc" -ge 1 ] || rc=1; }; }; exit "$rc" ;;
+    *) wf=${1:-$ROOT/.github/workflows/ci.yml}; rc=0; check "$wf" || rc=$?; { gate_probe "$wf" || { r=$?; [ "$rc" -ge "$r" ] || rc=$r; }; sig_probe "$ROOT/scripts/ci/fat_driver.py" || { [ "$rc" -ge 1 ] || rc=1; }; gate_wiring "$wf" || { [ "$rc" -ge 1 ] || rc=1; }; start_gate_probe "$wf" || { [ "$rc" -ge 1 ] || rc=1; }; started_fail_probe "$ROOT/scripts/ci/fat_driver.py" || { [ "$rc" -ge 1 ] || rc=1; }; cancel_run_probe "$ROOT/scripts/ci/fat_driver.py" || { [ "$rc" -ge 1 ] || rc=1; }; }; exit "$rc" ;;
 esac

@@ -470,6 +470,7 @@ jobs:
       # R-2 and 11.1 steps, pr-review-sign) ran inside x86-main, which a PR no longer runs.
       # They run here, on a PR only, so arming still sees guard-tree and the receipt signed.
       - name: PR-only sections (guard-tree, pr-review-sign)
+        id: fat-start
         run: |
           set -euo pipefail
           bash scripts/ci/build_perf_stats.sh mark fat_sections_start
@@ -477,8 +478,10 @@ jobs:
             --sections 'guard-tree,pr-review-sign' \
             --results "$RUNNER_TEMP/fat/results.json" \
             --background-until 'guard-tree'
+      # Runs only when the start step itself succeeded: a skipped start (an earlier step failed) has no driver.pid,
+      # and a failed start must not crash here and hide its own error. The job stays red from the failed step.
       - name: PR-only sections (wait for every one to finish)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.fat-start.outcome == 'success' }}
         run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
       - name: Record fat sections end time (BUILD-PERF-002)
         if: ${{ !cancelled() }}
