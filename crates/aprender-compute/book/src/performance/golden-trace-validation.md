@@ -22,7 +22,7 @@ Golden trace validation uses **Renacer** (pure Rust syscall tracer) to capture c
 ### 1. Install Renacer
 
 ```bash
-cargo install renacer --version 0.6.2
+cargo install aprender-profile --locked
 ```
 
 ### 2. Capture Golden Traces
@@ -78,7 +78,7 @@ TOTAL:     87 calls  (0.73ms total)
 
 **Trace Capture:**
 ```bash
-renacer --format json -- ./target/release/examples/backend_detection > backend_detection.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > backend_detection.json
 ```
 
 ---
@@ -257,7 +257,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Renacer
-        run: cargo install renacer --version 0.6.2
+        run: cargo install aprender-profile --locked
 
       - name: Build Examples (Release)
         run: cargo build --release --examples
@@ -267,9 +267,9 @@ jobs:
 
       - name: Run Performance Assertions
         run: |
-          renacer --assert renacer.toml -- ./target/release/examples/backend_detection
-          renacer --assert renacer.toml -- ./target/release/examples/matrix_operations
-          renacer --assert renacer.toml -- ./target/release/examples/activation_functions
+          aprender-profile --assert renacer.toml -- ./target/release/examples/backend_detection
+          aprender-profile --assert renacer.toml -- ./target/release/examples/matrix_operations
+          aprender-profile --assert renacer.toml -- ./target/release/examples/activation_functions
 
       - name: Upload Traces
         uses: actions/upload-artifact@v3
@@ -297,7 +297,7 @@ jobs:
 Map syscalls to Rust source code:
 
 ```bash
-renacer -s -- ./target/release/examples/backend_detection
+aprender-profile -s -- ./target/release/examples/backend_detection
 ```
 
 **Output:**
@@ -323,7 +323,7 @@ docker run -d --name jaeger \
   jaegertracing/all-in-one:latest
 
 # Export trace
-renacer --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
+aprender-profile --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
 
 # View in Jaeger UI
 open http://localhost:16686
@@ -339,7 +339,7 @@ Compare current execution against baseline:
 
 ```bash
 # Capture current trace
-renacer --format json -- ./target/release/examples/backend_detection > current.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > current.json
 
 # Compare with golden
 diff <(jq '.syscalls | length' golden_traces/backend_detection.json) \
@@ -359,7 +359,7 @@ For GPU-enabled builds:
 cargo build --release --examples --features gpu
 
 # Trace GPU example
-renacer --format json -- ./target/release/examples/gpu_test > gpu_trace.json
+aprender-profile --format json -- ./target/release/examples/gpu_test > gpu_trace.json
 
 # Filter GPU device operations
 jq '.syscalls[] | select(.name == "ioctl" or .name == "write")' gpu_trace.json
@@ -423,7 +423,7 @@ cargo build --release --examples
 
 **Diagnosis:**
 ```bash
-renacer --summary --timing -- ./target/release/examples/backend_detection
+aprender-profile --summary --timing -- ./target/release/examples/backend_detection
 cat golden_traces/backend_detection_summary.txt
 ```
 
@@ -438,7 +438,7 @@ cat golden_traces/backend_detection_summary.txt
 
 **Diagnosis:**
 ```bash
-renacer -- ./target/release/examples/backend_detection > current_trace.txt
+aprender-profile -- ./target/release/examples/backend_detection > current_trace.txt
 diff current_trace.txt golden_traces/backend_detection_summary.txt
 ```
 

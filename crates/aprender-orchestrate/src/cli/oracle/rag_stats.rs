@@ -210,7 +210,7 @@ pub fn cmd_oracle_rag_dashboard() -> anyhow::Result<()> {
     #[cfg(not(feature = "presentar-terminal"))]
     {
         anyhow::bail!(
-            "TUI dashboard requires the 'tui' feature. Install with: cargo install batuta --features tui"
+            "TUI dashboard requires the 'tui' feature. Install with: cargo install aprender-orchestrate --features tui"
         )
     }
 }

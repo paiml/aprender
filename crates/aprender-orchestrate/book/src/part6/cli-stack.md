@@ -264,7 +264,7 @@ batuta analyze .
 #    trueno ^0.15 → 0.16.0
 #    aprender ^0.26 → 0.27.0
 #
-# Update: cargo install batuta
+# Update: cargo install aprender-orchestrate
 ```
 
 This warning appears once per hour and never blocks. It only reports on **batuta itself** — not on other ecosystem crates.

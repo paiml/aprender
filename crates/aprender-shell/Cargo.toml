@@ -45,4 +45,4 @@ criterion = { workspace = true }
 proptest = "1"
 tempfile = "3"
 # Note: Chaos testing uses renacer CLI tool (not library)
-# Install with: cargo install --path ../renacer
+# Install with: cargo install --path ../aprender-profile

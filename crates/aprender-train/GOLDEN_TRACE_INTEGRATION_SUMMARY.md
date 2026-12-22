@@ -246,7 +246,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Renacer
-        run: cargo install renacer --version 0.6.2
+        run: cargo install aprender-profile --locked
 
       - name: Build Examples
         run: cargo build --release --example training_loop --example model_io --example llama2-finetune-lora

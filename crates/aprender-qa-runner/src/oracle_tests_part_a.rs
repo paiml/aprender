@@ -175,7 +175,7 @@ fn test_with_min_relevance() {
 /// Verify is_available returns a boolean without panicking
 #[test]
 fn test_is_available() {
-    // batuta is unlikely to be available in CI, so just verify it returns a bool
+    // aprender-orchestrate is unlikely to be available in CI, so just verify it returns a bool
     let available = OracleEnhancer::is_available();
     // The function should return without panicking
     let _ = available;

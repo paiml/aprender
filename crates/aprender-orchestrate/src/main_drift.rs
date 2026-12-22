@@ -31,7 +31,7 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
         ));
     }
 
-    output.push_str(&format!("\n{}", "Update: cargo install batuta\n".dimmed()));
+    output.push_str(&format!("\n{}", "Update: cargo install aprender-orchestrate\n".dimmed()));
 
     output
 }
@@ -48,7 +48,7 @@ fn format_self_drift_error(batuta_version: &str, drifts: &[stack::DriftReport]) 
         ));
     }
 
-    output.push_str("\nUpdate: cargo install batuta\n");
+    output.push_str("\nUpdate: cargo install aprender-orchestrate\n");
     output.push_str("Or use --allow-drift to bypass.\n");
 
     output

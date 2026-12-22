@@ -1,6 +1,6 @@
 //! Batuta Oracle Enhancement for failure analysis (v1.5.0)
 //!
-//! This module provides integration with `batuta oracle --rag` to enhance
+//! This module provides integration with `aprender-orchestrate oracle --rag` to enhance
 //! failure reports with historical context, generate falsification checklists,
 //! and enrich metrics.
 //!
@@ -184,10 +184,10 @@ impl OracleEnhancer {
         self
     }
 
-    /// Check if batuta is available
+    /// Check if aprender-orchestrate is available
     #[must_use]
     pub fn is_available() -> bool {
-        Command::new("batuta")
+        Command::new("aprender-orchestrate")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -235,8 +235,8 @@ impl OracleEnhancer {
         let query = self.build_query(evidence);
         debug!(query = %query, "Querying batuta oracle");
 
-        // Run batuta oracle --rag
-        let output = Command::new("batuta")
+        // Run aprender-orchestrate oracle --rag
+        let output = Command::new("aprender-orchestrate")
             .args(["oracle", "--rag", &query])
             .output()
             .map_err(|e| OracleError::ExecutionFailed(e.to_string()))?;

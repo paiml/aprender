@@ -54,14 +54,14 @@ impl ValidationStage {
 
         // Run the binary with renacer tracing
         // Note: This is a simplified approach - ideally we'd use the renacer library directly
-        let output = Command::new("renacer")
+        let output = Command::new("aprender-profile")
             .arg(binary.to_string_lossy().to_string())
             .output()
-            .context("Failed to run renacer")?;
+            .context("Failed to run aprender-profile")?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("Renacer failed: {}", stderr);
+            anyhow::bail!("aprender-profile failed: {}", stderr);
         }
 
         Ok(Self::parse_syscall_output(&output.stdout))

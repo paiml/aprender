@@ -111,16 +111,16 @@ Performance counter stats for 'cargo bench sum':
 
 ```bash
 # Install
-cargo install renacer
+cargo install aprender-profile --locked
 
 # Profile benchmarks
 make profile
 
 # Profile with function timing
-renacer --function-time --source -- cargo bench sum
+aprender-profile --function-time --source -- cargo bench sum
 
 # Detect I/O bottlenecks (>1ms threshold)
-renacer --syscall-time -- cargo bench sum | grep -E "read|write|mmap"
+aprender-profile --syscall-time -- cargo bench sum | grep -E "read|write|mmap"
 
 # Profile test suite
 make profile-test
@@ -585,7 +585,7 @@ WGPU_TRACE=trace cargo bench --features gpu
 # Essential profiling tools
 cargo install flamegraph
 cargo install cargo-llvm-cov
-cargo install renacer
+cargo install aprender-profile --locked
 
 # System tools (Ubuntu/Debian)
 sudo apt-get install linux-tools-common linux-tools-generic valgrind

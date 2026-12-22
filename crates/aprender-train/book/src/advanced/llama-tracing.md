@@ -24,7 +24,7 @@ make profile-llama
 
 This runs:
 ```bash
-renacer --function-time --source --stats-extended -- \
+aprender-profile --function-time --source --stats-extended -- \
   cargo run --release --example llama2-train --config examples/llama2/configs/124m.toml --epochs 1
 ```
 
@@ -248,7 +248,7 @@ Edit `jaeger-sampling.json` to control trace sampling:
 Adjust anomaly sensitivity in the Makefile:
 
 ```makefile
-renacer --anomaly-threshold 3.0   # Lower = more sensitive (default: 3.0)
+aprender-profile --anomaly-threshold 3.0   # Lower = more sensitive (default: 3.0)
         --ml-clusters 5           # Number of KMeans clusters (default: 5)
 ```
 
@@ -290,7 +290,7 @@ renacer --anomaly-threshold 3.0   # Lower = more sensitive (default: 3.0)
 ### Renacer Not Found
 
 ```bash
-cargo install renacer
+cargo install aprender-profile --locked
 ```
 
 Or build from source:
@@ -330,7 +330,7 @@ Possible causes:
 Export traces to other backends (Tempo, Zipkin, etc.):
 
 ```bash
-renacer --otlp-endpoint http://tempo:4317 \
+aprender-profile --otlp-endpoint http://tempo:4317 \
         --otlp-service-name llama-training \
         --trace-compute \
         -- cargo run --release --example llama2-train
@@ -345,7 +345,7 @@ If using Python→Rust transpilation (via Depyler):
 depyler finetune.py --output finetune_rs.rs --source-map finetune.sourcemap.json
 
 # 2. Run with source mapping
-renacer --transpiler-map finetune.sourcemap.json \
+aprender-profile --transpiler-map finetune.sourcemap.json \
         --function-time \
         --source \
         -- ./finetune_rs

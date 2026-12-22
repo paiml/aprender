@@ -762,7 +762,7 @@ See [Testing & Quality Ecosystem Spec](../../docs/specifications/testing-quality
 ### Sovereign AI Stack
 
 ```bash
-cargo install batuta aprender
+cargo install aprender-orchestrate aprender
 batuta analyze --languages --dependencies --tdg
 batuta oracle "How do I serve a Llama model locally?"
 ```

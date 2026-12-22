@@ -848,13 +848,13 @@ v1-ttft-baseline:
 qwen4-oracle-gx10:
 	forjar apply -f scripts/qwen4-oracle/forjar.yaml
 
-# Chaos engineering tests (from renacer, Issue #99)
-chaos-test: build ## Run chaos engineering tests with renacer
+# Chaos engineering tests (from aprender-profile, Issue #99)
+chaos-test: build ## Run chaos engineering tests with aprender-profile
 	@echo "🔥 Running chaos engineering tests..."
-	@if command -v renacer >/dev/null 2>&1; then \
+	@if command -v aprender-profile >/dev/null 2>&1; then \
 		./crates/aprender-shell/scripts/chaos-baseline.sh ci; \
 	else \
-		echo "⚠️  renacer not found. Install with: cargo install --git https://github.com/paiml/renacer"; \
+		echo "⚠️  aprender-profile not found. Install with: cargo install aprender-profile --locked"; \
 		echo "💡 Running lightweight chaos simulation instead..."; \
 		$(MAKE) chaos-test-lite; \
 	fi

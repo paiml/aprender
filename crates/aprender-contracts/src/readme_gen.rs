@@ -236,7 +236,7 @@ pub fn generate_ci_workflow(project_name: &str) -> String {
     let _ = writeln!(out, "      - name: Install pv");
     let _ = writeln!(
         out,
-        "        run: cargo install --path provable-contracts/crates/provable-contracts-cli\n"
+        "        run: cargo install aprender-contracts-cli --locked\n"
     );
     let _ = writeln!(out, "      - name: Validate contracts");
     let _ = writeln!(out, "        run: pv lint provable-contracts/contracts/\n");

@@ -79,7 +79,7 @@ main() {
     fi
 
     # Install the application
-    cargo install batuta
+    cargo install aprender-orchestrate
 
     echo "Installation complete!"
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for batuta
 #
-# Captures syscall traces for batuta (orchestration framework) examples using Renacer.
+# Captures syscall traces for batuta (orchestration framework) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -17,10 +17,10 @@ NC='\033[0m' # No Color
 # Configuration
 TRACES_DIR="golden_traces"
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.5
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -41,15 +41,15 @@ echo ""
 echo -e "${GREEN}[1/4]${NC} Capturing: backend_selection"
 BINARY_PATH="./target/release/examples/backend_selection"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🎯\\|^Based\\|^Example\\|^  \\|^Rationale\\|^Data\\|^FLOPs\\|^Compute" | \
     head -1 > "$TRACES_DIR/backend_selection.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/backend_selection.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/backend_selection_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🎯\\|^Based\\|^Example\\|^  \\|^Rationale\\|^Data\\|^FLOPs\\|^Compute" | \
     head -1 > "$TRACES_DIR/backend_selection_source.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/backend_selection_source.json"
@@ -60,12 +60,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/4]${NC} Capturing: full_transpilation"
 BINARY_PATH="./target/release/examples/full_transpilation"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🔧\\|^📋\\|^   \\|^     \\|^──\\|^  ✅\\|^📊\\|^🎯\\|^─" | \
     head -1 > "$TRACES_DIR/full_transpilation.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/full_transpilation.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/full_transpilation_summary.txt"
 
 # ==============================================================================
@@ -74,12 +74,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/4]${NC} Capturing: pipeline_demo"
 BINARY_PATH="./target/release/examples/pipeline_demo"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🚀\\|^Based\\|^Input\\|^Output\\|^Running\\|^❌" | \
     head -1 > "$TRACES_DIR/pipeline_demo.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/pipeline_demo.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/pipeline_demo_summary.txt"
 
 # ==============================================================================
@@ -88,15 +88,15 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[4/4]${NC} Capturing: oracle_demo"
 BINARY_PATH="./target/release/examples/oracle_demo"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🔮\\|^━\\|^📚\\|^🔍\\|^🧠\\|^📝\\|^🎯\\|^💡\\|^🔗\\|^💻\\|^✅\\|^  " | \
     head -1 > "$TRACES_DIR/oracle_demo.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/oracle_demo.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/oracle_demo_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🔮\\|^━\\|^📚\\|^🔍\\|^🧠\\|^📝\\|^🎯\\|^💡\\|^🔗\\|^💻\\|^✅\\|^  " | \
     head -1 > "$TRACES_DIR/oracle_demo_source.json" 2>/dev/null || \
     echo '{"version":"0.6.5","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/oracle_demo_source.json"
@@ -137,7 +137,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/backend_selection > new_trace.json
+aprender-profile --format json -- ./target/release/examples/backend_selection > new_trace.json
 
 # Compare with golden
 diff golden_traces/backend_selection.json new_trace.json
@@ -165,7 +165,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate Orchestration Performance
   run: |
-    renacer --format json -- ./target/release/examples/backend_selection > trace.json
+    aprender-profile --format json -- ./target/release/examples/backend_selection > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -264,9 +264,9 @@ Renacer can detect:
 5. **Optimize pipeline coordination** based on trace analysis
 
 Generated: $(date)
-Renacer Version: 0.6.5
 batuta Version: 0.1.0
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 
 # ==============================================================================
 # Summary

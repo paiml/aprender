@@ -136,7 +136,7 @@ fn run_pv_lint() {
             }
         }
         Err(_) => {
-            println!("  pv not installed — install with: cargo install provable-contracts-cli");
+            println!("  pv not installed — install with: cargo install aprender-contracts-cli");
         }
     }
 }

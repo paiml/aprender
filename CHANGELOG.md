@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Old program names replaced (#9744)**: `aprender-orchestrate` traces with `aprender-profile` instead of `renacer`, and `aprender-qa-runner` asks `aprender-orchestrate` instead of `batuta`. The golden trace and chaos scripts, printed hints and current guides now install `aprender-profile`, `aprender-orchestrate` and `aprender-contracts-cli`.
+
 ## [0.82.0] - 2026-12-19
 
 Minor release of the 0.82 line (`v0.82.0 — Qwen4 B=4 MTP CUDA + Multi-Hardware Metal/ROCm/WGPU + WASM Batched Prefill + PV AxiomScanner`): Qwen4 B=4 (`K=3` MTP) weight-reusing `Q8_0` & `UD-Q4_K_M` MoE PTX kernels (`#9176`, `#9177`, `#9195`, `#9197`) and single `cudaGraphExec_t` B=2 MTP decode driver (`#9172`), Multi-Hardware Parity Wave 0–2 (Apple Silicon Metal 16KiB mmap + native MSL `Q4_K`/`Q8_0` GEMV `#9184`/`#9190`/`#9204`, AMD ROCm soname probe + Wave32/64 HIP `Q4_K` GEMV `#9181`/`#9191`, Qwen4 GDN+MoE WGSL shaders `#9189`, and zero-Python SHACL receipt verifier `#9187`), `wasm32::simd128` 4-token batched prefill GEMM (`Q4_K`/`Q5_K`/`Q6_K`/`Q8_0`, `#9174`, `#9186`, `#9201`), pure-Rust `syn` `AxiomScanner` (`#9192`), and workspace dependency cleanup (`#9173`, `#9179`, `#9188`, `#9200`, `#9203`, `#9206`, `#9208`).

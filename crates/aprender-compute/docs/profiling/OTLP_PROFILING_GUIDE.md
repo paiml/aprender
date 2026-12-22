@@ -119,7 +119,7 @@ docker run -d --name jaeger-trueno \
   jaegertracing/all-in-one:latest
 
 # Profile with Renacer
-renacer --timing --source \
+aprender-profile --timing --source \
   --otlp-endpoint http://localhost:4317 \
   --otlp-service-name trueno-benchmarks \
   -- cargo bench --no-fail-fast
@@ -197,7 +197,7 @@ cat target/profiling/comparison-v0.4.0-vs-main.md
 
 ```bash
 # Profile specific operation
-renacer --timing --source \
+aprender-profile --timing --source \
   --otlp-endpoint http://localhost:4317 \
   --otlp-service-name trueno-dot-product \
   -- cargo bench dot/AVX2/1000
@@ -300,7 +300,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          cargo install renacer
+          cargo install aprender-profile --locked
           docker pull jaegertracing/all-in-one:latest
 
       - name: Profile with OTLP
@@ -441,7 +441,7 @@ docker restart jaeger-trueno
 
 **Fix:** Add delay before shutdown
 ```bash
-renacer --otlp-endpoint ... -- cargo bench
+aprender-profile --otlp-endpoint ... -- cargo bench
 sleep 2  # Allow async export to complete
 ```
 
@@ -454,7 +454,7 @@ sleep 2  # Allow async export to complete
 **Mitigation:** Use sampling
 ```bash
 # Only trace 10% of operations (future Renacer feature)
-renacer --otlp-endpoint ... --sample-rate 0.1 -- cargo bench
+aprender-profile --otlp-endpoint ... --sample-rate 0.1 -- cargo bench
 ```
 
 ---
