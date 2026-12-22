@@ -66,17 +66,8 @@ fn seal_path_for(p: &Path) -> PathBuf {
     os.push(".sha256");
     PathBuf::from(os)
 }
-fn read_regular(
-    p: &Path,
-    k: &str,
-    r: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
-) -> VerifyResult<Vec<u8>> {
-    let m = std::fs::symlink_metadata(p).map_err(|e| rej(format!("missing {k}: {e}")))?;
-    ok(
-        m.file_type().is_file(),
-        format!("non-regular or symlinked {k}"),
-    )?;
-    r(p).map_err(|e| rej(format!("read {k}: {e}")))
+fn read_bytes(p: &Path, k: &str) -> VerifyResult<Vec<u8>> {
+    std::fs::read(p).map_err(|e| rej(format!("read {k}: {e}")))
 }
 fn parse_seal<'a>(text: &'a str, want_name: &str) -> VerifyResult<&'a str> {
     let line = text.strip_suffix('\n').unwrap_or(text);
@@ -144,9 +135,8 @@ pub fn run_with_writer(p: &Path, exp: Option<&str>, w: &mut dyn std::io::Write) 
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| rej("non-UTF-8 filename"))?;
-    let rf = |q: &Path| std::fs::read(q);
-    let raw = read_regular(p, "receipt", rf)?;
-    let sb = read_regular(&seal_path_for(p), "seal", rf)?;
+    let raw = read_bytes(p, "receipt")?;
+    let sb = read_bytes(&seal_path_for(p), "seal")?;
     let seal = String::from_utf8(sb).map_err(|e| rej(format!("seal not UTF-8: {e}")))?;
     let want = parse_seal(&seal, name)?;
     let got = sha256_hex(&raw);

@@ -157,7 +157,7 @@ fn valid_receipts_and_cli_dispatch_pass() {
 }
 
 #[test]
-fn rejects_bad_seals_symlinks_and_sha_mismatches() {
+fn rejects_bad_seals_io_and_sha_mismatches() {
     let td = TempDir::new().expect("tempdir");
     let j = good_json();
     let p = write_sealed(td.path(), "ok.json", &j, "named");
@@ -184,10 +184,7 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             .to_string(),
         "malformed --expected-sha \"0123\""
     );
-    let expected_missing_err = format!(
-        "missing receipt: {}",
-        std::fs::symlink_metadata(&missing).unwrap_err()
-    );
+    let expected_missing_err = format!("read receipt: {}", std::fs::read(&missing).unwrap_err());
     assert_eq!(
         run_with_writer(&missing, None, &mut Vec::new())
             .unwrap_err()
@@ -198,8 +195,8 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
     let noseal = td.path().join("noseal.json");
     std::fs::write(&noseal, &j).unwrap();
     let expected_noseal_err = format!(
-        "missing seal: {}",
-        std::fs::symlink_metadata(seal_path_for(&noseal)).unwrap_err()
+        "read seal: {}",
+        std::fs::read(seal_path_for(&noseal)).unwrap_err()
     );
     assert_eq!(
         run_with_writer(&noseal, None, &mut Vec::new())
@@ -270,11 +267,12 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
     let dir_r = td.path().join("adir.json");
     std::fs::create_dir(&dir_r).unwrap();
     std::fs::write(seal_path_for(&dir_r), format!("{h}\n")).unwrap();
+    let expected_dir_err = format!("read receipt: {}", std::fs::read(&dir_r).unwrap_err());
     assert_eq!(
         run_with_writer(&dir_r, None, &mut Vec::new())
             .unwrap_err()
             .to_string(),
-        "non-regular or symlinked receipt"
+        expected_dir_err
     );
 
     let non_utf8_seal = td.path().join("badseal.json");
@@ -290,15 +288,6 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             .to_string(),
         expected_utf8_err
     );
-
-    let io_err = read_regular(&p, "receipt", |_| Err(std::io::Error::other("io fail")))
-        .expect_err("read IO error must propagate");
-    assert_eq!(io_err.to_string(), "read receipt: io fail");
-    let seal_io_err = read_regular(&seal_path_for(&p), "seal", |_| {
-        Err(std::io::Error::other("io fail"))
-    })
-    .expect_err("read seal IO error must propagate");
-    assert_eq!(seal_io_err.to_string(), "read seal: io fail");
 
     // Two-fault check order: bad sha256 beats malformed JSON
     let bad_both = td.path().join("badboth.json");
@@ -362,31 +351,6 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             .to_string(),
         "malformed seal"
     );
-
-    #[cfg(unix)]
-    {
-        let sym = td.path().join("sym.json");
-        if std::os::unix::fs::symlink(&p, &sym).is_ok() {
-            std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
-            assert_eq!(
-                run_with_writer(&sym, None, &mut Vec::new())
-                    .unwrap_err()
-                    .to_string(),
-                "non-regular or symlinked receipt"
-            );
-        }
-
-        let symseal_r = td.path().join("symseal.json");
-        std::fs::write(&symseal_r, &j).unwrap();
-        if std::os::unix::fs::symlink(seal_path_for(&p), seal_path_for(&symseal_r)).is_ok() {
-            assert_eq!(
-                run_with_writer(&symseal_r, None, &mut Vec::new())
-                    .unwrap_err()
-                    .to_string(),
-                "non-regular or symlinked seal"
-            );
-        }
-    }
 }
 
 #[test]
