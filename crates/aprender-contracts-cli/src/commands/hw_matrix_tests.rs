@@ -156,7 +156,10 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
 
     for bad_exp in ["", "0123", &format!("{SHA}0"), &SHA.to_uppercase()] {
         let err = run_with_writer(&p, Some(bad_exp), &mut Vec::new()).expect_err(bad_exp);
-        assert!(err.to_string().contains("malformed --expected-sha"));
+        assert_eq!(
+            err.to_string(),
+            format!("malformed --expected-sha \"{bad_exp}\"")
+        );
     }
     let err = run_with_writer(
         &p,
@@ -164,70 +167,68 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         &mut Vec::new(),
     )
     .expect_err("sha mismatch");
-    assert!(err.to_string().contains("git_sha mismatch"));
+    assert_eq!(err.to_string(), "git_sha mismatch");
 
     let missing = td.path().join("missing.json");
-    assert!(run_with_writer(&missing, None, &mut Vec::new())
+    let m_err = run_with_writer(&missing, None, &mut Vec::new())
         .unwrap_err()
-        .to_string()
-        .contains("missing receipt"));
+        .to_string();
+    assert!(m_err.starts_with("missing receipt: ") && m_err.len() > "missing receipt: ".len());
 
     let noseal = td.path().join("noseal.json");
     std::fs::write(&noseal, &j).unwrap();
-    assert!(run_with_writer(&noseal, None, &mut Vec::new())
+    let ns_err = run_with_writer(&noseal, None, &mut Vec::new())
         .unwrap_err()
-        .to_string()
-        .contains("missing seal"));
+        .to_string();
+    assert!(ns_err.starts_with("missing seal: ") && ns_err.len() > "missing seal: ".len());
 
     let h = sha256_hex(j.as_bytes());
+    let one = "seal must be exactly 1 line";
+    let bad = "malformed seal";
     for (name, seal, want) in [
-        ("empty.json", "".to_string(), "exactly 1 line"),
-        ("dblnl.json", format!("{h}\n\n"), "exactly 1 line"),
-        (
-            "two.json",
-            format!("{h}  two.json\nextra"),
-            "exactly 1 line",
-        ),
-        ("cr.json", format!("{h}\r\n"), "exactly 1 line"),
+        ("empty.json", "".to_string(), one.to_string()),
+        ("dblnl.json", format!("{h}\n\n"), one.to_string()),
+        ("two.json", format!("{h}  two.json\nextra"), one.to_string()),
+        ("cr.json", format!("{h}\r\n"), one.to_string()),
         (
             "upper.json",
             format!("{}\n", h.to_uppercase()),
-            "malformed seal",
+            bad.to_string(),
         ),
         (
             "upper_named.json",
             format!("{}  upper_named.json\n", h.to_uppercase()),
-            "malformed seal",
+            bad.to_string(),
         ),
-        ("sp.json", format!("{h} \n"), "malformed seal"),
-        ("bs.json", format!("{h}\\\n"), "malformed seal"),
+        ("sp.json", format!("{h} \n"), bad.to_string()),
+        ("bs.json", format!("{h}\\\n"), bad.to_string()),
         (
             "trail.json",
             format!("{h}  trail.json extra\n"),
-            "malformed seal",
+            bad.to_string(),
         ),
-        (
-            "tabname.json",
-            format!("{h}  a\tb.json\n"),
-            "malformed seal",
-        ),
+        ("tabname.json", format!("{h}  a\tb.json\n"), bad.to_string()),
         (
             "nospace.json",
             format!("{h}nospace.json\n"),
-            "malformed seal",
+            bad.to_string(),
         ),
-        ("wrong.json", format!("{h}  other.json\n"), "seal filename"),
+        (
+            "wrong.json",
+            format!("{h}  other.json\n"),
+            "seal filename \"other.json\" != \"wrong.json\"".to_string(),
+        ),
         (
             "badhash.json",
             format!("{}  badhash.json\n", "0".repeat(64)),
-            "sha256 mismatch",
+            format!("sha256 mismatch ({h} != {})", "0".repeat(64)),
         ),
     ] {
         let fp = td.path().join(name);
         std::fs::write(&fp, &j).unwrap();
         std::fs::write(seal_path_for(&fp), seal).unwrap();
         let err = run_with_writer(&fp, None, &mut Vec::new()).expect_err(name);
-        assert!(err.to_string().contains(want), "{name}: {err}");
+        assert_eq!(err.to_string(), want, "{name}");
     }
 
     let dir_r = td.path().join("adir.json");
@@ -288,7 +289,7 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
         (
             "malformed",
             "{not-json".into(),
-            "invalid hw-matrix-parity-v1 JSON",
+            "invalid hw-matrix-parity-v1 JSON: ",
         ),
         (
             "multidoc",
@@ -341,6 +342,11 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
         (
             "schema_prefix",
             j.replace("hw-matrix-parity-v1", "hw-matrix-parity-v"),
+            "wrong schema_version",
+        ),
+        (
+            "schema_lead",
+            j.replace("hw-matrix-parity-v1", "xhw-matrix-parity-v1"),
             "wrong schema_version",
         ),
         ("badsha", j.replace(SHA, "deadbeef"), "malformed git_sha"),
@@ -516,7 +522,16 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
     ];
     for (name, body, want) in cases {
         let p = write_sealed(td.path(), &format!("{name}.json"), &body, "named");
-        let err = run_with_writer(&p, None, &mut Vec::new()).expect_err(name);
-        assert!(err.to_string().contains(want), "{name}: got {err}");
+        let err = run_with_writer(&p, None, &mut Vec::new())
+            .expect_err(name)
+            .to_string();
+        if want.ends_with(": ") {
+            assert!(
+                err.starts_with(want) && err.len() > want.len(),
+                "{name}: got {err}"
+            );
+        } else {
+            assert!(err.contains(want), "{name}: got {err}");
+        }
     }
 }
