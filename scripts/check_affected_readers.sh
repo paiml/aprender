@@ -13,6 +13,10 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
 EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"|"evidence"'
+APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)'   # apr-cli's files, package or binary, named by a non-comment line
+# A walk or root over crates/ reads every member's files, apr-cli's included, without naming it. The guard cannot tell a test
+# walk from a production one, so every crate that matches this is in APR_CLI_READERS (fail closed, by pattern).
+WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() {
   local raw lines
@@ -247,8 +251,43 @@ build_inputs() { # $1 = crates dir
   fi
   return 0
 }
+apr_listed() { # APR_CLI_READERS from $SET (fail closed on an unreadable file)
+  local raw lines
+  [ -r "$SET" ] && [ ! -d "$SET" ] || return 2
+  raw="$(sed -n 's/^APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  [ -n "$raw" ] || return 0
+  lines="$(tr ' ' '\n' <<<"$raw")" || return 2
+  lines="$(g -v '^$' <<<"$lines")" || return 2
+  [ -n "$lines" ] || return 0
+  sort -u <<<"$lines" || return 2
+}
+pat_hits() { # $1 = ERE, $2 = crates dir; prints package names with a non-comment line matching $1 (apr-cli itself excluded)
+  local scan filtered dirs d pkg out=""
+  scan="$(g -rEn --include='*.rs' "$1" "$2")" || return 2
+  [ -n "$scan" ] || return 0
+  filtered="$(g -vE '^[^:]*/target/' <<<"$scan")" || return 2
+  [ -n "$filtered" ] || return 0
+  filtered="$(g -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<<"$filtered")" || return 2   # doc and line comments name apr-cli in prose; they read nothing
+  [ -n "$filtered" ] || return 0
+  dirs="$(awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' <<<"$filtered")" || return 2
+  dirs="$(sort -u <<<"$dirs")" || return 2
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    pkg="$(pkg_of "$d" "$2")" || return 2
+    [ -n "$pkg" ] || continue   # empty = inside an excluded (separate) workspace, which is not a member; hits() skips it the same way
+    if [ "$pkg" != apr-cli ]; then out="$out$pkg"$'\n'; fi
+  done <<<"$dirs"
+  [ -n "$out" ] || return 0
+  sort -u <<<"$out" || return 2
+}
+apr_hits() { # $1 = crates dir; prints package names with a non-comment reference to apr-cli's files, binary or name (apr-cli itself excluded)
+  pat_hits "$APR_CLI_PAT" "$1"
+}
+walk_hits() { # $1 = crates dir; prints packages whose non-comment code walks or roots at crates/ (read_dir, join("crates"), watch); such a walk reads apr-cli's files without naming them
+  pat_hits "$WALK_ROOT_PAT" "$1"
+}
 check() {
-  local bad="" l c h bl bi el eh; [ -d "$1" ] || { echo "RED: crates dir '$1' is missing or not a directory (fail closed)"; return 2; }
+  local bad="" l c h bl bi el eh ap ah wk; [ -d "$1" ] || { echo "RED: crates dir '$1' is missing or not a directory (fail closed)"; return 2; }
   l="$(listed)" || { echo "RED: cannot read READERS from $SET (fail closed)"; return 2; }
   h="$(hits "$1")" || { echo "RED: reader scan of '$1' failed (grep rc>=2 or invalid/unreadable Cargo.toml; fail closed)"; return 2; }
   for c in $h; do grep -qx "$c" <<<"$l" || bad="$bad $c"; done
@@ -256,6 +295,12 @@ check() {
   [ -n "$el" ] || { echo "RED: EVIDENCE_READERS is empty in $SET (fail closed)"; return 2; }
   eh="$(evidence_hits "$1")" || { echo "RED: evidence reader scan of '$1' failed (grep rc>=2 or invalid/unreadable Cargo.toml; fail closed)"; return 2; }
   for c in $eh; do grep -qx "$c" <<<"$el" || bad="$bad $c(EVIDENCE_READERS)"; done
+  ap="$(apr_listed)" || { echo "RED: cannot read APR_CLI_READERS from $SET (fail closed)"; return 2; }
+  [ -n "$ap" ] || { echo "RED: APR_CLI_READERS is empty in $SET (fail closed)"; return 2; }
+  ah="$(apr_hits "$1")" || { echo "RED: apr-cli reader scan of '$1' failed (grep rc>=2 or unreadable Cargo.toml; fail closed)"; return 2; }
+  for c in $ah; do grep -qx "$c" <<<"$ap" || bad="$bad $c(APR_CLI_READERS)"; done
+  wk="$(walk_hits "$1")" || { echo "RED: crates-walk scan of '$1' failed (grep rc>=2 or unreadable Cargo.toml; fail closed)"; return 2; }
+  for c in $wk; do grep -qx "$c" <<<"$ap" || bad="$bad $c(APR_CLI_READERS walk over crates/)"; done
   bl="$(build_listed)" || { echo "RED: cannot read BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE from $SET (fail closed)"; return 2; }
   bi="$(build_inputs "$1")" || { echo "RED: build-input scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
   for c in $bi; do grep -qx "$c" <<<"$bl" || bad="$bad $c(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; done
@@ -298,6 +343,28 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'root.join("crates/aprender-core")' zz-c 'let _ = root.join("crates/aprender-core");'
   expect_red 'format! with ../../crates' zz-d 'let _ = format!("{}/../../crates/x", env!("CARGO_MANIFEST_DIR"));'
   expect_red 'ancestors().nth(2)' zz-e 'let _ = here.ancestors().nth(2);'
+  expect_red 'apr-cli path string (APR_CLI_READERS)' zz-apr 'let _ = root.join("apr-cli");'
+  expect_red 'apr-cli cargo -p (APR_CLI_READERS)' zz-apr2 'let _ = Command::new("cargo").args(["run", "-p", "apr-cli"]);'
+  expect_red 'apr binary spawn (APR_CLI_READERS)' zz-apr3 'let _ = std::process::Command::new("apr");'
+  fresh zz-apr4; printf '%s\n' '//! apr-cli is named in prose: crates/apr-cli/src/main.rs' 'fn f() {}' >"$t/crates/zz-apr4/src/x.rs"
+  rc=0; out="$(check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (apr-cli comment only is not a reader): rc=$rc out=$out"; fail=1; }
+  fresh zz-apr5; printf '%s\n' 'fn f() { let _ = root.join("apr-cli"); }' >"$t/crates/zz-apr5/src/x.rs"
+  sed 's/^APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\(.*\)}"$/APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\1 zz-apr5}"/' "$SET" > "$t/set-listed"
+  rc=0; out="$(SET="$t/set-listed" check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (listed apr-cli reader passes): rc=$rc out=$out"; fail=1; }
+  fresh zz-walk; printf '%s\n' 'fn f() { let _ = std::fs::read_dir(root.join("crates")); }' >"$t/crates/zz-walk/src/x.rs"
+  assert_red 'walk over crates/ by an unlisted crate (APR_CLI_READERS walk)' 'zz-walk(APR_CLI_READERS walk over crates/)'
+  fresh zz-walk2; printf '%s\n' 'fn f() { let _ = PathBuf::from("crates"); }' >"$t/crates/zz-walk2/src/x.rs"
+  assert_red 'PathBuf::from("crates") root by an unlisted crate' 'zz-walk2(APR_CLI_READERS walk over crates/)'
+  fresh zz-walk3; printf '%s\n' 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-walk3/src/x.rs"
+  sed -e 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/READERS="${AFFECTED_READERS:-\1 zz-walk3}"/' -e 's/^APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\(.*\)}"$/APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\1 zz-walk3}"/' "$SET" > "$t/set-walk"
+  rc=0; out="$(SET="$t/set-walk" check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (listed crates/ walker passes): rc=$rc out=$out"; fail=1; }
+  fresh zz-walk4; printf '%s\n' '//! walks join("crates") in prose only' 'fn f() {}' >"$t/crates/zz-walk4/src/x.rs"
+  sed -e 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/READERS="${AFFECTED_READERS:-\1 zz-walk4}"/' "$SET" > "$t/set-walk4"
+  rc=0; out="$(SET="$t/set-walk4" check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (a walk named only in a comment is not a walker): rc=$rc out=$out"; fail=1; }
   expect_red 'read_dir("../")' zz-f 'let _ = std::fs::read_dir("../");'
   expect_red 'current_dir().join("..")' zz-g 'let _ = std::env::current_dir().unwrap().join("..");'
   expect_red 'relative read_to_string' zz-h 'let _ = std::fs::read_to_string("../../crates/x/src/lib.rs");'
@@ -309,10 +376,10 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'a *contracts*/*target* crate name' zz-contracts-target-new 'let _ = root.join("crates");'
   expect_red 'a line that mentions target/contracts' zz-n 'let _ = root.join("crates"); /* target contracts docs/ */'
   # the bench-tokenizer exemption is the one line, not the crate; verify AFFECTED_READERS_ALLOW overrides ALLOW at call time
-  fresh aprender-bench-tokenizer; printf 'fn f() { let _ = root.join("crates"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
+  fresh aprender-bench-tokenizer; printf 'fn f() { let _ = root.join("crates/aprender-core"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
   assert_red 'default allow must not exempt line 1' 'aprender-bench-tokenizer'
   (AFFECTED_READERS_ALLOW='crates/aprender-bench-tokenizer/src/lib.rs:1' check crates >/dev/null 2>&1) || { echo "FAIL self-test: AFFECTED_READERS_ALLOW override did not exempt listed line 1"; fail=1; }
-  fresh aprender-bench-tokenizer; printf 'fn f() {}\nfn g() { let _ = root.join("crates"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
+  fresh aprender-bench-tokenizer; printf 'fn f() {}\nfn g() { let _ = root.join("crates/aprender-core"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
   assert_red 'allow entry must not exempt a different line' 'aprender-bench-tokenizer' '' 'crates/aprender-bench-tokenizer/src/lib.rs:1'
   # a listed reader, a comment-only mention and a target/ file are green
   fresh aprender-serve; echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/aprender-serve/src/y.rs"
