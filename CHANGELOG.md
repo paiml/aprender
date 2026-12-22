@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
+  retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
+  the generator's own version and runs `apr serve run <model>`, installs `curl` for the health
+  check, and builds on Debian bookworm so the binary also starts on older bases.
+  `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
+- **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
+  suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
+
 ## [0.82.0] - 2026-12-19
 
 Minor release of the 0.82 line (`v0.82.0 — Qwen4 B=4 MTP CUDA + Multi-Hardware Metal/ROCm/WGPU + WASM Batched Prefill + PV AxiomScanner`): Qwen4 B=4 (`K=3` MTP) weight-reusing `Q8_0` & `UD-Q4_K_M` MoE PTX kernels (`#9176`, `#9177`, `#9195`, `#9197`) and single `cudaGraphExec_t` B=2 MTP decode driver (`#9172`), Multi-Hardware Parity Wave 0–2 (Apple Silicon Metal 16KiB mmap + native MSL `Q4_K`/`Q8_0` GEMV `#9184`/`#9190`/`#9204`, AMD ROCm soname probe + Wave32/64 HIP `Q4_K` GEMV `#9181`/`#9191`, Qwen4 GDN+MoE WGSL shaders `#9189`, and zero-Python SHACL receipt verifier `#9187`), `wasm32::simd128` 4-token batched prefill GEMM (`Q4_K`/`Q5_K`/`Q6_K`/`Q8_0`, `#9174`, `#9186`, `#9201`), pure-Rust `syn` `AxiomScanner` (`#9192`), and workspace dependency cleanup (`#9173`, `#9179`, `#9188`, `#9200`, `#9203`, `#9206`, `#9208`).

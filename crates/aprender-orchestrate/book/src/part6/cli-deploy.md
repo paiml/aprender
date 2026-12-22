@@ -27,8 +27,12 @@ The deploy command generates deployment artifacts (Dockerfiles, Lambda handlers,
 ### Docker Deployment
 
 ```bash
-$ batuta deploy docker pacha://llama3:8b
+$ batuta deploy docker hf://org/repo
 ```
+
+The image installs `aprender` and starts `apr serve run` with the model you name. The first start
+downloads the model. Pass `--multi-stage=false` for a single-stage image, and
+`-e APR_API_KEY=...` to `docker run` to require a key from clients.
 
 ### AWS Lambda
 

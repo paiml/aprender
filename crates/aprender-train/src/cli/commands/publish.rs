@@ -68,7 +68,9 @@ fn do_publish(
     _files: &[(std::path::PathBuf, String)],
     _level: LogLevel,
 ) -> Result<(), String> {
-    Err("Publishing requires the 'hub-publish' feature. Rebuild with: cargo install entrenar --features hub-publish".to_string())
+    Err("This build cannot publish: the `aprender-train` library was compiled without its \
+         'hub-publish' feature. To upload the same files, run: apr publish <DIRECTORY> <REPO_ID>"
+        .to_string())
 }
 
 /// Collect model files from the output directory for upload.
@@ -268,7 +270,11 @@ mod tests {
         // With hub-publish feature, this would attempt actual upload
         let result = run_publish(args, LogLevel::Quiet);
         #[cfg(not(feature = "hub-publish"))]
-        assert!(result.unwrap_err().contains("hub-publish"));
+        {
+            let message = result.unwrap_err();
+            assert!(message.contains("hub-publish"), "{message}");
+            assert!(message.contains("apr publish <DIRECTORY> <REPO_ID>"), "{message}");
+        }
         #[cfg(feature = "hub-publish")]
         let _ = result; // May succeed or fail depending on HF_TOKEN
     }
