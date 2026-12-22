@@ -763,8 +763,8 @@ See [Testing & Quality Ecosystem Spec](../../docs/specifications/testing-quality
 
 ```bash
 cargo install aprender-orchestrate aprender
-batuta analyze --languages --dependencies --tdg
-batuta oracle "How do I serve a Llama model locally?"
+aprender-orchestrate analyze --languages --dependencies --tdg
+aprender-orchestrate oracle "How do I serve a Llama model locally?"
 ```
 
 ### MCP Tooling

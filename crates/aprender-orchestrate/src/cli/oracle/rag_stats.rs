@@ -189,7 +189,7 @@ pub(super) fn cmd_oracle_rag_stats_json(format: OracleOutputFormat) -> anyhow::R
         None => {
             println!(
                 "{}",
-                "No cached index found. Run 'batuta oracle --rag-index' to create one."
+                "No cached index found. Run 'aprender-orchestrate oracle --rag-index' to create one."
                     .bright_yellow()
             );
         }

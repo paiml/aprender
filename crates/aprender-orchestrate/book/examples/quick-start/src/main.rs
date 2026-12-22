@@ -72,9 +72,9 @@ fn main() -> Result<()> {
     println!("✅ Analysis complete!");
     println!();
     println!("Next steps:");
-    println!("  1. Run: batuta analyze --languages");
-    println!("  2. Run: batuta analyze --tdg");
-    println!("  3. Run: batuta oracle \"your question\"");
+    println!("  1. Run: aprender-orchestrate analyze --languages");
+    println!("  2. Run: aprender-orchestrate analyze --tdg");
+    println!("  3. Run: aprender-orchestrate oracle \"your question\"");
     println!();
 
     Ok(())

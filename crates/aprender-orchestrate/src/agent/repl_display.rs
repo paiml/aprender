@@ -210,7 +210,7 @@ pub(super) fn list_recent_sessions() {
     for (id, turns, cwd) in sessions.iter().take(10) {
         println!("    {} ({turns} turns) {}", id.cyan(), cwd.dimmed());
     }
-    println!("  Resume: {} --resume=<id>", "batuta code".bright_yellow());
+    println!("  Resume: {} --resume=<id>", "aprender-orchestrate code".bright_yellow());
 }
 
 /// Run a shell command as a slash command shortcut.

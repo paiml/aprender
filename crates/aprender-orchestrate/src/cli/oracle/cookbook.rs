@@ -61,21 +61,29 @@ fn cookbook_show_help() {
     println!("{}", "Practical recipes for common Sovereign AI Stack patterns".dimmed());
     println!();
     println!("{}", "Examples:".bright_yellow());
-    println!("  {} {}", "batuta oracle --cookbook".cyan(), "# List all recipes".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --recipe wasm-zero-js".cyan(),
+        "aprender-orchestrate oracle --cookbook".cyan(),
+        "# List all recipes".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --recipe wasm-zero-js".cyan(),
         "# Show specific recipe".dimmed()
     );
-    println!("  {} {}", "batuta oracle --recipes-by-tag wasm".cyan(), "# Find by tag".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --recipes-by-component aprender".cyan(),
+        "aprender-orchestrate oracle --recipes-by-tag wasm".cyan(),
+        "# Find by tag".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --recipes-by-component aprender".cyan(),
         "# Find by component".dimmed()
     );
     println!(
         "  {} {}",
-        "batuta oracle --search-recipes \"random forest\"".cyan(),
+        "aprender-orchestrate oracle --search-recipes \"random forest\"".cyan(),
         "# Search".dimmed()
     );
     println!();

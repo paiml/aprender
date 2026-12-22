@@ -137,7 +137,7 @@ pub(crate) fn enforce_drift_check(strict: bool) -> anyhow::Result<()> {
         eprintln!("{}", format_self_drift_error(&version, &drifts));
         std::process::exit(1);
     } else if !drift_already_shown() {
-        warn!("batuta has outdated dependencies (non-blocking)");
+        warn!("aprender-orchestrate has outdated dependencies (non-blocking)");
         eprintln!("{}", format_self_drift_warning(&version, &drifts));
         mark_drift_shown();
     }

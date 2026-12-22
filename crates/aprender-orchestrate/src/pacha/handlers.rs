@@ -23,7 +23,7 @@ pub fn cmd_list(verbose: bool, format: &str) -> anyhow::Result<()> {
     if models.is_empty() {
         println!("{}", "No models cached.".dimmed());
         println!();
-        println!("Pull a model with: {}", "batuta pacha pull llama3".cyan());
+        println!("Pull a model with: {}", "aprender-orchestrate pacha pull llama3".cyan());
         return Ok(());
     }
 
@@ -190,7 +190,7 @@ pub fn cmd_search(query: &str, limit: usize) -> anyhow::Result<()> {
     }
 
     println!();
-    println!("Pull with: {}", format!("batuta pacha pull {}", query).cyan());
+    println!("Pull with: {}", format!("aprender-orchestrate pacha pull {}", query).cyan());
 
     Ok(())
 }
@@ -229,7 +229,7 @@ pub fn cmd_aliases(pattern: Option<&str>) -> anyhow::Result<()> {
     }
 
     println!();
-    println!("Add custom: {}", "batuta pacha alias mymodel hf://org/model".cyan());
+    println!("Add custom: {}", "aprender-orchestrate pacha alias mymodel hf://org/model".cyan());
 
     Ok(())
 }

@@ -339,7 +339,7 @@ profile-otlp-export: ## Export traces to JSON for CI
 	@mkdir -p target/profiling
 	@docker run -d --name jaeger-ci -p 4317:4317 jaegertracing/all-in-one:latest
 	@sleep 2
-	@renacer --otlp-endpoint http://localhost:4317 --otlp-service-name trueno \
+	@aprender-profile --otlp-endpoint http://localhost:4317 --otlp-service-name trueno \
 	  -- cargo bench --no-fail-fast
 	@sleep 1
 	@curl -s "http://localhost:16686/api/traces?service=trueno&limit=1000" \

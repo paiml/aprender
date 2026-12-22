@@ -507,7 +507,7 @@ mod tests {
             ),
             "depyler" => Some(
                 r"# Run depyler to convert Python to Rust
-batuta transpile --source my_project.py --output rust-output/
+aprender-orchestrate transpile --source my_project.py --output rust-output/
 
 # The sklearn code:
 #   from sklearn.ensemble import RandomForestClassifier

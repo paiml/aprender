@@ -162,7 +162,10 @@ pub fn cmd_optimize(
     if !state.is_phase_completed(WorkflowPhase::Transpilation) {
         eprintln!("{}", "⚠️  Transpilation phase not completed!".yellow().bold());
         eprintln!();
-        eprintln!("Run {} first to transpile your project.", "batuta transpile".cyan());
+        eprintln!(
+            "Run {} first to transpile your project.",
+            "aprender-orchestrate transpile".cyan()
+        );
         eprintln!();
         crate::cli::workflow::display_workflow_progress(&state);
         anyhow::bail!("Prerequisite phase not completed: transpilation");
@@ -251,11 +254,15 @@ pub fn cmd_optimize(
     crate::cli::workflow::display_workflow_progress(&state);
 
     println!("{}", "💡 Next Steps:".bright_green().bold());
-    println!("  {} Run {} to verify equivalence", "1.".bright_blue(), "batuta validate".cyan());
+    println!(
+        "  {} Run {} to verify equivalence",
+        "1.".bright_blue(),
+        "aprender-orchestrate validate".cyan()
+    );
     println!(
         "  {} Run {} to build final binary",
         "2.".bright_blue(),
-        "batuta build --release".cyan()
+        "aprender-orchestrate build --release".cyan()
     );
     println!();
 

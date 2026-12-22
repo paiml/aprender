@@ -293,7 +293,7 @@ pub fn format_drift_errors(drifts: &[DriftReport]) -> String {
     }
 
     output.push_str("\nStack drift detected. Fix dependencies before proceeding.\n");
-    output.push_str("Run: batuta stack drift --fix\n");
+    output.push_str("Run: aprender-orchestrate stack drift --fix\n");
     output.push_str("Or use --allow-drift to bypass (for local development).\n");
 
     output
@@ -546,7 +546,7 @@ mod tests {
         let output = format_drift_errors(&drifts);
         assert!(output.contains("Stack Drift Detected"));
         assert!(output.contains("trueno-rag"));
-        assert!(output.contains("batuta stack drift --fix"));
+        assert!(output.contains("aprender-orchestrate stack drift --fix"));
         assert!(output.contains("--allow-drift"));
     }
 

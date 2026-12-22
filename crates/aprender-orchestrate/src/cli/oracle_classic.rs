@@ -93,26 +93,46 @@ fn oracle_show_help() {
     println!("{}", "Query the Sovereign AI Stack for recommendations".dimmed());
     println!();
     println!("{}", "Knowledge Graph:".bright_yellow());
-    println!("  {} {}", "batuta oracle".cyan(), "\"How do I train a random forest?\"".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --recommend --problem".cyan(),
+        "aprender-orchestrate oracle".cyan(),
+        "\"How do I train a random forest?\"".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --recommend --problem".cyan(),
         "\"image classification\"".dimmed()
     );
-    println!("  {} {}", "batuta oracle --capabilities".cyan(), "aprender".dimmed());
-    println!("  {} {}", "batuta oracle --integrate".cyan(), "\"aprender,realizar\"".dimmed());
-    println!("  {} {}", "batuta oracle --list".cyan(), "".dimmed());
-    println!("  {} {}", "batuta oracle --interactive".cyan(), "".dimmed());
-    println!();
-    println!("{}", "Cookbook (Practical Recipes):".bright_yellow());
-    println!("  {} {}", "batuta oracle --cookbook".cyan(), "# List all recipes".dimmed());
+    println!("  {} {}", "aprender-orchestrate oracle --capabilities".cyan(), "aprender".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --recipe".cyan(),
+        "aprender-orchestrate oracle --integrate".cyan(),
+        "\"aprender,realizar\"".dimmed()
+    );
+    println!("  {} {}", "aprender-orchestrate oracle --list".cyan(), "".dimmed());
+    println!("  {} {}", "aprender-orchestrate oracle --interactive".cyan(), "".dimmed());
+    println!();
+    println!("{}", "Cookbook (Practical Recipes):".bright_yellow());
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --cookbook".cyan(),
+        "# List all recipes".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --recipe".cyan(),
         "wasm-zero-js       # Show recipe".dimmed()
     );
-    println!("  {} {}", "batuta oracle --recipes-by-tag".cyan(), "ml        # By tag".dimmed());
-    println!("  {} {}", "batuta oracle --search-recipes".cyan(), "\"gpu\"   # Search".dimmed());
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --recipes-by-tag".cyan(),
+        "ml        # By tag".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --search-recipes".cyan(),
+        "\"gpu\"   # Search".dimmed()
+    );
     println!();
 }
 
@@ -357,7 +377,7 @@ fn display_integration(
         println!("{} Please specify two components separated by comma", "\u{274c}".red());
         println!(
             "  Example: {} {}",
-            "batuta oracle --integrate".cyan(),
+            "aprender-orchestrate oracle --integrate".cyan(),
             "\"aprender,realizar\"".dimmed()
         );
         return Ok(());

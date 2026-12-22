@@ -298,7 +298,7 @@ fn detect_nonrust_schema_deps(project_path: &Path) -> SchemaInfo {
 }
 
 const VALIDATION_COMMANDS: &[&str] =
-    &["pv validate", "forjar validate", "batuta playbook validate"];
+    &["pv validate", "forjar validate", "aprender-orchestrate playbook validate"];
 
 fn has_validation_in_build_files(project_path: &Path) -> bool {
     let makefile_content =

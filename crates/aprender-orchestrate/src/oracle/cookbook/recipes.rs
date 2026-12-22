@@ -462,7 +462,7 @@ model = RandomForestClassifier(n_estimators=100)
 model.fit(X_train, y_train)
 
 # Transpile with depyler
-# batuta transpile sklearn_model.py --output src/model.rs
+# aprender-orchestrate transpile sklearn_model.py --output src/model.rs
 
 // Generated Rust code (src/model.rs)
 use aprender::prelude::*;

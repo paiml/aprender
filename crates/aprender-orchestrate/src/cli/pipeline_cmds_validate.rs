@@ -29,7 +29,7 @@ pub fn cmd_validate(
     if !state.is_phase_completed(WorkflowPhase::Optimization) {
         eprintln!("{}", "⚠️  Optimization phase not completed!".yellow().bold());
         eprintln!();
-        eprintln!("Run {} first to optimize your project.", "batuta optimize".cyan());
+        eprintln!("Run {} first to optimize your project.", "aprender-orchestrate optimize".cyan());
         eprintln!();
         crate::cli::workflow::display_workflow_progress(&state);
         anyhow::bail!("Prerequisite phase not completed: optimization");
@@ -76,9 +76,13 @@ pub fn cmd_validate(
     println!(
         "  {} Run {} to build final binary",
         "1.".bright_blue(),
-        "batuta build --release".cyan()
+        "aprender-orchestrate build --release".cyan()
     );
-    println!("  {} Run {} to generate report", "2.".bright_blue(), "batuta report".cyan());
+    println!(
+        "  {} Run {} to generate report",
+        "2.".bright_blue(),
+        "aprender-orchestrate report".cyan()
+    );
     println!();
 
     Ok(())
@@ -232,7 +236,7 @@ fn run_transpiled_tests() -> bool {
     let output_dir = &config.transpilation.output_dir;
     if !output_dir.join("Cargo.toml").exists() {
         println!("{}", format!("  ⚠️  No Cargo.toml in {}", output_dir.display()).yellow());
-        println!("     Run {} first.", "batuta build".cyan());
+        println!("     Run {} first.", "aprender-orchestrate build".cyan());
         println!();
         return true;
     }

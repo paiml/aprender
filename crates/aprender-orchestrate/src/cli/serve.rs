@@ -94,10 +94,10 @@ pub fn cmd_serve(
     // Show pacha model management
     println!("{}", "Model Management:".bright_yellow());
     println!("  # Pull a model first");
-    println!("  batuta pacha pull {}", model.as_deref().unwrap_or("llama3:8b"));
+    println!("  aprender-orchestrate pacha pull {}", model.as_deref().unwrap_or("llama3:8b"));
     println!();
     println!("  # List cached models");
-    println!("  batuta pacha list");
+    println!("  aprender-orchestrate pacha list");
 
     Ok(())
 }

@@ -83,7 +83,7 @@ pub fn cmd_build(release: bool, target: Option<String>, wasm: bool) -> anyhow::R
     if !state.is_phase_completed(WorkflowPhase::Validation) {
         eprintln!("{}", "⚠️  Validation phase not completed!".yellow().bold());
         eprintln!();
-        eprintln!("Run {} first to validate your project.", "batuta validate".cyan());
+        eprintln!("Run {} first to validate your project.", "aprender-orchestrate validate".cyan());
         eprintln!();
         crate::cli::workflow::display_workflow_progress(&state);
         anyhow::bail!("Prerequisite phase not completed: validation");
@@ -122,7 +122,10 @@ pub fn cmd_build(release: bool, target: Option<String>, wasm: bool) -> anyhow::R
     if !output_dir.join("Cargo.toml").exists() {
         println!("{} No Cargo.toml found in {}", "✗".red(), output_dir.display());
         println!();
-        println!("Run {} first to generate the Rust project.", "batuta transpile".cyan());
+        println!(
+            "Run {} first to generate the Rust project.",
+            "aprender-orchestrate transpile".cyan()
+        );
         state.fail_phase(
             WorkflowPhase::Deployment,
             format!("No Cargo.toml in {}", output_dir.display()),
@@ -156,10 +159,10 @@ pub fn cmd_build(release: bool, target: Option<String>, wasm: bool) -> anyhow::R
     println!(
         "  {} Run {} to generate migration report",
         "1.".bright_blue(),
-        "batuta report".cyan()
+        "aprender-orchestrate report".cyan()
     );
     println!("  {} Check your output directory for the final binary", "2.".bright_blue());
-    println!("  {} Run {} to start fresh", "3.".bright_blue(), "batuta reset".cyan());
+    println!("  {} Run {} to start fresh", "3.".bright_blue(), "aprender-orchestrate reset".cyan());
     println!();
 
     Ok(())
@@ -181,9 +184,9 @@ pub fn cmd_report(output: PathBuf, format: ReportFormat) -> anyhow::Result<()> {
     if !has_started {
         eprintln!("{}", "⚠️  No workflow data found!".yellow().bold());
         eprintln!();
-        eprintln!("Run {} first to generate analysis data.", "batuta analyze".cyan());
+        eprintln!("Run {} first to generate analysis data.", "aprender-orchestrate analyze".cyan());
         eprintln!();
-        anyhow::bail!("No workflow data found — run `batuta analyze` first");
+        anyhow::bail!("No workflow data found — run `aprender-orchestrate analyze` first");
     }
 
     // Load or create analysis

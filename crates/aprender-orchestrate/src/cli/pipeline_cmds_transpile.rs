@@ -76,7 +76,10 @@ fn check_transpile_prerequisites(state: &WorkflowState) -> anyhow::Result<Batuta
     if !state.is_phase_completed(WorkflowPhase::Analysis) {
         println!("{}", "⚠️  Analysis phase not completed!".yellow().bold());
         println!();
-        println!("Run {} first to analyze your project.", "batuta analyze <path>".cyan());
+        println!(
+            "Run {} first to analyze your project.",
+            "aprender-orchestrate analyze <path>".cyan()
+        );
         println!();
         crate::cli::workflow::display_workflow_progress(state);
         anyhow::bail!("Analysis phase not completed");
@@ -87,7 +90,7 @@ fn check_transpile_prerequisites(state: &WorkflowState) -> anyhow::Result<Batuta
     if !config_path.exists() {
         println!("{}", "⚠️  No configuration file found!".yellow().bold());
         println!();
-        println!("Run {} to create a configuration file.", "batuta init".cyan());
+        println!("Run {} to create a configuration file.", "aprender-orchestrate init".cyan());
         println!();
         anyhow::bail!("No batuta.toml configuration file");
     }
@@ -238,8 +241,8 @@ fn handle_transpile_success(
         "1.".bright_blue(),
         config.transpilation.output_dir
     );
-    println!("  {} Run {} to optimize", "2.".bright_blue(), "batuta optimize".cyan());
-    println!("  {} Run {} to validate", "3.".bright_blue(), "batuta validate".cyan());
+    println!("  {} Run {} to optimize", "2.".bright_blue(), "aprender-orchestrate optimize".cyan());
+    println!("  {} Run {} to validate", "3.".bright_blue(), "aprender-orchestrate validate".cyan());
     println!();
 
     // Start REPL if requested

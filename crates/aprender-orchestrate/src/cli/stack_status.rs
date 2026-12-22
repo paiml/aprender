@@ -130,7 +130,7 @@ pub(super) fn cmd_stack_sync(
         println!("{}", "Path dependency conversion requires manual Cargo.toml edits.".yellow());
         println!(
             "Use {} to identify which dependencies need updating.",
-            "batuta stack check --verify-published".cyan()
+            "aprender-orchestrate stack check --verify-published".cyan()
         );
     }
 
@@ -303,7 +303,7 @@ pub(super) fn cmd_stack_gate(workspace: Option<PathBuf>, quiet: bool) -> anyhow:
             eprintln!("  • {}", comp.bright_yellow());
         }
         eprintln!();
-        eprintln!("Run 'batuta stack quality' for detailed breakdown.");
+        eprintln!("Run 'aprender-orchestrate stack quality' for detailed breakdown.");
         eprintln!("Fix quality issues before committing or deploying.");
         eprintln!();
 

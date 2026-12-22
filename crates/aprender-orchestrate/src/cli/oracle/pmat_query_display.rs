@@ -380,28 +380,32 @@ fn display_combined_code(fused: &[(FusedResult, f64)]) {
 
 /// Show usage hint when no query is provided.
 pub(super) fn show_pmat_query_usage() {
-    println!("{}", "Usage: batuta oracle --pmat-query \"your query here\"".dimmed());
+    println!("{}", "Usage: aprender-orchestrate oracle --pmat-query \"your query here\"".dimmed());
     println!();
     println!("{}", "Examples:".bright_yellow());
-    println!("  {} {}", "batuta oracle --pmat-query".cyan(), "\"error handling\"".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --pmat-query".cyan(),
+        "aprender-orchestrate oracle --pmat-query".cyan(),
+        "\"error handling\"".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --pmat-query".cyan(),
         "\"serialize\" --pmat-min-grade A".dimmed()
     );
     println!(
         "  {} {}",
-        "batuta oracle --pmat-query".cyan(),
+        "aprender-orchestrate oracle --pmat-query".cyan(),
         "\"allocator\" --pmat-include-source --format json".dimmed()
     );
     println!(
         "  {} {}",
-        "batuta oracle --pmat-query".cyan(),
+        "aprender-orchestrate oracle --pmat-query".cyan(),
         "\"cache\" --rag  # combined RRF-fused search".dimmed()
     );
     println!(
         "  {} {}",
-        "batuta oracle --pmat-query".cyan(),
+        "aprender-orchestrate oracle --pmat-query".cyan(),
         "\"tokenizer\" --pmat-all-local  # search all projects".dimmed()
     );
 }
