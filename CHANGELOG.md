@@ -14,7 +14,7 @@ Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
 
 ### Breaking changes
 
-Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`; the later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756` and `#9751` were not in that run.
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756` and `#9751` were read by hand: one breaking change, in aprender-profile.
 
 - **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
 - **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
@@ -22,12 +22,13 @@ Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`; the later merg
 - **aprender-contracts-cli** (2 major): `Commands` gained `Axioms` and `PtxAudit`; `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
 - **apr-cli** (2 major): `ServeCommands::Run` gained `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Matches and literals must handle them.
 - **aprender-test-cli** (1 major): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`; literals must set them.
+- **aprender-profile** (1 major, read by hand): `tracer::VisualizerEvent` gained public field `syscall_nr` (`#9750`); struct literals must set it.
 
 Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc failed to build for the baseline); `aprender-contracts-macros` and `aprender-present-cli` (no library target).
 
 ### Added
 
-- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`); decode graph on by default (`#9709`); DP4A auto-detection (`#9712`).
+- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`).
 - **Multi-hardware**: Metal MSL kernels (`#9213`), ROCm HSACO cache and HIP kernels (`#9223`, `#9220`), TCP pipeline stages and hybrid MoE routing (`#9226`, `#9221`), `--tp` planner (`#9291`), parity contract (`#9175`).
 - **WASM SIMD128**: batched prefill and fused decode GEMVs for every quant format (`#9174`, `#9238`–`#9361`).
 - **Native SIMD**: AVX2 dequant and math kernels (`#9635`, `#9582`), SSE2 math (`#9572`, `#9584`), NEON 4-row GEMVs (`#9437`, `#9452`, `#9524`).
@@ -39,6 +40,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Changed
 
+- **New CUDA defaults**: Q4_K uses the DP4A integer kernel on NVIDIA GPUs with compute capability 7.5 to 9.x, except Jetson Orin (`#9712`); `MWV_Q4K=1` restores the fp32 kernel. The Qwen3.5 decode graph is on (`#9709`); `QWEN35_CUDA_GRAPH=0` turns it off.
 - **Qwen4 performance (CCG-1.6 and CCG-3.1)**: scratch reuse, caches and vectorized norms and RoPE (`#9527`, `#9525`, `#9534`, `#9573`); the commit reports "+201% gx10 tok/s" for PLE preload (`#9631`).
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
