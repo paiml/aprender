@@ -14,12 +14,12 @@ Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
 
 ### Breaking changes
 
-Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756` and `#9751` were read by hand: one breaking change, in aprender-profile.
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733` and `#9742` were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
 
 - **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
 - **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
 - **aprender-contracts** (2 major, 2 minor): `LintReport` (`cache_trust`, `verdict_certificate`) and `CacheEntry` (`payload_sha256`) gained fields, so literals must set them. `EntityStyle` gained six variants and `verdict::Reason` gained `UnapprovedAxiom` and `UncleanCache`, so exhaustive matches need arms. `lint::cache::{content_hash, cache_get, cache_dir}` and `CacheStats::hit_rate` are now `#[must_use]`.
-- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms` and `PtxAudit`; `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
+- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms`, `PtxAudit` and, read by hand, `HwMatrixVerify` (`#9737`); `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
 - **apr-cli** (2 major): `ServeCommands::Run` gained `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Matches and literals must handle them.
 - **aprender-test-cli** (1 major): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`; literals must set them.
 - **aprender-profile** (1 major, read by hand): `tracer::VisualizerEvent` gained public field `syscall_nr` (`#9750`); struct literals must set it.
@@ -33,8 +33,8 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **WASM SIMD128**: batched prefill and fused decode GEMVs for every quant format (`#9174`, `#9238`–`#9361`).
 - **Native SIMD**: AVX2 dequant and math kernels (`#9635`, `#9582`), SSE2 math (`#9572`, `#9584`), NEON 4-row GEMVs (`#9437`, `#9452`, `#9524`).
 - **Presentation**: MVU controller (`#9599`), SvgCanvas and PPM output (`#9454`, `#9477`), 3D scene engine (`#9400`).
-- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`).
-- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`).
+- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`), `apr learn --verify-timing` (`#9733`).
+- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`); `pv hw-matrix-verify` (`#9737`).
 - **Serve and CLI**: Qwen4 `max_ctx` above 2048 (`#9234`), Prometheus SLOs (`#9243`), streaming telemetry (`#9284`), fail-closed unknown `general.architecture` (`#9331`, `#9332`).
 - **Tooling**: nightly verb canary (`#9371`); `release_train_check.sh` (`#9486`).
 
