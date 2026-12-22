@@ -144,7 +144,7 @@ fn parse_model_source(model: &str) -> ServePlanSource {
 }
 
 /// A bare `org/repo`: exactly one slash, no model file extension, and nothing on disk there.
-/// `serve run` uses the same rule, so both verbs agree on what is a name and what is a path.
+/// `serve run` uses this rule too, and also accepts URLs and short names, which `serve plan` does not.
 pub(crate) fn is_bare_repo(model: &str) -> bool {
     if model.contains("..") || Path::new(model).exists() {
         return false;
