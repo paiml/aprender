@@ -184,17 +184,29 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             .to_string(),
         "malformed --expected-sha \"0123\""
     );
-    let m_err = run_with_writer(&missing, None, &mut Vec::new())
-        .unwrap_err()
-        .to_string();
-    assert!(m_err.starts_with("missing receipt: ") && m_err.len() > "missing receipt: ".len());
+    let expected_missing_err = format!(
+        "missing receipt: {}",
+        std::fs::symlink_metadata(&missing).unwrap_err()
+    );
+    assert_eq!(
+        run_with_writer(&missing, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        expected_missing_err
+    );
 
     let noseal = td.path().join("noseal.json");
     std::fs::write(&noseal, &j).unwrap();
-    let ns_err = run_with_writer(&noseal, None, &mut Vec::new())
-        .unwrap_err()
-        .to_string();
-    assert!(ns_err.starts_with("missing seal: ") && ns_err.len() > "missing seal: ".len());
+    let expected_noseal_err = format!(
+        "missing seal: {}",
+        std::fs::symlink_metadata(seal_path_for(&noseal)).unwrap_err()
+    );
+    assert_eq!(
+        run_with_writer(&noseal, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        expected_noseal_err
+    );
 
     let h = sha256_hex(j.as_bytes());
     let one = "seal must be exactly 1 line";
@@ -233,6 +245,11 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
             "seal filename \"other.json\" != \"wrong.json\"".to_string(),
         ),
         (
+            "case.json",
+            format!("{h}  CASE.JSON\n"),
+            "seal filename \"CASE.JSON\" != \"case.json\"".to_string(),
+        ),
+        (
             "dblstar.json",
             format!("{h}  **dblstar.json\n"),
             "seal filename \"*dblstar.json\" != \"dblstar.json\"".to_string(),
@@ -253,31 +270,60 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
     let dir_r = td.path().join("adir.json");
     std::fs::create_dir(&dir_r).unwrap();
     std::fs::write(seal_path_for(&dir_r), format!("{h}\n")).unwrap();
-    assert!(run_with_writer(&dir_r, None, &mut Vec::new())
-        .unwrap_err()
-        .to_string()
-        .contains("non-regular"));
+    assert_eq!(
+        run_with_writer(&dir_r, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        "non-regular or symlinked receipt"
+    );
 
     let non_utf8_seal = td.path().join("badseal.json");
     std::fs::write(&non_utf8_seal, &j).unwrap();
     std::fs::write(seal_path_for(&non_utf8_seal), [0xff_u8]).unwrap();
-    let u_err = run_with_writer(&non_utf8_seal, None, &mut Vec::new())
-        .unwrap_err()
-        .to_string();
-    assert!(u_err.starts_with("seal not UTF-8: ") && u_err.len() > "seal not UTF-8: ".len());
+    let expected_utf8_err = format!(
+        "seal not UTF-8: {}",
+        String::from_utf8(vec![0xff]).unwrap_err()
+    );
+    assert_eq!(
+        run_with_writer(&non_utf8_seal, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        expected_utf8_err
+    );
 
     let io_err = read_regular(&p, "receipt", |_| Err(std::io::Error::other("io fail")))
         .expect_err("read IO error must propagate");
-    assert!(io_err.to_string().contains("read receipt: io fail"));
+    assert_eq!(io_err.to_string(), "read receipt: io fail");
+
+    // Two-fault check order: bad sha256 beats malformed JSON
+    let bad_both = td.path().join("badboth.json");
+    std::fs::write(&bad_both, "{not-json").unwrap();
+    std::fs::write(
+        seal_path_for(&bad_both),
+        format!("{}  badboth.json\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(
+        run_with_writer(&bad_both, None, &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "sha256 mismatch ({} != {})",
+            sha256_hex(b"{not-json"),
+            "0".repeat(64)
+        )
+    );
 
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         let bad_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"bad\xff.json"));
-        assert!(run_with_writer(bad_utf8, None, &mut Vec::new())
-            .unwrap_err()
-            .to_string()
-            .contains("non-UTF-8 filename"));
+        assert_eq!(
+            run_with_writer(bad_utf8, None, &mut Vec::new())
+                .unwrap_err()
+                .to_string(),
+            "non-UTF-8 filename"
+        );
     }
 
     #[cfg(unix)]
@@ -285,18 +331,22 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
         let sym = td.path().join("sym.json");
         std::os::unix::fs::symlink(&p, &sym).unwrap();
         std::fs::write(seal_path_for(&sym), format!("{h}\n")).unwrap();
-        assert!(run_with_writer(&sym, None, &mut Vec::new())
-            .unwrap_err()
-            .to_string()
-            .contains("non-regular or symlinked receipt"));
+        assert_eq!(
+            run_with_writer(&sym, None, &mut Vec::new())
+                .unwrap_err()
+                .to_string(),
+            "non-regular or symlinked receipt"
+        );
 
         let symseal_r = td.path().join("symseal.json");
         std::fs::write(&symseal_r, &j).unwrap();
         std::os::unix::fs::symlink(seal_path_for(&p), seal_path_for(&symseal_r)).unwrap();
-        assert!(run_with_writer(&symseal_r, None, &mut Vec::new())
-            .unwrap_err()
-            .to_string()
-            .contains("non-regular or symlinked seal"));
+        assert_eq!(
+            run_with_writer(&symseal_r, None, &mut Vec::new())
+                .unwrap_err()
+                .to_string(),
+            "non-regular or symlinked seal"
+        );
     }
 }
 
@@ -367,6 +417,23 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             "schema_lead",
             j.replace("hw-matrix-parity-v1", "xhw-matrix-parity-v1"),
             "wrong schema_version",
+        ),
+        (
+            "schema_upper",
+            j.replace("hw-matrix-parity-v1", "HW-MATRIX-PARITY-V1"),
+            "wrong schema_version",
+        ),
+        (
+            "schema_before_sha",
+            j.replace("hw-matrix-parity-v1", "v0")
+                .replace(SHA, "deadbeef"),
+            "wrong schema_version",
+        ),
+        (
+            "host_before_mode",
+            j.replace(r#""host":"gx10""#, r#""host":"""#)
+                .replace(r#""mode":"run""#, r#""mode":"bench""#),
+            "non-empty host/model",
         ),
         ("badsha", j.replace(SHA, "deadbeef"), "malformed git_sha"),
         (
@@ -544,16 +611,19 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             "invalid hw-matrix-parity-v1 JSON",
         ),
     ];
+    let expected_malformed_json = format!(
+        "invalid {SCHEMA_VERSION} JSON: {}",
+        serde_json::from_slice::<HwMatrixReceipt>(b"{not-json")
+            .err()
+            .unwrap()
+    );
     for (name, body, want) in cases {
         let p = write_sealed(td.path(), &format!("{name}.json"), &body, "named");
         let err = run_with_writer(&p, None, &mut Vec::new())
             .expect_err(name)
             .to_string();
-        if want.ends_with(": ") {
-            assert!(
-                err.starts_with(want) && err.len() > want.len(),
-                "{name}: got {err}"
-            );
+        if name == "malformed" {
+            assert_eq!(err, expected_malformed_json, "{name}");
         } else if want.starts_with("invalid hw-matrix-parity-v1 JSON") {
             assert!(
                 err.starts_with("invalid hw-matrix-parity-v1 JSON: "),
