@@ -222,21 +222,26 @@ pub fn is_timing_regression(
 
 /// Calls whose number depends on how the kernel schedules threads, not on what
 /// the program does. Two runs of the same threaded program differ in them.
-const SCHEDULER_CALLS: [i64; 3] =
-    [nix::libc::SYS_futex, nix::libc::SYS_sched_yield, nix::libc::SYS_restart_syscall];
+const SCHEDULER_CALLS: [(i64, &str); 3] = [
+    (nix::libc::SYS_futex, "futex"),
+    (nix::libc::SYS_sched_yield, "sched_yield"),
+    (nix::libc::SYS_restart_syscall, "restart_syscall"),
+];
 
 fn without_scheduler_calls(syscalls: &[TraceSyscallEntry]) -> Vec<TraceSyscallEntry> {
     syscalls
         .iter()
-        .filter(|entry| !SCHEDULER_CALLS.contains(&i64::from(entry.syscall_nr)))
+        .filter(|entry| {
+            !SCHEDULER_CALLS.iter().any(|(number, _)| *number == i64::from(entry.syscall_nr))
+        })
         .cloned()
         .collect()
 }
 
 /// Perform full validation comparison
 ///
-/// Thread-scheduling calls such as `futex` are left out of the sequence unless
-/// `strict` is set. Arguments and return values are not compared.
+/// Thread-scheduling calls such as `futex` are left out of the sequence and of the
+/// timing unless `strict` is set. Arguments and return values are not compared.
 pub fn validate_against_baseline(
     baseline: &GoldenBaseline,
     actual_syscalls: &[TraceSyscallEntry],
@@ -258,8 +263,12 @@ pub fn validate_against_baseline(
 
     // Compare timing unless ignored
     if !ignore_timing {
-        let timing_regressions =
+        let mut timing_regressions =
             compare_timing(&baseline.timing.by_syscall, actual_timing, tolerance_percent);
+        if !strict {
+            timing_regressions
+                .retain(|r| !SCHEDULER_CALLS.iter().any(|(_, name)| *name == r.syscall));
+        }
 
         if !timing_regressions.is_empty() {
             result.passed = false;
@@ -299,6 +308,30 @@ mod tests {
             run(true),
             Err(ValidateError::SyscallCountMismatch { baseline: 2, current: 1 })
         ));
+    }
+
+    #[test]
+    fn thread_scheduling_time_counts_only_in_strict_mode() {
+        let stats = |mean_ns| SyscallTimingStats { mean_ns, ..SyscallTimingStats::default() };
+        let timing = |ns| -> HashMap<String, SyscallTimingStats> {
+            ["futex", "sched_yield", "restart_syscall"]
+                .map(|name| (name.to_string(), stats(ns)))
+                .into()
+        };
+        let baseline = GoldenBaseline {
+            manifest: TraceManifest::new(vec!["x".to_string()]),
+            syscalls: Vec::new(),
+            timing: TimingStats { by_syscall: timing(100), ..TimingStats::default() },
+        };
+        let run = |strict| {
+            validate_against_baseline(&baseline, &[], &timing(900), 10.0, strict, false)
+                .expect("compared")
+        };
+
+        assert!(run(false).passed);
+        assert_eq!(run(false).summary.timing_regressions, 0);
+        assert!(!run(true).passed);
+        assert_eq!(run(true).summary.timing_regressions, 3);
     }
 
     #[test]
