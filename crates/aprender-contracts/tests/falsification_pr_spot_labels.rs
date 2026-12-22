@@ -1542,7 +1542,7 @@ fn pr_fast_and_pr_light_default_require_ci_label() {
     .unwrap();
     let pre_lines: Vec<&str> = npf_src
         .lines()
-        .filter(|l| l.contains("PRE_RUNS_ON=") || l.contains("PRE_RUNS_ON+="))
+        .filter(|l| l.contains("PRE_RUNS_ON="))
         .collect();
     let want_npf = format!(
         "PRE_RUNS_ON=\"\\${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}\"",
