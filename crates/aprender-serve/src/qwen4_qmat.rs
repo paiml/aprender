@@ -265,6 +265,14 @@ impl<'a> QMat<'a> {
     /// CPU row-decode fallback path for [`Self::matvec`].
     #[doc(hidden)]
     pub fn matvec_cpu_fallback(&self, x: &[f32], out: &mut [f32]) -> OpResult<()> {
+        if out.len() != self.rows {
+            return Err(format!(
+                "{}: output of {} values, matrix has {} rows",
+                self.name,
+                out.len(),
+                self.rows
+            ));
+        }
         let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
@@ -788,6 +796,47 @@ mod tests {
             .dot(&Vector::from_slice(&[-0.0f32, 0.0]))
             .unwrap();
         assert_eq!(zm.matvec(&zx).unwrap()[0].to_bits(), want_z.to_bits());
+    }
+
+    #[test]
+    fn matvec_cpu_fallback_refuses_out_not_one_slot_per_row() {
+        const SENTINEL: f32 = -7.25;
+        let rows = 4;
+        let cols = 3;
+        let bytes: Vec<u8> = (0..rows * cols)
+            .flat_map(|i| (i as f32 + 1.0).to_le_bytes())
+            .collect();
+        let m = QMat::new("out_test", F32, &[rows as u64, cols as u64], &bytes).unwrap();
+        let x = [0.5f32, -1.0, 2.0];
+        for len in [rows - 1, rows + 1, 0] {
+            let mut out = vec![SENTINEL; len];
+            let err = m
+                .matvec_cpu_fallback(&x, &mut out)
+                .expect_err("wrong out length must be refused");
+            assert_eq!(
+                err,
+                format!("out_test: output of {len} values, matrix has {rows} rows")
+            );
+            assert!(
+                out.iter().all(|v| v.to_bits() == SENTINEL.to_bits()),
+                "out must be untouched on refusal, len={len}"
+            );
+        }
+    }
+
+    #[test]
+    fn matvec_cpu_fallback_accepts_out_of_exactly_rows() {
+        let rows = 4;
+        let cols = 3;
+        let bytes: Vec<u8> = (0..rows * cols)
+            .flat_map(|i| (i as f32 + 1.0).to_le_bytes())
+            .collect();
+        let m = QMat::new("out_test", F32, &[rows as u64, cols as u64], &bytes).unwrap();
+        let x = [0.5f32, -1.0, 2.0];
+        let want = m.matvec(&x).unwrap();
+        let mut out = vec![0.0f32; rows];
+        m.matvec_cpu_fallback(&x, &mut out).unwrap();
+        assert_eq!(out, want);
     }
 }
 
