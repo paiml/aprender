@@ -427,7 +427,7 @@ fn encode_trace(syscalls: &[TraceSyscallEntry]) -> Vec<u8> {
     data
 }
 
-/// Decode a whole `syscalls.trace` file, refusing a truncated or altered one
+/// Decode a whole `syscalls.trace` file, refusing one whose version, header or length is wrong
 fn decode_trace(data: &[u8]) -> Result<Vec<TraceSyscallEntry>> {
     let invalid = |reason: &str| ValidateError::InvalidManifest {
         reason: format!("syscalls.trace: {reason}"),
