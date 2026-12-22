@@ -188,8 +188,10 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # Zero-spot routing: pull_request -> Docker+registry-capable non-spot tier2 lab seats (ci excludes burst-*);
-    # every other event (merge_group, push, release) stays on the intel clean-room seats.
+    # Zero-spot default routing: pull_request -> tier2+docker+ci seats (label inventory is managed by infra, not
+    # asserted by this repo); every other event (merge_group, push, release) stays on intel clean-room seats.
+    # UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which is not asserted by this repo; if a
+    # matched seat lacks the registry or pinned digest, the PR run goes red, not silent.
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2","docker","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
@@ -229,7 +231,10 @@ jobs:
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
   # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
   # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
-  # Zero-spot routing: pull_request only, on Docker+registry-capable non-spot tier2 lab seats (ci excludes burst-*).
+  # Zero-spot default routing: pull_request only, on tier2+docker+ci seats (label inventory is managed by infra, not
+  # asserted by this repo). Unlike pr-light (which keeps an optional vars.PR_LIGHT_POOL == 'pr-x64' switch), this job
+  # has no variable switch. unshare, /__e, rustc visibility and the localhost:5000 registry are not asserted by this
+  # repo; a seat lacking them fails this job red, not silent.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: [self-hosted, Linux, X64, tier2, docker, ci]

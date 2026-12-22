@@ -1413,9 +1413,9 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
-// Zero-spot routing: pull_request runs on non-spot Docker+registry seats (ci excludes burst-*, no intel),
-// while merge_group, push and release stay on intel clean-room seats. pr-x64 is NOT added to
-// SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
+// Zero-spot default routing: pull_request targets tier2+docker+ci seats (label inventory, registry and unshare
+// are managed by infra and not asserted by this repo), while merge_group, push and release stay on intel clean-room
+// seats. pr-x64 is NOT added to SPOT_SEAT_LABELS: rule (a) would then turn pr-light's optional `[..., pr-x64]` branch red.
 const PR_BRANCH: [&str; 6] = ["self-hosted", "Linux", "X64", "tier2", "docker", "ci"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
@@ -1528,15 +1528,14 @@ fn pr_fast_and_pr_light_default_require_ci_label() {
     let pl_ro = jobs[&Value::String("pr-light".into())]["runs-on"]
         .as_str()
         .expect("pr-light runs-on must be expression string");
-    let want_fallback = format!("fromJSON('{}')", serde_json_labels(&PR_BRANCH));
-    assert!(
-        pl_ro.contains(&want_fallback),
-        "pr-light fallback must carry tier2+docker+ci: {pl_ro}"
+    let want_pl = format!(
+        "${{{{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\"]') || fromJSON('{}') }}}}",
+        serde_json_labels(&PR_BRANCH)
     );
-    let drop_ci = want_fallback.replace(",\"ci\"", "");
-    assert!(!pl_ro
-        .replace(&want_fallback, &drop_ci)
-        .contains(&want_fallback));
+    assert_eq!(
+        pl_ro, want_pl,
+        "pr-light runs-on must pin == 'pr-x64' polarity and tier2+docker+ci fallback"
+    );
 }
 
 fn serde_json_labels(l: &[&str]) -> String {
