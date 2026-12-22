@@ -207,7 +207,9 @@ fn find_binding_path_real() {
 
 #[test]
 fn call_sites_for_unknown_contract() {
-    let index = CrossProjectIndex::build(&repo_root());
+    let tmp = binding_fixture();
+    let index = CrossProjectIndex::build(&tmp.path().join("self"));
+    assert_eq!(index.project_count(), 1);
     let sites = index.call_sites_for("nonexistent-contract-v1");
     assert!(sites.is_empty());
 }
@@ -236,7 +238,9 @@ fn commit_refs_discovered() {
 
 #[test]
 fn commit_refs_for_unknown() {
-    let index = CrossProjectIndex::build(&repo_root());
+    let tmp = binding_fixture();
+    let index = CrossProjectIndex::build(&tmp.path().join("self"));
+    assert_eq!(index.project_count(), 1);
     let refs = index.commit_refs_for("NONEXISTENT-999");
     assert!(refs.is_empty());
 }

@@ -54,7 +54,7 @@ fn pv2_run_malformed_vacuous_and_missing_refused() {
 #[test]
 fn pv2_run_timeout_kills_hanging_plugin() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let slow = write_stub(tmp.path(), "hang", "sleep 600 & sleep 600");
+    let slow = write_stub(tmp.path(), "hang", "sleep 5 & sleep 5");
     let started = Instant::now();
     let err = run_plugin_command_with_timeout(&slow, &[], "{}", Duration::from_millis(100))
         .expect_err("hanging plugin with grandchildren must time out");
@@ -69,7 +69,7 @@ fn pv2_run_timeout_kills_hanging_plugin() {
 #[test]
 fn pv2_run_background_grandchild_exit_zero_times_out_promptly() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let bg = write_stub(tmp.path(), "bg_exit0", "sleep 600 & exit 0");
+    let bg = write_stub(tmp.path(), "bg_exit0", "sleep 5 & exit 0");
     let started = Instant::now();
     let err = run_plugin_command_with_timeout(&bg, &[], "{}", Duration::from_millis(100))
         .expect_err("background grandchild holding stdout open must time out");
@@ -121,7 +121,7 @@ fn pv2_run_hanging_self_test_times_out_promptly() {
     use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    let stub = write_stub(tmp.path(), "pv-plugin-hang-st", "sleep 600");
+    let stub = write_stub(tmp.path(), "pv-plugin-hang-st", "sleep 5");
     let sha = "a".repeat(64);
     let manifest = PluginManifest {
         protocol: PV_PLUGIN_PROTOCOL_V1.to_string(),
