@@ -13,10 +13,10 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
 EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"|"evidence"'
-APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)'   # apr-cli's files, package or binary, named by a non-comment line
+APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)|(join|new|from)\("([^"]*/)?apr-cli/?"\)|cargo_bin!?\("apr"\)'   # apr-cli's files, package or binary, named by a non-comment line
 # A walk or root over crates/ reads every member's files, apr-cli's included, without naming it. The guard cannot tell a test
 # walk from a production one, so every crate that matches this is in APR_CLI_READERS (fail closed, by pattern).
-WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*'
+WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*|(join|new|from)\("([^"]*/)?crates/?"\)'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() {
   local raw lines
@@ -338,7 +338,7 @@ if [ "${1:-}" = "--self-test" ]; then
     fresh "$2"; printf '%s\n' "fn f() { $3 }" >"$t/crates/$2/src/x.rs"
     assert_red "$1" "$2"
   }
-  expect_red 'join("crates")' zz-a 'let _ = root.join("crates");'
+  expect_red 'join("crates/x")' zz-a 'let _ = root.join("crates/x");'
   expect_red 'MANIFEST_DIR.parent().parent()' zz-b 'let _ = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent();'
   expect_red 'root.join("crates/aprender-core")' zz-c 'let _ = root.join("crates/aprender-core");'
   expect_red 'format! with ../../crates' zz-d 'let _ = format!("{}/../../crates/x", env!("CARGO_MANIFEST_DIR"));'
@@ -346,6 +346,10 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'apr-cli path string (APR_CLI_READERS)' zz-apr 'let _ = root.join("apr-cli");'
   expect_red 'apr-cli cargo -p (APR_CLI_READERS)' zz-apr2 'let _ = Command::new("cargo").args(["run", "-p", "apr-cli"]);'
   expect_red 'apr binary spawn (APR_CLI_READERS)' zz-apr3 'let _ = std::process::Command::new("apr");'
+  fresh zz-apr6; printf '%s\n' 'fn f() { let _ = Command::cargo_bin("apr"); }' >"$t/crates/zz-apr6/src/x.rs"
+  assert_red 'cargo_bin("apr") binary (APR_CLI_READERS)' 'zz-apr6(APR_CLI_READERS)'
+  fresh zz-apr7; printf '%s\n' 'fn f() { let _ = root.join("../apr-cli"); }' >"$t/crates/zz-apr7/src/x.rs"
+  assert_red 'root.join("../apr-cli") (APR_CLI_READERS)' 'zz-apr7(APR_CLI_READERS)'
   fresh zz-apr4; printf '%s\n' '//! apr-cli is named in prose: crates/apr-cli/src/main.rs' 'fn f() {}' >"$t/crates/zz-apr4/src/x.rs"
   rc=0; out="$(check crates 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (apr-cli comment only is not a reader): rc=$rc out=$out"; fail=1; }
@@ -355,6 +359,8 @@ if [ "${1:-}" = "--self-test" ]; then
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (listed apr-cli reader passes): rc=$rc out=$out"; fail=1; }
   fresh zz-walk; printf '%s\n' 'fn f() { let _ = std::fs::read_dir(root.join("crates")); }' >"$t/crates/zz-walk/src/x.rs"
   assert_red 'walk over crates/ by an unlisted crate (APR_CLI_READERS walk)' 'zz-walk(APR_CLI_READERS walk over crates/)'
+  fresh zz-walk5; printf '%s\n' 'fn f() { let _ = std::fs::read_dir(root.join("../../crates")); }' >"$t/crates/zz-walk5/src/x.rs"
+  assert_red 'read_dir(root.join("../../crates")) walk (APR_CLI_READERS walk)' 'zz-walk5(APR_CLI_READERS walk over crates/)'
   fresh zz-walk2; printf '%s\n' 'fn f() { let _ = PathBuf::from("crates"); }' >"$t/crates/zz-walk2/src/x.rs"
   assert_red 'PathBuf::from("crates") root by an unlisted crate' 'zz-walk2(APR_CLI_READERS walk over crates/)'
   fresh zz-walk3; printf '%s\n' 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-walk3/src/x.rs"
@@ -373,8 +379,8 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'read_dir(workspace_root)' zz-k 'let _ = std::fs::read_dir(workspace_root);'
   expect_red 'CARGO_WORKSPACE_DIR' zz-l 'let _ = env!("CARGO_WORKSPACE_DIR");'
   expect_red 'format! with MANIFEST_DIR' zz-m 'let _ = format!("{}/x", env!("CARGO_MANIFEST_DIR"));'
-  expect_red 'a *contracts*/*target* crate name' zz-contracts-target-new 'let _ = root.join("crates");'
-  expect_red 'a line that mentions target/contracts' zz-n 'let _ = root.join("crates"); /* target contracts docs/ */'
+  expect_red 'a *contracts*/*target* crate name' zz-contracts-target-new 'let _ = root.join("crates/x");'
+  expect_red 'a line that mentions target/contracts' zz-n 'let _ = root.join("crates/x"); /* target contracts docs/ */'
   # the bench-tokenizer exemption is the one line, not the crate; verify AFFECTED_READERS_ALLOW overrides ALLOW at call time
   fresh aprender-bench-tokenizer; printf 'fn f() { let _ = root.join("crates/aprender-core"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
   assert_red 'default allow must not exempt line 1' 'aprender-bench-tokenizer'
@@ -388,7 +394,7 @@ if [ "${1:-}" = "--self-test" ]; then
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: a comment-only line was flagged"; fail=1; }
   # the package name, not the directory, is what READERS holds: crates/zz-dir/inner has package zz-pkg
   fresh zz-dir; mkdir -p "$t/crates/zz-dir/inner/src"; printf '[package]\nname = "zz-pkg"\n' >"$t/crates/zz-dir/inner/Cargo.toml"
-  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-dir/inner/src/x.rs"
+  echo 'fn f() { let _ = root.join("crates/x"); }' >"$t/crates/zz-dir/inner/src/x.rs"
   assert_red 'package name vs directory name' 'zz-pkg'
   # ...but a root-manifest exclude entry (a separate workspace) is not a member and is skipped
   printf 'exclude = [\n    # a comment "with quotes"\n    "crates/zz-dir",\n]\n' >"$t/Cargo.toml"
