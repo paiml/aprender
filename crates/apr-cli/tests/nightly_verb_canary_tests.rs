@@ -660,3 +660,52 @@ fn out_dir_normalizes_relative_preserves_absolute_and_rejects_bad() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The `now_ms` awk program must not print through `%d`. mawk caps `%d` at 2147483647, about
+/// 24.9 days of uptime in ms, so on a host up longer than that every reading is the same and
+/// the elapsed time is 0. The program is taken out of the real script and run under each awk
+/// that is installed.
+#[test]
+fn nightly_verb_canary_now_ms_survives_mawk_uptime_range() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let script = std::fs::read_to_string(repo_root().join("scripts/nightly_verb_canary.sh"))
+        .expect("read scripts/nightly_verb_canary.sh");
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("now_ms() "))
+        .expect("now_ms line");
+    assert!(
+        !line.contains("%d"),
+        "now_ms must not print through %d (mawk caps it at 2147483647): {line}"
+    );
+    let start = line.find("awk '").expect("awk program in now_ms") + "awk '".len();
+    let end = start + line[start..].find('\'').expect("end of awk program");
+    let prog = &line[start..end];
+    let mut ran = 0;
+    for awk in ["awk", "mawk"] {
+        let child = Command::new(awk)
+            .arg(prog)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        let Ok(mut child) = child else {
+            continue;
+        };
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(b"4661943.74 1.0\n")
+            .expect("write input");
+        let out = child.wait_with_output().expect("wait for awk");
+        assert!(out.status.success(), "{awk} failed: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "4661943740",
+            "{awk} truncated the uptime reading"
+        );
+        ran += 1;
+    }
+    assert!(ran >= 1, "no awk found to run the now_ms program");
+}
