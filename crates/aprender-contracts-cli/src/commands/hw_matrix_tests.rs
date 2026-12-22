@@ -284,6 +284,11 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             j.replace("hw-matrix-parity-v1", "v0"),
             "wrong schema_version",
         ),
+        (
+            "schema_v2",
+            j.replace("hw-matrix-parity-v1", "hw-matrix-parity-v2"),
+            "wrong schema_version",
+        ),
         ("badsha", j.replace(SHA, "deadbeef"), "malformed git_sha"),
         (
             "empty",
@@ -316,8 +321,18 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             "invalid mode",
         ),
         (
+            "mode_upper",
+            j.replace(r#""mode":"run""#, r#""mode":"RUN""#),
+            "invalid mode",
+        ),
+        (
             "baddev",
             j.replace(r#""device":"cuda""#, r#""device":"tpu""#),
+            "invalid device",
+        ),
+        (
+            "dev_upper",
+            j.replace(r#""device":"cuda""#, r#""device":"CUDA""#),
             "invalid device",
         ),
         (
@@ -326,13 +341,28 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             "invalid status",
         ),
         (
+            "status_lower",
+            j.replace(r#""status":"PASS""#, r#""status":"pass""#),
+            "invalid status",
+        ),
+        (
             "badstatus_stretch",
             j.replace(r#""status":"STRETCH_PASS""#, r#""status":"NOT_MEASURED""#),
             "invalid status",
         ),
         (
+            "stretch_case",
+            j.replace(r#""status":"STRETCH_PASS""#, r#""status":"stretch_pass""#),
+            "invalid status",
+        ),
+        (
             "corr",
             j.replace(r#""correctness":"ok""#, r#""correctness":"mismatch""#),
+            "correctness",
+        ),
+        (
+            "corr_upper",
+            j.replace(r#""correctness":"ok""#, r#""correctness":"OK""#),
             "correctness",
         ),
         (
@@ -379,6 +409,14 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
         (
             "badsrc",
             j.replace(r#""source":"apr_profile_json""#, r#""source":"derived""#),
+            "brick_profile",
+        ),
+        (
+            "src_upper",
+            j.replace(
+                r#""source":"apr_profile_json""#,
+                r#""source":"APR_PROFILE_JSON""#,
+            ),
             "brick_profile",
         ),
         (
