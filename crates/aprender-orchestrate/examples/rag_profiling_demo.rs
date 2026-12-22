@@ -75,5 +75,5 @@ fn main() {
     println!("   d. Use --rag-profile flag for CLI output");
 
     println!("\n=== Demo Complete ===");
-    println!("Use 'batuta oracle --rag \"query\" --rag-profile' for CLI profiling.");
+    println!("Use 'aprender-orchestrate oracle --rag \"query\" --rag-profile' for CLI profiling.");
 }

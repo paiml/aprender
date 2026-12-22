@@ -172,6 +172,12 @@ fn test_with_min_relevance() {
     assert!((enhancer.min_relevance - 0.8).abs() < f32::EPSILON);
 }
 
+/// The oracle is asked through the program that is published today.
+#[test]
+fn test_oracle_program_is_the_current_name() {
+    assert_eq!(ORACLE_PROGRAM, "aprender-orchestrate");
+}
+
 /// Verify is_available returns a boolean without panicking
 #[test]
 fn test_is_available() {

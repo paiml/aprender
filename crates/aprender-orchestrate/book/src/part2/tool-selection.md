@@ -35,7 +35,7 @@ The full registry checks for nine tools:
 | `trueno` | SIMD/GPU compute | Cargo.toml dependency |
 | `aprender` | ML library | Cargo.toml dependency |
 | `realizar` | Inference runtime | Cargo.toml dependency |
-| `renacer` | Syscall tracing | `cargo install aprender-profile --locked` |
+| `aprender-profile` | Syscall tracing | `cargo install aprender-profile --locked` |
 
 ## Fallback Strategies
 

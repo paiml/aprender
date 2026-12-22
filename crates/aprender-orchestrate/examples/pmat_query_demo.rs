@@ -192,14 +192,14 @@ fn main() {
     println!("  +-----------------------------+");
 
     println!("\n\nCLI examples:");
-    println!("  batuta oracle --pmat-query \"error handling\"");
-    println!("  batuta oracle --pmat-query \"serialize\" --pmat-min-grade A");
-    println!("  batuta oracle --pmat-query \"cache\" --pmat-max-complexity 10");
-    println!("  batuta oracle --pmat-query \"allocator\" --pmat-include-source");
-    println!("  batuta oracle --pmat-query \"error\" --rag  # RRF-fused view");
-    println!("  batuta oracle --pmat-query \"error\" --format json");
-    println!("  batuta oracle --pmat-query \"error\" --format markdown");
-    println!("  batuta oracle --pmat-query \"tokenizer\" --pmat-all-local  # cross-project");
+    println!("  aprender-orchestrate oracle --pmat-query \"error handling\"");
+    println!("  aprender-orchestrate oracle --pmat-query \"serialize\" --pmat-min-grade A");
+    println!("  aprender-orchestrate oracle --pmat-query \"cache\" --pmat-max-complexity 10");
+    println!("  aprender-orchestrate oracle --pmat-query \"allocator\" --pmat-include-source");
+    println!("  aprender-orchestrate oracle --pmat-query \"error\" --rag  # RRF-fused view");
+    println!("  aprender-orchestrate oracle --pmat-query \"error\" --format json");
+    println!("  aprender-orchestrate oracle --pmat-query \"error\" --format markdown");
+    println!("  aprender-orchestrate oracle --pmat-query \"tokenizer\" --pmat-all-local  # cross-project");
 
     println!();
     println!("{}", "=".repeat(60));

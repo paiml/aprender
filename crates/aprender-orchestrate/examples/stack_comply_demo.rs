@@ -54,7 +54,7 @@ fn main() -> anyhow::Result<()> {
     println!("   • code-duplication: Detects duplicates via MinHash+LSH");
 
     println!("\n=== Demo Complete ===");
-    println!("Use 'batuta stack comply --help' for CLI usage.");
+    println!("Use 'aprender-orchestrate stack comply --help' for CLI usage.");
 
     Ok(())
 }

@@ -38,6 +38,9 @@ pub struct ToolRegistry {
     pub pmat: Option<ToolInfo>,
 }
 
+/// Program that traces system calls (formerly `renacer`).
+const PROFILE_PROGRAM: &str = "aprender-profile";
+
 impl ToolRegistry {
     /// Detect all available tools
     pub fn detect() -> Self {
@@ -51,7 +54,7 @@ impl ToolRegistry {
             trueno: detect_tool("trueno"),
             aprender: detect_tool("aprender"),
             realizar: detect_tool("realizar"),
-            renacer: detect_tool("aprender-profile"),
+            renacer: detect_tool(PROFILE_PROGRAM),
             pmat: detect_tool("pmat"),
         }
     }

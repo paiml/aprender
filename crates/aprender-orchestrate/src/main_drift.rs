@@ -21,7 +21,9 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
     let mut output = String::new();
     output.push_str(&format!(
         "{}\n\n",
-        format!("⚠️  batuta {} has outdated dependencies", batuta_version).bright_yellow().bold()
+        format!("⚠️  aprender-orchestrate {} has outdated dependencies", batuta_version)
+            .bright_yellow()
+            .bold()
     ));
 
     for drift in drifts {
@@ -39,7 +41,10 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
 /// Format self-drift as a blocking error.
 fn format_self_drift_error(batuta_version: &str, drifts: &[stack::DriftReport]) -> String {
     let mut output = String::new();
-    output.push_str(&format!("🔴 batuta {} has outdated dependencies\n\n", batuta_version));
+    output.push_str(&format!(
+        "🔴 aprender-orchestrate {} has outdated dependencies\n\n",
+        batuta_version
+    ));
 
     for drift in drifts {
         output.push_str(&format!(

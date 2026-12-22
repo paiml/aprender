@@ -174,7 +174,7 @@ fn main() {
     println!("🎨 24-bit True Color Highlighting (base16-ocean.dark):\n");
 
     println!("   Oracle output uses syntect for rich syntax highlighting.");
-    println!("   Try running: batuta oracle --recipe ml-random-forest\n");
+    println!("   Try running: aprender-orchestrate oracle --recipe ml-random-forest\n");
 
     // Show the color legend using raw ANSI escapes
     println!("   Color Legend:");
@@ -288,5 +288,5 @@ fn main() {
     );
 
     println!("✅ Oracle Mode ready for production queries!");
-    println!("   Run: batuta oracle --interactive");
+    println!("   Run: aprender-orchestrate oracle --interactive");
 }

@@ -13,6 +13,9 @@ use tracing::{debug, info, warn};
 
 use crate::evidence::Evidence;
 
+/// Program that answers oracle queries.
+const ORACLE_PROGRAM: &str = "aprender-orchestrate";
+
 /// Confidence level for hypotheses and checklist items
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -187,7 +190,7 @@ impl OracleEnhancer {
     /// Check if aprender-orchestrate is available
     #[must_use]
     pub fn is_available() -> bool {
-        Command::new("aprender-orchestrate")
+        Command::new(ORACLE_PROGRAM)
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -236,7 +239,7 @@ impl OracleEnhancer {
         debug!(query = %query, "Querying aprender-orchestrate oracle");
 
         // Run aprender-orchestrate oracle --rag
-        let output = Command::new("aprender-orchestrate")
+        let output = Command::new(ORACLE_PROGRAM)
             .args(["oracle", "--rag", &query])
             .output()
             .map_err(|e| OracleError::ExecutionFailed(e.to_string()))?;

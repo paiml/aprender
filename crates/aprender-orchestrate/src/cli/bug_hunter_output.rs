@@ -540,7 +540,7 @@ fn build_sarif(result: &HuntResult) -> serde_json::Value {
         "runs": [{
             "tool": {
                 "driver": {
-                    "name": "aprender-orchestrate bug-hunter",
+                    "name": "batuta bug-hunter",
                     "version": env!("CARGO_PKG_VERSION"),
                     "informationUri": "https://github.com/paiml/batuta"
                 }

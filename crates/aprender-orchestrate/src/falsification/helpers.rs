@@ -297,8 +297,13 @@ fn detect_nonrust_schema_deps(project_path: &Path) -> SchemaInfo {
     SchemaInfo { has_serde: has_schema_tool, has_serde_yaml: has_yaml_support, has_validator }
 }
 
-const VALIDATION_COMMANDS: &[&str] =
-    &["pv validate", "forjar validate", "aprender-orchestrate playbook validate"];
+/// `batuta` is the old name of `aprender-orchestrate`; projects still use it.
+const VALIDATION_COMMANDS: &[&str] = &[
+    "pv validate",
+    "forjar validate",
+    "aprender-orchestrate playbook validate",
+    "batuta playbook validate",
+];
 
 fn has_validation_in_build_files(project_path: &Path) -> bool {
     let makefile_content =
@@ -792,6 +797,17 @@ mod tests {
         assert!(info.has_serde_yaml, "serde_yaml_ng should be detected as has_serde_yaml");
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn test_playbook_validation_is_found_under_both_program_names() {
+        for program in ["aprender-orchestrate", "batuta"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            assert!(!has_validation_in_build_files(dir.path()));
+            let makefile = format!("check:\n\t{program} playbook validate pipeline.yaml\n");
+            std::fs::write(dir.path().join("Makefile"), makefile).expect("write");
+            assert!(has_validation_in_build_files(dir.path()), "{program}");
+        }
     }
 
     #[test]

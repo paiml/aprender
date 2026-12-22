@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => {
             eprintln!("❌ Pipeline failed: {}", e);
             eprintln!("\nNote: This is expected if transpiler tools (depyler, decy, bashrs)");
-            eprintln!("are not installed. Install them or run `batuta transpile` interactively.");
+            eprintln!("are not installed. Install them or run `aprender-orchestrate transpile` interactively.");
         }
     }
 

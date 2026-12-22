@@ -152,9 +152,9 @@ fn display_workspace_summary(summary: &WorkspaceSummary) {
     println!();
 
     println!("✅ Local Workspace Oracle ready!");
-    println!("   Run: batuta oracle --local");
-    println!("   Run: batuta oracle --dirty");
-    println!("   Run: batuta oracle --publish-order");
+    println!("   Run: aprender-orchestrate oracle --local");
+    println!("   Run: aprender-orchestrate oracle --dirty");
+    println!("   Run: aprender-orchestrate oracle --publish-order");
 }
 
 fn main() -> anyhow::Result<()> {

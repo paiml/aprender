@@ -269,9 +269,9 @@ pub(crate) enum Commands {
     /// Serve ML models via Realizar inference server
     ///
     /// Examples:
-    ///   batuta serve pacha://llama3:8b
-    ///   batuta serve ./model.gguf --port 8080
-    ///   batuta serve --openai-api
+    ///   aprender-orchestrate serve pacha://llama3:8b
+    ///   aprender-orchestrate serve ./model.gguf --port 8080
+    ///   aprender-orchestrate serve --openai-api
     Serve {
         /// Model reference (pacha://name:version, hf://org/model, or path)
         #[arg(value_name = "MODEL")]
@@ -301,9 +301,9 @@ pub(crate) enum Commands {
     /// Deploy ML models to production targets
     ///
     /// Examples:
-    ///   batuta deploy docker pacha://llama3:8b
-    ///   batuta deploy lambda my-model:v1.0
-    ///   batuta deploy k8s --replicas 3
+    ///   aprender-orchestrate deploy docker pacha://llama3:8b
+    ///   aprender-orchestrate deploy lambda my-model:v1.0
+    ///   aprender-orchestrate deploy k8s --replicas 3
     Deploy {
         #[command(subcommand)]
         command: cli::deploy::DeployCommand,
@@ -315,9 +315,9 @@ pub(crate) enum Commands {
     /// Toyota Way: Jidoka (automated gates), Genchi Genbutsu (evidence-based)
     ///
     /// Examples:
-    ///   batuta falsify .                     # Evaluate current project
-    ///   batuta falsify --critical-only       # Only CRITICAL items
-    ///   batuta falsify --format json         # JSON output for CI/CD
+    ///   aprender-orchestrate falsify .                     # Evaluate current project
+    ///   aprender-orchestrate falsify --critical-only       # Only CRITICAL items
+    ///   aprender-orchestrate falsify --format json         # JSON output for CI/CD
     Falsify {
         /// Project path to evaluate
         #[arg(default_value = ".")]
@@ -350,11 +350,11 @@ pub(crate) enum Commands {
     /// mutation testing, SBFL, static analysis, fuzzing, and concolic execution.
     ///
     /// Examples:
-    ///   batuta bug-hunter analyze .
-    ///   batuta bug-hunter hunt --stack-trace crash.log
-    ///   batuta bug-hunter falsify --target src/lib.rs
-    ///   batuta bug-hunter fuzz --target-unsafe
-    ///   batuta bug-hunter ensemble .
+    ///   aprender-orchestrate bug-hunter analyze .
+    ///   aprender-orchestrate bug-hunter hunt --stack-trace crash.log
+    ///   aprender-orchestrate bug-hunter falsify --target src/lib.rs
+    ///   aprender-orchestrate bug-hunter fuzz --target-unsafe
+    ///   aprender-orchestrate bug-hunter ensemble .
     #[command(name = "bug-hunter")]
     BugHunter {
         #[command(subcommand)]
@@ -364,10 +364,10 @@ pub(crate) enum Commands {
     /// Run deterministic YAML pipelines with BLAKE3 caching
     ///
     /// Examples:
-    ///   batuta playbook run pipeline.yaml
-    ///   batuta playbook validate pipeline.yaml
-    ///   batuta playbook status pipeline.yaml
-    ///   batuta playbook run pipeline.yaml --force -p model=large
+    ///   aprender-orchestrate playbook run pipeline.yaml
+    ///   aprender-orchestrate playbook validate pipeline.yaml
+    ///   aprender-orchestrate playbook status pipeline.yaml
+    ///   aprender-orchestrate playbook run pipeline.yaml --force -p model=large
     Playbook {
         #[command(subcommand)]
         command: cli::playbook::PlaybookCommand,
@@ -376,9 +376,9 @@ pub(crate) enum Commands {
     /// Sovereign agent runtime (perceive-reason-act loop).
     ///
     /// Examples:
-    ///   batuta agent run --manifest agent.toml --prompt "Hello"
-    ///   batuta agent validate --manifest agent.toml
-    ///   batuta agent chat --manifest agent.toml
+    ///   aprender-orchestrate agent run --manifest agent.toml --prompt "Hello"
+    ///   aprender-orchestrate agent validate --manifest agent.toml
+    ///   aprender-orchestrate agent chat --manifest agent.toml
     #[cfg(feature = "agents")]
     Agent {
         #[command(subcommand)]
@@ -394,8 +394,8 @@ pub(crate) enum Commands {
     /// All inference runs locally (GGUF/APR). No cloud. No API keys.
     ///
     /// Examples:
-    ///   batuta code --model path/to/model.gguf
-    ///   batuta code -p "Fix the auth bug"
+    ///   aprender-orchestrate code --model path/to/model.gguf
+    ///   aprender-orchestrate code -p "Fix the auth bug"
     #[cfg(feature = "agents")]
     Code {
         /// Path to local GGUF or APR model file (prefers .apr format).
@@ -430,4 +430,64 @@ pub(crate) enum Commands {
         #[arg(long)]
         manifest: Option<PathBuf>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// Former name of this program; built here so the scan skips this file.
+    const OLD_NAME: &str = concat!("bat", "uta");
+
+    /// Lines that keep the old name: a tool id that report consumers key on,
+    /// a header that `cli/deploy.rs` writes (#9757), and a detector for
+    /// projects that still call the old program.
+    const KEPT: &[&str] = &[" bug-hunter\",", " deploy docker", " playbook validate\","];
+
+    /// Each page is rendered on its own copy. Building the whole tree at once
+    /// panics in debug builds: `pacha prune` and the global options both
+    /// define `-d` (#9760).
+    fn assert_help_uses_current_name(command: &clap::Command, checked: &mut usize) {
+        let help = command.clone().render_long_help().to_string();
+        assert!(!help.contains(&format!("{OLD_NAME} ")), "{}: {help}", command.get_name());
+        *checked += 1;
+        for sub in command.get_subcommands() {
+            assert_help_uses_current_name(sub, checked);
+        }
+    }
+
+    #[test]
+    fn help_text_uses_the_current_program_name() {
+        let mut checked = 0;
+        assert_help_uses_current_name(&Cli::command(), &mut checked);
+        assert!(checked > 20, "only {checked} help pages were read");
+    }
+
+    #[test]
+    fn printed_commands_use_the_current_program_name() {
+        let old: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|sub| format!("{OLD_NAME} {}", sub.get_name()))
+            .collect();
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut files = 0;
+        let mut found = Vec::new();
+        for dir in ["src", "examples"] {
+            for entry in glob::glob(&format!("{root}/{dir}/**/*.rs")).expect("valid pattern") {
+                let path = entry.expect("readable path");
+                let text = std::fs::read_to_string(&path).expect("readable source");
+                files += 1;
+                for (index, line) in text.lines().enumerate() {
+                    let comment = line.trim_start().starts_with("//");
+                    let kept = KEPT.iter().any(|k| line.contains(&format!("{OLD_NAME}{k}")));
+                    if !comment && !kept && old.iter().any(|name| line.contains(name)) {
+                        found.push(format!("{}:{}: {line}", path.display(), index + 1));
+                    }
+                }
+            }
+        }
+        assert!(files > 100, "only {files} files were read");
+        assert!(found.is_empty(), "old program name in printed text:\n{}", found.join("\n"));
+    }
 }

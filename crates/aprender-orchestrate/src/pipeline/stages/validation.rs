@@ -48,16 +48,19 @@ impl ValidationStage {
         Ok(Self::compare_traces(&original_trace, &transpiled_trace))
     }
 
-    /// Trace a binary using Renacer and capture syscall output
-    pub fn trace_binary(binary: &std::path::Path) -> Result<Vec<String>> {
-        use std::process::Command;
+    /// Command that traces `binary`. `aprender-profile` takes the program to
+    /// trace only after `--`; without it every trace fails to parse.
+    fn trace_command(binary: &std::path::Path) -> std::process::Command {
+        let mut command = std::process::Command::new("aprender-profile");
+        command.arg("--").arg(binary);
+        command
+    }
 
-        // Run the binary with renacer tracing
-        // Note: This is a simplified approach - ideally we'd use the renacer library directly
-        let output = Command::new("aprender-profile")
-            .arg(binary.to_string_lossy().to_string())
-            .output()
-            .context("Failed to run aprender-profile")?;
+    /// Trace a binary with `aprender-profile` and capture syscall output
+    pub fn trace_binary(binary: &std::path::Path) -> Result<Vec<String>> {
+        // Note: This is a simplified approach - ideally we'd use the library directly
+        let output =
+            Self::trace_command(binary).output().context("Failed to run aprender-profile")?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -330,7 +333,7 @@ mod tests {
             PipelineContext::new(input_dir.path().to_path_buf(), output_dir.path().to_path_buf());
 
         let result = stage.execute(ctx).await.expect("async operation failed");
-        // Renacer is not installed, so trace_and_compare should fail
+        // The files are not executable, so tracing fails with or without the tool
         // This should produce a validation result with passed=false
         assert!(!result.validation_results.is_empty());
         assert!(!result.validation_results[0].passed);
@@ -350,7 +353,14 @@ mod tests {
         let result = ValidationStage::trace_binary(std::path::Path::new("/nonexistent/binary"));
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("renacer") || err.contains("Failed"));
+        assert!(err.contains("aprender-profile"), "{err}");
+    }
+
+    #[test]
+    fn test_trace_command_puts_the_binary_after_the_separator() {
+        let command = ValidationStage::trace_command(std::path::Path::new("/bin/true"));
+        assert_eq!(command.get_program(), "aprender-profile");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--", "/bin/true"]);
     }
 
     // =========================================================================
