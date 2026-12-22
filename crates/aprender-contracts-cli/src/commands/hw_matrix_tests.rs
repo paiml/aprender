@@ -435,10 +435,72 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
                 .replace(r#""mode":"run""#, r#""mode":"bench""#),
             "non-empty host/model",
         ),
+        (
+            "mode_before_device",
+            j.replace(r#""mode":"run""#, r#""mode":"bench""#)
+                .replace(r#""device":"cuda""#, r#""device":"tpu""#),
+            "invalid mode",
+        ),
+        (
+            "device_before_corr",
+            j.replace(r#""device":"cuda""#, r#""device":"tpu""#)
+                .replace(r#""correctness":"ok""#, r#""correctness":"mismatch""#),
+            "invalid device",
+        ),
+        (
+            "corr_before_throughput",
+            j.replace(r#""correctness":"ok""#, r#""correctness":"mismatch""#)
+                .replace(r#""apr_tps_100":7000"#, r#""apr_tps_100":0"#),
+            "correctness or fell back",
+        ),
+        (
+            "throughput_before_status",
+            j.replace(r#""apr_tps_100":7000"#, r#""apr_tps_100":0"#)
+                .replace(r#""status":"STRETCH_PASS""#, r#""status":"NOT_MEASURED""#),
+            "throughput",
+        ),
+        (
+            "status_before_brick_profile",
+            j.replace(r#""status":"STRETCH_PASS""#, r#""status":"NOT_MEASURED""#)
+                .replace(r#""derived":false"#, r#""derived":true"#),
+            "invalid status or STRETCH_PASS",
+        ),
+        (
+            "brick_profile_before_brick_entry",
+            j.replace(r#""derived":false"#, r#""derived":true"#)
+                .replace(r#""ms_per_tok":6.2"#, r#""ms_per_tok":-0.1"#),
+            "brick_profile",
+        ),
         ("badsha", j.replace(SHA, "deadbeef"), "malformed git_sha"),
         (
             "badsha_upper",
             j.replace(SHA, &SHA.to_uppercase()),
+            "malformed git_sha",
+        ),
+        (
+            "badsha_slash",
+            j.replace(SHA, &format!("{}a/", &SHA[..38])),
+            "malformed git_sha",
+        ),
+        (
+            "badsha_colon",
+            j.replace(SHA, &format!("{}a:", &SHA[..38])),
+            "malformed git_sha",
+        ),
+        (
+            "badsha_backtick",
+            j.replace(SHA, &format!("{}a`", &SHA[..38])),
+            "malformed git_sha",
+        ),
+        (
+            "badsha_g",
+            j.replace(SHA, &format!("{}ag", &SHA[..38])),
+            "malformed git_sha",
+        ),
+        (
+            "badsha_before_empty",
+            r#"{"schema_version":"hw-matrix-parity-v1","git_sha":"deadbeef","cells":[]}"#
+                .to_string(),
             "malformed git_sha",
         ),
         (
@@ -454,6 +516,17 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
                     r#""model":"Qwen4-35B-A3B-Q8_0""#,
                 )
                 .replace(r#""mode":"serve""#, r#""mode":"run""#),
+            "duplicate cell",
+        ),
+        (
+            "dupcell_before_validate",
+            j.replace(r#""host":"mini""#, r#""host":"gx10""#)
+                .replace(
+                    r#""model":"Qwen3.5-4B-Q4_K_M""#,
+                    r#""model":"Qwen4-35B-A3B-Q8_0""#,
+                )
+                .replace(r#""mode":"serve""#, r#""mode":"run""#)
+                .replace(r#""device":"cpu""#, r#""device":"tpu""#),
             "duplicate cell",
         ),
         (
@@ -611,26 +684,45 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             "invalid hw-matrix-parity-v1 JSON",
         ),
     ];
-    let expected_malformed_json = format!(
-        "invalid {SCHEMA_VERSION} JSON: {}",
-        serde_json::from_slice::<HwMatrixReceipt>(b"{not-json")
-            .err()
-            .unwrap()
-    );
     for (name, body, want) in cases {
         let p = write_sealed(td.path(), &format!("{name}.json"), &body, "named");
         let err = run_with_writer(&p, None, &mut Vec::new())
             .expect_err(name)
             .to_string();
-        if name == "malformed" {
-            assert_eq!(err, expected_malformed_json, "{name}");
-        } else if want.starts_with("invalid hw-matrix-parity-v1 JSON") {
-            assert!(
-                err.starts_with("invalid hw-matrix-parity-v1 JSON: "),
-                "{name}: got {err}"
+        if want.starts_with("invalid hw-matrix-parity-v1 JSON") {
+            let expected = format!(
+                "invalid {SCHEMA_VERSION} JSON: {}",
+                serde_json::from_slice::<HwMatrixReceipt>(body.as_bytes())
+                    .err()
+                    .unwrap()
             );
+            assert_eq!(err, expected, "{name}");
         } else {
             assert_eq!(err, want, "{name}");
         }
     }
+    let badsha_p = write_sealed(
+        td.path(),
+        "badsha_exp.json",
+        &j.replace(SHA, "deadbeef"),
+        "named",
+    );
+    assert_eq!(
+        run_with_writer(&badsha_p, Some(SHA), &mut Vec::new())
+            .expect_err("badsha before exp")
+            .to_string(),
+        "malformed git_sha"
+    );
+    let empty_p = write_sealed(
+        td.path(),
+        "empty_exp.json",
+        &format!(r#"{{"schema_version":"hw-matrix-parity-v1","git_sha":"{SHA}","cells":[]}}"#),
+        "named",
+    );
+    assert_eq!(
+        run_with_writer(&empty_p, Some(&"f".repeat(40)), &mut Vec::new())
+            .expect_err("exp before empty")
+            .to_string(),
+        "git_sha mismatch"
+    );
 }
