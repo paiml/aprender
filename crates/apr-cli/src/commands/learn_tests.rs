@@ -38,6 +38,7 @@ fn make_args(
         num_warps: None,
         tile_size: None,
         verify_parity: false,
+        verify_timing: false,
     }
 }
 
@@ -420,20 +421,239 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     let bound_k16 = 1e-4 * 4.0 + 1e-4 * g0.abs();
     let mut cand_k15_kill = oracle_ref.clone();
     cand_k15_kill[0] = (g0 + bound_k16 - 5e-6) as f32;
-    run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill))
+    run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill), None)
         .expect("within k=16 atol, outside k=15");
     let mut cand_k17_kill = oracle_ref.clone();
     cand_k17_kill[0] = (g0 + bound_k16 + 5e-6) as f32;
-    let e_k17 = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill))
+    let e_k17 = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill), None)
         .expect_err("outside k=16 atol, inside k=17");
     assert!(e_k17
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
-    let e_par = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]))
-        .expect_err("bad parity via run_to_with_probe");
+    let e_par = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]), None)
+        .expect_err("bad parity via run_to_with_hooks");
     assert!(e_par
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
+
+    // --verify-timing + --reward are mutually exclusive.
+    let mut conflict = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(1.0));
+    conflict.verify_timing = true;
+    let e_conf = run_to(&conflict, false, &mut Vec::new()).expect_err("mutually exclusive");
+    assert!(e_conf.to_string().contains("mutually exclusive"));
+
+    // Deterministic --verify-timing paths via run_to_with_hooks (zero host dependence).
+    let flags = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let mut vt_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_args.verify_timing = true;
+    // Verified (2x -> reward=0.25 -> updates=1, score > 0).
+    let mut out_v = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_v,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("verified timing");
+    let sv = String::from_utf8(out_v).expect("utf8");
+    assert!(
+        sv.contains("updates=1 ")
+            && !sv.contains("score=0.0000")
+            && sv.ends_with(" timing_verdict=verified\n")
+    );
+
+    // NoSpeedup (1.0x -> reward=0.0 -> updates=1, score=0.0000).
+    let mut out_ns = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        true,
+        &mut out_ns,
+        None,
+        Some(TimingSamples {
+            candidate_us: [1000.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("no speedup");
+    let sns = String::from_utf8(out_ns).expect("utf8");
+    assert!(
+        sns.contains("\"updates\":1,\"score\":0.0000")
+            && sns.ends_with(",\"timing_verdict\":\"no_speedup\"}\n")
+    );
+
+    // Host Inconclusive (BaselineDrift -> bandit_reward=None -> updates=0).
+    let mut out_inc = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_inc,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0,
+        }),
+    )
+    .expect("host inconclusive");
+    let sinc = String::from_utf8(out_inc).expect("utf8");
+    assert!(sinc.contains("updates=0 ") && sinc.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Candidate-attributable Inconclusive (TailUnstable(Cand) -> bandit_reward=Some(0.0) -> updates=1).
+    let mut cand_bad = [500.0; ROUNDS];
+    cand_bad[0] = 1001.0;
+    let mut out_ca = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_ca,
+        None,
+        Some(TimingSamples {
+            candidate_us: cand_bad,
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("cand-attributable inconclusive");
+    let sca = String::from_utf8(out_ca).expect("utf8");
+    assert!(sca.contains("updates=1 ") && sca.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Pin collect_paired_samples: anchor median anc[1] (not anc[0]/anc[2]) and cf/!cf assignment.
+    let mut anc_seq = [1200.0, 900.0, 1000.0].into_iter();
+    let mut call_log = Vec::new();
+    let paired = collect_paired_samples(|is_cand| {
+        if let Some(a) = anc_seq.next() {
+            assert!(!is_cand, "anchor must run baseline");
+            return Ok(a);
+        }
+        call_log.push(is_cand);
+        Ok(if is_cand { 500.0 } else { 1000.0 })
+    })
+    .expect("paired samples");
+    assert_eq!(paired.anchor_us, 1000.0);
+    assert_eq!(
+        paired.cand_first,
+        [true, false, false, true, true, false, false, true, true, false, false, true]
+    );
+    assert_eq!(paired.candidate_us, [500.0; ROUNDS]);
+    assert_eq!(paired.baseline_us, [1000.0; ROUNDS]);
+    assert_eq!(call_log.len(), ROUNDS * 2);
+    for (r, &cf) in paired.cand_first.iter().enumerate() {
+        assert_eq!(call_log[2 * r], cf);
+        assert_eq!(call_log[2 * r + 1], !cf);
+    }
+
+    // Policy persistence with --verify-timing: use non-canonical on-disk policy bytes (extra metadata key)
+    // so host-Inconclusive (BaselineDrift) kills moving `observed = true` outside `if let Some(r)`,
+    // while Verified persists updated checkpoint (`updates=[1,0,0,0]`, kills `!observed -> a.reward.is_none()`).
+    let vt_pol = dir.path().join("vt_policy.apr");
+    let base_vt = MacroKernelPolicy::new(1.0).expect("new");
+    let mut flat_vt = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        flat_vt.extend_from_slice(&base_vt.a_mat[i]);
+        flat_vt.extend_from_slice(&base_vt.b_vec[i]);
+        flat_vt.extend_from_slice(&base_vt.theta[i]);
+    }
+    let mut meta_vt = aprender::format::v2::AprV2Metadata::new("apr-learn-policy-v1");
+    meta_vt.custom.insert(
+        "updates".into(),
+        serde_json::Value::Array(vec![serde_json::Value::from(0u64); NUM_ARMS]),
+    );
+    meta_vt
+        .custom
+        .insert("note".into(), serde_json::Value::String("keep".into()));
+    let mut w_vt = aprender::format::v2::AprV2Writer::new(meta_vt);
+    w_vt.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat_vt);
+    let init_bytes = w_vt.write().expect("write non-canonical vt");
+    assert_ne!(init_bytes, base_vt.save_apr_bytes().expect("canonical"));
+    std::fs::write(&vt_pol, &init_bytes).expect("write init");
+    let mut vt_pol_args = make_args(Some(&vt_pol), None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_pol_args.verify_timing = true;
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0, // host-Inconclusive (BaselineDrift) -> must not rewrite
+        }),
+    )
+    .expect("host inconclusive preserves policy");
+    assert_eq!(std::fs::read(&vt_pol).expect("read"), init_bytes);
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0, // Verified -> must persist updates=[1,0,0,0]
+        }),
+    )
+    .expect("verified persists policy");
+    let updated_pol =
+        MacroKernelPolicy::load_apr_bytes(&std::fs::read(&vt_pol).expect("read updated"))
+            .expect("load updated");
+    assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
+
+    // Pin duration_to_us (kills as_millis/as_nanos) and measure_calibrated
+    // (kills 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap, run(reps)->run(1), Ok(0.0)).
+    assert!((duration_to_us(std::time::Duration::from_nanos(250_500)) - 250.5).abs() < 1e-9);
+    let cal50 = measure_calibrated(|r| Ok(f64::from(r) * 50.0)).expect("cal 50");
+    assert_eq!(cal50.anchor_us, 200.0);
+    let cal70 = measure_calibrated(|r| Ok(f64::from(r) * 70.0)).expect("cal 70");
+    assert_eq!(cal70.anchor_us, 280.0);
+    assert_eq!(cal70.candidate_us, [280.0; ROUNDS]);
+    assert_eq!(cal70.baseline_us, [280.0; ROUNDS]);
+    let mut last_reps = 0u32;
+    let _ = measure_calibrated(|r| {
+        last_reps = r;
+        Ok(0.0)
+    })
+    .expect("cal cap");
+    assert_eq!(last_reps, 1 << 16);
+
+    // Pin time_reps (kills (0..reps)->(0..1), duration_to_us(t0.elapsed())->0.0, and swallowed Err).
+    let mut calls = 0u32;
+    let elapsed = time_reps(3, || {
+        calls += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        Ok(())
+    })
+    .expect("time_reps");
+    assert_eq!(calls, 3);
+    assert!(elapsed >= 1000.0);
+    assert!(time_reps(3, || Err(fail("boom"))).is_err());
+    assert!(measure_calibrated(|_| Err(fail("boom"))).is_err());
+    assert!(collect_paired_samples(|_| Err(fail("boom"))).is_err());
+
+    // Pin live measure_probe_timing executes run_probe_matmul (kills step->Ok(()));
+    // time_reps sleep test above kills duration_to_us(t0.elapsed())->0.0.
+    let (_, probe_sum) = measure_probe_timing().expect("live probe timing");
+    assert!((probe_sum - exp_sum).abs() < 1e-3);
+
+    // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
+    let mut out_live = Vec::new();
+    run_to(&vt_args, true, &mut out_live).expect("live self-probe");
+    assert!(String::from_utf8(out_live)
+        .expect("utf8")
+        .contains("\"timing_verdict\":\""));
 }
 
 #[test]
