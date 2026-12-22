@@ -406,16 +406,17 @@ red_rows() {
     else printf 'all\tlane\t%s\n' "$(vget reason < "$b/verdict" 2> /dev/null | tr -d '\t')"; fi
 }
 
-# tickets BUNDLE COMMIT OUT: the standing release policy sends every red nightly row to a ticket. For
-# a verified red bundle, each red row opens the open issue titled "models-nightly red: <row> on <host>"
-# or comments on it, once per commit (the marker models-nightly@<C>: both cron slots relay the same C).
-# Every ticket names the ONE owner the standing policy records (release_policy.ticket_owner); with no
-# readable owner no ticket is opened and the step fails. MODELS_NIGHTLY_LADDER / MODELS_NIGHTLY_POLICY_LIB
-# point at another ladder / library (the case table and the mutant runs only).
-# OUT gets "host<TAB>row<TAB>#N" per row, the list a release's known failures name. A nightly row never
-# stops a release; a read or write that fails is a FAILED run of this step, never a ticket.
+# tickets BUNDLE COMMIT OUT: the standing release policy sends every red nightly row to a ticket, and ALL the rows go
+# to ONE ticket, release_policy.rollup_ticket (#9392). A verified red bundle writes one checklist line per red row
+# ("- [ ] <row> on <host>: <why>") between the markers RP_BEG and RP_END of that ticket's body, under the marker line
+# models-nightly@<C>. A verified green bundle writes "none red at <C>" into the same block, so a green run never
+# leaves a stale red. Text outside the markers stays byte-for-byte, and the body is read back after the write.
+# Refused (rc 2, nothing written) when the rollup ticket or, for a red bundle, the owner cannot be read, the ticket is
+# not open, its body does not hold exactly one block (or none), or the write cannot be proved. A bundle that is
+# neither green nor red touches nothing. OUT gets "host<TAB>row<TAB>#N" per red row. MODELS_NIGHTLY_GH,
+# _LADDER and _POLICY_LIB point at another gh, ladder and library (the case table and the mutant runs only).
 tickets() {
-    local b=$1 c=$2 out=$3 gh=${MODELS_NIGHTLY_GH:-gh} host row why title n j body mark owner len page=50 st=0
+    local b=$1 c=$2 out=$3 gh=${MODELS_NIGHTLY_GH:-gh} j state rn cur mark kind bl el lines blk new back wd
     local lib=${MODELS_NIGHTLY_POLICY_LIB:-$(dirname -- "$SCRIPT_PATH")/../lib/release_policy.sh}
     local ladder=${MODELS_NIGHTLY_LADDER:-$(dirname -- "$SCRIPT_PATH")/../../contracts/model-capability-ladder-v1.yaml}
     # A crux bundle is release day's CRUX smoke: its red stops a release, so it is never a known-failure row.
@@ -423,40 +424,52 @@ tickets() {
     [ "$j" = ladder ] || refuse "--tickets files ladder rows only; this is a $j bundle, and its red stops a release, never a known failure"
     [ "$MEASURE" = ladder ] || refuse "--tickets files ladder rows only, never under --measure $MEASURE: that red stops a release, never a known failure"
     : > "$out" || die "cannot write $out"
-    if [ "$(vget state < "$b/verdict" 2> /dev/null)" != red ]; then say "TICKETS none: the bundle at ${c:0:9} is not red"; return 0; fi
     . "$lib" || die "cannot load the release policy library $lib"
-    owner=$(rp_ticket_owner "$ladder") || { rp_ticket_owner "$ladder" > /dev/null; die "no ticket owner, so no ticket is opened: $RP_WHY"; }
-    mark="models-nightly@$c"
-    while IFS=$'\t' read -r host row why; do
-        title="models-nightly red: $row on $host"
-        if ! j=$("$gh" issue list --state open --limit "$page" --search "\"$title\" in:title" --json number,title); then
-            say "NOT-MEASURED: the issue search for '$title' failed"; st=1; continue
-        fi
-        n=$(printf '%s' "$j" | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | min // empty' 2> /dev/null)
-        # A search that fills its page may have cut the matching issue off, and output that is not a JSON
-        # list proves nothing: either way a missing title is not "no issue", so nothing is opened.
-        if [ -z "$n" ]; then
-            len=$(jq 'if type == "array" then length else error end' <<< "$j" 2> /dev/null) || len=""
-            if ! [[ "$len" =~ ^[0-9]+$ ]] || [ "$len" -ge "$page" ]; then
-                say "NOT-MEASURED: the issue search for '$title' returned a full page or no readable list"; st=1; continue
-            fi
-        fi
-        body="Red in the models nightly at ${c:0:9}: $why. Under the standing release policy this row cannot stop a release; the release notes list it as a known failure with this ticket until it is green. Owner: $owner. $mark"
-        if [ -n "$n" ]; then
-            if ! j=$("$gh" issue view "$n" --json body,comments); then say "NOT-MEASURED: reading #$n failed"; st=1; continue; fi
-            if grep -qF -- "$mark" <<< "$j"; then say "TICKET kept #$n: $title (already names ${c:0:9})"
-            elif "$gh" issue comment "$n" --body "$body" > /dev/null; then say "TICKET updated #$n: $title"
-            else say "NOT-MEASURED: commenting on #$n failed"; st=1; continue; fi
-        else
-            if ! n=$("$gh" issue create --title "$title" --body "$body"); then say "NOT-MEASURED: opening '$title' failed"; st=1; continue; fi
-            n=${n##*/}
-            [[ $n =~ ^[0-9]+$ ]] || { say "NOT-MEASURED: opening '$title' printed no issue url"; st=1; continue; }
-            say "TICKET opened #$n: $title"
-        fi
-        printf '%s\t%s\t#%s\n' "$host" "$row" "$n" >> "$out"
-    done < <(red_rows "$b")
-    [ "$st" = 0 ] || die "a ticket read or write failed; the rows above without TICKET have none"
-    say "TICKETS $(wc -l < "$out") row(s) at ${c:0:9} -> $out"
+    rn=$(rp_rollup_ticket "$ladder" 2>&1) || die "no rollup ticket, so nothing is written: $rn"
+    state=$(vget state < "$b/verdict" 2> /dev/null)
+    case $state in
+        red) rp_ticket_owner "$ladder" > /dev/null || die "no ticket owner, so nothing is written: $RP_WHY" ;;
+        green) ;;
+        *) say "TICKETS none: the bundle at ${c:0:9} is neither green nor red, so $rn is not touched"; return 0 ;;
+    esac
+    MN_WD=$(mktemp -d "${TMPDIR:-/tmp}/models-reds.XXXXXX") || die "cannot make a work directory"; wd=$MN_WD
+    trap 'if [ -n "${MN_WD:-}" ]; then rm -f -- "$MN_WD/cur" "$MN_WD/new"; rmdir -- "$MN_WD" 2>/dev/null; fi' EXIT
+    cur=$("$gh" issue view "${rn#\#}" --json state,body) || die "reading $rn failed: nothing is written"
+    [ "$(printf '%s' "$cur" | jq -r '.state // empty' 2> /dev/null)" = OPEN ] || die "$rn is not open, or its state cannot be read: nothing is written"
+    printf '%s' "$cur" | jq -j '.body // empty' > "$wd/cur" 2> /dev/null || die "the body of $rn cannot be read: nothing is written"
+    if [ "$state" = red ]; then
+        lines=$(red_rows "$b" | awk -F '\t' '{ print "- [ ] " $2 " on " $1 ": " $3 }')
+    else
+        lines="none red at $c"
+    fi
+    blk=$(printf '%s\n%s\n%s\n%s' "$RP_BEG" "models-nightly@$c" "$lines" "$RP_END")
+    # the markers: none (append the block), exactly one begin then one end (replace between them), anything else (refuse)
+    mark=$(awk -v b="$RP_BEG" -v e="$RP_END" '{ l = $0; sub(/\r$/, "", l) }
+        l == b { nb++; if (nb == 1) bl = NR; next }
+        l == e { ne++; if (ne == 1) el = NR; next }
+        END { if (nb == 0 && ne == 0) print "APPEND"; else if (nb == 1 && ne == 1 && bl < el) print "REPLACE " bl " " el; else print "BAD" }' "$wd/cur")
+    read -r kind bl el <<< "$mark"
+    case $kind in
+        APPEND)
+            { cat -- "$wd/cur"
+              if [ -s "$wd/cur" ]; then [ -z "$(tail -c1 -- "$wd/cur")" ] || printf '\n'; printf '\n'; fi
+              printf '%s\n' "$blk"; } > "$wd/new" || die "cannot build the new body of $rn" ;;
+        REPLACE)
+            { head -n $((bl - 1)) "$wd/cur"; printf "%s\n" "$blk"; tail -n +$((el + 1)) "$wd/cur"; } > "$wd/new" || die "cannot build the new body of $rn" ;;
+        *) die "the body of $rn does not hold one $RP_BEG then one $RP_END (or neither): nothing is written" ;;
+    esac
+    if cmp -s -- "$wd/new" "$wd/cur"; then
+        say "TICKET kept $rn: its block already holds models-nightly@${c:0:9} ($state)"
+    else
+        new=$("$gh" api -X PATCH "repos/{owner}/{repo}/issues/${rn#\#}" -F "body=@$wd/new") || die "writing $rn failed: not proved"
+        jq -e --argjson n "${rn#\#}" '.number == $n' <<< "$new" > /dev/null 2>&1 || die "the write to $rn did not return that issue"
+        back=$("$gh" issue view "${rn#\#}" --json body) || die "reading $rn back failed: not proved"
+        back=$(printf '%s' "$back" | jq -j '.body // empty'; printf x); back=${back%x}
+        [[ $back == *"$blk"* ]] || die "the read-back of $rn lacks its block: the write is not proved"
+        say "TICKET written $rn: models-nightly@${c:0:9} ($state), read back"
+    fi
+    [ "$state" != red ] || red_rows "$b" | awk -F '\t' -v n="$rn" '{ print $1 "\t" $2 "\t" n }' > "$out" || die "cannot write $out"
+    if [ "$state" = red ]; then say "TICKETS $(wc -l < "$out") row(s) at ${c:0:9} -> $rn ($out)"; else say "TICKETS cleared: $rn names none red at ${c:0:9}"; fi
 }
 
 # already_measured REPO COMMIT WORK -> 0 when a green or red verdict for COMMIT is pending or published
@@ -985,82 +998,107 @@ STUB
     mkb rc1 1
     row verify_recorded_not_measured_stays 0 "RELAY not_measured" "RELAY green" -- rl "$c1" "$tmp/v/rc1"
 
-    # -- tickets: every red nightly row opens or updates its ticket, through a gh stub that logs each call
+    # -- tickets: every red nightly row is one checklist line in the rollup ticket's block; a green run clears it
     cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FXGH_LOG"
 case "$1 $2" in
-    "issue list") [ "${FXGH_FAIL:-}" != list ] || exit 1; cat -- "$FXGH_LIST" ;;
-    "issue view") cat -- "$FXGH_VIEW" ;;
-    "issue comment") [ "${FXGH_FAIL:-}" != comment ] || exit 1 ;;
-    "issue create") echo "https://github.invalid/o/r/issues/77" ;;
+    "issue view") [ "${FXGH_FAIL:-}" != view ] || exit 1; cat -- "$FXGH_VIEW" ;;
+    "api -X") [ "${FXGH_FAIL:-}" != patch ] || exit 1
+        f=""; for a in "$@"; do case $a in body=@*) f=${a#body=@} ;; esac; done
+        [ -n "$f" ] || exit 9
+        if [ "${FXGH_FAIL:-}" != stale ]; then jq --rawfile b "$f" '.body = $b' "$FXGH_VIEW" > "$FXGH_VIEW.new" && mv -- "$FXGH_VIEW.new" "$FXGH_VIEW"; fi
+        echo '{"number":9392,"state":"OPEN"}' ;;
     *) exit 9 ;;
 esac
 GH
     chmod +x "$tmp/gh"
-    tkb() { # tkb NAME STATE LAMBDA-RUNGS-JSON -> a bundle dir
+    BEG='<!-- models-nightly-reds:begin -->'; END='<!-- models-nightly-reds:end -->'
+    OLDB="Intro
+$BEG
+models-nightly@$c2
+- [ ] old on lambda: x
+$END
+Tail
+"
+    tkb() { # tkb NAME STATE LAMBDA-RUNGS-JSON [no-gx10|bad-gx10] -> a bundle dir
         local d="$tmp/tk/$1"; mkdir -p -- "$d"
         printf 'state=%s\nreason=fixture %s\n' "$2" "$2" > "$d/verdict"
         [ -z "$3" ] || printf '{"red":1,"rungs":%s}\n' "$3" > "$d/lambda.json"
         [ -z "$3" ] || [ "${4:-}" = no-gx10 ] || printf '{"red":0,"rungs":[]}\n' > "$d/gx10.json"
         [ "${4:-}" != bad-gx10 ] || printf 'not json\n' > "$d/gx10.json"
     }
-    tk() { # tk BUNDLE LIST-JSON VIEW-JSON [FAIL] -> tickets' output, then the out file and the gh calls
-        printf '%s\n' "$2" > "$tmp/tk-list"; printf '%s\n' "$3" > "$tmp/tk-view"; : > "$tmp/tk-log"
-        ( export MODELS_NIGHTLY_GH="$tmp/gh" FXGH_LOG="$tmp/tk-log" FXGH_LIST="$tmp/tk-list" FXGH_VIEW="$tmp/tk-view" FXGH_FAIL="${4:-}" \
+    tk() { # tk BUNDLE BODY [FAIL] -> tickets' output: OUT, the rollup body after the run, the gh calls.
+        # BODY is the text, or @FILE to read it (exact bytes, trailing newline kept)
+        if [ "${2:0:1}" = @ ]; then cp -- "${2:1}" "$tmp/tk-body"; else printf '%s' "$2" > "$tmp/tk-body"; fi
+        : > "$tmp/tk-log"; rm -f -- "$tmp/tk-out"
+        jq -n --rawfile b "$tmp/tk-body" --arg s "${FXSTATE:-OPEN}" '{state:$s,body:$b}' > "$tmp/tk-view"
+        ( export MODELS_NIGHTLY_GH="$tmp/gh" FXGH_LOG="$tmp/tk-log" FXGH_VIEW="$tmp/tk-view" FXGH_FAIL="${3:-}" \
               MODELS_NIGHTLY_LADDER="${TK_LADDER:-$tmp/tk-ladder.yaml}"
           tickets "$1" "$c1" "$tmp/tk-out" ); local rc=$?
-        printf 'OUT %s\n' "$(tr '\t\n' '| ' < "$tmp/tk-out")"; printf 'GH %s\n' "$(tr '\n' ';' < "$tmp/tk-log")"
+        printf 'OUT %s\n' "$(tr '\t\n' '| ' < "$tmp/tk-out" 2> /dev/null)"
+        printf 'BODY %s\n' "$(jq -j '.body' "$tmp/tk-view" | tr '\n' '|')"
+        printf 'GH %s\n' "$(tr '\n' ';' < "$tmp/tk-log")"
         return "$rc"
     }
-    tkl() { # tkl NAME OWNER-LINE -> a ladder whose standing policy carries OWNER-LINE (- for none)
+    tkl() { # tkl NAME OWNER-LINE ROLLUP-LINE -> a ladder; - drops a line
         { printf 'ladder:\n  release_policy:\n    name: crux-smoke\n    since: "0.0.0"\n    date: "d"\n    quote: "q"\n'
           printf '    hosts: [lambda, gx10]\n    thinking: ["off"]\n    larger_rows: nightly\n    red_row_needs: ticket\n'
           [ "$2" = - ] || printf '    %s\n' "$2"
+          [ "$3" = - ] || printf '    %s\n' "$3"
           printf '    release_notes: known_failures\n  emergency_scopes:\n'; } > "$tmp/$1"
     }
-    tkl tk-ladder.yaml 'ticket_owner: "#42"'; tkl tk-noowner.yaml -; tkl tk-badowner.yaml 'ticket_owner: "Some One"'
-    tko() { local TK_LADDER="$1"; shift; tk "$@"; } # tko LADDER BUNDLE ... -> tk against another ladder
+    tkl tk-ladder.yaml 'ticket_owner: "#42"' 'rollup_ticket: "#9392"'
+    tkl tk-noowner.yaml - 'rollup_ticket: "#9392"'; tkl tk-badowner.yaml 'ticket_owner: "Some One"' 'rollup_ticket: "#9392"'
+    tkl tk-norollup.yaml 'ticket_owner: "#42"' -; tkl tk-badrollup.yaml 'ticket_owner: "#42"' 'rollup_ticket: "9392"'
+    tko() { local TK_LADDER="$1"; shift; tk "$@"; } # tko LADDER BUNDLE BODY -> tk against another ladder
+    tksame() { tk "$tmp/tk/red" "" > /dev/null; jq -j '.body' "$tmp/tk-view" > "$tmp/same-body"; tk "$tmp/tk/red" "@$tmp/same-body"; }
     R1='[{"id":"fx-1","file":"a.gguf","green":false},{"id":"fx-2","file":"b.gguf","green":true}]'
     tkb green green "$R1"
-    row tickets_green_bundle_touches_no_issue 0 "TICKETS none" "issue" -- tk "$tmp/tk/green" '[]' '{}'
+    row tickets_green_clears_the_block 0 "TICKETS cleared: #9392" "" -- tk "$tmp/tk/green" "$OLDB"
+    row tickets_green_body_outside_block_kept 0 "BODY Intro|$BEG|models-nightly@$c1|none red at $c1|$END|Tail|" "old on lambda" -- tk "$tmp/tk/green" "$OLDB"
     tkb red red "$R1"
-    row tickets_red_rung_opens_its_issue 0 "OUT lambda|fx-1|#77 " "fx-2" -- tk "$tmp/tk/red" '[]' '{}'
+    row tickets_red_rung_is_a_checklist_line 0 "BODY Intro|$BEG|models-nightly@$c1|- [ ] fx-1 on lambda: " "fx-2 on" -- tk "$tmp/tk/red" "$OLDB"
+    row tickets_red_rung_out_names_the_rollup 0 "OUT lambda|fx-1|#9392 " "" -- tk "$tmp/tk/red" "$OLDB"
+    row tickets_red_replaces_old_block_rows 0 "BODY Intro|" "old on lambda" -- tk "$tmp/tk/red" "$OLDB"
+    row tickets_same_commit_is_written_once 0 "TICKET kept #9392" "api -X" -- tksame
+    row tickets_appends_block_when_absent 0 "BODY Only prose.||$BEG|" "" -- tk "$tmp/tk/red" "Only prose."
+    tkb nm not_measured ""
+    row tickets_not_measured_touches_nothing 0 "neither green nor red, so #9392 is not touched" "api -X" -- tk "$tmp/tk/nm" "$OLDB"
     tkb cruxred red "$R1"; echo measure=crux >> "$tmp/tk/cruxred/verdict"
-    row tickets_crux_bundle_is_never_ticketed 3 "this is a crux bundle" "issue" -- tk "$tmp/tk/cruxred" '[]' '{}'
+    row tickets_crux_bundle_is_never_ticketed 3 "this is a crux bundle" "api -X" -- tk "$tmp/tk/cruxred" "$OLDB"
     tkc() { (set_measure crux; tk "$@"); }
-    row tickets_never_under_crux_measure 3 "never under --measure crux" "issue" -- tkc "$tmp/tk/red" '[]' '{}'
-    row tickets_name_the_policy_owner 0 "Owner: #42. models-nightly@" "" -- tk "$tmp/tk/red" '[]' '{}'
-    row tickets_no_owner_opens_nothing 2 "no ticket owner, so no ticket is opened: release_policy has no ticket_owner" "issue" -- \
-        tko "$tmp/tk-noowner.yaml" "$tmp/tk/red" '[]' '{}'
-    row tickets_bad_owner_opens_nothing 2 "ticket_owner 'Some One' is neither" "issue" -- tko "$tmp/tk-badowner.yaml" "$tmp/tk/red" '[]' '{}'
-    row tickets_no_ladder_opens_nothing 2 "cannot read the ladder" "issue" -- tko "$tmp/none.yaml" "$tmp/tk/red" '[]' '{}'
-    row tickets_open_issue_gets_a_comment 0 "TICKET updated #5" "issue create" -- tk "$tmp/tk/red" \
-        '[{"number":4,"title":"models-nightly red: fx-10 on lambda"},{"number":5,"title":"models-nightly red: fx-1 on lambda"}]' '{"body":"x","comments":[]}'
-    row tickets_same_commit_is_not_commented_twice 0 "TICKET kept #5" "issue comment" -- tk "$tmp/tk/red" \
-        '[{"number":5,"title":"models-nightly red: fx-1 on lambda"}]' "{\"body\":\"x\",\"comments\":[{\"body\":\"models-nightly@$c1\"}]}"
-    R0='[{"id":"fx-3","file":"c.gguf"},{"id":"fx-2","file":"b.gguf","green":true}]'
-    tkb nogreen red "$R0"
-    row tickets_rung_without_green_is_red 0 "OUT lambda|fx-3|#77 " "fx-2" -- tk "$tmp/tk/nogreen" '[]' '{}'
+    row tickets_never_under_crux_measure 3 "never under --measure crux" "api -X" -- tkc "$tmp/tk/red" "$OLDB"
+    row tickets_no_owner_writes_nothing 2 "release_policy has no ticket_owner" "api -X" -- \
+        tko "$tmp/tk-noowner.yaml" "$tmp/tk/red" "$OLDB"
+    row tickets_bad_owner_writes_nothing 2 "ticket_owner 'Some One' is neither" "api -X" -- tko "$tmp/tk-badowner.yaml" "$tmp/tk/red" "$OLDB"
+    row tickets_no_rollup_writes_nothing 2 "no rollup ticket, so nothing is written: release_policy has no rollup_ticket" "issue view" -- \
+        tko "$tmp/tk-norollup.yaml" "$tmp/tk/red" "$OLDB"
+    row tickets_bad_rollup_writes_nothing 2 "rollup_ticket '9392' is not #N" "issue view" -- tko "$tmp/tk-badrollup.yaml" "$tmp/tk/red" "$OLDB"
+    row tickets_no_ladder_writes_nothing 2 "cannot read the ladder" "api -X" -- tko "$tmp/none.yaml" "$tmp/tk/red" "$OLDB"
+    row tickets_ladder_without_owner_writes_nothing 2 "no rollup ticket, so nothing is written" "api -X" -- tko "$tmp/tk-noowner.yaml" "$tmp/tk/green" "$OLDB"
+    FXSTATE=CLOSED
+    row tickets_closed_rollup_writes_nothing 2 "is not open, or its state cannot be read" "api -X" -- tk "$tmp/tk/red" "$OLDB"
+    unset FXSTATE
+    row tickets_failed_read_writes_nothing 2 "reading #9392 failed: nothing is written" "api -X" -- tk "$tmp/tk/red" "$OLDB" view
+    row tickets_two_begin_markers_write_nothing 2 "does not hold one" "api -X" -- tk "$tmp/tk/red" "$BEG
+$BEG
+$END"
+    row tickets_begin_without_end_writes_nothing 2 "does not hold one" "api -X" -- tk "$tmp/tk/red" "$BEG
+models-nightly@$c2"
+    row tickets_failed_write_fails_the_step 2 "writing #9392 failed: not proved" "" -- tk "$tmp/tk/red" "$OLDB" patch
+    row tickets_stale_write_is_not_proved 2 "the read-back of #9392 lacks its block" "" -- tk "$tmp/tk/red" "$OLDB" stale
     tkb lane red ""
-    row tickets_red_with_no_rung_is_a_lane_row 0 "models-nightly red: lane on all" "" -- tk "$tmp/tk/lane" '[]' '{}'
+    row tickets_red_with_no_rung_is_a_lane_row 0 "- [ ] lane on all: " "" -- tk "$tmp/tk/lane" "$OLDB"
     tkb nogx red "$R1" no-gx10
-    row tickets_missing_host_is_its_own_row 0 "OUT lambda|fx-1|#77 gx10|lane|#77 " "lane on all" -- tk "$tmp/tk/nogx" '[]' '{}'
+    row tickets_missing_host_is_its_own_row 0 "- [ ] lane on gx10: " "lane on all" -- tk "$tmp/tk/nogx" "$OLDB"
     tkb badgx red "$R1" bad-gx10
-    row tickets_unreadable_host_is_its_own_row 0 "OUT lambda|fx-1|#77 gx10|lane|#77 " "lane on all" -- tk "$tmp/tk/badgx" '[]' '{}'
+    row tickets_unreadable_host_is_its_own_row 0 "- [ ] lane on gx10: " "" -- tk "$tmp/tk/badgx" "$OLDB"
     R25=$(for i in $(seq 1 25); do printf '{"id":"fx-%s","file":"f%s.gguf","green":false}\n' "$i" "$i"; done | jq -sc .)
     tkb many red "$R25"
-    row tickets_every_red_row_no_cap 0 "lambda|fx-25|#77" "" -- tk "$tmp/tk/many" '[]' '{}'
-    P50=$(for i in $(seq 1 50); do printf '{"number":%s,"title":"models-nightly red: fx-1%s on lambda"}\n' "$((100 + i))" "$i"; done | jq -sc .)
-    row tickets_full_search_page_opens_nothing 2 "NOT-MEASURED: the issue search for 'models-nightly red: fx-1 on lambda' returned a full page" "issue create" -- \
-        tk "$tmp/tk/red" "$P50" '{}'
-    row tickets_unreadable_search_opens_nothing 2 "returned a full page or no readable list" "issue create" -- tk "$tmp/tk/red" 'not json' '{}'
-    row tickets_non_list_search_opens_nothing 2 "returned a full page or no readable list" "issue create" -- tk "$tmp/tk/red" '{}' '{}'
-    row tickets_failed_search_fails_the_step 2 "NOT-MEASURED: the issue search" "TICKET opened" -- tk "$tmp/tk/red" '[]' '{}' list
+    row tickets_every_red_row_no_cap 0 "|fx-25|#9392" "" -- tk "$tmp/tk/many" "$OLDB"
     tkb unset red '[{"id":"fx-n","file":"n.gguf"},{"id":"fx-z","file":"z.gguf","green":null},{"id":"fx-g","file":"g.gguf","green":true}]'
-    row tickets_unset_green_rung_is_red 0 "OUT lambda|fx-n|#77 lambda|fx-z|#77 " "fx-g" -- tk "$tmp/tk/unset" '[]' '{}'
-    row tickets_failed_comment_fails_the_step 2 "NOT-MEASURED: commenting on #5" "OUT lambda" -- tk "$tmp/tk/red" \
-        '[{"number":5,"title":"models-nightly red: fx-1 on lambda"}]' '{"body":"x","comments":[]}' comment
+    row tickets_unset_green_rung_is_red 0 "OUT lambda|fx-n|#9392 lambda|fx-z|#9392 " "fx-g" -- tk "$tmp/tk/unset" "$OLDB"
 
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     rm -rf -- "${tmp:?}"
@@ -1093,13 +1131,7 @@ m21_plant_feeds_readiness	s/\[ -n "\$4" \] [|][|] bundle=\$ev/bundle=$ev/
 m22_unmeasured_feeds_readiness	s/case \$state in green[|]red[)] \[/case $state in *) [/
 m23_nightly_judges_a_scope	s/ MODELS_T1_SCOPE=none \&\&/ \&\&/
 m24_green_rungs_ticketed	s/select\(.green != true\)/select(.green != null)/
-m25_existing_issue_ignored	s/^        if \[ -n "\$n" \]; then$/        if false; then/
-m26_commented_every_slot	s/grep -qF -- "\$mark" <<< "\$j"; then say/false; then say/
-m27_ticket_failure_passes	s/^    \[ "\$st" = 0 \] [|][|] die "a ticket/    true || die "a ticket/
-m28_ticket_names_no_owner	s/ Owner: \$owner\.//
-m29_ownerless_ticket_opened	s/owner=\$\(rp_ticket_owner "\$ladder"\) [|][|] \{/owner=$(rp_ticket_owner "$ladder") || true || {/
 m30_rung_without_green_unticketed	s/select\(.green != true\)/select(.green == false)/
-m31_full_search_page_trusted	s/\[ "\$len" -ge "\$page" \]/false/
 m32_non_list_search_trusted	s/if type == "array" then length else error end/length/
 m33_crux_scope_leaked	s/unset MODELS_T1_SCOPE && //
 m34_measure_key_unchecked	s/\[ "\$\{v:-ladder\}" = "\$MEASURE" \] [|][|]/true ||/
@@ -1141,6 +1173,13 @@ m70_git_C_operand_not_skipped	s#if \(x == "-C"\) \{ j \+= 2; continue \}#if (x =
 m71_shell_D_not_noexec	s#if \(ch == "n" [|][|] ch == "D"\) noexec = 1#if (ch == "n") noexec = 1#
 m72_refusal_is_final	s/case \$s in green[|]red[)] say/case $s in green|red|not_measured) say/
 m73_env_refusal_is_red	s/[(]BUILD-FAILED[|]NOT-THE-RELEASE/(BUILD-FAILED|ENV:|NOT-THE-RELEASE/
+m76_body_outside_markers_dropped	s/tail -n \+\$\(\(el \+ 1\)\) "\$wd\/cur"/tail -n +99999 "$wd\/cur"/
+m77_write_failure_passes	s/ \|\| die "writing \$rn failed: not proved"/ || true/
+m78_read_back_unchecked	s/\[\[ \$back == \*"\$blk"\* \]\] \|\| die/true || die/
+m79_bad_owner_opened	s/red\) rp_ticket_owner "\$ladder" > \/dev\/null \|\| die/red) true || die/
+m80_same_commit_rewritten	s/if cmp -s -- "\$wd\/new" "\$wd\/cur"; then/if false; then/
+m81_closed_rollup_written	s/ = OPEN \] \|\| die/ = OPEN ] || true || die/
+m82_two_markers_accepted	s/print "BAD" \}/print "APPEND" }/
 m74_real_build_failure_rerolled	s/case \$s in green[|]red[)] say/case $s in green) say/'
 mutants() {
     local tmp pass=0 fail=0 name expr o rc

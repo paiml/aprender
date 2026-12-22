@@ -112,18 +112,24 @@ row backslash-kept        0 1 "$(plant bs 's/^    quote: .*$/    quote: "a\\\\nb
 # A synthesized copy that cannot be written is rc 2, never the uncovered ladder.
 TMPDIR="$tmp/no-such-dir" row mktemp-failed 2 0 "$ladder" 0.71.0 'mktemp failed'
 
-# rp_known_failures: the release notes' known-failures list. A gh stub answers the nightly issue search.
+# rp_known_failures: the release notes' known-failures list. A gh stub answers the rollup ticket's view (KF_VIEW,
+# a JSON body; KF_VIEW_FAIL=1 fails it) and the nightly issue search (KF_JSON; KF_FAIL=1 fails it).
 cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
+if [ "$1 $2" = "issue view" ]; then
+    [ "${KF_VIEW_FAIL:-}" != 1 ] || exit 1
+    printf '%s\n' "${KF_VIEW:-{\"body\":\"<!-- models-nightly-reds:begin -->\\n<!-- models-nightly-reds:end -->\\n\"\}}"
+    exit 0
+fi
 [ "${KF_FAIL:-}" != 1 ] || exit 1
 printf '%s\n' "$KF_JSON"
 GH
 chmod +x "$tmp/gh"
-# kf NAME WANT_RC LADDER ISSUES-JSON FAIL PATTERN [FORBID]
+# kf NAME WANT_RC LADDER ISSUES-JSON FAIL PATTERN [FORBID]   (KFV, KFVF in the environment: the rollup view)
 kf() {
     local out rc
     n=$((n + 1))
-    out=$(RP_GH="$tmp/gh" KF_JSON="$4" KF_FAIL="$5" rp_known_failures "$3" o/r 2>&1) && rc=0 || rc=$?
+    out=$(RP_GH="$tmp/gh" KF_JSON="$4" KF_FAIL="$5" KF_VIEW="${KFV:-}" KF_VIEW_FAIL="${KFVF:-}" rp_known_failures "$3" o/r 2>&1) && rc=0 || rc=$?
     if [ "$rc" != "$2" ] || ! grep -qE -- "$6" <<< "$out" || { [ -n "${7:-}" ] && grep -qE -- "$7" <<< "$out"; }; then
         printf 'FAIL %s: rc %s (want %s), output:\n%s\n' "$1" "$rc" "$2" "$out"; fail=$((fail + 1)); return 0
     fi
@@ -143,6 +149,15 @@ kf kf-full-search-unread    0 "$ladder" "$(jq -nc '[range(1000) | {number: (. + 
     'could not be read when this release was cut \(not measured\)' 'red in the models nightly'
 kf kf-999-rows-listed       0 "$ladder" "$(jq -nc '[range(999) | {number: (. + 1), title: "models-nightly red: r\(.) on gx10"}]')" "" \
     '^- r998 on gx10: red in the models nightly, #999$' 'not measured'
+# the rollup ticket's checklist: its rows are listed under #9392; a row an old per-row ticket also names is listed once
+KFV='{"body":"<!-- models-nightly-reds:begin -->\n- [ ] fx-1 on gx10: why\n<!-- models-nightly-reds:end -->\n"}' \
+    kf kf-rollup-row-listed 0 "$ladder" '[]' "" '^- fx-1 on gx10: red in the models nightly, #9392$' 'not measured'
+KFV='{"body":"<!-- models-nightly-reds:begin -->\n- [ ] fx-1 on gx10: why\n<!-- models-nightly-reds:end -->\n"}' \
+    kf kf-rollup-row-listed-once 0 "$ladder" '[{"number":12,"title":"models-nightly red: fx-1 on gx10"}]' "" \
+    '^- fx-1 on gx10: red in the models nightly, #9392$' '#12'
+KFVF=1 kf kf-rollup-unread-said 0 "$ladder" '[]' "" 'could not be read when this release was cut \(not measured\)' '^- none$'
+KFV='{"body":"<!-- models-nightly-reds:begin -->\n"}' \
+    kf kf-rollup-unclosed-said 0 "$ladder" '[]' "" 'could not be read when this release was cut \(not measured\)' '^- none$'
 
 # rp_ticket_owner: the one owner every nightly red-row ticket names. No owner, no ticket.
 # own NAME WANT_RC LADDER PATTERN  (rc 0: PATTERN matches stdout; rc 2: PATTERN matches RP_WHY)
