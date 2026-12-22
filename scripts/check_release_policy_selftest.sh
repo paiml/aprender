@@ -204,6 +204,25 @@ none red at $B
     kf kf-none-red-other-with-row-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
 KFV=$(kv "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\n- [ ] fx-1 on gx10: why' "$A")") \
     kf kf-rollup-unclosed-said 0 "$ladder" '[]' "" "$NOT" '^- none$'
+# A row the readers cannot carry exactly is refused (not measured), never dropped: a TAB anywhere in the row line
+# (the readers keep only two-field lines), or a backslash in the row name (awk -v reads it as an escape, so it
+# would skip the wrong old ticket).
+TB=$(printf '\t')
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: boom$TB tail")") \
+    kf kf-row-tab-in-why-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1$TB on gx10: why")") \
+    kf kf-row-tab-in-name-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why$TB")") \
+    kf kf-row-trailing-tab-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] a\\nb on gx10: why")") \
+    kf kf-row-backslash-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] a\\nb on gx10: why")") \
+    kf kf-row-backslash-keeps-old-ticket 0 "$NK" '[{"number":12,"title":"models-nightly red: a"}]' "" '^- a: red in the models nightly, #12$'
 
 # rp_ticket_owner: the one owner every nightly red-row ticket names. No owner, no ticket.
 # own NAME WANT_RC LADDER PATTERN  (rc 0: PATTERN matches stdout; rc 2: PATTERN matches RP_WHY)

@@ -127,7 +127,9 @@ rp_reds() {
         l == "none red at " cm { nn++; next }
         l ~ /^none red at / { fail("the block says none red at another commit: " l) }
         /^- \[[ x]\] / { s = substr(l, 7); i = index(s, ": ")
+            if (l ~ /\t/) fail("a checklist row holds a TAB")
             if (i < 2) fail("unreadable checklist row: " l)
+            if (substr(s, 1, i - 1) ~ /\\/) fail("a checklist row name holds a backslash")
             nr++; printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 2); next }
         { fail("unknown line in the block: " l) }
         END { if (ph != 2) fail("the models nightly block is absent or not closed")
