@@ -106,7 +106,6 @@ fn ignores_comments_strings_inner_attr_bare_and_overqualified_contract_and_macro
         r#"type F = fn(#[contract("c")] ...);"#,
         r#"fn f() { let _ = |#[contract("c")] x| x; }"#,
         r#"fn f(s: S) { let S { #[contract("c")] .. } = s; }"#,
-        r#"unsafe extern "C" { #[contract("c")] pub safe fn k(); }"#,
         r#"// #[contract("c")] pub fn k() {}"#,
         r#"/* #[contract("c")] */ pub fn k() {}"#,
         r##"const S: &str = "#[contract(\"c\")]"; pub fn k() {}"##,
@@ -124,6 +123,7 @@ fn ignores_comments_strings_inner_attr_bare_and_overqualified_contract_and_macro
 fn ignores_all_test_and_dead_cfg_forms_across_items_and_exprs() {
     for src in [
         r#"#[cfg(test)] mod t { #[contract("c")] fn f() {} }"#,
+        r#"#[cfg(test,)] mod t { #[contract("c")] fn f() {} }"#,
         r#"#[cfg(r#test)] mod t { #[contract("c")] fn f() {} }"#,
         r#"#![cfg(test)] #[contract("c")] pub fn k() {}"#,
         r#"#[cfg(all(test, unix))] mod t { #[contract("c")] fn f() {} }"#,
@@ -285,6 +285,10 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
         r#"type F = fn(#[cfg(!!)] ...);"#,
         r#"fn f(s: S) { let S { #[cfg(!!)] a } = s; }"#,
         r#"fn f() { let _ = |#[cfg(!!)] x| x; }"#,
+        r#"fn f() { let _ = |#[cfg(!!)] x: u8| x; }"#,
+        r#"fn f() { let _ = #[cfg(!!)] 1; }"#,
+        r#"fn f() { let _ = #[cfg(!!)] x; }"#,
+        r#"#[cfg(!!)] mod p {} #[path = "x.rs"] mod o;"#,
         r#"fn f() { let _ = |#[cfg(!!)] _| 0; }"#,
         r#"fn f() { let _ = |#[cfg(!!)] (a, b)| a; }"#,
         r#"fn f() { let _ = |#[cfg(!!)] S(a)| a; }"#,
@@ -321,4 +325,8 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
     assert!(analyze_rust_source("fn broken(")
         .unwrap_err()
         .starts_with("parse error:"));
+    assert_eq!(
+        analyze_rust_source(r#"unsafe extern "C" { #[cfg(!!)] pub safe fn k(); }"#),
+        Err("verbatim syntax unsupported in kernels".into())
+    );
 }

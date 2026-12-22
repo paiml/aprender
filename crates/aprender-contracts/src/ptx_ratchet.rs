@@ -63,7 +63,7 @@ fn or_fb<'a>(a: &'a [Attribute], fb: Option<&'a [Attribute]>) -> Option<&'a [Att
     (!a.is_empty()).then_some(a).or(fb)
 }
 fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
-    macro_rules! ea { ($($v:ident),* $(,)?) => { match e {
+    macro_rules! ea { ($e:expr; $($v:ident),*) => { match $e {
         $(Expr::$v(x) => Some(&x.attrs),)*
         Expr::Assign(x) => or_fb(&x.attrs, expr_attrs(&x.left)),
         Expr::Binary(x) => or_fb(&x.attrs, expr_attrs(&x.left)),
@@ -75,11 +75,7 @@ fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
         Expr::Range(x) => or_fb(&x.attrs, x.start.as_deref().and_then(expr_attrs)),
         _ => None,
     } }; }
-    ea!(
-        Array, Async, Block, Break, Call, Closure, Const, Continue, ForLoop, Group, If, Infer, Let,
-        Lit, Loop, Macro, Match, MethodCall, Paren, Path, RawAddr, Reference, Repeat, Return,
-        Struct, TryBlock, Tuple, Unary, Unsafe, While, Yield
-    )
+    ea!(e; Array, Async, Block, Break, Call, Closure, Const, Continue, ForLoop, Group, If, Infer, Let, Lit, Loop, Macro, Match, MethodCall, Paren, Path, RawAddr, Reference, Repeat, Return, Struct, TryBlock, Tuple, Unary, Unsafe, While, Yield)
 }
 #[derive(Default)]
 struct Visitor(bool, Option<String>);
@@ -129,18 +125,24 @@ impl<'ast> Visit<'ast> for Visitor {
     }
     fn visit_pat(&mut self, p: &'ast Pat) {
         macro_rules! pa { ($p:expr; $($v:ident),*) => { match $p { $(Pat::$v(x) => Some(&x.attrs),)* _ => None } }; }
-        let a = pa!(p; Const, Ident, Lit, Macro, Or, Paren, Path, Range, Reference, Rest, Slice,
-            Struct, Tuple, TupleStruct, Type, Wild);
+        let a = pa!(p; Const, Ident, Lit, Macro, Paren, Path, Range, Reference, Slice, Struct, Tuple, TupleStruct, Type, Wild);
         if a.is_none_or(|a| self.check(a, false)) {
             visit_pat(self, p);
         }
     }
+    fn visit_foreign_item(&mut self, i: &'ast ForeignItem) {
+        if matches!(i, ForeignItem::Verbatim(_)) {
+            self.1
+                .get_or_insert_with(|| "verbatim syntax unsupported in kernels".into());
+        } else {
+            visit_foreign_item(self, i);
+        }
+    }
     fn visit_macro(&mut self, m: &'ast Macro) {
         let inc = |s: &PathSegment| s.ident.unraw() == "include";
-        if self.1.is_none()
-            && (m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()))
-        {
-            self.1 = Some("include! forbidden in kernels".into());
+        if m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()) {
+            self.1
+                .get_or_insert_with(|| "include! forbidden in kernels".into());
         }
     }
     va!(visit_impl_item_fn: ImplItemFn => true, visit_trait_item_fn: TraitItemFn => true,
@@ -151,13 +153,11 @@ impl<'ast> Visit<'ast> for Visitor {
         visit_type_param: TypeParam => false, visit_lifetime_param: LifetimeParam => false,
         visit_impl_item_type: ImplItemType => false, visit_trait_item_type: TraitItemType => false,
         visit_pat_type: PatType => false, visit_pat_rest: PatRest => false,
-        visit_foreign_item_fn: ForeignItemFn => false,
-        visit_foreign_item_static: ForeignItemStatic => false, visit_field_pat: FieldPat => false,
-        visit_receiver: Receiver => false, visit_bare_fn_arg: BareFnArg => false,
-        visit_variadic: Variadic => false, visit_impl_item_macro: ImplItemMacro => false,
-        visit_trait_item_macro: TraitItemMacro => false,
-        visit_foreign_item_macro: ForeignItemMacro => false,
-        visit_foreign_item_type: ForeignItemType => false,
+        visit_foreign_item_fn: ForeignItemFn => false, visit_foreign_item_static: ForeignItemStatic => false,
+        visit_field_pat: FieldPat => false, visit_receiver: Receiver => false,
+        visit_bare_fn_arg: BareFnArg => false, visit_variadic: Variadic => false,
+        visit_impl_item_macro: ImplItemMacro => false, visit_trait_item_macro: TraitItemMacro => false,
+        visit_foreign_item_macro: ForeignItemMacro => false, visit_foreign_item_type: ForeignItemType => false,
         visit_bare_variadic: BareVariadic => false);
 }
 /// Analyze a Rust source string; returns `Ok(true)` if it carries a live production `#[contract(...)]`.
