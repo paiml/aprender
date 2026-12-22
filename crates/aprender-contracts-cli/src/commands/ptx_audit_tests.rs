@@ -484,26 +484,39 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
 
     let err = run_ratchet_with_writer(&ok_file, &mut FailWriter)
         .expect_err("writer IO error must propagate");
-    assert!(err.to_string().contains("disk full"));
+    assert_eq!(err.to_string(), "disk full");
 
     let err = run_ratchet_with_writer(&unann_file, &mut Vec::new())
         .expect_err("unannotated file must fail");
-    assert!(err.to_string().contains("missing #[contract]"));
+    assert_eq!(
+        err.to_string(),
+        format!("{}: missing #[contract]", unann_file.display())
+    );
 
     let bad_file = dir.path().join("broken.rs");
     std::fs::write(&bad_file, "fn broken(").expect("write broken");
     let err =
         run_ratchet_with_writer(&bad_file, &mut Vec::new()).expect_err("parse error must fail");
-    assert!(err.to_string().contains("parse error:"));
+    assert_eq!(
+        err.to_string(),
+        provable_contracts::ptx_ratchet::analyze_rust_source("fn broken(").unwrap_err()
+    );
 
     let missing = dir.path().join("missing.rs");
     let err =
         run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");
-    assert!(err.to_string().contains("read "));
+    let expected_io = std::fs::symlink_metadata(&missing).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("read {}: {expected_io}", missing.display())
+    );
 
     let err = run_ratchet_with_writer(dir.path(), &mut Vec::new())
         .expect_err("directory / non-regular file must fail");
-    assert!(err.to_string().contains("not a regular file"));
+    assert_eq!(
+        err.to_string(),
+        format!("{}: not a regular file", dir.path().display())
+    );
 
     #[cfg(unix)]
     {
@@ -511,7 +524,10 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
         std::os::unix::fs::symlink(&ok_file, &sym_file).expect("symlink");
         let err = run_ratchet_with_writer(&sym_file, &mut Vec::new())
             .expect_err("symlink to regular file must fail");
-        assert!(err.to_string().contains("not a regular file"));
+        assert_eq!(
+            err.to_string(),
+            format!("{}: not a regular file", sym_file.display())
+        );
     }
 
     assert_eq!(

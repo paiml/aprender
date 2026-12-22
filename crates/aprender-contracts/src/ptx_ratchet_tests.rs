@@ -324,14 +324,13 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
             "src={src}"
         );
     }
-    assert!(analyze_rust_source(
-        r#"fn f() { let _ = #[cfg(test)] ..{ #[contract("c")] fn g() {} 1 }; }"#
-    )
-    .unwrap_err()
-    .starts_with("parse error:"));
-    assert!(analyze_rust_source("fn broken(")
-        .unwrap_err()
-        .starts_with("parse error:"));
+    for bad in [
+        r#"fn f() { let _ = #[cfg(test)] ..{ #[contract("c")] fn g() {} 1 }; }"#,
+        "fn broken(",
+    ] {
+        let want = format!("parse error: {}", syn::parse_file(bad).err().unwrap());
+        assert_eq!(analyze_rust_source(bad), Err(want), "src={bad}");
+    }
     for src in [
         r#"unsafe extern "C" { #[cfg(!!)] pub safe fn k(); }"#,
         r#"#[contract("c")] fn f() { become include!("a.rs"); }"#,
