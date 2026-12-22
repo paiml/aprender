@@ -613,7 +613,7 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     .expect("cal cap");
     assert_eq!(last_reps, 1 << 16);
 
-    // Pin time_reps (kills (0..reps)->(0..1) and duration_to_us(t0.elapsed())->0.0).
+    // Pin time_reps (kills (0..reps)->(0..1), duration_to_us(t0.elapsed())->0.0, and swallowed Err).
     let mut calls = 0u32;
     let elapsed = time_reps(3, || {
         calls += 1;
@@ -623,6 +623,13 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     .expect("time_reps");
     assert_eq!(calls, 3);
     assert!(elapsed >= 1000.0);
+    assert!(time_reps(3, || Err(fail("boom"))).is_err());
+    assert!(measure_calibrated(|_| Err(fail("boom"))).is_err());
+    assert!(collect_paired_samples(|_| Err(fail("boom"))).is_err());
+
+    // Pin live measure_probe_timing clears MIN_SAMPLE_US (kills time_reps->Ok(0.0) and step->Ok(())).
+    let live_s = measure_probe_timing().expect("live probe timing");
+    assert!(live_s.anchor_us >= MIN_SAMPLE_US);
 
     // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
     let mut out_live = Vec::new();
