@@ -14,7 +14,7 @@ Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
 
 ### Breaking changes
 
-Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733` and `#9742` were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733`, `#9742` and `#9763` (which reverts `#9742`) were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
 
 - **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
 - **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
