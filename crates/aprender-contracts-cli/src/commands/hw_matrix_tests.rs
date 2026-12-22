@@ -80,6 +80,23 @@ fn valid_receipts_and_cli_dispatch_pass() {
     let p3 = write_sealed(td.path(), "max1e9.json", &max1e9, "named");
     run_with_writer(&p3, None, &mut Vec::new()).expect("exact 1e9");
 
+    // Minimum valid throughput boundary (1/1 PASS kills v > 0 -> v > 1)
+    let min1 = j
+        .replace(r#""apr_tps_100":1000"#, r#""apr_tps_100":1"#)
+        .replace(r#""llama_tps_100":1000"#, r#""llama_tps_100":1"#);
+    let p_min = write_sealed(td.path(), "min1.json", &min1, "named");
+    run_with_writer(&p_min, None, &mut Vec::new()).expect("exact 1/1 throughput");
+
+    // Literal ".sha256" path without calling seal_path_for (kills suffix mutation)
+    let lit_p = td.path().join("lit.json");
+    std::fs::write(&lit_p, &j).unwrap();
+    std::fs::write(
+        td.path().join("lit.json.sha256"),
+        format!("{}  lit.json\n", sha256_hex(j.as_bytes())),
+    )
+    .unwrap();
+    run_with_writer(&lit_p, Some(SHA), &mut Vec::new()).expect("literal .sha256 seal");
+
     // Same host+model with run+serve pair is allowed (unique on (host, model, mode))
     let run_serve = j.replace(r#""host":"mini""#, r#""host":"gx10""#).replace(
         r#""model":"Qwen3.5-4B-Q4_K_M""#,
