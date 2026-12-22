@@ -210,7 +210,7 @@ metadata:
 
     hardware_provenance:
       command: "cargo run -q -p aprender-ci-tools -- dogfood-baseline  # section: totals"
-      unknown: 427
+      unknown: 426
       direction: "may only DECREASE -- 427 is a ceiling"
       note: >
         Hardware is never inferred from a feature's name. A CUDA kernel with no
