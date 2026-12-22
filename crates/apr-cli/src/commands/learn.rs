@@ -98,9 +98,6 @@ pub(crate) fn verify_probe_against_oracle(cand: &[f32]) -> Result<f32, CliError>
         .map_err(|v| fail(format!("parity check failed: {v:?}")))?;
     Ok(cand.iter().copied().sum())
 }
-pub(crate) fn duration_to_us(d: std::time::Duration) -> f64 {
-    d.as_secs_f64() * 1e6
-}
 pub(crate) fn collect_paired_samples(
     mut f: impl FnMut(bool) -> Result<f64, CliError>,
 ) -> Result<TimingSamples, CliError> {
@@ -128,20 +125,23 @@ pub(crate) fn measure_calibrated(
     }
     collect_paired_samples(|_| run(reps))
 }
-pub(crate) fn time_reps(
-    reps: u32,
-    mut f: impl FnMut() -> Result<(), CliError>,
-) -> Result<f64, CliError> {
-    let t0 = Instant::now();
-    (0..reps).try_for_each(|_| f())?;
-    Ok(duration_to_us(t0.elapsed()))
-}
-pub(crate) fn measure_probe_timing() -> Result<(TimingSamples, f32), CliError> {
-    let mut sum = 0.0f32;
+pub(crate) fn measure_probe_with(
+    mut clock_ns: impl FnMut() -> u64,
+) -> Result<(TimingSamples, f32, usize), CliError> {
+    let (mut sum, mut calls) = (0.0f32, 0usize);
     let s = measure_calibrated(|r| {
-        time_reps(r, || run_probe_matmul().map(|v| sum = v.into_iter().sum()))
+        let t0 = clock_ns();
+        for _ in 0..r {
+            calls += 1;
+            sum = run_probe_matmul()?.into_iter().sum();
+        }
+        Ok(clock_ns().saturating_sub(t0) as f64 / 1000.0)
     })?;
-    Ok((s, sum))
+    Ok((s, sum, calls))
+}
+fn measure_probe_timing() -> Result<TimingSamples, CliError> {
+    let t0 = Instant::now();
+    Ok(measure_probe_with(|| t0.elapsed().as_nanos() as u64)?.0)
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
@@ -190,7 +190,7 @@ pub(crate) fn run_to_with_hooks(
     };
     let (mut observed, mut timing_tag) = (a.reward.is_some(), None);
     if a.verify_timing {
-        let v = score_timing(&timing.map_or_else(|| measure_probe_timing().map(|(s, _)| s), Ok)?);
+        let v = score_timing(&timing.map_or_else(measure_probe_timing, Ok)?);
         if let Some(r) = v.bandit_reward() {
             pol.observe(&ctx, arm, r as f32).map_err(fail)?;
             observed = true;

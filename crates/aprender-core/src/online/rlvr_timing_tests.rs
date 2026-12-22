@@ -172,7 +172,7 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
             TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
         );
     }
-    // mb.min(a) kills BOTH -> mb (a < mb) and -> a (mb < a).
+    // mb.min(a) kills -> mb (a < mb), -> a (mb < a), and -> 0.5*(mb+a) (cs=20.5 -> 48.8x vs 51.2x).
     let mut t_min_a = good_timing();
     t_min_a.anchor_us = 1000.0;
     t_min_a.baseline_us = [1100.0; ROUNDS];
@@ -184,7 +184,7 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
     let mut t_min_mb = good_timing();
     t_min_mb.anchor_us = 1100.0;
     t_min_mb.baseline_us = [1000.0; ROUNDS];
-    t_min_mb.candidate_us = [21.0; ROUNDS];
+    t_min_mb.candidate_us = [20.5; ROUNDS];
     assert_eq!(
         score_timing(&t_min_mb),
         TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Cand))
@@ -329,6 +329,13 @@ fn score_timing_pins_order_drift_paired_gate_and_speedup_caps() {
     t_ob_rev.baseline_us = fill_by_flag(&t_ob_rev.cand_first, g_true, g_false);
     assert_eq!(
         score_timing(&t_ob_rev),
+        TimingVerdict::Inconclusive(TimingNoise::OrderEffect(Side::Base))
+    );
+    // Baseline 1000 vs 1030.3 kills m0.min(m1) -> 0.5*(m0+m1) (30.3 > 30.0 vs 30.45).
+    let mut t_ob_avg = good_timing();
+    t_ob_avg.baseline_us = fill_by_flag(&t_ob_avg.cand_first, [1000.0; 6], [1030.3; 6]);
+    assert_eq!(
+        score_timing(&t_ob_avg),
         TimingVerdict::Inconclusive(TimingNoise::OrderEffect(Side::Base))
     );
     let mut t_oc = good_timing();

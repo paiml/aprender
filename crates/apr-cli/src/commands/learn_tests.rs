@@ -612,9 +612,10 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
             .expect("load updated");
     assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
 
-    // Pin duration_to_us (kills as_millis/as_nanos) and measure_calibrated
-    // (kills 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap, run(reps)->run(1), Ok(0.0)).
-    assert!((duration_to_us(std::time::Duration::from_nanos(250_500)) - 250.5).abs() < 1e-9);
+    // Pin measure_calibrated (kills reps=1->2, 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap,
+    // first-call Err unwrap_or, run(reps)->run(1)) and collect_paired_samples (anchor & round Err).
+    let cal300 = measure_calibrated(|r| Ok(f64::from(r) * 300.0)).expect("cal 300");
+    assert_eq!(cal300.anchor_us, 300.0);
     let cal50 = measure_calibrated(|r| Ok(f64::from(r) * 50.0)).expect("cal 50");
     assert_eq!(cal50.anchor_us, 200.0);
     let cal70 = measure_calibrated(|r| Ok(f64::from(r) * 70.0)).expect("cal 70");
@@ -628,27 +629,98 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     })
     .expect("cal cap");
     assert_eq!(last_reps, 1 << 16);
-
-    // Pin time_reps (kills (0..reps)->(0..1), duration_to_us(t0.elapsed())->0.0, and swallowed Err).
-    let mut calls = 0u32;
-    let elapsed = time_reps(3, || {
-        calls += 1;
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        Ok(())
+    let mut first_err = true;
+    assert!(measure_calibrated(|_| {
+        if std::mem::take(&mut first_err) {
+            Err(fail("first"))
+        } else {
+            Ok(300.0)
+        }
     })
-    .expect("time_reps");
-    assert_eq!(calls, 3);
-    assert!(elapsed >= 1000.0);
-    assert!(time_reps(3, || Err(fail("boom"))).is_err());
-    assert!(measure_calibrated(|_| Err(fail("boom"))).is_err());
-    assert!(collect_paired_samples(|_| Err(fail("boom"))).is_err());
+    .is_err());
+    for fail_at in [0usize, 3, 4] {
+        let mut n = 0usize;
+        assert!(collect_paired_samples(|_| {
+            let cur = n;
+            n += 1;
+            if cur == fail_at {
+                Err(fail("boom"))
+            } else {
+                Ok(1000.0)
+            }
+        })
+        .is_err());
+    }
 
-    // Pin live measure_probe_timing executes run_probe_matmul (kills step->Ok(()));
-    // time_reps sleep test above kills duration_to_us(t0.elapsed())->0.0.
-    let (_, probe_sum) = measure_probe_timing().expect("live probe timing");
+    // Pin measure_probe_with deterministically with non-zero-based injected clock (zero sleep/wall-clock!):
+    // kills 0..r->0..1, /1000.0, t0 subtraction, Ok(0.0), and step->Ok(()).
+    let mut clk = [1_000u64, 71_000, 1_000, 141_000, 1_000, 281_500].into_iter();
+    let mut phase = false;
+    let (probe_s, probe_sum, probe_calls) = measure_probe_with(|| {
+        if let Some(v) = clk.next() {
+            return v;
+        }
+        phase = !phase;
+        if phase {
+            1_000
+        } else {
+            281_500
+        }
+    })
+    .expect("measure_probe_with");
+    assert!((probe_s.anchor_us - 280.5).abs() < 1e-9);
     assert!((probe_sum - exp_sum).abs() < 1e-3);
+    assert_eq!(probe_calls, 1 + 2 + 4 + (3 + ROUNDS * 2) * 4);
 
-    // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
+    // Pin observe(&ctx, arm, ..) -> observe(&ctx, 0, ..) with a policy favoring arm 1.
+    let arm1_path = dir.path().join("arm1.apr");
+    let mut arm1_pol = MacroKernelPolicy::new(1.0).expect("new");
+    arm1_pol.theta[1] = [1.0; 6];
+    std::fs::write(&arm1_path, arm1_pol.save_apr_bytes().expect("save arm1")).expect("write arm1");
+    let mut arm1_args = make_args(Some(&arm1_path), None, 4096, 4096, 1, "q4k", 1, 89, None);
+    arm1_args.verify_timing = true;
+    run_to_with_hooks(
+        &arm1_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("arm1 verified");
+    let arm1_reloaded =
+        MacroKernelPolicy::load_apr_bytes(&std::fs::read(&arm1_path).expect("read arm1"))
+            .expect("load arm1");
+    assert_eq!(arm1_reloaded.updates, [0, 1, 0, 0]);
+
+    // Pin {pj}{tj} and {pv}{tv} ordering when both --verify-parity and --verify-timing are enabled.
+    let mut both_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    both_args.verify_parity = true;
+    both_args.verify_timing = true;
+    let good_s = TimingSamples {
+        candidate_us: [500.0; ROUNDS],
+        baseline_us: [1000.0; ROUNDS],
+        cand_first: flags,
+        anchor_us: 1000.0,
+    };
+    let mut both_txt = Vec::new();
+    run_to_with_hooks(&both_args, false, &mut both_txt, None, Some(good_s)).expect("both txt");
+    assert!(String::from_utf8(both_txt)
+        .expect("utf8")
+        .ends_with(&format!(" parity_sum={exp_2dp} timing_verdict=verified\n")));
+    let mut both_json = Vec::new();
+    run_to_with_hooks(&both_args, true, &mut both_json, None, Some(good_s)).expect("both json");
+    assert!(String::from_utf8(both_json)
+        .expect("utf8")
+        .ends_with(&format!(
+            ",\"parity_sum\":{exp_2dp},\"timing_verdict\":\"verified\"}}\n"
+        )));
+
+    // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring).
     let mut out_live = Vec::new();
     run_to(&vt_args, true, &mut out_live).expect("live self-probe");
     assert!(String::from_utf8(out_live)
