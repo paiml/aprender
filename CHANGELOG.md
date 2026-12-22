@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
   retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
   the generator's own version and runs `apr serve run <model>`, installs `curl` for the health
-  check, and builds on Debian bookworm so the binary also starts on older bases.
+  check, and builds on Debian bookworm so the binary also starts on bases with a newer glibc.
   `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
 - **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
   suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
