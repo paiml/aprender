@@ -65,6 +65,7 @@ fn ignores_comments_strings_inner_attr_bare_and_overqualified_contract_and_macro
     for src in [
         r#"#![contract("c")] pub fn k() {}"#,
         r#"#[contract] pub fn k() {}"#,
+        r#"#[contract = "c"] pub fn k() {}"#,
         r#"#[other::contract("c")] pub fn k() {}"#,
         r#"#[aprender_contracts_macros::other("c")] pub fn k() {}"#,
         r#"#[aprender_contracts_macros::contract::x("c")] pub fn k() {}"#,
