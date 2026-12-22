@@ -505,17 +505,18 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
     let missing = dir.path().join("missing.rs");
     let err =
         run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");
-    let expected_io = std::fs::metadata(&missing).unwrap_err();
+    let expected_io = std::fs::read_to_string(&missing).unwrap_err();
     assert_eq!(
         err.to_string(),
         format!("read {}: {expected_io}", missing.display())
     );
 
-    let err = run_ratchet_with_writer(dir.path(), &mut Vec::new())
-        .expect_err("directory / non-regular file must fail");
+    let err =
+        run_ratchet_with_writer(dir.path(), &mut Vec::new()).expect_err("directory must fail");
+    let expected_dir_io = std::fs::read_to_string(dir.path()).unwrap_err();
     assert_eq!(
         err.to_string(),
-        format!("{}: not a regular file", dir.path().display())
+        format!("read {}: {expected_dir_io}", dir.path().display())
     );
 
     assert_eq!(
