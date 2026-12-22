@@ -176,7 +176,7 @@ pub fn run(receipt_path: &Path, contracts_dir: &Path) -> AuditResult {
 pub fn run_ratchet_with_writer(f: &Path, w: &mut impl std::io::Write) -> AuditResult {
     let p = f.display();
     let io = |x: std::io::Error| gate_err(format!("read {p}: {x}"));
-    let md = std::fs::symlink_metadata(f).map_err(io)?;
+    let md = std::fs::metadata(f).map_err(io)?;
     if !md.file_type().is_file() {
         return Err(gate_err(format!("{p}: not a regular file")));
     }

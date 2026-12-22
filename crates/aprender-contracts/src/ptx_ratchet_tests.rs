@@ -4,6 +4,7 @@ use super::analyze_rust_source;
 fn detects_live_production_contract_attributes() {
     for src in [
         r#"#[contract("c", equation = "e")] pub fn k() {}"#,
+        r#"#[contract(a b)] pub fn k() {}"#,
         r#"#[r#contract("c")] pub fn k() {}"#,
         r#"#[contract("c")] pub fn a() {} pub fn b() {}"#,
         r#"#[aprender_contracts_macros::contract("c")] pub struct K;"#,

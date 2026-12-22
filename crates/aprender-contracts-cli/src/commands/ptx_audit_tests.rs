@@ -505,7 +505,7 @@ fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
     let missing = dir.path().join("missing.rs");
     let err =
         run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");
-    let expected_io = std::fs::symlink_metadata(&missing).unwrap_err();
+    let expected_io = std::fs::metadata(&missing).unwrap_err();
     assert_eq!(
         err.to_string(),
         format!("read {}: {expected_io}", missing.display())
