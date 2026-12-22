@@ -303,6 +303,8 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
         r#"fn f() { let _ = |#[cfg(!!)] const { 1 }| 0; }"#,
         r#"fn f(s: S) { let S { #[cfg(!!)] .. } = s; }"#,
         r#"fn f(#[cfg(!!)] x: u8) -> include!("x.rs") {}"#,
+        r#"fn f(s: S) { match s { S { #[cfg(!!)] a } | S { a: _ } => {} } }"#,
+        r#"unsafe extern "C" { #[cfg(!!)] fn f(); pub safe fn k(); }"#,
         r#"#[cfg(!!)] mod p {} fn f() { include!("a.rs"); }"#,
         r#"fn f() { #[cfg(!!)] _; }"#,
         r#"fn f() { loop { #[cfg(!!)] continue; } }"#,
@@ -325,8 +327,14 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
     assert!(analyze_rust_source("fn broken(")
         .unwrap_err()
         .starts_with("parse error:"));
-    assert_eq!(
-        analyze_rust_source(r#"unsafe extern "C" { #[cfg(!!)] pub safe fn k(); }"#),
-        Err("verbatim syntax unsupported in kernels".into())
-    );
+    for src in [
+        r#"unsafe extern "C" { #[cfg(!!)] pub safe fn k(); }"#,
+        r#"#[contract("c")] fn f() { become include!("a.rs"); }"#,
+    ] {
+        assert_eq!(
+            analyze_rust_source(src),
+            Err("verbatim syntax unsupported in kernels".into()),
+            "src={src}"
+        );
+    }
 }

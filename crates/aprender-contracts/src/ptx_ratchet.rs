@@ -54,10 +54,8 @@ fn has_inc(ts: TokenStream) -> bool {
     })
 }
 fn item_attrs(i: &Item) -> Option<(&[Attribute], bool)> {
-    macro_rules! ia { ($($v:ident => $ok:expr),* $(,)?) => { match i { $(Item::$v(x) => Some((&x.attrs, $ok)),)* _ => None } }; }
-    ia!(Fn => true, Struct => true, Enum => true, Impl => true, Trait => true, Mod => true,
-        Const => false, Static => false, Type => false, Use => false, Macro => false,
-        ExternCrate => false, ForeignMod => false, Union => false, TraitAlias => false)
+    macro_rules! ia { ($i:expr; $($v:ident => $ok:expr),*) => { match $i { $(Item::$v(x) => Some((&x.attrs, $ok)),)* _ => None } }; }
+    ia!(i; Fn => true, Struct => true, Enum => true, Impl => true, Trait => true, Mod => true, Const => false, Static => false, Type => false, Use => false, Macro => false, ExternCrate => false, ForeignMod => false, Union => false, TraitAlias => false)
 }
 fn or_fb<'a>(a: &'a [Attribute], fb: Option<&'a [Attribute]>) -> Option<&'a [Attribute]> {
     (!a.is_empty()).then_some(a).or(fb)
@@ -80,6 +78,9 @@ fn expr_attrs(e: &Expr) -> Option<&[Attribute]> {
 #[derive(Default)]
 struct Visitor(bool, Option<String>);
 impl Visitor {
+    fn err(&mut self, m: &str) {
+        self.1.get_or_insert_with(|| m.into());
+    }
     fn check(&mut self, attrs: &[Attribute], allow: bool) -> bool {
         if self.1.is_some() || attrs.iter().any(is_non_prod) {
             return false;
@@ -112,37 +113,38 @@ impl Visitor {
 macro_rules! va { ($($m:ident: $t:ty => $ok:expr),* $(,)?) => { $(
     fn $m(&mut self, n: &'ast $t) { if self.check(&n.attrs, $ok) { $m(self, n); } }
 )* }; }
+macro_rules! vv { ($($m:ident: $t:ident),*) => { $(
+    fn $m(&mut self, i: &'ast $t) { if matches!(i, $t::Verbatim(_)) { self.err("verbatim syntax unsupported in kernels"); } else { $m(self, i); } }
+)* }; }
 impl<'ast> Visit<'ast> for Visitor {
-    fn visit_item(&mut self, item: &'ast Item) {
-        if item_attrs(item).is_none_or(|(a, ok)| self.check(a, ok)) {
-            visit_item(self, item);
+    fn visit_item(&mut self, i: &'ast Item) {
+        if matches!(i, Item::Verbatim(_)) {
+            self.err("verbatim syntax unsupported in kernels");
+        } else if item_attrs(i).is_none_or(|(a, ok)| self.check(a, ok)) {
+            visit_item(self, i);
         }
     }
     fn visit_expr(&mut self, e: &'ast Expr) {
-        if expr_attrs(e).is_none_or(|a| self.check(a, false)) {
+        if matches!(e, Expr::Verbatim(_)) {
+            self.err("verbatim syntax unsupported in kernels");
+        } else if expr_attrs(e).is_none_or(|a| self.check(a, false)) {
             visit_expr(self, e);
         }
     }
     fn visit_pat(&mut self, p: &'ast Pat) {
         macro_rules! pa { ($p:expr; $($v:ident),*) => { match $p { $(Pat::$v(x) => Some(&x.attrs),)* _ => None } }; }
         let a = pa!(p; Const, Ident, Lit, Macro, Paren, Path, Range, Reference, Slice, Struct, Tuple, TupleStruct, Type, Wild);
-        if a.is_none_or(|a| self.check(a, false)) {
+        if matches!(p, Pat::Verbatim(_)) {
+            self.err("verbatim syntax unsupported in kernels");
+        } else if a.is_none_or(|a| self.check(a, false)) {
             visit_pat(self, p);
         }
     }
-    fn visit_foreign_item(&mut self, i: &'ast ForeignItem) {
-        if matches!(i, ForeignItem::Verbatim(_)) {
-            self.1
-                .get_or_insert_with(|| "verbatim syntax unsupported in kernels".into());
-        } else {
-            visit_foreign_item(self, i);
-        }
-    }
+    vv!(visit_foreign_item: ForeignItem, visit_impl_item: ImplItem, visit_trait_item: TraitItem, visit_type: Type);
     fn visit_macro(&mut self, m: &'ast Macro) {
         let inc = |s: &PathSegment| s.ident.unraw() == "include";
         if m.path.segments.last().is_some_and(inc) || has_inc(m.tokens.clone()) {
-            self.1
-                .get_or_insert_with(|| "include! forbidden in kernels".into());
+            self.err("include! forbidden in kernels");
         }
     }
     va!(visit_impl_item_fn: ImplItemFn => true, visit_trait_item_fn: TraitItemFn => true,
