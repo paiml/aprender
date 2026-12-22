@@ -458,3 +458,68 @@ fn propagates_writer_io_error_and_pins_default_contracts_arg() {
             if contracts == std::path::Path::new("contracts")
     ));
 }
+
+#[test]
+fn ptx_ratchet_cli_runs_formats_and_propagates_errors() {
+    struct FailWriter;
+    impl std::io::Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ok_file = dir.path().join("a.rs");
+    let unann_file = dir.path().join("b.rs");
+    std::fs::write(&ok_file, r#"#[contract("c")] pub fn a() {}"#).expect("write");
+    std::fs::write(&unann_file, "pub fn b() {}").expect("write");
+
+    let mut buf = Vec::new();
+    run_ratchet_with_writer(&ok_file, &mut buf).expect("annotated file passes");
+    let out = String::from_utf8(buf).expect("utf8");
+    assert_eq!(out, format!("ptx-ratchet: ok {}\n", ok_file.display()));
+
+    let err = run_ratchet_with_writer(&ok_file, &mut FailWriter)
+        .expect_err("writer IO error must propagate");
+    assert!(err.to_string().contains("disk full"));
+
+    let err = run_ratchet_with_writer(&unann_file, &mut Vec::new())
+        .expect_err("unannotated file must fail");
+    assert!(err.to_string().contains("missing #[contract]"));
+
+    let bad_file = dir.path().join("broken.rs");
+    std::fs::write(&bad_file, "fn broken(").expect("write broken");
+    let err =
+        run_ratchet_with_writer(&bad_file, &mut Vec::new()).expect_err("parse error must fail");
+    assert!(err.to_string().contains("parse error:"));
+
+    let missing = dir.path().join("missing.rs");
+    let err =
+        run_ratchet_with_writer(&missing, &mut Vec::new()).expect_err("missing file must fail");
+    assert!(err.to_string().contains("read "));
+
+    let err = run_ratchet_with_writer(dir.path(), &mut Vec::new())
+        .expect_err("directory / non-regular file must fail");
+    assert!(err.to_string().contains("not a regular file"));
+
+    #[cfg(unix)]
+    {
+        let sym_file = dir.path().join("sym.rs");
+        std::os::unix::fs::symlink(&ok_file, &sym_file).expect("symlink");
+        let err = run_ratchet_with_writer(&sym_file, &mut Vec::new())
+            .expect_err("symlink to regular file must fail");
+        assert!(err.to_string().contains("not a regular file"));
+    }
+
+    assert_eq!(
+        crate::run_cli_code(["pv", "ptx-ratchet", unann_file.to_str().expect("utf8")]),
+        1
+    );
+    assert_eq!(
+        crate::run_cli_code(["pv", "ptx-ratchet", ok_file.to_str().expect("utf8")]),
+        0
+    );
+}
