@@ -394,55 +394,67 @@ pub struct GoldenBaseline {
 }
 
 /// Generate a golden trace baseline
+///
+/// Nothing is written when the command cannot be traced, so a failed run never
+/// replaces a good baseline.
 pub fn generate_baseline(
     command: &[&str],
     output_dir: &Path,
     _config: &ValidateConfig,
 ) -> Result<()> {
-    use crate::filter::SyscallFilter;
-    use crate::tracer::{trace_command, TracerConfig};
-
-    // Create output directory
     fs::create_dir_all(output_dir)?;
 
-    // Create tracer config for capture
-    let tracer_config = TracerConfig {
-        timing_mode: true,
-        statistics_mode: true,
-        filter: SyscallFilter::all(),
-        ..TracerConfig::default()
+    let command: Vec<String> = command.iter().map(|s| (*s).to_string()).collect();
+    let trace = super::capture::capture_trace(&command)?;
+
+    let mut manifest = TraceManifest::new(command)
+        .with_statistics(trace.syscalls.len() as u64, trace.timing.total_duration_ns);
+    manifest.statistics.unique_syscalls = trace.timing.by_syscall.len() as u32;
+    fs::write(output_dir.join("manifest.json"), serde_json::to_string_pretty(&manifest)?)?;
+    fs::write(output_dir.join("syscalls.trace"), encode_trace(&trace.syscalls))?;
+    fs::write(output_dir.join("timing.stats"), serde_json::to_string_pretty(&trace.timing)?)?;
+    Ok(())
+}
+
+/// Encode a whole `syscalls.trace` file: header, entries, end marker
+fn encode_trace(syscalls: &[TraceSyscallEntry]) -> Vec<u8> {
+    let header = TraceHeader::new(syscalls.len() as u64, TraceFlags::new(false, true, false));
+    let mut data = header.encode();
+    for entry in syscalls {
+        data.extend_from_slice(&entry.encode());
+    }
+    data.extend_from_slice(TRACE_MAGIC_END);
+    data
+}
+
+/// Decode a whole `syscalls.trace` file, refusing a truncated or altered one
+fn decode_trace(data: &[u8]) -> Result<Vec<TraceSyscallEntry>> {
+    let invalid = |reason: &str| ValidateError::InvalidManifest {
+        reason: format!("syscalls.trace: {reason}"),
     };
 
-    // Trace the command
-    let command_vec: Vec<String> = command.iter().map(|s| (*s).to_string()).collect();
-
-    // For now, we'll capture basic trace info
-    // In a full implementation, we'd capture the actual syscalls
-    let result = trace_command(&command_vec, tracer_config);
-
-    // Create manifest
-    let manifest = TraceManifest::new(command_vec);
-    let manifest_json = serde_json::to_string_pretty(&manifest)?;
-    fs::write(output_dir.join("manifest.json"), manifest_json)?;
-
-    // Create empty syscalls trace (placeholder)
-    let header = TraceHeader::new(0, TraceFlags::new(false, true, false));
-    let mut trace_data = header.encode();
-    trace_data.extend_from_slice(TRACE_MAGIC_END);
-    fs::write(output_dir.join("syscalls.trace"), trace_data)?;
-
-    // Create timing stats
-    let timing = TimingStats::default();
-    let timing_json = serde_json::to_string_pretty(&timing)?;
-    fs::write(output_dir.join("timing.stats"), timing_json)?;
-
-    // Handle trace result - we don't propagate the error for now
-    // since we're doing baseline generation
-    if let Err(e) = result {
-        eprintln!("Warning: trace command returned error: {e}");
+    let header = TraceHeader::decode(data)?;
+    if header.version != TRACE_VERSION {
+        return Err(ValidateError::VersionMismatch {
+            expected: TRACE_VERSION.to_string(),
+            found: header.version.to_string(),
+        });
+    }
+    if header.checksum != TraceHeader::new(header.entry_count, header.flags).checksum {
+        return Err(invalid("header checksum does not match"));
     }
 
-    Ok(())
+    let mut rest = &data[32..];
+    let mut syscalls = Vec::new();
+    for _ in 0..header.entry_count {
+        let entry = TraceSyscallEntry::decode(rest)?;
+        rest = rest.get(entry.encode().len()..).ok_or_else(|| invalid("truncated entry"))?;
+        syscalls.push(entry);
+    }
+    if rest != TRACE_MAGIC_END {
+        return Err(invalid("end marker missing"));
+    }
+    Ok(syscalls)
 }
 
 /// Load a golden trace baseline from directory
@@ -472,8 +484,11 @@ pub fn load_baseline(baseline_dir: &Path) -> Result<GoldenBaseline> {
         TimingStats::default()
     };
 
-    // Load syscall trace (simplified for now)
-    let syscalls = Vec::new();
+    // Load syscall trace. A missing file reads as an empty trace, which
+    // `run_validate` refuses.
+    let trace_path = baseline_dir.join("syscalls.trace");
+    let syscalls =
+        if trace_path.exists() { decode_trace(&fs::read(&trace_path)?)? } else { Vec::new() };
 
     Ok(GoldenBaseline { manifest, syscalls, timing })
 }
@@ -482,6 +497,50 @@ pub fn load_baseline(baseline_dir: &Path) -> Result<GoldenBaseline> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn two_calls() -> Vec<TraceSyscallEntry> {
+        let mut entry = TraceSyscallEntry::simple(1, "write", 2000);
+        entry.args = vec![1, 2];
+        entry.string_args = vec!["/tmp/x".to_string()];
+        vec![TraceSyscallEntry::simple(0, "read", 1000), entry]
+    }
+
+    #[test]
+    fn a_trace_file_reads_back_as_written() {
+        let decoded = decode_trace(&encode_trace(&two_calls())).expect("decode");
+        assert_eq!(decoded.len(), 2);
+        assert_eq!((decoded[0].syscall_nr, decoded[1].syscall_nr), (0, 1));
+        assert_eq!(decoded[1].args, vec![1, 2]);
+        assert_eq!(decoded[1].string_args, vec!["/tmp/x".to_string()]);
+    }
+
+    #[test]
+    fn a_damaged_trace_file_is_refused() {
+        let good = encode_trace(&two_calls());
+
+        let mut version = good.clone();
+        version[4] = 9;
+        assert!(matches!(decode_trace(&version), Err(ValidateError::VersionMismatch { .. })));
+
+        let mut count = good.clone();
+        count[12] = 1;
+        let error = decode_trace(&count).expect_err("count was altered").to_string();
+        assert!(error.contains("checksum"), "{error}");
+
+        for cut in 1..good.len() {
+            assert!(decode_trace(&good[..good.len() - cut]).is_err(), "cut {cut} bytes");
+        }
+    }
+
+    #[test]
+    fn a_command_that_cannot_run_leaves_the_old_baseline_alone() {
+        let dir = TempDir::new().expect("temp dir");
+        fs::write(dir.path().join("manifest.json"), "old").expect("write");
+        let result =
+            generate_baseline(&["/nonexistent/program"], dir.path(), &ValidateConfig::default());
+        assert!(matches!(result, Err(ValidateError::TraceCaptureError(_))), "{result:?}");
+        assert_eq!(fs::read_to_string(dir.path().join("manifest.json")).expect("read"), "old");
+    }
 
     #[test]
     fn test_trace_flags() {

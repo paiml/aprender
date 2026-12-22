@@ -17,6 +17,8 @@ use tracing::{info, trace, warn};
 /// Real-time syscall event for visualization (Sprint 52-55)
 #[derive(Debug, Clone)]
 pub struct VisualizerEvent {
+    /// Syscall number on this architecture
+    pub syscall_nr: i64,
     /// Syscall name
     pub name: String,
     /// Duration in microseconds
@@ -800,6 +802,7 @@ fn trace_child(child: Pid, config: TracerConfig) -> Result<i32> {
 /// Syscall entry data for JSON output
 #[derive(Debug)]
 struct SyscallEntry {
+    number: i64,
     name: String,
     args: Vec<String>,
     source: Option<crate::json_output::JsonSourceLocation>,

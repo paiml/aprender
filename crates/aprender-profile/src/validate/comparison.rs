@@ -2,6 +2,7 @@
 //!
 //! Per specification Section 2.2: Syscall Sequence Comparison
 
+use super::capture::syscall_label;
 use super::error::{Result, ValidateError};
 use super::golden_trace::{GoldenBaseline, SyscallTimingStats, TraceSyscallEntry};
 
@@ -115,8 +116,8 @@ pub fn compare_syscalls(
         if baseline[i].syscall_nr != actual[i].syscall_nr {
             mismatches.push(SyscallMismatch {
                 index: i,
-                expected: format!("syscall_{}", baseline[i].syscall_nr),
-                found: format!("syscall_{}", actual[i].syscall_nr),
+                expected: syscall_label(baseline[i].syscall_nr),
+                found: syscall_label(actual[i].syscall_nr),
                 mismatch_type: MismatchType::Different,
             });
         }
@@ -127,7 +128,7 @@ pub fn compare_syscalls(
         mismatches.push(SyscallMismatch {
             index: i,
             expected: "(none)".to_string(),
-            found: format!("syscall_{}", entry.syscall_nr),
+            found: syscall_label(entry.syscall_nr),
             mismatch_type: MismatchType::Extra,
         });
     }
@@ -136,7 +137,7 @@ pub fn compare_syscalls(
     for (i, entry) in baseline.iter().enumerate().skip(compare_len) {
         mismatches.push(SyscallMismatch {
             index: i,
-            expected: format!("syscall_{}", entry.syscall_nr),
+            expected: syscall_label(entry.syscall_nr),
             found: "(none)".to_string(),
             mismatch_type: MismatchType::Missing,
         });
@@ -219,7 +220,23 @@ pub fn is_timing_regression(
     }
 }
 
+/// Calls whose number depends on how the kernel schedules threads, not on what
+/// the program does. Two runs of the same threaded program differ in them.
+const SCHEDULER_CALLS: [i64; 3] =
+    [nix::libc::SYS_futex, nix::libc::SYS_sched_yield, nix::libc::SYS_restart_syscall];
+
+fn without_scheduler_calls(syscalls: &[TraceSyscallEntry]) -> Vec<TraceSyscallEntry> {
+    syscalls
+        .iter()
+        .filter(|entry| !SCHEDULER_CALLS.contains(&i64::from(entry.syscall_nr)))
+        .cloned()
+        .collect()
+}
+
 /// Perform full validation comparison
+///
+/// Thread-scheduling calls such as `futex` are left out of the sequence unless
+/// `strict` is set. Arguments and return values are not compared.
 pub fn validate_against_baseline(
     baseline: &GoldenBaseline,
     actual_syscalls: &[TraceSyscallEntry],
@@ -229,7 +246,15 @@ pub fn validate_against_baseline(
     ignore_timing: bool,
 ) -> Result<ComparisonResult> {
     // Compare syscall sequences
-    let mut result = compare_syscalls(&baseline.syscalls, actual_syscalls, strict)?;
+    let mut result = if strict {
+        compare_syscalls(&baseline.syscalls, actual_syscalls, true)?
+    } else {
+        compare_syscalls(
+            &without_scheduler_calls(&baseline.syscalls),
+            &without_scheduler_calls(actual_syscalls),
+            false,
+        )?
+    };
 
     // Compare timing unless ignored
     if !ignore_timing {
@@ -250,7 +275,40 @@ pub fn validate_against_baseline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::validate::golden_trace::{TimingStats, TraceManifest};
     use std::collections::HashMap;
+
+    #[test]
+    fn thread_scheduling_calls_count_only_in_strict_mode() {
+        let futex = TraceSyscallEntry::simple(nix::libc::SYS_futex as u32, "futex", 100);
+        let write = TraceSyscallEntry::simple(nix::libc::SYS_write as u32, "write", 100);
+        let baseline = GoldenBaseline {
+            manifest: TraceManifest::new(vec!["x".to_string()]),
+            syscalls: vec![futex, write.clone()],
+            timing: TimingStats::default(),
+        };
+        let actual = [write];
+        let run = |strict| {
+            validate_against_baseline(&baseline, &actual, &HashMap::new(), 10.0, strict, true)
+        };
+
+        let normal = run(false).expect("compared");
+        assert!(normal.passed);
+        assert_eq!(normal.summary.total_compared, 1);
+        assert!(matches!(
+            run(true),
+            Err(ValidateError::SyscallCountMismatch { baseline: 2, current: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_mismatch_names_the_system_call() {
+        let read = TraceSyscallEntry::simple(nix::libc::SYS_read as u32, "read", 100);
+        let write = TraceSyscallEntry::simple(nix::libc::SYS_write as u32, "write", 100);
+        let result = compare_syscalls(&[read], &[write], false).expect("compared");
+        assert_eq!(result.syscall_mismatches[0].expected, "read");
+        assert_eq!(result.syscall_mismatches[0].found, "write");
+    }
 
     #[test]
     fn test_compare_identical_sequences() {
