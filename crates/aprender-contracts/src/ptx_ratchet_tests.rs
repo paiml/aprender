@@ -289,6 +289,7 @@ fn refuses_production_path_and_cfg_attr_path_with_exact_error() {
         r#"fn f() { let _ = #[cfg(!!)] 1; }"#,
         r#"fn f() { let _ = #[cfg(!!)] x; }"#,
         r#"#[cfg(!!)] mod p {} #[path = "x.rs"] mod o;"#,
+        r#"#[cfg(!!)] #[path = "x.rs"] mod o;"#,
         r#"fn f() { let _ = |#[cfg(!!)] _| 0; }"#,
         r#"fn f() { let _ = |#[cfg(!!)] (a, b)| a; }"#,
         r#"fn f() { let _ = |#[cfg(!!)] S(a)| a; }"#,
