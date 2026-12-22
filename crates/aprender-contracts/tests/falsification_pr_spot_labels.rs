@@ -2319,6 +2319,25 @@ fn pr_runner_label_guard_scripts_pass() {
     }
 }
 
+/// The nightly preflight's own self-test is not run by default PR CI (nightly.yml runs it, PR CI did not),
+/// so this suite runs it: a failing self-test turns this test red.
+#[test]
+fn nightly_preflight_self_test_passes() {
+    let root = repo();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/ci/nightly_preflight.sh"))
+        .arg("--self-test")
+        .current_dir(&root)
+        .output()
+        .expect("bash runs");
+    assert!(
+        out.status.success(),
+        "nightly_preflight.sh --self-test failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn pr_matrix_clean_room_row_is_red() {
     // Round 12: a pull_request job on `${{ matrix.labels }}` with a clean-room row is refused; a tier2-only matrix and a
