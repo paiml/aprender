@@ -329,6 +329,12 @@ fn rejects_bad_seals_symlinks_and_sha_mismatches() {
                 .to_string(),
             "non-UTF-8 filename"
         );
+        assert_eq!(
+            run_with_writer(bad_utf8, Some("0123"), &mut Vec::new())
+                .unwrap_err()
+                .to_string(),
+            "malformed --expected-sha \"0123\""
+        );
     }
 
     #[cfg(unix)]
@@ -730,4 +736,45 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             .to_string(),
         "git_sha mismatch"
     );
+
+    // Exhaustive i < j two-fault check-order matrix across all 8 validate_cell predicates (28 pairs)
+    let faults: [(&str, &str, &str); 8] = [
+        (r#""host":"gx10""#, r#""host":"""#, "non-empty host/model"),
+        (r#""mode":"run""#, r#""mode":"bench""#, "invalid mode"),
+        (r#""device":"cuda""#, r#""device":"tpu""#, "invalid device"),
+        (
+            r#""correctness":"ok""#,
+            r#""correctness":"mismatch""#,
+            "correctness or fell back",
+        ),
+        (r#""apr_tps_100":7000"#, r#""apr_tps_100":0"#, "throughput"),
+        (
+            r#""status":"STRETCH_PASS""#,
+            r#""status":"NOT_MEASURED""#,
+            "invalid status or STRETCH_PASS",
+        ),
+        (r#""derived":false"#, r#""derived":true"#, "brick_profile"),
+        (
+            r#""ms_per_tok":6.2"#,
+            r#""ms_per_tok":-0.1"#,
+            "invalid brick entry",
+        ),
+    ];
+    for i in 0..faults.len() {
+        for j_idx in (i + 1)..faults.len() {
+            let body = j
+                .replace(faults[i].0, faults[i].1)
+                .replace(faults[j_idx].0, faults[j_idx].1);
+            let p = write_sealed(
+                td.path(),
+                &format!("order_{i}_{j_idx}.json"),
+                &body,
+                "named",
+            );
+            let err = run_with_writer(&p, None, &mut Vec::new())
+                .expect_err("two-fault pair")
+                .to_string();
+            assert_eq!(err, faults[i].2, "order_{i}_{j_idx}");
+        }
+    }
 }
