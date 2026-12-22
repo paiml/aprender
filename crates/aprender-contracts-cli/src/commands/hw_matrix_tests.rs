@@ -736,6 +736,48 @@ fn rejects_invalid_json_duplicates_and_predicate_violations() {
             .to_string(),
         "git_sha mismatch"
     );
+    let schema_v0_p = write_sealed(
+        td.path(),
+        "schema_before_exp.json",
+        &j.replace("hw-matrix-parity-v1", "v0"),
+        "named",
+    );
+    assert_eq!(
+        run_with_writer(&schema_v0_p, Some(&"f".repeat(40)), &mut Vec::new())
+            .expect_err("schema before exp")
+            .to_string(),
+        "wrong schema_version"
+    );
+    let schema_empty_p = write_sealed(
+        td.path(),
+        "schema_before_empty.json",
+        &format!(r#"{{"schema_version":"v0","git_sha":"{SHA}","cells":[]}}"#),
+        "named",
+    );
+    assert_eq!(
+        run_with_writer(&schema_empty_p, None, &mut Vec::new())
+            .expect_err("schema before empty")
+            .to_string(),
+        "wrong schema_version"
+    );
+    let bad_seal_sem = td.path().join("bad_seal_sem.json");
+    let sem_body = format!(r#"{{"schema_version":"v0","git_sha":"deadbeef","cells":[]}}"#);
+    std::fs::write(&bad_seal_sem, &sem_body).unwrap();
+    std::fs::write(
+        seal_path_for(&bad_seal_sem),
+        format!("{}  bad_seal_sem.json\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(
+        run_with_writer(&bad_seal_sem, Some(&"f".repeat(40)), &mut Vec::new())
+            .expect_err("sha256 before semantic checks")
+            .to_string(),
+        format!(
+            "sha256 mismatch ({} != {})",
+            sha256_hex(sem_body.as_bytes()),
+            "0".repeat(64)
+        )
+    );
 
     // Exhaustive i < j two-fault check-order matrix across all 8 validate_cell predicates (28 pairs)
     let faults: [(&str, &str, &str); 8] = [
