@@ -33,7 +33,7 @@ job_runs_on_raw() { # workflow job -> the runs-on line verbatim (trailing commen
   job_block "$1" "$2" 2> /dev/null | awk '/^    runs-on:/{sub(/^    runs-on:[ ]*/, ""); sub(/[ ]+#.*$/, ""); print; exit}'
 }
 
-# pull_request -> non-spot Docker+registry seats (ci excludes burst-*, no intel); merge_group, push and the rest -> intel clean-room (the train pool).
+# pull_request -> tier2+docker+ci seats; merge_group, push and the rest -> intel clean-room (the train pool).
 PRE_RUNS_ON="\${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\"docker\",\"ci\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
 
 step_routing() {

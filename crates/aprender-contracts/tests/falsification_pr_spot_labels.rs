@@ -1536,6 +1536,24 @@ fn pr_fast_and_pr_light_default_require_ci_label() {
         pl_ro, want_pl,
         "pr-light runs-on must pin == 'pr-x64' polarity and tier2+docker+ci fallback"
     );
+    let npf_src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci/nightly_preflight.sh"),
+    )
+    .unwrap();
+    let pre_lines: Vec<&str> = npf_src
+        .lines()
+        .filter(|l| l.contains("PRE_RUNS_ON=") || l.contains("PRE_RUNS_ON+="))
+        .collect();
+    let want_npf = format!(
+        "PRE_RUNS_ON=\"\\${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}\"",
+        serde_json_labels(&PR_BRANCH).replace('"', "\\\""),
+        serde_json_labels(&OTHER_BRANCH).replace('"', "\\\""),
+    );
+    assert_eq!(
+        pre_lines,
+        vec![want_npf.as_str()],
+        "nightly_preflight.sh PRE_RUNS_ON must appear once and match PR_BRANCH/OTHER_BRANCH"
+    );
 }
 
 fn serde_json_labels(l: &[&str]) -> String {
