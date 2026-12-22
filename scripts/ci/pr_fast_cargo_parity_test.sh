@@ -235,5 +235,21 @@ run_plan compute-bin 'aprender-compute dep bin\n' '' || no "compute-bin: pr_fast
 expect_call compute-bin 'nextest run --profile ci -p aprender-compute --bins --locked --no-tests=pass'
 absent compute-bin 'test -p aprender-compute --bins --locked'
 
+# cases 36-40 (A1): ONE check-mode pass per mode. A separate `check` pass re-checked the workspace that clippy had just
+# checked; clippy --all-targets now compiles and lints every target, so no `check ` call may be recorded in either mode.
+no_check_call() { # $1 name, $2 recorded calls file
+  if grep -q '^check ' "$2"; then no "$1: a separate check pass is recorded: $(grep '^check ' "$2")"; else ok; fi
+}
+no_check_call "SOME recording" "$CALLS"
+X='--exclude aprender-gpu --exclude aprender-cuda-edge'
+A="$t/plan-all"; mkdir -p "$A"; echo ALL > "$A/mode.txt"; : > "$A/crates.txt"
+ALLCALLS="$t/calls-all.txt"; : > "$ALLCALLS"
+CALLS="$ALLCALLS" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$A" > "$t/run-all.log" 2>&1 || no "ALL plan: pr_fast_cargo.sh failed under the stub: $(tail -n 3 "$t/run-all.log")"
+no_check_call "ALL recording" "$ALLCALLS"
+if [ "$(grep -c '^clippy ' "$ALLCALLS")" = 1 ] && grep -qxF -- "clippy --workspace $X --all-targets --locked -- -D warnings" "$ALLCALLS"; then ok
+else no "ALL: want exactly one clippy call with --all-targets and -D warnings, recorded: $(cat "$ALLCALLS")"; fi
+if grep -qxF -- "nextest run --profile ci --workspace $X --lib --bins --locked" "$ALLCALLS" && grep -qxF -- "test -p aprender --tests --locked" "$ALLCALLS"; then ok
+else no "ALL: nextest or root e2e call missing: $(cat "$ALLCALLS")"; fi
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

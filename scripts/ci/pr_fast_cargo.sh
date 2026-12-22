@@ -3,14 +3,15 @@
 #
 #   bash scripts/ci/pr_fast_cargo.sh PLANDIR      (mode.txt and crates.txt from scripts/ci/pr_fast_plan.sh)
 #
-# ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
-#       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
+# ALL:  clippy --workspace --all-targets -D warnings (without aprender-gpu, aprender-cuda-edge): ONE check-mode
+#       pass that compiles and lints every lib, bin, test, example and bench target (it replaced clippy --lib
+#       --bins plus a second `check --all-targets` pass, which rebuilt the same workspace in check mode);
 #       nextest --workspace --lib --bins (without aprender-gpu, aprender-cuda-edge; includes aprender-compute);
 #       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
-# SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
-#       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
-#       (every target, examples and benches included); compile every test target (--tests --no-run); run the
-#       integration tests of the DIRECTLY changed packages.
+# SOME: over the planned packages, clippy --all-targets -D warnings (one check-mode pass: every target, examples
+#       and benches included); nextest --lib --bins (includes aprender-compute; a selection with no unit test
+#       passes nextest); compile every test target (--tests --no-run); run the integration tests of the
+#       DIRECTLY changed packages.
 # NONE: nothing.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
@@ -86,8 +87,7 @@ gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
-    run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run_phase check check --workspace "${gpu[@]}" --all-targets --locked
+    run_phase clippy clippy --workspace "${gpu[@]}" --all-targets --locked -- -D warnings
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
     run_integ_cmd test -p aprender --tests --locked || integ_rc=$?
@@ -139,14 +139,15 @@ case "$mode" in
     targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
+    # one check-mode pass over every target of the planned packages (lib, bin, test, example, bench): it compiles
+    # what a separate `check --all-targets` used to compile, so that second pass is gone
+    run_phase clippy clippy "${all[@]}" --all-targets --locked -- -D warnings
     if [ "${#targets[@]}" -ne 0 ]; then
-      run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
       # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
-    run_phase check check "${all[@]}" --all-targets --locked
     run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with

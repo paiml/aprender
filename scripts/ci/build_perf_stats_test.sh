@@ -119,7 +119,7 @@ check_wiring() {
     printf 'FAIL pr_fast_cargo.sh missing EXIT trap for report\n' >&2; return 1
   }
   grep -qF 'build_perf_stats.sh' "$cf" || { printf 'FAIL pr_fast_cargo.sh missing build_perf_stats.sh\n' >&2; return 1; }
-  for ph in clippy nextest_run check integration_build integration_tests; do
+  for ph in clippy nextest_run integration_build integration_tests; do
     grep -qF "run_phase $ph " "$cf" || grep -qF "${ph}_start" "$cf" || {
       printf 'FAIL pr_fast_cargo.sh missing phase mark %s\n' "$ph" >&2; return 1
     }
@@ -172,18 +172,18 @@ PATH="$TD/cbin:$BIN:$PATH" CARGO_FAIL="@never@" BUILD_PERF_MARKS_FILE="$TD/pf-ma
 check "pr_fast_cargo.sh green exits 0" test "$rc" -eq 0
 check "pr_fast_cargo.sh green prints BUILD-PERF-002 block" grep -qF 'BUILD-PERF-002 begin' "$TD/pf-green.out"
 check "pr_fast_cargo.sh green touches reported flag" test -f "$TD/pf-reported"
-for tok in clippy_start clippy_end nextest_run_start nextest_run_end check_start check_end integration_build_start integration_build_end integration_tests_start integration_tests_end; do
+for tok in clippy_start clippy_end nextest_run_start nextest_run_end integration_build_start integration_build_end integration_tests_start integration_tests_end; do
   check "pr_fast_cargo.sh green marks $tok" grep -qF "$tok" "$TD/pf-green.out"
 done
 
 : > "$TD/pf-marks-red.txt"
 rm -f "$TD/pf-reported-red"
 rc=0
-PATH="$TD/cbin:$BIN:$PATH" CARGO_FAIL="check " BUILD_PERF_MARKS_FILE="$TD/pf-marks-red.txt" BUILD_PERF_REPORTED_FLAG="$TD/pf-reported-red" \
+PATH="$TD/cbin:$BIN:$PATH" CARGO_FAIL="clippy " BUILD_PERF_MARKS_FILE="$TD/pf-marks-red.txt" BUILD_PERF_REPORTED_FLAG="$TD/pf-reported-red" \
   BUILD_PERF_CGROUP_DIR="$CG" bash "$CARGO_SH" "$TD/cplan" > "$TD/pf-red.out" 2>&1 || rc=$?
 check "pr_fast_cargo.sh red preserves failing exit code 7" test "$rc" -eq 7
 check "pr_fast_cargo.sh red still prints BUILD-PERF-002 block" grep -qF 'BUILD-PERF-002 begin' "$TD/pf-red.out"
-check "pr_fast_cargo.sh red records check_start before failure" grep -qF 'check_start' "$TD/pf-red.out"
+check "pr_fast_cargo.sh red records clippy_start before failure" grep -qF 'clippy_start' "$TD/pf-red.out"
 check "pr_fast_cargo.sh red touches reported flag" test -f "$TD/pf-reported-red"
 
 # --- BP-26 (#8489): JUnit upload, print-only test-time-rank, and executed-tests lines ---

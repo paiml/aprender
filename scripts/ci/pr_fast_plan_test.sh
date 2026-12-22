@@ -227,24 +227,24 @@ if grep -qx 2 "$t/cargo.log.rayon" && ! grep -qvx 2 "$t/cargo.log.rayon"; then o
 : > "$t/cargo.log.rayon"
 if env -u CI RAYON_NUM_THREADS=4 PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL=@never@ bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1 \
    && grep -qx 4 "$t/cargo.log.rayon" && ! grep -qvx 4 "$t/cargo.log.rayon"; then ok; else no "pr_fast_cargo.sh must honor caller RAYON_NUM_THREADS"; fi
-has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
+has "ALL lint: one check-mode pass over every target" "^clippy --workspace $X --all-targets --locked -- -D warnings$"
+hasnot "ALL has no separate check pass" "^check "
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
-has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
-has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
+has "SOME lint: one check-mode pass over every target incl. examples and benches" "^clippy -p leaf -p top -p aprender-compute --all-targets --locked -- -D warnings$"
+hasnot "SOME has no separate check pass" "^check "
 has "SOME lib+bin tests name the same packages as every compile call (compute included)" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins --locked --no-tests=pass$"
 hasnot "SOME nextest does not filter out compute" "not package\\(aprender-compute\\)"
 hasnot "SOME has no separate compute call" "^test -p aprender-compute --lib"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
-has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
 # the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
 if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
-has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
+has "bin-only lint: all targets, no --lib" "^clippy -p top --all-targets --locked -- -D warnings$"
 # a crate whose test targets all need features that are off: no test call, and a skip line
 if TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run"; fi
 hasnot "gonly: no per-target test run" "^test -p gonly --test "
