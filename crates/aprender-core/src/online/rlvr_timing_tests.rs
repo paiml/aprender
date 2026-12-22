@@ -80,8 +80,8 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         }
     );
 
-    // Anchor invalid (< 100, NaN, +INF).
-    for bad_a in [99.9, f64::NAN, f64::INFINITY] {
+    // Anchor invalid (< 100, tight 99.99995, NaN, +INF).
+    for bad_a in [99.99995, 99.9, f64::NAN, f64::INFINITY] {
         let mut t = good_timing();
         t.anchor_us = bad_a;
         assert_eq!(
@@ -89,8 +89,8 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
             TimingVerdict::Inconclusive(TimingNoise::Invalid(Side::Base))
         );
     }
-    // Baseline invalid sample (< 100, NaN, +INF).
-    for bad_b in [99.9, f64::NAN, f64::INFINITY] {
+    // Baseline invalid sample (< 100, tight 99.99995, NaN, +INF).
+    for bad_b in [99.99995, 99.9, f64::NAN, f64::INFINITY] {
         let mut t = good_timing();
         t.baseline_us[0] = bad_b;
         assert_eq!(
@@ -239,19 +239,19 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Cand))
     );
     let mut t = good_timing();
-    t.baseline_us[0] = 2001.0;
+    t.baseline_us[0] = 2000.05; // tight > 2.0 (kills 2.0 -> 2.0001)
     assert_eq!(
         score_timing(&t),
         TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Base))
     );
     let mut t = good_timing();
-    t.candidate_us[0] = 1001.0;
+    t.candidate_us[0] = 1000.05; // tight > 2.0 (kills 2.0 -> 2.0001)
     assert_eq!(
         score_timing(&t),
         TimingVerdict::Inconclusive(TimingNoise::TailUnstable(Side::Cand))
     );
 
-    // Baseline drift: exact 10% passes (> vs >=), >10% rejects both directions; 12 distinct values pin xs[5]/xs[6] vs xs[4]/xs[7].
+    // Baseline drift: exact 10% passes (> vs >=), tight 10.005% rejects (kills 0.10 -> 0.1001), 12 distinct values pin xs[5]/xs[6].
     let mut t_d10 = good_timing();
     t_d10.anchor_us = 1000.0;
     t_d10.baseline_us = [1100.0; ROUNDS];
@@ -259,6 +259,13 @@ fn score_timing_pins_all_gates_boundaries_and_reward_formula() {
         score_timing(&t_d10),
         TimingVerdict::Verified { .. }
     ));
+    let mut t_d10_hi = good_timing();
+    t_d10_hi.anchor_us = 1000.0;
+    t_d10_hi.baseline_us = [1100.05; ROUNDS];
+    assert_eq!(
+        score_timing(&t_d10_hi),
+        TimingVerdict::Inconclusive(TimingNoise::BaselineDrift)
+    );
     let mut t_bmed_ok = good_timing();
     t_bmed_ok.anchor_us = 1000.0;
     // Unsorted, 12 strictly distinct values: xs[4]=1080, xs[5]=1095, xs[6]=1105, xs[7]=1120 -> median 1100.0 (kills xs[6]->xs[7]).
@@ -331,9 +338,9 @@ fn score_timing_pins_order_drift_paired_gate_and_speedup_caps() {
         score_timing(&t_ob_rev),
         TimingVerdict::Inconclusive(TimingNoise::OrderEffect(Side::Base))
     );
-    // Baseline 1000 vs 1030.3 kills m0.min(m1) -> 0.5*(m0+m1) (30.3 > 30.0 vs 30.45).
+    // Baseline 1000 vs 1030.05 kills 0.03->0.0301 AND m0.min(m1)->0.5*(m0+m1).
     let mut t_ob_avg = good_timing();
-    t_ob_avg.baseline_us = fill_by_flag(&t_ob_avg.cand_first, [1000.0; 6], [1030.3; 6]);
+    t_ob_avg.baseline_us = fill_by_flag(&t_ob_avg.cand_first, [1000.0; 6], [1030.05; 6]);
     assert_eq!(
         score_timing(&t_ob_avg),
         TimingVerdict::Inconclusive(TimingNoise::OrderEffect(Side::Base))
@@ -355,8 +362,8 @@ fn score_timing_pins_order_drift_paired_gate_and_speedup_caps() {
         TimingVerdict::Verified { speedup, .. } if (speedup - 1.05).abs() < 1e-12
     ));
     let mut t_1045 = good_timing();
-    t_1045.anchor_us = 1045.0;
-    t_1045.baseline_us = [1045.0; ROUNDS];
+    t_1045.anchor_us = 1049.95; // 1.04995 < 1.05 (kills 1.05 -> 1.0499)
+    t_1045.baseline_us = [1049.95; ROUNDS];
     t_1045.candidate_us = [1000.0; ROUNDS];
     assert_eq!(score_timing(&t_1045), TimingVerdict::NoSpeedup);
     let mut t_one = good_timing();
@@ -404,9 +411,9 @@ fn score_timing_pins_order_drift_paired_gate_and_speedup_caps() {
         TimingVerdict::Verified { speedup, .. } if (speedup - 50.0).abs() < 1e-12
     ));
     let mut t_hi = good_timing();
-    t_hi.anchor_us = 5100.0;
-    t_hi.baseline_us = [5100.0; ROUNDS];
-    t_hi.candidate_us = [100.0; ROUNDS]; // 51x > 50x
+    t_hi.anchor_us = 5000.005;
+    t_hi.baseline_us = [5000.005; ROUNDS];
+    t_hi.candidate_us = [100.0; ROUNDS]; // 50.00005x > 50x (kills 50 -> 50.0001)
     assert_eq!(
         score_timing(&t_hi),
         TimingVerdict::Inconclusive(TimingNoise::ImplausibleSpeedup)

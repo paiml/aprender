@@ -126,22 +126,22 @@ pub(crate) fn measure_calibrated(
     collect_paired_samples(|_| run(reps))
 }
 pub(crate) fn measure_probe_with(
-    mut clock_ns: impl FnMut() -> u64,
+    mut clock: impl FnMut() -> std::time::Duration,
 ) -> Result<(TimingSamples, f32, usize), CliError> {
     let (mut sum, mut calls) = (0.0f32, 0usize);
     let s = measure_calibrated(|r| {
-        let t0 = clock_ns();
+        let t0 = clock();
         for _ in 0..r {
             calls += 1;
             sum = run_probe_matmul()?.into_iter().sum();
         }
-        Ok(clock_ns().saturating_sub(t0) as f64 / 1000.0)
+        Ok(clock().saturating_sub(t0).as_nanos() as f64 / 1000.0)
     })?;
     Ok((s, sum, calls))
 }
 fn measure_probe_timing() -> Result<TimingSamples, CliError> {
     let t0 = Instant::now();
-    Ok(measure_probe_with(|| t0.elapsed().as_nanos() as u64)?.0)
+    Ok(measure_probe_with(|| t0.elapsed())?.0)
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)

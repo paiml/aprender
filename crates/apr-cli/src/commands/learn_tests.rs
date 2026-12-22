@@ -435,6 +435,24 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     assert!(e_par
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
+}
+
+#[test]
+fn run_to_verify_timing_pins_all_paths_and_injected_clock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let exp_sum: f32 = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_ref, &b_ref);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .sum();
+    let exp_2dp = format!("{exp_sum:.2}");
 
     // --verify-timing + --reward are mutually exclusive.
     let mut conflict = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(1.0));
@@ -464,9 +482,13 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     )
     .expect("verified timing");
     let sv = String::from_utf8(out_v).expect("utf8");
+    let mut ref_vt = MacroKernelPolicy::new(1.0).expect("new");
+    let ctx_vt = KernelContext([4096, 4096, 1], QuantFormat::Q4K, 1, 89);
+    ref_vt.observe(&ctx_vt, 0, 0.25).expect("obs 0.25");
+    let exp_vt_sc = format!("score={:.4} ", ref_vt.score(&ctx_vt, 0));
     assert!(
         sv.contains("updates=1 ")
-            && !sv.contains("score=0.0000")
+            && sv.contains(&exp_vt_sc)
             && sv.ends_with(" timing_verdict=verified\n")
     );
 
@@ -611,11 +633,36 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
         MacroKernelPolicy::load_apr_bytes(&std::fs::read(&vt_pol).expect("read updated"))
             .expect("load updated");
     assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
+}
+
+#[test]
+fn timing_helpers_pin_calibration_err_and_injected_clock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let flags = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let a_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let exp_sum: f32 = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_ref, &b_ref);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .sum();
+    let exp_2dp = format!("{exp_sum:.2}");
+    let mut vt_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_args.verify_timing = true;
 
     // Pin measure_calibrated (kills reps=1->2, 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap,
     // first-call Err unwrap_or, run(reps)->run(1)) and collect_paired_samples (anchor & round Err).
     let cal300 = measure_calibrated(|r| Ok(f64::from(r) * 300.0)).expect("cal 300");
     assert_eq!(cal300.anchor_us, 300.0);
+    let cal199 = measure_calibrated(|r| Ok(f64::from(r) * 199.99)).expect("cal 199.99");
+    assert!((cal199.anchor_us - 399.98).abs() < 1e-9);
     let cal50 = measure_calibrated(|r| Ok(f64::from(r) * 50.0)).expect("cal 50");
     assert_eq!(cal50.anchor_us, 200.0);
     let cal70 = measure_calibrated(|r| Ok(f64::from(r) * 70.0)).expect("cal 70");
@@ -652,23 +699,26 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
         .is_err());
     }
 
-    // Pin measure_probe_with deterministically with non-zero-based injected clock (zero sleep/wall-clock!):
-    // kills 0..r->0..1, /1000.0, t0 subtraction, Ok(0.0), and step->Ok(()).
+    // Pin measure_probe_with deterministically with non-zero-based injected Duration clock (zero sleep/wall-clock!):
+    // kills 0..r->0..1, as_nanos->as_micros, /1000.0, t0 subtraction, Ok(0.0), and step->Ok(()).
     let mut clk = [1_000u64, 71_000, 1_000, 141_000, 1_000, 281_500].into_iter();
     let mut phase = false;
     let (probe_s, probe_sum, probe_calls) = measure_probe_with(|| {
-        if let Some(v) = clk.next() {
-            return v;
-        }
-        phase = !phase;
-        if phase {
-            1_000
+        let ns = if let Some(v) = clk.next() {
+            v
         } else {
-            281_500
-        }
+            phase = !phase;
+            if phase {
+                1_000
+            } else {
+                281_500
+            }
+        };
+        std::time::Duration::from_nanos(ns)
     })
     .expect("measure_probe_with");
     assert!((probe_s.anchor_us - 280.5).abs() < 1e-9);
+    assert_eq!(score_timing(&probe_s), TimingVerdict::NoSpeedup);
     assert!((probe_sum - exp_sum).abs() < 1e-3);
     assert_eq!(probe_calls, 1 + 2 + 4 + (3 + ROUNDS * 2) * 4);
 
