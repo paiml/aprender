@@ -38,6 +38,7 @@ fn make_args(
         num_warps: None,
         tile_size: None,
         verify_parity: false,
+        verify_timing: false,
     }
 }
 
@@ -420,20 +421,362 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     let bound_k16 = 1e-4 * 4.0 + 1e-4 * g0.abs();
     let mut cand_k15_kill = oracle_ref.clone();
     cand_k15_kill[0] = (g0 + bound_k16 - 5e-6) as f32;
-    run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill))
+    run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k15_kill), None)
         .expect("within k=16 atol, outside k=15");
     let mut cand_k17_kill = oracle_ref.clone();
     cand_k17_kill[0] = (g0 + bound_k16 + 5e-6) as f32;
-    let e_k17 = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill))
+    let e_k17 = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&cand_k17_kill), None)
         .expect_err("outside k=16 atol, inside k=17");
     assert!(e_k17
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
-    let e_par = run_to_with_probe(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]))
-        .expect_err("bad parity via run_to_with_probe");
+    let e_par = run_to_with_hooks(&vp_args, false, &mut Vec::new(), Some(&[0.0; 4]), None)
+        .expect_err("bad parity via run_to_with_hooks");
     assert!(e_par
         .to_string()
         .contains("parity check failed: Rejected(ParityMismatch)"));
+}
+
+#[test]
+fn run_to_verify_timing_pins_all_paths_and_injected_clock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let exp_sum: f32 = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_ref, &b_ref);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .sum();
+    let exp_2dp = format!("{exp_sum:.2}");
+
+    // --verify-timing + --reward are mutually exclusive.
+    let mut conflict = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, Some(1.0));
+    conflict.verify_timing = true;
+    let e_conf = run_to(&conflict, false, &mut Vec::new()).expect_err("mutually exclusive");
+    assert!(e_conf.to_string().contains("mutually exclusive"));
+
+    // Deterministic --verify-timing paths via run_to_with_hooks (zero host dependence).
+    let flags = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let mut vt_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_args.verify_timing = true;
+    // Verified (2x -> reward=0.25 -> updates=1, score > 0).
+    let mut out_v = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_v,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("verified timing");
+    let sv = String::from_utf8(out_v).expect("utf8");
+    let mut ref_vt = MacroKernelPolicy::new(1.0).expect("new");
+    let ctx_vt = KernelContext([4096, 4096, 1], QuantFormat::Q4K, 1, 89);
+    ref_vt.observe(&ctx_vt, 0, 0.25).expect("obs 0.25");
+    let exp_vt_sc = format!("score={:.4} ", ref_vt.score(&ctx_vt, 0));
+    assert!(
+        sv.contains("updates=1 ")
+            && sv.contains(&exp_vt_sc)
+            && sv.ends_with(" timing_verdict=verified\n")
+    );
+
+    // NoSpeedup (1.0x -> reward=0.0 -> updates=1, score=0.0000).
+    let mut out_ns = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        true,
+        &mut out_ns,
+        None,
+        Some(TimingSamples {
+            candidate_us: [1000.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("no speedup");
+    let sns = String::from_utf8(out_ns).expect("utf8");
+    assert!(
+        sns.contains("\"updates\":1,\"score\":0.0000")
+            && sns.ends_with(",\"timing_verdict\":\"no_speedup\"}\n")
+    );
+
+    // Host Inconclusive (BaselineDrift -> bandit_reward=None -> updates=0).
+    let mut out_inc = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_inc,
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0,
+        }),
+    )
+    .expect("host inconclusive");
+    let sinc = String::from_utf8(out_inc).expect("utf8");
+    assert!(sinc.contains("updates=0 ") && sinc.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Candidate-attributable Inconclusive (TailUnstable(Cand) -> bandit_reward=Some(0.0) -> updates=1).
+    let mut cand_bad = [500.0; ROUNDS];
+    cand_bad[0] = 1001.0;
+    let mut out_ca = Vec::new();
+    run_to_with_hooks(
+        &vt_args,
+        false,
+        &mut out_ca,
+        None,
+        Some(TimingSamples {
+            candidate_us: cand_bad,
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("cand-attributable inconclusive");
+    let sca = String::from_utf8(out_ca).expect("utf8");
+    assert!(sca.contains("updates=1 ") && sca.ends_with(" timing_verdict=inconclusive\n"));
+
+    // Pin collect_paired_samples: anchor median anc[1] (not anc[0]/anc[2]) and cf/!cf assignment.
+    let mut anc_seq = [1200.0, 900.0, 1000.0].into_iter();
+    let mut call_log = Vec::new();
+    let paired = collect_paired_samples(|is_cand| {
+        if let Some(a) = anc_seq.next() {
+            assert!(!is_cand, "anchor must run baseline");
+            return Ok(a);
+        }
+        call_log.push(is_cand);
+        Ok(if is_cand { 500.0 } else { 1000.0 })
+    })
+    .expect("paired samples");
+    assert_eq!(paired.anchor_us, 1000.0);
+    assert_eq!(
+        paired.cand_first,
+        [true, false, false, true, true, false, false, true, true, false, false, true]
+    );
+    assert_eq!(paired.candidate_us, [500.0; ROUNDS]);
+    assert_eq!(paired.baseline_us, [1000.0; ROUNDS]);
+    assert_eq!(call_log.len(), ROUNDS * 2);
+    for (r, &cf) in paired.cand_first.iter().enumerate() {
+        assert_eq!(call_log[2 * r], cf);
+        assert_eq!(call_log[2 * r + 1], !cf);
+    }
+
+    // Policy persistence with --verify-timing: use non-canonical on-disk policy bytes (extra metadata key)
+    // so host-Inconclusive (BaselineDrift) kills moving `observed = true` outside `if let Some(r)`,
+    // while Verified persists updated checkpoint (`updates=[1,0,0,0]`, kills `!observed -> a.reward.is_none()`).
+    let vt_pol = dir.path().join("vt_policy.apr");
+    let base_vt = MacroKernelPolicy::new(1.0).expect("new");
+    let mut flat_vt = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        flat_vt.extend_from_slice(&base_vt.a_mat[i]);
+        flat_vt.extend_from_slice(&base_vt.b_vec[i]);
+        flat_vt.extend_from_slice(&base_vt.theta[i]);
+    }
+    let mut meta_vt = aprender::format::v2::AprV2Metadata::new("apr-learn-policy-v1");
+    meta_vt.custom.insert(
+        "updates".into(),
+        serde_json::Value::Array(vec![serde_json::Value::from(0u64); NUM_ARMS]),
+    );
+    meta_vt
+        .custom
+        .insert("note".into(), serde_json::Value::String("keep".into()));
+    let mut w_vt = aprender::format::v2::AprV2Writer::new(meta_vt);
+    w_vt.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat_vt);
+    let init_bytes = w_vt.write().expect("write non-canonical vt");
+    assert_ne!(init_bytes, base_vt.save_apr_bytes().expect("canonical"));
+    std::fs::write(&vt_pol, &init_bytes).expect("write init");
+    let mut vt_pol_args = make_args(Some(&vt_pol), None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_pol_args.verify_timing = true;
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 850.0, // host-Inconclusive (BaselineDrift) -> must not rewrite
+        }),
+    )
+    .expect("host inconclusive preserves policy");
+    assert_eq!(std::fs::read(&vt_pol).expect("read"), init_bytes);
+    run_to_with_hooks(
+        &vt_pol_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0, // Verified -> must persist updates=[1,0,0,0]
+        }),
+    )
+    .expect("verified persists policy");
+    let updated_pol =
+        MacroKernelPolicy::load_apr_bytes(&std::fs::read(&vt_pol).expect("read updated"))
+            .expect("load updated");
+    assert_eq!(updated_pol.updates, [1, 0, 0, 0]);
+}
+
+#[test]
+fn timing_helpers_pin_calibration_err_and_injected_clock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let flags = [
+        true, false, false, true, true, false, false, true, true, false, false, true,
+    ];
+    let a_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.25 - 3.75).collect();
+    let b_ref: Vec<f32> = (0..32).map(|i| i as f32 * 0.3 - 4.5).collect();
+    let exp_sum: f32 = (0..2)
+        .flat_map(|r| {
+            let (ai, bi) = (&a_ref, &b_ref);
+            (0..2).map(move |c| {
+                (0..16)
+                    .map(|t| f64::from(ai[r * 16 + t]) * f64::from(bi[t * 2 + c]))
+                    .sum::<f64>() as f32
+            })
+        })
+        .sum();
+    let exp_2dp = format!("{exp_sum:.2}");
+    let mut vt_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    vt_args.verify_timing = true;
+
+    // Pin measure_calibrated (kills reps=1->2, 2*MIN_SAMPLE_US, < vs <=, reps*=2 vs +=1, 1<<16 cap,
+    // first-call Err unwrap_or, run(reps)->run(1)) and collect_paired_samples (anchor & round Err).
+    let cal300 = measure_calibrated(|r| Ok(f64::from(r) * 300.0)).expect("cal 300");
+    assert_eq!(cal300.anchor_us, 300.0);
+    let cal199 = measure_calibrated(|r| Ok(f64::from(r) * 199.99)).expect("cal 199.99");
+    assert!((cal199.anchor_us - 399.98).abs() < 1e-9);
+    let cal50 = measure_calibrated(|r| Ok(f64::from(r) * 50.0)).expect("cal 50");
+    assert_eq!(cal50.anchor_us, 200.0);
+    let cal70 = measure_calibrated(|r| Ok(f64::from(r) * 70.0)).expect("cal 70");
+    assert_eq!(cal70.anchor_us, 280.0);
+    assert_eq!(cal70.candidate_us, [280.0; ROUNDS]);
+    assert_eq!(cal70.baseline_us, [280.0; ROUNDS]);
+    let mut last_reps = 0u32;
+    let _ = measure_calibrated(|r| {
+        last_reps = r;
+        Ok(0.0)
+    })
+    .expect("cal cap");
+    assert_eq!(last_reps, 1 << 16);
+    let mut first_err = true;
+    assert!(measure_calibrated(|_| {
+        if std::mem::take(&mut first_err) {
+            Err(fail("first"))
+        } else {
+            Ok(300.0)
+        }
+    })
+    .is_err());
+    for fail_at in [0usize, 3, 4] {
+        let mut n = 0usize;
+        assert!(collect_paired_samples(|_| {
+            let cur = n;
+            n += 1;
+            if cur == fail_at {
+                Err(fail("boom"))
+            } else {
+                Ok(1000.0)
+            }
+        })
+        .is_err());
+    }
+
+    // Pin measure_probe_with deterministically with non-zero-based injected Duration clock (zero sleep/wall-clock!):
+    // kills 0..r->0..1, as_nanos->as_micros, /1000.0, t0 subtraction, Ok(0.0), and step->Ok(()).
+    let mut clk = [1_000u64, 71_000, 1_000, 141_000, 1_000, 281_500].into_iter();
+    let mut phase = false;
+    let (probe_s, probe_sum, probe_calls) = measure_probe_with(|| {
+        let ns = if let Some(v) = clk.next() {
+            v
+        } else {
+            phase = !phase;
+            if phase {
+                1_000
+            } else {
+                281_500
+            }
+        };
+        std::time::Duration::from_nanos(ns)
+    })
+    .expect("measure_probe_with");
+    assert!((probe_s.anchor_us - 280.5).abs() < 1e-9);
+    assert_eq!(score_timing(&probe_s), TimingVerdict::NoSpeedup);
+    assert!((probe_sum - exp_sum).abs() < 1e-3);
+    assert_eq!(probe_calls, 1 + 2 + 4 + (3 + ROUNDS * 2) * 4);
+
+    // Pin observe(&ctx, arm, ..) -> observe(&ctx, 0, ..) with a policy favoring arm 1.
+    let arm1_path = dir.path().join("arm1.apr");
+    let mut arm1_pol = MacroKernelPolicy::new(1.0).expect("new");
+    arm1_pol.theta[1] = [1.0; 6];
+    std::fs::write(&arm1_path, arm1_pol.save_apr_bytes().expect("save arm1")).expect("write arm1");
+    let mut arm1_args = make_args(Some(&arm1_path), None, 4096, 4096, 1, "q4k", 1, 89, None);
+    arm1_args.verify_timing = true;
+    run_to_with_hooks(
+        &arm1_args,
+        false,
+        &mut Vec::new(),
+        None,
+        Some(TimingSamples {
+            candidate_us: [500.0; ROUNDS],
+            baseline_us: [1000.0; ROUNDS],
+            cand_first: flags,
+            anchor_us: 1000.0,
+        }),
+    )
+    .expect("arm1 verified");
+    let arm1_reloaded =
+        MacroKernelPolicy::load_apr_bytes(&std::fs::read(&arm1_path).expect("read arm1"))
+            .expect("load arm1");
+    assert_eq!(arm1_reloaded.updates, [0, 1, 0, 0]);
+
+    // Pin {pj}{tj} and {pv}{tv} ordering when both --verify-parity and --verify-timing are enabled.
+    let mut both_args = make_args(None, None, 4096, 4096, 1, "q4k", 1, 89, None);
+    both_args.verify_parity = true;
+    both_args.verify_timing = true;
+    let good_s = TimingSamples {
+        candidate_us: [500.0; ROUNDS],
+        baseline_us: [1000.0; ROUNDS],
+        cand_first: flags,
+        anchor_us: 1000.0,
+    };
+    let mut both_txt = Vec::new();
+    run_to_with_hooks(&both_args, false, &mut both_txt, None, Some(good_s)).expect("both txt");
+    assert!(String::from_utf8(both_txt)
+        .expect("utf8")
+        .ends_with(&format!(" parity_sum={exp_2dp} timing_verdict=verified\n")));
+    let mut both_json = Vec::new();
+    run_to_with_hooks(&both_args, true, &mut both_json, None, Some(good_s)).expect("both json");
+    assert!(String::from_utf8(both_json)
+        .expect("utf8")
+        .ends_with(&format!(
+            ",\"parity_sum\":{exp_2dp},\"timing_verdict\":\"verified\"}}\n"
+        )));
+
+    // Exercise live measure_probe_timing (>0.0 kills t0.elapsed()->Duration::ZERO without host speed threshold) and run_to wiring.
+    assert!(measure_probe_timing().expect("live timing").anchor_us > 0.0);
+    let mut out_live = Vec::new();
+    run_to(&vt_args, true, &mut out_live).expect("live self-probe");
+    assert!(String::from_utf8(out_live)
+        .expect("utf8")
+        .contains("\"timing_verdict\":\""));
 }
 
 #[test]
