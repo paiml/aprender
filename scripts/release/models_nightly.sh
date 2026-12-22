@@ -406,15 +406,11 @@ red_rows() {
     else printf 'all\tlane\t%s\n' "$(vget reason < "$b/verdict" 2> /dev/null | tr -d '\t')"; fi
 }
 
-# tickets BUNDLE COMMIT OUT: the standing release policy sends every red nightly row to a ticket, and ALL the rows go
-# to ONE ticket, release_policy.rollup_ticket (#9392). A verified red bundle writes one checklist line per red row
-# ("- [ ] <row> on <host>: <why>") between the markers RP_BEG and RP_END of that ticket's body, under the marker line
-# models-nightly@<C>. A verified green bundle writes "none red at <C>" into the same block, so a green run never
-# leaves a stale red. Text outside the markers stays byte-for-byte, and the body is read back after the write.
-# Refused (rc 2, nothing written) when the rollup ticket or, for a red bundle, the owner cannot be read, the ticket is
-# not open, its body does not hold exactly one block (or none), or the write cannot be proved. A bundle that is
-# neither green nor red touches nothing. OUT gets "host<TAB>row<TAB>#N" per red row. MODELS_NIGHTLY_GH,
-# _LADDER and _POLICY_LIB point at another gh, ladder and library (the case table and the mutant runs only).
+# tickets BUNDLE COMMIT OUT: all red ladder rows go to ONE rollup ticket (release_policy.rollup_ticket). A red bundle
+# writes one "- [ ] <row> on <host>: <why>" line per row, a green one "none red at <C>", between the markers RP_BEG and
+# RP_END of that ticket's body, so a green run never leaves a stale red. Text outside the markers is kept, and the
+# write is read back. Refused (rc 2, nothing written) on any unreadable part, a closed ticket or a body without one
+# block. A bundle that is neither green nor red touches nothing. OUT gets "host<TAB>row<TAB>#N" per red row.
 tickets() {
     local b=$1 c=$2 out=$3 gh=${MODELS_NIGHTLY_GH:-gh} j state rn cur mark kind bl el lines blk new back wd
     local lib=${MODELS_NIGHTLY_POLICY_LIB:-$(dirname -- "$SCRIPT_PATH")/../lib/release_policy.sh}
@@ -437,11 +433,7 @@ tickets() {
     cur=$("$gh" issue view "${rn#\#}" --json state,body) || die "reading $rn failed: nothing is written"
     [ "$(printf '%s' "$cur" | jq -r '.state // empty' 2> /dev/null)" = OPEN ] || die "$rn is not open, or its state cannot be read: nothing is written"
     printf '%s' "$cur" | jq -j '.body // empty' > "$wd/cur" 2> /dev/null || die "the body of $rn cannot be read: nothing is written"
-    if [ "$state" = red ]; then
-        lines=$(red_rows "$b" | awk -F '\t' '{ print "- [ ] " $2 " on " $1 ": " $3 }')
-    else
-        lines="none red at $c"
-    fi
+    if [ "$state" = red ]; then lines=$(red_rows "$b" | awk -F '\t' '{ print "- [ ] " $2 " on " $1 ": " $3 }'); else lines="none red at $c"; fi
     blk=$(printf '%s\n%s\n%s\n%s' "$RP_BEG" "models-nightly@$c" "$lines" "$RP_END")
     # the markers: none (append the block), exactly one begin then one end (replace between them), anything else (refuse)
     mark=$(awk -v b="$RP_BEG" -v e="$RP_END" '{ l = $0; sub(/\r$/, "", l) }
@@ -451,9 +443,7 @@ tickets() {
     read -r kind bl el <<< "$mark"
     case $kind in
         APPEND)
-            { cat -- "$wd/cur"
-              if [ -s "$wd/cur" ]; then [ -z "$(tail -c1 -- "$wd/cur")" ] || printf '\n'; printf '\n'; fi
-              printf '%s\n' "$blk"; } > "$wd/new" || die "cannot build the new body of $rn" ;;
+            { cat -- "$wd/cur"; [ -s "$wd/cur" ] && printf '\n\n'; printf '%s\n' "$blk"; } > "$wd/new" || die "cannot build the new body of $rn" ;;
         REPLACE)
             { head -n $((bl - 1)) "$wd/cur"; printf "%s\n" "$blk"; tail -n +$((el + 1)) "$wd/cur"; } > "$wd/new" || die "cannot build the new body of $rn" ;;
         *) die "the body of $rn does not hold one $RP_BEG then one $RP_END (or neither): nothing is written" ;;
@@ -463,9 +453,8 @@ tickets() {
     else
         new=$("$gh" api -X PATCH "repos/{owner}/{repo}/issues/${rn#\#}" -F "body=@$wd/new") || die "writing $rn failed: not proved"
         jq -e --argjson n "${rn#\#}" '.number == $n' <<< "$new" > /dev/null 2>&1 || die "the write to $rn did not return that issue"
-        back=$("$gh" issue view "${rn#\#}" --json body) || die "reading $rn back failed: not proved"
-        back=$(printf '%s' "$back" | jq -j '.body // empty'; printf x); back=${back%x}
-        [[ $back == *"$blk"* ]] || die "the read-back of $rn lacks its block: the write is not proved"
+        back=$("$gh" issue view "${rn#\#}" --json body | jq -j '.body // empty')
+        [[ $back == *"$blk"* ]] || die "the read-back of $rn lacks its block (or could not be read): the write is not proved"
         say "TICKET written $rn: models-nightly@${c:0:9} ($state), read back"
     fi
     [ "$state" != red ] || red_rows "$b" | awk -F '\t' -v n="$rn" '{ print $1 "\t" $2 "\t" n }' > "$out" || die "cannot write $out"

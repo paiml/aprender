@@ -125,9 +125,7 @@ rp_reds() {
             printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 2) }
         END { if (ph != 2) print "ERR\tthe models nightly block is absent or not closed"; if (ph != 2) exit 2 }' <<< "$1" 2>&1)
     if [ $? != 0 ]; then
-        RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { print $2; exit }')
-        [ -n "$RP_WHY" ] || RP_WHY="the models nightly block could not be read"
-        return 2
+        RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { print $2; exit }'); RP_WHY=${RP_WHY:-the models nightly block could not be read}; return 2
     fi
     [ -z "$out" ] || printf '%s\n' "$out"
 }
