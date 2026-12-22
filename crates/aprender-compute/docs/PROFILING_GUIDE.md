@@ -105,7 +105,7 @@ Performance counter stats for 'cargo bench sum':
 
 ---
 
-### 3. Renacer (Syscall Tracing)
+### 3. aprender-profile (Syscall Tracing, formerly Renacer)
 
 **Best for**: I/O bottlenecks, allocations, system calls
 
@@ -320,10 +320,10 @@ make profile-test
 
 | Target | Tool | Output | Use Case |
 |--------|------|--------|----------|
-| `make profile` | Renacer | Terminal | Syscall tracing, I/O bottlenecks |
-| `make profile-flamegraph` | Renacer + flamegraph.pl | flame.svg | Visual call stack analysis |
-| `make profile-bench BENCH=X` | Renacer | Terminal | Profile single benchmark |
-| `make profile-test` | Renacer | Terminal | Find slow tests |
+| `make profile` | aprender-profile | Terminal | Syscall tracing, I/O bottlenecks |
+| `make profile-flamegraph` | aprender-profile + flamegraph.pl | flame.svg | Visual call stack analysis |
+| `make profile-bench BENCH=X` | aprender-profile | Terminal | Profile single benchmark |
+| `make profile-test` | aprender-profile | Terminal | Find slow tests |
 
 ---
 

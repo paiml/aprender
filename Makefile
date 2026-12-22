@@ -825,9 +825,9 @@ coverage-open: ## Open HTML coverage report in browser
 		echo "❌ Run 'make coverage' first"; \
 	fi
 
-# Profiling (requires renacer)
+# Profiling (requires aprender-profile)
 profile:
-	renacer --function-time --source -- cargo bench
+	aprender-profile --function-time --source -- cargo bench
 
 # Benchmarks
 bench:
@@ -864,7 +864,7 @@ chaos-test-full: build ## Run full chaos tests including aggressive mode
 	@echo "🔥 Running full chaos engineering tests..."
 	@./crates/aprender-shell/scripts/chaos-baseline.sh full
 
-chaos-test-lite: ## Lightweight chaos tests (no renacer required)
+chaos-test-lite: ## Lightweight chaos tests (no aprender-profile required)
 	@echo "🧪 Running lightweight chaos simulation..."
 	@PROPTEST_CASES=10 QUICKCHECK_TESTS=10 cargo test -p aprender-shell --test cli_integration -- chaos --nocapture 2>/dev/null || true
 	@echo "✅ Lite chaos tests completed"

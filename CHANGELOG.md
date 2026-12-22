@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Old program names replaced (#9744)**: `aprender-orchestrate` traces with `aprender-profile` instead of `renacer`, and `aprender-qa-runner` asks `aprender-orchestrate` instead of `batuta`. The golden trace and chaos scripts, printed hints and current guides now install `aprender-profile`, `aprender-orchestrate` and `aprender-contracts-cli`.
+- **Old program names replaced (#9744)**: `aprender-orchestrate` traces with `aprender-profile` instead of `renacer`, and `aprender-qa-runner` asks `aprender-orchestrate` instead of `batuta`. The golden trace and chaos scripts, `make profile`, printed hints and current guides now install `aprender-profile`, `aprender-orchestrate` and `aprender-contracts-cli`.
 
 ## [0.82.0] - 2026-12-19
 

@@ -1,14 +1,14 @@
 # Golden Trace Validation
 
 **Status**: Integrated (v0.7.0)
-**Tool**: [Renacer](https://github.com/paiml/renacer) 0.6.2
+**Tool**: `aprender-profile` (formerly Renacer)
 **Purpose**: Performance regression detection via syscall tracing
 
 ---
 
 ## Overview
 
-Golden trace validation uses **Renacer** (pure Rust syscall tracer) to capture canonical execution traces for Trueno compute examples. These traces serve as performance baselines, enabling:
+Golden trace validation uses **aprender-profile** (pure Rust syscall tracer) to capture canonical execution traces for Trueno compute examples. These traces serve as performance baselines, enabling:
 
 1. **Regression Detection**: Detect performance degradation via syscall count/latency budgets
 2. **PCIe Bottleneck Analysis**: Identify inefficient GPU memory transfers
@@ -19,7 +19,7 @@ Golden trace validation uses **Renacer** (pure Rust syscall tracer) to capture c
 
 ## Quick Start
 
-### 1. Install Renacer
+### 1. Install aprender-profile
 
 ```bash
 cargo install aprender-profile --locked
@@ -256,7 +256,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Renacer
+      - name: Install aprender-profile
         run: cargo install aprender-profile --locked
 
       - name: Build Examples (Release)
