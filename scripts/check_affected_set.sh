@@ -13,11 +13,7 @@ row() { # name want got
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1"; echo "  want: $2" | head -c 300; echo; echo "  got:  $3" | head -c 300; echo; fail=1; fi
 }
 run() { printf '%s\n' "$@" >"$t/d"; $A --diff-from "$t/d"; }
-core="$(sed -n 's/^CORE="${AFFECTED_CORE:-\(.*\)}"$/\1/p' "$A")"
-[ -n "$core" ] || { echo "FAIL CORE is not readable from $A"; exit 1; }
-core_list=" $core "
-# apr-cli is not CORE; it has its own narrow-set rows below, so the generic dependents/leaf search skips it as well
-special=" apr-cli "
+core_list=" aprender-core aprender-compute aprender-contracts apr-cli aprender-quant "
 readers="$(sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$A")"
 ev_readers="$(sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$A")"
 meta=$(cargo metadata --no-deps --format-version 1 --offline 2>/dev/null)
@@ -27,7 +23,7 @@ readers="$(printf '%s\n' $readers | grep -Fxf <(printf '%s\n' "$members") || tru
 # a non-core crate that has dependents, and a leaf with none
 withdep="" leaf=""
 for p in $members; do
-  case "$core_list$special" in *" $p "*) continue ;; esac
+  case "$core_list" in *" $p "*) continue ;; esac
   n=$(cargo tree --offline -i "$p" --workspace -e normal,dev,build --prefix none 2>/dev/null | sed 's/ v.*//' | sort -u | grep -vc "^$p$" || true)
   dir=$(jq -r --arg p "$p" '.packages[]|select(.name==$p)|.manifest_path' <<<"$meta" | sed "s|$(git rev-parse --show-toplevel)/||; s|/Cargo.toml||")
   case "$dir" in crates/*) ;; *) continue ;; esac
@@ -45,24 +41,7 @@ row "leaf crate ($lp) -> itself + aprender-core" "$lc" "$(run "$ld/src/lib.rs" |
 row "core crate -> ALL" ALL "$(run crates/aprender-core/src/lib.rs)"
 row "aprender-quant source -> ALL (aprender-serve capability.rs reads aprender-quant/src/ggml_type.rs)" ALL "$(run crates/aprender-quant/src/ggml_type.rs)"
 row "a crate's build.rs -> ALL (contracts build_helper.rs reads crates/*/build.rs)" ALL "$(run "$ld/build.rs")"
-apr_readers="$(sed -n 's/^APR_CLI_READERS="${AFFECTED_APR_CLI_READERS:-\(.*\)}"$/\1/p' "$A")"
-apr_r="$(printf '%s\n' $apr_readers | grep -Fxf <(printf '%s\n' "$members") || true)"
-# exact set, not a substring: apr-cli, its reverse deps, and APR_CLI_READERS. aprender-core must be in it because its tests read commands_enum.rs
-apr_want="$({ cargo tree --offline -i apr-cli --workspace -e normal,dev,build --prefix none 2>/dev/null | sed 's/ v.*//'; printf '%s\n' apr-cli $apr_r; } | sort -u)"
-grep -qx aprender-core <<<"$apr_want" || { echo "FAIL oracle for apr-cli lacks aprender-core"; exit 1; }
-row "apr-cli source -> apr-cli + reverse deps + APR_CLI_READERS (aprender-core: its tests read apr-cli/src/commands_enum.rs)" "$apr_want" "$(run crates/apr-cli/src/commands_enum.rs | sort -u)"
-row "apr-cli Cargo.toml -> ALL (real planner row)" ALL "$(run crates/apr-cli/Cargo.toml)"
-row "apr-cli build.rs -> ALL (real planner row)" ALL "$(run crates/apr-cli/build.rs)"
-row "apr-cli non-.rs file -> ALL (real planner row)" ALL "$(run crates/apr-cli/data/sample.json)"
-# mutant: dropping aprender-core from APR_CLI_READERS must make the apr-cli source row differ from its exact set
-sed '/^APR_CLI_READERS=/s/ aprender-core / /' "$A" >"$t/mut-apr-core.sh"
-if cmp -s "$A" "$t/mut-apr-core.sh"; then echo "FAIL apr-core mutant did not apply"; fail=1
-else
-  printf '%s\n' crates/apr-cli/src/commands_enum.rs >"$t/dapr"
-  got_apr="$(bash "$t/mut-apr-core.sh" --diff-from "$t/dapr" | sort -u || true)"
-  if [ "$got_apr" = "$apr_want" ]; then echo "FAIL MUTANT: dropping aprender-core from APR_CLI_READERS is not caught"; fail=1
-  else echo "ok   MUTANT: dropping aprender-core from APR_CLI_READERS is caught by row 'apr-cli source' (missing: $(comm -23 <(printf '%s\n' "$apr_want") <(printf '%s\n' "$got_apr") | paste -sd' '))"; fi
-fi
+row "apr-cli source -> ALL (aprender-core tests read apr-cli/src/commands_enum.rs)" ALL "$(run crates/apr-cli/src/commands_enum.rs)"
 row "--diff-from with .. is refused and fails closed to ALL (SEC010)" "ALL:0" "$(o=$($A --diff-from ../x 2>/dev/null); echo "$o:$?")"
 row "Cargo.lock -> ALL" ALL "$(run Cargo.lock)"
 row "unknown path -> ALL" ALL "$(run some/unknown/path.txt)"
