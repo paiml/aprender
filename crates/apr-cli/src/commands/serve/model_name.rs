@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 /// Whether `arg` names a model to fetch, as opposed to a local path that does not exist.
 ///
 /// A mistyped path (`models/tiny.gguf`) has to stay a "File not found": treating every argument
-/// with a slash as a HuggingFace repo would turn the typo into a network request.
+/// with a slash as a HuggingFace repo would turn the typo into a network request. `models/tiny`
+/// cannot be told from `org/repo`, so it counts as a name, as it does for `apr run`.
 pub(crate) fn names_a_model(arg: &str) -> bool {
     arg.starts_with("hf://")
         || arg.starts_with("https://")
@@ -78,6 +79,7 @@ mod tests {
         for arg in [
             "model.gguf",
             "models/tiny.gguf",
+            "./tiny",
             "./org/repo",
             "../org/repo",
             "/org/repo",

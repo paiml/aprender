@@ -21,6 +21,8 @@ apr serve run qwen2.5-coder-1.5b --port 8080
 
 A model can be a file on disk or a name (`hf://org/repo`, or just `org/repo`). A name that has not been
 downloaded yet is downloaded first, the same way `apr run` does it. With `--offline` it is refused instead.
+Something of the form `a/b` that is not on disk counts as a name, unless it ends in a model extension such as
+`.gguf` or starts with `./`.
 
 ## Full help
 
