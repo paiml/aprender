@@ -84,11 +84,7 @@ pub fn score_timing(t: &TimingSamples) -> TimingVerdict {
             cs.sort_by(f64::total_cmp);
             mb.min(a) / (0.5 * (cs[5] + cs[6])) > MAX_SPEEDUP
         };
-        return V::Inconclusive(if imp {
-            N::ImplausibleSpeedup
-        } else {
-            N::Invalid(S::Cand)
-        });
+        return V::Inconclusive([N::Invalid(S::Cand), N::ImplausibleSpeedup][usize::from(imp)]);
     };
     let gates = [
         (max_b > 2.0 * min_b, N::TailUnstable(S::Base)),

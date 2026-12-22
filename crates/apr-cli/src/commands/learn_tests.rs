@@ -627,9 +627,9 @@ fn run_to_fails_closed_on_bad_quant_reward_or_io_error() {
     assert!(measure_calibrated(|_| Err(fail("boom"))).is_err());
     assert!(collect_paired_samples(|_| Err(fail("boom"))).is_err());
 
-    // Pin live measure_probe_timing clears MIN_SAMPLE_US (kills time_reps->Ok(0.0) and step->Ok(())).
-    let live_s = measure_probe_timing().expect("live probe timing");
-    assert!(live_s.anchor_us >= MIN_SAMPLE_US);
+    // Pin live measure_probe_timing executes run_probe_matmul deterministically (kills time_reps->Ok(0.0) and step->Ok(()) without wall-clock assertion).
+    let (_, probe_sum) = measure_probe_timing().expect("live probe timing");
+    assert!((probe_sum - exp_sum).abs() < 1e-3);
 
     // Exercise live run_to -> measure_probe_timing (built-in self-probe wiring, no wall-clock timing assertion).
     let mut out_live = Vec::new();

@@ -136,9 +136,12 @@ pub(crate) fn time_reps(
     (0..reps).try_for_each(|_| f())?;
     Ok(duration_to_us(t0.elapsed()))
 }
-fn measure_probe_timing() -> Result<TimingSamples, CliError> {
-    let step = || run_probe_matmul().map(|v| drop(std::hint::black_box(v)));
-    measure_calibrated(|reps| time_reps(reps, step))
+pub(crate) fn measure_probe_timing() -> Result<(TimingSamples, f32), CliError> {
+    let mut sum = 0.0f32;
+    let s = measure_calibrated(|r| {
+        time_reps(r, || run_probe_matmul().map(|v| sum = v.into_iter().sum()))
+    })?;
+    Ok((s, sum))
 }
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
@@ -187,7 +190,7 @@ pub(crate) fn run_to_with_hooks(
     };
     let (mut observed, mut timing_tag) = (a.reward.is_some(), None);
     if a.verify_timing {
-        let v = score_timing(&timing.map_or_else(measure_probe_timing, Ok)?);
+        let v = score_timing(&timing.map_or_else(|| measure_probe_timing().map(|(s, _)| s), Ok)?);
         if let Some(r) = v.bandit_reward() {
             pol.observe(&ctx, arm, r as f32).map_err(fail)?;
             observed = true;
