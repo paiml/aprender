@@ -145,7 +145,7 @@ pub fn cmd_deploy(command: DeployCommand) -> anyhow::Result<()> {
 /// The Dockerfile text for a container that serves `model` with `apr serve run`.
 ///
 /// `aprender` is pinned to this crate's version (one version for the whole workspace), so the
-/// installed `apr` has the verbs written here. The builder is Debian bookworm: a binary linked
+/// installed `apr` has the verbs written here. The multi-stage builder is Debian bookworm: a binary linked
 /// against its glibc also starts on newer bases such as the default `rust:slim`.
 /// `curl` is for the health check and `ca-certificates` for the model download; slim images
 /// have neither or only one of them.
