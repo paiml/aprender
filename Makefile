@@ -869,7 +869,7 @@ chaos-test-lite: ## Lightweight chaos tests (no aprender-profile required)
 	@PROPTEST_CASES=10 QUICKCHECK_TESTS=10 cargo test -p aprender-shell --test cli_integration -- chaos --nocapture 2>/dev/null || true
 	@echo "✅ Lite chaos tests completed"
 
-# Fuzz testing (from renacer, 60s)
+# Fuzz testing (60s)
 fuzz: ## Run fuzz testing for 60 seconds
 	@echo "🎲 Running fuzz tests (60s)..."
 	@cargo +nightly fuzz run fuzz_target_1 -- -max_total_time=60 || echo "⚠️  Fuzz testing requires nightly Rust: rustup default nightly"

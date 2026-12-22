@@ -465,7 +465,7 @@ diff current_trace.txt golden_traces/backend_detection_summary.txt
 
 ## References
 
-- [Renacer GitHub](https://github.com/paiml/renacer)
+- [aprender-profile source](https://github.com/paiml/aprender/tree/main/crates/aprender-profile)
 - [Integration Report](../../../docs/integration-report-golden-trace.md)
 - [SIMD Performance Analysis](../../../docs/performance-analysis.md)
 - [Golden Trace Analysis](../../../golden_traces/ANALYSIS.md)
@@ -473,5 +473,5 @@ diff current_trace.txt golden_traces/backend_detection_summary.txt
 ---
 
 **Last Updated**: 2025-11-23
-**Renacer Version**: 0.6.2
+**Traces last captured with**: Renacer 0.6.2, now `aprender-profile`
 **Trueno Version**: 0.7.0

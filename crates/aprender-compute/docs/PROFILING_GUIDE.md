@@ -303,7 +303,7 @@ perf stat -e branch-misses cargo bench sum
 ### Quick Commands
 
 ```bash
-# Profile benchmarks with Renacer
+# Profile benchmarks with aprender-profile
 make profile
 
 # Generate flamegraph
@@ -618,7 +618,7 @@ Before claiming "8x speedup":
 - **cargo-flamegraph**: https://github.com/flamegraph-rs/flamegraph
 - **Intel VTune User Guide**: https://software.intel.com/content/www/us/en/develop/documentation/vtune-help/
 - **Valgrind Manual**: https://valgrind.org/docs/manual/
-- **Renacer**: https://github.com/paiml/renacer
+- **aprender-profile**: https://github.com/paiml/aprender/tree/main/crates/aprender-profile
 
 ---
 

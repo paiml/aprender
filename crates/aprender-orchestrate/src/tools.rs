@@ -86,7 +86,7 @@ impl ToolRegistry {
             (&self.trueno, "Trueno (Multi-target compute)"),
             (&self.aprender, "Aprender (ML library)"),
             (&self.realizar, "Realizar (Inference runtime)"),
-            (&self.renacer, "Renacer (Syscall tracing)"),
+            (&self.renacer, "aprender-profile (Syscall tracing)"),
         ]
         .into_iter()
         .filter(|(tool, _)| tool.as_ref().is_some_and(|t| t.available))
@@ -113,7 +113,11 @@ impl ToolRegistry {
                 &self.realizar,
                 "Install Realizar: Add 'realizar' to Cargo.toml dependencies",
             ),
-            ("renacer", &self.renacer, "Install Renacer: cargo install aprender-profile --locked"),
+            (
+                "renacer",
+                &self.renacer,
+                "Install aprender-profile: cargo install aprender-profile --locked",
+            ),
         ];
 
         needed_tools
@@ -664,8 +668,9 @@ mod tests {
             .contains(&"Install Aprender: Add 'aprender' to Cargo.toml dependencies".to_string()));
         assert!(instructions
             .contains(&"Install Realizar: Add 'realizar' to Cargo.toml dependencies".to_string()));
-        assert!(instructions
-            .contains(&"Install Renacer: cargo install aprender-profile --locked".to_string()));
+        assert!(instructions.contains(
+            &"Install aprender-profile: cargo install aprender-profile --locked".to_string()
+        ));
     }
 
     #[test]
