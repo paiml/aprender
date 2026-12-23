@@ -101,7 +101,7 @@ impl SpecAugment {
         time_steps: usize,
     ) {
         let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
-        let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
+        let f0 = rng.random_range(0..=freq_bins - f);
 
         for freq in f0..f0 + f {
             if freq < freq_bins {
@@ -124,7 +124,7 @@ impl SpecAugment {
         time_steps: usize,
     ) {
         let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
-        let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
+        let t0 = rng.random_range(0..=time_steps - t);
 
         for time in t0..t0 + t {
             if time < time_steps {
