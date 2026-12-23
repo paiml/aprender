@@ -137,3 +137,26 @@ fn falsify_fg_rotary_position_embedding_empty_heads() {
         assert_eq!(grad.shape(), x.shape());
     }
 }
+
+#[test]
+fn falsify_fg_linear_attention_helpers_backward() {
+    let (x, q, k) = (values(24, 4.0), values(24, 5.0), values(6, 6.0));
+    let (x_shape, k_shape) = ([2, 2, 2, 3], [2, 1, 3]);
+    check(&x, &x_shape, elu_feature_map);
+    check(&x, &x_shape, sum_last_dim);
+    let q = Tensor::new(&q, &[2, 1, 4, 3]);
+    let k = Tensor::new(&k, &k_shape);
+    check(q.data(), q.shape(), |q| matmul_with_broadcast(q, &k));
+    check(k.data(), &k_shape, |k| matmul_with_broadcast(&q, k));
+    // One normalizer per row; with eps 0.5 the middle two are clamped.
+    let norm = [1.5, 0.2, -1.0, 2.5];
+    let n = Tensor::new(&norm, &[2, 1, 2, 1]);
+    let y = Tensor::new(&values(12, 7.0), &[2, 1, 2, 3]);
+    check(y.data(), y.shape(), |y| divide_with_eps(y, &n, 0.5));
+    check(&norm, n.shape(), |n| divide_with_eps(&y, n, 0.5));
+}
+
+#[test]
+fn falsify_fg_linear_attention_backward() {
+    check_layer(&mut LinearAttention::new(4, 2), &[2, 3, 4]);
+}
