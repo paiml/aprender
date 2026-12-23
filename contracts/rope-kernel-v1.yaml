@@ -94,11 +94,32 @@ proof_obligations:
     depends_on:
     - ProvableContracts.Rope.ropePairs_normSq
     notes: 'Immediate from norm equality: ‖RoPE(x,m)‖ = ‖x‖ ≤ ‖x‖ + ε for ε ≥ 0.'
+- id: RP-BWD-008
+  type: equivalence
+  property: The backward step of RoPE is the reverse rotation
+  formal: (dx1, dx2) = (g1 cos + g2 sin, -g1 sin + g2 cos) for every pair; 0 on an odd last element
+  applies_to: all
+  lean_theorem: ProvableContracts.Autograd.ropeRotate_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.ropeRotate_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Rope
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_of_eq
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      Covers RotaryPositionEmbedding::apply with RopeBackward (rotate_pairs, turn -1),
+      for any cos and sin. ropeRotateOdd_rightBackward covers an odd head size (possible
+      through with_base): the last element of a head stays 0 and gets no gradient.
+      ropeRotate_forward_again_wrong and ropeRotate_zero_wrong refute the forward
+      rotation and no step. About real numbers; rounding, and that the code follows the
+      formula, are tested, not proved.
 verification_summary:
-  total_obligations: 7
+  total_obligations: 8
   l2_property_tested: 7
   l3_kani_proved: 8
-  l4_lean_proved: 4
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 3
 kernel_structure:
@@ -148,6 +169,11 @@ falsification_tests:
   prediction: len(RoPE(x, m)) = len(x)
   test: 'proptest: random inputs, verify length'
   if_fails: Output allocation mismatch
+- id: FALSIFY-RP-BWD
+  rule: RoPE backward step
+  prediction: backward of a weighted sum of apply(x) equals the central difference
+  test: cargo test -p aprender-core --lib falsify_fg_rotary_position_embedding_backward
+  if_fails: No step is recorded, or it is not the reverse rotation
 kani_harnesses:
 - id: KANI-RP-001
   obligation: RP-INV-001

@@ -50,8 +50,10 @@ import ProvableContracts.Theorems.Autograd.LeakyRelu
 import ProvableContracts.Theorems.Autograd.Linear
 import ProvableContracts.Theorems.Autograd.LogSoftmax
 import ProvableContracts.Theorems.Autograd.NllBackward
+import ProvableContracts.Theorems.Autograd.PositionAdd
 import ProvableContracts.Theorems.Autograd.RecurrentRowOrder
 import ProvableContracts.Theorems.Autograd.RepeatKvHeads
+import ProvableContracts.Theorems.Autograd.Rope
 import ProvableContracts.Theorems.Autograd.RowBias
 import ProvableContracts.Theorems.Autograd.SiluSwiglu
 import ProvableContracts.Theorems.Autograd.Softmax

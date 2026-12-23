@@ -57,11 +57,27 @@ proof_obligations:
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+- id: AB-BWD-005
+  type: equivalence
+  property: Adding the ALiBi bias passes the gradient through
+  formal: dscores = g, since out = scores + bias with a constant bias
+  applies_to: all
+  lean_theorem: ProvableContracts.Autograd.addConstant_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.addConstant_rightBackward
+    module: ProvableContracts.Theorems.Autograd.PositionAdd
+    status: proved
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      Covers ALiBi::apply and its record_add_constant step, for every bias.
+      addConstant_zero_wrong shows that recording no step is wrong. About real numbers;
+      rounding, and that the code follows the formula, are tested, not proved.
 verification_summary:
-  total_obligations: 5
+  total_obligations: 6
   l2_property_tested: 5
   l3_kani_proved: 4
-  l4_lean_proved: 4
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 1
   notes: >-
@@ -131,6 +147,11 @@ falsification_tests:
   prediction: '|alibi_bias_avx2(x) - alibi_bias_scalar(x)| < 8 ULP'
   test: proptest comparing scalar vs SIMD output for bias computation
   if_fails: SIMD exp2 approximation differs from scalar pow
+- id: FALSIFY-AB-BWD
+  rule: ALiBi backward step
+  prediction: backward of a weighted sum of apply(x) equals the central difference
+  test: cargo test -p aprender-core --lib falsify_fg_alibi_backward
+  if_fails: No backward step is recorded for the added bias
 kani_harnesses:
 - id: KANI-AL-001
   obligation: AL-BND-001
