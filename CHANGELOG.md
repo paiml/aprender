@@ -40,7 +40,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Changed
 
-- **New CUDA defaults**: Q4_K uses the DP4A integer kernel on NVIDIA GPUs with compute capability 7.5 to 9.x, except Jetson Orin (`#9712`); `MWV_Q4K=1` restores the fp32 kernel. The Qwen3.5 decode graph is on (`#9709`); `QWEN35_CUDA_GRAPH=0` turns it off.
+- **New CUDA default**: The Qwen3.5 decode graph is on (`#9709`); `QWEN35_CUDA_GRAPH=0` turns it off. The Q4_K default stays the fp32 kernel: `#9712` made the DP4A integer kernel the default and was taken back before this release, because it changed the most likely next token more often than the fp32 kernel in every text measured on an RTX 4090. `HW_DP4A_Q4K=1` still selects it.
 - **Qwen4 performance (CCG-1.6 and CCG-3.1)**: scratch reuse, caches and vectorized norms and RoPE (`#9527`, `#9525`, `#9534`, `#9573`); the commit reports "+201% gx10 tok/s" for PLE preload (`#9631`).
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
