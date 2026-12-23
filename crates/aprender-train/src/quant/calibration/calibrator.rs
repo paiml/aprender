@@ -274,5 +274,5 @@ fn validate_bits(bits: usize, symmetric: bool) {
 
 /// Index of the `p`-th percentile among `n >= 1` sorted samples.
 pub(super) fn percentile_index(n: usize, p: f32) -> usize {
-    ((p / 100.0) * n as f32).min((n - 1) as f32) as usize
+    (((p / 100.0) * n as f32) as usize).min(n - 1)
 }
