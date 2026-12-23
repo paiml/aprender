@@ -40,6 +40,7 @@
 # (exit 1). ENV (rc 2) is rc 2.
 # Exit 0 = every row as expected and every mutant killed · 1 = a row or a mutant landed wrong
 # · 2 = the autopilot has none of the step bodies this table runs, or jq is absent.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -uo pipefail
 case "${RELEASE_DRAFT_GATED_ENFORCE:-}" in
   ''|1) ;;
