@@ -24,6 +24,8 @@
 //! ```
 
 mod backward;
+#[cfg(test)]
+mod backward_order_tests;
 pub mod checkpoint;
 mod context;
 #[cfg(feature = "cuda")]
@@ -60,6 +62,7 @@ pub mod wgpu_training;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use backward::finish;
 pub use backward::BackwardOp;
 pub use checkpoint::{
     checkpoint, checkpoint_if, estimate_memory_savings, estimate_policy_tradeoff,

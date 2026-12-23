@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # FALSIFY-BOOK-EXAMPLE-001 — every CLI chapter under book/src/cli/*.md
 # has at least one fenced bash code block. Per BOOK-CLOSEOUT-001 § Phase 4.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

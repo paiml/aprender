@@ -11,6 +11,7 @@
 # comparison helpers both halves share (scripts/tokenizer_parity_lib.sh). It needs no models
 # and runs in well under a second. Without it the comparison logic could rot between
 # releases and still look wired. Exit 0 iff every row holds.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -euo pipefail
 
 # shellcheck source=tokenizer_parity_lib.sh
