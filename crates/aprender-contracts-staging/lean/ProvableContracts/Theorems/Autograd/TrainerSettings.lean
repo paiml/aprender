@@ -225,8 +225,9 @@ theorem adamw_decay_matters (lr l1 l2 b1 b2 eps : ℝ) (t : ℕ) (θ g m v : ℝ
 example : adamwStep 1 0 0 0 1 0 2 1 0 0 ≠ adamwStep 1 1 0 0 1 0 2 1 0 0 :=
   adamw_decay_matters 1 0 1 0 0 1 0 2 1 0 0 (by norm_num) (by norm_num) (by norm_num)
 /-- With `warmupLr lr W (n + 1)` from `clip_and_step`, no warm-up `W` hides weight decay.
-Hypotheses: `0 < lr` (if `lr = 0`, warm-up yields `0` and decay vanishes; `AdamW::new` rejects
-`lr ≤ 0`), `θ ≠ 0` (zero weights are unaffected), `l1 ≠ l2` (distinct decay settings). -/
+Hypotheses: `0 < lr` (positive base rate; at `lr = 0` warm-up is `0` and decay vanishes;
+`AdamW::new` checks `lr > 0` with `debug_assert` only, so default release builds and `with_lr`
+do not check it), `θ ≠ 0` (zero weights are unaffected), `l1 ≠ l2` (distinct decay settings). -/
 theorem trainer_decay_matters (lr l1 l2 b1 b2 eps : ℝ) (W n t : ℕ) (θ g m v : ℝ) :
     0 < lr → θ ≠ 0 → l1 ≠ l2 →
     adamwStep (warmupLr lr W (n + 1)) l1 b1 b2 eps t θ g m v ≠
