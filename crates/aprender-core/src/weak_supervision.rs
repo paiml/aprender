@@ -114,10 +114,18 @@ impl LabelModel {
     /// * `lf_matrix` - Matrix of LF outputs [`n_samples` x `n_lfs`]
     /// * `n_epochs` - Number of EM iterations
     /// * `lr` - Learning rate for parameter updates
+    ///
+    /// # Panics
+    ///
+    /// Panics if any row in `lf_matrix` does not have length `n_lfs` or
+    /// contains a label greater than or equal to `n_classes`.
     pub fn fit(&mut self, lf_matrix: &[Vec<LFOutput>], n_epochs: usize, lr: f32) {
         let n_samples = lf_matrix.len();
         if n_samples == 0 {
             return;
+        }
+        for outputs in lf_matrix {
+            self.check_row(outputs);
         }
 
         // EM Algorithm
@@ -264,6 +272,11 @@ impl LabelModel {
     }
 
     /// Get coverage of each LF (fraction of samples with non-abstain votes).
+    ///
+    /// # Panics
+    ///
+    /// Panics if any row in `lf_matrix` does not have length `n_lfs` or
+    /// contains a label greater than or equal to `n_classes`.
     #[must_use]
     pub fn get_lf_coverage(&self, lf_matrix: &[Vec<LFOutput>]) -> Vec<f32> {
         let n_samples = lf_matrix.len() as f32;
@@ -273,6 +286,7 @@ impl LabelModel {
 
         let mut coverage = vec![0.0; self.n_lfs];
         for outputs in lf_matrix {
+            self.check_row(outputs);
             for (j, &output) in outputs.iter().enumerate() {
                 if output != LFOutput::Abstain {
                     coverage[j] += 1.0;
