@@ -125,6 +125,11 @@ impl DynamicQuantizer {
     /// Returns the values, the scale and the zero point. An asymmetric range
     /// `0..=2^bits-1` is shifted down by `2^(bits-1)` to fit `i8`; the zero point
     /// is shifted with it, so `dequantize` works unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as `QuantObserver::observe`: any
+    /// non-finite element in `data` or a non-finite observed range.
     #[must_use]
     pub fn quantize(&self, data: &[f32]) -> (Vec<i8>, f32, f32) {
         let mut observer = QuantObserver::new(self.config.observer);

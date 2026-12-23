@@ -166,17 +166,58 @@ impl QuantObserver {
     }
 
     /// Update statistics from tensor data.
+    ///
+    /// Empty `data` is a no-op.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any element of `data` is not finite (`NaN` or infinity), or
+    /// if the range that would be stored (`min`, `max`, or `max - min`) is not
+    /// finite (for example from overflow in `MeanStd`, `MovingAverage`, or a
+    /// range wider than `f32::MAX`). When this panics, the observer state
+    /// (range, moving averages, and observation count) is left unchanged.
     pub fn observe(&mut self, data: &[f32]) {
         if data.is_empty() {
             return;
         }
+        for (index, &value) in data.iter().enumerate() {
+            assert!(
+                value.is_finite(),
+                "QuantObserver::observe requires finite values, got {value} at index {index}"
+            );
+        }
 
+        let (next_min, next_max) = self.next_range(data);
+        Self::assert_finite_range(next_min, next_max);
+
+        if self.method == ObserverMethod::MovingAverage {
+            self.avg_min = next_min;
+            self.avg_max = next_max;
+        }
+        self.min_val = next_min;
+        self.max_val = next_max;
+        self.count += 1;
+    }
+
+    fn assert_finite_range(min: f32, max: f32) {
+        let width = max - min;
+        assert!(
+            min.is_finite() && max.is_finite() && width.is_finite(),
+            "QuantObserver::observe requires a finite range, got [{min}, {max}] (width {width})"
+        );
+    }
+
+    fn minmax(data: &[f32]) -> (f32, f32) {
+        let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
+        let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        (min, max)
+    }
+
+    fn next_range(&self, data: &[f32]) -> (f32, f32) {
         match self.method {
             ObserverMethod::MinMax => {
-                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                let (min, max) = Self::minmax(data);
+                (self.min_val.min(min), self.max_val.max(max))
             }
             ObserverMethod::Percentile => {
                 // Use 0.1% and 99.9% percentiles
@@ -184,24 +225,22 @@ impl QuantObserver {
                 sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let p_low = (sorted.len() as f32 * 0.001).floor() as usize;
                 let p_high = ((sorted.len() as f32 * 0.999).ceil() as usize).min(sorted.len() - 1);
-                let min = sorted[p_low];
-                let max = sorted[p_high];
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                (
+                    self.min_val.min(sorted[p_low]),
+                    self.max_val.max(sorted[p_high]),
+                )
             }
             ObserverMethod::MovingAverage => {
-                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                let (min, max) = Self::minmax(data);
                 if self.count == 0 {
-                    self.avg_min = min;
-                    self.avg_max = max;
+                    (min, max)
                 } else {
                     let c = self.averaging_constant;
-                    self.avg_min = (1.0 - c) * self.avg_min + c * min;
-                    self.avg_max = (1.0 - c) * self.avg_max + c * max;
+                    (
+                        (1.0 - c) * self.avg_min + c * min,
+                        (1.0 - c) * self.avg_max + c * max,
+                    )
                 }
-                self.min_val = self.avg_min;
-                self.max_val = self.avg_max;
             }
             ObserverMethod::MeanStd => {
                 let mean: f32 = data.iter().sum::<f32>() / data.len() as f32;
@@ -209,13 +248,11 @@ impl QuantObserver {
                     data.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / data.len() as f32;
                 let std = variance.sqrt();
                 // Use 3-sigma range
-                let min = mean - 3.0 * std;
-                let max = mean + 3.0 * std;
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                let (min, max) = (mean - 3.0 * std, mean + 3.0 * std);
+                Self::assert_finite_range(min, max);
+                (self.min_val.min(min), self.max_val.max(max))
             }
         }
-        self.count += 1;
     }
 
     /// Get observed range.
@@ -328,6 +365,12 @@ impl FakeQuantize {
     }
 
     /// Perform fake quantization on data.
+    ///
+    /// # Panics
+    ///
+    /// While calibration is enabled, panics under the same conditions as
+    /// `QuantObserver::observe`: non-finite input values or a non-finite
+    /// resulting range.
     pub fn fake_quantize(&mut self, data: &[f32]) -> Vec<f32> {
         if self.calibrating {
             self.observer.observe(data);
