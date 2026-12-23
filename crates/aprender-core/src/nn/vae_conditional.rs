@@ -174,20 +174,13 @@ pub(super) fn sample_standard_normal(shape: &[usize]) -> Tensor {
 
 /// Compute exp(0.5 * x) for standard deviation from log variance.
 pub(super) fn exp_half(log_var: &Tensor) -> Tensor {
-    let data: Vec<f32> = log_var.data().iter().map(|&x| (0.5 * x).exp()).collect();
-    Tensor::from_vec(data, log_var.shape())
+    log_var.mul_scalar(0.5).exp()
 }
 
 /// Compute a + b * c element-wise.
 pub(super) fn add_mul(a: &Tensor, b: &Tensor, c: &Tensor) -> Tensor {
-    let data: Vec<f32> = a
-        .data()
-        .iter()
-        .zip(b.data().iter())
-        .zip(c.data().iter())
-        .map(|((&ai, &bi), &ci)| ai + bi * ci)
-        .collect();
-    Tensor::from_vec(data, a.shape())
+    // Recorded operations, so the gradient reaches the encoder.
+    a.add(&b.mul(c))
 }
 
 /// MSE loss between reconstruction and target.

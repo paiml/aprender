@@ -386,5 +386,8 @@ pub struct ConditionalVAE {
 mod vae_conditional;
 #[allow(clippy::wildcard_imports)]
 use vae_conditional::*;
+#[cfg(test)]
+#[path = "vae_gradient_tests.rs"]
+mod vae_gradient_tests;
 #[path = "vae_tests.rs"]
 mod vae_tests;

@@ -16,6 +16,7 @@
 //! ```
 
 use crate::autograd::Tensor;
+use std::borrow::Cow;
 
 #[path = "functional_backward.rs"]
 pub(super) mod backward;
@@ -150,8 +151,9 @@ pub fn swiglu_scalar(x: f32, gate: f32) -> f32 {
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
 #[must_use]
 pub fn softmax_1d(logits: &[f32]) -> Vec<f32> {
+    let logits = finite_masks(logits, logits.len());
     contract_pre_softmax!(logits);
-    let result = trueno::blis::softmax::softmax_1d_alloc(logits);
+    let result = trueno::blis::softmax::softmax_1d_alloc(&logits);
     contract_post_softmax!(&result);
     result
 }
@@ -236,6 +238,25 @@ pub fn gelu(x: &Tensor) -> Tensor {
     result
 }
 
+/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Give it
+/// `f32::MIN`, which the kernel turns into the same probability 0 and which keeps
+/// the kernel's finite-input contract. A row with every position masked stays as
+/// it is, so the contract still refuses it.
+fn finite_masks(data: &[f32], row_len: usize) -> Cow<'_, [f32]> {
+    if !data.contains(&f32::NEG_INFINITY) {
+        return Cow::Borrowed(data);
+    }
+    let mut out = data.to_vec();
+    for row in out.chunks_mut(row_len.max(1)) {
+        if row.iter().any(|v| v.is_finite()) {
+            row.iter_mut()
+                .filter(|v| **v == f32::NEG_INFINITY)
+                .for_each(|v| *v = f32::MIN);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// Softmax along the last dimension of an ND tensor.
 ///
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
@@ -247,13 +268,13 @@ pub fn gelu(x: &Tensor) -> Tensor {
 #[provable_contracts_macros::contract("softmax-kernel-v1", equation = "softmax")]
 #[must_use]
 pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
-    // Contract: softmax-kernel-v1.yaml precondition (pv codegen)
-    contract_pre_softmax!(x.data());
-
     let shape = x.shape();
     let last_dim = shape[shape.len() - 1];
     let batch_size: usize = shape[..shape.len() - 1].iter().product();
-    let data = x.data();
+    let data = finite_masks(x.data(), last_dim);
+    // Contract: softmax-kernel-v1.yaml precondition (pv codegen)
+    contract_pre_softmax!(data);
+
     let mut output = vec![0.0f32; data.len()];
 
     for b in 0..batch_size {
@@ -1001,3 +1022,7 @@ mod functional_tests_relu_contract;
 mod functional_tests_sigmoid_contract;
 
 include!("functional_include_01.rs");
+
+#[cfg(test)]
+#[path = "causal_mask_tests.rs"]
+mod causal_mask_tests;

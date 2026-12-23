@@ -64,11 +64,23 @@ impl ComputationGraph {
     }
 
     /// Register a tensor that requires gradients.
+    ///
+    /// Every forward pass registers its inputs again. The new copy replaces the
+    /// stored one (its data is current), but the gradient collected so far stays:
+    /// only `zero_grad` or `clear_graph` removes it.
     pub fn register_tensor(&mut self, tensor: Tensor) {
+        let id = tensor.id();
         if tensor.requires_grad_enabled() {
-            self.requires_grad.insert(tensor.id());
+            self.requires_grad.insert(id);
         }
-        self.tensors.insert(tensor.id(), tensor);
+        let Some(old) = self.tensors.insert(id, tensor) else {
+            return;
+        };
+        if let (Some(new), Some(grad)) = (self.tensors.get_mut(&id), old.grad()) {
+            if new.grad().is_none() {
+                new.accumulate_grad(grad.clone());
+            }
+        }
     }
 
     /// Record an operation to the tape.
@@ -173,7 +185,7 @@ impl ComputationGraph {
     /// Clear gradient for a specific tensor.
     pub fn clear_grad(&mut self, id: TensorId) {
         if let Some(tensor) = self.tensors.get_mut(&id) {
-            tensor.clear_grad();
+            tensor.drop_own_grad();
         }
     }
 }
@@ -484,3 +496,7 @@ mod tests {
         assert!(graph.requires_grad.contains(&id3));
     }
 }
+
+#[cfg(test)]
+#[path = "graph_accumulation_tests.rs"]
+mod accumulation_tests;
