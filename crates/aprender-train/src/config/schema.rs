@@ -57,8 +57,10 @@ pub fn check_mode_trains(spec: &TrainSpec) -> crate::error::Result<()> {
         ModelMode::Transformer => Ok(()),
         ModelMode::Tabular => Err(Error::ConfigError(
             "Table mode does not train a model yet: `model.mode` is `tabular` or missing \
-             (missing means `tabular`). Nothing was trained or written. Use `mode: transformer` \
-             under `model:`, or the library's `Trainer` with your own forward function."
+             (missing means `tabular`). Nothing was trained or written. For a plain training \
+             spec, set `model.mode: transformer`; for an `entrenar:` manifest, set \
+             `model.architecture.type: transformer`; or use the library's `Trainer` with your \
+             own forward function."
                 .to_string(),
         )),
     }

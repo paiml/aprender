@@ -408,6 +408,16 @@ fn run_apply_pretrain(
         return Err(CliError::FileNotFound(config_path.to_path_buf()));
     }
 
+    let mode = if distributed {
+        "Distributed training"
+    } else {
+        "Training"
+    };
+    let spec = entrenar::config::load_config(config_path)
+        .map_err(|e| CliError::ValidationFailed(format!("{mode} failed: {e}")))?;
+    entrenar::config::check_mode_trains(&spec)
+        .map_err(|e| CliError::ValidationFailed(format!("{mode} failed: {e}")))?;
+
     if !json_output {
         print_pretrain_header(
             config_path,
@@ -433,14 +443,9 @@ fn run_apply_pretrain(
             deterministic,
             seed,
         )?;
-        let mode = if distributed {
-            "Distributed training"
-        } else {
-            "Training"
-        };
-        entrenar::config::train_from_yaml(&temp_path)
-            .map_err(|e| CliError::ValidationFailed(format!("{mode} failed: {e}")))?;
+        let result = entrenar::config::train_from_yaml(&temp_path);
         let _ = std::fs::remove_file(&temp_path);
+        result.map_err(|e| CliError::ValidationFailed(format!("{mode} failed: {e}")))?;
     } else {
         entrenar::config::train_from_yaml(config_path)
             .map_err(|e| CliError::ValidationFailed(format!("Training failed: {e}")))?;
