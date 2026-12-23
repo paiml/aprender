@@ -394,6 +394,7 @@ wgpu = "27.0"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
+web-time = "1.1"  # std::time on native; a working Instant in the browser
 web-sys = "0.3"
 console_error_panic_hook = "0.1"
 getrandom = "0.2"

@@ -87,10 +87,6 @@ impl LossFn for WeightedLoss {
                 if let Some(earlier) = earlier {
                     self.predictions.accumulate_grad(earlier);
                 }
-                // Most losses only write the gradient; a second request is queued once.
-                if let Some(op) = self.predictions.backward_op() {
-                    op.backward();
-                }
             }
         }
 
@@ -170,31 +166,7 @@ impl SampleWeightedLoss {
         let grad: Array1<f32> =
             diff.iter().zip(weights.iter()).map(|(&d, &w)| 2.0 * w * d / n).collect();
 
-        use crate::autograd::BackwardOp;
-        use std::rc::Rc;
-
-        struct SampleWeightedBackward {
-            pred_grad_cell: Rc<std::cell::RefCell<Option<Array1<f32>>>>,
-            grad: Array1<f32>,
-        }
-
-        impl BackwardOp for SampleWeightedBackward {
-            fn backward(&self) {
-                let mut pred_grad = self.pred_grad_cell.borrow_mut();
-                if let Some(existing) = pred_grad.as_mut() {
-                    *existing = &*existing + &self.grad;
-                } else {
-                    *pred_grad = Some(self.grad.clone());
-                }
-            }
-        }
-
-        if predictions.requires_grad() {
-            loss.set_backward_op(Rc::new(SampleWeightedBackward {
-                pred_grad_cell: predictions.grad_cell(),
-                grad,
-            }));
-        }
+        crate::train::loss::set_loss_grad(&mut loss, predictions, grad);
 
         loss
     }
