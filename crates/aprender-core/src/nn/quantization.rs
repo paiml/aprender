@@ -39,7 +39,10 @@ pub struct FakeQuantConfig {
     pub bits: usize,
     /// Whether to use symmetric quantization (centered at 0)
     pub symmetric: bool,
-    /// Whether to learn scale/zero-point (LSQ)
+    /// Whether to learn scale/zero-point (LSQ).
+    ///
+    /// Not implemented: a config with `learnable == true` is refused (panics)
+    /// by quantizers and `QuantObserver::compute_qparams`.
     pub learnable: bool,
     /// Observation method for scale calibration
     pub observer: ObserverMethod,
@@ -50,7 +53,8 @@ pub struct FakeQuantConfig {
 pub enum ObserverMethod {
     /// Min-max observation
     MinMax,
-    /// Percentile observation (reduces outlier impact)
+    /// Percentile observation taking the 0.1% and 99.9% points of each batch,
+    /// so with fewer than 1000 values in a batch it equals `MinMax`.
     Percentile,
     /// Moving average min-max
     MovingAverage,
@@ -92,7 +96,10 @@ impl FakeQuantConfig {
         }
     }
 
-    /// Enable learnable scale quantization (LSQ).
+    /// Mark the config for learnable scale quantization (LSQ).
+    ///
+    /// Not implemented: a config built with this method is refused (panics) by
+    /// quantizers and `QuantObserver::compute_qparams`.
     #[must_use]
     pub fn with_learnable(mut self) -> Self {
         self.learnable = true;
@@ -116,6 +123,11 @@ impl FakeQuantConfig {
             let max = (1 << self.bits) - 1;
             (0.0, max as f32)
         }
+    }
+
+    /// Reject unsupported learnable scale quantization (LSQ).
+    fn assert_not_learnable(&self) {
+        assert!(!self.learnable, "learnable scale (LSQ) is not implemented");
     }
 }
 
@@ -222,8 +234,14 @@ impl QuantObserver {
     }
 
     /// Compute scale and zero-point for asymmetric quantization.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     #[must_use]
     pub fn compute_qparams(&self, config: &FakeQuantConfig) -> (f32, f32) {
+        config.assert_not_learnable();
         let (qmin, qmax) = config.quant_range();
         let (min_val, max_val) = self.range();
 
@@ -249,6 +267,10 @@ impl QuantObserver {
 ///
 /// Applies fake quantization during forward pass (simulates int8/int4)
 /// while allowing gradients to flow through using STE.
+///
+/// `Module::forward` does not observe its input; scale and zero point are
+/// `1.0` and `0.0` until `fake_quantize` (while calibrating) or
+/// `disable_calibration` sets them (only `fake_quantize` observes data).
 #[derive(Debug)]
 pub struct FakeQuantize {
     config: FakeQuantConfig,
@@ -263,8 +285,14 @@ pub struct FakeQuantize {
 
 impl FakeQuantize {
     /// Create fake quantizer with config.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
+        config.assert_not_learnable();
         let observer = QuantObserver::new(config.observer);
         Self {
             config,

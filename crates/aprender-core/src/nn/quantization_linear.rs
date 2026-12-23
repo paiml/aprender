@@ -3,6 +3,11 @@ use super::*;
 
 impl QuantizedLinear {
     /// Create quantized linear from float weights.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     pub fn from_float(
         weights: &[f32],
         bias: Option<&[f32]>,
@@ -10,6 +15,7 @@ impl QuantizedLinear {
         out_features: usize,
         config: &FakeQuantConfig,
     ) -> Self {
+        config.assert_not_learnable();
         // Compute weight scale
         let max_abs = weights.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
         let (_, qmax) = config.quant_range();
@@ -88,8 +94,14 @@ pub struct DynamicQuantizer {
 
 impl DynamicQuantizer {
     /// Create dynamic quantizer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
+        config.assert_not_learnable();
         Self { config }
     }
 
