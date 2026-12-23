@@ -30,7 +30,7 @@ mod tests {
             ),
         ];
 
-        let result = trainer.train(10, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(10, || batches.clone(), |_, x| x.clone());
 
         // Should stop early due to no improvement
         assert!(result.stopped_early);
@@ -54,7 +54,7 @@ mod tests {
             Tensor::from_vec(vec![2.0, 3.0], false),
         )];
 
-        let result = trainer.train(3, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(3, || batches.clone(), |_, x| x.clone());
 
         assert!(!result.stopped_early);
         assert_eq!(result.final_epoch, 3);
@@ -74,7 +74,7 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train(2, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(2, || batches.clone(), |_, x| x.clone());
 
         // Verify all fields are populated
         assert!(result.final_loss.is_finite());
@@ -115,7 +115,7 @@ mod tests {
             ),
         ];
 
-        let result = trainer.train(1, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(1, || batches.clone(), |_, x| x.clone());
 
         // Should complete successfully
         assert!(!result.stopped_early);
@@ -144,7 +144,7 @@ mod tests {
             Batch::new(Tensor::from_vec(vec![1.0], false), Tensor::from_vec(vec![2.0], false)),
         ];
 
-        let result = trainer.train(1, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(1, || batches.clone(), |_, x| x.clone());
 
         assert!(!result.stopped_early);
         assert_eq!(trainer.metrics.steps, 5);
@@ -166,7 +166,7 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train(10, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(10, || batches.clone(), |_, x| x.clone());
 
         // Should run and eventually stop (training loss is used as fallback)
         assert!(result.final_loss.is_finite());
@@ -191,11 +191,11 @@ mod tests {
             Tensor::from_vec(vec![2.5, 3.5], false),
         )];
 
-        let result = trainer.train_with_val(
+        let result = trainer.train_with_val_with(
             3,
             || train_batches.clone(),
             || val_batches.clone(),
-            std::clone::Clone::clone,
+            |_, x| x.clone(),
         );
 
         assert!(!result.stopped_early);
@@ -227,11 +227,11 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train_with_val(
+        let result = trainer.train_with_val_with(
             100,
             || train_batches.clone(),
             || val_batches.clone(),
-            std::clone::Clone::clone,
+            |_, x| x.clone(),
         );
 
         // Should stop early due to no val improvement
@@ -256,11 +256,11 @@ mod tests {
         // Empty validation - should still work
         let val_batches: Vec<Batch> = vec![];
 
-        let result = trainer.train_with_val(
+        let result = trainer.train_with_val_with(
             2,
             || train_batches.clone(),
             || val_batches.clone(),
-            std::clone::Clone::clone,
+            |_, x| x.clone(),
         );
 
         assert!(!result.stopped_early);
@@ -294,7 +294,7 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train(10, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(10, || batches.clone(), |_, x| x.clone());
         assert!(result.stopped_early);
         assert_eq!(result.final_epoch, 0);
     }
@@ -335,7 +335,7 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train(3, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(3, || batches.clone(), |_, x| x.clone());
         assert!(!result.stopped_early);
         assert_eq!(skipped.load(Ordering::SeqCst), 1);
     }
@@ -369,7 +369,7 @@ mod tests {
             Batch::new(Tensor::from_vec(vec![1.0], false), Tensor::from_vec(vec![2.0], false)),
         ];
 
-        let result = trainer.train(10, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(10, || batches.clone(), |_, x| x.clone());
         assert!(result.stopped_early);
     }
 
@@ -398,7 +398,7 @@ mod tests {
             Tensor::from_vec(vec![2.0], false),
         )];
 
-        let result = trainer.train(10, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(10, || batches.clone(), |_, x| x.clone());
         assert!(result.stopped_early);
         // Only one step executed
         assert_eq!(trainer.metrics.steps, 1);
@@ -418,7 +418,7 @@ mod tests {
             Tensor::from_vec(vec![100.0, 200.0], false), // Large targets for big gradients
         )];
 
-        let result = trainer.train(2, || batches.clone(), std::clone::Clone::clone);
+        let result = trainer.train_with(2, || batches.clone(), |_, x| x.clone());
         assert!(!result.stopped_early);
         assert!(result.final_loss.is_finite());
     }
@@ -436,7 +436,6 @@ mod tests {
 
         fn run(accum: usize, n_batches: usize) -> Vec<f32> {
             let param = Tensor::from_vec(vec![1.0, 2.0], true);
-            let fwd_param = param.clone(); // shares the Rc grad cell
             let optimizer = SGD::new(1.0, 0.0); // lr=1, no momentum → param -= grad (linear)
             let config = TrainConfig::new()
                 .with_log_interval(100)
@@ -452,8 +451,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let fwd = move |_input: &Tensor| fwd_param.clone();
-            trainer.train(1, || batches.clone(), fwd);
+            trainer.train_with(1, || batches.clone(), |params, _input| params[0].clone());
             trainer.params()[0].data().to_vec()
         }
 
@@ -467,5 +465,73 @@ mod tests {
                 "accum=2 param {b:?} != accum=1 param {a:?} — accumulation stepped on the SUM, not the MEAN"
             );
         }
+    }
+
+    #[test]
+    fn train_with_lowers_loss() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+
+        let w = Tensor::from_vec(vec![0.0, 0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(0.05, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0, 2.0], false),
+            Tensor::from_vec(vec![10.0], false),
+        )];
+
+        let result =
+            trainer.train_with(20, || batches.clone(), |params, x| matmul(&params[0], x, 1, 2, 1));
+
+        let first = trainer.metrics.losses[0];
+        assert!(
+            result.final_loss < first * 0.1,
+            "loss did not fall: first={first}, final={}",
+            result.final_loss
+        );
+    }
+
+    #[test]
+    fn train_with_val_with_lowers_loss_and_validate_with_sees_updated_weights() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+
+        let w = Tensor::from_vec(vec![0.0, 0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(0.05, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+
+        let train_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0, 2.0], false),
+            Tensor::from_vec(vec![10.0], false),
+        )];
+        let val_batches = vec![Batch::new(
+            Tensor::from_vec(vec![2.0, 4.0], false),
+            Tensor::from_vec(vec![20.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 2, 1);
+
+        let val_before = trainer.validate_with(val_batches.clone(), fwd);
+        let result =
+            trainer.train_with_val_with(20, || train_batches.clone(), || val_batches.clone(), fwd);
+        let val_after = trainer.validate_with(val_batches, fwd);
+
+        let first_train = trainer.metrics.losses[0];
+        assert!(
+            result.final_loss < first_train * 0.1,
+            "train loss did not fall: first={first_train}, final={}",
+            result.final_loss
+        );
+        assert!(
+            val_after < val_before * 0.1,
+            "validate_with did not see updated weights: before={val_before}, after={val_after}"
+        );
+        assert!(
+            result.best_loss < val_before * 0.1,
+            "validation during train_with_val_with did not see updated weights: before={val_before}, best={}",
+            result.best_loss
+        );
     }
 }

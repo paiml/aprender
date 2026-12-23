@@ -25,7 +25,7 @@
 //! trainer.add_callback(EarlyStopping::new(5, 0.001));
 //!
 //! // Training with callbacks
-//! // let result = trainer.train(10, || batches.clone(), |x| x.clone());
+//! // let result = trainer.train_with(10, || batches.clone(), |_params, x| x.clone());
 //! ```
 
 #![allow(clippy::field_reassign_with_default)]

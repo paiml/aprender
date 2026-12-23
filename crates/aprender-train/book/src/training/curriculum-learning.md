@@ -178,7 +178,7 @@ let curriculum = AdaptiveCurriculum::new()
     .with_advancement_threshold(0.85);
 
 trainer.add_callback(curriculum);
-let result = trainer.train(100, || loader.iter(), |batch| model.forward(batch));
+let result = trainer.train_with(100, || loader.iter(), |params, batch| model.forward(params, batch));
 ```
 
 ## Efficiency Score
@@ -250,7 +250,7 @@ fn train_citl_model(corpus_path: &str) -> Result<TrainResult> {
     trainer.add_callback(CheckpointCallback::new("./checkpoints"));
 
     // Train
-    let result = trainer.train(100, || loader.iter(), |batch| model.forward(batch));
+    let result = trainer.train_with(100, || loader.iter(), |params, batch| model.forward(params, batch));
 
     // Report efficiency
     let efficiency = efficiency_score(result.accuracy, loader.num_samples());

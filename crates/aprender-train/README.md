@@ -111,7 +111,7 @@ let mut trainer = Trainer::new(params, Box::new(optimizer), TrainConfig::default
 trainer.set_loss(Box::new(MSELoss));
 trainer.add_callback(EarlyStopping::new(5, 0.001));
 
-let result = trainer.train(100, || batches.clone(), |x| model.forward(x));
+let result = trainer.train_with(100, || batches.clone(), |params, x| model.forward(params, x));
 println!("Final loss: {:.4}", result.final_loss);
 # Ok(())
 # }

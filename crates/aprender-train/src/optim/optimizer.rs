@@ -11,18 +11,13 @@ pub trait Optimizer {
     ///
     /// This is useful when parameters are borrowed from a model
     fn step_refs(&mut self, params: &mut [&mut Tensor]) {
-        // Default implementation delegates to step via collecting
-        // Subclasses can override for efficiency
-        for param in params.iter_mut() {
-            if let Some(grad) = param.grad() {
-                // Apply simple SGD update as fallback
-                let lr = self.lr();
-                let grad_data = grad.to_vec();
-                let data = param.data_mut();
-                for (d, g) in data.iter_mut().zip(grad_data.iter()) {
-                    *d -= lr * g;
-                }
-            }
+        if params.is_empty() {
+            return;
+        }
+        let mut owned: Vec<Tensor> = params.iter().map(|p| (**p).clone()).collect();
+        self.step(&mut owned);
+        for (dst, src) in params.iter_mut().zip(owned) {
+            **dst = src;
         }
     }
 
@@ -50,6 +45,7 @@ pub trait Optimizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::optim::{Adam, SGD};
     use ndarray::arr1;
 
     /// Minimal optimizer implementation for testing default trait methods
@@ -191,5 +187,73 @@ mod tests {
 
         opt.zero_grad(&mut params);
         // All gradients should be zeroed
+    }
+
+    #[test]
+    fn adam_step_refs_is_adam() {
+        let grads = [[0.5_f32, -0.25], [0.1, 0.4]];
+
+        let mut opt_step = Adam::new(0.1, 0.9, 0.999, 1e-8);
+        let mut params_step = vec![Tensor::from_vec(vec![1.0, -2.0], true)];
+
+        let mut opt_refs = Adam::new(0.1, 0.9, 0.999, 1e-8);
+        let mut param_refs = Tensor::from_vec(vec![1.0, -2.0], true);
+
+        for g in grads {
+            params_step[0].set_grad(arr1(&g));
+            opt_step.step(&mut params_step);
+
+            param_refs.set_grad(arr1(&g));
+            opt_refs.step_refs(&mut [&mut param_refs]);
+        }
+
+        let got = param_refs.data().to_vec();
+        let want = params_step[0].data().to_vec();
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "Adam.step_refs length mismatch: step_refs={got:?}, step={want:?}"
+        );
+        for (i, (&g_val, &w_val)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(
+                (g_val - w_val).abs() < 1e-5,
+                "Adam.step_refs[{i}]={g_val} != Adam.step[{i}]={w_val}, diff={} (step_refs={got:?}, step={want:?})",
+                (g_val - w_val).abs()
+            );
+        }
+    }
+
+    #[test]
+    fn sgd_step_refs_keeps_momentum() {
+        let grads = [[0.5_f32, -0.25], [0.1, 0.4]];
+
+        let mut opt_step = SGD::new(0.1, 0.9);
+        let mut params_step = vec![Tensor::from_vec(vec![1.0, -2.0], true)];
+
+        let mut opt_refs = SGD::new(0.1, 0.9);
+        let mut param_refs = Tensor::from_vec(vec![1.0, -2.0], true);
+
+        for g in grads {
+            params_step[0].set_grad(arr1(&g));
+            opt_step.step(&mut params_step);
+
+            param_refs.set_grad(arr1(&g));
+            opt_refs.step_refs(&mut [&mut param_refs]);
+        }
+
+        let got = param_refs.data().to_vec();
+        let want = params_step[0].data().to_vec();
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "SGD.step_refs length mismatch: step_refs={got:?}, step={want:?}"
+        );
+        for (i, (&g_val, &w_val)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(
+                (g_val - w_val).abs() < 1e-5,
+                "SGD.step_refs[{i}]={g_val} != SGD.step[{i}]={w_val}, diff={} (step_refs={got:?}, step={want:?})",
+                (g_val - w_val).abs()
+            );
+        }
     }
 }

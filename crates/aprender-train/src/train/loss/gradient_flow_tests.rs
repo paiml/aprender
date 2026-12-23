@@ -16,10 +16,7 @@ fn trainer_with_mse_moves_the_weights_and_lowers_the_loss() {
     let target: Vec<f32> = x.iter().map(|v| 2.0 * v).collect();
     let batch = Batch::new(Tensor::from_vec(x, false), Tensor::from_vec(target, false));
     let losses: Vec<f32> = (0..200)
-        .map(|_| {
-            let p = trainer.params().to_vec();
-            trainer.train_step(&batch, |x| mul(&p[1], &mul(&p[0], x)))
-        })
+        .map(|_| trainer.train_step_with(&batch, |p, x| mul(&p[1], &mul(&p[0], x))))
         .collect();
     let weights: Vec<Vec<f32>> = trainer.params().iter().map(|p| p.data().to_vec()).collect();
     println!("loss step 0 {} step 199 {} weights {weights:?}", losses[0], losses[199]);

@@ -992,7 +992,7 @@ fn train_tabular_from_spec(spec: &TrainSpec) -> Result<()> {
     println!();
 
     for epoch in 0..spec.training.epochs {
-        let avg_loss = trainer.train_epoch(batches.clone(), Clone::clone);
+        let avg_loss = trainer.train_epoch_with(batches.clone(), |_, x| x.clone());
         println!("Epoch {}/{}: loss={:.6}", epoch + 1, spec.training.epochs, avg_loss);
     }
 

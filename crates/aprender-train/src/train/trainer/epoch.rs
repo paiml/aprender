@@ -5,28 +5,29 @@ use crate::train::Batch;
 use crate::Tensor;
 
 impl Trainer {
-    /// Train for one epoch
-    ///
-    /// # Arguments
-    ///
-    /// * `batches` - Iterator over training batches
-    /// * `forward_fn` - Closure that computes predictions from inputs
-    ///
-    /// # Returns
-    ///
-    /// Average loss over the epoch
-    pub fn train_epoch<F, I>(&mut self, batches: I, forward_fn: F) -> f32
+    /// Train for one epoch, passing current parameters to `forward_fn`.
+    pub fn train_epoch_with<F, I>(&mut self, batches: I, forward_fn: F) -> f32
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
         I: IntoIterator<Item = Batch>,
     {
+        let batches: Vec<Batch> = batches.into_iter().collect();
+        let steps_per_epoch = batches.len();
+        let accum_steps = self.config.gradient_accumulation_steps.max(1);
         let mut total_loss = 0.0;
         let mut num_batches = 0;
 
         for (i, batch) in batches.into_iter().enumerate() {
-            let loss = self.train_step(&batch, &forward_fn);
+            if i % accum_steps == 0 {
+                self.optimizer.zero_grad(&mut self.params);
+            }
+
+            let loss = self.accumulate_gradients(&batch, &forward_fn);
             total_loss += loss;
             num_batches += 1;
+
+            self.maybe_clip_and_step(i, steps_per_epoch, accum_steps);
+            self.metrics.increment_step();
 
             // Log progress
             if (i + 1) % self.config.log_interval == 0 {
@@ -49,16 +50,19 @@ impl Trainer {
         avg_loss
     }
 
-    /// Validate on a dataset without updating parameters
-    ///
-    /// # Arguments
-    ///
-    /// * `batches` - Iterator over validation batches
-    /// * `forward_fn` - Closure that computes predictions from inputs
-    ///
-    /// # Returns
-    ///
-    /// Average validation loss
+    /// Deprecated: use `train_epoch_with`.
+    #[deprecated(
+        note = "forward_fn cannot see the trainer's parameters, so weight clones captured by it go stale after the first optimizer step; use train_epoch_with"
+    )]
+    pub fn train_epoch<F: Fn(&Tensor) -> Tensor, I: IntoIterator<Item = Batch>>(
+        &mut self,
+        batches: I,
+        forward_fn: F,
+    ) -> f32 {
+        self.train_epoch_with(batches, |_, x| forward_fn(x))
+    }
+
+    /// Validate on a dataset without updating parameters, passing current parameters to `forward_fn`.
     ///
     /// # Example
     ///
@@ -67,12 +71,12 @@ impl Trainer {
     /// # use entrenar::Tensor;
     /// # let mut trainer: Trainer = todo!();
     /// # let val_batches: Vec<Batch> = vec![];
-    /// let val_loss = trainer.validate(val_batches, |x| x.clone());
+    /// let val_loss = trainer.validate_with(val_batches, |_params, x| x.clone());
     /// println!("Validation loss: {:.4}", val_loss);
     /// ```
-    pub fn validate<F, I>(&mut self, batches: I, forward_fn: F) -> f32
+    pub fn validate_with<F, I>(&mut self, batches: I, forward_fn: F) -> f32
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
         I: IntoIterator<Item = Batch>,
     {
         assert!(self.loss_fn.is_some(), "Loss function must be set before validation");
@@ -82,7 +86,7 @@ impl Trainer {
 
         for batch in batches {
             // Forward pass only (no gradients, no optimizer step)
-            let predictions = forward_fn(&batch.inputs);
+            let predictions = forward_fn(&self.params, &batch.inputs);
             let loss = self
                 .loss_fn
                 .as_ref()
@@ -99,11 +103,24 @@ impl Trainer {
 
         avg_loss
     }
+
+    /// Deprecated: use `validate_with`.
+    #[deprecated(
+        note = "forward_fn cannot see the trainer's parameters, so weight clones captured by it go stale after the first optimizer step; use validate_with"
+    )]
+    pub fn validate<F: Fn(&Tensor) -> Tensor, I: IntoIterator<Item = Batch>>(
+        &mut self,
+        batches: I,
+        forward_fn: F,
+    ) -> f32 {
+        self.validate_with(batches, |_, x| forward_fn(x))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::optim::Adam;
+    use crate::autograd::matmul;
+    use crate::optim::{Adam, SGD};
     use crate::train::{Batch, MSELoss, TrainConfig, Trainer};
     use crate::Tensor;
 
@@ -128,7 +145,7 @@ mod tests {
             ),
         ];
 
-        let avg_loss = trainer.train_epoch(batches, std::clone::Clone::clone);
+        let avg_loss = trainer.train_epoch_with(batches, |_, x| x.clone());
 
         assert!(avg_loss > 0.0);
         assert_eq!(trainer.metrics.epoch, 1);
@@ -145,7 +162,7 @@ mod tests {
         trainer.set_loss(Box::new(MSELoss));
 
         let batches: Vec<Batch> = vec![];
-        let avg_loss = trainer.train_epoch(batches, std::clone::Clone::clone);
+        let avg_loss = trainer.train_epoch_with(batches, |_, x| x.clone());
 
         // With empty batches, loss is 0.0
         assert_eq!(avg_loss, 0.0);
@@ -172,7 +189,7 @@ mod tests {
             ),
         ];
 
-        let val_loss = trainer.validate(val_batches, std::clone::Clone::clone);
+        let val_loss = trainer.validate_with(val_batches, |_, x| x.clone());
 
         assert!(val_loss > 0.0);
         assert!(val_loss.is_finite());
@@ -196,7 +213,7 @@ mod tests {
             Tensor::from_vec(vec![5.0, 6.0], false), // Different targets to create loss
         )];
 
-        trainer.validate(val_batches, std::clone::Clone::clone);
+        trainer.validate_with(val_batches, |_, x| x.clone());
 
         // Parameters should remain unchanged after validation
         let params_after: Vec<f32> = trainer.params()[0].data().to_vec();
@@ -213,9 +230,60 @@ mod tests {
         trainer.set_loss(Box::new(MSELoss));
 
         let batches: Vec<Batch> = vec![];
-        let val_loss = trainer.validate(batches, std::clone::Clone::clone);
+        let val_loss = trainer.validate_with(batches, |_, x| x.clone());
 
         // With empty batches, loss is 0.0
         assert_eq!(val_loss, 0.0);
+    }
+
+    #[test]
+    fn train_epoch_honours_gradient_accumulation() {
+        let config = TrainConfig::new()
+            .with_log_interval(1000)
+            .without_grad_clip()
+            .with_gradient_accumulation(2);
+
+        let batches = vec![
+            Batch::new(Tensor::from_vec(vec![1.0, 0.0], false), Tensor::from_vec(vec![2.0], false)),
+            Batch::new(Tensor::from_vec(vec![0.0, 1.0], false), Tensor::from_vec(vec![4.0], false)),
+            Batch::new(Tensor::from_vec(vec![1.0, 1.0], false), Tensor::from_vec(vec![6.0], false)),
+            Batch::new(Tensor::from_vec(vec![2.0, 1.0], false), Tensor::from_vec(vec![8.0], false)),
+        ];
+
+        let w_epoch = Tensor::from_vec(vec![0.0, 0.0], true);
+        let mut epoch_trainer =
+            Trainer::new(vec![w_epoch], Box::new(SGD::new(0.05, 0.0)), config.clone());
+        epoch_trainer.set_loss(Box::new(MSELoss));
+        epoch_trainer.train_epoch_with(batches.clone(), |params, x| matmul(&params[0], x, 1, 2, 1));
+
+        let w_train = Tensor::from_vec(vec![0.0, 0.0], true);
+        let mut train_trainer = Trainer::new(vec![w_train], Box::new(SGD::new(0.05, 0.0)), config);
+        train_trainer.set_loss(Box::new(MSELoss));
+        let _ = train_trainer.train_with(
+            1,
+            || batches.clone(),
+            |params, x| matmul(&params[0], x, 1, 2, 1),
+        );
+
+        let epoch_weights = epoch_trainer.params()[0].data().to_vec();
+        let train_weights = train_trainer.params()[0].data().to_vec();
+        assert_eq!(
+            epoch_weights.len(),
+            train_weights.len(),
+            "weight length mismatch: train_epoch={epoch_weights:?}, train={train_weights:?}"
+        );
+        for (i, (&ew, &tw)) in epoch_weights.iter().zip(train_weights.iter()).enumerate() {
+            assert!(
+                (ew - tw).abs() < 1e-5,
+                "weight[{i}] mismatch: train_epoch={ew}, train={tw}, diff={} (train_epoch={epoch_weights:?}, train={train_weights:?})",
+                (ew - tw).abs()
+            );
+        }
+
+        assert_eq!(
+            epoch_trainer.metrics.steps, train_trainer.metrics.steps,
+            "step count mismatch: train_epoch={}, train={}",
+            epoch_trainer.metrics.steps, train_trainer.metrics.steps
+        );
     }
 }

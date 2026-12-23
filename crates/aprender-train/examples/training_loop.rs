@@ -52,7 +52,7 @@ fn main() {
     println!("Starting training...\n");
 
     for epoch in 0..10 {
-        let avg_loss = trainer.train_epoch(batches.clone(), |x| {
+        let avg_loss = trainer.train_epoch_with(batches.clone(), |_params, x| {
             // Simple identity function for demo
             x.clone()
         });

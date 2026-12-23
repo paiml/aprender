@@ -23,7 +23,7 @@ trainer.set_loss(Box::new(MSELoss));
 trainer.add_callback(EarlyStopping::new(5, 0.001));
 
 // Train
-let result = trainer.train(100, || batches.clone(), |x| model.forward(x));
+let result = trainer.train_with(100, || batches.clone(), |params, x| model.forward(params, x));
 ```
 
 ## Trainer Struct
@@ -60,7 +60,7 @@ trainer.set_loss(Box::new(MSELoss));
 trainer.set_loss(Box::new(CrossEntropyLoss));
 ```
 
-The loss function must be set before calling `train()` or `train_step()`.
+The loss function must be set before calling `train_with()` or `train_step_with()`.
 
 ## Adding Callbacks
 
@@ -77,19 +77,19 @@ See [Callback System](#callback-system) for details on available callbacks.
 
 ## Training Methods
 
-### `train()` - Full Training Loop
+### `train_with()` - Full Training Loop
 
 The primary method for training with full callback support:
 
 ```rust
-pub fn train<F, B, I>(
+pub fn train_with<F, B, I>(
     &mut self,
     max_epochs: usize,
     batch_fn: B,
     forward_fn: F,
 ) -> TrainResult
 where
-    F: Fn(&Tensor) -> Tensor,
+    F: Fn(&[Tensor], &Tensor) -> Tensor,
     B: Fn() -> I,
     I: IntoIterator<Item = Batch>,
 ```
@@ -97,7 +97,7 @@ where
 **Parameters:**
 - `max_epochs` - Maximum number of epochs to train
 - `batch_fn` - Function that returns batches for each epoch
-- `forward_fn` - Model forward pass (inputs → predictions)
+- `forward_fn` - Model forward pass (`(params, inputs)` → predictions)
 
 **Returns:** `TrainResult` with training outcome
 
@@ -108,10 +108,10 @@ let batches = vec![
     Batch::new(inputs2, targets2),
 ];
 
-let result = trainer.train(
-    100,                          // max epochs
-    || batches.clone(),           // batch function
-    |x| model.forward(x),         // forward function
+let result = trainer.train_with(
+    100,                                   // max epochs
+    || batches.clone(),                    // batch function
+    |params, x| model.forward(params, x),  // forward function
 );
 
 println!("Final epoch: {}", result.final_epoch);
@@ -121,27 +121,27 @@ println!("Stopped early: {}", result.stopped_early);
 println!("Elapsed: {:.2}s", result.elapsed_secs);
 ```
 
-### `train_epoch()` - Single Epoch
+### `train_epoch_with()` - Single Epoch
 
 Train for one epoch without callback overhead:
 
 ```rust
-pub fn train_epoch<F, I>(&mut self, batches: I, forward_fn: F) -> f32
+pub fn train_epoch_with<F, I>(&mut self, batches: I, forward_fn: F) -> f32
 where
-    F: Fn(&Tensor) -> Tensor,
+    F: Fn(&[Tensor], &Tensor) -> Tensor,
     I: IntoIterator<Item = Batch>,
 ```
 
 **Returns:** Average loss for the epoch
 
-### `train_step()` - Single Batch
+### `train_step_with()` - Single Batch
 
 Train on a single batch:
 
 ```rust
-pub fn train_step<F>(&mut self, batch: &Batch, forward_fn: F) -> f32
+pub fn train_step_with<F>(&mut self, batch: &Batch, forward_fn: F) -> f32
 where
-    F: FnOnce(&Tensor) -> Tensor,
+    F: FnOnce(&[Tensor], &Tensor) -> Tensor,
 ```
 
 **Returns:** Loss for this batch
@@ -334,10 +334,10 @@ fn main() {
     let batches: Vec<Batch> = load_training_data();
 
     // Train
-    let result: TrainResult = trainer.train(
+    let result: TrainResult = trainer.train_with(
         100,
         || batches.clone(),
-        |x| forward_pass(x, trainer.params()),
+        |params, x| forward_pass(x, params),
     );
 
     // Results

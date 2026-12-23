@@ -59,7 +59,7 @@ let config = TrainConfig::new()
 
 ```rust
 for epoch in 1..=num_epochs {
-    let loss = trainer.train_epoch(&batches, |x| model.forward(x));
+    let loss = trainer.train_epoch_with(&batches, |params, x| model.forward(params, x));
 
     // Learning rate scheduling
     if epoch % 6 == 0 {

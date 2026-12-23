@@ -16,17 +16,7 @@ pub(super) struct EpochStepResult {
 }
 
 impl Trainer {
-    /// Train for multiple epochs with full callback support
-    ///
-    /// # Arguments
-    ///
-    /// * `max_epochs` - Maximum number of epochs to train
-    /// * `batch_fn` - Function that returns batches for each epoch
-    /// * `forward_fn` - Closure that computes predictions from inputs
-    ///
-    /// # Returns
-    ///
-    /// TrainResult with final metrics
+    /// Train for multiple epochs with callbacks, passing current parameters to `forward_fn`.
     ///
     /// # Example
     ///
@@ -37,12 +27,17 @@ impl Trainer {
     /// # let batches: Vec<Batch> = vec![];
     /// trainer.add_callback(EarlyStopping::new(5, 0.001));
     ///
-    /// let result = trainer.train(100, || batches.clone(), |x| x.clone());
+    /// let result = trainer.train_with(100, || batches.clone(), |_params, x| x.clone());
     /// println!("Trained {} epochs, final loss: {:.4}", result.final_epoch, result.final_loss);
     /// ```
-    pub fn train<F, B, I>(&mut self, max_epochs: usize, batch_fn: B, forward_fn: F) -> TrainResult
+    pub fn train_with<F, B, I>(
+        &mut self,
+        max_epochs: usize,
+        batch_fn: B,
+        forward_fn: F,
+    ) -> TrainResult
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
         B: Fn() -> I,
         I: IntoIterator<Item = Batch>,
     {
@@ -101,6 +96,19 @@ impl Trainer {
         )
     }
 
+    /// Deprecated: use `train_with`.
+    #[deprecated(
+        note = "forward_fn cannot see the trainer's parameters, so weight clones captured by it go stale after the first optimizer step; use train_with"
+    )]
+    pub fn train<F: Fn(&Tensor) -> Tensor, B: Fn() -> I, I: IntoIterator<Item = Batch>>(
+        &mut self,
+        max_epochs: usize,
+        batch_fn: B,
+        forward_fn: F,
+    ) -> TrainResult {
+        self.train_with(max_epochs, batch_fn, |_, x| forward_fn(x))
+    }
+
     // -- Shared helpers used by both basic.rs and validation.rs --
 
     /// Fire the epoch_begin callback and return the requested action
@@ -139,7 +147,7 @@ impl Trainer {
         forward_fn: &F,
     ) -> EpochStepResult
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
     {
         let mut total_loss = 0.0;
         let mut num_batches = 0;
@@ -173,7 +181,12 @@ impl Trainer {
     }
 
     /// Clip gradients and run optimizer step at accumulation boundaries
-    fn maybe_clip_and_step(&mut self, step: usize, steps_per_epoch: usize, accum_steps: usize) {
+    pub(crate) fn maybe_clip_and_step(
+        &mut self,
+        step: usize,
+        steps_per_epoch: usize,
+        accum_steps: usize,
+    ) {
         let is_accum_boundary = (step + 1).is_multiple_of(accum_steps);
         let is_last_batch = step + 1 == steps_per_epoch;
         if is_accum_boundary || is_last_batch {

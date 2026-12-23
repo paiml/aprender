@@ -29,11 +29,11 @@ fn test_end_to_end_training() {
     ];
 
     // Train for multiple epochs (simple identity function)
-    let initial_loss = trainer.train_epoch(batches.clone(), std::clone::Clone::clone);
+    let initial_loss = trainer.train_epoch_with(batches.clone(), |_, x| x.clone());
 
     // Train a few more epochs
     for _ in 0..3 {
-        trainer.train_epoch(batches.clone(), std::clone::Clone::clone);
+        trainer.train_epoch_with(batches.clone(), |_, x| x.clone());
     }
 
     let final_loss =
@@ -61,7 +61,7 @@ fn test_metrics_tracking() {
 
     // Train for 3 epochs
     for _ in 0..3 {
-        trainer.train_epoch(vec![batch.clone()], std::clone::Clone::clone);
+        trainer.train_epoch_with(vec![batch.clone()], |_, x| x.clone());
     }
 
     assert_eq!(trainer.metrics.epoch, 3);
@@ -90,8 +90,8 @@ fn test_gradient_clipping() {
         Tensor::from_vec(vec![0.0, 0.0], false),
     );
 
-    let loss_clip = trainer_clip.train_step(&batch, std::clone::Clone::clone);
-    let loss_no_clip = trainer_no_clip.train_step(&batch, std::clone::Clone::clone);
+    let loss_clip = trainer_clip.train_step_with(&batch, |_, x| x.clone());
+    let loss_no_clip = trainer_no_clip.train_step_with(&batch, |_, x| x.clone());
 
     // Both should produce valid losses
     assert!(loss_clip.is_finite());

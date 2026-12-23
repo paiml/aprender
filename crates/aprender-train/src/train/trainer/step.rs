@@ -7,16 +7,7 @@ use crate::Tensor;
 use provable_contracts_macros::ensures;
 
 impl Trainer {
-    /// Perform a single training step
-    ///
-    /// # Arguments
-    ///
-    /// * `batch` - Training batch with inputs and targets
-    /// * `forward_fn` - Closure that computes predictions from inputs
-    ///
-    /// # Returns
-    ///
-    /// Scalar loss value for this batch
+    /// Perform a single training step, passing current parameters to `forward_fn`.
     ///
     /// # Example
     ///
@@ -25,15 +16,15 @@ impl Trainer {
     /// # use entrenar::Tensor;
     /// # let mut trainer: Trainer = todo!();
     /// # let batch: Batch = todo!();
-    /// let loss = trainer.train_step(&batch, |inputs| {
+    /// let loss = trainer.train_step_with(&batch, |_params, inputs| {
     ///     // Forward pass: compute predictions
     ///     inputs.clone() // Simplified example
     /// });
     /// ```
     #[ensures(ret.is_finite())]
-    pub fn train_step<F>(&mut self, batch: &Batch, forward_fn: F) -> f32
+    pub fn train_step_with<F>(&mut self, batch: &Batch, forward_fn: F) -> f32
     where
-        F: FnOnce(&Tensor) -> Tensor,
+        F: FnOnce(&[Tensor], &Tensor) -> Tensor,
     {
         assert!(self.loss_fn.is_some(), "Loss function must be set before training");
 
@@ -41,7 +32,7 @@ impl Trainer {
         self.optimizer.zero_grad(&mut self.params);
 
         // Forward pass
-        let predictions = forward_fn(&batch.inputs);
+        let predictions = forward_fn(&self.params, &batch.inputs);
 
         // Compute loss
         let loss = self
@@ -71,18 +62,30 @@ impl Trainer {
         loss_val
     }
 
+    /// Deprecated: use `train_step_with`.
+    #[deprecated(
+        note = "forward_fn cannot see the trainer's parameters, so weight clones captured by it go stale after the first optimizer step; use train_step_with"
+    )]
+    pub fn train_step<F: FnOnce(&Tensor) -> Tensor>(
+        &mut self,
+        batch: &Batch,
+        forward_fn: F,
+    ) -> f32 {
+        self.train_step_with(batch, |_, x| forward_fn(x))
+    }
+
     /// Perform forward and backward pass without optimizer step (for gradient accumulation)
     ///
     /// This is used internally for gradient accumulation. Gradients accumulate
     /// across calls until zero_grad is called.
     pub(crate) fn accumulate_gradients<F>(&mut self, batch: &Batch, forward_fn: F) -> f32
     where
-        F: FnOnce(&Tensor) -> Tensor,
+        F: FnOnce(&[Tensor], &Tensor) -> Tensor,
     {
         assert!(self.loss_fn.is_some(), "Loss function must be set before training");
 
         // Forward pass
-        let predictions = forward_fn(&batch.inputs);
+        let predictions = forward_fn(&self.params, &batch.inputs);
 
         // Compute loss
         let loss = self
@@ -104,7 +107,8 @@ impl Trainer {
 
 #[cfg(test)]
 mod tests {
-    use crate::optim::Adam;
+    use crate::autograd::matmul;
+    use crate::optim::{Adam, SGD};
     use crate::train::{Batch, MSELoss, TrainConfig, Trainer};
     use crate::Tensor;
 
@@ -123,7 +127,7 @@ mod tests {
         let batch = Batch::new(inputs, targets);
 
         // Train step (identity function)
-        let loss = trainer.train_step(&batch, std::clone::Clone::clone);
+        let loss = trainer.train_step_with(&batch, |_, x| x.clone());
 
         // Loss should be positive (predictions != targets)
         assert!(loss > 0.0);
@@ -142,6 +146,35 @@ mod tests {
 
         let batch = Batch::new(Tensor::zeros(10, false), Tensor::zeros(10, false));
 
-        trainer.train_step(&batch, std::clone::Clone::clone);
+        trainer.train_step_with(&batch, |_, x| x.clone());
+    }
+
+    #[test]
+    fn trainer_trains_the_weights_the_forward_function_uses() {
+        let w = Tensor::from_vec(vec![0.0, 0.0], true);
+        let mut trainer = Trainer::new(
+            vec![w],
+            Box::new(SGD::new(0.05, 0.0)),
+            TrainConfig::new().with_log_interval(1000).without_grad_clip(),
+        );
+        trainer.set_loss(Box::new(MSELoss));
+
+        let batch = Batch::new(
+            Tensor::from_vec(vec![1.0, 2.0], false),
+            Tensor::from_vec(vec![10.0], false),
+        );
+
+        let losses: Vec<f32> = (0..20)
+            .map(|_| trainer.train_step_with(&batch, |params, x| matmul(&params[0], x, 1, 2, 1)))
+            .collect();
+
+        let first = losses[0];
+        let last = losses[19];
+        let trainer_weight = trainer.params()[0].data().to_vec();
+
+        assert!(
+            last < first * 0.1,
+            "loss did not fall: first={first}, last={last}, trainer_weight={trainer_weight:?}, losses={losses:?}"
+        );
     }
 }

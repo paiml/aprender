@@ -219,7 +219,7 @@ let mut trainer = Trainer::new(parameters, optimizer, config);
 trainer.set_loss(Box::new(MSELoss));
 
 // Train for one epoch
-let avg_loss = trainer.train_epoch(batches, |x| model.forward(x));
+let avg_loss = trainer.train_epoch_with(batches, |params, x| model.forward(params, x));
 ```
 
 **Model I/O** (from `src/io/`):

@@ -166,7 +166,7 @@ pub fn train_from_yaml<P: AsRef<Path>>(config_path: P) -> Result<()> {
 
     // 4. Training loop
     for epoch in 0..spec.training.epochs {
-        let avg_loss = trainer.train_epoch(batches.clone(), |x| x.clone());
+        let avg_loss = trainer.train_epoch_with(batches.clone(), |_params, x| x.clone());
         println!("Epoch {}/{}: loss={:.6}", epoch + 1, spec.training.epochs, avg_loss);
     }
 

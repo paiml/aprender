@@ -9,21 +9,7 @@ use crate::Tensor;
 use std::time::Instant;
 
 impl Trainer {
-    /// Train for multiple epochs with validation after each epoch
-    ///
-    /// This method runs training and validation each epoch, passing validation
-    /// loss to callbacks for proper early stopping and checkpointing.
-    ///
-    /// # Arguments
-    ///
-    /// * `max_epochs` - Maximum number of epochs to train
-    /// * `train_fn` - Function that returns training batches for each epoch
-    /// * `val_fn` - Function that returns validation batches for each epoch
-    /// * `forward_fn` - Closure that computes predictions from inputs
-    ///
-    /// # Returns
-    ///
-    /// TrainResult with final metrics including best validation loss
+    /// Train for multiple epochs with validation after each epoch, passing current parameters to `forward_fn`.
     ///
     /// # Example
     ///
@@ -35,15 +21,15 @@ impl Trainer {
     /// # let val_batches: Vec<Batch> = vec![];
     /// trainer.add_callback(EarlyStopping::new(5, 0.001).monitor_validation());
     ///
-    /// let result = trainer.train_with_val(
+    /// let result = trainer.train_with_val_with(
     ///     100,
     ///     || train_batches.clone(),
     ///     || val_batches.clone(),
-    ///     |x| x.clone()
+    ///     |_params, x| x.clone(),
     /// );
     /// println!("Best val loss: {:.4}", result.best_loss);
     /// ```
-    pub fn train_with_val<F, BT, BV, IT, IV>(
+    pub fn train_with_val_with<F, BT, BV, IT, IV>(
         &mut self,
         max_epochs: usize,
         train_fn: BT,
@@ -51,7 +37,7 @@ impl Trainer {
         forward_fn: F,
     ) -> TrainResult
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
         BT: Fn() -> IT,
         BV: Fn() -> IV,
         IT: IntoIterator<Item = Batch>,
@@ -118,12 +104,32 @@ impl Trainer {
         self.finalize_training(max_epochs, final_loss, best, stopped_early)
     }
 
+    /// Deprecated: use `train_with_val_with`.
+    #[deprecated(
+        note = "forward_fn cannot see the trainer's parameters, so weight clones captured by it go stale after the first optimizer step; use train_with_val_with"
+    )]
+    pub fn train_with_val<
+        F: Fn(&Tensor) -> Tensor,
+        BT: Fn() -> IT,
+        BV: Fn() -> IV,
+        IT: IntoIterator<Item = Batch>,
+        IV: IntoIterator<Item = Batch>,
+    >(
+        &mut self,
+        max_epochs: usize,
+        train_fn: BT,
+        val_fn: BV,
+        forward_fn: F,
+    ) -> TrainResult {
+        self.train_with_val_with(max_epochs, train_fn, val_fn, |_, x| forward_fn(x))
+    }
+
     /// Run validation batches and return average validation loss
     ///
     /// Returns `None` if there are no validation batches or no loss function.
     fn compute_validation_loss<F, BV, IV>(&mut self, val_fn: &BV, forward_fn: &F) -> Option<f32>
     where
-        F: Fn(&Tensor) -> Tensor,
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
         BV: Fn() -> IV,
         IV: IntoIterator<Item = Batch>,
     {
@@ -136,7 +142,7 @@ impl Trainer {
         let mut val_count = 0;
         for batch in val_batches {
             if let Some(loss_fn) = self.loss_fn.as_ref() {
-                let predictions = forward_fn(&batch.inputs);
+                let predictions = forward_fn(&self.params, &batch.inputs);
                 let loss = loss_fn.forward(&predictions, &batch.targets);
                 val_total += loss.data()[0];
                 val_count += 1;
