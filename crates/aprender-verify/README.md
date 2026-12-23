@@ -115,7 +115,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-verify = "0.71"
+aprender-verify = "0.83"
 ```
 
 ## Usage Example

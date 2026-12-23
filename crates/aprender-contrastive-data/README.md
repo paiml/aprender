@@ -14,7 +14,7 @@ manifest for every artifact along the way.
 
 ```toml
 [dependencies]
-aprender-contrastive-data = "0.64"
+aprender-contrastive-data = "0.83"
 ```
 
 ## Three constraints shape the API
