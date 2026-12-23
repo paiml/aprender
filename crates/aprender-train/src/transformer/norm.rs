@@ -285,6 +285,7 @@ impl LayerNorm {
                 beta: self.bias.clone(),
                 normalized: normalized.into(),
                 stds,
+                row_len: hidden_size,
                 result_grad: result.grad_cell(),
             });
             result.set_backward_op(backward_op);
@@ -921,12 +922,37 @@ mod batched_backward_tests {
     }
 
     #[test]
+    fn layernorm_batched_row_shorter_than_weight_matches_finite_difference() {
+        let x0 = [1.0_f32, -2.0, 3.0, 0.25, 1.5, -1.0];
+        let w0 = [1.5_f32, 0.5, -1.0, 2.0];
+        let b0 = [0.1_f32, -0.2, 0.3, 0.4];
+        let go = [0.5_f32, -1.0, 2.0, 1.0, 0.3, -0.7];
+        let norm = |w: &[f32], b: &[f32]| {
+            let mut ln = LayerNorm::new(4, EPS);
+            ln.weight = Tensor::from_vec(w.to_vec(), true);
+            ln.bias = Tensor::from_vec(b.to_vec(), true);
+            ln
+        };
+        let loss = |x: &[f32], w: &[f32], b: &[f32]| -> f32 {
+            let y = norm(w, b).forward_batched(&Tensor::from_vec(x.to_vec(), false), 2, 3);
+            y.data().iter().zip(go).map(|(y, g)| y * g).sum()
+        };
+        let (ln, x) = (norm(&w0, &b0), Tensor::from_vec(x0.to_vec(), true));
+        let mut y = ln.forward_batched(&x, 2, 3);
+        crate::autograd::backward(&mut y, Some(go.to_vec().into()));
+        assert_fd(&x0, x.grad(), |v| loss(v, &w0, &b0));
+        assert_fd(&w0, ln.weight.grad(), |v| loss(&x0, v, &b0));
+        assert_fd(&b0, ln.bias.grad(), |v| loss(&x0, &w0, v));
+    }
+
+    #[test]
     fn layernorm_batched_zero_rows_gives_gradients_of_the_hidden_size() {
         let ln = LayerNorm::new(4, EPS);
         let x = Tensor::from_vec(Vec::new(), false);
         let mut y = ln.forward_batched(&x, 0, 4);
         crate::autograd::backward(&mut y, Some(Vec::new().into()));
-        for grad in [ln.weight.grad(), ln.bias.grad()].into_iter().flatten() {
+        for grad in [ln.weight.grad(), ln.bias.grad()] {
+            let grad = grad.expect("gradient");
             assert_eq!(grad.to_vec(), vec![0.0; 4]);
         }
     }
