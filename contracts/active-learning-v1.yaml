@@ -30,14 +30,14 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Autograd.topTwoScore_of_unsorted
+    lean_theorem: ProvableContracts.Autograd.queryMargin_of_unsorted
   margin_score_one_class:
     formula: m([p_1]) = 1 - p_1 = 0, the missing second probability is 0
     domain: one class, sum(p) = 1
     codomain: m = 0
     invariants:
     - a model with one class is certain
-    lean_theorem: ProvableContracts.Autograd.topTwoScore_single
+    lean_theorem: ProvableContracts.Autograd.queryMargin_single
   entropy_score:
     formula: H(p) = -sum_i(p_i * ln(p_i))
     domain: p in R^k, p_i in [0, 1], sum(p_i) = 1, 0*ln(0) defined as 0
@@ -74,8 +74,8 @@ proof_obligations:
   formal: 'forall p valid prob vec with |p| >= 2: 0 <= m(p) <= 1'
   applies_to: all
   lean:
-    theorem: ProvableContracts.Autograd.topTwoScore_of_unsorted
-    module: ProvableContracts.Theorems.Autograd.SamplingMargin
+    theorem: ProvableContracts.Autograd.queryMargin_of_unsorted
+    module: ProvableContracts.Theorems.Autograd.QueryMargin
     status: proved
     mathlib_imports:
     - Mathlib.Data.Real.Basic
@@ -83,8 +83,8 @@ proof_obligations:
       Covers MarginSampling::score (aprender-core active_learning), sort then score, for
       any non-empty list with entries in [0, 1] and sum 1, one class included: the score
       is in [0, 1] and is 0 exactly when some class has probability 1. Also
-      topTwoScore_mem_Icc, topTwoScore_eq_zero_iff, topTwoScore_eq_one_of_top_two_eq,
-      topTwoScore_single and topTwoScoreOld_wrong (the old score 1 for one class). The code
+      queryMargin_mem_Icc, queryMargin_eq_zero_iff, queryMargin_eq_one_of_top_two_eq,
+      queryMargin_single and queryMarginOld_wrong (the old score 1 for one class). The code
       does not check the range or the sum. Real numbers; f32 rounding, NaN, and that the
       code follows the formula, are tested, not proved.
 - id: AL-BND-003

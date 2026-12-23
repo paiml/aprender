@@ -52,7 +52,7 @@ private lemma rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ] [De
     · simp
     · intro j _ hjk; simp [hjk]
     · intro hk'; exact absurd (Finset.mem_univ k) hk'
-  simp only [asMap_apply] at hk; rw [hs, hs] at hk; exact hk
+  simp only [asMap_apply] at hk; rw [hs (b₁ g), hs (b₂ g)] at hk; exact hk
 
 /-- Models `layer_norm` and `LayerNormBackward::backward` in
 `crates/aprender-train/src/autograd/ops/normalize.rs` for arbitrary finite index maps `a`,
@@ -76,8 +76,9 @@ theorem lnBroadcast_rightBackward {ι π σ : Type*}
 /-- Models modulo-indexed `layer_norm` / `LayerNormBackward::backward` (`sum_rows` on one
 row of length `n`, where `i < n` gives `i % min(n, len) = i % len`) in
 `crates/aprender-train/src/autograd/ops/normalize.rs`. Hypotheses `hp : 0 < p`, `hq : 0 < q`
-require non-empty `gamma`, `beta`; with length `0` the forward broadcast panics on a row of two or
-more (`sum_rows` itself would return an empty vector). -/
+require non-empty `gamma`, `beta`; with length `0`, the forward broadcast executes `i % len`
+(panicking) only for a row of two or more elements, while `sum_rows` never reaches
+`i % min(n, len)` and returns an empty vector. -/
 theorem lnBroadcastMod_rightBackward {n p q : ℕ} (hp : 0 < p) (hq : 0 < q)
     (z : Fin n → ℝ) (w : Fin p ⊕ Fin q → ℝ) :
     RightBackward

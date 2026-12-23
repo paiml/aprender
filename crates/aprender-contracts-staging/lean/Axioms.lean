@@ -61,8 +61,8 @@ run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.depthSurvival_antitone pvlPi
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.depthSurvival_unit pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.lnBroadcastMod_rightBackward pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.lnBroadcast_rightBackward pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_of_unsorted pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_single pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryMargin_of_unsorted pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryMargin_single pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv1d_valid_length pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv1d_valid_length_eq_outLen pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv_abs_le pvlPinned

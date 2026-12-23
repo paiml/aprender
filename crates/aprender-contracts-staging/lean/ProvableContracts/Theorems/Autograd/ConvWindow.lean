@@ -49,7 +49,7 @@ padded input). When either fails, `check_window` panics before any output is com
 theorem convWindow_fits (L p K s : ℕ) (hs : 0 < s) (hK : K ≤ L + 2 * p) :
     1 ≤ convOutLen L p K s ∧
       ∀ t : ℕ, t < convOutLen L p K s → t * s + K ≤ L + 2 * p := by
-  refine ⟨Nat.succ_le_succ (Nat.zero_le _), fun t ht => ?_⟩
+  refine ⟨by unfold convOutLen; exact Nat.succ_le_succ (Nat.zero_le _), fun t ht => ?_⟩
   unfold convOutLen at ht
   have hmul : t * s ≤ L + 2 * p - K := (le_div_iff hs).mp (Nat.lt_succ_iff.mp ht)
   omega
