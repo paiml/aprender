@@ -440,3 +440,150 @@ fn test_online_distillation_combined_loss() {
 
 #[path = "tests_distillation.rs"]
 mod tests_distillation;
+
+use crate::autograd::{clear_graph, get_grad, no_grad};
+
+type TestAdapter = DomainAdapter<TransferableEncoder<SimpleEncoder>>;
+const FEAT_DATA: [f32; 6] = [1.0, -0.5, 2.0, -1.5, 0.5, 1.0];
+const LOSS_W: [f32; 2] = [1.5, -0.5];
+const FD_EPS: f32 = 1.0 / 256.0;
+const GRAD_TOL: f32 = 1e-4;
+
+fn set_linear(params: &mut [&mut Tensor], w: &[f32], b: &[f32]) {
+    for (p, vals) in params.iter_mut().zip([w, b]) {
+        let mut t = Tensor::new(vals, p.shape());
+        t.requires_grad_(true);
+        **p = t;
+    }
+}
+
+fn make_test_adapter(scale: f32) -> TestAdapter {
+    let enc = TransferableEncoder::new(SimpleEncoder::new(2, 3));
+    let mut a = DomainAdapter::new(enc, 3, scale);
+    let (ew, eb) = ([0.5, 1.0, -1.0, 0.5, 1.5, -0.5], [0.25, -0.5, 0.75]);
+    set_linear(&mut a.encoder_mut().parameters_mut(), &ew, &eb);
+    let (dw, db) = ([0.5, -1.0, 1.5], [0.25]);
+    set_linear(&mut a.discriminator.parameters_mut(), &dw, &db);
+    a
+}
+
+fn assert_scaled(actual: &[f32], base: &[f32], factor: f32, label: &str) {
+    assert_eq!(actual.len(), base.len(), "{label}: len mismatch");
+    for (i, (&got, &b)) in actual.iter().zip(base).enumerate() {
+        let want = b * factor;
+        assert!((got - want).abs() < GRAD_TOL, "{label}[{i}]: {got}!={want}");
+    }
+}
+
+fn assert_grad(tensor: &Tensor, fd: &[f32], factor: f32, label: &str) {
+    let grad = get_grad(tensor.id()).expect(label);
+    assert_scaled(grad.data(), fd, factor, label);
+}
+
+fn assert_disc_grads(adapter: &TestAdapter, disc_weight_fd: &[f32], disc_bias_fd: &[f32]) {
+    let p = adapter.discriminator.parameters();
+    assert_grad(p[0], disc_weight_fd, 1.0, "disc weight");
+    assert_grad(p[1], disc_bias_fd, 1.0, "disc bias");
+}
+
+fn central_fd<F: FnMut(&[f32]) -> f32>(base: &[f32], mut eval: F) -> Vec<f32> {
+    no_grad(|| {
+        let mut buf = base.to_vec();
+        let mut fd = Vec::with_capacity(base.len());
+        for (i, &orig) in base.iter().enumerate() {
+            buf[i] = orig + FD_EPS;
+            let plus = eval(&buf);
+            buf[i] = orig - FD_EPS;
+            let minus = eval(&buf);
+            buf[i] = orig;
+            fd.push((plus - minus) / (2.0 * FD_EPS));
+        }
+        fd
+    })
+}
+
+fn fd_disc(adapter: &mut TestAdapter, idx: usize, feat: &Tensor, w: &Tensor) -> Vec<f32> {
+    let orig = adapter.discriminator.parameters()[idx].clone();
+    let (shape, base) = (orig.shape().to_vec(), orig.data().to_vec());
+    let fd = central_fd(&base, |v| {
+        *adapter.discriminator.parameters_mut()[idx] = Tensor::new(v, &shape).requires_grad();
+        adapter.discriminate(feat).mul(w).sum().item()
+    });
+    *adapter.discriminator.parameters_mut()[idx] = orig;
+    fd
+}
+
+fn fd_enc(adapter: &mut TestAdapter, idx: usize, input: &Tensor, w: &Tensor) -> Vec<f32> {
+    let orig = adapter.encoder().parameters()[idx].clone();
+    let (shape, base) = (orig.shape().to_vec(), orig.data().to_vec());
+    let fd = central_fd(&base, |v| {
+        *adapter.encoder_mut().parameters_mut()[idx] = Tensor::new(v, &shape).requires_grad();
+        adapter
+            .discriminate(&adapter.encode(input))
+            .mul(w)
+            .sum()
+            .item()
+    });
+    *adapter.encoder_mut().parameters_mut()[idx] = orig;
+    fd
+}
+
+#[test]
+fn falsify_domain_adapter_discriminate_reverses_feature_grads() {
+    let w = Tensor::new(&LOSS_W, &[2, 1]);
+    let mut adapter = make_test_adapter(0.5);
+    let mut feat = Tensor::new(&FEAT_DATA, &[2, 3]);
+    feat.requires_grad_(true);
+    let feat_fd = central_fd(&FEAT_DATA, |v| {
+        adapter
+            .discriminate(&Tensor::new(v, &[2, 3]))
+            .mul(&w)
+            .sum()
+            .item()
+    });
+    let disc_weight_fd = fd_disc(&mut adapter, 0, &feat, &w);
+    let disc_bias_fd = fd_disc(&mut adapter, 1, &feat, &w);
+    let feat_exp = [0.75, -1.5, 2.25, -0.25, 0.5, -0.75];
+    assert_scaled(&feat_fd, &feat_exp, 1.0, "feat fd");
+    assert_scaled(&disc_weight_fd, &[2.25, -1.0, 2.5], 1.0, "disc W fd");
+    assert_scaled(&disc_bias_fd, &[1.0], 1.0, "disc bias fd");
+
+    for scale in [0.5_f32, 10.0, 0.0] {
+        adapter.set_reversal_scale(scale);
+        clear_graph();
+        let pred = adapter.discriminate(&feat);
+        assert_scaled(pred.data(), &[4.25, 0.5], 1.0, "discriminate forward");
+        pred.mul(&w).sum().backward();
+        assert_grad(&feat, &feat_fd, -scale, "feat grad");
+        assert_disc_grads(&adapter, &disc_weight_fd, &disc_bias_fd);
+    }
+}
+
+#[test]
+fn falsify_domain_adapter_encoder_grads_reversed_and_scaled() {
+    let input = Tensor::new(&[1.0, -0.5, 0.5, 1.5], &[2, 2]);
+    let w = Tensor::new(&LOSS_W, &[2, 1]);
+    let mut adapter = make_test_adapter(0.5);
+    let enc_weight_fd = fd_enc(&mut adapter, 0, &input, &w);
+    let enc_bias_fd = fd_enc(&mut adapter, 1, &input, &w);
+    let fixed = no_grad(|| adapter.encode(&input));
+    let disc_weight_fd = fd_disc(&mut adapter, 0, &fixed, &w);
+    let disc_bias_fd = fd_disc(&mut adapter, 1, &fixed, &w);
+    let enc_weight_exp = [0.625, -0.75, -1.25, 1.5, 1.875, -2.25];
+    assert_scaled(&enc_weight_fd, &enc_weight_exp, 1.0, "enc weight fd");
+    assert_scaled(&enc_bias_fd, &[0.5, -1.0, 1.5], 1.0, "enc bias fd");
+    assert_scaled(&disc_weight_fd, &[-0.625, -2.5, 3.375], 1.0, "disc W fd");
+    assert_scaled(&disc_bias_fd, &[1.0], 1.0, "disc bias fd");
+
+    for scale in [0.5_f32, 10.0, 0.0] {
+        adapter.set_reversal_scale(scale);
+        clear_graph();
+        let pred = adapter.discriminate(&adapter.encode(&input));
+        assert_scaled(pred.data(), &[5.875, 2.625], 1.0, "e2e forward");
+        pred.mul(&w).sum().backward();
+        let ep = adapter.encoder().parameters();
+        assert_grad(ep[0], &enc_weight_fd, -scale, "enc weight");
+        assert_grad(ep[1], &enc_bias_fd, -scale, "enc bias");
+        assert_disc_grads(&adapter, &disc_weight_fd, &disc_bias_fd);
+    }
+}
