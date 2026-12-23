@@ -102,6 +102,13 @@ impl GradientBoostingClassifier {
             return Err("Cannot fit with 0 samples".into());
         }
 
+        if let Some(label) = y.iter().find(|&&label| label > 1) {
+            return Err(format!(
+                "GradientBoostingClassifier is binary: labels must be 0 or 1, got {label}"
+            )
+            .into());
+        }
+
         let n_samples = x.n_rows();
 
         // Convert labels to {0.0, 1.0}
@@ -286,3 +293,7 @@ impl crate::traits::Estimator for GradientBoostingClassifier {
         correct as f32 / n as f32
     }
 }
+
+#[cfg(test)]
+#[path = "gbm_binary_tests.rs"]
+mod gbm_binary_tests;

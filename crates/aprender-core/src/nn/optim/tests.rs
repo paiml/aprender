@@ -445,6 +445,8 @@ fn test_adam_step_trait() {
     assert_eq!(adam.t, 1);
 }
 
+#[path = "late_gradient_tests.rs"]
+mod late_gradient_tests;
 #[path = "tests_adam.rs"]
 mod tests_adam;
 #[path = "tests_adamw_contract.rs"]

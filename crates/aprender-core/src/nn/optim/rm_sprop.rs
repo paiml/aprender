@@ -51,11 +51,11 @@ impl AdamW {
         let param_data = param.data_mut();
 
         // Initialize state if needed
-        if !self.initialized || idx >= self.m.len() {
-            if idx >= self.m.len() {
-                self.m.resize(idx + 1, Vec::new());
-                self.v.resize(idx + 1, Vec::new());
-            }
+        if idx >= self.m.len() {
+            self.m.resize(idx + 1, Vec::new());
+            self.v.resize(idx + 1, Vec::new());
+        }
+        if !self.initialized || self.m[idx].len() != param_data.len() {
             self.m[idx] = vec![0.0; param_data.len()];
             self.v[idx] = vec![0.0; param_data.len()];
         }
@@ -193,11 +193,11 @@ impl RMSprop {
         let param_data = param.data_mut();
 
         // Initialize state if needed
-        if !self.initialized || idx >= self.v.len() {
-            if idx >= self.v.len() {
-                self.v.resize(idx + 1, Vec::new());
-                self.buffer.resize(idx + 1, Vec::new());
-            }
+        if idx >= self.v.len() {
+            self.v.resize(idx + 1, Vec::new());
+            self.buffer.resize(idx + 1, Vec::new());
+        }
+        if !self.initialized || self.v[idx].len() != param_data.len() {
             self.v[idx] = vec![0.0; param_data.len()];
             self.buffer[idx] = vec![0.0; param_data.len()];
         }

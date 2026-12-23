@@ -232,13 +232,19 @@ impl Tensor {
         self.grad.as_deref()
     }
 
-    /// Zero out the gradient.
+    /// Zero out the gradient, on this tensor and in the computation graph.
     pub fn zero_grad_(&mut self) {
         self.grad = None;
+        super::clear_grad(self.id);
     }
 
     /// Clear the gradient (alias for `zero_grad`_).
     pub fn clear_grad(&mut self) {
+        self.zero_grad_();
+    }
+
+    /// Drop the gradient held by this copy only (the graph uses it on its own copy).
+    pub(crate) fn drop_own_grad(&mut self) {
         self.grad = None;
     }
 
