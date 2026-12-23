@@ -158,3 +158,54 @@ fn test_argmax_all_same() {
     let result = argmax(&[1.0, 1.0, 1.0]);
     assert!(result < 3); // Valid index
 }
+
+#[test]
+#[should_panic(expected = "got initial 1 and final 0")]
+fn test_teacher_forcing_exponential_one_zero_end_is_refused() {
+    let _ = TeacherForcing::exponential(1.0, 0.0, 10);
+}
+
+#[test]
+fn test_teacher_forcing_exponential_both_zero_stays_zero() {
+    let tf = TeacherForcing::exponential(0.0, 0.0, 10);
+    assert_eq!(tf.get_ratio(5), 0.0);
+}
+
+#[test]
+#[should_panic(expected = "min_tokens_to_keep must be at least 1, got 0")]
+fn test_nucleus_min_tokens_zero_is_refused() {
+    let _ = NucleusSampler::new(0.5).with_min_tokens_to_keep(0);
+}
+
+#[test]
+fn test_nucleus_min_tokens_one_is_accepted() {
+    let sampler = NucleusSampler::new(0.5).with_min_tokens_to_keep(1);
+    let filtered = sampler.filter(&Tensor::new(&[10.0, 0.0, 0.0], &[3]));
+    assert_eq!(filtered.data()[1], f32::NEG_INFINITY);
+}
+
+#[test]
+fn test_empty_hypothesis_keeps_its_score() {
+    let empty = BeamHypothesis::new(vec![], -2.0);
+    assert_eq!(empty.normalized_score(1.0), -2.0);
+}
+
+#[test]
+fn test_beam_search_with_an_empty_hypothesis_finishes() {
+    let beam = BeamSearch::new(2);
+    let empty = BeamHypothesis {
+        tokens: vec![],
+        score: 0.0,
+        is_done: true,
+    };
+    let beams = [empty, BeamHypothesis::new(vec![1], -1.0)];
+    let next = beam.step(&Tensor::new(&[-0.5, -1.0], &[2]), &beams);
+    assert_eq!(next.len(), 2);
+    assert!(beam.best(&next).is_some());
+}
+
+#[test]
+#[should_panic(expected = "logits must hold at least 1 value, got 0")]
+fn test_greedy_decode_empty_logits_is_refused() {
+    let _ = GreedyDecoder::new().decode(&Tensor::new(&[], &[0]));
+}
