@@ -380,3 +380,45 @@ fn test_calibration_near_zero_scale() {
     assert!(fq.scale() >= 1e-10);
     assert!(fq.is_initialized());
 }
+
+#[test]
+fn test_backward_clamped_asymmetric_zero_point() {
+    let mut fq = FakeQuantize::new(FakeQuantConfig::asymmetric(8));
+    fq.calibrate(&[-1.0, 3.0]);
+    let x = Tensor::from_vec(vec![-2.0, -0.5, 0.0, 2.9, 3.5], false);
+    let out = fq.backward_clamped(&Tensor::ones(5, false), &x);
+    assert_eq!(out.data().as_slice(), Some([0.0, 1.0, 1.0, 1.0, 0.0].as_slice()));
+}
+
+#[test]
+fn test_forward_ste_backward_single() {
+    let mut fq = FakeQuantize::q8();
+    fq.calibrate(&[-1.0, 1.0]);
+    let x = Tensor::from_vec(vec![-0.5, 0.25, 0.75], true);
+    let mut y = fq.forward(&x);
+    let grad = ndarray::arr1(&[0.3, -2.0, 1.5]);
+    crate::autograd::backward(&mut y, Some(grad.clone()));
+    assert_eq!(x.grad(), Some(grad));
+}
+
+#[test]
+fn test_forward_ste_backward_chained() {
+    let mut fq = FakeQuantize::q8();
+    fq.calibrate(&[-1.0, 1.0]);
+    let x = Tensor::from_vec(vec![-0.5, 0.25, 0.75], true);
+    let h = fq.forward(&x);
+    let mut y = fq.forward(&h);
+    let grad = ndarray::arr1(&[0.3, -2.0, 1.5]);
+    crate::autograd::backward(&mut y, Some(grad.clone()));
+    assert_eq!(x.grad(), Some(grad));
+}
+
+#[test]
+fn test_forward_no_grad_records_no_backward_op() {
+    let mut fq = FakeQuantize::q8();
+    fq.calibrate(&[-1.0, 1.0]);
+    let x = Tensor::from_vec(vec![-0.5, 0.25, 0.75], false);
+    let y = fq.forward(&x);
+    assert!(!y.requires_grad());
+    assert!(y.backward_op().is_none());
+}
