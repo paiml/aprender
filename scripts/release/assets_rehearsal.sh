@@ -309,14 +309,17 @@ EOF
 
 canon() { J="$1" "$YQ" --yaml-fix-merge-anchor-to-spec=true -o=json -I=0 'explode(.) | .jobs[strenv(J)] | sort_keys(..)' "$2"; }
 
-# night_view FILE: the assets-* jobs of FILE, unprefixed, under its workflow keys, for lint. Set
-# aside, each only in its exact form, what one file for every lane adds: the workflow env, the
-# concurrency group, the schedule `if`s, a job permission equal to the read-only workflow one.
+# night_view FILE: the assets-* jobs of FILE, unprefixed, under its workflow keys, for lint, with
+# any other job on the rehearsal's cron line (its `if` names it, or names no cron) as other:NAME, so
+# an upload there is red too. Set aside, each only in its exact form, what one file for every lane
+# adds: the workflow env, the concurrency group, the schedule `if`s, a job permission equal to the
+# read-only workflow one.
 night_view() {
-    U="$NIGHT_ENV" G="$NIGHT_GROUP" I="$NIGHT_IF" V="$VERIFY_IF" "$YQ" --yaml-fix-merge-anchor-to-spec=true '
+    C="$CRON" U="$NIGHT_ENV" G="$NIGHT_GROUP" I="$NIGHT_IF" V="$VERIFY_IF" "$YQ" --yaml-fix-merge-anchor-to-spec=true '
         explode(.) | ... comments = ""
-        | del(.jobs[] | select(key | test("^assets-") | not))
-        | .jobs |= with_entries(.key |= sub("^assets-"; ""))
+        | del(.jobs[] | select((key | test("^assets-") | not) and ((.if // "") | test("schedule == "))
+              and ((.if // "") | contains(strenv(C)) | not)))
+        | .jobs |= with_entries(.key |= (sub("^"; "other:") | sub("^other:assets-"; "")))
         | del(.env | select((keys | join(",")) == "MANIFEST_URL" and ([.MANIFEST_URL] - [strenv(U)] | length) == 0))
         | del(.concurrency.group | select([.] - [strenv(G)] | length == 0))
         | del(.jobs[].if | select([.] - [strenv(I), strenv(V)] | length == 0))
@@ -326,9 +329,15 @@ night_view() {
 # --check [FILE]: the rehearsal inside FILE (default nightly.yml) runs on $CRON, its assets-* jobs
 # are, job by job, what binary-release.yml generates, and lint holds for them.
 check() {
-    local f=${1:-$NIGHT} t j rc=0 want got
+    local f=${1:-$NIGHT} t j rc=0 want got v
     need_yq
     [ -f "$f" ] || { echo "drift: $f does not exist"; return 1; }
+    # A whole-workflow key reaches every build job and gen carries none, so any key but these is drift
+    # (env, defaults). Not compared: name and run-name (labels); on and concurrency (when a run starts
+    # and what it waits for, not what it builds); permissions (the release writes its assets; lint
+    # holds the rehearsal to contents: read).
+    v=$("$YQ" '[keys[] | select(test("^(name|run-name|on|permissions|concurrency|jobs)$") | not)] | join(" ")' "$SRC") || v="(unreadable)"
+    [ -z "$v" ] || { echo "drift: binary-release.yml sets '$v' for the whole workflow; the rehearsal's jobs do not get it"; rc=1; }
     t=$(mktemp -d) || die "mktemp failed"
     generate > "$t/gen.yml" || { rm -rf "${t:?}"; die "generation failed"; }
     grep -qxF "$CRON" <<< "$("$YQ" '.on.schedule[].cron' "$f")" || { echo "drift: ${f#"$ROOT"/} has no '$CRON' schedule: the rehearsal never runs"; rc=1; }
@@ -474,6 +483,8 @@ self_test() {
     night "the rehearsal's cron gone -> it never runs" 1 'has no .37 0' 'del(.on.schedule[] | select(.cron == "37 0 * * *"))'
     night "an upload in another lane's job -> not the rehearsal's" 0 'cannot upload' '.jobs.train.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
     night "an upload step in a rehearsal job -> red" 1 'lint: an upload' '.jobs["assets-build"].steps += [{"name": "up", "run": "gh release upload v1 a"}]'
+    night "another job on the rehearsal's cron that uploads -> red" 1 'lint: an upload' '.jobs.build.if = .jobs["assets-build"].if | .jobs.build.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
+    night "a job with no if that uploads (every cron, the rehearsal's too) -> red" 1 'lint: an upload' 'del(.jobs.build.if) | .jobs.build.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
     night "a rehearsal job that may write -> red" 1 'set their own permissions' '.jobs["assets-build"].permissions.contents = "write"'
     night "a workflow write permission -> red" 1 'workflow permissions' '.permissions.contents = "write"'
     night "a workflow env added -> red" 1 'workflow key.*env' '.env.BASH_ENV = "x.sh"'
@@ -486,6 +497,8 @@ self_test() {
     src "a new release build job -> the night lacks it" 'job assets-build-new is missing' '.jobs.build-new = .jobs.build'
     src "a release build job changed -> drift" 'job assets-build differs' '.jobs.build.timeout-minutes = 5'
     src "a release build job that may write -> drift" 'job assets-build differs' '.jobs.build.permissions.contents = "write"'
+    src "a release workflow env -> the night's jobs lack it" "sets 'env'" '.env.RUSTFLAGS = "-C target-feature=-crt-static"'
+    src "a release workflow defaults -> the night's jobs lack it" "sets 'defaults'" '.defaults.run.shell = "sh"'
     guard_step > "$d/want.yml"
     out=$(W="$d/want.yml" "$YQ" '[.jobs[] | select(.steps[0].run != load(strenv(W)).run)] | length' "$d/gen.yml")
     [ "$out" = 0 ]; row "every generated job's guard is the guard step" 0 $? '^0$' "$out"
