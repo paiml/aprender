@@ -338,9 +338,10 @@ impl LogitProcessor for RepetitionPenalty {
             ctx.tokens
         };
 
-        // Apply penalty to tokens that have appeared
+        // Apply penalty once per distinct token in the window
+        let mut seen = HashSet::new();
         for &token_id in tokens {
-            if (token_id as usize) < logits.len() {
+            if (token_id as usize) < logits.len() && seen.insert(token_id) {
                 let logit = logits[token_id as usize];
                 // Apply penalty: divide positive logits, multiply negative logits
                 logits[token_id as usize] = if logit > 0.0 {

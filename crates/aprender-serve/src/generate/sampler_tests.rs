@@ -453,3 +453,24 @@ fn test_lcg_state_to_unit_f32_is_deterministic() {
     // Same state => same value (seed determinism precondition).
     assert_eq!(lcg_state_to_unit_f32(99), lcg_state_to_unit_f32(99));
 }
+
+#[test]
+fn test_repetition_penalty_acts_once_per_distinct_token() {
+    let logits = Tensor::from_vec(vec![3], vec![4.0f32, -1.0, 2.0]).expect("shape");
+    let context = [0usize, 1, 0, 1, 0, 7];
+    let out = apply_repetition_penalty(&logits, &context, &RepetitionPenaltyConfig::new(2.0));
+    assert_eq!(out.data(), &[2.0, -2.0, 2.0]);
+}
+
+#[test]
+fn test_repetition_penalty_processor_acts_once_per_distinct_token() {
+    let mut logits = [4.0f32, -1.0, 2.0];
+    let tokens = [0u32, 1, 0, 1, 0, 7];
+    let ctx = crate::generate::LogitProcessorContext::new(&tokens, 0, 3);
+    crate::generate::LogitProcessor::process(
+        &crate::generate::RepetitionPenalty::with_penalty(2.0),
+        &mut logits,
+        &ctx,
+    );
+    assert_eq!(logits, [2.0, -2.0, 2.0]);
+}

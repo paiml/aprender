@@ -230,3 +230,24 @@ fn test_emc_with_threshold() {
     let scores = emc.score(&preds, Some(&grads));
     assert!((scores[0] - 0.0).abs() < 1e-6); // Should be filtered
 }
+
+#[test]
+fn test_core_set_returns_exactly_k() {
+    let embeddings: Vec<Vec<f32>> = (0..5).map(|i| vec![(i * i) as f32]).collect();
+    for labeled in [vec![], vec![0], vec![1, 3]] {
+        let unlabeled = 5 - labeled.len();
+        let selector = CoreSetSelection::with_labeled(labeled.clone());
+        for k in 0..8 {
+            let picked = selector.select(&embeddings, k);
+            assert_eq!(picked.len(), k.min(unlabeled), "k={k} labeled={labeled:?}");
+            let mut distinct = picked.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(distinct.len(), picked.len(), "repeated item, k={k}");
+            assert!(
+                picked.iter().all(|i| !labeled.contains(i)),
+                "labeled picked, k={k}"
+            );
+        }
+    }
+}

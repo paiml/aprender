@@ -245,16 +245,17 @@ impl CoreSetSelection {
             return vec![];
         }
 
-        // If no labeled points, start with first available
+        let mut remaining = k.min(available.len());
+
+        // If no labeled points, seed with first available (counts toward k)
         if selected.is_empty() {
             let first = available.remove(0);
             selected.push(first);
+            remaining -= 1;
         }
 
-        let k_to_select = k.min(available.len());
-
         // Furthest-first traversal
-        for _ in 0..k_to_select {
+        for _ in 0..remaining {
             if available.is_empty() {
                 break;
             }

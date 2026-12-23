@@ -12,7 +12,7 @@
 use super::{apply_temperature, sample_greedy, sample_token, GenerationConfig};
 use crate::error::Result;
 use crate::tensor::Tensor;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ==================== Advanced Sampling Features ====================
 
@@ -198,9 +198,10 @@ pub fn apply_repetition_penalty(
     };
     let relevant_tokens = &context_tokens[window_start..];
 
-    // Apply penalty to each token in context
+    // Apply penalty once per distinct token in the context window
+    let mut seen = HashSet::new();
     for &token_id in relevant_tokens {
-        if token_id < vocab_size {
+        if token_id < vocab_size && seen.insert(token_id) {
             let logit = penalized[token_id];
             // For positive logits, divide by penalty
             // For negative logits, multiply by penalty

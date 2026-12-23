@@ -124,16 +124,16 @@ impl ProgressiveDistillation {
         }
     }
 
-    /// Check if we should halve steps (typically after convergence).
+    /// Check if `current_steps` is still above `target_steps`.
     #[must_use]
     pub fn should_halve(&self) -> bool {
-        self.current_steps > self.target_steps * 2
+        self.current_steps > self.target_steps
     }
 
-    /// Halve the number of steps.
+    /// Halve `current_steps`, never going below `target_steps`.
     pub fn halve_steps(&mut self) {
         if self.current_steps > self.target_steps {
-            self.current_steps /= 2;
+            self.current_steps = (self.current_steps / 2).max(self.target_steps);
         }
     }
 
@@ -328,3 +328,7 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "progressive_distillation_tests.rs"]
+mod progressive_distillation_tests;

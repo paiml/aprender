@@ -40,10 +40,10 @@ fn test_progressive_distillation_creation() {
 #[test]
 fn test_progressive_distillation_should_halve() {
     let pd = ProgressiveDistillation::new(64, 4, 1.0);
-    assert!(pd.should_halve()); // 64 > 4*2
+    assert!(pd.should_halve()); // 64 > 4
 
     let pd2 = ProgressiveDistillation::new(8, 4, 1.0);
-    assert!(!pd2.should_halve()); // 8 is not > 4*2
+    assert!(pd2.should_halve()); // 8 > 4: one halving left
 }
 
 #[test]

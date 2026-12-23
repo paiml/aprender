@@ -44,6 +44,10 @@ impl NucleusSampler {
     /// Filtered logits tensor.
     #[must_use]
     pub fn filter(&self, logits: &Tensor) -> Tensor {
+        if self.temperature == 0.0 {
+            return greedy_filter(logits);
+        }
+
         let vocab_size = logits.data().len();
 
         // Apply temperature
@@ -171,6 +175,10 @@ impl TopKSampler {
     /// Filter logits to keep only top-k tokens.
     #[must_use]
     pub fn filter(&self, logits: &Tensor) -> Tensor {
+        if self.temperature == 0.0 {
+            return greedy_filter(logits);
+        }
+
         let vocab_size = logits.data().len();
         let k = self.top_k.min(vocab_size);
 
@@ -257,9 +265,10 @@ pub fn apply_repetition_penalty(
     penalty: f32,
 ) -> Tensor {
     let mut data = logits.data().to_vec();
+    let mut seen = std::collections::HashSet::new();
 
     for &token_id in generated_tokens {
-        if token_id < data.len() {
+        if token_id < data.len() && seen.insert(token_id) {
             // Apply penalty: divide if positive, multiply if negative
             if data[token_id] > 0.0 {
                 data[token_id] /= penalty;
@@ -319,12 +328,28 @@ pub(super) fn sample_from_logits(logits: &Tensor) -> usize {
     probs.len() - 1
 }
 
-// Helper: argmax
+fn argmax_valid(data: &[f32]) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, &val) in data.iter().enumerate() {
+        if !val.is_nan() && best.is_none_or(|(_, b)| val > b) {
+            best = Some((i, val));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn greedy_filter(logits: &Tensor) -> Tensor {
+    let data = logits.data();
+    let mut filtered = vec![f32::NEG_INFINITY; data.len()];
+    if let Some(best) = argmax_valid(data) {
+        filtered[best] = data[best];
+    }
+    Tensor::new(&filtered, &[data.len()])
+}
+
+// Helper: argmax (ties to lowest index, skips NaN, empty -> 0)
 pub(super) fn argmax(data: &[f32]) -> usize {
-    data.iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-        .map_or(0, |(i, _)| i)
+    argmax_valid(data).unwrap_or(0)
 }
 
 /// Teacher Forcing scheduler for seq2seq training.
@@ -380,3 +405,7 @@ pub enum TeacherForcingSchedule {
 #[cfg(test)]
 #[path = "tests_sampling_contract.rs"]
 mod tests_sampling_contract;
+
+#[cfg(test)]
+#[path = "sampling_repairs_tests.rs"]
+mod sampling_repairs_tests;

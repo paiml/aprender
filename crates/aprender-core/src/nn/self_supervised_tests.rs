@@ -259,4 +259,47 @@ mod tests {
         let length: f32 = norm.iter().map(|&x| x * x).sum::<f32>().sqrt();
         assert!((length - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn test_rotation_of_a_non_square_image() {
+        let rp = RotationPrediction::new();
+        // two channels of 2 rows x 3 columns
+        let image: Vec<f32> = (1..=12).map(|v| v as f32).collect();
+        let quarter = rp.rotate(&image, 2, 3, 2, 1);
+        assert_eq!(quarter, [4., 1., 5., 2., 6., 3., 10., 7., 11., 8., 12., 9.]);
+        let three = rp.rotate(&image, 2, 3, 2, 3);
+        assert_eq!(three, [3., 6., 2., 5., 1., 4., 9., 12., 8., 11., 7., 10.]);
+        // four quarter turns are the start again; the sides swap each time
+        let mut turned = image.clone();
+        for (h, w) in [(2, 3), (3, 2), (2, 3), (3, 2)] {
+            turned = rp.rotate(&turned, h, w, 2, 1);
+        }
+        assert_eq!(turned, image);
+    }
+
+    #[test]
+    fn test_jigsaw_label_fixes_the_shuffle() {
+        let image: Vec<f32> = (0..36).map(|v| v as f32).collect();
+        for num_permutations in [1, 5] {
+            let jp = JigsawPuzzle::new(3, num_permutations);
+            let mut seen = std::collections::HashMap::new();
+            for seed in 0..64 {
+                let (patches, label) = jp.generate_task(&image, 6, 6, 1, seed);
+                assert!(label < num_permutations);
+                let mut back = vec![Vec::new(); patches.len()];
+                for (patch, from) in patches.iter().zip(jp.permutation(label)) {
+                    back[from] = patch.clone();
+                }
+                assert_eq!(back[0], [0.0, 1.0, 6.0, 7.0], "inverse of label {label}");
+                assert_eq!(
+                    back[8],
+                    [28.0, 29.0, 34.0, 35.0],
+                    "inverse of label {label}"
+                );
+                let first = seen.entry(label).or_insert_with(|| patches.clone());
+                assert_eq!(*first, patches, "label {label} names two shuffles");
+            }
+            assert_eq!(seen.len(), num_permutations);
+        }
+    }
 }

@@ -61,22 +61,25 @@ impl RotationPrediction {
         Self
     }
 
-    /// Rotate flat image `[C*H*W]` by rotation class (0-3).
+    /// Rotate flat image `[C*H*W]` by `rot % 4` clockwise quarter turns (`rot == 1` is
+    /// a 90° clockwise quarter turn). Odd rotations swap height and width (`[C*W*H]`).
     #[must_use]
     pub fn rotate(&self, image: &[f32], h: usize, w: usize, c: usize, rot: usize) -> Vec<f32> {
         let mut result = vec![0.0; image.len()];
+        let rot = rot % 4;
+        let dst_w = if rot % 2 == 1 { h } else { w };
         for ch in 0..c {
             for y in 0..h {
                 for x in 0..w {
                     let src_idx = ch * h * w + y * w + x;
-                    let (ny, nx) = match rot % 4 {
+                    let (ny, nx) = match rot {
                         0 => (y, x),
                         1 => (x, h - 1 - y),
                         2 => (h - 1 - y, w - 1 - x),
                         3 => (w - 1 - x, y),
                         _ => unreachable!(),
                     };
-                    let dst_idx = ch * h * w + ny * w + nx;
+                    let dst_idx = ch * h * w + ny * dst_w + nx;
                     if dst_idx < result.len() {
                         result[dst_idx] = image[src_idx];
                     }
@@ -112,16 +115,68 @@ impl Default for RotationPrediction {
 #[derive(Debug, Clone)]
 pub struct JigsawPuzzle {
     grid_size: usize,
-    num_permutations: usize,
+    permutations: Vec<Vec<usize>>,
+}
+
+fn build_permutations(n: usize, count: usize) -> Vec<Vec<usize>> {
+    let mut rng = StdRng::seed_from_u64(0x4A49_4753_4157);
+    let mut seen = std::collections::HashSet::with_capacity(count);
+    let mut perms = Vec::with_capacity(count);
+    while perms.len() < count {
+        let mut perm: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            perm.swap(i, rng.random_range(0..=i));
+        }
+        if seen.insert(perm.clone()) {
+            perms.push(perm);
+        }
+    }
+    perms
+}
+
+/// Cut patch `(gy, gx)` of size `(ph, pw)` out of a flat `[C*H*W]` image.
+fn extract_patch(
+    image: &[f32],
+    (h, w, c): (usize, usize, usize),
+    (gy, gx): (usize, usize),
+    (ph, pw): (usize, usize),
+) -> Vec<f32> {
+    let mut patch = vec![0.0; c * ph * pw];
+    for ch in 0..c {
+        for py in 0..ph {
+            for px in 0..pw {
+                let src = ch * h * w + (gy * ph + py) * w + gx * pw + px;
+                let dst = ch * ph * pw + py * pw + px;
+                if src < image.len() && dst < patch.len() {
+                    patch[dst] = image[src];
+                }
+            }
+        }
+    }
+    patch
 }
 
 impl JigsawPuzzle {
     #[must_use]
     pub fn new(grid_size: usize, num_permutations: usize) -> Self {
+        let n = grid_size.saturating_mul(grid_size);
+        let max_perms = (2..=n.min(35)).fold(1usize, usize::saturating_mul);
+        let count = num_permutations.min(max_perms);
         Self {
             grid_size,
-            num_permutations,
+            permutations: build_permutations(n, count),
         }
+    }
+
+    /// Return the patch permutation for `label` (`shuffled[i] == original[perm[i]]`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `label` is not below the number of permutations kept (`num_permutations`,
+    /// or `grid_size²!` if that is smaller).
+    #[must_use]
+    pub fn permutation(&self, label: usize) -> Vec<usize> {
+        self.permutations[label].clone()
     }
 
     /// Shuffle patches and return (`shuffled_patches`, `permutation_idx`).
@@ -138,36 +193,20 @@ impl JigsawPuzzle {
         let ph = h / self.grid_size;
         let pw = w / self.grid_size;
 
-        // Extract patches
-        let mut patches = Vec::new();
-        for gy in 0..self.grid_size {
-            for gx in 0..self.grid_size {
-                let mut patch = vec![0.0; c * ph * pw];
-                for ch in 0..c {
-                    for py in 0..ph {
-                        for px in 0..pw {
-                            let src_y = gy * ph + py;
-                            let src_x = gx * pw + px;
-                            let src = ch * h * w + src_y * w + src_x;
-                            let dst = ch * ph * pw + py * pw + px;
-                            if src < image.len() && dst < patch.len() {
-                                patch[dst] = image[src];
-                            }
-                        }
-                    }
-                }
-                patches.push(patch);
-            }
-        }
+        let n = self.grid_size;
+        let patches: Vec<Vec<f32>> = (0..n * n)
+            .map(|p| extract_patch(image, (h, w, c), (p / n, p % n), (ph, pw)))
+            .collect();
 
-        // Shuffle
-        let perm_idx = rng.random_range(0..self.num_permutations);
-        for i in (1..patches.len()).rev() {
-            let j = rng.random_range(0..=i);
-            patches.swap(i, j);
-        }
+        // Apply the permutation indexed by perm_idx
+        let perm_idx = rng.random_range(0..self.permutations.len());
+        let shuffled = self
+            .permutation(perm_idx)
+            .into_iter()
+            .map(|i| patches[i].clone())
+            .collect();
 
-        (patches, perm_idx)
+        (shuffled, perm_idx)
     }
 
     #[must_use]
