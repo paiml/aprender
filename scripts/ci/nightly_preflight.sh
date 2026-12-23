@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # nightly_preflight.sh -- the nightly's PREFLIGHT, run on a schedule (APR-GREEN-001 item 3). No train run.
 #
-# Runs on the spot pr-x64 pool on pull_request and on the intel clean-room `train` pool on every other event (ORDER 238; pr-x64 is
-# never merge_group), then:
+# Runs on non-spot Docker+registry seats (`tier2,docker,ci`) on pull_request and on the intel clean-room `train` pool on every other event, then:
 #   routing      the `train` job of nightly.yml pins the intel clean-room pool (scripts/check_nightly_train_pool.sh, #7375)
 #                AND its `nightly-preflight` job has exactly the event-split runs-on line PRE_RUNS_ON
 #                (#8065 folded nightly-train.yml and nightly-preflight.yml into nightly.yml; the lane's jobs are
@@ -34,8 +33,8 @@ job_runs_on_raw() { # workflow job -> the runs-on line verbatim (trailing commen
   job_block "$1" "$2" 2> /dev/null | awk '/^    runs-on:/{sub(/^    runs-on:[ ]*/, ""); sub(/[ ]+#.*$/, ""); print; exit}'
 }
 
-# pull_request -> spot pr-x64 seats (no intel); merge_group, push and the rest -> intel clean-room (the train pool).
-PRE_RUNS_ON="\${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
+# pull_request -> tier2+docker+ci seats; merge_group, push and the rest -> intel clean-room (the train pool).
+PRE_RUNS_ON="\${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\"docker\",\"ci\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
 
 step_routing() {
   local wf="$ROOT/.github/workflows/nightly.yml" a b
@@ -46,7 +45,7 @@ step_routing() {
   if [ -z "$a" ] || [ -z "$b" ]; then echo "routing: cannot read runs-on (train='$a' preflight='$b')"; return 2; fi
   if [ "$a" != "clean-room intel linux self-hosted x64" ]; then echo "routing: train pool [$a] is not the intel clean-room pool"; return 1; fi
   if [ "$b" != "$PRE_RUNS_ON" ]; then echo "routing: preflight runs-on [$b] is not the event split [$PRE_RUNS_ON]"; return 1; fi
-  echo "routing: ok, train on [$a], preflight pr-x64 on pull_request only, the intel clean-room pool otherwise"
+  echo "routing: ok, train on [$a], preflight tier2+docker+ci on pull_request only, the intel clean-room pool otherwise"
 }
 
 step_tools() {
@@ -154,10 +153,10 @@ self_test() {
   t preflight_on_train_pool_not_spot_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   fixture "$P" '[self-hosted, Linux, X64, pr-x64]'
   t preflight_plain_pr_x64_list_no_split_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
-  fixture "$P" "${PRE_RUNS_ON/\"aprender\"/\"aprender\",\"intel\"}"
-  t intel_on_the_pr_x64_branch_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
-  fixture "$P" "${PRE_RUNS_ON/\"clean-room\",\"intel\"/\"pr-x64\",\"aprender\"}"
-  t pr_x64_on_the_merge_group_branch_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
+  fixture "$P" "${PRE_RUNS_ON/\"docker\"/\"docker\",\"intel\"}"
+  t intel_on_the_pr_branch_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
+  fixture "$P" "${PRE_RUNS_ON/\"clean-room\",\"intel\"/\"tier2\",\"docker\",\"ci\"}"
+  t tier2_on_the_merge_group_branch_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   fixture "$P" '[self-hosted, Linux, X64, pr-x64]'
   t preflight_pool_drift_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   fixture "['self-hosted', 'Linux', 'X64', 'clean-room', 'intel']" "$PRE_RUNS_ON"
@@ -188,8 +187,8 @@ self_test() {
     name: nightly-preflight	    name: nightly-preflight-x
     if: always()	    if: success()
 github.event_name == 'pull_request' && 	
-"pr-x64","aprender"]	"pr-x64","aprender","intel"]
-"clean-room","intel"]	"pr-x64","aprender"]
+"tier2","docker","ci"]	"tier2","docker","ci","intel"]
+"clean-room","intel"]	"tier2","docker","ci"]
     runs-on: ${{ github.event_name	runs-on: ubuntu-latest # ${{ github.event_name
 needs.preflight-scope.outputs.applicable == 'yes'	true
           bash scripts/ci/nightly_preflight.sh	          echo skipped

@@ -1413,11 +1413,10 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
-// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test and
-// nightly-preflight's `preflight` also run on merge_group (and push), so each runs-on is an event split: pull_request goes to the
-// spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
-// SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
-const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
+// Zero-spot default routing: pull_request targets tier2+docker+ci seats (label inventory, registry and unshare
+// are managed by infra and not asserted by this repo), while merge_group, push and release stay on intel clean-room
+// seats. pr-x64 is NOT added to SPOT_SEAT_LABELS: rule (a) would then turn pr-light's optional `[..., pr-x64]` branch red.
+const PR_BRANCH: [&str; 6] = ["self-hosted", "Linux", "X64", "tier2", "docker", "ci"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
 /// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly PR_BRANCH
@@ -1471,19 +1470,19 @@ fn event_split_must_fail_rows() {
     let rows = [
         (
             "intel-on-pr-branch",
-            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
+            g.replace("\"docker\"", "\"docker\",\"intel\""),
         ),
         (
-            "pr-x64-on-merge-group",
-            g.replace("\"clean-room\",\"intel\"", "\"pr-x64\",\"aprender\""),
+            "tier2-on-merge-group",
+            g.replace("\"clean-room\",\"intel\"", "\"tier2\",\"docker\",\"ci\""),
         ),
         (
             "wrong-condition",
             g.replace("== 'pull_request'", "!= 'merge_group'"),
         ),
         (
-            "always-pr-x64",
-            "[self-hosted, Linux, X64, pr-x64, aprender]".to_string(),
+            "always-tier2-docker",
+            "[self-hosted, Linux, X64, tier2, docker, ci]".to_string(),
         ),
         (
             "always-intel",
@@ -1505,6 +1504,55 @@ fn event_split_must_fail_rows() {
     assert!(
         event_split(&Value::String(swapped)).is_err(),
         "swapped branches stayed green"
+    );
+}
+
+#[test]
+fn pr_fast_and_pr_light_default_require_ci_label() {
+    let wf: Value = serde_yaml::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let jobs = wf["jobs"].as_mapping().unwrap();
+    let pf_ro = &jobs[&Value::String("pr-fast".into())]["runs-on"];
+    let pf_labels: Vec<&str> = pf_ro
+        .as_sequence()
+        .expect("pr-fast runs-on must be a sequence")
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(pf_labels, PR_BRANCH, "pr-fast must pin tier2+docker+ci");
+    let pl_ro = jobs[&Value::String("pr-light".into())]["runs-on"]
+        .as_str()
+        .expect("pr-light runs-on must be expression string");
+    let want_pl = format!(
+        "${{{{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\"]') || fromJSON('{}') }}}}",
+        serde_json_labels(&PR_BRANCH)
+    );
+    assert_eq!(
+        pl_ro, want_pl,
+        "pr-light runs-on must pin == 'pr-x64' polarity and tier2+docker+ci fallback"
+    );
+    let npf_src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ci/nightly_preflight.sh"),
+    )
+    .unwrap();
+    let pre_lines: Vec<&str> = npf_src
+        .lines()
+        .filter(|l| l.contains("PRE_RUNS_ON="))
+        .collect();
+    let want_npf = format!(
+        "PRE_RUNS_ON=\"\\${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}\"",
+        serde_json_labels(&PR_BRANCH).replace('"', "\\\""),
+        serde_json_labels(&OTHER_BRANCH).replace('"', "\\\""),
+    );
+    assert_eq!(
+        pre_lines,
+        vec![want_npf.as_str()],
+        "nightly_preflight.sh PRE_RUNS_ON must appear once and match PR_BRANCH/OTHER_BRANCH"
     );
 }
 
@@ -2271,6 +2319,25 @@ fn pr_runner_label_guard_scripts_pass() {
     }
 }
 
+/// The nightly preflight's own self-test is not run by default PR CI (nightly.yml runs it, PR CI did not),
+/// so this suite runs it: a failing self-test turns this test red.
+#[test]
+fn nightly_preflight_self_test_passes() {
+    let root = repo();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/ci/nightly_preflight.sh"))
+        .arg("--self-test")
+        .current_dir(&root)
+        .output()
+        .expect("bash runs");
+    assert!(
+        out.status.success(),
+        "nightly_preflight.sh --self-test failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn pr_matrix_clean_room_row_is_red() {
     // Round 12: a pull_request job on `${{ matrix.labels }}` with a clean-room row is refused; a tier2-only matrix and a
@@ -2711,7 +2778,7 @@ fn agy9_conjunctive_string_functions_on_event_name_cannot_exclude_an_unlisted_ev
 fn agy9_event_split_judges_a_compared_event_that_no_known_event_names() {
     // `sponsorship` is compared by the expression but is not in KNOWN_EVENTS: event_split must judge its arm
     let ro = Value::String(
-        "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
+        "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\"docker\",\"ci\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
             .to_string(),
     );
     let err = event_split(&ro).expect_err("event_split stayed green on an unlisted compared arm");
