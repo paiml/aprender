@@ -46,6 +46,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Fixed
 
+- **A convolution window that does not fit is refused**: `Conv1d` and `Conv2d` `forward` panic with input length, padding, kernel and stride when the kernel is longer than the padded input or the stride is 0 (before: an unclear subtraction, allocation or division panic).
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
 - **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).

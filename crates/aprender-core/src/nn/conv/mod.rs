@@ -294,6 +294,15 @@ impl Conv1d {
     }
 }
 
+/// Refuse a window that does not fit the padded input, and a stride of 0.
+fn check_window(layer: &str, length: usize, padding: usize, kernel: usize, stride: usize) {
+    assert!(
+        stride > 0 && kernel <= length + 2 * padding,
+        "{layer}: input length {length} with padding {padding}, kernel {kernel} and stride \
+         {stride} do not fit; need stride >= 1 and kernel <= length + 2 * padding"
+    );
+}
+
 impl Module for Conv1d {
     #[provable_contracts_macros::contract("conv1d-kernel-v1", equation = "conv1d")]
     fn forward(&self, input: &Tensor) -> Tensor {
@@ -318,6 +327,14 @@ impl Module for Conv1d {
             in_channels, self.in_channels,
             "Expected {} input channels, got {}",
             self.in_channels, in_channels
+        );
+
+        check_window(
+            "Conv1d",
+            shape[2],
+            self.padding,
+            self.kernel_size,
+            self.stride,
         );
 
         let mut result = if self.use_im2col {
