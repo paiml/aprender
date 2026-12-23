@@ -238,7 +238,8 @@ impl Tensor {
     pub fn softmax(&self) -> Tensor {
         // ONE PATH: Computation delegates to nn::functional::softmax (UCBD §4).
         // Gradient tracking is handled here (autograd layer).
-        let computed = crate::nn::functional::softmax(self, -1);
+        // Values only: the functional op would record a second, unused step.
+        let computed = crate::autograd::no_grad(|| crate::nn::functional::softmax(self, -1));
         let mut result = Tensor::from_vec(computed.data().to_vec(), self.shape());
 
         if is_grad_enabled() && self.requires_grad_enabled() {
