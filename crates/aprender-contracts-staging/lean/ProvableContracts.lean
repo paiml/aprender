@@ -89,6 +89,8 @@ import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
 import ProvableContracts.Theorems.LayerNorm.Standardization
 import ProvableContracts.Theorems.MatMul.Associativity
 import ProvableContracts.Theorems.MatMul.Identity
+import ProvableContracts.Theorems.Models.PruneMerge
+import ProvableContracts.Theorems.Models.PruneMergeLemmas
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.RoundtripBound
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition

@@ -139,7 +139,22 @@ equations:
     postconditions:
     - result.tensors.len() == models[0].tensors.len()
     - result.config == models[0].config
-    lean_theorem: Theorems.MergeWeightConservation
+    lean_theorem: ProvableContracts.Models.merge_and_magPrune_keep_ref_once
+  weighted_merge_algebra:
+    formula: 'Σ w_m = 1 ∧ (∀ m: w_m ≥ 0) ⇒ lo ≤ Σ models_m·w_m ≤ hi ∧ eq_models ∧ perm_inv ∧ unit_pick'
+    domain: 'w in R^k, models in R^(k*d)'
+    codomain: 'R^d'
+    lean_theorem: ProvableContracts.Models.weightedMerge_props
+  slerp_weight_orientation:
+    formula: 'slerp(a, b, slerpT(1, 0)) = a ∧ slerp(a, b, slerpT(0, 1)) = b'
+    domain: 'a, b in R^d, non-opposite or ||.|| < 1e-12'
+    codomain: 'R^d'
+    lean_theorem: ProvableContracts.Models.slerp_endpoints
+  slerp_unit_and_collinear:
+    formula: '‖a‖ = 1 ∧ ‖b‖ = 1 ⇒ ‖slerp(a, b, t)‖ = 1; parallel → lerp; opposite → sin(pi) = 0'
+    domain: 'a, b in R^d, c > 0, t in R'
+    codomain: 'R^d'
+    lean_theorem: ProvableContracts.Models.slerp_geometry
 
 kernel_structure:
   phases:
@@ -178,12 +193,52 @@ proof_obligations:
     status: sorry
 - id: AML-CON-004
   type: conservation
-  property: Merge preserves tensor count
-  formal: merge(models).tensors.len() == models[0].tensors.len()
+  property: Merge checks key-set equality and keeps every reference tensor once
+  formal: '∀ k: count(out_keys, k) = (1 if k ∈ ref_keys else 0) ∧ Nodup(out_keys)'
   applies_to: merge_weight_conservation
   lean:
-    theorem: Theorems.MergeWeightConservation
-    status: sorry
+    theorem: ProvableContracts.Models.merge_and_magPrune_keep_ref_once
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [perm_count_eq, nodup_count_eq]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Fin]
+    notes: Exact List/Finset proof; that Rust BTreeMap/writer match mapTensors is tested, not proved.
+- id: AML-INV-007
+  type: invariant
+  property: Weighted merge is a convex mean, idempotent, order-invariant, and unit-picking
+  formal: '∀ w models: (∀ m: w_m ≥ 0) ∧ Σ w_m = 1 ⇒ lo ≤ Σ models_m·w_m ≤ hi'
+  applies_to: weighted_merge_algebra
+  lean:
+    theorem: ProvableContracts.Models.weightedMerge_props
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [Finset.sum_equiv, Finset.sum_le_sum]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Fin, Mathlib.Algebra.Order.BigOperators.Group.Finset]
+    notes: Proved over ℝ; f32 rounding and code-to-formula correspondence are tested, not proved.
+- id: AML-INV-008
+  type: invariant
+  property: SLERP first weight belongs to the first model
+  formal: '∀ a b: ¬opposite(a, b) ⇒ slerp(a, b, slerpT(1, 0)) = a ∧ slerp(a, b, slerpT(0, 1)) = b'
+  applies_to: slerp_weight_orientation
+  lean:
+    theorem: ProvableContracts.Models.slerp_endpoints
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [slerpVec_zero_and_one]
+    mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Inverse]
+    notes: Proved over R; f32 rounding and code-to-formula correspondence are tested, not proved.
+- id: AML-INV-009
+  type: invariant
+  property: SLERP preserves unit norm, lerps parallel vectors, and zeroes opposite vectors (sin pi = 0)
+  formal: '∀ a b: ‖a‖ = 1 ∧ ‖b‖ = 1 ∧ omega ≥ 1e-6 ∧ ⟨a, b⟩ > -1 ⇒ ‖slerp(a, b, t)‖ = 1'
+  applies_to: slerp_unit_and_collinear
+  lean:
+    theorem: ProvableContracts.Models.slerp_geometry
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [slerp_trig_normSq, vecDot_unit_bounds]
+    mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic, Mathlib.Analysis.SpecialFunctions.Trigonometric.Inverse]
+    notes: Proved over R (includes sin pi = 0 fault on -a); f32 rounding and code match are tested, not proved.
 - id: AML-INV-005
   type: invariant
   property: Import never modifies source
@@ -218,10 +273,25 @@ falsification_tests:
   test: Quantize test model to Q4_0, compare file sizes
   if_fails: Quantization adds overhead that exceeds compression
 - id: FALSIFY-MLC-004
-  rule: Merge preserves tensor count
-  prediction: Merging 2 models produces model with same tensor count
-  test: Merge two identical models with linear 0.5/0.5, count tensors
-  if_fails: Merge drops or duplicates tensors
+  rule: Merge preserves every reference tensor once and rejects mismatched tensor sets
+  prediction: Merging 2 compatible models keeps every reference key once; mismatched keys error
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- merge_keeps_every_reference_tensor_once
+  if_fails: Merge drops, duplicates, or fails to reject mismatched reference tensors
+- id: FALSIFY-MLC-008
+  rule: Weighted merge is a convex mean, idempotent, permutation-invariant, and unit-picking
+  prediction: Weighted apr_merge satisfies convex bounds, equal-model identity, swap invariance, and unit pick
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- weighted_merge_algebra_and_invariants
+  if_fails: Weighted merge breaks weight normalization, ordering, or convex combination semantics
+- id: FALSIFY-MLC-009
+  rule: SLERP first weight selects first model
+  prediction: SLERP with weights [1,0] returns first model and [0,1] returns second model
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- slerp_first_weight_selects_first_model
+  if_fails: SLERP weights are inverted (old ties_merge.rs used weights[0] as t)
+- id: FALSIFY-MLC-010
+  rule: SLERP unit norm on unit vectors, lerp on parallel, sin π = 0 collapse on opposite
+  prediction: Orthogonal unit vectors keep norm 1, parallel vectors lerp, opposite [1,0]/[-1,0] gives [0,0]
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- slerp_unit_norm_parallel_and_opposite
+  if_fails: SLERP norm preservation or parallel/opposite branch diverged from slerp_vectors model
 - id: FALSIFY-MLC-005
   rule: Import never modifies source
   prediction: SHA-256 of input file unchanged after import

@@ -42,7 +42,27 @@ equations:
     - (actual_sparsity - target_sparsity).abs() <= tolerance
     - pruned_model.weights.iter().filter(|w| **w == 0.0).count() > 0
     - pruned_model.weights.len() == model.weights.len()
-    lean_theorem: Theorems.PruneSparsityTarget
+    lean_theorem: ProvableContracts.Models.pruneByRank_spec
+  prune_cli_method_gate:
+    formula: 'cliPruneAccepted(m) ↔ m ∈ {magnitude, depth}; structured/width/wanda/sparsegpt refused'
+    domain: 'm in CliPruneMethod'
+    codomain: 'Bool'
+    lean_theorem: ProvableContracts.Models.cli_prune_refuses_and_old_fault
+  prune_structured_row_col:
+    formula: '∀ k ≤ r: whole rows uniform ∧ count(zero_rows) = k ∧ pruned_score ≤ kept_score (and cols)'
+    domain: 'S in R^(r*(c+1)), k <= r (and S in R^((r+1)*c), k <= c)'
+    codomain: '{0, 1}^(r*c)'
+    lean_theorem: ProvableContracts.Models.rowMask_and_colMask_spec
+  prune_wanda_score:
+    formula: 'wanda(w, x) = |w|·‖x‖₂ ≥ 0, sign-invariant, monotone in |w| (library double-sqrt fault)'
+    domain: 'w in R, xNorm >= 0'
+    codomain: 'R>=0'
+    lean_theorem: ProvableContracts.Models.wanda_score_and_fault
+  prune_depth_layer_renumber:
+    formula: 'valid(present, R) ⇒ kept = range(n)\R, order kept, image = range(n-|R|), tensors once'
+    domain: 'n in Nat, R subset Finset Nat, ref in List (TensorKey a * b)'
+    codomain: 'Finset Nat * List (TensorKey a * b)'
+    lean_theorem: ProvableContracts.Models.depthPrune_spec
 
   prune_architecture_preservation:
     formula: |
@@ -156,13 +176,64 @@ kernel_structure:
 proof_obligations:
 - id: AMO-BND-001
   type: bound
-  property: Pruned model achieves target sparsity within tolerance
-  formal: "|actual_sparsity - target_sparsity| <= tolerance"
-  tolerance: 0.01
+  property: Magnitude pruning zeroes exact floor(s*n) entries (with ties), keeps rest unchanged and >= pruned
+  formal: '∀ s ∈ [0, 1]: count_zeros(out) = max(floor(s·n), count_zeros(v)) ∧ abs(v_pruned) ≤ abs(v_kept)'
   applies_to: prune_sparsity_target
   lean:
-    theorem: Theorems.PruneSparsityTarget
-    status: sorry
+    theorem: ProvableContracts.Models.pruneByRank_spec
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [zero_card_pruneByRank, score_le_of_rank_lt]
+    mathlib_imports: [Mathlib.Algebra.Order.BigOperators.Group.Finset]
+    notes: Must-hold exact Nat count over R magnitudes; f32 rounding and Rust code compliance are tested, not proved.
+- id: AMO-INV-006
+  type: invariant
+  property: CLI prune accepts only magnitude and depth and refuses structured, width, wanda, sparsegpt
+  formal: '∀ m: cliPruneAccepted(m) ↔ m = magnitude ∨ m = depth'
+  applies_to: prune_cli_method_gate
+  lean:
+    theorem: ProvableContracts.Models.cli_prune_refuses_and_old_fault
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [cliPruneAccepted]
+    mathlib_imports: [Mathlib.Data.Real.Basic]
+    notes: Exact inductive gate plus old-CLI [[1,10],[10,1]] counterexample; CLI dispatch is tested, not proved.
+- id: AMO-INV-007
+  type: invariant
+  property: Library structured row and column masks zero whole rows/columns of exact count k by score
+  formal: '∀ S k: k ≤ r ⇒ count_zero_rows(mask) = k ∧ (∀ i₁ i₂: rank(i₁) < k ≤ rank(i₂) ⇒ rowScore(i₁) ≤ rowScore(i₂))'
+  applies_to: prune_structured_row_col
+  lean:
+    theorem: ProvableContracts.Models.rowMask_and_colMask_spec
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [card_scoreRank_lt, score_le_of_rank_lt]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Fin]
+    notes: Proved over R scores and exact Nat counts; f32 rounding and Rust sort parity are tested, not proved.
+- id: AMO-INV-008
+  type: invariant
+  property: Wanda score |w| * ||x||_2 is nonneg, sign-invariant, monotone in |w| (code double-sqrt fault)
+  formal: '∀ w₁ w₂ xNorm: xNorm ≥ 0 ∧ abs(w₁) ≤ abs(w₂) ⇒ 0 ≤ abs(w₁)·xNorm ∧ abs(w₁)·xNorm ≤ abs(w₂)·xNorm'
+  applies_to: prune_wanda_score
+  lean:
+    theorem: ProvableContracts.Models.wanda_score_and_fault
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [Real.sqrt_sq]
+    mathlib_imports: [Mathlib.Data.Real.Sqrt]
+    notes: Proved over R with W=[2,1], X=[4,9] double-sqrt fault; f32 rounding and code match are tested, not proved.
+- id: AMO-INV-009
+  type: invariant
+  property: Depth pruning refuses absent/empty/all layers, renumbers without gaps, keeps surviving tensors once
+  formal: '∀ n R: validLayerRemoval(range(n), R) ⇒ image(kept, newLayerIndex) = range(n - card(R)) ∧ Nodup(out_keys)'
+  applies_to: prune_depth_layer_renumber
+  lean:
+    theorem: ProvableContracts.Models.depthPrune_spec
+    module: ProvableContracts.Theorems.Models.PruneMerge
+    status: proved
+    depends_on: [newLayerIndex_strictMono, kept_card_eq, depthPruneKey_inj, filterMap_nodup_of_inj]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Fin]
+    notes: Exact Nat/Finset/List proof; that Rust prune_depth parses names and runs this map is tested, not proved.
 - id: AMO-INV-002
   type: invariant
   property: Pruned model preserves original architecture
@@ -199,35 +270,30 @@ proof_obligations:
 
 falsification_tests:
 - id: FALSIFY-OPT-001
-  rule: Pruned model achieves target sparsity within tolerance
-  prediction: Pruning to 50% sparsity yields actual sparsity in [0.49, 0.51]
-  test: |
-    #[test]
-    fn falsify_opt_001_sparsity_target() {
-        let model = create_test_model(4, 64);  // 4 layers, hidden_dim=64
-        let target_sparsity = 0.5;
-        let tolerance = 0.01;
-
-        let pruned = prune_model(&model, target_sparsity, tolerance).unwrap();
-        let total = pruned.weights().len() as f64;
-        let zeros = pruned.weights().iter().filter(|w| **w == 0.0).count() as f64;
-        let actual_sparsity = zeros / total;
-
-        assert!(
-            (actual_sparsity - target_sparsity).abs() <= tolerance,
-            "Sparsity {} not within tolerance {} of target {}",
-            actual_sparsity, tolerance, target_sparsity
-        );
-
-        // Verify pruned weights are exactly 0.0, not epsilon
-        for w in pruned.weights() {
-            assert!(
-                *w == 0.0 || model.weights().contains(w),
-                "Pruned weight {} is neither zero nor original", w
-            );
-        }
-    }
-  if_fails: Pruning algorithm does not respect sparsity target or sets weights to near-zero instead of exact zero
+  rule: Magnitude pruning achieves exact ⌊s·n⌋ zeros on ties and s = 1 while keeping reference tensors once
+  prediction: Pruning [2,2,2,2] at s=0.5 zeroes 2 entries and [1,2,3,4] at s=1.0 zeroes all 4 entries
+  test: cargo test -p apr-cli --lib -- commands::prune_merge_proof_tests::magnitude_prune_exact_zeros_on_ties_and_edges
+  if_fails: prune_magnitude still uses |v| < abs_vals[cutoff_idx.min(len-1)] which breaks on ties and s = 1
+- id: FALSIFY-OPT-006
+  rule: CLI prune refuses unimplemented structured, width, wanda, and sparsegpt methods
+  prediction: apr prune returns Err and writes no output file for structured, width, wanda, sparsegpt
+  test: cargo test -p apr-cli --lib -- commands::prune_merge_proof_tests::cli_prune_refuses_unimplemented_methods
+  if_fails: CLI silently falls back to magnitude pruning for unimplemented methods
+- id: FALSIFY-OPT-007
+  rule: Library structured row and column masks zero whole rows/columns of lowest sum
+  prediction: generate_row_mask and generate_column_mask zero whole row 0 / col 0 at s=0.5
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- structured_row_and_column_masks_zero_whole_slices
+  if_fails: Row or column mask is non-uniform or prunes wrong slice
+- id: FALSIFY-OPT-008
+  rule: Wanda importance computes |w|·‖x‖₂ without double-square-rooting input norms
+  prediction: On W=[[2,1]], X=[[4,9]], Wanda scores are [8, 9] with score[0] < score[1]
+  test: cargo test -p aprender-core --test prune_merge_proof_tests -- wanda_score_matches_weight_times_input_norm
+  if_fails: WandaImportance::compute_from_tensors takes sqrt of already-square-rooted ActivationStats.input_norms
+- id: FALSIFY-OPT-009
+  rule: Depth pruning removes named layers, renumbers without gaps, keeps surviving tensors once, refuses absent/all
+  prediction: Removing layer 1 from 3-layer APR keeps embed + layers 0..1 renumbered and refuses 7-9 and 0-2
+  test: cargo test -p apr-cli --lib -- commands::prune_merge_proof_tests::depth_prune_removes_named_layers_renumbers_and_refuses_absent
+  if_fails: prune_depth accepts absent layers, leaves index gaps, or drops/duplicates surviving tensors
 
 - id: FALSIFY-OPT-002
   rule: Pruned model preserves original architecture

@@ -350,4 +350,6 @@ mod log_head_4018 {
 }
 
 #[cfg(test)]
+mod prune_merge_proof_tests;
+#[cfg(test)]
 mod umd08_refusal_tests;
