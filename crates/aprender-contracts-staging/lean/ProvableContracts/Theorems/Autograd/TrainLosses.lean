@@ -110,7 +110,9 @@ theorem mse_backward (t y : ι → ℝ) : HasFDerivAt (mseValue t) (asMap (mseGr
     funext fun _ => by unfold mseGrad; ring]
   exact h
 
-/-- Sign matching `f32::signum` on `+0.0`: `-1` if `d < 0`, else `1` (`mse/l1_loss.rs`). -/
+/-- Sign matching `f32::signum` on `+0.0`: `-1` if `d < 0`, else `1` (`mse/l1_loss.rs`);
+    difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients);
+    the theorem over the reals models +0.0 only. -/
 noncomputable def signum (d : ℝ) : ℝ := if d < 0 then -1 else 1
 
 /-- L1 (MAE) value `(∑ |y i - t i|) / n` (`aprender-core/src/loss/mod.rs`, `mae_loss`). -/
@@ -169,7 +171,9 @@ theorem l1_not_differentiable (t y : ι → ℝ) (h : ∃ i, y i = t i) :
 example : ¬ DifferentiableAt ℝ (l1Value (fun _ : Fin 1 => (1 : ℝ))) (fun _ => 1) :=
   l1_not_differentiable (fun _ : Fin 1 => (1 : ℝ)) (fun _ => 1) ⟨0, rfl⟩
 
-/-- At `y i = t i`, `L1Loss::forward` (`mse/l1_loss.rs`) returns `1 / n` (not `0`). -/
+/-- At `y i = t i` (`mse/l1_loss.rs`, `L1Loss::forward`):
+    difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients);
+    the theorem over the reals models +0.0 only. -/
 theorem l1_at_zero (t y : ι → ℝ) {i : ι} (h : y i = t i) :
     l1Grad t y i = 1 / Fintype.card ι := by
   simp [l1Grad, signum, h]

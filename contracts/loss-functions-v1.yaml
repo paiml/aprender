@@ -84,10 +84,12 @@ equations:
     - predicted.len() == target.len()
     - predicted.len() > 0
     lean_theorem: Theorems.Mse_Loss
-  train_mse_backward: {formula: '∂MSE/∂y_i = (y_i − t_i)·(2/n)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.MseBackward}
-  train_l1_backward: {formula: '∂L1/∂y_i = signum(y_i − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.L1Backward}
-  train_huber_backward: {formula: '∂Huber_δ/∂y_i = (d if |d| ≤ δ else δ·signum(d))/n', preconditions: ['predictions.len() == targets.len()', 'delta > 0.0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.HuberBackward}
-  train_bce_backward: {formula: '∂BCE/∂y_i = (σ(y_i) − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.BceBackward}
+  train_mse_backward: {formula: '∂MSE/∂y_i = (y_i − t_i)·(2/n)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.mse_backward}
+  train_l1_backward: {formula: '∂L1/∂y_i = signum(y_i − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.l1_backward}
+  train_huber_backward: {formula: '∂Huber_δ/∂y_i = (d if |d| ≤ δ else δ·signum(d))/n', preconditions: ['predictions.len() == targets.len()', 'delta > 0.0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.huber_backward}
+  train_bce_backward: {formula: '∂BCE/∂y_i = (σ(y_i) − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.bce_backward}
+  train_sample_weighted_backward: {formula: '∂L/∂y_i = 2·w_i·(y_i − t_i)/n', preconditions: ['predictions.len() == weights.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.sample_weighted_backward}
+  train_weighted_backward: {formula: '∂(L·c)/∂y_i = (∂L/∂y_i)·c', preconditions: ['weight.is_finite()'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.weighted_backward}
 proof_obligations:
 - id: LF-BND-001
   type: bound
@@ -157,7 +159,7 @@ proof_obligations:
     status: proved
     depends_on: [Autograd.hasFDerivAt_mean]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Add]
-    notes: 'Real-number proof; f32 rounding and code fidelity are tested, not proved; at y_i = t_i, f32::signum(0.0) gives +1/n (a valid subgradient, unlike sign(0)=0 elsewhere in this file), where mae_loss is not differentiable.'
+    notes: 'Real-number proof; f32 rounding and code fidelity are tested, not proved; at y_i = t_i mae_loss is not differentiable, and unlike sign(0)=0 elsewhere in this file, difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients); the theorem over the reals models +0.0 only.'
 - id: LF-GRAD-011
   type: equivalence
   property: aprender-train HuberLoss backward equals true gradient everywhere
@@ -182,6 +184,30 @@ proof_obligations:
     depends_on: [Autograd.hasFDerivAt_mean]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
     notes: 'Real-number proof at every point (including 0) and any real targets; f32 rounding and that BCEWithLogitsLoss::forward follows the formula are tested, not proved; length 0 gives NaN in Rust, 0 in Lean.'
+- id: LF-GRAD-013
+  type: equivalence
+  property: SampleWeightedLoss forward_weighted backward equals true gradient
+  formal: '∀ w t y: ∂sampleWeightedValue(w,t,y)/∂y_i = 2·w_i·(y_i − t_i)/n'
+  applies_to: mse_loss
+  lean:
+    theorem: ProvableContracts.Autograd.sample_weighted_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.hasFDerivAt_mean]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Mul]
+    notes: 'Real-number proof; f32 rounding and that SampleWeightedLoss::forward_weighted follows the formula are tested, not proved; forward_weighted always computes weighted MSE divided by length n (not sum w) whatever inner is; length 0 gives NaN in Rust, 0 in Lean.'
+- id: LF-GRAD-014
+  type: equivalence
+  property: The gradient of c times a loss is c times its gradient
+  formal: '∀ L g y c: HasFDerivAt(L, g, y) ⇒ ∂(L·c)/∂y_i = g_i·c'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.weighted_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.smul_asMap]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add]
+    notes: 'Real-number proof; f32 rounding and that WeightedLoss::forward follows the formula are tested, not proved; WeightedBackward::backward stashes earlier gradients before scaling so earlier accumulated gradients stay unscaled (weightedCell_eq).'
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -243,6 +269,16 @@ falsification_tests:
   prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
   test: cargo test -p aprender-train --lib bce_reaches_the_leaf
   if_fails: BCEWithLogitsLoss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-LF-TRAIN-005
+  rule: SampleWeightedLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib sample_weighted_reaches_the_leaf
+  if_fails: SampleWeightedLoss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-LF-TRAIN-006
+  rule: WeightedLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib weighted_reaches_the_leaf
+  if_fails: WeightedLoss scaling or WeightedBackward chain broken
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
@@ -302,5 +338,5 @@ qa_gate:
   - huber_continuity
   - l1_symmetry
   - nll_lower_bound
-  pass_criteria: All 12 falsification tests pass
+  pass_criteria: All 14 falsification tests pass
   falsification: Remove log-sum-exp trick from BCE

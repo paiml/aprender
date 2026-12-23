@@ -37,7 +37,8 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Log_Softmax
-  train_cross_entropy_backward: {formula: '∂CE/∂z_i = softmax(z)_i − t_i when sum(t) = 1', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.CeBackward}
+  train_cross_entropy_backward: {formula: '∂CE_exact/∂z_i = softmax(z)_i − t_i when sum(t) = 1 (exact-log CE; aprender-train CrossEntropyLoss adds 1e-10 inside log, so softmax − t is not the exact gradient of its returned value)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.ce_backward}
+  train_causal_lm_backward: {formula: '∂L/∂z_{p,i} = (softmax(z_p)_i − 1_{i=tgt_p})/S if tgt_p < V else 0', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.causal_lm_backward}
 proof_obligations:
 - id: CE-INV-001
   type: invariant
@@ -220,7 +221,7 @@ proof_obligations:
       Int from z_i <= lse, independent of the Mathlib proof of the same bound.
 - id: CE-GRAD-006
   type: equivalence
-  property: aprender-train CrossEntropyLoss backward equals true gradient for probability targets
+  property: 'softmax - t is the gradient of the exact-log cross-entropy for probability targets (the value of aprender-train CrossEntropyLoss adds 1e-10 inside the log, so it is not the exact gradient of that value)'
   formal: '∀ t z: sum(t) = 1 ⇒ ∂cross_entropy(t,z)/∂z_i = softmax(z)_i − t_i'
   applies_to: all
   lean:
@@ -229,12 +230,24 @@ proof_obligations:
     status: proved
     depends_on: [CrossEntropy.cross_entropy_onehot_backward, Autograd.ce_hasFDerivAt]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
-    notes: 'Real-number proof; f32 rounding and that CrossEntropyLoss::forward follows the formula are tested, not proved; requires sum(t) = 1 (ce_needs_probability_targets), and the code adds 1e-10 inside log so its true one-hot gradient is smaller by p_k/(p_k+1e-10) (ce_eps_onehot_gradient).'
+    notes: 'Real-number proof; f32 rounding and that CrossEntropyLoss::forward follows the formula are tested, not proved; requires sum(t) = 1 (ce_needs_probability_targets), and the code adds 1e-10 inside log so its true one-hot gradient is scaled by the factor p_k/(p_k+1e-10) (ce_eps_onehot_gradient).'
+- id: CE-GRAD-007
+  type: equivalence
+  property: CausalLMLoss backward equals true gradient above 1e-10 clamp
+  formal: '∀ tgt z: (∀ p: tgt(p) < V ⇒ softmax(z_p)[tgt(p)] > 1e-10) ⇒ ∂causalLmValue(tgt,z)/∂z_{p,i} = causalLmGrad(tgt,z,p,i)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.causal_lm_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLossesSoftmax
+    status: proved
+    depends_on: [Autograd.ce_backward, Autograd.exp_neg_ce_onehot]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
+    notes: 'Real-number proof; f32 rounding and that CausalLMLoss::forward follows the formula are tested, not proved; mean divides by all S positions including skipped tgt >= V; probability is clamped at 1e-10 so below 1e-10 the loss is locally constant (causal_lm_clamp_wrong).'
 verification_summary:
-  total_obligations: 13
-  l2_property_tested: 12
+  total_obligations: 14
+  l2_property_tested: 13
   l3_kani_proved: 3
-  l4_lean_proved: 10
+  l4_lean_proved: 11
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -352,6 +365,11 @@ falsification_tests:
   prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
   test: cargo test -p aprender-train --lib cross_entropy_reaches_the_leaf
   if_fails: CrossEntropyLoss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-CE-TRAIN-002
+  rule: CausalLMLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib causal_lm_reaches_the_leaf
+  if_fails: CausalLMLoss gradient formula or PredictionGrad chain broken
 kani_harnesses:
 - id: KANI-CE-001
   obligation: CE-INV-001
@@ -408,5 +426,5 @@ qa_gate:
   - log_softmax_bound
   - numerical_stability
   - simd_equivalence
-  pass_criteria: All 17 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 18 falsification tests pass + Kani harnesses verify
   falsification: Remove max subtraction from log-sum-exp

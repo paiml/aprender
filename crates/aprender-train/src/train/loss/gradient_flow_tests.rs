@@ -93,10 +93,10 @@ fn weighted_reaches_the_leaf() {
 
 #[test]
 fn l1_gradient_at_zero_difference_is_one_over_n() {
-    let pred = Tensor::from_vec(vec![1.0, -2.5, 0.0, 4.0], true);
-    let tgt = Tensor::from_vec(vec![1.0, -2.5, 0.0, 4.0], false);
+    let pred = Tensor::from_vec(vec![1.0, -2.5, 0.0, -0.0], true);
+    let tgt = Tensor::from_vec(vec![1.0, -2.5, 0.0, 0.0], false);
     L1Loss.forward(&pred, &tgt).backward_op().expect("loss op").backward();
     let grad = pred.grad().expect("grad");
-    let expected = 1.0 / pred.len() as f32;
-    assert_eq!(grad.to_vec(), vec![expected; pred.len()]);
+    let inv_n = 1.0 / pred.len() as f32;
+    assert_eq!(grad.to_vec(), vec![inv_n, inv_n, inv_n, -inv_n]);
 }
