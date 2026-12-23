@@ -582,3 +582,80 @@ fn score_format_trace_json_emits_mvu_trace_and_digest() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn score_format_qa_json_emits_snapshot_hit_nodes_and_zero_overlaps() {
+    let dir = scratch("score-qa-json");
+    let manifest = dir.join("presentar.yaml");
+    fs::write(
+        &manifest,
+        "presentar: \"1.0\"\nname: \"QaDemo\"\nversion: \"1.0.0\"\nlayout:\n  type: stack\n  sections: []\n",
+    )
+    .expect("write manifest");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "qa-json",
+        ])
+        .output()
+        .expect("run score --format qa-json");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let trimmed = stdout.trim();
+    assert!(
+        trimmed.starts_with('{') && trimmed.ends_with('}'),
+        "got: {trimmed}"
+    );
+    assert!(trimmed.contains(r#""frame":1"#), "got: {trimmed}");
+    assert!(
+        trimmed.contains(r#""non_finite_count":0"#),
+        "got: {trimmed}"
+    );
+    assert!(
+        trimmed.contains(r#""same_z_overlaps":[]"#),
+        "got: {trimmed}"
+    );
+    assert!(
+        trimmed.contains(r#""first_hit_id":"qa-pause""#),
+        "got: {trimmed}"
+    );
+    assert!(trimmed.contains(r#""probe":[12.0,6.0]"#), "got: {trimmed}");
+    assert!(
+        trimmed.contains(r#""id":"qa-brick-0-QaDemo""#),
+        "got: {trimmed}"
+    );
+
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    let hash = stderr
+        .strip_prefix("qa_hash=")
+        .and_then(|s| s.strip_suffix(" nodes=3 overlaps=0\n"))
+        .expect("exact stderr qa_hash meta");
+    assert_eq!(hash.len(), 64);
+    assert!(trimmed.contains(&format!(r#""state_hash":"{hash}""#)));
+
+    let badge = dir.join("badge.svg");
+    let out_badge = Command::new(env!("CARGO_BIN_EXE_aprender-present"))
+        .args([
+            "score",
+            manifest.to_str().expect("utf8"),
+            "--format",
+            "qa-json",
+            "--badge",
+            badge.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run score --format qa-json --badge");
+    assert!(out_badge.status.success());
+    let stdout_badge = String::from_utf8(out_badge.stdout).expect("utf8 badge stdout");
+    assert!(!stdout_badge.contains("Badge written"));
+    assert_eq!(stdout_badge, stdout);
+
+    let _ = fs::remove_dir_all(&dir);
+}

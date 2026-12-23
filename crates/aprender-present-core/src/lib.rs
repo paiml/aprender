@@ -93,6 +93,11 @@ pub mod mvu;
 pub use mvu::{MvuApp, MvuController, MvuError, MvuStep, MAX_MVU_REENTRY};
 pub mod parity_soak;
 pub mod perf_harness;
+pub mod qa_bridge;
+pub use qa_bridge::{
+    detect_same_z_overlaps, export_qa_report_json, hit_test, CssRect, HitNode, HitRole, QaAppHost,
+    StateSnapshot,
+};
 mod runtime;
 pub mod scene3d;
 pub use presentar_scene3d;
