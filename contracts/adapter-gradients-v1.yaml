@@ -1,0 +1,166 @@
+metadata:
+  version: "1.0.0"
+  created: "2026-12-23"
+  author: PAIML Engineering
+  kind: pattern
+  description: >-
+    Autograd backward rules, merge equivalence, B = 0 start, old defect refutations, and
+    tag-based projection dispatch for LoRA, QLoRA, attention LoRA, and DoRA adapters.
+  depends_on: [lora-gradient-flow-v1, lora-merge-forward-equivalence-v1]
+  references:
+    - "Hu et al. (2021) LoRA: Low-Rank Adaptation of Large Language Models"
+    - "Dettmers et al. (2023) QLoRA: Efficient Finetuning of Quantized LLMs"
+    - "Liu et al. (2024) DoRA: Weight-Decomposed Low-Rank Adaptation"
+    - "crates/aprender-train/src/lora/layer/core.rs"
+    - "crates/aprender-train/src/lora/qlora.rs"
+    - "crates/aprender-train/src/lora/dora.rs"
+    - "crates/aprender-train/src/transformer/attention.rs"
+    - "crates/aprender-train/src/transformer/model.rs"
+    - "crates/aprender-train/src/train/transformer_trainer/trainer.rs"
+equations:
+  lora_backward_A: { formula: "dL/dA[k,j] = (Σ_i B[i,k]·(s·g_i))·(δ_j·x_j)", lean_theorem: ProvableContracts.Autograd.lora_backward_A }
+  lora_backward_B: { formula: "dL/dB[i,k] = (s·g_i)·Σ_j A[k,j]·(δ_j·x_j)", lean_theorem: ProvableContracts.Autograd.lora_backward_B }
+  lora_backward_x: { formula: "dL/dx_j = Σ_i W[i,j]·g_i + (Σ_k A[k,j]·Σ_i B[i,k]·(s·g_i))·δ_j", lean_theorem: ProvableContracts.Autograd.lora_backward_x }
+  proj_lora_backward_A: { formula: "dL/dA[k,j] = Σ_t (Σ_u (s·g[t,u])·B[u,k])·(δ[t,j]·X[t,j])", lean_theorem: ProvableContracts.Autograd.proj_lora_backward_A }
+  proj_lora_backward_B: { formula: "dL/dB[u,k] = Σ_t (s·g[t,u])·Σ_j (δ[t,j]·X[t,j])·A[k,j]", lean_theorem: ProvableContracts.Autograd.proj_lora_backward_B }
+  proj_lora_backward_x: { formula: "dL/dX[t,j] = Σ_u g[t,u]·W[u,j] + (Σ_k (Σ_u (s·g[t,u])·B[u,k])·A[k,j])·δ[t,j]", lean_theorem: ProvableContracts.Autograd.proj_lora_backward_x }
+  proj_lora_row_eq_lora: { formula: "projLoraForward(X,δ,W,A,B,s)[t,u] = loraForward(W,A,B,s,δ_t,X_t)[u]", lean_theorem: ProvableContracts.Autograd.proj_lora_row_eq_lora }
+  loraProj_backward_A: { formula: "dL/dA[j,k] = Σ_t X[t,j]·Σ_u (s·g[t,u])·B[k,u]", lean_theorem: ProvableContracts.Autograd.loraProj_backward_A }
+  loraProj_backward_B: { formula: "dL/dB[k,u] = Σ_t (Σ_j X[t,j]·A[j,k])·(s·g[t,u])", lean_theorem: ProvableContracts.Autograd.loraProj_backward_B }
+  loraProj_backward_x: { formula: "dL/dX[t,j] = Σ_u g[t,u]·W[j,u] + Σ_k (Σ_u (s·g[t,u])·B[k,u])·A[j,k]", lean_theorem: ProvableContracts.Autograd.loraProj_backward_x }
+  from_attention_transposed_eq_base: { formula: "B = 0 ⇒ loraProjForward(X, W^T, A, B, s) = X·W^T", lean_theorem: ProvableContracts.Autograd.from_attention_transposed_eq_base }
+  from_attention_untransposed_wrong: { formula: "∃ X,W: loraProjForward(X, W, 0, 0, 1)[0,1] = 2 ≠ 3 = (X·W^T)[0,1]", lean_theorem: ProvableContracts.Autograd.from_attention_untransposed_wrong }
+  lora_merge_forward_eq: { formula: "(W + s·B·A)·x = W·x + s·B·(A·x)", lean_theorem: ProvableContracts.Autograd.lora_merge_forward_eq }
+  lora_unmerge_merge: { formula: "(W + s·B·A) − s·B·A = W", lean_theorem: ProvableContracts.Autograd.lora_unmerge_merge }
+  lora_start_output: { formula: "B = 0 ⇒ loraForward(W,A,B,s,δ,x) = W·x", lean_theorem: ProvableContracts.Autograd.lora_start_output }
+  lora_start_backward_A_zero: { formula: "B = 0 ⇒ loraBwdA(B,s,δ,x,g) = 0", lean_theorem: ProvableContracts.Autograd.lora_start_backward_A_zero }
+  lora_start_sgd_step_progress: { formula: "B₀ = 0 ⇒ grad_B ≠ 0 ∧ B₁ ≠ 0 ∧ y(B₁) ≠ y(B₀) ∧ grad_A(B₁) ≠ 0", lean_theorem: ProvableContracts.Autograd.lora_start_sgd_step_progress }
+  sgd_decay_zero_grad_keeps_zero: { formula: "(∀ t: grad(t) = 0) ⇒ sgdDecayIter(lr,wd,grad,n,0) = 0", lean_theorem: ProvableContracts.Autograd.sgd_decay_zero_grad_keeps_zero }
+  lora_zero_grad_output_stuck: { formula: "(∀ t: grad(t) = 0) ⇒ loraForward(W,A,B_n,s,δ,x) = W·x", lean_theorem: ProvableContracts.Autograd.lora_zero_grad_output_stuck }
+  lora_zero_backward_B_not_right: { formula: "¬RightBackward(B' → loraForward(W,A,B',1,δ,x), 0, B)", lean_theorem: ProvableContracts.Autograd.lora_zero_backward_B_not_right }
+  dispatchByTag_buildTaggedAdapters: { formula: "dispatchByTag(buildTaggedAdapters(mk,T), m) = some(mk(m)) ↔ m ∈ T", lean_theorem: ProvableContracts.Autograd.dispatchByTag_buildTaggedAdapters }
+  non_target_keeps_base_output: { formula: "m ∉ T ⇒ applyProjAdapter(W, dispatchByTag(buildTaggedAdapters(mk,T), m), x) = W·x", lean_theorem: ProvableContracts.Autograd.non_target_keeps_base_output }
+  q_only_changes_only_q: { formula: "m ≠ qProj ⇒ applyProjAdapter(W, dispatchByTag(buildTaggedAdapters(mk,[qProj]), m), x) = W·x", lean_theorem: ProvableContracts.Autograd.q_only_changes_only_q }
+  count_rule_wrong_for_v: { formula: "T = [vProj] ⇒ dispatchByCount(old, qProj) ≠ dispatchByTag(tag, qProj)", lean_theorem: ProvableContracts.Autograd.count_rule_wrong_for_v }
+  count_rule_wrong_for_qk: { formula: "T = [qProj,kProj] ⇒ dispatchByCount(old, vProj) ≠ dispatchByTag(tag, vProj)", lean_theorem: ProvableContracts.Autograd.count_rule_wrong_for_qk }
+  dora_backward_m: { formula: "dL/dm_i = g_i·y_i / max(‖E_i‖, ε)", lean_theorem: ProvableContracts.Autograd.dora_backward_m }
+  dora_backward_x: { formula: "dL/dx = loraBwdX(W,A,B,s,1, g·m/n)", lean_theorem: ProvableContracts.Autograd.dora_backward_x }
+  dora_backward_A: { formula: "ε > 0 ∧ (∀ i: ‖E_i‖ ≠ ε) ⇒ RightBackward(A' → doraForward, doraBwdA, A)", lean_theorem: ProvableContracts.Autograd.dora_backward_A }
+  dora_backward_B: { formula: "ε > 0 ∧ (∀ i: ‖E_i‖ ≠ ε) ⇒ RightBackward(B' → doraForward, doraBwdB, B)", lean_theorem: ProvableContracts.Autograd.dora_backward_B }
+  dora_merge_forward_eq: { formula: "(m_i·E[i,:] / n_i)·x = m_i·(y_i / n_i)", lean_theorem: ProvableContracts.Autograd.dora_merge_forward_eq }
+  dora_start_output: { formula: "ε > 0 ∧ B = 0 ∧ m_i = max(‖W_i‖,ε) ⇒ doraForward = W·x", lean_theorem: ProvableContracts.Autograd.dora_start_output }
+  dora_start_backward_A_zero: { formula: "B = 0 ⇒ doraBwdA = 0", lean_theorem: ProvableContracts.Autograd.dora_start_backward_A_zero }
+  dora_const_norm_backward_B_not_right: { formula: "¬RightBackward(B' → doraForward, doraConstNormBwdB, B)", lean_theorem: ProvableContracts.Autograd.dora_const_norm_backward_B_not_right }
+  dora_const_norm_backward_A_not_right: { formula: "¬RightBackward(A' → doraForward, doraConstNormBwdA, A)", lean_theorem: ProvableContracts.Autograd.dora_const_norm_backward_A_not_right }
+  dora_zero_backward_B_not_right: { formula: "¬RightBackward(B' → doraForward, 0, B)", lean_theorem: ProvableContracts.Autograd.dora_zero_backward_B_not_right }
+  dora_zero_backward_m_not_right: { formula: "¬RightBackward(m' → doraForward, 0, m)", lean_theorem: ProvableContracts.Autograd.dora_zero_backward_m_not_right }
+proof_obligations:
+  - id: ADG-01
+    type: soundness
+    property: "LoRA and QLoRA backward rules for A, B, and x satisfy RightBackward"
+    formal: "∀ W,A,B,s,δ,x: RightBackward(loraForward, loraBwdA) ∧ RightBackward(loraForward, loraBwdB) ∧ RightBackward(loraForward, loraBwdX)"
+    lean: { theorem: ProvableContracts.Autograd.lora_backward_A, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [hasFDerivAt_const_add_sum_mul, hasFDerivAt_sum_mul], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Add], notes: "Covers lora_backward_{A,B,x} (QLoRA is δ=1 with dequantized W). Real numbers only; f32 rounding and that the Rust code follows the formula are tested, not proved." }
+  - id: ADG-02
+    type: soundness
+    property: "Sequence proj_lora backward for A, B, X satisfies RightBackward and matches LoRALayer per row"
+    formal: "∀ X,δ,W,A,B,s: RightBackward(projLoraForward, projLoraBwdA) ∧ RightBackward(projLoraForward, projLoraBwdB) ∧ RightBackward(projLoraForward, projLoraBwdX) ∧ (∀ t: projLoraForward(t) = loraForward(X_t))"
+    lean: { theorem: ProvableContracts.Autograd.proj_lora_backward_x, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [hasFDerivAt_const_add_sum_mul, hasFDerivAt_sum_mul], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Add], notes: "Covers proj_lora_backward_{A,B,x} and proj_lora_row_eq_lora. Real numbers only; f32 rounding and that the Rust code follows the formula are tested, not proved." }
+  - id: ADG-03
+    type: soundness
+    property: "LoRAProjection backward for A, B, and X satisfies RightBackward in [d_in, d_out] layout"
+    formal: "∀ X,W,A,B,s: RightBackward(loraProjForward, loraProjBwdA) ∧ RightBackward(loraProjForward, loraProjBwdB) ∧ RightBackward(loraProjForward, loraProjBwdX)"
+    lean: { theorem: ProvableContracts.Autograd.loraProj_backward_A, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [hasFDerivAt_const_add_sum_mul, hasFDerivAt_sum_mul], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Add], notes: "Covers loraProj_backward_{A,B,x}. Real numbers only; rounding and Rust fidelity are tested, not proved. The transposed weight layout for LoRAProjection comes with a second repair not yet in this tree." }
+  - id: ADG-04
+    type: equivalence
+    property: "from_attention with transposed W and B = 0 equals base X·W^T; untransposed W is wrong"
+    formal: "∀ X,W,A,s: B = 0 ⇒ loraProjForward(X, W^T, A, B, s) = X·W^T ∧ ∃ X₀,W₀: loraProjForward(X₀, W₀, 0, 0, 1) ≠ X₀·W₀^T"
+    lean: { theorem: ProvableContracts.Autograd.from_attention_transposed_eq_base, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [matTranspose, matmulNt], mathlib_imports: [Mathlib.Tactic.NormNum], notes: "Covers from_attention_transposed_eq_base and from_attention_untransposed_wrong. Real numbers only; rounding and Rust fidelity are tested, not proved. The transposed weight layout in from_attention comes with a second repair not yet in this tree." }
+  - id: ADG-05
+    type: equivalence
+    property: "LoRA and QLoRA merge preserves forward output in eval mode; unmerge restores W"
+    formal: "∀ W,A,B,s,x: (W + s·B·A)·x = W·x + s·B·(A·x) ∧ loraUnmerge(loraMerge(W,A,B,s),A,B,s) = W"
+    lean: { theorem: ProvableContracts.Autograd.lora_merge_forward_eq, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [loraMerge, loraUnmerge], mathlib_imports: [Mathlib.Tactic.Ring], notes: "Covers lora_merge_forward_eq (also QLoRA merge_to_f32 for arbitrary dequantized W) and lora_unmerge_merge; training dropout differs. Real numbers only; rounding and Rust fidelity are tested, not proved." }
+  - id: ADG-06
+    type: invariant
+    property: "At B = 0 start, output equals W·x, grad_A = 0, and one SGD step yields B₁ ≠ 0 and grad_A ≠ 0"
+    formal: "∀ W,A,s,δ,x,g: B = 0 ⇒ loraForward(W,A,B,s,δ,x) = W·x ∧ loraBwdA(B,s,δ,x,g) = 0 ∧ ∃ B₁: B₁ ≠ 0 ∧ loraBwdA(B₁) ≠ 0"
+    lean: { theorem: ProvableContracts.Autograd.lora_start_output, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [loraForward, loraBwdA, loraBwdB, sgdDecayStep], mathlib_imports: [Mathlib.Tactic.NormNum], notes: "Covers lora_start_output, lora_start_backward_A_zero, and lora_start_sgd_step_progress. Real numbers only; rounding and Rust fidelity are tested, not proved." }
+  - id: ADG-07
+    type: state_machine
+    property: "Zero gradient keeps B = 0 and output at W·x for all SGD steps, and is not RightBackward"
+    formal: "∀ n,lr,wd: (∀ t: grad(t) = 0) ⇒ sgdDecayIter(lr,wd,grad,n,0) = 0 ∧ ¬RightBackward(loraForward, 0, B)"
+    lean: { theorem: ProvableContracts.Autograd.sgd_decay_zero_grad_keeps_zero, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [lora_start_output, lora_backward_B, not_rightBackward_of_ne], mathlib_imports: [Mathlib.Tactic.NormNum], notes: "Covers sgd_decay_zero_grad_keeps_zero, lora_zero_grad_output_stuck, and lora_zero_backward_B_not_right. Real numbers only; rounding and Rust fidelity are tested, not proved." }
+  - id: ADG-08
+    type: soundness
+    property: "Tag dispatch assigns projection m its adapter iff m is targeted; non-targets keep W·x"
+    formal: "∀ T,m: dispatchByTag(buildTaggedAdapters(mk,T), m) = some(mk(m)) ↔ m ∈ T ∧ (m ∉ T ⇒ output(m) = W·x)"
+    lean: { theorem: ProvableContracts.Autograd.dispatchByTag_buildTaggedAdapters, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [canonicalProjs, buildTaggedAdapters, dispatchByTag], mathlib_imports: [], notes: "Covers dispatchByTag_buildTaggedAdapters, non_target_keeps_base_output, and q_only_changes_only_q. Pure list/real model; that the Rust code follows this dispatch is tested, not proved." }
+  - id: ADG-09
+    type: soundness
+    property: "Old count-based dispatch misroutes [vProj] onto qProj and [qProj, kProj] onto vProj"
+    formal: "∃ old,tag: dispatchByCount(old, qProj) ≠ dispatchByTag(tag, qProj) ∧ dispatchByCount(old, vProj) ≠ dispatchByTag(tag, vProj)"
+    lean: { theorem: ProvableContracts.Autograd.count_rule_wrong_for_v, module: ProvableContracts.Theorems.Autograd.Adapters, status: proved, depends_on: [dispatchByCount, dispatchByTag_buildTaggedAdapters], mathlib_imports: [Mathlib.Tactic.NormNum], notes: "Covers count_rule_wrong_for_v and count_rule_wrong_for_qk. Real-number witness; Rust target dispatch is tested, not proved." }
+  - id: ADG-10
+    type: soundness
+    property: "DoRA backward for m, x, A, and B (differentiating through floored row norm) satisfies RightBackward"
+    formal: "∀ W,A,B,m,s,ε,x: RightBackward(doraForward, doraBwdM) ∧ RightBackward(doraForward, doraBwdX) ∧ (ε > 0 ∧ (∀ i: ‖E_i‖ ≠ ε) ⇒ RightBackward(doraForward, doraBwdA) ∧ RightBackward(doraForward, doraBwdB))"
+    lean: { theorem: ProvableContracts.Autograd.dora_backward_B, module: ProvableContracts.Theorems.Autograd.AdaptersDora, status: proved, depends_on: [lora_backward_x, hasFDerivAt_const_add_sum_mul], mathlib_imports: [Mathlib.Analysis.Calculus.Deriv.Comp, Mathlib.Analysis.Calculus.Deriv.Inv, Mathlib.Analysis.Calculus.FDeriv.Mul, Mathlib.Analysis.SpecialFunctions.Sqrt], notes: "Covers dora_backward_{m,x,A,B}. Real numbers only; f32 rounding and that the Rust code follows the formula are tested, not proved." }
+  - id: ADG-11
+    type: equivalence
+    property: "DoRA merge_to_f32 matches forward for every x; at B = 0 start output is W·x and grad_A = 0"
+    formal: "∀ W,A,B,m,s,ε,x: doraMerged·x = doraForward ∧ (ε > 0 ∧ B = 0 ∧ m = flooredRowNorm(W,ε) ⇒ doraForward = W·x ∧ doraBwdA = 0)"
+    lean: { theorem: ProvableContracts.Autograd.dora_merge_forward_eq, module: ProvableContracts.Theorems.Autograd.AdaptersDora, status: proved, depends_on: [lora_merge_forward_eq, doraForward, doraBwdA], mathlib_imports: [Mathlib.Tactic.Ring], notes: "Covers dora_merge_forward_eq, dora_start_output, and dora_start_backward_A_zero. Real numbers only; f32 rounding and that the Rust code follows the formula are tested, not proved." }
+  - id: ADG-12
+    type: soundness
+    property: "DoRA constant-norm and zero backward rules are refuted against RightBackward"
+    formal: "∃ W,A,B,m,x: ¬RightBackward(doraForward, doraConstNormBwdB, B) ∧ ¬RightBackward(doraForward, doraConstNormBwdA, A) ∧ ¬RightBackward(doraForward, 0, B) ∧ ¬RightBackward(doraForward, 0, m)"
+    lean: { theorem: ProvableContracts.Autograd.dora_const_norm_backward_B_not_right, module: ProvableContracts.Theorems.Autograd.AdaptersDora, status: proved, depends_on: [dora_backward_A, dora_backward_B, dora_backward_m, not_rightBackward_of_ne], mathlib_imports: [Mathlib.Tactic.NormNum], notes: "Covers dora_const_norm_backward_{B,A}_not_right and dora_zero_backward_{B,m}_not_right. Real numbers only; f32 rounding and Rust fidelity are tested, not proved." }
+falsification_tests:
+  - { id: FALSIFY-ADG-01, rule: "QLoRA backward matches central differences",
+      test: "cargo test -p aprender-train --lib qlora_gradients_match_central_differences",
+      prediction: "analytic A, B, x grads match central diff <= 1% and 4-bit base stays unchanged",
+      if_fails: "QLoRA forward/backward severs or mis-scales autograd" }
+  - { id: FALSIFY-ADG-02, rule: "DoRA backward through row norm matches central differences",
+      test: "cargo test -p aprender-train --lib dora_gradients_match_central_differences",
+      prediction: "analytic m, A, B, x grads match central diff <= 1% and base stays frozen",
+      if_fails: "DoRA normalize_rows drops norm gradient or severs autograd" }
+  - { id: FALSIFY-ADG-03, rule: "MultiHeadAttentionWithLoRA adapters and input match central differences",
+      test: "cargo test -p aprender-train --lib every_adapter_and_the_input_match_central_differences",
+      prediction: "analytic grads for q/k/v/o A, B and x match central diff <= 2%",
+      if_fails: "LoRAProjection or attention backward drops or mis-routes a gradient" }
+  - { id: FALSIFY-ADG-04, rule: "Attention LoRA training moves all adapters and leaves base weights frozen",
+      test: "cargo test -p aprender-train --lib training_moves_all_adapters_and_no_frozen_weight",
+      prediction: "3 SGD steps change all 8 Q/K/V/O adapter tensors while base bits stay identical",
+      if_fails: "attention adapter receives zero grad or base weight mutates" }
+  - { id: FALSIFY-ADG-05, rule: "Q/V proj_lora finite-difference gradient check at scale 1.0",
+      test: "cargo test -p aprender-train --lib fd_gradient_q_v_lora_scale_1_0",
+      prediction: "Q and V LoRA gradients match finite differences at scale 1.0",
+      if_fails: "proj_lora or RoPE backward breaks Q/V gradient flow" }
+  - { id: FALSIFY-ADG-06, rule: "K/O proj_lora finite-difference gradient check at scale 1 and 2",
+      test: "cargo test -p aprender-train --lib fd_gradient_k_o_lora_scale_1_and_2",
+      prediction: "K and O LoRA gradients match finite differences at scales 1 and 2",
+      if_fails: "proj_lora scale factor or K/O matmul_nt backward is wrong" }
+  - { id: FALSIFY-ADG-07, rule: "LoRA merge preserves forward output in eval mode",
+      test: "cargo test -p aprender-train --lib prop_merge_preserves_forward_output",
+      prediction: "merged forward matches unmerged forward across random inputs",
+      if_fails: "LoRALayer::merge uses wrong scale or B@A layout" }
+  - { id: FALSIFY-ADG-08, rule: "LoRA unmerge restores base weight after merge",
+      test: "cargo test -p aprender-train --lib prop_unmerge_restores_weights",
+      prediction: "unmerge after merge restores W within float tolerance",
+      if_fails: "LoRALayer::unmerge sign or scale disagrees with merge" }
+  - { id: FALSIFY-ADG-09, rule: "Single target adapts only the named projection",
+      test: "cargo test -p aprender-train --lib ts_lora_single_target_adapts_named_projection",
+      prediction: "targeting one projection adapts that projection and leaves others at base output",
+      if_fails: "tag dispatch falls back to positional count rule" }
+  - { id: FALSIFY-ADG-10, rule: "MLP and Q/K target sets adapt the exact named projections",
+      test: "cargo test -p aprender-train --lib ts_lora_mlp_and_qk_targets_adapt_named_projections",
+      prediction: "targeting [q, k] or MLP projections adapts only the named projections",
+      if_fails: "trainer omits target tags or forward_hidden_with_lora misroutes by count" }
+  - { id: FALSIFY-ADG-11, rule: "Fresh LoRA, QLoRA, and DoRA start at base output and learn B first",
+      test: "cargo test -p aprender-train --lib a_fresh_adapter_is_the_base_and_b_learns_first",
+      prediction: "fresh output matches base, grad_A is zero, grad_B is non-zero, and one SGD step moves output",
+      if_fails: "B != 0 at init, DoRA magnitude init is wrong, or B gradient is zero" }
+  - { id: FALSIFY-ADG-12, rule: "Merged QLoRA and DoRA weights match forward pass with non-zero B",
+      test: "cargo test -p aprender-train --lib merged_qlora_and_dora_match_the_forward",
+      prediction: "merge_to_f32() @ x matches forward(x) within 1e-5 for QLoRALayer and DoRALayer",
+      if_fails: "merge_to_f32 diverges from forward scale, layout, or DoRA row normalization" }
