@@ -154,10 +154,10 @@ pub fn swiglu_scalar(x: f32, gate: f32) -> f32 {
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
 #[must_use]
 pub fn softmax_1d(logits: &[f32]) -> Vec<f32> {
-    let finite = finite_masks(logits, logits.len());
+    let finite = finite_masks(logits, logits.len(), "softmax");
     contract_pre_softmax!(finite);
     let mut result = trueno::blis::softmax::softmax_1d_alloc(&finite);
-    if matches!(finite, Cow::Owned(_)) && logits.iter().any(|v| v.is_finite()) {
+    if matches!(finite, Cow::Owned(_)) {
         for (out, &src) in result.iter_mut().zip(logits) {
             if src == f32::NEG_INFINITY {
                 *out = 0.0;
@@ -204,7 +204,8 @@ pub fn softmax_1d_f64(logits: &[f64]) -> Vec<f64> {
 /// Equation: log\_softmax(x)\_i = x\_i - max - log(sum exp(x\_j - max))
 #[must_use]
 pub fn log_softmax_1d(logits: &[f32]) -> Vec<f32> {
-    contract_pre_log_softmax!(logits);
+    let finite = finite_masks(logits, logits.len(), "log_softmax");
+    contract_pre_log_softmax!(finite);
     let n = logits.len();
     let mut out = vec![0.0f32; n];
 
@@ -248,24 +249,36 @@ pub fn gelu(x: &Tensor) -> Tensor {
     result
 }
 
-/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Replace
-/// it with `f32::MIN` so the finite-input contract passes; callers whose kernel
-/// clamps `exp` rather than underflowing to 0 (such as `softmax_1d`) must still
-/// zero masked positions afterwards. A row with no finite value above `f32::MIN`
-/// stays as it is, so the contract still refuses it (otherwise replacing `-inf`
-/// with `f32::MIN` would split probability evenly with masked positions).
-fn finite_masks(data: &[f32], row_len: usize) -> Cow<'_, [f32]> {
+/// Refuse any row that contains `-inf` and has no value above `f32::MIN`,
+/// in both debug and release builds.
+fn check_masked_rows(data: &[f32], row_len: usize, op: &str) {
+    let stride = row_len.max(1);
+    for row in data.chunks(stride) {
+        if !row.contains(&f32::NEG_INFINITY) {
+            continue;
+        }
+        let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_val > f32::MIN,
+            "Contract {op}: fully masked row (no value above f32::MIN)"
+        );
+    }
+}
+
+/// `-inf` marks a masked position, as `generate_causal_mask` writes it.
+/// Refuse fully masked rows in both debug and release builds, then replace
+/// `-inf` with `f32::MIN` so the finite-input contract passes; callers whose
+/// kernel clamps `exp` rather than underflowing to 0 (such as `softmax_1d`)
+/// must still zero masked positions afterwards.
+fn finite_masks<'a>(data: &'a [f32], row_len: usize, op: &str) -> Cow<'a, [f32]> {
     if !data.contains(&f32::NEG_INFINITY) {
         return Cow::Borrowed(data);
     }
-    let mut out = data.to_vec();
-    for row in out.chunks_mut(row_len.max(1)) {
-        if row.iter().any(|&v| v.is_finite() && v > f32::MIN) {
-            row.iter_mut()
-                .filter(|v| **v == f32::NEG_INFINITY)
-                .for_each(|v| *v = f32::MIN);
-        }
-    }
+    check_masked_rows(data, row_len, op);
+    let out = data
+        .iter()
+        .map(|&v| if v == f32::NEG_INFINITY { f32::MIN } else { v })
+        .collect();
     Cow::Owned(out)
 }
 
@@ -283,7 +296,7 @@ pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
     let shape = x.shape();
     let last_dim = shape[shape.len() - 1];
     let batch_size: usize = shape[..shape.len() - 1].iter().product();
-    let data = finite_masks(x.data(), last_dim);
+    let data = finite_masks(x.data(), last_dim, "softmax");
     // Contract: softmax-kernel-v1.yaml precondition (pv codegen)
     contract_pre_softmax!(data);
 
@@ -335,6 +348,9 @@ pub fn log_softmax(x: &Tensor, _dim: i32) -> Tensor {
     let shape = x.shape();
     let last_dim = shape[shape.len() - 1];
     let batch_size: usize = shape[..shape.len() - 1].iter().product();
+    if x.data().contains(&f32::NEG_INFINITY) {
+        check_masked_rows(x.data(), last_dim, "log_softmax");
+    }
 
     let mut output = vec![0.0f32; x.data().len()];
 
