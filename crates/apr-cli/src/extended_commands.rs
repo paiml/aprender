@@ -1735,6 +1735,12 @@ pub enum TestSubcommand {
         #[command(subcommand)]
         command: LlmSubcommand,
     },
+    /// Drive a web page in headless Chrome against a YAML control list.
+    Web {
+        #[arg(value_name = "URL")] url: FreeText,
+        #[arg(long, value_name = "FILE")] list: InputFile,
+        #[arg(long, value_name = "PATH")] chrome: Option<InputFile>,
+    },
 }
 
 /// GH-876 Milestone 2 — `apr test llm <SUB>`.

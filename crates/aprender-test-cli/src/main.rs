@@ -957,6 +957,9 @@ fn run_animation(config: &CliConfig, args: &probador::AnimationArgs) -> CliResul
 }
 
 fn run_playbook(config: &CliConfig, args: &probador::PlaybookArgs) -> CliResult<()> {
+    if !args.validate && args.export.is_none() && !args.mutate {
+        return Err(probador::CliError::invalid_argument("probador playbook does not run a playbook in a browser; use --validate to check the file, or `apr test web URL --list FILE` to drive a page"));
+    }
     if config.verbosity != Verbosity::Quiet {
         println!("Running playbook(s)...");
     }

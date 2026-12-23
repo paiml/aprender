@@ -41,6 +41,23 @@ apr test --help
 
 Run `apr test --help` for the complete option list.
 
+## `apr test web`
+
+Opens `URL` in headless Chrome, checks Tab reachability, drives each control,
+flags unlisted visible controls and console errors, and exits 0 only when all
+pass (`--json` prints the JSON report):
+
+```yaml
+controls:
+  - name: add
+    selector: "#add"
+    action: click        # click | key | type
+    value: Enter         # required for key and type
+    expect: {selector: "#count", text: "1"}  # or {selector: "#b", attribute: aria-pressed, equals: "true"}
+values:
+  - {name: count, selector: "#count"}
+```
+
 ## See also
 
 - Source: [`crates/apr-cli/src/commands/probar.rs`](https://github.com/paiml/aprender/blob/main/crates/apr-cli/src/commands/probar.rs)

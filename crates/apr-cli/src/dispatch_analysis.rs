@@ -103,6 +103,7 @@ fn dispatch_test_command(command: &TestSubcommand, cli: &Cli) -> Result<(), CliE
     match command {
         // GH-876 Milestone 2 — `apr test llm bench`.
         TestSubcommand::Llm { command } => commands::test_llm::dispatch(command),
+        TestSubcommand::Web { url, list, chrome } => commands::test_web::run(url, list, chrome.as_deref(), cli.json),
         TestSubcommand::Tensor {
             file,
             output,

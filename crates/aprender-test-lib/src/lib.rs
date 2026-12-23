@@ -124,6 +124,9 @@ mod simulation;
 mod snapshot;
 #[cfg(feature = "media")]
 mod visual_regression;
+#[cfg(feature = "browser")]
+#[allow(clippy::missing_errors_doc, clippy::must_use_candidate)]
+pub mod web_list;
 
 /// State Synchronization Linting (PROBAR-SPEC-WASM-001)
 ///

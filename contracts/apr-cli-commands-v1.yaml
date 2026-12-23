@@ -563,7 +563,8 @@ commands:
         media   rendered output vs ground truth (av-sync, audio, video, animation)
         replay  the runner itself             (record, playbook, coverage, report)
 
-      Routed today: `tensor` (PMAT-481 visual regression), `llm bench`
+      Routed today: `tensor` (PMAT-481 visual regression), `web` (drive a web
+      page in headless Chrome against a YAML control list), `llm bench`
       (GH-876 Milestone 2), `llm ttft-verdict` (#4954), `llm shape-check`
       (#4971: checks a perf041 witness against the V3 serving-shape rule; reads
       a file, no network) and `llm parity` (#4971: the perf041 batched-parity
@@ -577,7 +578,7 @@ commands:
     #          `network` because it drives an HTTP endpoint, and may spawn the
     #          runtime under test via --start
     #          `llm ttft-verdict` reads receipts on disk and touches no network
-    subcommands: [tensor, llm]
+    subcommands: [tensor, llm, web]
 
   - name: diagnose
     category: misc

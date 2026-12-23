@@ -439,3 +439,36 @@ fn test_bare_llm_experiment_is_a_command() {
             .code(predicate::ne(2));
     }
 }
+
+#[test]
+fn test_playbook_without_mode_refuses_browser_execution() {
+    let temp = TempDir::new().expect("create temp dir");
+    let playbook_path = temp.path().join("nav.yaml");
+    let yaml = r#"
+version: "1.0"
+name: "Nav Test"
+machine:
+  id: "nav_test"
+  initial: "start"
+  states:
+    start:
+      id: "start"
+      on_entry:
+        - type: navigate
+          url: "file:///nonexistent-xyz"
+    end:
+      id: "end"
+      final_state: true
+  transitions:
+    - id: "go"
+      from: "start"
+      to: "end"
+      event: "done"
+"#;
+    fs::write(&playbook_path, yaml).expect("write playbook");
+    probador()
+        .args(["playbook", playbook_path.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("apr test web"));
+}

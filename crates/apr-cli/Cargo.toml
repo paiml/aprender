@@ -73,7 +73,8 @@ path = "src/bin/apr-corpus-ingest.rs"
 [features]
 # crates.io install: minimal features (inspect, validate, lint, etc.)
 # Full features enabled locally via workspace Cargo.toml default-members
-default = ["hf-hub", "safetensors-compare", "inference", "training", "visualization", "zram"]
+default = ["hf-hub", "safetensors-compare", "inference", "training", "visualization", "zram", "browser"]
+browser = ["apr-test/browser"]
 hf-hub = ["aprender/hf-hub-integration"]
 # Xet CAS upload for files > 5 GiB (F-PUB-LFS-001, spec §12.8).
 # Off by default: `hf-xet` adds ~4 MB to the release binary. Users who ship

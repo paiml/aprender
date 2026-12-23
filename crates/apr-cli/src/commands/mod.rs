@@ -193,6 +193,7 @@ pub(crate) mod test_llm_shape;
 // port (apr_test::llm::parity). It drives a server through tokio.
 #[cfg(feature = "inference")]
 pub(crate) mod test_llm_parity;
+pub(crate) mod test_web;
 // #2399: gated on the crate it actually needs (aprender-explain, aliased
 // `trueno-explain`) rather than on `full`, so `--features ptx` is enough and a
 // user does not have to pull CUDA + training to analyze a .ptx file.
