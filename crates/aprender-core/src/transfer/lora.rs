@@ -325,10 +325,14 @@ impl AttentionTransfer {
         channels: usize,
         spatial: usize,
     ) -> Vec<f32> {
+        let expected = channels.checked_mul(spatial);
         assert!(
-            activations.len() == channels * spatial,
+            Some(activations.len()) == expected,
             "activations must hold {} values, got {}",
-            channels * spatial,
+            match expected {
+                Some(n) => n.to_string(),
+                None => format!("{channels} * {spatial} (overflow)"),
+            },
             activations.len()
         );
         let mut attention = vec![0.0_f32; spatial];
@@ -392,6 +396,10 @@ impl SelfDistillation {
         assert!(
             temperature > 0.0,
             "Temperature must be positive, got {temperature}"
+        );
+        assert!(
+            temperature.is_finite() && (1.0 / temperature).is_finite(),
+            "Temperature must be positive and finite with finite reciprocal, got {temperature}"
         );
         Self {
             temperature,
