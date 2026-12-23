@@ -279,3 +279,66 @@ fn test_margin_of_one_class_counts_the_second_as_zero() {
 fn test_margin_of_an_empty_prediction_is_refused() {
     let _ = MarginSampling::new().score(&[Vector::from_slice(&[])]);
 }
+
+#[test]
+#[should_panic(expected = "a prediction must hold at least 1 probability, got 0")]
+fn query_empty_uncertainty_refuses_empty_prediction() {
+    let _ = UncertaintySampling::new().score(&[Vector::from_slice(&[])]);
+}
+
+#[test]
+#[should_panic(expected = "a prediction must hold at least 1 probability, got 0")]
+fn query_empty_entropy_refuses_empty_prediction() {
+    let _ = EntropySampling::new().score(&[Vector::from_slice(&[])]);
+}
+
+#[test]
+#[should_panic(expected = "a prediction must hold at least 1 probability, got 0")]
+fn query_empty_emc_without_norms_refuses_empty_prediction() {
+    let _ = ExpectedModelChange::new().score(&[Vector::from_slice(&[])], None);
+}
+
+#[test]
+#[should_panic(expected = "a prediction must hold at least 1 probability, got 0")]
+fn query_empty_qbc_refuses_empty_prediction() {
+    let m = vec![Vector::from_slice(&[])];
+    let _ = QueryByCommittee::new(2).score_committee(&[m.clone(), m]);
+}
+
+#[test]
+#[should_panic(expected = "member 1 sample 0 has 1 probabilities, expected 2")]
+fn query_empty_qbc_refuses_different_prediction_lengths() {
+    let m0 = vec![Vector::from_slice(&[0.6, 0.4])];
+    let m1 = vec![Vector::from_slice(&[1.0])];
+    let _ = QueryByCommittee::new(2).score_committee(&[m0, m1]);
+}
+
+#[test]
+#[should_panic(expected = "member 1 has 2 samples, expected 1")]
+fn query_empty_qbc_refuses_different_sample_counts() {
+    let p = Vector::from_slice(&[0.6, 0.4]);
+    let _ = QueryByCommittee::new(2).score_committee(&[vec![p.clone()], vec![p.clone(), p]]);
+}
+
+#[test]
+#[should_panic(expected = "member 1 has 1 samples, expected 0")]
+fn query_empty_qbc_refuses_empty_and_nonempty_member() {
+    let p = Vector::from_slice(&[0.6, 0.4]);
+    let _ = QueryByCommittee::new(2).score_committee(&[vec![], vec![p]]);
+}
+
+#[test]
+fn query_empty_lists_stay_empty() {
+    assert!(UncertaintySampling::new().score(&[]).is_empty());
+    assert!(EntropySampling::new().score(&[]).is_empty());
+    assert!(ExpectedModelChange::new().score(&[], None).is_empty());
+    let qbc = QueryByCommittee::new(2);
+    assert!(qbc.score_committee(&[]).is_empty());
+    assert!(qbc.score_committee(&[vec![], vec![]]).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "score_committee needs 3 members, got 1")]
+fn query_empty_qbc_counts_the_members_before_the_samples() {
+    let _ = QueryByCommittee::new(3).score_committee(&[vec![]]);
+}
