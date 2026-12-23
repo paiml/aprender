@@ -232,14 +232,9 @@ pub fn tanh(x: &Tensor) -> Tensor {
 #[must_use]
 pub fn gelu(x: &Tensor) -> Tensor {
     contract_pre_gelu!(x.data());
-    // ONE PATH: Per-element delegates to trueno::gelu_scalar (UCBD §4).
-    let src = x.data();
-    let n = src.len();
-    let mut data = vec![0.0f32; n];
-    for i in 0..n {
-        data[i] = trueno::gelu_scalar(src[i]);
-    }
-    let result = Tensor::from_vec(data, x.shape());
+    // ONE PATH: the tensor method computes the same tanh form and records the
+    // backward edge. A fresh tensor here would stop gradients without an error.
+    let result = x.gelu();
     contract_post_gelu!(result.data());
     result
 }
@@ -951,6 +946,33 @@ mod gelu_contract_tests {
             "FALSIFIED GE-006: GELU(-50) = {}",
             data[3]
         );
+    }
+
+    /// FALSIFY-GE-007: the gradient of `gelu` reaches its input with the right values.
+    #[test]
+    fn falsify_ge_007_backward_matches_finite_difference() {
+        crate::autograd::clear_graph();
+        let data = [-2.5_f32, -0.75, -0.1, 0.0, 0.4, 1.7];
+        let c = [0.5_f32, -1.0, 2.0, 0.3, 1.5, -0.7];
+        let loss = |v: &[f32]| -> f32 {
+            let y = gelu(&Tensor::new(v, &[2, 3]));
+            assert!(
+                !y.requires_grad_enabled(),
+                "constant input, constant output"
+            );
+            y.data().iter().zip(c).map(|(y, c)| y * c).sum()
+        };
+        let x = Tensor::new(&data, &[2, 3]).requires_grad();
+        gelu(&x).mul(&Tensor::new(&c, &[2, 3])).sum().backward();
+        let grad = crate::autograd::get_grad(x.id()).expect("gelu stopped the gradient");
+        for i in 0..data.len() {
+            let (mut hi, mut lo) = (data, data);
+            hi[i] += 1e-2;
+            lo[i] -= 1e-2;
+            let fd = (loss(&hi) - loss(&lo)) / 2e-2;
+            let got = grad.data()[i];
+            assert!((got - fd).abs() < 1e-3, "dx[{i}] analytic={got} fd={fd}");
+        }
     }
 }
 
