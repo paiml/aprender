@@ -485,3 +485,8 @@ fn falsify_rnn_gru_backward() {
 fn falsify_rnn_lstm_backward() {
     crate::nn::conv::tests_conv_backward::check(&mut LSTM::new(3, 2), &[2, 3, 3]);
 }
+
+#[test]
+fn falsify_rnn_bidirectional_backward() {
+    crate::nn::conv::tests_conv_backward::check(&mut Bidirectional::new(3, 2), &[2, 3, 3]);
+}
