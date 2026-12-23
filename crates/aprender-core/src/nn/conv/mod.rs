@@ -449,6 +449,10 @@ mod tests_conv_backward;
 #[path = "tests_pool_flatten_backward_gradflow.rs"]
 mod tests_pool_flatten_backward_gradflow;
 
+#[cfg(test)]
+#[path = "pool_window_tests.rs"]
+mod pool_window_tests;
+
 /// Record a single-input autograd backward edge for shape/pooling layers
 /// (PMAT-913). Only runs when grad is enabled and the input requires grad; the
 /// supplied `grad_fn` MUST return exactly one gradient (w.r.t. the input).
