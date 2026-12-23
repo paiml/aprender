@@ -46,7 +46,7 @@ SIMD-accelerated RAG pipeline built on [Trueno](https://crates.io/crates/aprende
 
 ```toml
 [dependencies]
-aprender-rag = "0.75"
+aprender-rag = "0.83"
 ```
 
 The library crate is named `aprender_rag` (`use aprender_rag::...`).
@@ -105,7 +105,7 @@ NEMOTRON_MODEL_PATH=/path/to/model.gguf cargo run --example nemotron_embeddings 
 Production-quality vector embeddings via FastEmbed (ONNX Runtime):
 
 ```toml
-aprender-rag = { version = "0.75", features = ["embeddings"] }
+aprender-rag = { version = "0.83", features = ["embeddings"] }
 ```
 
 ```text
@@ -128,7 +128,7 @@ Available models:
 High-quality 4096-dimensional embeddings via GGUF model inference:
 
 ```toml
-aprender-rag = { version = "0.75", features = ["nemotron"] }
+aprender-rag = { version = "0.83", features = ["nemotron"] }
 ```
 
 ```text
@@ -149,7 +149,7 @@ let doc_emb = embedder.embed_document("Machine learning is a branch of AI...")?;
 LZ4/ZSTD compressed index persistence:
 
 ```toml
-aprender-rag = { version = "0.75", features = ["compression"] }
+aprender-rag = { version = "0.83", features = ["compression"] }
 ```
 
 ```text

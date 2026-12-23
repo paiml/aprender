@@ -2,7 +2,7 @@
 //!
 //! This module provides multi-head self-attention with grouped-query attention support.
 
-use crate::autograd::{add_scaled, matmul, matmul_nt, BackwardOp};
+use crate::autograd::{add_row_bias, add_scaled, matmul, matmul_nt, BackwardOp};
 use crate::Tensor;
 use ndarray::Array1;
 use std::cell::RefCell;
@@ -10,24 +10,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::config::{ModelArchitecture, TransformerConfig};
-
-/// Add a bias vector to a projected tensor: output[s] += bias for each sequence position.
-/// Input shape: (seq_len × dim) flattened. Bias shape: (dim).
-fn add_bias(x: &Tensor, bias: &Tensor, seq_len: usize) -> Tensor {
-    let xd = x.data();
-    let x_slice = xd.as_slice().expect("contiguous projection");
-    let bd = bias.data();
-    let b_slice = bd.as_slice().expect("contiguous bias");
-    let dim = b_slice.len();
-    let mut out = Vec::with_capacity(x_slice.len());
-    for s in 0..seq_len {
-        let base = s * dim;
-        for d in 0..dim {
-            out.push(x_slice[base + d] + b_slice[d]);
-        }
-    }
-    Tensor::from_vec(out, x.requires_grad())
-}
 
 /// Apply per-head RMSNorm to Q or K (Qwen3 QK-norm, ENT-269).
 ///
@@ -256,7 +238,7 @@ fn split_and_backward_heads(
         }
         head_out.accumulate_grad(Array1::from(grad_head));
         if let Some(op) = head_out.backward_op() {
-            op.backward();
+            crate::autograd::finish(head_out, || op.backward());
         }
     }
 }
@@ -327,7 +309,7 @@ impl BackwardOp for BridgeBwd {
             }
         };
         if let Some(g) = self.3.borrow().clone() {
-            run(&self.2, g);
+            crate::autograd::finish(&self.1, || run(&self.2, g));
             if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
                 run(&self.0, gx);
             }
@@ -384,7 +366,7 @@ impl MultiHeadAttention {
     /// When `config.use_bias == true` (Qwen2 family), allocates Q/K/V
     /// projection biases as zero tensors. The forward pass already
     /// honors `Option<Tensor>` biases (lines 388-395 add via
-    /// `add_bias` when `Some`); without allocating them here, biases
+    /// `add_row_bias` when `Some`); without allocating them here, biases
     /// stay `None` and `populate_trainer_from_init_tensors` silently
     /// drops the corresponding init tensors during fine-tune from a
     /// Qwen APR checkpoint — see FALSIFY-APR-PRETRAIN-INIT-POPULATE-
@@ -457,6 +439,17 @@ impl MultiHeadAttention {
         let q_dim = config.q_dim();
         let kv_hidden = config.num_kv_heads * config.head_dim();
 
+        // Optional attention biases (Qwen2 uses Q/K/V biases)
+        let b_q = params.get(&format!("{prefix}.q_proj.bias")).cloned();
+        let b_k = params.get(&format!("{prefix}.k_proj.bias")).cloned();
+        let b_v = params.get(&format!("{prefix}.v_proj.bias")).cloned();
+        let biases = [
+            ("q_proj.bias", &b_q, q_dim),
+            ("k_proj.bias", &b_k, kv_hidden),
+            ("v_proj.bias", &b_v, kv_hidden),
+        ];
+        let biases = biases.into_iter().filter_map(|(n, b, len)| Some((n, b.as_ref()?, len)));
+
         // PMAT-331: Shape validation for attention projections
         // Q: [q_dim, hidden], K: [kv_hidden, hidden], V: [kv_hidden, hidden], O: [hidden, q_dim]
         let checks: &[(&str, &Tensor, usize)] = &[
@@ -465,7 +458,7 @@ impl MultiHeadAttention {
             ("v_proj", &w_v, kv_hidden * hidden),
             ("o_proj", &w_o, hidden * q_dim),
         ];
-        for &(name, tensor, expected) in checks {
+        for (name, tensor, expected) in checks.iter().copied().chain(biases) {
             if tensor.len() != expected {
                 eprintln!(
                     "[PMAT-331] {prefix}.{name}: shape mismatch — got {} elements, expected {expected}",
@@ -474,11 +467,6 @@ impl MultiHeadAttention {
                 return None;
             }
         }
-
-        // Optional attention biases (Qwen2 uses Q/K/V biases)
-        let b_q = params.get(&format!("{prefix}.q_proj.bias")).cloned();
-        let b_k = params.get(&format!("{prefix}.k_proj.bias")).cloned();
-        let b_v = params.get(&format!("{prefix}.v_proj.bias")).cloned();
 
         // Optional Q/K RMSNorm (Qwen3 uses QK-norm, ENT-269)
         let q_norm = params.get(&format!("{prefix}.q_norm.weight")).cloned();
@@ -511,13 +499,13 @@ impl MultiHeadAttention {
 
         // Apply attention biases if present (Qwen2 architecture)
         if let Some(ref b_q) = self.b_q {
-            q = add_bias(&q, b_q, seq_len);
+            q = add_row_bias(&q, b_q, seq_len);
         }
         if let Some(ref b_k) = self.b_k {
-            k = add_bias(&k, b_k, seq_len);
+            k = add_row_bias(&k, b_k, seq_len);
         }
         if let Some(ref b_v) = self.b_v {
-            v = add_bias(&v, b_v, seq_len);
+            v = add_row_bias(&v, b_v, seq_len);
         }
 
         // Apply Q/K RMSNorm if present (Qwen3 QK-norm, ENT-269)
@@ -717,13 +705,10 @@ impl MultiHeadAttention {
         // model — measured on qwen2.5-coder-1.5b: CE 4.49 vs forward()'s
         // 2.13 on a trivially-predictable target, matching the parity
         // probe's biases-DROPPED oracle bit-exactly (the same defect class
-        // #2252 fixed on the GPU path). NOTE: forward()'s `add_bias` helper
-        // severs the autograd chain (Tensor::from_vec, no backward op) — a
-        // frozen-weight non-issue for forward(), but here it would orphan
-        // the LoRA A/B gradients (PMAT-805 class). We instead broadcast the
-        // bias to (seq × dim) as a non-trainable tensor and use the
-        // autograd-aware add_scaled, which propagates grad to its first
-        // argument unchanged.
+        // #2252 fixed on the GPU path). forward() adds them with
+        // `add_row_bias`, which records a backward step. Here the bias is
+        // broadcast to (seq × dim) as a non-trainable tensor and added with
+        // add_scaled, so the LoRA A/B gradients flow and the bias gets none.
         let broadcast_bias = |bias: &Tensor| -> Tensor {
             let bd = bias.data();
             let b = bd.as_slice().expect("contiguous bias");
@@ -2219,6 +2204,75 @@ mod tests {
         let output = attn.forward(&x, 2);
         assert_eq!(output.len(), 2 * hidden_size);
         assert!(output.data().iter().all(|v| v.is_finite()));
+    }
+
+    /// Central finite differences through `forward` with biases, qk-norm, RoPE and
+    /// two query heads on one key/value head, with a weighted loss.
+    #[test]
+    fn attention_with_biases_gradients_match_finite_difference() {
+        let config = TransformerConfig {
+            hidden_size: 8,
+            num_kv_heads: 1,
+            use_bias: true,
+            ..TransformerConfig::tiny()
+        };
+        let names = ["x", "w_q", "w_k", "w_v", "w_o", "b_q", "b_k", "b_v", "q_norm", "k_norm"];
+        let lens = [24, 64, 32, 32, 64, 8, 4, 4, 4, 4];
+        let at: Vec<Vec<f32>> = (0..names.len())
+            .map(|k| (0..lens[k]).map(|i| 0.6 * ((i * (k + 3)) as f32 + 0.4).sin()).collect())
+            .collect();
+        let go: Vec<f32> = (0..24).map(|i| (i as f32 * 1.3).cos()).collect();
+        let build = |p: &[Vec<f32>], grad: bool| {
+            let t: Vec<Tensor> = p.iter().map(|v| Tensor::from_vec(v.clone(), grad)).collect();
+            let mut attn = MultiHeadAttention::new(&config);
+            (attn.w_q, attn.w_k) = (t[1].clone(), t[2].clone());
+            (attn.w_v, attn.w_o) = (t[3].clone(), t[4].clone());
+            (attn.b_q, attn.b_k) = (Some(t[5].clone()), Some(t[6].clone()));
+            (attn.b_v, attn.q_norm) = (Some(t[7].clone()), Some(t[8].clone()));
+            attn.k_norm = Some(t[9].clone());
+            (attn, t)
+        };
+        let loss = |p: &[Vec<f32>]| -> f32 {
+            let (attn, t) = build(p, false);
+            attn.forward(&t[0], 3).data().iter().zip(&go).map(|(y, g)| y * g).sum()
+        };
+        let (attn, t) = build(&at, true);
+        crate::autograd::backward(&mut attn.forward(&t[0], 3), Some(go.clone().into()));
+        for (k, name) in names.iter().enumerate() {
+            let grad = t[k].grad().unwrap_or_else(|| panic!("no gradient for {name}"));
+            assert_eq!(grad.len(), lens[k]);
+            for i in 0..lens[k] {
+                let (mut hi, mut lo) = (at.clone(), at.clone());
+                hi[k][i] += 5e-3;
+                lo[k][i] -= 5e-3;
+                let fd = (loss(&hi) - loss(&lo)) / 1e-2;
+                let tol = 5e-3 + 0.02 * fd.abs();
+                assert!((grad[i] - fd).abs() < tol, "{name}[{i}] analytic={} fd={fd}", grad[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn attention_from_params_rejects_wrong_bias_length() {
+        let config = TransformerConfig::tiny();
+        let (h, q, kv) =
+            (config.hidden_size, config.q_dim(), config.num_kv_heads * config.head_dim());
+        let lens = [
+            ("attn.q_proj.weight", q * h),
+            ("attn.k_proj.weight", kv * h),
+            ("attn.v_proj.weight", kv * h),
+            ("attn.o_proj.weight", h * q),
+            ("attn.q_proj.bias", q),
+            ("attn.k_proj.bias", kv),
+            ("attn.v_proj.bias", kv),
+        ];
+        for bad in [lens[4].0, lens[5].0, lens[6].0] {
+            let params: HashMap<String, Tensor> = lens
+                .iter()
+                .map(|&(n, len)| (n.to_string(), Tensor::zeros(len + usize::from(n == bad), true)))
+                .collect();
+            assert!(MultiHeadAttention::from_params(&config, &params, "attn").is_none(), "{bad}");
+        }
     }
 
     #[test]

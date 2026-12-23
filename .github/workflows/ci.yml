@@ -188,11 +188,11 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # ORDER 238 + Noah 12:36Z (see pr-light below): pr-x64 is for pull_request only, never merge_group, push or release. This job also
-    # runs on merge_group and push, so the label list is split by event: pull_request -> spot pr-x64 seats (no intel label); every other
-    # event stays on the intel clean-room seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst seats
-    # did not serve (run 47095478075); if a pr-x64 seat serves no registry the PR run goes red, not silent.
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    # pr-x64 is for pull_request only (see pr-light below), never merge_group, push or release. This job also runs on merge_group
+    # and push, so the label list is split by event; every other event stays on the clean-room seats. Every pr-x64 seat serves the
+    # pinned image the guard step pulls. The pull_request list is short on purpose: with one more label this job waited for the
+    # seats of the long build job.
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1182,8 +1182,9 @@ jobs:
   ci-gate:
     name: ci / gate
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on the
+    # `ci` seats: this job takes seconds and does not wait for a build seat). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 10
@@ -1241,8 +1242,9 @@ jobs:
 
   gate:
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on the
+    # `ci` seats: this job takes seconds and does not wait for a build seat). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 22

@@ -1,5 +1,6 @@
 //! Tests for autograd operations with gradient checking
 
+mod order_proof;
 mod prop_attention;
 mod prop_basic;
 mod prop_layer_norm;

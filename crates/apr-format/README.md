@@ -15,16 +15,16 @@ crate's public surface, so the extraction is API-compatible: existing
 
 ```toml
 [dependencies]
-apr-format = "0.50"
+apr-format = "0.83"
 
 # Optional: zero-copy memory-mapped loading (v2 container)
-apr-format = { version = "0.50", features = ["mmap"] }
+apr-format = { version = "0.83", features = ["mmap"] }
 
 # Optional: LZ4 + Zstd payload compression (v1 container)
-apr-format = { version = "0.50", features = ["compression"] }
+apr-format = { version = "0.83", features = ["compression"] }
 
 # Everything except the security seams
-apr-format = { version = "0.50", features = ["full"] }
+apr-format = { version = "0.83", features = ["full"] }
 ```
 
 ## What it is

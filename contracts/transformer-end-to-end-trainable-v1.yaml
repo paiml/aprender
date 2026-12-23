@@ -13,13 +13,14 @@ metadata:
     ONE layer in isolation; a composition can still freeze a parameter on the
     INTEGRATION path that no per-layer gradcheck exercises. PMAT-921 surfaced
     exactly such a bug: TransformerEncoderLayer's FFN called
-    nn::functional::gelu, which builds its output via Tensor::from_vec and SEVERS
-    the autograd graph, freezing ffn.linear1 (weight+bias) and norm2 (gamma+beta)
+    nn::functional::gelu, which then built its output via Tensor::from_vec and
+    SEVERED the autograd graph, freezing ffn.linear1 (weight+bias) and norm2 (gamma+beta)
     in every real training run while the isolated attention gradcheck stayed
     green. The fix routes the FFN through the autograd-aware Tensor::gelu (the
     identical tanh GELU approximation, so forward numerics are unchanged; only
     the backward edge is restored). This contract guards the composed graph, not
     a single layer.
+    Since then nn::functional::gelu itself delegates to Tensor::gelu.
     PMAT-922 extends this contract with the severed-graph CLASS sweep: the SAME
     Tensor::from_vec sever pattern recurs in (1) TransformerDecoderLayer's FFN
     (the decoder twin of the PMAT-921 encoder gelu), (2) the Dropout layer's
@@ -75,8 +76,8 @@ proof_obligations:
       OBLIG-FUNCTIONAL-GELU-BACKWARD-GRAD (PMAT-922 decoder twin): in
       TransformerDecoderLayer::forward_with_memory with dropout disabled, the FFN
       activation is the only non-autograd op left on the FFN path. Routing it
-      through Tensor::gelu (NOT nn::functional::gelu / the local gelu helper, which
-      build the output via Tensor::from_vec) MUST let gradient reach linear1.weight
+      through Tensor::gelu (directly or via nn::functional::gelu, which delegates to
+      it; NOT a helper that builds the output via Tensor::from_vec) MUST let gradient reach linear1.weight
       and norm3.gamma (both UPSTREAM of the FFN gelu) while linear2.weight
       (downstream) also receives gradient. A severed gelu gives linear2 a gradient
       but leaves linear1/norm3 frozen.

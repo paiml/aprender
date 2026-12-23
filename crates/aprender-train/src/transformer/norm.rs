@@ -2,7 +2,7 @@
 //!
 //! This module provides RMS normalization layers for transformer models.
 
-use crate::autograd::scale;
+use crate::autograd::{scale, LayerNormBackward};
 use crate::Tensor;
 use std::collections::HashMap;
 
@@ -244,6 +244,8 @@ impl LayerNorm {
     /// Forward pass for batched input (seq_len positions, each of hidden_size)
     pub fn forward_batched(&self, x: &Tensor, seq_len: usize, hidden_size: usize) -> Tensor {
         let mut output = vec![0.0_f32; seq_len * hidden_size];
+        let mut normalized = vec![0.0_f32; seq_len * hidden_size];
+        let mut stds = Vec::with_capacity(seq_len);
         let x_data = x.data();
         let x_slice = x_data.as_slice().expect("input contiguous");
         let w_data = self.weight.data();
@@ -262,15 +264,32 @@ impl LayerNorm {
             // Variance
             let var: f32 =
                 row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / hidden_size as f32;
-            let inv_std = 1.0 / (var + self.eps).sqrt();
+            let std = (var + self.eps).sqrt();
+            let inv_std = 1.0 / std;
+            stds.push(std);
 
             // Normalize, scale, shift
             for (i, &val) in row.iter().enumerate() {
-                output[start + i] = (val - mean) * inv_std * w_slice[i] + b_slice[i];
+                normalized[start + i] = (val - mean) * inv_std;
+                output[start + i] = normalized[start + i] * w_slice[i] + b_slice[i];
             }
         }
 
-        let result = Tensor::from_vec(output, x.requires_grad() || self.weight.requires_grad());
+        let requires_grad =
+            x.requires_grad() || self.weight.requires_grad() || self.bias.requires_grad();
+        let mut result = Tensor::from_vec(output, requires_grad);
+        if requires_grad {
+            let backward_op = std::rc::Rc::new(LayerNormBackward {
+                x: x.clone(),
+                gamma: self.weight.clone(),
+                beta: self.bias.clone(),
+                normalized: normalized.into(),
+                stds,
+                row_len: hidden_size,
+                result_grad: result.grad_cell(),
+            });
+            result.set_backward_op(backward_op);
+        }
         contract_post_layernorm!(result.data().as_slice().unwrap_or(&[]));
         result
     }
@@ -851,6 +870,101 @@ mod batched_backward_tests {
         let g1 = first.weight.grad().expect("upstream weight gradient");
         assert!(g1.iter().all(|v| v.is_finite()) && g1.iter().any(|v| v.abs() > 1e-6));
         assert!(second.weight.grad().is_some());
+    }
+
+    fn assert_fd(at: &[f32], grad: Option<ndarray::Array1<f32>>, loss: impl Fn(&[f32]) -> f32) {
+        let grad = grad.expect("gradient");
+        for i in 0..at.len() {
+            let (mut hi, mut lo) = (at.to_vec(), at.to_vec());
+            hi[i] += 1e-2;
+            lo[i] -= 1e-2;
+            let fd = (loss(&hi) - loss(&lo)) / 2e-2;
+            assert!((grad[i] - fd).abs() < 2e-2, "d[{i}] analytic={} fd={fd}", grad[i]);
+        }
+    }
+
+    /// Two rows, and the input is used twice: by the norm and by a residual add.
+    #[test]
+    fn layernorm_batched_gradients_match_finite_difference() {
+        let x0 = [1.0_f32, -2.0, 3.0, -0.5, 0.25, 1.5, -1.0, 2.0];
+        let w0 = [1.5_f32, 0.5, -1.0, 2.0];
+        let b0 = [0.1_f32, -0.2, 0.3, 0.4];
+        let go = [0.5_f32, -1.0, 2.0, 0.1, 1.0, 0.3, -0.7, 0.9];
+        let norm = |w: &[f32], b: &[f32]| {
+            let mut ln = LayerNorm::new(4, EPS);
+            ln.weight = Tensor::from_vec(w.to_vec(), true);
+            ln.bias = Tensor::from_vec(b.to_vec(), true);
+            ln
+        };
+        let run =
+            |ln: &LayerNorm, x: &Tensor| crate::autograd::add(&ln.forward_batched(x, 2, 4), x);
+        let loss = |x: &[f32], w: &[f32], b: &[f32]| -> f32 {
+            let y = run(&norm(w, b), &Tensor::from_vec(x.to_vec(), false));
+            y.data().iter().zip(go).map(|(y, g)| y * g).sum()
+        };
+        let (ln, x) = (norm(&w0, &b0), Tensor::from_vec(x0.to_vec(), true));
+        crate::autograd::backward(&mut run(&ln, &x), Some(go.to_vec().into()));
+        assert_fd(&x0, x.grad(), |v| loss(v, &w0, &b0));
+        assert_fd(&w0, ln.weight.grad(), |v| loss(&x0, v, &b0));
+        assert_fd(&b0, ln.bias.grad(), |v| loss(&x0, &w0, v));
+    }
+
+    #[test]
+    fn layernorm_batched_bias_only_gradient_is_summed_over_rows() {
+        let mut ln = LayerNorm::new(2, EPS);
+        ln.weight.set_requires_grad(false);
+        let x = Tensor::from_vec(vec![1.0, 2.0, 3.0, 5.0], false);
+        let mut y = ln.forward_batched(&x, 2, 2);
+        assert!(y.requires_grad(), "a trainable bias makes the output trainable");
+        crate::autograd::backward(&mut y, Some(vec![1.0, 2.0, 3.0, 4.0].into()));
+        assert_eq!(ln.bias.grad().expect("bias gradient").to_vec(), vec![4.0, 6.0]);
+        assert!(x.grad().is_none() && ln.weight.grad().is_none());
+    }
+
+    #[test]
+    fn layernorm_batched_row_shorter_than_weight_matches_finite_difference() {
+        let x0 = [1.0_f32, -2.0, 3.0, 0.25, 1.5, -1.0];
+        let w0 = [1.5_f32, 0.5, -1.0, 2.0];
+        let b0 = [0.1_f32, -0.2, 0.3, 0.4];
+        let go = [0.5_f32, -1.0, 2.0, 1.0, 0.3, -0.7];
+        let norm = |w: &[f32], b: &[f32]| {
+            let mut ln = LayerNorm::new(4, EPS);
+            ln.weight = Tensor::from_vec(w.to_vec(), true);
+            ln.bias = Tensor::from_vec(b.to_vec(), true);
+            ln
+        };
+        let loss = |x: &[f32], w: &[f32], b: &[f32]| -> f32 {
+            let y = norm(w, b).forward_batched(&Tensor::from_vec(x.to_vec(), false), 2, 3);
+            y.data().iter().zip(go).map(|(y, g)| y * g).sum()
+        };
+        let (ln, x) = (norm(&w0, &b0), Tensor::from_vec(x0.to_vec(), true));
+        let mut y = ln.forward_batched(&x, 2, 3);
+        crate::autograd::backward(&mut y, Some(go.to_vec().into()));
+        assert_fd(&x0, x.grad(), |v| loss(v, &w0, &b0));
+        assert_fd(&w0, ln.weight.grad(), |v| loss(&x0, v, &b0));
+        assert_fd(&b0, ln.bias.grad(), |v| loss(&x0, &w0, v));
+    }
+
+    #[test]
+    fn layernorm_batched_zero_rows_gives_gradients_of_the_hidden_size() {
+        let ln = LayerNorm::new(4, EPS);
+        let x = Tensor::from_vec(Vec::new(), false);
+        let mut y = ln.forward_batched(&x, 0, 4);
+        crate::autograd::backward(&mut y, Some(Vec::new().into()));
+        for grad in [ln.weight.grad(), ln.bias.grad()] {
+            let grad = grad.expect("gradient");
+            assert_eq!(grad.to_vec(), vec![0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn layernorm_batched_zero_rows_wider_than_weight_keeps_parameter_length() {
+        let ln = LayerNorm::new(2, EPS);
+        let mut y = ln.forward_batched(&Tensor::from_vec(Vec::new(), false), 0, 4);
+        crate::autograd::backward(&mut y, Some(Vec::new().into()));
+        for grad in [ln.weight.grad(), ln.bias.grad()] {
+            assert_eq!(grad.expect("gradient").to_vec(), vec![0.0; 2]);
+        }
     }
 
     #[test]
