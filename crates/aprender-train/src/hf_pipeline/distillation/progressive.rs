@@ -72,50 +72,47 @@ impl ProgressiveDistillation {
     ///
     /// Uses MSE loss between projected student and teacher hidden states.
     /// If projection layer is set and shapes differ, projects student to teacher dimension.
+    ///
+    /// # Panics
+    ///
+    /// Panics if inputs are empty or any pair `(s, t)` has out-of-range indices, empty arrays,
+    /// differing shapes without projection, mismatched batch sizes, or wrong projection shape.
     pub fn hidden_state_loss(
         &self,
         student_hidden: &[Array2<f32>],
         teacher_hidden: &[Array2<f32>],
     ) -> f32 {
+        assert!(
+            !self.layer_mapping.is_empty()
+                && !student_hidden.is_empty()
+                && !teacher_hidden.is_empty(),
+            "nothing to compare: got {} mapped layers, {} student and {} teacher",
+            self.layer_mapping.len(),
+            student_hidden.len(),
+            teacher_hidden.len()
+        );
+
         let mut total_loss = 0.0;
-        let mut count = 0;
 
-        for (s_idx, t_idx) in &self.layer_mapping {
-            if *s_idx < student_hidden.len() && *t_idx < teacher_hidden.len() {
-                let s_h = &student_hidden[*s_idx];
-                let t_h = &teacher_hidden[*t_idx];
+        for &(s, t) in &self.layer_mapping {
+            let (sn, tn) = (student_hidden.len(), teacher_hidden.len());
+            assert!(s < sn && t < tn, "pair ({s}, {t}) out of range: {sn} student, {tn} teacher");
+            let (s_h, t_h) = (&student_hidden[s], &teacher_hidden[t]);
+            let (ss, ts) = (s_h.shape(), t_h.shape());
+            assert!(!s_h.is_empty() && !t_h.is_empty(), "pair ({s}, {t}) empty: {ss:?} vs {ts:?}");
 
-                // MSE loss - project student if dimensions differ
-                if s_h.dim() == t_h.dim() {
-                    // Same dimensions: direct MSE
-                    let diff = s_h - t_h;
-                    let mse = diff.mapv(|x| x * x).mean().unwrap_or(0.0);
-                    total_loss += mse;
-                    count += 1;
-                } else if let Some(ref proj) = self.projection {
-                    // Different dimensions: project student to teacher space
-                    // s_h: (batch, student_dim), proj: (student_dim, teacher_dim)
-                    // result: (batch, teacher_dim)
-                    let s_dim = s_h.shape()[1];
-                    let t_dim = t_h.shape()[1];
-
-                    // Verify projection dimensions match
-                    if proj.shape() == [s_dim, t_dim] {
-                        let projected = s_h.dot(proj);
-                        let diff = &projected - t_h;
-                        let mse = diff.mapv(|x| x * x).mean().unwrap_or(0.0);
-                        total_loss += mse;
-                        count += 1;
-                    }
-                }
-                // Skip if shapes differ and no projection is set
+            if s_h.dim() == t_h.dim() {
+                total_loss += (s_h - t_h).mapv(|x| x * x).mean().unwrap_or(0.0);
+            } else if let Some(proj) = self.projection.as_ref() {
+                let (ps, exp) = (proj.shape(), [ss[1], ts[1]]);
+                assert!(ss[0] == ts[0], "pair ({s}, {t}) batch mismatch: {ss:?} vs {ts:?}");
+                assert!(ps == exp, "pair ({s}, {t}) proj {ps:?} != {exp:?} ({ss:?}, {ts:?})");
+                total_loss += (&s_h.dot(proj) - t_h).mapv(|x| x * x).mean().unwrap_or(0.0);
+            } else {
+                assert!(self.projection.is_some(), "pair ({s}, {t}) no proj: {ss:?} vs {ts:?}");
             }
         }
 
-        if count > 0 {
-            self.hidden_weight * total_loss / count as f32
-        } else {
-            0.0
-        }
+        self.hidden_weight * total_loss / self.layer_mapping.len() as f32
     }
 }
