@@ -115,6 +115,21 @@ equations:
     - element-wise difference < tolerance
     tolerance: 1.0e-5
     lean_theorem: Theorems.ActivationParity
+  kahan_sum_parity:
+    formula: |
+      A = sum |x_i|; forall backend B, C:
+        |sum_B(x) - exact_sum(x)| <= max(1e-5, (3 + n * EPS) * EPS * A)
+        |sum_B(x) - sum_C(x)| <= max(1e-5, (4 + n * EPS) * EPS * A)
+    domain: finite f32 vector, backend
+    codomain: f32 scalar
+    invariants:
+    - "3: a vector sum rounds in its lanes, its merge and its lane compensations"
+    - "4: the 3 of a vector sum plus the 1 of the scalar Kahan sum (Higham 2002); two vector widths are measured under 2"
+    preconditions:
+    - x.iter().all(|v| v.is_finite())
+    postconditions:
+    - a result is NaN or infinite only if A > f32::MAX
+    tolerance: 1.0e-5
 
 kernel_structure:
   phases:
@@ -170,6 +185,11 @@ proof_obligations:
   lean:
     theorem: Theorems.ActivationParity
     status: sorry
+- id: SSP-EQ-006
+  type: equivalence
+  property: Kahan sum parity
+  formal: '|sum_B(x) - sum_C(x)| <= max(1e-5, (4 + n * EPS) * EPS * sum|x_i|)'
+  applies_to: kahan_sum_parity
 
 falsification_tests:
 - id: FALSIFY-PARITY-001
@@ -197,6 +217,11 @@ falsification_tests:
   prediction: SIMD rmsnorm matches scalar within 1e-4
   test: rmsnorm on 768-element hidden state
   if_fails: Compensated summation implementation differs
+- id: FALSIFY-PARITY-006
+  rule: Kahan sum parity
+  prediction: Every backend sum is within the rounding bound of the exact sum
+  test: cargo test -p aprender-db --test backend_equivalence_tests
+  if_fails: A backend sum is wrong by more than rounding
 
 kani_harnesses:
 - id: KANI-PARITY-001
@@ -237,4 +262,4 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 5 falsification tests pass
+  pass_criteria: All 6 falsification tests pass
