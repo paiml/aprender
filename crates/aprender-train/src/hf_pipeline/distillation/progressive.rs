@@ -77,6 +77,16 @@ impl ProgressiveDistillation {
         student_hidden: &[Array2<f32>],
         teacher_hidden: &[Array2<f32>],
     ) -> f32 {
+        assert!(
+            !self.layer_mapping.is_empty()
+                && !student_hidden.is_empty()
+                && !teacher_hidden.is_empty(),
+            "nothing to compare: got {} mapped layers, {} student and {} teacher",
+            self.layer_mapping.len(),
+            student_hidden.len(),
+            teacher_hidden.len()
+        );
+
         let mut total_loss = 0.0;
         let mut count = 0;
 
