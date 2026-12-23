@@ -2,8 +2,8 @@ metadata:
   version: 1.0.0
   kind: pattern
   author: PAIML Engineering
-  description: "Repaired inference entry points (CrossEncoder::score and SetFit classify/embed/probe passes) run under no_grad and leave the thread-local autograd tape and switch unchanged in the single-threaded model (distinct from nn-training-gradient-path-v1, which covers the training loop)"
-  references: ["crates/aprender-core/src/autograd/mod.rs", "crates/aprender-core/src/autograd/graph.rs", "crates/aprender-core/src/autograd/ops/mod.rs", "crates/aprender-core/src/nn/linear.rs", "crates/aprender-core/src/setfit/classify.rs", "crates/aprender-core/src/setfit/artifact.rs", "crates/aprender-core/src/models/bert/cross_encoder.rs", "crates/aprender-core/src/nn/vae.rs"]
+  description: "Repaired inference entry points (CrossEncoder::score and SetFit classify/embed/probe passes) run under no_grad and leave the thread-local autograd tape and switch unchanged in the single-threaded model (builds on repair branch fix/core-repairs-1b and lands after it; distinct from nn-training-gradient-path-v1, which covers the training loop)"
+  references: ["crates/aprender-core/src/autograd/mod.rs", "crates/aprender-core/src/autograd/graph.rs", "crates/aprender-core/src/autograd/ops/mod.rs", "crates/aprender-core/src/nn/linear.rs", "crates/aprender-core/src/nn/optim/mod.rs", "crates/aprender-core/src/nn/serialize.rs", "crates/aprender-core/src/setfit/mod.rs", "crates/aprender-core/src/setfit/classify.rs", "crates/aprender-core/src/setfit/artifact.rs", "crates/aprender-core/src/models/bert/cross_encoder.rs", "crates/aprender-core/src/nn/vae.rs"]
 equations:
   switch_restored:
     formula: "run(p, st, env).state.on = st.on"
@@ -35,7 +35,7 @@ equations:
     lean_theorem: ProvableContracts.Autograd.old_n_calls
   values_independence:
     formula: "vals(env1) = vals(env2) -> vals(run(p, st1, env1).env) = vals(run(p, st2, env2).env) and run(p, st1, env1).ok = run(p, st2, env2).ok"
-    domain: "p in Prog alpha, st1, st2 in State, env1, env2 in List (Val alpha)"
+    domain: "p in Prog alpha (model only; Prog.branch cannot read flags), st1, st2 in State, env1, env2 in List (Val alpha)"
     lean_theorem: ProvableContracts.Autograd.run_values_indep
   tape_prefix_preserved:
     formula: "st.tape <+: run(p, st, env).state.tape"
@@ -76,7 +76,7 @@ proof_obligations:
     theorem: ProvableContracts.Autograd.inference_leaves_state
     module: ProvableContracts.Theorems.Autograd.InferenceTape
     status: proved
-    notes: "Holds in the model because no Prog can call clear_graph or switch recording on; manual inspection of the five repaired entry points (CrossEncoder::score, VerifiedSetFitModel::classify, VerifiedSetFitModel::embed, compute_probes, rung8_replay_probes) and their forward callees confirmed none calls clear_graph (not mechanically checked). Direct Module::forward outside no_grad still records by design (Module::eval does not disable recording). Checked vae.rs and vae_conditional.rs: VAE::new builds Linear::new layers (requires_grad=true), and VAE::sample, VAE::interpolate, and ConditionalVAE::sample call encode/decode outside no_grad; repair.diff did not touch vae.rs, so they are NOT covered."
+    notes: "Holds in the model because no Prog can call clear_graph or switch recording on; manual inspection of the five repaired entry points (CrossEncoder::score, VerifiedSetFitModel::classify, VerifiedSetFitModel::embed, compute_probes, rung8_replay_probes) and their forward callees confirmed none calls clear_graph (not mechanically checked). Direct Module::forward outside no_grad still records by design (Module::eval does not disable recording). Checked vae.rs and vae_conditional.rs: VAE::new builds Linear::new layers (requires_grad=true), and VAE::sample, VAE::interpolate, and ConditionalVAE::sample call encode/decode outside no_grad; the repair did not touch vae.rs, so they are NOT covered."
 - id: AG-IT-004
   type: equivalence
   property: "Interleaving a repaired inference call (locals dropped) between two training segments leaves training identical"
@@ -113,13 +113,13 @@ proof_obligations:
     notes: "Concrete Lean witness at k = 3, n = 1000 gives size + 3000 unguarded vs size repaired."
 - id: AG-IT-008
   type: independence
-  property: "In this model, computed forward numbers and ok/fail status are independent of on, tape, and grad flags"
+  property: "Forward numbers and ok/fail status do not depend on the switch on or the tape (flag independence holds in the model only, not in Rust Linear::forward)"
   formal: "∀ p st1 st2 env1 env2, vals env1 = vals env2 ⇒ vals (run p st1 env1).2.1 = vals (run p st2 env2).2.1 ∧ (run p st1 env1).2.2 = (run p st2 env2).2.2"
   lean:
     theorem: ProvableContracts.Autograd.run_values_indep
     module: ProvableContracts.Theorems.Autograd.InferenceTape
     status: proved
-    notes: "Holds by construction because op and branch read only numerical payloads (matching autograd/ops/mod.rs computing data before checking is_grad_enabled()); concrete witness shows tape length (1 != 0) and output flags ([true, true] != [true, false]) genuinely differ."
+    notes: "Independence from on and the tape matches autograd/ops/mod.rs (data computed before checking is_grad_enabled()). Independence from requires_grad flags holds in the model only (Prog.branch cannot read flags) and is FALSE for Rust Linear::forward (nn/linear.rs): when weight.requires_grad_enabled() is true it transposes the live weight, else it uses cached weight_t (refreshed only by constructors, set_weight, and refresh_caches called by nn/serialize.rs load_state_dict_into). Optimizers in nn/optim mutate weights in place via data_mut without refreshing weight_t, so turning requires_grad off after an optimizer step (e.g. setfit/mod.rs apply_freeze calls requires_grad_(false)) computes with the old weight (staleness, not rounding; no shipped command was found performing this sequence and nobody checked all of them). The model omits this branch and matches the code only when weight_t equals the live weight transpose. Concrete Lean witness shows tape length (1 != 0) and output flags ([true, true] != [true, false]) differ."
 - id: AG-IT-009
   type: monotonicity
   property: "Recording preserves all prior tape entries as a prefix of the new tape"
@@ -148,7 +148,7 @@ proof_obligations:
     notes: "Falsified in Rust by FALSIFY-AG-IT-003. In the new guard `fail` covers both early Err returns and panics, whereas in Rust an Err return is a normal return and restored under pre-repair no_grad; only an unwinding panic breaks it."
 falsification_tests:
 - id: FALSIFY-AG-IT-001
-  rule: "CrossEncoder::score runs under no_grad while direct forward still records (all 6 tests arrive with the repair branch, not in the base tree; GOES RED without entry-point repair)"
+  rule: "CrossEncoder::score runs under no_grad while direct forward still records (GOES RED without entry-point repair)"
   prediction: "graph_tape_len() == 0 after CrossEncoder::score and > 0 after direct CrossEncoder::forward"
   test: "cargo test -p aprender-core --lib -- models::bert::cross_encoder::cross_encoder_score_tests::cross_encoder_score_leaves_autograd_tape_empty"
   if_fails: "CrossEncoder::score ran outside no_grad or direct CrossEncoder::forward stopped recording"

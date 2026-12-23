@@ -50,6 +50,6 @@ models:
     model_of: aprender::autograd::no_grad
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-AG-IT-001 and FALSIFY-AG-IT-002 (contracts/inference-tape-v1.yaml), unit tests that CrossEncoder::score and SetFit classify/embed/probe passes leave the tape empty (these tests arrive with the repair branch, not in the base tree; hand-written single-thread model, not extracted or simulated)
+      evidence: FALSIFY-AG-IT-001 and FALSIFY-AG-IT-002 (contracts/inference-tape-v1.yaml), unit tests that CrossEncoder::score and SetFit classify/embed/probe passes leave the tape empty (builds on repair branch fix/core-repairs-1b and lands after it; hand-written single-thread model, not extracted or simulated)
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

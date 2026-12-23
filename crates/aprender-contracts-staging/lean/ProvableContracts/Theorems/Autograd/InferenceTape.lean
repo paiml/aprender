@@ -6,9 +6,12 @@ import Mathlib.Data.List.Basic
 Single-threaded deeply embedded model of `crates/aprender-core/src/autograd/`
 (`mod.rs`, `graph.rs`, `ops/mod.rs`, `tensor.rs`) and the repaired inference entry
 points (`setfit/classify.rs`, `setfit/artifact.rs`, `models/bert/cross_encoder.rs`).
-The theorems hold for `Prog` programs in this model (which have no `clear_graph` or
-enable-recording op and compute op payloads from numbers alone); correspondence to
-the Rust code is test-witnessed, not proved.
+The theorems hold for `Prog` programs in this model, which have no `clear_graph` or
+enable-recording op, compute op payloads from numbers alone, and omit the
+flag-dependent choice in `nn/linear.rs` (`Linear::forward` transposes live `weight`
+when `requires_grad` is set, else uses cached `weight_t`). Thus the model matches the
+Rust code only when `weight_t` equals the transpose of the live weight; correspondence
+to the Rust code is test-witnessed, not proved.
 -/
 
 namespace ProvableContracts.Autograd
@@ -35,8 +38,10 @@ structure State where
     - `op`: differentiable op computing its payload from argument numbers alone, then
       gating recording on `on && any arg grad` (`autograd/ops/mod.rs`: `Tensor::add`,
       `mul`, `matmul`, ...; `autograd/graph.rs`: `ComputationGraph::record`).
-    - `branch`: data-dependent control flow reading only numbers, never flags or `on`
-      (`nn/linear.rs`: `Linear::forward` branches only on leaf weight flags).
+    - `branch`: data-dependent control flow reading only numbers, never flags or `on`.
+      This omits the flag-dependent branch in `nn/linear.rs` (`Linear::forward` chooses
+      live `weight.transpose()` vs cached `weight_t` on `weight.requires_grad_enabled()`),
+      so the model matches the code only when `weight_t` equals the live weight transpose.
     - `noGrad`: guard (`autograd/mod.rs`: `no_grad`, `GradGuard`, `Drop::drop`).
     - `fail`: early `?` error or panic in the new guard (`setfit/classify.rs`,
       `setfit/artifact.rs`, `nn/inference_tape_tests.rs`); in Rust an `Err` return is a
@@ -286,9 +291,13 @@ private theorem getElem?_val_eq {α : Type} {env₁ env₂ : List (Val α)}
   rw [List.getElem?_map, List.getElem?_map] at h'
   exact h'
 
-/-- 5. In this model—by construction, matching `autograd/ops/mod.rs` computing tensor data
-    before checking `is_grad_enabled()`—computed numbers and ok/fail status depend only on
-    input numbers, never on `on`, the tape, or `grad` flags. -/
+/-- 5. Computed numbers and ok/fail status depend only on input numbers: independence from
+    `on` and the tape matches `autograd/ops/mod.rs` (data is computed before checking
+    `is_grad_enabled()`), whereas independence from `grad` flags holds in this model only
+    because `Prog.branch` cannot read a flag. It omits `Linear::forward`'s weight-flag
+    branch (`nn/linear.rs`) and matches the code only when `weight_t` equals the transpose
+    of the live weight (optimizers in `nn/optim` mutate weights via `data_mut` without
+    refreshing `weight_t`). -/
 theorem run_values_indep {α : Type} (p : Prog α)
     (st₁ st₂ : State) (env₁ env₂ : List (Val α))
     (h : vals env₁ = vals env₂) :
