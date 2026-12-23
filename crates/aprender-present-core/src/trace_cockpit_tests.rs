@@ -113,8 +113,98 @@ fn render_tier_and_compare_speed_ratio_boundaries() {
             llama_tps: f32::INFINITY,
             parity_match: false,
         },
+        CompareSummary {
+            apr_tps: f32::MAX,
+            llama_tps: f32::MIN_POSITIVE,
+            parity_match: true,
+        },
+        CompareSummary {
+            apr_tps: 1e20,
+            llama_tps: 1e-20,
+            parity_match: true,
+        },
     ] {
-        assert_eq!(bad.speed_ratio(), 0.0);
+        assert_eq!(bad.speed_ratio().to_bits(), 0.0_f32.to_bits());
+    }
+}
+
+#[test]
+fn non_finite_and_negative_compare_and_tok_s_sanitize_to_zero() {
+    let mut app = TraceMonitorApp::new(8);
+    for (bad_tok_s, cmp, expected_cmp) in [
+        (
+            f32::NAN,
+            CompareSummary {
+                apr_tps: f32::NAN,
+                llama_tps: f32::INFINITY,
+                parity_match: false,
+            },
+            "apr:0.0 llama:0.0 (0.00x DIVERGE)",
+        ),
+        (
+            f32::INFINITY,
+            CompareSummary {
+                apr_tps: -0.0,
+                llama_tps: -1.0,
+                parity_match: false,
+            },
+            "apr:0.0 llama:0.0 (0.00x DIVERGE)",
+        ),
+        (
+            f32::NEG_INFINITY,
+            CompareSummary {
+                apr_tps: f32::NEG_INFINITY,
+                llama_tps: -0.0,
+                parity_match: true,
+            },
+            "apr:0.0 llama:0.0 (0.00x MATCH)",
+        ),
+        (
+            -0.0,
+            CompareSummary {
+                apr_tps: 1e20,
+                llama_tps: 1e-20,
+                parity_match: true,
+            },
+            "apr:100000002004087734272.0 llama:0.0 (0.00x MATCH)",
+        ),
+        (
+            -5.0,
+            CompareSummary {
+                apr_tps: 100.0,
+                llama_tps: f32::NAN,
+                parity_match: false,
+            },
+            "apr:100.0 llama:0.0 (0.00x DIVERGE)",
+        ),
+    ] {
+        app.update(TraceMsg::Sample(sample_frame(
+            "bad", 1.0, bad_tok_s, 1, 2, 3,
+        )));
+        let mut cfg = base_cfg();
+        cfg.compare = Some(cmp);
+        let cmds = render_trace_cockpit(&app, &cfg).expect("sanitized valid");
+        let texts: Vec<&str> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCommand::Text { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&expected_cmp),
+            "expected {expected_cmp:?} in {texts:?}"
+        );
+        assert!(
+            texts.contains(&"tok/s:0.0 alloc:1 h2d:2 sync:3"),
+            "expected sanitized tok/s in {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .all(|t| !t.contains("NaN") && !t.contains("inf") && !t.contains("-0.0")),
+            "unsanitized float leaked in {texts:?}"
+        );
     }
 }
 

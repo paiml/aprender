@@ -32,12 +32,9 @@ pub struct CompareSummary {
 impl CompareSummary {
     #[must_use]
     pub fn speed_ratio(&self) -> f32 {
-        let ok = self.apr_tps.is_finite()
-            && self.llama_tps.is_finite()
-            && self.apr_tps > 0.0
-            && self.llama_tps > 0.0;
-        if ok {
-            self.apr_tps / self.llama_tps
+        let (a, l) = (clean_ms(self.apr_tps), clean_ms(self.llama_tps));
+        if a > 0.0 && l > 0.0 {
+            clean_ms(a / l)
         } else {
             0.0
         }
@@ -82,7 +79,11 @@ pub fn render_trace_cockpit(
     c.draw_text(&hdr, Point::new(pad, 22.0), &s);
     if let Some(cmp) = cfg.compare {
         let p = ["DIVERGE", "MATCH"][usize::from(cmp.parity_match)];
-        let (a, l, r) = (cmp.apr_tps, cmp.llama_tps, cmp.speed_ratio());
+        let (a, l, r) = (
+            clean_ms(cmp.apr_tps),
+            clean_ms(cmp.llama_tps),
+            cmp.speed_ratio(),
+        );
         c.draw_text(
             &format!("apr:{a:.1} llama:{l:.1} ({r:.2}x {p})"),
             Point::new(w * 0.5, 22.0),
@@ -127,7 +128,10 @@ pub fn render_trace_cockpit(
         |f| {
             format!(
                 "tok/s:{:.1} alloc:{} h2d:{} sync:{}",
-                f.tok_s, f.alloc_count, f.h2d_count, f.sync_count
+                clean_ms(f.tok_s),
+                f.alloc_count,
+                f.h2d_count,
+                f.sync_count
             )
         },
     );
