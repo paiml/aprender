@@ -115,6 +115,12 @@ epoch_metrics:
     type: f32
     description: Training throughput
 equations:
+  transformer_warmup_nonneg: {formula: '0 ≤ lr ⇒ 0 ≤ lr_t', lean_theorem: ProvableContracts.Autograd.warmupLr_nonneg}
+  transformer_warmup_bounded: {formula: '0 ≤ lr ⇒ lr_t ≤ lr', lean_theorem: ProvableContracts.Autograd.warmupLr_le}
+  transformer_warmup_monotone: {formula: '0 ≤ lr ⇒ (s ≤ t ⇒ lr_s ≤ lr_t)', lean_theorem: ProvableContracts.Autograd.warmupLr_mono}
+  transformer_warmup_full: {formula: 'W ≤ t ⇒ lr_t = lr', lean_theorem: ProvableContracts.Autograd.warmupLr_full}
+  transformer_warmup_step_positive: {formula: '0 < lr ⇒ 0 < lr_(t+1)', lean_theorem: ProvableContracts.Autograd.warmupLr_step_pos}
+  transformer_warmup_old_rule_wrong: {formula: 'lr_1 ≠ lr (lr = 1, W = 4)', lean_theorem: ProvableContracts.Autograd.warmup_old_rule_wrong}
   ema_loss:
     formula: 'EMA_t = alpha * L_t + (1 - alpha) * EMA_{t-1}
 
@@ -166,6 +172,11 @@ kernel_structure:
     description: Verify loss convergence, checkpoint restorability, split disjointness
 
 falsification_tests:
+- id: FALSIFY-LOOP-TRW-001
+  rule: TransformerTrainer warm-up reaches the optimizer
+  prediction: with a warm-up of 1000000 steps the first step barely moves a weight
+  test: cargo test -p aprender-train --lib ts_transformer_warmup_reaches_optimizer
+  if_fails: the optimizer ignores warmup_steps
 - id: FALSIFY-LOOP-001
   rule: F-LOOP-001 (Loss decreasing)
   prediction: EMA loss decreases over training on learnable data
@@ -260,9 +271,21 @@ qa_gate:
   - lr_schedule_applied
   - val_split_disjoint
   - data_shuffled
-  pass_criteria: All 6 falsification tests pass
+  pass_criteria: All 7 falsification tests pass
   falsification: Set val_split=0.0 to break validation computation
 proof_obligations:
+- id: TL-TRW-001
+  type: invariant
+  property: TransformerTrainer linear warm-up stays in [0, lr], never falls and ends at lr
+  formal: '∀ W t: 0 ≤ lr ⇒ lr_t ≤ lr ∧ (W ≤ t ⇒ lr_t = lr)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.warmupLr_le
+    module: ProvableContracts.Theorems.Autograd.TrainerSettings
+    status: proved
+    depends_on: [Autograd.warmupLr_nonneg, Autograd.warmupLr_mono, Autograd.warmupLr_full, Autograd.warmupLr_step_pos]
+    mathlib_imports: [Mathlib.Data.Real.Sqrt]
+    notes: 'Theorem about real numbers; f32 rounding and that the Rust code follows the formula are tested, not proved. lr_t = lr·t/W for t < W else lr; the optimizer takes lr_(step+1). The rate inside AdamW also carries the bias correction, which is not covered by the bound.'
 - id: TL1028-INV-001
   type: invariant
   property: EMA_{t} < EMA_{t-5} for healthy training (5-epoch window)

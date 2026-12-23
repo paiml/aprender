@@ -31,6 +31,11 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Autograd/TrainerSettings.lean
+    model_of: entrenar::transformer::embedding::Embedding
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-LOOP-TRW-001, FALSIFY-EM-005 and FALSIFY-AW-012, Rust tests in aprender-train
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:

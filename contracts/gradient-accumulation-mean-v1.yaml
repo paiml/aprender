@@ -26,6 +26,12 @@ description: |
   param.grad by 1/window before clip+step, where window = (step % accum_steps) + 1 (correct also
   for a short final window).
 equations:
+  C-GRADACC-003: {formula: '∀ k, bs: concat(windows(k, bs)) = bs', lean_theorem: ProvableContracts.Autograd.windows_flatten}
+  C-GRADACC-004: {formula: '∀ w ∈ windows(k, bs): 0 < |w| ∧ |w| ≤ max(k, 1)', lean_theorem: ProvableContracts.Autograd.windows_size}
+  C-GRADACC-005: {formula: '∀ w ∈ windows(k, bs) but the last: w ≠ [] ∧ |w| = max(k, 1)', lean_theorem: ProvableContracts.Autograd.windows_full}
+  C-GRADACC-006: {formula: '∀ k, gs: handed(k, gs) = [ (1/|w|)·Σ w : w ∈ windows(k, gs) ]', lean_theorem: ProvableContracts.Autograd.accEpoch_eq_mean}
+  C-GRADACC-007: {formula: 'Σ [1, 1] ≠ mean [1, 1]', lean_theorem: ProvableContracts.Autograd.oldWindowGrad_wrong}
+  C-GRADACC-008: {formula: 'concat(windows without flush(2, [1,2,3])) ≠ [1,2,3]', lean_theorem: ProvableContracts.Autograd.oldWindows_drops}
   C-GRADACC-001:
     description: "The optimizer steps on the MEAN of the window's micro-batch gradients"
     formula: "g_step = (1/W)·Σ_{i in window} g_i,  W = (step % accum_steps) + 1"
@@ -41,8 +47,43 @@ falsification:
     evidence: "cargo test -p aprender-train --lib falsify_gradient_accumulation_is_mean_not_sum"
 
 falsification_tests:
+  - id: FALSIFY-GRADIENT_ACCUMULATION_MEAN-002
+    rule: TransformerTrainer window gradient is the mean
+    prediction: full and short last window hand (gA+gB)/2 to the optimizer
+    test: cargo test -p aprender-train --lib window_gradient_is_the_mean_also_for_a_short_last_window
+    if_fails: the batch gradients of a window are summed
+  - id: FALSIFY-GRADIENT_ACCUMULATION_MEAN-003
+    rule: TransformerTrainer flushes the last partial window
+    prediction: 5 batches with 4 accumulation steps make 2 optimizer steps
+    test: cargo test -p aprender-train --lib ts_transformer_accumulation_flushes_last_partial_window
+    if_fails: the last batches of an epoch are dropped
   - id: FALSIFY-GRADIENT_ACCUMULATION_MEAN-001
     description: "C-GRADACC-001/002: accum=2 over two identical micro-batches under SGD(lr=1), clip off, equals accum=1 over one batch"
     test: "cargo test -p aprender-train --lib falsify_gradient_accumulation_is_mean_not_sum"
     prediction: "final params of run(2,2) == run(1,1) within 1e-5"
     if_fails: "accumulation steps on the SUM of micro-batch grads (K-fold effective LR inflation)"
+proof_obligations:
+  - id: GA-TR-001
+    type: equivalence
+    property: TransformerTrainer steps on the mean of each accumulation window
+    formal: '∀ k, gs: handed(k, gs) = [ (1/|w|)·Σ w : w ∈ windows(k, gs) ]'
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Autograd.accEpoch_eq_mean
+      module: ProvableContracts.Theorems.Autograd.TrainerSettings
+      status: proved
+      depends_on: [Autograd.windows_flatten, Autograd.winFold_inv]
+      mathlib_imports: [Mathlib.Data.Real.Sqrt]
+      notes: 'Theorem about real numbers; f32 rounding and that the Rust code follows the formula are tested, not proved. An epoch without max_steps; batches of size 0 are skipped. One batch gradient is the SUM over its sequences; no mean over sequences is claimed.'
+  - id: GA-TR-002
+    type: invariant
+    property: No batch of an epoch is left out of the windows, or used twice
+    formal: '∀ k, bs: concat(windows(k, bs)) = bs'
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Autograd.windows_flatten
+      module: ProvableContracts.Theorems.Autograd.TrainerSettings
+      status: proved
+      depends_on: [Autograd.winFold_inv, Autograd.windows_size, Autograd.windows_full]
+      mathlib_imports: [Mathlib.Data.Real.Sqrt]
+      notes: 'Theorem about real numbers; f32 rounding and that the Rust code follows the formula are tested, not proved. When max_steps is reached the rest of the epoch is not trained.'

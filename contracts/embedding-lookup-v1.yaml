@@ -7,6 +7,9 @@ metadata:
   - Mikolov et al. (2013) Efficient Estimation of Word Representations in Vector Space
   - Vaswani et al. (2017) Attention Is All You Need
 equations:
+  train_embedding_backward: {formula: '∂(Σ_s g_s · W[tok_s])/∂W[r] = Σ_{s: tok_s = r} g_s', lean_theorem: ProvableContracts.Autograd.embed_rightBackward}
+  train_embedding_repeat: {formula: '∀ s: tok_s = r ⇒ ∂W[r] = Σ_s g_s', lean_theorem: ProvableContracts.Autograd.embed_repeat_adds}
+  train_embedding_no_grad_wrong: {formula: '∂ ≠ 0 (a zero backward step is wrong)', lean_theorem: ProvableContracts.Autograd.embed_no_grad_wrong}
   embedding_lookup:
     formula: output[i] = W[token_ids[i]]  for i in 0..seq_len
     domain: token_ids[i] in {0, 1, ..., vocab_size - 1}, W in R^{vocab_size x d_model}
@@ -24,6 +27,18 @@ equations:
     - result.len() == token_ids.len() * embed_dim
     - result.iter().all(|v| v.is_finite())
 proof_obligations:
+- id: EM-GRAD-005
+  type: equivalence
+  property: aprender-train embedding backward is the true gradient of the lookup
+  formal: '∀ tok g W: bwd(g)[r] = Σ_{s: tok_s = r} g_s is the gradient of Σ g · y[tok] in y'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.embed_rightBackward
+    module: ProvableContracts.Theorems.Autograd.TrainerSettings
+    status: proved
+    depends_on: [Autograd.embed_repeat_adds, Autograd.embed_no_grad_wrong]
+    mathlib_imports: [Mathlib.Data.Real.Sqrt]
+    notes: 'Theorem about real numbers; f32 rounding and that the Rust code follows the formula are tested, not proved. All sizes and token lists; a token outside the vocabulary gives a zero row and no gradient. Also covers LearnedPositionEmbedding with clamped positions as tokens.'
 - id: EM-BND-001
   type: bound
   property: Output shape correctness
@@ -45,14 +60,17 @@ proof_obligations:
   formal: W[j][k] is finite implies output[i][k] is finite for all i, k
   applies_to: all
 verification_summary:
-  total_obligations: 4
-  l2_property_tested: 4
+  total_obligations: 5
+  l2_property_tested: 5
   l3_kani_proved: 4
-  l4_lean_proved: 4
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 0
   mathlib_imports: true
   lean_proved_obligations:
+  - obligation: aprender-train embedding backward is the true gradient of the lookup
+    theorem: ProvableContracts.Autograd.embed_rightBackward
+    file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Autograd/TrainerSettings.lean
   - obligation: Output shape correctness
     theorem: ProvableContracts.Embedding.gather_length
     file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Embedding/Shape.lean
@@ -102,6 +120,11 @@ enforcement:
     check: contract_tests::FALSIFY-EM-002
     severity: ERROR
 falsification_tests:
+- id: FALSIFY-EM-005
+  rule: aprender-train embedding backward matches a central difference
+  prediction: repeated tokens add up in the table gradient
+  test: cargo test -p aprender-train --lib ts_embedding_forward_grad_matches_finite_difference
+  if_fails: the embedding table gets no or a wrong gradient
 - id: FALSIFY-EM-001
   rule: Output shape correctness
   prediction: output.shape = (seq_len, d_model) for any valid seq_len
@@ -166,5 +189,5 @@ qa_gate:
   - oob_safety
   - determinism
   - finite_output
-  pass_criteria: All 4 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 5 falsification tests pass + Kani harnesses verify
   falsification: Replace lookup with zero vector regardless of token_id

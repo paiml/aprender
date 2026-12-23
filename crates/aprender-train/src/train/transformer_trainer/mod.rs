@@ -35,6 +35,8 @@ pub mod zero;
 mod falsify_lora_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_mean_tests;
 
 // Re-export all public types
 pub use batch::LMBatch;

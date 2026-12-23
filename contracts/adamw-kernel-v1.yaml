@@ -7,6 +7,9 @@ metadata:
   - Loshchilov & Hutter (2017) Decoupled Weight Decay Regularization
   - 'Kingma & Ba (2014) Adam: A Method for Stochastic Optimization'
 equations:
+  weight_decay_difference: {formula: 'θ(λ1) − θ(λ2) = lr·(λ2 − λ1)·θ', lean_theorem: ProvableContracts.Autograd.adamw_decay_diff}
+  weight_decay_matters: {formula: 'lr ≠ 0 ∧ θ ≠ 0 ∧ λ1 ≠ λ2 ⇒ θ(λ1) ≠ θ(λ2)', lean_theorem: ProvableContracts.Autograd.adamw_decay_matters}
+  weight_decay_matters_under_warmup: {formula: '0 < lr ∧ θ ≠ 0 ∧ λ1 ≠ λ2 ⇒ θ(λ1) ≠ θ(λ2) at lr_(t+1)', lean_theorem: ProvableContracts.Autograd.trainer_decay_matters}
   adam_moments:
     formula: m_t = beta1 * m_{t-1} + (1 - beta1) * g_t
     domain: g_t in R^d, m_0 = 0, beta1 in (0, 1)
@@ -52,6 +55,18 @@ equations:
     - params.len() > 0
     lean_theorem: Theorems.Weight_Update
 proof_obligations:
+- id: AW-INV-012
+  type: invariant
+  property: Two weight decay settings give different updates of a non-zero weight
+  formal: 'lr ≠ 0 ∧ θ ≠ 0 ∧ λ1 ≠ λ2 ⇒ θ(λ1) ≠ θ(λ2)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.adamw_decay_matters
+    module: ProvableContracts.Theorems.Autograd.TrainerSettings
+    status: proved
+    depends_on: [Autograd.adamw_decay_diff, Autograd.trainer_decay_matters]
+    mathlib_imports: [Mathlib.Data.Real.Sqrt]
+    notes: 'Theorem about real numbers; f32 rounding and that the Rust code follows the formula are tested, not proved. Same gradient and same optimizer state; weights without a gradient are not touched. Betas are not covered.'
 - id: AW-PRE-001
   type: precondition
   property: Hyperparameters valid, inputs finite
@@ -104,10 +119,10 @@ proof_obligations:
   tolerance: 8.0
   applies_to: simd
 verification_summary:
-  total_obligations: 11
-  l2_property_tested: 11
+  total_obligations: 12
+  l2_property_tested: 12
   l3_kani_proved: 0
-  l4_lean_proved: 9
+  l4_lean_proved: 10
   l4_sorry_count: 0
   l4_not_applicable: 2
   notes: >-
@@ -175,6 +190,11 @@ enforcement:
     check: contract_tests::FALSIFY-AW-002
     severity: ERROR
 falsification_tests:
+- id: FALSIFY-AW-012
+  rule: TransformerTrainer uses weight_decay and the betas
+  prediction: another weight_decay, beta1 or beta2 gives other weights
+  test: cargo test -p aprender-train --lib ts_transformer_weight_decay_and_betas_are_used
+  if_fails: a setting never reaches the optimizer
 - id: FALSIFY-AW-001
   rule: Decoupled weight decay
   prediction: AdamW(g, lambda) != Adam(g + lambda*theta) for lambda > 0
@@ -316,5 +336,5 @@ qa_gate:
   - moment_positivity
   - update_finiteness
   - simd_equivalence
-  pass_criteria: All 11 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 12 falsification tests pass + Kani harnesses verify
   falsification: Move weight decay inside gradient (L2 instead of decoupled)
