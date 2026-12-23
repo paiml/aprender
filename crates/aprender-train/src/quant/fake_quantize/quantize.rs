@@ -1,7 +1,9 @@
 //! Fake quantization operation with Straight-Through Estimator (STE).
 
+use crate::autograd::{BackwardOp, Tensor};
 use crate::quant::range::asymmetric_params;
-use crate::Tensor;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::config::FakeQuantConfig;
 
@@ -70,11 +72,16 @@ impl FakeQuantize {
     /// Forward pass: fake quantize (quantize → dequantize)
     ///
     /// Simulates quantization effects while keeping values in floating point.
-    /// Output = dequantize(quantize(input))
+    /// Output = dequantize(quantize(input)). When `input.requires_grad()` is set,
+    /// records an STE backward step that passes the gradient unchanged (not clipped).
     pub fn forward(&self, input: &Tensor) -> Tensor {
         let data: Vec<f32> = input.data().iter().map(|&x| self.fake_quantize_value(x)).collect();
-
-        Tensor::new(ndarray::arr1(&data), input.requires_grad())
+        let mut result = Tensor::new(ndarray::arr1(&data), input.requires_grad());
+        if input.requires_grad() {
+            let op = SteBackward { input: input.clone(), result_grad: result.grad_cell() };
+            result.set_backward_op(Rc::new(op));
+        }
+        result
     }
 
     /// Forward pass with auto-calibration
@@ -101,11 +108,12 @@ impl FakeQuantize {
 
     /// Backward pass with gradient clipping (clamped STE)
     ///
-    /// Clips gradients to zero outside the quantization range.
-    /// This can improve training stability.
+    /// Clips gradients to zero outside `[(qmin - zp) * scale, (qmax - zp) * scale]`
+    /// (with `zp = 0` for symmetric quantization).
     pub fn backward_clamped(&self, grad_output: &Tensor, input: &Tensor) -> Tensor {
-        let qmin_float = self.config.qmin as f32 * self.scale;
-        let qmax_float = self.config.qmax as f32 * self.scale;
+        let zp = if self.config.symmetric { 0 } else { self.zero_point };
+        let qmin_float = (self.config.qmin - zp) as f32 * self.scale;
+        let qmax_float = (self.config.qmax - zp) as f32 * self.scale;
 
         let data: Vec<f32> = grad_output
             .data()
@@ -161,5 +169,23 @@ impl FakeQuantize {
     /// Get number of quantization levels
     pub fn num_levels(&self) -> usize {
         (self.config.qmax - self.config.qmin + 1) as usize
+    }
+}
+
+struct SteBackward {
+    input: Tensor,
+    result_grad: Rc<RefCell<Option<ndarray::Array1<f32>>>>,
+}
+
+impl BackwardOp for SteBackward {
+    fn backward(&self) {
+        if let Some(grad_output) = self.result_grad.borrow().as_ref() {
+            if self.input.requires_grad() {
+                self.input.accumulate_grad(grad_output.clone());
+            }
+            if let Some(op) = self.input.backward_op() {
+                op.backward();
+            }
+        }
     }
 }

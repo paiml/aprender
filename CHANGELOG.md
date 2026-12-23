@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Asymmetric quantization in `aprender-train` lost the data range (since 0.2.0, published as `entrenar`)**: for values all above or all below zero the zero point was cut to the integer range, so `[10, 11]` came back as `1.0` and constant data as about 0. The range now always includes zero, so the `quantize` command with `--method asymmetric` writes other scales, zero points and bytes for such tensors. `calibrate_per_channel` now panics when the length does not divide by the channel count (the rest got scale 1.0).
 - **Percentile calibration ignored later data (since 0.2.0, published as `entrenar`)**: `Calibrator::percentile` kept little but the first `max_samples` values. It now draws a reservoir sample from all values seen, so calibrations over more than `max_samples` values give other scales.
+- **`FakeQuantize` in `aprender-train` passed no gradient back (since 0.2.0, published as `entrenar`)**: `forward` recorded no backward step, so layers before it were not trained; it now passes the gradient on unchanged. `backward_clamped` ignored the zero point of an asymmetric range.
 
 ## [0.83.0] - 2026-12-23
 
