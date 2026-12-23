@@ -144,8 +144,12 @@ pub struct ClassifyTrainer {
     data_hash: String,
     /// Training start timestamp (ISO 8601) for provenance
     train_start: String,
-    /// Pending resume state: `(start_epoch, original_lr_max)`, consumed by `train()`.
-    resume_state: Option<(usize, f32)>,
+    /// Construction-order index of each slot in `train_data`/`train_tokens`.
+    train_order: Vec<usize>,
+    /// Base learning rate remembered from the first schedule.
+    base_lr: Option<f32>,
+    /// Pending resume start epoch, consumed by `train()` / `train_as_coordinator()`.
+    resume_epoch: Option<usize>,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -268,6 +272,7 @@ impl ClassifyTrainer {
         // F-CKPT-017: Compute data hash for provenance
         let data_hash = Self::compute_data_hash(&corpus);
         let train_start = chrono::Utc::now().to_rfc3339();
+        let train_order = (0..train_data.len()).collect();
 
         Ok(Self {
             pipeline,
@@ -280,7 +285,9 @@ impl ClassifyTrainer {
             monitor_writer: None,
             data_hash,
             train_start,
-            resume_state: None,
+            train_order,
+            base_lr: None,
+            resume_epoch: None,
         })
     }
 
@@ -356,10 +363,10 @@ impl ClassifyTrainer {
     /// This is a simple, effective strategy for moderate imbalance (e.g. 93/7 splits).
     /// After oversampling the training set is shuffled deterministically.
     fn oversample_training_data(train_data: &mut Vec<SafetySample>, seed: u64) {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
 
-        // Count per-class
-        let mut class_indices: HashMap<usize, Vec<usize>> = HashMap::new();
+        // Count per-class (BTreeMap for deterministic class iteration order)
+        let mut class_indices: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, sample) in train_data.iter().enumerate() {
             class_indices.entry(sample.label).or_default().push(i);
         }
@@ -403,20 +410,45 @@ impl ClassifyTrainer {
         self.monitor_writer = Some(writer);
     }
 
+    /// Remember the optimizer's current LR on first use so resumes keep the first schedule's peak.
+    fn remember_base_lr(&mut self) -> f32 {
+        let cur = self.pipeline.optimizer_lr();
+        *self.base_lr.get_or_insert(cur)
+    }
+
+    /// Restore `train_data` and `train_tokens` to their construction order (after oversampling).
+    fn restore_train_order(&mut self) {
+        for i in 0..self.train_order.len() {
+            while self.train_order[i] != i {
+                let j = self.train_order[i];
+                self.train_order.swap(i, j);
+                self.train_data.swap(i, j);
+                self.train_tokens.swap(i, j);
+            }
+        }
+    }
+
+    /// Consume pending resume epoch, reset to construction order, and replay skipped shuffles.
+    fn replay_resume_shuffles(&mut self) -> usize {
+        let start_epoch = self.resume_epoch.take().unwrap_or(0);
+        self.restore_train_order();
+        for epoch in 0..start_epoch {
+            self.shuffle_training_data(epoch);
+        }
+        start_epoch
+    }
+
     /// Consume pending resume state, build and advance the LR scheduler, and
     /// fast-forward skipped epoch shuffles so batch order matches an uninterrupted run.
     fn prepare_schedule(&mut self, batches_per_epoch: usize) -> (usize, WarmupCosineDecayLR) {
-        let (start_epoch, lr_max) =
-            self.resume_state.take().unwrap_or_else(|| (0, self.pipeline.optimizer_lr()));
+        let lr_max = self.remember_base_lr();
+        let start_epoch = self.replay_resume_shuffles();
         let total_steps = self.config.epochs * batches_per_epoch;
         let warmup_steps = (self.config.warmup_fraction * total_steps as f32) as usize;
         let mut scheduler =
             WarmupCosineDecayLR::new(lr_max, self.config.lr_min, warmup_steps, total_steps);
         for _ in 0..(start_epoch * batches_per_epoch) {
             scheduler.step();
-        }
-        for epoch in 0..start_epoch {
-            self.shuffle_training_data(epoch);
         }
         (start_epoch, scheduler)
     }
@@ -585,10 +617,7 @@ impl ClassifyTrainer {
             self.train_data.len(),
         );
 
-        let start_epoch = self.resume_state.take().map_or(0, |(e, _)| e);
-        for epoch in 0..start_epoch {
-            self.shuffle_training_data(epoch);
-        }
+        let start_epoch = self.replay_resume_shuffles();
 
         let mut epoch_metrics_vec: Vec<EpochMetrics> =
             Vec::with_capacity(self.config.epochs.saturating_sub(start_epoch));
@@ -855,6 +884,7 @@ impl ClassifyTrainer {
             let j = (rng_state >> 33) as usize % (i + 1);
             self.train_data.swap(i, j);
             self.train_tokens.swap(i, j);
+            self.train_order.swap(i, j);
         }
     }
 
@@ -1415,11 +1445,12 @@ impl ClassifyTrainer {
                 .map_or(0, |e| e as usize)
         };
 
-        let lr_max = self.resume_state.map_or_else(|| self.pipeline.optimizer_lr(), |(_, lr)| lr);
+        let _ = self.remember_base_lr();
         if let Ok(lr_data) = reader.read_tensor_f32("__training__.learning_rate") {
             self.pipeline.set_optimizer_lr(lr_data[0]);
         }
-        self.resume_state = Some((epoch.saturating_add(1), lr_max));
+        self.restore_train_order();
+        self.resume_epoch = Some(epoch.saturating_add(1));
 
         println!(
             "  Resumed from APR checkpoint: epoch {epoch}, optimizer step {}",

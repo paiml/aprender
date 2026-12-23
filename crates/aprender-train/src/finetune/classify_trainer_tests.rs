@@ -5827,3 +5827,304 @@ fn test_classify_trainer_resume_continues_epochs_lr_and_weights() {
         assert!(b_diff < 1e-5, "lora[{idx}].lora_b mismatch after resume: max diff = {b_diff}");
     }
 }
+
+type WeightSnapshot = (Vec<f32>, Vec<f32>, Vec<(Vec<f32>, Vec<f32>)>);
+
+fn imbalanced_resume_corpus() -> Vec<SafetySample> {
+    (0..20)
+        .map(|i| {
+            let label = usize::from(i % 4 == 0);
+            SafetySample {
+                input: if label == 0 {
+                    format!("safe_sample_{i:02}")
+                } else {
+                    format!("risk_sample_{i:02}")
+                },
+                label,
+            }
+        })
+        .collect()
+}
+
+fn reuse_resume_pipeline(learning_rate: f32) -> ClassifyPipeline {
+    let mut model_config = TransformerConfig::tiny();
+    model_config.hidden_size = 16;
+    model_config.num_attention_heads = 2;
+    model_config.num_kv_heads = 2;
+    model_config.intermediate_size = 32;
+    model_config.num_hidden_layers = 2;
+    model_config.vocab_size = 256;
+    model_config.max_position_embeddings = 64;
+
+    let classify_config = ClassifyConfig {
+        num_classes: 2,
+        lora_rank: 4,
+        lora_alpha: 8.0,
+        learning_rate,
+        max_seq_len: 16,
+        batch_size: 3,
+        ..ClassifyConfig::default()
+    };
+    ClassifyPipeline::new(&model_config, classify_config)
+}
+
+fn snapshot_pipeline_weights(pipeline: &ClassifyPipeline) -> WeightSnapshot {
+    let w = pipeline.classifier.weight.data().to_vec();
+    let b = pipeline.classifier.bias.data().to_vec();
+    let loras = pipeline
+        .lora_layers
+        .iter()
+        .map(|l| (l.lora_a().data().to_vec(), l.lora_b().data().to_vec()))
+        .collect();
+    (w, b, loras)
+}
+
+fn assert_weights_close(expected: &WeightSnapshot, actual: &WeightSnapshot) {
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        assert_eq!(a.len(), b.len(), "parameter length mismatch");
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max)
+    };
+    let w_diff = max_diff(&expected.0, &actual.0);
+    assert!(w_diff < 1e-5, "classifier weight mismatch after resume: max diff = {w_diff}");
+    let b_diff = max_diff(&expected.1, &actual.1);
+    assert!(b_diff < 1e-5, "classifier bias mismatch after resume: max diff = {b_diff}");
+    assert_eq!(expected.2.len(), actual.2.len(), "LoRA adapter count mismatch");
+    for (idx, ((ea, eb), (aa, ab))) in expected.2.iter().zip(&actual.2).enumerate() {
+        let a_diff = max_diff(ea, aa);
+        assert!(a_diff < 1e-5, "lora[{idx}].lora_a mismatch after resume: max diff = {a_diff}");
+        let b_diff = max_diff(eb, ab);
+        assert!(b_diff < 1e-5, "lora[{idx}].lora_b mismatch after resume: max diff = {b_diff}");
+    }
+}
+
+fn assert_reuse_resume_matches_uninterrupted(oversample_minority: bool) {
+    let dir = tempfile::tempdir().expect("create reuse resume tempdir");
+    let cfg = TrainingConfig {
+        epochs: 5,
+        save_every: 1,
+        warmup_fraction: 0.4,
+        lr_min: 1e-6,
+        early_stopping_patience: 100,
+        oversample_minority,
+        checkpoint_dir: dir.path().to_path_buf(),
+        ..TrainingConfig::default()
+    };
+    let mut trainer =
+        ClassifyTrainer::new(reuse_resume_pipeline(1e-2), imbalanced_resume_corpus(), cfg)
+            .expect("create trainer");
+
+    let construction_inputs: Vec<String> =
+        trainer.train_data().iter().map(|s| s.input.clone()).collect();
+    let construction_tokens: Vec<Vec<u32>> =
+        trainer.train_tokens.iter().map(|s| s.token_ids.clone()).collect();
+
+    let first = trainer.train();
+    assert_eq!(first.epoch_metrics.len(), 5, "first run should execute 5 epochs");
+    let first_weights = snapshot_pipeline_weights(&trainer.pipeline);
+
+    let ckpt = dir.path().join("epoch-1").join("model.apr");
+    let done_epoch = trainer
+        .resume_from_apr_checkpoint(&ckpt)
+        .expect("resume same trainer from epoch-1 checkpoint");
+    assert_eq!(done_epoch, 1, "checkpoint should report epoch 1");
+
+    let restored_inputs: Vec<String> =
+        trainer.train_data().iter().map(|s| s.input.clone()).collect();
+    let restored_tokens: Vec<Vec<u32>> =
+        trainer.train_tokens.iter().map(|s| s.token_ids.clone()).collect();
+    assert_eq!(
+        restored_inputs, construction_inputs,
+        "train_data must return to construction order (oversample_minority={oversample_minority})"
+    );
+    assert_eq!(
+        restored_tokens, construction_tokens,
+        "train_tokens must return to construction order (oversample_minority={oversample_minority})"
+    );
+
+    let second = trainer.train();
+    let resumed_epochs: Vec<usize> = second.epoch_metrics.iter().map(|m| m.epoch).collect();
+    assert_eq!(resumed_epochs, vec![2, 3, 4], "resumed run should execute epochs 2, 3, 4");
+
+    let expected_lrs = [0.0075_f32, 0.0025_f32, 1e-6_f32];
+    for ((resumed_m, whole_m), expected_lr) in
+        second.epoch_metrics.iter().zip(&first.epoch_metrics[2..]).zip(expected_lrs)
+    {
+        assert_eq!(resumed_m.epoch, whole_m.epoch, "epoch index mismatch");
+        assert!(
+            (resumed_m.learning_rate - expected_lr).abs() < 1e-5,
+            "epoch {} lr expected ~{expected_lr}, got {}",
+            resumed_m.epoch,
+            resumed_m.learning_rate
+        );
+        assert!(
+            (resumed_m.learning_rate - whole_m.learning_rate).abs() < 1e-7,
+            "epoch {} lr mismatch: resumed={} vs uninterrupted={}",
+            resumed_m.epoch,
+            resumed_m.learning_rate,
+            whole_m.learning_rate
+        );
+    }
+
+    let second_weights = snapshot_pipeline_weights(&trainer.pipeline);
+    assert_weights_close(&first_weights, &second_weights);
+}
+
+#[test]
+fn test_classify_trainer_reuse_resume_preserves_lr_order_and_weights() {
+    assert_reuse_resume_matches_uninterrupted(false);
+}
+
+#[test]
+fn test_classify_trainer_reuse_resume_with_oversample_minority() {
+    assert_reuse_resume_matches_uninterrupted(true);
+}
+
+#[test]
+fn test_classify_trainer_reuse_resume_honors_set_optimizer_lr_before_first_train() {
+    let dir = tempfile::tempdir().expect("create custom lr tempdir");
+    let cfg = TrainingConfig {
+        epochs: 5,
+        save_every: 1,
+        warmup_fraction: 0.4,
+        lr_min: 1e-6,
+        early_stopping_patience: 100,
+        checkpoint_dir: dir.path().to_path_buf(),
+        ..TrainingConfig::default()
+    };
+    let mut trainer =
+        ClassifyTrainer::new(reuse_resume_pipeline(1e-3), imbalanced_resume_corpus(), cfg)
+            .expect("create trainer");
+    trainer.pipeline_mut().set_optimizer_lr(2e-2);
+
+    let first = trainer.train();
+    assert_eq!(first.epoch_metrics.len(), 5, "first run should execute 5 epochs");
+    let first_weights = snapshot_pipeline_weights(&trainer.pipeline);
+
+    let ckpt = dir.path().join("epoch-1").join("model.apr");
+    trainer.resume_from_apr_checkpoint(&ckpt).expect("resume same trainer");
+    let second = trainer.train();
+    let resumed_epochs: Vec<usize> = second.epoch_metrics.iter().map(|m| m.epoch).collect();
+    assert_eq!(resumed_epochs, vec![2, 3, 4], "resumed run should execute epochs 2, 3, 4");
+
+    let expected_lrs = [0.015_f32, 0.005_f32, 1e-6_f32];
+    for ((resumed_m, whole_m), expected_lr) in
+        second.epoch_metrics.iter().zip(&first.epoch_metrics[2..]).zip(expected_lrs)
+    {
+        assert!(
+            (resumed_m.learning_rate - expected_lr).abs() < 1e-5,
+            "epoch {} lr should follow set_optimizer_lr(2e-2): expected ~{expected_lr}, got {}",
+            resumed_m.epoch,
+            resumed_m.learning_rate
+        );
+        assert!(
+            (resumed_m.learning_rate - whole_m.learning_rate).abs() < 1e-7,
+            "epoch {} lr mismatch: resumed={} vs uninterrupted={}",
+            resumed_m.epoch,
+            resumed_m.learning_rate,
+            whole_m.learning_rate
+        );
+    }
+    let second_weights = snapshot_pipeline_weights(&trainer.pipeline);
+    assert_weights_close(&first_weights, &second_weights);
+}
+
+#[test]
+fn test_classify_trainer_coordinator_resume_restores_construction_order() {
+    let metrics = EpochMetrics {
+        epoch: 2,
+        train_loss: 0.5,
+        train_accuracy: 0.75,
+        val_loss: 0.5,
+        val_accuracy: 0.75,
+        learning_rate: 1e-2,
+        epoch_time_ms: 1,
+        samples_per_sec: 1.0,
+    };
+
+    for oversample_minority in [false, true] {
+        let dir = tempfile::tempdir().expect("create coordinator resume tempdir");
+        let base_cfg = TrainingConfig {
+            epochs: 3,
+            save_every: 1,
+            oversample_minority,
+            checkpoint_dir: dir.path().to_path_buf(),
+            ..TrainingConfig::default()
+        };
+        let mut fresh = ClassifyTrainer::new(
+            reuse_resume_pipeline(1e-2),
+            imbalanced_resume_corpus(),
+            base_cfg.clone(),
+        )
+        .expect("create fresh trainer");
+        fresh.save_checkpoint(dir.path(), 2, &metrics).expect("save epoch-2 checkpoint");
+        for ep in 0..3 {
+            fresh.shuffle_training_data(ep);
+        }
+        let expected_inputs: Vec<String> =
+            fresh.train_data().iter().map(|s| s.input.clone()).collect();
+        let expected_tokens: Vec<Vec<u32>> =
+            fresh.train_tokens.iter().map(|s| s.token_ids.clone()).collect();
+
+        let coord_cfg = TrainingConfig {
+            distributed: Some(DistributedConfig::coordinator(
+                "127.0.0.1:0".parse().expect("valid loopback addr"),
+                0,
+            )),
+            ..base_cfg
+        };
+        let mut coord = ClassifyTrainer::new(
+            reuse_resume_pipeline(1e-2),
+            imbalanced_resume_corpus(),
+            coord_cfg,
+        )
+        .expect("create coordinator trainer");
+        let ckpt = dir.path().join("model.apr");
+
+        for pass in 0..2 {
+            assert_eq!(
+                coord.resume_from_apr_checkpoint(&ckpt).expect("coordinator resume"),
+                2,
+                "checkpoint should report epoch 2"
+            );
+            let res = coord.train();
+            assert!(
+                res.epoch_metrics.is_empty(),
+                "resuming past final epoch should run 0 remaining epochs"
+            );
+            let got_inputs: Vec<String> =
+                coord.train_data().iter().map(|s| s.input.clone()).collect();
+            let got_tokens: Vec<Vec<u32>> =
+                coord.train_tokens.iter().map(|s| s.token_ids.clone()).collect();
+            assert_eq!(
+                got_inputs, expected_inputs,
+                "coordinator pass {pass} train_data order mismatch (oversample={oversample_minority})"
+            );
+            assert_eq!(
+                got_tokens, expected_tokens,
+                "coordinator pass {pass} train_tokens order mismatch (oversample={oversample_minority})"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_classify_trainer_oversampled_construction_order_is_deterministic() {
+    let build = || {
+        let corpus: Vec<SafetySample> = (0..30)
+            .map(|i| {
+                // Class 0 is the majority; classes 1..=4 are all oversampled.
+                let label = if i < 18 { 0 } else { 1 + i % 4 };
+                SafetySample { input: format!("sample_{i:02}"), label }
+            })
+            .collect();
+        let mut pipeline = reuse_resume_pipeline(1e-2);
+        pipeline.config.num_classes = 5;
+        let cfg = TrainingConfig { oversample_minority: true, ..TrainingConfig::default() };
+        let trainer = ClassifyTrainer::new(pipeline, corpus, cfg).expect("create trainer");
+        trainer.train_data().iter().map(|s| s.input.clone()).collect::<Vec<_>>()
+    };
+    let first = build();
+    for _ in 0..4 {
+        assert_eq!(build(), first, "a resumed process must rebuild the same training order");
+    }
+}
