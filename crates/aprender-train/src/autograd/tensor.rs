@@ -2,7 +2,7 @@
 
 use super::BackwardOp;
 use ndarray::Array1;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Tensor with automatic differentiation support
@@ -19,6 +19,8 @@ use std::rc::Rc;
 pub struct Tensor {
     data: Rc<Array1<f32>>,
     grad: Rc<RefCell<Option<Array1<f32>>>>,
+    /// `0` while open for gradients; otherwise the even pass id in which this step ran.
+    spent: Rc<Cell<u64>>,
     backward_op: Option<Rc<dyn BackwardOp>>,
     requires_grad: bool,
     born: u64,
@@ -30,6 +32,7 @@ impl Tensor {
         Self {
             data: Rc::new(data),
             grad: Rc::new(RefCell::new(None)),
+            spent: Rc::default(),
             backward_op: None,
             requires_grad,
             born: super::backward::next_number(),
@@ -75,22 +78,35 @@ impl Tensor {
 
     /// Set gradient
     pub fn set_grad(&self, grad: Array1<f32>) {
-        *self.grad.borrow_mut() = Some(grad);
+        self.take_grad();
+        self.accumulate_grad(grad);
     }
 
     /// Accumulate gradient (for when tensor is used multiple times)
     pub fn accumulate_grad(&self, grad: Array1<f32>) {
+        let (prev, pass) = (self.spent.get(), super::backward::active_pass());
+        assert!(
+            pass == 0 || prev != pass,
+            "gradient added after this tensor's backward step already ran in this pass; \
+             build each op after its inputs and do not replace inputs or run a shared step early"
+        );
+        self.spent.set(0);
         let mut grad_ref = self.grad.borrow_mut();
-        if let Some(existing) = grad_ref.as_mut() {
+        if let Some(existing) = grad_ref.as_mut().filter(|_| prev == 0) {
             *existing = &*existing + &grad;
         } else {
             *grad_ref = Some(grad);
         }
     }
 
+    /// Take the gradient away, so that the next pass starts from nothing.
+    pub fn take_grad(&self) -> Option<Array1<f32>> {
+        self.grad.borrow_mut().take()
+    }
+
     /// Zero out gradient
     pub fn zero_grad(&self) {
-        *self.grad.borrow_mut() = None;
+        let _ = self.take_grad();
     }
 
     /// Scale gradient in-place (KAIZEN-037: zero-allocation gradient scaling)
@@ -126,7 +142,12 @@ impl Tensor {
 
     /// Set backward operation
     pub fn set_backward_op(&mut self, op: Rc<dyn BackwardOp>) {
-        self.backward_op = Some(super::backward::numbered(op));
+        assert!(
+            self.backward_op.is_none(),
+            "Tensor::set_backward_op: backward op already set on this tensor; \
+             create a new output tensor for the new step instead of overwriting an existing op"
+        );
+        self.backward_op = Some(super::backward::numbered(op, Rc::clone(&self.spent)));
     }
 
     pub(super) fn born(&self) -> u64 {
@@ -135,7 +156,7 @@ impl Tensor {
 
     /// Get backward operation
     pub fn backward_op(&self) -> Option<Rc<dyn BackwardOp>> {
-        self.backward_op.clone()
+        self.requires_grad.then(|| self.backward_op.clone()).flatten()
     }
 
     /// Get size

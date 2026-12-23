@@ -177,9 +177,7 @@ impl BackwardOp for FfnBridgeBackward {
         if let Some(op) = self.inner.backward_op() {
             crate::autograd::finish(&self.x_in, || op.backward());
         }
-        if let (true, Some(gx)) =
-            (self.x.requires_grad(), self.x_in.grad_cell().borrow_mut().take())
-        {
+        if let (true, Some(gx)) = (self.x.requires_grad(), self.x_in.take_grad()) {
             self.x.accumulate_grad(gx);
             if let Some(op) = self.x.backward_op() {
                 op.backward();

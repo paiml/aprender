@@ -1,12 +1,11 @@
 //! G9 S6: real Qwen4 Gated DeltaNet (GDN) decoder block (`Qwen4RealGdnBlock`).
 use super::deltanet::{dn_tensor_ungated, gated_rms_norm_tensor};
-use super::qwen4_gated_residual::{prop, wrap_op, FnBwd, Qwen4GatedResidual};
+use super::qwen4_gated_residual::{wrap_op, Qwen4GatedResidual};
 use super::qwen4_gdn_ops::{causal_conv1d_silu_tensor, decay_logit_tensor};
 use super::qwen4_moe::Qwen4FrozenMoe;
 use super::qwen4_real_gdn_load::Qwen4RealGdnLayer;
 use crate::autograd::matmul_nt;
 use crate::{Error, Result, Tensor};
-use std::{cell::Cell, rc::Rc};
 /// Geometry and hyperparameters for [`Qwen4RealGdnBlock`].
 #[derive(Debug, Clone, Copy)]
 pub struct Qwen4RealGdnConfig {
@@ -44,19 +43,7 @@ fn repeat_heads(t: &Tensor, seq: usize, nv: usize) -> Tensor {
         Some([g])
     })
 }
-fn split_qkv_bwd(
-    src: &std::cell::RefCell<Option<ndarray::Array1<f32>>>,
-    dst: &mut [f32],
-    (qkv_rows, v_row, off, hk, rep): (usize, usize, usize, usize, usize),
-) {
-    if let Some(gs) = src.borrow().as_ref() {
-        for (i, &gv) in gs.iter().enumerate() {
-            let (t, r) = (i / v_row, i % v_row);
-            dst[t * qkv_rows + off + ((r / hk) / rep) * hk + (r % hk)] += gv;
-        }
-    }
-}
-fn split_qkv(
+pub(super) fn split_qkv(
     qkv: &Tensor,
     seq: usize,
     nk: usize,
@@ -79,33 +66,17 @@ fn split_qkv(
         }
         v.extend_from_slice(&row[2 * k_row..]);
     }
-    let req = qkv.requires_grad();
-    let mut out = [Tensor::from_vec(q, req), Tensor::from_vec(k, req), Tensor::from_vec(v, req)];
-    if !req {
-        return Ok(out);
-    }
-    let (qkv_c, qg, kg, vg, rem) = (
-        qkv.clone(),
-        out[0].grad_cell(),
-        out[1].grad_cell(),
-        out[2].grad_cell(),
-        Cell::new(3usize),
-    );
-    let op = Rc::new(FnBwd(move || {
-        rem.set(rem.get() - 1);
-        if rem.get() > 0 {
-            return;
-        }
-        let mut g_qkv = vec![0.0; seq * qkv_rows];
-        split_qkv_bwd(&qg, &mut g_qkv, (qkv_rows, v_row, 0, hk, rep));
-        split_qkv_bwd(&kg, &mut g_qkv, (qkv_rows, v_row, k_row, hk, rep));
-        split_qkv_bwd(&vg, &mut g_qkv, (qkv_rows, v_row, 2 * k_row, v_row, 1));
-        prop(&qkv_c, g_qkv);
-    }));
-    for t in &mut out {
-        t.set_backward_op(op.clone());
-    }
-    Ok(out)
+    let part = |data, off, head, rp| {
+        wrap_op(data, [qkv], move |gs| {
+            let mut g = vec![0.0; seq * qkv_rows];
+            for (i, &gv) in gs.iter().enumerate() {
+                let (t, r) = (i / v_row, i % v_row);
+                g[t * qkv_rows + off + ((r / head) / rp) * head + (r % head)] += gv;
+            }
+            Some([g])
+        })
+    };
+    Ok([part(q, 0, hk, rep), part(k, k_row, hk, rep), part(v, 2 * k_row, v_row, 1)])
 }
 impl Qwen4RealGdnBlock {
     /// Construct a [`Qwen4RealGdnBlock`] from a loaded [`Qwen4RealGdnLayer`].

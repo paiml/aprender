@@ -54,6 +54,7 @@ impl LossFn for CrossEntropyLoss {
             .sum();
 
         // Create loss tensor
+        let ce = if predictions.is_empty() { f32::NAN } else { ce };
         let mut loss = Tensor::from_vec(vec![ce], true);
 
         // Set up gradient: d(CE)/d(logits) = probs - targets
