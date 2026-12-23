@@ -69,9 +69,7 @@ impl TrainingDashboard {
 
     /// Check if training is done (for app quit logic).
     pub fn is_finished(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|s| {
-            matches!(s.status, TrainingStatus::Completed | TrainingStatus::Failed(_))
-        })
+        self.snapshot.as_ref().is_some_and(|s| s.status.is_ended())
     }
 
     /// Rebuild composed widget tree from current snapshot.
@@ -280,6 +278,8 @@ fn status_display(status: &TrainingStatus) -> (&'static str, Color) {
         TrainingStatus::Paused => ("PAUSED", Color::new(0.7, 0.7, 0.7, 1.0)),
         TrainingStatus::Completed => ("DONE", Color::new(0.3, 0.7, 1.0, 1.0)),
         TrainingStatus::Failed(_) => ("FAILED", Color::new(1.0, 0.3, 0.3, 1.0)),
+        TrainingStatus::Interrupted => ("STOPPED", Color::new(1.0, 0.75, 0.2, 1.0)),
+        TrainingStatus::Stale => ("STALE", Color::new(0.5, 0.5, 0.5, 1.0)),
     }
 }
 
@@ -906,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dashboard_non_finite_metrics() {
+    fn test_dashboard_non_finite_metrics_and_ended_statuses() {
         let mut snap = TrainingSnapshot::default();
         snap.loss_history = vec![f32::NAN, 1.5, f32::INFINITY, 1.0];
         let _metrics = build_metrics_panel(&snap);
@@ -914,10 +914,15 @@ mod tests {
 
         let mut dash = TrainingDashboard::new(PathBuf::from("/tmp/exp"));
         snap.loss_history = vec![f32::NAN, f32::INFINITY];
-        snap.status = TrainingStatus::Completed;
+        snap.status = TrainingStatus::Interrupted;
         dash.snapshot = Some(snap.clone());
         dash.rebuild_widgets();
         assert!(dash.widget_tree.is_some());
         assert!(dash.is_finished());
+
+        snap.status = TrainingStatus::Stale;
+        dash.snapshot = Some(snap);
+        dash.rebuild_widgets();
+        assert!(!dash.is_finished(), "a stale run is still watched");
     }
 }

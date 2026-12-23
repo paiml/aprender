@@ -192,6 +192,8 @@ fn update_step_over_two_epochs_writes_global_step_and_total_steps() {
             .expect("json");
     assert_eq!(raw["step"], 13);
     assert_eq!(raw["steps"], 20);
+    assert_eq!(raw["pid"], serde_json::json!(std::process::id()));
+    assert_eq!(raw["pid"], serde_json::json!(std::process::id()));
 
     let mut state = TrainingState::new(dir.path());
     let snap = state.read().expect("read").expect("some");

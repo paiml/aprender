@@ -59,6 +59,8 @@ fn render_header(
         TrainingStatus::Paused => ("\u{25D0}", "Paused", TrainingPalette::WARNING),
         TrainingStatus::Completed => ("\u{25CB}", "Done", TrainingPalette::PRIMARY),
         TrainingStatus::Failed(_) => ("\u{25CF}", "FAIL", TrainingPalette::ERROR),
+        TrainingStatus::Interrupted => ("\u{25CB}", "Interrupted", TrainingPalette::WARNING),
+        TrainingStatus::Stale => ("\u{25CB}", "Stale", TrainingPalette::MUTED),
     };
 
     let elapsed = format_duration(snapshot.elapsed());

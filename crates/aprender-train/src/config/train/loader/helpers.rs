@@ -514,11 +514,11 @@ fn handle_graceful_shutdown(
         loss_history,
         trainer.current_lr(),
         0.0,
-        TrainingStatus::Completed,
+        TrainingStatus::Interrupted,
         spec,
         gpu_name,
     );
-    tracker.complete();
+    tracker.fail();
     println!("[SIGINT] Shutdown complete.");
 }
 

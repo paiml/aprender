@@ -110,6 +110,8 @@ mod tests {
             TrainingStatus::Paused,
             TrainingStatus::Completed,
             TrainingStatus::Failed("oom".to_string()),
+            TrainingStatus::Interrupted,
+            TrainingStatus::Stale,
         ];
 
         for status in &statuses {
@@ -117,6 +119,8 @@ mod tests {
             let description = match status {
                 TrainingStatus::Completed => "Completed Successfully".to_string(),
                 TrainingStatus::Failed(msg) => format!("FAILED - {msg}"),
+                TrainingStatus::Interrupted => "Interrupted".to_string(),
+                TrainingStatus::Stale => "Stale".to_string(),
                 TrainingStatus::Initializing | TrainingStatus::Running | TrainingStatus::Paused => {
                     "In progress".to_string()
                 }

@@ -131,6 +131,8 @@ impl From<&TrainingSnapshot> for HeadlessOutput {
             TrainingStatus::Paused => "Paused",
             TrainingStatus::Completed => "Completed",
             TrainingStatus::Failed(msg) => msg.as_str(),
+            TrainingStatus::Interrupted => "Interrupted",
+            TrainingStatus::Stale => "Stale",
         };
 
         Self {
@@ -335,8 +337,7 @@ impl HeadlessMonitor {
                 writer.write(&snapshot)?;
 
                 // Check for completion
-                if matches!(snapshot.status, TrainingStatus::Completed | TrainingStatus::Failed(_))
-                {
+                if snapshot.status.is_ended() {
                     // Write final status
                     match &snapshot.status {
                         TrainingStatus::Completed => {
@@ -345,6 +346,8 @@ impl HeadlessMonitor {
                         TrainingStatus::Failed(msg) => {
                             eprintln!("\nTraining failed: {msg}");
                         }
+                        TrainingStatus::Interrupted => eprintln!("\nTraining interrupted."),
+                        TrainingStatus::Stale => eprintln!("\nTraining state is stale."),
                         TrainingStatus::Initializing
                         | TrainingStatus::Running
                         | TrainingStatus::Paused => {}
@@ -476,6 +479,8 @@ mod tests {
             TrainingStatus::Paused,
             TrainingStatus::Completed,
             TrainingStatus::Failed("test error".to_string()),
+            TrainingStatus::Interrupted,
+            TrainingStatus::Stale,
         ];
 
         for status in &statuses {
@@ -486,12 +491,16 @@ mod tests {
                 TrainingStatus::Paused => "Paused",
                 TrainingStatus::Completed => "Completed",
                 TrainingStatus::Failed(msg) => msg.as_str(),
+                TrainingStatus::Interrupted => "Interrupted",
+                TrainingStatus::Stale => "Stale",
             };
 
             // Second syntactic match covering the run_loop completion check arms
             let _is_terminal = match status {
-                TrainingStatus::Completed => true,
-                TrainingStatus::Failed(_) => true,
+                TrainingStatus::Completed
+                | TrainingStatus::Failed(_)
+                | TrainingStatus::Interrupted
+                | TrainingStatus::Stale => true,
                 TrainingStatus::Initializing | TrainingStatus::Running | TrainingStatus::Paused => {
                     false
                 }

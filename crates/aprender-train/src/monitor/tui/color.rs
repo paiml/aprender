@@ -71,20 +71,26 @@ impl ColorMode {
         }
 
         // Check TERM for capability hints
-        if let Some(term) = term {
-            if term.contains("256color") || term.contains("kitty") || term.contains("alacritty") {
-                return Self::Color256;
-            }
-            if term.contains("xterm") || term.contains("screen") || term.contains("tmux") {
-                return Self::Color16;
-            }
-            if term == "dumb" || term.is_empty() {
-                return Self::Mono;
-            }
+        if let Some(mode) = term.and_then(Self::from_term) {
+            return mode;
         }
 
         // Default to 16 colors for unknown terminals
         Self::Color16
+    }
+
+    /// What the value of TERM says, `None` when it says nothing about color.
+    fn from_term(term: &str) -> Option<Self> {
+        if term.contains("256color") || term.contains("kitty") || term.contains("alacritty") {
+            return Some(Self::Color256);
+        }
+        if term.contains("xterm") || term.contains("screen") || term.contains("tmux") {
+            return Some(Self::Color16);
+        }
+        if term == "dumb" || term.is_empty() {
+            return Some(Self::Mono);
+        }
+        None
     }
 }
 
@@ -389,9 +395,10 @@ impl TrainingPalette {
         match status {
             TrainingStatus::Running => Self::SUCCESS,
             TrainingStatus::Completed => Self::PRIMARY,
-            TrainingStatus::Paused => Self::WARNING,
+            TrainingStatus::Paused | TrainingStatus::Interrupted => Self::WARNING,
             TrainingStatus::Failed(_) => Self::ERROR,
             TrainingStatus::Initializing => Self::INFO,
+            TrainingStatus::Stale => Self::MUTED,
         }
     }
 
@@ -617,6 +624,8 @@ mod tests {
             TrainingStatus::Paused,
             TrainingStatus::Failed("test".to_string()),
             TrainingStatus::Initializing,
+            TrainingStatus::Interrupted,
+            TrainingStatus::Stale,
         ] {
             match status {
                 TrainingStatus::Running => {
@@ -625,7 +634,7 @@ mod tests {
                 TrainingStatus::Completed => {
                     assert_eq!(TrainingPalette::status_color(status), TrainingPalette::PRIMARY);
                 }
-                TrainingStatus::Paused => {
+                TrainingStatus::Paused | TrainingStatus::Interrupted => {
                     assert_eq!(TrainingPalette::status_color(status), TrainingPalette::WARNING);
                 }
                 TrainingStatus::Failed(_) => {
@@ -633,6 +642,9 @@ mod tests {
                 }
                 TrainingStatus::Initializing => {
                     assert_eq!(TrainingPalette::status_color(status), TrainingPalette::INFO);
+                }
+                TrainingStatus::Stale => {
+                    assert_eq!(TrainingPalette::status_color(status), TrainingPalette::MUTED);
                 }
             }
         }

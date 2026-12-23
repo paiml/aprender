@@ -6,8 +6,12 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+/// A live status older than this is read as stale.
+pub const STALE_AFTER_MS: u64 = 15 * 60 * 1000;
+static LIVE_RUN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -190,6 +194,15 @@ pub enum TrainingStatus {
     Completed,
     /// Training failed with error
     Failed(String),
+    /// Stopped by ctrl-c
+    Interrupted,
+    /// Says it is live, but its process is gone or the file is old; derived by the reader
+    Stale,
+}
+impl TrainingStatus {
+    pub(crate) fn is_ended(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed(_) | Self::Interrupted)
+    }
 }
 
 impl Default for TrainingSnapshot {
@@ -358,6 +371,7 @@ struct WireSnapshot<'a> {
     #[serde(flatten)]
     snapshot: &'a TrainingSnapshot,
     steps: usize,
+    pid: u32,
 }
 fn cleaned_snapshot(snapshot: &TrainingSnapshot) -> TrainingSnapshot {
     let mut s = snapshot.clone();
@@ -380,6 +394,50 @@ fn cleaned_snapshot(snapshot: &TrainingSnapshot) -> TrainingSnapshot {
     }
     s
 }
+fn pid_is_gone(pid: u32) -> bool {
+    pid != 0 && Path::new("/proc").is_dir() && !Path::new(&format!("/proc/{pid}")).exists()
+}
+pub(crate) fn resolve_status(
+    status: TrainingStatus,
+    pid_gone: bool,
+    age_ms: u64,
+) -> TrainingStatus {
+    if !status.is_ended() && (pid_gone || age_ms > STALE_AFTER_MS) {
+        TrainingStatus::Stale
+    } else {
+        status
+    }
+}
+pub(crate) fn mark_interrupted(dir: &Path) -> std::io::Result<()> {
+    let mut state = TrainingState::new(dir);
+    if let Some(mut s) = state.read()? {
+        s.status = TrainingStatus::Interrupted;
+        s.timestamp_ms = now_ms();
+        state.write(&s)?;
+    }
+    Ok(())
+}
+fn track_live_dir(dir: &Path, is_live: bool) {
+    if let Ok(mut g) = LIVE_RUN_DIR.lock() {
+        if is_live {
+            *g = Some(dir.to_path_buf());
+        } else if g.as_deref() == Some(dir) {
+            *g = None;
+        }
+    }
+    if is_live {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = ctrlc::try_set_handler(|| {
+                if let Some(d) = LIVE_RUN_DIR.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = mark_interrupted(&d);
+                }
+                std::process::exit(130);
+            });
+        });
+    }
+}
+
 /// Training state manager for IPC
 ///
 /// Handles atomic read/write of training snapshots via JSON file.
@@ -388,6 +446,7 @@ pub struct TrainingState {
     state_path: std::path::PathBuf,
     /// Last read snapshot (cached)
     last_snapshot: Option<TrainingSnapshot>,
+    last_pid: u32,
     /// Last modification time
     last_modified: Option<std::time::SystemTime>,
 }
@@ -400,7 +459,7 @@ impl TrainingState {
     /// * `experiment_dir` - Path to the experiment directory
     pub fn new<P: AsRef<Path>>(experiment_dir: P) -> Self {
         let state_path = experiment_dir.as_ref().join("training_state.json");
-        Self { state_path, last_snapshot: None, last_modified: None }
+        Self { state_path, last_snapshot: None, last_pid: 0, last_modified: None }
     }
 
     /// Write a training snapshot atomically
@@ -419,12 +478,15 @@ impl TrainingState {
         let clean = cleaned_snapshot(snapshot);
         serde_json::to_writer_pretty(
             writer,
-            &WireSnapshot { snapshot: &clean, steps: clean.total_steps() },
+            &WireSnapshot { snapshot: &clean, steps: clean.total_steps(), pid: std::process::id() },
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         // Atomic rename
         fs::rename(&temp_path, &self.state_path)?;
+        if let Some(dir) = self.state_path.parent() {
+            track_live_dir(dir, !clean.status.is_ended());
+        }
 
         Ok(())
     }
@@ -441,22 +503,29 @@ impl TrainingState {
         let metadata = fs::metadata(&self.state_path)?;
         let modified = metadata.modified()?;
 
-        if self.last_modified == Some(modified) {
-            // Return cached snapshot if file hasn't changed
-            return Ok(self.last_snapshot.clone());
+        if self.last_modified != Some(modified) {
+            let raw: serde_json::Value =
+                serde_json::from_reader(BufReader::new(File::open(&self.state_path)?))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            self.last_pid = raw
+                .get("pid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            self.last_snapshot = Some(
+                serde_json::from_value(raw)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
+            );
+            self.last_modified = Some(modified);
         }
-
-        // Read and parse
-        let file = File::open(&self.state_path)?;
-        let reader = BufReader::new(file);
-        let snapshot: TrainingSnapshot = serde_json::from_reader(reader)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-
-        // Update cache
-        self.last_snapshot = Some(snapshot.clone());
-        self.last_modified = Some(modified);
-
-        Ok(Some(snapshot))
+        Ok(self.last_snapshot.clone().map(|mut s| {
+            s.status = resolve_status(
+                s.status,
+                pid_is_gone(self.last_pid),
+                now_ms().saturating_sub(s.timestamp_ms),
+            );
+            s
+        }))
     }
 
     /// Check if training state file exists
@@ -988,3 +1057,7 @@ mod tests {
 #[cfg(test)]
 #[path = "state_truth_tests.rs"]
 mod truth_tests;
+
+#[cfg(test)]
+#[path = "state_ended_tests.rs"]
+mod ended_tests;
