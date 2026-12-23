@@ -39,6 +39,12 @@ impl OnlineDistillation {
 
         for (i, peer_logits) in all_logits.iter().enumerate() {
             if i != network_idx {
+                assert!(
+                    peer_logits.len() == my_logits.len(),
+                    "peer logits must have length {}, got {}",
+                    my_logits.len(),
+                    peer_logits.len()
+                );
                 let peer_soft = softmax_with_temp(peer_logits, self.temperature);
                 let eps = 1e-10;
                 let kl: f32 = peer_soft
@@ -200,6 +206,12 @@ impl PrototypicalNetwork {
             let entry = class_sums
                 .entry(*class)
                 .or_insert_with(|| (vec![0.0; emb.len()], 0));
+            assert!(
+                emb.len() == entry.0.len(),
+                "embeddings of class {class} must have length {}, got {}",
+                entry.0.len(),
+                emb.len()
+            );
             for (i, &v) in emb.iter().enumerate() {
                 entry.0[i] += v;
             }
@@ -218,6 +230,10 @@ impl PrototypicalNetwork {
     /// Classify query embedding against prototypes.
     #[must_use]
     pub fn classify(&self, query: &[f32], prototypes: &[(usize, Vec<f32>)]) -> usize {
+        assert!(
+            !prototypes.is_empty(),
+            "prototypes must hold at least 1 class, got 0"
+        );
         let mut best_class = 0;
         let mut best_dist = f32::INFINITY;
 
@@ -255,6 +271,12 @@ impl PrototypicalNetwork {
     }
 
     fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        assert!(
+            a.len() == b.len(),
+            "query and prototype must have the same length, got {} and {}",
+            a.len(),
+            b.len()
+        );
         match self.distance {
             DistanceMetric::Euclidean => a
                 .iter()
@@ -287,12 +309,20 @@ pub struct MatchingNetwork {
 impl MatchingNetwork {
     #[must_use]
     pub fn new(temperature: f32) -> Self {
+        assert!(
+            temperature > 0.0,
+            "Temperature must be positive, got {temperature}"
+        );
         Self { temperature }
     }
 
     /// Predict class by attention-weighted combination over support set.
     #[must_use]
     pub fn predict(&self, query: &[f32], support: &[(Vec<f32>, usize)]) -> usize {
+        assert!(
+            !support.is_empty(),
+            "support must hold at least 1 example, got 0"
+        );
         use std::collections::HashMap;
         let mut class_scores: HashMap<usize, f32> = HashMap::new();
 
