@@ -45,7 +45,10 @@ Run `apr test --help` for the complete option list.
 
 Opens `URL` in headless Chrome, checks Tab reachability, drives each control,
 flags unlisted visible controls and console errors, and exits 0 only when all
-pass (`--json` prints the JSON report):
+pass (`--json` prints the JSON report). A control passes only if its expectation is
+false before the action and true after it. A listed selector covers a control only
+while it matches that one control. The page is watched for one more second after the
+last action; what appears later is not seen:
 
 ```yaml
 controls:

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -519,4 +520,246 @@ fn json_output_agrees_with_exit_code_for_pass_and_fail() {
     assert_eq!(j_fail["controls"]["ok"], 0);
     assert_eq!(j_fail["controls"]["total"], 1);
     assert_eq!(j_fail["lines"].as_array().expect("lines array").len(), 1);
+}
+
+/// Runs `apr test web` with `list` on a page with `body`.
+fn check_page(body: &str, list: &str) -> RunOut {
+    let srv = TestServer::start(body);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let list = write_list(&dir, list);
+    let list_s = list.to_str().expect("utf8 path");
+    run_apr(
+        &["test", "web", &srv.url, "--list", list_s],
+        Duration::from_secs(60),
+    )
+}
+
+/// The page is red and its output holds every one of `needles`.
+fn assert_red(out: &RunOut, needles: &[&str]) {
+    assert_eq!(out.code.map(|c| c == 0), Some(false), "{}", out.combined());
+    for n in needles {
+        assert!(out.combined().contains(n), "no '{n}': {}", out.combined());
+    }
+}
+
+const OK_LIST: &str = "controls:\n  - {name: ok, selector: '#ok', action: click, expect: {selector: '#out', text: '1'}}\n";
+const OK_BODY: &str = r##"<button id="ok">Ok</button><span id="out">0</span>
+<script>ok.addEventListener('click', () => out.textContent = '1');</script>"##;
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn every_kind_of_control_is_named_and_nothing_else() {
+    let events = [
+        "click",
+        "auxclick",
+        "dblclick",
+        "contextmenu",
+        "mousedown",
+        "mouseup",
+        "pointerdown",
+        "pointerup",
+        "touchstart",
+        "touchend",
+        "keydown",
+        "keypress",
+        "keyup",
+        "change",
+        "input",
+    ];
+    let roles = [
+        "button",
+        "link",
+        "checkbox",
+        "radio",
+        "switch",
+        "tab",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "treeitem",
+        "gridcell",
+        "scrollbar",
+        "slider",
+        "combobox",
+        "textbox",
+        "option",
+        "spinbutton",
+        "searchbox",
+    ];
+    let mut want: BTreeSet<String> = [
+        "t_button",
+        "t_link",
+        "t_input",
+        "t_select",
+        "t_textarea",
+        "t_summary",
+        "t_audio",
+        "t_video",
+        "t_tabindex",
+        "t_editable",
+    ]
+    .map(String::from)
+    .into();
+    let mut body = String::from(
+        r##"<button id="t_button">b</button><a id="t_link" href="#x">a</a><input id="t_input">
+<select id="t_select"></select><textarea id="t_textarea"></textarea>
+<details><summary id="t_summary">s</summary></details><audio id="t_audio" controls></audio>
+<video id="t_video" controls></video><div id="t_tabindex" tabindex="0">t</div>
+<div id="t_editable" contenteditable>e</div>
+<button id="x_disabled" disabled>d</button><button id="x_none" style="display:none">n</button>
+<button id="x_invisible" style="visibility:hidden">i</button><input id="x_hidden" type="hidden">
+<div id="x_plain">plain</div>"##,
+    );
+    for r in roles {
+        body.push_str(&format!(r##"<div id="r_{r}" role="{r}">r</div>"##));
+        want.insert(format!("r_{r}"));
+    }
+    let mut script = String::new();
+    for e in events {
+        body.push_str(&format!(
+            r##"<div id="p_{e}">p</div><div id="l_{e}">l</div>"##
+        ));
+        script.push_str(&format!(
+            "p_{e}.on{e} = () => {{}}; l_{e}.addEventListener('{e}', () => {{}});"
+        ));
+        want.extend([format!("p_{e}"), format!("l_{e}")]);
+    }
+    body.push_str(OK_BODY);
+    body.push_str(&format!("<script>{script}</script>"));
+    let out = check_page(&body, OK_LIST);
+    assert_red(&out, &["1 of 1 controls"]);
+    let named: BTreeSet<String> = out
+        .stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("error: control not in the list: "))
+        .filter_map(|l| l.split_once('#'))
+        .filter_map(|(_, rest)| rest.split(['.', ' ']).next())
+        .map(String::from)
+        .collect();
+    assert_eq!(named, want, "{}", out.combined());
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn a_listed_selector_covers_one_control_only() {
+    let out = check_page(
+        r##"<button class="b">first</button><span id="out">0</span>
+<script>document.querySelector('.b').onclick = () => {
+  out.textContent = '1';
+  document.body.insertAdjacentHTML('beforeend', '<button class="b">second</button>');
+};</script>"##,
+        "controls:\n  - {name: b, selector: '.b', action: click, expect: {selector: '#out', text: '1'}}\n",
+    );
+    assert_red(&out, &["control not in the list: button.b 'second'"]);
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn a_control_that_comes_late_is_seen() {
+    let add = "document.body.insertAdjacentHTML('beforeend', '<button id=late_btn>l</button>')";
+    for when in [
+        format!("setTimeout(() => {add}, 700);"),
+        format!("ok.addEventListener('click', () => setTimeout(() => {add}, 700));"),
+    ] {
+        let out = check_page(&format!("{OK_BODY}<script>{when}</script>"), OK_LIST);
+        assert_red(&out, &["control not in the list: button#late_btn"]);
+    }
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn a_control_shown_between_two_actions_is_seen() {
+    let out = check_page(
+        r##"<button id="a">a</button><button id="b">b</button><span id="out">0</span><div id="box"></div>
+<script>
+  a.onclick = () => { out.textContent = '1'; box.innerHTML = '<button id="brief">x</button>'; };
+  b.onclick = () => { out.textContent = '2'; box.innerHTML = ''; };
+</script>"##,
+        "controls:\n  - {name: a, selector: '#a', action: click, expect: {selector: '#out', text: '1'}}\n  - {name: b, selector: '#b', action: click, expect: {selector: '#out', text: '2'}}\n",
+    );
+    assert_red(&out, &["control not in the list: button#brief"]);
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn an_answer_that_is_there_before_the_action_is_red() {
+    let out = check_page(
+        r##"<button id="ok">Ok</button><span id="out">1</span>"##,
+        OK_LIST,
+    );
+    assert_red(&out, &["already answers", "0 of 1 controls"]);
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn assert_exception_and_failed_load_are_red() {
+    for (extra, needle) in [
+        (
+            "<script>console.assert(false, 'assert-marker');</script>",
+            "assert-marker",
+        ),
+        (
+            "<script>setTimeout(() => { throw new Error('throw-marker'); });</script>",
+            "throw-marker",
+        ),
+        (
+            r##"<img src="http://127.0.0.1:1/x.png" alt="">"##,
+            "Failed to load resource",
+        ),
+    ] {
+        let out = check_page(&format!("{OK_BODY}{extra}"), OK_LIST);
+        assert_red(&out, &["error: console: ", needle, "1 of 1 controls"]);
+    }
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn empty_and_missing_values_and_a_double_selector_are_red() {
+    let out = check_page(
+        &format!(r##"{OK_BODY}<i id="e"></i><b class="two">1</b><b class="two">2</b>"##),
+        "controls:\n  - {name: ok, selector: '#ok', action: click, expect: {selector: '#out', text: '1'}}\n  - {name: two, selector: '.two', action: click, expect: {selector: '#out', text: '2'}}\nvalues:\n  - {name: blank, selector: '#e'}\n  - {name: gone, selector: '#gone'}\n",
+    );
+    assert_red(
+        &out,
+        &[
+            "control two: selector matches 2 elements",
+            "value blank: empty",
+            "value gone: not found: #gone",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn a_page_that_cannot_be_scanned_is_red() {
+    let out = check_page(
+        &format!("{OK_BODY}<script>document.querySelectorAll = () => {{ throw 1; }};</script>"),
+        OK_LIST,
+    );
+    assert_red(&out, &["the page could not be scanned for controls"]);
+}
+
+#[test]
+#[ignore = "NOT RUN: needs a real Chrome; run with --ignored"]
+fn a_page_that_does_not_open_is_red() {
+    let empty = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = empty.local_addr().expect("local_addr");
+    thread::spawn(move || {
+        for mut sock in empty.incoming().map_while(Result::ok) {
+            let _ = sock.read(&mut [0u8; 4096]);
+            let _ = sock.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let list = write_list(&dir, OK_LIST);
+    let list_s = list.to_str().expect("utf8 path");
+    for url in ["http://127.0.0.1:1/".to_string(), format!("http://{addr}/")] {
+        let out = run_apr(
+            &["test", "web", &url, "--list", list_s],
+            Duration::from_secs(30),
+        );
+        assert_red(&out, &["page did not open"]);
+    }
 }

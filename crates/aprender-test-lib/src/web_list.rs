@@ -20,8 +20,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HOOK_JS: &str = "(()=>{const E=new Set(['click','mousedown','mouseup','pointerdown','pointerup','keydown','keyup','change','input']),o=EventTarget.prototype.addEventListener;EventTarget.prototype.addEventListener=function(t,...a){if(this instanceof Element&&!/^(html|body)$/i.test(this.tagName)&&E.has(t))this.__aprCtl=1;return o.call(this,t,...a);};})();";
-const SCAN_JS: &str = "((sels)=>{const R=new Set(['button','link','checkbox','radio','switch','tab','menuitem','slider','combobox','textbox','option','spinbutton','searchbox']),Q='button,a[href],input,select,textarea,summary,[tabindex],[contenteditable]',out=[];for(const e of document.querySelectorAll('*')){if(e.disabled||e.matches(':disabled')||!e.getClientRects().length||getComputedStyle(e).visibility==='hidden')continue;const c=(e.matches(Q)&&!(e.tagName==='INPUT'&&e.type==='hidden'))||R.has((e.getAttribute('role')||'').trim().toLowerCase())||typeof e.onclick==='function'||Boolean(e.__aprCtl);if(!c||sels.some(s=>{try{return e.matches(s);}catch{return false;}}))continue;const id=e.id?'#'+e.id:'',cl=typeof e.className==='string'&&e.className.trim()?'.'+e.className.trim().split(/\\s+/).join('.'):'',t=(e.textContent||'').trim().replace(/\\s+/g,' ').slice(0,40);out.push(e.tagName.toLowerCase()+id+cl+(t?\" '\"+t+\"'\":''));}return out;})";
+/// The events whose handler or listener makes an element a control.
+macro_rules! events {
+    () => {
+        "['click','auxclick','dblclick','contextmenu','mousedown','mouseup','pointerdown',\
+         'pointerup','touchstart','touchend','keydown','keypress','keyup','change','input']"
+    };
+}
+const HOOK_JS: &str = concat!("(()=>{const E=new Set(", events!(), "),o=EventTarget.prototype.addEventListener;EventTarget.prototype.addEventListener=function(t,...a){if(this instanceof Element&&!/^(html|body)$/i.test(this.tagName)&&E.has(t))this.__aprCtl=1;return o.call(this,t,...a);};})();");
+/// Names the controls of the page that the list does not name. A listed selector covers a control
+/// only while it matches that one control.
+const SCAN_JS: &str = concat!("((sels)=>{const E=", events!(), ",R=new Set(['button','link','checkbox','radio','switch','tab','menuitem','menuitemcheckbox','menuitemradio','treeitem','gridcell','scrollbar','slider','combobox','textbox','option','spinbutton','searchbox']),Q='button,a[href],input,select,textarea,summary,audio[controls],video[controls],[tabindex],[contenteditable]',found=[],own=new Set();for(const e of document.querySelectorAll('*')){if(e.disabled||e.matches(':disabled')||!e.getClientRects().length||getComputedStyle(e).visibility==='hidden')continue;if((e.matches(Q)&&!(e.tagName==='INPUT'&&e.type==='hidden'))||R.has((e.getAttribute('role')||'').trim().toLowerCase())||E.some(t=>typeof e['on'+t]==='function')||e.__aprCtl)found.push(e);}for(const s of sels){try{const m=found.filter(e=>e.matches(s));if(m.length===1)own.add(m[0]);}catch{}}return found.filter(e=>!own.has(e)).map(e=>{const id=e.id?'#'+e.id:'',cl=typeof e.className==='string'&&e.className.trim()?'.'+e.className.trim().split(/\\s+/).join('.'):'',t=(e.textContent||'').trim().replace(/\\s+/g,' ').slice(0,40);return e.tagName.toLowerCase()+id+cl+(t?\" '\"+t+\"'\":'');});})");
+/// How long the page is still watched after the last action, in steps of 100 ms.
+const SETTLE_STEPS: u32 = 10;
 const VIS_JS: &str = "e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,13 +340,16 @@ pub fn run(url: &str, list: &List, chrome: Option<&str>) -> Result<Report, Strin
                 scan_page(&drv, &sels, &list.values, &mut vals, &mut seen, &mut errors).await;
             }
         }
+        for _ in 0..SETTLE_STEPS {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            scan_page(&drv, &sels, &list.values, &mut vals, &mut seen, &mut errors).await;
+        }
         lines.extend(
             list.values
                 .iter()
                 .zip(vals)
                 .map(|(v, st)| value_line(v, st)),
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
         while let Some(Some(ev)) = ev_c.next().now_or_never() {
             if matches!(
                 ev.r#type,
@@ -460,13 +474,13 @@ async fn act(drv: &ChromiumDriver, c: &Control) -> Result<(), String> {
 }
 
 /// Polls until the page answers as the list says.
-async fn wait_answer(drv: &ChromiumDriver, e: &Expect) -> Result<(), String> {
+async fn wait_answer(drv: &ChromiumDriver, e: &Expect, wait: Duration) -> Result<(), String> {
     let read = e.attribute.as_ref().map_or_else(
         || "e.textContent".into(),
         |a| format!("e.getAttribute({})", js_str(a)),
     );
     let js = format!("(()=>{{const e=document.querySelector({});return e?{{p:true,v:{read}}}:{{p:false,v:null}};}})()", js_str(&e.selector));
-    let deadline = Instant::now() + drv.config().element_timeout;
+    let deadline = Instant::now() + wait;
     loop {
         let v = drv.execute_js(&js).await.map_err(|e| e.to_string())?;
         let res = check_expect(e, v["p"].as_bool().unwrap_or(false), v["v"].as_str());
@@ -483,9 +497,16 @@ async fn run_control(drv: &ChromiumDriver, c: &Control) -> (Line, bool) {
     let res = async {
         wait_one(drv, &c.selector).await?;
         tab_to(drv, &c.selector).await?;
+        // An answer that is there before the action says nothing about the control.
+        if wait_answer(drv, &c.expect, Duration::ZERO).await.is_ok() {
+            let sel = &c.expect.selector;
+            return Err(format!(
+                "{sel} already answers as expected before the action"
+            ));
+        }
         acted = true;
         act(drv, c).await?;
-        wait_answer(drv, &c.expect).await
+        wait_answer(drv, &c.expect, drv.config().element_timeout).await
     }
     .await;
     let line = Line {
