@@ -172,3 +172,174 @@ fn falsify_fg_linear_attention_helpers_empty_rows() {
         assert_eq!(grad.shape(), q.shape());
     }
 }
+
+/// Fixed uneven dyadic values in `[-5/16, 5/16]` (`[-0.3125, 0.3125]`).
+fn uneven(n: usize, seed: usize) -> Vec<f32> {
+    const VALUES: [f32; 11] = [
+        -0.3125, -0.25, -0.1875, -0.125, -0.0625, 0.0, 0.0625, 0.125, 0.1875, 0.25, 0.3125,
+    ];
+    (0..n)
+        .map(|i| VALUES[(i * 4 + seed * 3 + 1) % VALUES.len()])
+        .collect()
+}
+
+struct Proj {
+    weight: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl Proj {
+    fn apply(&self, row: &[f32]) -> Vec<f32> {
+        let width = row.len();
+        self.bias
+            .iter()
+            .enumerate()
+            .map(|(out, &bias)| {
+                let weights = &self.weight[out * width..(out + 1) * width];
+                let dot: f32 = weights.iter().zip(row).map(|(&w, &x)| w * x).sum();
+                dot + bias
+            })
+            .collect()
+    }
+}
+
+fn build_linear_attention(embed_dim: usize, num_heads: usize) -> (LinearAttention, [Proj; 4]) {
+    let mut layer = LinearAttention::new(embed_dim, num_heads);
+    let make_proj = |seed: usize| Proj {
+        weight: uneven(embed_dim * embed_dim, seed),
+        bias: uneven(embed_dim, seed + 1),
+    };
+    let projs = [make_proj(0), make_proj(2), make_proj(4), make_proj(6)];
+    for (idx, proj) in projs.iter().enumerate() {
+        set_param(&mut layer, 2 * idx, &proj.weight);
+        set_param(&mut layer, 2 * idx + 1, &proj.bias);
+    }
+    (layer, projs)
+}
+
+fn assert_close(got: &[f32], want: &[f32], tol: f32, label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}: length mismatch");
+    for (i, (&actual, &expected)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (actual - expected).abs() < tol,
+            "{label}[{i}] got={actual} want={expected}"
+        );
+    }
+}
+
+fn phi(x: f32) -> f32 {
+    if x > 0.0 {
+        x + 1.0
+    } else {
+        x.exp()
+    }
+}
+
+fn project_rows(proj: &Proj, data: &[f32], width: usize) -> Vec<Vec<f32>> {
+    data.chunks(width).map(|row| proj.apply(row)).collect()
+}
+
+fn plain_head_attention(
+    query_head: &[f32],
+    keys: &[Vec<f32>],
+    vals: &[Vec<f32>],
+    start: usize,
+) -> Vec<f32> {
+    let end = start + query_head.len();
+    let mut numer = vec![0.0; query_head.len()];
+    let mut denom = 0.0;
+    for (key_row, val_row) in keys.iter().zip(vals) {
+        let weight: f32 = query_head
+            .iter()
+            .zip(&key_row[start..end])
+            .map(|(&q, &k)| phi(q) * phi(k))
+            .sum();
+        denom += weight;
+        for (acc, &v) in numer.iter_mut().zip(&val_row[start..end]) {
+            *acc += weight * v;
+        }
+    }
+    assert!(denom >= 0.1, "normalizer too close to eps: {denom}");
+    numer.into_iter().map(|elem| elem / denom).collect()
+}
+
+/// Checks that equal `value` rows make every query output equal `out_proj(v_proj(row))`.
+///
+/// Entries of `W_q, b_q, W_k, b_k, query, key` lie in `[-5/16, 5/16]`, so with
+/// `embed_dim = 6` every projected Q/K coordinate is at least `-230/256` and every
+/// normalizer is at least `src_len * head_dim * exp(-460/256) > 0.99` (`>> eps = 1e-6`).
+fn check_linear_attention_constant_value(src_len: usize, tgt_len: usize) {
+    let (batch, num_heads, embed_dim) = (2, 2, 6);
+    let (layer, [_, _, val_proj, out_proj]) = build_linear_attention(embed_dim, num_heads);
+    let query_data = uneven(batch * tgt_len * embed_dim, 8);
+    let key_data = uneven(batch * src_len * embed_dim, 9);
+    let query = Tensor::new(&query_data, &[batch, tgt_len, embed_dim]);
+    let key = Tensor::new(&key_data, &[batch, src_len, embed_dim]);
+    let val_row = uneven(embed_dim, 10);
+    let value_data = val_row.repeat(batch * src_len);
+    let value = Tensor::new(&value_data, &[batch, src_len, embed_dim]);
+
+    clear_graph();
+    let output = layer.forward_linear(&query, &key, &value);
+    assert_eq!(output.shape(), &[batch, tgt_len, embed_dim]);
+
+    let expected_row = out_proj.apply(&val_proj.apply(&val_row));
+    for (idx, row) in output.data().chunks(embed_dim).enumerate() {
+        assert_close(row, &expected_row, 1e-5, &format!("row{idx}"));
+    }
+}
+
+#[test]
+fn falsify_linear_attention_constant_value_src_gt_head_dim() {
+    check_linear_attention_constant_value(4, 2);
+}
+
+#[test]
+fn falsify_linear_attention_constant_value_src_lt_head_dim() {
+    check_linear_attention_constant_value(2, 3);
+}
+
+#[test]
+fn falsify_linear_attention_constant_value_src_eq_head_dim() {
+    check_linear_attention_constant_value(3, 2);
+}
+
+#[test]
+fn falsify_linear_attention_matches_formula() {
+    let (batch, num_heads, embed_dim, head_dim) = (2, 2, 6, 3);
+    let (src_len, tgt_len) = (4, 5);
+    let (layer, [query_proj, key_proj, val_proj, out_proj]) =
+        build_linear_attention(embed_dim, num_heads);
+    let query_data = uneven(batch * tgt_len * embed_dim, 8);
+    let key_data = uneven(batch * src_len * embed_dim, 9);
+    let value_data = uneven(batch * src_len * embed_dim, 10);
+    let query = Tensor::new(&query_data, &[batch, tgt_len, embed_dim]);
+    let key = Tensor::new(&key_data, &[batch, src_len, embed_dim]);
+    let value = Tensor::new(&value_data, &[batch, src_len, embed_dim]);
+
+    clear_graph();
+    let output = layer.forward_linear(&query, &key, &value);
+    assert_eq!(output.shape(), &[batch, tgt_len, embed_dim]);
+
+    let mut expected = Vec::with_capacity(output.data().len());
+    for b in 0..batch {
+        let query_batch = &query_data[b * tgt_len * embed_dim..(b + 1) * tgt_len * embed_dim];
+        let key_batch = &key_data[b * src_len * embed_dim..(b + 1) * src_len * embed_dim];
+        let val_batch = &value_data[b * src_len * embed_dim..(b + 1) * src_len * embed_dim];
+        let queries = project_rows(&query_proj, query_batch, embed_dim);
+        let keys = project_rows(&key_proj, key_batch, embed_dim);
+        let vals = project_rows(&val_proj, val_batch, embed_dim);
+        for query_row in &queries {
+            let mut concat = Vec::with_capacity(embed_dim);
+            for h in 0..num_heads {
+                let start = h * head_dim;
+                let query_head = &query_row[start..start + head_dim];
+                let head = plain_head_attention(query_head, &keys, &vals, start);
+                concat.extend_from_slice(&head);
+            }
+            expected.extend(out_proj.apply(&concat));
+        }
+    }
+
+    assert_close(output.data(), &expected, 1e-5, "linear_attention");
+}
