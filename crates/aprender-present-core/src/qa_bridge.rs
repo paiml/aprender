@@ -31,11 +31,8 @@ impl CssRect {
     }
     #[must_use]
     pub fn contains(&self, px: f32, py: f32) -> bool {
-        self.is_valid()
-            && px >= self.x
-            && px < self.x + self.w
-            && py >= self.y
-            && py < self.y + self.h
+        let in_x = (self.x..self.x + self.w).contains(&px);
+        self.is_valid() && in_x && (self.y..self.y + self.h).contains(&py)
     }
     #[must_use]
     pub fn overlaps(&self, o: &Self) -> bool {
