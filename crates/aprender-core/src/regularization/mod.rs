@@ -244,12 +244,30 @@ impl CutMixParams {
         height: usize,
         width: usize,
     ) -> Vec<f32> {
-        let n = channels * height * width;
+        let expected = channels
+            .checked_mul(height)
+            .and_then(|ch| ch.checked_mul(width));
         assert!(
-            img1.len() == n && img2.len() == n,
-            "images must hold {n} values, got {} and {}",
+            expected == Some(img1.len()) && expected == Some(img2.len()),
+            "images must hold {} values, got {} and {}",
+            match expected {
+                Some(n) => n.to_string(),
+                None => format!("{channels} * {height} * {width} (overflow)"),
+            },
             img1.len(),
             img2.len()
+        );
+        assert!(
+            self.x1 <= self.x2 && self.x2 <= width,
+            "cutmix x bounds [{}..{}] must satisfy x1 <= x2 <= width ({width})",
+            self.x1,
+            self.x2
+        );
+        assert!(
+            self.y1 <= self.y2 && self.y2 <= height,
+            "cutmix y bounds [{}..{}] must satisfy y1 <= y2 <= height ({height})",
+            self.y1,
+            self.y2
         );
         let mut result = img1.to_vec();
 
