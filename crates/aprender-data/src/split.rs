@@ -24,7 +24,7 @@
 //! let split = DatasetSplit::stratified(&dataset, "label", 0.8, 0.2, None, None)?;
 //! ```
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use arrow::array::{Array, RecordBatch};
 
@@ -101,27 +101,7 @@ impl DatasetSplit {
         val_ratio: Option<f64>,
         seed: Option<u64>,
     ) -> Result<Self> {
-        // Validate ratios
-        let total = train_ratio + test_ratio + val_ratio.unwrap_or(0.0);
-        if (total - 1.0).abs() > 1e-9 {
-            return Err(Error::invalid_config(format!(
-                "Split ratios must sum to 1.0, got {total}"
-            )));
-        }
-
-        if train_ratio <= 0.0 || test_ratio <= 0.0 {
-            return Err(Error::invalid_config(
-                "Train and test ratios must be positive",
-            ));
-        }
-
-        if let Some(v) = val_ratio {
-            if v <= 0.0 {
-                return Err(Error::invalid_config(
-                    "Validation ratio must be positive if specified",
-                ));
-            }
-        }
+        validate_split_ratios(train_ratio, test_ratio, val_ratio, false)?;
 
         let len = dataset.len();
         if len == 0 {
@@ -185,13 +165,7 @@ impl DatasetSplit {
         val_ratio: Option<f64>,
         seed: Option<u64>,
     ) -> Result<Self> {
-        // Validate ratios
-        let total = train_ratio + test_ratio + val_ratio.unwrap_or(0.0);
-        if (total - 1.0).abs() > 1e-9 {
-            return Err(Error::invalid_config(format!(
-                "Split ratios must sum to 1.0, got {total}"
-            )));
-        }
+        validate_split_ratios(train_ratio, test_ratio, val_ratio, true)?;
 
         let len = dataset.len();
         if len == 0 {
@@ -209,47 +183,35 @@ impl DatasetSplit {
 
         let label_array = batch.column(label_idx);
 
-        // Group indices by label value
-        let groups = group_by_label(label_array)?;
+        // Group indices by label value in deterministic sorted order; refuses nulls
+        let groups = group_by_label(label_array, label_column)?;
 
         // Split each group proportionally
         let mut train_indices = Vec::new();
         let mut test_indices = Vec::new();
         let mut val_indices = Vec::new();
 
-        let base_seed = seed.unwrap_or(0);
+        let effective_val = val_ratio.unwrap_or(0.0);
 
-        for (label_value, mut indices) in groups {
-            // Shuffle within group
-            if seed.is_some() {
-                // Simple deterministic shuffle using label as additional seed component
-                let group_seed = base_seed.wrapping_add(label_value as u64);
+        for (label_key, mut indices) in groups {
+            if let Some(base_seed) = seed {
+                let group_seed = base_seed.wrapping_add(label_key.seed_offset());
                 shuffle_indices(&mut indices, group_seed);
             }
 
-            let group_len = indices.len();
-            let group_train = ((group_len as f64) * train_ratio).round() as usize;
-            let group_test = ((group_len as f64) * test_ratio).round() as usize;
-
-            let group_train = group_train.max(1).min(group_len);
+            let (group_train, group_test, _) =
+                allocate_group_counts(indices.len(), train_ratio, test_ratio, effective_val);
 
             train_indices.extend_from_slice(&indices[..group_train]);
-
-            if val_ratio.is_some() {
-                let remaining = group_len.saturating_sub(group_train);
-                let group_test = group_test.min(remaining);
-                test_indices.extend_from_slice(&indices[group_train..group_train + group_test]);
-                val_indices.extend_from_slice(&indices[group_train + group_test..]);
-            } else {
-                test_indices.extend_from_slice(&indices[group_train..]);
-            }
+            test_indices.extend_from_slice(&indices[group_train..group_train + group_test]);
+            val_indices.extend_from_slice(&indices[group_train + group_test..]);
         }
 
         // Build split datasets from indices
         let train_batch = take_indices(&batch, &train_indices)?;
         let test_batch = take_indices(&batch, &test_indices)?;
 
-        let validation = if val_ratio.is_some() && !val_indices.is_empty() {
+        let validation = if val_ratio.is_some() {
             Some(ArrowDataset::from_batch(take_indices(
                 &batch,
                 &val_indices,
@@ -264,6 +226,84 @@ impl DatasetSplit {
             validation,
         })
     }
+}
+
+const MAX_REPORTED_NULL_ROWS: usize = 10;
+
+/// Validate a single split ratio is finite and in `[0.0, 1.0]`.
+fn validate_ratio(name: &str, value: f64, allow_zero: bool) -> Result<()> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(Error::invalid_config(format!(
+            "{name} ratio must be finite and in [0.0, 1.0], got {value}"
+        )));
+    }
+    if !allow_zero && value <= 0.0 {
+        return Err(Error::invalid_config(format!(
+            "{name} ratio must be positive, got {value}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate all split ratios are finite, in range, and sum to `1.0`.
+fn validate_split_ratios(
+    train_ratio: f64,
+    test_ratio: f64,
+    val_ratio: Option<f64>,
+    allow_zero: bool,
+) -> Result<()> {
+    validate_ratio("Train", train_ratio, allow_zero)?;
+    validate_ratio("Test", test_ratio, allow_zero)?;
+    if let Some(v) = val_ratio {
+        validate_ratio("Validation", v, allow_zero)?;
+    }
+    let total = train_ratio + test_ratio + val_ratio.unwrap_or(0.0);
+    if !total.is_finite() || (total - 1.0).abs() > 1e-9 {
+        return Err(Error::invalid_config(format!(
+            "Split ratios must sum to 1.0, got {total}"
+        )));
+    }
+    Ok(())
+}
+
+/// Allocate `group_len` items across `(train, test, val)` using the existing
+/// rounding rule while ensuring any share of `0.0` receives strictly `0` rows
+/// and every row lands in a part with positive share.
+fn allocate_group_counts(
+    group_len: usize,
+    train_ratio: f64,
+    test_ratio: f64,
+    val_ratio: f64,
+) -> (usize, usize, usize) {
+    let has_train = train_ratio > 0.0;
+    let has_test = test_ratio > 0.0;
+    let has_val = val_ratio > 0.0;
+
+    let group_train = if has_train {
+        if has_test || has_val {
+            ((group_len as f64 * train_ratio).round() as usize)
+                .max(1)
+                .min(group_len)
+        } else {
+            group_len
+        }
+    } else {
+        0
+    };
+
+    let remaining = group_len - group_train;
+    let group_test = if has_test {
+        if has_val {
+            ((group_len as f64 * test_ratio).round() as usize).min(remaining)
+        } else {
+            remaining
+        }
+    } else {
+        0
+    };
+
+    let group_val = remaining - group_test;
+    (group_train, group_test, group_val)
 }
 
 /// Concatenate all batches from a dataset into a single batch
@@ -295,62 +335,126 @@ fn shuffle_batch(batch: &RecordBatch, seed: u64) -> Result<RecordBatch> {
     take_indices(batch, &indices)
 }
 
-/// Shuffle indices in place using simple LCG
+/// Shuffle indices in place using a fixed 64-bit LCG (width-independent).
 fn shuffle_indices(indices: &mut [usize], seed: u64) {
-    // Simple Fisher-Yates with LCG random
     let mut rng = seed;
     for i in (1..indices.len()).rev() {
-        // LCG: next = (a * current + c) mod m
         rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        let j = (rng as usize) % (i + 1);
+        let j = (rng % (i as u64 + 1)) as usize;
         indices.swap(i, j);
     }
 }
 
-/// Group row indices by label value
-fn group_by_label(label_array: &Arc<dyn Array>) -> Result<HashMap<i64, Vec<usize>>> {
+/// Ordered label key for deterministic stratification across all platforms.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum LabelKey {
+    Int(i64),
+    UInt(u64),
+    Str(String),
+}
+
+impl LabelKey {
+    fn seed_offset(&self) -> u64 {
+        match self {
+            Self::Int(v) => *v as u64,
+            Self::UInt(v) => *v,
+            Self::Str(s) => fnv1a_64(s.as_bytes()),
+        }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn format_null_label_error(label_column: &str, total_nulls: usize, first_rows: &[usize]) -> Error {
+    let listed = first_rows
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if total_nulls > first_rows.len() {
+        format!(" (showing first {})", first_rows.len())
+    } else {
+        String::new()
+    };
+    Error::invalid_config(format!(
+        "Column '{label_column}' has {total_nulls} row(s) without a label at 1-based row(s): {listed}{suffix}"
+    ))
+}
+
+fn check_no_null_labels(label_array: &Arc<dyn Array>, label_column: &str) -> Result<()> {
+    use arrow::datatypes::DataType;
+
+    if matches!(label_array.data_type(), DataType::Null) {
+        let total = label_array.len();
+        let first_rows: Vec<usize> = (1..=total.min(MAX_REPORTED_NULL_ROWS)).collect();
+        return Err(format_null_label_error(label_column, total, &first_rows));
+    }
+    let total_nulls = label_array.null_count();
+    if total_nulls > 0 {
+        let first_rows: Vec<usize> = (0..label_array.len())
+            .filter(|&i| label_array.is_null(i))
+            .take(MAX_REPORTED_NULL_ROWS)
+            .map(|i| i + 1)
+            .collect();
+        return Err(format_null_label_error(
+            label_column,
+            total_nulls,
+            &first_rows,
+        ));
+    }
+    Ok(())
+}
+
+/// Group row indices by label value in deterministic sorted order.
+fn group_by_label(
+    label_array: &Arc<dyn Array>,
+    label_column: &str,
+) -> Result<BTreeMap<LabelKey, Vec<usize>>> {
     use arrow::{
-        array::{Int32Array, Int64Array, StringArray, UInt32Array, UInt64Array},
+        array::{Int32Array, Int64Array, LargeStringArray, StringArray, UInt32Array, UInt64Array},
         datatypes::DataType,
     };
 
-    let mut groups: HashMap<i64, Vec<usize>> = HashMap::new();
+    check_no_null_labels(label_array, label_column)?;
+
+    let mut groups: BTreeMap<LabelKey, Vec<usize>> = BTreeMap::new();
 
     match label_array.data_type() {
         DataType::Int32 => {
             let arr = downcast_label::<Int32Array>(label_array, "Int32Array")?;
-            collect_groups(arr.iter(), &mut groups, i64::from);
+            collect_groups(arr.iter(), &mut groups, |v| LabelKey::Int(i64::from(v)));
         }
         DataType::Int64 => {
             let arr = downcast_label::<Int64Array>(label_array, "Int64Array")?;
-            collect_groups(arr.iter(), &mut groups, |v| v);
+            collect_groups(arr.iter(), &mut groups, LabelKey::Int);
         }
         DataType::UInt32 => {
             let arr = downcast_label::<UInt32Array>(label_array, "UInt32Array")?;
-            collect_groups(arr.iter(), &mut groups, i64::from);
+            collect_groups(arr.iter(), &mut groups, |v| LabelKey::UInt(u64::from(v)));
         }
         DataType::UInt64 => {
             let arr = downcast_label::<UInt64Array>(label_array, "UInt64Array")?;
-            // May truncate very large values
-            collect_groups(arr.iter(), &mut groups, |v| v as i64);
+            collect_groups(arr.iter(), &mut groups, LabelKey::UInt);
         }
-        DataType::Utf8 | DataType::LargeUtf8 => {
-            // Hash string labels to i64 for grouping (alimentar#37)
+        DataType::Utf8 => {
             let arr = downcast_label::<StringArray>(label_array, "StringArray")?;
-            collect_groups(arr.iter(), &mut groups, |s: &str| {
-                // FNV-1a hash — deterministic, fast, good distribution
-                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for byte in s.as_bytes() {
-                    hash ^= u64::from(*byte);
-                    hash = hash.wrapping_mul(0x0100_0000_01b3);
-                }
-                hash as i64
-            });
+            collect_groups(arr.iter(), &mut groups, |s| LabelKey::Str(s.to_string()));
+        }
+        DataType::LargeUtf8 => {
+            let arr = downcast_label::<LargeStringArray>(label_array, "LargeStringArray")?;
+            collect_groups(arr.iter(), &mut groups, |s| LabelKey::Str(s.to_string()));
         }
         dt => {
             return Err(Error::invalid_config(format!(
                 "Unsupported label type for stratification: {dt:?}"
-            )))
+            )));
         }
     }
 
@@ -368,14 +472,14 @@ fn downcast_label<'a, T: 'static>(array: &'a Arc<dyn Array>, type_name: &str) ->
 /// Collect values from an Arrow array iterator into groups by label.
 fn collect_groups<V, F>(
     iter: impl Iterator<Item = Option<V>>,
-    groups: &mut HashMap<i64, Vec<usize>>,
-    to_i64: F,
+    groups: &mut BTreeMap<LabelKey, Vec<usize>>,
+    to_key: F,
 ) where
-    F: Fn(V) -> i64,
+    F: Fn(V) -> LabelKey,
 {
     for (i, val) in iter.enumerate() {
         if let Some(v) = val {
-            groups.entry(to_i64(v)).or_default().push(i);
+            groups.entry(to_key(v)).or_default().push(i);
         }
     }
 }
@@ -1054,3 +1158,7 @@ mod tests {
         assert_eq!(total, 100);
     }
 }
+
+#[cfg(test)]
+#[path = "split_repair_tests.rs"]
+mod split_repair_tests;
