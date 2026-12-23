@@ -1,4 +1,5 @@
 use super::attention_gqa::GroupedQueryAttention;
+use super::positional_encoding::record_attention_grad;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -149,6 +150,37 @@ fn repeat_single_kv_head(
     }
 }
 
+/// Backward of [`repeat_kv_heads`]: every key/value head gets the sum of the
+/// gradients of its copies.
+struct RepeatKvHeadsBackward {
+    groups: usize,
+    input_shape: Vec<usize>,
+}
+
+impl crate::autograd::GradFn for RepeatKvHeadsBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let head = self.input_shape[2] * self.input_shape[3];
+        let grad: Vec<f32> = grad_output
+            .data()
+            .chunks(self.groups * head)
+            .flat_map(|copies| {
+                let mut sum = vec![0.0; head];
+                for copy in copies.chunks(head) {
+                    for (s, g) in sum.iter_mut().zip(copy) {
+                        *s += g;
+                    }
+                }
+                sum
+            })
+            .collect();
+        vec![Tensor::from_vec(grad, &self.input_shape)]
+    }
+
+    fn name(&self) -> &'static str {
+        "RepeatKvHeadsBackward"
+    }
+}
+
 /// Repeat KV heads to match Q heads for Grouped Query Attention.
 pub(super) fn repeat_kv_heads(x: &Tensor, groups: usize) -> Tensor {
     if groups == 1 {
@@ -173,7 +205,14 @@ pub(super) fn repeat_kv_heads(x: &Tensor, groups: usize) -> Tensor {
         }
     }
 
-    Tensor::from_vec(output, &[batch, num_heads, seq_len, head_dim])
+    let mut result = Tensor::from_vec(output, &[batch, num_heads, seq_len, head_dim]);
+    record_attention_grad(x, &mut result, || {
+        std::sync::Arc::new(RepeatKvHeadsBackward {
+            groups,
+            input_shape: shape.to_vec(),
+        })
+    });
+    result
 }
 
 // ============================================================================

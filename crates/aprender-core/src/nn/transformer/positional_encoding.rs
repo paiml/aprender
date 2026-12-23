@@ -275,7 +275,7 @@ pub(crate) fn transpose_last_two(x: &Tensor) -> Tensor {
 
 /// Record a single-input attention helper backward edge on the autograd tape
 /// (PMAT-914). No-op unless grad tracking is on AND the input requires grad.
-fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {
