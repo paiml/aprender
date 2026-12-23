@@ -1,0 +1,93 @@
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: "2026-12-23"
+  author: PAIML Engineering
+  description: Rules of the self-supervised views, the core-set selection and progressive distillation
+  references:
+  - "Gidaris et al. (2018) rotation prediction; Noroozi and Favaro (2016) jigsaw puzzles"
+  - "Sener and Savarese (2018) core-set selection; Salimans and Ho (2022) progressive distillation"
+equations:
+  rotation_bijection: {formula: '∀ h, w, c, r: rotate is a bijection on the c·h·w places, odd r ⇒ shape w×h', lean_theorem: ProvableContracts.Autograd.rotFlat_spec}
+  rotation_turns: {formula: '∀ y < h, x < w: rot r = r quarter turns ∧ four turns = identity', lean_theorem: ProvableContracts.Autograd.rotXY_quarter_turns}
+  rotation_old_wrong: {formula: 'h = 2, w = 3, r = 1, stride w: two pixels ⇒ place 6', lean_theorem: ProvableContracts.Autograd.oldRotIdx_collision}
+  jigsaw_list: {formula: '∀ n, picks: list has no duplicate ∧ every member permutes 0..n', lean_theorem: ProvableContracts.Autograd.buildPerms_spec}
+  jigsaw_label: {formula: '∀ label: shuffled_j = patches_(perm_label(j)) ⇒ label recovers the picture', lean_theorem: ProvableContracts.Autograd.jigsaw_label_spec}
+  jigsaw_old_wrong: {formula: '¬ ∃ perm: ∀ label, pick: shuffle(pick) = perm(label)', lean_theorem: ProvableContracts.Autograd.oldJigsaw_ambiguous}
+  coreset_size: {formula: '|select(n, k)| = min(k, unlabeled) ∧ no duplicate', lean_theorem: ProvableContracts.Autograd.coresetSelect_spec}
+  coreset_old_wrong: {formula: 'n = 5, k = 2, nothing labeled: old ⇒ 3 points', lean_theorem: ProvableContracts.Autograd.oldCoreset_extra}
+  distill_round: {formula: 't < c ⇒ t ≤ max(c/2, t) < c ∧ (2·new = c ⇔ c even ∧ 2t ≤ c)', lean_theorem: ProvableContracts.Autograd.halveStep_spec}
+  distill_ends: {formula: 't ≤ c ⇒ finitely many rounds reach t and stay', lean_theorem: ProvableContracts.Autograd.halveRounds_terminates}
+  distill_powers: {formula: 'c = 2^j·t ∧ t > 0 ⇒ all j rounds are exactly 2:1 ∧ end at t', lean_theorem: ProvableContracts.Autograd.halveRounds_pow_two}
+  distill_old_wrong: {formula: 'old: stops at 8 for target 4 ∧ halves 6 to 3', lean_theorem: ProvableContracts.Autograd.oldDistill_bugs}
+proof_obligations:
+- id: SAV-INV-001
+  type: invariant
+  property: A quarter turn of any picture loses no pixel
+  formal: '∀ h, w, c, r: rotate is a bijection on the c·h·w places'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.rotFlat_spec
+    module: ProvableContracts.Theorems.Autograd.SamplingViews
+    status: proved
+    notes: 'About the flat index of the code; image.len() = c·h·w is assumed (a shorter slice panics). That the Rust code follows the formula is tested, not proved.'
+- id: SAV-INV-002
+  type: invariant
+  property: The jigsaw label names the permutation that was applied
+  formal: '∀ label: shuffled_j = patches_(perm_label(j))'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.jigsaw_label_spec
+    module: ProvableContracts.Theorems.Autograd.SamplingViews
+    status: proved
+    notes: 'Different labels give different shuffles only if the patches differ. The end of the drawing loop and num_permutations = 0 (panics) are not covered. The code is tested, not proved.'
+- id: SAV-INV-003
+  type: invariant
+  property: The core-set has the requested size and no point twice
+  formal: '|select(n, k)| = min(k, unlabeled)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.coresetSelect_spec
+    module: ProvableContracts.Theorems.Autograd.SamplingViews
+    status: proved
+    notes: 'For any choice of the next point; distances are not modelled. Labeled indices out of range are not covered. The code is tested, not proved.'
+- id: SAV-INV-004
+  type: invariant
+  property: Progressive distillation halves and ends at the target
+  formal: 't ≤ c ⇒ finitely many rounds reach t and stay'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.halveRounds_terminates
+    module: ProvableContracts.Theorems.Autograd.SamplingViews
+    status: proved
+    notes: 'A round is exactly 2:1 only if the steps are even and at least twice the target (6 to 4 is not). compute_loss counts no steps and nothing is claimed about it.'
+falsification_tests:
+- id: FALSIFY-SAV-001
+  rule: Rotation of a picture that is not square
+  prediction: a 2×3 picture turns into 3×2 and four turns give it back
+  test: cargo test -p aprender-core --lib test_rotation_of_a_non_square_image
+  if_fails: pixels are lost or overwritten
+- id: FALSIFY-SAV-002
+  rule: Jigsaw label fixes the shuffle
+  prediction: the label's permutation recovers the picture
+  test: cargo test -p aprender-core --lib test_jigsaw_label_fixes_the_shuffle
+  if_fails: the label is unrelated to the shuffle
+- id: FALSIFY-SAV-003
+  rule: Core-set size
+  prediction: select returns min(k, unlabeled) distinct unlabeled points
+  test: cargo test -p aprender-core --lib test_core_set_returns_exactly_k
+  if_fails: one point too many when nothing is labeled
+- id: FALSIFY-SAV-004
+  rule: Progressive distillation ends at the target
+  prediction: halving stops exactly at the target
+  test: cargo test -p aprender-core --lib test_progressive_distillation_ends_exactly_at_target
+  if_fails: it stops at twice the target or goes below it
+qa_gate:
+  id: F-SAV-001
+  name: Sampling And Views Contract
+  checks:
+  - rotation_keeps_every_pixel
+  - jigsaw_label
+  - coreset_size
+  - distillation_ends_at_target
+  pass_criteria: FALSIFY-SAV-001 to 004 pass

@@ -61,6 +61,13 @@ equations:
     preconditions:
     - input.len() > 0
     lean_theorem: Theorems.RepeatPenalty
+  temperature_zero: {formula: '∀ xs ≠ [], r ∈ [0,1): T = 0 ⇒ sample = first index of max(xs)', lean_theorem: ProvableContracts.Autograd.tempZero_spec}
+  temperature_limit: {formula: '∀ unique max m: T → 0+ ⇒ softmax(l/T)_m → 1', lean_theorem: ProvableContracts.Autograd.softmax_temp_tendsto_one}
+  temperature_zero_old_wrong: {formula: '[1,5,2,0,3]: every test r < cumsum false ⇒ 4 ∧ repaired ⇒ 1', lean_theorem: ProvableContracts.Autograd.oldTempZero_vs_new}
+  repeat_penalty_once: {formula: '∀ i: out_i = if i ∈ tokens then pen(ρ, l_i) else l_i', lean_theorem: ProvableContracts.Autograd.repPenalty_eq}
+  repeat_penalty_window: {formula: '∀ i: |ρ−1| > 1e-6 ⇒ out_i = if i ∈ window then pen(ρ, l_i) else l_i', lean_theorem: ProvableContracts.Autograd.repPenaltyWindow_eq}
+  repeat_penalty_never_raises: {formula: '∀ i: 1 ≤ ρ ⇒ out_i ≤ l_i ∧ (i ∉ tokens ⇒ out_i = l_i)', lean_theorem: ProvableContracts.Autograd.repPenalty_le}
+  repeat_penalty_old_wrong: {formula: 'l = 4, ρ = 2, tokens [0,0,0]: per occurrence 1/2 ∧ once 2', lean_theorem: ProvableContracts.Autograd.oldRepPenalty_differs}
 proof_obligations:
 - id: SA-EQ-001
   type: equivalence
@@ -116,7 +123,42 @@ proof_obligations:
     temperature == 0 ⇒ argmax(logits)
   tolerance: 0.0
   applies_to: all
+- id: SA-INV-010
+  type: invariant
+  property: Each token that occurred is penalised exactly once
+  formal: '∀ i: out_i = if i ∈ tokens then pen(ρ, l_i) else l_i'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.repPenalty_eq
+    module: ProvableContracts.Theorems.Autograd.Sampling
+    status: proved
+    notes: 'Theorem about real numbers; f32 rounding, NaN and that the Rust code follows the formula are tested, not proved.'
+- id: SA-INV-011
+  type: invariant
+  property: Temperature 0 picks the largest logit, lowest index at a tie
+  formal: '∀ xs ≠ [], r ∈ [0,1): sample = first index of max(xs)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.tempZero_spec
+    module: ProvableContracts.Theorems.Autograd.Sampling
+    status: proved
+    notes: 'Theorem about real numbers; f32 rounding, NaN and that the Rust code follows the formula are tested, not proved. exp(-inf) = 0 is modelled as the one-hot vector.'
 falsification_tests:
+- id: FALSIFY-SA-010
+  rule: Repeat penalty once per token (core)
+  prediction: a token seen three times is penalised once
+  test: cargo test -p aprender-core --lib sampling_repairs_tests::repetition_penalty_once_per_token
+  if_fails: penalty applied once per occurrence
+- id: FALSIFY-SA-011
+  rule: Repeat penalty once per token (serve)
+  prediction: sampler and processor penalise once per distinct token
+  test: cargo test -p aprender-serve --lib acts_once_per_distinct_token
+  if_fails: penalty applied once per occurrence
+- id: FALSIFY-SA-012
+  rule: Temperature 0 is argmax
+  prediction: Nucleus and TopK at temperature 0 return the first index of the maximum
+  test: cargo test -p aprender-core --lib sampling_repairs_tests::temperature_zero_is_argmax
+  if_fails: the last token is returned
 - id: FALSIFY-SA-001
   rule: Greedy = argmax
   prediction: Greedy returns maximum logit index

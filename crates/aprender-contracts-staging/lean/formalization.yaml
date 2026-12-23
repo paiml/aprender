@@ -31,6 +31,16 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Autograd/Sampling.lean
+    model_of: aprender::nn::generation::nucleus_sampler::apply_repetition_penalty
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SA-010 and FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), Rust tests
+  - module: ProvableContracts/Theorems/Autograd/SamplingViews.lean
+    model_of: aprender::nn::self_supervised::JigsawPuzzle
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SAV-001 to 004 (contracts/sampling-and-views-v1.yaml), Rust tests
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:
