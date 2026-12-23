@@ -73,6 +73,21 @@ impl MappedSafeTensors {
         }
     }
 
+    /// Extract tensor data widened to `f32`; the bool is `true` for integer/`BOOL` tensors.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if tensor is not found, offsets/length are invalid, or dtype is unsupported.
+    pub fn get_tensor_widened(&self, name: &str) -> Result<(Vec<f32>, bool), String> {
+        let meta = self.metadata.get(name).ok_or_else(|| format!("Tensor '{name}' not found"))?;
+        let [start, end] = meta.data_offsets;
+        let b = self.mmap.as_slice();
+        match (self.data_offset.checked_add(start), self.data_offset.checked_add(end)) {
+            (Some(s), Some(e)) if s <= e && e <= b.len() => extract_widened(name, meta, &b[s..e]),
+            _ => Err(format!("Tensor '{name}' data out of bounds: {start}..{end}")),
+        }
+    }
+
     /// Get raw tensor bytes (zero-copy).
     #[must_use]
     pub fn get_tensor_bytes(&self, name: &str) -> Option<&[u8]> {
@@ -169,7 +184,8 @@ impl MappedSafeTensors {
 mod safetensors_reader;
 pub use safetensors_reader::extract_tensor;
 use safetensors_reader::{
-    extract_bf16_to_f32, extract_f16_to_f32, extract_f32, parse_metadata, validate_and_read_header,
+    extract_bf16_to_f32, extract_f16_to_f32, extract_f32, extract_widened, parse_metadata,
+    validate_and_read_header,
 };
 
 #[cfg(test)]

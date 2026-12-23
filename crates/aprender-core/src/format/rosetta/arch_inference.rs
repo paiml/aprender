@@ -558,21 +558,22 @@ impl RosettaStone {
         let mut all_zero_tensors = Vec::new();
 
         for name in mapped.tensor_names() {
-            // get_tensor returns Result<Vec<f32>, String>
-            match mapped.get_tensor(name) {
-                Ok(f32_data) => {
-                    let tv = self.compute_tensor_validation(name, &f32_data);
-
-                    total_nan += tv.nan_count;
-                    total_inf += tv.inf_count;
-                    if tv.is_all_zeros() {
+            match mapped.get_tensor_widened(name) {
+                Ok((f32_data, is_int)) => {
+                    let mut tv = self.compute_tensor_validation(name, &f32_data);
+                    if is_int {
+                        tv.failures.clear();
+                        tv.is_valid = true;
+                    } else if tv.is_all_zeros() {
                         all_zero_tensors.push(name.to_string());
                     }
+                    total_nan += tv.nan_count;
+                    total_inf += tv.inf_count;
                     tensors.push(tv);
                 }
                 // Same rule as the GGUF and APR paths: unreadable is a failure,
                 // not an omission. See `unreadable_tensor_validation`.
-                Err(e) => tensors.push(Self::unreadable_tensor_validation(name, &e.to_string())),
+                Err(e) => tensors.push(Self::unreadable_tensor_validation(name, &e)),
             }
         }
 

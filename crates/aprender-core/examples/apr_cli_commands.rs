@@ -264,7 +264,7 @@ fn print_cli_commands(model_path: &Path, model_v2_path: &Path) {
     println!("--- Testing & Regression ---\n");
 
     println!("12. CANARY - Regression testing:");
-    println!("    ./target/debug/apr canary create {model} --input ref.wav --output {demo_dir}/canary.json");
+    println!("    ./target/debug/apr canary create {model} --output {demo_dir}/canary.json");
     println!("    ./target/debug/apr canary check {model_v2} --canary {demo_dir}/canary.json\n");
 
     println!("13. PROBAR - Visual regression testing export:");

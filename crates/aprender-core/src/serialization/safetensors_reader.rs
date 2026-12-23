@@ -197,3 +197,39 @@ fn bf16_to_f32(bytes: [u8; 2]) -> f32 {
 fn f16_to_f32(bytes: [u8; 2]) -> f32 {
     trueno::f16_to_f32(u16::from_le_bytes(bytes))
 }
+
+fn widen_f64(v: f64) -> f32 {
+    if !v.is_finite() || v == 0.0 { return v as f32; }
+    let y = v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+    if y == 0.0 { f32::from_bits(1).copysign(y) } else { y }
+}
+
+fn decode<const N: usize>(
+    name: &str, m: &TensorMetadata, b: &[u8], f: impl Fn([u8; N]) -> f32,
+) -> Result<Vec<f32>, String> {
+    if m.shape.iter().try_fold(N, |acc, &d| acc.checked_mul(d)) != Some(b.len()) {
+        return Err(format!("Tensor '{name}' length {} != shape {:?}", b.len(), m.shape));
+    }
+    Ok(b.as_chunks::<N>().0.iter().map(|&c| f(c)).collect())
+}
+
+pub(super) fn extract_widened(
+    name: &str, m: &TensorMetadata, b: &[u8],
+) -> Result<(Vec<f32>, bool), String> {
+    match m.dtype.as_str() {
+        "F32" => extract_f32(b).map(|v| (v, false)),
+        "BF16" => extract_bf16_to_f32(b).map(|v| (v, false)),
+        "F16" => extract_f16_to_f32(b).map(|v| (v, false)),
+        "F64" => decode::<8>(name, m, b, |c| widen_f64(f64::from_le_bytes(c))).map(|v| (v, false)),
+        "I64" => decode::<8>(name, m, b, |c| i64::from_le_bytes(c) as f32).map(|v| (v, true)),
+        "U64" => decode::<8>(name, m, b, |c| u64::from_le_bytes(c) as f32).map(|v| (v, true)),
+        "I32" => decode::<4>(name, m, b, |c| i32::from_le_bytes(c) as f32).map(|v| (v, true)),
+        "U32" => decode::<4>(name, m, b, |c| u32::from_le_bytes(c) as f32).map(|v| (v, true)),
+        "I16" => decode::<2>(name, m, b, |c| f32::from(i16::from_le_bytes(c))).map(|v| (v, true)),
+        "U16" => decode::<2>(name, m, b, |c| f32::from(u16::from_le_bytes(c))).map(|v| (v, true)),
+        "I8" => decode::<1>(name, m, b, |c| f32::from(i8::from_le_bytes(c))).map(|v| (v, true)),
+        "U8" => decode::<1>(name, m, b, |[x]| f32::from(x)).map(|v| (v, true)),
+        "BOOL" => decode::<1>(name, m, b, |[x]| f32::from(u8::from(x != 0))).map(|v| (v, true)),
+        other => Err(format!("Unsupported dtype for '{name}': {other}")),
+    }
+}

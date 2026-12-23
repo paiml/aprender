@@ -152,26 +152,21 @@ fn load_tensor_data(model_path: &Path) -> Result<TensorDataMap> {
 
 /// Load tensor data from SafeTensors format.
 fn load_tensor_data_safetensors(path: &Path) -> Result<TensorDataMap> {
-    use aprender::serialization::safetensors::load_safetensors;
+    use aprender::serialization::safetensors::MappedSafeTensors;
 
-    let (metadata, raw_data) =
-        load_safetensors(path).map_err(|e| CliError::ValidationFailed(e.clone()))?;
+    let mapped = MappedSafeTensors::open(path).map_err(CliError::ValidationFailed)?;
 
     let mut result = BTreeMap::new();
-    for (name, info) in &metadata {
-        let start = info.data_offsets[0];
-        let end = info.data_offsets[1];
-        let tensor_bytes = &raw_data[start..end];
-
-        let data: Vec<f32> = tensor_bytes
-            .chunks_exact(4)
-            .map(|chunk| {
-                let bytes: [u8; 4] = chunk.try_into().unwrap_or([0; 4]);
-                f32::from_le_bytes(bytes)
-            })
-            .collect();
-
-        result.insert(name.clone(), (data, info.shape.clone()));
+    for name in mapped.tensor_names() {
+        let (data, _) = mapped
+            .get_tensor_widened(name)
+            .map_err(|e| CliError::ValidationFailed(format!("Tensor '{name}': {e}")))?;
+        let shape = mapped
+            .get_metadata(name)
+            .ok_or_else(|| CliError::ValidationFailed(format!("Tensor '{name}' metadata missing")))?
+            .shape
+            .clone();
+        result.insert(name.to_string(), (data, shape));
     }
     Ok(result)
 }
