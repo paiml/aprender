@@ -86,7 +86,7 @@ xet = ["hf-hub", "aprender/xet"]
 code = []
 dev = []  # Enable `apr mono` subcommands (publish, shims, audit, archive)
 safetensors-compare = ["aprender/safetensors-compare"]
-inference = ["realizar", "realizar/structured-output", "trueno", "tokio", "axum", "futures-util"]
+inference = ["realizar", "realizar/structured-output", "trueno", "tokio", "axum", "futures-util", "getrandom"]
 # #3545: `trueno/cuda` is NOT optional here, and leaving it out was the defect. The inference
 # stack got CUDA through `realizar/cuda` and WORKED, while `trueno`'s backend registry — the thing
 # `apr devices` reads — was built without its cuda feature, so `default_factories()` omitted
@@ -171,10 +171,13 @@ trueno = { workspace = true, optional = true }
 trueno-quant = { workspace = true }
 
 # Async runtime for server
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time"], optional = true }
 
 # HTTP server (for serve command with inference feature)
 axum = { version = "0.7", optional = true }
+
+# Random bytes of the local page token
+getrandom = { workspace = true, optional = true }
 
 # Async streams for SSE
 futures-util = { version = "0.3", optional = true }
@@ -316,7 +319,7 @@ predicates = "3.1"
 tempfile = "3.14"
 proptest = "1.6"
 regex = "1.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 axum-test = "16"
 tower = "0.5"
 # FALSIFY-SHIP-012 — NFC normalization for tokenizer round-trip harness

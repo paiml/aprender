@@ -126,6 +126,8 @@ pub(crate) mod lint_error;
 mod lint_exit_convention_tests;
 pub(crate) mod lint_family_guard;
 pub(crate) mod lint_vacuity;
+#[cfg(feature = "inference")]
+pub mod local_page;
 pub(crate) mod manifest;
 pub(crate) mod mcp;
 pub(crate) mod merge;

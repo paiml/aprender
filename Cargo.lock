@@ -297,6 +297,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "gag",
+ "getrandom 0.2.17",
  "glob",
  "half",
  "humansize",

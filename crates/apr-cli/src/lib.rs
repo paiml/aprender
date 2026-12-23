@@ -146,6 +146,9 @@ use commands::{
 #[cfg(feature = "training")]
 use commands::{finetune, gpu, train, tune};
 
+/// Loopback HTTP/SSE server shared by `apr board` and `apr profile --web`.
+#[cfg(feature = "inference")]
+pub use commands::local_page;
 #[cfg(feature = "training")]
 pub use commands::pretrain::PretrainMode;
 
