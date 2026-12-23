@@ -214,13 +214,13 @@ impl ClassDistribution {
 
         let majority_class = counts
             .iter()
-            .max_by_key(|(_, &v)| v)
+            .max_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| kb.cmp(ka)))
             .map(|(k, _)| k.clone());
 
         let minority_class = counts
             .iter()
             .filter(|(_, &v)| v > 0)
-            .min_by_key(|(_, &v)| v)
+            .min_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| ka.cmp(kb)))
             .map(|(k, _)| k.clone());
 
         Self {
@@ -451,29 +451,18 @@ pub enum ResampleStrategy {
     Undersample,
 }
 
-/// Resample a classification dataset to address class imbalance.
-///
-/// Given a dataset and a label column, this function either oversamples
-/// minority classes (duplicating rows) or undersamples the majority class
-/// (removing rows) to produce a more balanced dataset.
-///
-/// # Arguments
-/// * `dataset` - Source dataset
-/// * `label_column` - Name of the integer or string label column
-/// * `strategy` - Oversample or Undersample
-/// * `seed` - Random seed for deterministic undersampling
-///
-/// # Errors
-/// Returns error if label column not found or dataset is empty.
 #[cfg(feature = "shuffle")]
 #[allow(clippy::cast_possible_truncation)]
 /// Group row indices by label value from an Arrow array column.
 ///
 /// Supports `Int64Array`, `Int32Array`, and `StringArray` label types.
+/// Refuses null or all-null label columns before grouping.
 fn group_rows_by_label(
     label_array: &dyn arrow::array::Array,
     label_column: &str,
 ) -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
+    check_no_null_labels(label_array, label_column)?;
+
     let keys = label_keys(label_array).ok_or_else(|| {
         Error::invalid_config(format!("Unsupported column type for '{label_column}'"))
     })?;
@@ -483,6 +472,45 @@ fn group_rows_by_label(
         groups.entry(key).or_default().push(row);
     }
     Ok(groups)
+}
+
+#[cfg(feature = "shuffle")]
+fn check_no_null_labels(array: &dyn arrow::array::Array, label_column: &str) -> Result<()> {
+    const MAX_REPORTED: usize = 10;
+
+    let (total_nulls, first_rows): (usize, Vec<usize>) =
+        if matches!(array.data_type(), arrow::datatypes::DataType::Null) {
+            let total = array.len();
+            if total == 0 {
+                return Ok(());
+            }
+            (total, (1..=total.min(MAX_REPORTED)).collect())
+        } else {
+            let total = array.null_count();
+            if total == 0 {
+                return Ok(());
+            }
+            let rows = (0..array.len())
+                .filter(|&i| array.is_null(i))
+                .take(MAX_REPORTED)
+                .map(|i| i + 1)
+                .collect();
+            (total, rows)
+        };
+
+    let listed = first_rows
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if total_nulls > first_rows.len() {
+        format!(" (showing first {})", first_rows.len())
+    } else {
+        String::new()
+    };
+    Err(Error::invalid_config(format!(
+        "Column '{label_column}' has {total_nulls} row(s) without a label at 1-based row(s): {listed}{suffix}"
+    )))
 }
 
 /// Non-null `(row, label)` pairs of one label column, or `None` when the
@@ -509,18 +537,26 @@ fn label_keys(array: &dyn arrow::array::Array) -> Option<Vec<(u32, String)>> {
     }
 }
 
+/// Width-independent 64-bit LCG Fisher-Yates shuffle (identical on 32/64-bit/wasm).
+#[cfg(feature = "shuffle")]
+fn shuffle_u32(slice: &mut [u32], rng: &mut u64) {
+    for i in (1..slice.len()).rev() {
+        *rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let j = (*rng % (i as u64 + 1)) as usize;
+        slice.swap(i, j);
+    }
+}
+
 /// Balance group indices to a target count via oversampling or undersampling.
 ///
-/// Groups smaller than `target` are repeated; groups larger are randomly
-/// subsampled.
+/// Groups smaller than `target` are repeated; groups larger are deterministically
+/// subsampled using a portable 64-bit LCG shuffle.
 #[cfg(feature = "shuffle")]
 fn balance_group_indices(
     groups: &std::collections::BTreeMap<String, Vec<u32>>,
     target: usize,
-    rng: &mut rand::rngs::StdRng,
+    rng: &mut u64,
 ) -> Vec<u32> {
-    use rand::seq::SliceRandom;
-
     let mut all_indices: Vec<u32> = Vec::new();
     for indices in groups.values() {
         match indices.len().cmp(&target) {
@@ -534,25 +570,37 @@ fn balance_group_indices(
                     extra.extend_from_slice(indices);
                 }
                 extra.truncate(target - indices.len());
-                extra.shuffle(rng);
+                shuffle_u32(&mut extra, rng);
                 all_indices.extend(extra);
             }
             std::cmp::Ordering::Greater => {
                 let mut sampled = indices.clone();
-                sampled.shuffle(rng);
+                shuffle_u32(&mut sampled, rng);
                 sampled.truncate(target);
                 all_indices.extend(sampled);
             }
         }
     }
-    all_indices.shuffle(rng);
+    shuffle_u32(&mut all_indices, rng);
     all_indices
 }
 
 /// Resample a classification dataset to address class imbalance.
 ///
 /// Given a dataset and a label column, either oversamples minority classes
-/// or undersamples majority classes to produce a balanced dataset.
+/// or undersamples majority classes to produce a balanced dataset using a
+/// portable, width-independent 64-bit LCG shuffle.
+///
+/// # Arguments
+/// * `dataset` - Source dataset
+/// * `label_column` - Name of the integer or string label column
+/// * `strategy` - `Oversample` or `Undersample`
+/// * `seed` - Random seed for deterministic resampling
+///
+/// # Errors
+/// Returns an error if the label column is not found, has an unsupported type,
+/// contains any null labels (naming the count and first 1-based row numbers),
+/// or the dataset is empty.
 #[cfg(feature = "shuffle")]
 pub fn resample(
     dataset: &ArrowDataset,
@@ -561,7 +609,6 @@ pub fn resample(
     seed: u64,
 ) -> Result<ArrowDataset> {
     use arrow::compute;
-    use rand::SeedableRng;
 
     let batches: Vec<arrow::array::RecordBatch> = dataset.iter().collect();
     let batch = if batches.len() == 1 {
@@ -592,7 +639,7 @@ pub fn resample(
         ResampleStrategy::Undersample => groups.values().map(|v| v.len()).min().unwrap_or(0),
     };
 
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut rng = seed;
     let all_indices = balance_group_indices(&groups, target, &mut rng);
 
     let indices_array = arrow::array::UInt32Array::from(all_indices);
@@ -1066,8 +1113,8 @@ mod tests {
         let ds = ArrowDataset::from_batch(batch).expect("dataset");
 
         let row_order = |seed: u64| -> Vec<String> {
-            let out = resample(&ds, "label", ResampleStrategy::Oversample, seed).expect("resample");
             use arrow::array::Array;
+            let out = resample(&ds, "label", ResampleStrategy::Oversample, seed).expect("resample");
             let mut rows = Vec::new();
             for b in out.iter() {
                 let col = b
@@ -1135,3 +1182,7 @@ mod tests {
         assert!((sum - 5.0).abs() < 0.01);
     }
 }
+
+#[cfg(test)]
+#[path = "imbalance_null_tests.rs"]
+mod imbalance_null_tests;

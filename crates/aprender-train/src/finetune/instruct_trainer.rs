@@ -437,19 +437,8 @@ impl InstructTrainer {
         val_split: f32,
         seed: u64,
     ) -> (Vec<InstructSample>, Vec<InstructSample>) {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
         let mut indices: Vec<usize> = (0..corpus.len()).collect();
-
-        // Fisher-Yates shuffle with deterministic seed
-        for i in (1..indices.len()).rev() {
-            let mut hasher = DefaultHasher::new();
-            seed.hash(&mut hasher);
-            i.hash(&mut hasher);
-            let j = (hasher.finish() as usize) % (i + 1);
-            indices.swap(i, j);
-        }
+        super::stable_shuffle(&mut indices, seed);
 
         let val_size = (corpus.len() as f32 * val_split).ceil() as usize;
         let val_size = val_size.max(1).min(corpus.len() - 1);
@@ -464,18 +453,8 @@ impl InstructTrainer {
 
     /// Shuffle training data with epoch-specific seed.
     fn shuffle_train(&mut self, epoch: u64) {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let n = self.train_data.len();
-        for i in (1..n).rev() {
-            let mut hasher = DefaultHasher::new();
-            self.rng_seed.hash(&mut hasher);
-            epoch.hash(&mut hasher);
-            i.hash(&mut hasher);
-            let j = (hasher.finish() as usize) % (i + 1);
-            self.train_data.swap(i, j);
-        }
+        let epoch_seed = self.rng_seed.wrapping_add(epoch.wrapping_mul(0x517c_c1b7_2722_0a95));
+        super::stable_shuffle(&mut self.train_data, epoch_seed);
     }
 
     /// Compute SHA-256 hash of corpus for provenance.
@@ -1028,3 +1007,7 @@ mod tests {
         assert!(scored.is_some_and(|n| n > 0) && init.is_none() && fin.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "instruct_trainer_determinism_tests.rs"]
+mod instruct_trainer_determinism_tests;

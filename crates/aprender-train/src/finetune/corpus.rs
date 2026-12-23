@@ -214,18 +214,7 @@ impl TestGenCorpus {
 
     /// Shuffle training data with seed
     pub fn shuffle_train(&mut self, seed: u64) {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        // Simple Fisher-Yates with deterministic pseudo-random
-        let n = self.train.len();
-        for i in (1..n).rev() {
-            let mut hasher = DefaultHasher::new();
-            seed.hash(&mut hasher);
-            i.hash(&mut hasher);
-            let j = (hasher.finish() as usize) % (i + 1);
-            self.train.swap(i, j);
-        }
+        super::stable_shuffle(&mut self.train, seed);
     }
 
     /// Format sample as prompt for model
@@ -521,3 +510,7 @@ mod tests {
         assert!(result.is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "corpus_determinism_tests.rs"]
+mod corpus_determinism_tests;

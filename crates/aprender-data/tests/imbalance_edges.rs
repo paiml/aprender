@@ -93,15 +93,19 @@ fn resample_rejects_float_labels() {
 }
 
 #[test]
-fn resample_skips_null_labels_when_balancing() {
+fn resample_refuses_null_labels_when_balancing() {
     let ds = one_col(Arc::new(StringArray::from(vec![
         Some("a"),
         None,
         Some("a"),
         Some("b"),
     ])));
-    let out = resample(&ds, "label", ResampleStrategy::Oversample, 3).unwrap();
-    assert_eq!(out.len(), 4); // 2 classes x max count 2; the null row is dropped
+    let err = resample(&ds, "label", ResampleStrategy::Oversample, 3).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("has 1 row(s) without a label") && msg.contains("row(s): 2"),
+        "resample must refuse null label at 1-based row 2 instead of dropping it: {msg}"
+    );
 }
 
 #[test]

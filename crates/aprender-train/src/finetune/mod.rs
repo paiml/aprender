@@ -111,3 +111,31 @@ pub use training_plan::{
 pub use worker_client::{
     AveragedBlockResult, AveragedNonBlockResult, AveragedResult, ShardAssignment, WorkerClient,
 };
+
+/// Fixed, portable 64-bit ARX hash of `(seed, key)`.
+///
+/// Uses only wrapping addition, XOR, and bit rotations on `u64`, so it
+/// produces identical bits across all Rust versions and on 32-bit, 64-bit,
+/// and wasm targets.
+fn stable_hash_u64(seed: u64, key: u64) -> u64 {
+    const C0: u64 = 0x9e37_79b9_7f4a_7c15;
+    const C1: u64 = 0x517c_c1b7_2722_0a95;
+    let mut a = seed.wrapping_add(C0);
+    let mut b = key.wrapping_add(C1);
+    for _ in 0..3 {
+        a = a.rotate_right(8).wrapping_add(b) ^ C0;
+        b = b.rotate_left(12) ^ a;
+        a = a.rotate_left(32).wrapping_add(b);
+        b = b.rotate_right(1) ^ a;
+    }
+    a.wrapping_add(b)
+}
+
+/// Deterministic Fisher-Yates shuffle using [`stable_hash_u64`].
+fn stable_shuffle<T>(slice: &mut [T], seed: u64) {
+    for i in (1..slice.len()).rev() {
+        let h = stable_hash_u64(seed, i as u64);
+        let j = (h % (i as u64 + 1)) as usize;
+        slice.swap(i, j);
+    }
+}

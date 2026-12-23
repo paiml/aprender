@@ -428,8 +428,8 @@ impl ArrowDataset {
             // Infer schema from file
             let infer_file = std::fs::File::open(path).map_err(|e| Error::io(e, path))?;
             let infer_reader = BufReader::new(infer_file);
-            let (inferred, _) = arrow_json::reader::infer_json_schema(infer_reader, Some(1000))
-                .map_err(Error::Arrow)?;
+            let (inferred, _) =
+                arrow_json::reader::infer_json_schema(infer_reader, None).map_err(Error::Arrow)?;
             Arc::new(inferred)
         };
 
@@ -470,7 +470,9 @@ impl ArrowDataset {
         let mut writer = LineDelimitedWriter::new(buf_writer);
 
         for batch in &self.batches {
-            writer.write(batch).map_err(Error::Arrow)?;
+            if batch.num_rows() > 0 {
+                writer.write(batch).map_err(Error::Arrow)?;
+            }
         }
 
         writer.finish().map_err(Error::Arrow)?;
@@ -573,8 +575,8 @@ impl ArrowDataset {
 
         // Infer schema
         let cursor_for_infer = Cursor::new(data.as_bytes());
-        let (inferred, _) = arrow_json::reader::infer_json_schema(cursor_for_infer, Some(1000))
-            .map_err(Error::Arrow)?;
+        let (inferred, _) =
+            arrow_json::reader::infer_json_schema(cursor_for_infer, None).map_err(Error::Arrow)?;
 
         let schema = Arc::new(inferred);
         let cursor = Cursor::new(data.as_bytes());
@@ -1705,3 +1707,7 @@ mod tests {
         assert!(result.is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "dataset_json_schema_tests.rs"]
+mod dataset_json_schema_tests;
