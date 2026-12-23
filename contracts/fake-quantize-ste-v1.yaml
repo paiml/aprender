@@ -1,0 +1,53 @@
+metadata:
+  version: 1.0.0
+  kind: pattern   # a chosen gradient rule, not a SIMD kernel
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: FakeQuantize straight-through backward step, a convention and not a derivative
+  references:
+  - Bengio et al. (2013) Estimating or Propagating Gradients Through Stochastic Neurons
+equations:
+  straight_through_backward:
+    formula: >-
+      dx = g if round(x/s + z) lies in [qmin, qmax], else 0; round is f32::round
+      (ties away from zero)
+    domain: x, g in R^n, scale s > 0, qmin <= 0 <= qmax
+    codomain: dx in R^n
+    invariants:
+    - gradient 1 strictly inside (qmin - 1/2, qmax + 1/2) of x/s + z, 0 outside and at the ends
+proof_obligations:
+- id: FQ-STE-001
+  type: equivalence
+  property: The straight-through step is the backward step of the clamp with round left out
+  formal: >-
+    with round replaced by the identity, x -> (clamp(x/s + z, qmin - 1/2, qmax + 1/2)
+    - z) * s has this backward step at every x off the two ends
+  applies_to: straight_through_backward
+  lean_theorem: ProvableContracts.Autograd.steBwd_rightBackward_surrogate
+  lean:
+    theorem: ProvableContracts.Autograd.steBwd_rightBackward_surrogate
+    module: ProvableContracts.Theorems.Autograd.FakeQuantize
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rustRound_inside_iff
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      Rounding has no useful derivative: this is NOT the derivative of the forward
+      function (steBwd_not_derivative_of_forward). Replacing round by the identity is the
+      straight-through convention. The range is that of the code, which tests the rounded
+      value, so it is half a step wider on each side than [qmin, qmax] before rounding.
+      The ends are a choice (0). steBwd_zero_wrong and ste_identity_wrong refute no step and
+      a pass-through without the range. About real numbers; f32 is tested, not proved.
+verification_summary:
+  total_obligations: 1
+  l2_property_tested: 1
+  l3_kani_proved: 0
+  l4_lean_proved: 1
+  l4_sorry_count: 0
+falsification_tests:
+- id: FALSIFY-FQ-001
+  rule: Straight-through gradient
+  prediction: the gradient is the incoming one inside the range and 0 where clamped
+  test: cargo test -p aprender-core --lib falsify_fg_fake_quantize_backward
+  if_fails: No step is recorded, or values outside the range keep a gradient

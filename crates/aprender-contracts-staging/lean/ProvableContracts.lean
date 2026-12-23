@@ -46,6 +46,7 @@ import ProvableContracts.Theorems.Attention.Scaling
 import ProvableContracts.Theorems.Autograd.CrossEntropy
 import ProvableContracts.Theorems.Autograd.DropoutMask
 import ProvableContracts.Theorems.Autograd.ElementwiseMap
+import ProvableContracts.Theorems.Autograd.FakeQuantize
 import ProvableContracts.Theorems.Autograd.GeluTanh
 import ProvableContracts.Theorems.Autograd.LeakyRelu
 import ProvableContracts.Theorems.Autograd.Linear
