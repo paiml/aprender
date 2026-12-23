@@ -119,40 +119,8 @@ impl LabelModel {
         // EM Algorithm
         for _ in 0..n_epochs {
             // E-step: Estimate class probabilities for each sample
-            let mut class_posteriors = vec![vec![0.0; self.n_classes]; n_samples];
-
-            for (i, lf_outputs) in lf_matrix.iter().enumerate() {
-                // Compute posterior for each class
-                let mut log_probs = vec![0.0_f32; self.n_classes];
-
-                for (c, log_prob) in log_probs.iter_mut().enumerate() {
-                    // Prior
-                    *log_prob = self.class_priors[c].ln();
-
-                    // Likelihood from each LF
-                    for (j, &output) in lf_outputs.iter().enumerate() {
-                        let LFOutput::Label(lf_class) = output else {
-                            continue;
-                        };
-                        if lf_class == c {
-                            *log_prob += self.accuracies[j][c].ln();
-                        } else {
-                            let wrong_prob =
-                                (1.0 - self.accuracies[j][c]) / (self.n_classes - 1) as f32;
-                            *log_prob += wrong_prob.max(1e-10).ln();
-                        }
-                    }
-                }
-
-                // Convert to probabilities
-                let max_log = log_probs.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                let exp_probs: Vec<f32> = log_probs.iter().map(|&l| (l - max_log).exp()).collect();
-                let sum: f32 = exp_probs.iter().sum();
-
-                for (c, exp_prob) in exp_probs.into_iter().enumerate() {
-                    class_posteriors[i][c] = exp_prob / sum;
-                }
-            }
+            let class_posteriors: Vec<Vec<f32>> =
+                lf_matrix.iter().map(|o| self.posterior(o)).collect();
 
             // M-step: Update parameters
             // Update class priors
@@ -170,27 +138,36 @@ impl LabelModel {
                 self.class_priors[c] = (1.0 - lr) * self.class_priors[c] + lr * new_prior;
             }
 
-            // Update LF accuracies
-            for j in 0..self.n_lfs {
-                #[allow(clippy::needless_range_loop)] // c used as both index and comparison value
-                for c in 0..self.n_classes {
-                    let mut correct_count = 0.0;
-                    let mut total_count = 0.0;
+            self.update_accuracies(lf_matrix, &class_posteriors, lr);
+        }
+    }
 
-                    for (i, lf_outputs) in lf_matrix.iter().enumerate() {
-                        if let LFOutput::Label(lf_class) = lf_outputs[j] {
-                            let posterior = class_posteriors[i][c];
-                            total_count += posterior;
-                            if lf_class == c {
-                                correct_count += posterior;
-                            }
+    /// M-step for the LF accuracies, from the posteriors of the E-step.
+    fn update_accuracies(
+        &mut self,
+        lf_matrix: &[Vec<LFOutput>],
+        class_posteriors: &[Vec<f32>],
+        lr: f32,
+    ) {
+        for j in 0..self.n_lfs {
+            #[allow(clippy::needless_range_loop)] // c used as both index and comparison value
+            for c in 0..self.n_classes {
+                let mut correct_count = 0.0;
+                let mut total_count = 0.0;
+
+                for (i, lf_outputs) in lf_matrix.iter().enumerate() {
+                    if let LFOutput::Label(lf_class) = lf_outputs[j] {
+                        let posterior = class_posteriors[i][c];
+                        total_count += posterior;
+                        if lf_class == c {
+                            correct_count += posterior;
                         }
                     }
+                }
 
-                    if total_count > 1e-6 {
-                        let new_acc = (correct_count / total_count).clamp(0.1, 0.99);
-                        self.accuracies[j][c] = (1.0 - lr) * self.accuracies[j][c] + lr * new_acc;
-                    }
+                if total_count > 1e-6 {
+                    let new_acc = (correct_count / total_count).clamp(0.1, 0.99);
+                    self.accuracies[j][c] = (1.0 - lr) * self.accuracies[j][c] + lr * new_acc;
                 }
             }
         }
@@ -201,35 +178,37 @@ impl LabelModel {
     pub fn predict_proba(&self, lf_matrix: &[Vec<LFOutput>]) -> Vec<Vector<f32>> {
         lf_matrix
             .iter()
-            .map(|lf_outputs| {
-                let mut log_probs = vec![0.0_f32; self.n_classes];
-
-                for (c, log_prob) in log_probs.iter_mut().enumerate() {
-                    *log_prob = self.class_priors[c].ln();
-
-                    for (j, &output) in lf_outputs.iter().enumerate() {
-                        let LFOutput::Label(lf_class) = output else {
-                            continue;
-                        };
-                        if lf_class == c {
-                            *log_prob += self.accuracies[j][c].ln();
-                        } else {
-                            let wrong_prob =
-                                (1.0 - self.accuracies[j][c]) / (self.n_classes - 1) as f32;
-                            *log_prob += wrong_prob.max(1e-10).ln();
-                        }
-                    }
-                }
-
-                // Softmax
-                let max_log = log_probs.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                let exp_probs: Vec<f32> = log_probs.iter().map(|&l| (l - max_log).exp()).collect();
-                let sum: f32 = exp_probs.iter().sum();
-                let probs: Vec<f32> = exp_probs.iter().map(|&e| e / sum).collect();
-
-                Vector::from_slice(&probs)
-            })
+            .map(|lf_outputs| Vector::from_slice(&self.posterior(lf_outputs)))
             .collect()
+    }
+
+    /// Class probabilities for the labeling function outputs of one sample.
+    fn posterior(&self, lf_outputs: &[LFOutput]) -> Vec<f32> {
+        let mut log_probs = vec![0.0_f32; self.n_classes];
+
+        for (c, log_prob) in log_probs.iter_mut().enumerate() {
+            // Prior
+            *log_prob = self.class_priors[c].ln();
+
+            // Likelihood from each LF
+            for (j, &output) in lf_outputs.iter().enumerate() {
+                let LFOutput::Label(lf_class) = output else {
+                    continue;
+                };
+                if lf_class == c {
+                    *log_prob += self.accuracies[j][c].ln();
+                } else {
+                    let wrong_prob = (1.0 - self.accuracies[j][c]) / (self.n_classes - 1) as f32;
+                    *log_prob += wrong_prob.max(1e-10).ln();
+                }
+            }
+        }
+
+        // Softmax
+        let max_log = log_probs.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        let exp_probs: Vec<f32> = log_probs.iter().map(|&l| (l - max_log).exp()).collect();
+        let sum: f32 = exp_probs.iter().sum();
+        exp_probs.iter().map(|&e| e / sum).collect()
     }
 
     /// Get hard label predictions (argmax of probabilities).
