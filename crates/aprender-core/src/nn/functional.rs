@@ -154,9 +154,16 @@ pub fn swiglu_scalar(x: f32, gate: f32) -> f32 {
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
 #[must_use]
 pub fn softmax_1d(logits: &[f32]) -> Vec<f32> {
-    let logits = finite_masks(logits, logits.len());
-    contract_pre_softmax!(logits);
-    let result = trueno::blis::softmax::softmax_1d_alloc(&logits);
+    let finite = finite_masks(logits, logits.len());
+    contract_pre_softmax!(finite);
+    let mut result = trueno::blis::softmax::softmax_1d_alloc(&finite);
+    if matches!(finite, Cow::Owned(_)) && logits.iter().any(|v| v.is_finite()) {
+        for (out, &src) in result.iter_mut().zip(logits) {
+            if src == f32::NEG_INFINITY {
+                *out = 0.0;
+            }
+        }
+    }
     contract_post_softmax!(&result);
     result
 }
@@ -246,17 +253,19 @@ pub fn gelu(x: &Tensor) -> Tensor {
     result
 }
 
-/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Give it
-/// `f32::MIN`, which the kernel turns into the same probability 0 and which keeps
-/// the kernel's finite-input contract. A row with every position masked stays as
-/// it is, so the contract still refuses it.
+/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Replace
+/// it with `f32::MIN` so the finite-input contract passes; callers whose kernel
+/// clamps `exp` rather than underflowing to 0 (such as `softmax_1d`) must still
+/// zero masked positions afterwards. A row with no finite value above `f32::MIN`
+/// stays as it is, so the contract still refuses it (otherwise replacing `-inf`
+/// with `f32::MIN` would split probability evenly with masked positions).
 fn finite_masks(data: &[f32], row_len: usize) -> Cow<'_, [f32]> {
     if !data.contains(&f32::NEG_INFINITY) {
         return Cow::Borrowed(data);
     }
     let mut out = data.to_vec();
     for row in out.chunks_mut(row_len.max(1)) {
-        if row.iter().any(|v| v.is_finite()) {
+        if row.iter().any(|&v| v.is_finite() && v > f32::MIN) {
             row.iter_mut()
                 .filter(|v| **v == f32::NEG_INFINITY)
                 .for_each(|v| *v = f32::MIN);
@@ -1012,6 +1021,29 @@ mod causal_mask_tests {
         // Same for the slice form, as used on filtered logits.
         let out = super::softmax_1d(&[2.0, f32::NEG_INFINITY, 2.0]);
         assert_eq!(out, [0.5, 0.0, 0.5]);
+    }
+
+    /// From 32 values on the slice kernel leaves about 4e-40 where f32::MIN
+    /// went in; a masked position must be exactly 0.
+    #[test]
+    fn softmax_1d_gives_exactly_zero_to_masked_positions_of_any_length() {
+        for n in [3, 8, 31, 32, 33, 64, 1000] {
+            let mut logits = vec![1.0_f32; n];
+            logits[0] = f32::NEG_INFINITY;
+            logits[n / 2] = f32::NEG_INFINITY;
+            let out = super::softmax_1d(&logits);
+            assert_eq!((out[0], out[n / 2]), (0.0, 0.0), "n = {n}");
+            assert!((out.iter().sum::<f32>() - 1.0).abs() < 1e-5, "n = {n}");
+        }
+    }
+
+    /// f32::MIN stands in for -inf, so a row with nothing above it is fully
+    /// masked too: refused, not split evenly with the masked positions.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Contract softmax")]
+    fn softmax_refuses_a_row_with_nothing_above_f32_min() {
+        let _ = softmax(&Tensor::from_slice(&[f32::MIN, f32::NEG_INFINITY]), -1);
     }
 
     #[test]

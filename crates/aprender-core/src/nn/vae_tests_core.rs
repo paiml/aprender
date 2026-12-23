@@ -480,3 +480,39 @@ fn reparameterize_gradient_matches_central_difference_and_reaches_encoder() {
         assert!(grad.data().iter().all(|g| g.is_finite()), "VAE {i}");
     }
 }
+
+/// The class column is appended by a recorded step, so the conditional VAE
+/// passes the gradient through `z` to its encoder, as the plain VAE does.
+#[test]
+fn cvae_decoder_gradient_matches_central_difference_and_reaches_encoder() {
+    use crate::autograd::{clear_graph, get_grad};
+    use crate::nn::{Linear, Module};
+
+    let mut cvae = ConditionalVAE::new(3, 2, vec![8], 2);
+    cvae.decoder_layers = vec![Linear::with_seed(4, 8, Some(1))];
+    cvae.output_layer = Linear::with_seed(8, 3, Some(2));
+    let start = [0.3_f32, -0.5, 0.8, 0.1];
+    let value = |d: &[f32]| -> f32 {
+        cvae.decode(&Tensor::new(d, &[2, 2]), 1).data().iter().sum()
+    };
+    clear_graph();
+    let z = Tensor::new(&start, &[2, 2]).requires_grad();
+    cvae.decode(&z, 1).sum().backward();
+    let grad = get_grad(z.id()).expect("gradient on z");
+    for i in 0..4 {
+        let (mut up, mut down) = (start, start);
+        up[i] += 1e-3;
+        down[i] -= 1e-3;
+        let want = (value(&up) - value(&down)) / 2e-3;
+        assert!((grad.data()[i] - want).abs() < 1e-2, "{} vs {want}", grad.data()[i]);
+    }
+
+    clear_graph();
+    let x = Tensor::from_slice(&[0.5, -1.0, 2.0]).view(&[1, 3]);
+    cvae.forward_cvae(&x, 0).reconstruction.sum().backward();
+    for (name, layer) in [("mu", &mut cvae.fc_mu), ("log_var", &mut cvae.fc_log_var)] {
+        for p in layer.parameters_mut() {
+            assert!(get_grad(p.id()).is_some(), "fc_{name} has no gradient");
+        }
+    }
+}

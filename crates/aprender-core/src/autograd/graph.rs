@@ -544,4 +544,19 @@ mod accumulation_tests {
         let grad = get_grad(id).expect("weight gradient");
         assert_eq!(grad.data(), &[1.0, 2.0]);
     }
+
+    /// The doc of `graph_tape_len`: what a loop that never clears gets.
+    #[test]
+    fn a_loop_without_clear_graph_or_zero_grad_adds_up_gradients() {
+        clear_graph();
+        let w = Tensor::from_slice(&[1.0]).requires_grad();
+        let two = Tensor::from_slice(&[2.0]);
+        let seen: Vec<f32> = (0..3)
+            .map(|_| {
+                w.mul(&two).sum().backward();
+                get_grad(w.id()).expect("gradient").data()[0]
+            })
+            .collect();
+        assert_eq!(seen, [2.0, 4.0, 6.0]);
+    }
 }
