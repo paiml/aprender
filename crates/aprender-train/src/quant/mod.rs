@@ -16,6 +16,8 @@ mod error_analysis;
 mod fake_quantize;
 mod gguf_quant;
 mod granularity;
+#[cfg(test)]
+mod input_refusal_tests;
 mod quant4bit;
 mod range;
 #[cfg(test)]
