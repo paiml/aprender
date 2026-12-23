@@ -559,3 +559,45 @@ fn lora_overflow_self_distillation_infinite_temp_is_refused() {
 fn lora_overflow_self_distillation_tiny_temp_is_refused() {
     let _ = SelfDistillation::new(1e-40);
 }
+
+#[test]
+fn proto_input_large_finite_vectors_do_not_overflow() {
+    let cos = PrototypicalNetwork::new(DistanceMetric::Cosine);
+    let protos = vec![(7, vec![0.0, 1e20]), (9, vec![1e20, 0.0])];
+    assert_eq!(cos.classify(&[1e20, 0.0], &protos), 9);
+    let probs = cos.predict_proba(&[1e20, 0.0], &protos);
+    assert!(probs[0].1.is_finite() && probs[1].1.is_finite());
+    assert!(probs[1].1 > probs[0].1);
+    let euc = PrototypicalNetwork::default();
+    let euc_probs = euc.predict_proba(&[0.0], &[(7, vec![1e30]), (9, vec![-1e30])]);
+    assert_eq!(euc_probs, vec![(7, 0.5), (9, 0.5)]);
+}
+
+#[test]
+#[should_panic(expected = "distance to class 9 is NaN")]
+fn proto_input_classify_nan_distance_from_infinity_is_refused() {
+    let pn = PrototypicalNetwork::default();
+    let _ = pn.classify(
+        &[f32::INFINITY],
+        &[(7, vec![0.0]), (9, vec![f32::INFINITY])],
+    );
+}
+
+#[test]
+#[should_panic(expected = "query must not contain NaN, got NaN at 0")]
+fn proto_input_predict_proba_nan_query_is_refused() {
+    let _ = PrototypicalNetwork::default().predict_proba(&[f32::NAN], &[(7, vec![1.0])]);
+}
+
+#[test]
+#[should_panic(expected = "prototype of class 9 must not contain NaN, got NaN at 0")]
+fn proto_input_predict_proba_nan_prototype_is_refused() {
+    let _ = PrototypicalNetwork::default().predict_proba(&[1.0], &[(9, vec![f32::NAN])]);
+}
+
+#[test]
+#[should_panic(expected = "all 2 distances are inf")]
+fn proto_input_predict_proba_all_infinite_distances_is_refused() {
+    let protos = vec![(7, vec![0.0]), (9, vec![1.0])];
+    let _ = PrototypicalNetwork::default().predict_proba(&[f32::INFINITY], &protos);
+}
