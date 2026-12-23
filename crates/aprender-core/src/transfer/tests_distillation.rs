@@ -492,3 +492,44 @@ fn test_distillation_of_one_value() {
     let progressive = ProgressiveDistillation::new(8, 4, 1.0);
     assert_eq!(progressive.compute_loss(&[2.0], &[1.0]), 1.0);
 }
+
+#[test]
+#[should_panic(expected = "embeddings of class 1 must have length 2, got 1")]
+fn proto_input_compute_prototypes_cross_class_length_mismatch_is_refused() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let _ = pn.compute_prototypes(&[(vec![2.0, 4.0], 0), (vec![2.0], 1)]);
+}
+
+#[test]
+fn proto_input_classify_infinite_distance_returns_first_prototype_class() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let protos = vec![(7, vec![1e30]), (9, vec![-1e30])];
+    assert_eq!(pn.classify(&[0.0], &protos), 7);
+}
+
+#[test]
+#[should_panic(expected = "query must not contain NaN, got NaN at 0")]
+fn proto_input_classify_nan_query_is_refused() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let _ = pn.classify(&[f32::NAN], &[(7, vec![1.0])]);
+}
+
+#[test]
+#[should_panic(expected = "prototype of class 9 must not contain NaN, got NaN at 1")]
+fn proto_input_classify_nan_prototype_is_refused() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let protos = vec![(7, vec![1.0, 2.0]), (9, vec![1.0, f32::NAN])];
+    let _ = pn.classify(&[1.0, 2.0], &protos);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn proto_input_matching_network_infinite_temperature_is_refused() {
+    let _ = MatchingNetwork::new(f32::INFINITY);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn proto_input_matching_network_tiny_temperature_is_refused() {
+    let _ = MatchingNetwork::new(1e-40);
+}

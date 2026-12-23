@@ -356,6 +356,10 @@ impl SaliencyMap {
             epsilon.is_finite() && epsilon != 0.0,
             "epsilon must be finite and not 0, got {epsilon}"
         );
+        assert!(
+            (2.0 * epsilon).is_finite(),
+            "2.0 * epsilon must be finite, got {epsilon}"
+        );
         Self { epsilon }
     }
 

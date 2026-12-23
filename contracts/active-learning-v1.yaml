@@ -21,7 +21,7 @@ equations:
     lean_theorem: Theorems.Uncertainty_Score
   margin_score:
     formula: m(p) = 1 - (p_(1) - p_(2))
-    domain: p sorted descending, p_i in [0, 1], sum(p_i) = 1, |p| >= 2
+    domain: p sorted descending, p_i in [0, 1], sum(p_i) = 1, |p| >= 1, p_(2) = 0 if |p| = 1
     codomain: m in [0, 1]
     invariants:
     - Score is 0 when top class has probability 1 (maximum margin)

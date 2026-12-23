@@ -267,3 +267,15 @@ fn test_emc_norm_count_mismatch_is_refused() {
     ];
     let _ = ExpectedModelChange::new().score(&preds, Some(&[2.0]));
 }
+
+#[test]
+fn test_margin_of_one_class_counts_the_second_as_zero() {
+    let preds = vec![Vector::from_slice(&[1.0]), Vector::from_slice(&[0.75])];
+    assert_eq!(MarginSampling::new().score(&preds), vec![0.0, 0.25]);
+}
+
+#[test]
+#[should_panic(expected = "a prediction must hold at least 1 probability, got 0")]
+fn test_margin_of_an_empty_prediction_is_refused() {
+    let _ = MarginSampling::new().score(&[Vector::from_slice(&[])]);
+}
