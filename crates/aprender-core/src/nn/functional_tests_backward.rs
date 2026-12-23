@@ -4,7 +4,7 @@
 use super::*;
 
 /// Checks d(sum(c * f(x)))/dx for uneven weights `c`.
-fn check(data: &[f32], shape: &[usize], f: impl Fn(&Tensor) -> Tensor) {
+pub(in crate::nn) fn check(data: &[f32], shape: &[usize], f: impl Fn(&Tensor) -> Tensor) {
     crate::autograd::clear_graph();
     let plain = f(&Tensor::new(data, shape));
     assert!(
