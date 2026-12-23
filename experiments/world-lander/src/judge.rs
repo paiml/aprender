@@ -9,8 +9,8 @@ use crate::lander::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Line([i64; 9]);
 const T: usize = 1;
-const SUM: usize = 7;
-const ENGINE: usize = 8;
+pub const SUM: usize = 7;
+pub const ENGINE: usize = 8;
 
 impl Num for Line {
     fn n(k: i64) -> Line {
@@ -31,7 +31,8 @@ impl Num for Line {
 }
 
 impl Line {
-    fn of(k: usize) -> Line {
+    /// The `k`th unknown, alone.
+    pub fn of(k: usize) -> Line {
         let mut c = [0; 9];
         c[k] = 1;
         Line(c)
@@ -46,14 +47,18 @@ impl Line {
     fn covers(&self, o: &Line) -> bool {
         self.0[1..] == o.0[1..] && self.0[0] >= o.0[0]
     }
+    /// The plain number, when nothing unknown is left. A page uses it to show any case as a sum.
+    pub fn plain(&self) -> Option<i64> {
+        (self.0[1..] == [0; 8]).then_some(self.0[0])
+    }
     /// A plain number, zero or more.
     fn settled(&self) -> bool {
-        self.covers(&Line::n(0))
+        self.plain().is_some_and(|k| k >= 0)
     }
 }
 
 /// Any state at all, at this tilt.
-fn anything(tilt: i64, phase: Phase) -> State<Line> {
+pub fn anything(tilt: i64, phase: Phase) -> State<Line> {
     let v = Line::of;
     State {
         t: v(T),
