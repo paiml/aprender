@@ -170,11 +170,20 @@ impl SimCSE {
 
     /// Compute supervised `SimCSE` loss with hard negatives.
     ///
+    /// Contrasts each anchor against all positives and all hard negatives across
+    /// the batch. Pass an empty `negatives` slice to use in-batch negatives only.
+    ///
     /// # Arguments
     ///
     /// * `anchors` - Anchor embeddings
     /// * `positives` - Positive (entailment) embeddings
-    /// * `negatives` - Hard negative (contradiction) embeddings
+    /// * `negatives` - Hard negative (contradiction) embeddings (may be empty for
+    ///   in-batch negatives only)
+    ///
+    /// # Panics
+    ///
+    /// Panics if `positives.len() != anchors.len()`, or if `negatives` is non-empty
+    /// and `negatives.len() != anchors.len()`.
     #[allow(clippy::needless_range_loop)]
     #[must_use]
     pub fn supervised_loss(
@@ -184,6 +193,16 @@ impl SimCSE {
         negatives: &[Vec<f32>],
     ) -> f32 {
         let batch_size = anchors.len();
+        let pos_len = positives.len();
+        assert_eq!(
+            pos_len, batch_size,
+            "positives length ({pos_len}) must match anchors length ({batch_size})"
+        );
+        let neg_len = negatives.len();
+        assert!(
+            negatives.is_empty() || neg_len == batch_size,
+            "negatives must be empty or match anchors length ({batch_size}), got {neg_len}"
+        );
         if batch_size == 0 {
             return 0.0;
         }
@@ -195,9 +214,9 @@ impl SimCSE {
 
             let mut sims = vec![pos_sim];
 
-            // Add hard negative
-            if i < negatives.len() {
-                sims.push(cosine_sim(&anchors[i], &negatives[i]) / self.temperature);
+            // All hard negatives in the batch
+            for neg in negatives {
+                sims.push(cosine_sim(&anchors[i], neg) / self.temperature);
             }
 
             // In-batch negatives

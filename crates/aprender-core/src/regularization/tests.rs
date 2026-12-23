@@ -451,3 +451,19 @@ fn test_randaugment_apply_shear_x() {
 mod tests_augmentation;
 #[path = "tests_cutmix_specaugment.rs"]
 mod tests_cutmix_specaugment;
+
+#[test]
+#[should_panic(expected = "Target class 3 out of bounds for 3 classes")]
+fn falsify_cross_entropy_with_smoothing_target_equal_len_panics() {
+    let logits = Vector::from_slice(&[2.0, 1.0, 0.5]);
+    let loss = cross_entropy_with_smoothing(&logits, 3, 0.0);
+    assert!(loss.is_finite());
+}
+
+#[test]
+#[should_panic(expected = "Target class 5 out of bounds for 3 classes")]
+fn falsify_cross_entropy_with_smoothing_target_exceeds_len_panics() {
+    let logits = Vector::from_slice(&[2.0, 1.0, 0.5]);
+    let loss = cross_entropy_with_smoothing(&logits, 5, 0.1);
+    assert!(loss.is_finite());
+}

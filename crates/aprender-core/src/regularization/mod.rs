@@ -99,9 +99,17 @@ impl LabelSmoothing {
 /// Cross-entropy loss with label smoothing.
 ///
 /// ONE PATH: Uses `nn::functional::log_softmax_1d` for numerical stability (UCBD §4).
+///
+/// # Panics
+///
+/// Panics if `target_idx >= logits.len()`.
 #[must_use]
 pub fn cross_entropy_with_smoothing(logits: &Vector<f32>, target_idx: usize, epsilon: f32) -> f32 {
     let n_classes = logits.len();
+    assert!(
+        target_idx < n_classes,
+        "Target class {target_idx} out of bounds for {n_classes} classes"
+    );
     let log_probs = crate::nn::functional::log_softmax_1d(logits.as_slice());
 
     let mut loss = 0.0;
