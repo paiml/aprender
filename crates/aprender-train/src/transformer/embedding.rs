@@ -83,7 +83,11 @@ impl Embedding {
             }
         }
 
-        let result = Tensor::from_vec(output, true);
+        let rows = token_ids
+            .iter()
+            .map(|&id| if (id as usize) < self.vocab_size { id as usize } else { usize::MAX })
+            .collect();
+        let result = attach_gather_backward(&self.weight, rows, self.hidden_size, output);
         contract_post_embedding_lookup!(result.data().as_slice().unwrap_or(&[]));
         result
     }
@@ -161,8 +165,8 @@ impl LearnedPositionEmbedding {
         let weight_slice = &self.weight.data().as_slice().expect("position weight contiguous")
             [..clamped_len * self.hidden_size];
         // For positions beyond max, repeat the last position embedding
-        if seq_len <= self.max_positions {
-            Tensor::from_vec(weight_slice.to_vec(), true)
+        let output = if seq_len <= self.max_positions {
+            weight_slice.to_vec()
         } else {
             let mut output = weight_slice.to_vec();
             let last_start = (self.max_positions - 1) * self.hidden_size;
@@ -172,8 +176,11 @@ impl LearnedPositionEmbedding {
             for _ in self.max_positions..seq_len {
                 output.extend_from_slice(last_pos);
             }
-            Tensor::from_vec(output, true)
-        }
+            output
+        };
+        let last = self.max_positions.saturating_sub(1);
+        let rows = (0..seq_len).map(|s| s.min(last)).collect();
+        attach_gather_backward(&self.weight, rows, self.hidden_size, output)
     }
 
     /// Get maximum positions
@@ -185,6 +192,51 @@ impl LearnedPositionEmbedding {
     pub fn hidden_size(&self) -> usize {
         self.hidden_size
     }
+}
+
+struct GatherBackward {
+    weight: Tensor,
+    rows: Vec<usize>,
+    hidden_size: usize,
+    result_grad: std::rc::Rc<std::cell::RefCell<Option<ndarray::Array1<f32>>>>,
+}
+
+impl crate::autograd::BackwardOp for GatherBackward {
+    fn backward(&self) {
+        let grad_cell = self.result_grad.borrow();
+        let Some(grad_output) = grad_cell.as_ref() else { return };
+        let Some(go) = grad_output.as_slice() else { return };
+        if self.weight.requires_grad() && self.hidden_size > 0 {
+            let h = self.hidden_size;
+            let num_rows = self.weight.len() / h;
+            let mut grad_w = vec![0.0_f32; self.weight.len()];
+            for (s, &row) in self.rows.iter().enumerate().filter(|&(_, &r)| r < num_rows) {
+                let (src, dst) = (s * h, row * h);
+                for d in 0..h {
+                    grad_w[dst + d] += go[src + d];
+                }
+            }
+            self.weight.accumulate_grad(ndarray::Array1::from(grad_w));
+        }
+        if let Some(op) = self.weight.backward_op() {
+            op.backward();
+        }
+    }
+}
+
+fn attach_gather_backward(weight: &Tensor, rows: Vec<usize>, h: usize, output: Vec<f32>) -> Tensor {
+    let req = weight.requires_grad();
+    let mut result = Tensor::from_vec(output, req);
+    if req {
+        let op = GatherBackward {
+            weight: weight.clone(),
+            rows,
+            hidden_size: h,
+            result_grad: result.grad_cell(),
+        };
+        result.set_backward_op(std::rc::Rc::new(op));
+    }
+    result
 }
 
 #[cfg(test)]

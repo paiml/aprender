@@ -395,15 +395,10 @@ fn test_falsify_f_freeze_003_base_weights_unchanged_after_100_steps() {
         let _loss = trainer.train_batch(&batch);
     }
 
-    // Verify base weights are unchanged (exclude norm weights which DO change)
+    // Verify base weights, norms included, are unchanged
     let post_params = trainer.model().named_parameters();
 
     for (pre_name, pre_hash) in &pre_hashes {
-        // Skip norm weights — they are trainable even in LoRA mode
-        if pre_name.contains("norm") {
-            continue;
-        }
-
         // Find corresponding post-training parameter
         let post_tensor = post_params
             .iter()
@@ -531,23 +526,20 @@ fn test_falsify_f_freeze_005_lora_b_changes_after_training() {
 
 /// F-FREEZE-007: Optimizer has NO entries for base weights.
 ///
-/// In LoRA mode, the trainer only passes LoRA params + norm weights to the
+/// In LoRA mode, the trainer only passes LoRA params to the
 /// optimizer. We verify the optimizer moment count matches the expected
-/// trainable parameter count (LoRA A/B + norms), NOT all model parameters.
+/// trainable parameter count (LoRA A/B), NOT all model parameters.
 #[test]
 fn test_falsify_f_freeze_007_optimizer_no_base_weight_entries() {
     let trainer = make_lora_trainer_and_train(5);
 
     // Count expected trainable params:
     // - LoRA layers: 2 tensors each (A and B)
-    // - Norm weights: input_norm + post_attn_norm per layer + final norm
+    // Norm weights are part of the frozen base model.
     let num_lora_layers = trainer.lora_layers().unwrap().len();
     let num_lora_params = num_lora_layers * 2; // A and B per layer
 
-    let num_transformer_layers = trainer.model().layers.len();
-    let num_norm_params = num_transformer_layers * 2 + 1; // input_norm + post_attn_norm per layer + final norm
-
-    let expected_trainable_count = num_lora_params + num_norm_params;
+    let expected_trainable_count = num_lora_params;
 
     // Count total base model params (which should NOT be in optimizer)
     let total_model_params = trainer.model().parameters().len();
@@ -576,7 +568,6 @@ fn test_falsify_f_freeze_007_optimizer_no_base_weight_entries() {
         trainable_count += 1; // B
     }
     // Norm weights
-    trainable_count += num_transformer_layers * 2 + 1;
 
     assert_eq!(
         trainable_count, expected_trainable_count,
