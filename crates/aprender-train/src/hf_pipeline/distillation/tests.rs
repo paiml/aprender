@@ -214,16 +214,14 @@ fn test_progressive_projection_correct_transform() {
 }
 
 #[test]
-fn test_progressive_no_projection_skips_mismatched() {
-    // No projection set
+#[should_panic(expected = "pair (0, 0) no proj: [4, 512] vs [4, 768]")]
+fn progressive_pair_mismatched_shapes_without_projection() {
     let prog = ProgressiveDistillation::new(vec![(0, 0)]);
 
     let student = vec![Array2::<f32>::ones((4, 512))];
     let teacher = vec![Array2::<f32>::ones((4, 768))];
 
-    // Should skip due to shape mismatch, loss = 0
-    let loss = prog.hidden_state_loss(&student, &teacher);
-    assert_eq!(loss, 0.0, "Should skip mismatched shapes without projection");
+    let _ = prog.hidden_state_loss(&student, &teacher);
 }
 
 // =========================================================================
@@ -470,4 +468,49 @@ fn test_progressive_without_mapped_layers_is_refused() {
 #[should_panic(expected = "got 1 mapped layers, 0 student and 0 teacher")]
 fn test_progressive_without_hidden_layers_is_refused() {
     let _ = ProgressiveDistillation::new(vec![(0, 0)]).hidden_state_loss(&[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "pair (2, 0) out of range: 1 student, 1 teacher")]
+fn progressive_pair_student_index_out_of_range() {
+    let h = [Array2::<f32>::ones((2, 4))];
+    let _ = ProgressiveDistillation::new(vec![(2, 0)]).hidden_state_loss(&h, &h);
+}
+
+#[test]
+#[should_panic(expected = "pair (0, 3) out of range: 1 student, 2 teacher")]
+fn progressive_pair_teacher_index_out_of_range() {
+    let t = [Array2::<f32>::ones((2, 4)), Array2::<f32>::ones((2, 4))];
+    let _ = ProgressiveDistillation::new(vec![(0, 3)]).hidden_state_loss(&t[..1], &t);
+}
+
+#[test]
+#[should_panic(expected = "pair (0, 0) proj [2, 5] != [2, 3] ([4, 2], [4, 3])")]
+fn progressive_pair_wrong_projection_shape() {
+    let p = ProgressiveDistillation::new(vec![(0, 0)]).with_projection(2, 5);
+    let _ = p.hidden_state_loss(&[Array2::<f32>::ones((4, 2))], &[Array2::<f32>::ones((4, 3))]);
+}
+
+#[test]
+#[should_panic(expected = "pair (0, 0) batch mismatch: [1, 2] vs [2, 3]")]
+fn progressive_pair_mismatched_batch_with_projection() {
+    let p = ProgressiveDistillation::new(vec![(0, 0)]).with_projection(2, 3);
+    let _ = p.hidden_state_loss(&[Array2::<f32>::ones((1, 2))], &[Array2::<f32>::ones((2, 3))]);
+}
+
+#[test]
+#[should_panic(expected = "pair (0, 0) empty: [0, 4] vs [0, 4]")]
+fn progressive_pair_empty_array() {
+    let h = [Array2::<f32>::zeros((0, 4))];
+    let _ = ProgressiveDistillation::new(vec![(0, 0)]).hidden_state_loss(&h, &h);
+}
+
+#[test]
+fn test_progressive_projection_different_width_value() {
+    let mut prog = ProgressiveDistillation::new(vec![(0, 0)]).with_weight(0.5);
+    prog.projection = Some(array![[1.0_f32, 0.0, 2.0], [0.0, 3.0, -1.0]]);
+    let s = [array![[1.0_f32, 2.0], [3.0, 4.0]]];
+    let t = [array![[0.0_f32, 4.0, 1.0], [1.0, 10.0, 4.0]]];
+    let loss = prog.hidden_state_loss(&s, &t);
+    assert!((loss - 1.5).abs() < 1e-6, "expected 1.5, got {loss}");
 }
