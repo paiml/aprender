@@ -261,7 +261,7 @@ fn sum_bound(data: &[f32], terms: f64) -> f64 {
 /// Check results for finite `data` (sums: `divisor` 1, averages: n) against the exact
 /// value and against the result named "scalar", if that one is finite. The referee adds
 /// in f64; its own error is about 2^-46 of sum|x|. A result may be NaN or infinite only
-/// when the scalar one is not finite either and sum|x| > (1 - 4 * EPS) * `f32::MAX`.
+/// if sum|x| > (1 - 4 * EPS) * `f32::MAX` and it is the same as the scalar one.
 fn check_results(
     data: &[f32],
     results: &[(&str, f64)],
@@ -271,16 +271,17 @@ fn check_results(
     let exact = data.iter().map(|&x| f64::from(x)).sum::<f64>() / divisor;
     let limit = f64::from(f32::MAX) * (1.0 - 4.0 * f64::from(f32::EPSILON));
     let may_overflow = data.iter().map(|&x| f64::from(x).abs()).sum::<f64>() > limit;
-    let scalar = results.iter().find(|&&(name, b)| name == "scalar" && b.is_finite());
+    let scalar = results.iter().find(|&&(name, _)| name == "scalar").map(|&(_, b)| b);
+    let alike = |a: f64| scalar.is_some_and(|b| a == b || (a.is_nan() && b.is_nan()));
     let [one, two] = [3.0, 4.0].map(|terms| (sum_bound(data, terms) / divisor).max(floor));
     for &(name, a) in results {
-        if !a.is_finite() && (scalar.is_some() || !may_overflow) {
-            return Err(format!("{name} is {a}, finite scalar sum or small sum|x|"));
+        if !a.is_finite() && !(may_overflow && alike(a)) {
+            return Err(format!("{name} is {a}, scalar {scalar:?}, or small sum|x|"));
         }
         if a.is_finite() && (a - exact).abs() > one {
             return Err(format!("{name} is {a}, exact {exact}, allowed {one}"));
         }
-        if let Some(&(_, b)) = scalar.filter(|&&(_, b)| a.is_finite() && (a - b).abs() > two) {
+        if let Some(b) = scalar.filter(|&b| b.is_finite() && a.is_finite() && (a - b).abs() > two) {
             return Err(format!("{name} is {a}, scalar {b}, allowed {two}"));
         }
     }
@@ -548,6 +549,14 @@ mod edge_cases {
         // sum|x| is f32::MAX in f64, yet f32 partial sums reach infinity
         let edge = [0x7d88_d6cc, 0x7f19_7e8d, 0x7eaa_cd31].map(f32::from_bits);
         assert_eq!(check_sums(&edge), Ok(()));
+
+        // A non-finite sum must be the same NaN or infinity as the scalar one
+        let (max, inf) = ([f32::MAX, f32::MAX], f64::INFINITY);
+        assert_eq!(check_sums(&max), Ok(()));
+        for (vector, scalar) in [(-inf, inf), (f64::NAN, inf), (inf, f64::NAN)] {
+            let results = [("avx2", vector), ("scalar", scalar)];
+            assert!(check_results(&max, &results, 1.0, 1e-5).is_err(), "{vector} beside {scalar}");
+        }
     }
 
     #[test]

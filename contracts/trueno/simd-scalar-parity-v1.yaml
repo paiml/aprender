@@ -131,7 +131,7 @@ equations:
     - x.iter().all(|v| v.is_finite())
     postconditions:
     - a result is NaN or infinite only if A > (1 - 4 * EPS) * f32::MAX
-    - a vector sum is NaN or infinite only if the scalar sum is
+    - a NaN or infinite result is the same as the scalar one (both NaN, or one infinity)
     tolerance: 1.0e-5
 
 kernel_structure:
