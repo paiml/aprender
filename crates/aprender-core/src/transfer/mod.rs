@@ -53,10 +53,11 @@
 //! - Hu, E. J., et al. (2021). `LoRA`: Low-Rank Adaptation of Large Language
 //!   Models. arXiv:2106.09685.
 
-use crate::autograd::Tensor;
+use crate::autograd::{is_grad_enabled, with_graph, GradFn, Tensor};
 use crate::nn::Linear;
 use crate::nn::Module;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Trait for encoders that support transfer learning operations.
 ///
@@ -349,11 +350,43 @@ impl<E: TransferEncoder> Module for MultiTaskHead<E> {
     }
 }
 
+/// Gradient function for gradient reversal (`y = x`, `∂L/∂x = -scale * ∂L/∂y`).
+struct GradReversalBackward {
+    scale: f32,
+}
+
+impl GradFn for GradReversalBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let factor = -self.scale;
+        let grad_data: Vec<f32> = grad_output.data().iter().map(|&g| g * factor).collect();
+        vec![Tensor::new(&grad_data, grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "GradReversalBackward"
+    }
+}
+
+/// Identity forward; scales backward gradients by `-scale`.
+fn reverse_gradients(x: &Tensor, scale: f32) -> Tensor {
+    let mut result = Tensor::new(x.data(), x.shape());
+    if is_grad_enabled() && x.requires_grad_enabled() {
+        let grad_fn: Arc<dyn GradFn> = Arc::new(GradReversalBackward { scale });
+        result.requires_grad_(true);
+        result.set_grad_fn(Arc::clone(&grad_fn));
+        with_graph(|graph| {
+            graph.register_tensor(x.clone());
+            graph.record(result.id(), grad_fn, vec![x.id()]);
+        });
+    }
+    result
+}
+
 /// Domain adaptation for aligning source and target distributions.
 ///
-/// Uses adversarial training to learn domain-invariant representations.
-/// The discriminator tries to distinguish source vs target, while the
-/// encoder tries to fool it.
+/// Uses adversarial training with gradient reversal to learn domain-invariant
+/// representations: the discriminator receives normal gradients while the
+/// encoder receives gradients scaled by `-reversal_scale`.
 ///
 /// # Architecture
 ///
@@ -405,8 +438,13 @@ impl<E: TransferEncoder> DomainAdapter<E> {
     }
 
     /// Predict domain (0=source, 1=target) from features.
+    ///
+    /// Applies gradient reversal before the discriminator: values pass forward
+    /// unchanged, the discriminator gets normal gradients, and `features` (and
+    /// the encoder) get gradients scaled by `-self.reversal_scale` at forward time.
     pub fn discriminate(&self, features: &Tensor) -> Tensor {
-        self.discriminator.forward(features)
+        let reversed = reverse_gradients(features, self.reversal_scale);
+        self.discriminator.forward(&reversed)
     }
 
     /// Get the gradient reversal scale.
@@ -418,6 +456,7 @@ impl<E: TransferEncoder> DomainAdapter<E> {
     ///
     /// Higher values = stronger domain adaptation.
     /// Typically starts small and increases during training.
+    /// Takes effect on subsequent `discriminate` calls; `0.0` blocks encoder gradients.
     pub fn set_reversal_scale(&mut self, scale: f32) {
         self.reversal_scale = scale;
     }

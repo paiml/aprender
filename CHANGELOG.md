@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`DomainAdapter` did not reverse the gradient (#6532)**: `reversal_scale` was stored and never used, so the encoder learned to help tell the domains apart, the opposite of domain adaptation. `discriminate` now turns the gradient to the encoder into `-reversal_scale` times it; the discriminator is unchanged. Since aprender 0.12.0. Train adapted models again.
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
