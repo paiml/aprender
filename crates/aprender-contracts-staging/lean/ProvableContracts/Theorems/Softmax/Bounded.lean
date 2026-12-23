@@ -1,8 +1,12 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.PartitionOfUnity
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.PartitionOfUnity
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+
+@[expose] public section
 
 /-!
 # Softmax Bounded

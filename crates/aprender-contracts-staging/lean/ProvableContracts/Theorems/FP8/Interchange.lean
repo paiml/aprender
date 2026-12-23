@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Quantization
-import ProvableContracts.Theorems.Quantization.RoundtripBound
-import Mathlib.Analysis.SpecialFunctions.Pow.Real
+module
+
+public import ProvableContracts.Defs.Quantization
+public import ProvableContracts.Theorems.Quantization.RoundtripBound
+public import Mathlib.Analysis.SpecialFunctions.Pow.Real
+
+@[expose] public section
 
 /-!
 # FP8 (E4M3 / E5M2) Interchange — Analytic Correctness
@@ -120,7 +124,7 @@ theorem sign_preservation_pos (ulp maxv x : ℝ)
     (hx : 0 < x) (hmag : 0 < clampMag maxv (gridRound ulp |x|)) :
     0 < fp8 ulp maxv x := by
   unfold fp8
-  rw [if_neg (not_lt.mpr (le_of_lt hx)), one_mul]
+  rw [ite_eq_right (not_lt.mpr (le_of_lt hx)), one_mul]
   exact hmag
 
 /-- `FP8-SIGN` (negative branch): a negative input that is not flushed to zero
@@ -129,7 +133,7 @@ theorem sign_preservation_neg (ulp maxv x : ℝ)
     (hx : x < 0) (hmag : 0 < clampMag maxv (gridRound ulp |x|)) :
     fp8 ulp maxv x < 0 := by
   unfold fp8
-  rw [if_pos hx]
+  rw [ite_eq_left hx]
   have hrw : (-1 : ℝ) * clampMag maxv (gridRound ulp |x|)
       = -(clampMag maxv (gridRound ulp |x|)) := by ring
   rw [hrw]

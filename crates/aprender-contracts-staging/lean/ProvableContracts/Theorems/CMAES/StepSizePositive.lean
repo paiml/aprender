@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.CMAES
-import Mathlib.Analysis.SpecialFunctions.Exp
+module
+
+public import ProvableContracts.Defs.CMAES
+public import Mathlib.Analysis.SpecialFunctions.Exp
+
+@[expose] public section
 
 /-!
 # CMA-ES Step-Size Positivity

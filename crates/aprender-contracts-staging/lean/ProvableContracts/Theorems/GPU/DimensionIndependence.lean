@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.GPU
+module
+
+public import ProvableContracts.Defs.GPU
+
+@[expose] public section
 
 /-!
 # Dimension Independence — Constant Function Property

@@ -1,5 +1,9 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+
+@[expose] public section
 
 /-!
 # Sigmoid and SiLU Definitions

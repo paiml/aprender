@@ -1,6 +1,10 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Data.Finset.Basic
-import ProvableContracts.Basic
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Data.Finset.Basic
+public import ProvableContracts.Basic
+
+@[expose] public section
 
 /-!
 # Token Sampling Definitions

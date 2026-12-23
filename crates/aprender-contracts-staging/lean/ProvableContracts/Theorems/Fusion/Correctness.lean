@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # Kernel-Fusion Forward-Equivalence (CORE-ONLY, no Mathlib)
 

@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Sampling
+module
+
+public import ProvableContracts.Defs.Sampling
+
+@[expose] public section
 
 /-!
 # Top-K Filtering Theorems (Structural)
@@ -31,7 +35,7 @@ theorem topk_separates {n : ℕ} (x : RVec n) (τ : ℝ) (i j : Fin n)
     (hi : kept x τ i) (hj : ¬ kept x τ j) :
     x j < x i := by
   unfold kept at hi hj
-  push_neg at hj
+  push Not at hj
   exact lt_of_lt_of_le hj hi
 
 /-- **`top_k = 0` disables filtering.** If the cutoff `b` is at or below every

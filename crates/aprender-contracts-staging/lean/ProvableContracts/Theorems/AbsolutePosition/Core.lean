@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.AbsolutePosition
+module
+
+public import ProvableContracts.Defs.AbsolutePosition
+
+@[expose] public section
 
 /-!
 # Absolute Positional Encoding — Analytic Theorems

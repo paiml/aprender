@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sparse
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.Sparse
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # SpMV Linearity

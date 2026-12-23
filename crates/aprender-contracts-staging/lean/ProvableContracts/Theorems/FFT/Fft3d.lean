@@ -1,4 +1,8 @@
-import Mathlib.Analysis.Complex.Exponential
+module
+
+public import Mathlib.Analysis.Complex.Exponential
+
+@[expose] public section
 
 /-!
 # FFT 3D — Triple Separability

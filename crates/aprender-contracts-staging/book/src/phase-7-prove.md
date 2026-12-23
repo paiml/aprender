@@ -81,7 +81,7 @@ The `lean/` directory contains the theorem-proving layer:
 ```
 lean/
 ├── lakefile.lean                      # Lake build with Mathlib dependency
-├── lean-toolchain                     # Lean 4 version pin (v4.29.0-rc4)
+├── lean-toolchain                     # Lean 4 version pin (v4.37.1)
 ├── lake-manifest.json                 # Pinned Mathlib dependency commits
 ├── forjar.yaml                        # Reproducible toolchain install
 ├── ProvableContracts.lean             # Root module (imports all 22 submodules)
@@ -119,7 +119,7 @@ lean/
 ```
 
 All 14 theorems are **fully proved** (zero `sorry`). The proofs type-check
-against Lean 4 v4.29.0-rc4 + Mathlib4 master (2123 build jobs, 0 errors).
+against Lean 4 v4.37.1 + Mathlib v4.37.1.
 
 ## CLI Commands
 

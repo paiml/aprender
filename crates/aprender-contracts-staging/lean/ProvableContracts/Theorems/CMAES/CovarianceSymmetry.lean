@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.CMAES
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.CMAES
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # CMA-ES Covariance Symmetry

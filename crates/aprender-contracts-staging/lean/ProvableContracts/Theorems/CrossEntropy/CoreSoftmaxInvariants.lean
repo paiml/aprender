@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 Core-only softmax / log-softmax / cross-entropy algebraic invariants.
 Self-contained: prelude only (no Mathlib, no imports).

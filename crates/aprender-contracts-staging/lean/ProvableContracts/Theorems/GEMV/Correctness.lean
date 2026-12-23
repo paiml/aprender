@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.GEMV
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.GEMV
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # GEMV Output Length Correctness

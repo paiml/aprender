@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.FFT
-import Mathlib.Data.Complex.Basic
+module
+
+public import ProvableContracts.Defs.FFT
+public import Mathlib.Basic.Complex.Basic
+
+@[expose] public section
 
 /-!
 # Bluestein — Chirp-Z Identity

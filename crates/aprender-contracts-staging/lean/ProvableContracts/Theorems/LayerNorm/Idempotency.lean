@@ -1,5 +1,9 @@
-import ProvableContracts.Theorems.LayerNorm.Standardization
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Theorems.LayerNorm.Standardization
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # LayerNorm Idempotency

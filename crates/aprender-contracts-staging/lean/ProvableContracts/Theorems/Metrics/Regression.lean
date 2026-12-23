@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # Regression Metrics — Core Algebraic Correctness
 

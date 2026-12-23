@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # GGUF → APR Tensor-Transpose Round-Trip Involution (core-only)
 

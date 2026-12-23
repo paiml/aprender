@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.LayerNorm
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Defs.LayerNorm
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # LayerNorm Denominator Positivity

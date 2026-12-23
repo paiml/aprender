@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.AdamW
+module
+
+public import ProvableContracts.Defs.AdamW
+
+@[expose] public section
 
 /-!
 # AdamW Weight Decay Reduces Magnitude

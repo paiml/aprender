@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Image
+module
+
+public import ProvableContracts.Defs.Image
+
+@[expose] public section
 
 /-!
 # Conv2D — Output Size

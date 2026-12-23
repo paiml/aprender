@@ -1,5 +1,9 @@
-import Mathlib.Analysis.SpecialFunctions.Pow.Real
-import Mathlib.Data.EReal.Basic
+module
+
+public import Mathlib.Analysis.SpecialFunctions.Pow.Real
+public import Mathlib.Data.EReal.Basic
+
+@[expose] public section
 
 /-!
 # ALiBi (Attention with Linear Biases) — Definitions

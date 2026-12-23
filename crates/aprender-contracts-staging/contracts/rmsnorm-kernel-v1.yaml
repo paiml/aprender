@@ -56,7 +56,7 @@ proof_obligations:
     - Real.sqrt_mul
     - Real.sqrt_sq_eq_abs
     mathlib_imports:
-    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Analysis.Real.Sqrt
     notes: Proved for ε=0; RMS(αx) = |α|·RMS(x). Full RMSNorm scale invariance follows.
 - type: bound
   property: RMS denominator is positive
@@ -70,7 +70,7 @@ proof_obligations:
     - RMSNorm.mean_sq_nonneg
     - Real.sqrt_pos_of_pos
     mathlib_imports:
-    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Analysis.Real.Sqrt
     notes: sum(x²) ≥ 0, so sum(x²)/n + ε > 0, and √ of positive is positive
 - type: equivalence
   property: SIMD matches scalar within ULP

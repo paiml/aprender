@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.MatMul
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.MatMul
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # Matrix Identity

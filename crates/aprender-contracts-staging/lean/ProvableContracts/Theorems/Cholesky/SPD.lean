@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.Cholesky
-import Mathlib.Data.Matrix.Basic
-import Mathlib.LinearAlgebra.Matrix.DotProduct
-import Mathlib.Data.Real.StarOrdered
+module
+
+public import ProvableContracts.Defs.Cholesky
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.LinearAlgebra.Matrix.DotProduct
+public import Mathlib.Algebra.Order.Star.Real
+
+@[expose] public section
 
 /-!
 # Cholesky Decomposition: SPD Structural Properties

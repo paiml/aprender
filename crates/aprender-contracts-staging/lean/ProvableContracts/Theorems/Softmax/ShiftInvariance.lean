@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.Softmax
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.BigOperators.Ring.Finset
+module
+
+public import ProvableContracts.Defs.Softmax
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.BigOperators.Ring.Finset
+
+@[expose] public section
 
 /-!
 # Softmax Shift Invariance

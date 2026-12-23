@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # Harness-IR Anthropic Round-Trip (Pillar-5, L4)
 

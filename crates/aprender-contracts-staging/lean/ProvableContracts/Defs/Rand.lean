@@ -1,5 +1,9 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Data.UInt
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Data.UInt
+
+@[expose] public section
 
 /-!
 # Random Number Generator Definitions

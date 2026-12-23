@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.SVD
-import Mathlib.Data.Matrix.Basic
-import Mathlib.LinearAlgebra.Matrix.DotProduct
-import Mathlib.Data.Real.StarOrdered
+module
+
+public import ProvableContracts.Defs.SVD
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.LinearAlgebra.Matrix.DotProduct
+public import Mathlib.Algebra.Order.Star.Real
+
+@[expose] public section
 
 /-!
 # SVD Non-Negative Singular Values

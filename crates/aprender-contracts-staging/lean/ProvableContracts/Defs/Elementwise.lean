@@ -1,5 +1,9 @@
-import Mathlib.Data.Real.Basic
-import ProvableContracts.Basic
+module
+
+public import Mathlib.Basic.Real.Basic
+public import ProvableContracts.Basic
+
+@[expose] public section
 
 /-!
 # Elementwise Operation Definitions

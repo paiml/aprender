@@ -1,15 +1,19 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import ProvableContracts.Theorems.Softmax.PartitionOfUnity
-import ProvableContracts.Theorems.Softmax.Bounded
-import ProvableContracts.Theorems.Softmax.ShiftInvariance
-import Mathlib.Data.Matrix.Mul
-import Mathlib.Analysis.SpecialFunctions.Sqrt
-import Mathlib.Analysis.SpecialFunctions.Log.NegMulLog
-import Mathlib.Analysis.Convex.SpecificFunctions.Basic
-import Mathlib.Analysis.Convex.Jensen
-import Mathlib.Algebra.Order.BigOperators.Ring.Finset
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import ProvableContracts.Theorems.Softmax.PartitionOfUnity
+public import ProvableContracts.Theorems.Softmax.Bounded
+public import ProvableContracts.Theorems.Softmax.ShiftInvariance
+public import Mathlib.Data.Matrix.Mul
+public import Mathlib.Analysis.SpecialFunctions.Sqrt
+public import Mathlib.Analysis.SpecialFunctions.Log.NegMulLog
+public import Mathlib.Analysis.Convex.SpecificFunctions.Basic
+public import Mathlib.Analysis.Convex.Jensen
+public import Mathlib.Algebra.Order.BigOperators.Ring.Finset
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+
+@[expose] public section
 
 /-!
 # Attention Scaling — Analytic Obligations of `attention-scaling-v1.yaml`
@@ -215,7 +219,8 @@ theorem softmax_max_subtraction_invariant {n : ℕ} (x : RVec (n + 1)) (M : ℝ)
     (i : Fin (n + 1)) :
     softmax (fun j => x j - M) i = softmax x i := by
   have h := shift_invariance x (-M) i
-  simpa only [shift, sub_eq_add_neg] using h
+  simp only [sub_eq_add_neg]
+  exact h
 
 -- Tests
 #check @scaledScores_apply

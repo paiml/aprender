@@ -1,6 +1,10 @@
-import Mathlib.Data.List.Basic
-import Mathlib.Data.List.Nodup
-import Mathlib.Data.Finset.Lattice.Fold
+module
+
+public import Mathlib.Data.List.Basic
+public import Mathlib.Data.List.Nodup
+public import Mathlib.Data.Finset.Lattice.Fold
+
+@[expose] public section
 
 /-!
 # Tokenizer — encode/decode roundtrip, vocab-id bounds, merge determinism

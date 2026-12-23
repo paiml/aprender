@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Elementwise
+module
+
+public import ProvableContracts.Defs.Elementwise
+
+@[expose] public section
 
 /-!
 # Leaky ReLU Identities
@@ -28,13 +32,13 @@ namespace ProvableContracts.Elementwise
 /-- Leaky ReLU is the identity on non-negative inputs: `x ≥ 0 ⟹ leaky_relu α x = x`. -/
 theorem leaky_relu_of_nonneg (α x : ℝ) (hx : x ≥ 0) : leaky_relu α x = x := by
   unfold leaky_relu
-  exact if_pos hx
+  exact ite_eq_left hx
 
 -- Status: proved
 /-- Leaky ReLU scales negative inputs by `α`: `x < 0 ⟹ leaky_relu α x = α · x`. -/
 theorem leaky_relu_of_neg (α x : ℝ) (hx : x < 0) : leaky_relu α x = α * x := by
   unfold leaky_relu
-  exact if_neg (not_le.mpr hx)
+  exact ite_eq_right (not_le.mpr hx)
 
 -- Status: proved
 /-- Leaky ReLU with a non-negative slope is non-negative on non-negative inputs:

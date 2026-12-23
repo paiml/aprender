@@ -5,118 +5,120 @@
 -- Quantization
 -- AdamW optimizer
 -- Discrete Fourier Transform
-import ProvableContracts.Basic
-import ProvableContracts.Defs.AbsolutePosition
-import ProvableContracts.Defs.AdamW
-import ProvableContracts.Defs.Alibi
-import ProvableContracts.Defs.BLAS
-import ProvableContracts.Defs.BatchNorm
-import ProvableContracts.Defs.CMAES
-import ProvableContracts.Defs.Cholesky
-import ProvableContracts.Defs.Conv1D
-import ProvableContracts.Defs.CrossEntropy
-import ProvableContracts.Defs.Elementwise
-import ProvableContracts.Defs.Embedding
-import ProvableContracts.Defs.FFT
-import ProvableContracts.Defs.GEMV
-import ProvableContracts.Defs.GPU
-import ProvableContracts.Defs.Gelu
-import ProvableContracts.Defs.Image
-import ProvableContracts.Defs.LU
-import ProvableContracts.Defs.LayerNorm
-import ProvableContracts.Defs.MatMul
-import ProvableContracts.Defs.QR
-import ProvableContracts.Defs.Quantization
-import ProvableContracts.Defs.RMSNorm
-import ProvableContracts.Defs.Rand
-import ProvableContracts.Defs.SVD
-import ProvableContracts.Defs.Sampling
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Defs.Sparse
-import ProvableContracts.Defs.Tensor
-import ProvableContracts.Defs.Transpose
-import ProvableContracts.Theorems.AbsolutePosition.Core
-import ProvableContracts.Theorems.AdamW.WeightDecay
-import ProvableContracts.Theorems.Alibi.Basic
-import ProvableContracts.Theorems.Alibi.Slopes
-import ProvableContracts.Theorems.Attention.ScaledDotProduct
-import ProvableContracts.Theorems.Attention.Scaling
-import ProvableContracts.Theorems.BLAS.SyrkSymmetric
-import ProvableContracts.Theorems.BatchNorm.Centering
-import ProvableContracts.Theorems.BatchNorm.DenominatorPositive
-import ProvableContracts.Theorems.BatchNorm.EvalUsesRunning
-import ProvableContracts.Theorems.BatchNorm.RunningVariance
-import ProvableContracts.Theorems.CMAES.CovariancePositiveDefinite
-import ProvableContracts.Theorems.CMAES.CovarianceSymmetry
-import ProvableContracts.Theorems.CMAES.StepSizePositive
-import ProvableContracts.Theorems.CMAES.WeightsNormalized
-import ProvableContracts.Theorems.Cholesky.SPD
-import ProvableContracts.Theorems.Conv1D.Bound
-import ProvableContracts.Theorems.Conv1D.Linearity
-import ProvableContracts.Theorems.Conv1D.OutputLength
-import ProvableContracts.Theorems.Conv1D.ShiftEquivariance
-import ProvableContracts.Theorems.Conv1D.ZeroInput
-import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
-import ProvableContracts.Theorems.CrossEntropy.NonNegativity
-import ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
-import ProvableContracts.Theorems.Elementwise.AddCommutative
-import ProvableContracts.Theorems.Elementwise.LeakyReLU
-import ProvableContracts.Theorems.Elementwise.MulScalarAssoc
-import ProvableContracts.Theorems.Elementwise.ReLUNonNeg
-import ProvableContracts.Theorems.Embedding.Algebra
-import ProvableContracts.Theorems.Embedding.Bounds
-import ProvableContracts.Theorems.Embedding.Determinism
-import ProvableContracts.Theorems.Embedding.Finite
-import ProvableContracts.Theorems.Embedding.Rows
-import ProvableContracts.Theorems.Embedding.Shape
-import ProvableContracts.Theorems.FFT.Parseval
-import ProvableContracts.Theorems.FP8.Interchange
-import ProvableContracts.Theorems.GEMV.Correctness
-import ProvableContracts.Theorems.Gelu.GeluBounds
-import ProvableContracts.Theorems.Gelu.GeluMono
-import ProvableContracts.Theorems.Gelu.GeluSign
-import ProvableContracts.Theorems.Gelu.GeluZero
-import ProvableContracts.Theorems.Gqa.ConvexBound
-import ProvableContracts.Theorems.Gqa.Distribution
-import ProvableContracts.Theorems.Gqa.HeadMapping
-import ProvableContracts.Theorems.LU.Existence
-import ProvableContracts.Theorems.LayerNorm.Centering
-import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
-import ProvableContracts.Theorems.LayerNorm.Idempotency
-import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
-import ProvableContracts.Theorems.LayerNorm.Standardization
-import ProvableContracts.Theorems.MatMul.Associativity
-import ProvableContracts.Theorems.MatMul.Identity
-import ProvableContracts.Theorems.QR.Orthogonality
-import ProvableContracts.Theorems.Quantization.RoundtripBound
-import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition
-import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
-import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
-import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
-import ProvableContracts.Theorems.SVD.NonNegative
-import ProvableContracts.Theorems.Sampling.RepeatPenalty
-import ProvableContracts.Theorems.Sampling.TemperatureScaling
-import ProvableContracts.Theorems.Sampling.TopK
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
-import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
-import ProvableContracts.Theorems.Sigmoid.SiluLowerBound
-import ProvableContracts.Theorems.Sigmoid.SiluMonotone
-import ProvableContracts.Theorems.Sigmoid.SiluZero
-import ProvableContracts.Theorems.Sigmoid.SwigluGating
-import ProvableContracts.Theorems.Sigmoid.SwigluZero
-import ProvableContracts.Theorems.Softmax.Bounded
-import ProvableContracts.Theorems.Softmax.Monotonicity
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import ProvableContracts.Theorems.Softmax.PartitionOfUnity
-import ProvableContracts.Theorems.Softmax.ShiftInvariance
-import ProvableContracts.Theorems.Sparse.SpMVLinear
-import ProvableContracts.Theorems.Transpose.Involution
+module
+
+public import ProvableContracts.Basic
+public import ProvableContracts.Defs.AbsolutePosition
+public import ProvableContracts.Defs.AdamW
+public import ProvableContracts.Defs.Alibi
+public import ProvableContracts.Defs.BLAS
+public import ProvableContracts.Defs.BatchNorm
+public import ProvableContracts.Defs.CMAES
+public import ProvableContracts.Defs.Cholesky
+public import ProvableContracts.Defs.Conv1D
+public import ProvableContracts.Defs.CrossEntropy
+public import ProvableContracts.Defs.Elementwise
+public import ProvableContracts.Defs.Embedding
+public import ProvableContracts.Defs.FFT
+public import ProvableContracts.Defs.GEMV
+public import ProvableContracts.Defs.GPU
+public import ProvableContracts.Defs.Gelu
+public import ProvableContracts.Defs.Image
+public import ProvableContracts.Defs.LU
+public import ProvableContracts.Defs.LayerNorm
+public import ProvableContracts.Defs.MatMul
+public import ProvableContracts.Defs.QR
+public import ProvableContracts.Defs.Quantization
+public import ProvableContracts.Defs.RMSNorm
+public import ProvableContracts.Defs.Rand
+public import ProvableContracts.Defs.SVD
+public import ProvableContracts.Defs.Sampling
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Defs.Sparse
+public import ProvableContracts.Defs.Tensor
+public import ProvableContracts.Defs.Transpose
+public import ProvableContracts.Theorems.AbsolutePosition.Core
+public import ProvableContracts.Theorems.AdamW.WeightDecay
+public import ProvableContracts.Theorems.Alibi.Basic
+public import ProvableContracts.Theorems.Alibi.Slopes
+public import ProvableContracts.Theorems.Attention.ScaledDotProduct
+public import ProvableContracts.Theorems.Attention.Scaling
+public import ProvableContracts.Theorems.BLAS.SyrkSymmetric
+public import ProvableContracts.Theorems.BatchNorm.Centering
+public import ProvableContracts.Theorems.BatchNorm.DenominatorPositive
+public import ProvableContracts.Theorems.BatchNorm.EvalUsesRunning
+public import ProvableContracts.Theorems.BatchNorm.RunningVariance
+public import ProvableContracts.Theorems.CMAES.CovariancePositiveDefinite
+public import ProvableContracts.Theorems.CMAES.CovarianceSymmetry
+public import ProvableContracts.Theorems.CMAES.StepSizePositive
+public import ProvableContracts.Theorems.CMAES.WeightsNormalized
+public import ProvableContracts.Theorems.Cholesky.SPD
+public import ProvableContracts.Theorems.Conv1D.Bound
+public import ProvableContracts.Theorems.Conv1D.Linearity
+public import ProvableContracts.Theorems.Conv1D.OutputLength
+public import ProvableContracts.Theorems.Conv1D.ShiftEquivariance
+public import ProvableContracts.Theorems.Conv1D.ZeroInput
+public import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
+public import ProvableContracts.Theorems.CrossEntropy.NonNegativity
+public import ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
+public import ProvableContracts.Theorems.Elementwise.AddCommutative
+public import ProvableContracts.Theorems.Elementwise.LeakyReLU
+public import ProvableContracts.Theorems.Elementwise.MulScalarAssoc
+public import ProvableContracts.Theorems.Elementwise.ReLUNonNeg
+public import ProvableContracts.Theorems.Embedding.Algebra
+public import ProvableContracts.Theorems.Embedding.Bounds
+public import ProvableContracts.Theorems.Embedding.Determinism
+public import ProvableContracts.Theorems.Embedding.Finite
+public import ProvableContracts.Theorems.Embedding.Rows
+public import ProvableContracts.Theorems.Embedding.Shape
+public import ProvableContracts.Theorems.FFT.Parseval
+public import ProvableContracts.Theorems.FP8.Interchange
+public import ProvableContracts.Theorems.GEMV.Correctness
+public import ProvableContracts.Theorems.Gelu.GeluBounds
+public import ProvableContracts.Theorems.Gelu.GeluMono
+public import ProvableContracts.Theorems.Gelu.GeluSign
+public import ProvableContracts.Theorems.Gelu.GeluZero
+public import ProvableContracts.Theorems.Gqa.ConvexBound
+public import ProvableContracts.Theorems.Gqa.Distribution
+public import ProvableContracts.Theorems.Gqa.HeadMapping
+public import ProvableContracts.Theorems.LU.Existence
+public import ProvableContracts.Theorems.LayerNorm.Centering
+public import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
+public import ProvableContracts.Theorems.LayerNorm.Idempotency
+public import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
+public import ProvableContracts.Theorems.LayerNorm.Standardization
+public import ProvableContracts.Theorems.MatMul.Associativity
+public import ProvableContracts.Theorems.MatMul.Identity
+public import ProvableContracts.Theorems.QR.Orthogonality
+public import ProvableContracts.Theorems.Quantization.RoundtripBound
+public import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition
+public import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
+public import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
+public import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
+public import ProvableContracts.Theorems.SVD.NonNegative
+public import ProvableContracts.Theorems.Sampling.RepeatPenalty
+public import ProvableContracts.Theorems.Sampling.TemperatureScaling
+public import ProvableContracts.Theorems.Sampling.TopK
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+public import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
+public import ProvableContracts.Theorems.Sigmoid.SiluLowerBound
+public import ProvableContracts.Theorems.Sigmoid.SiluMonotone
+public import ProvableContracts.Theorems.Sigmoid.SiluZero
+public import ProvableContracts.Theorems.Sigmoid.SwigluGating
+public import ProvableContracts.Theorems.Sigmoid.SwigluZero
+public import ProvableContracts.Theorems.Softmax.Bounded
+public import ProvableContracts.Theorems.Softmax.Monotonicity
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import ProvableContracts.Theorems.Softmax.PartitionOfUnity
+public import ProvableContracts.Theorems.Softmax.ShiftInvariance
+public import ProvableContracts.Theorems.Sparse.SpMVLinear
+public import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never
 -- re-checked their theorems (#4244). scripts/check_lean_modules_reachable.sh keeps every
 -- module under ProvableContracts/ reachable from here.
-import ProvableContracts.Defs.GPU
-import ProvableContracts.Defs.Image
-import ProvableContracts.Defs.Rand
-import ProvableContracts.Defs.Tensor
+public import ProvableContracts.Defs.GPU
+public import ProvableContracts.Defs.Image
+public import ProvableContracts.Defs.Rand
+public import ProvableContracts.Defs.Tensor

@@ -1,5 +1,9 @@
-import Mathlib.Analysis.Complex.Exponential
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import Mathlib.Analysis.Complex.Exponential
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # FFT 2D — Separability

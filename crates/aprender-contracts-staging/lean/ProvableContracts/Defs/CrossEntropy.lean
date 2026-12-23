@@ -1,9 +1,13 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Analysis.SpecialFunctions.Log.Basic
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import ProvableContracts.Basic
-import ProvableContracts.Defs.Softmax
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Analysis.SpecialFunctions.Log.Basic
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import ProvableContracts.Basic
+public import ProvableContracts.Defs.Softmax
+
+@[expose] public section
 
 /-!
 # Cross-Entropy Definitions

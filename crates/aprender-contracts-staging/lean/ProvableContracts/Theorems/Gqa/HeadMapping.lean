@@ -1,4 +1,8 @@
-import ProvableContracts.Basic
+module
+
+public import ProvableContracts.Basic
+
+@[expose] public section
 
 /-!
 # GQA Head-Mapping Theorems

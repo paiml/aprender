@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.CMAES
-import Mathlib.Algebra.BigOperators.Field
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
+module
+
+public import ProvableContracts.Defs.CMAES
+public import Mathlib.Algebra.BigOperators.Field
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+
+@[expose] public section
 
 /-!
 # CMA-ES Weight Normalization

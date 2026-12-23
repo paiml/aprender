@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.RMSNorm
-import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
-import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Defs.RMSNorm
+public import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
+public import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # RMSNorm Normalized-RMS Idempotency

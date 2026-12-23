@@ -1,8 +1,12 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Data.List.Basic
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
-import ProvableContracts.Basic
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Data.List.Basic
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+public import ProvableContracts.Basic
+
+@[expose] public section
 
 /-!
 # Conv1d Kernel Definitions

@@ -144,7 +144,8 @@ mutant drop-root-file-test    '[ -f "$1/ProvableContracts.lean" ] && [ -d' '[ -d
 mutant drop-root-dir-test     '] && [ -d "$1/ProvableContracts" ] ||' '] ||'
 
 # --- reach(): which import lines count --------------------------------------
-mutant import-regex-never     "imp = re.compile(r'^\\s*import" "imp = re.compile(r'^\\s*NEVERimport"
+mutant import-regex-never     'meta)\s+)*import' 'meta)\s+)*NEVERimport'
+mutant drop-import-modifiers  '(?:(?:public|private|meta)\s+)*import' 'import'
 mutant drop-import-prefix     'if x.startswith("ProvableContracts.")]' 'if x]'
 mutant drop-lean-suffix       'if f.endswith(".lean"):' 'if True:'
 

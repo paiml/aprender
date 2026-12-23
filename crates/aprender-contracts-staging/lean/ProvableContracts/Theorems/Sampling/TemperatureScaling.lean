@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sampling
-import Mathlib.Algebra.Order.Field.Basic
+module
+
+public import ProvableContracts.Defs.Sampling
+public import Mathlib.Algebra.Order.Field.Basic
+
+@[expose] public section
 
 /-!
 # Temperature Scaling Theorems

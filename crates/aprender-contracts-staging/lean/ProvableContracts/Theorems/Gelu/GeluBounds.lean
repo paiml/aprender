@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Gelu
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic
+module
+
+public import ProvableContracts.Defs.Gelu
+public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic
+
+@[expose] public section
 
 /-!
 # GELU Bounds on Non-Negative Inputs

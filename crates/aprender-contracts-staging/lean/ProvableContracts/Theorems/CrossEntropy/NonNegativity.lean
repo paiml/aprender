@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.CrossEntropy
-import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
+module
+
+public import ProvableContracts.Defs.CrossEntropy
+public import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
+
+@[expose] public section
 
 /-!
 # Cross-Entropy Non-Negativity

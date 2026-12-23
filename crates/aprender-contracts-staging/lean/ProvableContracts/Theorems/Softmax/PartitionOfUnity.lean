@@ -1,8 +1,12 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.BigOperators.Field
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.BigOperators.Field
+
+@[expose] public section
 
 /-!
 # Softmax Partition of Unity

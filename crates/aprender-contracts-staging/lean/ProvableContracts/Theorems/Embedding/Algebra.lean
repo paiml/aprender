@@ -1,6 +1,11 @@
-import ProvableContracts.Defs.Embedding
-import Mathlib.Data.Matrix.Basic
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import ProvableContracts.Defs.Embedding
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Tactic.Ring
+
+@[expose] public section
 
 /-!
 # Embedding Algebra Theorems

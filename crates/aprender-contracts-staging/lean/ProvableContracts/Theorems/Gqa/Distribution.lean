@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.PartitionOfUnity
-import ProvableContracts.Theorems.Softmax.NonNegativity
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.PartitionOfUnity
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+
+@[expose] public section
 
 /-!
 # GQA Attention-Weight Distribution

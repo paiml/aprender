@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Elementwise
+module
+
+public import ProvableContracts.Defs.Elementwise
+
+@[expose] public section
 
 /-!
 # ReLU Non-Negativity

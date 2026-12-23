@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.RMSNorm
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Defs.RMSNorm
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # RMSNorm Denominator Positivity

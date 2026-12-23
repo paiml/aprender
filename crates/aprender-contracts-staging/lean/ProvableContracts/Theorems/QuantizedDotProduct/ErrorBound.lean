@@ -1,6 +1,10 @@
-import ProvableContracts.Theorems.Quantization.RoundtripBound
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
+module
+
+public import ProvableContracts.Theorems.Quantization.RoundtripBound
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+
+@[expose] public section
 
 /-!
 # Quantized Dot-Product Error Bound

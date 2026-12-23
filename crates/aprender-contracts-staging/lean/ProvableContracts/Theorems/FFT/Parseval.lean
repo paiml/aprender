@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.FFT
-import Mathlib.Data.Complex.Basic
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import ProvableContracts.Defs.FFT
+public import Mathlib.Basic.Complex.Basic
+public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # Parseval's Theorem (Unit DFT / Trivial Size)

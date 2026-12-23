@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Embedding
+module
+
+public import ProvableContracts.Defs.Embedding
+
+@[expose] public section
 
 /-!
 # Embedding Lookup — Per-Row Correctness and Gather∘Scatter Roundtrip

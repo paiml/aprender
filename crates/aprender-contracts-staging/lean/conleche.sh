@@ -8,7 +8,8 @@
 # with its own term representation. It rejects every axiom beyond propext / Classical.choice / Quot.sound, so it
 # also re-checks the escape allowlist being empty (#4347) with a tool that shares no code with pv.
 #
-#   the tree's lean-toolchain -> the lean4export commit pinned for it (EXPORT_PINS; oleans are toolchain-exact)
+#   the tree's lean-toolchain -> the lean4export commit pinned for it (EXPORT_PINS), BUILT with that toolchain
+#                             (oleans are toolchain-exact)
 #   build.sh                  fresh oleans first. A stale .lake exported the pre-#4347 axiom and con-leche
 #                             declined it (measured 2026-09-25: olean 03:56, source 08:43)
 #   lean4export ProvableContracts -> NDJSON (format 3.1.0) -> con-leche --verified
@@ -32,9 +33,10 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROG=conleche
 
-# lean-toolchain line -> lean4export commit whose lean-toolchain is exactly that line.
-# Find a new one with: gh api 'repos/leanprover/lean4export/commits?path=lean-toolchain' (the "bump toolchain" commit).
-EXPORT_PINS='leanprover/lean4:v4.29.0-rc4 86c42ee28d1c0cc7ced06fe286d23f0a0fd83d50'
+# lean-toolchain line -> lean4export commit that supports it. Since v4.36 upstream no longer bumps for every release;
+# cd26dd8c states that it builds and exports unchanged (format 3.1.0) on v4.35.0 to v4.37.x, and its CI covers v4.37.1.
+# Find a new one with: gh api 'repos/leanprover/lean4export/commits?path=lean-toolchain'.
+EXPORT_PINS='leanprover/lean4:v4.37.1 cd26dd8cde59abdaac66874e05bbfd4131d8452b'
 EXPORT_REPO=https://github.com/leanprover/lean4export
 CONLECHE_REPO=https://github.com/leanprover/con-leche
 CONLECHE_SHA=ae0c0c4e4ce6a0081648aff03fe9c39d002c4526
@@ -171,9 +173,10 @@ EXPORT_SHA=$(printf '%s\n' "$EXPORT_PINS" | awk -v tc="$TC" '$1 == tc { print $2
 [ -n "$EXPORT_SHA" ] || notverdict "no lean4export commit pinned for $TC: add it to EXPORT_PINS"
 mkdir -p "$CACHE" || notverdict "cannot create $CACHE"
 pin "$EXPORT_REPO" "$EXPORT_SHA" "$CACHE/lean4export"
-[ "$(tr -d '[:space:]' < "$CACHE/lean4export/lean-toolchain")" = "$TC" ] || notverdict "lean4export@$EXPORT_SHA is not on $TC"
 pin "$CONLECHE_REPO" "$CONLECHE_SHA" "$CACHE/con-leche"
-(cd "$CACHE/lean4export" && capped lake build > "$CACHE/build-lean4export.log" 2>&1) || notverdict "lean4export build failed: $CACHE/build-lean4export.log"
+# built with the tree's own toolchain, whatever the clone's lean-toolchain says: an exporter of another version cannot
+# read the tree's oleans, and the positive control below would not export
+(cd "$CACHE/lean4export" && capped elan run "$TC" lake build > "$CACHE/build-lean4export.log" 2>&1) || notverdict "lean4export build failed: $CACHE/build-lean4export.log"
 (cd "$CACHE/con-leche" && capped lake build > "$CACHE/build-con-leche.log" 2>&1) || notverdict "con-leche build failed: $CACHE/build-con-leche.log"
 EXPORTER="$CACHE/lean4export/.lake/build/bin/lean4export"
 SYSROOT=$(elan run "$TC" lean --print-prefix) || notverdict "no $TC sysroot"

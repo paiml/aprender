@@ -1,8 +1,12 @@
-import ProvableContracts.Defs.CrossEntropy
-import Mathlib.Analysis.SpecialFunctions.Log.Deriv
-import Mathlib.Analysis.Calculus.Deriv.Add
-import Mathlib.Analysis.Calculus.Deriv.Comp
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import ProvableContracts.Defs.CrossEntropy
+public import Mathlib.Analysis.SpecialFunctions.Log.Deriv
+public import Mathlib.Analysis.Calculus.Deriv.Add
+public import Mathlib.Analysis.Calculus.Deriv.Comp
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # Cross-Entropy Backward Gradient (softmax − onehot)
@@ -90,7 +94,7 @@ theorem hasDerivAt_log_exp_add_const (rest t : ℝ) (hrest : 0 ≤ rest) :
   have hlog : HasDerivAt Real.log (Real.exp t + rest)⁻¹ (Real.exp t + rest) :=
     Real.hasDerivAt_log (ne_of_gt hpos)
   have hcomp := hlog.comp t hu
-  simpa [Function.comp, div_eq_mul_inv, mul_comm] using hcomp
+  simpa [Function.comp_def, div_eq_mul_inv, mul_comm] using hcomp
 
 /-- **Cross-entropy backward gradient** (analytic core of
     `F-AUTOGRAD-CE-REDUCTION-001`).
@@ -139,11 +143,11 @@ theorem ce_onehot_backward {n : ℕ} (z : RVec (n + 1)) (k i : Fin (n + 1)) :
     unfold onehot
     by_cases hik : i = k
     · have hfeq : (fun t : ℝ => (Function.update z i t) k) = (fun t : ℝ => t) := by
-        funext t; rw [Function.update_apply, if_pos hik.symm]
-      rw [hfeq, if_pos hik]; exact hasDerivAt_id (z i)
+        funext t; rw [Function.update_apply, ite_eq_left hik.symm]
+      rw [hfeq, ite_eq_left hik]; exact hasDerivAt_id (z i)
     · have hfeq : (fun t : ℝ => (Function.update z i t) k) = (fun _ : ℝ => z k) := by
-        funext t; rw [Function.update_apply, if_neg (Ne.symm hik)]
-      rw [hfeq, if_neg hik]; exact hasDerivAt_const (z i) (z k)
+        funext t; rw [Function.update_apply, ite_eq_right (Ne.symm hik)]
+      rw [hfeq, ite_eq_right hik]; exact hasDerivAt_const (z i) (z k)
   exact hlog.sub hf2
 
 /-- **Cross-entropy backward gradient, contract form.**  The partial derivative

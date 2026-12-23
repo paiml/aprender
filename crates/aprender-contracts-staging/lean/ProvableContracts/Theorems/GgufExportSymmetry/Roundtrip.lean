@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # APR ↔ GGUF Export/Import Dtype-Symmetry Round-Trip (core-only)
 

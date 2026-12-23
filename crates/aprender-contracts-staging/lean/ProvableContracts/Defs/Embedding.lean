@@ -1,8 +1,12 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Data.List.GetD
-import ProvableContracts.Basic
-import Mathlib.Data.Matrix.Basic
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Data.List.GetD
+public import ProvableContracts.Basic
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # Embedding Lookup Definitions

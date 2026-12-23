@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Tensor
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.Tensor
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # Einsum — Contraction as Matrix Multiply

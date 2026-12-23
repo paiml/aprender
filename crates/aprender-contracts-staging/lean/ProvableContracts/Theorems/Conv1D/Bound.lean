@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Conv1D
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
-import Mathlib.Analysis.MeanInequalities
+module
+
+public import ProvableContracts.Defs.Conv1D
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+public import Mathlib.Analysis.MeanInequalities
+
+@[expose] public section
 
 /-!
 # Conv1d Output Bound

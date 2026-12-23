@@ -1,6 +1,10 @@
-import Mathlib.Data.Matrix.Basic
-import Mathlib.Data.Real.Basic
-import ProvableContracts.Basic
+module
+
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.Basic.Real.Basic
+public import ProvableContracts.Basic
+
+@[expose] public section
 
 /-!
 # GEMV Definitions

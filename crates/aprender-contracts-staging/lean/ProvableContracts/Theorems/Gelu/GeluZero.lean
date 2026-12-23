@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Gelu
+module
+
+public import ProvableContracts.Defs.Gelu
+
+@[expose] public section
 
 /-!
 # GELU Zero Preservation

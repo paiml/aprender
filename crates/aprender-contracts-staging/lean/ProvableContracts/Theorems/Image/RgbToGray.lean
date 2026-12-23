@@ -1,6 +1,10 @@
-import Mathlib.Tactic.NormNum
-import ProvableContracts.Defs.Image
-import Mathlib.Tactic.NormNum
+module
+
+public import Mathlib.Tactic.NormNum
+public import ProvableContracts.Defs.Image
+public import Mathlib.Tactic.NormNum
+
+@[expose] public section
 
 /-!
 # RGB to Grayscale — Coefficient Sum

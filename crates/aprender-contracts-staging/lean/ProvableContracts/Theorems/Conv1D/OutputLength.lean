@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Conv1D
-import Mathlib.Data.List.Basic
+module
+
+public import ProvableContracts.Defs.Conv1D
+public import Mathlib.Data.List.Basic
+
+@[expose] public section
 
 /-!
 # Conv1d Output-Length (shape) correctness

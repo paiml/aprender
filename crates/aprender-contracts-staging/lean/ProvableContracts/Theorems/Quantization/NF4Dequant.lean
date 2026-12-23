@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.Quantization
-import Mathlib.Data.Fin.Basic
-import Mathlib.Data.Rat.Cast.Order
-import Mathlib.Data.Fin.VecNotation
+module
+
+public import ProvableContracts.Defs.Quantization
+public import Mathlib.Data.Fin.Basic
+public import Mathlib.Data.Rat.Cast.Order
+public import Mathlib.Data.Fin.VecNotation
+
+@[expose] public section
 
 /-!
 # NF4 GPU Dequantization Correctness

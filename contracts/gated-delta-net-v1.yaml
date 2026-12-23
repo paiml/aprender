@@ -142,7 +142,7 @@ proof_obligations:
     - Real.sqrt_pos
     - Finset.single_le_sum
     mathlib_imports:
-    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Analysis.Real.Sqrt
     notes: >-
       normalize(q)=(1/‖q‖)·q with ‖q‖>0 for q≠0 (l2norm_pos_of_ne via
       normSq_pos_of_ne); a strictly-positive scalar multiple is parallel to q

@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.CMAES
-import ProvableContracts.Theorems.Cholesky.SPD
-import Mathlib.LinearAlgebra.Matrix.DotProduct
+module
+
+public import ProvableContracts.Defs.CMAES
+public import ProvableContracts.Theorems.Cholesky.SPD
+public import Mathlib.LinearAlgebra.Matrix.DotProduct
+
+@[expose] public section
 
 /-!
 # CMA-ES Covariance Positive-Definiteness

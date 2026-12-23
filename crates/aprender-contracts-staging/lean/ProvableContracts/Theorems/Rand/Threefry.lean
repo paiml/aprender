@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Rand
+module
+
+public import ProvableContracts.Defs.Rand
+
+@[expose] public section
 
 /-!
 # ThreeFry — Counter-Based Determinism

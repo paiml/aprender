@@ -1,9 +1,13 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # Gated Delta Net — analytic recurrence obligations

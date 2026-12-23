@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # Matrix Multiplication Output Shape
 

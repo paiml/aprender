@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SiluZero
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SiluZero
+
+@[expose] public section
 
 /-!
 # SwiGLU Zero Preservation

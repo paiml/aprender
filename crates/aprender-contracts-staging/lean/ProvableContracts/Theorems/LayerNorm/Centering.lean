@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.LayerNorm
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import ProvableContracts.Defs.LayerNorm
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # LayerNorm Centering

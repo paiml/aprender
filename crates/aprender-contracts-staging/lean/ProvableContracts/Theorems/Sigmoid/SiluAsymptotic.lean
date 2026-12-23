@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
-import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
-import Mathlib.Analysis.SpecialFunctions.Exp
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+public import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
+public import Mathlib.Analysis.SpecialFunctions.Exp
+
+@[expose] public section
 
 /-!
 # SiLU Asymptotic Linearity

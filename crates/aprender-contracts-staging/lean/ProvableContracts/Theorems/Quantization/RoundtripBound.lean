@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Quantization
-import Mathlib.Analysis.SpecialFunctions.Pow.Real
+module
+
+public import ProvableContracts.Defs.Quantization
+public import Mathlib.Analysis.SpecialFunctions.Pow.Real
+
+@[expose] public section
 
 /-!
 # Quantization Round-Trip Bound

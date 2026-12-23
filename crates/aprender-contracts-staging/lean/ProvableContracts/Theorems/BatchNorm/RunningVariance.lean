@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.BatchNorm
+module
+
+public import ProvableContracts.Defs.BatchNorm
+
+@[expose] public section
 
 /-!
 # BatchNorm Running-Variance Non-Negativity

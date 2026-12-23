@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Gelu
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
+module
+
+public import ProvableContracts.Defs.Gelu
+public import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
+
+@[expose] public section
 
 /-!
 # GELU Monotonicity for Positive Inputs

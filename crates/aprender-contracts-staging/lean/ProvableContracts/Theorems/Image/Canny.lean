@@ -1,6 +1,10 @@
-import Mathlib.Tactic.Linarith
-import Mathlib.Data.Real.Basic
-import Mathlib.Tactic.Linarith
+module
+
+public import Mathlib.Tactic.Linarith
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Tactic.Linarith
+
+@[expose] public section
 
 /-!
 # Canny Edge Detection — Threshold Ordering

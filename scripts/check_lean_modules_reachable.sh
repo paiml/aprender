@@ -25,7 +25,7 @@ reach() {
     python3 - "$1" <<'EOF'
 import os, re, sys
 d = sys.argv[1]
-imp = re.compile(r'^\s*import\s+(.+)')
+imp = re.compile(r'^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?(.+)')
 def imports(path):
     out = []
     with open(path, encoding="utf-8") as fh:
@@ -83,7 +83,7 @@ self_test() {
     # unimported: AdamW.WeightDecay is a leaf (only the root imports it); Defs.GPU would stay reachable
     # through Theorems.GPU.DimensionIndependence, which is the `transitive` row.
     mk real
-    mk unimported; grep -v '^import ProvableContracts.Theorems.AdamW.WeightDecay$' "$d/ProvableContracts.lean" > "$d/unimported/ProvableContracts.lean"
+    mk unimported; grep -v '^public import ProvableContracts.Theorems.AdamW.WeightDecay$' "$d/ProvableContracts.lean" > "$d/unimported/ProvableContracts.lean"
     # unlisted: an allowlisted orphan whose entry is dropped is RED again (the list is closed)
     mk unlisted;   grep -v '^- module: ' "$d/orphan-allowlist.yaml" > "$d/unlisted/orphan-allowlist.yaml"
     grep -m1 '^- module: ' "$d/orphan-allowlist.yaml" > /dev/null && grep '^- module: ' "$d/orphan-allowlist.yaml" | tail -n +2 >> "$d/unlisted/orphan-allowlist.yaml"
@@ -92,7 +92,7 @@ self_test() {
     mk newfile;    printf 'theorem t : True := trivial\n' > "$d/newfile/ProvableContracts/Orphan.lean"
     mk dangling;   printf 'import ProvableContracts.NoSuchModule\n' >> "$d/dangling/ProvableContracts.lean"
     mk transitive; printf 'import ProvableContracts.Defs.GPU\n' > "$d/transitive/ProvableContracts/Hub.lean"
-    grep -v '^import ProvableContracts.Defs.GPU$' "$d/ProvableContracts.lean" > "$d/transitive/ProvableContracts.lean"
+    grep -v '^public import ProvableContracts.Defs.GPU$' "$d/ProvableContracts.lean" > "$d/transitive/ProvableContracts.lean"
     printf 'import ProvableContracts.Hub\n' >> "$d/transitive/ProvableContracts.lean"
     mk noroot;     rm -f -- "$d/noroot/ProvableContracts.lean"
     # nodir: a root file with no ProvableContracts/ tree is rc 2, not a dangling-import rc 1

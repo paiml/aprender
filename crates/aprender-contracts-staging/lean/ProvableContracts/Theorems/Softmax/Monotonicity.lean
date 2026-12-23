@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+
+@[expose] public section
 
 /-!
 # Softmax Monotonicity

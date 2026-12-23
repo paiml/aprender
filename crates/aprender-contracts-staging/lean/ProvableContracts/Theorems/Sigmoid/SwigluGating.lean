@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SwigluZero
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SwigluZero
+
+@[expose] public section
 
 /-!
 # SwiGLU Gating Identity

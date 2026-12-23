@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
-import Mathlib.Analysis.SpecialFunctions.Exp
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+public import Mathlib.Analysis.SpecialFunctions.Exp
+
+@[expose] public section
 
 /-!
 # SiLU Positive Monotonicity

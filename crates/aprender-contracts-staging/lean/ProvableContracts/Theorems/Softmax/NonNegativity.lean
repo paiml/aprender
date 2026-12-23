@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Softmax
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+module
+
+public import ProvableContracts.Defs.Softmax
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+
+@[expose] public section
 
 /-!
 # Softmax Non-Negativity

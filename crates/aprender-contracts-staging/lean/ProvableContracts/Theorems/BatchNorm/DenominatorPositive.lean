@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.BatchNorm
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Defs.BatchNorm
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # BatchNorm Denominator Positivity

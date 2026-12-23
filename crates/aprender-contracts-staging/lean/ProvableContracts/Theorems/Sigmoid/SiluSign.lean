@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sigmoid
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+
+@[expose] public section
 
 /-!
 # SiLU Sign Preservation

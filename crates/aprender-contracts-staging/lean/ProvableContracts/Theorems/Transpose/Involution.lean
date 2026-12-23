@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Transpose
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.Transpose
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # Transpose Involution

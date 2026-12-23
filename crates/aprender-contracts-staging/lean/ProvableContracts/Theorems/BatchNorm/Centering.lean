@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.BatchNorm
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+module
+
+public import ProvableContracts.Defs.BatchNorm
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+
+@[expose] public section
 
 /-!
 # BatchNorm Training-Output Centering (Standardization)

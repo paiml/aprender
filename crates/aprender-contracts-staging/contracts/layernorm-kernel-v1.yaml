@@ -62,7 +62,7 @@ proof_obligations:
     - LayerNorm.variance_nonneg
     - Real.sqrt_pos_of_pos
     mathlib_imports:
-    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Analysis.Real.Sqrt
     notes: Variance ≥ 0 (sum of squares), so var + ε > 0, and √ positive
 - type: equivalence
   property: SIMD matches scalar within ULP

@@ -1,9 +1,13 @@
-import ProvableContracts.Defs.Softmax
-import ProvableContracts.Theorems.Softmax.NonNegativity
-import ProvableContracts.Theorems.Softmax.PartitionOfUnity
-import ProvableContracts.Theorems.Softmax.Bounded
-import Mathlib.Analysis.SpecialFunctions.Sqrt
-import Mathlib.Algebra.Order.BigOperators.Group.Finset
+module
+
+public import ProvableContracts.Defs.Softmax
+public import ProvableContracts.Theorems.Softmax.NonNegativity
+public import ProvableContracts.Theorems.Softmax.PartitionOfUnity
+public import ProvableContracts.Theorems.Softmax.Bounded
+public import Mathlib.Analysis.SpecialFunctions.Sqrt
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+
+@[expose] public section
 
 /-!
 # Scaled Dot-Product Attention — Analytic Obligations

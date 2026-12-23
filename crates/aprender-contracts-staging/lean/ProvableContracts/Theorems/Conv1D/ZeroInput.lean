@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Conv1D
+module
+
+public import ProvableContracts.Defs.Conv1D
+
+@[expose] public section
 
 /-!
 # Conv1d Zero-Input ⇒ Zero-Output

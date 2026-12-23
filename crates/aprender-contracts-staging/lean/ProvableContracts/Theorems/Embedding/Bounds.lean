@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Embedding
-import ProvableContracts.Theorems.Embedding.Rows
+module
+
+public import ProvableContracts.Defs.Embedding
+public import ProvableContracts.Theorems.Embedding.Rows
+
+@[expose] public section
 
 /-!
 # Embedding Lookup — In-Bounds Index Invariant (Out-of-Bounds Panic Freedom)

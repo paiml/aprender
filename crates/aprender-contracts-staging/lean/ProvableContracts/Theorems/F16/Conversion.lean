@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # IEEE 754 Half-Precision (F16) → Single-Precision (F32) — Analytic Invariants
 

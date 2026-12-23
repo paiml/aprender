@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # LoRA Merge Forward-Equivalence (CORE-ONLY, no Mathlib)
 

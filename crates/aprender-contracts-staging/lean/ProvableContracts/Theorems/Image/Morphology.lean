@@ -1,4 +1,8 @@
-import Mathlib.Order.BooleanAlgebra.Basic
+module
+
+public import Mathlib.Order.BooleanAlgebra.Basic
+
+@[expose] public section
 
 /-!
 # Morphology — Opening is Anti-Extensive

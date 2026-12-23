@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Alibi
+module
+
+public import ProvableContracts.Defs.Alibi
+
+@[expose] public section
 
 /-!
 # ALiBi (Attention with Linear Biases) — Theorems
@@ -79,12 +83,12 @@ theorem alibi_slope_antitone {H h₁ h₂ : ℕ} (hH : 0 < H) (h : h₁ < h₂) 
     so future tokens receive zero attention weight. -/
 theorem alibi_causal_masks_future (m : ℝ) {i j : ℤ} (h : j > i) :
     causalBias m i j = ⊥ := by
-  unfold causalBias; rw [if_pos h]
+  unfold causalBias; rw [ite_eq_left h]
 
 /-- Complementary fact: a non-future position keeps its finite linear bias. -/
 theorem alibi_causal_keeps_past (m : ℝ) {i j : ℤ} (h : ¬ j > i) :
     causalBias m i j = ((alibiBias m i j : ℝ) : EReal) := by
-  unfold causalBias; rw [if_neg h]
+  unfold causalBias; rw [ite_eq_right h]
 
 -- Regression checks
 #check @alibi_bias_nonpos

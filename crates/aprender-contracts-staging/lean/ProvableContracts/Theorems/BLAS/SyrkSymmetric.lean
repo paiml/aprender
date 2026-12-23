@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.BLAS
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.BLAS
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # SYRK Symmetry

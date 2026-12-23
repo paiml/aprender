@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.LU
-import Mathlib.Data.Matrix.Basic
+module
+
+public import ProvableContracts.Defs.LU
+public import Mathlib.Data.Matrix.Basic
+
+@[expose] public section
 
 /-!
 # LU Factorization: Trivial Case and Structural Properties

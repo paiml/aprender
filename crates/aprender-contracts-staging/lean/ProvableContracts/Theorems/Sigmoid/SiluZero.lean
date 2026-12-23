@@ -1,4 +1,8 @@
-import ProvableContracts.Defs.Sigmoid
+module
+
+public import ProvableContracts.Defs.Sigmoid
+
+@[expose] public section
 
 /-!
 # SiLU Zero Preservation

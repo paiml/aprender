@@ -1,7 +1,11 @@
-import ProvableContracts.Defs.QR
-import Mathlib.Data.Matrix.Basic
-import Mathlib.Data.Matrix.Mul
-import Mathlib.LinearAlgebra.Matrix.SemiringInverse
+module
+
+public import ProvableContracts.Defs.QR
+public import Mathlib.Data.Matrix.Basic
+public import Mathlib.Data.Matrix.Mul
+public import Mathlib.LinearAlgebra.Matrix.SemiringInverse
+
+@[expose] public section
 
 /-!
 # QR Orthogonality

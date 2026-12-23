@@ -1,5 +1,9 @@
-import Mathlib.Data.Real.Basic
-import Mathlib.Data.Real.Sqrt
+module
+
+public import Mathlib.Basic.Real.Basic
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # AdamW Optimizer Definitions

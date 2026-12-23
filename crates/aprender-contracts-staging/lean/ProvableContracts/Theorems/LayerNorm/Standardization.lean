@@ -1,6 +1,10 @@
-import ProvableContracts.Theorems.LayerNorm.Centering
-import Mathlib.Algebra.BigOperators.Field
-import Mathlib.Data.Real.Sqrt
+module
+
+public import ProvableContracts.Theorems.LayerNorm.Centering
+public import Mathlib.Algebra.BigOperators.Field
+public import Mathlib.Analysis.Real.Sqrt
+
+@[expose] public section
 
 /-!
 # LayerNorm Standardization

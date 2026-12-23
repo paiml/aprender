@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Sampling
-import Mathlib.Algebra.Order.Field.Basic
-import Mathlib.Tactic.Linarith
+module
+
+public import ProvableContracts.Defs.Sampling
+public import Mathlib.Algebra.Order.Field.Basic
+public import Mathlib.Tactic.Linarith
+
+@[expose] public section
 
 /-!
 # Repeat-Penalty Theorems
@@ -32,7 +36,7 @@ theorem penalty_one_identity (l : ℝ) : applyPenalty l 1 = l := by
 theorem penalty_reduces_positive (l p : ℝ) (hl : 0 < l) (hp : 1 ≤ p) :
     applyPenalty l p ≤ l := by
   unfold applyPenalty
-  rw [if_pos hl]
+  rw [ite_eq_left hl]
   exact div_le_self (le_of_lt hl) hp
 
 /-- A penalty `p ≥ 1` never increases a negative logit: `l * p ≤ l`
@@ -40,7 +44,7 @@ theorem penalty_reduces_positive (l p : ℝ) (hl : 0 < l) (hp : 1 ≤ p) :
 theorem penalty_reduces_negative (l p : ℝ) (hl : l < 0) (hp : 1 ≤ p) :
     applyPenalty l p ≤ l := by
   unfold applyPenalty
-  rw [if_neg (not_lt.mpr (le_of_lt hl)), if_pos hl]
+  rw [ite_eq_right (not_lt.mpr (le_of_lt hl)), ite_eq_left hl]
   nlinarith [mul_nonneg (sub_nonneg.mpr hp) (neg_nonneg.mpr hl.le)]
 
 -- Tests

@@ -1,5 +1,9 @@
-import ProvableContracts.Defs.Sigmoid
-import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
+
+@[expose] public section
 
 /-!
 # Sigmoid Bounded

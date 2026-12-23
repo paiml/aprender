@@ -1,6 +1,10 @@
-import ProvableContracts.Defs.Sigmoid
-import Mathlib.Analysis.SpecialFunctions.Exp
-import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+module
+
+public import ProvableContracts.Defs.Sigmoid
+public import Mathlib.Analysis.SpecialFunctions.Exp
+public import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
+
+@[expose] public section
 
 /-!
 # SiLU Global Lower Bound

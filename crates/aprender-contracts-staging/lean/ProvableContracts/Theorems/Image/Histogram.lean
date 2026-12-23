@@ -1,7 +1,11 @@
-import Mathlib.Data.Fintype.Card
-import ProvableContracts.Defs.Image
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Data.Fintype.Card
+module
+
+public import Mathlib.Data.Fintype.Card
+public import ProvableContracts.Defs.Image
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Data.Fintype.Card
+
+@[expose] public section
 
 /-!
 # Histogram — Conservation of Mass
