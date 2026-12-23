@@ -1,4 +1,5 @@
 use super::attention_gqa::GroupedQueryAttention;
+use super::positional_encoding::{record_attention_grad, record_attention_grad2};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -18,6 +19,116 @@ impl std::fmt::Debug for GroupedQueryAttention {
 // Additional Helper Functions for Attention Variants
 // ============================================================================
 
+/// d/dx of `elu(x) + 1`: 1 above zero, `exp(x)` otherwise.
+struct EluFeatureMapBackward {
+    x: Tensor,
+}
+
+impl crate::autograd::GradFn for EluFeatureMapBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let pairs = grad_output.data().iter().zip(self.x.data());
+        let grad = pairs.map(|(&g, &x)| if x > 0.0 { g } else { g * x.exp() });
+        vec![Tensor::from_vec(grad.collect(), self.x.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "EluFeatureMapBackward"
+    }
+}
+
+/// Every element of a summed row gets the row's gradient.
+struct SumLastDimBackward {
+    input_shape: Vec<usize>,
+}
+
+impl crate::autograd::GradFn for SumLastDimBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let last = self.input_shape.last().copied().unwrap_or(1);
+        let grad = grad_output.data().iter().flat_map(|&g| vec![g; last]);
+        vec![Tensor::from_vec(grad.collect(), &self.input_shape)]
+    }
+
+    fn name(&self) -> &'static str {
+        "SumLastDimBackward"
+    }
+}
+
+/// Gradients of `q . k_sum`; `k_sum` is broadcast over the sequence, so summed back.
+struct BroadcastDotBackward {
+    q: Tensor,
+    k_sum: Tensor,
+}
+
+impl crate::autograd::GradFn for BroadcastDotBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let (seq, dim) = (self.q.shape()[2], self.q.shape()[3]);
+        let mut grad_q = vec![0.0; self.q.data().len()];
+        let mut grad_k = vec![0.0; self.k_sum.data().len()];
+        // Nothing to do when empty, and `chunks` needs at least 1.
+        if !grad_q.is_empty() {
+            let q_heads = grad_q
+                .chunks_mut(seq * dim)
+                .zip(self.q.data().chunks(seq * dim));
+            let k_heads = grad_k.chunks_mut(dim).zip(self.k_sum.data().chunks(dim));
+            let heads = q_heads.zip(k_heads).zip(grad_output.data().chunks(seq));
+            for (((grad_q, q), (grad_k, k)), g) in heads {
+                for ((grad_q, q), &g) in grad_q.chunks_mut(dim).zip(q.chunks(dim)).zip(g) {
+                    for (out, &k) in grad_q.iter_mut().zip(k) {
+                        *out = g * k;
+                    }
+                    for (out, &q) in grad_k.iter_mut().zip(q) {
+                        *out += g * q;
+                    }
+                }
+            }
+        }
+        vec![
+            Tensor::from_vec(grad_q, self.q.shape()),
+            Tensor::from_vec(grad_k, self.k_sum.shape()),
+        ]
+    }
+
+    fn name(&self) -> &'static str {
+        "BroadcastDotBackward"
+    }
+}
+
+/// Gradients of `x / max(normalizer, eps)`, one normalizer per row of `x`.
+/// A clamped normalizer gets zero.
+struct DivideWithEpsBackward {
+    x: Tensor,
+    normalizer: Tensor,
+    eps: f32,
+}
+
+impl crate::autograd::GradFn for DivideWithEpsBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let dim = self.x.shape()[3].max(1); // `chunks` needs at least 1
+        let mut grad_x = Vec::with_capacity(self.x.data().len());
+        let mut grad_n = vec![0.0; self.normalizer.data().len()];
+        let rows = grad_output
+            .data()
+            .chunks(dim)
+            .zip(self.x.data().chunks(dim));
+        for ((g, x), (grad_n, &n)) in rows.zip(grad_n.iter_mut().zip(self.normalizer.data())) {
+            let divisor = n.max(self.eps);
+            grad_x.extend(g.iter().map(|&g| g / divisor));
+            if n > self.eps {
+                let dot: f32 = g.iter().zip(x).map(|(g, x)| g * x).sum();
+                *grad_n = -dot / (divisor * divisor);
+            }
+        }
+        vec![
+            Tensor::from_vec(grad_x, self.x.shape()),
+            Tensor::from_vec(grad_n, self.normalizer.shape()),
+        ]
+    }
+
+    fn name(&self) -> &'static str {
+        "DivideWithEpsBackward"
+    }
+}
+
 /// ELU feature map: φ(x) = elu(x) + 1 for positive-definite kernel.
 pub(super) fn elu_feature_map(x: &Tensor) -> Tensor {
     let data: Vec<f32> = x
@@ -25,7 +136,11 @@ pub(super) fn elu_feature_map(x: &Tensor) -> Tensor {
         .iter()
         .map(|&v| if v > 0.0 { v + 1.0 } else { v.exp() })
         .collect();
-    Tensor::new(&data, x.shape())
+    let mut result = Tensor::new(&data, x.shape());
+    record_attention_grad(x, &mut result, || {
+        std::sync::Arc::new(EluFeatureMapBackward { x: x.clone() })
+    });
+    result
 }
 
 /// Sum over last dimension.
@@ -43,7 +158,13 @@ pub(super) fn sum_last_dim(x: &Tensor) -> Tensor {
     }
 
     let new_shape: Vec<usize> = shape[..shape.len() - 1].to_vec();
-    Tensor::from_vec(output, &new_shape)
+    let mut result = Tensor::from_vec(output, &new_shape);
+    record_attention_grad(x, &mut result, || {
+        std::sync::Arc::new(SumLastDimBackward {
+            input_shape: shape.to_vec(),
+        })
+    });
+    result
 }
 
 /// Matrix multiply with broadcasting for normalizer computation.
@@ -72,7 +193,14 @@ pub(super) fn matmul_with_broadcast(q: &Tensor, k_sum: &Tensor) -> Tensor {
         }
     }
 
-    Tensor::from_vec(output, &[batch, heads, seq_len, 1])
+    let mut result = Tensor::from_vec(output, &[batch, heads, seq_len, 1]);
+    record_attention_grad2(q, k_sum, &mut result, || {
+        std::sync::Arc::new(BroadcastDotBackward {
+            q: q.clone(),
+            k_sum: k_sum.clone(),
+        })
+    });
+    result
 }
 
 /// Divide tensor by normalizer with epsilon for numerical stability.
@@ -99,7 +227,15 @@ pub(super) fn divide_with_eps(x: &Tensor, normalizer: &Tensor, eps: f32) -> Tens
         }
     }
 
-    Tensor::from_vec(output, x_shape)
+    let mut result = Tensor::from_vec(output, x_shape);
+    record_attention_grad2(x, normalizer, &mut result, || {
+        std::sync::Arc::new(DivideWithEpsBackward {
+            x: x.clone(),
+            normalizer: normalizer.clone(),
+            eps,
+        })
+    });
+    result
 }
 
 /// Dimensions for KV head repetition.
@@ -149,6 +285,38 @@ fn repeat_single_kv_head(
     }
 }
 
+/// Backward of [`repeat_kv_heads`]: every key/value head gets the sum of the
+/// gradients of its copies.
+struct RepeatKvHeadsBackward {
+    groups: usize,
+    input_shape: Vec<usize>,
+}
+
+impl crate::autograd::GradFn for RepeatKvHeadsBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        // Sequence length or head size 0 leaves nothing to sum; `chunks` needs 1.
+        let head = (self.input_shape[2] * self.input_shape[3]).max(1);
+        let grad: Vec<f32> = grad_output
+            .data()
+            .chunks(self.groups * head)
+            .flat_map(|copies| {
+                let mut sum = vec![0.0; head];
+                for copy in copies.chunks(head) {
+                    for (s, g) in sum.iter_mut().zip(copy) {
+                        *s += g;
+                    }
+                }
+                sum
+            })
+            .collect();
+        vec![Tensor::from_vec(grad, &self.input_shape)]
+    }
+
+    fn name(&self) -> &'static str {
+        "RepeatKvHeadsBackward"
+    }
+}
+
 /// Repeat KV heads to match Q heads for Grouped Query Attention.
 pub(super) fn repeat_kv_heads(x: &Tensor, groups: usize) -> Tensor {
     if groups == 1 {
@@ -173,7 +341,62 @@ pub(super) fn repeat_kv_heads(x: &Tensor, groups: usize) -> Tensor {
         }
     }
 
-    Tensor::from_vec(output, &[batch, num_heads, seq_len, head_dim])
+    let mut result = Tensor::from_vec(output, &[batch, num_heads, seq_len, head_dim]);
+    record_attention_grad(x, &mut result, || {
+        std::sync::Arc::new(RepeatKvHeadsBackward {
+            groups,
+            input_shape: shape.to_vec(),
+        })
+    });
+    result
+}
+
+/// Rotates the feature pairs of `x` (`[batch, seq, heads, head_dim]`) by the
+/// angles of their sequence step; `turn` is 1 forwards and -1 in reverse.
+fn rotate_pairs(
+    x: &[f32],
+    angles: &[(f32, f32)],
+    num_heads: usize,
+    head_dim: usize,
+    turn: f32,
+) -> Vec<f32> {
+    let mut output = vec![0.0; x.len()];
+    // Empty input or no pairs: nothing to rotate, and `chunks` needs at least 1.
+    if x.is_empty() || angles.is_empty() {
+        return output;
+    }
+    let step = num_heads * head_dim;
+    let steps = angles.chunks(head_dim / 2).cycle(); // once per batch
+    for ((src, dst), angles) in x.chunks(step).zip(output.chunks_mut(step)).zip(steps) {
+        for (src, dst) in src.chunks(head_dim).zip(dst.chunks_mut(head_dim)) {
+            for (i, &(cos, sin)) in angles.iter().enumerate() {
+                let sin = turn * sin;
+                let (x1, x2) = (src[2 * i], src[2 * i + 1]);
+                dst[2 * i] = x1 * cos - x2 * sin;
+                dst[2 * i + 1] = x1 * sin + x2 * cos;
+            }
+        }
+    }
+    output
+}
+
+/// Backward of [`RotaryPositionEmbedding::apply`]: the reverse rotation.
+struct RopeBackward {
+    angles: Vec<(f32, f32)>,
+    num_heads: usize,
+    head_dim: usize,
+}
+
+impl crate::autograd::GradFn for RopeBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let (heads, dim) = (self.num_heads, self.head_dim);
+        let grad = rotate_pairs(grad_output.data(), &self.angles, heads, dim, -1.0);
+        vec![Tensor::from_vec(grad, grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "RopeBackward"
+    }
 }
 
 // ============================================================================
@@ -274,41 +497,31 @@ impl RotaryPositionEmbedding {
             "Expected 4D tensor [batch, seq, heads, head_dim]"
         );
 
-        let (batch, seq_len, num_heads, head_dim) = (shape[0], shape[1], shape[2], shape[3]);
+        let (seq_len, num_heads, head_dim) = (shape[1], shape[2], shape[3]);
         assert_eq!(head_dim, self.head_dim);
 
         let half_dim = head_dim / 2;
-        let mut output = vec![0.0; x.data().len()];
-
-        for b in 0..batch {
-            for s in 0..seq_len {
-                let pos = position_ids.get(s).copied().unwrap_or(s);
-                assert!(pos < self.max_seq_len, "Position {pos} exceeds max_seq_len");
-
-                for h in 0..num_heads {
-                    for i in 0..half_dim {
-                        let cos_val = self.cos_cache[pos * half_dim + i];
-                        let sin_val = self.sin_cache[pos * half_dim + i];
-
-                        // Get pair of values
-                        let idx1 = b * seq_len * num_heads * head_dim
-                            + s * num_heads * head_dim
-                            + h * head_dim
-                            + 2 * i;
-                        let idx2 = idx1 + 1;
-
-                        let x1 = x.data()[idx1];
-                        let x2 = x.data()[idx2];
-
-                        // Apply rotation
-                        output[idx1] = x1 * cos_val - x2 * sin_val;
-                        output[idx2] = x1 * sin_val + x2 * cos_val;
-                    }
-                }
+        // (cos, sin) for every sequence step and feature pair.
+        let mut angles = Vec::with_capacity(seq_len * half_dim);
+        for s in 0..seq_len {
+            let pos = position_ids.get(s).copied().unwrap_or(s);
+            assert!(pos < self.max_seq_len, "Position {pos} exceeds max_seq_len");
+            for i in 0..half_dim {
+                let at = pos * half_dim + i;
+                angles.push((self.cos_cache[at], self.sin_cache[at]));
             }
         }
 
-        Tensor::from_vec(output, shape)
+        let output = rotate_pairs(x.data(), &angles, num_heads, head_dim, 1.0);
+        let mut result = Tensor::from_vec(output, shape);
+        record_attention_grad(x, &mut result, || {
+            std::sync::Arc::new(RopeBackward {
+                angles,
+                num_heads,
+                head_dim,
+            })
+        });
+        result
     }
 
     /// Get head dimension.

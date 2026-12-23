@@ -347,9 +347,7 @@ fn test_ignore_timing_mode() {
 // ============================================================================
 
 /// Test generate creates manifest.json
-/// Note: This test requires ptrace permissions and may hang in sandboxed environments
 #[test]
-#[ignore] // Requires ptrace permissions - run with: cargo test -- --ignored
 fn test_generate_creates_manifest() {
     use renacer::validate::golden_trace::generate_baseline;
     use tempfile::tempdir;
@@ -364,9 +362,7 @@ fn test_generate_creates_manifest() {
 }
 
 /// Test generate creates syscalls.trace
-/// Note: This test requires ptrace permissions and may hang in sandboxed environments
 #[test]
-#[ignore] // Requires ptrace permissions - run with: cargo test -- --ignored
 fn test_generate_creates_binary_trace() {
     use renacer::validate::golden_trace::generate_baseline;
     use tempfile::tempdir;
@@ -381,9 +377,7 @@ fn test_generate_creates_binary_trace() {
 }
 
 /// Test load baseline with valid directory
-/// Note: This test requires ptrace permissions and may hang in sandboxed environments
 #[test]
-#[ignore] // Requires ptrace permissions - run with: cargo test -- --ignored
 fn test_load_baseline_valid() {
     use renacer::validate::golden_trace::{generate_baseline, load_baseline};
     use tempfile::tempdir;
@@ -698,4 +692,88 @@ fn test_cli_validate_tolerance_default() {
         }
         _ => panic!("Expected Validate subcommand"),
     }
+}
+
+// ============================================================================
+// #9743: validate compares what the command really did
+// ============================================================================
+
+fn recorded(command: &[&str]) -> (tempfile::TempDir, ValidateConfig) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    renacer::validate::generate_baseline(command, dir.path(), &ValidateConfig::default())
+        .expect("generate");
+    let config =
+        ValidateConfig::default().with_baseline(dir.path().to_path_buf()).with_ignore_timing(true);
+    (dir, config)
+}
+
+fn validate(command: &[&str], config: &ValidateConfig) -> ValidateExitCode {
+    let command: Vec<String> = command.iter().map(|s| (*s).to_string()).collect();
+    renacer::validate::run_validate(&command, config)
+}
+
+#[test]
+fn a_baseline_holds_the_recorded_calls() {
+    let (dir, _config) = recorded(&["echo", "hi"]);
+    let baseline = renacer::validate::load_baseline(dir.path()).expect("load");
+    let count = baseline.syscalls.len() as u64;
+    assert!(count > 0);
+    assert_eq!(baseline.manifest.statistics.total_syscalls, count);
+    assert_eq!(baseline.timing.syscall_count, count);
+    assert_eq!(
+        baseline.manifest.statistics.unique_syscalls as usize,
+        baseline.timing.by_syscall.len()
+    );
+}
+
+#[test]
+fn the_same_command_passes_and_a_different_one_fails() {
+    let (_dir, config) = recorded(&["echo", "hi"]);
+    assert_eq!(validate(&["echo", "hi"], &config), ValidateExitCode::Passed);
+    assert_eq!(validate(&["ls", "-la", "/"], &config), ValidateExitCode::Failed);
+}
+
+#[test]
+fn strict_mode_fails_on_a_different_number_of_calls() {
+    let (_dir, config) = recorded(&["echo", "hi"]);
+    let config = config.with_strict_mode(true);
+    assert_eq!(validate(&["echo", "hi"], &config), ValidateExitCode::Passed);
+    assert_eq!(validate(&["ls", "-la", "/"], &config), ValidateExitCode::Failed);
+}
+
+#[test]
+fn a_baseline_without_calls_is_refused() {
+    let (dir, config) = recorded(&["echo", "hi"]);
+    // What every release up to 0.82.0 wrote: a header with 0 entries.
+    let mut empty = TraceHeader::new(0, TraceFlags::new(false, true, false)).encode();
+    empty.extend_from_slice(renacer::validate::TRACE_MAGIC_END);
+    std::fs::write(dir.path().join("syscalls.trace"), empty).expect("write");
+    assert_eq!(validate(&["echo", "hi"], &config), ValidateExitCode::InvalidBaseline);
+
+    std::fs::remove_file(dir.path().join("syscalls.trace")).expect("remove");
+    assert_eq!(validate(&["echo", "hi"], &config), ValidateExitCode::InvalidBaseline);
+}
+
+#[test]
+fn a_command_that_cannot_start_is_a_command_error() {
+    let (_dir, config) = recorded(&["echo", "hi"]);
+    assert_eq!(validate(&["/nonexistent/program"], &config), ValidateExitCode::CommandError);
+    let target = tempfile::tempdir().expect("temp dir");
+    let generate = ValidateConfig::default().with_generate(target.path().to_path_buf());
+    assert_eq!(validate(&["/nonexistent/program"], &generate), ValidateExitCode::CommandError);
+}
+
+#[test]
+fn slower_calls_alone_fail_unless_timing_is_ignored() {
+    let (dir, config) = recorded(&["echo", "hi"]);
+    let path = dir.path().join("timing.stats");
+    let mut timing = renacer::validate::load_baseline(dir.path()).expect("load").timing;
+    for stats in timing.by_syscall.values_mut() {
+        stats.mean_ns = 1;
+    }
+    std::fs::write(&path, serde_json::to_string(&timing).expect("json")).expect("write");
+
+    assert_eq!(validate(&["echo", "hi"], &config), ValidateExitCode::Passed);
+    let with_timing = config.with_ignore_timing(false);
+    assert_eq!(validate(&["echo", "hi"], &with_timing), ValidateExitCode::Failed);
 }

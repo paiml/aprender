@@ -94,31 +94,7 @@ impl LossFn for BCEWithLogitsLoss {
         let n = predictions.len() as f32;
         let grad = (&sigmoid_vals - targets.data()) / n;
 
-        use crate::autograd::BackwardOp;
-        use std::rc::Rc;
-
-        struct BCEBackward {
-            pred_grad_cell: Rc<std::cell::RefCell<Option<Array1<f32>>>>,
-            grad: Array1<f32>,
-        }
-
-        impl BackwardOp for BCEBackward {
-            fn backward(&self) {
-                let mut pred_grad = self.pred_grad_cell.borrow_mut();
-                if let Some(existing) = pred_grad.as_mut() {
-                    *existing = &*existing + &self.grad;
-                } else {
-                    *pred_grad = Some(self.grad.clone());
-                }
-            }
-        }
-
-        if predictions.requires_grad() {
-            loss.set_backward_op(Rc::new(BCEBackward {
-                pred_grad_cell: predictions.grad_cell(),
-                grad,
-            }));
-        }
+        crate::train::loss::set_loss_grad(&mut loss, predictions, grad);
 
         loss
     }

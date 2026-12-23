@@ -252,3 +252,125 @@ fn step_env_drives_winning_arm_and_fails_closed() {
     };
     assert!(pol.step_env(&mut bad_env).is_err());
 }
+
+#[test]
+fn apr_v2_roundtrip_preserves_gram_matrix_exact_u64_updates_and_shape() {
+    let mut pol = MacroKernelPolicy::new(1.5).expect("new");
+    let ctx1 = sample_ctx();
+    let ctx2 = KernelContext([128, 8192, 4], QuantFormat::Q6K, 2, 121);
+    pol.observe(&ctx1, 1, 1.25).expect("obs1");
+    pol.observe(&ctx2, 3, 0.75).expect("obs2");
+    // Exact u64::MAX proves zero 2^24 float rounding loss.
+    pol.updates[2] = u64::MAX;
+
+    let bytes1 = pol.save_apr_bytes().expect("save1");
+    // Pin .apr v2 container layout, model_type, tensor shape [4, 48], and metadata updates.
+    let reader = crate::format::v2::AprV2Reader::from_bytes(&bytes1).expect("read");
+    assert_eq!(reader.metadata().model_type, "apr-learn-policy-v1");
+    let entry = reader.get_tensor("bandit.state").expect("tensor entry");
+    assert_eq!(entry.shape, vec![NUM_ARMS, 48]);
+    assert_eq!(
+        reader.metadata().custom.get("updates"),
+        Some(&serde_json::json!([0u64, 1u64, u64::MAX, 1u64]))
+    );
+
+    let loaded = MacroKernelPolicy::load_apr_bytes(&bytes1).expect("load");
+    assert_eq!(loaded, pol);
+    assert_eq!(loaded.save_apr_bytes().expect("save2"), bytes1);
+}
+
+#[test]
+fn load_apr_bytes_fails_closed_on_malformed_checkpoints() {
+    use crate::format::v2::{AprV2Metadata, AprV2Writer};
+
+    assert!(MacroKernelPolicy::load_apr_bytes(b"not-apr")
+        .expect_err("garbage")
+        .to_string()
+        .contains("apr read"));
+
+    // Wrong model_type WITH a valid 192-f32 bandit.state tensor + valid updates (kills model_type guard bypass).
+    let valid_pol = MacroKernelPolicy::new(1.0).expect("new");
+    let mut valid_flat = Vec::with_capacity(NUM_ARMS * 48);
+    for i in 0..NUM_ARMS {
+        valid_flat.extend_from_slice(&valid_pol.a_mat[i]);
+        valid_flat.extend_from_slice(&valid_pol.b_vec[i]);
+        valid_flat.extend_from_slice(&valid_pol.theta[i]);
+    }
+    let mut bad_meta = AprV2Metadata::new("wrong-type");
+    bad_meta
+        .custom
+        .insert("updates".into(), serde_json::json!([0, 0, 0, 0]));
+    let mut w = AprV2Writer::new(bad_meta);
+    w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &valid_flat);
+    assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w"))
+        .expect_err("wrong type with valid tensor")
+        .to_string()
+        .contains("invalid policy checkpoint"));
+
+    let mut w = AprV2Writer::new(AprV2Metadata::new("apr-learn-policy-v1"));
+    assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w")).is_err());
+
+    // Both 191 (< 192) and 193 (> 192, kills == -> >=) must fail closed.
+    for bad_len in [191usize, 193usize] {
+        let mut meta = AprV2Metadata::new("apr-learn-policy-v1");
+        meta.custom
+            .insert("updates".into(), serde_json::json!([0, 0, 0, 0]));
+        let mut w = AprV2Writer::new(meta);
+        w.add_f32_tensor("bandit.state", vec![bad_len], &vec![1.0f32; bad_len]);
+        assert!(MacroKernelPolicy::load_apr_bytes(&w.write().expect("w"))
+            .expect_err("bad len")
+            .to_string()
+            .contains("invalid policy checkpoint"));
+    }
+
+    let make = |mut_vals: &dyn Fn(&mut [f32]), upd: Option<serde_json::Value>| -> Vec<u8> {
+        let pol = MacroKernelPolicy::new(1.0).expect("new");
+        let mut flat = Vec::with_capacity(NUM_ARMS * 48);
+        for i in 0..NUM_ARMS {
+            flat.extend_from_slice(&pol.a_mat[i]);
+            flat.extend_from_slice(&pol.b_vec[i]);
+            flat.extend_from_slice(&pol.theta[i]);
+        }
+        mut_vals(&mut flat);
+        let mut meta = AprV2Metadata::new("apr-learn-policy-v1");
+        if let Some(u) = upd {
+            meta.custom.insert("updates".into(), u);
+        }
+        let mut w = AprV2Writer::new(meta);
+        w.add_f32_tensor("bandit.state", vec![NUM_ARMS, 48], &flat);
+        w.write().expect("w")
+    };
+
+    // NaN, +INF, and -INF in tensor (kills is_finite -> !is_nan / != +INF).
+    for (idx, bad_f) in [
+        (0usize, f32::NAN),
+        (1usize, f32::INFINITY),
+        (1usize, f32::NEG_INFINITY),
+    ] {
+        let e = MacroKernelPolicy::load_apr_bytes(&make(
+            &|v| v[idx] = bad_f,
+            Some(serde_json::json!([0, 0, 0, 0])),
+        ))
+        .expect_err("non-finite tensor");
+        assert!(e.to_string().contains("invalid policy checkpoint"));
+    }
+    // Non-positive diagonal at arm 0 dim 0/5 AND arm 1 dim 0 (48) + arm 3 dim 5 (179) (kills arm-0-only check).
+    for idx in [0usize, 35usize, 48usize, 179usize] {
+        let e = MacroKernelPolicy::load_apr_bytes(&make(
+            &|v| v[idx] = 0.0,
+            Some(serde_json::json!([0, 0, 0, 0])),
+        ))
+        .expect_err("zero diag");
+        assert!(e.to_string().contains("non-positive diagonal in A"));
+    }
+    // Missing / wrong-len / negative updates.
+    for bad_u in [
+        None,
+        Some(serde_json::json!([0, 0, 0])),
+        Some(serde_json::json!([0, 0, 0, 0, 0])),
+        Some(serde_json::json!([-1, 0, 0, 0])),
+    ] {
+        let e = MacroKernelPolicy::load_apr_bytes(&make(&|_| {}, bad_u)).expect_err("bad upd");
+        assert!(e.to_string().contains("invalid policy updates"));
+    }
+}
