@@ -4,10 +4,12 @@ use super::*;
 impl QuantizedLinear {
     /// Create quantized linear from float weights.
     ///
+    /// Weights use the symmetric range of `config.bits`, whatever `config.symmetric` says.
+    ///
     /// # Panics
     ///
     /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
-    /// implemented.
+    /// implemented. Panics if `config.bits` is outside `2..=8`.
     pub fn from_float(
         weights: &[f32],
         bias: Option<&[f32]>,
@@ -16,24 +18,24 @@ impl QuantizedLinear {
         config: &FakeQuantConfig,
     ) -> Self {
         config.assert_not_learnable();
+        assert!(
+            (2..=8).contains(&config.bits),
+            "QuantizedLinear requires bits in 2..=8, got {}",
+            config.bits
+        );
         // Compute weight scale
         let max_abs = weights.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
-        let (_, qmax) = config.quant_range();
+        let qmax = f32::from((1u8 << (config.bits - 1)) - 1);
         let weight_scale = if max_abs > 0.0 { max_abs / qmax } else { 1.0 };
 
         // Quantize weights
         let weights_q: Vec<i8> = weights
             .iter()
-            .map(|&w| (w / weight_scale).round().clamp(-127.0, 127.0) as i8)
+            .map(|&w| (w / weight_scale).round().clamp(-qmax, qmax) as i8)
             .collect();
 
-        // Quantize bias (scaled by weight_scale * input_scale)
-        // For simplicity, assume input_scale = 1.0 initially
-        let bias_q = bias.map(|b| {
-            b.iter()
-                .map(|&v| (v / weight_scale).round() as i32)
-                .collect()
-        });
+        // The input scale is 1.0 until set_input_scale is called
+        let bias_q = Self::quantize_bias(bias, weight_scale);
 
         Self {
             weight_scale,
@@ -41,15 +43,21 @@ impl QuantizedLinear {
             output_scale: weight_scale,
             weights_q,
             bias_q,
+            bias_f32: bias.map(<[f32]>::to_vec),
             in_features,
             out_features,
         }
+    }
+
+    fn quantize_bias(bias: Option<&[f32]>, scale: f32) -> Option<Vec<i32>> {
+        bias.map(|b| b.iter().map(|&v| (v / scale).round() as i32).collect())
     }
 
     /// Set input scale (must be done after observing input statistics).
     pub fn set_input_scale(&mut self, scale: f32) {
         self.input_scale = scale;
         self.output_scale = self.weight_scale * scale;
+        self.bias_q = Self::quantize_bias(self.bias_f32.as_deref(), self.output_scale);
     }
 
     /// Perform quantized forward pass.
@@ -68,7 +76,7 @@ impl QuantizedLinear {
                     acc += w * x;
                 }
                 if let Some(ref bias) = self.bias_q {
-                    acc += bias[o];
+                    acc = acc.saturating_add(bias[o]); // large for a tiny input scale
                 }
                 output[b * self.out_features + o] = acc;
             }
@@ -98,14 +106,25 @@ impl DynamicQuantizer {
     /// # Panics
     ///
     /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
-    /// implemented.
+    /// implemented. Panics if `config.bits` is outside `2..=8` (symmetric) or
+    /// `1..=8` (asymmetric): the values are stored as `i8`.
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
         config.assert_not_learnable();
+        let min_bits = if config.symmetric { 2 } else { 1 };
+        assert!(
+            (min_bits..=8).contains(&config.bits),
+            "DynamicQuantizer requires bits in {min_bits}..=8, got {}",
+            config.bits
+        );
         Self { config }
     }
 
     /// Quantize tensor dynamically.
+    ///
+    /// Returns the values, the scale and the zero point. An asymmetric range
+    /// `0..=2^bits-1` is shifted down by `2^(bits-1)` to fit `i8`; the zero point
+    /// is shifted with it, so `dequantize` works unchanged.
     #[must_use]
     pub fn quantize(&self, data: &[f32]) -> (Vec<i8>, f32, f32) {
         let mut observer = QuantObserver::new(self.config.observer);
@@ -113,12 +132,17 @@ impl DynamicQuantizer {
         let (scale, zero_point) = observer.compute_qparams(&self.config);
 
         let (qmin, qmax) = self.config.quant_range();
+        let offset = if self.config.symmetric {
+            0.0
+        } else {
+            f32::from(1u8 << (self.config.bits - 1))
+        };
         let quantized: Vec<i8> = data
             .iter()
-            .map(|&x| (x / scale + zero_point).round().clamp(qmin, qmax) as i8)
+            .map(|&x| ((x / scale + zero_point).round().clamp(qmin, qmax) - offset) as i8)
             .collect();
 
-        (quantized, scale, zero_point)
+        (quantized, scale, zero_point - offset)
     }
 
     /// Dequantize back to float.

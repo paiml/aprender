@@ -242,8 +242,11 @@ impl QuantObserver {
     #[must_use]
     pub fn compute_qparams(&self, config: &FakeQuantConfig) -> (f32, f32) {
         config.assert_not_learnable();
-        let (qmin, qmax) = config.quant_range();
         let (min_val, max_val) = self.range();
+        if min_val > max_val {
+            return (1.0, 0.0); // nothing observed
+        }
+        let (qmin, qmax) = config.quant_range();
 
         if config.symmetric {
             // Symmetric: scale = max(|min|, |max|) / qmax
@@ -309,7 +312,15 @@ impl FakeQuantize {
     }
 
     /// Disable calibration and freeze quantization params.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no data was observed: there is no range to freeze.
     pub fn disable_calibration(&mut self) {
+        assert!(
+            self.observer.count > 0,
+            "no data was observed: call fake_quantize with sample data first"
+        );
         self.calibrating = false;
         let (scale, zp) = self.observer.compute_qparams(&self.config);
         self.scale = scale;
@@ -436,6 +447,8 @@ pub struct QuantizedLinear {
     pub(crate) weights_q: Vec<i8>,
     /// Quantized bias (i32)
     pub(crate) bias_q: Option<Vec<i32>>,
+    /// Float bias, from which `bias_q` is recomputed when the input scale changes
+    pub(crate) bias_f32: Option<Vec<f32>>,
     /// Input dimension
     pub(crate) in_features: usize,
     /// Output dimension
