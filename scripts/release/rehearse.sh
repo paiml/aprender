@@ -63,7 +63,7 @@
 #   rehearse.sh --selftest       the case table: guard must-refuse/must-pass, the stub end to end,
 #                                the judge on fixture nights (both polarities), and the rehearsal
 #                                workflow's wiring against the train that reads its run (wiring())
-#   rehearse.sh --mutants        each planted mutant must turn --selftest RED
+#   rehearse.sh --mutants        each planted mutant must turn --selftest RED; REHEARSE_MUTANT_JOBS at once (4)
 #
 # EXIT  0 GREEN · 1 RED · 2 not_measured (no night to judge, or the box cannot run one) · 3 caller error
 set -uo pipefail
@@ -1114,6 +1114,7 @@ selftest() {
     c READ curl "$st/clone" -H 'If-None-Match: x' -o "$st/tmp/f" https://x
     c READ curl "$st/clone" -sSf -D "$st/tmp/h" https://x
     printf '  %s guard rows\n' "$((pass))"
+    selftest_runner
     selftest_stub
     selftest_seams
     selftest_cascade
@@ -1972,15 +1973,78 @@ selftest_wiring() {
     printf '  %s wiring rows\n' "$((pass + fail - p0))"
 }
 
+# The mutants' own runner: where a mutant's table ends, what counts as a kill, and no mutant left without an answer.
+selftest_runner() {
+    local ans="$tmp/mr" p0=$((pass + fail)) o rc
+    mkdir -p "$ans" && printf '  ok    a killed\n' > "$ans/1" && printf '  ok    b killed\n' > "$ans/2" || return 2
+    mr() { # mr NAME WANT_RC WANT_IN_OUT CMD...
+        local name=$1 wrc=$2 want=$3; shift 3
+        rc=0; o=$("$@") || rc=$?
+        if [ "$rc" = "$wrc" ] && [[ $o == *"$want"* ]]; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want %s): %s\n' "$name" "$rc" "$wrc" "$(printf '%s' "$o" | tr '\n' '|')"; fail=$((fail + 1)); fi
+    }
+    fb() { first_broke_ends; printf '  BROKE one\n'; echo went-on; }
+    fbs() { first_broke_ends; o=$(printf '  BROKE deeper\n'; echo and-on); echo "$o"; }
+    fbo() { o=$(fb) && return 3; printf '<%s>' "$o"; }
+    mr a_mutant_table_ends_at_its_first_broken_row 0 '<  BROKE one>' fbo
+    mr a_broken_line_in_a_subshell_ends_nothing 0 and-on fbs
+    mr a_green_table_is_a_survivor 0 'BROKE m                                        SURVIVED' mutant_verdict m 0 '  BROKE one'
+    mr a_broken_row_is_a_kill_named_by_it 0 'ok    m                                        killed by one rc=1' mutant_verdict m 1 $'  BROKE one rc=1\n  BROKE two'
+    mr an_exit_with_no_broken_row_is_no_kill 0 'BROKE m                                        exit 2 with no broken row' mutant_verdict m 2 'mktemp failed'
+    mr every_mutant_answered_and_killed_is_green 0 '--- 2/2 mutants killed, 2 answered ---' mutant_tally "$ans" a b
+    mr a_mutant_with_no_answer_is_red_and_named 1 'no answer: its run ended without one' mutant_tally "$ans" a b gone
+    mr a_missing_answer_is_counted 1 '--- 2/3 mutants killed, 2 answered ---' mutant_tally "$ans" a b gone
+    mr no_mutant_at_all_is_red 1 '--- 0/0 mutants killed, 0 answered ---' mutant_tally "$ans"
+    printf '%s\n' '  BROKE c SURVIVED' > "$ans/3" || return 2
+    mr one_surviving_answer_is_red 1 '--- 2/3 mutants killed, 3 answered ---' mutant_tally "$ans" a b c
+    printf '  %s runner rows\n' "$((pass + fail - p0))"
+}
+
 # ------------------------------------------------------------------ mutants --
 # Each mutant is "name sed-script". It must change this file, still parse, and turn --selftest RED with at
 # least one BROKE row. A pattern that no longer matches is reported, never skipped. Mutants of the guard
 # library are applied to a copy of it that a copy of this script sources. Each copy is laid out as the repo is, with
 # the train and the workflow that wiring() reads and the autopilot.sh the cascade rows read, and the unmutated copy
-# must be green there first: a copy missing
+# must be green there first, run as a mutant is run: a copy missing
 # a file would turn every mutant RED and prove nothing.
+# REHEARSE_MUTANT_JOBS mutants run at once, each in its own copy with its scratch dirs beside it. A mutant's table
+# ends at its first broken row, since one is a kill. Every mutant is answered by name; one with no answer is red.
+MUTANT_JOBS=${REHEARSE_MUTANT_JOBS:-4}
+
+# first_broke_ends: from here, a row printed '  BROKE ...' by this shell ends it, rc 1. A subshell's ends nothing.
+first_broke_ends() {
+    first_broke_depth=$BASH_SUBSHELL
+    printf() { builtin printf "$@" || return; [ "$BASH_SUBSHELL" != "$first_broke_depth" ] || [[ $1 != '  BROKE '* ]] || exit 1; }
+}
+
+# mutant_verdict NAME RC OUTPUT -> that mutant's answer line, from its case table's exit status and output
+mutant_verdict() {
+    local row
+    case "$2:$3" in
+        0:*) printf '  BROKE %-40s SURVIVED: the case table stayed green\n' "$1" ;;
+        *"  BROKE "*) row=${3#*"  BROKE "}; row=${row%%$'\n'*}; printf '  ok    %-40s killed by %s\n' "$1" "${row:0:100}" ;;
+        *) printf '  BROKE %-40s exit %s with no broken row: not a kill\n' "$1" "$2" ;;
+    esac
+}
+
+# mutant_tally DIR NAME... : DIR/I is the answer of the Ith NAME. A name with none is red and named here. rc 0 only
+# when there is a mutant and every one answered ok.
+mutant_tally() {
+    local d=$1 i=0 pass=0 answered=0 name
+    shift
+    for name in "$@"; do
+        i=$((i + 1))
+        if [ ! -s "$d/$i" ]; then printf '  BROKE %-40s no answer: its run ended without one\n' "$name"; continue; fi
+        answered=$((answered + 1))
+        case $(cat -- "$d/$i") in "  ok    "*) pass=$((pass + 1)) ;; esac
+    done
+    printf -- '--- %s/%s mutants killed, %s answered ---\n' "$pass" "$#" "$answered"
+    [ "$#" -gt 0 ] && [ "$answered" = "$#" ] && [ "$pass" = "$#" ]
+}
+
 mutants() {
-    local tmp pass=0 fail=0 name file expr dir o rc
+    local tmp name file expr dir o rc names=()
+    [[ $MUTANT_JOBS =~ ^[1-9][0-9]?$ ]] || die3 "REHEARSE_MUTANT_JOBS must be 1 to 99, not '$MUTANT_JOBS'"
     tmp="$(mktemp -d)"
     case "$tmp" in ?*/tmp.?*) : ;; *) echo "mktemp gave '${tmp:-}', refusing"; return 2 ;; esac
     trap selftest_cleanup RETURN
@@ -1991,28 +2055,36 @@ mutants() {
                 "$SCRIPT_DIR/release_lanes.sh" "$SCRIPT_DIR/autopilot.sh" "$TRAIN_SCRIPT" "$d/scripts/release/" \
             && cp -- "$REHEARSAL_WF" "$d/.github/workflows/" && printf '%s/scripts/release' "$d"
     }
-    dir=$(mdir) || return 2
-    rc=0; o="$(REHEARSE_CASCADE="$SCRIPT_DIR/../cascade-publish.sh" bash "$dir/rehearse.sh" --selftest < /dev/null 2>&1)" || rc=$?
+    mrun() { # mrun DIR: the case table of DIR's copy; a table that ends early leaves its scratch dirs, which go with $tmp
+        TMPDIR="${1%/scripts/release}" REHEARSE_FIRST_BROKE=1 REHEARSE_CASCADE="$SCRIPT_DIR/../cascade-publish.sh" \
+            bash "$1/rehearse.sh" --selftest < /dev/null 2>&1
+    }
+    mone() { # mone I NAME FILE EXPR -> that mutant's answer, on stdout and in $tmp/ans/I
+        local i=$1 name=$2 file=$3 expr=$4 dir o rc=0 line
+        dir=$(mdir) || return 1 # no answer: mutant_tally names it
+        sed -i -e "$expr" "$dir/$file"
+        if cmp -s "$dir/$file" "$SCRIPT_DIR/$file"; then
+            line=$(printf '  BROKE %-40s changed nothing: its pattern no longer matches' "$name")
+        elif ! bash -n "$dir/$file" 2>/dev/null; then
+            line=$(printf '  BROKE %-40s does not parse: a RED from it would prove nothing' "$name")
+        else
+            o="$(mrun "$dir")" || rc=$?
+            line=$(mutant_verdict "$name" "$rc" "$o")
+        fi
+        printf '%s\n' "$line" > "$tmp/ans/$i" && printf '%s\n' "$line"
+        rm -rf -- "${dir%/scripts/release}" # the answer is kept; the copy and what its table left go now
+    }
+    mkdir "$tmp/ans" && dir=$(mdir) || return 2
+    rc=0; o="$(mrun "$dir")" || rc=$?
     if [ "$rc" != 0 ]; then
         printf '  BROKE %-40s the unmutated copy is not green in the mutant dir (exit %s): %s\n' baseline "$rc" "$(printf '%s\n' "$o" | grep -m 3 '^  BROKE ' | tr '\n' '|')"
         return 1
     fi
     while read -r name file expr; do
         [ -n "$name" ] || continue
-        dir=$(mdir) || return 2
-        sed -i -e "$expr" "$dir/$file"
-        if cmp -s "$dir/$file" "$SCRIPT_DIR/$file"; then
-            printf '  BROKE %-40s changed nothing: its pattern no longer matches\n' "$name"; fail=$((fail + 1)); continue
-        fi
-        if ! bash -n "$dir/$file" 2>/dev/null; then
-            printf '  BROKE %-40s does not parse: a RED from it would prove nothing\n' "$name"; fail=$((fail + 1)); continue
-        fi
-        rc=0; o="$(REHEARSE_CASCADE="$SCRIPT_DIR/../cascade-publish.sh" bash "$dir/rehearse.sh" --selftest < /dev/null 2>&1)" || rc=$?
-        case "$rc:$o" in
-            0:*) printf '  BROKE %-40s SURVIVED: the case table stayed green\n' "$name"; fail=$((fail + 1)) ;;
-            *"  BROKE "*) printf '  ok    %-40s killed, %s row(s) broke\n' "$name" "$(printf '%s\n' "$o" | awk '/^  BROKE /{n++} END{print n+0}')"; pass=$((pass + 1)) ;;
-            *) printf '  BROKE %-40s exit %s with no broken row: not a kill\n' "$name" "$rc"; fail=$((fail + 1)) ;;
-        esac
+        names+=("$name")
+        while [ "$(jobs -rp | wc -l)" -ge "$MUTANT_JOBS" ]; do wait -n; done
+        mone "${#names[@]}" "$name" "$file" "$expr" < /dev/null &
     done <<'MUTANTS'
 push_is_a_read               lib_write_guard.sh  s/push|send-email|request-pull|svn|p4) echo "WRITE git \$sub"/send-email|request-pull|svn|p4) echo "WRITE git $sub"/
 tag_list_flag_ignored        lib_write_guard.sh  s/-l|--list|-v|--verify) list=1 ;;/-v|--verify) list=1 ;;/
@@ -2235,16 +2307,23 @@ lane_cache_may_be_relative   rehearse.sh         s/^    case "\$cache" in \/\*) 
 lane_cache_may_climb         rehearse.sh         s/^    case "\$cache" in \*\.\.\*) echo "the cache path.*$/    :/
 lane_run_unchecked           rehearse.sh         s/\[\[ \$2 =~ ^\[0-9\]+\$ \&\& /[[ /
 lane_attempt_unchecked       rehearse.sh         s/ \&\& \$3 =~ ^\[0-9\]+\$ \]\]/ ]]/
+first_broke_goes_on          rehearse.sh         s/^\(    printf() .*\)|| exit 1; }$/\1|| :; }/
+first_broke_ends_any_shell   rehearse.sh         s/\[ "\$BASH_SUBSHELL" != "\$first_broke_depth" \] || //
+mutant_survivor_is_ok        rehearse.sh         s/0:\*) printf '  BROKE %-40s SURVIVED/0:*) printf '  ok    %-40s SURVIVED/
+mutant_no_row_is_a_kill      rehearse.sh         s/^        \*"  BROKE "\*) row=/        *) row=/
+mutant_unanswered_is_green   rehearse.sh         s/then printf '  BROKE %-40s no answer.*; continue; fi$/then pass=$((pass + 1)); answered=$((answered + 1)); continue; fi/
+mutant_survivor_tallied_ok   rehearse.sh         s/case \$(cat -- "\$d\/\$i") in "  ok    "\*)/case $(cat -- "$d\/$i") in *)/
+mutant_none_is_green         rehearse.sh         s/\[ "\$#" -gt 0 \] \&\& \[ "\$answered"/[ "$answered"/
 MUTANTS
-    printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
-    [ "$fail" -eq 0 ]
+    wait
+    mutant_tally "$tmp/ans" "${names[@]}"
 }
 
 case "${1:-}" in
     --run) shift; run_night "$@" ;;
     --judge) [ -n "${2:-}" ] || die3 "--judge DIR"; judge "$2" ;;
     --classify) [ $# -ge 3 ] || die3 "--classify TOOL CWD [ARG...]"; t=$2; d=$3; shift 3; wg_classify "$t" "${WG_STATE:-/nonexistent-state}" "$d" "$@" ;;
-    --selftest) selftest ;;
+    --selftest) [ -z "${REHEARSE_FIRST_BROKE:-}" ] || first_broke_ends; selftest ;;
     --streak) shift; streak "$@" ;;
     --pick-c) shift; pick_c "$@" ;;
     --mutants) mutants ;;
