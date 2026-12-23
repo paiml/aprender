@@ -1354,7 +1354,9 @@ jobs:
       #                 moving during the run cannot change; refused when unusable.
       #                 A tag push (before is all zeros): the tagged commit's first
       #                 parent. The depth-1 clone is deepened (bounded) to reach `before`.
-      #   otherwise     the tip (workflow_dispatch)
+      #   run on main   (schedule, or workflow_dispatch on main) HEAD's first parent, as a
+      #                 tag push: the tip is HEAD itself, and a tree is not its own base.
+      #   otherwise     the tip (workflow_dispatch on a branch)
       # The shared ratchet library takes the same first parent on its own
       # (scripts/lib_baseline_ratchet.sh FIRSTPARENT), so a lib ratchet and a
       # script that reads origin/main directly cannot disagree. A PR that adds
