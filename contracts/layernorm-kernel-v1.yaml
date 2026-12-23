@@ -28,6 +28,18 @@ equations:
       constraints:
       - "output.len() == x.len()"
       - "output is finite"
+  layernorm_backward:
+    formula: >-
+      per row: dbeta = sum_rows g; dgamma = sum_rows g*z; dx = (gn - mean(gn) - z*mean(gn*z)) / std,
+      z = (x - mu)/std, std = sqrt(var + eps), gn = g*gamma, g arriving on the output
+    domain: x in R^(rows x n), gamma and beta of length p >= n, var + eps > 0 on every row
+    codomain: gradients of x (same shape), gamma and beta (length p, zero past n)
+    invariants:
+    - the three results are the gradient of sum(g * y) by x, gamma and beta
+    preconditions:
+    - eps > 0
+    - grad_output.len() == x.len()
+    lean_theorem: ProvableContracts.Autograd.layerNormRows_longer_rightBackward
   statistics:
     formula: mu = (1/d) * sum(x_i), sigma^2 = (1/d) * sum((x_i - mu)^2)
     domain: x in R^d, d >= 1
@@ -124,11 +136,36 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Algebra.BigOperators.Group.Finset
     notes: mean(x+c) = mean(x)+c, so centered values unchanged, variance unchanged
+- id: LN-BWD-011
+  type: equivalence
+  property: The recorded backward step of layer norm is the gradient, one row or row by row
+  formal: dx, dgamma, dbeta as in equation layernorm_backward
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.layerNormRows_longer_rightBackward
+    module: ProvableContracts.Theorems.Autograd.LayerNorm
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.layerNormCells_rightBackward
+    - ProvableContracts.Autograd.rightBackward_reindex
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Sqrt
+    notes: >-
+      Covers aprender-train autograd::ops::layer_norm (one row) and
+      transformer::LayerNorm::forward_batched (rows with shared weight and bias), both
+      with LayerNormBackward. The reindexing covers a weight and bias longer than the
+      row (zeros past it) and an x longer than the rows. Not covered: a weight of
+      length 1 broadcast over one row, where the code keeps one gradient value per
+      element instead of their sum. The code does not check eps; with eps = 0 a
+      constant row gives std = 0 and NaN. layerNormRowsOldBwd_not_rightBackward shows
+      that summing past the row by the parameter length (the old code) is wrong. The
+      theorem is about real numbers; f32 rounding, and that the code follows the
+      formula, are tested, not proved.
 verification_summary:
-  total_obligations: 6
+  total_obligations: 7
   l2_property_tested: 6
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 6
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -219,6 +256,11 @@ falsification_tests:
   prediction: LN([c,c,...,c]) = [beta_1,...,beta_d] when gamma=1
   test: proptest with constant vectors
   if_fails: Division by near-zero variance not handled
+- id: FALSIFY-LN-BWD
+  rule: Layer norm backward step
+  prediction: backward of a weighted sum of the batched output equals the central difference
+  test: cargo test -p aprender-train --lib layernorm_batched_row_shorter_than_weight_matches_finite_difference
+  if_fails: The row length is taken from the weight, or a mean or variance term is missing
 kani_harnesses:
 - id: KANI-LN-001
   obligation: LN-INV-001
