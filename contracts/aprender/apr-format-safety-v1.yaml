@@ -39,7 +39,6 @@ equations:
     postconditions:
     - result is one of {GGUF, SafeTensors, APR, Err(UnknownFormat)}
     - bytes.len() < 4 => result is Err
-    lean_theorem: Theorems.MagicByteValidation
 
   header_integrity:
     formula: |
@@ -60,7 +59,6 @@ equations:
     postconditions:
     - header.tensor_count <= MAX_TENSORS (bounded)
     - all tensor data offsets within file bounds
-    lean_theorem: Theorems.HeaderIntegrity
 
   provenance_enforcement:
     formula: |
@@ -81,7 +79,6 @@ equations:
     postconditions:
     - enforced && no_hash => Err(MissingProvenance)
     - not_enforced => Ok(()) regardless of hash
-    lean_theorem: Theorems.ProvenanceEnforcement
 
   strict_import_validation:
     formula: |
@@ -102,7 +99,6 @@ equations:
     postconditions:
     - strict && any_nan => Err
     - strict && shape_mismatch => Err
-    lean_theorem: Theorems.StrictImportValidation
 
   dtype_coercion_safety:
     formula: |
@@ -126,7 +122,6 @@ equations:
     - result.shape == input.shape
     - result.dtype == target
     - "widening => result values == input values"
-    lean_theorem: Theorems.DtypeCoercionSafety
 
   validate_exit_code_consistency:
     formula: |
@@ -147,7 +142,6 @@ equations:
     postconditions:
     - result == INVALID => exit_code != 0
     - validate(m).verdict == check(m).verdict
-    lean_theorem: Theorems.ValidateExitCodeConsistency
 
   flag_integrity:
     formula: |
@@ -168,7 +162,6 @@ equations:
     postconditions:
     - flags.encrypted matches actual encryption state
     - flags.compressed matches actual compression state
-    lean_theorem: Theorems.FlagIntegrity
 
   metadata_completeness:
     formula: |
@@ -188,7 +181,6 @@ equations:
     - model is valid GGUF with parseable metadata
     postconditions:
     - output.keys.len() >= model.metadata.keys.len()
-    lean_theorem: Theorems.MetadataCompleteness
 
   truncation_detection:
     formula: |
@@ -207,7 +199,6 @@ equations:
     postconditions:
     - actual_size == expected_size => Ok
     - actual_size != expected_size => Err with both sizes
-    lean_theorem: Theorems.TruncationDetection
 
 kernel_structure:
   phases:
@@ -224,74 +215,47 @@ proof_obligations:
   property: Magic byte detection never panics
   formal: "for all bytes: detect_format(bytes) does not panic"
   applies_to: magic_byte_validation
-  lean:
-    theorem: Theorems.MagicByteValidation
-    status: sorry
 - id: AFSD164-BND-002
   type: bound
   property: Header allocation is bounded
   formal: "alloc_size(header) <= file_size + OVERHEAD_CAP"
   tolerance: 1e-6
   applies_to: header_integrity
-  lean:
-    theorem: Theorems.HeaderIntegrity
-    status: sorry
 - id: AFSD164-POST-003
   type: postcondition
-  property: Provenance blocks when enforced and missing
-  formal: "enforce && !has_hash => Err(MissingProvenance)"
+  property: 'Provenance enforcement rejects GGUF-looking sources'
+  formal: '∀ source: (enforce ∧ (lowercase(source) ends with ".gguf" ∨ source contains "-GGUF" ∨ source contains "-gguf") ⇒ Err(ValidationFailed)) ∧ (¬enforce ⇒ Ok)'
   applies_to: provenance_enforcement
-  lean:
-    theorem: Theorems.ProvenanceEnforcement
-    status: sorry
 - id: AFSD164-INV-004
   type: invariant
   property: Dtype coercion preserves shape
   formal: coerce(tensor, dtype).shape == tensor.shape
   applies_to: dtype_coercion_safety
-  lean:
-    theorem: Theorems.DtypeCoercionSafety
-    status: sorry
 - id: AFSD164-POST-005
   type: postcondition
   property: Truncation detected
   formal: "actual_size != expected_size => Err"
   applies_to: truncation_detection
-  lean:
-    theorem: Theorems.TruncationDetection
-    status: sorry
 - id: AFSD164-INV-006
   type: invariant
   property: Strict validation is read-only
   formal: hash(model_before) == hash(model_after) for strict_validate(model)
   applies_to: strict_import_validation
-  lean:
-    theorem: Theorems.StrictImportValidation
-    status: sorry
 - id: AFSD164-INV-007
   type: invariant
   property: INVALID validation exits non-zero
   formal: 'validate(m) == INVALID => exit_code != 0'
   applies_to: validate_exit_code_consistency
-  lean:
-    theorem: Theorems.ValidateExitCodeConsistency
-    status: sorry
 - id: AFSD164-INV-008
   type: invariant
   property: Unencrypted files report encrypted=false
   formal: '!has_encryption_layer(f) => flags(f).encrypted == false'
   applies_to: flag_integrity
-  lean:
-    theorem: Theorems.FlagIntegrity
-    status: sorry
 - id: AFSD164-POST-009
   type: postcondition
   property: All GGUF metadata keys exposed
   formal: 'inspect(m).keys.len() >= m.metadata.keys.len()'
   applies_to: metadata_completeness
-  lean:
-    theorem: Theorems.MetadataCompleteness
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-FMT-001

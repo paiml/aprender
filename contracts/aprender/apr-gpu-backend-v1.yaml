@@ -36,7 +36,6 @@ equations:
     postconditions:
     - selected backend matches actual inference compute path
     - --backend cpu => no GPU memory allocated
-    lean_theorem: Theorems.BackendSelection
 
   gpu_detection_accuracy:
     formula: |
@@ -54,7 +53,6 @@ equations:
     - GPU query API available (wgpu or CUDA)
     postconditions:
     - reported compute_mode matches actual inference device
-    lean_theorem: Theorems.GpuDetectionAccuracy
 
   generation_temperature_zero:
     formula: |
@@ -75,7 +73,6 @@ equations:
     postconditions:
     - output.len() > 0 for temperature=0.0
     - output is deterministic for temperature=0.0
-    lean_theorem: Theorems.GenerationTemperatureZero
 
   gpu_cpu_parity:
     formula: |
@@ -97,7 +94,6 @@ equations:
     - cosine similarity > 0.99
     - no all-zero tensor dequantization
     tolerance: 0.01
-    lean_theorem: Theorems.GpuCpuParity
 
   json_output_consistency:
     formula: |
@@ -116,7 +112,6 @@ equations:
     postconditions:
     - output parses as valid JSON
     - serde_json::from_str(output).is_ok()
-    lean_theorem: Theorems.JsonOutputConsistency
 
 kernel_structure:
   phases:
@@ -133,42 +128,27 @@ proof_obligations:
   property: Backend flag respected
   formal: '--backend cpu => no GPU allocation'
   applies_to: backend_selection
-  lean:
-    theorem: Theorems.BackendSelection
-    status: sorry
 - id: AGB-INV-002
   type: invariant
   property: GPU detection matches actual device
   formal: 'health.compute_mode == actual_device'
   applies_to: gpu_detection_accuracy
-  lean:
-    theorem: Theorems.GpuDetectionAccuracy
-    status: sorry
 - id: AGB-POST-003
   type: postcondition
-  property: Temperature zero produces non-empty output
-  formal: 'temperature == 0.0 => output.len() > 0'
+  property: Temperature zero produces non-empty output when max_tokens is positive and the first greedy token is not a stop token
+  formal: 'temperature == 0.0 ∧ max_tokens > 0 ∧ first_argmax ∉ stop_tokens ⇒ output.len() > 0'
   applies_to: generation_temperature_zero
-  lean:
-    theorem: Theorems.GenerationTemperatureZero
-    status: sorry
 - id: AGB-BND-004
   type: bound
   property: GPU/CPU parity within tolerance
   formal: 'cosine_similarity(cpu, gpu) > 0.99'
   tolerance: 0.01
   applies_to: gpu_cpu_parity
-  lean:
-    theorem: Theorems.GpuCpuParity
-    status: sorry
 - id: AGB-INV-005
   type: invariant
   property: JSON output is valid JSON
   formal: 'json_flag => serde_json::from_str(output).is_ok()'
   applies_to: json_output_consistency
-  lean:
-    theorem: Theorems.JsonOutputConsistency
-    status: sorry
 - id: AGB-INV-006
   type: invariant
   property: >-

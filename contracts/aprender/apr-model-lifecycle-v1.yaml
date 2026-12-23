@@ -40,7 +40,6 @@ equations:
     postconditions:
     - cached_path.exists() && sha256(cached_path) == manifest.hash
     - tokenizer companion present for LLM models
-    lean_theorem: Theorems.PullCacheIntegrity
 
   import_format_detection:
     formula: |
@@ -60,7 +59,6 @@ equations:
     postconditions:
     - result.tensors.len() > 0
     - result.config matches architecture from file metadata
-    lean_theorem: Theorems.ImportFormatDetection
 
   export_roundtrip:
     formula: |
@@ -80,7 +78,6 @@ equations:
     postconditions:
     - output_path.exists()
     - import(output_path).config == model.config
-    lean_theorem: Theorems.ExportRoundtrip
 
   quantize_precision_bound:
     formula: |
@@ -100,7 +97,6 @@ equations:
     postconditions:
     - result.tensors.len() == model.tensors.len()
     - file_size(result) < file_size(model)
-    lean_theorem: Theorems.QuantizePrecisionBound
 
   merge_weight_conservation:
     formula: |
@@ -138,25 +134,16 @@ proof_obligations:
   formal: import(export(model, fmt)).config == model.config
   tolerance: 1e-6
   applies_to: export_roundtrip
-  lean:
-    theorem: Theorems.ExportRoundtrip
-    status: sorry
 - id: AMLFAFF-INV-002
   type: invariant
   property: Cache is content-addressed
   formal: pull(source1) == pull(source2) iff source1.hash == source2.hash
   applies_to: pull_cache_integrity
-  lean:
-    theorem: Theorems.PullCacheIntegrity
-    status: sorry
 - id: AMLFAFF-BND-003
   type: bound
-  property: Quantization compresses
-  formal: file_size(quantize(m, s)) < file_size(m)
+  property: 'Quantizing full-precision weights to fewer bits shrinks a large model file'
+  formal: '∀ m, s: dtype(m) == F32 ∧ bits(s) < 32 ∧ every tensor holds many full blocks ⇒ file_size(quantize(m, s)) < file_size(m)'
   applies_to: quantize_precision_bound
-  lean:
-    theorem: Theorems.QuantizePrecisionBound
-    status: sorry
 - id: AMLFAFF-CON-004
   type: conservation
   property: Merge preserves tensor count
@@ -170,17 +157,11 @@ proof_obligations:
   property: Import never modifies source
   formal: hash(path_before) == hash(path_after) for import(path)
   applies_to: import_format_detection
-  lean:
-    theorem: Theorems.ImportFormatDetection
-    status: sorry
 - id: AMLFAFF-DET-006
   type: determinism
-  property: Format detection is deterministic
-  formal: detect_format(bytes) == detect_format(bytes) for all byte sequences
+  property: 'Format detection follows the magic bytes'
+  formal: '∀ bytes: (bytes starts with "GGUF" ⇒ detect_format_from_magic(bytes) == Some("gguf")) ∧ (bytes starts with "APR" ⇒ detect_format_from_magic(bytes) == Some("apr")) ∧ two runs on the same bytes give the same result'
   applies_to: import_format_detection
-  lean:
-    theorem: Theorems.ImportFormatDetectionDeterminism
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-MLC-001

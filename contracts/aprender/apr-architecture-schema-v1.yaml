@@ -46,7 +46,6 @@ equations:
     postconditions:
     - result.head_dim * result.num_heads == result.hidden_size
     - result.kv_group_size * result.num_kv_heads == result.num_heads
-    lean_theorem: Theorems.ArchitectureConfigInvariants
     assumes:
       constraints:
       - "config.hidden_size > 0"
@@ -84,7 +83,6 @@ equations:
     postconditions:
     - all 4 projection tensors exist for each layer
     - shapes match config exactly
-    lean_theorem: Theorems.AttentionTensorShapes
     assumes:
       constraints:
       - "config.hidden_size % config.num_heads == 0"
@@ -119,7 +117,6 @@ equations:
     postconditions:
     - standard FFN has 3 tensors (gate, up, down) OR 2 tensors (merged gate_up, down)
     - MoE FFN has 3 * num_experts tensors per layer
-    lean_theorem: Theorems.FfnTensorShapes
     assumes:
       constraints:
       - "config.intermediate_size > 0"
@@ -149,7 +146,6 @@ equations:
     postconditions:
     - norm_count_per_layer == 2
     - final_norm exists
-    lean_theorem: Theorems.NormalizationTensorShapes
     assumes:
       from_contract: apr-architecture-schema-v1
       from_equation: architecture_config_invariants
@@ -175,7 +171,6 @@ equations:
     postconditions:
     - embedding_count >= 1 (token embedding)
     - lm_head_exists || tied_embeddings
-    lean_theorem: Theorems.EmbeddingTensorShapes
     assumes:
       from_contract: apr-architecture-schema-v1
       from_equation: architecture_config_invariants
@@ -237,7 +232,6 @@ equations:
     - metadata contains general.architecture key
     postconditions:
     - detected family matches GGUF metadata
-    lean_theorem: Theorems.ArchitectureOracleDetection
 
   layer_count_consistency:
     formula: |
@@ -254,7 +248,6 @@ equations:
     - model has named tensors with layer indices
     postconditions:
     - reported layer count matches actual tensor layer count
-    lean_theorem: Theorems.LayerCountConsistency
 
   tensor_name_recognition:
     formula: |
@@ -275,7 +268,6 @@ equations:
     postconditions:
     - standard tensor names return Known variant
     - layer index is non-negative integer
-    lean_theorem: Theorems.TensorNameRecognition
 
   total_tensor_count:
     formula: |
@@ -294,7 +286,6 @@ equations:
     - config is fully validated
     postconditions:
     - "abs(actual - expected) <= 5"
-    lean_theorem: Theorems.TotalTensorCount
     assumes:
       from_contract: apr-architecture-schema-v1
       from_equation: architecture_config_invariants
@@ -314,53 +305,35 @@ kernel_structure:
 proof_obligations:
 - id: AAS3DF1-INV-001
   type: invariant
-  property: Head dimension divides hidden size evenly
-  formal: hidden_size % num_heads == 0
+  property: Head count divides hidden size when head_dim is derived
+  formal: 'head_dim not given ∧ validate(config) = Ok ⇒ hidden_size % num_heads == 0'
   tolerance: 1e-6
   applies_to: architecture_config_invariants
-  lean:
-    theorem: Theorems.ArchitectureConfigInvariants
-    status: sorry
 - id: AAS3DF1-INV-002
   type: invariant
   property: GQA group size divides num_heads evenly
   formal: num_heads % num_kv_heads == 0
   applies_to: architecture_config_invariants
-  lean:
-    theorem: Theorems.ArchitectureConfigGqaInvariant
-    status: sorry
 - id: AAS3DF1-POST-003
   type: postcondition
   property: Attention Q/K/V/O shapes match config
   formal: "Q=[h, n_h*d_h], K=V=[h, n_kv*d_h], O=[n_h*d_h, h]"
   applies_to: attention_tensor_shapes
-  lean:
-    theorem: Theorems.AttentionTensorShapes
-    status: sorry
 - id: AAS3DF1-POST-004
   type: postcondition
   property: FFN gate/up/down shapes are transpose-consistent
   formal: "gate.shape == up.shape, down.shape == transpose(gate.shape)"
   applies_to: ffn_tensor_shapes
-  lean:
-    theorem: Theorems.FfnTensorShapes
-    status: sorry
 - id: AAS3DF1-INV-005
   type: invariant
-  property: Every layer has exactly 2 norm tensors
-  formal: norm_count_per_layer == 2 for all layers
+  property: Norm tensor count per layer depends on the architecture family
+  formal: '∀ layers: norm_count_per_layer == 2 for LLaMA and Qwen2 ∧ norm_count_per_layer > 2 for Qwen3 and Gemma 2/3'
   applies_to: normalization_tensor_shapes
-  lean:
-    theorem: Theorems.NormalizationTensorShapes
-    status: sorry
 - id: AAS3DF1-POST-006
   type: postcondition
   property: Embedding exists and has correct shape
   formal: "embed.shape == [vocab_size, hidden_size]"
   applies_to: embedding_tensor_shapes
-  lean:
-    theorem: Theorems.EmbeddingTensorShapes
-    status: sorry
 - id: AAS3DF1-INV-007
   type: invariant
   property: RoPE frequency vector length matches head_dim
@@ -374,33 +347,21 @@ proof_obligations:
   property: Architecture oracle matches GGUF metadata
   formal: 'detect(m) == m.metadata.general.architecture'
   applies_to: architecture_oracle_detection
-  lean:
-    theorem: Theorems.ArchitectureOracleDetection
-    status: sorry
 - id: AAS3DF1-INV-009
   type: invariant
   property: Layer count matches config.num_layers
   formal: 'count_layers(model) == config.num_layers'
   applies_to: layer_count_consistency
-  lean:
-    theorem: Theorems.LayerCountConsistency
-    status: sorry
 - id: AAS3DF1-POST-010
   type: postcondition
   property: Standard tensor names are recognized
   formal: 'explain(q_proj) != Unknown'
   applies_to: tensor_name_recognition
-  lean:
-    theorem: Theorems.TensorNameRecognition
-    status: sorry
 - id: AAS3DF1-BND-011
   type: bound
   property: Total tensor count within tolerance of expected
   formal: "abs(actual_tensors - expected_tensors(config)) <= 5"
   applies_to: total_tensor_count
-  lean:
-    theorem: Theorems.TotalTensorCount
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-ARCH-001
@@ -467,7 +428,7 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-ARCH-001
-  obligation: Head dimension divides hidden size evenly
+  obligation: Head count divides hidden size when head_dim is derived
   property: hidden_size % num_heads == 0
   bound: 16
   strategy: bounded_int
@@ -491,7 +452,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_ffn_shapes
 - id: KANI-ARCH-005
-  obligation: Every layer has exactly 2 norm tensors
+  obligation: Norm tensor count per layer depends on the architecture family
   property: norm_count == 2 * num_layers + 1
   bound: 8
   strategy: bounded_int

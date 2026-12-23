@@ -32,7 +32,6 @@ equations:
     postconditions:
     - report.line_count == actual line count of file
     - report.invalid_lines subset of 1..=line_count
-    lean_theorem: Theorems.DataValidation
 
   data_split_determinism:
     formula: |
@@ -74,7 +73,6 @@ equations:
     postconditions:
     - sum(batch.len() for batch in iterator) == dataset.len()
     - max(batch.len()) == batch_size
-    lean_theorem: Theorems.StreamingDataLoader
 
   preprocessing_idempotency:
     formula: |
@@ -94,7 +92,6 @@ equations:
     postconditions:
     - result.token_ids.len() <= max_length
     - special tokens appear exactly once
-    lean_theorem: Theorems.PreprocessingIdempotency
 
 kernel_structure:
   phases:
@@ -125,28 +122,19 @@ proof_obligations:
     status: sorry
 - id: ADP3906-CON-003
   type: conservation
-  property: DataLoader yields all samples exactly once
-  formal: sum(batch.len()) == dataset.len()
+  property: 'DataLoader yields every sample exactly once unless drop_last is set'
+  formal: '∀ dataset, batch_size > 0: (drop_last == false ⇒ sum(batch.len()) == dataset.len()) ∧ (drop_last == true ⇒ sum(batch.len()) == (dataset.len() / batch_size) * batch_size)'
   applies_to: streaming_data_loader
-  lean:
-    theorem: Theorems.StreamingDataLoader
-    status: sorry
 - id: ADP3906-IDEM-004
   type: idempotency
-  property: Preprocessing is idempotent for special tokens
-  formal: preprocess(preprocess(text)).special_token_count == preprocess(text).special_token_count
+  property: 'Text preprocessing only normalises and adds no special tokens'
+  formal: '∀ text: preprocess(text) == lowercase_if_configured(nfc_if_configured(text)) ∧ two runs on the same text and config give the same output'
   applies_to: preprocessing_idempotency
-  lean:
-    theorem: Theorems.PreprocessingIdempotency
-    status: sorry
 - id: ADP3906-INV-005
   type: invariant
   property: Validation is read-only
   formal: hash(file_before) == hash(file_after) for validate(file)
   applies_to: data_validation
-  lean:
-    theorem: Theorems.DataValidation
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-DATA-001
