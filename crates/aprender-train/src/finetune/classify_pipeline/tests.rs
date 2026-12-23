@@ -2416,3 +2416,150 @@ fn test_classify_pipeline_cpu_train_step_updates_lora_b_and_freezes_base() {
         "frozen base transformer weights must not move during CPU train_step: {moved_frozen:?}"
     );
 }
+
+fn cpu_nf4_lora_test_pipeline() -> ClassifyPipeline {
+    let mut pipeline = cpu_lora_test_pipeline();
+    pipeline.config.quantize_nf4 = true;
+    pipeline
+}
+
+fn assert_all_lora_b_moved(pipeline: &ClassifyPipeline, path: &str) {
+    assert!(!pipeline.lora_layers.is_empty(), "{path}: expected LoRA adapters");
+    for (idx, lora) in pipeline.lora_layers.iter().enumerate() {
+        assert!(
+            lora.lora_b().data().iter().any(|&v| v != 0.0),
+            "{path}: lora[{idx}].lora_b stayed all zero with quantize_nf4=true on CPU"
+        );
+    }
+}
+
+#[test]
+fn test_classify_pipeline_cpu_quantize_nf4_moves_lora_b_across_all_paths() {
+    let samples = vec![
+        SafetySample { input: "aaaa0".into(), label: 0 },
+        SafetySample { input: "zzzz1".into(), label: 1 },
+    ];
+
+    // 1. train_batch_tokenized
+    let mut p_tok = cpu_nf4_lora_test_pipeline();
+    assert!(!p_tok.is_gpu_training(), "expected CPU path without CUDA training state");
+    assert!(p_tok.lora_layers.iter().all(|l| l.lora_b().data().iter().all(|&v| v == 0.0)));
+    let tok_samples = p_tok.pre_tokenize(&samples);
+    let r_tok = p_tok.train_batch_tokenized(&tok_samples);
+    assert!(r_tok.avg_loss.is_finite(), "train_batch_tokenized loss must be finite");
+    assert_all_lora_b_moved(&p_tok, "train_batch_tokenized");
+
+    // 2. accumulate_gradients + apply_accumulated_gradients
+    let mut p_acc = cpu_nf4_lora_test_pipeline();
+    p_acc.zero_all_gradients();
+    let mut total = 0;
+    for sample in &samples {
+        let r = p_acc.accumulate_gradients(std::slice::from_ref(sample));
+        assert!(r.avg_loss.is_finite(), "accumulate_gradients loss must be finite");
+        total += r.total;
+    }
+    p_acc.apply_accumulated_gradients(total);
+    assert_all_lora_b_moved(&p_acc, "accumulate_gradients+apply_accumulated_gradients");
+
+    // 3. train_batch
+    let mut p_batch = cpu_nf4_lora_test_pipeline();
+    let r_batch = p_batch.train_batch(&samples);
+    assert!(r_batch.avg_loss.is_finite(), "train_batch loss must be finite");
+    assert_all_lora_b_moved(&p_batch, "train_batch");
+
+    // 4. train_step
+    let mut p_step = cpu_nf4_lora_test_pipeline();
+    let loss = p_step.train_step(&[97, 98, 99, 100], 0);
+    assert!(loss.is_finite(), "train_step loss must be finite");
+    assert_all_lora_b_moved(&p_step, "train_step");
+}
+
+#[test]
+fn test_classify_pipeline_wgpu_pass_allowed_only_without_lora_adapters() {
+    let mut pipeline = cpu_lora_test_pipeline();
+    assert!(!pipeline.lora_layers.is_empty(), "expected LoRA adapters");
+    assert!(
+        !pipeline.wgpu_pass_allowed(),
+        "wgpu pass must be disallowed whenever LoRA adapters are present"
+    );
+
+    for lora in &mut pipeline.lora_layers {
+        for v in lora.lora_b_mut().data_mut().iter_mut() {
+            *v = 0.25;
+        }
+    }
+    let dispatched = pipeline.forward_hidden_dispatch(&[97, 98, 99, 100]).data().to_vec();
+    let cpu_lora = pipeline
+        .model
+        .forward_hidden_with_lora(&[97, 98, 99, 100], &pipeline.lora_layers)
+        .data()
+        .to_vec();
+    let cpu_base = pipeline.model.forward_hidden(&[97, 98, 99, 100]).data().to_vec();
+    assert_eq!(dispatched, cpu_lora, "dispatch with LoRA adapters must match CPU LoRA forward");
+    assert_ne!(dispatched, cpu_base, "perturbed LoRA adapters must change hidden states");
+
+    // Linear-probe pipeline with no adapters keeps wgpu.
+    pipeline.lora_layers.clear();
+    assert!(
+        pipeline.wgpu_pass_allowed(),
+        "linear-probe pipeline without LoRA adapters must allow wgpu pass"
+    );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn test_classify_pipeline_wgpu_skipped_with_lora_and_kept_for_linear_probe() {
+    let mut pipeline = cpu_lora_test_pipeline();
+    let samples = vec![
+        SafetySample { input: "aaaa0".into(), label: 0 },
+        SafetySample { input: "zzzz1".into(), label: 1 },
+    ];
+    let tok = pipeline.pre_tokenize(&samples);
+
+    let Ok(wgpu_pass) = crate::transformer::WgpuForwardPass::new_default(&pipeline.model.config)
+    else {
+        eprintln!("GPU not available, skipping test");
+        return;
+    };
+    pipeline.wgpu_forward_pass = Some(wgpu_pass);
+
+    assert!(!pipeline.wgpu_pass_allowed());
+    assert!(
+        pipeline.try_train_batch_wgpu(&samples).is_none(),
+        "try_train_batch_wgpu must return None when LoRA adapters exist"
+    );
+    assert!(
+        pipeline.try_train_batch_wgpu_tokenized(&tok).is_none(),
+        "try_train_batch_wgpu_tokenized must return None when LoRA adapters exist"
+    );
+
+    for lora in &mut pipeline.lora_layers {
+        for v in lora.lora_b_mut().data_mut().iter_mut() {
+            *v = 0.25;
+        }
+    }
+    let dispatched = pipeline.forward_hidden_dispatch(&[97, 98, 99, 100]).data().to_vec();
+    let cpu_lora = pipeline
+        .model
+        .forward_hidden_with_lora(&[97, 98, 99, 100], &pipeline.lora_layers)
+        .data()
+        .to_vec();
+    assert_eq!(
+        dispatched, cpu_lora,
+        "forward_hidden_dispatch must bypass wgpu and use CPU LoRA when adapters exist"
+    );
+
+    // Linear-probe pipeline (no LoRA adapters) keeps wgpu.
+    pipeline.lora_layers.clear();
+    pipeline.zero_all_gradients();
+    assert!(pipeline.wgpu_pass_allowed());
+    assert!(
+        pipeline.try_train_batch_wgpu(&samples).is_some(),
+        "linear-probe pipeline should keep try_train_batch_wgpu"
+    );
+    pipeline.zero_all_gradients();
+    assert!(
+        pipeline.try_train_batch_wgpu_tokenized(&tok).is_some(),
+        "linear-probe pipeline should keep try_train_batch_wgpu_tokenized"
+    );
+}
