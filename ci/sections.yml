@@ -23,6 +23,10 @@ sovereign-ci:
     repo: ${{ github.event.repository.name }}
     enable_sccache: true
     use_nextest: true
+    # The root lib has no unit test: `--lib` alone runs 0 tests, so nextest failed twice before
+    # the plain run. `--tests` picks the lib, the binary and the three e2e targets at once. The
+    # coverage job reads this too: its first command then runs the same targets.
+    test_args: '--tests'
     coverage_on: 'tag'
     # infra#3828: test + coverage run once per train (train/*, batch/*, full-ci label,
     # and every non-PR event incl. merge_group), not on every PR push.
