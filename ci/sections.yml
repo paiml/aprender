@@ -1034,14 +1034,14 @@ jobs:
       # selection was OVER THE CAP (touched crates + their direct reverse
       # dependents exceed gate_touched_crates.sh's CAP=3). That used to escalate
       # the entire run to the full tier — roughly an hour — for the ordinary case
-      # of touching a widely-depended-on crate. The touched crates' own tests ran
-      # in part 1; this step buys what the cap was really protecting, the reverse
+      # of touching a widely-depended-on crate. Part 1 ran the touched crates (push, merge_group: direct normal-dependency users too);
+      # this step buys what the cap was really protecting, the reverse
       # dependents' INTEGRATION, at compile level over the WHOLE workspace in one
       # cargo invocation: minutes, not an hour. It catches exactly the class the
       # cap exists for — signature changes, trait-impl breakage, type errors in
       # every dependent, benches and examples included (--all-targets). A
-      # behaviour regression inside an untouched dependent is not caught here; it
-      # is what the nightly full tier is for (decision D-1).
+      # behaviour regression inside a dependent that part 1 did not run is not caught here,
+      # and no run is promised to catch it.
       #
       # --locked: a quick tier that silently rewrites Cargo.lock would be a
       # different dependency graph from the one the PR is proposing.
