@@ -259,4 +259,85 @@ mod tests {
         let length: f32 = norm.iter().map(|&x| x * x).sum::<f32>().sqrt();
         assert!((length - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn falsify_simcse_supervised_all_batch_hard_negatives() {
+        let simcse = SimCSE::new(1.0);
+        let anchors = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let positives = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let negatives = [vec![0.0, 1.0], vec![1.0, 0.0]];
+
+        let loss = simcse.supervised_loss(&anchors, &positives, &negatives);
+        let expected = (2.0 + 2.0 / std::f32::consts::E).ln();
+        assert!(
+            (loss - expected).abs() < 1e-5,
+            "expected {expected}, got {loss}"
+        );
+        assert!(
+            (loss - 1.0064).abs() < 1e-4,
+            "expected supervised loss ~1.0064, got {loss}"
+        );
+    }
+
+    #[test]
+    fn falsify_simcse_supervised_empty_negatives_in_batch_only() {
+        let simcse = SimCSE::new(1.0);
+        let anchors = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let positives = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let negatives = [vec![0.0, 1.0], vec![1.0, 0.0]];
+
+        let loss_empty = simcse.supervised_loss(&anchors, &positives, &[]);
+        let unsup_loss = simcse.unsupervised_loss(&anchors, &positives);
+        let expected_empty = (1.0 / std::f32::consts::E).ln_1p();
+
+        assert!(
+            (loss_empty - expected_empty).abs() < 1e-5,
+            "expected {expected_empty}, got {loss_empty}"
+        );
+        assert!(
+            (loss_empty - unsup_loss).abs() < 1e-6,
+            "empty negatives should match unsupervised loss ({unsup_loss}), got {loss_empty}"
+        );
+        assert!(simcse.supervised_loss(&[], &[], &[]).abs() < 1e-6);
+
+        let loss_with_negs = simcse.supervised_loss(&anchors, &positives, &negatives);
+        let delta = loss_with_negs - loss_empty;
+        let ln2 = std::f32::consts::LN_2;
+        assert!(
+            (delta - ln2).abs() < 1e-5,
+            "expected hard-negative delta {ln2}, got {delta}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "positives length (2) must match anchors length (1)")]
+    fn falsify_simcse_supervised_rejects_positives_len_mismatch() {
+        let simcse = SimCSE::new(1.0);
+        let anchors = [vec![1.0, 0.0]];
+        let positives = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let loss = simcse.supervised_loss(&anchors, &positives, &[]);
+        assert!(loss.is_finite());
+    }
+
+    #[test]
+    #[should_panic(expected = "negatives must be empty or match anchors length (2), got 1")]
+    fn falsify_simcse_supervised_rejects_short_negatives() {
+        let simcse = SimCSE::new(1.0);
+        let anchors = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let positives = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let negatives = [vec![0.0, 1.0]];
+        let loss = simcse.supervised_loss(&anchors, &positives, &negatives);
+        assert!(loss.is_finite());
+    }
+
+    #[test]
+    #[should_panic(expected = "negatives must be empty or match anchors length (2), got 3")]
+    fn falsify_simcse_supervised_rejects_extra_negatives() {
+        let simcse = SimCSE::new(1.0);
+        let anchors = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let positives = [vec![1.0, 0.0], vec![0.0, 1.0]];
+        let negatives = [vec![0.0, 1.0], vec![1.0, 0.0], vec![1.0, 0.0]];
+        let loss = simcse.supervised_loss(&anchors, &positives, &negatives);
+        assert!(loss.is_finite());
+    }
 }
