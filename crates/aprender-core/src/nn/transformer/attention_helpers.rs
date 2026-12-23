@@ -159,7 +159,8 @@ struct RepeatKvHeadsBackward {
 
 impl crate::autograd::GradFn for RepeatKvHeadsBackward {
     fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
-        let head = self.input_shape[2] * self.input_shape[3];
+        // Sequence length or head size 0 leaves nothing to sum; `chunks` needs 1.
+        let head = (self.input_shape[2] * self.input_shape[3]).max(1);
         let grad: Vec<f32> = grad_output
             .data()
             .chunks(self.groups * head)
