@@ -594,3 +594,7 @@ include!("alpha.rs");
 #[cfg(test)]
 #[path = "tests_kfold_contract.rs"]
 mod tests_kfold_contract;
+
+#[cfg(test)]
+#[path = "split_conservation_claims_tests.rs"]
+mod split_conservation_claims_tests;

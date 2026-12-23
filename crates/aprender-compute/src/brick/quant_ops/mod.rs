@@ -367,4 +367,6 @@ impl ComputeOp for DotQ6KOp {
 pub mod nf4;
 #[cfg(test)]
 mod nf4_backward_tests;
+#[cfg(test)]
+mod nf4_codebook_claims_tests;
 mod tests;

@@ -324,3 +324,7 @@ pub fn apr_merge<P: AsRef<Path>>(
 #[cfg(test)]
 #[path = "merge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "merge_conservation_claims_tests.rs"]
+mod merge_conservation_claims_tests;

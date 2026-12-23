@@ -120,7 +120,14 @@ equations:
     postconditions:
     - result.tensors.len() == models[0].tensors.len()
     - result.config == models[0].config
-    lean_theorem: Theorems.MergeWeightConservation
+    lean_theorem: ProvableContracts.Claims.core_merge_conserves
+
+  merge_compat_key_bijection:
+    formula: "ks1.Nodup ∧ ks2.Nodup ∧ len(ks2) = len(ks1) ∧ (∀ k ∈ ks1, k ∈ ks2) ⇒ ks1.Perm ks2"
+    domain: Duplicate-free tensor-name lists of reference and peer models
+    codomain: Permutation equivalence of tensor name sets
+    invariants: ["verify_tensor_compatibility guarantees identical tensor-name sets across all input models"]
+    lean_theorem: ProvableContracts.Claims.compat_keys_perm
 
 kernel_structure:
   phases:
@@ -159,12 +166,18 @@ proof_obligations:
     status: sorry
 - id: AMLFAFF-CON-004
   type: conservation
-  property: Merge preserves tensor count
-  formal: merge(models).tensors.len() == models[0].tensors.len()
+  property: Merge preserves tensor count and reference tensor names
+  formal: '∀ ref, steps: len(iteratedMerge(ref, steps)) = len(ref) ∧ map_fst(out) = map_fst(ref)'
   applies_to: merge_weight_conservation
   lean:
-    theorem: Theorems.MergeWeightConservation
-    status: sorry
+    theorem: Claims.core_merge_conserves
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: [List.length_map, List.mem_map]
+    mathlib_imports: []
+    notes: >-
+      Covers all 11 non-passthrough strategies in aprender-core converter/{merge,ties_merge,
+      advanced_merge}.rs plus compat_keys_perm; excludes Passthrough (changes layer count).
 - id: AMLFAFF-INV-005
   type: invariant
   property: Import never modifies source
@@ -200,9 +213,9 @@ falsification_tests:
   if_fails: Quantization adds overhead that exceeds compression
 - id: FALSIFY-MLC-004
   rule: Merge preserves tensor count
-  prediction: Merging 2 models produces model with same tensor count
-  test: Merge two identical models with linear 0.5/0.5, count tensors
-  if_fails: Merge drops or duplicates tensors
+  prediction: Merging compatible models with any non-passthrough strategy preserves reference tensor count, names, and shapes
+  test: cargo test -p aprender-core --lib -- merge_conservation_claims_tests
+  if_fails: Merge drops, duplicates, or reshapes tensors relative to reference model
 - id: FALSIFY-MLC-005
   rule: Import never modifies source
   prediction: SHA-256 of input file unchanged after import

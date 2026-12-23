@@ -139,7 +139,14 @@ equations:
     postconditions:
     - result.tensors.len() == models[0].tensors.len()
     - result.config == models[0].config
-    lean_theorem: Theorems.MergeWeightConservation
+    lean_theorem: ProvableContracts.Claims.train_weighted_merge_conserves
+
+  merge_with_base_key_preservation:
+    formula: "len(mergeWithBase(base, delta, add)) = len(base) ∧ map_fst(out) = map_fst(base)"
+    domain: Base model tensor map and delta map (TIES / DARE in aprender-train)
+    codomain: Merged tensor map with base's exact keys
+    invariants: ["TIES and DARE output keys follow base rather than models[0]"]
+    lean_theorem: ProvableContracts.Claims.train_merge_with_base_keys
 
 kernel_structure:
   phases:
@@ -178,12 +185,19 @@ proof_obligations:
     status: sorry
 - id: AML-CON-004
   type: conservation
-  property: Merge preserves tensor count
-  formal: merge(models).tensors.len() == models[0].tensors.len()
+  property: Merge preserves tensor count and reference tensor names
+  formal: '∀ ref, out: fallibleMerge(ref, combine) = some(out) ⇒ len(out) = len(ref) ∧ map_fst(out) = map_fst(ref)'
   applies_to: merge_weight_conservation
   lean:
-    theorem: Theorems.MergeWeightConservation
-    status: sorry
+    theorem: Claims.train_weighted_merge_conserves
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: [List.mapM_cons, List.length_map]
+    mathlib_imports: []
+    notes: >-
+      Scoped to WeightedAverage (aprender-train merge/ensemble/weighted.rs) and IterativeSlerp/
+      Hierarchical over it. Faults: extra keys in models[1..] dropped; NaN weights accepted;
+      ties/dare follow base's keys (train_merge_with_base_keys; extra-base-key counterexample).
 - id: AML-INV-005
   type: invariant
   property: Import never modifies source
@@ -219,9 +233,9 @@ falsification_tests:
   if_fails: Quantization adds overhead that exceeds compression
 - id: FALSIFY-MLC-004
   rule: Merge preserves tensor count
-  prediction: Merging 2 models produces model with same tensor count
-  test: Merge two identical models with linear 0.5/0.5, count tensors
-  if_fails: Merge drops or duplicates tensors
+  prediction: Merging compatible models via WeightedAverage/IterativeSlerp/Hierarchical preserves models[0] tensor count and names
+  test: cargo test -p aprender-train --lib -- merge_conservation_claims_tests
+  if_fails: Merge drops or duplicates reference tensors
 - id: FALSIFY-MLC-005
   rule: Import never modifies source
   prediction: SHA-256 of input file unchanged after import

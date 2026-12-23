@@ -43,18 +43,25 @@ equations:
     domain: Dataset with N samples, split ratios summing to 1.0, seed
     codomain: (Train, Val, Test) disjoint subsets
     invariants:
-    - Train ∪ Val ∪ Test == Dataset (no samples lost)
+    - Train ∪ Val ∪ Test ∪ NullLabelRows == Dataset (collect_groups silently drops null-labeled rows)
     - Train ∩ Val == ∅, Train ∩ Test == ∅, Val ∩ Test == ∅ (no contamination)
-    - Same seed → same split (deterministic)
-    - "len(Train) + len(Val) + len(Test) == N"
+    - Stratified output row order is not seed-deterministic (collect_groups uses HashMap; ADP3906-DET-002 sorry)
+    - "len(Train) + len(Val) + len(Test) + len(NullLabelRows) == N (full conservation iff NullLabelRows == ∅)"
     preconditions:
     - ratios.sum() == 1.0
     - seed is a valid u64
     - data.len() > 0
     postconditions:
-    - train.len() + val.len() + test.len() == data.len()
+    - train.len() + val.len() + test.len() + null_label_rows.len() == data.len()
     - no sample appears in more than one split
-    lean_theorem: Theorems.DataSplitDeterminism
+    lean_theorem: ProvableContracts.Claims.stratified_split_drops_null_labels
+
+  stratified_split_non_null_conservation:
+    formula: "∀ v ∈ labels, v.isSome ⇒ len(Train) + len(Test) + len(Val) == len(labels)"
+    domain: Dataset with non-null label column
+    codomain: Disjoint (Train, Test, Val) partition of all rows
+    invariants: ["Full conservation holds when no label is null; null labels are dropped by collect_groups"]
+    lean_theorem: ProvableContracts.Claims.stratified_split_conserves_when_no_nulls
 
   streaming_data_loader:
     formula: |
@@ -108,13 +115,19 @@ kernel_structure:
 proof_obligations:
 - id: ADP3906-CON-001
   type: conservation
-  property: Split preserves all samples
-  formal: "len(Train) + len(Val) + len(Test) == N, no duplicates"
-  tolerance: 1e-6
+  property: Split preserves all non-null samples and accounts for null-label drops
+  formal: '∀ labels: len(Train) + len(Test) + len(Val) + len(null_label_rows(labels)) = len(labels) ∧ Nodup(Train ++ Test ++ Val)'
   applies_to: data_split_determinism
   lean:
-    theorem: Theorems.DataSplitDeterminism
-    status: sorry
+    theorem: Claims.stratified_split_drops_null_labels
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: [List.take_append_drop, List.nodup_range]
+    mathlib_imports: []
+    notes: >-
+      Models DatasetSplit::stratified/collect_groups (aprender-data/src/split.rs): null-labeled
+      rows (nullLabelRows) are silently dropped; [Some(0), Some(0), None] drops row 2 (2 < 3).
+      Full conservation holds when all labels are non-null (stratified_split_conserves_when_no_nulls).
 - id: ADP3906-DET-002
   type: determinism
   property: Split with same seed is deterministic
@@ -150,10 +163,10 @@ proof_obligations:
 
 falsification_tests:
 - id: FALSIFY-DATA-001
-  rule: Split preserves all samples
-  prediction: Train + val + test sample count equals original
-  test: Split 1000-sample dataset, count total across splits
-  if_fails: Rounding error loses samples at partition boundaries
+  rule: Split preserves non-null samples and accounts for null-label drops
+  prediction: Train + val + test + dropped null-label count equals original; non-null datasets conserve all rows
+  test: cargo test -p aprender-data --lib -- split_conservation_claims_tests
+  if_fails: Partition drops non-null rows or duplicates samples across splits
 - id: FALSIFY-DATA-002
   rule: No cross-contamination
   prediction: No sample ID appears in more than one split

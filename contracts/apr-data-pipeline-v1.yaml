@@ -55,7 +55,14 @@ equations:
     postconditions:
     - train.len() + val.len() + test.len() == data.len()
     - no sample appears in more than one split
-    lean_theorem: Theorems.DataSplitDeterminism
+    lean_theorem: ProvableContracts.Claims.split_three_way_conserves
+
+  train_test_split_conservation:
+    formula: "splitTwoWay(p, a) = (p.take a, p.drop a) for p.Perm (0..n)"
+    domain: Shuffled index permutation p of 0..n and train count a
+    codomain: Disjoint (Train, Test) index lists
+    invariants: ["len(Train) + len(Test) == n and Nodup(Train ++ Test)"]
+    lean_theorem: ProvableContracts.Claims.train_test_split_conserves
 
   streaming_data_loader:
     formula: |
@@ -110,12 +117,18 @@ proof_obligations:
 - id: ADP-CON-001
   type: conservation
   property: Split preserves all samples
-  formal: "len(Train) + len(Val) + len(Test) == N, no duplicates"
-  tolerance: 1e-6
+  formal: '∀ p: Perm(p, 0..N) ⇒ len(Train) + len(Test) + len(Val) = N ∧ Nodup(Train ++ Test ++ Val)'
   applies_to: data_split_determinism
   lean:
-    theorem: Theorems.DataSplitDeterminism
-    status: sorry
+    theorem: Claims.split_three_way_conserves
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: [List.take_append_drop, List.nodup_range]
+    mathlib_imports: []
+    notes: >-
+      Exact Nat/List proof (no tolerance) for DatasetSplit::from_ratios (3-way/2-way; take_indices
+      casts usize to u32, NaN ratios clamp so conservation holds) and train_test_split (2-way,
+      train_test_split_conserves); shuffle and code match test-witnessed.
 - id: ADP-DET-002
   type: determinism
   property: No cross-contamination
@@ -152,9 +165,9 @@ proof_obligations:
 falsification_tests:
 - id: FALSIFY-DATA-001
   rule: Split preserves all samples
-  prediction: Train + val + test sample count equals original
-  test: Split 1000-sample dataset, count total across splits
-  if_fails: Rounding error loses samples at partition boundaries
+  prediction: Train + val + test (aprender-data) and train + test (aprender-core) sample counts equal original
+  test: cargo test -p aprender-data --lib -- split_conservation_claims_tests && cargo test -p aprender-core --lib -- split_conservation_claims_tests
+  if_fails: Partition drops or duplicates rows at split boundaries
 - id: FALSIFY-DATA-002
   rule: No cross-contamination
   prediction: No sample ID appears in more than one split

@@ -1054,3 +1054,7 @@ mod tests {
         assert_eq!(total, 100);
     }
 }
+
+#[cfg(test)]
+#[path = "split_conservation_claims_tests.rs"]
+mod split_conservation_claims_tests;

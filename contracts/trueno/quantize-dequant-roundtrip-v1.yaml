@@ -85,14 +85,28 @@ equations:
     domain: NF4 codebook (16 quantization centroids)
     codomain: Index in [0, 15]
     invariants:
-    - Codebook is sorted (binary search works)
-    - Codebook values are distinct (bijective mapping)
-    - Codebook is symmetric around 0 (normalized float distribution)
+    - Codebook is strictly increasing (binary search works)
+    - Codebook values are distinct (code -> value -> code roundtrip is exact)
+    - Codebook is asymmetric around 0 (7 negative, 0.0, 8 positive; NF4_LUT[6] + NF4_LUT[8] != 0)
     preconditions:
     - codebook.len() == 16
     postconditions:
     - roundtrip(codebook[i]) == i for all i
-    lean_theorem: Theorems.Nf4CodebookBijectivity
+    lean_theorem: ProvableContracts.Claims.nf4_roundtrip_and_mono
+
+  nf4_nearest_neighbor_bound:
+    formula: "|x - nf4Lut(quantizeNf4 x)| <= |x - nf4Lut j| + 1/16777216 (exact compiled f32 constants)"
+    domain: x in R, j in Fin 16 (exact IEEE-754 f32 dyadic constants from nf4.rs)
+    codomain: Sharp near-optimal quantization distance
+    invariants: ["Compiled f32 thresholds are within 2^-25 of midpoints; only thresholds 0 and 3 miss exact nearest (excess 2^-24 and 2^-25)"]
+    lean_theorem: ProvableContracts.Claims.nf4_near_optimal
+
+  nf4_threshold_tie_breaking:
+    formula: "quantizeNf4(nf4Thresh k) = k.castSucc for all k in Fin 15 (strict > breaks ties left)"
+    domain: k in Fin 15 (all 15 compiled f32 thresholds of quantize_nf4)
+    codomain: Lower codebook index k
+    invariants: ["Strict > in quantize_nf4 breaks all threshold ties (including all 6 exact-f32 midpoints) toward -inf"]
+    lean_theorem: ProvableContracts.Claims.nf4_tie_left
 
 kernel_structure:
   phases:
@@ -133,12 +147,21 @@ proof_obligations:
     status: sorry
 - id: QDR-INV-004
   type: invariant
-  property: NF4 codebook is bijective
-  formal: 'forall i: quantize_nf4(NF4_LUT[i]) == i'
+  property: NF4 codebook roundtrip, strict monotonicity, and nearest-neighbor bounds
+  formal: '∀ i ∈ 0..15: quantize_nf4(NF4_LUT[i]) = i ∧ ∀ i < j: NF4_LUT[i] < NF4_LUT[j]'
   applies_to: nf4_codebook_bijectivity
   lean:
-    theorem: Theorems.Nf4CodebookBijectivity
-    status: sorry
+    theorem: Claims.nf4_roundtrip_and_mono
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.SplitIfs]
+    notes: >-
+      Proved over R with exact compiled f32 dyadic rationals from nf4.rs (note: mod nf4 is
+      #[cfg(test)]-only): roundtrip and strict monotonicity exact, ties break left (nf4_tie_left),
+      sharp live bound 2^-24 (nf4_near_optimal), exact-midpoint repair nearest (nf4_exact_nearest).
+      Fault: f32 thresholds -0.848_096_4 and -0.339_679_43 miss nearest by 2^-24 and 2^-25
+      (nf4_thresh0_not_nearest, nf4_thresh3_not_nearest); constant equality test-witnessed.
 
 falsification_tests:
 - id: FALSIFY-QROUND-001
@@ -158,9 +181,9 @@ falsification_tests:
   if_fails: Q6K 6-bit extraction produces worse results than Q4K
 - id: FALSIFY-QROUND-004
   rule: NF4 codebook bijective
-  prediction: quantize(NF4_LUT[i]) == i for all 16 entries
-  test: Roundtrip each codebook entry, assert exact index recovery
-  if_fails: NF4 codebook has non-monotonic or duplicate entries
+  prediction: quantize_nf4(NF4_LUT[i]) == i for all 16 entries, NF4_LUT strictly increasing, ties go left, and sharp 2^-24 near-optimality holds
+  test: cargo test -p aprender-compute --lib -- nf4_codebook_claims_tests
+  if_fails: NF4 codebook or threshold tree breaks roundtrip, monotonicity, left tie-breaking, or 2^-24 bound
 
 kani_harnesses:
 - id: KANI-QROUND-001

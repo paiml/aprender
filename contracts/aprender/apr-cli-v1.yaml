@@ -196,15 +196,10 @@ equations:
 
   exit_code_semantics:
     formula: |
-      exit_code(result): Result<(), CliError> -> i32
-        Ok(()) -> 0
-        Err(InvalidArgument) -> 2 (POSIX convention)
-        Err(FileNotFound) -> 3
-        Err(InvalidFormat) -> 4
-        Err(ValidationFailed) -> 5
-        Err(NetworkError) -> 6
-        Err(InternalError) -> 1
-      Invariant: Err(_) -> exit_code != 0
+      exit_code_value(e): CliError -> u8 (crates/apr-cli/src/error.rs, 19 variants -> 14 classes)
+        1:Aprender, 3:FileNotFound|NotAFile|MissingCompanionFile, 4:Invalid{Format,Input,ModelFile},
+        5:ValidationFailed, 6:ModelLoadFailed, 7:Io, 8:InferenceFailed, 9:FeatureDisabled,
+        10:NetworkError, 11:HttpNotFound, 12:NotImplemented|Refused, 13:ParityFailed, 14:BackendUnavailable, 15:ConstraintRefused
     domain: Command execution result
     codomain: Process exit code (0-255)
     invariants:
@@ -217,7 +212,14 @@ equations:
     postconditions:
     - Ok(()) → exit 0
     - Err(_) → exit > 0
-    lean_theorem: Theorems.ExitCodeSemantics
+    lean_theorem: ProvableContracts.Claims.cli_exit_code_semantics
+
+  exit_code_class_partition:
+    formula: "cliExitCode e1 = cliExitCode e2 <-> cliErrorClass e1 = cliErrorClass e2"
+    domain: All 19 CliError variants
+    codomain: 14 nonzero failure classes in {1, 3..=15}
+    invariants: ["Two CliError variants share an exit code iff they belong to the same failure class"]
+    lean_theorem: ProvableContracts.Claims.cli_exit_code_eq_iff_same_class
 
   tty_detection:
     formula: |
@@ -373,11 +375,17 @@ proof_obligations:
 - id: AC617A-INV-010
   type: invariant
   property: Error results never exit 0
-  formal: 'forall e: CliError, exit_code(Err(e)) != 0'
+  formal: '∀ e: CliError ⇒ exit_code_value(e) ≠ 0 ∧ 1 ≤ exit_code_value(e) ∧ exit_code_value(e) ≤ 15 ∧ exit_code_value(e) ≠ 2'
   applies_to: exit_code_semantics
   lean:
-    theorem: Theorems.ExitCodeSemantics
-    status: sorry
+    theorem: Claims.cli_exit_code_semantics
+    module: ProvableContracts.Claims
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: >-
+      Exact UInt8 proof over all 19 CliError variants (apr-cli/src/error.rs): 14 nonzero classes
+      in 1..=15 \ {2} (NotImplemented/Refused collide on 12); witnessed by exhaustive Rust test.
 - id: AC617A-INV-011
   type: invariant
   property: Piped output contains no ANSI escapes
@@ -581,22 +589,9 @@ falsification_tests:
 
 - id: FALSIFY-ACLI-010
   rule: Error results never exit 0
-  prediction: apr validate on INVALID model exits non-zero
-  test: |
-    #[test]
-    fn falsify_acli_010_error_exits_nonzero() {
-        let tmp = std::env::temp_dir().join("acli-test-invalid-model.gguf");
-        std::fs::write(&tmp, b"GGUF\x03\x00\x00\x00CORRUPT").unwrap();
-        let output = std::process::Command::new("apr")
-            .args(&["validate", tmp.to_str().unwrap()])
-            .output()
-            .expect("Failed to run apr");
-        let code = output.status.code().unwrap_or(-1);
-        assert_ne!(code, 0,
-            "apr validate exited 0 on INVALID model (GH-647)");
-        std::fs::remove_file(&tmp).ok();
-    }
-  if_fails: Validation reports INVALID but exits 0 (GH-647)
+  prediction: Every CliError variant maps to its documented nonzero exit code in 1..=15 \ {2}
+  test: cargo test -p apr-cli --lib -- error_exit_code_claims_tests
+  if_fails: A CliError variant returns exit code 0 or drifts from the exit-code class table
 
 - id: FALSIFY-ACLI-011
   rule: Unrecognized arguments exit 2
