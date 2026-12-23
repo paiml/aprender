@@ -2221,6 +2221,52 @@ mod tests {
         assert!(output.data().iter().all(|v| v.is_finite()));
     }
 
+    /// Central finite differences through `forward` with biases, qk-norm, RoPE and
+    /// two query heads on one key/value head, with a weighted loss.
+    #[test]
+    fn attention_with_biases_gradients_match_finite_difference() {
+        let config = TransformerConfig {
+            hidden_size: 8,
+            num_kv_heads: 1,
+            use_bias: true,
+            ..TransformerConfig::tiny()
+        };
+        let names = ["x", "w_q", "w_k", "w_v", "w_o", "b_q", "b_k", "b_v", "q_norm", "k_norm"];
+        let lens = [24, 64, 32, 32, 64, 8, 4, 4, 4, 4];
+        let at: Vec<Vec<f32>> = (0..names.len())
+            .map(|k| (0..lens[k]).map(|i| 0.6 * ((i * (k + 3)) as f32 + 0.4).sin()).collect())
+            .collect();
+        let go: Vec<f32> = (0..24).map(|i| (i as f32 * 1.3).cos()).collect();
+        let build = |p: &[Vec<f32>], grad: bool| {
+            let t: Vec<Tensor> = p.iter().map(|v| Tensor::from_vec(v.clone(), grad)).collect();
+            let mut attn = MultiHeadAttention::new(&config);
+            (attn.w_q, attn.w_k) = (t[1].clone(), t[2].clone());
+            (attn.w_v, attn.w_o) = (t[3].clone(), t[4].clone());
+            (attn.b_q, attn.b_k) = (Some(t[5].clone()), Some(t[6].clone()));
+            (attn.b_v, attn.q_norm) = (Some(t[7].clone()), Some(t[8].clone()));
+            attn.k_norm = Some(t[9].clone());
+            (attn, t)
+        };
+        let loss = |p: &[Vec<f32>]| -> f32 {
+            let (attn, t) = build(p, false);
+            attn.forward(&t[0], 3).data().iter().zip(&go).map(|(y, g)| y * g).sum()
+        };
+        let (attn, t) = build(&at, true);
+        crate::autograd::backward(&mut attn.forward(&t[0], 3), Some(go.clone().into()));
+        for (k, name) in names.iter().enumerate() {
+            let grad = t[k].grad().unwrap_or_else(|| panic!("no gradient for {name}"));
+            assert_eq!(grad.len(), lens[k]);
+            for i in 0..lens[k] {
+                let (mut hi, mut lo) = (at.clone(), at.clone());
+                hi[k][i] += 5e-3;
+                lo[k][i] -= 5e-3;
+                let fd = (loss(&hi) - loss(&lo)) / 1e-2;
+                let tol = 5e-3 + 0.02 * fd.abs();
+                assert!((grad[i] - fd).abs() < tol, "{name}[{i}] analytic={} fd={fd}", grad[i]);
+            }
+        }
+    }
+
     #[test]
     fn apply_rope_and_qk_norm_allow_seq_len_zero_and_reject_invalid_dims() {
         let (empty, w4) = (Tensor::from_vec(vec![], false), Tensor::ones(4, false));
