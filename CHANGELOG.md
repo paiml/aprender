@@ -46,6 +46,16 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Fixed
 
+- **Softmax, `log_softmax` and GELU trained nothing below them (#6532)**: the functional `softmax`, `log_softmax` and `gelu` recorded no backward step. Gradients now pass them.
+- **Smooth L1, BCE-with-logits, NLL and smoothed cross-entropy gave no gradient (#6532)**: a model trained with one of these losses did not change. It trains now, and the NLL loss refuses a target that is no class.
+- **Norms without weights and `BatchNorm1d` in eval mode passed no gradient (#6532)**: the layers below them now train, and a frozen-statistics `BatchNorm1d` learns its scale and shift.
+- **Convolutions did not train (#6532)**: `Conv1d` and `Conv2d`, also in the channels-last layouts, recorded no backward step, so their weights and everything below stayed as they were.
+- **`GRU`, `LSTM` and `Bidirectional` did not train (#6532)**: their weights and the layers below them got no gradient.
+- **Dropout variants passed no gradient (#6532)**: with `Dropout2d`, `AlphaDropout`, `DropBlock` or `DropConnect` in training mode, the layers below did not train.
+- **Grouped-query and multi-query attention did not train the key and value projections (#6532)**: with fewer key/value heads than query heads they got no gradient.
+- **Position encodings passed no gradient (#6532)**: below `PositionalEncoding`, `RotaryPositionEmbedding` or `ALiBi`, for example at the token embedding, nothing trained.
+- **`LinearAttention` trained only its output projection (#6532)**: the query, key and value projections now get a gradient.
+- **`FakeQuantize` passed no gradient (#6532)**: quantization-aware training did not update the parameters below it. The gradient now passes straight through inside the quantization range.
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
 - **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
