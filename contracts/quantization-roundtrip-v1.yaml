@@ -75,6 +75,42 @@ equations:
   reservoir:
     {formula: 'Algorithm R with any index source', domain: 'Calibrator::observe_percentile; nothing about chance',
      lean_theorem: ProvableContracts.Autograd.reservoir_sample_length_and_mem}
+  pct_index:
+    {formula: 'idx = floor(min(p/100 n, n-1))', domain: 'Calibrator::compute_percentile_bounds, n >= 1, l <= u',
+     lean_theorem: ProvableContracts.Autograd.pctIndex_bounds}
+  pct_index_ends:
+    {formula: 'idx(0) = 0, idx(100) = n-1', domain: 'the same, n >= 1',
+     lean_theorem: ProvableContracts.Autograd.pctIndex_ends}
+  stored_sym:
+    {formula: 'clamp(r, -2^(b-1), 2^(b-1)-1)', domain: 'aprender-train quantize_with_params symmetric, bits 2..=8',
+     lean_theorem: ProvableContracts.Autograd.storedSym_mem}
+  stored_asym:
+    {formula: 'clamp(r, 0, 2^b-1) - 128', domain: 'aprender-train quantize_with_params asymmetric, bits 1..=8',
+     lean_theorem: ProvableContracts.Autograd.storedAsym_mem}
+  blend_between:
+    {formula: 'old (1-m) + batch m', domain: 'Calibrator moving average and QuantObserver MovingAverage, m in [0,1]',
+     lean_theorem: ProvableContracts.Autograd.blendStep_between}
+  blend_ordered:
+    {formula: 'the same for min and max', domain: 'ordered old and batch bounds, m in [0,1]',
+     lean_theorem: ProvableContracts.Autograd.blendStep_ordered}
+  accum_total:
+    {formula: '(Σ_i<k w x) for k <= n, then + b', domain: 'QuantizedLinear::forward_quantized, bias added last',
+     lean_theorem: ProvableContracts.Autograd.accumTotal_bound}
+  accum_saturate:
+    {formula: 'saturating_add(acc, b) = acc + b', domain: 'the same, bias within bias_room',
+     lean_theorem: ProvableContracts.Autograd.accumSaturate_idle}
+  accum_limit:
+    {formula: 'n 127 128 <= i32::MAX iff n <= 132104', domain: 'QuantizedLinear::bias_room',
+     lean_theorem: ProvableContracts.Autograd.accumLimit_inputs}
+  width_range:
+    {formula: 'qmax = 2^(b-1)-1 or 2^b-1', domain: 'FakeQuantConfig and Calibrator widths, 2 or 1 to 30',
+     lean_theorem: ProvableContracts.Autograd.qwidth_range}
+  width_scale:
+    {formula: 'scale of compute_qparams', domain: 'accepted width, lo <= hi',
+     lean_theorem: ProvableContracts.Autograd.qwidthScale_pos}
+  width_scale_train:
+    {formula: 'symmetric scale of compute_scale_zero_point', domain: 'accepted width',
+     lean_theorem: ProvableContracts.Autograd.qwidthTrainScale_pos}
 proof_obligations:
 - {id: QZR-001, type: bound, applies_to: qlinear_weight,
    property: 'QuantizedLinear::from_float weights, bits 2..=8', formal: '|w| ≤ M ⇒ no value is cut and |q s - w| ≤ s/2',
@@ -160,6 +196,26 @@ proof_obligations:
    property: 'Calibrator::observe_percentile; nothing about chance', formal: '∀ values: kept = min(seen, max) ∧ kept ⊆ seen',
    lean: {theorem: ProvableContracts.Autograd.reservoir_sample_length_and_mem, status: proved,
      module: ProvableContracts.Theorems.Autograd.CalibrationReservoir}}
+- {id: QZR-022, type: bound, applies_to: pct_index,
+   property: 'Calibrator percentile indices are in range and ordered', formal: 'n ≥ 1 ∧ l ≤ u ⇒ idx l ≤ idx u < n',
+   lean: {theorem: ProvableContracts.Autograd.pctIndex_bounds, status: proved,
+     module: ProvableContracts.Theorems.Autograd.PercentileIndex}}
+- {id: QZR-023, type: bound, applies_to: stored_sym,
+   property: 'quantize_with_params stores a value that fits i8, both modes', formal: 'b ≤ 8 ⇒ -128 ≤ q ≤ 127 (storedSym_mem ∧ storedAsym_mem)',
+   lean: {theorem: ProvableContracts.Autograd.storedSym_mem, status: proved,
+     module: ProvableContracts.Theorems.Autograd.StoredByteRange}}
+- {id: QZR-024, type: bound, applies_to: blend_between,
+   property: 'moving average bound lies between old and batch', formal: '0 ≤ m ≤ 1 ⇒ min(a,c) ≤ new ≤ max(a,c)',
+   lean: {theorem: ProvableContracts.Autograd.blendStep_between, status: proved,
+     module: ProvableContracts.Theorems.Autograd.MovingAverageStep}}
+- {id: QZR-025, type: bound, applies_to: accum_total,
+   property: 'no partial or final sum leaves i32, in the order of the loop', formal: '|b| ≤ MAX - n*127*128 ⇒ |Σ_i<k w x| ≤ MAX ∧ |Σ w x + b| ≤ MAX',
+   lean: {theorem: ProvableContracts.Autograd.accumTotal_bound, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantAccumulate}}
+- {id: QZR-026, type: bound, applies_to: width_range,
+   property: 'accepted bit widths give qmax >= 1 and a positive scale', formal: 'width accepted ∧ lo ≤ hi ⇒ qmax ≥ 1 ∧ scale > 0',
+   lean: {theorem: ProvableContracts.Autograd.qwidth_range, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantWidth}}
 falsification_tests:
 - {id: FALSIFY-QZR-001, rule: 'QuantizedLinear bias follows the input scale', prediction: 'QuantizedLinear bias follows the input scale holds',
    test: cargo test -p aprender-core --lib test_quantized_linear_bias_set_input_scale_no_drift, if_fails: 'the bias is added with the wrong scale'}
@@ -183,3 +239,15 @@ falsification_tests:
    test: cargo test -p aprender-train --lib test_backward_clamped_asymmetric_zero_point, if_fails: 'the limits ignore the zero point'}
 - {id: FALSIFY-QZR-011, rule: 'Percentile sample covers all values', prediction: 'Percentile sample covers all values holds',
    test: cargo test -p aprender-train --lib test_percentile_reservoir_uniform, if_fails: 'later values are never sampled'}
+- {id: FALSIFY-QZR-012, rule: 'Percentile index range', prediction: 'the ends 0 and 100 pick the first and last value',
+   test: cargo test -p aprender-train --lib quant_input_percentile_boundaries, if_fails: 'an index is past the end'}
+- {id: FALSIFY-QZR-013, rule: 'Stored byte range', prediction: 'the accepted widths come back without wrap',
+   test: cargo test -p aprender-train --lib quant_input_quantize_boundaries, if_fails: 'a value wraps in the i8 cast'}
+- {id: FALSIFY-QZR-014, rule: 'Moving average momentum', prediction: 'momentum 0 keeps the old bound, 1 takes the batch',
+   test: cargo test -p aprender-train --lib quant_input_moving_average_boundaries, if_fails: 'the bound leaves the interval'}
+- {id: FALSIFY-QZR-015, rule: 'Quantized sum fits i32', prediction: 'the widest layer and the largest bias give the exact sum',
+   test: cargo test -p aprender-core --lib quant_input_boundaries, if_fails: 'the sum overflows or saturates'}
+- {id: FALSIFY-QZR-016, rule: 'Fake quantization widths', prediction: 'the end widths give a finite positive scale',
+   test: cargo test -p aprender-core --lib quant_input_fake_quantize_bits_boundaries, if_fails: 'the scale is infinite or NaN'}
+- {id: FALSIFY-QZR-017, rule: 'Calibrator widths', prediction: 'the end widths give the expected scale and zero point',
+   test: cargo test -p aprender-train --lib quant_input_calibrator_boundaries, if_fails: 'a shift overflows or the scale is wrong'}

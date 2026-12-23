@@ -47,7 +47,12 @@ import ProvableContracts.Theorems.Autograd.AsymmetricRange
 import ProvableContracts.Theorems.Autograd.CalibrationReservoir
 import ProvableContracts.Theorems.Autograd.DynamicQuantizerRange
 import ProvableContracts.Theorems.Autograd.FakeQuantizeTrain
+import ProvableContracts.Theorems.Autograd.MovingAverageStep
+import ProvableContracts.Theorems.Autograd.PercentileIndex
+import ProvableContracts.Theorems.Autograd.QuantAccumulate
+import ProvableContracts.Theorems.Autograd.QuantWidth
 import ProvableContracts.Theorems.Autograd.QuantizedLinearLayer
+import ProvableContracts.Theorems.Autograd.StoredByteRange
 import ProvableContracts.Theorems.BLAS.SyrkSymmetric
 import ProvableContracts.Theorems.BatchNorm.Centering
 import ProvableContracts.Theorems.BatchNorm.DenominatorPositive
