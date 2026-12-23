@@ -394,8 +394,8 @@ fn test_asymmetric_positive_only() {
 
     assert_abs_diff_eq!(result.observed_min, 10.0, epsilon = 1e-6);
     assert_abs_diff_eq!(result.observed_max, 50.0, epsilon = 1e-6);
-    // scale = 40 / 255
-    let expected_scale = 40.0 / 255.0;
+    // Asymmetric range includes 0: [0, 50] -> scale = 50 / 255
+    let expected_scale = 50.0 / 255.0;
     assert_abs_diff_eq!(result.scale, expected_scale, epsilon = 1e-6);
 }
 

@@ -17,6 +17,8 @@ mod fake_quantize;
 mod gguf_quant;
 mod granularity;
 mod quant4bit;
+#[cfg(test)]
+mod zero_point_tests;
 
 pub use benchmarks::{
     accuracy_retention, compare_bit_width_degradation, generate_gaussian_weights,
