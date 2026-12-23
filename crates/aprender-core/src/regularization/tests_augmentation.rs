@@ -202,6 +202,7 @@ fn test_cutmix_small_alpha() {
 }
 
 #[test]
+#[should_panic(expected = "cutmix x bounds [3..10] must satisfy x1 <= x2 <= width (4)")]
 fn test_cutmix_apply_out_of_bounds() {
     // Box exceeds image bounds
     let params = CutMixParams {
@@ -213,8 +214,7 @@ fn test_cutmix_apply_out_of_bounds() {
     };
     let img1 = vec![1.0; 16]; // 1x4x4
     let img2 = vec![2.0; 16];
-    let result = params.apply(&img1, &img2, 1, 4, 4);
-    assert_eq!(result.len(), 16);
+    let _ = params.apply(&img1, &img2, 1, 4, 4);
 }
 
 #[test]
@@ -608,4 +608,87 @@ fn falsify_mixup_small_alpha_moments() {
         (0.2421..=0.2481).contains(&var),
         "Beta(0.01, 0.01) variance {var:.5}, expected 0.24510"
     );
+}
+
+#[test]
+#[should_panic(expected = "cutmix x bounds [3..1] must satisfy x1 <= x2 <= width (4)")]
+fn cutmix_box_inverted_x_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 3,
+        y1: 0,
+        x2: 1,
+        y2: 2,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix y bounds [3..1] must satisfy y1 <= y2 <= height (4)")]
+fn cutmix_box_inverted_y_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 0,
+        y1: 3,
+        x2: 2,
+        y2: 1,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix x bounds [1..5] must satisfy x1 <= x2 <= width (4)")]
+fn cutmix_box_x2_past_width_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 1,
+        y1: 0,
+        x2: 5,
+        y2: 2,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix y bounds [1..5] must satisfy y1 <= y2 <= height (4)")]
+fn cutmix_box_y2_past_height_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 0,
+        y1: 1,
+        x2: 2,
+        y2: 5,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 1 and 1")]
+fn cutmix_box_height_width_overflow_is_refused() {
+    let params = CutMixParams {
+        lambda: 1.0,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+    };
+    let k = (usize::MAX / 2) + 2;
+    let _ = params.apply(&[1.0], &[2.0], 1, k, k);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 0 and 0")]
+fn cutmix_box_channels_height_overflow_is_refused() {
+    let params = CutMixParams {
+        lambda: 1.0,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+    };
+    let _ = params.apply(&[], &[], usize::MAX, 2, 1);
 }
