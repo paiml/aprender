@@ -400,11 +400,9 @@ fn test_asymmetric_positive_only() {
 }
 
 #[test]
-fn test_percentile_empty_samples_fallback() {
-    let cal = Calibrator::percentile(8, true, 1.0, 99.0, 0);
-    // With max_samples = 0, no samples collected
-    let result = cal.compute();
-    assert!(result.scale.is_finite());
+#[should_panic(expected = "percentile max_samples")]
+fn quant_input_percentile_zero_max_samples() {
+    Calibrator::percentile(8, true, 1.0, 99.0, 0);
 }
 
 #[test]

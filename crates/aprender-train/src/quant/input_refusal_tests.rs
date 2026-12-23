@@ -116,3 +116,93 @@ fn quant_input_quantize_boundaries() {
         approx(deq[1], vals[1]);
     }
 }
+
+use crate::quant::QuantGranularity::PerGroup as PerG;
+use crate::quant::{
+    calibrate_per_channel, calibrate_per_group, calibrate_per_tensor, FakeQuantConfig,
+    QuantGranularity,
+};
+
+fn q_g(v: &[f32], s: &[f32], z: &[i32], g: QuantGranularity, m: QuantMode) -> Vec<i8> {
+    let (scales, zero_points) = (s.to_vec(), z.to_vec());
+    quantize_with_params(v, &QuantParams { scales, zero_points, granularity: g, mode: m, bits: 8 })
+}
+
+fn q_s(s: f32) -> Vec<i8> {
+    q_g(&[1.0], &[s], &[], PerT, Sym)
+}
+
+fn obs_nan(mut c: Calibrator) {
+    c.observe(&[1.0, NAN]);
+}
+
+refuse!(quant_input_cpt_0_asym, "quantize bits", calibrate_per_tensor(&[1.0], 0, Asym));
+refuse!(quant_input_cpt_1_sym, "quantize bits", calibrate_per_tensor(&[1.0], 1, Sym));
+refuse!(quant_input_cpt_9_sym, "quantize bits", calibrate_per_tensor(&[1.0], 9, Sym));
+refuse!(quant_input_cpc_empty_9, "quantize bits", calibrate_per_channel(&[], 0, 9, Sym));
+refuse!(quant_input_cpc_1_sym, "quantize bits", calibrate_per_channel(&[1.0, 2.0], 2, 1, Sym));
+refuse!(quant_input_cpc_0_asym, "quantize bits", calibrate_per_channel(&[1.0], 1, 0, Asym));
+refuse!(quant_input_cpc_pre_div, "quantize bits", calibrate_per_channel(&[1.0; 3], 2, 9, Asym));
+refuse!(quant_input_cpg_0_asym, "quantize bits", calibrate_per_group(&[1.0], 2, 0, Asym));
+refuse!(quant_input_cpg_1_sym, "quantize bits", calibrate_per_group(&[1.0], 2, 1, Sym));
+refuse!(quant_input_cpg_9_asym, "quantize bits", calibrate_per_group(&[1.0], 2, 9, Asym));
+refuse!(quant_input_fq_sym_0, "FakeQuantConfig bits", FakeQuantConfig::symmetric(0));
+refuse!(quant_input_fq_sym_1, "FakeQuantConfig bits", FakeQuantConfig::symmetric(1));
+refuse!(quant_input_fq_sym_31, "FakeQuantConfig bits", FakeQuantConfig::symmetric(31));
+refuse!(quant_input_fq_asym_0, "FakeQuantConfig bits", FakeQuantConfig::asymmetric(0));
+refuse!(quant_input_fq_asym_31, "FakeQuantConfig bits", FakeQuantConfig::asymmetric(31));
+refuse!(quant_input_qp_scale_pt, "quantize scales len", q_g(&[1.0], &[], &[], PerT, Sym));
+refuse!(quant_input_qp_scale_pg, "quantize scales len", q_g(&[1.0; 3], &[1.0], &[], PerG(2), Sym));
+refuse!(quant_input_qp_scale_pc, "quantize scales len", q_g(&[1.0; 3], &[1.0; 2], &[], PerCh, Sym));
+refuse!(quant_input_qp_zp_pt, "quantize zero_points len", q_g(&[1.0], &[1.0], &[], PerT, Asym));
+refuse!(quant_input_qp_zp_pg, "zero_points len", q_g(&[1.0; 3], &[1.0; 2], &[0], PerG(2), Asym));
+refuse!(quant_input_qp_s_zero, "quantize scale[", q_s(0.0));
+refuse!(quant_input_qp_s_nzero, "quantize scale[", q_s(-0.0));
+refuse!(quant_input_qp_s_neg, "quantize scale[", q_s(-1.0));
+refuse!(quant_input_qp_s_nan, "quantize scale[", q_s(NAN));
+refuse!(quant_input_qp_s_inf, "quantize scale[", q_s(f32::INFINITY));
+refuse!(quant_input_qp_s_ninf, "quantize scale[", q_s(f32::NEG_INFINITY));
+refuse!(quant_input_obs_nan_mm, "Calibrator::observe", obs_nan(Calibrator::min_max(8, true)));
+refuse!(
+    quant_input_obs_nan_pct,
+    "Calibrator::observe",
+    obs_nan(Calibrator::percentile(8, true, 1.0, 99.0, 8))
+);
+refuse!(
+    quant_input_obs_nan_ma,
+    "Calibrator::observe",
+    obs_nan(Calibrator::moving_average(8, true, 0.5))
+);
+
+#[test]
+fn quant_input_fq_boundaries() {
+    let (s2, s30) = (FakeQuantConfig::symmetric(2), FakeQuantConfig::symmetric(30));
+    let (a1, a30) = (FakeQuantConfig::asymmetric(1), FakeQuantConfig::asymmetric(30));
+    assert_eq!((s2.qmin, s2.qmax, s30.qmin, s30.qmax), (-1, 1, -(1 << 29) + 1, (1 << 29) - 1));
+    assert_eq!((a1.qmin, a1.qmax, a30.qmin, a30.qmax), (0, 1, 0, (1 << 30) - 1));
+}
+
+#[test]
+fn quant_input_qp_extra_and_calibrate() {
+    assert_eq!(q_g(&[1.0, 2.0], &[1.0, 2.0], &[], PerT, Sym), [1, 2]);
+    assert_eq!(q_g(&[1.0, 2.0], &[1.0, 2.0], &[0], PerT, Asym).len(), 2);
+    assert_eq!(q_g(&[1.0; 3], &[1.0; 3], &[0, 0], PerG(2), Asym).len(), 3);
+    assert_eq!(q_g(&[1.0; 2], &[1.0; 3], &[0, 0], PerCh, Asym).len(), 2);
+    for mode in [Sym, Asym] {
+        for b in [if mode == Sym { 2 } else { 1 }, 8] {
+            for vals in [&[][..], &[0.0; 4][..], &[-3.0, 0.0, 1.5, 4.0][..]] {
+                for p in [
+                    calibrate_per_tensor(vals, b, mode),
+                    calibrate_per_channel(vals, 2, b, mode),
+                    calibrate_per_channel(vals, 0, b, mode),
+                    calibrate_per_group(vals, 3, b, mode),
+                    calibrate_per_group(vals, 0, b, mode),
+                ] {
+                    assert_eq!(quantize_with_params(vals, &p).len(), vals.len());
+                }
+            }
+        }
+        let r = calibrate_percentile(&[], 8, mode == Sym, 1.0, 99.0);
+        assert!(r.scale.is_finite() && r.scale > 0.0);
+    }
+}
