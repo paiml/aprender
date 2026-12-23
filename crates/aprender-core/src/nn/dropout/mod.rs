@@ -9,10 +9,29 @@
 //!   networks from overfitting. JMLR.
 
 use super::module::Module;
-use crate::autograd::Tensor;
+use crate::autograd::{GradFn, Tensor};
+use crate::nn::functional::backward::record;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::sync::Mutex;
+
+/// Backward step of an elementwise mask: the gradient times the slope that the
+/// forward pass used at each position, so both passes share one mask.
+struct SlopeBackward {
+    slopes: Vec<f32>,
+}
+
+impl GradFn for SlopeBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let grad = grad_output.data().iter().zip(&self.slopes);
+        let grad: Vec<f32> = grad.map(|(&g, &s)| g * s).collect();
+        vec![Tensor::from_vec(grad, grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "SlopeBackward"
+    }
+}
 
 /// Dropout regularization layer.
 ///
@@ -292,7 +311,19 @@ impl Module for Dropout2d {
             }
         }
 
-        Tensor::new(&output, shape)
+        let mut result = Tensor::new(&output, shape);
+        record(input, &mut result, |_| SlopeBackward {
+            slopes: (0..input_data.len())
+                .map(|i| {
+                    if channel_masks[i / spatial_size] {
+                        scale
+                    } else {
+                        0.0
+                    }
+                })
+                .collect(),
+        });
+        result
     }
 
     fn train(&mut self) {
@@ -388,11 +419,14 @@ impl Module for AlphaDropout {
         let a = ((1.0 - self.p) * (1.0 + self.p * alpha_p.powi(2))).powf(-0.5);
         let b = -a * alpha_p * self.p;
 
+        let mut dropped = Vec::with_capacity(input.data().len());
         let data: Vec<f32> = input
             .data()
             .iter()
             .map(|&x| {
-                if rng.random::<f32>() < self.p {
+                let drop = rng.random::<f32>() < self.p;
+                dropped.push(drop);
+                if drop {
                     a * alpha_p + b
                 } else {
                     a * x + b
@@ -400,7 +434,11 @@ impl Module for AlphaDropout {
             })
             .collect();
 
-        Tensor::new(&data, input.shape())
+        let mut result = Tensor::new(&data, input.shape());
+        record(input, &mut result, |_| SlopeBackward {
+            slopes: dropped.iter().map(|&d| if d { 0.0 } else { a }).collect(),
+        });
+        result
     }
 
     fn train(&mut self) {
@@ -440,6 +478,9 @@ pub struct DropBlock {
 }
 
 mod drop_connect;
+#[cfg(test)]
+#[path = "tests_backward.rs"]
+mod tests_backward;
 pub use drop_connect::*;
 
 #[cfg(test)]

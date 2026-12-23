@@ -27,7 +27,9 @@
 //! - Krishnamoorthi, R. (2018). Quantizing deep convolutional networks for
 //!   efficient inference. arXiv:1806.08342.
 
-use crate::autograd::Tensor;
+use std::sync::Arc;
+
+use crate::autograd::{is_grad_enabled, with_graph, GradFn, Tensor};
 use crate::nn::Module;
 
 /// Fake quantization configuration for QAT.
@@ -326,7 +328,30 @@ impl FakeQuantize {
     }
 }
 
+/// Straight-through backward step: the arriving gradient where the input was
+/// inside the quantization range, zero where it was clamped.
+struct StraightThroughBackward {
+    inside: Vec<bool>,
+}
+
+impl GradFn for StraightThroughBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let grad = grad_output.data().iter().zip(&self.inside);
+        let grad = grad.map(|(&g, &inside)| if inside { g } else { 0.0 });
+        vec![Tensor::from_vec(grad.collect(), grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "StraightThroughBackward"
+    }
+}
+
 impl Module for FakeQuantize {
+    /// Quantizes and dequantizes `input`.
+    ///
+    /// The gradient passes straight through (STE) where the input lies inside the
+    /// quantization range. Where the rounded value is clamped to the range, the
+    /// gradient is zero.
     fn forward(&self, input: &Tensor) -> Tensor {
         let data = input.data();
         let (qmin, qmax) = self.config.quant_range();
@@ -339,7 +364,23 @@ impl Module for FakeQuantize {
             })
             .collect();
 
-        Tensor::new(&output_data, input.shape())
+        let mut result = Tensor::new(&output_data, input.shape());
+        if is_grad_enabled() && input.requires_grad_enabled() {
+            let inside = data.iter().map(|&x| {
+                let q = (x / self.scale + self.zero_point).round();
+                (qmin..=qmax).contains(&q)
+            });
+            let grad_fn: Arc<dyn GradFn> = Arc::new(StraightThroughBackward {
+                inside: inside.collect(),
+            });
+            result.requires_grad_(true);
+            result.set_grad_fn(grad_fn.clone());
+            with_graph(|graph| {
+                graph.register_tensor(input.clone());
+                graph.record(result.id(), grad_fn, vec![input.id()]);
+            });
+        }
+        result
     }
 
     fn parameters(&self) -> Vec<&Tensor> {
