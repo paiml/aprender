@@ -490,3 +490,91 @@ fn falsify_rnn_lstm_backward() {
 fn falsify_rnn_bidirectional_backward() {
     crate::nn::conv::tests_conv_backward::check(&mut Bidirectional::new(3, 2), &[2, 3, 3]);
 }
+
+fn two_sequences() -> (Tensor, Tensor, Tensor) {
+    let first: [f32; 6] = [0.5, -1.0, 1.5, 0.25, -0.75, 2.0];
+    let second: [f32; 6] = [-1.5, 0.75, -0.25, -2.0, 1.25, -0.5];
+    let both = [first, second].concat();
+    let a = Tensor::new(&first, &[1, 3, 2]);
+    let b = Tensor::new(&second, &[1, 3, 2]);
+    let ab = Tensor::new(&both, &[2, 3, 2]);
+    (a, b, ab)
+}
+
+fn assert_batch_matches(batched: &Tensor, first: &Tensor, second: &Tensor) {
+    let seq_len = batched.shape()[1];
+    let hidden = batched.shape()[2];
+    assert_eq!(batched.shape(), &[2, seq_len, hidden]);
+    assert_eq!(first.shape(), &[1, seq_len, hidden]);
+    assert_eq!(second.shape(), &[1, seq_len, hidden]);
+    let sample_len = seq_len * hidden;
+    let singles = [first.data(), second.data()];
+    for (sample, expected) in singles.into_iter().enumerate() {
+        let start = sample * sample_len;
+        let actual = &batched.data()[start..start + sample_len];
+        assert_eq!(actual.len(), expected.len());
+        for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+            let diff = (a - e).abs();
+            assert!(diff < 1e-5, "sample {sample}[{i}]: {a} != {e}");
+        }
+    }
+}
+
+fn assert_last_step_equals_h(output: &Tensor, h: &Tensor) {
+    let batch = output.shape()[0];
+    let seq_len = output.shape()[1];
+    let hidden = output.shape()[2];
+    assert_eq!(h.shape(), &[batch, hidden]);
+    let sample_len = seq_len * hidden;
+    let last_offset = (seq_len - 1) * hidden;
+    for sample in 0..batch {
+        let start = sample * sample_len + last_offset;
+        let last_step = &output.data()[start..start + hidden];
+        let h_row = &h.data()[sample * hidden..(sample + 1) * hidden];
+        for (&a, &b) in last_step.iter().zip(h_row) {
+            assert!(a.is_finite());
+            assert_eq!(a.to_bits(), b.to_bits(), "{a} != {b}");
+        }
+    }
+}
+
+#[test]
+fn test_gru_batch_layout_matches_single() {
+    let gru = GRU::new(2, 4);
+    let (first, second, both) = two_sequences();
+
+    let (batched, h_final) = gru.forward_sequence(&both, None);
+    let (first_out, _) = gru.forward_sequence(&first, None);
+    let (second_out, _) = gru.forward_sequence(&second, None);
+
+    assert_eq!(batched.shape(), &[2, 3, 4]);
+    assert_batch_matches(&batched, &first_out, &second_out);
+    assert_last_step_equals_h(&batched, &h_final);
+}
+
+#[test]
+fn test_lstm_batch_layout_matches_single() {
+    let lstm = LSTM::new(2, 4);
+    let (first, second, both) = two_sequences();
+
+    let (batched, h_final, _) = lstm.forward_sequence(&both, None, None);
+    let (first_out, _, _) = lstm.forward_sequence(&first, None, None);
+    let (second_out, _, _) = lstm.forward_sequence(&second, None, None);
+
+    assert_eq!(batched.shape(), &[2, 3, 4]);
+    assert_batch_matches(&batched, &first_out, &second_out);
+    assert_last_step_equals_h(&batched, &h_final);
+}
+
+#[test]
+fn test_bidirectional_batch_layout_matches_single() {
+    let bi = Bidirectional::new(2, 4);
+    let (first, second, both) = two_sequences();
+
+    let batched = bi.forward(&both);
+    let first_out = bi.forward(&first);
+    let second_out = bi.forward(&second);
+
+    assert_eq!(batched.shape(), &[2, 3, 8]);
+    assert_batch_matches(&batched, &first_out, &second_out);
+}
