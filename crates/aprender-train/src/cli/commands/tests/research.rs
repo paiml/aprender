@@ -984,7 +984,9 @@ fn test_quantize_command_with_calibration() {
     };
 
     let result = quantize::run_quantize(args, LogLevel::Verbose);
-    assert!(result.is_ok());
+    // Rejects unsupported --calibration-data instead of silently ignoring it
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("--calibration-data"));
 }
 
 // Test bundle missing artifact

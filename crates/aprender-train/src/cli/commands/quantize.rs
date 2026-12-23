@@ -325,4 +325,94 @@ mod tests {
         assert!(parsed.is_object());
         assert!(parsed.get("test_weight").is_some());
     }
+
+    fn write_st(path: &std::path::Path, entries: &[(&str, Dtype, &[usize], &[u8])]) {
+        let views: Vec<_> = entries
+            .iter()
+            .map(|&(n, dt, sh, b)| (n, TensorView::new(dt, sh.to_vec(), b).unwrap()))
+            .collect();
+        let data = safetensors::serialize(views, None::<HashMap<String, String>>).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+
+    fn q_args(m: &std::path::Path, o: &std::path::Path, method: QuantMethod) -> QuantizeArgs {
+        QuantizeArgs {
+            model: m.to_path_buf(),
+            output: o.to_path_buf(),
+            bits: 8,
+            method,
+            per_channel: false,
+            calibration_data: None,
+            safetensors: true,
+        }
+    }
+
+    #[test]
+    fn test_quantize_safetensors_asymmetric_round_trip() {
+        // 10 -> q 232 -> 10.00784 (scale 11/255, zp 0); -1 -> q 0 -> -1.00392 (4/255, zp 64)
+        let dir = tempfile::tempdir().unwrap();
+        let (inp, out) = (dir.path().join("in.st"), dir.path().join("out.st"));
+        let pos: Vec<u8> = [10.0f32, 11.0].into_iter().flat_map(f32::to_le_bytes).collect();
+        let mix: Vec<u8> = [-1.0f32, 3.0].into_iter().flat_map(f32::to_le_bytes).collect();
+        write_st(&inp, &[("positive", Dtype::F32, &[2], &pos), ("mixed", Dtype::F32, &[2], &mix)]);
+        run_quantize(q_args(&inp, &out, QuantMethod::Asymmetric), LogLevel::Quiet).unwrap();
+        let raw = std::fs::read(&out).unwrap();
+        let st = SafeTensors::deserialize(&raw).unwrap();
+        for (name, orig, exp_s, exp_zp) in [
+            ("positive", [10.0f32, 11.0], 11.0 / 255.0, 0i32),
+            ("mixed", [-1.0f32, 3.0], 4.0 / 255.0, 64i32),
+        ] {
+            let w = st.tensor(name).unwrap();
+            let s = st.tensor(&format!("{name}.__scale")).unwrap();
+            let z = st.tensor(&format!("{name}.__zero_point")).unwrap();
+            assert_eq!((w.dtype(), s.dtype(), z.dtype()), (Dtype::I8, Dtype::F32, Dtype::I32));
+            assert_eq!((w.shape(), s.shape(), z.shape()), (&[2][..], &[1][..], &[1][..]));
+            let scale = f32::from_le_bytes(s.data().try_into().unwrap());
+            let zp = i32::from_le_bytes(z.data().try_into().unwrap());
+            assert!((scale - exp_s).abs() < 1e-6 && zp == exp_zp, "{name}: ({scale}, {zp})");
+            for (&b, x) in w.data().iter().zip(orig) {
+                let got = (i32::from(b as i8) + 128 - zp) as f32 * scale;
+                assert!((got - x).abs() <= scale / 2.0, "{name}: {x} -> {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_quantize_safetensors_symmetric_has_no_zero_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let (inp, out) = (dir.path().join("in.st"), dir.path().join("out.st"));
+        write_st(&inp, &[("w", Dtype::F32, &[1], &1.0f32.to_le_bytes())]);
+        run_quantize(q_args(&inp, &out, QuantMethod::Symmetric), LogLevel::Quiet).unwrap();
+        let raw = std::fs::read(&out).unwrap();
+        let st = SafeTensors::deserialize(&raw).unwrap();
+        assert!(!st.names().is_empty() && st.names().iter().all(|n| !n.ends_with("__zero_point")));
+    }
+
+    #[test]
+    fn test_quantize_rejects_calibration_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let (inp, out) = (dir.path().join("in.st"), dir.path().join("out.st"));
+        write_st(&inp, &[("w", Dtype::F32, &[1], &1.0f32.to_le_bytes())]);
+        let mut args = q_args(&inp, &out, QuantMethod::Symmetric);
+        args.calibration_data = Some(dir.path().join("cal.json"));
+        let err = run_quantize(args, LogLevel::Quiet).unwrap_err();
+        assert!(err.contains("--calibration-data") && !out.exists(), "{err}");
+    }
+
+    #[test]
+    fn test_quantize_skips_non_f32_and_errors_if_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (f32_b, i64_b) = (1.0f32.to_le_bytes(), 1i64.to_le_bytes());
+        let (in1, out1) = (dir.path().join("m.st"), dir.path().join("m_out.st"));
+        write_st(&in1, &[("w", Dtype::F32, &[1], &f32_b), ("ids", Dtype::I64, &[1], &i64_b)]);
+        run_quantize(q_args(&in1, &out1, QuantMethod::Symmetric), LogLevel::Quiet).unwrap();
+        let raw = std::fs::read(&out1).unwrap();
+        let st = SafeTensors::deserialize(&raw).unwrap();
+        assert!(st.names().contains(&"w") && st.names().contains(&"w.__scale"));
+        assert!(!st.names().iter().any(|n| n.starts_with("ids")));
+        let (in2, out2) = (dir.path().join("i.st"), dir.path().join("i_out.st"));
+        write_st(&in2, &[("ids", Dtype::I64, &[1], &i64_b)]);
+        let res = run_quantize(q_args(&in2, &out2, QuantMethod::Symmetric), LogLevel::Quiet);
+        assert!(res.unwrap_err().contains("No F32") && !out2.exists());
+    }
 }
