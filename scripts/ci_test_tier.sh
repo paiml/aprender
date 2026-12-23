@@ -35,10 +35,10 @@
 #     rust-toolchain.toml touched -> full workspace check"), cited not copied.
 #   rule (i): a selection OVER THE CAP (gate_touched_crates.sh CAP=3, rule text
 #     "selection of N crate(s) exceeds cap") is no longer an hour of full
-#     workspace tests. It is `quick` over the TOUCHED crates + the tree readers
-#     plus one extra output line, check_workspace=1, which ci.yml turns into a
-#     single `cargo check --workspace --all-targets --locked` — the
-#     compile-level integration of every reverse dependent, in minutes.
+#     workspace tests. It is `quick` plus check_workspace=1, which ci.yml turns into
+#     one `cargo check --workspace --all-targets --locked` (compile only). The tests
+#     that run are the tree readers and, on pull_request, the TOUCHED crates; on
+#     push and merge_group, the touched crates and their direct normal-dependency users.
 #   reuse  push to main only (T36, below); a merge_group never reuses a PR head, and a
 #          TAG push NEVER reuses the queue's (quick) green: tag => full (#5172).
 #          push (T36): the merge queue tested this very commit and main was
@@ -234,6 +234,15 @@ tree_targets() { # the tree-reader tokens: a --registry FILE (self-test fixture)
     if [ -n "$REGISTRY" ]; then targets_from_registry "$TREE/$REGISTRY"; else targets_from_registry - <<< "$DERIVED_LIST"; fi
 }
 
+listed_in_workspace() { # $1 = space list -> 0 iff it is not empty and every name is a workspace package
+    local known c
+    [ -n "$1" ] || return 1
+    known=" $(cargo metadata --no-deps --format-version 1 2>/dev/null | jq -r '.packages[].name' | tr '\n' ' ') "
+    for c in $1; do
+        [[ "$known" == *" $c "* ]] || return 1
+    done
+}
+
 selection() { # $1 = reason prefix (names the event and how the diff was derived), $2 = diff file ("" -> gate_touched_crates' own git diff)
     local prefix=$1 diff=$2 chk sel crates rule touched nreg
     # #3658 EMPTY DIFF: the change lands no path at all (its tree equals its
@@ -277,16 +286,23 @@ selection() { # $1 = reason prefix (names the event and how the diff was derived
             # owner of both; PMAT-1098 67-E2 rule (i)/(ii)).
             case "$rule" in
                 *"exceeds cap"*)
-                    # Rule (i): over the cap is not a reason to spend an hour. The
-                    # TOUCHED crates run their own tests (the reverse dependents
-                    # are what blew the cap, and a test-level run of all of them is
-                    # the expensive part), every tree reader still runs, and
-                    # check_workspace=1 buys the compile-level integration of the
-                    # whole workspace in one `cargo check` step.
-                    touched=$(bash "$TREE/scripts/gate_touched_crates.sh" --dry-run ${diff:+--diff-from "$diff"} 2>/dev/null | sed -n 's/^gate_touched_crates: touched crate(s): //p')
-                    if [ "$touched" = "(none)" ]; then touched=""; fi
-                    printf 'tier=quick\ncrates=%s\ntargets=%s\ncheck_workspace=1\nreason=%s: %s -- rule (i): the touched crate(s) run their tests and ONE cargo check --workspace --all-targets covers every reverse dependent at compile level; plus %s tree-reader target(s) from %s\n' \
-                        "$touched" "$(tree_targets)" "$prefix" "$rule" "$nreg" "${REGISTRY:-the sources}" ;;
+                    # Rule (i): over the cap is not a reason to spend an hour; check_workspace=1
+                    # compiles the whole workspace in one `cargo check`. pull_request: the TOUCHED
+                    # crates run their tests. push and merge_group: their direct normal-dependency users
+                    # too (not dev-only or build-only ones; the gate's list leaves those out).
+                    local list='touched crate(s)' who='the touched crate(s) run their tests and ONE cargo check --workspace --all-targets covers every reverse dependent at compile level'
+                    if [ "$EVENT" != pull_request ]; then
+                        list='selected (touched + direct reverse dependents)'
+                        who='the touched crate(s) and their direct normal-dependency users run their tests, and one cargo check covers the rest'
+                    fi
+                    touched=$(bash "$TREE/scripts/gate_touched_crates.sh" --dry-run ${diff:+--diff-from "$diff"} 2>/dev/null | sed -n "s/^gate_touched_crates: $list: //p")
+                    if [ "$EVENT" = pull_request ]; then
+                        if [ "$touched" = "(none)" ]; then touched=""; fi
+                    elif ! listed_in_workspace "$touched"; then
+                        printf 'ENV: gate_touched_crates --dry-run gave no readable "%s" list: "%s"\n' "$list" "$touched" >&2; return 2
+                    fi
+                    printf 'tier=quick\ncrates=%s\ntargets=%s\ncheck_workspace=1\nreason=%s: %s -- rule (i): %s; plus %s tree-reader target(s) from %s\n' \
+                        "$touched" "$(tree_targets)" "$prefix" "$rule" "$who" "$nreg" "${REGISTRY:-the sources}" ;;
                 # Rule (ii): a ROOT manifest stays full at the PR, in the queue and
                 # on push alike — a dependency bump is exactly where compile-level
                 # integration breaks, and its blast radius is the whole workspace.
@@ -632,6 +648,29 @@ self_test() {
     row 0 "push touching a ROOT manifest -> full on main too (rule (ii))" '^tier=full' bash -c "$(replay push-root)"
     cap push-cap env PUSH_BEFORE="$(git -C "$td/q-cap" rev-parse HEAD^1)" bash "$T" --event push --repo-root "$td/q-cap"
     row 0 "push over the cap -> quick + check_workspace=1 (rule (i))" '^check_workspace=1$' bash -c "$(replay push-cap)"
+    # The crate's direct users: a change of aprender-compute must run aprender-db's tests off the PR.
+    printf 'crates/aprender-compute/src/lib.rs\n' > "$td/d-comp.txt"
+    mkqueue "$td/q-comp" "crates/aprender-compute/src/lib.rs"
+    cap pr-comp bash "$T" --event pull_request --diff-from "$td/d-comp.txt"
+    row 0 "pull_request over the cap keeps the TOUCHED crate only" '^crates=aprender-compute$' bash -c "$(replay pr-comp)"
+    cap mg-comp mgrun "$(rootc "$td/q-comp")" --repo-root "$td/q-comp"
+    row 0 "merge_group over the cap names a direct user that was not touched (aprender-db)" '^crates[=](.* )?aprender-db( |$)' bash -c "$(replay mg-comp)"
+    row 0 "  ...and the touched crate, with check_workspace=1" '^ALL-PRESENT$' contains_all "$td/mg-comp.out" "aprender-compute" "check_workspace=1" "their direct normal-dependency users run their tests"
+    cap push-comp env PUSH_BEFORE="$(git -C "$td/q-comp" rev-parse HEAD^1)" bash "$T" --event push --repo-root "$td/q-comp"
+    row 0 "push over the cap names a direct user that was not touched (aprender-db)" '^crates[=](.* )?aprender-db( |$)' bash -c "$(replay push-comp)"
+    row 0 "  ...and the touched crate, with check_workspace=1" '^ALL-PRESENT$' contains_all "$td/push-comp.out" "aprender-compute" "check_workspace=1" "their direct normal-dependency users run their tests"
+    # A list that cannot be read is an ENV error, never a silent fall back to "touched". Stub siblings.
+    mkdir -p "$td/stub/scripts"
+    printf 'printf "x\\t--lib\\n"\n' > "$td/stub/scripts/check_tree_reader_tests.sh"
+    printf 'case "$*" in *--print-selection*) echo "selection=full crates= rule=selection of 9 crate(s) exceeds cap (3)" ;; *) cat "%s/stub/dry.txt" ;; esac\n' "$td" > "$td/stub/scripts/gate_touched_crates.sh"
+    sed "s|^TREE=\"\\.\"\$|TREE=\"$td/stub\"|" "$T" > "$td/stubbed.sh"
+    stubrun() { printf '%s\n' "$1" > "$td/stub/dry.txt"; env PUSH_BEFORE="$(git -C "$td/q-comp" rev-parse HEAD^1)" bash "$td/stubbed.sh" --event push --repo-root "$td/q-comp"; }
+    local sel='gate_touched_crates: selected (touched + direct reverse dependents):'
+    row 0 "  (control) stub gate with a readable list -> that list" '^crates=aprender-compute aprender-db$' stubrun "$sel aprender-compute aprender-db"
+    row 2 "push over the cap, the list line is missing -> ENV" 'no readable' stubrun 'gate_touched_crates: touched crate(s): aprender-compute'
+    row 2 "  ...the list is empty -> ENV" 'no readable' stubrun "$sel "
+    row 2 "  ...the list is (none) -> ENV" 'no readable' stubrun "$sel (none)"
+    row 2 "  ...the list names a crate that is not in the workspace -> ENV" 'no readable' stubrun "$sel aprender-compute no-such-crate"
     row 0 "push whose diff cannot be derived (root commit, no reflog) -> full (fail closed)" '^tier=full' bash -c "d=$td/p-root; git init -q -b main \"\$d\"; git -C \"\$d\" -c user.name=t -c user.email=t@t commit -q --allow-empty -m only; PUSH_BEFORE=0000000000000000000000000000000000000000 bash '$T' --event push --repo-root \"\$d\""
     # #3658 SQUASH QUEUE: the shape this repo's merge queue actually produces --
     # main moved, then the PR landed as ONE squash commit (one parent).

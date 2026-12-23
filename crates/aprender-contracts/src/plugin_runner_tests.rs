@@ -156,20 +156,57 @@ fn pv2_run_hanging_self_test_times_out_promptly() {
     );
 }
 
+/// Is the process still running? A zombie (state `Z`) has ended and only waits to
+/// be reaped, which the first process of a container may never do.
+fn alive(pid: &str) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("run ps");
+    // For a process that is gone, `ps` prints nothing at all. A complaint means
+    // `ps` itself failed, which says nothing about the process.
+    assert!(
+        out.status.success() || out.stderr.is_empty(),
+        "ps failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = String::from_utf8_lossy(&out.stdout);
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[test]
+fn pv2_run_alive_counts_a_zombie_as_ended() {
+    let mut done = Command::new("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .expect("run sh");
+    // Not waited for yet, so it stays a zombie of this process.
+    let pid = done.id().to_string();
+    let until = Instant::now() + Duration::from_secs(3);
+    while alive(&pid) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let zombie_alive = alive(&pid);
+    done.wait().expect("reap");
+
+    // Control: processes that really run are alive.
+    let mut runs = Command::new("sleep").arg("20").spawn().expect("run sleep");
+    let child_alive = alive(&runs.id().to_string());
+    let self_alive = alive(&std::process::id().to_string());
+    runs.kill().expect("kill sleep");
+    runs.wait().expect("reap sleep");
+
+    assert!(!zombie_alive, "a zombie counted as running");
+    assert!(
+        child_alive && self_alive,
+        "a running process counted as ended"
+    );
+}
+
 /// Every process a timed-out plugin started must be gone, not only the plugin.
 #[test]
 fn pv2_run_timeout_ends_what_the_plugin_started() {
     use crate::plugin_protocol::PV_PLUGIN_PROTOCOL_V1;
-
-    // Signal 0 only asks whether the process is still there.
-    fn alive(pid: &str) -> bool {
-        std::process::Command::new("kill")
-            .args(["-s", "0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .expect("run kill")
-            .success()
-    }
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let limit = Duration::from_secs(1);
