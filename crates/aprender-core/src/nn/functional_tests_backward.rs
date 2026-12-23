@@ -4,7 +4,7 @@
 use super::*;
 
 /// Checks d(sum(c * f(x)))/dx for uneven weights `c`.
-fn check(data: &[f32], shape: &[usize], f: impl Fn(&Tensor) -> Tensor) {
+pub(in crate::nn) fn check(data: &[f32], shape: &[usize], f: impl Fn(&Tensor) -> Tensor) {
     crate::autograd::clear_graph();
     let plain = f(&Tensor::new(data, shape));
     assert!(
@@ -61,4 +61,18 @@ fn falsify_fg_linear_bias_backward() {
     check(&[0.5, -0.5], &[2], |b| linear(&x, &weight, Some(b)));
     // A bias with a leading axis of one is accepted too.
     check(&[0.5, -0.5], &[1, 2], |b| linear(&x, &weight, Some(b)));
+}
+
+#[test]
+fn falsify_fg_softmax_backward() {
+    check(&X, &[2, 3], |x| softmax(x, -1));
+    check(&X, &[1, 2, 3], |x| softmax(x, -1));
+    // The tensor method shares the forward code and records its own step once.
+    check(&X, &[2, 3], Tensor::softmax);
+}
+
+#[test]
+fn falsify_fg_log_softmax_backward() {
+    check(&X, &[2, 3], |x| log_softmax(x, -1));
+    check(&X, &[1, 2, 3], |x| log_softmax(x, -1));
 }
