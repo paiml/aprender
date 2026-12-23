@@ -400,3 +400,22 @@ fn quant_input_dynamic_shift_overflow_isolated() {
         ([-4, 3], 0xc0a0_0006, [0x7e00_0014, 0x7f7f_ffff]),
     );
 }
+
+#[test]
+fn quant_input_grid_end_overflow_refused() {
+    let (f, msg) = (f32::from_bits, "dequantizes to");
+    let (a, b) = (f(0x7f7f_ff00), f(0x7f7f_fffe));
+    let pct = [vec![a; 1000], vec![b; 1999], vec![f32::MAX]].concat();
+    let cp = cfg(8, false).with_observer(ObserverMethod::Percentile);
+    let (mut fp, dp) = (FakeQuantize::new(cp.clone()), DynamicQuantizer::new(cp));
+    assert_panics(|| fp.fake_quantize(&pct), msg);
+    assert_panics(|| dp.quantize(&pct), msg);
+    let mut ma = FakeQuantize::new(cfg(8, false).with_observer(ObserverMethod::MovingAverage));
+    let _ = ma.fake_quantize(&[f(0x7f7f_feff), b]);
+    assert_panics(|| ma.fake_quantize(&[f(0x7f7f_ff29), f32::MAX]), msg);
+    let (mut mm, x) = (
+        FakeQuantize::new(cfg(8, false)),
+        Tensor::new(&[f32::MAX], &[1]),
+    );
+    assert_panics(|| (mm.fake_quantize(&[a, b]), mm.forward(&x)), msg);
+}
