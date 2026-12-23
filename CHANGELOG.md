@@ -46,7 +46,10 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Fixed
 - **BYOL and SimCSE refuse bad input**: `SimCSE::new` with a temperature of 0 or less and `BYOL` with embeddings or parameter lists of unequal length now panic with the values.
+
+- **Distillation with nothing to compare is refused**: `FeatureDistillation::compute_loss` on empty features (before: NaN, or 1.0 for `Cosine`) and `ProgressiveDistillation::compute_loss` on empty outputs (before: NaN) panic.
 - **LoRA and distillation refuse bad input**: a LoRA rank of 0, `SelfDistillation` with a temperature of 0 or less, unequal output or logit lengths in `SelfDistillation` and `KnowledgeDistillation`, and `AttentionTransfer` with 0 positions or a wrong activation count now panic with the values.
+- **`MarginSampling` on one class**: the score is `1 - p[0]` (before: 1.0, the highest uncertainty, also for a certain sample), and an empty prediction panics (before: 1.0).
 - **Explainers and active learning refuse bad input**: `IntegratedGradients::new(0)`, `LIME::new` with 0 samples or a kernel width of 0, `SaliencyMap` with an epsilon of 0 or `smooth_grad` with 0 samples, `LIMEExplanation::local_prediction` with another feature count and `ExpectedModelChange::score` with another number of gradient norms now panic with the values.
 - **Few-shot and mutual learning refuse bad input**: `MatchingNetwork` with a temperature of 0 or less or an empty support set, `PrototypicalNetwork` with unequal embedding lengths or no prototypes, and `OnlineDistillation` with unequal logit lengths now panic with the values.
 - **Generation refuses bad input**: `TeacherForcing::exponential` with exactly one ratio of 0, `with_min_tokens_to_keep(0)` and `GreedyDecoder::decode` on empty logits panic with the value; a `BeamHypothesis` without tokens keeps its score instead of NaN or -inf.
@@ -59,6 +62,9 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **Few-shot networks refuse more**: `PrototypicalNetwork` needs one embedding length across all classes and refuses NaN in `classify`, which now starts at the first prototype instead of a class 0 that may not exist; `MatchingNetwork` needs a finite temperature with a finite reciprocal.
+- **`SaliencyMap` refuses a huge epsilon**: when `2 * epsilon` overflows `f32`, every gradient came out as 0.
+- **Attention transfer and self distillation refuse more**: `compute_attention_map` checks `channels * spatial` for overflow, and `SelfDistillation` needs a finite temperature with a finite reciprocal.
 
 ## [0.82.0] - 2026-12-19
 

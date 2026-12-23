@@ -439,3 +439,15 @@ fn test_local_prediction_length_mismatch_is_refused() {
     };
     let _ = explanation.local_prediction(&Vector::from_slice(&[3.0]));
 }
+
+#[test]
+#[should_panic(expected = "2.0 * epsilon must be finite")]
+fn saliency_input_overflowing_positive_epsilon_is_refused() {
+    let _ = SaliencyMap::with_epsilon(f32::MAX);
+}
+
+#[test]
+#[should_panic(expected = "2.0 * epsilon must be finite")]
+fn saliency_input_overflowing_negative_epsilon_is_refused() {
+    let _ = SaliencyMap::with_epsilon(-f32::MAX);
+}

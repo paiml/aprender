@@ -264,6 +264,10 @@ impl FeatureDistillation {
     #[must_use]
     pub fn compute_loss(&self, student: &[f32], teacher: &[f32]) -> f32 {
         assert_eq!(student.len(), teacher.len());
+        assert!(
+            !student.is_empty(),
+            "features must hold at least 1 value, got 0"
+        );
 
         match self.loss_type {
             FeatureLossType::MSE => {
@@ -321,10 +325,14 @@ impl AttentionTransfer {
         channels: usize,
         spatial: usize,
     ) -> Vec<f32> {
+        let expected = channels.checked_mul(spatial);
         assert!(
-            activations.len() == channels * spatial,
+            Some(activations.len()) == expected,
             "activations must hold {} values, got {}",
-            channels * spatial,
+            match expected {
+                Some(n) => n.to_string(),
+                None => format!("{channels} * {spatial} (overflow)"),
+            },
             activations.len()
         );
         let mut attention = vec![0.0_f32; spatial];
@@ -388,6 +396,10 @@ impl SelfDistillation {
         assert!(
             temperature > 0.0,
             "Temperature must be positive, got {temperature}"
+        );
+        assert!(
+            temperature.is_finite() && (1.0 / temperature).is_finite(),
+            "Temperature must be positive and finite with finite reciprocal, got {temperature}"
         );
         Self {
             temperature,
