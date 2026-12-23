@@ -43,6 +43,9 @@ import ProvableContracts.Theorems.Alibi.Basic
 import ProvableContracts.Theorems.Alibi.Slopes
 import ProvableContracts.Theorems.Attention.ScaledDotProduct
 import ProvableContracts.Theorems.Attention.Scaling
+import ProvableContracts.Theorems.Autograd.AdapterApply
+import ProvableContracts.Theorems.Autograd.KeySumNormaliser
+import ProvableContracts.Theorems.Autograd.SimcseLogitLoss
 import ProvableContracts.Theorems.BLAS.SyrkSymmetric
 import ProvableContracts.Theorems.BatchNorm.Centering
 import ProvableContracts.Theorems.BatchNorm.DenominatorPositive

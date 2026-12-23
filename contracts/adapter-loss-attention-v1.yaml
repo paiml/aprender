@@ -1,0 +1,95 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    LoRA adapter gradient and start, the SimCSE loss over its logits, and the normaliser of
+    linear attention. Theorems are about real numbers; rounding, and that the code follows
+    the formulas, are tested, not proved.
+  references:
+  - Hu et al. (2021) LoRA
+  - Gao et al. (2021) SimCSE
+  - Katharopoulos et al. (2020) Transformers are RNNs
+equations:
+  adapter_backward:
+    formula: 'Y = W + s B A; dB = s G transpose(A), dA = s transpose(B) G'
+    domain: LoRAAdapter::apply, B [d, r], A [r, k], s = alpha / rank
+    lean_theorem: ProvableContracts.Autograd.adapterApply_rightBackward
+  adapter_zero_b:
+    formula: 'B = 0 ⇒ W + s B A = W'
+    domain: the start values of LoRAAdapter::new, any A
+    lean_theorem: ProvableContracts.Autograd.adapterApply_zero_b
+  adapter_constant_start:
+    formula: 'equal rows of A ∧ equal columns of B stay equal after a gradient descent step'
+    domain: plain gradient descent, any rate and any arriving gradient
+    lean_theorem: ProvableContracts.Autograd.adapterApply_equal_rows_step
+  adapter_live_start:
+    formula: 's ≠ 0 ∧ r > 0 ∧ G ≠ 0 ⇒ some A gives dB ≠ 0'
+    domain: LoRAAdapter::apply with B = 0
+    lean_theorem: ProvableContracts.Autograd.adapterApply_gradB_ne_zero
+  simcse_logit_gradient:
+    formula: 'Σ_a (softmax(z)_a - [a = p]) = 0'
+    domain: one anchor of SimCSE::supervised_loss; the code has no backward step
+    lean_theorem: ProvableContracts.Autograd.simcseLogitGrad_sum_zero
+  simcse_drop_negative:
+    formula: 'a ≠ p ⇒ loss without logit a < loss'
+    domain: the same; 1 + hard negatives + (batch - 1) logits
+    lean_theorem: ProvableContracts.Autograd.simcseLogitLoss_drop_lt
+  attention_constant_value:
+    formula: 'every v_s = c ∧ N_t ≥ eps ⇒ result_t = c, N_t = Σ_j q_tj (Σ_s k_sj)'
+    domain: LinearAttention::forward_linear, one head
+    lean_theorem: ProvableContracts.Autograd.keySumAttention_constant_value
+proof_obligations:
+- id: ALA-LOR-001
+  type: equivalence
+  property: The composed backward step of the adapter is the gradient by B and by A
+  formal: '∀ G: dB = s·G·Aᵀ ∧ dA = s·Bᵀ·G'
+  applies_to: adapter_backward
+  lean:
+    theorem: ProvableContracts.Autograd.adapterApply_rightBackward
+    module: ProvableContracts.Theorems.Autograd.AdapterApply
+    status: proved
+- id: ALA-LOR-002
+  type: invariant
+  property: A constant A with zero B keeps equal rows under gradient descent
+  formal: '∀ lr, G: equal rows of A ∧ equal columns of B ⇒ the same after the step'
+  applies_to: adapter_constant_start
+  lean:
+    theorem: ProvableContracts.Autograd.adapterApply_equal_rows_step
+    module: ProvableContracts.Theorems.Autograd.AdapterApply
+    status: proved
+- id: ALA-CSE-003
+  type: invariant
+  property: The logit gradient sums to zero and every negative changes the loss
+  formal: 'Σ_a (p_a - [a = p]) = 0 ∧ (a ≠ p ⇒ loss without a < loss)'
+  applies_to: simcse_drop_negative
+  lean:
+    theorem: ProvableContracts.Autograd.simcseLogitLoss_drop_lt
+    module: ProvableContracts.Theorems.Autograd.SimcseLogitLoss
+    status: proved
+- id: ALA-ATT-004
+  type: invariant
+  property: Linear attention over one constant value returns that value
+  formal: 'N ≥ eps ∧ eps > 0 ⇒ result = c'
+  applies_to: attention_constant_value
+  lean:
+    theorem: ProvableContracts.Autograd.keySumAttention_constant_value
+    module: ProvableContracts.Theorems.Autograd.KeySumNormaliser
+    status: proved
+falsification_tests:
+- id: FALSIFY-ALA-001
+  rule: LoRA start
+  prediction: B is zero, apply returns the base weight and the rows of A differ
+  test: cargo test -p aprender-core --lib falsify_lora_005_a_rows_distinct_and_zero_init_identity
+  if_fails: the rows of A stay equal in training or the start changes the layer
+- id: FALSIFY-ALA-002
+  rule: SimCSE logits
+  prediction: a batch of two counts every hard negative
+  test: cargo test -p aprender-core --lib falsify_simcse_supervised_all_batch_hard_negatives
+  if_fails: a negative is left out of the loss
+- id: FALSIFY-ALA-003
+  rule: Linear attention normaliser
+  prediction: a constant value comes back for a sequence longer than the head dimension
+  test: cargo test -p aprender-core --lib falsify_linear_attention_constant_value_src_gt_head_dim
+  if_fails: the keys are summed over the head dimension
