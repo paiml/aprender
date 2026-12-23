@@ -271,9 +271,9 @@ impl QuantObserver {
 /// Applies fake quantization during forward pass (simulates int8/int4)
 /// while allowing gradients to flow through using STE.
 ///
-/// `Module::forward` does not observe its input; scale and zero point are
-/// `1.0` and `0.0` until `fake_quantize` (while calibrating) or
-/// `disable_calibration` sets them (only `fake_quantize` observes data).
+/// `Module::forward` does not observe its input and panics until data has been
+/// observed: calibrate first by calling `fake_quantize` with sample data, which
+/// sets scale and zero point while calibrating.
 #[derive(Debug)]
 pub struct FakeQuantize {
     config: FakeQuantConfig,
@@ -391,7 +391,16 @@ impl Module for FakeQuantize {
     /// The gradient passes straight through (STE) where the input lies inside the
     /// quantization range. Where the rounded value is clamped to the range, the
     /// gradient is zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no data has been observed yet. Calibrate first by calling
+    /// `fake_quantize` with sample data.
     fn forward(&self, input: &Tensor) -> Tensor {
+        assert!(
+            self.observer.count > 0,
+            "FakeQuantize is not calibrated: call fake_quantize with sample data first"
+        );
         let data = input.data();
         let (qmin, qmax) = self.config.quant_range();
 
