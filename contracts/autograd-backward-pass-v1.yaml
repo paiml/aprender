@@ -1,0 +1,192 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  author: PAIML Engineering
+  description: "Autograd backward pass: reverse order, total derivative, seed linearity, and nested split"
+  references:
+  - "Reverse-mode automatic differentiation over a directed acyclic computation tape"
+  - "crates/aprender-train/src/autograd/backward.rs"
+equations:
+  backward_pass:
+    formula: "pass(J, seed)_j = seed_j + sum_k pass(J, seed)_k * J_{k,j}"
+    domain: "J in R^{n x n} with J_{k,j} = 0 for k <= j, seed in R^n"
+    codomain: "pass(J, seed) in R^n"
+    invariants:
+    - "Each step runs once, newest value first; unique solution to G_j = seed_j + sum_k G_k * J_{k,j}"
+    - "Adjoint to forward tangents: sum_k seed_k * T_k = sum_j pass(J, seed)_j * s_j"
+    lean_theorem: ProvableContracts.Autograd.pass_eq
+  backward_pass_unique:
+    formula: "(forall j, G_j = seed_j + sum_k G_k * J_{k,j}) -> G = pass(J, seed)"
+    domain: "J in R^{n x n} with J_{k,j} = 0 for k <= j, seed, G in R^n"
+    lean_theorem: ProvableContracts.Autograd.pass_unique
+  backward_pass_adjoint:
+    formula: "(forall k, T_k = s_k + sum_j J_{k,j} * T_j) -> sum_k seed_k * T_k = sum_j pass(J, seed)_j * s_j"
+    domain: "J in R^{n x n} with J_{k,j} = 0 for k <= j, seed, s, T in R^n"
+    lean_theorem: ProvableContracts.Autograd.pass_adjoint
+  total_derivative:
+    formula: "D(y -> value(y)_loss)(x) = asMap(pass(J, e_loss))"
+    domain: "value(y)_k = y_k + f_k(value(y)) where f_k reads only j < k"
+    codomain: "Continuous linear map (Fin n -> R) ->L[R] R"
+    invariants:
+    - "Causal dependence implies Older J; seeding loss with 1 gives the reverse-mode derivative at x"
+    lean_theorem: ProvableContracts.Autograd.pass_is_the_derivative
+  seed_linearity:
+    formula: "pass(J, c * seed) = c * pass(J, seed) and pass(J, a + b) = pass(J, a) + pass(J, b)"
+    domain: "J in R^{n x n}, c in R, seed, a, b in R^n"
+    codomain: "R^n"
+    invariants:
+    - "About the pass only, not about loss steps (PredictionGrad does not yet multiply by incoming grad); no test at this commit scales a loss"
+    lean_theorem: ProvableContracts.Autograd.pass_smul
+  seed_additivity:
+    formula: "pass(J, a + b) = pass(J, a) + pass(J, b)"
+    domain: "J in R^{n x n}, a, b in R^n"
+    lean_theorem: ProvableContracts.Autograd.pass_add
+  nested_pass:
+    formula: "pass(J, seed) = foldl(step J, drop c rev_finRange, foldl(step J, take c rev_finRange, seed))"
+    domain: "J in R^{n x n}, seed in R^n, c in N"
+    codomain: "R^n"
+    invariants:
+    - "Steps may be run in two parts, newest first; does not model the floor of finish or handing back older steps"
+    lean_theorem: ProvableContracts.Autograd.nested_pass
+  run_at_once:
+    formula: "runAtOnce(twoUseGraph, 3, e_2, 2)_0 = 6 and pass(J(twoUseGraph), e_2)_0 = 4"
+    domain: "a = 2 * w, loss = a + a indexed 0 = w, 1 = a, 2 = loss"
+    lean_theorem: ProvableContracts.Autograd.run_at_once_is_wrong
+proof_obligations:
+- id: AG-BP-001
+  type: equivalence
+  property: "Backward pass satisfies the reverse fixed-point equation"
+  formal: "Older J ⇒ ∀ j, pass J seed j = seed j + Σ k, pass J seed k · J k j"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_eq
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [List.pairwise_lt_finRange, List.pairwise_reverse, Fin.sum_univ_def, List.sum_reverse]
+    mathlib_imports: [Mathlib.Data.List.FinRange, Mathlib.Algebra.BigOperators.Fin, Mathlib.Algebra.BigOperators.Group.List.Basic]
+    notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
+- id: AG-BP-002
+  type: invariant
+  property: "Backward fixed-point solution is unique"
+  formal: "Older J ⇒ (∀ j, G j = seed j + Σ k, G k · J k j) ⇒ G = pass J seed"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_unique
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [ProvableContracts.Autograd.pass_eq, Nat.strongRecOn]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Fin, Mathlib.Algebra.BigOperators.Group.List.Basic]
+    notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
+- id: AG-BP-003
+  type: equivalence
+  property: "Backward pass is adjoint to forward tangents"
+  formal: "Older J ⇒ (∀ k, T k = s k + Σ j, J k j · T j) ⇒ Σ k, seed k · T k = Σ j, pass J seed j · s j"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_adjoint
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [ProvableContracts.Autograd.pass_eq, Finset.sum_comm]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Ring.Finset]
+    notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
+- id: AG-BP-004
+  type: soundness
+  property: "Backward pass computes the exact total Frechet derivative of a loss"
+  formal: "∀ loss, HasFDerivAt (fun y → value y loss) (asMap (pass J (Pi.single loss 1))) x"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_is_the_derivative
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [ProvableContracts.Autograd.pass_adjoint, HasFDerivAt.comp, HasFDerivAt.add, hasFDerivAt_pi]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add, Mathlib.Analysis.Calculus.FDeriv.Comp]
+    notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
+- id: AG-BP-005
+  type: linearity
+  property: "Scaling the pass seed scales every output of pass"
+  formal: "∀ c seed, pass J (c · seed) = c · pass J seed"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_smul
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [Pi.smul_apply]
+    mathlib_imports: [Mathlib.Tactic.Ring]
+    notes: "About the pass only, not about loss steps (PredictionGrad does not yet multiply by incoming grad); no test at this commit scales a loss."
+- id: AG-BP-006
+  type: linearity
+  property: "Adding pass seeds adds the outputs of pass"
+  formal: "∀ a b, pass J (a + b) = pass J a + pass J b"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.pass_add
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [Pi.add_apply]
+    mathlib_imports: [Mathlib.Tactic.Ring]
+    notes: "About the pass only, not about loss steps (PredictionGrad does not yet multiply by incoming grad); no test at this commit scales a loss."
+- id: AG-BP-007
+  type: equivalence
+  property: "Running the pass in two parts newest first equals one pass"
+  formal: "∀ c, pass J seed = ((List.finRange n).reverse.drop c).foldl (step J) (((List.finRange n).reverse.take c).foldl (step J) seed)"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.nested_pass
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [List.foldl_append, List.take_append_drop]
+    mathlib_imports: [Mathlib.Data.List.FinRange]
+    notes: "Only says that the steps may be run in two parts, newest first; it does not model the floor of finish or the handing back of older steps."
+- id: AG-BP-008
+  type: ordering
+  property: "Run-at-once execution overcounts shared values while reverse pass is exact"
+  formal: "runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 6 ∧ pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4"
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.run_at_once_is_wrong
+    module: ProvableContracts.Theorems.Autograd.BackwardPass
+    status: proved
+    depends_on: [Pi.single_eq_same, Pi.single_eq_of_ne]
+    mathlib_imports: [Mathlib.Algebra.BigOperators.Group.List.Basic, Mathlib.Tactic.NormNum]
+    notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
+falsification_tests:
+- id: FALSIFY-AG-BP-001
+  rule: "Single-use chain backward agrees with central finite difference"
+  prediction: "Worst relative error of the largest gradients on block 0 chain weights is below 0.02"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::finite_difference_agrees_on_a_single_use_chain"
+  if_fails: "An op backward rule in the single-use chain or the finite-difference check disagrees"
+- id: FALSIFY-AG-BP-002
+  rule: "Transformer backward with residual skips agrees with central finite difference"
+  prediction: "Worst relative error of the largest gradients on block 0 weights is below 0.02"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::finite_difference_agrees_in_two_blocks"
+  if_fails: "Shared values across residual paths ran backward more than once or out of order"
+- id: FALSIFY-AG-BP-003
+  rule: "Nested finish leaves older steps to the outer pass and runs each counted step once"
+  prediction: "Leaf gradient equals [3.0] and every counted step in the graph has run count 1"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::nested_pass_leaves_older_steps_to_the_outer_pass"
+  if_fails: "Nested finish ran an older step early, dropped its gradient, or ran a counted step more than once"
+- id: FALSIFY-AG-BP-004
+  rule: "Backward pass state resets after an op panics"
+  prediction: "After a caught panic in a backward op, scale(w, 2.0) backward yields w.grad == [2.0]"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::pass_is_reset_after_a_panic"
+  if_fails: "Thread-local pending state was not restored when the panicking pass unwound"
+- id: FALSIFY-AG-BP-005
+  rule: "Calling finish outside any active pass runs steps older than cut"
+  prediction: "With cut newer than the step and no outer pass, finish yields leaf grad [1.0]"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::finish_outside_a_pass_loses_no_step"
+  if_fails: "finish applied cut as a floor when no outer pass existed and dropped the older step"
+- id: FALSIFY-AG-BP-006
+  rule: "Running the same step twice in one pass panics in debug builds"
+  prediction: "Calling finish twice on a step newer than cut within one pass panics with 'ran twice'"
+  test: "cargo test -p aprender-train --lib -- autograd::backward_order_tests::a_step_run_twice_in_one_pass_panics"
+  if_fails: "The debug duplicate-step assertion did not trigger when a step executed twice"
+- id: FALSIFY-AG-BP-007
+  rule: "Unscaled MSELoss backward reaches the leaf behind scale(w, 2.0)"
+  prediction: "Each coordinate of w.grad matches the central finite difference within 2e-3"
+  test: "cargo test -p aprender-train --lib -- train::loss::gradient_flow_tests::mse_reaches_the_leaf"
+  if_fails: "MSELoss backward did not propagate its gradient into the upstream prediction step"
+- id: FALSIFY-AG-BP-008
+  rule: "Unscaled CrossEntropyLoss backward reaches the leaf behind scale(w, 2.0)"
+  prediction: "Each coordinate of w.grad matches the central finite difference within 2e-3"
+  test: "cargo test -p aprender-train --lib -- train::loss::gradient_flow_tests::cross_entropy_reaches_the_leaf"
+  if_fails: "CrossEntropyLoss backward did not propagate its gradient into the upstream prediction step"
