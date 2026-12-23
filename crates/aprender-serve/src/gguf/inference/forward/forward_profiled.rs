@@ -26,10 +26,10 @@ impl OwnedQuantizedModel {
             profiler.set_current_layer(layer_idx);
 
             let attn_output = self.profiled_attention(&hidden, layer, seq_len, profiler)?;
-            Self::add_residual(&mut hidden, &attn_output);
+            Self::add_residual(&mut hidden, &attn_output, profiler);
 
             let ffn_output = self.profiled_ffn(&hidden, layer, profiler)?;
-            Self::add_residual(&mut hidden, &ffn_output);
+            Self::add_residual(&mut hidden, &ffn_output, profiler);
         }
 
         // 3. Final layer norm
@@ -54,10 +54,12 @@ impl OwnedQuantizedModel {
         Ok(logits)
     }
 
-    fn add_residual(hidden: &mut [f32], delta: &[f32]) {
+    fn add_residual(hidden: &mut [f32], delta: &[f32], profiler: &mut BrickProfiler) {
+        profiler.start("ResidualAdd");
         for i in 0..hidden.len() {
             hidden[i] += delta[i];
         }
+        profiler.stop("ResidualAdd");
     }
 
     fn profiled_norm(&self, x: &[f32], weight: &[f32], bias: Option<&[f32]>) -> Vec<f32> {

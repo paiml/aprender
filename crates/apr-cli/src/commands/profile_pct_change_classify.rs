@@ -194,6 +194,7 @@ const KNOWN_OP_NAMES: &[&str] = &[
     "LayerNorm",
     "Residual1",
     "Residual2",
+    "ResidualAdd",
     "Tokenize",
     "TokenizeEncode",
     "TokenizeDecode",
@@ -307,6 +308,7 @@ fn filter_results_by_focus(
         total_tokens_generated: results.total_tokens_generated,
         kernel_launch_overhead_pct: results.kernel_launch_overhead_pct,
         kernel_launch_overhead_us: results.kernel_launch_overhead_us,
+        measured: results.measured.clone(),
     }
 }
 

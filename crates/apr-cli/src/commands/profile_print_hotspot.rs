@@ -429,20 +429,25 @@ fn print_latency_percentiles(results: &RealProfileResults) {
 fn print_profile_summary(results: &RealProfileResults) {
     output::subheader("Summary");
     println!();
-    output::metric(
-        "Avg forward pass",
-        format!(
-            "{:.1}µs ({:.2}ms)",
-            results.total_inference_us,
-            results.total_inference_us / 1000.0
-        ),
-        "",
-    );
-    output::metric(
-        "Throughput",
-        format!("{:.2}", results.throughput_tok_s),
-        "tok/s",
-    );
+    if results.measured.is_some() {
+        output::metric(
+            "Avg forward pass",
+            format!(
+                "{:.1}µs ({:.2}ms)",
+                results.total_inference_us,
+                results.total_inference_us / 1000.0
+            ),
+            "",
+        );
+        output::metric(
+            "Throughput",
+            format!("{:.2}", results.throughput_tok_s),
+            "tok/s",
+        );
+    } else {
+        output::metric("Avg forward pass", "not measured", "");
+        output::metric("Throughput", "not measured", "");
+    }
     output::metric("Tokens per pass", results.tokens_per_pass, "");
     output::metric("Operations profiled", results.hotspots.len(), "");
     println!();
@@ -450,7 +455,27 @@ fn print_profile_summary(results: &RealProfileResults) {
 
 /// Print JSON output
 fn print_json_results(results: &RealProfileResults) -> Result<(), CliError> {
+    println!("{}", json_results(results));
+    Ok(())
+}
+
+/// The `--format json` document; a number that was not measured is `null`.
+fn json_results(results: &RealProfileResults) -> String {
+    let m = results.measured.as_ref();
     let mut json = String::from("{\n");
+    let measured = serde_json::json!({
+        "backend": results.backend,
+        "wall_ms": m.map(|m| m.wall_ms),
+        "parts": m.map(|m| &m.parts),
+        "unaccounted_ms": m.map(|m| m.unaccounted_ms),
+        "unaccounted_above_10_percent": m.map(Measured::unaccounted_high),
+        "load_ms": m.map(|m| m.load_ms),
+        // Nothing on this path generates a token yet.
+        "ttft_ms": null,
+    });
+    for (key, value) in measured.as_object().into_iter().flatten() {
+        writeln!(json, "  \"{key}\": {value},").expect("write to String is infallible");
+    }
     writeln!(json, "  \"model\": \"{}\",", results.model_path)
         .expect("write to String is infallible");
     writeln!(json, "  \"architecture\": \"{}\",", results.architecture)
@@ -470,14 +495,14 @@ fn print_json_results(results: &RealProfileResults) -> Result<(), CliError> {
         .expect("write to String is infallible");
     writeln!(
         json,
-        "    \"avg_inference_us\": {:.2},",
-        results.total_inference_us
+        "    \"avg_inference_us\": {},",
+        serde_json::json!(m.map(|_| results.total_inference_us))
     )
     .expect("write to String is infallible");
     writeln!(
         json,
-        "    \"throughput_tok_s\": {:.2}",
-        results.throughput_tok_s
+        "    \"throughput_tok_s\": {}",
+        serde_json::json!(m.map(|_| results.throughput_tok_s))
     )
     .expect("write to String is infallible");
     json.push_str("  },\n");
@@ -505,6 +530,10 @@ fn print_json_results(results: &RealProfileResults) -> Result<(), CliError> {
     }
     json.push_str("  ],\n");
 
+    if results.per_layer_us.is_empty() {
+        json.push_str("  \"per_layer_us\": null\n}\n");
+        return json;
+    }
     json.push_str("  \"per_layer_us\": [");
     for (i, time) in results.per_layer_us.iter().enumerate() {
         if i > 0 {
@@ -516,6 +545,5 @@ fn print_json_results(results: &RealProfileResults) -> Result<(), CliError> {
 
     json.push_str("}\n");
 
-    println!("{json}");
-    Ok(())
+    json
 }

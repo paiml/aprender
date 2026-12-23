@@ -239,39 +239,6 @@ fn classify_operation_bottleneck(name: &str) -> String {
     }
 }
 
-/// Build real per-layer timing from profiler report's per_layer data
-#[cfg(feature = "inference")]
-fn build_per_layer_timing(report: &realizar::brick::ProfileReport, num_layers: usize) -> Vec<f64> {
-    if num_layers == 0 {
-        return vec![];
-    }
-
-    // Sum per-layer entries from all per-layer-aware operations
-    let mut layer_times = vec![0.0_f64; num_layers];
-    for stats in report.operations.values() {
-        // Each operation's per_layer vec has one entry per call
-        // For N layers × M passes, the entries alternate:
-        //   layer0_pass0, layer0_pass1, ..., layer1_pass0, ...
-        // But BrickProfiler just appends in order.
-        // The most useful view: divide entries across layers
-        if stats.per_layer.len() >= num_layers {
-            // Distribute entries evenly across layers
-            let entries_per_layer = stats.per_layer.len() / num_layers;
-            if entries_per_layer > 0 {
-                for (layer_idx, time) in layer_times.iter_mut().enumerate() {
-                    let start = layer_idx * entries_per_layer;
-                    let end = start + entries_per_layer;
-                    let layer_total: f64 = stats.per_layer[start..end.min(stats.per_layer.len())]
-                        .iter()
-                        .sum();
-                    *time += layer_total / entries_per_layer as f64; // Average across passes
-                }
-            }
-        }
-    }
-    layer_times
-}
-
 /// Compute category time summary from hotspots
 fn compute_category_summary(hotspots: &[Hotspot]) -> CategorySummary {
     let total: f64 = hotspots.iter().map(|h| h.time_us).sum();

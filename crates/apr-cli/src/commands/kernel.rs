@@ -233,6 +233,8 @@ fn profile_gpu_generation(
         total_tokens_generated,
         kernel_launch_overhead_pct: launch_overhead_pct,
         kernel_launch_overhead_us: launch_overhead_us,
+        // Launch times, not kernel times: nothing here waits for the GPU yet.
+        measured: None,
     };
 
     // Compute roofline analysis

@@ -148,6 +148,8 @@ pub(crate) fn run(
         profile_time,
     )?;
 
+    require_measured(&results)?;
+
     // GH-2395: the exit-code contract `--fail-on-naive` advertises. Evaluated on
     // the UNFILTERED results — `--focus` narrows the report, not the verdict.
     if fail_on_naive {
@@ -285,6 +287,7 @@ pub(crate) fn run_ci(
     #[cfg(feature = "inference")]
     {
         let results = profile_real_inference_cpu(path, warmup, measure)?;
+        require_measured(&results)?;
 
         // Build CI report with assertion checks
         let report = CiProfileReport::from_results(&results, assertions);

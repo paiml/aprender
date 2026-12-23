@@ -445,6 +445,8 @@ pub(crate) struct RealProfileResults {
     kernel_launch_overhead_pct: f64,
     /// Kernel launch overhead in microseconds (F-PROFILE-009)
     kernel_launch_overhead_us: f64,
+    /// Checked wall-clock + per-part telemetry from the same passes
+    measured: Option<Measured>,
 }
 
 /// Ollama baseline measurement
@@ -477,6 +479,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
 }
 
+include!("profile_telemetry.rs");
 include!("profile_options.rs");
 include!("diff_benchmark_report.rs");
 include!("profile_pct_change_classify.rs");
@@ -486,3 +489,6 @@ include!("profile_safetensors.rs");
 include!("profile_print_hotspot.rs");
 include!("comparison.rs");
 include!("profile_09.rs");
+#[cfg(test)]
+#[path = "profile_telemetry_tests.rs"]
+mod telemetry_tests;

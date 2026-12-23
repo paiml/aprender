@@ -199,4 +199,4 @@ pub(crate) fn prepare_base(path: &Path) -> Result<PreparedBase> {
 
 #[cfg(test)]
 #[path = "finetune_base_tests.rs"]
-mod tests;
+pub(crate) mod tests;

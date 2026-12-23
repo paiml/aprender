@@ -117,6 +117,7 @@ pub(crate) fn run_cross_format_comparison(
     } else {
         profile_gpu_or_cpu(path_a, warmup, measure, tokens)
     }?;
+    require_measured(&results_a)?;
 
     // Profile second model
     println!(
@@ -128,6 +129,7 @@ pub(crate) fn run_cross_format_comparison(
     } else {
         profile_gpu_or_cpu(path_b, warmup, measure, tokens)
     }?;
+    require_measured(&results_b)?;
 
     // Print comparison table
     println!("\n{}", "Performance Comparison".green().bold());

@@ -88,7 +88,7 @@ fn tokenizer_json() -> String {
         .to_string()
 }
 
-fn write_tiny_safetensors(dir: &Path, file: &str) -> PathBuf {
+pub(crate) fn write_tiny_safetensors(dir: &Path, file: &str) -> PathBuf {
     let path = dir.join(file);
     aprender::serialization::safetensors::save_safetensors(&path, &tiny_llama_tensors())
         .expect("save safetensors");
@@ -181,7 +181,7 @@ fn gguf_metadata(b: &mut Vec<u8>) {
 
 /// The tiny llama as an exact-F32 GGUF: GGUF tensor names, and dims in GGUF order
 /// (`[ne0, ne1]`, innermost first), i.e. the REVERSE of the row-major shape.
-fn tiny_gguf_bytes() -> Vec<u8> {
+pub(crate) fn tiny_gguf_bytes() -> Vec<u8> {
     let tensors = tiny_llama_tensors();
     let entries: Vec<(&str, &(Vec<f32>, Vec<usize>))> = GGUF_NAMES
         .iter()
