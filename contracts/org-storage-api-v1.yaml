@@ -4,7 +4,7 @@ metadata:
   created: '2026-12-18'
   author: PAIML Engineering
   description: >-
-    Provable contract for UNIFIED-WASM-WORKBENCH (v0.85.0, UW-01):
+    Provable contract for UNIFIED-WASM-WORKBENCH (v0.86.0, UW-01):
     org-scoped HTTP API surface covering /v1/meta version negotiation,
     BFF cookie auth and CSRF checks, orgs and projects listing,
     OrgCapabilities ETag caching and server-authoritative typed errors,

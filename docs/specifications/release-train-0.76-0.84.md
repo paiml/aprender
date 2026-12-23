@@ -1,6 +1,6 @@
-# Release train 0.76.1 to 0.84.0
+# Release train 0.76.1 to 0.86.0
 
-Plan table for the next ten releases after v0.76.0, with the maps and bio releases.
+Plan table for the releases from 0.76.1 to 0.86.0. On 22 December 2026 main was taken as 0.83.0, and the releases planned as 0.83.0, 0.84.0 and 0.85.0 became 0.84.0, 0.85.0 and 0.86.0.
 Dates are not fixed here. Each release is cut when its exit gate is met.
 
 ## Gate rule (every release)
@@ -23,17 +23,22 @@ The exit gate column of each row states exactly the three gates. Non-speed bars 
 | 0.77.0 | serve parity, first run (shipped) | #7285 #7478 #7484 #7569 #7667 | main CI, downstream CI, clean-room-p1 | #7285 cosine at or above 0.99 | #7667 |
 | 0.78.0 | First Run + /v1/messages & /v1/responses wire-compat (shipped) | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1 | a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
 | 0.79.0 | Speed Parity (shipped; see v0.79.0-speed-parity-spec.md) | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1 | baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
-| 0.80.0 | speed optimisation 1 / MAIN-TRUST and WIRED-OR-GONE | #8989 #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | none | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
-| 0.81.0 | speed parity / AGENT-GATEWAY | #8991 #8022 #8023 | main CI, downstream CI, clean-room-p1 | none | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
-| 0.82.0 | presentar, probar accessibility / QUANT-AND-EVAL | #8990 #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | none | #7558 |
-| 0.83.0 | maps runtime, lenses / SPEED-CLOSE | #8992 #7513 #7514 #7515 | main CI, downstream CI, clean-room-p1 | none | #7515 |
-| 0.84.0 | maps realtime, bio seed / MODEL-LIFECYCLE | #8993 #7516 #7917 #7988 | main CI, downstream CI, clean-room-p1 | none | #7917 rows, #7516, #7988 |
+| 0.80.0 | speed optimisation 1 / MAIN-TRUST and WIRED-OR-GONE (shipped) | #8989 #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1 | none | G1 at 0.75x to 0.99x, open on its issue with receipt; G2 and C3 bars with receipt under evidence/ |
+| 0.81.0 | speed parity / AGENT-GATEWAY (shipped; the rest of #8991 is in 0.85.0) | #8991 #8022 #8023 | main CI, downstream CI, clean-room-p1 | none | G1 speed bar at or above 1.0x in every cell; if not reached, ships red with interleaved receipt (R123) |
+| 0.82.0 | presentar, probar accessibility / QUANT-AND-EVAL (shipped; the rest of #8990 is in 0.85.0) | #8990 #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1 | none | #7558 |
+| 0.83.0 | current main: 3D scene, MVU, SVG and event subscription crates | #9738 | main CI, downstream CI, clean-room-p1 | 83 crates published, smoke PASS | none |
+| 0.84.0 | SPEED-CLOSE | #8992 | main CI, downstream CI, clean-room-p1 | none | speed cells below their bar, open on #8992 with a receipt |
+| 0.85.0 | MODEL-LIFECYCLE, AGENT-GATEWAY, QUANT-AND-EVAL, QLoRA Jetson parity, model kernel IR | #8993 #8991 #8990 #8631 #8637 #8976 | main CI, downstream CI, clean-room-p1 | none | none |
+| 0.86.0 | UNIFIED-WASM-WORKBENCH, WebGPU presentation, self-improving RL | #9093 #8970 #9394 | main CI, downstream CI, clean-room-p1 | none | none |
 
 Epic #6532 stays open until the 0.81.0 receipt lands.
+
+The map work (#7513 #7514 #7515 #7516) is in the `lane-maps` milestone and has no release date.
 
 ## Shipped Baseline
 
 - `0.76.x`, `0.77.0`, `0.78.0`, `0.79.0`, `0.79.1` (`a36e42231b`, 83/83 crates on crates.io).
+- `0.80.0`, `0.81.0`, `0.82.0`.
 
 ## Standing Release Gates
 

@@ -1,4 +1,4 @@
-//! Gate rule for the 0.76.1 to 0.84.0 release train (orders R116 and R122).
+//! Gate rule for the 0.76.1 to 0.86.0 release train.
 //! Every release row in the plan table must name the same three gates, must
 //! not name CRUX certification as a gate, and the rule must be stated once.
 
@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 const DOC: &str = "docs/specifications/release-train-0.76-0.84.md";
 
-const RELEASES: [&str; 12] = [
+const RELEASES: [&str; 14] = [
     "0.76.1", "0.76.2", "0.76.3", "0.76.4", "0.77.0", "0.78.0", "0.79.0", "0.80.0", "0.81.0",
-    "0.82.0", "0.83.0", "0.84.0",
+    "0.82.0", "0.83.0", "0.84.0", "0.85.0", "0.86.0",
 ];
 
 fn doc_text() -> String {
