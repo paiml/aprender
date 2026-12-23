@@ -6,6 +6,7 @@ metadata:
   kind: pattern
   references:
     - "crates/aprender-train/src/config/train/loader/data.rs — try_load_apr, try_load_apr_for_inference, find_latest_apr_checkpoint"
+    - "crates/aprender-train/src/config/train/loader/helpers.rs — train_tabular_from_spec"
 
 equations:
   try_load_apr_step_and_weights:
@@ -15,6 +16,15 @@ equations:
     invariants:
       - "Metadata step takes precedence over the file-name step"
       - "Loaded embedding weights equal the saved ones"
+  table_mode_zero_grad_no_training:
+    formula: "pred(w) = c (constant in w) => d/dw L(pred(w)) = 0; SGD(lr, momentum=0) and Adam(m0=0, v0=0) leave w unchanged for all n"
+    domain: "weights w in R^I (finite I), any loss L, lr, beta1, beta2 in [0, 1), eps > 0, steps n >= 0"
+    codomain: "gradient g = 0 in R^I and post-training weights w_n = w"
+    lean_theorem: ProvableContracts.Autograd.table_mode_no_training
+    invariants:
+      - "Constant prediction yields zero Fréchet derivative asMap 0 for any loss L"
+      - "Any n steps of plain SGD (momentum 0) or zero-state Adam leave w unchanged"
+      - "train_from_yaml refuses table mode rather than running a no-op training loop"
 
 proof_obligations:
   - id: TLA-INV-001
@@ -27,6 +37,31 @@ proof_obligations:
     property: "A directory resolves to its newest model-step-N.apr"
     formal: "∀ t ∈ {test_try_load_apr_directory_picks_latest_step_from_filename}: exit(t) = 0"
     applies_to: try_load_apr_step_and_weights
+  - id: TLA-INV-003
+    type: invariant
+    property: "Constant-in-weights prediction yields zero gradient and no plain-SGD or zero-state Adam weight update across any number of steps"
+    formal: "∀ L, pred, w, n: (∀ u: pred(u) = c) ⟹ ∇_w L(pred(w)) = 0 ∧ sgd^n(w) = w ∧ adam^n(w, 0, 0, 0).w = w"
+    applies_to: table_mode_zero_grad_no_training
+    discharged_by: FALSIFY-TLA-002
+    lean:
+      theorem: ProvableContracts.Autograd.table_mode_no_training
+      module: ProvableContracts.Theorems.Autograd.TableMode
+      status: proved
+      depends_on:
+        - ProvableContracts.Autograd.const_pred_grad_eq_zero
+        - ProvableContracts.Autograd.sgdStep_zero_grad_iterate
+        - ProvableContracts.Autograd.adamStep_zero_grad_iterate
+      mathlib_imports:
+        - Mathlib.Analysis.Calculus.FDeriv.Pi
+        - Mathlib.Analysis.Calculus.FDeriv.Mul
+        - Mathlib.Data.Real.Sqrt
+        - Mathlib.Logic.Function.Iterate
+      notes: >-
+        The theorem is about real numbers; rounding, and that the code follows the formula, are
+        tested, not proved. At runtime SGD::step, Adam::step, and AdamW::step skip parameters
+        whose grad is None; with a present zero gradient (Some(0)), AdamW::step with
+        weight_decay > 0 would move nonzero weights, so the proof covers plain SGD (momentum 0)
+        and Adam from zero moments only.
 
 falsification_tests:
   - id: FALSIFY-TLA-001
@@ -34,3 +69,9 @@ falsification_tests:
     prediction: "reading a different metadata key makes the step fall back to the file name and turns the metadata test RED"
     test: "cargo test -p aprender-train --lib test_try_load_apr_reads_step_from_metadata_over_filename"
     if_fails: "the checkpoint_step metadata path is unguarded"
+  - id: FALSIFY-TLA-002
+    rule: "table mode refused instead of no-op training"
+    prediction: "train_from_yaml on a tabular config returns an error instead of running Clone::clone epochs that leave weights untrained"
+    test: "cargo test -p aprender-train --lib train_from_yaml_refuses"
+    if_fails: "table mode silently runs an identity-on-inputs loop whose gradient w.r.t. model weights is zero"
+    obligation: TLA-INV-003
