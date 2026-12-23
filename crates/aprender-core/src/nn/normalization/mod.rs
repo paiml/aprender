@@ -538,4 +538,7 @@ pub struct GroupNorm {
 }
 
 mod group_norm;
+#[cfg(test)]
+#[path = "tests_backward.rs"]
+mod tests_backward;
 pub use group_norm::*;
