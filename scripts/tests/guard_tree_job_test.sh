@@ -151,7 +151,7 @@ assertions_yq() {
     ' "$2" 2>/dev/null)"
     b="$(yq \
         e '
-        (.jobs.gate.needs | contains(["x86-main"]))
+        (.jobs.gate.needs | any_c(. == "x86-main"))
         and (.jobs.gate.steps | map(.run // "") | join(" ") | test(strenv(GATE_RE)))
         and (.jobs."x86-main".steps | map(.run // "") | join(" ") | test(strenv(SECTIONS_RE)))
         and (.jobs."x86-main"."runs-on" | contains(["clean-room"]))
@@ -295,7 +295,7 @@ mutant_row "guard-tree dropped from x86-main --sections" "$m4" "$SECT_YML" diffe
 # 5. Mutant: x86-main dropped from gate.needs.
 # ---------------------------------------------------------------------------
 m5="$WORK/gate-drops-x86.yml"
-sed -E 's/^(    needs: \[)x86-main, ([a-z, -]*determinism\].*)$/\1\2/' "$CI_YML" > "$m5"
+sed -E '/^  gate:$/,/^    needs:/ s/^(    needs: \[)x86-main, /\1/' "$CI_YML" > "$m5"
 mutant_row "x86-main dropped from gate.needs" "$m5" "$SECT_YML" differs "$CI_YML" "$m5"
 
 # ---------------------------------------------------------------------------

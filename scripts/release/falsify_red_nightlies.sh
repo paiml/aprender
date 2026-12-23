@@ -9,10 +9,10 @@
 # usage: falsify_red_nightlies.sh [--mutants]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-DEEP=.github/workflows/deep-nightly.yml
+DEEP=.github/workflows/nightly.yml
 CL=crates/aprender-contracts-staging/lean/conleche.sh
 SEC=ci/sections.yml
-PL=.github/workflows/provable-ladder-nightly.yml
+PL=.github/workflows/nightly-quality.yml
 
 # deep_ok <file>: each job's TMPDIR export comes before its disk-guard step, one per job
 deep_ok() {
@@ -37,11 +37,20 @@ ladder_ok() {
     if grep -qE '^[[:space:]]*mkdir -p "\$cache"$' "$1"; then return 1; fi
 }
 
+# ladder_job <file>: the job that runs the provable-ladder section. Only its own steps count: nightly-quality.yml
+# also holds conleche, whose elan install must not satisfy the ladder's.
+ladder_job() {
+    awk 'function emit() { if (b ~ /fat_driver\.py run --sections .provable-ladder./) printf "%s", b; b = "" }
+         /^  [^ #]/ { emit() } { b = b $0 "\n" } END { emit() }' "$1"
+}
+
 # elan_ok <file>: the ladder nightly installs a sha256-checked elan BEFORE fat_driver runs the section (#6796)
 elan_ok() {
-    grep -qE "elan-init.* --default-toolchain none" "$1" || return 1
-    grep -qE "sha256sum -c" "$1" || return 1
-    awk '/elan-init/ && !s { e = NR } /fat_driver\.py run/ && !s { f = NR; s = 1 } END { exit !(e && f && e < f) }' "$1"
+    local j
+    j=$(ladder_job "$1")
+    grep -qE "elan-init.* --default-toolchain none" <<<"$j" || return 1
+    grep -qE "sha256sum -c" <<<"$j" || return 1
+    awk '/elan-init/ && !s { e = NR } /fat_driver\.py run/ && !s { f = NR; s = 1 } END { exit !(e && f && e < f) }' <<<"$j"
 }
 
 check() {
@@ -73,6 +82,11 @@ mutants() {
     if elan_ok "$d/m"; then echo "MUTANT SURVIVED: ladder nightly no elan install"; rc=1; fi
     sed -E "/sha256sum -c/d" "$PL" > "$d/m"
     if elan_ok "$d/m"; then echo "MUTANT SURVIVED: ladder nightly unchecked elan"; rc=1; fi
+    # the other jobs keep their elan and their sha256 check: only the ladder job loses its own
+    for n in elan-init "sha256sum -c"; do
+        sed "/^  provable-ladder-nightly:$/,/fat_driver\.py run/{/$n/d}" "$PL" > "$d/m"
+        if cmp -s "$PL" "$d/m" || elan_ok "$d/m"; then echo "MUTANT SURVIVED: ladder job alone without $n"; rc=1; fi
+    done
     echo "mutants: $([ "$rc" = 0 ] && echo killed || echo SURVIVED)"
     return "$rc"
 }

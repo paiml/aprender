@@ -877,7 +877,7 @@ jobs:
         with:
           name: mutants-nightly
           path: mutants-gate/
-    if: (github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'mutants')
+    if: github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true'
     permissions:
       contents: read
       actions: read

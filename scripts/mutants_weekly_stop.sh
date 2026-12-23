@@ -7,7 +7,7 @@
 #      (daily lanes in nightly-quality.yml do not count as a green mutants week).
 #   2. Never disables the whole nightly-quality.yml workflow (which would kill coverage, guards, and other lanes).
 #      On stop, it emits the C324 warning and instructs the owner to pause/resume only the mutants lane
-#      (MUTANTS_NIGHTLY_DISABLED / workflow_dispatch lane=mutants).
+#      (MUTANTS_NIGHTLY_DISABLED; mutation is never started by hand, infra#3828).
 #
 # The window is 8 days, not 7. The scheduled run is created Sunday 01:00Z and job `stop` reads the listing up to 3 h
 # later, so last Sunday's run was created MORE than 7 days before the read: a 7-day window misses it, and one red
@@ -133,5 +133,5 @@ fi
 case "$D" in
     keep) echo "mutants: $RESULT; ${N:-0} green mutants job(s) since $SINCE -- keeps running" ;;
     stop)
-        echo "::warning::C324 7-day stop: mutants $RESULT and no green mutants job since $SINCE -- pause only the mutants lane (set MUTANTS_NIGHTLY_DISABLED=true; ${WORKFLOW_FILE} kept active for other lanes) until owner dispatches lane=mutants" ;;
+        echo "::warning::C324 7-day stop: mutants $RESULT and no green mutants job since $SINCE -- pause only the mutants lane (set MUTANTS_NIGHTLY_DISABLED=true; ${WORKFLOW_FILE} kept active for other lanes) until the owner unsets it (mutation is never dispatched)" ;;
 esac

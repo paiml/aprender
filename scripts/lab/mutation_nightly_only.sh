@@ -9,7 +9,8 @@
 #        MUTANT_BUDGET nor "advisory": no process rule demands a mutation score before a PR is opened or merged.
 #   MN2  every .github/workflows file that RUNS mutation (`cargo mutants ...` other than --version/--list, or
 #        scripts/mutants_diff_gate.sh other than --self-test/--exempt-ref) has an `on:` block whose ONLY trigger
-#        is `schedule` (no pull_request, push, merge_group, workflow_call, workflow_dispatch, workflow_run, ...).
+#        is `schedule`, or `schedule` + `workflow_dispatch` with every job that runs it under an `if:` that only
+#        `github.event_name == 'schedule'` can satisfy. No `if:` that admits another event, in either shape.
 #   MN3  ci/sections.yml and ci/vendor/*.yml (the bodies ci.yml runs on pull_request / push / merge_group) run no mutation.
 #   MN4  no Makefile recipe runs mutation (a local seat never does; `cargo mutants --list` runs nothing and is allowed).
 #   MN5  at least one schedule-only workflow runs mutation: the nightly still reports the score (not vacuous).
@@ -29,9 +30,9 @@ mutation_lines() {
     awk '
       { q = $0; sub(/^[[:space:]]*#.*/, "", q)
         gsub(/cargo[ -]mutants (--version|--list)/, "", q)
-        gsub(/mutants_diff_gate\.sh --(self-test|exempt-ref)/, "", q)
+        gsub(/mutants_(diff_gate|table_shard)\.sh --(self-test|exempt-ref|list|help|version)/, "", q)
         gsub(/cargo install cargo-mutants/, "", q) }
-      q ~ /cargo mutants([[:space:]]|$)/ || q ~ /\$\{?cargo\}?"? mutants[[:space:]]/ || q ~ /mutants_diff_gate\.sh/ { print FILENAME ":" FNR }
+      q ~ /cargo mutants([[:space:]]|$)/ || q ~ /\$\{?cargo\}?"? mutants([[:space:]]|$)/ || q ~ /mutants_diff_gate\.sh/ || q ~ /mutants_table_shard\.sh/ { print FILENAME ":" FNR }
     ' "$1"
 }
 
@@ -46,8 +47,53 @@ triggers() {
     ' "$1"
 }
 
+# ungated FILE LINES: 0 (true) when a mutation line (LINES: the mutation_lines output) sits outside every job,
+# or in a job whose `if:` could be true for an event other than schedule. ANY=1: a job with no `if:` passes
+# (the workflow's only trigger is schedule). Anything it cannot read is not schedule-only.
+ungated() {
+    HITS="$2" awk -v any="$3" '
+      # split e at the top-level operator op, outside parentheses and quotes, into a[1..n]
+      function split_top(e, op, a,   i, c, d, q, n, from) {
+          n = 0; from = 1
+          for (i = 1; i <= length(e); i++) {
+              c = substr(e, i, 1)
+              if (q) { if (c == "\047") q = 0 }
+              else if (c == "\047") q = 1
+              else if (c == "(") d++
+              else if (c == ")") d--
+              else if (!d && substr(e, i, 2) == op) { a[++n] = substr(e, from, i - from); from = i + 2; i++ }
+          }
+          a[++n] = substr(e, from); return n
+      }
+      function sched_only(e,   a, n, i, d, c) {
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", e)
+          if ((n = split_top(e, "||", a)) > 1) { for (i = 1; i <= n; i++) if (!sched_only(a[i])) return 0; return 1 }
+          if ((n = split_top(e, "&&", a)) > 1) { for (i = 1; i <= n; i++) if (sched_only(a[i])) return 1; return 0 }
+          if (e ~ /^\(.*\)$/) return sched_only(substr(e, 2, length(e) - 2))
+          return e == "github.event_name == \047schedule\047"
+      }
+      function done_job(   e) {
+          e = cond; gsub(/^[[:space:]]+|[[:space:]]+$/, "", e)
+          if (e ~ /^".*"$/) e = substr(e, 2, length(e) - 2)
+          if (e ~ /^\$\{\{.*\}\}$/) e = substr(e, 4, length(e) - 5)
+          if (mut && !(hasif ? sched_only(e) : any)) bad = 1
+          mut = hasif = inif = 0; cond = ""
+      }
+      BEGIN { n = split(ENVIRON["HITS"], h, "\n"); for (i = 1; i <= n; i++) { sub(/.*:/, "", h[i]); hit[h[i]] = 1 } }
+      /^jobs:[[:space:]]*$/ { injobs = 1; next }
+      injobs && /^[^[:space:]#]/ { done_job(); injobs = job = 0 }
+      injobs && /^  [^ #]/ { done_job(); job = 1 }
+      FNR in hit { if (job) mut = 1; else bad = 1 }
+      !job { next }
+      inif && /^(      |[[:space:]]*$)/ { cond = cond " " $0; next }
+      { inif = 0 }
+      /^    if:/ { hasif = inif = 1; cond = $0; sub(/^    if:[[:space:]]*/, "", cond); sub(/^[>|][-+]?[[:space:]]*$/, "", cond) }
+      END { done_job(); exit !bad }
+    ' "$1"
+}
+
 scan() { # root -> RED lines on stdout; rc 2 when it cannot measure
-    local root=$1 f rust t bad nightly=0
+    local root=$1 f rust t bad hits nightly=0
     [ -f "$root/$SKILL" ] || { echo "CANNOT-MEASURE: $SKILL missing under $root" >&2; return 2; }
     [ -d "$root/$WF" ] || { echo "CANNOT-MEASURE: $WF missing under $root" >&2; return 2; }
     rust="$(grep -m1 -E '^\|[[:space:]]*Rust source[[:space:]]*\|' "$root/$SKILL" || true)"
@@ -57,34 +103,19 @@ scan() { # root -> RED lines on stdout; rc 2 when it cannot measure
     fi
     for f in "$root"/$WF/*.yml "$root"/$WF/*.yaml; do
         [ -f "$f" ] || continue
-        [ -n "$(mutation_lines "$f")" ] || continue
+        hits="$(mutation_lines "$f")"
+        [ -n "$hits" ] || continue
         t="$(triggers "$f" | sort -u | tr '\n' ' ')"
         bad="$(triggers "$f" | grep -vx 'schedule' | sort -u | tr '\n' ' ' || true)"
         if [ -z "$t" ]; then echo "RED MN2 ${f#"$root"/}: runs mutation and names no trigger"
-        elif [ -n "$bad" ]; then
-            # A consolidated nightly workflow (schedule + workflow_dispatch only, never PR/push/merge_group/workflow_call)
-            # is schedule-only for mutation when every job invoking mutation carries a job-level schedule-only if:.
-            if [ "${bad% }" = "workflow_dispatch" ] && awk '
-                /^jobs:[[:space:]]*$/ { injobs = 1; next }
-                injobs && /^[^[:space:]#]/ { injobs = 0 }
-                !injobs { next }
-                /^  [A-Za-z0-9_-]+:/ {
-                    if (job != "" && has_mut && !sched_only) fail = 1
-                    job = $1; has_mut = 0; sched_only = 0; next
-                }
-                /^    if:[[:space:]]*github\.event_name == \047schedule\047/ { sched_only = 1; next }
-                /^[[:space:]]*#/ { next }
-                {
-                    l = $0; sub(/#.*$/, "", l)
-                    if (l ~ /(cargo[[:space:]]+mutants|mutants_diff_gate\.sh|mutants_table_shard\.sh)/ && l !~ /--(list|self-test|version|help|exempt-ref)/ && l !~ /cargo[[:space:]]+install/) has_mut = 1
-                }
-                END { if (job != "" && has_mut && !sched_only) fail = 1; exit fail }
-            ' "$f"; then
-                nightly=$((nightly + 1))
-            else
-                echo "RED MN2 ${f#"$root"/}: runs mutation on a non-schedule trigger: ${bad% }"
-            fi
-        else nightly=$((nightly + 1)); fi
+        elif [ -z "$bad" ]; then
+            # schedule is the only trigger: a job with no `if:` is fine, an `if:` that admits another event is not
+            if ungated "$f" "$hits" 1; then echo "RED MN2 ${f#"$root"/}: a job that runs mutation has an if: that admits another event"
+            else nightly=$((nightly + 1)); fi
+        elif [ "$t" = "schedule workflow_dispatch " ] && ! ungated "$f" "$hits" 0; then
+            # a consolidated nightly: every job that runs mutation is gated to schedule alone
+            nightly=$((nightly + 1))
+        else echo "RED MN2 ${f#"$root"/}: runs mutation on a non-schedule trigger: ${bad% }"; fi
     done
     for f in "$root"/ci/sections.yml "$root"/ci/vendor/*.yml; do
         [ -f "$f" ] || continue
@@ -134,6 +165,33 @@ self_test() {
     good; printf '      - run: cargo mutants\n' > "$t/ci/vendor/sovereign-ci.yml"; expect "MN3 vendored reusable" "RED MN3 ci/vendor/sovereign-ci.yml"
     good; printf 'mutants-fast:\n\t@cargo mutants --shard 1/10 -- --lib\n' >> "$t/Makefile"; expect "MN4 Makefile recipe" "RED MN4 Makefile"
     good; rm -f -- "${t:?}/.github/workflows/mutants-nightly.yml"; expect "MN5 no nightly left (vacuous)" "RED MN5 "
+    local sch="github.event_name == 'schedule'" dsp="github.event_name == 'workflow_dispatch'"
+    nq() { # IF-TEXT [JOBS-TAIL]: nightly-quality.yml with schedule + dispatch and one mutating job
+        good; rm -f -- "${t:?}/$WF/mutants-nightly.yml"
+        { printf 'on:\n  schedule:\n    - cron: "0 1 * * 0"\n  workflow_dispatch:\njobs:\n  mutants:\n    steps:\n      - run: cargo mutants\n'
+          [ -z "$1" ] || printf '    %s\n' "$1"; printf '%b' "${2-}"; } > "$t/$WF/nq.yml"
+    }
+    local red="RED MN2 .github/workflows/nq.yml"
+    nq "if: $sch"; expect "MN2 dispatch workflow, job gated to schedule" ""
+    nq "if: \${{ $sch && (github.event.schedule == '0 1 * * 0' && vars.OFF != 'true') }}"; expect "MN2 wrapped && gate" ""
+    nq "if: ($sch && vars.A == 'x || y') || ($sch && vars.B)"; expect "MN2 every || branch is schedule" ""
+    nq "$(printf 'if: >-\n      %s\n      && vars.A' "$sch")"; expect "MN2 block scalar gate" ""
+    nq "$(printf 'if: >-\n      %s\n      || %s' "$sch" "$dsp")"; expect "MN2 block scalar that admits dispatch" "$red"
+    nq "if: ($sch && vars.A) || ($dsp && inputs.lane == 'mutants')"; expect "MN2 || branch admits dispatch" "$red"
+    nq "if: $sch && vars.A || $dsp"; expect "MN2 bare || beside &&" "$red"
+    nq "if: !($sch)"; expect "MN2 negated schedule" "$red"
+    nq "if: github.event_name != 'schedule'"; expect "MN2 not-schedule" "$red"
+    nq ""; expect "MN2 mutating job with no if:" "$red"
+    nq "" "      - if: $sch\n        run: true\n"; expect "MN2 a step if: is not a job if:" "$red"
+    nq "if: $sch" "  \"two\":\n    steps:\n      - run: cargo mutants\n"; expect "MN2 a second, ungated job" "$red"
+    nq "if: $sch" "  two:\n    steps:\n      - run: \"\$cargo\" mutants\n"; expect "MN2 ungated quoted \$cargo" "$red"
+    nq "if: $sch" "  two:\n    steps:\n      - run: bash scripts/x/mutants_table_shard.sh\n"; expect "MN2 ungated table shard" "$red"
+    nq "if: $sch"; sed -i 's/^jobs:/env:\n  X: cargo mutants\njobs:/' "$t/$WF/nq.yml"; expect "MN2 mutation outside any job" "$red"
+    nq "if: $sch"; sed -i '/^jobs:/,$ s/^  /    /' "$t/$WF/nq.yml"; expect "MN2 jobs at an indent it cannot read" "$red"
+    nq "if: $sch"; sed -i 's/^  workflow_dispatch:/  push:/' "$t/$WF/nq.yml"; expect "MN2 gated job, push trigger" "non-schedule trigger: push"
+    nq "if: $sch"; sed -i '/^  schedule:/,/cron/d' "$t/$WF/nq.yml"; expect "MN2 gated job, no schedule trigger" "non-schedule trigger: workflow_dispatch"
+    good; printf '    if: %s || %s\n' "$sch" "$dsp" >> "$t/$WF/mutants-nightly.yml"; expect "MN2 schedule-only workflow, if: admits dispatch" "admits another event"
+    good; printf '    if: false\n' >> "$t/$WF/mutants-nightly.yml"; expect "MN5 the only mutating job is off" "RED MN5 "
     good; rm -f -- "${t:?}/.claude/skills/pr-review/SKILL.md"; out=$(scan "$t" 2>&1) && rc=0 || rc=$?
     [ "$rc" -eq 2 ] || { echo "SELF-TEST FAIL: a missing skill file must be 'cannot measure' (rc 2), got rc $rc"; exit 1; }
     echo "  pass  missing skill is cannot-measure"
