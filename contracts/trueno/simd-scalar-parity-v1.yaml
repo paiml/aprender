@@ -125,10 +125,12 @@ equations:
     invariants:
     - "3: a vector sum rounds in its lanes, its merge and its lane compensations"
     - "4: the 3 of a vector sum plus the 1 of the scalar Kahan sum (Higham 2002); two vector widths are measured under 2"
+    - "average: the sum bound divided by n, never below 1e-4"
     preconditions:
     - x.iter().all(|v| v.is_finite())
     postconditions:
-    - a result is NaN or infinite only if A > f32::MAX
+    - a result is NaN or infinite only if A > (1 - 4 * EPS) * f32::MAX
+    - a vector sum is NaN or infinite only if the scalar sum is
     tolerance: 1.0e-5
 
 kernel_structure:

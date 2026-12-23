@@ -1,7 +1,7 @@
 //! Backend Equivalence Tests (CORE-006)
 //!
 //! Toyota Way: Jidoka (built-in quality)
-//! Ensures GPU == SIMD == Scalar for all aggregation operations
+//! Checks GPU, SIMD and Scalar against each other; f32 sum and avg within a rounding bound
 //!
 //! References:
 //! - Section 7.3 of Sovereign AI spec: Backend equivalence tests
@@ -10,7 +10,7 @@
 //! ## Test Strategy
 //!
 //! 1. **Property-Based Tests**: Use proptest to generate random inputs
-//! 2. **Backend Equivalence**: GPU results == SIMD results == Scalar results
+//! 2. **Backend Equivalence**: equal results; f32 sum and avg within `kahan_sum_parity`
 //! 3. **Edge Cases**: NaN, infinity, overflow, empty inputs
 //! 4. **CI Integration**: Tests fail on any backend mismatch
 //!
@@ -78,7 +78,7 @@ impl Aggregation<i32> for ScalarBackend {
 impl Aggregation<f32> for ScalarBackend {
     /// Scalar sum using Kahan (compensated) summation for numerical stability
     ///
-    /// This ensures equivalence with SIMD backend which also uses Kahan summation.
+    /// The SIMD backend also uses Kahan summation, so both stay within `kahan_sum_parity`.
     /// Critical for handling large numbers mixed with small numbers.
     fn sum(&self, data: &[f32]) -> f32 {
         // Kahan summation algorithm (compensated summation)
@@ -163,7 +163,7 @@ impl Aggregation<f32> for SimdBackend {
         }
 
         // Toyota Way: Heijunka - trueno uses SIMD but doesn't block
-        // Uses Kahan summation for equivalence with scalar backend
+        // Uses Kahan summation to stay within the rounding bound of the scalar backend
         Vector::from_slice(data).sum_kahan().unwrap_or(0.0)
     }
 
@@ -260,7 +260,8 @@ fn sum_bound(data: &[f32], terms: f64) -> f64 {
 
 /// Check results for finite `data` (sums: `divisor` 1, averages: n) against the exact
 /// value and against each other. The referee adds in f64; its own error is about 2^-46
-/// of sum|x|. Only when sum|x| > `f32::MAX` may a result be NaN or infinite.
+/// of sum|x|. A result may be NaN or infinite only when the scalar one is not finite
+/// either and sum|x| > (1 - 4 * EPS) * `f32::MAX`.
 fn check_results(
     data: &[f32],
     results: &[(&str, f64)],
@@ -268,11 +269,13 @@ fn check_results(
     floor: f64,
 ) -> Result<(), String> {
     let exact = data.iter().map(|&x| f64::from(x)).sum::<f64>() / divisor;
-    let may_overflow = data.iter().map(|&x| f64::from(x).abs()).sum::<f64>() > f64::from(f32::MAX);
+    let limit = f64::from(f32::MAX) * (1.0 - 4.0 * f64::from(f32::EPSILON));
+    let may_overflow = data.iter().map(|&x| f64::from(x).abs()).sum::<f64>() > limit;
+    let scalar_finite = results.iter().any(|&(name, b)| name == "scalar" && b.is_finite());
     let [one, two] = [3.0, 4.0].map(|terms| (sum_bound(data, terms) / divisor).max(floor));
     for (i, &(name, a)) in results.iter().enumerate() {
-        if !a.is_finite() && !may_overflow {
-            return Err(format!("{name} is {a} and sum|x| <= f32::MAX"));
+        if !a.is_finite() && (scalar_finite || !may_overflow) {
+            return Err(format!("{name} is {a}, finite scalar sum or small sum|x|"));
         }
         if a.is_finite() && (a - exact).abs() > one {
             return Err(format!("{name} is {a}, exact {exact}, allowed {one}"));
@@ -325,7 +328,7 @@ proptest! {
         prop_assert_eq!(simd_result, scalar_result, "SIMD != Scalar for sum(i32)");
     }
 
-    /// Test: GPU sum == SIMD sum == Scalar sum (f32)
+    /// Test: GPU, SIMD and Scalar sum agree within the rounding bound (f32)
     #[test]
     fn prop_sum_equivalence_f32(data: Vec<f32>) {
         let gpu_result = GpuBackend.sum(&data);
@@ -355,7 +358,7 @@ proptest! {
         prop_assert_eq!(simd_result, scalar_result, "SIMD != Scalar for avg(i32)");
     }
 
-    /// Test: GPU avg == SIMD avg == Scalar avg (f32)
+    /// Test: GPU, SIMD and Scalar avg agree within the rounding bound (f32)
     #[test]
     fn prop_avg_equivalence_f32(data: Vec<f32>) {
         let gpu_result = GpuBackend.avg(&data);
@@ -537,6 +540,15 @@ mod edge_cases {
             assert!(!matches!(name, "sse2" | "avx2") || sum == 0.0, "{name} is {sum}");
         }
         assert_eq!(check_sums(&data), Ok(()));
+
+        // A NaN vector sum next to a finite scalar sum: the fallback to scalar was lost
+        (data[1], data[8]) = (-f32::MAX, f32::MAX);
+        assert_eq!(check_sums(&data), Ok(()));
+        assert!(check_results(&data, &[("avx2", f64::NAN), ("scalar", 0.0)], 1.0, 1e-5).is_err());
+
+        // sum|x| is f32::MAX in f64, yet f32 partial sums reach infinity
+        let edge = [0x7d88_d6cc, 0x7f19_7e8d, 0x7eaa_cd31].map(f32::from_bits);
+        assert_eq!(check_sums(&edge), Ok(()));
     }
 
     #[test]
