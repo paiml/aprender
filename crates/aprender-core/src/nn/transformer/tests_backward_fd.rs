@@ -93,3 +93,14 @@ fn falsify_fg_grouped_query_attention_backward() {
     // Two key/value heads for four query heads.
     check_layer(&mut GroupedQueryAttention::new(8, 4, 2), &[2, 3, 8]);
 }
+
+#[test]
+fn falsify_fg_repeat_kv_heads_empty_sequence() {
+    clear_graph();
+    let x = Tensor::new(&[], &[1, 2, 0, 3]).requires_grad();
+    let y = repeat_kv_heads(&x, 2);
+    y.backward_with_grad(Tensor::new(&[], y.shape()));
+    if let Some(grad) = get_grad(x.id()) {
+        assert_eq!(grad.shape(), x.shape());
+    }
+}
