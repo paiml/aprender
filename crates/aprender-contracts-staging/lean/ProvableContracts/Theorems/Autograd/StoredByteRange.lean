@@ -69,9 +69,8 @@ theorem storedSym_mem (bits : ℕ) (r : ℤ) (h8 : bits ≤ 8) :
   have ⟨hlo, hhi⟩ : -((2 : ℤ) ^ (bits - 1) - 1) - 1 ≤ storedSym bits r ∧
       storedSym bits r ≤ (2 : ℤ) ^ (bits - 1) - 1 :=
     clamp_mem (-((2 : ℤ) ^ (bits - 1) - 1) - 1) ((2 : ℤ) ^ (bits - 1) - 1) r (by omega)
-  have hdef : storedSym bits r = max (-((2 : ℤ) ^ (bits - 1) - 1) - 1)
-      (min ((2 : ℤ) ^ (bits - 1) - 1) r) := rfl
-  exact ⟨by omega, by omega⟩
+  exact ⟨le_trans (by omega : (-128 : ℤ) ≤ -((2 : ℤ) ^ (bits - 1) - 1) - 1) hlo,
+    le_trans hhi (by omega)⟩
 
 example : -128 ≤ storedSym 8 200 ∧ storedSym 8 200 ≤ 127 :=
   storedSym_mem 8 200 (by norm_num)
