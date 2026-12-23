@@ -71,8 +71,9 @@ impl RuchyVerifierBridge {
 
     /// Parse a single JSON-RPC response line (fail-closed on non-finite or out-of-range reward).
     pub fn parse_response_line(line: &str) -> Result<VerifierResponse, RuchyBridgeError> {
-        let resp: VerifierResponse = serde_json::from_str(line.trim())
-            .map_err(|e| RuchyBridgeError::ConversionError(format!("invalid verifier json: {e}")))?;
+        let resp: VerifierResponse = serde_json::from_str(line.trim()).map_err(|e| {
+            RuchyBridgeError::ConversionError(format!("invalid verifier json: {e}"))
+        })?;
         if !resp.reward.is_finite() || !(0.0..=1.0).contains(&resp.reward) {
             return Err(RuchyBridgeError::ConversionError(format!(
                 "out-of-range verifier reward: {}",
@@ -122,10 +123,9 @@ impl RuchyVerifierBridge {
             writeln!(stdin, "{line}")
                 .map_err(|e| RuchyBridgeError::ConversionError(format!("write request: {e}")))?;
         }
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| RuchyBridgeError::ConversionError("missing verifier stdout".to_string()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            RuchyBridgeError::ConversionError("missing verifier stdout".to_string())
+        })?;
         let mut reader = BufReader::new(stdout);
         let mut resp_line = String::new();
         reader
@@ -135,7 +135,9 @@ impl RuchyVerifierBridge {
             .wait()
             .map_err(|e| RuchyBridgeError::ConversionError(format!("wait verifier: {e}")))?;
         if !status.success() {
-            return Err(RuchyBridgeError::ConversionError(format!("verifier exited with {status}")));
+            return Err(RuchyBridgeError::ConversionError(format!(
+                "verifier exited with {status}"
+            )));
         }
         let resp = Self::parse_response_line(&resp_line)?;
         if resp.id != req.id {

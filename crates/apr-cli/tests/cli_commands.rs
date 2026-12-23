@@ -72,6 +72,7 @@ fn registered_commands() -> Vec<&'static str> {
         "finetune",
         "prune",
         "distill",
+        "learn",
         "train",
         "pretrain",
         "tokenize",

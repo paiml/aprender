@@ -25,7 +25,7 @@ harness = false
 
 [dependencies]
 # Use path for local dev, crates.io for release
-aprender = { path = "../aprender-core", version = "0.82.0", package = "aprender-core", features = ["format-encryption", "format-compression", "format-homomorphic"] }
+aprender = { path = "../aprender-core", version = "0.83.0", package = "aprender-core", features = ["format-encryption", "format-compression", "format-homomorphic"] }
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

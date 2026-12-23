@@ -567,6 +567,24 @@ pub enum Commands {
     Grade(crate::commands::grade::GradeArgs),
     /// Scaffold and validate natural-entity contract styles (#8971 PV-1)
     Style(crate::commands::style::StyleArgs),
+    /// Verify a `ptx-ir-audit-v1` receipt against the YAML contract corpus (PV-PTX-LEAN-SYNERGY-001)
+    #[command(name = "ptx-audit")]
+    PtxAudit {
+        /// Path to the `ptx-ir-audit-v1` JSON receipt
+        receipt: PathBuf,
+        /// Directory containing YAML contracts
+        #[arg(long, default_value = "contracts")]
+        contracts: PathBuf,
+    },
+    /// Verify a SHA-256-sealed `hw-matrix-parity-v1` release receipt (HW-MATRIX-PARITY-001)
+    #[command(name = "hw-matrix-verify")]
+    HwMatrixVerify {
+        /// Optional expected 40-hex git SHA pinned in the receipt
+        #[arg(long)]
+        expected_sha: Option<String>,
+        /// Path to the `hw-matrix-parity-v1` JSON receipt (must have sibling `.sha256`)
+        receipt: PathBuf,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).

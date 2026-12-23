@@ -25,12 +25,15 @@ pub mod drift;
 pub mod eval_harness;
 pub mod ftrl;
 pub mod grpo;
+pub mod learn_policy;
 pub mod moe_construction;
 pub mod orchestrator;
 pub mod per_layer_merge;
 pub mod promotion_gate;
 pub mod rl_veto;
 pub mod rlvr;
+pub mod rlvr_timing;
+pub mod rlvr_verifier;
 pub mod tokenizer_surgery;
 
 use crate::error::{AprenderError, Result};

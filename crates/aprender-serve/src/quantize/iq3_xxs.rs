@@ -35,6 +35,99 @@ pub fn dequantize_iq3_xxs_block(block: &[u8], out: &mut [f32]) {
         out.len()
     );
 
+    dequantize_iq3_xxs_with::<DefaultIq3XxsOps>(block, out);
+}
+
+const IQ3XXS_BIT_MASKS: [i32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+#[inline]
+fn pack_iq3xxs_pair(g1: u32, g2: u32) -> i64 {
+    (u64::from(g1) | (u64::from(g2) << 32)) as i64
+}
+
+trait Iq3XxsOps {
+    fn has_avx2() -> bool;
+
+    /// Dequantize 8 `IQ3_XXS` elements from grid words `g1`/`g2`, sign mask `signs`, and scale `db`.
+    ///
+    /// # Safety
+    /// Caller guarantees `dst` is writable for 8 `f32`s and required target CPU features are available.
+    unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8);
+}
+
+#[cfg(target_arch = "x86_64")]
+type DefaultIq3XxsOps = HwIq3XxsAvx2;
+
+#[cfg(not(target_arch = "x86_64"))]
+struct DefaultIq3XxsOps;
+
+#[cfg(not(target_arch = "x86_64"))]
+impl Iq3XxsOps for DefaultIq3XxsOps {
+    #[inline]
+    fn has_avx2() -> bool {
+        false
+    }
+    unsafe fn store8(_dst: *mut f32, _db: f32, _g1: u32, _g2: u32, _signs: u8) {
+        unreachable!("has_avx2 is false on non-x86_64");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+struct HwIq3XxsAvx2;
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! check_iq3xxs_isa {
+    ($feat:tt) => {{
+        #[cfg(test)]
+        IQ3XXS_DEQ_QUERIED_FEATURE.with(|f| f.set(Some($feat)));
+        crate::isa::cpu_feature!($feat)
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Iq3XxsOps for HwIq3XxsAvx2 {
+    #[inline]
+    fn has_avx2() -> bool {
+        check_iq3xxs_isa!("avx2")
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    #[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+    unsafe fn store8(dst: *mut f32, db: f32, g1: u32, g2: u32, signs: u8) {
+        use std::arch::x86_64::*;
+        let v_bit_masks = _mm256_loadu_si256(IQ3XXS_BIT_MASKS.as_ptr().cast());
+        let packed = pack_iq3xxs_pair(g1, g2);
+        let mag = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_cvtsi64_si128(packed)));
+        let neg_mask = _mm256_cmpgt_epi32(
+            _mm256_and_si256(_mm256_set1_epi32(i32::from(signs)), v_bit_masks),
+            _mm256_setzero_si256(),
+        );
+        let v_sign = _mm256_blendv_ps(
+            _mm256_set1_ps(1.0),
+            _mm256_set1_ps(-1.0),
+            _mm256_castsi256_ps(neg_mask),
+        );
+        let val = _mm256_mul_ps(_mm256_mul_ps(_mm256_set1_ps(db), mag), v_sign);
+        _mm256_storeu_ps(dst, val);
+    }
+}
+
+#[inline]
+fn dequantize_iq3_xxs_with<B: Iq3XxsOps>(block: &[u8], out: &mut [f32]) {
+    if B::has_avx2() {
+        // SAFETY: Caller verified `has_avx2`, `block.len() >= 98`, and `out.len() >= 256`.
+        unsafe { dequantize_iq3_xxs_block_simd::<B>(block, out) };
+        return;
+    }
+    dequantize_iq3_xxs_block_scalar(block, out);
+}
+
+#[inline]
+fn dequantize_iq3_xxs_block_scalar(block: &[u8], out: &mut [f32]) {
+    #[cfg(test)]
+    IQ3XXS_DEQ_SCALAR_CALLS.with(|c| c.set(c.get() + 1));
+
     let d = f16_to_f32_lut(u16::from_le_bytes([block[0], block[1]]));
     // 64 grid indices, then 32 bytes of packed per-sub-block scale + sign codes.
     let qs = &block[2..66];
@@ -72,6 +165,47 @@ pub fn dequantize_iq3_xxs_block(block: &[u8], out: &mut [f32]) {
         }
     }
 }
+
+#[inline]
+#[allow(unsafe_op_in_unsafe_fn)]
+// SAFETY: Caller guarantees `B::store8` preconditions, `block.len() >= 98`, and `out.len() >= 256`.
+unsafe fn dequantize_iq3_xxs_block_simd<B: Iq3XxsOps>(block: &[u8], out: &mut [f32]) {
+    #[cfg(test)]
+    IQ3XXS_DEQ_AVX2_CALLS.with(|c| c.set(c.get() + 1));
+
+    let d = f16_to_f32_lut(u16::from_le_bytes([block[0], block[1]]));
+    let qs = &block[2..66];
+    let scales_and_signs = &block[66..98];
+    let dst = out.as_mut_ptr();
+
+    for ib32 in 0..8usize {
+        let s = 4 * ib32;
+        let aux = u32::from_le_bytes([
+            scales_and_signs[s],
+            scales_and_signs[s + 1],
+            scales_and_signs[s + 2],
+            scales_and_signs[s + 3],
+        ]);
+        let db = d * (0.5 + (aux >> 28) as f32) * 0.5;
+        for l in 0..4usize {
+            let signs = KSIGNS_IQ2XS[((aux >> (7 * l)) & 127) as usize];
+            let g1 = IQ3XXS_GRID[usize::from(qs[8 * ib32 + 2 * l])];
+            let g2 = IQ3XXS_GRID[usize::from(qs[8 * ib32 + 2 * l + 1])];
+            B::store8(dst.add(32 * ib32 + 8 * l), db, g1, g2, signs);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static IQ3XXS_DEQ_AVX2_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static IQ3XXS_DEQ_SCALAR_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static IQ3XXS_DEQ_QUERIED_FEATURE: core::cell::Cell<Option<&'static str>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[path = "iq3_xxs_avx2_tests.rs"]
+mod avx2_iq3_xxs_tests;
 
 /// Dequantize a whole `IQ3_XXS` byte run (a multiple of [`IQ3_XXS_BLOCK_BYTES`]).
 ///

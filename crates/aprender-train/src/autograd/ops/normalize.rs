@@ -37,7 +37,8 @@ pub fn layer_norm(x: &Tensor, gamma: &Tensor, beta: &Tensor, epsilon: f32) -> Te
             gamma: gamma_clone,
             beta: beta_clone,
             normalized: normalized.clone(),
-            std,
+            stds: vec![std],
+            row_len: x.len(),
             result_grad: result.grad_cell(),
         });
         result.set_backward_op(backward_op);
@@ -47,52 +48,68 @@ pub fn layer_norm(x: &Tensor, gamma: &Tensor, beta: &Tensor, epsilon: f32) -> Te
     result
 }
 
-struct LayerNormBackward {
-    x: Tensor,
-    gamma: Tensor,
-    beta: Tensor,
-    normalized: Array1<f32>,
-    std: f32,
-    result_grad: Rc<RefCell<Option<Array1<f32>>>>,
+/// Backward of layer norm over `stds.len()` equal rows of `normalized`.
+pub(crate) struct LayerNormBackward {
+    pub(crate) x: Tensor,
+    pub(crate) gamma: Tensor,
+    pub(crate) beta: Tensor,
+    pub(crate) normalized: Array1<f32>,
+    pub(crate) stds: Vec<f32>,
+    /// Length of one row.
+    pub(crate) row_len: usize,
+    pub(crate) result_grad: Rc<RefCell<Option<Array1<f32>>>>,
 }
 
 impl BackwardOp for LayerNormBackward {
     fn backward(&self) {
         if let Some(grad_output) = self.result_grad.borrow().as_ref() {
-            let n = self.x.len() as f32;
+            let h = self.row_len.max(1); // `chunks(0)` panics
+            let n = h as f32;
+            // As long as the parameter, with zeros past the row. A length-1
+            // parameter broadcast over a single row keeps one value per element.
+            let sum_rows = |v: &Array1<f32>, len: usize| {
+                // With no rows there is no row to be longer than the parameter.
+                let len = if v.is_empty() { len } else { len.max(self.row_len) };
+                let mut sum = Array1::<f32>::zeros(len);
+                v.iter().enumerate().for_each(|(i, &g)| sum[i % h] += g);
+                sum
+            };
 
-            // ∂L/∂beta = ∂L/∂y (gradient flows directly through addition)
+            // ∂L/∂beta = ∂L/∂y, summed over rows
             if self.beta.requires_grad() {
-                self.beta.accumulate_grad(grad_output.clone());
+                self.beta.accumulate_grad(sum_rows(grad_output, self.beta.len()));
             }
 
-            // ∂L/∂gamma = ∂L/∂y * x_normalized
+            // ∂L/∂gamma = ∂L/∂y * x_normalized, summed over rows
             if self.gamma.requires_grad() {
                 let grad_gamma = grad_output * &self.normalized;
-                self.gamma.accumulate_grad(grad_gamma);
+                self.gamma.accumulate_grad(sum_rows(&grad_gamma, self.gamma.len()));
             }
 
             // ∂L/∂x is complex due to mean and variance dependencies
             if self.x.requires_grad() {
                 // Gradient through scale: grad_normalized = grad_output * gamma
-                let grad_normalized = grad_output * self.gamma.data();
-
-                // Sum of gradients (for mean term)
-                let sum_grad = grad_normalized.sum();
-
-                // Sum of gradients weighted by normalized values (for variance term)
-                let sum_grad_normalized = (&grad_normalized * &self.normalized).sum();
-
-                // Full gradient formula:
-                // ∂L/∂x_i = (1/std) * [grad_normalized_i - (1/n)*sum_grad - (1/n)*normalized_i*sum_grad_normalized]
-                let grad_x: Vec<f32> = grad_normalized
+                let gamma = self.gamma.data();
+                let grad_normalized: Vec<f32> = grad_output
                     .iter()
-                    .zip(self.normalized.iter())
-                    .map(|(&grad_norm, &norm)| {
-                        (grad_norm - sum_grad / n - norm * sum_grad_normalized / n) / self.std
-                    })
+                    .zip(gamma.iter().take(h).cycle())
+                    .map(|(g, w)| g * w)
                     .collect();
+                let normalized = self.normalized.to_vec();
 
+                // Full gradient formula, row by row (mean and variance are per row):
+                // ∂L/∂x_i = (1/std) * [grad_normalized_i - (1/n)*sum_grad - (1/n)*normalized_i*sum_grad_normalized]
+                let mut grad_x = Vec::with_capacity(grad_normalized.len());
+                let rows = grad_normalized.chunks(h).zip(normalized.chunks(h)).zip(&self.stds);
+                for ((grad, norm), &std) in rows {
+                    let sum: f32 = grad.iter().sum();
+                    let dot: f32 = grad.iter().zip(norm).map(|(g, z)| g * z).sum();
+                    grad_x.extend(
+                        grad.iter().zip(norm).map(|(&g, &z)| (g - sum / n - z * dot / n) / std),
+                    );
+                }
+
+                grad_x.resize(self.x.len(), 0.0); // no row reads the rest of x
                 self.x.accumulate_grad(Array1::from(grad_x));
             }
 

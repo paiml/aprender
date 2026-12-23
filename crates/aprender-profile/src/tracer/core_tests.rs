@@ -88,6 +88,7 @@ fn test_trace_command_basic() {
 #[test]
 fn test_syscall_entry_creation() {
     let entry = SyscallEntry {
+        number: 0,
         name: "open".to_string(),
         args: vec!["arg1".to_string(), "arg2".to_string()],
         source: None,
@@ -111,6 +112,7 @@ fn test_syscall_entry_with_source() {
         function: Some("main".to_string()),
     };
     let entry = SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: Some(source),
@@ -375,6 +377,7 @@ fn test_initialize_tracers_html_output() {
 #[test]
 fn test_syscall_entry_with_raw_args() {
     let entry = SyscallEntry {
+        number: 0,
         name: "write".to_string(),
         args: vec!["1".to_string(), "buf".to_string(), "10".to_string()],
         source: None,
@@ -393,6 +396,7 @@ fn test_syscall_entry_with_raw_args() {
 #[test]
 fn test_syscall_entry_empty_args() {
     let entry = SyscallEntry {
+        number: 0,
         name: "getpid".to_string(),
         args: vec![],
         source: None,
@@ -1053,6 +1057,7 @@ fn test_should_print_result_none_entry() {
 #[test]
 fn test_should_print_result_with_entry_no_modes() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1068,6 +1073,7 @@ fn test_should_print_result_with_entry_no_modes() {
 #[test]
 fn test_should_print_result_stats_mode() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1083,6 +1089,7 @@ fn test_should_print_result_stats_mode() {
 #[test]
 fn test_should_print_result_json_mode() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1098,6 +1105,7 @@ fn test_should_print_result_json_mode() {
 #[test]
 fn test_should_print_result_csv_mode() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1113,6 +1121,7 @@ fn test_should_print_result_csv_mode() {
 #[test]
 fn test_should_print_result_html_mode() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1128,6 +1137,7 @@ fn test_should_print_result_html_mode() {
 #[test]
 fn test_should_print_result_all_modes() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1171,6 +1181,7 @@ fn test_record_stats_for_syscall_none_entry() {
 #[test]
 fn test_record_stats_for_syscall_none_tracker() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1186,6 +1197,7 @@ fn test_record_stats_for_syscall_none_tracker() {
 #[test]
 fn test_record_stats_for_syscall_with_data() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1209,6 +1221,7 @@ fn test_record_function_profiling_none_entry() {
 #[test]
 fn test_record_function_profiling_none_profiler() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1224,6 +1237,7 @@ fn test_record_function_profiling_none_profiler() {
 #[test]
 fn test_record_function_profiling_with_data() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1240,6 +1254,7 @@ fn test_record_function_profiling_with_data() {
 #[test]
 fn test_record_function_profiling_no_function_name() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1263,6 +1278,7 @@ fn test_handle_anomaly_detection_none_entry() {
 #[test]
 fn test_handle_anomaly_detection_none_detector() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,
@@ -1278,6 +1294,7 @@ fn test_handle_anomaly_detection_none_detector() {
 #[test]
 fn test_handle_anomaly_detection_with_data() {
     let entry = Some(SyscallEntry {
+        number: 0,
         name: "read".to_string(),
         args: vec![],
         source: None,

@@ -52,6 +52,9 @@ pub mod simd;
 pub mod tui;
 pub mod wgpu;
 
+#[cfg(test)]
+mod qwen4_bf16_gemv1_tests;
+
 pub use analyzer::{AnalysisReport, Analyzer, MudaWarning, RegisterUsage};
 pub use compare::{compare_analyses, format_comparison_json, format_comparison_text};
 pub use diff::{compare_reports, format_diff_json, format_diff_text, DiffReport, DiffThresholds};
@@ -64,3 +67,6 @@ pub use ptx::{
 pub use simd::{SimdAnalyzer, SimdArch, SimdInstructionCounts};
 pub use tui::{run_tui, TuiApp};
 pub use wgpu::{WgpuAnalyzer, WorkgroupSize};
+
+#[cfg(test)]
+mod fused_dp4a_scale_tests;

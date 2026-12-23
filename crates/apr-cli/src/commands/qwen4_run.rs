@@ -237,19 +237,44 @@ impl Qwen4CpuSession {
     }
 }
 
+#[cfg(feature = "inference")]
+pub(crate) fn format_qwen4_gpu_fallback_msg(
+    use_gpu: bool,
+    engaged: bool,
+    first_fb: Option<(&str, u32)>,
+) -> Option<String> {
+    if !use_gpu || engaged {
+        return None;
+    }
+    Some(match first_fb {
+        Some((name, qtype)) => {
+            format!("[qwen4-gpu] CPU fallback tensor: {name} (gguf qtype={qtype})")
+        }
+        None => "[qwen4-gpu] CPU fallback occurred (unattributed)".to_string(),
+    })
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>, err: &mut W) -> (Vec<u32>, String, usize, f64, bool) {
+    if let Some(msg) = format_qwen4_gpu_fallback_msg(use_gpu, engaged, first_fallback) {
+        let _ = writeln!(err, "{msg}");
+    }
+    (run.0, run.1, run.2, run.3, engaged)
+}
+
 #[cfg(feature = "inference")] #[rustfmt::skip]
 pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
     let mut sess = if use_gpu {
         #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
         #[cfg(not(feature = "cuda"))] { return Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())); }
     } else { Qwen4CpuSession::open(path)? };
-    let (toks, text, prompt_n, ms) = if stream {
+    let run = if stream {
         let mut out = std::io::stdout().lock();
         sess.generate_streaming(prompt, max_tokens, Some(&mut out))?
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
+    Ok(finalize_qwen4_run_to(run, use_gpu, sess.runner.gpu_fully_engaged(), sess.runner.first_cpu_fallback(), &mut std::io::stderr()))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]

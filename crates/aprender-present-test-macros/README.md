@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-present-test-macros = "0.29"
+aprender-present-test-macros = "0.83"
 ```
 
 ## Links

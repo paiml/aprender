@@ -12,6 +12,7 @@
 # grep, runs in milliseconds, and catches the regression that actually happens:
 # someone types "apr" instead of calling apr_binary(). Wire the cheap one; run
 # the strong one when a binary already exists.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
