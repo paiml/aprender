@@ -200,18 +200,21 @@ impl PrototypicalNetwork {
     #[must_use]
     pub fn compute_prototypes(&self, support: &[(Vec<f32>, usize)]) -> Vec<(usize, Vec<f32>)> {
         use std::collections::HashMap;
+        let Some((first, _)) = support.first() else {
+            return Vec::new();
+        };
+        let dim = first.len();
         let mut class_sums: HashMap<usize, (Vec<f32>, usize)> = HashMap::new();
 
         for (emb, class) in support {
-            let entry = class_sums
-                .entry(*class)
-                .or_insert_with(|| (vec![0.0; emb.len()], 0));
             assert!(
-                emb.len() == entry.0.len(),
-                "embeddings of class {class} must have length {}, got {}",
-                entry.0.len(),
+                emb.len() == dim,
+                "embeddings of class {class} must have length {dim}, got {}",
                 emb.len()
             );
+            let entry = class_sums
+                .entry(*class)
+                .or_insert_with(|| (vec![0.0; dim], 0));
             for (i, &v) in emb.iter().enumerate() {
                 entry.0[i] += v;
             }
@@ -234,10 +237,19 @@ impl PrototypicalNetwork {
             !prototypes.is_empty(),
             "prototypes must hold at least 1 class, got 0"
         );
-        let mut best_class = 0;
+        for (i, &v) in query.iter().enumerate() {
+            assert!(!v.is_nan(), "query must not contain NaN, got {v} at {i}");
+        }
+        let mut best_class = prototypes[0].0;
         let mut best_dist = f32::INFINITY;
 
         for (class, proto) in prototypes {
+            for (i, &v) in proto.iter().enumerate() {
+                assert!(
+                    !v.is_nan(),
+                    "prototype of class {class} must not contain NaN, got {v} at {i}"
+                );
+            }
             let dist = self.distance(query, proto);
             if dist < best_dist {
                 best_dist = dist;
@@ -312,6 +324,10 @@ impl MatchingNetwork {
         assert!(
             temperature > 0.0,
             "Temperature must be positive, got {temperature}"
+        );
+        assert!(
+            temperature.is_finite() && (1.0 / temperature).is_finite(),
+            "Temperature must be positive and finite with finite reciprocal, got {temperature}"
         );
         Self { temperature }
     }
