@@ -16,6 +16,12 @@
 //! ```
 
 use crate::autograd::Tensor;
+use std::borrow::Cow;
+
+#[path = "functional_backward.rs"]
+pub(super) mod backward;
+use crate::autograd::grad_fn::SoftmaxLastDimBackward;
+use backward::{record, LogSoftmaxBackward, SiluBackward};
 
 /// `ReLU` activation: max(0, x)
 ///
@@ -39,17 +45,8 @@ pub fn relu_scalar(x: f32) -> f32 {
 /// Leaky `ReLU` activation: `max(negative_slope` * x, x)
 #[must_use]
 pub fn leaky_relu(x: &Tensor, negative_slope: f32) -> Tensor {
-    let src = x.data();
-    let n = src.len();
-    let mut data = vec![0.0f32; n];
-    for i in 0..n {
-        data[i] = if src[i] > 0.0 {
-            src[i]
-        } else {
-            negative_slope * src[i]
-        };
-    }
-    Tensor::from_vec(data, x.shape())
+    // ONE PATH: the tensor method is the same formula and records the step.
+    x.leaky_relu(negative_slope)
 }
 
 /// Sigmoid activation: 1 / (1 + exp(-x))
@@ -91,14 +88,21 @@ pub fn sigmoid_scalar_f64(x: f64) -> f64 {
 #[must_use]
 pub fn silu(x: &Tensor) -> Tensor {
     contract_pre_silu!(x.data());
+    let result = silu_recorded(x);
+    contract_post_silu!(result.data());
+    result
+}
+
+/// SiLU and its backward step, without contract checks.
+fn silu_recorded(x: &Tensor) -> Tensor {
     let src = x.data();
     let n = src.len();
     let mut data = vec![0.0f32; n];
     for i in 0..n {
         data[i] = trueno::silu_scalar(src[i]);
     }
-    let result = Tensor::from_vec(data, x.shape());
-    contract_post_silu!(result.data());
+    let mut result = Tensor::from_vec(data, x.shape());
+    record(x, &mut result, |_| SiluBackward { x: x.clone() });
     result
 }
 
@@ -122,14 +126,8 @@ pub fn silu_scalar(x: f32) -> f32 {
 #[must_use]
 pub fn swiglu(x: &Tensor, gate: &Tensor) -> Tensor {
     contract_pre_swiglu!(x.data());
-    let src_x = x.data();
-    let src_g = gate.data();
-    let n = src_x.len();
-    let mut data = vec![0.0f32; n];
-    for i in 0..n {
-        data[i] = src_x[i] * trueno::silu_scalar(src_g[i]);
-    }
-    let result = Tensor::from_vec(data, x.shape());
+    // ONE PATH: an element-wise product of two recorded ops.
+    let result = x.mul(&silu_recorded(gate));
     contract_post_swiglu!(result.data());
     result
 }
@@ -153,8 +151,9 @@ pub fn swiglu_scalar(x: f32, gate: f32) -> f32 {
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
 #[must_use]
 pub fn softmax_1d(logits: &[f32]) -> Vec<f32> {
+    let logits = finite_masks(logits, logits.len());
     contract_pre_softmax!(logits);
-    let result = trueno::blis::softmax::softmax_1d_alloc(logits);
+    let result = trueno::blis::softmax::softmax_1d_alloc(&logits);
     contract_post_softmax!(&result);
     result
 }
@@ -239,6 +238,25 @@ pub fn gelu(x: &Tensor) -> Tensor {
     result
 }
 
+/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Give it
+/// `f32::MIN`, which the kernel turns into the same probability 0 and which keeps
+/// the kernel's finite-input contract. A row with every position masked stays as
+/// it is, so the contract still refuses it.
+fn finite_masks(data: &[f32], row_len: usize) -> Cow<'_, [f32]> {
+    if !data.contains(&f32::NEG_INFINITY) {
+        return Cow::Borrowed(data);
+    }
+    let mut out = data.to_vec();
+    for row in out.chunks_mut(row_len.max(1)) {
+        if row.iter().any(|v| v.is_finite()) {
+            row.iter_mut()
+                .filter(|v| **v == f32::NEG_INFINITY)
+                .for_each(|v| *v = f32::MIN);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// Softmax along the last dimension of an ND tensor.
 ///
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
@@ -250,13 +268,13 @@ pub fn gelu(x: &Tensor) -> Tensor {
 #[provable_contracts_macros::contract("softmax-kernel-v1", equation = "softmax")]
 #[must_use]
 pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
-    // Contract: softmax-kernel-v1.yaml precondition (pv codegen)
-    contract_pre_softmax!(x.data());
-
     let shape = x.shape();
     let last_dim = shape[shape.len() - 1];
     let batch_size: usize = shape[..shape.len() - 1].iter().product();
-    let data = x.data();
+    let data = finite_masks(x.data(), last_dim);
+    // Contract: softmax-kernel-v1.yaml precondition (pv codegen)
+    contract_pre_softmax!(data);
+
     let mut output = vec![0.0f32; data.len()];
 
     for b in 0..batch_size {
@@ -288,7 +306,11 @@ pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
         contract_post_softmax!(out);
     }
 
-    Tensor::from_vec(output, shape)
+    let mut result = Tensor::from_vec(output, shape);
+    record(x, &mut result, |y| SoftmaxLastDimBackward {
+        output: y.clone(),
+    });
+    result
 }
 
 /// Log softmax along the last dimension of an ND tensor.
@@ -320,7 +342,9 @@ pub fn log_softmax(x: &Tensor, _dim: i32) -> Tensor {
         }
     }
 
-    Tensor::from_vec(output, shape)
+    let mut result = Tensor::from_vec(output, shape);
+    record(x, &mut result, |y| LogSoftmaxBackward { output: y.clone() });
+    result
 }
 
 /// Dropout (must be called with training flag)
@@ -517,16 +541,13 @@ pub fn linear(x: &Tensor, weight: &Tensor, bias: Option<&Tensor>) -> Tensor {
 
 /// Helper: broadcast-add 1D bias to 2D output
 fn broadcast_add_1d(matrix: &Tensor, vector: &Tensor) -> Tensor {
-    let (rows, cols) = (matrix.shape()[0], matrix.shape()[1]);
-    let mut result = vec![0.0; rows * cols];
-
-    for i in 0..rows {
-        for j in 0..cols {
-            result[i * cols + j] = matrix.data()[i * cols + j] + vector.data()[j];
-        }
+    // ONE PATH: the tensor method records the step. It takes a 1D vector, so a
+    // bias of another rank (e.g. `[1, cols]`) is viewed flat first.
+    if vector.ndim() == 1 {
+        matrix.broadcast_add(vector)
+    } else {
+        matrix.broadcast_add(&vector.view(&[vector.shape().iter().product()]))
     }
-
-    Tensor::new(&result, &[rows, cols])
 }
 
 // ============================================================================
@@ -977,6 +998,10 @@ mod gelu_contract_tests {
 }
 
 #[cfg(test)]
+#[path = "functional_tests_backward.rs"]
+pub(in crate::nn) mod functional_tests_backward;
+
+#[cfg(test)]
 #[path = "functional_tests_bias_contract.rs"]
 mod functional_tests_bias_contract;
 
@@ -997,3 +1022,42 @@ mod functional_tests_relu_contract;
 mod functional_tests_sigmoid_contract;
 
 include!("functional_include_01.rs");
+
+#[cfg(test)]
+mod causal_mask_tests {
+    use super::softmax;
+    use crate::autograd::Tensor;
+    use crate::nn::transformer::{generate_causal_mask, MultiHeadAttention};
+
+    /// The library's own causal mask (-inf) must pass the library's own softmax.
+    #[test]
+    fn softmax_accepts_masked_positions_and_gives_them_zero() {
+        let scores = Tensor::from_slice(&[0.0, f32::NEG_INFINITY, 1.0, 1.0]).view(&[2, 2]);
+        let out = softmax(&scores, -1);
+        assert_eq!(out.data(), &[1.0, 0.0, 0.5, 0.5]);
+        // Same for the slice form, as used on filtered logits.
+        let out = super::softmax_1d(&[2.0, f32::NEG_INFINITY, 2.0]);
+        assert_eq!(out, [0.5, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn attention_with_causal_mask_ignores_later_tokens() {
+        let attn = MultiHeadAttention::new(4, 2);
+        let mask = generate_causal_mask(3);
+        let mut data: Vec<f32> = (0..12).map(|i| i as f32 / 10.0).collect();
+        let first = |d: &[f32]| {
+            let x = Tensor::new(d, &[1, 3, 4]);
+            attn.forward_self(&x, Some(&mask)).0.data()[..4].to_vec()
+        };
+        let before = first(&data);
+        data[8] += 5.0;
+        assert_eq!(before, first(&data));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Contract softmax")]
+    fn softmax_still_refuses_a_row_with_every_position_masked() {
+        let _ = softmax(&Tensor::from_slice(&[f32::NEG_INFINITY; 2]), -1);
+    }
+}

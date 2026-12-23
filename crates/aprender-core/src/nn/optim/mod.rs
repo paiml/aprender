@@ -5,29 +5,33 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! use aprender::nn::{Linear, Module, optim::SGD};
+//! ```
+//! use aprender::autograd::{clear_graph, Tensor};
 //! use aprender::nn::loss::MSELoss;
-//! use aprender::autograd::Tensor;
+//! use aprender::nn::{optim::SGD, Linear, Module, Optimizer};
 //!
 //! // Create model and optimizer
-//! let mut model = Linear::new(10, 5);
-//! let mut optimizer = SGD::new(model.parameters_mut(), 0.01);
+//! let mut model = Linear::new(2, 1);
+//! let mut optimizer = SGD::new(model.parameters_mut(), 0.1);
+//! let x = Tensor::from_slice(&[0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]).view(&[4, 2]);
+//! let y = Tensor::from_slice(&[0.0, 1.0, 2.0, 3.0]).view(&[4, 1]);
 //!
 //! // Training loop
-//! for epoch in 0..100 {
-//!     let x = Tensor::randn(&[32, 10]);
-//!     let y = Tensor::randn(&[32, 5]);
+//! let mut losses = Vec::new();
+//! for _epoch in 0..100 {
+//!     clear_graph();
 //!
 //!     // Forward pass
 //!     let pred = model.forward(&x);
 //!     let loss = MSELoss::new().forward(&pred, &y);
+//!     losses.push(loss.data()[0]);
 //!
-//!     // Backward pass
+//!     // Backward pass and update. `step()` alone changes no parameter.
 //!     optimizer.zero_grad();
 //!     loss.backward();
-//!     optimizer.step();
+//!     optimizer.step_with_params(&mut model.parameters_mut());
 //! }
+//! assert!(losses[99] < 0.1 * losses[0], "loss did not fall: {losses:?}");
 //! ```
 //!
 //! # References
@@ -154,10 +158,11 @@ impl SGD {
         let param_data = param.data_mut();
 
         // Initialize velocity if needed
-        if !self.initialized || idx >= self.velocities.len() {
-            if idx >= self.velocities.len() {
-                self.velocities.resize(idx + 1, Vec::new());
-            }
+        if idx >= self.velocities.len() {
+            self.velocities.resize(idx + 1, Vec::new());
+        }
+        // An earlier parameter without a gradient leaves an empty slot.
+        if !self.initialized || self.velocities[idx].len() != param_data.len() {
             self.velocities[idx] = vec![0.0; param_data.len()];
         }
 
@@ -307,11 +312,11 @@ impl Adam {
         let param_data = param.data_mut();
 
         // Initialize state if needed
-        if !self.initialized || idx >= self.m.len() {
-            if idx >= self.m.len() {
-                self.m.resize(idx + 1, Vec::new());
-                self.v.resize(idx + 1, Vec::new());
-            }
+        if idx >= self.m.len() {
+            self.m.resize(idx + 1, Vec::new());
+            self.v.resize(idx + 1, Vec::new());
+        }
+        if !self.initialized || self.m[idx].len() != param_data.len() {
             self.m[idx] = vec![0.0; param_data.len()];
             self.v[idx] = vec![0.0; param_data.len()];
         }

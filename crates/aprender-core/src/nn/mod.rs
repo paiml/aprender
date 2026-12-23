@@ -100,3 +100,7 @@ pub use transformer::{
     generate_causal_mask, ALiBi, GroupedQueryAttention, LinearAttention, MultiHeadAttention,
     PositionalEncoding, RotaryPositionEmbedding, TransformerDecoderLayer, TransformerEncoderLayer,
 };
+
+#[cfg(test)]
+#[path = "tests_inference_tape.rs"]
+mod tests_inference_tape;

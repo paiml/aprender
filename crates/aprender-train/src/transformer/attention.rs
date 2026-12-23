@@ -256,7 +256,7 @@ fn split_and_backward_heads(
         }
         head_out.accumulate_grad(Array1::from(grad_head));
         if let Some(op) = head_out.backward_op() {
-            op.backward();
+            crate::autograd::finish(head_out, || op.backward());
         }
     }
 }
@@ -327,7 +327,7 @@ impl BackwardOp for BridgeBwd {
             }
         };
         if let Some(g) = self.3.borrow().clone() {
-            run(&self.2, g);
+            crate::autograd::finish(&self.1, || run(&self.2, g));
             if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
                 run(&self.0, gx);
             }
