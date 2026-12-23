@@ -237,10 +237,14 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     echo "  nondump: server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2
   fi
   printf '%s' "$spid" > "$TMP/nondump.pid"
-  td=$(ladder_serve_teardown "$pid" "$port") || true
-  if [ "$td" != "failed" ] || ! alive "$spid"; then
-    echo "  FAIL nondump: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'failed' and alive"; fails=1
-  else echo "  ok   nondump: '$td', unreadable-proc server not misreported clean"; fi
+  if readlink -f "/proc/$spid/cwd" >/dev/null 2>&1; then
+    echo "  skip nondump: could not check (/proc/$spid/cwd is readable, e.g. running as root)"
+  else
+    td=$(ladder_serve_teardown "$pid" "$port") || true
+    if [ "$td" != "failed" ] || ! alive "$spid"; then
+      echo "  FAIL nondump: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'failed' and alive"; fails=1
+    else echo "  ok   nondump: '$td', unreadable-proc server not misreported clean"; fi
+  fi
   kill -9 "$spid" "$pid" 2>/dev/null || true
 
   return "$fails"
@@ -349,7 +353,12 @@ if [ "$SELF_TEST" -eq 1 ]; then
   grep -q 'PLANTED' <<< "$uplanted" || { echo "  self-test: could not plant the unreadable-cwd regression — the anchor moved" >&2; exit 2; }
   uout=$(run_cases "$uplanted" 2>&1) || true
   printf '%s\n' "$uout"
-  if ! grep -q "^  FAIL nondump: teardown='clean', server alive=yes" <<< "$uout" \
+  if grep -q '^  skip nondump: could not check' <<< "$uout"; then
+    if [ "$(grep -c '^  FAIL' <<< "$uout")" -ne 0 ]; then
+      echo "SELF-TEST FAIL: unexpected FAIL row while nondump was skipped"; exit 1
+    fi
+    echo "  skip self-test nondump: could not check (/proc/<pid>/cwd is readable)"
+  elif ! grep -q "^  FAIL nondump: teardown='clean', server alive=yes" <<< "$uout" \
     || [ "$(grep -c '^  FAIL' <<< "$uout")" -ne 1 ]; then
     echo "SELF-TEST FAIL: unreadable-cwd plant must turn EXACTLY nondump red with clean/alive"; exit 1
   fi
