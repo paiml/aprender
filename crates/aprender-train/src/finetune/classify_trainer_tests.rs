@@ -5702,3 +5702,67 @@ fn train_with_monitor_writer_completes_the_state_file_5686() {
     assert!(!state.is_empty(), "the monitor wrote a state file");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn test_train_epoch_records_step_loss_not_running_average() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let mk_trainer = || {
+        let _guard = crate::transformer::init::lock_init_seed(42);
+        let cfg = TrainingConfig {
+            epochs: 1,
+            val_split: 0.2,
+            checkpoint_dir: dir.path().join("ckpt"),
+            seed: 42,
+            ..TrainingConfig::default()
+        };
+        let mut t =
+            ClassifyTrainer::new(tiny_pipeline(2), make_corpus(20, 2), cfg).expect("valid trainer");
+        t.shuffle_training_data(0);
+        t
+    };
+
+    let (epoch_avg, batch_size, num_batches) = {
+        let mut t1 = mk_trainer();
+        let bs = t1.pipeline.config.batch_size;
+        let nb = t1.train_tokens.len().div_ceil(bs);
+        let mut writer = crate::monitor::tui::TrainingStateWriter::new(dir.path(), "step", "tiny");
+        writer.set_epochs(1, nb);
+        writer.start().expect("start monitor");
+        t1.set_monitor_writer(writer);
+        let mut s1 = WarmupCosineDecayLR::new(t1.pipeline.optimizer_lr(), 1e-6, 0, nb);
+        let (avg, _) = t1.train_epoch(&mut s1, 0);
+        (avg, bs, nb)
+    };
+
+    let mut t2 = mk_trainer();
+    let mut s2 = WarmupCosineDecayLR::new(t2.pipeline.optimizer_lr(), 1e-6, 0, num_batches);
+    let mut step_losses = Vec::new();
+    let mut running_avgs = Vec::new();
+    let (mut total_loss, mut total_samples) = (0.0f32, 0usize);
+    for chunk in t2.train_tokens.chunks(batch_size) {
+        t2.pipeline.set_optimizer_lr(s2.get_lr());
+        let r = t2.pipeline.train_batch_tokenized(chunk);
+        step_losses.push(r.avg_loss);
+        total_loss += r.avg_loss * r.total as f32;
+        total_samples += r.total;
+        running_avgs.push(total_loss / total_samples as f32);
+        s2.step();
+    }
+
+    let pts = crate::monitor::tui::read_history(dir.path()).expect("read history");
+    assert!(pts.len() >= 2, "need at least two batches, got {}", pts.len());
+    assert_eq!(pts.len(), step_losses.len());
+    assert!(
+        step_losses.iter().zip(&running_avgs).any(|(s, r)| (s - r).abs() > 1e-5),
+        "step losses {step_losses:?} should differ from running averages {running_avgs:?}"
+    );
+    for (pt, &want) in pts.iter().zip(&step_losses) {
+        let got = pt.loss.expect("step loss recorded");
+        assert!((got - want).abs() < 1e-5, "step {}: got {got}, want {want}", pt.step);
+    }
+    let expected_epoch_avg = total_loss / total_samples as f32;
+    assert!(
+        (epoch_avg - expected_epoch_avg).abs() < 1e-5,
+        "epoch avg {epoch_avg} != {expected_epoch_avg}"
+    );
+}

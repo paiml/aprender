@@ -276,3 +276,39 @@ fn a_gpu_value_that_was_not_read_is_drawn_as_a_dash() {
     let drawn = format!("{:?}", canvas.commands());
     assert!(drawn.contains("Util: -  VRAM: -  Temp: -"), "got: {drawn}");
 }
+
+#[test]
+fn sample_peek_and_gpu_process_non_finite_roundtrip_as_nan() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut state = TrainingState::new(dir.path());
+    let snap = TrainingSnapshot {
+        status: TrainingStatus::Running,
+        gpu: Some(GpuTelemetry {
+            device_name: "RTX 4090".into(),
+            vram_total_gb: 24.0,
+            processes: vec![GpuProcessInfo {
+                pid: 42,
+                exe_path: "/usr/bin/apr".into(),
+                gpu_memory_mb: 1024,
+                cpu_percent: f32::INFINITY,
+                rss_mb: 512,
+            }],
+            ..Default::default()
+        }),
+        sample: Some(SamplePeek {
+            input_preview: "in".into(),
+            target_preview: "tgt".into(),
+            generated_preview: "gen".into(),
+            token_match_percent: f32::NAN,
+        }),
+        ..Default::default()
+    };
+
+    state.write(&snap).expect("write");
+    let restored = state.read().expect("read").expect("snapshot present");
+    let gpu = restored.gpu.expect("gpu present");
+    assert_eq!(gpu.processes.len(), 1);
+    assert!(gpu.processes[0].cpu_percent.is_nan());
+    let sample = restored.sample.expect("sample present");
+    assert!(sample.token_match_percent.is_nan());
+}

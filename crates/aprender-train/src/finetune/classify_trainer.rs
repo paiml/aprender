@@ -726,8 +726,7 @@ impl ClassifyTrainer {
             total_correct += result.correct;
             total_samples += result.total;
 
-            let running_avg_loss =
-                if total_samples > 0 { total_loss / total_samples as f32 } else { 0.0 };
+            let step_loss = if result.total > 0 { result.avg_loss } else { f32::NAN };
             let elapsed_secs = epoch_start.elapsed().as_secs_f32();
             let samples_per_sec =
                 if elapsed_secs > 0.0 { total_samples as f32 / elapsed_secs } else { 0.0 };
@@ -742,7 +741,7 @@ impl ClassifyTrainer {
                 let _ = writer.update_step(
                     epoch + 1,
                     step,
-                    running_avg_loss,
+                    step_loss,
                     current_lr,
                     result.grad_norm,
                     samples_per_sec,

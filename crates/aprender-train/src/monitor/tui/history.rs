@@ -17,7 +17,7 @@ pub struct HistoryPoint {
     pub grad_norm: Option<f32>,
     pub timestamp: u64,
 }
-/// Append one whole line; a value that is not finite is written as null.
+/// Append one whole line; non-finite values and a zero grad_norm are written as null.
 pub fn append_history(dir: &Path, step: u64, loss: f32, lr: f32, grad_norm: f32) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut f = OpenOptions::new().create(true).append(true).read(true).open(dir.join(LOG))?;
@@ -25,8 +25,9 @@ pub fn append_history(dir: &Path, step: u64, loss: f32, lr: f32, grad_norm: f32)
     let _ = f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut b));
     let nl = if b[0] == b'\n' { "" } else { "\n" };
     let o = |v: f32| v.is_finite().then_some(v);
+    let gn = (grad_norm.is_finite() && grad_norm != 0.0).then_some(grad_norm);
     let timestamp = super::state::now_ms();
-    let p = HistoryPoint { step, loss: o(loss), lr: o(lr), grad_norm: o(grad_norm), timestamp };
+    let p = HistoryPoint { step, loss: o(loss), lr: o(lr), grad_norm: gn, timestamp };
     let j = serde_json::to_string(&p).map_err(io::Error::other)?;
     let rest = j.strip_prefix('{').unwrap_or(&j);
     f.write_all(format!("{nl}{{\"type\":\"step\",{rest}\n").as_bytes())
@@ -52,7 +53,9 @@ pub fn read_history(dir: &Path) -> Result<Vec<HistoryPoint>> {
         .split(|&b| b == b'\n')
         .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
         .filter(|v| v.get("type").and_then(serde_json::Value::as_str) == Some("step"))
-        .filter_map(|v| serde_json::from_value(v).ok())
+        .filter_map(|v| serde_json::from_value::<HistoryPoint>(v).ok())
+        // The CUDA loop writes its own lines: a zero norm is not a measured one there either.
+        .map(|p| HistoryPoint { grad_norm: p.grad_norm.filter(|g| *g != 0.0), ..p })
         .collect())
 }
 

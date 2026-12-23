@@ -50,6 +50,7 @@ pub struct GpuProcessInfo {
     /// GPU memory used by this process in MB
     pub gpu_memory_mb: u64,
     /// CPU usage percentage (0-100)
+    #[serde(deserialize_with = "de_f32")]
     pub cpu_percent: f32,
     /// Resident set size (RSS) in MB
     pub rss_mb: u64,
@@ -114,6 +115,7 @@ pub struct SamplePeek {
     /// Generated test code (truncated for display)
     pub generated_preview: String,
     /// Token match percentage (0-100)
+    #[serde(deserialize_with = "de_f32")]
     pub token_match_percent: f32,
 }
 

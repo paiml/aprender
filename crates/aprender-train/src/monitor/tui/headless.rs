@@ -332,26 +332,14 @@ impl HeadlessMonitor {
         state: &mut super::state::TrainingState,
         mut writer: HeadlessWriter<W>,
     ) -> io::Result<()> {
+        let mut said_stale = false;
         loop {
             if let Some(snapshot) = state.read()? {
                 writer.write(&snapshot)?;
-
-                // Check for completion
+                if let Some(msg) = notice(&snapshot.status, &mut said_stale) {
+                    eprintln!("\n{msg}");
+                }
                 if snapshot.status.is_ended() {
-                    // Write final status
-                    match &snapshot.status {
-                        TrainingStatus::Completed => {
-                            eprintln!("\nTraining completed successfully.");
-                        }
-                        TrainingStatus::Failed(msg) => {
-                            eprintln!("\nTraining failed: {msg}");
-                        }
-                        TrainingStatus::Interrupted => eprintln!("\nTraining interrupted."),
-                        TrainingStatus::Stale => eprintln!("\nTraining state is stale."),
-                        TrainingStatus::Initializing
-                        | TrainingStatus::Running
-                        | TrainingStatus::Paused => {}
-                    }
                     break;
                 }
             }
@@ -360,6 +348,25 @@ impl HeadlessMonitor {
         }
 
         Ok(())
+    }
+}
+
+fn notice(status: &TrainingStatus, said_stale: &mut bool) -> Option<String> {
+    if !matches!(status, TrainingStatus::Stale) {
+        *said_stale = false;
+    }
+    match status {
+        TrainingStatus::Completed => Some("Training completed successfully.".into()),
+        TrainingStatus::Failed(msg) => Some(format!("Training failed: {msg}")),
+        TrainingStatus::Interrupted => Some("Training interrupted.".into()),
+        TrainingStatus::Stale if !*said_stale => {
+            *said_stale = true;
+            Some("Training state is stale.".into())
+        }
+        TrainingStatus::Initializing
+        | TrainingStatus::Running
+        | TrainingStatus::Paused
+        | TrainingStatus::Stale => None,
     }
 }
 
@@ -850,5 +857,39 @@ mod tests {
         let json = serde_json::to_string(&sample).expect("serialize should succeed");
         assert!(json.contains("fn add"));
         assert!(json.contains("100"));
+    }
+
+    #[test]
+    fn test_notice_messages_and_stale_once_until_change() {
+        let mut said_stale = false;
+        assert_eq!(notice(&TrainingStatus::Initializing, &mut said_stale), None);
+        assert_eq!(notice(&TrainingStatus::Running, &mut said_stale), None);
+        assert_eq!(notice(&TrainingStatus::Paused, &mut said_stale), None);
+
+        assert_eq!(
+            notice(&TrainingStatus::Stale, &mut said_stale).as_deref(),
+            Some("Training state is stale.")
+        );
+        assert_eq!(notice(&TrainingStatus::Stale, &mut said_stale), None);
+
+        assert_eq!(notice(&TrainingStatus::Running, &mut said_stale), None);
+        assert_eq!(
+            notice(&TrainingStatus::Stale, &mut said_stale).as_deref(),
+            Some("Training state is stale.")
+        );
+        assert_eq!(notice(&TrainingStatus::Stale, &mut said_stale), None);
+
+        assert_eq!(
+            notice(&TrainingStatus::Completed, &mut said_stale).as_deref(),
+            Some("Training completed successfully.")
+        );
+        assert_eq!(
+            notice(&TrainingStatus::Failed("oom".into()), &mut said_stale).as_deref(),
+            Some("Training failed: oom")
+        );
+        assert_eq!(
+            notice(&TrainingStatus::Interrupted, &mut said_stale).as_deref(),
+            Some("Training interrupted.")
+        );
     }
 }

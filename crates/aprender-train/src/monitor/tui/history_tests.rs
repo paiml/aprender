@@ -269,3 +269,55 @@ fn cpu_running_snapshot_deduped_and_cuda_snapshot_ignored() {
     cuda_state.write(&cuda_snap).expect("write cuda");
     assert!(read_history(cuda_dir.path()).expect("read cuda").is_empty());
 }
+
+#[test]
+fn zero_grad_norm_writes_null_while_zero_loss_and_lr_stay() {
+    let dir = TempDir::new().expect("tempdir");
+    append_history(dir.path(), 1, 0.0, 0.0, 0.0).expect("append zeros");
+
+    let text = fs::read_to_string(dir.path().join("training_log.jsonl")).expect("read raw");
+    let val: serde_json::Value = serde_json::from_str(text.trim()).expect("valid json");
+    assert!(val["grad_norm"].is_null(), "0.0 grad_norm must be written as null");
+    assert_eq!(val["loss"].as_f64(), Some(0.0), "0.0 loss must stay");
+    assert_eq!(val["lr"].as_f64(), Some(0.0), "0.0 lr must stay");
+
+    let pts = read_history(dir.path()).expect("read_history");
+    assert_eq!(pts.len(), 1);
+    assert!(pts[0].grad_norm.is_none());
+    assert_eq!(pts[0].loss, Some(0.0));
+    assert_eq!(pts[0].lr, Some(0.0));
+
+    let dir2 = TempDir::new().expect("tempdir2");
+    let mut writer = TrainingStateWriter::new(dir2.path(), "exp", "model");
+    writer.set_epochs(1, 2);
+    writer.start().expect("start");
+    writer.update_step(1, 1, 0.0, 0.0, 0.0, 100.0, 0.5).expect("update_step");
+
+    let raw2 = fs::read_to_string(dir2.path().join("training_log.jsonl")).expect("read raw2");
+    let val2: serde_json::Value = serde_json::from_str(raw2.trim()).expect("valid json2");
+    assert!(val2["grad_norm"].is_null(), "update_step 0.0 grad_norm must be null");
+    assert_eq!(val2["loss"].as_f64(), Some(0.0));
+    assert_eq!(val2["lr"].as_f64(), Some(0.0));
+
+    let pts2 = read_history(dir2.path()).expect("read_history2");
+    assert_eq!(pts2.len(), 1);
+    assert!(pts2[0].grad_norm.is_none());
+    assert_eq!(pts2[0].loss, Some(0.0));
+    assert_eq!(pts2[0].lr, Some(0.0));
+}
+
+#[test]
+fn a_line_of_the_cuda_loop_is_read_and_its_zero_grad_norm_is_not_a_measurement() {
+    let dir = TempDir::new().expect("tempdir");
+    let line = |step: u64, norm: f32| {
+        format!(
+            "{{\"type\":\"step\",\"step\":{step},\"loss\":1.5,\"lr\":0.001,\"tok_s\":9.0,\
+             \"grad_norm\":{norm},\"epoch\":0,\"timestamp\":7}}\n"
+        )
+    };
+    let text = line(1, 0.0) + &line(2, 0.5);
+    fs::write(dir.path().join("training_log.jsonl"), text).expect("write");
+
+    let pts = read_history(dir.path()).expect("read_history");
+    assert_eq!(pts.iter().map(|p| p.grad_norm).collect::<Vec<_>>(), [None, Some(0.5)]);
+}

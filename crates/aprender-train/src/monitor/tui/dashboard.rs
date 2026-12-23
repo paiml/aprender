@@ -191,16 +191,17 @@ fn build_gpu_panel(snap: &TrainingSnapshot) -> Border {
             .child(Text::new("N/A (CPU training)").with_color(Color::new(0.5, 0.5, 0.5, 1.0)));
     };
 
-    // The widget below would draw an unread value as 0; say what was not measured instead.
-    if [gpu.utilization_percent, gpu.vram_used_gb, gpu.temperature_celsius]
+    // The widget below would draw an unread value as 0 or NaN; say what was not measured instead.
+    if [gpu.utilization_percent, gpu.vram_used_gb, gpu.temperature_celsius, gpu.power_watts]
         .iter()
         .any(|v| !v.is_finite())
     {
         let line = format!(
-            "Util: {}  VRAM: {}  Temp: {}",
+            "Util: {}  VRAM: {}  Temp: {}  Power: {}",
             shown(gpu.utilization_percent, |v| format!("{v:.0}%")),
             shown(gpu.vram_used_gb, |v| format!("{v:.1}GB")),
             shown(gpu.temperature_celsius, |v| format!("{v:.0}C")),
+            shown(gpu.power_watts, |v| format!("{v:.0}W")),
         );
         return Border::rounded(format!("GPU: {}", truncate_str(&gpu.device_name, 20)))
             .child(Text::new(line).with_color(Color::WHITE));
@@ -248,6 +249,7 @@ fn build_loss_panel(snap: &TrainingSnapshot) -> Border {
 
 /// Convert entrenar `GpuTelemetry` to presentar `GpuDevice`.
 fn convert_gpu_device(gpu: &super::state::GpuTelemetry) -> GpuDevice {
+    let limit = gpu.power_limit_watts.is_finite().then_some(gpu.power_limit_watts);
     GpuDevice::new(&gpu.device_name)
         .with_vendor(GpuVendor::Nvidia)
         .with_utilization(gpu.utilization_percent)
@@ -256,7 +258,7 @@ fn convert_gpu_device(gpu: &super::state::GpuTelemetry) -> GpuDevice {
             (gpu.vram_used_gb.max(0.0) * 1_073_741_824.0) as u64,
             (gpu.vram_total_gb.max(0.0) * 1_073_741_824.0) as u64,
         )
-        .with_power(gpu.power_watts, Some(gpu.power_limit_watts))
+        .with_power(gpu.power_watts, limit)
 }
 
 /// Convert entrenar `GpuProcessInfo` to presentar `GpuProcess`.
@@ -924,5 +926,35 @@ mod tests {
         dash.snapshot = Some(snap);
         dash.rebuild_widgets();
         assert!(!dash.is_finished(), "a stale run is still watched");
+    }
+
+    #[test]
+    fn test_gpu_panel_unmeasured_power_renders_dash_and_finite_limit() {
+        let mut snap = make_snapshot();
+        let mut gpu = make_gpu();
+        gpu.power_watts = f32::NAN;
+        gpu.power_limit_watts = f32::NAN;
+        assert!(convert_gpu_device(&gpu).power_limit.is_none());
+
+        snap.gpu = Some(gpu);
+        let mut panel = build_gpu_panel(&snap);
+        let mut canvas = presentar_core::RecordingCanvas::new();
+        panel.layout(Rect::new(0.0, 0.0, 120.0, 10.0));
+        panel.paint(&mut canvas);
+        let drawn = format!("{:?}", canvas.commands());
+        assert!(drawn.contains("Power: -"), "expected Power: -, got: {drawn}");
+        assert!(!drawn.contains("NaN"), "unexpected NaN in: {drawn}");
+
+        let mut gpu2 = make_gpu();
+        gpu2.utilization_percent = f32::NAN;
+        gpu2.power_watts = 310.0;
+        assert_eq!(convert_gpu_device(&gpu2).power_limit, Some(450.0));
+        snap.gpu = Some(gpu2);
+        let mut panel2 = build_gpu_panel(&snap);
+        let mut canvas2 = presentar_core::RecordingCanvas::new();
+        panel2.layout(Rect::new(0.0, 0.0, 120.0, 10.0));
+        panel2.paint(&mut canvas2);
+        let drawn2 = format!("{:?}", canvas2.commands());
+        assert!(drawn2.contains("Util: -") && drawn2.contains("Power: 310W"), "got: {drawn2}");
     }
 }
