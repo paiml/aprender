@@ -18,8 +18,9 @@
 use crate::autograd::Tensor;
 
 #[path = "functional_backward.rs"]
-mod backward;
-use backward::{record, SiluBackward};
+pub(super) mod backward;
+use crate::autograd::grad_fn::SoftmaxLastDimBackward;
+use backward::{record, LogSoftmaxBackward, SiluBackward};
 
 /// `ReLU` activation: max(0, x)
 ///
@@ -284,7 +285,11 @@ pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
         contract_post_softmax!(out);
     }
 
-    Tensor::from_vec(output, shape)
+    let mut result = Tensor::from_vec(output, shape);
+    record(x, &mut result, |y| SoftmaxLastDimBackward {
+        output: y.clone(),
+    });
+    result
 }
 
 /// Log softmax along the last dimension of an ND tensor.
@@ -316,7 +321,9 @@ pub fn log_softmax(x: &Tensor, _dim: i32) -> Tensor {
         }
     }
 
-    Tensor::from_vec(output, shape)
+    let mut result = Tensor::from_vec(output, shape);
+    record(x, &mut result, |y| LogSoftmaxBackward { output: y.clone() });
+    result
 }
 
 /// Dropout (must be called with training flag)
@@ -971,7 +978,7 @@ mod gelu_contract_tests {
 
 #[cfg(test)]
 #[path = "functional_tests_backward.rs"]
-mod functional_tests_backward;
+pub(in crate::nn) mod functional_tests_backward;
 
 #[cfg(test)]
 #[path = "functional_tests_bias_contract.rs"]

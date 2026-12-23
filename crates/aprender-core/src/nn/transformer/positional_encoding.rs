@@ -497,18 +497,8 @@ pub(super) fn add_mask(scores: &Tensor, mask: &Tensor) -> Tensor {
 ///
 /// ONE PATH: Delegates to `nn::functional::softmax` (UCBD §4).
 pub(super) fn softmax_last_dim(x: &Tensor) -> Tensor {
-    let mut result = crate::nn::functional::softmax(x, -1);
-
-    // PMAT-914 / OBLIG-ATTENTION-BACKWARD-GRAD-FLOW: record the softmax edge so
-    // gradient flows back through the attention weights to Q and K.
-    let out_for_grad = Tensor::from_vec(result.data().to_vec(), result.shape());
-    record_attention_grad(x, &mut result, move || {
-        std::sync::Arc::new(crate::autograd::grad_fn::SoftmaxLastDimBackward {
-            output: out_for_grad,
-        })
-    });
-
-    result
+    // PMAT-914: the functional op records the edge; a second record doubles it.
+    crate::nn::functional::softmax(x, -1)
 }
 
 /// ONE PATH: Delegates to `nn::functional::dropout` (UCBD §4).
