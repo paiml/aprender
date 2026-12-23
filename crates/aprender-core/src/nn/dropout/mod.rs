@@ -440,6 +440,9 @@ pub struct DropBlock {
 }
 
 mod drop_connect;
+#[cfg(test)]
+#[path = "tests_backward.rs"]
+mod tests_backward;
 pub use drop_connect::*;
 
 #[cfg(test)]
