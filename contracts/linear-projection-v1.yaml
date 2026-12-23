@@ -77,9 +77,12 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Data.Fintype.BigOperators
     notes: >-
-      Over real numbers, for all R and W; covers broadcast_add (aprender-core) and add_row_bias
-      (aprender-train). Rounding, and that the Rust code follows the formula, are tested, not
-      proved. rowBias_zero_backward_wrong: the zero gradient of a missing backward step is wrong.
+      Over real numbers, for all R and W. Covers three places: broadcast_add_1d in aprender-core
+      nn/functional.rs (FALSIFY-LP-006), EncoderFeedForward::forward in aprender-train
+      transformer/feedforward.rs (FALSIFY-LP-007) and MultiHeadAttention::forward in
+      transformer/attention.rs (FALSIFY-LP-008), the last two through add_row_bias. Rounding, and
+      that the Rust code follows the formula, are tested, not proved.
+      rowBias_zero_backward_wrong: the zero gradient of a missing backward step is wrong.
 - id: LP127A-GRAD-007
   type: equivalence
   property: The flat i mod width sum of add_row_bias is the bias gradient
