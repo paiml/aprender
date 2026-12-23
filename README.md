@@ -95,7 +95,7 @@ The `apr` commands:
 | `apr merge` | Merge multiple models |
 | `apr quantize` | Quantize model weights (GH-243) |
 | `apr finetune` | Fine-tune model with LoRA/QLoRA (GH-244) |
-| `apr prune` | Prune model (structured/unstructured pruning) (GH-247) |
+| `apr prune` | Prune model weights or layers (magnitude, depth) (GH-247) |
 | `apr distill` | Knowledge distillation (teacher -> student) (GH-247, ALB-011) |
 | `apr learn` | Deterministic contextual bandit policy for kernel/inference RL (APR-LEARN-001) |
 | `apr mcp` | Start the MCP (Model Context Protocol) server over stdio |

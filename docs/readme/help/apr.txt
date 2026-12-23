@@ -30,7 +30,7 @@ Commands:
   merge                    Merge multiple models
   quantize                 Quantize model weights (GH-243)
   finetune                 Fine-tune model with LoRA/QLoRA (GH-244)
-  prune                    Prune model (structured/unstructured pruning) (GH-247)
+  prune                    Prune model weights or layers (magnitude, depth) (GH-247)
   distill                  Knowledge distillation (teacher -> student) (GH-247, ALB-011)
   learn                    Deterministic contextual bandit policy for kernel/inference RL
                            (APR-LEARN-001)

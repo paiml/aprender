@@ -310,7 +310,7 @@ commands:
 
   - name: prune
     category: training
-    description: "Prune model (structured/unstructured)"
+    description: "Prune model weights or layers (magnitude, depth)"
     requires_model: true
     kinds: {generative: receipt, embedding: receipt}
     side_effects: [filesystem]

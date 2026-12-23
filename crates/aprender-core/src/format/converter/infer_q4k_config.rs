@@ -194,13 +194,15 @@ mod qwen35_gguf;
 
 // Merge functionality extracted to merge.rs (PMAT-197)
 mod merge;
-pub use merge::{apr_merge, MergeOptions, MergeReport, MergeStrategy};
+pub use merge::{
+    apr_merge, check_merge_output, validate_merge_plan, write_apr_keeping_metadata, MergeOptions,
+    MergeReport, MergeStrategy,
+};
 
 // Evolutionary merge optimization (GH-444)
 pub mod evolutionary_merge;
 pub use evolutionary_merge::{
-    evolutionary_merge as evolutionary_merge_fn, EvolutionaryMergeConfig,
-    EvolutionaryMergeResult,
+    evolutionary_merge as evolutionary_merge_fn, EvolutionaryMergeConfig, EvolutionaryMergeResult,
 };
 // For tests
 

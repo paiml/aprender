@@ -1,9 +1,8 @@
 /// Does this pruning method REMOVE parameters, or only set them to zero?
 ///
-/// Only depth pruning drops tensors. Magnitude / Wanda / SparseGPT — and
-/// `Structured` / `Width`, which both dispatch to `prune_magnitude` — zero
-/// weights in place: `apply_pruning` returns the same tensors with the same
-/// shapes, so the serialized file cannot shrink.
+/// Only depth pruning drops tensors. Magnitude pruning zeroes weights in place:
+/// `apply_pruning` returns the same tensors with the same shapes, so the
+/// serialized file cannot shrink. Other methods are refused before pruning.
 fn method_removes_parameters(method: PruneMethod) -> bool {
     matches!(method, PruneMethod::Depth)
 }
@@ -61,19 +60,15 @@ fn plan_param_counts(
         None
     };
 
+    if let Some(layers) = removed_layers.as_ref() {
+        check_layers_present(listing.tensors.iter().map(|t| t.name.as_str()), layers)?;
+    }
+
     for t in &listing.tensors {
         let n: u64 = t.shape.iter().map(|d| *d as u64).product::<u64>();
         total += n;
         let dropped = removed_layers.as_ref().is_some_and(|layers| {
-            layers.iter().any(|idx| {
-                [
-                    format!("layers.{idx}."),
-                    format!("blk.{idx}."),
-                    format!("h.{idx}."),
-                ]
-                .iter()
-                .any(|p| t.name.contains(p.as_str()))
-            })
+            layer_index(&t.name).is_some_and(|(_, layer)| layers.contains(&layer))
         });
         if !dropped {
             kept += n;
@@ -173,6 +168,10 @@ fn prune_magnitude(
     let mut result = std::collections::BTreeMap::new();
 
     for (name, (data, shape)) in tensors {
+        if data.is_empty() {
+            result.insert(name.clone(), (Vec::new(), shape.clone()));
+            continue;
+        }
         // Collect absolute values and find the threshold
         let mut abs_vals: Vec<f32> = data.iter().map(|v| v.abs()).collect();
         abs_vals.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -222,29 +221,61 @@ fn parse_layer_spec(layer_spec: &str) -> Result<Vec<usize>> {
     }
 }
 
-/// Depth pruning: remove entire layers by name pattern
+/// Where the layer number stands in `model.layers.3.x`, `blk.3.x` or `h.3.x`.
+fn layer_index(name: &str) -> Option<(std::ops::Range<usize>, usize)> {
+    ["layers.", "blk.", "h."].iter().find_map(|marker| {
+        let segments = name.match_indices(marker);
+        let mut segments = segments.filter(|(at, _)| *at == 0 || name[..*at].ends_with('.'));
+        segments.find_map(|(at, _)| {
+            let start = at + marker.len();
+            let end = start + name[start..].find('.')?;
+            Some((start..end, name[start..end].parse().ok()?))
+        })
+    })
+}
+
+/// Refuse a `--remove-layers` that names no layer, or one the model does not have.
+fn check_layers_present<'a>(names: impl Iterator<Item = &'a str>, layers: &[usize]) -> Result<()> {
+    let present: std::collections::BTreeSet<usize> = names
+        .filter_map(|n| layer_index(n).map(|(_, layer)| layer))
+        .collect();
+    let absent: Vec<usize> = layers
+        .iter()
+        .copied()
+        .filter(|l| !present.contains(l))
+        .collect();
+    let keeps_one = present.iter().any(|l| !layers.contains(l));
+    if layers.is_empty() || !absent.is_empty() || !keeps_one {
+        return Err(CliError::ValidationFailed(format!(
+            "--remove-layers must name layers of the model and leave one: it has {present:?}, \
+             not found: {absent:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Depth pruning: remove entire layers, and number the ones that stay from 0 up.
 #[allow(clippy::type_complexity)]
 fn prune_depth(
     tensors: &std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     layer_spec: &str,
 ) -> Result<std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>> {
-    let layers_to_remove = parse_layer_spec(layer_spec)?;
+    let mut layers_to_remove = parse_layer_spec(layer_spec)?;
+    layers_to_remove.sort_unstable();
+    layers_to_remove.dedup();
+    check_layers_present(tensors.keys().map(String::as_str), &layers_to_remove)?;
 
     let mut result = std::collections::BTreeMap::new();
-    for (name, (data, shape)) in tensors {
-        // Check if tensor belongs to a removed layer (e.g., "model.layers.20.self_attn.q_proj.weight")
-        let should_remove = layers_to_remove.iter().any(|layer_idx| {
-            let patterns = [
-                format!("layers.{layer_idx}."),
-                format!("blk.{layer_idx}."),
-                format!("h.{layer_idx}."),
-            ];
-            patterns.iter().any(|p| name.contains(p))
-        });
-
-        if !should_remove {
-            result.insert(name.clone(), (data.clone(), shape.clone()));
+    for (name, value) in tensors {
+        let mut new_name = name.clone();
+        if let Some((at, layer)) = layer_index(name) {
+            if layers_to_remove.contains(&layer) {
+                continue;
+            }
+            let below = layers_to_remove.iter().filter(|r| **r < layer).count();
+            new_name.replace_range(at, &(layer - below).to_string());
         }
+        result.insert(new_name, value.clone());
     }
 
     Ok(result)
@@ -295,6 +326,14 @@ mod tests {
         std::fs::write(path, out).expect("write safetensors fixture");
     }
 
+    fn write_apr(path: &Path, tensors: &[(&str, Vec<usize>)]) {
+        let mut writer = aprender::format::v2::AprV2Writer::new(Default::default());
+        for (name, shape) in tensors {
+            writer.add_f32_tensor(*name, shape.clone(), &vec![0.0; shape.iter().product()]);
+        }
+        std::fs::write(path, writer.write().expect("serialize")).expect("write apr fixture");
+    }
+
     /// `--plan` promised `input_size * (1 - target_ratio)`, which described
     /// nothing the command does: magnitude pruning ZEROES weights, it does not
     /// remove them. On the 4.63 MiB dogfood fixture `--target-ratio 0.9 --plan`
@@ -303,8 +342,8 @@ mod tests {
     #[test]
     fn plan_estimate_matches_the_bytes_pruning_actually_writes() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let input = dir.path().join("m.safetensors");
-        write_safetensors(
+        let input = dir.path().join("m.apr");
+        write_apr(
             &input,
             &[
                 ("model.layers.0.self_attn.q_proj.weight", vec![128, 128]),
@@ -314,8 +353,8 @@ mod tests {
         );
 
         for ratio in [0.2_f32, 0.5, 0.9] {
-            let est = estimate_prune_output(&input, PruneMethod::Magnitude, None)
-                .expect("plan estimate");
+            let est =
+                estimate_prune_output(&input, PruneMethod::Magnitude, None).expect("plan estimate");
             assert_eq!(est.params_in, 128 * 128 * 2 + 128);
             assert_eq!(
                 est.params_kept, est.params_in,
@@ -355,8 +394,8 @@ mod tests {
     #[test]
     fn plan_estimate_drops_removed_layers_for_depth_pruning() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let input = dir.path().join("d.safetensors");
-        write_safetensors(
+        let input = dir.path().join("d.apr");
+        write_apr(
             &input,
             &[
                 ("model.layers.0.mlp.up_proj.weight", vec![128, 128]),
@@ -678,8 +717,8 @@ mod tests {
     #[test]
     fn test_plan_mode_succeeds_on_a_real_model() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let input = dir.path().join("ok.safetensors");
-        write_safetensors(&input, &[("w", vec![32, 32])]);
+        let input = dir.path().join("ok.apr");
+        write_apr(&input, &[("w", vec![32, 32])]);
         for json in [false, true] {
             run(
                 &input,

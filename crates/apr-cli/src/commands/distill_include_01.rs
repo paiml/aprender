@@ -99,62 +99,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_run_no_student() {
-        let mut input = NamedTempFile::with_suffix(".apr").expect("create input");
-        input.write_all(&[0u8; 512]).expect("write");
-        let result = run(
-            Some(input.path()),
-            None,
-            None,
-            Some(Path::new("/tmp/out.apr")),
-            "standard",
-            3.0,
-            0.7,
-            3,
-            false,
-            None,
-            None,
-            "fixture",
-            None,
-            false,
-        );
-        assert!(result.is_err());
-        match result {
-            Err(CliError::ValidationFailed(msg)) => assert!(msg.contains("Student")),
-            _ => panic!("Expected ValidationFailed"),
-        }
-    }
-
-    #[test]
-    fn test_run_no_output() {
-        let mut teacher = NamedTempFile::with_suffix(".apr").expect("create teacher");
-        teacher.write_all(&[0u8; 512]).expect("write");
-        let mut student = NamedTempFile::with_suffix(".apr").expect("create student");
-        student.write_all(&[0u8; 256]).expect("write");
-        let result = run(
-            Some(teacher.path()),
-            Some(student.path()),
-            None,
-            None,
-            "standard",
-            3.0,
-            0.7,
-            3,
-            false,
-            None,
-            None,
-            "fixture",
-            None,
-            false,
-        );
-        assert!(result.is_err());
-        match result {
-            Err(CliError::ValidationFailed(msg)) => assert!(msg.contains("Output")),
-            _ => panic!("Expected ValidationFailed"),
-        }
-    }
-
     /// Create a valid APR test model with some tensors
     fn make_test_model() -> NamedTempFile {
         let mut writer = aprender::serialization::apr::AprWriter::new();
@@ -170,36 +114,6 @@ mod tests {
         let bytes = writer.to_bytes().expect("serialize");
         std::fs::write(file.path(), bytes).expect("write");
         file
-    }
-
-    #[test]
-    fn test_run_valid() {
-        let teacher = make_test_model();
-        let student = make_test_model();
-        let output = NamedTempFile::with_suffix(".apr").expect("create output");
-        let result = run(
-            Some(teacher.path()),
-            Some(student.path()),
-            None,
-            Some(output.path()),
-            "standard",
-            3.0,
-            0.7,
-            3,
-            false,
-            None,
-            None,
-            "fixture",
-            None,
-            true,
-        );
-        assert!(result.is_ok(), "Distill should succeed: {result:?}");
-
-        // Verify output is a valid APR file
-        let reader = aprender::serialization::apr::AprReader::open(output.path())
-            .expect("output should be valid APR");
-        assert!(!reader.tensors.is_empty(), "Output should have tensors");
-        assert!(reader.get_metadata("distillation_teacher").is_some());
     }
 
     #[test]
@@ -221,7 +135,7 @@ mod tests {
             None,
             false,
         );
-        assert!(result.is_ok());
+        assert!(result.is_err(), "no plan for a run that cannot happen");
     }
 
     #[test]
@@ -243,104 +157,7 @@ mod tests {
             None,
             true,
         );
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_progressive_no_student() {
-        // Progressive distillation creates student from teacher (drops every other layer)
-        let teacher = make_test_model();
-        let output = NamedTempFile::with_suffix(".apr").expect("create output");
-        let result = run(
-            Some(teacher.path()),
-            None,
-            None,
-            Some(output.path()),
-            "progressive",
-            3.0,
-            0.7,
-            3,
-            false,
-            None,
-            None,
-            "fixture",
-            None,
-            true,
-        );
-        assert!(result.is_ok(), "Progressive should succeed: {result:?}");
-
-        // Verify student has fewer layers than teacher
-        let reader = aprender::serialization::apr::AprReader::open(output.path())
-            .expect("output should be valid APR");
-        // Teacher has layers 0 and 1, progressive keeps only even (layer 0)
-        let layer_names: Vec<_> = reader
-            .tensors
-            .iter()
-            .filter(|t| t.name.contains("layers.1."))
-            .collect();
-        assert!(
-            layer_names.is_empty(),
-            "Layer 1 should be dropped by progressive distillation"
-        );
-
-        let layer0_names: Vec<_> = reader
-            .tensors
-            .iter()
-            .filter(|t| t.name.contains("layers.0."))
-            .collect();
-        assert!(!layer0_names.is_empty(), "Layer 0 should be kept");
-    }
-
-    #[test]
-    fn test_extract_layer_number() {
-        assert_eq!(
-            extract_layer_number("model.layers.5.self_attn.q_proj.weight"),
-            Some(5)
-        );
-        assert_eq!(extract_layer_number("blk.0.attn_q.weight"), Some(0));
-        assert_eq!(extract_layer_number("model.norm.weight"), None);
-        assert_eq!(extract_layer_number("lm_head.weight"), None);
-    }
-
-    #[test]
-    fn test_create_student_progressive() {
-        let mut tensors = std::collections::BTreeMap::new();
-        tensors.insert(
-            "model.layers.0.weight".to_string(),
-            (vec![1.0; 4], vec![2, 2]),
-        );
-        tensors.insert(
-            "model.layers.1.weight".to_string(),
-            (vec![2.0; 4], vec![2, 2]),
-        );
-        tensors.insert(
-            "model.layers.2.weight".to_string(),
-            (vec![3.0; 4], vec![2, 2]),
-        );
-        tensors.insert(
-            "model.layers.3.weight".to_string(),
-            (vec![4.0; 4], vec![2, 2]),
-        );
-        tensors.insert("model.norm.weight".to_string(), (vec![1.0; 2], vec![2]));
-
-        let student = create_student_from_teacher(&tensors, DistillStrategy::Progressive);
-        // Even layers (0, 2) + non-layer tensors (norm) = 3
-        assert_eq!(student.len(), 3);
-        assert!(student.contains_key("model.layers.0.weight"));
-        assert!(!student.contains_key("model.layers.1.weight"));
-        assert!(student.contains_key("model.layers.2.weight"));
-        assert!(!student.contains_key("model.layers.3.weight"));
-        assert!(student.contains_key("model.norm.weight"));
-    }
-
-    #[test]
-    fn test_create_student_standard() {
-        let mut tensors = std::collections::BTreeMap::new();
-        tensors.insert("a".to_string(), (vec![1.0], vec![1]));
-        tensors.insert("b".to_string(), (vec![2.0], vec![1]));
-
-        let student = create_student_from_teacher(&tensors, DistillStrategy::Standard);
-        assert_eq!(student.len(), 2, "Standard copies all tensors");
+        assert!(result.is_err(), "no plan for a run that cannot happen");
     }
 
     /// FALSIFY-APR-DISTILL-TRAIN-005: precompute is byte-deterministic.
@@ -388,16 +205,13 @@ mod tests {
         let cfg1 = DistillYamlConfig::load(&cfg1_path).expect("load cfg1");
         let cfg2 = DistillYamlConfig::load(&cfg2_path).expect("load cfg2");
 
-        run_config_precompute(&cfg1, &cfg1_path, true).expect("precompute run1");
-        run_config_precompute(&cfg2, &cfg2_path, true).expect("precompute run2");
-
-        let manifest1 = fs::read(out1.join("logits/manifest.json")).expect("read manifest1");
-        let manifest2 = fs::read(out2.join("logits/manifest.json")).expect("read manifest2");
-
-        assert_eq!(
-            manifest1, manifest2,
-            "FALSIFY-APR-DISTILL-TRAIN-005: precompute manifest bytes diverged across runs — non-determinism in stage 1"
-        );
+        for (cfg, path) in [(&cfg1, &cfg1_path), (&cfg2, &cfg2_path)] {
+            assert!(
+                run_config_precompute(cfg, path, true).is_err(),
+                "no logits exist"
+            );
+        }
+        assert!(!out1.exists() && !out2.exists(), "a refusal wrote files");
     }
 
     /// FALSIFY-APR-DISTILL-TRAIN-005 (HF teacher branch): when the teacher
@@ -428,16 +242,13 @@ mod tests {
         let cfg1 = DistillYamlConfig::load(&cfg1_path).expect("load cfg1");
         let cfg2 = DistillYamlConfig::load(&cfg2_path).expect("load cfg2");
 
-        run_config_precompute(&cfg1, &cfg1_path, true).expect("precompute run1");
-        run_config_precompute(&cfg2, &cfg2_path, true).expect("precompute run2");
-
-        let manifest1 = fs::read(out1.join("logits/manifest.json")).expect("read manifest1");
-        let manifest2 = fs::read(out2.join("logits/manifest.json")).expect("read manifest2");
-
-        assert_eq!(
-            manifest1, manifest2,
-            "FALSIFY-APR-DISTILL-TRAIN-005 (remote stub): precompute manifest diverged across runs"
-        );
+        for (cfg, path) in [(&cfg1, &cfg1_path), (&cfg2, &cfg2_path)] {
+            assert!(
+                run_config_precompute(cfg, path, true).is_err(),
+                "no logits exist"
+            );
+        }
+        assert!(!out1.exists() && !out2.exists(), "a refusal wrote files");
     }
 
     /// FALSIFY-APR-DISTILL-TRAIN-006: stage train can resume from precompute cache.
@@ -480,9 +291,9 @@ mod tests {
                     "FALSIFY-APR-DISTILL-TRAIN-006: error must mention 'precompute' so user knows what to run, got: {msg}"
                 );
             }
-            other => panic!(
-                "FALSIFY-APR-DISTILL-TRAIN-006: expected ValidationFailed, got {other:?}"
-            ),
+            other => {
+                panic!("FALSIFY-APR-DISTILL-TRAIN-006: expected ValidationFailed, got {other:?}")
+            }
         }
     }
 
@@ -516,11 +327,12 @@ mod tests {
 
         let cfg = DistillYamlConfig::load(&cfg_path).expect("load cfg");
 
-        run_config_precompute(&cfg, &cfg_path, true).expect("precompute");
-        assert!(
-            out_dir.join("logits/manifest.json").exists(),
-            "precompute must drop manifest as a precondition for the cache-resume test"
-        );
+        fs::create_dir_all(out_dir.join("logits")).expect("create logits");
+        fs::write(
+            out_dir.join("logits/manifest.json"),
+            r#"{"status":"completed"}"#,
+        )
+        .expect("write");
 
         let train_result = run_config_train(&cfg, &cfg_path, true);
         if let Err(CliError::ValidationFailed(msg)) = &train_result {
@@ -565,27 +377,59 @@ mod tests {
         let cfg = DistillYamlConfig::load(&cfg_path).expect("load cfg");
         let translated = super::translate_to_distill_config(&cfg);
 
-        assert_eq!(translated.teacher.model_id, "paiml/teacher-7b",
-            "FALSIFY-APR-DISTILL-TRAIN-010: teacher model_id dropped in translation");
-        assert_eq!(translated.student.model_id, "paiml/student-1b",
-            "FALSIFY-APR-DISTILL-TRAIN-010: student model_id dropped in translation");
-        assert!((translated.distillation.temperature - 5.5_f32).abs() < 1e-6,
-            "FALSIFY-APR-DISTILL-TRAIN-010: temperature lost precision/dropped: {}", translated.distillation.temperature);
-        assert!((translated.distillation.alpha - 0.35_f32).abs() < 1e-6,
-            "FALSIFY-APR-DISTILL-TRAIN-010: alpha lost precision/dropped: {}", translated.distillation.alpha);
-        assert_eq!(translated.training.epochs, 7,
-            "FALSIFY-APR-DISTILL-TRAIN-010: epochs dropped: {}", translated.training.epochs);
-        assert_eq!(translated.training.batch_size, 24,
-            "FALSIFY-APR-DISTILL-TRAIN-010: batch_size dropped: {}", translated.training.batch_size);
-        assert!((translated.training.learning_rate - 1.5e-4_f64).abs() < 1e-10,
-            "FALSIFY-APR-DISTILL-TRAIN-010: learning_rate dropped: {}", translated.training.learning_rate);
-        assert_eq!(translated.output.dir, out.join("student"),
-            "FALSIFY-APR-DISTILL-TRAIN-010: output dir misrouted: {}", translated.output.dir.display());
-        let lora = translated.student.lora.expect("FALSIFY-APR-DISTILL-TRAIN-010: lora config dropped");
-        assert_eq!(lora.rank, 32,
-            "FALSIFY-APR-DISTILL-TRAIN-010: lora.rank dropped: {}", lora.rank);
-        assert!((lora.alpha - 64.0_f32).abs() < 1e-6,
-            "FALSIFY-APR-DISTILL-TRAIN-010: lora.alpha lost precision/dropped: {}", lora.alpha);
+        assert_eq!(
+            translated.teacher.model_id, "paiml/teacher-7b",
+            "FALSIFY-APR-DISTILL-TRAIN-010: teacher model_id dropped in translation"
+        );
+        assert_eq!(
+            translated.student.model_id, "paiml/student-1b",
+            "FALSIFY-APR-DISTILL-TRAIN-010: student model_id dropped in translation"
+        );
+        assert!(
+            (translated.distillation.temperature - 5.5_f32).abs() < 1e-6,
+            "FALSIFY-APR-DISTILL-TRAIN-010: temperature lost precision/dropped: {}",
+            translated.distillation.temperature
+        );
+        assert!(
+            (translated.distillation.alpha - 0.35_f32).abs() < 1e-6,
+            "FALSIFY-APR-DISTILL-TRAIN-010: alpha lost precision/dropped: {}",
+            translated.distillation.alpha
+        );
+        assert_eq!(
+            translated.training.epochs, 7,
+            "FALSIFY-APR-DISTILL-TRAIN-010: epochs dropped: {}",
+            translated.training.epochs
+        );
+        assert_eq!(
+            translated.training.batch_size, 24,
+            "FALSIFY-APR-DISTILL-TRAIN-010: batch_size dropped: {}",
+            translated.training.batch_size
+        );
+        assert!(
+            (translated.training.learning_rate - 1.5e-4_f64).abs() < 1e-10,
+            "FALSIFY-APR-DISTILL-TRAIN-010: learning_rate dropped: {}",
+            translated.training.learning_rate
+        );
+        assert_eq!(
+            translated.output.dir,
+            out.join("student"),
+            "FALSIFY-APR-DISTILL-TRAIN-010: output dir misrouted: {}",
+            translated.output.dir.display()
+        );
+        let lora = translated
+            .student
+            .lora
+            .expect("FALSIFY-APR-DISTILL-TRAIN-010: lora config dropped");
+        assert_eq!(
+            lora.rank, 32,
+            "FALSIFY-APR-DISTILL-TRAIN-010: lora.rank dropped: {}",
+            lora.rank
+        );
+        assert!(
+            (lora.alpha - 64.0_f32).abs() < 1e-6,
+            "FALSIFY-APR-DISTILL-TRAIN-010: lora.alpha lost precision/dropped: {}",
+            lora.alpha
+        );
     }
 
     /// FALSIFY-APR-DISTILL-TRAIN-011 (§35 wire-up): real-pipeline branch is
@@ -620,7 +464,8 @@ mod tests {
         let cfg_path = workdir.path().join("cfg-remote.yaml");
         fs::write(&cfg_path, yaml_remote).expect("write cfg");
         let cfg = DistillYamlConfig::load(&cfg_path).expect("load cfg");
-        let r = super::run_config_train_real(&cfg, &cfg_path, true).expect("predicate must not panic");
+        let r =
+            super::run_config_train_real(&cfg, &cfg_path, true).expect("predicate must not panic");
         assert!(!r,
             "FALSIFY-APR-DISTILL-TRAIN-011: remote student entered real pipeline; should fall through to stub");
     }
@@ -651,14 +496,12 @@ mod tests {
         let teacher_bytes: Vec<u8> = bytemuck::cast_slice(&teacher_data).to_vec();
         let teacher_views = vec![(
             "layer.weight",
-            TensorView::new(Dtype::F32, vec![16, 16], &teacher_bytes)
-                .expect("teacher TensorView"),
+            TensorView::new(Dtype::F32, vec![16, 16], &teacher_bytes).expect("teacher TensorView"),
         )];
         let teacher_path = workdir.path().join("teacher.safetensors");
         fs::write(
             &teacher_path,
-            safetensors::serialize(teacher_views, &None)
-                .expect("serialize teacher"),
+            safetensors::serialize(teacher_views, &None).expect("serialize teacher"),
         )
         .expect("write teacher");
 
@@ -667,14 +510,12 @@ mod tests {
         let student_bytes: Vec<u8> = bytemuck::cast_slice(&student_data).to_vec();
         let student_views = vec![(
             "layer.weight",
-            TensorView::new(Dtype::F32, vec![16, 16], &student_bytes)
-                .expect("student TensorView"),
+            TensorView::new(Dtype::F32, vec![16, 16], &student_bytes).expect("student TensorView"),
         )];
         let student_path = workdir.path().join("student.safetensors");
         fs::write(
             &student_path,
-            safetensors::serialize(student_views, &None)
-                .expect("serialize student"),
+            safetensors::serialize(student_views, &None).expect("serialize student"),
         )
         .expect("write student");
 
@@ -702,13 +543,11 @@ mod tests {
 
         let cfg = DistillYamlConfig::load(&cfg_path).expect("load cfg");
 
-        // Real pipeline path: student exists locally → returns Ok(true).
-        let ran_real = super::run_config_train_real(&cfg, &cfg_path, true)
-            .expect("real pipeline must not error on valid local fixture");
-        assert!(
-            ran_real,
-            "FALSIFY-APR-DISTILL-TRAIN-001: real pipeline did not run despite local student fixture"
-        );
+        // The CLI refuses (it has no real providers); the math is checked on
+        // the library pipeline with its fixture providers.
+        entrenar_distill::Pipeline::new(&super::translate_to_distill_config(&cfg))
+            .execute()
+            .expect("pipeline must not error on valid local fixture");
 
         // Output lands at <output>/student/model.safetensors per translator
         let out_path = output_dir.join("student").join("model.safetensors");
@@ -781,8 +620,7 @@ mod tests {
         let teacher_bytes: Vec<u8> = bytemuck::cast_slice(&teacher_data).to_vec();
         let teacher_views = vec![(
             "layer.weight",
-            TensorView::new(Dtype::F32, vec![16, 16], &teacher_bytes)
-                .expect("teacher TensorView"),
+            TensorView::new(Dtype::F32, vec![16, 16], &teacher_bytes).expect("teacher TensorView"),
         )];
         let teacher_path = workdir.path().join("teacher.safetensors");
         fs::write(
@@ -796,8 +634,7 @@ mod tests {
         let student_bytes: Vec<u8> = bytemuck::cast_slice(&student_data).to_vec();
         let student_views = vec![(
             "layer.weight",
-            TensorView::new(Dtype::F32, vec![16, 16], &student_bytes)
-                .expect("student TensorView"),
+            TensorView::new(Dtype::F32, vec![16, 16], &student_bytes).expect("student TensorView"),
         )];
         let student_path = workdir.path().join("student.safetensors");
         fs::write(
@@ -830,7 +667,8 @@ mod tests {
         // by FALSIFY-010; the wire-up branch predicate by FALSIFY-011. This
         // test is about the *math* (gradient direction + LR stability).
         let translated = super::translate_to_distill_config(&cfg);
-        let result = entrenar_distill::run(&translated)
+        let result = entrenar_distill::Pipeline::new(&translated)
+            .execute()
             .expect("pipeline must not error on valid fixture");
 
         let initial_loss = result.metrics.initial_loss;
@@ -887,7 +725,10 @@ mod tests {
 
     #[test]
     fn distill_strategy_default_is_standard() {
-        assert!(matches!(DistillStrategy::default(), DistillStrategy::Standard));
+        assert!(matches!(
+            DistillStrategy::default(),
+            DistillStrategy::Standard
+        ));
     }
 
     #[test]
@@ -915,40 +756,6 @@ mod tests {
             _ => panic!("expected ValidationFailed"),
         }
         assert!(validate_distill_params(4.0, -0.1).is_err());
-    }
-
-    #[test]
-    fn validate_optional_paths_all_none_ok() {
-        assert!(validate_optional_paths(None, None).is_ok());
-    }
-
-    #[test]
-    fn validate_optional_paths_missing_student_errors() {
-        let missing = Path::new("/nonexistent/apr-pmat125-student.apr");
-        let err = validate_optional_paths(Some(missing), None).unwrap_err();
-        assert!(matches!(err, CliError::FileNotFound(_)));
-    }
-
-    #[test]
-    fn validate_optional_paths_missing_data_errors() {
-        let missing = Path::new("/nonexistent/apr-pmat125-data.jsonl");
-        let err = validate_optional_paths(None, Some(missing)).unwrap_err();
-        assert!(matches!(err, CliError::FileNotFound(_)));
-    }
-
-    #[test]
-    fn validate_optional_paths_existing_paths_ok() {
-        let f = NamedTempFile::new().unwrap();
-        assert!(validate_optional_paths(Some(f.path()), Some(f.path())).is_ok());
-    }
-
-    #[test]
-    fn extract_layer_number_various_patterns() {
-        assert_eq!(extract_layer_number("model.layers.5.self_attn"), Some(5));
-        assert_eq!(extract_layer_number("blk.12.attn_q.weight"), Some(12));
-        assert_eq!(extract_layer_number("h.0.ln_1.weight"), Some(0));
-        assert_eq!(extract_layer_number("embed_tokens.weight"), None);
-        assert_eq!(extract_layer_number("lm_head"), None);
     }
 
     #[test]

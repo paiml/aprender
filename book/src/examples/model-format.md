@@ -518,62 +518,15 @@ apr export model-q4.apr --format safetensors --output model/
 
 ## Knowledge Distillation
 
-Train smaller models from larger teachers with full provenance tracking.
-
-### The Pipeline
+`apr distill` trains on teacher logits only with a CUDA build and real data:
 
 ```bash
-# 1. Distill 7B → 1B
-apr distill teacher-7b.apr --output student-1b.apr \
-    --temperature 3.0 --alpha 0.7
-
-# 2. Quantize
-apr quantize student-1b.apr --type q4_0 --output student-q4.apr
-
-# 3. Embed in binary
-# include_bytes!("student-q4.apr")
+apr distill teacher.apr --student student.apr --backend cuda \
+    --dataset shards/ -o distilled/
 ```
 
-**Size reduction:**
-
-| Stage | Size | Reduction |
-|-------|------|-----------|
-| Teacher (7B, FP32) | 28 GB | baseline |
-| Student (1B, FP32) | 4 GB | 7x |
-| Student (Q4_0) | 500 MB | 56x |
-| + Zstd | 400 MB | **70x** |
-
-### Provenance
-
-Every distilled model stores teacher information:
-
-```rust
-let info = inspect("student.apr")?;
-let distill = info.distillation.unwrap();
-
-println!("Teacher: {}", distill.teacher.hash);      // SHA256
-println!("Method: {:?}", distill.method);           // Standard/Progressive/Ensemble
-println!("Temperature: {}", distill.params.temperature);
-println!("Final loss: {}", distill.params.final_loss);
-```
-
-### Methods
-
-| Method | Description |
-|--------|-------------|
-| Standard | KL divergence on final logits |
-| Progressive | Layer-wise intermediate matching |
-| Ensemble | Multiple teachers averaged |
-
-```bash
-# Progressive distillation with layer mapping
-apr distill teacher.apr --output student.apr \
-    --method progressive --layer-map "0:0,1:2,2:4"
-
-# Ensemble from multiple teachers
-apr distill teacher1.apr teacher2.apr teacher3.apr \
-    --output student.apr --method ensemble
-```
+Without CUDA, let the teacher write training text (`--stage generate`) and
+train the student on it with `apr finetune`.
 
 ## Complete SLM Pipeline
 

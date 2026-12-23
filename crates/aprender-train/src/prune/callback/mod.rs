@@ -9,6 +9,8 @@
 mod pruning_callback;
 
 #[cfg(test)]
+mod honesty_tests;
+#[cfg(test)]
 mod tests;
 
 // Re-export all public types

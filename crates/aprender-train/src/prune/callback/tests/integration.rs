@@ -79,8 +79,8 @@ fn test_on_train_begin_validates_schedule() {
     let action = callback.on_train_begin(&ctx);
     assert_eq!(
         action,
-        CallbackAction::Continue,
-        "CB-040 FALSIFIED: Valid schedule should continue"
+        CallbackAction::Stop,
+        "CB-040: nothing can be pruned from a callback, so training must not start as if it were"
     );
 }
 
@@ -106,31 +106,31 @@ fn test_on_train_begin_rejects_invalid_schedule() {
 
 #[test]
 fn test_on_step_end_updates_sparsity() {
-    // TEST_ID: CB-042
+    // TEST_ID: CB-042: callback has no model access, so on_step_end stops without advancing sparsity
     let config = PruningConfig::default().with_schedule(PruningSchedule::OneShot { step: 100 });
     let mut callback = PruningCallback::new(config);
 
     let mut ctx = CallbackContext::default();
     ctx.global_step = 50;
-    callback.on_step_end(&ctx);
+    assert_eq!(callback.on_step_end(&ctx), CallbackAction::Stop);
     assert_eq!(
         callback.current_sparsity(),
         0.0,
-        "CB-042 FALSIFIED: Sparsity should be 0 before prune step"
+        "CB-042 FALSIFIED: Sparsity must remain 0 when no weights are pruned"
     );
 
     ctx.global_step = 100;
-    callback.on_step_end(&ctx);
+    assert_eq!(callback.on_step_end(&ctx), CallbackAction::Stop);
     assert_eq!(
         callback.current_sparsity(),
-        1.0,
-        "CB-042 FALSIFIED: Sparsity should be 1.0 at prune step"
+        0.0,
+        "CB-042 FALSIFIED: Sparsity must not advance without pruning weights"
     );
 }
 
 #[test]
 fn test_on_step_end_tracks_last_prune_step() {
-    // TEST_ID: CB-043
+    // TEST_ID: CB-043: on_step_end stops and must not record a fake prune step
     let config = PruningConfig::default().with_schedule(PruningSchedule::OneShot { step: 100 });
     let mut callback = PruningCallback::new(config);
 
@@ -141,12 +141,12 @@ fn test_on_step_end_tracks_last_prune_step() {
 
     let mut ctx = CallbackContext::default();
     ctx.global_step = 100;
-    callback.on_step_end(&ctx);
+    assert_eq!(callback.on_step_end(&ctx), CallbackAction::Stop);
 
     assert_eq!(
         callback.last_prune_step(),
-        Some(100),
-        "CB-043 FALSIFIED: last_prune_step should be 100 after pruning"
+        None,
+        "CB-043 FALSIFIED: last_prune_step must remain None when nothing was pruned"
     );
 }
 
@@ -190,18 +190,11 @@ fn test_is_complete_oneshot() {
 
     assert!(!callback.is_complete(), "CB-050 FALSIFIED: Should not be complete before pruning");
 
-    let mut ctx = CallbackContext::default();
-    ctx.global_step = 100;
-    callback.on_step_end(&ctx);
-
-    // Still at prune step, not complete
+    // At prune step, not complete
+    callback.last_prune_step = Some(100);
     assert!(!callback.is_complete(), "CB-050 FALSIFIED: Should not be complete at prune step");
 
-    ctx.global_step = 101;
-    callback.on_step_end(&ctx);
-
-    // Now past prune step
-    // Note: We need to update last_prune_step to a step past completion
+    // Past prune step
     callback.last_prune_step = Some(101);
     assert!(callback.is_complete(), "CB-050 FALSIFIED: Should be complete after prune step");
 }
@@ -218,12 +211,8 @@ fn test_is_complete_gradual() {
     });
     let mut callback = PruningCallback::new(config);
 
-    // Simulate pruning to completion
-    let mut ctx = CallbackContext::default();
-    ctx.global_step = 100;
-    callback.on_step_end(&ctx);
-
     // At end_step, not yet complete
+    callback.last_prune_step = Some(100);
     assert!(!callback.is_complete(), "CB-051 FALSIFIED: Should not be complete at end_step");
 
     callback.last_prune_step = Some(101);

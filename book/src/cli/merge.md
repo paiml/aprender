@@ -19,6 +19,12 @@ apr merge [OPTIONS]
 apr merge model1.apr model2.apr --strategy weighted --weights 0.7,0.3 -o merged.apr
 ```
 
+Writes `.safetensors`, or `.apr` when the first input is an APR file (keeping
+its architecture, tokenizer, and content flags). Weights are given in input
+order (normalized shares for `weighted`, `slerp`, `nuslerp`, `multi-slerp`,
+and `sce`; per-model delta scale factors for `dare` and `della`). Strategies
+that do not use `--weights` refuse it.
+
 ## Full help
 
 Run `apr merge --help` for the complete option list.

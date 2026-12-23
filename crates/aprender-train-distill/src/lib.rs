@@ -1,10 +1,7 @@
 //! End-to-end knowledge distillation CLI.
 //!
-//! This crate provides a complete pipeline for knowledge distillation:
-//! - Fetch teacher models from HuggingFace
-//! - Configure distillation parameters via YAML
-//! - Train student models with progressive/attention distillation
-//! - Export to SafeTensors, GGUF, or APR formats
+//! The distillation [`Pipeline`] with pluggable teacher and student providers,
+//! config validation, memory estimates, and weight export to SafeTensors or GGUF.
 //!
 //! # Toyota Way Principles
 //!
@@ -36,13 +33,21 @@ pub use weights::load_safetensors_weights;
 
 use entrenar_common::Result;
 
-/// Run the distillation pipeline with the given configuration.
+/// Validate the configuration, then refuse: no code loads the configured teacher,
+/// student or dataset. To train, give [`Pipeline`] real providers with
+/// `with_teacher`, `with_student` and `with_batch_source`.
+///
+/// # Errors
+/// Always: an invalid configuration, or that nothing can be distilled from it.
 pub fn run(config: &DistillConfig) -> Result<PipelineResult> {
-    // Validate configuration first (Jidoka)
     ConfigValidator::validate(config)?;
-
-    // Execute pipeline
-    Pipeline::new(config).execute()
+    Err(entrenar_common::EntrenarError::ConfigValue {
+        field: "distillation".to_string(),
+        message: "distillation from a configuration file is not implemented: the configured \
+                  teacher, student and dataset are not loaded. Nothing was trained or written."
+            .to_string(),
+        suggestion: "Use `apr distill --backend cuda --dataset <DIR>`".to_string(),
+    })
 }
 
 /// Estimate memory requirements without running training.
@@ -152,3 +157,7 @@ mod tests {
         assert!(estimate.recommended_batch_size >= 1);
     }
 }
+
+#[cfg(test)]
+#[path = "run_honesty_tests.rs"]
+mod run_honesty_tests;
