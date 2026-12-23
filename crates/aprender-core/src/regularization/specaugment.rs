@@ -334,14 +334,17 @@ impl RandAugment {
 
     /// A translation moves whole `h`x`w` channels; an empty image stays empty.
     fn check_whole_channels(len: usize, h: usize, w: usize) {
+        let valid = len == 0
+            || h.checked_mul(w)
+                .is_some_and(|plane| plane > 0 && len % plane == 0);
         assert!(
-            len == 0 || (h * w > 0 && len % (h * w) == 0),
+            valid,
             "image of {len} values does not hold whole {h}x{w} channels"
         );
     }
 
     fn shift_horizontal(data: &mut [f32], h: usize, w: usize, shift: i32) {
-        if shift == 0 {
+        if data.is_empty() || shift == 0 {
             return;
         }
         let channels = data.len() / (h * w);
@@ -360,7 +363,7 @@ impl RandAugment {
     }
 
     fn shift_vertical(data: &mut [f32], h: usize, w: usize, shift: i32) {
-        if shift == 0 {
+        if data.is_empty() || shift == 0 {
             return;
         }
         let channels = data.len() / (h * w);
