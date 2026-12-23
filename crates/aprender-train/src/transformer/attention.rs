@@ -2,7 +2,7 @@
 //!
 //! This module provides multi-head self-attention with grouped-query attention support.
 
-use crate::autograd::{add_scaled, matmul, matmul_nt, BackwardOp};
+use crate::autograd::{add_row_bias, add_scaled, matmul, matmul_nt, BackwardOp};
 use crate::Tensor;
 use ndarray::Array1;
 use std::cell::RefCell;
@@ -10,24 +10,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::config::{ModelArchitecture, TransformerConfig};
-
-/// Add a bias vector to a projected tensor: output[s] += bias for each sequence position.
-/// Input shape: (seq_len × dim) flattened. Bias shape: (dim).
-fn add_bias(x: &Tensor, bias: &Tensor, seq_len: usize) -> Tensor {
-    let xd = x.data();
-    let x_slice = xd.as_slice().expect("contiguous projection");
-    let bd = bias.data();
-    let b_slice = bd.as_slice().expect("contiguous bias");
-    let dim = b_slice.len();
-    let mut out = Vec::with_capacity(x_slice.len());
-    for s in 0..seq_len {
-        let base = s * dim;
-        for d in 0..dim {
-            out.push(x_slice[base + d] + b_slice[d]);
-        }
-    }
-    Tensor::from_vec(out, x.requires_grad())
-}
 
 /// Apply per-head RMSNorm to Q or K (Qwen3 QK-norm, ENT-269).
 ///
@@ -384,7 +366,7 @@ impl MultiHeadAttention {
     /// When `config.use_bias == true` (Qwen2 family), allocates Q/K/V
     /// projection biases as zero tensors. The forward pass already
     /// honors `Option<Tensor>` biases (lines 388-395 add via
-    /// `add_bias` when `Some`); without allocating them here, biases
+    /// `add_row_bias` when `Some`); without allocating them here, biases
     /// stay `None` and `populate_trainer_from_init_tensors` silently
     /// drops the corresponding init tensors during fine-tune from a
     /// Qwen APR checkpoint — see FALSIFY-APR-PRETRAIN-INIT-POPULATE-
@@ -511,13 +493,13 @@ impl MultiHeadAttention {
 
         // Apply attention biases if present (Qwen2 architecture)
         if let Some(ref b_q) = self.b_q {
-            q = add_bias(&q, b_q, seq_len);
+            q = add_row_bias(&q, b_q, seq_len);
         }
         if let Some(ref b_k) = self.b_k {
-            k = add_bias(&k, b_k, seq_len);
+            k = add_row_bias(&k, b_k, seq_len);
         }
         if let Some(ref b_v) = self.b_v {
-            v = add_bias(&v, b_v, seq_len);
+            v = add_row_bias(&v, b_v, seq_len);
         }
 
         // Apply Q/K RMSNorm if present (Qwen3 QK-norm, ENT-269)
@@ -717,13 +699,10 @@ impl MultiHeadAttention {
         // model — measured on qwen2.5-coder-1.5b: CE 4.49 vs forward()'s
         // 2.13 on a trivially-predictable target, matching the parity
         // probe's biases-DROPPED oracle bit-exactly (the same defect class
-        // #2252 fixed on the GPU path). NOTE: forward()'s `add_bias` helper
-        // severs the autograd chain (Tensor::from_vec, no backward op) — a
-        // frozen-weight non-issue for forward(), but here it would orphan
-        // the LoRA A/B gradients (PMAT-805 class). We instead broadcast the
-        // bias to (seq × dim) as a non-trainable tensor and use the
-        // autograd-aware add_scaled, which propagates grad to its first
-        // argument unchanged.
+        // #2252 fixed on the GPU path). forward() adds them with
+        // `add_row_bias`, which records a backward step. Here the bias is
+        // broadcast to (seq × dim) as a non-trainable tensor and added with
+        // add_scaled, so the LoRA A/B gradients flow and the bias gets none.
         let broadcast_bias = |bias: &Tensor| -> Tensor {
             let bd = bias.data();
             let b = bd.as_slice().expect("contiguous bias");
