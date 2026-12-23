@@ -106,3 +106,20 @@ impl GradFn for NllBackward {
         "NllBackward"
     }
 }
+
+/// What `CrossEntropyBackward` takes as the softmax under label smoothing.
+///
+/// It returns `value - one_hot`. The smoothed gradient is `softmax - q`, where
+/// `q` is `1 - eps` on the target plus `eps / classes` everywhere, so the value
+/// is `softmax - q + one_hot`. With `eps` 0 this is the softmax itself.
+pub(super) fn minus_smoothing(softmax: &Tensor, targets: &[usize], eps: f32) -> Tensor {
+    let classes = softmax.shape()[1];
+    let mut data = softmax.data().to_vec();
+    for (row, &target) in data.chunks_mut(classes).zip(targets) {
+        for p in row.iter_mut() {
+            *p -= eps / classes as f32;
+        }
+        row[target] += eps;
+    }
+    Tensor::from_vec(data, softmax.shape())
+}

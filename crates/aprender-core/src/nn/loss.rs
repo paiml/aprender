@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 #[path = "loss_backward.rs"]
 mod backward;
-use backward::{record_bce, NllBackward, SmoothL1Backward};
+use backward::{minus_smoothing, record_bce, NllBackward, SmoothL1Backward};
 
 /// Reduction mode for loss functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -341,10 +341,14 @@ impl CrossEntropyLoss {
         };
 
         // Record autograd if enabled
-        if is_grad_enabled() && logits.requires_grad_enabled() && self.label_smoothing == 0.0 {
+        if is_grad_enabled() && logits.requires_grad_enabled() {
             loss.requires_grad_(true);
             let grad_fn = Arc::new(CrossEntropyBackward {
-                softmax_output: softmax_output.clone(),
+                softmax_output: minus_smoothing(
+                    &softmax_output,
+                    &target_indices,
+                    self.label_smoothing,
+                ),
                 targets: target_indices,
                 reduction: self.reduction,
             });
