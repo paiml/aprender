@@ -273,9 +273,19 @@ pub(crate) fn transpose_last_two(x: &Tensor) -> Tensor {
     result
 }
 
+/// Records the backward step of `x + constant`, `result` having the shape of `x`:
+/// the gradient passes through unchanged.
+pub(super) fn record_add_constant(x: &Tensor, result: &mut Tensor) {
+    record_attention_grad(x, result, || {
+        std::sync::Arc::new(crate::autograd::grad_fn::ViewBackward {
+            input_shape: x.shape().to_vec(),
+        })
+    });
+}
+
 /// Record a single-input attention helper backward edge on the autograd tape
 /// (PMAT-914). No-op unless grad tracking is on AND the input requires grad.
-fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {
@@ -293,7 +303,7 @@ where
 
 /// Record a two-input attention helper backward edge (PMAT-914).
 /// No-op unless grad tracking is on AND at least one input requires grad.
-fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {

@@ -2,7 +2,8 @@ use super::attention_helpers::{
     divide_with_eps, elu_feature_map, matmul_with_broadcast, repeat_kv_heads, sum_last_dim,
 };
 use super::positional_encoding::{
-    matmul_batched, reshape_for_attention, reshape_from_attention, transpose_last_two,
+    matmul_batched, record_add_constant, reshape_for_attention, reshape_from_attention,
+    transpose_last_two,
 };
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -31,7 +32,9 @@ pub(super) fn add_positional_encoding(x: &Tensor, pe: &Tensor) -> Tensor {
         }
     }
 
-    Tensor::new(&output, x.shape())
+    let mut result = Tensor::new(&output, x.shape());
+    record_add_constant(x, &mut result);
+    result
 }
 
 /// Generate causal (triangular) attention mask.
