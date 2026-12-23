@@ -65,13 +65,14 @@ impl BackwardOp for LayerNormBackward {
         if let Some(grad_output) = self.result_grad.borrow().as_ref() {
             let h = self.row_len.max(1); // `chunks(0)` panics
             let n = h as f32;
-            // As long as the parameter, with zeros past the row. A length-1
-            // parameter broadcast over a single row keeps one value per element.
+            // As long as the parameter, with zeros past the row. A shorter
+            // parameter (e.g. length 1 broadcast over rows) sums into its entries.
             let sum_rows = |v: &Array1<f32>, len: usize| {
-                // With no rows there is no row to be longer than the parameter.
-                let len = if v.is_empty() { len } else { len.max(self.row_len) };
                 let mut sum = Array1::<f32>::zeros(len);
-                v.iter().enumerate().for_each(|(i, &g)| sum[i % h] += g);
+                if len > 0 {
+                    let stride = h.min(len);
+                    v.iter().enumerate().for_each(|(i, &g)| sum[i % stride] += g);
+                }
                 sum
             };
 
