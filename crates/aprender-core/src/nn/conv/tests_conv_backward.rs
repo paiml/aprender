@@ -61,3 +61,33 @@ fn falsify_cv_backward_conv1d_both_paths() {
         check(&mut conv, &[2, 2, 5]);
     }
 }
+
+#[test]
+fn falsify_cv_backward_conv2d_both_paths() {
+    for (im2col, bias) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut conv = Conv2d::with_options(2, 3, (3, 2), (2, 2), (1, 1), bias);
+        conv.use_im2col = im2col;
+        check(&mut conv, &[2, 2, 4, 4]);
+    }
+}
+
+#[test]
+fn falsify_cv_backward_channels_last() {
+    let mut nlc = Conv1d::with_layout(2, 3, 3, 2, 1, true, ConvLayout::NLC);
+    check(&mut nlc, &[2, 5, 2]);
+    let layout = ConvLayout::NHWC;
+    let mut nhwc = Conv2d::with_layout(2, 3, (3, 2), (2, 2), (1, 1), true, layout);
+    check(&mut nhwc, &[2, 4, 4, 2]);
+}
+
+#[test]
+fn falsify_cv_backward_constant_input() {
+    clear_graph();
+    let conv = Conv2d::new(2, 3, 2);
+    let x = Tensor::new(&wave(36, 0.9), &[2, 2, 3, 3]);
+    conv.forward(&x).sum().backward();
+    for p in conv.parameters() {
+        assert!(get_grad(p.id()).is_some(), "the weights must learn");
+    }
+    assert!(get_grad(x.id()).is_none());
+}
