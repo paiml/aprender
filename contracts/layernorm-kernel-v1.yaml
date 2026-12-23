@@ -42,17 +42,19 @@ equations:
     formula: >-
       y_i = z_i*gamma_(i mod p) + beta_(i mod q); dgamma_j = Σ g_i*z_i and dbeta_j = Σ g_i,
       over all i read at entry j
-    domain: z fixed (normalised values), gamma in R^p, beta in R^q, p, q >= 1
+    domain: z in R^n fixed (normalised values), gamma in R^p, beta in R^q, 1 <= p <= n, 1 <= q <= n
     codomain: gradients of gamma (length p) and beta (length q)
     invariants:
     - a length-1 weight or bias gets one number, the sum over all elements
     preconditions:
     - gamma.len() >= 1
+    - gamma.len() <= x.len()
     - beta.len() >= 1
+    - beta.len() <= x.len()
     lean_theorem: ProvableContracts.Autograd.lnBroadcast_rightBackward
   layernorm_broadcast_backward_mod:
     formula: entry j of a parameter of length p gets the sum over all i with i mod p = j
-    domain: rows of length n, p, q >= 1
+    domain: rows of length n, 1 <= p <= n, 1 <= q <= n
     codomain: gradients of length p and q
     invariants:
     - the index map is i mod p
@@ -60,8 +62,8 @@ equations:
 proof_obligations:
 - id: LN-BCAST-012
   type: equivalence
-  property: A broadcast weight or bias of layer norm gets the sum of the arriving gradient
-  formal: ∀ j ⇒ dbeta_j = Σ g_i ∧ dgamma_j = Σ g_i*z_i over all i with i mod len = j
+  property: A broadcast weight or bias of layer norm with at most as many values as x gets the sum of the arriving gradient
+  formal: 1 ≤ len ≤ x.len() ⇒ ∀ j, dbeta_j = Σ g_i ∧ dgamma_j = Σ g_i*z_i over all i < x.len() with i mod len = j
   applies_to: all
   lean:
     theorem: ProvableContracts.Autograd.lnBroadcast_rightBackward
@@ -71,12 +73,16 @@ proof_obligations:
     - Mathlib.Analysis.Calculus.FDeriv.Linear
     notes: >-
       The weight and bias part of LayerNormBackward (aprender-train
-      autograd::ops::normalize, used by layer_norm and LayerNorm::forward_batched);
-      the normalised values are constants for this step, the input step is not covered here.
-      Also lnBroadcastMod_rightBackward (index i mod p) and lnBroadcastBwd_one (length 1).
-      lnBroadcastOldBias_not_rightBackward and lnBroadcastOldWeight_not_rightBackward
-      show that one gradient per element, read at entry 0, is wrong. The theorem is about
-      real numbers; f32 rounding, and that the code follows the formula, are tested, not proved.
+      autograd::ops::normalize, used by layer_norm and LayerNorm::forward_batched) when
+      each parameter has at least 1 and at most as many values as x (rows of length n with
+      1 <= p <= n and 1 <= q <= n); a weight or bias longer than x is not covered here
+      (the theorems model an output with as many values as x). The normalised values are
+      constants for this step, and the input step is not covered here. Also
+      lnBroadcastMod_rightBackward (index i mod p, rows of length n with 1 <= p <= n and
+      1 <= q <= n) and lnBroadcastBwd_one (length 1). lnBroadcastOldBias_not_rightBackward
+      and lnBroadcastOldWeight_not_rightBackward show that one gradient per element, read
+      at entry 0, is wrong. The theorem is about real numbers; f32 rounding, and that the
+      code follows the formula, are tested, not proved.
 - id: LN-INV-001
   type: invariant
   property: Centering

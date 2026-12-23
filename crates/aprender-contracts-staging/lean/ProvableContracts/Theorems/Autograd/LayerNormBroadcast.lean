@@ -9,12 +9,14 @@ import Mathlib.Tactic.Ring
 # LayerNorm Weight and Bias Broadcast Backward
 
 Models the scale (`gamma`) and shift (`beta`) part of `layer_norm` and
-`LayerNormBackward::backward` in `crates/aprender-train/src/autograd/ops/normalize.rs`.
-For fixed normalized `z`, `y_i = z_i * gamma_(i mod p) + beta_(i mod q)`. Length-1
-parameters broadcast over the row; longer parameters get gradient `0` past the row. The
-repaired `sum_rows(v, len)` adds `v[i]` into `sum[i % min(h, len)]` when `len > 0`; on one
-row `i < h`, so `i % min(h, len) = i % len`. All statements are over exact reals (`ℝ`);
-`f32` rounding and that the Rust code follows the formula are tested, not proved.
+`LayerNormBackward::backward` in `crates/aprender-train/src/autograd/ops/normalize.rs`
+when each parameter has at most as many values as `x` (`1 ≤ p ≤ n`, `1 ≤ q ≤ n`).
+For fixed normalized `z` of length `n`, `y_i = z_i * gamma_(i mod p) + beta_(i mod q)`.
+Length-1 parameters broadcast over the row; a parameter longer than `x` is not covered
+here (the models fix output length to `x.len()`). When `0 < len ≤ h`, `sum_rows(v, len)`
+adds `v[i]` into `sum[i % min(h, len)]`, which equals `sum[i % len]`. All statements are
+over exact reals (`ℝ`); `f32` rounding and that the Rust code follows the formula are
+tested, not proved.
 -/
 
 namespace ProvableContracts.Autograd
@@ -55,8 +57,11 @@ private lemma rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ] [De
   simp only [asMap_apply] at hk; rw [hs (b₁ g), hs (b₂ g)] at hk; exact hk
 
 /-- Models `layer_norm` and `LayerNormBackward::backward` in
-`crates/aprender-train/src/autograd/ops/normalize.rs` for arbitrary finite index maps `a`,
-`b`. No numeric hypotheses: exact for all finite sizes, index maps, `z`, and `w`. -/
+`crates/aprender-train/src/autograd/ops/normalize.rs` when each parameter has at most as
+many values as `x` (`1 ≤ |π| ≤ |ι|` and `1 ≤ |σ| ≤ |ι|`). A weight or bias longer than
+`x` is not covered: `lnBroadcast` models an output indexed by `ι` (as many values as `x`),
+whereas `layer_norm` differs when a parameter is longer than `x`. For `lnBroadcast` itself,
+no numeric hypotheses: exact for all finite sizes, index maps `a`, `b`, `z`, and `w`. -/
 theorem lnBroadcast_rightBackward {ι π σ : Type*}
     [Fintype ι] [Fintype π] [Fintype σ] [DecidableEq π] [DecidableEq σ]
     (a : ι → π) (b : ι → σ) (z : ι → ℝ) (w : π ⊕ σ → ℝ) :
@@ -74,11 +79,13 @@ theorem lnBroadcast_rightBackward {ι π σ : Type*}
   rw [hfun]; exact (asMap (lnBroadcastBwd a b z g)).hasFDerivAt
 
 /-- Models modulo-indexed `layer_norm` / `LayerNormBackward::backward` (`sum_rows` on one
-row of length `n`, where `i < n` gives `i % min(n, len) = i % len`) in
-`crates/aprender-train/src/autograd/ops/normalize.rs`. Hypotheses `hp : 0 < p`, `hq : 0 < q`
-require non-empty `gamma`, `beta`; with length `0`, the forward broadcast executes `i % len`
-(panicking) only for a row of two or more elements, while `sum_rows` never reaches
-`i % min(n, len)` and returns an empty vector. -/
+row of length `n` at least `p` and `q`, where `0 < len ≤ n` gives
+`i % min(n, len) = i % len`) in `crates/aprender-train/src/autograd/ops/normalize.rs`.
+Parameters longer than `x` (`p > n` or `q > n`) are not covered: `lnBroadcast` models an
+output of length `n`, whereas `layer_norm` differs when a parameter is longer than `x`.
+Hypotheses `hp : 0 < p`, `hq : 0 < q` require non-empty `gamma`, `beta`; with length `0`,
+the forward broadcast executes `i % len` (panicking) only for a row of two or more
+elements, while `sum_rows` never reaches `i % min(n, len)` and returns an empty vector. -/
 theorem lnBroadcastMod_rightBackward {n p q : ℕ} (hp : 0 < p) (hq : 0 < q)
     (z : Fin n → ℝ) (w : Fin p ⊕ Fin q → ℝ) :
     RightBackward
