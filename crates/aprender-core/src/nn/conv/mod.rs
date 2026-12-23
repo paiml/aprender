@@ -294,6 +294,20 @@ impl Conv1d {
     }
 }
 
+/// Refuse a window that does not fit the padded input, a kernel of 0, or a stride of 0.
+fn check_window(layer: &str, length: usize, padding: usize, kernel: usize, stride: usize) {
+    assert!(
+        stride > 0
+            && kernel > 0
+            && padding
+                .checked_mul(2)
+                .and_then(|p| length.checked_add(p))
+                .is_some_and(|padded| kernel <= padded),
+        "{layer}: input length {length} with padding {padding}, kernel {kernel} and stride \
+         {stride} do not fit; need stride >= 1 and kernel <= length + 2 * padding, kernel >= 1"
+    );
+}
+
 impl Module for Conv1d {
     #[provable_contracts_macros::contract("conv1d-kernel-v1", equation = "conv1d")]
     fn forward(&self, input: &Tensor) -> Tensor {
@@ -318,6 +332,14 @@ impl Module for Conv1d {
             in_channels, self.in_channels,
             "Expected {} input channels, got {}",
             self.in_channels, in_channels
+        );
+
+        check_window(
+            "Conv1d",
+            shape[2],
+            self.padding,
+            self.kernel_size,
+            self.stride,
         );
 
         let mut result = if self.use_im2col {
@@ -431,6 +453,10 @@ pub(crate) mod tests_conv_backward;
 #[cfg(test)]
 #[path = "tests_pool_flatten_backward_gradflow.rs"]
 mod tests_pool_flatten_backward_gradflow;
+
+#[cfg(test)]
+#[path = "pool_window_tests.rs"]
+mod pool_window_tests;
 
 /// Record a single-input autograd backward edge for shape/pooling layers
 /// (PMAT-913). Only runs when grad is enabled and the input requires grad; the

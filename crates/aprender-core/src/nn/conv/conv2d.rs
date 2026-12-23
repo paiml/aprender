@@ -338,6 +338,11 @@ impl Module for Conv2d {
             self.in_channels, in_channels
         );
 
+        let (ph, kh, sh) = (self.padding_h, self.kernel_h, self.stride_h);
+        check_window("Conv2d height", shape[2], ph, kh, sh);
+        let (pw, kw, sw) = (self.padding_w, self.kernel_w, self.stride_w);
+        check_window("Conv2d width", shape[3], pw, kw, sw);
+
         let mut result = if self.use_im2col {
             self.forward_im2col(&nchw_input)
         } else {
@@ -431,6 +436,7 @@ impl Module for MaxPool1d {
 
         let shape = input.shape();
         let (batch_size, channels, in_length) = (shape[0], shape[1], shape[2]);
+        check_window("MaxPool1d", in_length, 0, self.kernel_size, self.stride);
 
         let out_length = (in_length - self.kernel_size) / self.stride + 1;
         let mut output = vec![f32::NEG_INFINITY; batch_size * channels * out_length];
