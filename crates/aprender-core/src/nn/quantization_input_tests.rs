@@ -366,3 +366,37 @@ fn quant_input_dequant_overflow_boundaries() {
         ([-64, 63], 0x427b_fffe, [0xff7f_ffff, 0x7381_0204]),
     );
 }
+
+#[test]
+fn quant_input_dynamic_shift_overflow_isolated() {
+    let c = cfg(3, false);
+    let (lo, lo_dn) = (f32::from_bits(0x7e00_0017), f32::from_bits(0x7e00_0016));
+    let (hi, split) = (f32::from_bits(f32::MAX.to_bits() - 1), [lo, f32::MAX]);
+    let mut obs = QuantObserver::new(ObserverMethod::MinMax);
+    obs.observe(&split);
+    let (os, ozp) = obs.compute_qparams(&c);
+    assert_eq!((os.to_bits(), ozp.to_bits()), (0x7dff_fff8, 0xbf80_001b));
+    let out = FakeQuantize::new(c.clone()).fake_quantize(&split);
+    assert_eq!(
+        [out[0].to_bits(), out[1].to_bits()],
+        [0x7e00_0017, 0x7f7f_fffe]
+    );
+    assert_panics(
+        || DynamicQuantizer::new(c.clone()).quantize(&split),
+        "dequantizes to",
+    );
+    check_boundary(
+        c.clone(),
+        [lo, hi],
+        (0x7dff_fff7, 0xbf80_001c),
+        [0x7e00_0017, 0x7f7f_ffff],
+        ([-4, 3], 0xc0a0_0007, [0x7e00_0017, 0x7f7f_ffff]),
+    );
+    check_boundary(
+        c,
+        [lo_dn, f32::MAX],
+        (0x7dff_fff9, 0xbf80_001a),
+        [0x7e00_0016, 0x7f7f_ffff],
+        ([-4, 3], 0xc0a0_0006, [0x7e00_0014, 0x7f7f_ffff]),
+    );
+}
