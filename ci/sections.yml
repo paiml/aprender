@@ -2142,9 +2142,10 @@ jobs:
           cp "$root/Cargo.lock" "$snap"
           printf 'host rustc: %s\n' "$("$tc/bin/rustc" -vV | sed -n 1p)"
           # toolchain bin first in PATH: the rustup proxy writes settings.toml, and RUSTUP_HOME is mounted read-only
+          # RUSTFLAGS is the host's own value: some runners set path-remapping flags for every job, and different flags make the host rebuild all units
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$root:$root" -w "$root" -v "$ru:$ru:ro" ${tcm[@]+"${tcm[@]}"} ${tdm[@]+"${tdm[@]}"} "${mounts[@]}" -v "$sc:/sccache" -e TC="$tc" \
-            -e HOME="$HOME" -e CARGO_HOME="$ch" -e CARGO_TARGET_DIR="$td" -e RUSTUP_HOME="$ru" -e RUSTUP_TOOLCHAIN=1.93.0 -e RUSTFLAGS= -e CARGO_INCREMENTAL= \
+            -e HOME="$HOME" -e CARGO_HOME="$ch" -e CARGO_TARGET_DIR="$td" -e RUSTUP_HOME="$ru" -e RUSTUP_TOOLCHAIN=1.93.0 -e RUSTFLAGS="${RUSTFLAGS:-}" -e CARGO_INCREMENTAL= \
             -e PATH="$tc/bin:$ca/bin:/usr/local/cargo/bin:/usr/bin:/bin" \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache \
             -e SCCACHE_CACHE_SIZE=50G \
