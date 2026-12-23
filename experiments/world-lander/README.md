@@ -12,12 +12,12 @@ nobody has fixed yet, proves them. So the proof reads the lines that fly the cra
 
 ```text
 cargo run --release --bin judge                       # every law, for both craft
-cargo test                                            # 134 attacks, all refused, in about a second
+cargo test                                            # 136 attacks, all refused, in about a second
 cargo run --release --bin games -- trace 100000       # 373d3b15c5cd0050, native, Node and Chrome
-cd lean && lean Lander.lean && lean RealCraft.lean     # the same laws in Lean, about 10 minutes and 4 GB
+cd lean && lean Lander.lean && lean RealCraft.lean     # the same laws in Lean, about 10 minutes and 5 GB
 ```
 
-## The eight laws
+## The nine laws
 
 They hold for every start and every list of presses.
 
@@ -29,6 +29,7 @@ They hold for every start and every list of presses.
 6. Every one of the 64 starts can be won.
 7. No number outgrows 32 bits.
 8. The explanation of the fall speed adds up: what the engine gave, less what gravity took.
+9. Every crash has a reason: too fast, tilted or off the pad. No perfect landing is ever called a crash.
 
 There are two craft. The simple one always pushes the same. The real one gets lighter as it burns, so its
 push grows from 14 to 26 in eight steps. It is one table more, and the same rules.
@@ -42,23 +43,24 @@ and every answer the rules can get, and adds up whole numbers. It does nothing e
 | | Simple craft | Real craft |
 |---|---|---|
 | Cases | 2,223 | 7,410 |
-| Sums | 34,525 | 112,435 |
-| Native | 10 ms | 34 ms |
-| Chrome 159, first press | 32 to 69 ms | 59 to 107 ms |
-| Chrome 159, after that | 10 to 21 ms | 27 to 69 ms |
+| Sums | 45,010 | 147,385 |
+| Native | 12 ms | 36 ms |
+| Chrome 159, first press | 34 to 64 ms | 71 to 100 ms |
+| Chrome 159, after that | 9 to 34 ms | 29 to 58 ms |
 
 Both craft, the pilot and the judge are 12 KB of WASM with Brotli (14 KB with gzip).
-Built with `opt-level = 3` they are 17 KB, and the real craft's first press takes 52 to 92 ms.
+Built with `opt-level = 3` they are 17 KB, and the real craft's first press takes 44 to 71 ms.
 Five fresh browser profiles for each number, on one x86-64 machine with two slow cores.
 
 ## The attacks
 
-`tests/attacks.rs` hands the judge a broken world or a broken proof: 22 broken rules, 3 broken starts,
+`tests/attacks.rs` hands the judge a broken world or a broken proof: 23 broken rules, 3 broken starts,
 15 deleted facts, 22 bent sums and 5 false claims, for each craft. Nothing is rebuilt. No source is changed.
-All 134 are refused, for 13 different reasons, and the test fails if a reason has no attack.
+All 136 are refused, for 14 different reasons, and the test fails if a reason has no attack.
 
 An early version of this judge let four broken rules through. A crash threw the craft into the sky. A play
 ended in mid-air. A dry craft started again after the end. The explanation went on after the end.
+A fifth broke no law at all: it called a perfect landing a crash. Nothing said it may not. Now law 9 does.
 Each is now an attack. When you find the next hole, add it here first.
 
 ## The second judge
@@ -75,7 +77,7 @@ Lean reads a copy of the rules, not the Rust. `lean/Replay.lean` checks that cop
 | Moves compared, state by state | 3,236,336 | 3,292,961 |
 | States that differ | 0 | 0 |
 
-Each file in `lean/bugs/` plants one bug in `Lander.lean`. All eight go red.
+Each file in `lean/bugs/` plants one bug in `Lander.lean`. All nine go red.
 
 The two judges cover each other. Ours reads the real code, but we wrote it. Lean is not ours, but it reads a copy.
 

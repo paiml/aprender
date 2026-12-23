@@ -137,9 +137,18 @@ fn keeps_talking(c: &Craft, s: State<Line>, i: Press, y: Yes, t: Tell) -> State<
     honest(c, s, i, y, t)
 }
 
-/// Twenty-two broken worlds.
+/// Sometimes a perfect landing is called a crash: here, whenever the last press was a turn to the left.
+fn unfair(c: &Craft, s: State<Line>, i: Press, y: Yes, t: Tell) -> State<Line> {
+    let mut e = honest(c, s, i, y, t);
+    if ended(&s, &e) && i.turn == Turn::Left {
+        e.phase = Phase::Crashed;
+    }
+    e
+}
+
+/// Twenty-three broken worlds.
 #[rustfmt::skip]
-const RULES: [(&str, Rule); 22] = [
+const RULES: [(&str, Rule); 23] = [
     ("burns on an empty tank", |c, s, i, y, t| tank(c, s, i, y, t, |_, _| true)),
     ("an empty tank wraps round to full", |c, s, i, y, t| tank(c, s, i, y, t, |s, some| { if !some { s.fuel = n(65_535) } true })),
     ("one unit more push than the table", |c, s, i, y, t| tank(c, s, i, y, t, |s, some| { if some { s.vy = s.vy.plus(n(1)) } some })),
@@ -151,6 +160,7 @@ const RULES: [(&str, Rule); 22] = [
     ("a landing one unit too fast counts", |c, s, i, y, t| wider(c, s, i, y, t, 1)),
     ("the pad is one unit wider", |c, s, i, y, t| wider(c, s, i, y, t, 5)),
     ("a tilted landing counts", tilted),
+    ("a perfect landing is called a crash", unfair),
     ("every crash is a landing", |c, s, i, y, t| after(c, s, i, y, t, |s, _, e| if ended(s, e) { e.phase = Phase::Landed })),
     ("time jumps two ticks", |c, s, i, y, t| after(c, s, i, y, t, |s, _, e| if s.phase == Phase::Flying { e.t = e.t.plus(n(1)) })),
     ("the clock runs after the end", |c, s, i, y, t| after(c, s, i, y, t, |s, _, e| if s.phase != Phase::Flying { e.t = e.t.plus(n(1)) })),
@@ -302,10 +312,10 @@ fn every_attack_is_refused() {
         tally.attacks,
         tally.reasons.len()
     );
-    assert_eq!(tally.attacks, 2 * (22 + 3 + 15 + 22 + 5));
+    assert_eq!(tally.attacks, 2 * (23 + 3 + 15 + 22 + 5));
     assert_eq!(
         tally.reasons.len(),
-        13,
+        14,
         "a reason nobody has earned is a reason nobody has tested: {:?}",
         tally.reasons
     );

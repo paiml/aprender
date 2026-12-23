@@ -149,7 +149,7 @@ pub fn judge(c: &Craft) -> Result<Report, Refusal> {
     })
 }
 
-/// Laws 1 to 5, 7 and 8, for every play there can be.
+/// Every law but the sixth, for every play there can be.
 pub fn read(c: &Case) -> Result<Report, Refusal> {
     let mut r = Report::default();
     let twice = (1..6).any(|a| PRESSES[..a].contains(&PRESSES[a]));
@@ -224,7 +224,13 @@ fn one_tick(c: &Case, tilt: i64, p: usize, path: &mut Path, r: &mut Report) -> R
     let rests = new.y == n(0) && known.gives(&reached);
     r.sums += 2;
     ensure(rests, no("ends in the air", 4))?;
-    ensure(earned(&new, &known, r), no("a landing not earned", 4))
+    let landed = new.phase == Phase::Landed;
+    let unfair = if landed {
+        no("a landing not earned", 4)
+    } else {
+        no("a crash without a reason", 9)
+    };
+    ensure(fair(&new, &known, r), unfair)
 }
 
 /// Is fact `f` true after the tick? By its sum, or because it is a known fact and a plain number.
@@ -241,11 +247,9 @@ fn kept(c: &Case, f: usize, goal: &Facts, old: &Facts, known: &Known) -> bool {
     fair && left.settled()
 }
 
-/// Law 4. A landing is earned: slow, straight, upright and on the pad.
-fn earned(s: &State<Line>, known: &Known, r: &mut Report) -> bool {
-    if s.phase != Phase::Landed {
-        return true;
-    }
+/// Law 4: a landing is earned. Law 9: a crash has a reason. A landing asks five things of an upright craft:
+/// slow, straight both ways, past the left edge of the pad and before the right.
+fn fair(s: &State<Line>, known: &Known, r: &mut Report) -> bool {
     let n = Line::n;
     let must = [
         s.vy.plus(n(SAFE_VY)),
@@ -255,7 +259,11 @@ fn earned(s: &State<Line>, known: &Known, r: &mut Report) -> bool {
         n(PAD.1).minus(s.x),
     ];
     r.sums += must.len() as u32;
-    s.tilt == 0 && must.iter().all(|g| known.gives(g))
+    if s.phase == Phase::Landed {
+        s.tilt == 0 && must.iter().all(|g| known.gives(g))
+    } else {
+        s.tilt != 0 || must.iter().any(|&g| known.gives(&n(-1).minus(g)))
+    }
 }
 
 /// Law 5. The end is final. After it the rules change nothing, ask nothing and tell nothing.

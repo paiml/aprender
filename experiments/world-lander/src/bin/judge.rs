@@ -1,4 +1,4 @@
-//! Laws 1 to 5, 7 and 8 by our judge. Law 6 by flying all 64 starts. Both on the same rules, for both craft.
+//! Eight laws by our judge. Law 6 by flying all 64 starts. Both on the same rules, for both craft.
 use std::time::Instant;
 use world_lander::judge::judge;
 use world_lander::lander::{REAL, SIMPLE};

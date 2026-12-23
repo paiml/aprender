@@ -225,6 +225,33 @@ theorem no_play_ends_in_the_air (k : Fin 64) (is : List Input) (i : Input)
   rw [e] at h' ⊢
   exact step_down _ i h h'
 
+/-- What we ask of every state: if it is a crash, then something was not safe. -/
+abbrev Fair (s : State) : Prop := s.phase = .crashed → ¬ Safe s.x s.vx s.vy s.tilt
+
+theorem step_fair (s : State) (i : Input) (h : Fair s) : Fair (step s i) := by
+  unfold step Fair
+  split
+  · dsimp only
+    generalize (if i.burn = true ∧ 0 < s.fuel then (1 : Int) else 0) = b
+    split
+    · intro c; cases c
+    · intro c safe
+      dsimp only at c safe
+      rw [if_pos safe] at c
+      cases c
+  · exact h
+
+theorem fold_fair (is : List Input) (s : State) (h : Fair s) : Fair (is.foldl step s) := by
+  induction is generalizing s with
+  | nil => exact h
+  | cons i is ih => exact ih _ (step_fair s i h)
+
+/-- LAW 9. Every crash has a reason: too fast, tilted, or off the pad. No perfect landing is ever called a crash. -/
+theorem every_crash_has_a_reason (k : Fin 64) (is : List Input) (h : (play k is).phase = .crashed) :
+    let s := play k is
+    ¬ (-240 ≤ s.vy ∧ -120 ≤ s.vx ∧ s.vx ≤ 120 ∧ s.tilt = 0 ∧ 112 * 4096 ≤ s.x ∧ s.x ≤ 136 * 4096) :=
+  fold_fair is (start k) (by intro c; cases c) h
+
 /-- LAW 5. The end is final. Nothing you press after it changes anything. -/
 theorem the_end_is_final (k : Fin 64) (is js : List Input) (h : (play k is).phase ≠ .flying) :
     play k (is ++ js) = play k is := by
