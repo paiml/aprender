@@ -579,7 +579,7 @@ pub enum Commands {
         /// Output file/directory path
         #[arg(short, long)]
         output: Option<OutputPath>,
-        /// Apply quantization during export (int8, int4, fp16)
+        /// Quantize a GGUF export (q4k or int4, both Q4_K); other combinations are refused
         #[arg(long)]
         quantize: Option<FreeText>,
         /// List all supported export formats

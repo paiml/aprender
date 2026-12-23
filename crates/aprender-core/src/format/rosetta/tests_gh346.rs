@@ -62,11 +62,10 @@ fn falsify_f_conv_rt_001_no_double_quantization_gguf_export() {
 
 /// Falsify F-CONV-RT-001: SafeTensors export STILL applies pre-quantization.
 ///
-/// The GH-346 fix skips pre-quantization for GGUF only. SafeTensors export must
-/// continue to quantize in apply_export_quantization() as before.
-/// Refutation: If this fails, the fix was too broad and broke SafeTensors export.
+/// SafeTensors has no q4k block layout, so the export used to write the rounded
+/// values back as F32 under a "quantized" report (#6532). It is refused now.
 #[test]
-fn falsify_f_conv_rt_001_safetensors_still_quantizes() {
+fn falsify_f_conv_rt_001_safetensors_refuses_q4k() {
     use crate::format::converter::{apr_export, ExportFormat, ExportOptions};
     use crate::format::test_factory::build_pygmy_apr;
 
@@ -85,12 +84,8 @@ fn falsify_f_conv_rt_001_safetensors_still_quantizes() {
         skip_completeness_check: true,
     };
     let result = apr_export(&apr_path, &st_path, options);
-    assert!(
-        result.is_ok(),
-        "F32 APR → SafeTensors Q4K export should succeed: {:?}",
-        result.unwrap_err()
-    );
-    assert!(st_path.exists(), "Exported SafeTensors file should exist");
+    assert!(result.is_err(), "q4k into SafeTensors was accepted");
+    assert!(!st_path.exists(), "a refused export left a file");
 }
 
 // ========================================================================

@@ -1,3 +1,84 @@
+/// config.json for an export: what the source says about the model. Of the tensor
+/// shapes only the two sizes that can be read off them are used (#6532: it used
+/// to say Qwen2 for every model). A SafeTensors source keeps its own file.
+fn companion_config(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    input_path: &Path,
+) -> String {
+    let extension = input_path.extension().and_then(|e| e.to_str());
+    if extension == Some("safetensors") {
+        let own = input_path.parent().map(|dir| dir.join("config.json"));
+        if let Some(text) = own.and_then(|path| fs::read_to_string(path).ok()) {
+            return text;
+        }
+    }
+    let mut config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&infer_model_config(tensors)).unwrap_or_default();
+    config.retain(|key, value| {
+        matches!(key.as_str(), "hidden_size" | "vocab_size") && value.as_u64() > Some(0)
+    });
+    if tensors.keys().any(|name| name.contains("embed_tokens")) {
+        let tied = !tensors.contains_key("lm_head.weight");
+        config.insert("tie_word_embeddings".to_string(), tied.into());
+    }
+    let gguf = || {
+        let loaded = crate::format::gguf::load_gguf_with_tokenizer(input_path).ok()?;
+        super::metadata_from_config(&loaded.model_config).ok()
+    };
+    if let Some(metadata) = read_apr_metadata(input_path).or_else(gguf) {
+        declare_model_fields(&mut config, &metadata);
+    }
+    serde_json::to_string_pretty(&config).unwrap_or_default()
+}
+
+/// Put into `config` the fields that the source metadata states, and no others.
+fn declare_model_fields(
+    config: &mut serde_json::Map<String, serde_json::Value>,
+    m: &crate::format::v2::AprV2Metadata,
+) {
+    use serde_json::Value;
+    let size = |v: Option<usize>| v.filter(|&n| n > 0).map(Value::from);
+    // Through the decimal text, so that the f32 1e-6 does not print as 9.99999e-7.
+    let number = |v: Option<f32>| v.and_then(|x| x.to_string().parse::<f64>().ok()).map(Value::from);
+    let family = m.hf_model_type.clone().or_else(|| {
+        m.architecture.as_deref().map(normalize_arch_for_gguf)
+    });
+    let declared = [
+        ("architectures", m.hf_architecture.clone().map(|a| Value::from(vec![a]))),
+        ("model_type", family.filter(|f| f != "unknown").map(Value::from)),
+        ("hidden_size", size(m.hidden_size)),
+        ("num_hidden_layers", size(m.num_layers)),
+        ("num_attention_heads", size(m.num_heads)),
+        ("num_key_value_heads", size(m.num_kv_heads)),
+        ("head_dim", size(m.head_dim)),
+        ("vocab_size", size(m.vocab_size)),
+        ("intermediate_size", size(m.intermediate_size)),
+        ("max_position_embeddings", size(m.max_position_embeddings)),
+        ("rope_theta", number(m.rope_theta)),
+        ("rms_norm_eps", number(m.rms_norm_eps)),
+        ("bos_token_id", m.custom.get("tokenizer.bos_token_id").cloned()),
+        ("eos_token_id", m.custom.get("tokenizer.eos_token_id").cloned()),
+    ];
+    for (key, value) in declared {
+        if let Some(value) = value {
+            config.insert(key.to_string(), value);
+        }
+    }
+}
+
+/// A config.json that is already there and says something else is the user's.
+fn refuse_to_replace(path: &Path, config: &str) -> Result<()> {
+    if path.exists() && fs::read(path).ok().as_deref() != Some(config.as_bytes()) {
+        return Err(AprenderError::FormatError {
+            message: format!(
+                "{} exists and differs from the config of this export. Move it, or export into an empty directory",
+                path.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
 
 /// Export to SafeTensors with optional companion files (config.json, tokenizer.json)
 fn export_safetensors_with_companions(
@@ -7,6 +88,15 @@ fn export_safetensors_with_companions(
     options: &ExportOptions,
     original_dtypes: &BTreeMap<String, String>,
 ) -> Result<()> {
+    let output_dir = output_path.parent().unwrap_or(Path::new("."));
+    let config_path = output_dir.join("config.json");
+    let config = options
+        .include_config
+        .then(|| companion_config(tensors, input_path));
+    if let Some(config) = &config {
+        refuse_to_replace(&config_path, config)?;
+    }
+
     // PMAT-223: Extract user metadata from APR custom field for round-trip
     let user_metadata = extract_user_metadata(input_path);
 
@@ -44,11 +134,7 @@ fn export_safetensors_with_companions(
     }
 
     // GH-182: Write companion files alongside SafeTensors
-    let output_dir = output_path.parent().unwrap_or(Path::new("."));
-
-    if options.include_config {
-        let config = infer_model_config(tensors);
-        let config_path = output_dir.join("config.json");
+    if let Some(config) = config {
         if let Err(e) = fs::write(&config_path, config) {
             eprintln!("[GH-182] Warning: Failed to write config.json: {e}");
         }
@@ -56,7 +142,7 @@ fn export_safetensors_with_companions(
 
     if options.include_tokenizer {
         let tokenizer_json = infer_tokenizer_json(input_path);
-        if !tokenizer_json.is_empty() {
+        if !tokenizer_json.is_empty() && !output_dir.join("tokenizer.json").exists() {
             let tokenizer_path = output_dir.join("tokenizer.json");
             if let Err(e) = fs::write(&tokenizer_path, &tokenizer_json) {
                 eprintln!("[GH-182] Warning: Failed to write tokenizer.json: {e}");

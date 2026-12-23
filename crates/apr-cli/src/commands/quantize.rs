@@ -188,6 +188,42 @@ fn estimate_sizes(file: &Path, file_size: u64, scheme: QuantScheme) -> Result<(u
     Ok(estimate_memory(file_size, scheme))
 }
 
+/// `--format` and the name of the output must name the same format (#6532).
+fn check_output_format(format: Option<&str>, scheme: QuantScheme, output: &Path) -> Result<()> {
+    let Some(asked) = format else {
+        return Ok(());
+    };
+    let written = match output.extension().and_then(|e| e.to_str()) {
+        Some(named @ ("apr" | "safetensors" | "gguf")) => named,
+        _ if asked == "gguf" => "gguf",
+        _ if matches!(scheme, QuantScheme::Q4K) => "apr",
+        _ => "safetensors",
+    };
+    if asked == written {
+        return Ok(());
+    }
+    Err(CliError::ValidationFailed(format!(
+        "--format {asked} does not match '{}', which would be written in the {written} format. \
+         Name the output .{asked}",
+        output.display()
+    )))
+}
+
+/// An unknown `--format`, or one that `--batch` would ignore, is refused.
+fn check_format_name(format: Option<&str>, batch_writes: bool) -> Result<()> {
+    match format {
+        None => Ok(()),
+        Some(_) if batch_writes => Err(CliError::ValidationFailed(
+            "--format is not used with --batch: every output takes the input's extension"
+                .to_string(),
+        )),
+        Some("apr" | "safetensors" | "gguf") => Ok(()),
+        Some(other) => Err(CliError::ValidationFailed(format!(
+            "Unknown output format: {other}. Use: apr, safetensors, gguf"
+        ))),
+    }
+}
+
 /// Run the quantize command
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
@@ -212,6 +248,7 @@ pub(crate) fn run(
     }
 
     let quant_scheme: QuantScheme = scheme.parse().map_err(CliError::ValidationFailed)?;
+    check_format_name(format, batch.is_some() && !plan_only)?;
 
     // GH-502: Check batch before plan_only so --batch --plan works
     if let Some(schemes) = batch {
@@ -232,6 +269,7 @@ pub(crate) fn run(
         CliError::ValidationFailed("--output is required (unless --plan is used)".to_string())
     })?;
 
+    check_output_format(format, quant_scheme, output_path)?;
     check_overwrite_protection(output_path, force)?;
     print_quantize_header(file, quant_scheme, output_path, json_output);
 

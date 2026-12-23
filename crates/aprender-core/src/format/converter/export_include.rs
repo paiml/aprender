@@ -114,6 +114,26 @@ impl ExportFormat {
         }
     }
 
+    /// Refuse a quantization that the file in this format would not hold (#6532).
+    /// # Errors
+    /// GGUF holds Q4_K only; SafeTensors and MLX export would write any scheme as F32.
+    pub fn check_quantization(&self, quantize: Option<QuantizationType>) -> Result<()> {
+        let message = match (self, quantize) {
+            (Self::Gguf, Some(QuantizationType::Int8 | QuantizationType::Fp16)) => {
+                "GGUF export writes Q4_K only (q4k, int4): int8 and fp16 would be written as F32. \
+                 Use `apr quantize -s int8|fp16 -o model.apr`"
+            }
+            (Self::SafeTensors | Self::Mlx, Some(_)) => {
+                "SafeTensors and MLX export would write the quantized values back as F32. \
+                 Use `apr quantize -s fp16 -o model.safetensors`, or an .apr output for int8, int4, q4k"
+            }
+            _ => return Ok(()),
+        };
+        Err(AprenderError::FormatError {
+            message: message.to_string(),
+        })
+    }
+
     /// Check if format is supported
     #[must_use]
     pub fn is_supported(&self) -> bool {

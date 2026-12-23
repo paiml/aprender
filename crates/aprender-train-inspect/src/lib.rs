@@ -34,7 +34,7 @@ pub fn validate(path: impl AsRef<Path>) -> Result<ValidationResult> {
     validate::validate_model(path)
 }
 
-/// Convert a model between formats.
+/// Convert a model between formats. Not implemented yet: always an error.
 pub fn convert(
     input: impl AsRef<Path>,
     output: impl AsRef<Path>,

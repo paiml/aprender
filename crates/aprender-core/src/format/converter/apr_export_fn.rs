@@ -211,7 +211,7 @@ fn validate_export_inputs(input_path: &Path, options: &ExportOptions) -> Result<
             ),
         });
     }
-    Ok(())
+    options.format.check_quantization(options.quantize)
 }
 
 /// PMAT-252: Try raw block passthrough for quantized APR→GGUF.

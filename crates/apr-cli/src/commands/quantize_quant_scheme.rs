@@ -349,3 +349,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod one_output_format_tests {
+    use super::*;
+    use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+
+    /// The format asked for and the name of the output must agree, before any work.
+    #[test]
+    fn quantize_refuses_a_format_that_the_output_would_not_hold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("m.apr");
+        let mut writer = AprV2Writer::new(AprV2Metadata::new("llama"));
+        writer.add_f32_tensor("w", vec![64, 64], &[0.5; 4096]);
+        std::fs::write(&input, writer.write().expect("serialize")).expect("write");
+        for (scheme, name, format) in [
+            ("q4k", "o.safetensors", None),
+            ("fp16", "o.apr", Some("safetensors")),
+            ("fp16", "o.safetensors", Some("apr")),
+            ("fp16", "o.apr", Some("bogus")),
+            ("fp16", "o.apr", Some("gguf")),
+        ] {
+            let out = dir.path().join(name);
+            let result = run(&input, scheme, Some(&out), format, None, false, false, false);
+            let message = result.expect_err(&format!("{scheme} {name} {format:?} accepted")).to_string();
+            assert!(message.contains("format"), "{scheme} {name} {format:?}: {message}");
+            assert!(!out.exists());
+        }
+    }
+}

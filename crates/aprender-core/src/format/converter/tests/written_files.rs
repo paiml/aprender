@@ -1,7 +1,8 @@
 //! A written file holds what the command says (#6532).
 
 use super::super::*;
-use crate::format::v2::AprV2Reader;
+use crate::format::rosetta::{ConversionOptions, RosettaStone};
+use crate::format::v2::{AprV2Reader, TensorDType};
 use tempfile::TempDir;
 
 /// A tiny llama APR, self-contained: 4 heads, 2 of them key/value, own tokenizer.
@@ -128,3 +129,91 @@ fn convert_refuses_what_the_output_cannot_hold() {
     apr_convert(&src, &out, quantize_opts(QuantizationType::Fp16)).expect("fp16");
 }
 
+#[test]
+fn export_refuses_a_quantization_it_would_write_as_f32() {
+    let dir = TempDir::new().expect("tempdir");
+    let src = dir.path().join("m.apr");
+    llama_apr(&src);
+    for (format, name, quant) in [
+        (ExportFormat::SafeTensors, "o.safetensors", QuantizationType::Int8),
+        (ExportFormat::SafeTensors, "o.safetensors", QuantizationType::Fp16),
+        (ExportFormat::Mlx, "mlx", QuantizationType::Int4),
+        (ExportFormat::Gguf, "o.gguf", QuantizationType::Int8),
+        (ExportFormat::Gguf, "o.gguf", QuantizationType::Fp16),
+    ] {
+        let out = dir.path().join(name);
+        let options = ExportOptions {
+            format,
+            quantize: Some(quant),
+            skip_completeness_check: true,
+            ..Default::default()
+        };
+        let result = apr_export(&src, &out, options);
+        assert!(result.is_err(), "{format:?} {quant:?} was accepted");
+        assert!(!out.exists(), "{format:?} {quant:?} left a file");
+    }
+}
+
+fn safetensors_export() -> ExportOptions {
+    ExportOptions {
+        skip_completeness_check: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn export_config_json_comes_from_the_source_metadata() {
+    let dir = TempDir::new().expect("tempdir");
+    let src = dir.path().join("m.apr");
+    llama_apr(&src);
+    let out = dir.path().join("model.safetensors");
+    apr_export(&src, &out, safetensors_export()).expect("export");
+    let text = fs::read_to_string(dir.path().join("config.json")).expect("config.json");
+    let config: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(config["architectures"][0], "LlamaForCausalLM");
+    assert_eq!(config["model_type"], "llama");
+    assert_eq!(config["num_attention_heads"], 4);
+    assert_eq!(config["num_key_value_heads"], 2);
+    assert_eq!(config["rope_theta"], 10000.0);
+    assert_eq!(config["tie_word_embeddings"], false);
+    // The same export again finds its own config.json and goes through.
+    apr_export(&src, &out, safetensors_export()).expect("export again");
+}
+
+#[test]
+fn export_does_not_overwrite_a_config_json_that_differs() {
+    let dir = TempDir::new().expect("tempdir");
+    let src = dir.path().join("m.apr");
+    llama_apr(&src);
+    let config = dir.path().join("config.json");
+    fs::write(&config, r#"{"MY":"precious config"}"#).expect("write");
+    let out = dir.path().join("model.safetensors");
+    let result = apr_export(&src, &out, safetensors_export());
+    assert!(result.is_err(), "export replaced a user's config.json");
+    assert!(!out.exists());
+    assert_eq!(
+        fs::read_to_string(&config).expect("read"),
+        r#"{"MY":"precious config"}"#
+    );
+}
+
+#[test]
+fn rosetta_same_format_quantize_is_not_a_copy() {
+    let dir = TempDir::new().expect("tempdir");
+    let src = dir.path().join("m.apr");
+    llama_apr(&src);
+    let out = dir.path().join("q.apr");
+    let options = ConversionOptions {
+        quantization: Some("int8".to_string()),
+        ..Default::default()
+    };
+    RosettaStone::new()
+        .convert(&src, &out, Some(options))
+        .expect("convert");
+    let bytes = fs::read(&out).expect("read");
+    let reader = AprV2Reader::from_bytes(&bytes).expect("parse");
+    let tensor = reader
+        .get_tensor("model.layers.0.self_attn.q_proj.weight")
+        .expect("tensor");
+    assert_eq!(tensor.dtype, TensorDType::AprQ8);
+}

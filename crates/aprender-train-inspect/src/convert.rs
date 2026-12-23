@@ -57,7 +57,7 @@ impl FormatConverter {
         self
     }
 
-    /// Convert a model to the specified format.
+    /// Convert a model to the specified format. Not implemented: always an error.
     pub fn convert(
         &self,
         input: &Path,
@@ -71,39 +71,16 @@ impl FormatConverter {
             });
         }
 
-        let start = std::time::Instant::now();
-
-        let input_size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
-
-        // In real implementation, would:
-        // 1. Load input model
-        // 2. Apply quantization if requested
-        // 3. Write to output format
-
-        // For now, create a placeholder output
-        let output_size = match (&self.quantize, format) {
-            (Some(Quantization::Q4_0), _) => input_size / 4, // ~4x compression
-            (Some(Quantization::Q8_0), _) => input_size / 2, // ~2x compression
-            (None, OutputFormat::Gguf) => input_size / 2,    // GGUF typically quantized
-            _ => input_size,
-        };
-
-        // Ensure output directory exists
-        if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| EntrenarError::Io {
-                context: format!("creating output directory: {}", parent.display()),
-                source: e,
-            })?;
-        }
-
-        let duration = start.elapsed().as_secs_f64();
-
-        Ok(ConversionResult {
-            input_path: input.to_path_buf(),
-            output_path: output.to_path_buf(),
-            input_size,
-            output_size,
-            duration_secs: duration,
+        // #6532: this used to report a size guessed from the input and write
+        // nothing. Refuse until there is a writer behind it.
+        Err(EntrenarError::ConfigValue {
+            field: "convert".to_string(),
+            message: format!(
+                "conversion to {format:?} (quantization {:?}) is not implemented, {} was not written",
+                self.quantize,
+                output.display()
+            ),
+            suggestion: "Use `apr convert`, `apr quantize` or `apr export`".to_string(),
         })
     }
 }
@@ -145,8 +122,6 @@ pub fn convert_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use tempfile::{NamedTempFile, TempDir};
 
     #[test]
     fn test_converter_missing_input() {
@@ -156,26 +131,6 @@ mod tests {
             OutputFormat::SafeTensors,
         );
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_converter_with_quantization() {
-        let mut input =
-            NamedTempFile::with_suffix(".safetensors").expect("temp file creation should succeed");
-        input
-            .write_all(&[0u8; 100_000])
-            .expect("file write should succeed");
-
-        let temp_dir = TempDir::new().expect("temp file creation should succeed");
-        let output = temp_dir.path().join("out.gguf");
-
-        let converter = FormatConverter::new().with_quantization(Quantization::Q4_0);
-        let result = converter
-            .convert(input.path(), &output, OutputFormat::Gguf)
-            .expect("conversion should succeed");
-
-        // Q4_0 should reduce size by ~4x
-        assert!(result.output_size < result.input_size);
     }
 
     #[test]
@@ -295,44 +250,21 @@ mod tests {
         };
         assert!((result.size_change_percent() - 50.0).abs() < 0.1);
     }
+}
+
+#[cfg(test)]
+mod no_pretence_tests {
+    use super::*;
 
     #[test]
-    fn test_converter_q8_quantization() {
-        let mut input =
-            NamedTempFile::with_suffix(".safetensors").expect("temp file creation should succeed");
-        input
-            .write_all(&[0u8; 100_000])
-            .expect("file write should succeed");
-
-        let temp_dir = TempDir::new().expect("temp file creation should succeed");
-        let output = temp_dir.path().join("out.gguf");
-
-        let converter = FormatConverter::new().with_quantization(Quantization::Q8_0);
-        let result = converter
-            .convert(input.path(), &output, OutputFormat::Gguf)
-            .expect("conversion should succeed");
-
-        // Q8_0 should reduce size by ~2x
-        assert!(result.output_size < result.input_size);
-        assert!(result.output_size == result.input_size / 2);
-    }
-
-    #[test]
-    fn test_converter_no_quantization() {
-        let mut input =
-            NamedTempFile::with_suffix(".safetensors").expect("temp file creation should succeed");
-        input
-            .write_all(&[0u8; 100_000])
-            .expect("file write should succeed");
-
-        let temp_dir = TempDir::new().expect("temp file creation should succeed");
-        let output = temp_dir.path().join("out.safetensors");
-
+    fn convert_does_not_report_a_file_it_never_wrote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("m.safetensors");
+        std::fs::write(&input, [0u8; 5000]).expect("write");
+        let output = dir.path().join("out.gguf");
         let result = FormatConverter::new()
-            .convert(input.path(), &output, OutputFormat::SafeTensors)
-            .expect("operation should succeed");
-
-        // No quantization should preserve size
-        assert_eq!(result.output_size, result.input_size);
+            .with_quantization(Quantization::Q4_0)
+            .convert(&input, &output, OutputFormat::Gguf);
+        assert!(result.is_err(), "reported {result:?} and wrote nothing");
     }
 }

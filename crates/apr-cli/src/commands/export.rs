@@ -56,6 +56,9 @@ fn resolve_export_options(
     }
 
     let quant_type = parse_quantization(quantize)?;
+    export_format
+        .check_quantization(quant_type)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
     Ok((export_format, quant_type))
 }
 
@@ -121,6 +124,10 @@ fn run_plan_batch(
     }
 
     let quant_type = parse_quantization(quantize)?;
+    for f in &formats {
+        f.check_quantization(quant_type)
+            .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+    }
 
     if json_output {
         let json = serde_json::json!({
@@ -337,6 +344,9 @@ fn run_export_to_stdout(
     let options = ExportOptions {
         format: export_format,
         quantize: quant_type,
+        // Bytes on stdout: there is no directory to put companion files in.
+        include_config: false,
+        include_tokenizer: false,
         ..Default::default()
     };
 

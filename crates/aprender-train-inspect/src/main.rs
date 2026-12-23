@@ -65,7 +65,7 @@ enum Commands {
         strict: bool,
     },
 
-    /// Convert model format
+    /// Convert model format (not implemented yet: refuses and writes nothing)
     Convert {
         /// Input model path
         input: PathBuf,

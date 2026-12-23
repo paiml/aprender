@@ -342,11 +342,25 @@ impl RosettaStone {
                 Ok(())
             }
 
-            // Same format - just copy
+            // Same format: a copy, unless a quantization was asked for
             (f1, f2) if f1 == f2 => {
-                std::fs::copy(source, target).map_err(|e| AprenderError::FormatError {
-                    message: format!("Copy failed: {e}"),
-                })?;
+                if export_quantize.is_none() {
+                    std::fs::copy(source, target).map_err(|e| AprenderError::FormatError {
+                        message: format!("Copy failed: {e}"),
+                    })?;
+                } else if f1 == FormatType::Gguf {
+                    return Err(AprenderError::FormatError {
+                        message: "Cannot re-quantize a GGUF source. Drop --quantize, or start \
+                                  from an unquantized SafeTensors or APR model"
+                            .to_string(),
+                    });
+                } else {
+                    let options = crate::format::converter::ConvertOptions {
+                        quantize: export_quantize,
+                        ..Default::default()
+                    };
+                    crate::format::converter::apr_convert(source, target, options)?;
+                }
                 Ok(())
             }
 

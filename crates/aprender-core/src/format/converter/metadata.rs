@@ -502,6 +502,10 @@ fn export_mlx(
     output_path: &Path,
     options: &ExportOptions,
 ) -> Result<()> {
+    let config = companion_config(tensors, input_path);
+    let config_path = output_path.join("config.json");
+    refuse_to_replace(&config_path, &config)?;
+
     // Output path is the directory
     fs::create_dir_all(output_path).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to create MLX output directory: {e}"),
@@ -523,8 +527,6 @@ fn export_mlx(
     }
 
     // Write config.json
-    let config = infer_model_config(tensors);
-    let config_path = output_path.join("config.json");
     fs::write(&config_path, config).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to write MLX config.json: {e}"),
     })?;
@@ -532,7 +534,7 @@ fn export_mlx(
     // Write tokenizer.json if available
     if options.include_tokenizer {
         let tokenizer_json = infer_tokenizer_json(input_path);
-        if !tokenizer_json.is_empty() {
+        if !tokenizer_json.is_empty() && !output_path.join("tokenizer.json").exists() {
             let tokenizer_path = output_path.join("tokenizer.json");
             if let Err(e) = fs::write(&tokenizer_path, &tokenizer_json) {
                 eprintln!("[GH-246] Warning: Failed to write tokenizer.json: {e}");
