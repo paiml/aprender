@@ -297,7 +297,7 @@ impl QuantObserver {
     /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
     /// implemented, if `config.bits` is outside `2..=30` (symmetric) / `1..=30` (asymmetric),
     /// if the symmetric scale underflows to `0.0` for non-zero observed values, or if either
-    /// observed range end dequantizes to a non-finite value.
+    /// grid end dequantizes to a non-finite value.
     #[must_use]
     pub fn compute_qparams(&self, config: &FakeQuantConfig) -> (f32, f32) {
         config.assert_not_learnable();
@@ -327,10 +327,10 @@ impl QuantObserver {
             let zero_point = qmin - min_val / scale;
             (scale, zero_point)
         };
-        for end in [min_val, max_val] {
-            let q = (end / scale + zero_point).round().clamp(qmin, qmax);
+        // Dequantizing is monotone in q, so two finite ends mean every value in between is finite.
+        for q in [qmin, qmax] {
             let deq = (q - zero_point) * scale;
-            assert!(deq.is_finite(), "observed end {end} dequantizes to {deq}");
+            assert!(deq.is_finite(), "grid end {q} dequantizes to {deq}");
         }
         (scale, zero_point)
     }

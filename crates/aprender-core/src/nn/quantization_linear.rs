@@ -220,7 +220,7 @@ impl DynamicQuantizer {
     /// Panics under the same conditions as `QuantObserver::observe` and
     /// `QuantObserver::compute_qparams`: any non-finite element in `data`,
     /// a non-finite observed range, a symmetric scale that underflows to `0.0`,
-    /// or an observed end that dequantizes to a non-finite value.
+    /// or a grid end that dequantizes to a non-finite value.
     #[must_use]
     pub fn quantize(&self, data: &[f32]) -> (Vec<i8>, f32, f32) {
         let mut observer = QuantObserver::new(self.config.observer);
@@ -235,12 +235,10 @@ impl DynamicQuantizer {
         };
         let quant = |x: f32| ((x / scale + zero_point).round().clamp(qmin, qmax) - offset) as i8;
         let zp = zero_point - offset;
-        let (min_val, max_val) = observer.range();
-        if !self.config.symmetric && min_val <= max_val {
-            for end in [min_val, max_val] {
-                let deq = (f32::from(quant(end)) - zp) * scale;
-                assert!(deq.is_finite(), "observed end {end} dequantizes to {deq}");
-            }
+        // Dequantizing is monotone in q, so two finite ends mean every value in between is finite.
+        for q in [(qmin - offset) as i8, (qmax - offset) as i8] {
+            let deq = (f32::from(q) - zp) * scale;
+            assert!(deq.is_finite(), "grid end {q} dequantizes to {deq}");
         }
         let quantized: Vec<i8> = data.iter().copied().map(quant).collect();
 
