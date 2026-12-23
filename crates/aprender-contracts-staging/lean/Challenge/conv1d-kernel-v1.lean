@@ -1,4 +1,5 @@
 import ProvableContracts.Theorems.Autograd.ConvWindow
+import ProvableContracts.Theorems.Autograd.PoolWindowMean
 import ProvableContracts.Theorems.Conv1D.Bound
 import ProvableContracts.Theorems.Conv1D.Linearity
 import ProvableContracts.Theorems.Conv1D.OutputLength
@@ -17,6 +18,18 @@ end
 section
 namespace ProvableContracts.Autograd
 theorem _root_.PvlChallenge.ProvableContracts.Autograd.convWindow_read_lt (L p K s t k : ℕ) (hs : 0 < s) (hK : K ≤ L + 2 * p) (ht : t < convOutLen L p K s) (hk : k < K) : t * s + k < L + 2 * p := sorry
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.poolMax_attained_iff {n : ℕ} : 0 < n ↔ ∀ x : Fin n → ℝ, ∃ i, ∀ j, x j ≤ x i := sorry
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.poolMean_mem_Icc {n : ℕ} (hn : 0 < n) (x : Fin n → ℝ) (lo hi : ℝ) (hx : ∀ i, x i ∈ Set.Icc lo hi) : poolMean x ∈ Set.Icc lo hi := sorry
 end ProvableContracts.Autograd
 end
 

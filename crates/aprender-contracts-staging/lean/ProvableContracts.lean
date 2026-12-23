@@ -46,6 +46,8 @@ import ProvableContracts.Theorems.Attention.Scaling
 import ProvableContracts.Theorems.Autograd.ConvWindow
 import ProvableContracts.Theorems.Autograd.DepthDecay
 import ProvableContracts.Theorems.Autograd.LayerNormBroadcast
+import ProvableContracts.Theorems.Autograd.PoolWindowMean
+import ProvableContracts.Theorems.Autograd.QueryScores
 import ProvableContracts.Theorems.Autograd.SamplingMargin
 import ProvableContracts.Theorems.BLAS.SyrkSymmetric
 import ProvableContracts.Theorems.BatchNorm.Centering

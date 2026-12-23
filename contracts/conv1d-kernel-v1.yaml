@@ -36,6 +36,20 @@ equations:
     invariants:
     - no read is past the end of the padded input
     lean_theorem: ProvableContracts.Autograd.convWindow_read_lt
+  pool_mean:
+    formula: sum(window) / n
+    domain: n = window size >= 1 (AvgPool2d, GlobalAvgPool2d)
+    codomain: between any bounds of the window values
+    invariants:
+    - the mean of a window lies between its bounds
+    lean_theorem: ProvableContracts.Autograd.poolMean_mem_Icc
+  pool_max:
+    formula: max(window)
+    domain: MaxPool1d, MaxPool2d
+    codomain: a value of the window
+    invariants:
+    - a maximum is attained exactly when the window is not empty
+    lean_theorem: ProvableContracts.Autograd.poolMax_attained_iff
 proof_obligations:
 - id: CV-WIN-006
   type: bound
@@ -56,6 +70,24 @@ proof_obligations:
       window gives length 1 and a read past the end; Rust usize subtraction panics in
       debug and wraps in release). Natural numbers; usize overflow, and that the code
       follows the formula, are tested, not proved. Pooling layers are not covered.
+- id: CV-POOL-007
+  type: bound
+  property: The mean of a non-empty pooling window lies between the bounds of its values
+  formal: n ≥ 1 ∧ (∀ i, lo ≤ x_i ≤ hi) ⇒ lo ≤ Σ x / n ≤ hi
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.poolMean_mem_Icc
+    module: ProvableContracts.Theorems.Autograd.PoolWindowMean
+    status: proved
+- id: CV-POOL-008
+  type: invariant
+  property: A pooling window has a largest value exactly when it is not empty
+  formal: n > 0 ⇒ ∃ i, ∀ j, x_j ≤ x_i
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.poolMax_attained_iff
+    module: ProvableContracts.Theorems.Autograd.PoolWindowMean
+    status: proved
 - id: CV-INV-001
   type: invariant
   property: Output shape correctness
@@ -130,10 +162,10 @@ proof_obligations:
     within 8 ULP (FALSIFY-CV-004) is an IEEE-754/hardware property, not an
     analytic identity over the reals.
 verification_summary:
-  total_obligations: 6
+  total_obligations: 8
   l2_property_tested: 5
   l3_kani_proved: 7
-  l4_lean_proved: 4
+  l4_lean_proved: 6
   l4_sorry_count: 0
   l4_not_applicable: 2
   mathlib_imports: true
@@ -194,7 +226,7 @@ falsification_tests:
   if_fails: check_window is missing for a length, height or width
 - id: FALSIFY-CV-008
   rule: Pooling window check
-  prediction: MaxPool1d, MaxPool2d and AvgPool2d refuse a window that does not fit (CV-WIN-006)
+  prediction: the pooling layers refuse a window that does not fit or holds nothing (CV-WIN-006, CV-POOL-007, CV-POOL-008)
   test: cargo test -p aprender-core --lib pool_window
   if_fails: a pooling layer subtracts the kernel from a shorter length
 - id: FALSIFY-CV-001

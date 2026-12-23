@@ -18,7 +18,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Uncertainty_Score
+    lean_theorem: ProvableContracts.Autograd.queryUncertainty_mem_Icc
   margin_score:
     formula: m(p) = 1 - (p_(1) - p_(2))
     domain: p sorted descending, p_i in [0, 1], sum(p_i) = 1, |p| >= 2
@@ -49,7 +49,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Entropy_Score
+    lean_theorem: ProvableContracts.Autograd.queryEntropy_nonneg
   qbc_score:
     formula: H_vote(x) = -sum_c(V(c)/C * ln(V(c)/C))
     domain: V(c) = vote count for class c, C = committee size, sum(V(c)) = C
@@ -61,13 +61,17 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Qbc_Score
+    lean_theorem: ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff
 proof_obligations:
 - id: AL-BND-001
   type: bound
   property: Uncertainty score in [0, 1]
   formal: 'forall p valid prob vec: 0 <= u(p) <= 1'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.queryUncertainty_mem_Icc
+    module: ProvableContracts.Theorems.Autograd.QueryScores
+    status: proved
 - id: AL-BND-002
   type: bound
   property: Margin score in [0, 1]
@@ -92,22 +96,45 @@ proof_obligations:
   property: Entropy is non-negative
   formal: 'forall p valid prob vec: H(p) >= 0'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.queryEntropy_nonneg
+    module: ProvableContracts.Theorems.Autograd.QueryScores
+    status: proved
 - id: AL-BND-004
   type: bound
   property: Vote entropy is non-negative
   formal: 'forall committee predictions: H_vote >= 0'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.queryEntropy_nonneg
+    module: ProvableContracts.Theorems.Autograd.QueryScores
+    status: proved
+    notes: The vote entropy is this theorem with cut 0 on the vote shares.
 - id: AL-INV-005
   type: invariant
   property: Higher uncertainty selects more ambiguous samples
   formal: u(uniform(k)) >= u(one_hot(k)) for all k >= 2
   applies_to: all
+- id: AL-INV-006
+  type: invariant
+  property: Vote entropy is 0 exactly when all members vote for the same class
+  formal: H_vote = 0 ⇒ ∀ m m', top(m) = top(m')
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff
+    module: ProvableContracts.Theorems.Autograd.QueryScores
+    status: proved
 falsification_tests:
 - id: FALSIFY-AL-007
   rule: Margin of one class
   prediction: one class scores 1 - p_1, so 0 for certainty
   test: cargo test -p aprender-core --lib test_margin_of_one_class_counts_the_second_as_zero
   if_fails: A missing second probability is not counted as 0
+- id: FALSIFY-AL-008
+  rule: Empty and uneven predictions
+  prediction: an empty prediction and an uneven committee are refused (AL-BND-001, AL-BND-003, AL-BND-004, AL-INV-006)
+  test: cargo test -p aprender-core --lib query_empty_
+  if_fails: an empty prediction is ranked by its score
 - id: FALSIFY-AL-001
   rule: Uncertainty score bounds
   prediction: 0 <= u(p) <= 1 for any valid probability vector

@@ -58,5 +58,11 @@ models:
   - module: ProvableContracts/Theorems/Autograd/DepthDecay.lean
     model_of: aprender::regularization::StochasticDepth::linear_decay
     relation: {kind: test_witnessed, evidence: FALSIFY-SD-001 (contracts/stochastic-depth-v1.yaml)}
+  - module: ProvableContracts/Theorems/Autograd/PoolWindowMean.lean
+    model_of: aprender::nn::conv::AvgPool2d
+    relation: {kind: test_witnessed, evidence: FALSIFY-CV-008 (contracts/conv1d-kernel-v1.yaml)}
+  - module: ProvableContracts/Theorems/Autograd/QueryScores.lean
+    model_of: aprender::active_learning::QueryByCommittee
+    relation: {kind: test_witnessed, evidence: FALSIFY-AL-008 (contracts/active-learning-v1.yaml)}
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
