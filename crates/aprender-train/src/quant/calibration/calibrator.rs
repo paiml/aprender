@@ -3,6 +3,7 @@
 //! The main `Calibrator` struct for collecting statistics and computing
 //! quantization parameters.
 
+use crate::quant::range::asymmetric_params;
 use crate::Tensor;
 
 use super::helpers::rand_simple;
@@ -234,12 +235,7 @@ impl Calibrator {
             let scale = if max_abs < 1e-10 { 1e-10 } else { max_abs / qmax as f32 };
             (scale, 0)
         } else {
-            // Asymmetric: scale from range
-            let range = max_val - min_val;
-            let scale = if range < 1e-10 { 1e-10 } else { range / (qmax_full - qmin) as f32 };
-            let zero_point = (qmin as f32 - min_val / scale).round() as i32;
-            let zero_point = zero_point.clamp(qmin, qmax_full);
-            (scale, zero_point)
+            asymmetric_params(min_val, max_val, qmin, qmax_full)
         }
     }
 }

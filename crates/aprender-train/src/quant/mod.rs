@@ -17,6 +17,7 @@ mod fake_quantize;
 mod gguf_quant;
 mod granularity;
 mod quant4bit;
+mod range;
 #[cfg(test)]
 mod zero_point_tests;
 

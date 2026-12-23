@@ -1,5 +1,6 @@
 //! Fake quantization operation with Straight-Through Estimator (STE).
 
+use crate::quant::range::asymmetric_params;
 use crate::Tensor;
 
 use super::config::FakeQuantConfig;
@@ -54,10 +55,8 @@ impl FakeQuantize {
             self.scale = max_abs / self.config.qmax as f32;
             self.zero_point = 0;
         } else {
-            // Asymmetric: scale from range
-            self.scale = (max_val - min_val) / (self.config.qmax - self.config.qmin) as f32;
-            self.zero_point = (self.config.qmin as f32 - min_val / self.scale).round() as i32;
-            self.zero_point = self.zero_point.clamp(self.config.qmin, self.config.qmax);
+            (self.scale, self.zero_point) =
+                asymmetric_params(min_val, max_val, self.config.qmin, self.config.qmax);
         }
 
         // Prevent division by zero

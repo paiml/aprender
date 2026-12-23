@@ -24,9 +24,10 @@ pub fn run_benchmark(
     let params = match granularity {
         QuantGranularity::PerTensor => calibrate_per_tensor(values, bits, mode),
         QuantGranularity::PerChannel => {
-            // Assume square-ish shape for simplicity
-            let num_channels = (values.len() as f32).sqrt() as usize;
-            calibrate_per_channel(values, num_channels.max(1), bits, mode)
+            // Largest divisor of values.len() not above its square root
+            let n = values.len();
+            let num_channels = (1..=n.isqrt()).rev().find(|&c| n.is_multiple_of(c)).unwrap_or(1);
+            calibrate_per_channel(values, num_channels, bits, mode)
         }
         QuantGranularity::PerGroup(size) => calibrate_per_group(values, size, bits, mode),
     };

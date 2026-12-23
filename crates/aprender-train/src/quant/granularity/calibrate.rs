@@ -1,5 +1,7 @@
 //! Calibration functions for different quantization granularities
 
+use crate::quant::range::asymmetric_params;
+
 use super::{QuantGranularity, QuantMode, QuantParams};
 
 /// Calibrate quantization parameters for per-tensor quantization
@@ -25,12 +27,8 @@ pub fn calibrate_per_tensor(values: &[f32], bits: u8, mode: QuantMode) -> QuantP
         QuantMode::Asymmetric => {
             let (min_val, max_val) =
                 values.iter().fold((f32::MAX, f32::MIN), |(min, max), &v| (min.min(v), max.max(v)));
-
-            let range = (max_val - min_val).max(1e-8);
-            let qmax = ((1i32 << bits) - 1) as f32;
-            let scale = range / qmax;
-            let zero_point = ((-min_val / scale).round() as i32).clamp(0, qmax as i32);
-            (scale, zero_point)
+            let qmax = (1i32 << bits) - 1;
+            asymmetric_params(min_val, max_val, 0, qmax)
         }
     };
 
@@ -50,6 +48,9 @@ pub fn calibrate_per_tensor(values: &[f32], bits: u8, mode: QuantMode) -> QuantP
 /// * `num_channels` - Number of channels (first dimension)
 /// * `bits` - Bit width (4 or 8)
 /// * `mode` - Symmetric or asymmetric quantization
+///
+/// # Panics
+/// Panics if `values.len()` is not divisible by `num_channels`.
 pub fn calibrate_per_channel(
     values: &[f32],
     num_channels: usize,
@@ -66,9 +67,15 @@ pub fn calibrate_per_channel(
         };
     }
 
+    assert!(
+        values.len().is_multiple_of(num_channels),
+        "values length {} is not divisible by {num_channels} channels",
+        values.len()
+    );
+
     let features_per_channel = values.len() / num_channels;
     let qmax_signed = ((1i32 << (bits - 1)) - 1) as f32;
-    let qmax_unsigned = ((1i32 << bits) - 1) as f32;
+    let qmax_unsigned = (1i32 << bits) - 1;
 
     let mut scales = Vec::with_capacity(num_channels);
     let mut zero_points = Vec::with_capacity(num_channels);
@@ -93,11 +100,7 @@ pub fn calibrate_per_channel(
                 let (min_val, max_val) = channel_values
                     .iter()
                     .fold((f32::MAX, f32::MIN), |(min, max), &v| (min.min(v), max.max(v)));
-
-                let range = (max_val - min_val).max(1e-8);
-                let scale = range / qmax_unsigned;
-                let zp = ((-min_val / scale).round() as i32).clamp(0, qmax_unsigned as i32);
-
+                let (scale, zp) = asymmetric_params(min_val, max_val, 0, qmax_unsigned);
                 scales.push(scale);
                 zero_points.push(zp);
             }
@@ -123,7 +126,7 @@ pub fn calibrate_per_group(
     let group_size = group_size.max(1);
     let num_groups = values.len().div_ceil(group_size);
     let qmax_signed = ((1i32 << (bits - 1)) - 1) as f32;
-    let qmax_unsigned = ((1i32 << bits) - 1) as f32;
+    let qmax_unsigned = (1i32 << bits) - 1;
 
     let mut scales = Vec::with_capacity(num_groups);
     let mut zero_points = Vec::with_capacity(num_groups);
@@ -148,11 +151,7 @@ pub fn calibrate_per_group(
                 let (min_val, max_val) = group_values
                     .iter()
                     .fold((f32::MAX, f32::MIN), |(min, max), &v| (min.min(v), max.max(v)));
-
-                let range = (max_val - min_val).max(1e-8);
-                let scale = range / qmax_unsigned;
-                let zp = ((-min_val / scale).round() as i32).clamp(0, qmax_unsigned as i32);
-
+                let (scale, zp) = asymmetric_params(min_val, max_val, 0, qmax_unsigned);
                 scales.push(scale);
                 zero_points.push(zp);
             }
