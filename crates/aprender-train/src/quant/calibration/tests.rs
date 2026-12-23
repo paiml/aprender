@@ -458,3 +458,42 @@ fn test_moving_average_full_momentum() {
     // With momentum=1, new values should fully replace old
     assert_abs_diff_eq!(r2.observed_max, 10.0, epsilon = 1e-5);
 }
+
+#[test]
+fn test_percentile_reservoir_uniform() {
+    // 1000 zeros then 9000 hundreds: about 900 of the 1000 kept samples are 100,
+    // so the 50th percentile (observed_min and observed_max) must be 100.0.
+    let mut data = vec![0.0; 1000];
+    data.resize(10_000, 100.0);
+    let mut single = Calibrator::percentile(8, true, 50.0, 50.0, 1000);
+    single.observe(&data);
+    let r1 = single.compute();
+    assert_abs_diff_eq!(r1.observed_min, 100.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(r1.observed_max, 100.0, epsilon = 1e-6);
+
+    let mut batched = Calibrator::percentile(8, true, 50.0, 50.0, 1000);
+    for batch in [&data[..700], &data[700..1200], &data[1200..4500], &data[4500..]] {
+        batched.observe(batch);
+    }
+    let r2 = batched.compute();
+    assert_abs_diff_eq!(r2.observed_min, 100.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(r2.observed_max, 100.0, epsilon = 1e-6);
+}
+
+#[test]
+fn test_percentile_reservoir_deterministic_and_reset() {
+    let data: Vec<f32> = (0..5000).map(|i| i as f32).collect();
+    let run = |cal: &mut Calibrator| {
+        for batch in [&data[..700], &data[700..1200], &data[1200..]] {
+            cal.observe(batch);
+        }
+        let r = cal.compute();
+        (r.observed_min, r.observed_max, r.scale)
+    };
+    let mut a = Calibrator::percentile(8, true, 10.0, 90.0, 1000);
+    let mut b = Calibrator::percentile(8, true, 10.0, 90.0, 1000);
+    let first = run(&mut a);
+    assert_eq!(first, run(&mut b));
+    a.reset();
+    assert_eq!(first, run(&mut a));
+}
