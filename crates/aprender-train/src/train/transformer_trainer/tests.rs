@@ -963,10 +963,6 @@ fn test_ent_lora_001_lora_updates_only_adapters() {
 
     for ((name_b, data_b), (name_a, data_a)) in named_before.iter().zip(&named_after) {
         assert_eq!(name_b, name_a);
-        // Norm weights are allowed to change (ENT-LoRA-002)
-        if name_b.contains("layernorm") || name_b.contains("norm.weight") {
-            continue;
-        }
         // Attention and FFN base weights must NOT change
         assert_eq!(data_b, data_a, "Base weight '{name_b}' changed during LoRA training");
     }
@@ -989,7 +985,8 @@ fn test_ent_lora_001_with_model_creates_lora() {
 
 #[test]
 fn test_ent_lora_002_norm_weights_trainable() {
-    // ENT-LoRA-002: Norm weights should change during LoRA training
+    // Base model (including norm weights) stays frozen during LoRA training so
+    // base + saved A/B adapter reproduces the trained model.
     let model_config = TransformerConfig::tiny();
     let config = TransformerTrainConfig::new(model_config.clone()).with_lora(
         4,
@@ -1002,16 +999,13 @@ fn test_ent_lora_002_norm_weights_trainable() {
 
     let mut trainer = TransformerTrainer::with_model(model, config);
 
-    // Train enough batches to change norm weights
     for _ in 0..5 {
         let batch = LMBatch::single(vec![1, 2, 3], vec![2, 3, 4]);
         trainer.train_batch(&batch);
     }
 
     let norm_after: Vec<f32> = trainer.model().norm.weight.data().to_vec();
-    // At least some norm weights should have changed
-    let any_changed = norm_before.iter().zip(&norm_after).any(|(b, a)| (b - a).abs() > 1e-10);
-    assert!(any_changed, "Norm weights should be trainable during LoRA fine-tuning");
+    assert_eq!(norm_before, norm_after, "Base norm weights must stay frozen during LoRA training");
 }
 
 #[test]
@@ -1582,4 +1576,431 @@ fn test_config_with_use_cuda_default_true() {
     // Verify the default is true
     let config = TransformerTrainConfig::new(TransformerConfig::tiny());
     assert!(config.use_cuda, "Default use_cuda should be true");
+}
+
+// ============================================================================
+// ts_* regression tests for trainer-settings / LoRA / accumulation defects
+// ============================================================================
+
+fn ts_tiny_model_config(layers: usize) -> TransformerConfig {
+    let mut c = TransformerConfig::tiny();
+    c.hidden_size = 16;
+    c.num_attention_heads = 2;
+    c.num_kv_heads = 2;
+    c.intermediate_size = 32;
+    c.num_hidden_layers = layers;
+    c.vocab_size = 24;
+    c.max_position_embeddings = 32;
+    c
+}
+
+fn ts_base_cfg() -> TransformerTrainConfig {
+    TransformerTrainConfig::new(ts_tiny_model_config(2))
+        .with_lr(0.01)
+        .with_use_cuda(false)
+        .with_seed(42)
+}
+
+fn ts_lora_cfg(targets: &[&str]) -> TransformerTrainConfig {
+    ts_base_cfg().with_lora(4, 8.0, targets.iter().map(|s| (*s).to_string()).collect())
+}
+
+fn ts_one_batch() -> LMBatch {
+    let seqs = vec![vec![2_u32, 3, 4, 5, 6, 7], vec![8_u32, 9, 10, 11, 12, 13]];
+    LMBatch::from_sequences(&seqs, 0, 1)
+}
+
+fn ts_named_weights(tr: &TransformerTrainer) -> Vec<(String, Vec<f32>)> {
+    tr.model().named_parameters().into_iter().map(|(n, p)| (n, p.data().to_vec())).collect()
+}
+
+fn ts_loss_of(tr: &TransformerTrainer) -> f32 {
+    tr.forward_single(&[2, 3, 4, 5, 6], &[3, 4, 5, 6, 7]).0
+}
+
+fn ts_max_weight_diff(a: &[(String, Vec<f32>)], b: &[(String, Vec<f32>)]) -> f32 {
+    a.iter()
+        .zip(b)
+        .flat_map(|((_, xs), (_, ys))| xs.iter().zip(ys).map(|(x, y)| (x - y).abs()))
+        .fold(0.0_f32, f32::max)
+}
+
+fn ts_merge_lora_into_weight(w: &mut crate::Tensor, lora: &crate::lora::LoRALayer) {
+    let a = lora.lora_a().data().to_vec();
+    let b = lora.lora_b().data().to_vec();
+    let r = lora.rank();
+    let d_in = a.len() / r;
+    let d_out = b.len() / r;
+    let scale = lora.scale();
+    let wd = w.data_mut();
+    for o in 0..d_out {
+        for j in 0..d_in {
+            let s: f32 = (0..r).map(|k| b[o * r + k] * a[k * d_in + j]).sum();
+            wd[o * d_in + j] += scale * s;
+        }
+    }
+}
+
+fn ts_copy_base_weights(dst: &mut TransformerTrainer, src: &TransformerTrainer) {
+    let src_vals: Vec<Vec<f32>> =
+        src.model().parameters().iter().map(|p| p.data().to_vec()).collect();
+    for (p, vals) in dst.model_mut().parameters_mut().into_iter().zip(src_vals) {
+        p.data_mut().assign(&ndarray::Array1::from(vals));
+    }
+}
+
+fn ts_merge_named_projection(
+    model: &mut Transformer,
+    layer_idx: usize,
+    proj: &str,
+    lora: &crate::lora::LoRALayer,
+) {
+    let block = &mut model.layers[layer_idx];
+    let w = match proj {
+        "q_proj" => &mut block.self_attn.w_q,
+        "k_proj" => &mut block.self_attn.w_k,
+        "v_proj" => &mut block.self_attn.w_v,
+        "o_proj" => &mut block.self_attn.w_o,
+        "gate_proj" => &mut block.ffn.w_gate,
+        "up_proj" => &mut block.ffn.w_up,
+        "down_proj" => &mut block.ffn.w_down,
+        other => panic!("unexpected projection name '{other}'"),
+    };
+    ts_merge_lora_into_weight(w, lora);
+}
+
+/// TRAIN-lora-single-target-wrong-projection: requesting a single attention projection
+/// (`q_proj`, `k_proj`, `v_proj`, or `o_proj`) must adapt that exact projection, not `q_proj`.
+#[test]
+fn ts_lora_single_target_adapts_named_projection() {
+    let ids = [2_u32, 3, 4, 5, 6];
+    let batch = ts_one_batch();
+
+    for target in ["q_proj", "k_proj", "v_proj", "o_proj"] {
+        let mut tr = TransformerTrainer::new(ts_lora_cfg(&[target]));
+        for _ in 0..10 {
+            tr.train_batch(&batch);
+        }
+        let lora_layers = tr.lora_layers().expect("LoRA layers must exist");
+        let max_b = lora_layers
+            .iter()
+            .flat_map(|l| l.lora_b().data().iter().copied().map(f32::abs))
+            .fold(0.0_f32, f32::max);
+        assert!(max_b > 1e-5, "precondition ({target}): adapter B must become non-zero");
+
+        let lora_logits = tr.model().forward_with_lora(&ids, lora_layers).data().to_vec();
+
+        let mut merged = TransformerTrainer::new(ts_lora_cfg(&[target]));
+        ts_copy_base_weights(&mut merged, &tr);
+        for (layer_idx, lora) in lora_layers.iter().enumerate() {
+            ts_merge_named_projection(merged.model_mut(), layer_idx, target, lora);
+        }
+        let merged_logits = merged.model().forward(&ids).data().to_vec();
+        let max_diff = merged_logits
+            .iter()
+            .zip(&lora_logits)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0_f32, f32::max);
+
+        assert!(
+            max_diff < 1e-3,
+            "TRAIN-lora-single-target-wrong-projection: target '{target}' adapter was not applied \
+             to '{target}' (max logit diff after merging into '{target}' = {max_diff})"
+        );
+    }
+}
+
+/// TRAIN-lora-single-target-wrong-projection: MLP targets (`gate_proj`, `mlp`) and non-QV pairs
+/// (`q_proj` + `k_proj`) must not panic and must adapt the requested projections.
+#[test]
+fn ts_lora_mlp_and_qk_targets_adapt_named_projections() {
+    let ids = [2_u32, 3, 4, 5, 6];
+    let batch = ts_one_batch();
+
+    let cases: &[(&[&str], &[&str])] = &[
+        (&["gate_proj"], &["gate_proj"]),
+        (&["mlp"], &["gate_proj", "up_proj", "down_proj"]),
+        (&["q_proj", "k_proj"], &["q_proj", "k_proj"]),
+    ];
+
+    for &(requested, expanded) in cases {
+        let mut tr = TransformerTrainer::new(ts_lora_cfg(requested));
+        for _ in 0..5 {
+            tr.train_batch(&batch);
+        }
+        let lora_layers = tr.lora_layers().expect("LoRA layers must exist");
+        let per_layer = expanded.len();
+        assert_eq!(
+            lora_layers.len(),
+            tr.model().layers.len() * per_layer,
+            "unexpected LoRA layer count for {requested:?}"
+        );
+        for (idx, l) in lora_layers.iter().enumerate() {
+            let max_b = l.lora_b().data().iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
+            assert!(
+                max_b > 1e-6,
+                "precondition ({requested:?}): adapter[{idx}] B must become non-zero"
+            );
+        }
+
+        let lora_logits = tr.model().forward_with_lora(&ids, lora_layers).data().to_vec();
+
+        let mut merged = TransformerTrainer::new(ts_lora_cfg(requested));
+        ts_copy_base_weights(&mut merged, &tr);
+        for (layer_idx, chunk) in lora_layers.chunks_exact(per_layer).enumerate() {
+            for (&proj, lora) in expanded.iter().zip(chunk) {
+                ts_merge_named_projection(merged.model_mut(), layer_idx, proj, lora);
+            }
+        }
+        let merged_logits = merged.model().forward(&ids).data().to_vec();
+        let max_diff = merged_logits
+            .iter()
+            .zip(&lora_logits)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0_f32, f32::max);
+
+        assert!(
+            max_diff < 1e-3,
+            "TRAIN-lora-single-target-wrong-projection: targets {requested:?} did not adapt \
+             {expanded:?} (max logit diff after merge = {max_diff})"
+        );
+    }
+}
+
+/// TRAIN-lora-adapter-drops-trained-norms: base model plus saved LoRA adapter must reproduce
+/// the trained model (no silent loss of trained norm weights).
+#[test]
+fn ts_lora_adapter_reproduces_trained_model() {
+    let ids = [2_u32, 3, 4, 5, 6];
+    let batch = ts_one_batch();
+    let cfg = ts_lora_cfg(&["q_proj", "v_proj"]);
+
+    let mut tr = TransformerTrainer::new(cfg.clone());
+    for _ in 0..15 {
+        tr.train_batch(&batch);
+    }
+    let trained_loss = ts_loss_of(&tr);
+    let trained_lora = tr.lora_layers().expect("LoRA layers must exist");
+    let max_b = trained_lora
+        .iter()
+        .flat_map(|l| l.lora_b().data().iter().copied().map(f32::abs))
+        .fold(0.0_f32, f32::max);
+    assert!(max_b > 1e-5, "precondition: LoRA adapters must train");
+    let trained_logits = tr.model().forward_with_lora(&ids, trained_lora).data().to_vec();
+
+    let dir = tempfile::tempdir().expect("tempdir creation should succeed");
+    tr.save_lora_adapter(dir.path(), Some("tiny-base")).expect("save_lora_adapter should succeed");
+    let (_peft_cfg, saved_tensors) =
+        crate::lora::load_adapter_peft(dir.path()).expect("load_adapter_peft should succeed");
+
+    let mut fresh = TransformerTrainer::new(cfg);
+    let num_layers = fresh.model().layers.len();
+    let mut loaded_ab = 0_usize;
+    {
+        let fresh_lora = fresh.lora_layers_mut().expect("fresh LoRA layers must exist");
+        for layer_idx in 0..num_layers {
+            for (proj_idx, proj) in ["q_proj", "v_proj"].iter().enumerate() {
+                let idx = layer_idx * 2 + proj_idx;
+                let a_key = format!(
+                    "base_model.model.model.layers.{layer_idx}.self_attn.{proj}.lora_A.weight"
+                );
+                let b_key = format!(
+                    "base_model.model.model.layers.{layer_idx}.self_attn.{proj}.lora_B.weight"
+                );
+                if let Some((_, vals)) = saved_tensors.iter().find(|(k, _)| k == &a_key) {
+                    *fresh_lora[idx].lora_a_mut() = crate::Tensor::from_vec(vals.clone(), true);
+                    loaded_ab += 1;
+                }
+                if let Some((_, vals)) = saved_tensors.iter().find(|(k, _)| k == &b_key) {
+                    *fresh_lora[idx].lora_b_mut() = crate::Tensor::from_vec(vals.clone(), true);
+                    loaded_ab += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(loaded_ab, num_layers * 4, "all saved LoRA A/B tensors must load");
+
+    // If the adapter also saved any non-LoRA modules (e.g. modules_to_save norms), apply them.
+    for (name, vals) in &saved_tensors {
+        if name.contains(".lora_A.") || name.contains(".lora_B.") {
+            continue;
+        }
+        let stripped = name.strip_prefix("base_model.model.").unwrap_or(name);
+        let param_name = stripped.replace(".modules_to_save.default", "");
+        let _ = fresh
+            .model_mut()
+            .set_named_parameter(&param_name, crate::Tensor::from_vec(vals.clone(), false));
+    }
+
+    let rebuilt_loss = ts_loss_of(&fresh);
+    let fresh_lora = fresh.lora_layers().expect("fresh LoRA layers must exist");
+    let rebuilt_logits = fresh.model().forward_with_lora(&ids, fresh_lora).data().to_vec();
+    let max_logit_diff = trained_logits
+        .iter()
+        .zip(&rebuilt_logits)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0_f32, f32::max);
+
+    assert!(
+        (trained_loss - rebuilt_loss).abs() < 1e-4 && max_logit_diff < 1e-4,
+        "TRAIN-lora-adapter-drops-trained-norms: base + saved adapter does not reproduce trained \
+         model (loss {trained_loss} vs {rebuilt_loss}, max logit diff {max_logit_diff})"
+    );
+}
+
+/// TRAIN-transformer-warmup-ignored: `warmup_steps` must actually scale the optimizer learning
+/// rate during steps, not only `current_lr()`.
+#[test]
+fn ts_transformer_warmup_reaches_optimizer() {
+    let batch = ts_one_batch();
+
+    // Control: without warmup, one step moves weights substantially.
+    let mut no_warmup = TransformerTrainer::new(ts_base_cfg());
+    let before_ctrl = ts_named_weights(&no_warmup);
+    no_warmup.train_batch(&batch);
+    let move_ctrl = ts_max_weight_diff(&before_ctrl, &ts_named_weights(&no_warmup));
+    assert!(move_ctrl > 1e-3, "precondition: step without warmup must move weights ({move_ctrl})");
+
+    // Huge warmup: first step's lr is ~0 or ~1e-8, so weights must barely move.
+    let mut warmup = TransformerTrainer::new(ts_base_cfg().with_warmup_steps(1_000_000));
+    let before = ts_named_weights(&warmup);
+    warmup.train_batch(&batch);
+    let moved = ts_max_weight_diff(&before, &ts_named_weights(&warmup));
+    assert!(
+        moved < 1e-4,
+        "TRAIN-transformer-warmup-ignored: with warmup_steps=1_000_000 a weight moved {moved} \
+         (without warmup: {move_ctrl})"
+    );
+
+    // Moderate warmup over 2 steps must produce different weights than no warmup.
+    let mut w_mod = TransformerTrainer::new(ts_base_cfg().with_warmup_steps(4));
+    let mut w_none = TransformerTrainer::new(ts_base_cfg());
+    for _ in 0..2 {
+        w_mod.train_batch(&batch);
+        w_none.train_batch(&batch);
+    }
+    assert_ne!(
+        ts_named_weights(&w_mod),
+        ts_named_weights(&w_none),
+        "TRAIN-transformer-warmup-ignored: warmup_steps=4 produced identical weights to warmup=0"
+    );
+}
+
+/// TRAIN-transformer-wd-beta-ignored: `weight_decay`, `beta2`, and `beta1` in
+/// `TransformerTrainConfig` must be wired into the AdamW optimizer.
+#[test]
+fn ts_transformer_weight_decay_and_betas_are_used() {
+    let batch = ts_one_batch();
+    let run = |cfg: TransformerTrainConfig| {
+        let mut tr = TransformerTrainer::new(cfg);
+        for _ in 0..3 {
+            tr.train_batch(&batch);
+        }
+        ts_named_weights(&tr)
+    };
+
+    let base = run(ts_base_cfg());
+    let wd = run(ts_base_cfg().with_weight_decay(10.0));
+    let b2 = run(ts_base_cfg().with_beta2(0.5));
+    let mut c_b1 = ts_base_cfg();
+    c_b1.beta1 = 0.1;
+    let b1 = run(c_b1);
+
+    assert_ne!(
+        base, wd,
+        "TRAIN-transformer-wd-beta-ignored: with_weight_decay(10.0) had no effect"
+    );
+    assert_ne!(base, b2, "TRAIN-transformer-wd-beta-ignored: with_beta2(0.5) had no effect");
+    assert_ne!(base, b1, "TRAIN-transformer-wd-beta-ignored: config.beta1=0.1 had no effect");
+}
+
+/// TRAIN-transformer-last-partial-window: `train_epoch` must flush a trailing partial gradient
+/// accumulation window instead of silently discarding it.
+#[test]
+fn ts_transformer_accumulation_flushes_last_partial_window() {
+    let batch = ts_one_batch();
+
+    // Fewer batches than accumulation_steps (3 < 4): must flush 1 step and update weights.
+    let mut tr = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(4));
+    let before = ts_named_weights(&tr);
+    let loss = tr.train_epoch(&[batch.clone(), batch.clone(), batch.clone()]);
+    assert!(loss > 0.0 && loss.is_finite(), "epoch loss must be positive and finite");
+    assert_eq!(
+        tr.step(),
+        1,
+        "TRAIN-transformer-last-partial-window: 3 batches with accumulation_steps=4 performed {} \
+         optimizer steps (expected 1)",
+        tr.step()
+    );
+    assert_ne!(
+        before,
+        ts_named_weights(&tr),
+        "TRAIN-transformer-last-partial-window: epoch reported loss {loss} but left weights unchanged"
+    );
+
+    // One full window + 1 trailing batch (5 with accumulation_steps=4): must perform 2 steps.
+    let mut tr4 = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(4));
+    let mut tr5 = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(4));
+    tr4.train_epoch(&[batch.clone(), batch.clone(), batch.clone(), batch.clone()]);
+    tr5.train_epoch(&[batch.clone(), batch.clone(), batch.clone(), batch.clone(), batch]);
+    assert_eq!(tr4.step(), 1, "4 batches with accumulation_steps=4 must perform 1 step");
+    assert_eq!(
+        tr5.step(),
+        2,
+        "TRAIN-transformer-last-partial-window: 5 batches with accumulation_steps=4 must flush \
+         the 5th batch as step 2"
+    );
+    assert_ne!(
+        ts_named_weights(&tr4),
+        ts_named_weights(&tr5),
+        "TRAIN-transformer-last-partial-window: trailing 5th batch was silently discarded"
+    );
+}
+
+/// TRAIN-transformer-loss-divided-by-accum: reported `train_batch`, `train_epoch`, and recorded
+/// step loss must not be divided by `accumulation_steps`.
+#[test]
+fn ts_transformer_reported_loss_independent_of_accumulation() {
+    let batch = ts_one_batch();
+
+    let mut tr1 = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(1));
+    let mut tr4 = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(4));
+
+    let loss1 = tr1.train_batch(&batch);
+    let loss4 = tr4.train_batch(&batch);
+
+    assert!(loss1 > 0.1 && loss1.is_finite(), "precondition: base loss must be positive ({loss1})");
+    assert!(
+        (loss1 - loss4).abs() < 1e-5,
+        "TRAIN-transformer-loss-divided-by-accum: train_batch loss depends on accumulation_steps \
+         (accum=1 -> {loss1}, accum=4 -> {loss4})"
+    );
+
+    // Full accumulation window of 4 identical batches (all evaluated on identical initial weights).
+    let mut tr4_epoch = TransformerTrainer::new(ts_base_cfg().with_accumulation_steps(4));
+    let epoch_loss4 = tr4_epoch.train_epoch(&[batch.clone(), batch.clone(), batch.clone(), batch]);
+    assert!(
+        (loss1 - epoch_loss4).abs() < 1e-5,
+        "TRAIN-transformer-loss-divided-by-accum: train_epoch loss depends on accumulation_steps \
+         (accum=1 -> {loss1}, accum=4 -> {epoch_loss4})"
+    );
+    assert_eq!(tr4_epoch.metrics.losses.len(), 1, "expected 1 recorded optimizer step loss");
+    assert!(
+        (loss1 - tr4_epoch.metrics.losses[0]).abs() < 1e-5,
+        "TRAIN-transformer-loss-divided-by-accum: recorded step loss {} != mean loss {loss1}",
+        tr4_epoch.metrics.losses[0]
+    );
+}
+
+/// TRAIN-lora-single-target-wrong-projection: a target the forward pass cannot
+/// apply is refused instead of training nothing under that name.
+#[test]
+#[should_panic(expected = "Unsupported LoRA target module")]
+fn ts_lora_unsupported_target_is_refused() {
+    let config = TransformerTrainConfig::new(TransformerConfig::tiny()).with_lora(
+        4,
+        8.0,
+        vec!["q_proj".to_string(), "lm_head".to_string()],
+    );
+    let _trainer = TransformerTrainer::new(config);
 }
