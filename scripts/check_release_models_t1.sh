@@ -26,6 +26,8 @@
 #   gx10-unreachable ssh rc 255: STOP, "unreachable over SSH".
 #   build-fails      lambda's build fails: STOP, "BUILD-FAILED".
 #   build-refused   lambda's cargo-memcap REFUSES the build (disk under its floor, rc 28): ENV, exit 2, never BUILD-FAILED (PMAT-7235).
+#   build-tmpdir-off-root       the caller's TMPDIR is on the root disk: the local build gets its own, and is green.
+#   build-refused-tmpdir-is-env cargo-memcap refuses a TMPDIR (rc 2): ENV, never BUILD-FAILED.
 #   missing-receipt  lambda's model_ladder writes nothing: STOP, "wrote no receipt".
 #   red-cell         a red cell on gx10: STOP, "the judge found red".
 #   judge-decline    the judge exits 2: STOP, "the judge DECLINED".
@@ -54,6 +56,9 @@
 #   crux-red-receipt       a RED receipt: "the judge found red".
 #   crux-judge-no-policy   judge rc 0 with no POLICY:/SCOPED: line: "the judge judged no CRUX scope".
 #   crux-env-cannot-override  the policy covers 9.9.9 and the caller exports MODELS_T1_MEASURE=ladder: still CRUX smoke.
+#   crux-certification-carried  none committed, 9.9.8's covers the same prompt set: GO; each host made the copy
+#                      in its own tree with prepare_bump.sh. (crux-no-certification: nothing to carry, refused.)
+#   crux-prompts-changed   the prompt set moved since 9.9.8 certified it: today's refusal, no file, nothing built.
 #   policy-unreadable-stops   a policy block the reader refuses: autopilot STOPs, nothing built or measured.
 # T-4, R7 (R311a, R319a): rule_r7() is EXTRACTED from scripts/check_publish_preflight.sh and run on a
 # tagged tree with the judge stub and committed receipts. CRUX smoke and the model ladder are a main
@@ -92,6 +97,8 @@
 #   crux-no-cut-commit    the judge is not told the cut commit               -> crux-green-pair
 #   crux-ladder-wording   leg_reason names model_ladder.sh in crux mode      -> crux-missing-gx10-receipt
 #   crux-remote-rcpt-name gx10 prints <host>.json, not <host>-gpu.json       -> crux-green-pair
+#   crux-no-local-carry   the run does not make the missing certification here     -> crux-certification-carried
+#   crux-no-remote-carry  the run does not make it in the remote worktree          -> crux-certification-carried
 #   ap-ignores-policy     autopilot measures the ladder whatever the policy says -> crux-green-pair
 #   ap-env-overrides      a caller's MODELS_T1_MEASURE overrides the policy    -> crux-env-cannot-override
 #   ap-policy-no-die      an unreadable policy reads as "no policy"           -> policy-unreadable-stops
@@ -113,7 +120,7 @@ A_NORCPT='        echo "MODELS $h NO-GO: no receipt -- $(leg_reason "$h" "$rc")"
 A_RED='    *) echo "MODELS NO-GO: the judge found red or missing cells (rc $jrc):"'
 A_DECLINE='    2) echo "MODELS NO-GO: the judge DECLINED (rc 2)'
 A_PROOF='mt_version_is "\$got" "$ver" "$sha" || { echo "MODELS-LEG $REMOTE_HOST NOT-THE-RELEASE'
-A_MEMGREP='    if [ "$brc" -ne 0 ] && grep -qE '"'"'^cargo-memcap: (REFUSED|CANNOT MEASURE)'"'"' -- "$blog"; then'
+A_MEMGREP='    if [ "$brc" -ne 0 ] && grep -qE '"'"'^cargo-memcap: (REFUSED|CANNOT MEASURE|.*the job is NOT started)'"'"' -- "$blog"; then'
 A_DISK='if [ -z "\$free_kib" ] || [ "\$free_kib" -lt $NEED_KIB ]; then'
 A_LLOCK='flock -n 7 || { echo "MODELS NO-GO: another models_t1.sh holds $LOCK'
 A_RLOCK='flock -n 8 || { echo "MODELS-LEG $REMOTE_HOST ENV: busy'
@@ -145,6 +152,8 @@ C_JCRUX='CRUX_CERT="$CERT" bash scripts/check_model_ladder.sh --version "$ver" -
 C_CUT='--crux "$out" --cut-commit "$sha"'
 C_NAME='    MEASURER=crux_sweep_shards.sh'
 C_RRCPT='if [ -f "\$dir/out/$RREC" ]; then'
+C_LCARRY='{ bash scripts/release/prepare_bump.sh --carry-cert "$PWD" "$ver" "$sha" && [ -f "$CERT" ]; }'
+C_RCARRY='[ $MEASURE != crux ] || [ -f "$CERT" ] || {'
 # host-config anchors (PMAT-7497), in models_t1.sh: one per check the hosts_* rows must see fire
 H_CONF='mt_conf="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/models_t1_hosts.conf"'
 H_EMPTY='[ -f "$mt_conf" ] && [ -s "$mt_conf" ] || {'
@@ -223,9 +232,14 @@ case "${1:-}" in
     printf 'build host=%s oom=%s flock=%s\n' "$host" "${FX_OOM:-none}" "${FX_FLOCK:-0}" >> "$FX_LOG"
     [ "${FX_BUILD_FAIL_HOST:-}" = "$host" ] && { echo "error: could not compile (fixture)"; exit 101; }
     [ "${FX_BUILD_REFUSE_HOST:-}" = "$host" ] && { echo "cargo-memcap: REFUSED: /mnt/nvme-raid0 has 189G free, under the 200G floor; no new heavy job starts (PMAT-2976)" >&2; exit 28; }
-    # FX_BUILD_RC_HOST/FX_BUILD_RC/FX_BUILD_MSG: a build that exits FX_BUILD_RC printing one of four texts
+    # FX_ROOT_TMP: the fixture's "root disk". As cargo-memcap, refuse the local build whose TMPDIR is it (or is missing)
+    if [ -n "${FX_ROOT_TMP:-}" ] && [ "$host" = lambda ] && { [ "${TMPDIR:-}" = "$FX_ROOT_TMP" ] || [ ! -d "${TMPDIR:-}" ]; }; then
+        echo "cargo-memcap: TMPDIR -> '${TMPDIR:-}' is on the root filesystem; the job is NOT started" >&2; exit 2
+    fi
+    # FX_BUILD_RC_HOST/FX_BUILD_RC/FX_BUILD_MSG: a build that exits FX_BUILD_RC printing one of five texts
     if [ "${FX_BUILD_RC_HOST:-}" = "$host" ]; then
         case "${FX_BUILD_MSG:-none}" in
+            tmproot)  printf "refused: TMPDIR resolves onto /\ncargo-memcap: TMPDIR -> '/x' is on the root filesystem; the job is NOT started\n" >&2 ;;
             refuse)   echo "cargo-memcap: REFUSED: fixture refusal (PMAT-2976)" >&2 ;;
             block)    printf "refused by: jobs\ncargo-memcap: REFUSED: '\x63argo build' on lambda-labs (infra#3973)\n" >&2 ;;
             indented) echo "  cargo-memcap: REFUSED: echoed by a build script" >&2 ;;
@@ -320,7 +334,7 @@ fixture_build() {
     r="$d/repo"
     mkdir -p "$r/scripts/release" "$d/ap" || return 2
     cp -- "$2" "$r/scripts/release/autopilot.sh" && cp -- "$3" "$r/scripts/release/models_t1.sh" && cp -- "$ROOT/scripts/release/models_t1_hosts.conf" "$r/scripts/release/" \
-        && cp -- "$PARAMS" "$r/scripts/release/lib_release_params.sh" || return 2
+        && cp -- "$PARAMS" "$r/scripts/release/lib_release_params.sh" && cp -- "$ROOT/scripts/release/prepare_bump.sh" "$r/scripts/release/" || return 2
     printf '#!/usr/bin/env bash\nexit 0\n' > "$r/scripts/bump-version.sh"
     # the standing release policy autopilot reads: this checkout's reader, and a ladder with no
     # policy (default), one covering every version (FX_POLICY=covers) or one the reader refuses (FX_POLICY=bad)
@@ -383,6 +397,14 @@ printf '%s\n' "${FX_RR_LINE:-ok    R8 release-readiness-v1 Pass (fixture)}"
 exit "${FX_RR_RC:-0}"
 STUB
     printf 'target/\n.dogfood/\n' > "$r/.gitignore"
+    # FX_OLD_CERT=same|changed: the parent carries 9.9.8's certification; changed: the prompt set moved since
+    case " ${*:4} " in *" FX_OLD_CERT="*)
+        mkdir -p "$r/evidence/crux/9.9.8" && printf 'P1\n' > "$r/scripts/prompts.json" \
+            && printf '{"prompts":"scripts/prompts.json","prompts_sha256":"%s","apr_commit":"old"}\n' "$(sha256sum < "$r/scripts/prompts.json" | cut -d' ' -f1)" \
+                > "$r/evidence/crux/9.9.8/prompt-certification.json" \
+            && printf '{}\n' > "$r/evidence/crux/9.9.8/prompt-certification-inventory.json" || return 2 ;;
+    esac
+    case " ${*:4} " in *" FX_OLD_CERT=changed "*) printf 'P2\n' > "$r/scripts/prompts.json" ;; esac
     printf '[package]\nname = "fx"\nversion = "9.9.8"\nedition = "2021"\n' > "$r/Cargo.toml"
     git init -q --bare -b main "$d/origin.git" && git -C "$r" init -q -b main \
         && git -C "$r" add -A && git -C "$r" commit -q -m parent \
@@ -535,6 +557,8 @@ r_bf_rc28_no_text()  { build_rc "bf28-$1" bf 28 none x x "$2" "$3"; }
 r_bf_rc2_no_text()   { build_rc "bf2-$1" bf 2 none x x "$2" "$3"; }
 r_bf_indented_101()  { build_rc "bfind101-$1" bf 101 indented x x "$2" "$3"; }
 r_bf_indented_28()   { build_rc "bfind28-$1" bf 28 indented x x "$2" "$3"; }
+r_env_tmpdir()       { build_rc "envtmp-$1" env 2 tmproot x x "$2" "$3"; }
+build_tmp_off_root() { mkdir -p "$TMP/fx-rootdisk" || return 2; green_pair "tmproot-$1" "$2" "$3" TMPDIR="$TMP/fx-rootdisk" FX_ROOT_TMP="$TMP/fx-rootdisk"; }
 missing()       { stops "missing-$1" "$2" "$3" "MODELS lambda NO-GO: no receipt -- model_ladder.sh wrote no receipt" FX_NO_RECEIPT_HOST=lambda; }
 red_cell()      { stops "red-$1" "$2" "$3" "MODELS NO-GO: the judge found red" FX_RED_HOST=gx10; }
 decline()       { stops "decline-$1" "$2" "$3" "MODELS NO-GO: the judge DECLINED" FX_JUDGE_DECLINE=1; }
@@ -607,7 +631,23 @@ crux_nocert() {
     [ "$rc" = 0 ] || return "$rc"
     grep -q 'rc=2' "$TMP/crux-nocert-$1/ap/STATUS" || { printf 'models_t1.sh did not exit 2\n'; return 1; }
     ! grep -q '^build ' "$TMP/crux-nocert-$1/wrap.log" || { printf 'a leg built before the precondition\n'; return 1; }
+    grep -qF "CERT refused: no earlier" "$TMP/crux-nocert-$1/ap/models-t1.log" || { printf 'the carry was never asked: no "CERT refused: no earlier"\n'; return 1; }
     return 0
+}
+crux_carried() {
+    local d="$TMP/crux-green-carry-$1" f
+    crux_green "carry-$1" "$2" "$3" FX_NO_CERT=1 FX_OLD_CERT=same || return $?
+    f=$(find "$d" -path '*/evidence/crux/9.9.9/prompt-certification.json' ! -path "$d/gx10/*" | head -n 1)
+    [ -n "$f" ] && [ "$(jq -r .apr_commit "$f")" = "$(cat "$d/mc")" ] || { printf 'no carried certification naming the release commit in the local tree (%s)\n' "$f"; return 1; }
+    grep -q '^CERT carried: ' "$d/ap/models-t1/gx10.log" || { printf 'gx10 did not make its own copy\n'; return 1; }
+}
+crux_prompts() {
+    local rc d="$TMP/crux-prompts-$1"
+    stops "crux-prompts-$1" "$2" "$3" "MODELS NO-GO: no prompt certification for 9.9.9 at evidence/crux/9.9.9/prompt-certification.json -- CRUX smoke cannot be planned" FX_POLICY=covers FX_NO_CERT=1 FX_OLD_CERT=changed; rc=$?
+    [ "$rc" = 0 ] || return "$rc"
+    grep -qF "CERT refused: scripts/prompts.json is not the prompt set" "$d/ap/models-t1.log" || { printf 'the refusal never named the changed prompt set\n'; return 1; }
+    ! grep -q '^build ' "$d/wrap.log" || { printf 'a leg built before the precondition\n'; return 1; }
+    [ -z "$(find "$d" -path '*/crux/9.9.9/*')" ] || { printf 'a certification was written for a changed prompt set\n'; return 1; }
 }
 crux_wrongbin()  { stops "crux-wrongbin-$1" "$2" "$3" "MODELS gx10 NO-GO: the receipt was measured by 'apr 9.9.9 (0badc0de0)', not 'apr 9.9.9 (" FX_POLICY=covers FX_CRUX_LINE_HOST=gx10; }
 crux_missing()   { stops "crux-missing-$1" "$2" "$3" "MODELS gx10 NO-GO: no receipt -- crux_sweep_shards.sh wrote no receipt" FX_POLICY=covers FX_NO_RECEIPT_HOST=gx10; }
@@ -740,13 +780,14 @@ for spec in "green-pair green_pair" "gx10-unreachable unreachable" "build-fails 
             "build-refused-rc2-block r_env_rc2_block" "build-refused-rc75 r_env_rc75" "build-text-rc101-is-build-failed r_bf_text_rc101" \
             "build-rc28-no-text-is-build-failed r_bf_rc28_no_text" "build-rc2-no-text-is-build-failed r_bf_rc2_no_text" \
             "build-indented-text-rc101-is-build-failed r_bf_indented_101" "build-indented-text-rc28-is-build-failed r_bf_indented_28" \
+            "build-tmpdir-off-root build_tmp_off_root" "build-refused-tmpdir-is-env r_env_tmpdir" \
             "missing-receipt missing" "red-cell red_cell" "judge-decline decline" \
             "stale-binary stale" "disk-refusal disk" "t1-lock-held t1_held" "gx10-lock-held gx10_held" "oom-victim oom_victim" \
             "ladder-explicit ladder_explicit" "measure-bogus measure_bogus" "hosts-local-eq-remote-exit2 hosts_same" "hosts-empty-conf-refuses hosts_empty" "hosts-conf-line-not-run hosts_inject" "hosts-bad-char-refused hosts_badchar" "hosts-missing-key-refused hosts_nokey" "hosts-print-hosts-no-exit0 hosts_print" \
             "hosts-duplicate-key-refused hosts_dup" "hosts-swapped-pair-refused hosts_swapped" "hosts-foreign-pair-refused hosts_foreign" \
             "hosts-leading-dash-refused hosts_dash" "hosts-env-cannot-name-a-conf hosts_envfile" "hosts-local-identity-refused hosts_notme" \
             "hosts-remote-identity-refused hosts_remote_notme" "crux-green-pair crux_green" \
-            "crux-no-certification crux_nocert" "crux-wrong-binary crux_wrongbin" \
+            "crux-no-certification crux_nocert" "crux-certification-carried crux_carried" "crux-prompts-changed crux_prompts" "crux-wrong-binary crux_wrongbin" \
             "crux-missing-gx10-receipt crux_missing" "crux-red-receipt crux_red" "crux-judge-no-policy crux_nopolicy" \
             "crux-env-cannot-override crux_env" "policy-unreadable-stops policy_bad"; do
     set -- $spec
@@ -851,12 +892,14 @@ mutant build-ignored    "$MODELS" "$A_BUILD" '        || true' build_fails
 mutant guard-any-rc "$MODELS" '        case $brc in 2|28|75)' '        case $brc in *)' r_bf_text_rc101
 mutant guard-text-ignored "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && true; then' r_bf_rc28_no_text
 mutant guard-text-ignored-rc2 "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && true; then' r_bf_rc2_no_text
-mutant guard-text-unanchored "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && grep -qE '"'"'(cargo-memcap: (REFUSED|CANNOT MEASURE)|error)'"'"' -- "$blog"; then' r_bf_rc28_no_text
-mutant guard-text-unanchored-indent "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && grep -qE '"'"'cargo-memcap: (REFUSED|CANNOT MEASURE)'"'"' -- "$blog"; then' r_bf_indented_28
+mutant guard-text-unanchored "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && grep -qE '"'"'(cargo-memcap: (REFUSED|CANNOT MEASURE|.*the job is NOT started)|error)'"'"' -- "$blog"; then' r_bf_rc28_no_text
+mutant guard-text-unanchored-indent "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && grep -qE '"'"'cargo-memcap: (REFUSED|CANNOT MEASURE|.*the job is NOT started)'"'"' -- "$blog"; then' r_bf_indented_28
 mutant guard-101-is-refusal-text "$MODELS" '        case $brc in 2|28|75)' '        case $brc in 2|28|75|101)' r_bf_text_rc101
 mutant guard-drops-75 "$MODELS" '        case $brc in 2|28|75)' '        case $brc in 2|28)' r_env_rc75
 mutant guard-drops-2 "$MODELS" '        case $brc in 2|28|75)' '        case $brc in 28|75)' r_env_rc2_block
 mutant refusal-is-build "$MODELS" '        case $brc in 2|28|75)' '        case $brc in 99)' build_refused
+mutant guard-drops-tmpdir-text "$MODELS" "$A_MEMGREP" '    if [ "$brc" -ne 0 ] && grep -qE '"'"'^cargo-memcap: (REFUSED|CANNOT MEASURE)'"'"' -- "$blog"; then' r_env_tmpdir
+mutant build-keeps-tmpdir "$MODELS" 'TMPDIR="$tdir/tmp" cargo build' 'cargo build' build_tmp_off_root
 mutant no-receipt-ok    "$MODELS" "$A_NORCPT" '        continue' missing
 mutant red-is-go        "$MODELS" "$A_RED" '    *) ;; 99) echo' red_cell
 mutant decline-is-go    "$MODELS" "$A_DECLINE" '    2) ;; 98) echo "' decline
@@ -889,6 +932,8 @@ mutant crux-judge-ladder    "$MODELS" "$C_JCRUX" 'CRUX_CERT="$CERT" bash scripts
 mutant crux-no-cut-commit   "$MODELS" "$C_CUT" '--crux "$out"' crux_green
 mutant crux-ladder-wording  "$MODELS" "$C_NAME" '    MEASURER=model_ladder.sh' crux_missing
 mutant crux-remote-rcpt-name "$MODELS" "$C_RRCPT" 'if [ -f "\$dir/out/$REMOTE_HOST.json" ]; then' crux_green
+mutant crux-no-local-carry  "$MODELS" "$C_LCARRY" 'false' crux_carried
+mutant crux-no-remote-carry "$MODELS" "$C_RCARRY" ': || {' crux_carried
 # the host-config checks (PMAT-7497): each one removed must turn its own row red
 mutant hosts-conf-from-env  "$MODELS" "$H_CONF" 'mt_conf="${MODELS_T1_HOSTS_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/models_t1_hosts.conf}"' hosts_envfile
 mutant hosts-empty-ok       "$MODELS" "$H_EMPTY" 'true || {' hosts_empty

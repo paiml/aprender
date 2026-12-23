@@ -46,8 +46,9 @@
 #   crux          the same build + binary proof per leg, then
 #                 `choom -n 1000 -- bash scripts/crux_sweep_shards.sh <v> --host <id> --apr <proved apr>
 #                  --out <dir> --backend gpu --certification evidence/crux/<v>/prompt-certification.json`.
-#                 That certification must be committed at the release commit (prepare_bump carries it
-#                 forward), else exit 2 before any leg. Receipts: <out>/<host>-gpu.json (the local leg
+#                 The certification is the committed one (prepare_bump carries it forward), else the run
+#                 makes the copy in each tree it runs in (pb_carry_cert), else exit 2 before any leg.
+#                 Receipts: <out>/<host>-gpu.json (the local leg
 #                 sweeps into <out>/lambda-crux/ and copies its receipt up: the sweep's meta/plan files
 #                 beside it would be globbed by the judge). Each receipt's .apr.version_line must be the
 #                 proved line. The judge runs as `check_model_ladder.sh --version <v> --crux <out>
@@ -303,7 +304,9 @@ if [ "$MEASURE" = crux ]; then
     LREC="$LOCAL_HOST-gpu.json"
     RREC="$REMOTE_HOST-gpu.json"
     MEASURER=crux_sweep_shards.sh
+    # not committed: this tree gets the copy from prepare_bump.sh's pb_carry_cert, under its rules; the remote leg does too
     git cat-file -e "$sha:$CERT" 2>/dev/null \
+        || { bash scripts/release/prepare_bump.sh --carry-cert "$PWD" "$ver" "$sha" && [ -f "$CERT" ]; } \
         || { echo "MODELS NO-GO: no prompt certification for $ver at $CERT -- CRUX smoke cannot be planned"; exit 2; }
 fi
 LOCK=${MODELS_T1_LOCK:-$HOME/.cache/aprender-release/models-t1.lock}
@@ -324,19 +327,21 @@ fi
 
 local_leg() {
     local tdir got brc blog="$out/$LOCAL_HOST.build.log"
-    cargo build --release -p apr-cli --bin apr --features cuda --locked > "$blog" 2>&1; brc=$?
+    # the build gets a TMPDIR under its target dir: unset means /tmp, and cargo-memcap refuses one on the root disk
+    tdir=${CARGO_TARGET_DIR:-$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)}
+    mkdir -p -- "$tdir/tmp" || { echo "MODELS-LEG $LOCAL_HOST ENV: cannot make $tdir/tmp -- nothing was built or measured"; return 3; }
+    TMPDIR="$tdir/tmp" cargo build --release -p apr-cli --bin apr --features cuda --locked > "$blog" 2>&1; brc=$?
     cat -- "$blog"
     # PMAT-7235 / L23: cargo-memcap REFUSING the build (disk under its floor rc 28, no slot rc 75, a
-    # cannot-measure rc 2) is an environment refusal -- nothing was built or measured, so it is ENV (exit 2,
+    # cannot-measure or TMPDIR on root rc 2) is an environment refusal: nothing was built, so it is ENV (exit 2,
     # not_measured upstream), never a red build. A compile error is cargo's own rc 101 and stays BUILD-FAILED.
-    if [ "$brc" -ne 0 ] && grep -qE '^cargo-memcap: (REFUSED|CANNOT MEASURE)' -- "$blog"; then
+    if [ "$brc" -ne 0 ] && grep -qE '^cargo-memcap: (REFUSED|CANNOT MEASURE|.*the job is NOT started)' -- "$blog"; then
         case $brc in 2|28|75)
             echo "MODELS-LEG $LOCAL_HOST ENV: cargo-memcap refused the build (cargo rc $brc) -- nothing was built or measured"; return 3 ;;
         esac
     fi
     [ "$brc" -eq 0 ] \
         || { echo "MODELS-LEG $LOCAL_HOST BUILD-FAILED"; return 3; }
-    tdir=${CARGO_TARGET_DIR:-$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)}
     got=$("$tdir/release/apr" --version 2>/dev/null | head -n 1)
     mt_version_is "$got" "$ver" "$sha" || { echo "MODELS-LEG $LOCAL_HOST NOT-THE-RELEASE: '$got' (want '$want')"; return 3; }
     if [ "$MEASURE" = crux ]; then
@@ -376,6 +381,8 @@ git -C "\$repo" worktree remove --force "\$dir/wt" > /dev/null 2>&1
 git -C "\$repo" worktree prune
 git -C "\$repo" worktree add -q --detach "\$dir/wt" "$sha" || { echo "MODELS-LEG $REMOTE_HOST WORKTREE-FAILED"; exit 3; }
 cd "\$dir/wt" || exit 3
+[ $MEASURE != crux ] || [ -f "$CERT" ] || { bash scripts/release/prepare_bump.sh --carry-cert "\$PWD" "$ver" "$sha" && [ -f "$CERT" ]; } \
+  || { echo "MODELS-LEG $REMOTE_HOST ENV: no prompt certification for $ver at $CERT"; exit 3; }
 export CARGO_TARGET_DIR="\$dir/target"
 cargo build --release -p apr-cli --bin apr --features cuda --locked > "\$dir/build.log" 2>&1 8>&- \
   || { tail -n 20 "\$dir/build.log"; echo "MODELS-LEG $REMOTE_HOST BUILD-FAILED"; exit 3; }
