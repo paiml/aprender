@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Supervised SimCSE and smoothed cross-entropy (#6532)**: `SimCSE::supervised_loss` set each anchor against its own hard negative only, not all of the batch as in the cited paper, so the loss was too small; batches of unequal length now panic. `cross_entropy_with_smoothing` now panics for a target outside the classes; it returned 0 at epsilon 0. Both since aprender 0.12.0.
-
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
@@ -50,6 +46,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 ### Fixed
 
+- **Supervised SimCSE and smoothed cross-entropy (#6532)**: `SimCSE::supervised_loss` set each anchor against its own hard negative only, not all of the batch as in the cited paper, so the loss was too small; batches of unequal length now panic. `cross_entropy_with_smoothing` now panics for a target outside the classes; it returned 0 at epsilon 0. Both since aprender 0.12.0.
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
 - **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
