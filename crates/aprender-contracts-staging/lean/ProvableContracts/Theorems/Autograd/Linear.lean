@@ -29,4 +29,23 @@ lemma rightBackward_of_eq {ι κ : Type*} [Fintype ι] [Fintype κ]
   rw [show (fun y => ∑ i, g i * F y i) = ⇑(asMap (bwd g)) from funext (h g)]
   exact (asMap (bwd g)).hasFDerivAt
 
+/-- Two right backward steps for the same operation at the same input agree everywhere. This is how
+a wrong backward step is refuted. -/
+theorem rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ]
+    {F : (ι → ℝ) → κ → ℝ} {bwd₁ bwd₂ : (κ → ℝ) → ι → ℝ} {x : ι → ℝ}
+    (h₁ : RightBackward F bwd₁ x) (h₂ : RightBackward F bwd₂ x) (g : κ → ℝ) (j : ι) :
+    bwd₁ g j = bwd₂ g j := by
+  classical
+  have heval : asMap (bwd₁ g) (fun i => if i = j then 1 else 0) =
+      asMap (bwd₂ g) (fun i => if i = j then 1 else 0) := by
+    rw [(h₁ g).unique (h₂ g)]
+  have hsum : ∀ h : ι → ℝ, ∑ i : ι, h i * (if i = j then (1 : ℝ) else 0) = h j := by
+    intro _
+    rw [Finset.sum_eq_single j]
+    · simp
+    · intro _ _ hij; simp [hij]
+    · intro hj; exact absurd (Finset.mem_univ j) hj
+  rw [asMap_apply, asMap_apply, hsum, hsum] at heval
+  exact heval
+
 end ProvableContracts.Autograd

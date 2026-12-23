@@ -31,24 +31,6 @@ theorem rightBackward_copy {ι γ κ : Type*} [Fintype ι] [Fintype γ] [Fintype
     _ = ∑ i : ι, (∑ c : γ, g (e (i, c))) * y i :=
           Finset.sum_congr rfl fun _ _ => by rw [Finset.sum_mul]
 
-/-- The right backward step of `F` at `x` is unique. -/
-theorem rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ]
-    {F : (ι → ℝ) → κ → ℝ} {bwd₁ bwd₂ : (κ → ℝ) → ι → ℝ} {x : ι → ℝ}
-    (h₁ : RightBackward F bwd₁ x) (h₂ : RightBackward F bwd₂ x) (g : κ → ℝ) (j : ι) :
-    bwd₁ g j = bwd₂ g j := by
-  classical
-  have heval : asMap (bwd₁ g) (fun i => if i = j then 1 else 0) =
-      asMap (bwd₂ g) (fun i => if i = j then 1 else 0) := by
-    rw [(h₁ g).unique (h₂ g)]
-  have hsum : ∀ h : ι → ℝ, ∑ i : ι, h i * (if i = j then (1 : ℝ) else 0) = h j := by
-    intro _
-    rw [Finset.sum_eq_single j]
-    · simp
-    · intro _ _ hij; simp [hij]
-    · intro hj; exact absurd (Finset.mem_univ j) hj
-  rw [asMap_apply, asMap_apply, hsum, hsum] at heval
-  exact heval
-
 /-- Forward pass `repeat_kv_heads` in `aprender-core` (`nn/transformer/attention_helpers.rs`):
 repeats each KV head `G` times along the head axis. Output head `h : Fin (K * G)` reads input
 head `(finProdFinEquiv.symm h).1`, because `finProdFinEquiv (k, c)` has value `c + G * k`, which
