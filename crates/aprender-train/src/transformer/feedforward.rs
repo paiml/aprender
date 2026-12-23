@@ -2,7 +2,7 @@
 //!
 //! This module provides position-wise feed-forward networks with SwiGLU activation.
 
-use crate::autograd::{add_scaled, matmul_nt, mul, swish, BackwardOp};
+use crate::autograd::{add_row_bias, add_scaled, gelu, matmul_nt, mul, swish, BackwardOp};
 use crate::lora::LoRALayer;
 use crate::Tensor;
 use ndarray::Array1;
@@ -221,15 +221,6 @@ fn project_with_lora(
     wrap_bridge(add_scaled(&base, &delta, lora.scale()), x_p, x)
 }
 
-/// GELU activation function (used by BERT/RoBERTa encoders).
-///
-/// GELU(x) = x * Φ(x) where Φ is the standard normal CDF.
-/// Approximation: 0.5 * x * (1 + tanh(√(2/π) * (x + 0.044715 * x³)))
-fn gelu(x: f32) -> f32 {
-    let c = (2.0_f32 / std::f32::consts::PI).sqrt();
-    0.5 * x * (1.0 + (c * (x + 0.044715 * x * x * x)).tanh())
-}
-
 /// Encoder feed-forward network with GELU activation (BERT/RoBERTa/CodeBERT).
 ///
 /// Unlike decoder SwiGLU (3 projections), encoder FFN uses 2 projections:
@@ -315,24 +306,13 @@ impl EncoderFeedForward {
 
         // Up projection — HF weights [inter, h] (ENT-269)
         let up = matmul_nt(x, &self.w_up, seq_len, h, inter);
-        let up_data = up.data();
-        let up_slice = up_data.as_slice().expect("contiguous");
-        let b_up_slice = self.b_up.data().as_slice().expect("contiguous");
-
-        // GELU(W_up * x + b_up)
-        let activated: Vec<f32> =
-            (0..seq_len * inter).map(|i| gelu(up_slice[i] + b_up_slice[i % inter])).collect();
-        let activated_t = Tensor::from_vec(activated, true);
+        // GELU(W_up * x + b_up), the same tanh form as before. Every step here
+        // records its backward step.
+        let activated = gelu(&add_row_bias(&up, &self.b_up, seq_len));
 
         // Down projection — HF weights [h, inter] (ENT-269)
-        let down = matmul_nt(&activated_t, &self.w_down, seq_len, inter, h);
-        let down_data = down.data();
-        let down_slice = down_data.as_slice().expect("contiguous");
-        let b_down_slice = self.b_down.data().as_slice().expect("contiguous");
-
-        let output: Vec<f32> =
-            (0..seq_len * h).map(|i| down_slice[i] + b_down_slice[i % h]).collect();
-        Tensor::from_vec(output, true)
+        let down = matmul_nt(&activated, &self.w_down, seq_len, inter, h);
+        add_row_bias(&down, &self.b_down, seq_len)
     }
 
     /// Get all parameters
@@ -430,13 +410,13 @@ mod tests {
     #[test]
     fn enc_004_gelu_approximation() {
         // GELU(0) = 0
-        assert!((gelu(0.0)).abs() < 1e-6);
+        assert!((trueno::gelu_scalar(0.0)).abs() < 1e-6);
         // GELU is approximately identity for large positive x
-        assert!((gelu(3.0) - 3.0).abs() < 0.01);
+        assert!((trueno::gelu_scalar(3.0) - 3.0).abs() < 0.01);
         // GELU is approximately 0 for large negative x
-        assert!(gelu(-3.0).abs() < 0.01);
+        assert!(trueno::gelu_scalar(-3.0).abs() < 0.01);
         // GELU(1) ≈ 0.8412
-        assert!((gelu(1.0) - 0.8412).abs() < 0.01);
+        assert!((trueno::gelu_scalar(1.0) - 0.8412).abs() < 0.01);
     }
 
     /// Central finite differences for x, w_up, b_up, w_down and b_down, two rows,
