@@ -19,6 +19,48 @@ equations:
     - a.len() > 0
     - b.len() > 0
     lean_theorem: Theorems.Conv1D
+  conv1d_backward:
+    formula: >-
+      d_input[i] = Σ g[o]*w[k], d_weight[k] = Σ g[o]*x[i], d_bias[c] = Σ g[o], over every output o and
+      tap with input place i and weight place k; a tap in the padding adds nothing
+    domain: x in R^(N x C_in x L), w in R^(C_out x C_in x K), bias in R^C_out; stride and padding
+    codomain: gradients of x, w and bias, each of the shape of its operand
+    invariants:
+    - the three results are the gradient of sum(g * y) by x, w and bias
+    preconditions:
+    - stride >= 1 and K <= L + 2*pad (not checked by the layer)
+    lean_theorem: ProvableContracts.Autograd.conv1d_rightBackward
+  conv1d_loops:
+    formula: the value at flat output place (s, c_out, ol) is the sum of the plain loops plus the bias
+    domain: all sizes, stride and padding
+    codomain: y in R^(N x C_out x L_out)
+    invariants:
+    - the index maps of the backward step are the ones the forward loops read
+    lean_theorem: ProvableContracts.Autograd.conv1d_forward_at
+  conv2d_backward:
+    formula: >-
+      as conv1d_backward with taps (c, y, x), stride (sh, sw) and padding (ph, pw)
+    domain: x in R^(N x C_in x H x W), w in R^(C_out x C_in x KH x KW), bias in R^C_out
+    codomain: gradients of x, w and bias, each of the shape of its operand
+    invariants:
+    - the three results are the gradient of sum(g * y) by x, w and bias
+    preconditions:
+    - strides >= 1 and the kernel fits the padded input (not checked by the layer)
+    lean_theorem: ProvableContracts.Autograd.conv2d_rightBackward
+  conv2d_loops:
+    formula: the value at flat output place (s, c_out, oh, ow) is the sum of the plain loops plus the bias
+    domain: all sizes, strides and paddings
+    codomain: y in R^(N x C_out x H_out x W_out)
+    invariants:
+    - the index maps of the backward step are the ones the forward loops read
+    lean_theorem: ProvableContracts.Autograd.conv2d_forward_at
+  layout_permute_backward:
+    formula: y[o] = x[σ(o)], dx[i] = g[σ⁻¹(i)]
+    domain: any bijection σ between output and input places
+    codomain: gradient of x, of the shape of x
+    invariants:
+    - the backward step is the inverse move of the forward one
+    lean_theorem: ProvableContracts.Autograd.layoutPermute_rightBackward
 proof_obligations:
 - id: CV-INV-001
   type: invariant
@@ -93,11 +135,50 @@ proof_obligations:
   l4_reason: Runtime SIMD-vs-scalar floating-point accumulation-order equivalence
     within 8 ULP (FALSIFY-CV-004) is an IEEE-754/hardware property, not an
     analytic identity over the reals.
+- id: CV-BWD-008
+  type: equivalence
+  property: The recorded backward step of Conv1d and Conv2d is the gradient by input, weight and bias
+  formal: ∀ x w b g ⇒ (dx, dw, db) = ∇ Σ g·conv(x, w, b)
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.conv2d_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Conv
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.indexSum_rightBackward
+    - ProvableContracts.Autograd.conv2d_forward_at
+    - ProvableContracts.Autograd.conv1d_rightBackward
+    - ProvableContracts.Autograd.conv1d_forward_at
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Mul
+    - Mathlib.Algebra.BigOperators.Fin
+    notes: >-
+      Covers ConvBackward in aprender-core nn/conv/backward.rs as recorded by Conv1d::forward and
+      Conv2d::forward, for every size, stride and padding. The layers have no dilation and no
+      groups. conv1d_no_step_wrong and conv2d_no_step_wrong show that recording no step (the old
+      code) is wrong. The layers do not check that the kernel fits the padded input. The theorem
+      is about real numbers; f32 rounding, that the code follows the formulas, and that the
+      im2col path computes the same as the plain loops, are tested, not proved.
+- id: CV-BWD-009
+  type: equivalence
+  property: The layout permute hands the gradient back by the inverse move
+  formal: ∀ σ g ⇒ dx[σ(o)] = g[o]
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.layoutPermute_rightBackward
+    module: ProvableContracts.Theorems.Autograd.ConvIndexSum
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.Fintype.BigOperators
+    notes: >-
+      Covers PermuteBackward (nn/conv/permute.rs), used by the NLC and NHWC layouts.
+      layoutPermute_no_step_wrong shows that recording no step is wrong. That the index
+      arithmetic of the code is this bijection is tested, not proved.
 verification_summary:
-  total_obligations: 5
+  total_obligations: 7
   l2_property_tested: 5
   l3_kani_proved: 7
-  l4_lean_proved: 3
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 2
   mathlib_imports: true
@@ -181,6 +262,21 @@ falsification_tests:
   prediction: Conv with delta kernel and appropriate padding preserves input
   test: proptest with identity kernel centered
   if_fails: Padding or kernel indexing incorrect
+- id: FALSIFY-CV-BWD-1D
+  rule: Conv1d backward step
+  prediction: backward of both forward paths equals the central difference
+  test: cargo test -p aprender-core --lib falsify_cv_backward_conv1d_both_paths
+  if_fails: Conv1d records no step, or a tap is scattered to the wrong place
+- id: FALSIFY-CV-BWD-2D
+  rule: Conv2d backward step
+  prediction: backward of both forward paths equals the central difference
+  test: cargo test -p aprender-core --lib falsify_cv_backward_conv2d_both_paths
+  if_fails: Conv2d records no step, or a tap is scattered to the wrong place
+- id: FALSIFY-CV-BWD-LAYOUT
+  rule: Layout permute backward step
+  prediction: backward through the channels-last layouts equals the central difference
+  test: cargo test -p aprender-core --lib falsify_cv_backward_channels_last
+  if_fails: The permute cuts the graph or moves the gradient the wrong way
 kani_harnesses:
 - id: KANI-CV-001
   obligation: CV-INV-001
