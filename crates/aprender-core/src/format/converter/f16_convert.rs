@@ -374,15 +374,34 @@ fn save_model_tensors_with_config(
     quantize: Option<QuantizationType>,
     tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
+    let mut metadata = inferred_apr_metadata(tensors);
+
+    // #2392: embed the tokenizer the caller already resolved. Same helper the
+    // Q4K path (`save_model_tensors_q4k`) and the SafeTensors import path use,
+    // so every quantization scheme now produces a self-contained APR.
+    if let Some(tok) = tokenizer {
+        write::insert_f32_tokenizer_metadata(tok, &mut metadata.custom);
+        eprintln!(
+            "[#2392] Embedded tokenizer ({} vocab, {} merges) into APR, architecture={}",
+            tok.vocabulary.len(),
+            tok.merges.len(),
+            metadata.architecture.as_deref().unwrap_or("unset")
+        );
+    }
+
+    write_dispatched_apr(tensors, output, metadata, quantize)
+}
+
+/// Metadata for a source that says nothing about itself: the dimensions that
+/// the tensor shapes give, and an architecture only when the names name one.
+fn inferred_apr_metadata(tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>) -> AprV2Metadata {
     // Try to infer model configuration from tensor shapes
     let config = infer_model_config_from_tensors(tensors);
 
-    // Build AprV2Metadata with inferred config (or defaults)
     let mut metadata = AprV2Metadata::new("unknown");
     metadata.original_format = Some("safetensors".to_string());
 
     if let Some(cfg) = config {
-        metadata.model_type = "qwen2".to_string(); // Detected transformer model
         metadata.hidden_size = cfg.hidden_size;
         metadata.num_layers = cfg.num_layers;
         metadata.vocab_size = cfg.vocab_size;
@@ -398,29 +417,22 @@ fn save_model_tensors_with_config(
     // import path already reads them with this exact helper, so use it here too.
     // ("unknown" is what the helper returns for GGUF-style `blk.N` names it
     // cannot disambiguate — stamping that would be worse than leaving it unset.)
-    if metadata.architecture.is_none() {
-        if let Some(arch) = import::infer_architecture_from_names(tensors) {
-            if arch != "unknown" {
-                metadata.model_type.clone_from(&arch);
-                metadata.architecture = Some(arch);
-            }
+    if let Some(arch) = import::infer_architecture_from_names(tensors) {
+        if arch != "unknown" {
+            metadata.model_type.clone_from(&arch);
+            metadata.architecture = Some(arch);
         }
     }
+    metadata
+}
 
-    // #2392: embed the tokenizer the caller already resolved. Same helper the
-    // Q4K path (`save_model_tensors_q4k`) and the SafeTensors import path use,
-    // so every quantization scheme now produces a self-contained APR.
-    if let Some(tok) = tokenizer {
-        write::insert_f32_tokenizer_metadata(tok, &mut metadata.custom);
-        eprintln!(
-            "[#2392] Embedded tokenizer ({} vocab, {} merges) into APR, architecture={}",
-            tok.vocabulary.len(),
-            tok.merges.len(),
-            metadata.architecture.as_deref().unwrap_or("unset")
-        );
-    }
-
-    // GH-237: Create writer and add tensors with correct dtype dispatch
+/// GH-237: write an APR with the tensors packed as `quantize` asks.
+fn write_dispatched_apr(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    output: &Path,
+    metadata: AprV2Metadata,
+    quantize: Option<QuantizationType>,
+) -> Result<()> {
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
         add_tensor_with_quantization(&mut writer, name, shape, data, quantize);

@@ -438,3 +438,14 @@ fn test_shard_index_default() {
 
 #[path = "tests_cache.rs"]
 mod tests_cache;
+
+#[test]
+fn stream_merge_does_not_report_a_file_it_never_wrote() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.safetensors"), b"junk").expect("shard");
+    let mut index = ShardIndex::new();
+    index.add_mapping("w", "a.safetensors");
+    let out = dir.path().join("merged.apr");
+    let result = ShardedImporter::with_defaults(dir.path().to_path_buf()).stream_merge(&index, &out);
+    assert!(result.is_err(), "reported {result:?} and wrote nothing");
+}

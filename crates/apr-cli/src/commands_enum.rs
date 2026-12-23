@@ -704,7 +704,7 @@ pub enum Commands {
         /// Quantize to format (int8, int4, fp16, q4k)
         #[arg(long)]
         quantize: Option<FreeText>,
-        /// Compress output (none, zstd, zstd-max, lz4)
+        /// Compression is not implemented: only `none` is accepted
         #[arg(long)]
         compress: Option<FreeText>,
         /// Output file path

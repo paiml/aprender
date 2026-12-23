@@ -1,16 +1,5 @@
-/// Save model tensors to APR format with GGUF config AND tokenizer (PMAT-113 fix)
-///
-/// This extends `save_model_tensors_with_gguf_config` to also embed the tokenizer
-/// vocabulary for standalone APR inference without sibling tokenizer.json files.
-fn save_model_tensors_with_gguf_config_and_tokenizer(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    output: &Path,
-    _compression: Option<Compression>,
-    gguf_config: &GgufModelConfig,
-    tokenizer: Option<&GgufTokenizer>,
-    quantize: Option<QuantizationType>,
-) -> Result<()> {
-    contract_pre_apr_tokenizer_embedding!();
+/// APR metadata as a source's model config states it (GGUF keys or `config.json`).
+fn metadata_from_config(gguf_config: &GgufModelConfig) -> Result<AprV2Metadata> {
     // Build AprV2Metadata with GGUF config (not inferred from tensor shapes)
     let arch = gguf_config
         .architecture
@@ -20,7 +9,9 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
             message: "Missing or invalid general.architecture in GGUF config: refusing silent fallback to 'qwen2'".to_string(),
         })?;
     let mut metadata = AprV2Metadata::new(arch);
-    metadata.original_format = Some("gguf".to_string());
+    // Only a config.json carries `model_type`: the GGUF reader leaves it empty.
+    let origin = gguf_config.hf_model_type.as_ref().map_or("gguf", |_| "safetensors");
+    metadata.original_format = Some(origin.to_string());
     metadata.model_type = arch.to_string();
     // PMAT-113 FIX: Set architecture for chat template detection
     metadata.architecture = Some(arch.to_string());
@@ -47,6 +38,27 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
     metadata.rope_theta = gguf_config.rope_theta;
     metadata.rope_type = gguf_config.rope_type;
     metadata.rms_norm_eps = gguf_config.rms_norm_eps;
+    metadata.head_dim = gguf_config.head_dim;
+    metadata.num_experts = gguf_config.num_experts;
+    metadata.num_experts_per_tok = gguf_config.num_experts_per_tok;
+    metadata.moe_intermediate_size = gguf_config.moe_intermediate_size;
+    Ok(metadata)
+}
+
+/// Save model tensors to APR format with GGUF config AND tokenizer (PMAT-113 fix)
+///
+/// This extends `save_model_tensors_with_gguf_config` to also embed the tokenizer
+/// vocabulary for standalone APR inference without sibling tokenizer.json files.
+fn save_model_tensors_with_gguf_config_and_tokenizer(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    output: &Path,
+    _compression: Option<Compression>,
+    gguf_config: &GgufModelConfig,
+    tokenizer: Option<&GgufTokenizer>,
+    quantize: Option<QuantizationType>,
+) -> Result<()> {
+    contract_pre_apr_tokenizer_embedding!();
+    let mut metadata = metadata_from_config(gguf_config)?;
 
     // PMAT-113 FIX: Embed tokenizer vocabulary for standalone APR inference
     if let Some(tok) = tokenizer {
@@ -122,36 +134,3 @@ fn save_model_tensors_with_gguf_config_and_tokenizer(
     })
 }
 
-/// Inferred model configuration from tensor shapes for Q4K quantization.
-///
-/// Used by `save_model_tensors_q4k` to populate APR metadata fields.
-struct InferredQ4kConfig {
-    hidden_size: Option<usize>,
-    num_layers: Option<usize>,
-    num_kv_heads: Option<usize>,
-    vocab_size: Option<usize>,
-    intermediate_size: Option<usize>,
-    num_heads: Option<usize>,
-}
-
-/// Infer model configuration from tensor names and shapes.
-///
-/// Scans the tensor map for well-known naming patterns (norm weights, embeddings,
-/// layer indices, projection matrices, gate projections) and extracts architecture
-/// dimensions. Assumes `head_dim=64` for head-count inference.
-fn infer_q4k_config(tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>) -> InferredQ4kConfig {
-    let mut cfg = InferredQ4kConfig {
-        hidden_size: None,
-        num_layers: None,
-        num_kv_heads: None,
-        vocab_size: None,
-        intermediate_size: None,
-        num_heads: None,
-    };
-
-    for (name, (_, shape)) in tensors {
-        infer_q4k_single_tensor(&mut cfg, name, shape);
-    }
-
-    cfg
-}
