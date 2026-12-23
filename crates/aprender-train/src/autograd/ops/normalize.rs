@@ -68,7 +68,9 @@ impl BackwardOp for LayerNormBackward {
             // As long as the parameter, with zeros past the row. A length-1
             // parameter broadcast over a single row keeps one value per element.
             let sum_rows = |v: &Array1<f32>, len: usize| {
-                let mut sum = Array1::<f32>::zeros(len.max(self.row_len));
+                // With no rows there is no row to be longer than the parameter.
+                let len = if v.is_empty() { len } else { len.max(self.row_len) };
+                let mut sum = Array1::<f32>::zeros(len);
                 v.iter().enumerate().for_each(|(i, &g)| sum[i % h] += g);
                 sum
             };
