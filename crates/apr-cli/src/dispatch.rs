@@ -1238,6 +1238,11 @@ pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Writ
     if steps.is_some() {
         return Some(Err(CliError::ValidationFailed("apr finetune --steps requires --qlora (or --method qlora)".into())));
     }
+    if *num_classes != 5 && task.as_deref() != Some("classify") {
+        return Some(Err(CliError::ValidationFailed(
+            "--num-classes is only used with --task classify".into(),
+        )));
+    }
     if *profile { eprintln!("StepProfiler enabled for finetune (PMAT-486)"); }
     recipe.as_deref().map(|r| finetune::run_from_recipe(r, &finetune::RecipeRunFlags {
         vram_gb: *vram, plan_only: *plan, output_path: output.as_deref(), model_size: model_size.as_deref(),

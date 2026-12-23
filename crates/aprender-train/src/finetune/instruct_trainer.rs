@@ -279,6 +279,8 @@ impl InstructTrainer {
         let mut stopped_early = false;
         let mut loss_guard = LossDivergenceGuard::default();
 
+        self.check_learnable()?;
+
         // Pre-tokenize validation data (frozen across epochs)
         // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
         let val_prepared = self.prepare_samples(&self.val_data)?;
@@ -415,6 +417,32 @@ impl InstructTrainer {
             stopped_early,
             total_time_ms: total_start.elapsed().as_millis() as u64,
         })
+    }
+
+    /// Refuse a run that cannot learn anything, before a forward pass or a file (#6532).
+    fn check_learnable(&self) -> crate::Result<()> {
+        if self.pipeline.lora_layers.is_empty() {
+            return Err(crate::Error::ConfigError(
+                "nothing to train: LoRA rank 0 gives no adapter".to_string(),
+            ));
+        }
+        for sample in &self.train_data {
+            let prepared = self.prepare_samples(std::slice::from_ref(sample))?;
+            let Some(s) = prepared.first() else {
+                continue;
+            };
+            let window = self.pipeline.scope_window(s.prompt_ids.len(), s.response_ids.len());
+            if window.scored() > 0 {
+                return Ok(());
+            }
+        }
+        Err(crate::Error::ConfigError(format!(
+            "nothing to learn from: none of the {} training samples has a response token \
+             inside max_seq_len {}. Raise --max-seq-len, or check that the responses are not \
+             empty",
+            self.train_data.len(),
+            self.pipeline.config.max_seq_len,
+        )))
     }
 
     /// Prepare samples by tokenizing prompt and response.
@@ -831,7 +859,7 @@ mod tests {
     fn test_trainer_train() {
         let model_config = TransformerConfig::tiny();
         let instruct_config =
-            InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
+            InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
         let pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
         let corpus = make_corpus(10);
         let config = InstructTrainingConfig { epochs: 2, save_every: 1, ..Default::default() };
@@ -912,7 +940,7 @@ mod tests {
         config: InstructTrainingConfig,
     ) -> InstructTrainer {
         let instruct_config =
-            InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
+            InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
         let pipeline =
             InstructPipeline::new(&TransformerConfig::tiny(), instruct_config).expect("pipeline");
         InstructTrainer::new(pipeline, corpus, config).expect("trainer")
@@ -1028,3 +1056,7 @@ mod tests {
         assert!(scored.is_some_and(|n| n > 0) && init.is_none() && fin.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "instruct_trainer_learnable_tests.rs"]
+mod learnable_tests;

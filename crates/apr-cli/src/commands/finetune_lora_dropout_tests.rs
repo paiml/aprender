@@ -17,7 +17,7 @@ fn lora_dropout_e2e_validation_training_eval_and_checkpoint() {
     err(c(false, None, &["d:c".into()], "auto", 0.1));
     err(c(false, None, &[], "wgpu", 0.1));
     let (mc, mut cfg) = (TransformerConfig::tiny(), InstructConfig::default());
-    (cfg.lora_rank, cfg.max_seq_len) = (4, 32);
+    (cfg.lora_rank, cfg.max_seq_len) = (4, 128);
     let mut p0 = InstructPipeline::new(&mc, cfg.clone()).expect("p0");
     cfg.lora_dropout = 0.5;
     let mut pd = InstructPipeline::new(&mc, cfg).expect("pd");

@@ -680,6 +680,12 @@ impl WgpuInstructPipeline {
         self.tokenizer.encode(text)
     }
 
+    /// Maximum sequence length used by this pipeline's loss window.
+    #[must_use]
+    pub fn max_seq_len(&self) -> usize {
+        self.max_seq_len
+    }
+
     /// Export trained LoRA adapter as safetensors file.
     /// Downloads all A/B weights from GPU and saves with naming convention
     /// matching `apr finetune --merge` expectations: `layer.{i}.{proj}.lora_a/b`.
@@ -1050,21 +1056,24 @@ impl WgpuInstructPipeline {
     pub fn train_step(&mut self, prompt_ids: &[u32], response_ids: &[u32]) -> InstructStepResult {
         let t0 = std::time::Instant::now();
 
-        let full_ids: Vec<u32> = prompt_ids.iter().chain(response_ids).copied().collect();
-        let seq_len = full_ids.len().min(self.max_seq_len);
-        let full_ids = &full_ids[..seq_len];
-        let prompt_len = prompt_ids.len().min(seq_len);
-
-        let loss_start = prompt_len.saturating_sub(1);
-        let loss_end = seq_len - 1;
-        let num_loss_tokens = loss_end.saturating_sub(loss_start);
-
+        let window = crate::finetune::instruct_pipeline::cpu_loss_window(
+            prompt_ids.len(),
+            response_ids.len(),
+            self.max_seq_len,
+        );
+        let num_loss_tokens = window.scored();
         if num_loss_tokens == 0 {
             return InstructStepResult { loss: 0.0, num_response_tokens: 0, perplexity: 1.0 };
         }
 
+        let seq_len = window.seq_len;
+        let loss_start = window.loss_start;
+        let loss_end = window.loss_end;
+        let full_ids: Vec<u32> =
+            prompt_ids.iter().chain(response_ids).copied().take(seq_len).collect();
+
         // 1. Embed tokens (CPU lookup, small: seq × hidden)
-        let hidden = self.embed_lookup(full_ids);
+        let hidden = self.embed_lookup(&full_ids);
 
         let t1 = std::time::Instant::now();
 

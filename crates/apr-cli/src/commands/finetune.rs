@@ -40,7 +40,7 @@ impl std::str::FromStr for FinetuneMethod {
             "lora" => Ok(Self::LoRA),
             "qlora" => Ok(Self::QLoRA),
             _ => Err(format!(
-                "Unknown fine-tuning method: {s}. Use: auto, full, lora, qlora"
+                "Unknown fine-tuning method: {s}. Use: auto, lora, qlora"
             )),
         }
     }
@@ -434,6 +434,14 @@ fn execute_training(
         if let Some(msg) = wgpu_target_refusal(lora_targets) {
             return Err(CliError::ValidationFailed(msg));
         }
+    }
+    #[cfg(not(feature = "wgpu"))]
+    if backend_plan.use_wgpu {
+        return Err(CliError::ValidationFailed(
+            "--gpu-backend wgpu requires `--features wgpu`. \
+             Use --gpu-backend auto or cuda"
+                .to_string(),
+        ));
     }
 
     // 0. PMAT-7241: the pipeline below reads APR only. A SafeTensors or GGUF base is
@@ -1045,8 +1053,24 @@ fn train_wgpu_dpo(
     epochs: u32,
     json_output: bool,
 ) -> Result<()> {
+    use entrenar::finetune::instruct_pipeline::response_tokens_scored;
     let pairs = entrenar::finetune::instruct_corpus::load_preference_pairs(data_path)
         .map_err(|e| CliError::ValidationFailed(format!("DPO data: {e}")))?;
+    let max_seq_len = pipeline.max_seq_len();
+    let learnable = pairs.iter().any(|p| {
+        let pl = pipeline.encode(&p.prompt).len();
+        let chosen = pipeline.encode(&p.chosen).len();
+        let rejected = pipeline.encode(&p.rejected).len();
+        response_tokens_scored(pl, chosen, max_seq_len) > 0
+            && response_tokens_scored(pl, rejected, max_seq_len) > 0
+    });
+    if !learnable {
+        return Err(CliError::ValidationFailed(format!(
+            "nothing to learn from: none of the {} DPO pairs has chosen and rejected tokens \
+             inside max_seq_len {max_seq_len}. Raise --max-seq-len, or check the preference data",
+            pairs.len(),
+        )));
+    }
     eprintln!(
         "[wgpu] DPO training: {} preference pairs, beta=0.1",
         pairs.len()
@@ -1099,6 +1123,27 @@ fn train_wgpu_sft(
     epochs: u32,
     json_output: bool,
 ) -> Result<Option<usize>> {
+    use entrenar::finetune::instruct_pipeline::response_tokens_scored;
+    let max_seq_len = pipeline.max_seq_len();
+    let mut learnable = false;
+    for sample in corpus {
+        let (prompt, response) = wgpu_sft_turn(sample, model_config)
+            .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+        let p = pipeline.encode(&prompt).len();
+        let r = pipeline.encode(&response).len();
+        if response_tokens_scored(p, r, max_seq_len) > 0 {
+            learnable = true;
+            break;
+        }
+    }
+    if !learnable {
+        return Err(CliError::ValidationFailed(format!(
+            "nothing to learn from: none of the {} training samples has a response token \
+             inside max_seq_len {max_seq_len}. Raise --max-seq-len, or check that the \
+             responses are not empty",
+            corpus.len(),
+        )));
+    }
     let mut total_scored = 0usize;
     for epoch in 0..epochs {
         let mut total_loss = 0.0f32;
@@ -1420,6 +1465,7 @@ fn dispatch_finetune_mode(
     data_path: Option<&Path>,
     num_classes: usize,
     rank: Option<u32>,
+    lora_alpha: Option<f32>,
     epochs: u32,
     learning_rate: f64,
     plan_only: bool,
@@ -1462,6 +1508,7 @@ fn dispatch_finetune_mode(
             output_path,
             num_classes,
             rank.unwrap_or(16),
+            lora_alpha,
             epochs,
             learning_rate,
             plan_only,
@@ -1527,6 +1574,11 @@ pub(crate) fn resolve_run_config(
     super::tune::validate_vram_gb(vram_gb)?;
     let mut config = plan(model_params, vram_gb, ft_method.into())
         .map_err(|e| CliError::ValidationFailed(format!("Failed to plan config: {e}")))?;
+    // No path here updates full weights, so `auto` trains adapters where the planner picks Full.
+    if matches!(ft_method, FinetuneMethod::Auto) && config.method == Method::Full {
+        config = plan(model_params, vram_gb, Method::LoRA)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to plan config: {e}")))?;
+    }
 
     // GH-568: Respect --rank flag. Planner auto-selects optimal rank but user override
     // takes precedence (critical for VRAM-constrained devices like yoga 8GB).
@@ -1726,11 +1778,42 @@ pub(crate) fn run(
     contract_pre_rank_bounds_safety!();
     contract_pre_alpha_rank_ratio!();
     contract_pre_checkpoint_metadata_roundtrip!();
-    let lora_dropout = cli_lora_dropout_or(0.0, lora_dropout)?;
+    let lora_dropout_val = cli_lora_dropout_or(0.0, lora_dropout)?;
     let checkpoint_format =
         super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
     let lora_targets = cli_target_modules_or(target_modules)?;
     super::tune::validate_vram_gb(vram_gb)?;
+    super::finetune_refusals::check_run_options(&super::finetune_refusals::RunOptions {
+        merge_mode,
+        method,
+        rank,
+        lora_alpha,
+        lora_dropout,
+        target_modules,
+        lora_targets: &lora_targets,
+        plan_only,
+        data_path,
+        adapter_path,
+        epochs,
+        learning_rate,
+        model_size,
+        task,
+        num_classes,
+        checkpoint_format: &checkpoint_format,
+        oversample,
+        max_seq_len,
+        quantize_nf4,
+        gpus,
+        gpu_backend,
+        role,
+        bind,
+        coordinator,
+        expect_workers,
+        wait_gpu,
+        adapters,
+        adapters_config,
+        experimental_mps,
+    })?;
     if experimental_mps {
         setup_mps(gpu_share, json_output)?;
     }
@@ -1742,7 +1825,7 @@ pub(crate) fn run(
         wait_for_gpu_vram(wait_gpu, vram_gb, task)?;
     }
 
-    check_lora_dropout_compat(merge_mode, task, adapters, gpu_backend, lora_dropout)?;
+    check_lora_dropout_compat(merge_mode, task, adapters, gpu_backend, lora_dropout_val)?;
 
     // Early sub-modes (merge / classify / multi-adapter) keep the classic 2e-4
     // default when --learning-rate is omitted. The rank-aware auto-lowering
@@ -1758,6 +1841,7 @@ pub(crate) fn run(
         data_path,
         num_classes,
         rank,
+        lora_alpha,
         epochs,
         dispatch_lr,
         plan_only,
@@ -1790,6 +1874,7 @@ pub(crate) fn run(
     let model_params = resolve_model_params(model_size, model_path)?;
 
     let mut config = resolve_run_config(model_params, vram_gb, ft_method, rank)?;
+    super::finetune_refusals::check_instruct_nf4(quantize_nf4, config.method)?;
     // `--lora-alpha` is applied after the plan so the banner, the plan and the training
     // config all carry the same alpha. `--recipe` refuses this flag, so the two never mix.
     config.alpha = cli_lora_alpha_or(config.alpha, lora_alpha)?;
@@ -1846,7 +1931,7 @@ pub(crate) fn run(
         model_size,
         gpu_backend,
         max_seq_len,
-        lora_dropout,
+        lora_dropout_val,
         &lora_targets,
     )
 }
@@ -2452,13 +2537,6 @@ fn build_classify_config(
 ) -> entrenar::finetune::classify_pipeline::ClassifyConfig {
     use entrenar::finetune::classify_pipeline::ClassifyConfig;
 
-    if quantize_nf4 {
-        eprintln!(
-            "[warn] --quantize-nf4 requested but ClassifyConfig.quantize_nf4 is not \
-             available in entrenar 0.7.5. Proceeding without NF4 quantization."
-        );
-    }
-
     let classify_config = ClassifyConfig {
         num_classes,
         lora_rank: rank as usize,
@@ -2466,6 +2544,7 @@ fn build_classify_config(
         learning_rate: learning_rate as f32,
         epochs: epochs as usize,
         max_seq_len: max_seq_len.unwrap_or(ClassifyConfig::default().max_seq_len),
+        quantize_nf4,
         ..ClassifyConfig::default()
     };
 
@@ -2546,6 +2625,7 @@ fn run_classify(
     output_path: Option<&Path>,
     num_classes: usize,
     rank: u32,
+    lora_alpha: Option<f32>,
     epochs: u32,
     learning_rate: f64,
     plan_only: bool,
@@ -2563,6 +2643,13 @@ fn run_classify(
 ) -> Result<()> {
     use entrenar::finetune::{ClassifyTrainer, TrainingConfig};
 
+    // Refused here, after the Jetson envelope check, and before a model is read (#6532).
+    if quantize_nf4 {
+        return Err(CliError::ValidationFailed(
+            "--quantize-nf4 is not available with --task classify. Leave the flag out".to_string(),
+        ));
+    }
+
     if !json_output {
         output::section("apr finetune --task classify (Shell Safety Classification)");
         println!();
@@ -2571,7 +2658,7 @@ fn run_classify(
     // GH-377: Read architecture from .apr metadata or --model-size fallback
     let model_config = super::model_config::resolve_transformer_config(model_path, model_size)?;
 
-    let classify_config = build_classify_config(
+    let mut classify_config = build_classify_config(
         &model_config,
         num_classes,
         rank,
@@ -2580,6 +2667,7 @@ fn run_classify(
         max_seq_len,
         quantize_nf4,
     );
+    classify_config.lora_alpha = cli_lora_alpha_or(classify_config.lora_alpha, lora_alpha)?;
 
     if !json_output {
         display_classify_header(
@@ -2643,13 +2731,6 @@ fn run_classify(
         .unwrap_or(Path::new("checkpoints"))
         .to_path_buf();
 
-    if oversample {
-        eprintln!(
-            "[warn] --oversample requested but TrainingConfig.oversample_minority is not \
-             available in entrenar 0.7.5. Proceeding without oversampling."
-        );
-    }
-
     // Create TrainingConfig from CLI args
     let training_config = TrainingConfig {
         epochs: epochs as usize,
@@ -2660,6 +2741,7 @@ fn run_classify(
         seed: 42,
         log_interval: 1,
         distributed: distributed_config,
+        oversample_minority: oversample,
         ..TrainingConfig::default()
     };
 
@@ -3262,3 +3344,7 @@ mod lora_dropout_tests;
 #[cfg(test)]
 #[path = "finetune_target_modules_tests.rs"]
 mod target_modules_tests;
+
+#[cfg(all(test, feature = "training"))]
+#[path = "finetune_options_tests.rs"]
+mod options_tests;

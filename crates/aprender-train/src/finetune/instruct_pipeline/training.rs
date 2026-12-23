@@ -51,10 +51,11 @@ pub(crate) fn cpu_loss_window(
     response_len: usize,
     max_seq_len: usize,
 ) -> LossWindow {
-    if response_len == 0 || prompt_len + response_len < 2 {
+    let total = prompt_len.saturating_add(response_len);
+    if response_len == 0 || total < 2 {
         return LossWindow { seq_len: 0, prompt_len: 0, loss_start: 0, loss_end: 0 };
     }
-    let seq_len = (prompt_len + response_len).min(max_seq_len);
+    let seq_len = total.min(max_seq_len);
     let prompt_len = prompt_len.min(seq_len);
     LossWindow {
         seq_len,
@@ -62,6 +63,13 @@ pub(crate) fn cpu_loss_window(
         loss_start: prompt_len.saturating_sub(1),
         loss_end: seq_len.saturating_sub(1),
     }
+}
+
+/// Number of response tokens scored inside `max_seq_len` for an untruncated
+/// `(prompt_len, response_len)` pair.
+#[must_use]
+pub fn response_tokens_scored(prompt_len: usize, response_len: usize, max_seq_len: usize) -> usize {
+    cpu_loss_window(prompt_len, response_len, max_seq_len).scored()
 }
 
 impl InstructPipeline {

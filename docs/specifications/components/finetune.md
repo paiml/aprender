@@ -23,7 +23,7 @@ variant with minimal compute.
 
 ```
 apr finetune <MODEL> \
-  --method <auto|full|lora|qlora|cpt|dpo|rlvr> \
+  --method <auto|lora|qlora> \
   --data <JSONL> \
   --output <PATH> \
   [--rank <N>] \
@@ -31,7 +31,7 @@ apr finetune <MODEL> \
   [--epochs <N>] \
   [--learning-rate <F>] \
   [--plan] \
-  [--task <classify|generate|cpt|dpo>] \
+  [--task <classify>] \
   [--gpus <INDICES>] \
   [--distributed]
 ```
@@ -42,19 +42,15 @@ apr finetune <MODEL> \
 
 ### 3.1 Auto Selection
 
-Automatically chooses between full, LoRA, and QLoRA based on model size and
-available VRAM. Decision tree:
-- VRAM ≥ 4× model size → Full
+Automatically chooses between LoRA and QLoRA based on model size and
+available VRAM (`auto` never picks Full; only LoRA adapters are trained). Decision tree:
 - VRAM ≥ 1.5× model size → LoRA
 - Otherwise → QLoRA
 
 ### 3.2 Full Fine-Tuning
 
-All parameters are trainable. Highest quality but requires the most VRAM.
-
-```bash
-apr finetune model.apr --method full --data train.jsonl -o finetuned.apr
-```
+Not available: `apr finetune` trains LoRA adapters only. `--method full` is refused, and
+`--method auto` trains LoRA where the planner would pick full.
 
 ### 3.3 LoRA (Low-Rank Adaptation)
 
@@ -66,9 +62,8 @@ apr finetune model.apr --method lora --rank 16 --data train.jsonl -o adapter/
 ```
 
 **Parameters**:
-- `--rank`: LoRA rank (default: auto-selected based on model size)
-- `--max-seq-len`: GPU buffer allocation (lower = less VRAM)
-- `--oversample`: Balance minority classes
+- `--rank`: LoRA rank (default: auto-selected based on model size; >= 1)
+- `--max-seq-len`: Maximum sequence length (must leave at least one scorable response token)
 
 ### 3.4 QLoRA
 
@@ -137,8 +132,10 @@ apr finetune model.apr --method lora --gpus 0,1,2,3 --data train.jsonl
 
 ### 4.4 Classification Task
 
+Adapts `q_proj,v_proj` (`-m qlora`, `--quantize-nf4`, and other `--target-modules` are refused); supports `--rank`, `--lora-alpha` (default: rank), `--num-classes` (>= 2), and `--oversample`.
+
 ```bash
-apr finetune model.apr --task classify --num-classes 5 --data train.jsonl
+apr finetune model.apr --task classify --num-classes 5 --oversample --data train.jsonl
 ```
 
 ### 4.5 Plan Mode

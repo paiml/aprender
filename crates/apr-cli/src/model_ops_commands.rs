@@ -36,19 +36,19 @@ pub enum ModelOpsCommands {
         /// Input model file
         #[arg(value_name = "FILE")]
         file: Option<ModelPath>,
-        /// Fine-tuning method: auto, full, lora, qlora
+        /// Fine-tuning method: auto, lora, qlora (auto never picks full; full is refused: only LoRA adapters are trained)
         #[arg(long, short = 'm', default_value = "auto")]
         method: FreeText,
         /// LoRA rank (default: auto-selected)
         #[arg(long, short = 'r')]
         rank: Option<u32>,
-        /// LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha (2 x rank).
+        /// LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha; with --task classify, the rank.
         #[arg(long, value_name = "ALPHA")]
         lora_alpha: Option<f32>,
         /// LoRA dropout probability in [0.0, 1.0) (default: 0.0)
         #[arg(long, value_name = "DROPOUT")]
         lora_dropout: Option<f32>,
-        /// LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`)
+        /// LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`; --task classify adapts q_proj,v_proj only)
         #[arg(long, value_name = "MODULES")]
         target_modules: Option<FreeText>,
         /// Available VRAM in GB
@@ -63,10 +63,10 @@ pub enum ModelOpsCommands {
         /// Output path (adapter dir or merged model)
         #[arg(short, long)]
         output: Option<OutputPath>,
-        /// Adapter path for merge mode
+        /// Adapter path for merge mode (requires --merge)
         #[arg(long)]
         adapter: Option<InputFile>,
-        /// Merge adapter into base model
+        /// Merge adapter into base model (incompatible with training flags)
         #[arg(long)]
         merge: bool,
         /// Training epochs
@@ -81,22 +81,22 @@ pub enum ModelOpsCommands {
         /// Model size for planning (e.g., "7B", "1.5B")
         #[arg(long, value_name = "SIZE")]
         model_size: Option<FreeText>,
-        /// Fine-tuning task: classify (sequence classification)
+        /// Fine-tuning task: classify (sequence classification; omit for LoRA/QLoRA instruction fine-tuning)
         #[arg(long)]
         task: Option<FreeText>,
-        /// Number of classes for classification task
+        /// With --task classify: number of classes (>= 2)
         #[arg(long, default_value = "5")]
         num_classes: usize,
         /// Checkpoint format(s) the training run writes: auto (what the training path writes: safetensors for LoRA/QLoRA, apr,safetensors for --task classify) or a comma-separated list of apr, safetensors. A format the path does not write is refused.
         #[arg(long, value_name = "FORMAT", default_value = "auto")]
         checkpoint_format: FreeText,
-        /// Oversample minority classes to match majority (for imbalanced datasets)
+        /// With --task classify: oversample minority classes to match majority (for imbalanced datasets)
         #[arg(long)]
         oversample: bool,
         /// Maximum sequence length for GPU buffer allocation (lower = less VRAM)
         #[arg(long, value_name = "LEN")]
         max_seq_len: Option<usize>,
-        /// Quantize frozen weights to NF4 (4-bit) for QLoRA training (~8x VRAM savings)
+        /// Quantize frozen weights to NF4 (4-bit) for QLoRA training (~8x VRAM savings; requires -m qlora, not available with --task classify)
         #[arg(long)]
         quantize_nf4: bool,
         /// Run Qwen4 fused CUDA NF4+LoRA training path (Q4-QLORA-06)

@@ -13,33 +13,34 @@ Arguments:
   [FILE]  Input model file
 
 Options:
-  -m, --method <METHOD>                Fine-tuning method: auto, full, lora, qlora [default: auto]
+  -m, --method <METHOD>                Fine-tuning method: auto, lora, qlora (auto never picks full; full is refused: only LoRA adapters are trained) [default: auto]
   -r, --rank <RANK>                    LoRA rank (default: auto-selected)
+      --lora-alpha <ALPHA>             LoRA alpha (scaling numerator). Must be positive. Default: the planner's alpha; with --task classify, the rank
+      --lora-dropout <DROPOUT>         LoRA dropout probability in [0.0, 1.0) (default: 0.0)
+      --target-modules <MODULES>       LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`; --task classify adapts q_proj,v_proj only)
       --vram <VRAM>                    Available VRAM in GB [default: 16.0]
-      --plan                           Plan mode (estimate only)
+      --plan                           Plan mode (estimate only); `--dry-run` is the same flag
   -d, --data <FILE>                    Training data file (JSONL format)
   -o, --output <OUTPUT>                Output path (adapter dir or merged model)
-      --adapter <ADAPTER>              Adapter path for merge mode
-      --merge                          Merge adapter into base model
+      --adapter <ADAPTER>              Adapter path for merge mode (requires --merge)
+      --merge                          Merge adapter into base model (incompatible with training flags)
       --epochs <EPOCHS>                Training epochs [default: 3]
-      --learning-rate <LEARNING_RATE>  Learning rate [default: 0.0002]
+      --learning-rate <LEARNING_RATE>  Learning rate (default: rank-aware, auto-lowered at high ranks)
       --model-size <SIZE>              Model size for planning (e.g., "7B", "1.5B")
-      --task <TASK>                    Fine-tuning task: classify (sequence classification)
-      --num-classes <NUM_CLASSES>      Number of classes for classification task [default: 5]
+      --task <TASK>                    Fine-tuning task: classify (sequence classification; omit for LoRA/QLoRA instruction fine-tuning)
+      --num-classes <NUM_CLASSES>      With --task classify: number of classes (>= 2) [default: 5]
       --checkpoint-format <FORMAT>     Checkpoint format(s) the training run writes: auto (what
                                        the training path writes: safetensors for LoRA/QLoRA,
                                        apr,safetensors for --task classify) or a comma-separated
                                        list of apr, safetensors. A format the path does not write is
                                        refused [default: auto]
-      --oversample                     Oversample minority classes to match majority (for imbalanced
-                                       datasets)
-      --max-seq-len <LEN>              Maximum sequence length for GPU buffer allocation (lower =
-                                       less VRAM)
-      --quantize-nf4                   Quantize frozen weights to NF4 (4-bit) for QLoRA training
-                                       (~8x VRAM savings)
-      --gpus <INDICES>                 GPU indices for data-parallel training (e.g., "0,1" for dual
-                                       GPU)
-      --gpu-backend <GPU_BACKEND>      GPU backend selection: auto, cuda, wgpu [default: auto]
+      --oversample                     With --task classify: oversample minority classes to match majority (for imbalanced datasets)
+      --max-seq-len <LEN>              Maximum sequence length for GPU buffer allocation (lower = less VRAM)
+      --quantize-nf4                   Quantize frozen weights to NF4 (4-bit) for QLoRA training (~8x VRAM savings; requires -m qlora, not available with --task classify)
+      --qlora                          Run Qwen4 fused CUDA NF4+LoRA training path (Q4-QLORA-06)
+      --steps <N>                      Number of fused QLoRA optimizer steps (used with --qlora)
+      --gpus <INDICES>                 GPU indices for data-parallel training (e.g., "0,1" for dual GPU)
+      --gpu-backend <BACKEND>          GPU backend selection: auto, cuda, wgpu [default: auto]
       --role <ROLE>                    Distributed training role: coordinator or worker
       --bind <ADDR>                    Address to bind (coordinator) or connect to (worker)
       --coordinator <ADDR>             Coordinator address for worker nodes (e.g., "intel:9000")

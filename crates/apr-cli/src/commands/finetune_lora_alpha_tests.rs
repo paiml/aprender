@@ -38,7 +38,7 @@ fn lora_alpha_flows_verbatim_into_instruct_config_and_checkpoint_metadata() {
         &opt,
         1e-4,
         1,
-        Some(32),
+        Some(128),
         vec![LoraModule::QProj, LoraModule::VProj],
     );
     assert_eq!(cfg.lora_alpha, 12.5);

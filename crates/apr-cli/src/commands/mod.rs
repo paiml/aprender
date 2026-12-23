@@ -89,6 +89,8 @@ pub(crate) mod finetune_ckpt_format;
 pub(crate) mod finetune_qwen4;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_recipe_run;
+#[cfg(feature = "training")]
+pub(crate) mod finetune_refusals;
 pub(crate) mod flow;
 pub(crate) mod fp8_classifier;
 pub(crate) mod fp8_lint;
