@@ -204,3 +204,165 @@ fn quant_input_range_invalid_bits() {
         assert_panics(|| cfg(bits, symmetric).quant_range(), expected);
     }
 }
+
+fn dequant_overflow_cases() -> [(FakeQuantConfig, [f32; 2], [f32; 2]); 6] {
+    let (half, qtr, hi) = (
+        0.5 * f32::MAX,
+        0.25 * f32::MAX,
+        f32::from_bits(f32::MAX.to_bits() - 1),
+    );
+    [
+        (FakeQuantConfig::int8(), [0.0, f32::MAX], [0.0, hi]),
+        (cfg(7, false), [1.0, f32::MAX], [1.0, hi]),
+        (cfg(7, false), [half, f32::MAX], [half, hi]),
+        (FakeQuantConfig::int8(), [-f32::MAX, 0.0], [-hi, 0.0]),
+        (cfg(5, false), [-f32::MAX, 0.0], [-hi, 0.0]),
+        (cfg(7, false), [-f32::MAX, -qtr], [-hi, -qtr]),
+    ]
+}
+
+#[test]
+fn quant_input_dequant_overflow_refused() {
+    for (c, bad, _) in dequant_overflow_cases() {
+        let mut obs = QuantObserver::new(ObserverMethod::MinMax);
+        obs.observe(&bad);
+        assert_panics(|| obs.compute_qparams(&c), "dequantizes to");
+        assert_panics(|| DynamicQuantizer::new(c).quantize(&bad), "dequantizes to");
+    }
+}
+
+#[test]
+fn quant_input_dequant_overflow_preserves_fake_quantize() {
+    let snap = |q: &FakeQuantize| {
+        (
+            q.observer.range().0.to_bits(),
+            q.observer.range().1.to_bits(),
+            q.observer.count,
+            q.scale().to_bits(),
+            q.zero_point().to_bits(),
+        )
+    };
+    for (c, bad, good) in dequant_overflow_cases() {
+        let (mut fresh, mut fq) = (FakeQuantize::new(c.clone()), FakeQuantize::new(c));
+        let init = snap(&fresh);
+        assert_panics(|| fresh.fake_quantize(&bad), "dequantizes to");
+        assert_eq!(snap(&fresh), init);
+        assert_panics(|| fresh.disable_calibration(), "no data was observed");
+        let _ = fq.fake_quantize(&good);
+        let before = snap(&fq);
+        assert_panics(|| fq.fake_quantize(&bad), "dequantizes to");
+        assert_eq!(snap(&fq), before);
+        fq.disable_calibration();
+        assert_eq!(
+            (fq.scale().to_bits(), fq.zero_point().to_bits()),
+            (before.3, before.4)
+        );
+    }
+}
+
+fn check_boundary(
+    c: FakeQuantConfig,
+    data: [f32; 2],
+    qp: (u32, u32),
+    fq_out: [u32; 2],
+    dq_exp: ([i8; 2], u32, [u32; 2]),
+) {
+    let mut obs = QuantObserver::new(ObserverMethod::MinMax);
+    obs.observe(&data);
+    let (os, ozp) = obs.compute_qparams(&c);
+    let (mut fq, dq) = (FakeQuantize::new(c.clone()), DynamicQuantizer::new(c));
+    let out = fq.fake_quantize(&data);
+    let (q, ds, dzp) = dq.quantize(&data);
+    let deq = dq.dequantize(&q, ds, dzp);
+    assert_eq!((os.to_bits(), ozp.to_bits()), qp);
+    assert_eq!(
+        (
+            fq.scale().to_bits(),
+            fq.zero_point().to_bits(),
+            [out[0].to_bits(), out[1].to_bits()]
+        ),
+        (qp.0, qp.1, fq_out)
+    );
+    assert_eq!(
+        (
+            q.as_slice(),
+            ds.to_bits(),
+            dzp.to_bits(),
+            [deq[0].to_bits(), deq[1].to_bits()]
+        ),
+        (dq_exp.0.as_slice(), qp.0, dq_exp.1, dq_exp.2)
+    );
+}
+
+#[test]
+fn quant_input_dequant_overflow_boundaries() {
+    let (half, qtr) = (0.5 * f32::MAX, 0.25 * f32::MAX);
+    let (hi, half_dn, half_up) = (
+        f32::from_bits(f32::MAX.to_bits() - 1),
+        f32::from_bits(half.to_bits() - 1),
+        f32::from_bits(half.to_bits() + 1),
+    );
+    check_boundary(
+        FakeQuantConfig::int8(),
+        [0.0, hi],
+        (0x7c01_0203, 0),
+        [0, 0x7f7f_fffe],
+        ([0, 127], 0, [0, 0x7f7f_fffe]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [1.0, hi],
+        (0x7c01_0203, 0x82fe_0002),
+        [0x3f80_0000, 0x7f7f_fffe],
+        ([-64, 63], 0xc280_0000, [0, 0x7f7f_fffe]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [half, hi],
+        (0x7b81_0203, 0xc2fe_0001),
+        [0x7eff_ffff, 0x7f7f_fffe],
+        ([-64, 63], 0xc33f_0000, [0x7eff_fffe, 0x7f7f_fffe]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [half_dn, f32::MAX],
+        (0x7b81_0204, 0xc2fd_fffe),
+        [0x7eff_fffe, 0x7f7f_ffff],
+        ([-64, 63], 0xc33e_ffff, [0x7eff_fffe, 0x7f7f_ffff]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [half_up, f32::MAX],
+        (0x7b81_0203, 0xc2fe_0002),
+        [0x7f00_0000, 0x7f7f_ffff],
+        ([-64, 63], 0xc33f_0001, [0x7f00_0000, 0x7f7f_ffff]),
+    );
+    check_boundary(
+        FakeQuantConfig::int8(),
+        [-hi, 0.0],
+        (0x7c01_0203, 0),
+        [0xff7f_fffe, 0],
+        ([-127, 0], 0, [0xff7f_fffe, 0]),
+    );
+    check_boundary(
+        cfg(5, false),
+        [-hi, 0.0],
+        (0x7d04_2107, 0x41f8_0000),
+        [0xff7f_fffe, 0],
+        ([-16, 15], 0x4170_0000, [0xff7f_fffe, 0]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [-hi, -qtr],
+        (0x7bc1_8304, 0x4329_5556),
+        [0xff7f_fffe, 0xfe80_0001],
+        ([-64, 63], 0x42d2_aaac, [0xff7f_fffe, 0xfe80_0001]),
+    );
+    check_boundary(
+        cfg(7, false),
+        [-f32::MAX, 0.0],
+        (0x7c01_0204, 0x42fd_ffff),
+        [0xff7f_ffff, 0x7381_0204],
+        ([-64, 63], 0x427b_fffe, [0xff7f_ffff, 0x7381_0204]),
+    );
+}
