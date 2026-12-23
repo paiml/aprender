@@ -40,7 +40,7 @@ pub struct Run {
 }
 
 /// One line of a run's history file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub step: Option<u64>,
     pub loss: Option<f64>,
