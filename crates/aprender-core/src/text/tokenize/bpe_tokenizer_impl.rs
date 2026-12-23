@@ -2,7 +2,7 @@
 use super::*;
 use crate::text::Tokenizer;
 use crate::AprenderError;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 impl Tokenizer for BpeTokenizer {
     fn tokenize(&self, text: &str) -> Result<Vec<String>, AprenderError> {
@@ -84,10 +84,17 @@ pub struct WordPieceTokenizer {
 impl WordPieceTokenizer {
     /// Train a `WordPiece` tokenizer on the given corpus.
     ///
+    /// Training seeds the 5 special tokens (`[UNK]`, `[PAD]`, `[CLS]`, `[SEP]`,
+    /// `[MASK]`) plus every initial character and `##`-prefixed continuation
+    /// character present in `corpus`. That base alphabet is a minimum floor:
+    /// `vocab_size` caps learned merges, and training stops early if no
+    /// mergeable pairs remain. Word IDs and score ties are deterministic
+    /// (sorted word order, lexicographically smallest pair on score ties).
+    ///
     /// # Arguments
     ///
     /// * `corpus` - Slice of text documents to train on
-    /// * `vocab_size` - Target vocabulary size
+    /// * `vocab_size` - Target vocabulary size (at least 10; base floor applies)
     ///
     /// # Examples
     ///
@@ -97,7 +104,6 @@ impl WordPieceTokenizer {
     /// let corpus = vec!["unbelievable", "believable", "believe"];
     /// let tokenizer = WordPieceTokenizer::train(&corpus, 100).expect("train");
     /// ```
-    #[allow(clippy::too_many_lines)]
     pub fn train(corpus: &[&str], vocab_size: usize) -> Result<Self, AprenderError> {
         if vocab_size < 10 {
             return Err(AprenderError::InvalidHyperparameter {
@@ -110,114 +116,26 @@ impl WordPieceTokenizer {
         let continuation_prefix = "##".to_string();
         let unk_token = "[UNK]".to_string();
 
-        // Initialize vocab with special tokens
-        let mut vocab: HashMap<String, u32> = HashMap::new();
-        let mut next_id: u32 = 0;
+        let (mut vocab, mut next_id) = Self::seed_special_tokens(&unk_token);
+        let mut word_splits =
+            Self::init_word_splits(corpus, &continuation_prefix, &mut vocab, &mut next_id);
 
-        vocab.insert(unk_token.clone(), next_id);
-        next_id += 1;
-        vocab.insert("[PAD]".to_string(), next_id);
-        next_id += 1;
-        vocab.insert("[CLS]".to_string(), next_id);
-        next_id += 1;
-        vocab.insert("[SEP]".to_string(), next_id);
-        next_id += 1;
-        vocab.insert("[MASK]".to_string(), next_id);
-        next_id += 1;
-
-        // Count word frequencies
-        let mut word_freqs: HashMap<String, usize> = HashMap::new();
-        for doc in corpus {
-            for word in doc.split_whitespace() {
-                *word_freqs.entry(word.to_lowercase()).or_insert(0) += 1;
-            }
-        }
-
-        // Initialize with characters (first char as-is, rest with ##)
-        let mut word_splits: HashMap<String, (usize, Vec<String>)> = HashMap::new();
-        for (word, freq) in &word_freqs {
-            let chars: Vec<char> = word.chars().collect();
-            if chars.is_empty() {
-                continue;
-            }
-
-            let mut tokens = vec![chars[0].to_string()];
-            for c in chars.iter().skip(1) {
-                tokens.push(format!("{continuation_prefix}{c}"));
-            }
-
-            // Add all tokens to vocab
-            for token in &tokens {
-                if !vocab.contains_key(token) {
-                    vocab.insert(token.clone(), next_id);
-                    next_id += 1;
-                }
-            }
-
-            word_splits.insert(word.clone(), (*freq, tokens));
-        }
-
-        // Iteratively merge using WordPiece scoring
         while vocab.len() < vocab_size {
-            // Count pair frequencies and individual frequencies
-            let mut pair_freqs: HashMap<(String, String), usize> = HashMap::new();
-            let mut token_freqs: HashMap<String, usize> = HashMap::new();
-
-            for (freq, splits) in word_splits.values() {
-                for token in splits {
-                    *token_freqs.entry(token.clone()).or_insert(0) += freq;
-                }
-                if splits.len() < 2 {
-                    continue;
-                }
-                for window in splits.windows(2) {
-                    let pair = (window[0].clone(), window[1].clone());
-                    *pair_freqs.entry(pair).or_insert(0) += freq;
-                }
-            }
-
-            // Score pairs: freq(ab) / (freq(a) * freq(b))
-            let best_pair = pair_freqs
-                .iter()
-                .map(|((a, b), &freq)| {
-                    let freq_a = token_freqs.get(a).copied().unwrap_or(1);
-                    let freq_b = token_freqs.get(b).copied().unwrap_or(1);
-                    let score = freq as f64 / (freq_a as f64 * freq_b as f64);
-                    ((a.clone(), b.clone()), score)
-                })
-                .max_by(|(_, s1), (_, s2)| s1.partial_cmp(s2).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(pair, _)| pair);
-
-            let Some((left, right)) = best_pair else {
+            let Some((left, right)) = Self::best_pair(&word_splits) else {
                 break;
             };
 
-            // Merge: combine tokens (remove ## prefix from right if present)
-            let right_suffix = &right[continuation_prefix.len()..];
-            let merged = if right.starts_with(&continuation_prefix) {
-                format!("{left}{right_suffix}")
-            } else {
-                format!("{left}{right}")
+            let merged = match right.strip_prefix(&continuation_prefix) {
+                Some(suffix) => format!("{left}{suffix}"),
+                None => format!("{left}{right}"),
             };
 
-            // Add merged token
             if !vocab.contains_key(&merged) {
                 vocab.insert(merged.clone(), next_id);
                 next_id += 1;
             }
 
-            // Apply merge to all word splits
-            for (_, splits) in word_splits.values_mut() {
-                let mut i = 0;
-                while i < splits.len().saturating_sub(1) {
-                    if splits[i] == left && splits[i + 1] == right {
-                        merged.clone_into(&mut splits[i]);
-                        splits.remove(i + 1);
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
+            Self::apply_merge(&mut word_splits, &left, &right, &merged);
         }
 
         let inverse_vocab: HashMap<u32, String> =
@@ -230,6 +148,96 @@ impl WordPieceTokenizer {
             unk_token,
             max_word_len: 100,
         })
+    }
+
+    fn seed_special_tokens(unk_token: &str) -> (HashMap<String, u32>, u32) {
+        let mut vocab: HashMap<String, u32> = HashMap::new();
+        let specials = [unk_token, "[PAD]", "[CLS]", "[SEP]", "[MASK]"];
+        for (idx, token) in specials.iter().enumerate() {
+            vocab.insert((*token).to_string(), idx as u32);
+        }
+        (vocab, specials.len() as u32)
+    }
+
+    fn init_word_splits(
+        corpus: &[&str],
+        continuation_prefix: &str,
+        vocab: &mut HashMap<String, u32>,
+        next_id: &mut u32,
+    ) -> Vec<(usize, Vec<String>)> {
+        // BTreeMap guarantees deterministic base-alphabet ID assignment.
+        let mut word_freqs: BTreeMap<String, usize> = BTreeMap::new();
+        for doc in corpus {
+            for word in doc.split_whitespace() {
+                *word_freqs.entry(word.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+
+        let mut word_splits = Vec::with_capacity(word_freqs.len());
+        for (word, freq) in word_freqs {
+            let mut chars = word.chars();
+            let Some(first) = chars.next() else {
+                continue;
+            };
+            let mut tokens = vec![first.to_string()];
+            for c in chars {
+                tokens.push(format!("{continuation_prefix}{c}"));
+            }
+            for token in &tokens {
+                if !vocab.contains_key(token) {
+                    vocab.insert(token.clone(), *next_id);
+                    *next_id += 1;
+                }
+            }
+            word_splits.push((freq, tokens));
+        }
+        word_splits
+    }
+
+    fn best_pair(word_splits: &[(usize, Vec<String>)]) -> Option<(String, String)> {
+        let mut pair_freqs: HashMap<(String, String), usize> = HashMap::new();
+        let mut token_freqs: HashMap<String, usize> = HashMap::new();
+
+        for (freq, splits) in word_splits {
+            for token in splits {
+                *token_freqs.entry(token.clone()).or_insert(0) += *freq;
+            }
+            for window in splits.windows(2) {
+                let pair = (window[0].clone(), window[1].clone());
+                *pair_freqs.entry(pair).or_insert(0) += *freq;
+            }
+        }
+
+        // Score pairs: freq(ab) / (freq(a) * freq(b)); break ties lexicographically ascending.
+        pair_freqs
+            .into_iter()
+            .map(|((a, b), freq)| {
+                let freq_a = token_freqs.get(&a).copied().unwrap_or(1);
+                let freq_b = token_freqs.get(&b).copied().unwrap_or(1);
+                let score = freq as f64 / (freq_a as f64 * freq_b as f64);
+                ((a, b), score)
+            })
+            .max_by(|(p1, s1), (p2, s2)| s1.total_cmp(s2).then_with(|| p2.cmp(p1)))
+            .map(|(pair, _)| pair)
+    }
+
+    fn apply_merge(
+        word_splits: &mut [(usize, Vec<String>)],
+        left: &str,
+        right: &str,
+        merged: &str,
+    ) {
+        for (_, splits) in word_splits.iter_mut() {
+            let mut i = 0;
+            while i + 1 < splits.len() {
+                if splits[i] == left && splits[i + 1] == right {
+                    merged.clone_into(&mut splits[i]);
+                    splits.remove(i + 1);
+                } else {
+                    i += 1;
+                }
+            }
+        }
     }
 
     /// Create from pre-built vocabulary.
@@ -262,53 +270,70 @@ impl WordPieceTokenizer {
 
         for ws_word in text.split_whitespace() {
             for word in pre_tokenize_on_punct(ws_word) {
-                let word = word.to_lowercase();
-                if word.len() > self.max_word_len {
-                    ids.push(unk_id);
-                    continue;
-                }
-
-                let mut word_ids = Vec::new();
-                let mut start = 0;
-                let chars: Vec<char> = word.chars().collect();
-
-                while start < chars.len() {
-                    let mut end = chars.len();
-                    let mut found = false;
-
-                    while start < end {
-                        let substr: String = chars[start..end].iter().collect();
-                        let token = if start == 0 {
-                            substr.clone()
-                        } else {
-                            {
-                                let prefix = &self.continuation_prefix;
-                                format!("{prefix}{substr}")
-                            }
-                        };
-
-                        if let Some(&id) = self.vocab.get(&token) {
-                            word_ids.push(id);
-                            start = end;
-                            found = true;
-                            break;
-                        }
-                        end -= 1;
-                    }
-
-                    if !found {
-                        // Character not in vocab, use UNK
-                        word_ids.clear();
-                        word_ids.push(unk_id);
-                        break;
-                    }
-                }
-
-                ids.extend(word_ids);
+                ids.extend(self.encode_word(&word, unk_id));
             }
         }
 
         Ok(ids)
+    }
+
+    fn longest_match_at(&self, chars: &[char], start: usize) -> Option<(usize, String, u32)> {
+        let mut end = chars.len();
+        while start < end {
+            let substr: String = chars[start..end].iter().collect();
+            let token = if start == 0 {
+                substr
+            } else {
+                format!("{}{substr}", self.continuation_prefix)
+            };
+            if let Some(&id) = self.vocab.get(&token) {
+                return Some((end, token, id));
+            }
+            end -= 1;
+        }
+        None
+    }
+
+    fn encode_word(&self, word: &str, unk_id: u32) -> Vec<u32> {
+        let word = word.to_lowercase();
+        if word.len() > self.max_word_len {
+            return vec![unk_id];
+        }
+
+        let chars: Vec<char> = word.chars().collect();
+        let mut word_ids = Vec::new();
+        let mut start = 0;
+
+        while start < chars.len() {
+            let Some((end, _, id)) = self.longest_match_at(&chars, start) else {
+                return vec![unk_id];
+            };
+            word_ids.push(id);
+            start = end;
+        }
+
+        word_ids
+    }
+
+    fn tokenize_word(&self, word: &str) -> Vec<String> {
+        let word = word.to_lowercase();
+        if word.len() > self.max_word_len {
+            return vec![self.unk_token.clone()];
+        }
+
+        let chars: Vec<char> = word.chars().collect();
+        let mut word_tokens = Vec::new();
+        let mut start = 0;
+
+        while start < chars.len() {
+            let Some((end, token, _)) = self.longest_match_at(&chars, start) else {
+                return vec![self.unk_token.clone()];
+            };
+            word_tokens.push(token);
+            start = end;
+        }
+
+        word_tokens
     }
 
     /// Decode token IDs back to text.
@@ -401,52 +426,9 @@ fn is_bert_punct(c: char) -> bool {
 impl Tokenizer for WordPieceTokenizer {
     fn tokenize(&self, text: &str) -> Result<Vec<String>, AprenderError> {
         let mut tokens = Vec::new();
-
         for word in text.split_whitespace() {
-            let word = word.to_lowercase();
-            if word.len() > self.max_word_len {
-                tokens.push(self.unk_token.clone());
-                continue;
-            }
-
-            let chars: Vec<char> = word.chars().collect();
-            let mut start = 0;
-            let mut word_tokens = Vec::new();
-
-            while start < chars.len() {
-                let mut end = chars.len();
-                let mut found = false;
-
-                while start < end {
-                    let substr: String = chars[start..end].iter().collect();
-                    let token = if start == 0 {
-                        substr.clone()
-                    } else {
-                        {
-                            let prefix = &self.continuation_prefix;
-                            format!("{prefix}{substr}")
-                        }
-                    };
-
-                    if self.vocab.contains_key(&token) {
-                        word_tokens.push(token);
-                        start = end;
-                        found = true;
-                        break;
-                    }
-                    end -= 1;
-                }
-
-                if !found {
-                    word_tokens.clear();
-                    word_tokens.push(self.unk_token.clone());
-                    break;
-                }
-            }
-
-            tokens.extend(word_tokens);
+            tokens.extend(self.tokenize_word(word));
         }
-
         Ok(tokens)
     }
 }
@@ -564,3 +546,7 @@ mod pre_tokenize_on_punct_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wordpiece_determinism_tests.rs"]
+mod wordpiece_determinism_tests;
