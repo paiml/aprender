@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # assets_rehearsal.sh — the nightly rehearsal of the release-asset build (RR-P03/P04, #4806).
 #
-#   bash scripts/release/assets_rehearsal.sh gen [OUT]       # write the workflow (default: the committed path)
-#   bash scripts/release/assets_rehearsal.sh --check [FILE]  # FILE is what gen writes now (default: committed)
+#   bash scripts/release/assets_rehearsal.sh gen             # print the jobs nightly.yml must hold
+#   bash scripts/release/assets_rehearsal.sh --check [FILE]  # FILE (default nightly.yml) holds them, cannot upload
 #   bash scripts/release/assets_rehearsal.sh lint FILE       # FILE cannot upload
 #   bash scripts/release/assets_rehearsal.sh tag             # tag=v<workspace version>-rc.0
 #   bash scripts/release/assets_rehearsal.sh verify TAG DIR  # verdict over the built assets (env NEEDS)
@@ -13,15 +13,15 @@
 # asset build had no nightly and could not show three green nights. The rehearsal is that
 # nightly: the release's own build jobs, run on a schedule, never uploaded.
 #
-# The workflow is GENERATED from binary-release.yml (`gen`), never copied by hand: the build
+# The assets-* jobs of nightly.yml are GENERATED from binary-release.yml (`gen`): the build
 # jobs (pv, all [[bin]]s, apr cuda, apr cpu, apr darwin) keep their own steps, runners and
-# checks. Only these differ: the triggers (schedule + dispatch); the tag (below); the
+# checks. Only these differ: the job names, `needs` and `if`; the tag (below); the
 # permissions (contents: read, no `secrets` or `vars`, no environment); each "Upload assets to
 # release" step, which becomes a step that checks every archive against its .sha256 and
 # keeps the checksums as a run artifact; the release-reading jobs, replaced by `verify`; and
-# the credential guard at the start of every job. The rehearsal's first job regenerates and
-# compares as canonical JSON (--check), so a binary-release.yml edit without a regen turns
-# the rehearsal red instead of letting it rehearse a stale build.
+# the credential guard at the start of every job. The rehearsal's first job compares each of
+# its jobs with a fresh generation as canonical JSON (--check), so a binary-release.yml edit
+# that nightly.yml does not follow turns the rehearsal red instead of rehearsing a stale build.
 #
 # It cannot upload, because nothing in it holds a credential that can write. `lint`
 # rests that on two closed properties, not on spotting upload commands:
@@ -61,10 +61,17 @@ set -uo pipefail
 PROG=assets_rehearsal
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$ROOT/.github/workflows/binary-release.yml"
-OUT_DEFAULT="$ROOT/.github/workflows/assets-rehearsal-nightly.yml"
+NIGHT="$ROOT/.github/workflows/nightly.yml"
+CRON="37 0 * * *"
 YQ="${YQ:-yq}"
-GUARD_NAME="Refuse to run where an upload credential exists (the rehearsal cannot upload)"
 BUILD_JOBS="build build-all-bins build-apr-cuda build-apr-cpu build-apr-darwin"
+# The build jobs' `if` in binary-release.yml, and the forms nightly.yml gives the rehearsal's jobs.
+REL_IF="(github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'"
+NIGHT_IF="((github.event_name == 'schedule' && github.event.schedule == '$CRON') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))"
+VERIFY_IF="\${{ !cancelled() && $NIGHT_IF && needs.assets-check.result == 'success' }}"
+# The other two things nightly.yml sets for every lane, the rehearsal's among them.
+NIGHT_ENV='https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json'
+NIGHT_GROUP='nightly-${{ github.event.schedule || inputs.lane || github.event_name }}-${{ github.ref }}'
 
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 need_yq() { command -v "$YQ" > /dev/null 2>&1 || die "yq not found (set YQ=<path>)"; }
@@ -140,7 +147,7 @@ lint_q() { "$YQ" "$@" - <<< "$x"; }
 # empty list of disallowed names is what every allowlist check reads as a pass.
 lint_unmeasured() { echo "lint: yq failed on the $1 check (a check that cannot be measured is red)"; bad=1; }
 
-# lint FILE: every property that keeps the rehearsal from uploading. One line per failure.
+# lint FILE [NAME]: every property that keeps the rehearsal from uploading. One line per failure.
 lint() {
     local f=$1 bad=0 v g t x
     need_yq
@@ -164,7 +171,8 @@ lint() {
     # `env:` changes what its body does, so any extra key is a guard that may not hold.
     g=$(mktemp) || die "mktemp failed"
     guard_step > "$g"
-    v=$(G=$g lint_q '[.jobs[] | select((.steps[0] // {} | keys | sort | join(",")) != (load(strenv(G)) | keys | sort | join(",")) or (.steps[0].name // "") != load(strenv(G)).name or (.steps[0].shell // "") != load(strenv(G)).shell or (.steps[0].run // "") != load(strenv(G)).run)] | length') || lint_unmeasured "credential guard"
+    # The body is compared by array difference: yq's == and != read a * on the right as a wildcard.
+    v=$(G=$g lint_q '[.jobs[] | select((.steps[0] // {} | keys | sort | join(",")) != (load(strenv(G)) | keys | sort | join(",")) or (.steps[0].name // "") != load(strenv(G)).name or (.steps[0].shell // "") != load(strenv(G)).shell or ([.steps[0].run // ""] - [load(strenv(G)).run] | length) != 0)] | length') || lint_unmeasured "credential guard"
     rm -f "${g:?}"
     [ "$v" = 0 ] || { echo "lint: $v job(s) do not start with the credential guard"; bad=1; }
     # No step carries an `if:` at all. A step `if:` loses its implicit success() as soon as
@@ -215,7 +223,7 @@ lint() {
         "$YQ" -e ".jobs[\"$v\"].steps[] | select(.uses // \"\" | test(\"^actions/upload-artifact@\"))" - <<< "$x" > /dev/null 2>&1 \
             || { echo "lint: build job $v keeps no checksums"; bad=1; }
     done
-    [ "$bad" -eq 0 ] && echo "ok: ${f#"$ROOT"/} cannot upload"
+    [ "$bad" -eq 0 ] && echo "ok: ${2:-${f#"$ROOT"/}} cannot upload"
     return "$bad"
 }
 
@@ -228,7 +236,7 @@ outputs:
   tag: ${{ steps.tag.outputs.tag }}
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-  - name: The workflow is binary-release.yml's build, regenerated, and cannot upload
+  - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
     run: |
       set -euo pipefail
       curl -sSfL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.52.2/yq_linux_amd64
@@ -247,8 +255,7 @@ EOF
 verify_job() {
     cat <<'EOF'
 name: The rehearsal built every asset the release owes
-needs: [assets, build, build-all-bins, build-apr-cuda, build-apr-cpu, build-apr-darwin]
-if: ${{ !cancelled() && needs.assets.result == 'success' }}
+needs: [assets-check, assets-build, assets-build-all-bins, assets-build-apr-cuda, assets-build-apr-cpu, assets-build-apr-darwin]
 runs-on: [self-hosted, Linux, X64, clean-room]
 timeout-minutes: 10
 steps:
@@ -264,12 +271,12 @@ steps:
     shell: bash
     env:
       NEEDS: ${{ toJSON(needs) }}
-      TAG: ${{ needs.assets.outputs.tag }}
+      TAG: ${{ needs.assets-check.outputs.tag }}
     run: bash scripts/release/assets_rehearsal.sh verify "$TAG" "$RUNNER_TEMP/rehearsal-got" | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
 EOF
 }
 
-# gen: binary-release.yml -> the rehearsal workflow, on stdout.
+# gen: binary-release.yml -> the rehearsal's jobs as they must stand in nightly.yml, on stdout.
 generate() {
     local t
     need_yq
@@ -279,44 +286,64 @@ generate() {
     assets_job > "$t/assets.yml"; verify_job > "$t/verify.yml"
     cat > "$t/prog.yq" <<'EOF'
 ... comments = ""
-| .name = "Assets rehearsal (nightly)"
-| .on = {"schedule": [{"cron": "37 0 * * *"}], "workflow_dispatch": {}}
-| .permissions = {"contents": "read"}
-| .concurrency = {"group": "assets-rehearsal-nightly", "cancel-in-progress": false}
-| del(.jobs["verify-apr-assets"], .jobs["smoke-cuda"], .jobs["smoke-cpu"], .jobs["summary"])
+| del(.jobs["verify-apr-assets"], .jobs["smoke-cuda"], .jobs["smoke-cpu"], .jobs["summary"], .jobs["deploy"], .jobs["cut"], .jobs["ticket"])
 | .jobs.assets = load(strenv(T) + "/assets.yml")
-| del(.jobs[] | select(.if == "needs.assets.outputs.present == 'false'") | .if)
-| (.jobs[].steps[] | select(has("run")) | .run) |= sub("\$\{\{ github\.event\.release\.tag_name \|\| inputs\.tag \}\}"; "${{ needs.assets.outputs.tag }}")
+| (.jobs[].steps[] | select(has("run")) | .run) |= sub("\$\{\{ github\.event\.release\.tag_name \|\| inputs\.tag \}\}"; "${{ needs.assets-check.outputs.tag }}")
 | (.jobs[].steps[] | select(.with.ref == "${{ steps.tag.outputs.tag }}") | .with.ref) = "${{ github.sha }}"
 | (.jobs[] | select(.steps | any_c((.name // "") | test("^Upload assets to release")))) |= (
     .steps = ([.steps[] | select((.name // "") | test("^Upload assets to release") | not)]
               + [load(strenv(T) + "/keep.yml"), load(strenv(T) + "/art.yml")]))
 | .jobs.verify = load(strenv(T) + "/verify.yml")
 | .jobs[].steps |= [load(strenv(T) + "/guard.yml")] + .
-| . head_comment = "GENERATED by scripts/release/assets_rehearsal.sh gen from binary-release.yml. Do not edit:\nedit binary-release.yml or the generator, then regenerate. The rehearsal checks this file\nagainst a fresh generation (--check) and goes red on drift.\n\nNightly rehearsal of the release-asset build (RR-P03/P04, #4806): every asset a release owes,\nbuilt at the run commit by the release workflow's own steps on its own runners, never uploaded."
+| (.jobs[] | select(.needs == "assets") | .needs) = "assets-check"
+| .jobs.assets.if = strenv(I) | (.jobs[] | select(.if == strenv(R)) | .if) = strenv(I) | .jobs.verify.if = strenv(V)
+| with(.jobs[] | select(has("permissions") | not); .permissions = {"contents": "read"})
+| .jobs |= with_entries(.key |= "assets-" + sub("^assets$"; "check"))
+| {"jobs": .jobs}
 EOF
-    T="$t" "$YQ" --from-file "$t/prog.yq" "$SRC"
+    T="$t" R="$REL_IF" I="$NIGHT_IF" V="$VERIFY_IF" "$YQ" --from-file "$t/prog.yq" "$SRC"
     local rc=$?
     rm -rf "${t:?}"
     return "$rc"
 }
 
-canon() { "$YQ" -o=json -I=0 'sort_keys(..)' "$1"; }
+canon() { J="$1" "$YQ" --yaml-fix-merge-anchor-to-spec=true -o=json -I=0 'explode(.) | .jobs[strenv(J)] | sort_keys(..)' "$2"; }
 
-# --check [FILE]: FILE (default the committed workflow) equals a fresh generation.
+# night_view FILE: the assets-* jobs of FILE, unprefixed, under its workflow keys, for lint. Set
+# aside, each only in its exact form, what one file for every lane adds: the workflow env, the
+# concurrency group, the schedule `if`s, a job permission equal to the read-only workflow one.
+night_view() {
+    U="$NIGHT_ENV" G="$NIGHT_GROUP" I="$NIGHT_IF" V="$VERIFY_IF" "$YQ" --yaml-fix-merge-anchor-to-spec=true '
+        explode(.) | ... comments = ""
+        | del(.jobs[] | select(key | test("^assets-") | not))
+        | .jobs |= with_entries(.key |= sub("^assets-"; ""))
+        | del(.env | select((keys | join(",")) == "MANIFEST_URL" and ([.MANIFEST_URL] - [strenv(U)] | length) == 0))
+        | del(.concurrency.group | select([.] - [strenv(G)] | length == 0))
+        | del(.jobs[].if | select([.] - [strenv(I), strenv(V)] | length == 0))
+        | del(.jobs[].permissions | select([.] - [{"contents": "read"}] | length == 0))' "$1"
+}
+
+# --check [FILE]: the rehearsal inside FILE (default nightly.yml) runs on $CRON, its assets-* jobs
+# are, job by job, what binary-release.yml generates, and lint holds for them.
 check() {
-    local f=${1:-$OUT_DEFAULT} t rc=0
+    local f=${1:-$NIGHT} t j rc=0 want got
     need_yq
-    [ -f "$f" ] || { echo "drift: $f does not exist; run: bash scripts/release/assets_rehearsal.sh gen"; return 1; }
-    t=$(mktemp) || die "mktemp failed"
-    generate > "$t" || { rm -f "${t:?}"; die "generation failed"; }
-    if [ "$(canon "$t")" != "$(canon "$f")" ]; then
-        echo "drift: ${f#"$ROOT"/} is not what binary-release.yml generates; run: bash scripts/release/assets_rehearsal.sh gen"
+    [ -f "$f" ] || { echo "drift: $f does not exist"; return 1; }
+    t=$(mktemp -d) || die "mktemp failed"
+    generate > "$t/gen.yml" || { rm -rf "${t:?}"; die "generation failed"; }
+    grep -qxF "$CRON" <<< "$("$YQ" '.on.schedule[].cron' "$f")" || { echo "drift: ${f#"$ROOT"/} has no '$CRON' schedule: the rehearsal never runs"; rc=1; }
+    while read -r j; do
+        want=$(canon "$j" "$t/gen.yml") && got=$(canon "$j" "$f") || { echo "drift: yq cannot read job $j"; rc=1; continue; }
+        [ "$want" != "$got" ] || continue
         rc=1
-    else
-        echo "ok: ${f#"$ROOT"/} is binary-release.yml's build, freshly generated"
-    fi
-    rm -f "${t:?}"
+        if [ "$got" = null ]; then echo "drift: job $j is missing from ${f#"$ROOT"/}"
+        elif [ "$want" = null ]; then echo "drift: job $j is not one binary-release.yml generates"
+        else echo "drift: job $j differs from what binary-release.yml generates (see: assets_rehearsal.sh gen)"; fi
+    done < <({ "$YQ" '.jobs | keys | .[]' "$t/gen.yml"; "$YQ" '.jobs | keys | .[] | select(test("^assets-"))' "$f"; } | sort -u)
+    [ "$rc" -ne 0 ] || echo "ok: the rehearsal jobs of ${f#"$ROOT"/} are binary-release.yml's build, freshly generated"
+    night_view "$f" > "$t/night.yml" || { echo "lint: yq cannot read the rehearsal jobs of $f"; rc=1; }
+    lint "$t/night.yml" "the rehearsal jobs of ${f#"$ROOT"/}" || rc=1
+    rm -rf "${t:?}"
     return "$rc"
 }
 
@@ -343,7 +370,7 @@ verify() {
     local tagv=$1 dir=$2 j r red="" nm="" list rc
     command -v jq > /dev/null 2>&1 || die "jq not found"
     for j in $BUILD_JOBS; do
-        r=$(printf '%s' "${NEEDS:-}" | jq -r --arg j "$j" '.[$j].result // "absent"' 2>/dev/null) || r=unreadable
+        r=$(printf '%s' "${NEEDS:-}" | jq -r --arg j "assets-$j" '.[$j].result // "absent"' 2>/dev/null) || r=unreadable
         case "$r" in
             success) ;;
             failure) red="$red $j" ;;
@@ -433,15 +460,32 @@ self_test() {
     d=$(mktemp -d) || die "mktemp failed"
     fixture "$d" || die "fixture failed"
 
-    # The generated workflow: no drift, cannot upload, and its guard is the guard step.
+    # The night as a fresh generation leaves it (nightly.yml with the generated jobs in place of its
+    # own) and nightly.yml as committed: no drift, cannot upload. Then one edit of the night a row.
     generate > "$d/gen.yml" || die "generation failed"
-    out=$(check "$d/gen.yml"); row "fresh generation -> no drift" 0 $? '^ok' "$out"
-    out=$(lint "$d/gen.yml"); row "fresh generation -> cannot upload" 0 $? 'cannot upload' "$out"
-    if [ -f "$OUT_DEFAULT" ]; then
-        out=$(check); row "committed workflow -> no drift" 0 $? '^ok' "$out"
-    fi
-    "$YQ" '.jobs.build.steps += [{"name": "extra", "run": "true"}]' "$d/gen.yml" > "$d/m.yml"
-    out=$(check "$d/m.yml"); row "hand edit of a build job -> drift" 1 $? '^drift' "$out"
+    G="$d/gen.yml" "$YQ" 'del(.jobs[] | select(key | test("^assets-"))) | .jobs *= load(strenv(G)).jobs' "$NIGHT" > "$d/night.yml" || die "splice failed"
+    out=$(check "$d/night.yml"); row "fresh generation -> cannot upload" 0 $? 'cannot upload' "$out"
+    out=$(check); row "the jobs nightly.yml runs -> no drift, cannot upload" 0 $? 'cannot upload' "$out"
+    night() { "$YQ" "$4" "$d/night.yml" > "$d/m.yml"; out=$(check "$d/m.yml"); row "$1" "$2" $? "$3" "$out"; }
+    night "hand edit of a build job -> drift" 1 'job assets-build differs' '.jobs["assets-build"].steps += [{"name": "extra", "run": "true"}]'
+    night "a rehearsal job gone -> named" 1 'job assets-build-apr-cpu is missing' 'del(.jobs["assets-build-apr-cpu"])'
+    night "an assets- job the release build has not -> named" 1 'job assets-up is not' '.jobs.assets-up = .jobs["assets-build"]'
+    night "a job if wider than the schedule -> drift" 1 'job assets-build differs' '.jobs["assets-build"].if = "always()"'
+    night "the rehearsal's cron gone -> it never runs" 1 'has no .37 0' 'del(.on.schedule[] | select(.cron == "37 0 * * *"))'
+    night "an upload in another lane's job -> not the rehearsal's" 0 'cannot upload' '.jobs.train.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
+    night "an upload step in a rehearsal job -> red" 1 'lint: an upload' '.jobs["assets-build"].steps += [{"name": "up", "run": "gh release upload v1 a"}]'
+    night "a rehearsal job that may write -> red" 1 'set their own permissions' '.jobs["assets-build"].permissions.contents = "write"'
+    night "a workflow write permission -> red" 1 'workflow permissions' '.permissions.contents = "write"'
+    night "a workflow env added -> red" 1 'workflow key.*env' '.env.BASH_ENV = "x.sh"'
+    night "the workflow env value changed -> red" 1 'secrets or vars' '.env.MANIFEST_URL = "${{ secrets.T }}"'
+    night "another concurrency group -> red" 1 'job token reachable' '.concurrency.group = "${{ github.token }}"'
+    night "a secret read in a job if -> lint red too" 1 'secrets or vars' '.jobs["assets-build"].if = "secrets.T != null"'
+    out=$(check "$d/none.yml"); row "no such workflow file -> red, named" 1 $? 'none.yml does not exist' "$out"
+    # The other side: binary-release.yml changes and the night is left behind.
+    src() { "$YQ" "$3" "$SRC" > "$d/src.yml"; out=$(SRC="$d/src.yml" check "$d/night.yml"); row "$1" 1 $? "$2" "$out"; }
+    src "a new release build job -> the night lacks it" 'job assets-build-new is missing' '.jobs.build-new = .jobs.build'
+    src "a release build job changed -> drift" 'job assets-build differs' '.jobs.build.timeout-minutes = 5'
+    src "a release build job that may write -> drift" 'job assets-build differs' '.jobs.build.permissions.contents = "write"'
     guard_step > "$d/want.yml"
     out=$(W="$d/want.yml" "$YQ" '[.jobs[] | select(.steps[0].run != load(strenv(W)).run)] | length' "$d/gen.yml")
     [ "$out" = 0 ]; row "every generated job's guard is the guard step" 0 $? '^0$' "$out"
@@ -555,6 +599,7 @@ self_test() {
     printf '%s\n' '#!/bin/sh' 'case " $* " in *"$FAILQ"*) echo "planted yq failure" >&2; exit 1;; esac' '"$REAL_YQ" "$@"' > "$d/failyq"
     chmod +x "$d/failyq"
     out=$(REAL_YQ="$YQ" YQ="$d/failyq" FAILQ='no such query' lint "$d/fx.yml"); row "control: the failing-yq stub with no match -> still cannot upload" 0 $? 'cannot upload' "$out"
+    out=$(REAL_YQ="$YQ" YQ="$d/failyq" FAILQ='.jobs[strenv(J)]' check "$d/night.yml" 2>/dev/null); row "yq fails reading a job to compare -> red" 1 $? 'cannot read job' "$out"
     failrow() { # failrow SUBSTRING PATTERN
         out=$(REAL_YQ="$YQ" YQ="$d/failyq" FAILQ="$1" lint "$d/fx.yml" 2>/dev/null); row "yq fails the query holding '$1' -> lint red" 1 $? "$2" "$out"
     }
@@ -581,6 +626,8 @@ self_test() {
     out=$(lint "$d/m.yml"); row "a guard with continue-on-error (every job) -> lint red" 1 $? 'credential guard' "$out"
     mut '.jobs.build.steps[0].shell = "sh"'
     out=$(lint "$d/m.yml"); row "a guard run by another shell -> lint red" 1 $? 'credential guard' "$out"
+    mut '.jobs.build.steps[0].run |= sub("#\.\*", "#.*; exit 0; #")'
+    out=$(lint "$d/m.yml"); row "code planted where the guard has a * -> lint red" 1 $? 'credential guard' "$out"
     mut '.jobs["build-apr-cuda"].steps += [{"name": "up", "run": "curl -sSf -XDELETE https://api.github.com/x"}]'
     out=$(lint "$d/m.yml"); row "a planted curl -XDELETE -> lint red" 1 $? 'upload' "$out"
     mut '.jobs["build-apr-cuda"].steps += [{"name": "up", "run": "curl -sSf --request POST https://api.github.com/x"}]'
@@ -644,18 +691,18 @@ self_test() {
     out=$(cfg config.toml '[registry]\nglobal-credential-providers = ["cargo:token"]\n'); row "guard: config naming a provider, no token key -> runs" 0 $? 'no upload credential' "$out"
 
     # The verdict, over a fixture of the release's own list.
-    full='{"assets":{"result":"success"},"build":{"result":"success"},"build-all-bins":{"result":"success"},"build-apr-cuda":{"result":"success"},"build-apr-cpu":{"result":"success"},"build-apr-darwin":{"result":"success"}}'
+    full=$("$YQ" -o=json -I=0 '.jobs["assets-verify"].needs | map({"key": ., "value": {"result": "success"}}) | from_entries' "$NIGHT")
     mkdir -p "$d/got"
     bash "$ROOT/scripts/check_release_assets.sh" --list v9.9.9-rc.0 | grep '\.sha256$' | while read -r n; do : > "$d/got/$n"; done
     : > "$d/got/aprender-shell-v9.9.9-rc.0-x86_64-unknown-linux-gnu.tar.gz.sha256"
     out=$(NEEDS=$full verify v9.9.9-rc.0 "$d/got"); row "verify: every asset built -> green" 0 $? 'verdict: green' "$out"
     # The job-result rows run over the COMPLETE asset set, so only the job result can turn
     # them: a result that slipped through to the asset check would read green and fail the row.
-    out=$(NEEDS=${full/'"build-apr-cpu":{"result":"success"}'/'"build-apr-cpu":{"result":"failure"}'} verify v9.9.9-rc.0 "$d/got")
+    out=$(NEEDS=${full/'"assets-build-apr-cpu":{"result":"success"}'/'"assets-build-apr-cpu":{"result":"failure"}'} verify v9.9.9-rc.0 "$d/got")
     row "verify: a failed build job, assets complete -> red" 1 $? 'verdict: red — build job' "$out"
-    out=$(NEEDS=${full/'"build-apr-cuda":{"result":"success"}'/'"build-apr-cuda":{"result":"skipped"}'} verify v9.9.9-rc.0 "$d/got")
+    out=$(NEEDS=${full/'"assets-build-apr-cuda":{"result":"success"}'/'"assets-build-apr-cuda":{"result":"skipped"}'} verify v9.9.9-rc.0 "$d/got")
     row "verify: a skipped build job, assets complete -> not_measured, never green" 1 $? 'verdict: not_measured' "$out"
-    out=$(NEEDS=${full/'"build-apr-darwin":{"result":"success"}'/'"build-apr-darwin":{"result":"cancelled"}'} verify v9.9.9-rc.0 "$d/got")
+    out=$(NEEDS=${full/'"assets-build-apr-darwin":{"result":"success"}'/'"assets-build-apr-darwin":{"result":"cancelled"}'} verify v9.9.9-rc.0 "$d/got")
     row "verify: a cancelled build job, assets complete -> not_measured" 1 $? 'verdict: not_measured' "$out"
     out=$(NEEDS='' verify v9.9.9-rc.0 "$d/got"); row "verify: unreadable needs, assets complete -> not_measured" 1 $? 'verdict: not_measured' "$out"
     rm -f "$d/got/apr-v9.9.9-rc.0-aarch64-apple-darwin-cpu.tar.gz.sha256"
@@ -713,7 +760,7 @@ GH
 }
 
 case "${1:-}" in
-    gen) need_yq; o=${2:-$OUT_DEFAULT}; generate > "$o.tmp" && mv "$o.tmp" "$o" && echo "wrote ${o#"$ROOT"/}" ;;
+    gen) generate ;;
     --check) check "${2:-}" ;;
     lint) [ $# -eq 2 ] || die "usage: lint FILE"; lint "$2" ;;
     tag) tag ;;
