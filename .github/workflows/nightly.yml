@@ -2263,7 +2263,7 @@ jobs:
       actions: read
   readiness:
     needs: readiness-inputs
-    if: always() && !failure() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.result == 'success' && needs.readiness-inputs.outputs.ok == 'yes'
+    if: ${{ !cancelled() && !failure() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.result == 'success' && needs.readiness-inputs.outputs.ok == 'yes' }}
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 120
     env:
