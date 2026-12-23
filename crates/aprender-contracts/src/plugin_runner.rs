@@ -67,6 +67,27 @@ fn recv_pipe(
         .map_err(|_| PluginRunnerError::Timeout { timeout_ms })
 }
 
+/// Start the plugin as the leader of its own process group, so that a timeout
+/// can end everything it started and not only the plugin itself.
+fn own_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    cmd
+}
+
+/// End a timed-out plugin and its process group, then reap the plugin. Without a
+/// `kill` program (and off Unix) only the plugin itself is ended.
+fn end_plugin(child: &mut Child) {
+    // `--` is required: some `kill` programs misread a bare negative id.
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn wait_with_timeout(
     child: &mut Child,
     deadline: Instant,
@@ -80,8 +101,7 @@ fn wait_with_timeout(
             return Ok(st);
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            end_plugin(child);
             return Err(PluginRunnerError::Timeout { timeout_ms });
         }
         thread::sleep(Duration::from_millis(5));
@@ -104,7 +124,7 @@ pub fn run_plugin_command_with_timeout(
     request_json: &str,
     timeout: Duration,
 ) -> Result<PluginVerifyResponse, PluginRunnerError> {
-    let mut child = Command::new(program)
+    let mut child = own_group(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -130,8 +150,11 @@ pub fn run_plugin_command_with_timeout(
         }
     };
 
-    let stdout = recv_pipe(stdout_rx, deadline, timeout_ms)?;
-    let stderr = recv_pipe(stderr_rx, deadline, timeout_ms)?;
+    // The plugin has ended, but something it started may still hold a pipe open.
+    let stdout =
+        recv_pipe(stdout_rx, deadline, timeout_ms).inspect_err(|_| end_plugin(&mut child))?;
+    let stderr =
+        recv_pipe(stderr_rx, deadline, timeout_ms).inspect_err(|_| end_plugin(&mut child))?;
 
     if !status.success() {
         return Err(PluginRunnerError::NonZeroExit {
@@ -167,7 +190,7 @@ pub fn run_verified_plugin_with_timeout(
         .map_err(|e| PluginRunnerError::ProtocolViolation(e.to_string()))?;
     let program = Path::new(&manifest.binary);
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    let mut st_child = Command::new(program)
+    let mut st_child = own_group(&mut Command::new(program))
         .arg(&manifest.self_test_arg)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
