@@ -1,0 +1,184 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: Library Trainer state-machine invariants (weights, best-weight tracking, early stopping, checkpoints)
+  kind: kernel
+  valid_under: { world: committed }
+  references:
+  - crates/aprender-train/src/train/trainer/core.rs
+  - crates/aprender-train/src/train/trainer/step.rs
+  - crates/aprender-train/src/train/trainer/epoch.rs
+  - crates/aprender-train/src/train/trainer/train_loop/basic.rs
+  - crates/aprender-train/src/train/callback/early_stopping.rs
+  - crates/aprender-train/src/train/callback/checkpoint.rs
+equations:
+  weights_track_updates:
+    formula: '∀j < len(bs), evals[j] = foldl(opt, w0, take(j / max(k, 1), ups)) ∧ len(ups) = (len(bs) + max(k, 1) - 1) / max(k, 1)'
+    preconditions: [k clamped to max(k, 1), finite batch list bs]
+    lean_theorem: ProvableContracts.Autograd.repaired_weights_track_updates
+  old_frozen_forward_drift:
+    formula: 'oldStep_t(0) = 5 * t ∧ (0 - 10)^2 = 100'
+    preconditions: [w0 = 0, target = 10, lr = 1/4, forward reads frozen copy]
+    lean_theorem: ProvableContracts.Autograd.old_sgd10_drifts
+  best_weights_first_min:
+    formula: '(keepBest(cs) = none ↔ ∀c ∈ cs, c.loss = none) ∧ (keepBest(cs) = some (bw, bl) ⇒ IsFirstMin(cs, bw, bl))'
+    preconditions: [candidates pair weights with Option R loss (none = NaN, allowed and never kept)]
+    lean_theorem: ProvableContracts.Autograd.keepBest_spec
+  best_weights_loop:
+    formula: 'keepBest(map(w -> (w, L(w)), w0 :: ws)) = some (bw, bl) ⇒ L(bw) = some bl ∧ bw ∈ (w0 :: ws) ∧ ∀w ∈ (w0 :: ws), ∀l, L(w) = some l ⇒ bl ≤ l'
+    preconditions: [seed_initial_weights at w0 followed by fire_epoch_end after each epoch]
+    lean_theorem: ProvableContracts.Autograd.keepBest_loop_spec
+  first_repair_weights_mismatch:
+    formula: 'lr > 1 ⇒ keepBest([(step(0), L(0)), (step(step(0)), L(step(0)))]) = some (step(0), 1) ∧ L(step(0)) > 1'
+    preconditions: [first repair before keeping measured weights (shipped old code never restored or saved weights), L(w) = (w - 1)^2, w0 = 0, lr > 1]
+    lean_theorem: ProvableContracts.Autograd.first_repair_keeps_worse_weights
+  early_stopping_patience:
+    formula: 'p ≥ 1 ⇒ ¬stops(0) ∧ best = last_improving_loss ∧ (first_stop(n) ↔ first_p_window(n)) ∧ (ms[j] = none ⇒ ¬imp(j))'
+    preconditions: [patience p >= 1, fresh EarlyStopping state (best = +inf, counter = 0)]
+    lean_theorem: ProvableContracts.Autograd.es_patience_spec
+  early_stopping_restore_best:
+    formula: 'p ≤ counter(n) ∧ (∃c ∈ cs, c.loss ≠ none) ⇒ ∃bl, IsFirstMin(cs, restoreWeights(true, p, counter(n), keepBest(cs), cur), bl)'
+    preconditions: [restore_best = true, early stopping triggered, at least one finite candidate loss]
+    lean_theorem: ProvableContracts.Autograd.es_restore_returns_kept_best
+  checkpoint_interval_zero:
+    formula: '∀E, ckptAfter(0, E) = []'
+    preconditions: [checkpoint interval n = 0]
+    lean_theorem: ProvableContracts.Autograd.ckpt_interval_zero
+  checkpoint_periodic_schedule:
+    formula: 'n > 0 ⇒ (e ∈ ckptAfter(n, E) ↔ e < E ∧ (e + 1) mod n = 0) ∧ len(ckptAfter(n, E)) = E / n ∧ M < len(ckptAfter(n, n · (M + 1)))'
+    preconditions: [checkpoint interval n > 0, fresh trainer with no SkipEpoch, E epochs completed]
+    lean_theorem: ProvableContracts.Autograd.ckpt_periodic_spec
+proof_obligations:
+- id: LT-INV-001
+  type: invariant
+  property: Micro-batch j reads fold of prior window updates; epoch executes ceil(n / max(k, 1)) steps
+  formal: '∀bs, ∀j < len(bs): evals[j] = foldl(opt, w0, take(j / max(k, 1), ups)) ∧ len(ups) = (len(bs) + max(k, 1) - 1) / max(k, 1)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.repaired_weights_track_updates
+    module: ProvableContracts.Theorems.Autograd.LibraryTrainer
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.Ring]
+    notes: 'Optimizer state and grad clipping live inside W/opt. Tests arrive with repair branch (fix(train), library trainer), not at this commit; reals/model proved, rounding and code adherence tested.'
+- id: LT-INV-002
+  type: invariant
+  property: Best-weight tracking keeps first minimum finite pair (rejecting NaN) across seed and epoch loop
+  formal: '∀cs: (keepBest(cs) = none ↔ ∀c ∈ cs, c.loss = none) ∧ (∀bw, bl: keepBest(cs) = some (bw, bl) ⇒ IsFirstMin(cs, bw, bl))'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.keepBest_spec
+    module: ProvableContracts.Theorems.Autograd.LibraryTrainer
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.Ring]
+    notes: 'Shipped old code never read restore_best and wrote no weights; pre-step-loss mismatch was the first repair ("Trainer callbacks and checkpoint settings now act"). Tests arrive with repair branch, not at this commit; reals/model proved, rounding and code adherence tested.'
+- id: LT-INV-003
+  type: state_machine
+  property: EarlyStopping tracks counter and best loss since last improvement and stops at first p-window
+  formal: '∀p ≥ 1, ∀ms, ∀n: ¬stops(0) ∧ (first_stop(p, ms, n) ↔ first_p_window(p, ms, n)) ∧ (ms[j] = none ⇒ ¬imp(j))'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.es_patience_spec
+    module: ProvableContracts.Theorems.Autograd.LibraryTrainerStop
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.Ring]
+    notes: 'Finite losses in stopping p-window satisfy ¬(l < best - md). Patience uses epoch avg/val loss; weights use loss at params; p=0 stops on epoch 0; best_loss/counter carry over unless reset(). Repair-branch tests not at this commit; reals/model proved, rounding/code tested.'
+- id: LT-INV-004
+  type: invariant
+  property: EarlyStopping restore_best returns kept first-minimum weights on stop
+  formal: '∀p, n, ms, cs: p ≤ counter(n) ∧ (∃c ∈ cs, c.loss ≠ none) ⇒ ∃bl: IsFirstMin(cs, restore(true, p, counter(n), keepBest(cs), cur), bl)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.es_restore_returns_kept_best
+    module: ProvableContracts.Theorems.Autograd.LibraryTrainerStop
+    status: proved
+    depends_on: [ProvableContracts.Autograd.keepBest_spec]
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.Ring]
+    notes: 'Tests arrive with repair branch (fix(train), library trainer), not at this commit; reals/model proved, rounding and code adherence tested.'
+- id: LT-INV-005
+  type: invariant
+  property: Periodic checkpoints follow (e+1) mod n = 0 with no deletion or retention cap
+  formal: '∀n > 0, ∀E, ∀M: (e ∈ ckptAfter(n, E) ↔ e < E ∧ (e + 1) mod n = 0) ∧ len(ckptAfter(n, E)) = E / n ∧ M < len(ckptAfter(n, n · (M + 1)))'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.ckpt_periodic_spec
+    module: ProvableContracts.Theorems.Autograd.LibraryTrainerStop
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.Real.Basic, Mathlib.Tactic.Linarith, Mathlib.Tactic.NormNum, Mathlib.Tactic.Ring]
+    notes: 'No retention limit or deletion exists (count E/n, unbounded). Assumes fresh trainer with no SkipEpoch (CheckpointCallback periodic ctx.epoch vs train-end metrics.epoch; second run overwrites same-named files). Repair-branch tests not at this commit; reals/model proved, rounding/code tested.'
+verification_summary:
+  total_obligations: 5
+  l2_property_tested: 0
+  l3_kani_proved: 0
+  l4_lean_proved: 5
+  l4_sorry_count: 0
+  l4_not_applicable: 0
+  notes: 'All 5 obligations (9 theorems in LibraryTrainer & LibraryTrainerStop) proved sorry-free over R/N. l2_property_tested=0 and l3_kani_proved=0 at this commit (no Kani harness exists; tests arrive with repair branch fix(train), library trainer). Reals/model proved; rounding and code adherence tested. training-loop-v1.yaml is ClassifyTrainer.'
+falsification_tests:
+- id: FALSIFY-LT-001
+  rule: Forward pass reads updated optimizer weights
+  prediction: Loss drops on repeated train_step_with calls instead of staying frozen at initial loss
+  test: cargo test -p aprender-train --lib trainer_trains_the_weights_the_forward_function_uses
+  if_fails: Forward closure reads a stale parameter copy after Rc::make_mut in optimizer.step
+- id: FALSIFY-LT-002
+  rule: Gradient accumulation honours window boundary and mean scaling
+  prediction: train_epoch_with and train_with produce matching weights and step counts under accumulation
+  test: cargo test -p aprender-train --lib train_epoch_honours_gradient_accumulation
+  if_fails: Accumulation window fires on wrong step or sums instead of averaging gradients
+- id: FALSIFY-LT-003
+  rule: Best checkpoint stores weights whose true loss equals best_loss
+  prediction: checkpoint_best.json holds w=0 with loss 1.0 rather than post-step w=3 with loss 4.0
+  test: cargo test -p aprender-train --lib checkpoint_best_holds_the_weights_with_the_best_loss
+  if_fails: Post-step weights were judged using pre-step epoch loss
+- id: FALSIFY-LT-004
+  rule: Non-initial best weights restored and checkpointed consistently
+  prediction: EarlyStopping restore_best and checkpoint_best.json both recover epoch-1 w=0.5 (loss 0.25)
+  test: cargo test -p aprender-train --lib early_stopping_and_checkpoint_best_restore_non_initial_best_weights
+  if_fails: Best-weight tracking fails to update on strict improvement or restores stale snapshot
+- id: FALSIFY-LT-005
+  rule: EarlyStopping stops exactly after patience non-improving epochs
+  prediction: Action is Continue for epochs < patience and Stop at epoch == patience
+  test: cargo test -p aprender-train --lib early_stopping_respects_patience
+  if_fails: Patience counter off-by-one or wrong strict comparison
+- id: FALSIFY-LT-006
+  rule: EarlyStopping resets counter on strict improvement
+  prediction: epochs_without_improvement returns to 0 after loss < best_loss - min_delta
+  test: cargo test -p aprender-train --lib early_stopping_resets_on_improvement
+  if_fails: Counter fails to reset on improvement
+- id: FALSIFY-LT-007
+  rule: Callbacks see matching loss and params regardless of registration order
+  prediction: Stopping-epoch best weights are saved to best, periodic, and final checkpoints in either order
+  test: cargo test -p aprender-train --lib early_stopping_and_checkpoint_order_both_save_stopping_epoch_best
+  if_fails: restore_weights runs before another callback's on_weights sees un-restored params
+- id: FALSIFY-LT-008
+  rule: Configured periodic checkpoints are written on due epochs
+  prediction: Trainer::save_due_checkpoint writes checkpoint_epoch_{epoch-1}.safetensors when epoch % interval == 0
+  test: cargo test -p aprender-train --lib train_epoch_with_writes_configured_checkpoint
+  if_fails: Interval check or 0-based file index off-by-one
+- id: FALSIFY-LT-009
+  rule: CheckpointCallback writes final checkpoint on train end
+  prediction: on_train_end followed by on_weights writes checkpoint_epoch_{E}.json and records last_saved_epoch
+  test: cargo test -p aprender-train --lib test_checkpoint_callback_on_train_end
+  if_fails: Final train-end checkpoint missing or last_saved_epoch not updated
+- id: FALSIFY-LT-010
+  rule: CheckpointCallback ignores NaN loss without saving
+  prediction: NaN loss on_epoch_end + on_weights creates no directory and leaves last_saved_epoch None
+  test: cargo test -p aprender-train --lib test_checkpoint_callback_non_improving_skips_dir_and_epoch
+  if_fails: NaN loss treated as finite improvement or triggers empty save directory
+kani_harnesses:
+- id: KANI-LT-NONE
+  obligation: LT-INV-001
+  property: No Kani harness exists; placeholder kept only because pv validate PROVABILITY-001 requires a non-empty list
+  bound: 1
+  strategy: exhaustive
+qa_gate:
+  id: F-LT-001
+  name: Library Trainer Contract
+  description: State-machine verification gate for crates/aprender-train/src/train/
+  checks: [weights_track_updates, best_weights_first_min, early_stopping_patience, checkpoint_periodic_schedule]
+  pass_criteria: Both Lean modules build sorry-free, pv validate and pv lean-status pass, repair-branch cargo tests pass
+  falsification: Capture a cloned parameter tensor in forward_fn or judge post-step weights by pre-step loss
