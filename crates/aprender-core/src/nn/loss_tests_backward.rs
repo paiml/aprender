@@ -56,3 +56,17 @@ fn falsify_lg_nll_backward() {
         check(&P, &[2, 3], |x| loss.forward(x, &targets));
     }
 }
+
+#[test]
+fn falsify_lg_cross_entropy_label_smoothing_backward() {
+    let targets = Tensor::new(&[2.0, 0.0], &[2]);
+    for label_smoothing in [0.0, 0.3] {
+        for reduction in MODES {
+            let loss = CrossEntropyLoss {
+                reduction,
+                label_smoothing,
+            };
+            check(&P, &[2, 3], |x| loss.forward(x, &targets));
+        }
+    }
+}
