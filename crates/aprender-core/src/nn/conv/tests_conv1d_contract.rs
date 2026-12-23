@@ -163,3 +163,45 @@ mod conv1d_proptest_falsify {
         }
     }
 }
+
+mod window_refusals {
+    use crate::autograd::Tensor;
+    use crate::nn::{Conv1d, Conv2d, Module};
+
+    #[test]
+    #[should_panic(expected = "Conv1d: input length 3 with padding 0, kernel 5 and stride 1")]
+    fn test_conv1d_kernel_longer_than_input_is_refused() {
+        let _ = Conv1d::new(1, 1, 5).forward(&Tensor::new(&[1.0; 3], &[1, 1, 3]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Conv1d: input length 3 with padding 0, kernel 3 and stride 0")]
+    fn test_conv1d_zero_stride_is_refused() {
+        let _ = Conv1d::with_stride(1, 1, 3, 0).forward(&Tensor::new(&[1.0; 3], &[1, 1, 3]));
+    }
+
+    #[test]
+    fn test_conv1d_kernel_as_long_as_padded_input() {
+        let conv = Conv1d::with_padding(1, 1, 5, 1);
+        let out = conv.forward(&Tensor::new(&[1.0; 3], &[1, 1, 3]));
+        assert_eq!(out.shape(), &[1, 1, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Conv2d height: input length 2 with padding 0, kernel 3")]
+    fn test_conv2d_kernel_higher_than_input_is_refused() {
+        let _ = Conv2d::new(1, 1, 3).forward(&Tensor::new(&[1.0; 8], &[1, 1, 2, 4]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Conv2d width: input length 2 with padding 0, kernel 3")]
+    fn test_conv2d_kernel_wider_than_input_is_refused() {
+        let _ = Conv2d::new(1, 1, 3).forward(&Tensor::new(&[1.0; 8], &[1, 1, 4, 2]));
+    }
+
+    #[test]
+    fn test_conv2d_kernel_as_large_as_input() {
+        let out = Conv2d::new(1, 1, 3).forward(&Tensor::new(&[1.0; 9], &[1, 1, 3, 3]));
+        assert_eq!(out.shape(), &[1, 1, 1, 1]);
+    }
+}
