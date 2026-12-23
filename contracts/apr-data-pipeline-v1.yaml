@@ -37,25 +37,49 @@ equations:
 
   data_split_determinism:
     formula: |
-      split(data, ratios, seed): (Dataset, Ratios, u64) -> (Train, Val, Test)
-        ratios = (train_pct, val_pct, test_pct) where sum == 1.0
-        Shuffle with seed, then partition by ratios
-        Same seed always produces same split
-    domain: Dataset with N samples, split ratios summing to 1.0, seed
-    codomain: (Train, Val, Test) disjoint subsets
+      split(labels, ratios, seed): (Column, Ratios, u64) -> (Train, Val, Test)
+        Group the rows by label; a row with an empty (null) label is in no group
+        Shuffle each group of n rows with seed + label, then cut it at
+          a = min(max(round(n * train_ratio), 1), n), b = min(round(n * test_ratio), n - a)
+        Train gets rows[..a], Test rows[a..a+b], Val rows[a+b..]
+    domain: Label column with N <= 2^32 rows, any ratios, seed or none
+    codomain: (Train, Val, Test) disjoint sets of rows
     invariants:
-    - Train ∪ Val ∪ Test == Dataset (no samples lost)
-    - Train ∩ Val == ∅, Train ∩ Test == ∅, Val ∩ Test == ∅ (no contamination)
-    - Same seed → same split (deterministic)
-    - "len(Train) + len(Val) + len(Test) == N"
+    - No row is in Train, Val and Test together more than once (no contamination)
+    - A row is in one of them exactly when its label is not empty
+    - "len(Train) + len(Val) + len(Test) + (rows with an empty label) == N"
     preconditions:
     - ratios.sum() == 1.0
     - seed is a valid u64
     - data.len() > 0
     postconditions:
-    - train.len() + val.len() + test.len() == data.len()
+    - train.len() + val.len() + test.len() + empty_labels == data.len()
     - no sample appears in more than one split
-    lean_theorem: Theorems.DataSplitDeterminism
+    lean_theorem: ProvableContracts.Claims.split_uses_labelled_rows_once
+
+  data_split_same_seed:
+    formula: "groups(run 1) ~ groups(run 2) ⇒ Train_1 ~ Train_2 ∧ Test_1 ~ Test_2 ∧ Val_1 ~ Val_2"
+    domain: Two runs of the split above with the same labels, ratios and seed
+    codomain: The same rows in each part (~ is equal up to order)
+    invariants:
+    - The order of the rows in a part is not fixed, it follows the order of a HashMap
+    lean_theorem: ProvableContracts.Claims.split_same_seed_same_rows
+
+  data_split_all_rows:
+    formula: "null not in labels => Train ++ Test ++ Val ~ [0, 1, ..., N-1]"
+    domain: The split above for a label column without empty labels
+    codomain: (Train, Val, Test) disjoint sets of rows
+    invariants:
+    - No row is lost
+    lean_theorem: ProvableContracts.Claims.split_uses_all_rows_once
+
+  data_split_by_ratio:
+    formula: "from_ratios(N, ratios, seed): Train ++ Test ++ Val ~ [0, 1, ..., N-1]"
+    domain: N <= 2^32 rows, any ratios, seed or none, labels not looked at
+    codomain: (Train, Val, Test) disjoint sets of rows
+    invariants:
+    - Every row is in exactly one part
+    lean_theorem: ProvableContracts.Claims.ratio_split_uses_all_rows_once
 
   streaming_data_loader:
     formula: |
@@ -109,13 +133,19 @@ kernel_structure:
 proof_obligations:
 - id: ADP-CON-001
   type: conservation
-  property: Split preserves all samples
-  formal: "len(Train) + len(Val) + len(Test) == N, no duplicates"
-  tolerance: 1e-6
+  property: A stratified split uses every row with a label once and leaves out exactly the rows without one
+  formal: "∀ labels, ratios, seed, N ≤ 2^32: nodup(Train ++ Test ++ Val) ∧ (∀ i: i ∈ Train ++ Test ++ Val ⟺ labels[i] ≠ null) ∧ len(Train) + len(Test) + len(Val) + count(null) = N"
   applies_to: data_split_determinism
   lean:
-    theorem: Theorems.DataSplitDeterminism
-    status: sorry
+    theorem: ProvableContracts.Claims.split_uses_labelled_rows_once
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      Without empty labels no row is lost (split_uses_all_rows_once). With them rows are lost
+      without an error: labels 0, 0, null give 2 rows out of 3 (split_loses_row_with_empty_label).
+      Exact for every rounding, since the cuts are any whole numbers. Above 2^32 rows the code
+      reads row 2^32 as row 0 (takeIndices_reads_row_twice). That the Rust code follows the Lean
+      definitions is tested, not proved; the Lean example repeats a recorded run of apr data split.
 - id: ADP-DET-002
   type: determinism
   property: No cross-contamination
@@ -148,13 +178,37 @@ proof_obligations:
   lean:
     theorem: Theorems.DataValidation
     status: sorry
+- id: ADP-DET-006
+  type: determinism
+  property: The same seed gives the same rows in each part, not the same order
+  formal: "∀ seed, groups_1 ~ groups_2 ⇒ Train_1 ~ Train_2 ∧ Test_1 ~ Test_2 ∧ Val_1 ~ Val_2"
+  applies_to: data_split_same_seed
+  lean:
+    theorem: ProvableContracts.Claims.split_same_seed_same_rows
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      Three runs of apr data split with seed 42 wrote three different train.jsonl with the same rows.
+      split_row_order_not_fixed has two groups whose order changes the file.
+- id: ADP-CON-007
+  type: conservation
+  property: A split by ratios alone uses every row exactly once
+  formal: "∀ N ≤ 2^32, ratios, seed: Train ++ Test ++ Val ~ [0, ..., N-1]"
+  applies_to: data_split_by_ratio
+  lean:
+    theorem: ProvableContracts.Claims.ratio_split_uses_all_rows_once
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      DatasetSplit::from_ratios, a library function. Exact for every rounding.
 
 falsification_tests:
 - id: FALSIFY-DATA-001
-  rule: Split preserves all samples
-  prediction: Train + val + test sample count equals original
-  test: Split 1000-sample dataset, count total across splits
-  if_fails: Rounding error loses samples at partition boundaries
+  rule: Split uses every labelled row once
+  prediction: A split is refused or uses exactly the rows with a label, each once
+  test: cargo test -p aprender-data --lib stratified_split_uses_labelled_rows_once
+  if_fails: A cut or the grouping loses a row or uses one twice
+  obligation: ADP-CON-001
 - id: FALSIFY-DATA-002
   rule: No cross-contamination
   prediction: No sample ID appears in more than one split
@@ -175,7 +229,31 @@ falsification_tests:
   prediction: File hash unchanged after validation
   test: SHA-256 before and after validate()
   if_fails: Validation writes normalized data back to input file
+- id: FALSIFY-DATA-006
+  rule: Same seed, same rows
+  prediction: Six splits with seed 42 have the same rows in train, in test and in val
+  test: cargo test -p aprender-data --lib stratified_split_same_seed_gives_the_same_rows_in_each_part
+  if_fails: The shuffle of a group depends on the order of the groups
+  obligation: ADP-DET-006
+- id: FALSIFY-DATA-007
+  rule: Split by ratios uses every row once
+  prediction: Row numbers of train, test and val together are 0..N, each once
+  test: cargo test -p aprender-data --lib ratio_split_uses_all_rows_once
+  if_fails: A cut loses a row or uses one twice
+  obligation: ADP-CON-007
+- id: FALSIFY-DATA-008
+  rule: The shuffle is the one of the Lean model
+  prediction: 20 rows with seed 42 come out as in the Lean example, a recorded run
+  test: cargo test -p aprender-data --lib stratified_split_shuffles_like_the_lean_model
+  if_fails: The random numbers or the swaps differ from shuffleLoop
+  obligation: ADP-CON-001
 
+- id: FALSIFY-DATA-009
+  rule: No row is lost when every row has a label
+  prediction: Row numbers of train, test and val together are 0..N, each once
+  test: cargo test -p aprender-data --lib stratified_split_uses_all_rows_once_when_every_row_has_a_label
+  if_fails: A cut or the grouping loses a row or uses one twice
+  obligation: ADP-CON-001
 kani_harnesses:
 - id: KANI-DATA-001
   obligation: Split preserves all samples

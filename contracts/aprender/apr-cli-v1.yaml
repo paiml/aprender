@@ -196,15 +196,18 @@ equations:
 
   exit_code_semantics:
     formula: |
-      exit_code(result): Result<(), CliError> -> i32
+      exit_code(result): Result<(), CliError> -> u8
         Ok(()) -> 0
-        Err(InvalidArgument) -> 2 (POSIX convention)
-        Err(FileNotFound) -> 3
-        Err(InvalidFormat) -> 4
-        Err(ValidationFailed) -> 5
-        Err(NetworkError) -> 6
-        Err(InternalError) -> 1
-      Invariant: Err(_) -> exit_code != 0
+        Err(Aprender) -> 1
+        2 is a command line that clap refuses, never an Err
+        Err(FileNotFound | NotAFile | MissingCompanionFile) -> 3
+        Err(InvalidFormat | InvalidInput | InvalidModelFile) -> 4
+        Err(ValidationFailed) -> 5, Err(ModelLoadFailed) -> 6, Err(Io) -> 7
+        Err(InferenceFailed) -> 8, Err(FeatureDisabled) -> 9
+        Err(NetworkError) -> 10, Err(HttpNotFound) -> 11
+        Err(NotImplemented | Refused) -> 12, Err(ParityFailed) -> 13
+        Err(BackendUnavailable) -> 14, Err(ConstraintRefused) -> 15
+      Invariant: exit_code(r) = 0 <=> r = Ok(())
     domain: Command execution result
     codomain: Process exit code (0-255)
     invariants:
@@ -217,7 +220,21 @@ equations:
     postconditions:
     - Ok(()) → exit 0
     - Err(_) → exit > 0
-    lean_theorem: Theorems.ExitCodeSemantics
+    lean_theorem: ProvableContracts.Claims.exit_zero_iff_ok
+
+  exit_code_tells_failure:
+    formula: "exit_code(Err(a)) = exit_code(Err(b)) <=> failure(a) = failure(b)"
+    domain: Two of the 19 kinds of CliError
+    codomain: Whether a script can tell them apart
+    invariants:
+    - Kinds that share a code are the same failure (file missing, input unreadable, not done)
+    lean_theorem: ProvableContracts.Claims.exitCode_eq_iff
+
+  exit_code_range:
+    formula: "1 <= exit_code(Err(e)) <= 15 and exit_code(Err(e)) != 2"
+    domain: The 19 kinds of CliError
+    codomain: Codes that are not a refused command line (2), a panic (101) or a signal (128 and more)
+    lean_theorem: ProvableContracts.Claims.exitCode_range
 
   tty_detection:
     formula: |
@@ -373,11 +390,28 @@ proof_obligations:
 - id: AC617A-INV-010
   type: invariant
   property: Error results never exit 0
-  formal: 'forall e: CliError, exit_code(Err(e)) != 0'
+  formal: '∀ r: Result<(), CliError>, exit_code(r) = 0 ⟺ r = Ok(())'
   applies_to: exit_code_semantics
   lean:
-    theorem: Theorems.ExitCodeSemantics
-    status: sorry
+    theorem: ProvableContracts.Claims.exit_zero_iff_ok
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      About the error a command returns to cli_main. A command that finds a fault and still returns
+      Ok, or calls process::exit itself, is not covered. The table is written by hand in Lean and
+      compared with the Rust match by a test over all 19 kinds. No code is 2 (exitCode_range).
+- id: AC617A-INV-013
+  type: invariant
+  property: Two kinds of error have the same exit code exactly when they are the same failure
+  formal: '∀ a, b: CliError, exit_code(Err(a)) = exit_code(Err(b)) ⟺ failure(a) = failure(b)'
+  applies_to: exit_code_tells_failure
+  lean:
+    theorem: ProvableContracts.Claims.exitCode_eq_iff
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      Not every kind has a code of its own (exitCode_not_injective): FileNotFound and NotAFile are
+      both 3, NotImplemented and Refused both 12.
 - id: AC617A-INV-011
   type: invariant
   property: Piped output contains no ANSI escapes
@@ -597,6 +631,20 @@ falsification_tests:
         std::fs::remove_file(&tmp).ok();
     }
   if_fails: Validation reports INVALID but exits 0 (GH-647)
+
+- id: FALSIFY-ACLI-015
+  rule: Exit codes of the 19 kinds of error
+  prediction: Each kind has the code of the Lean model, between 1 and 15 and not 2
+  test: cargo test -p apr-cli --lib every_error_kind_has_the_exit_code_of_the_lean_model
+  if_fails: exit_code_value changed, or a new kind has no row in Lean
+  obligation: AC617A-INV-010
+
+- id: FALSIFY-ACLI-016
+  rule: A shared exit code means the same failure
+  prediction: Among all pairs of kinds only those of the same failure share a code
+  test: cargo test -p apr-cli --lib two_error_kinds_share_an_exit_code_only_for_the_same_failure
+  if_fails: Two different failures end with the same code
+  obligation: AC617A-INV-013
 
 - id: FALSIFY-ACLI-011
   rule: Unrecognized arguments exit 2

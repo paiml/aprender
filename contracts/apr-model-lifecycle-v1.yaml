@@ -124,22 +124,31 @@ equations:
   merge_weight_conservation:
     formula: |
       merge(models, strategy): (Vec<AprModel>, MergeStrategy) -> Result<AprModel, MergeError>
-        strategy in {SLERP, TIES, DARE, Linear}
+        strategy: every one but Passthrough, which stacks layers and is not a merge
         For linear: merged[i] = sum(w_k * model_k[i]) where sum(w_k) = 1
         Output has same architecture as inputs (all must match)
     domain: Vec<AprModel> with identical architectures, MergeStrategy
     codomain: Result<AprModel, MergeError>
     invariants:
     - All input models have identical tensor shapes
-    - Output tensor count equals input tensor count
+    - The output has exactly the tensors (name and shape) of every input model
     - Linear merge weights sum to 1.0
     preconditions:
     - models.len() >= 2
     - models share identical architecture config
     postconditions:
     - result.tensors.len() == models[0].tensors.len()
-    - result.config == models[0].config
-    lean_theorem: Theorems.MergeWeightConservation
+    - names and shapes of result == names and shapes of each model
+    lean_theorem: ProvableContracts.Claims.merge_keeps_all_tensors
+
+  ensemble_weighted_average_tensors:
+    formula: "weighted_average_merge(models) = Ok(out) => tensors(out) = tensors(models[0]), a subset of tensors(m) for every m"
+    domain: Two or more models of the training library, weights that sum to a positive number
+    codomain: Result<Model, MergeError>
+    invariants:
+    - None of the tensors of the first model is lost or doubled
+    - A tensor that only a later model has is dropped without an error
+    lean_theorem: ProvableContracts.Claims.weightedAverage_keeps_first
 
 kernel_structure:
   phases:
@@ -178,12 +187,19 @@ proof_obligations:
     status: sorry
 - id: AML-CON-004
   type: conservation
-  property: Merge preserves tensor count
-  formal: merge(models).tensors.len() == models[0].tensors.len()
+  property: A merged model has exactly the tensors of every input model, none lost and none twice
+  formal: "∀ models, strategy ≠ Passthrough: merge(models) = Ok(out) ⇒ ∀ m ∈ models: tensors(out) ~ tensors(m) ∧ len(out) = len(m)"
   applies_to: merge_weight_conservation
   lean:
-    theorem: Theorems.MergeWeightConservation
-    status: sorry
+    theorem: ProvableContracts.Claims.merge_keeps_all_tensors
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      apr_merge from the loaded maps to the map that is saved, for any numbers a strategy computes.
+      Tensors are names with shapes. The loader leaves out integer buffers (position_ids and the
+      like) and names that begin with two underscores, before this theorem starts. The config is not
+      part of it. Models with other tensors are refused (merge_refuses_other_tensors). That the Rust
+      code follows the Lean definitions is tested for the eleven strategies, not proved.
 - id: AML-INV-005
   type: invariant
   property: Import never modifies source
@@ -200,6 +216,20 @@ proof_obligations:
   lean:
     theorem: Theorems.ImportFormatDetectionDeterminism
     status: sorry
+- id: AML-CON-007
+  type: conservation
+  property: The weighted average of the training library keeps the tensors of the first model
+  formal: "∀ models: weighted_average_merge(models) = Ok(out) ⇒ tensors(out) = tensors(models[0]) ∧ ∀ m ∈ models: tensors(out) ⊆ tensors(m)"
+  applies_to: ensemble_weighted_average_tensors
+  lean:
+    theorem: ProvableContracts.Claims.weightedAverage_keeps_first
+    module: ProvableContracts.Theorems.Claims.DataAndCommands
+    status: proved
+    notes: >-
+      Unlike apr merge this function does not refuse a later model with more tensors: models {w} and
+      {w, bias} give {w} (weightedAverage_loses_extra_tensor). With equally many tensors in each
+      model none is lost (weightedAverage_keeps_all). TIES, DARE, SLERP and the tree merge of the
+      same library are not covered.
 
 falsification_tests:
 - id: FALSIFY-MLC-001
@@ -219,9 +249,16 @@ falsification_tests:
   if_fails: Quantization adds overhead that exceeds compression
 - id: FALSIFY-MLC-004
   rule: Merge preserves tensor count
-  prediction: Merging 2 models produces model with same tensor count
-  test: Merge two identical models with linear 0.5/0.5, count tensors
-  if_fails: Merge drops or duplicates tensors
+  prediction: The merged file has the names and shapes of each input, for eleven strategies
+  test: cargo test -p aprender-core --lib every_merge_strategy_keeps_exactly_the_tensors_of_every_input
+  if_fails: Merge drops, renames or duplicates tensors
+  obligation: AML-CON-004
+- id: FALSIFY-MLC-008
+  rule: Merge refuses models with other tensors
+  prediction: One tensor more, one less, another name or another shape is an error
+  test: cargo test -p aprender-core --lib every_merge_strategy_refuses_a_model_with_other_tensors
+  if_fails: A tensor that only one model has is lost in silence
+  obligation: AML-CON-004
 - id: FALSIFY-MLC-005
   rule: Import never modifies source
   prediction: SHA-256 of input file unchanged after import
@@ -237,6 +274,12 @@ falsification_tests:
   prediction: Running apr quantize --plan --scheme q4k on an already-quantized 4-bit or incomplete split GGUF exits non-zero ValidationFailed
   test: cargo test -p apr-cli quantize_plan_estimate_honesty
   if_fails: Remove silent estimate_memory F32 fallback and enforce split-shard and dominant_input_bpw checks in quantize.rs
+- id: FALSIFY-MLC-009
+  rule: Weighted average keeps the tensors of the first model
+  prediction: The result has the names and lengths of the first model
+  test: cargo test -p aprender-train --lib weighted_average_keeps_the_tensors_of_the_first_model_only
+  if_fails: The walk over the first model skips or doubles a tensor
+  obligation: AML-CON-007
 
 kani_harnesses:
 - id: KANI-MLC-001

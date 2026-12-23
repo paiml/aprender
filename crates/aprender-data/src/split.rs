@@ -1054,3 +1054,7 @@ mod tests {
         assert_eq!(total, 100);
     }
 }
+
+#[cfg(test)]
+#[path = "split_rows_tests.rs"]
+mod row_tests;

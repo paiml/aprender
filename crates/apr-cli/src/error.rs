@@ -701,3 +701,7 @@ impl ConstraintRefusal {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "error_exit_code_tests.rs"]
+mod exit_code_tests;

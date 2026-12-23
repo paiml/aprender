@@ -11,6 +11,7 @@
 //! - `error_cases`: Tests for error handling and edge cases
 //! - `property`: Property-based tests using proptest
 //! - `config`: Tests for configuration defaults and utilities
+//! - `tensor_set_tests`: Which tensors a weighted average returns (Lean model)
 
 mod common;
 mod config;
@@ -18,5 +19,6 @@ mod error_cases;
 mod hierarchical;
 mod property;
 mod slerp;
+mod tensor_set_tests;
 mod ties_dare;
 mod weighted_average;

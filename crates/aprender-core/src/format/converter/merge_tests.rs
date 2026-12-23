@@ -451,3 +451,6 @@ mod merge_tests_slerp;
 
 #[path = "advanced_merge_tests.rs"]
 mod advanced_merge_tests;
+
+#[path = "merge_tensor_set_tests.rs"]
+mod merge_tensor_set_tests;
