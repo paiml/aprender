@@ -116,44 +116,38 @@ pub fn cross_entropy_with_smoothing(logits: &Vector<f32>, target_idx: usize, eps
     loss
 }
 
-/// Sample from Beta distribution using Gamma samples.
+/// Sample from Beta distribution in log space to avoid underflow for small shapes.
 fn sample_beta(alpha: f32, beta: f32) -> f32 {
     let mut rng = rand::rng();
-    let x = sample_gamma(alpha, &mut rng);
-    let y = sample_gamma(beta, &mut rng);
-    let sum = x + y;
-    // With extreme shape parameters (e.g. 0.01), f32 gamma samples can
-    // underflow to 0.0, producing 0/0 = NaN. Return 0.5 in that case
-    // (unbiased midpoint, correct for the symmetric alpha==beta case).
-    if sum <= 0.0 {
-        return 0.5;
-    }
-    (x / sum).clamp(0.0, 1.0)
+    let log_x = sample_log_gamma(f64::from(alpha), &mut rng);
+    let log_y = sample_log_gamma(f64::from(beta), &mut rng);
+    let lambda = 1.0 / (1.0 + (log_y - log_x).exp());
+    (lambda as f32).clamp(0.0, 1.0)
 }
 
-fn sample_gamma(shape: f32, rng: &mut impl Rng) -> f32 {
-    // Marsaglia and Tsang's method
+fn sample_log_gamma(shape: f64, rng: &mut impl Rng) -> f64 {
     if shape < 1.0 {
-        return sample_gamma(1.0 + shape, rng) * rng.random::<f32>().powf(1.0 / shape);
+        let u = 1.0 - rng.random::<f64>();
+        return sample_log_gamma(1.0 + shape, rng) + u.ln() / shape;
     }
     let d = shape - 1.0 / 3.0;
     let c = 1.0 / (9.0 * d).sqrt();
     loop {
-        let x: f32 = sample_normal(rng);
+        let x = sample_normal(rng);
         let v = (1.0 + c * x).powi(3);
         if v > 0.0 {
-            let u: f32 = rng.random();
+            let u = 1.0 - rng.random::<f64>();
             if u < 1.0 - 0.0331 * x.powi(4) || u.ln() < 0.5 * x * x + d * (1.0 - v + v.ln()) {
-                return d * v;
+                return (d * v).ln();
             }
         }
     }
 }
 
-fn sample_normal(rng: &mut impl Rng) -> f32 {
-    let u1: f32 = rng.random::<f32>().max(1e-10);
-    let u2: f32 = rng.random();
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+fn sample_normal(rng: &mut impl Rng) -> f64 {
+    let u1 = 1.0 - rng.random::<f64>();
+    let u2 = rng.random::<f64>();
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
 /// `CutMix` data augmentation (Yun et al., 2019).
