@@ -130,6 +130,18 @@ for l in open(sys.argv[1]):
         if sys.argv[2] in v: print(i)' "$WORK/serve-prompts.jsonl" "$1"
 }
 
+# `apr serve` answers 404 for a model name it does not serve (#8766), so its sweep runs under this
+# wrapper (args: url, why file, command): the command gets --model <first id of GET /v1/models>.
+# No name, no sweep: the reason goes to the why file and into every row. Never the driver's `default`.
+# shellcheck disable=SC2016 # expands in the cell, not here
+CRUX_WITH_SERVED_MODEL='url=$1 why=$2; shift 2
+m=$(curl -sf --max-time 30 "$url/v1/models" | jq -r ".data[0].id // empty")
+if [ -z "$m" ]; then
+  printf "apr serve did not name the model it serves (GET %s/v1/models): the sweep was not run" "$url" | tee "$why" >&2
+  exit 2
+fi
+exec "$@" --model "$m"'
+
 serve_routes_cell() {
   local d="$WORK/$SHA12/serve" cell pa pids=() spids=() eng pid
   local -A before=() before_s=()
@@ -161,7 +173,8 @@ serve_routes_cell() {
   # #4341: each request is bounded by --timeout $TMO inside the sweep; the sweep's own bound is a hang
   # backstop sized to its request count (prompts x modes x at most SWEEP_ROUTES_MAX generation routes).
   local sweep_tmo=$(( TMO * (${#pids[@]} + ${#spids[@]} + 1) * ${SWEEP_ROUTES_MAX:-12} ))
-  CELL_TMO=$sweep_tmo cell_add "$cell" "$d/apr-sweep" python3 scripts/lib/crux_serve_routes.py sweep --url "http://127.0.0.1:$pa" \
+  CELL_TMO=$sweep_tmo cell_add "$cell" "$d/apr-sweep" bash -c "$CRUX_WITH_SERVED_MODEL" served-model "http://127.0.0.1:$pa" \
+    "$d/served-model.why" python3 scripts/lib/crux_serve_routes.py sweep --url "http://127.0.0.1:$pa" \
     --out-dir "$d/apr" --device "apr serve $APR_BE" "${render[@]}" "${common[@]}"
   if [ "$HAVE_LLAMA" = 1 ]; then
     # #3962 B4: every oracle route, not only chat -- apr's raw routes are judged against llama's
@@ -185,7 +198,9 @@ serve_routes_cell() {
   td_why=$(crux_teardown_why "$d/teardown.state")
   local rowargs=(--prompt-list "$WORK/serve-prompts.jsonl" --manifest "$MANIFEST" --sha "$SHA" --host "$HOST"
     --backend "$BACKEND" --thinking "$THINK" --cell-why "$CELL_WHY" --cell-fault "$td_why")
-  python3 scripts/lib/crux_serve_routes.py rows --out-dir "$d/apr" --engine apr "${rowargs[@]}"
+  local apr_cell_why="$CELL_WHY"
+  [ -z "$apr_cell_why" ] && [ -s "$d/served-model.why" ] && apr_cell_why=$(cat "$d/served-model.why")
+  python3 scripts/lib/crux_serve_routes.py rows --out-dir "$d/apr" --engine apr "${rowargs[@]}" --cell-why "$apr_cell_why"
   if [ "$HAVE_LLAMA" = 1 ]; then
     python3 scripts/lib/crux_serve_routes.py rows --out-dir "$d/llama" --engine llama.cpp "${rowargs[@]}"
   elif want llama.cpp; then

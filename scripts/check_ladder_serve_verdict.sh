@@ -195,6 +195,35 @@ run_table() { # run_table <src> -> 0 all as expected, 1 otherwise
   return $rc
 }
 
+# #7073: the shipped probe against a serve that 404s a model name it does not serve, as apr serve does.
+probe_run() { # probe_run <fake mode> -> the probe's JSON
+  SRC="$SCRIPT" MODE="$1" bash -c '
+    eval "$(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC")"
+    apr_locked() { FAKE_APR_MODE=$MODE exec python3 scripts/lib/model_ladder_cells_produce_cases/fake_apr.py "$@"; }
+    ladder_serve_wait_health() {
+      for _ in $(seq 50); do curl -sf "http://127.0.0.1:$2/health" > /dev/null && { echo "ready 0"; return; }; sleep 0.2; done
+      echo "died 10"
+    }
+    ladder_serve_teardown() { kill "$1"; wait "$1" 2>/dev/null; echo clean; }
+    serve_route_bad() { :; }; json_str_or_null() { cat > /dev/null; echo null; }; serve_log_tail() { :; }
+    SERVE_STALL_S=1 SERVE_CEILING_S=1 WORK=$(mktemp -d) || exit 2
+    ladder_serve_probe m.gguf --gpu rid cuda' 2> /dev/null
+}
+
+check_served_name() {
+  local good unnamed
+  good=$(probe_run good); unnamed=$(probe_run unnamed)
+  if grep -q '"ok":true' <<< "$good" && ! grep -q '"ok":false' <<< "$good"; then
+    printf '  ok    %-16s every route answers 200\n' "served-name"
+  else
+    printf '  FAIL  %-16s %s\n' "served-name" "$good"; return 1
+  fi
+  case "$unnamed" in
+    *'"probed":false'*'did not name the model it serves'*) printf '  ok    %-16s probed=false, and says why\n' "no-served-name" ;;
+    *) printf '  FAIL  %-16s %s\n' "no-served-name" "$unnamed"; return 1 ;;
+  esac
+}
+
 if [ "$SELF_TEST" = 1 ]; then
   [ -f "$SCRIPT" ] || { echo "cannot read $SCRIPT" >&2; exit 2; }
   mutant=$(mktemp); trap 'rm -f "$mutant"' EXIT
@@ -263,7 +292,7 @@ if [ "$SELF_TEST" = 1 ]; then
 fi
 
 echo "ladder serve verdict: a row's green must account for the serve probe ($SCRIPT)"
-if run_table "$SCRIPT" && check_reason "$SCRIPT" && golden_skip_case "$SCRIPT"; then
+if run_table "$SCRIPT" && check_reason "$SCRIPT" && golden_skip_case "$SCRIPT" && check_served_name; then
   echo "OK: a healthy serve keeps a row green; a non-200, an unprobed serve and a failed teardown each redden it AND say why"
   exit 0
 else

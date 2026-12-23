@@ -227,7 +227,7 @@ PY4
   return 1
 }
 
-CASE_NAMES=(enrich good codenull fellback noneedle noclose refuse undercount only-rung only-model rungs-empty offmode selflock declaim admit)
+CASE_NAMES=(enrich good unnamed codenull fellback noneedle noclose refuse undercount only-rung only-model rungs-empty offmode selflock declaim admit)
 
 is_valid_case() {
   local c
@@ -267,6 +267,9 @@ run_named_case() { # run_named_case <lib> <case-name>
       measure_rc "$lib" "only-model: --only naming the inventory model measures it, rc 0" 0 --rungs "$rj" --only inv:m.gguf ;;
     rungs-empty)
       measure_rc "$lib" "rungs-empty: a rungs file the judge FAILs refuses by name, never 0 rows" 1 --rungs "$WORK/rungs-empty.json" ;;
+    unnamed)
+      expect "$lib" "unnamed: a serve that names no model fails its cells, saying so; no default name is sent" unnamed \
+        'len([l for l in out.splitlines() if l.startswith("JUDGE FAIL") and "serve/" in l and "did not name the model it serves" in l]) == 4' ;;
     offmode) offmode "$lib" ;;
     selflock) selflock "$lib" ;;
     declaim) declaim "$lib" ;;
@@ -278,8 +281,8 @@ run_named_case() { # run_named_case <lib> <case-name>
 MUT_JOBS="${MUTANT_JOBS:-4}"
 case "$MUT_JOBS" in ''|*[!0-9]*|0) echo "FAIL  MUTANT_JOBS='$MUT_JOBS' is not a positive integer"; exit 2 ;; esac
 
-# Real cases: run ALL 15 cases in parallel (bounded by MUT_JOBS, NO fail-fast), print in declaration order.
-cases_parallel() { # cases_parallel <lib> -> 0 all 15 as expected
+# Real cases: run ALL 16 cases in parallel (bounded by MUT_JOBS, NO fail-fast), print in declaration order.
+cases_parallel() { # cases_parallel <lib> -> 0 all 16 as expected
   local lib=$1 idx=0 cname r=0 crc
   for cname in "${CASE_NAMES[@]}"; do
     idx=$((idx + 1))
@@ -311,8 +314,8 @@ cases_parallel() { # cases_parallel <lib> -> 0 all 15 as expected
 }
 
 # Mutant check: run the likely killer case first (fail-fast), then EVERY remaining case if it passes.
-# A surviving mutant STILL executes all 15 cases; zero checks are ever weakened.
-cases_mutant() { # cases_mutant <lib> [hint-case] -> 0 only if ALL 15 cases pass
+# A surviving mutant STILL executes all 16 cases; zero checks are ever weakened.
+cases_mutant() { # cases_mutant <lib> [hint-case] -> 0 only if ALL 16 cases pass
   local lib=$1 hint=${2:-} cname
   export ADMIT_FAIL_FAST=1
   if [ -n "$hint" ]; then
@@ -371,6 +374,8 @@ mutant think      's/if "<\/think>" in text:/if False:/' good
 mutant only-vacuity 's/if a.only and not matched:/if False:/' only-rung
 mutant rungs-silent 's/^    if rc:$/    if False:/' rungs-empty
 mutant declaim      's/        if d:  # the judge owes nothing here/        if False:  # the judge owes nothing here/' declaim
+mutant served-name 's/"model": self.model, /"model": "apr", /' good
+mutant unnamed     's/    if not S.model:/    if False:/' unnamed
 mutant offmode-budget 's/target = min(tok, int(ctx) - budget - 1)/target = min(tok, int(ctx) - a.max_tokens_thinking - 1)/' offmode
 mutant admit-off 's/        return None if (not self.on or verb == "serve") else/        return None if True else/' admit
 mutant admit-jobs 's/        if h\["runner_jobs"\] > self.max_jobs:/        if False:/' admit

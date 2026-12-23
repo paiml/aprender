@@ -788,12 +788,22 @@ print(json.dumps({"probed": False,
         return 1
     fi
 
+    # `apr serve` answers 404 for a model name it does not serve (#8766): ask it, no default.
+    local served
+    served=$(curl -sf --max-time 30 "http://127.0.0.1:$port/v1/models" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["data"][0]["id"])' 2> /dev/null) || served=""
+    if [ -z "$served" ]; then
+        td=$(ladder_serve_teardown "$pid" "$port")
+        printf '{"probed":false,"why":"apr serve did not name the model it serves (GET /v1/models)","teardown":"%s","routes":{}}' "$td"
+        return 1
+    fi
+
     for r in $routes; do
         for stream in false true; do
             case "$r" in
-                /api/chat) body='{"model":"apr","messages":[{"role":"user","content":"What is 2+2?"}],"stream":'"$stream"'}' ;;
-                */chat/completions) body='{"model":"apr","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16,"stream":'"$stream"'}' ;;
-                *) body='{"model":"apr","prompt":"What is 2+2?","max_tokens":16,"stream":'"$stream"'}' ;;
+                /api/chat) body='{"model":"'"$served"'","messages":[{"role":"user","content":"What is 2+2?"}],"stream":'"$stream"'}' ;;
+                */chat/completions) body='{"model":"'"$served"'","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16,"stream":'"$stream"'}' ;;
+                *) body='{"model":"'"$served"'","prompt":"What is 2+2?","max_tokens":16,"stream":'"$stream"'}' ;;
             esac
             # The BODY is kept now, not discarded (#3894): `http: 200` proves serve
             # ANSWERED, never that it answered on the accelerator. #3889 is the
