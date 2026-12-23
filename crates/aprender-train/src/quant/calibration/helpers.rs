@@ -28,7 +28,7 @@ pub fn calibrate_percentile(
     lower: f32,
     upper: f32,
 ) -> CalibrationResult {
-    let mut calibrator = Calibrator::percentile(bits, symmetric, lower, upper, data.len());
+    let mut calibrator = Calibrator::percentile(bits, symmetric, lower, upper, data.len().max(1));
     calibrator.observe(data);
     calibrator.compute()
 }

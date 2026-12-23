@@ -24,17 +24,28 @@ pub fn quantize_with_params(values: &[f32], params: &QuantParams) -> Vec<i8> {
         QuantGranularity::PerChannel => values.len() / params.scales.len().max(1),
         QuantGranularity::PerGroup(size) => size,
     };
+    let step = group_size.max(1);
+    let groups = values.len().div_ceil(step);
+    let (ns, nz) = (params.scales.len(), params.zero_points.len());
+    assert!(ns >= groups, "quantize scales len {ns} < {groups} groups");
+    assert!(
+        params.mode != QuantMode::Asymmetric || nz >= groups,
+        "quantize zero_points len {nz} < {groups} groups"
+    );
+    for (i, &s) in params.scales.iter().enumerate() {
+        assert!(s.is_finite() && s > 0.0, "quantize scale[{i}] {s} must be finite and > 0");
+    }
 
     let mut result = Vec::with_capacity(values.len());
 
     for (i, &val) in values.iter().enumerate() {
-        let group_idx = i / group_size.max(1);
-        let scale = params.scales.get(group_idx).copied().unwrap_or(1.0);
+        let group_idx = i / step;
+        let scale = params.scales[group_idx];
 
         let q_val = match params.mode {
             QuantMode::Symmetric => (val / scale).round().clamp(qmin_signed, qmax_signed) as i8,
             QuantMode::Asymmetric => {
-                let zp = params.zero_points.get(group_idx).copied().unwrap_or(0);
+                let zp = params.zero_points[group_idx];
                 let q = (val / scale + zp as f32).round().clamp(0.0, qmax_unsigned);
                 // Store as signed for uniform representation
                 (q as i32 - 128) as i8
@@ -121,7 +132,7 @@ pub fn dequantize_tensor(quantized: &QuantizedTensor) -> Vec<f32> {
     dequantize_with_params(&quantized.data, &quantized.params)
 }
 
-fn validate_bits(bits: u8, mode: QuantMode) {
+pub(super) fn validate_bits(bits: u8, mode: QuantMode) {
     let min = if mode == QuantMode::Symmetric { 2 } else { 1 };
     assert!((min..=8).contains(&bits), "quantize bits {bits} outside {min}..=8 ({mode:?})");
 }

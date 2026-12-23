@@ -62,7 +62,8 @@ impl Calibrator {
     /// * `max_samples` - Maximum number of samples to collect
     ///
     /// # Panics
-    /// Panics if `bits` is out of range or unless `0.0 <= lower <= upper <= 100.0`.
+    /// Panics if `bits` is out of range, `max_samples` is 0, or unless
+    /// `0.0 <= lower <= upper <= 100.0`.
     pub fn percentile(
         bits: usize,
         symmetric: bool,
@@ -75,6 +76,7 @@ impl Calibrator {
             (0.0..=100.0).contains(&lower) && (lower..=100.0).contains(&upper),
             "Calibrator percentile bounds ({lower}, {upper}) require 0 <= lower <= upper <= 100"
         );
+        assert!(max_samples > 0, "Calibrator percentile max_samples {max_samples} must be > 0");
         Self {
             method: CalibrationMethod::Percentile { lower, upper },
             symmetric,
@@ -115,6 +117,9 @@ impl Calibrator {
     pub fn observe(&mut self, data: &[f32]) {
         if data.is_empty() {
             return;
+        }
+        for (i, &v) in data.iter().enumerate() {
+            assert!(!v.is_nan(), "Calibrator::observe data[{i}] is NaN");
         }
 
         match &self.method {
@@ -274,5 +279,6 @@ fn validate_bits(bits: usize, symmetric: bool) {
 
 /// Index of the `p`-th percentile among `n >= 1` sorted samples.
 pub(super) fn percentile_index(n: usize, p: f32) -> usize {
+    assert!(n >= 1, "percentile_index requires n >= 1, got {n}");
     (((p / 100.0) * n as f32) as usize).min(n - 1)
 }

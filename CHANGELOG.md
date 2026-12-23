@@ -58,6 +58,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
 - **Calibration and quantization in `aprender-train` refuse input they cannot handle**: `Calibrator::percentile` needs `0 <= lower <= upper <= 100` (a lower percentile of 100 or more panicked on an index, other bad bounds passed silently), the `Calibrator` constructors need 2 to 30 bits (1 to 30 asymmetric) and a momentum in 0 to 1, and `quantize_tensor` and `quantize_with_params` need 2 to 8 bits (1 to 8 asymmetric), because wider values do not fit the `i8` output. The `quantize` command allows only 4 and 8 and is not affected.
+- **More refusals in `aprender-train` quantization**: `calibrate_per_tensor`, `calibrate_per_channel` and `calibrate_per_group` need 2 to 8 bits (1 to 8 asymmetric), `FakeQuantConfig::symmetric` and `asymmetric` need 2 to 30 (1 to 30), `quantize_with_params` refuses a group without a scale or zero point (1.0 and 0 were used) and a scale that is not finite and positive (also reached when the tensor holds an infinite value), `Calibrator::percentile` refuses `max_samples` 0 (it fell back to min/max) and `Calibrator::observe` refuses NaN.
 
 ## [0.82.0] - 2026-12-19
 

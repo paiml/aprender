@@ -2,6 +2,7 @@
 
 use crate::quant::range::asymmetric_params;
 
+use super::quantize::validate_bits;
 use super::{QuantGranularity, QuantMode, QuantParams};
 
 /// Calibrate quantization parameters for per-tensor quantization
@@ -11,6 +12,7 @@ use super::{QuantGranularity, QuantMode, QuantParams};
 /// * `bits` - Bit width (4 or 8)
 /// * `mode` - Symmetric or asymmetric quantization
 pub fn calibrate_per_tensor(values: &[f32], bits: u8, mode: QuantMode) -> QuantParams {
+    validate_bits(bits, mode);
     let (scale, zero_point) = match mode {
         QuantMode::Symmetric => {
             let max_abs = values
@@ -57,6 +59,7 @@ pub fn calibrate_per_channel(
     bits: u8,
     mode: QuantMode,
 ) -> QuantParams {
+    validate_bits(bits, mode);
     if num_channels == 0 || values.is_empty() {
         return QuantParams {
             scales: vec![1.0],
@@ -123,6 +126,7 @@ pub fn calibrate_per_group(
     bits: u8,
     mode: QuantMode,
 ) -> QuantParams {
+    validate_bits(bits, mode);
     let group_size = group_size.max(1);
     let num_groups = values.len().div_ceil(group_size);
     let qmax_signed = ((1i32 << (bits - 1)) - 1) as f32;

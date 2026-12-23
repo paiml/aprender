@@ -19,6 +19,7 @@ impl FakeQuantConfig {
     /// # Arguments
     /// * `bits` - Number of bits (4-bit: qmin=-7, qmax=7; 8-bit: qmin=-127, qmax=127)
     pub fn symmetric(bits: usize) -> Self {
+        assert!((2..=30).contains(&bits), "FakeQuantConfig bits {bits} outside 2..=30 (sym)");
         let qmax = (1 << (bits - 1)) - 1; // 2^(bits-1) - 1
         let qmin = -qmax;
         Self { bits, symmetric: true, qmin, qmax }
@@ -29,6 +30,7 @@ impl FakeQuantConfig {
     /// # Arguments
     /// * `bits` - Number of bits (4-bit: qmin=0, qmax=15; 8-bit: qmin=0, qmax=255)
     pub fn asymmetric(bits: usize) -> Self {
+        assert!((1..=30).contains(&bits), "FakeQuantConfig bits {bits} outside 1..=30 (asym)");
         let qmax = (1 << bits) - 1; // 2^bits - 1
         Self { bits, symmetric: false, qmin: 0, qmax }
     }
