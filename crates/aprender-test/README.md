@@ -32,7 +32,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
-aprender-test-lib = "0.71"
+aprender-test-lib = "0.83"
 ```
 
 ```rust

@@ -378,8 +378,6 @@ pub(crate) mod phase_timings;
 /// Validates that batched GPU kernels maintain structural parity with their
 /// single-vector reference implementations. Exposed as `apr qa` Gate 6.
 pub mod ptx_parity;
-/// Pure Q4_K auto-detection policy (`HwDp4a` on discrete `sm_75..sm_9x`, `Mwv` on Blackwell/pre-Turing).
-pub mod q4k_policy;
 pub mod quantize;
 pub mod qwen4_b2_graph_plan;
 pub mod qwen4_b2_hc_plan;

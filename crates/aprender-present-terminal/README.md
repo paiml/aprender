@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-present-terminal = "0.29"
+aprender-present-terminal = "0.83"
 ```
 
 ## Links
