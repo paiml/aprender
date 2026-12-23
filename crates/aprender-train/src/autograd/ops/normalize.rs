@@ -9,6 +9,10 @@ use std::rc::Rc;
 ///
 /// Normalizes input to have mean=0 and variance=1, then applies learned scale (gamma) and shift (beta)
 /// LayerNorm(x) = gamma * (x - mean) / sqrt(var + epsilon) + beta
+///
+/// # Panics
+///
+/// Panics if `x`, `gamma`, and `beta` are not 1-D broadcast-compatible.
 pub fn layer_norm(x: &Tensor, gamma: &Tensor, beta: &Tensor, epsilon: f32) -> Tensor {
     let n = x.len() as f32;
 
@@ -60,18 +64,41 @@ pub(crate) struct LayerNormBackward {
     pub(crate) result_grad: Rc<RefCell<Option<Array1<f32>>>>,
 }
 
+impl LayerNormBackward {
+    fn norm_index(&self, i: usize, out_row: usize) -> Option<usize> {
+        (self.row_len > 0 && out_row > 0)
+            .then(|| (i / out_row) * self.row_len + (i % out_row) % self.row_len)
+    }
+
+    fn scale_grad_normalized(&self, grad_output: &Array1<f32>, out_row: usize) -> Vec<f32> {
+        let gamma = self.gamma.data();
+        let g_stride = out_row.min(gamma.len());
+        if self.row_len == 0 || g_stride == 0 {
+            return Vec::new();
+        }
+        let mut out = vec![0.0_f32; self.normalized.len()];
+        for (i, &g) in grad_output.iter().enumerate() {
+            if let Some(slot) = self.norm_index(i, out_row).and_then(|z| out.get_mut(z)) {
+                *slot += g * gamma[(i % out_row) % g_stride];
+            }
+        }
+        out
+    }
+}
+
 impl BackwardOp for LayerNormBackward {
     fn backward(&self) {
         if let Some(grad_output) = self.result_grad.borrow().as_ref() {
             let h = self.row_len.max(1); // `chunks(0)` panics
+            let out_row = grad_output.len().checked_div(self.stds.len()).unwrap_or(0);
             let n = h as f32;
             // As long as the parameter, with zeros past the row. A shorter
             // parameter (e.g. length 1 broadcast over rows) sums into its entries.
             let sum_rows = |v: &Array1<f32>, len: usize| {
                 let mut sum = Array1::<f32>::zeros(len);
-                if len > 0 {
-                    let stride = h.min(len);
-                    v.iter().enumerate().for_each(|(i, &g)| sum[i % stride] += g);
+                let stride = out_row.min(len);
+                if stride > 0 {
+                    v.iter().enumerate().for_each(|(i, &g)| sum[(i % out_row) % stride] += g);
                 }
                 sum
             };
@@ -83,19 +110,18 @@ impl BackwardOp for LayerNormBackward {
 
             // ∂L/∂gamma = ∂L/∂y * x_normalized, summed over rows
             if self.gamma.requires_grad() {
-                let grad_gamma = grad_output * &self.normalized;
+                let terms = grad_output.iter().enumerate().map(|(i, &g)| {
+                    let z = self.norm_index(i, out_row).and_then(|k| self.normalized.get(k));
+                    g * z.copied().unwrap_or(0.0)
+                });
+                let grad_gamma: Array1<f32> = terms.collect();
                 self.gamma.accumulate_grad(sum_rows(&grad_gamma, self.gamma.len()));
             }
 
             // ∂L/∂x is complex due to mean and variance dependencies
             if self.x.requires_grad() {
                 // Gradient through scale: grad_normalized = grad_output * gamma
-                let gamma = self.gamma.data();
-                let grad_normalized: Vec<f32> = grad_output
-                    .iter()
-                    .zip(gamma.iter().take(h).cycle())
-                    .map(|(g, w)| g * w)
-                    .collect();
+                let grad_normalized = self.scale_grad_normalized(grad_output, out_row);
                 let normalized = self.normalized.to_vec();
 
                 // Full gradient formula, row by row (mean and variance are per row):
