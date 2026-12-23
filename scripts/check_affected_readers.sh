@@ -14,9 +14,10 @@ ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
 EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"|"evidence"'
 APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)|(join|new|from)\("([^"]*/)?apr-cli/?"\)|cargo_bin!?\("apr"\)|"--bin",[[:space:]]*"apr"|--bin[ =]apr([^A-Za-z0-9_-]|$)|cargo_bin_cmd!\("apr"\)|which(::which)?\("apr"\)'   # apr-cli's files, package or binary, named by a non-comment line
+APR_CLI_WRAPPED_PAT='"--bin",[[:space:]]*"apr"'   # the same two arguments on two lines, as rustfmt wraps a long list; matched across lines
 # A walk or root over crates/ reads every member's files, apr-cli's included, without naming it. The guard cannot tell a test
 # walk from a production one, so every crate that matches this is in APR_CLI_READERS (fail closed, by pattern).
-WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*|(join|new|from)\("([^"]*/)?crates/?"\)|\.\./\.\./crates"'
+WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*|(join|new|from|read_dir)\("([^"]*/)?crates/?"\)|\.\./\.\./crates"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() {
   local raw lines
@@ -261,9 +262,21 @@ apr_listed() { # APR_CLI_READERS from $SET (fail closed on an unreadable file)
   [ -n "$lines" ] || return 0
   sort -u <<<"$lines" || return 2
 }
-pat_hits() { # $1 = ERE, $2 = crates dir; prints package names with a non-comment line matching $1 (apr-cli itself excluded)
-  local scan filtered dirs d pkg out=""
+pat_hits() { # $1 = ERE, $2 = crates dir; $3 = optional ERE matched across lines; prints package names with a non-comment line matching $1 (apr-cli itself excluded)
+  local scan wrapped listed_files f body hit filtered dirs d pkg out=""
   scan="$(g -rEn --include='*.rs' "$1" "$2")" || return 2
+  if [ -n "${3:-}" ]; then   # -z reads a whole file as one line; a file that matches without its comment-only lines enters the scan as path:0:
+    listed_files="$(g -rzlE --include='*.rs' "$3" "$2")" || return 2
+    wrapped=""
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      body="$(g -avE '^[[:space:]]*//' "$f")" || return 2
+      hit="$(g -zlE "$3" <<<"$body")" || return 2
+      [ -z "$hit" ] || wrapped="$wrapped$f"$'\n'
+    done <<<"$listed_files"
+    wrapped="${wrapped%$'\n'}"
+    if [ -n "$wrapped" ]; then wrapped="$(sed 's/$/:0:/' <<<"$wrapped")" || return 2; scan="${scan:-$wrapped}"$'\n'"$wrapped"; fi
+  fi
   [ -n "$scan" ] || return 0
   filtered="$(g -vE '^[^:]*/target/' <<<"$scan")" || return 2
   [ -n "$filtered" ] || return 0
@@ -281,7 +294,7 @@ pat_hits() { # $1 = ERE, $2 = crates dir; prints package names with a non-commen
   sort -u <<<"$out" || return 2
 }
 apr_hits() { # $1 = crates dir; prints package names with a non-comment reference to apr-cli's files, binary or name (apr-cli itself excluded)
-  pat_hits "$APR_CLI_PAT" "$1"
+  pat_hits "$APR_CLI_PAT" "$1" "$APR_CLI_WRAPPED_PAT"
 }
 walk_hits() { # $1 = crates dir; prints packages whose non-comment code walks or roots at crates/ (read_dir, join("crates"), watch); such a walk reads apr-cli's files without naming them
   pat_hits "$WALK_ROOT_PAT" "$1"
@@ -358,6 +371,14 @@ if [ "${1:-}" = "--self-test" ]; then
   assert_red 'cargo_bin_cmd!("apr") binary (APR_CLI_READERS)' 'zz-apr10(APR_CLI_READERS)'
   fresh zz-apr11; printf '%s\n' 'fn f() { let _ = which::which("apr"); }' >"$t/crates/zz-apr11/src/x.rs"
   assert_red 'which("apr") on the PATH (APR_CLI_READERS)' 'zz-apr11(APR_CLI_READERS)'
+  fresh zz-apr12; printf '%s\n' 'fn f() { let _ = Command::new("cargo").args(["run",' '    "--bin",' '    "apr",' ']); }' >"$t/crates/zz-apr12/src/x.rs"
+  assert_red '"--bin" and "apr" on two lines (APR_CLI_READERS)' 'zz-apr12(APR_CLI_READERS)'
+  fresh zz-apr13; printf '%s\n' 'fn f() { let _ = Command::new("cargo").args(["run",' '    "--bin",' '    "apr-corpus-ingest",' ']); }' >"$t/crates/zz-apr13/src/x.rs"
+  rc=0; out="$(check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (a two-line list naming another program is not a reader): rc=$rc out=$out"; fail=1; }
+  fresh zz-apr14; printf '%s\n' '// run with cargo: ["--bin", "apr"]' 'fn f() {}' >"$t/crates/zz-apr14/src/x.rs"
+  rc=0; out="$(check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (\"--bin\", \"apr\" in a comment only is not a reader): rc=$rc out=$out"; fail=1; }
   fresh zz-apr4; printf '%s\n' '//! apr-cli is named in prose: crates/apr-cli/src/main.rs' 'fn f() {}' >"$t/crates/zz-apr4/src/x.rs"
   rc=0; out="$(check crates 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (apr-cli comment only is not a reader): rc=$rc out=$out"; fail=1; }
@@ -371,6 +392,8 @@ if [ "${1:-}" = "--self-test" ]; then
   assert_red 'read_dir(root.join("../../crates")) walk (APR_CLI_READERS walk)' 'zz-walk5(APR_CLI_READERS walk over crates/)'
   fresh zz-walk6; printf '%s\n' 'fn f() { let _ = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates")); }' >"$t/crates/zz-walk6/src/x.rs"
   assert_red 'concat!(.., "/../../crates") walk (APR_CLI_READERS walk)' 'zz-walk6(APR_CLI_READERS walk over crates/)'
+  fresh zz-walk7; printf '%s\n' 'fn f() { let _ = std::fs::read_dir("../crates"); }' >"$t/crates/zz-walk7/src/x.rs"
+  assert_red 'read_dir("../crates") walk with no join (APR_CLI_READERS walk)' 'zz-walk7(APR_CLI_READERS walk over crates/)'
   fresh zz-walk2; printf '%s\n' 'fn f() { let _ = PathBuf::from("crates"); }' >"$t/crates/zz-walk2/src/x.rs"
   assert_red 'PathBuf::from("crates") root by an unlisted crate' 'zz-walk2(APR_CLI_READERS walk over crates/)'
   fresh zz-walk3; printf '%s\n' 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-walk3/src/x.rs"
