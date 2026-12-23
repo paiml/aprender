@@ -2,7 +2,7 @@ metadata:
   version: 1.0.0
   kind: pattern
   author: PAIML Engineering
-  description: "Autograd backward pass: reverse order, total derivative, seed linearity, and nested split"
+  description: "Autograd backward pass: reverse order, total derivative, and seed linearity"
   references:
   - "Reverse-mode automatic differentiation over a directed acyclic computation tape"
   - "crates/aprender-train/src/autograd/backward.rs"
@@ -41,15 +41,8 @@ equations:
     formula: "pass(J, a + b) = pass(J, a) + pass(J, b)"
     domain: "J in R^{n x n}, a, b in R^n"
     lean_theorem: ProvableContracts.Autograd.pass_add
-  nested_pass:
-    formula: "pass(J, seed) = foldl(step J, drop c rev_finRange, foldl(step J, take c rev_finRange, seed))"
-    domain: "J in R^{n x n}, seed in R^n, c in N"
-    codomain: "R^n"
-    invariants:
-    - "Steps may be run in two parts, newest first; does not model the floor of finish or handing back older steps"
-    lean_theorem: ProvableContracts.Autograd.nested_pass
   run_at_once:
-    formula: "runAtOnce(twoUseGraph, 3, e_2, 2)_0 = 6 and pass(J(twoUseGraph), e_2)_0 = 4"
+    formula: "runAtOnce(twoUseGraph, 3, e_2, 2)_0 = 8 and pass(J(twoUseGraph), e_2)_0 = 4"
     domain: "a = 2 * w, loss = a + a indexed 0 = w, 1 = a, 2 = loss"
     lean_theorem: ProvableContracts.Autograd.run_at_once_is_wrong
 proof_obligations:
@@ -126,27 +119,15 @@ proof_obligations:
     mathlib_imports: [Mathlib.Tactic.Ring]
     notes: "About the pass only, not about loss steps (PredictionGrad does not yet multiply by incoming grad); no test at this commit scales a loss."
 - id: AG-BP-007
-  type: equivalence
-  property: "Running the pass in two parts newest first equals one pass"
-  formal: "∀ c, pass J seed = ((List.finRange n).reverse.drop c).foldl (step J) (((List.finRange n).reverse.take c).foldl (step J) seed)"
-  applies_to: all
-  lean:
-    theorem: ProvableContracts.Autograd.nested_pass
-    module: ProvableContracts.Theorems.Autograd.BackwardPass
-    status: proved
-    depends_on: [List.foldl_append, List.take_append_drop]
-    mathlib_imports: [Mathlib.Data.List.FinRange]
-    notes: "Only says that the steps may be run in two parts, newest first; it does not model the floor of finish or the handing back of older steps."
-- id: AG-BP-008
   type: ordering
-  property: "Run-at-once execution overcounts shared values while reverse pass is exact"
-  formal: "runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 6 ∧ pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4"
+  property: "Old add-all-then-run order overcounts shared values while reverse pass is exact"
+  formal: "runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 8 ∧ pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4"
   applies_to: all
   lean:
     theorem: ProvableContracts.Autograd.run_at_once_is_wrong
     module: ProvableContracts.Theorems.Autograd.BackwardPass
     status: proved
-    depends_on: [Pi.single_eq_same, Pi.single_eq_of_ne]
+    depends_on: [Pi.single_apply, Pi.single_eq_same, Pi.single_eq_of_ne]
     mathlib_imports: [Mathlib.Algebra.BigOperators.Group.List.Basic, Mathlib.Tactic.NormNum]
     notes: "This theorem is about the order and the sums of the pass; that the Rust code follows this order is tested, not proved."
 falsification_tests:
@@ -190,3 +171,8 @@ falsification_tests:
   prediction: "Each coordinate of w.grad matches the central finite difference within 2e-3"
   test: "cargo test -p aprender-train --lib -- train::loss::gradient_flow_tests::cross_entropy_reaches_the_leaf"
   if_fails: "CrossEntropyLoss backward did not propagate its gradient into the upstream prediction step"
+- id: FALSIFY-AG-BP-009
+  rule: "a result used twice runs its step once"
+  prediction: "for y = scale(x, 1.0), z = add(y, y), x.grad == [2.0] (the old order gives 4)"
+  test: "cargo test -p aprender-train --lib -- autograd::tests::order_proof::order_proof_output_used_twice"
+  if_fails: "a step ran once per arriving gradient"

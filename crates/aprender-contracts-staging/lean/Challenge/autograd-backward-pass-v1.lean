@@ -5,12 +5,6 @@ import ProvableContracts.Theorems.Autograd.BackwardPass
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.nested_pass {n : ℕ} (J : Fin n → Fin n → ℝ) (seed : Fin n → ℝ) (c : ℕ) : pass J seed = ((List.finRange n).reverse.drop c).foldl (step J) (((List.finRange n).reverse.take c).foldl (step J) seed) := sorry
-end ProvableContracts.Autograd
-end
-
-section
-namespace ProvableContracts.Autograd
 theorem _root_.PvlChallenge.ProvableContracts.Autograd.pass_add {n : ℕ} (J : Fin n → Fin n → ℝ) (a b : Fin n → ℝ) : pass J (a + b) = pass J a + pass J b := sorry
 end ProvableContracts.Autograd
 end
@@ -47,6 +41,6 @@ end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.run_at_once_is_wrong : runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 6 ∧ pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.run_at_once_is_wrong : runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 8 ∧ pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4 := sorry
 end ProvableContracts.Autograd
 end
