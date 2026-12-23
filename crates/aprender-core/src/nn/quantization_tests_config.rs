@@ -465,3 +465,30 @@ fn falsify_fg_fake_quantize_backward() {
     assert_eq!(grad.shape(), &[2, 4]);
     assert_eq!(grad.data(), &expected);
 }
+
+#[test]
+#[should_panic(expected = "learnable scale (LSQ) is not implemented")]
+fn test_fake_quantize_new_rejects_learnable() {
+    let _ = FakeQuantize::new(FakeQuantConfig::int8().with_learnable());
+}
+
+#[test]
+#[should_panic(expected = "learnable scale (LSQ) is not implemented")]
+fn test_quant_observer_compute_qparams_rejects_learnable() {
+    let mut observer = QuantObserver::new(ObserverMethod::MinMax);
+    observer.observe(&[-1.0, 1.0]);
+    let _ = observer.compute_qparams(&FakeQuantConfig::int8().with_learnable());
+}
+
+#[test]
+#[should_panic(expected = "learnable scale (LSQ) is not implemented")]
+fn test_quantized_linear_from_float_rejects_learnable() {
+    let cfg = FakeQuantConfig::int8().with_learnable();
+    let _ = QuantizedLinear::from_float(&[1.0, -1.0], None, 2, 1, &cfg);
+}
+
+#[test]
+#[should_panic(expected = "learnable scale (LSQ) is not implemented")]
+fn test_dynamic_quantizer_new_rejects_learnable() {
+    let _ = DynamicQuantizer::new(FakeQuantConfig::int8().with_learnable());
+}
