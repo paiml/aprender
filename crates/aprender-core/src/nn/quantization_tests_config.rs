@@ -234,7 +234,8 @@ fn test_mixed_precision_reset() {
 
 #[test]
 fn test_fake_quantize_module() {
-    let fq = FakeQuantize::new(FakeQuantConfig::int8());
+    let mut fq = FakeQuantize::new(FakeQuantConfig::int8());
+    fq.fake_quantize(&[1.0, 2.0, 3.0, 4.0]);
     let input = Tensor::new(&[1.0, 2.0, 3.0, 4.0], &[4]);
     let output = fq.forward(&input);
     assert_eq!(output.shape(), &[4]);
@@ -449,7 +450,8 @@ fn test_quantized_linear_set_input_scale() {
 fn falsify_fg_fake_quantize_backward() {
     crate::autograd::clear_graph();
     // Scale 1 and int8: rounded values outside [-127, 127] are clamped.
-    let fq = FakeQuantize::new(FakeQuantConfig::int8());
+    let mut fq = FakeQuantize::new(FakeQuantConfig::int8());
+    fq.fake_quantize(&[127.0]);
     let data = [-200.0, -127.4, -127.6, 0.6, 5.0, 127.4, 127.6, 300.0];
     let weights = [0.3, -0.8, 1.9, -2.0, 0.7, 0.6, -1.1, 0.4];
     // Expected by hand: the weight inside the range, zero where clamped.
@@ -491,4 +493,24 @@ fn test_quantized_linear_from_float_rejects_learnable() {
 #[should_panic(expected = "learnable scale (LSQ) is not implemented")]
 fn test_dynamic_quantizer_new_rejects_learnable() {
     let _ = DynamicQuantizer::new(FakeQuantConfig::int8().with_learnable());
+}
+
+#[test]
+#[should_panic(expected = "not calibrated: call fake_quantize with sample data first")]
+fn test_fake_quantize_forward_panics_before_calibration() {
+    let fq = FakeQuantize::new(FakeQuantConfig::int8());
+    let _ = fq.forward(&Tensor::new(&[1.0, 2.0], &[2]));
+}
+
+#[test]
+fn test_fake_quantize_forward_matches_fake_quantize_after_calibration() {
+    // int8 over [-63.5, 63.5]: scale = 63.5/127 = 0.5, zero point 0.
+    // x/0.5 = [-127, -1.2, 0.6, 127], rounded [-127, -1, 1, 127].
+    let data = [-63.5, -0.6, 0.3, 63.5];
+    let mut fq = FakeQuantize::new(FakeQuantConfig::int8());
+    let calibrated = fq.fake_quantize(&data);
+    assert_eq!(calibrated, [-63.5, -0.5, 0.5, 63.5]);
+
+    let output = fq.forward(&Tensor::new(&data, &[4]));
+    assert_eq!(output.data(), calibrated.as_slice());
 }
