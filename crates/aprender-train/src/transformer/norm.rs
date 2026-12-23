@@ -45,6 +45,13 @@ impl RMSNorm {
     ///
     /// RMSNorm(x) = x / sqrt(mean(x^2) + eps) * weight
     pub fn forward(&self, x: &Tensor) -> Tensor {
+        assert_eq!(
+            x.len(),
+            self.weight.len(),
+            "RMSNorm input length ({}) must match weight length ({})",
+            x.len(),
+            self.weight.len()
+        );
         contract_pre_rmsnorm!(x.data());
         self.forward_batched(x, 1, x.len())
     }
@@ -818,6 +825,14 @@ mod tests {
                 gw[j]
             );
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "RMSNorm input length")]
+    fn ts_rmsnorm_forward_refuses_wrong_length() {
+        let norm = RMSNorm::new(64, 1e-6);
+        let x = Tensor::from_vec(vec![1.0, 2.0, 3.0], false);
+        let _ = norm.forward(&x);
     }
 }
 
