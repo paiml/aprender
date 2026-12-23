@@ -5,7 +5,9 @@ import Mathlib.Tactic.NormNum
 /-!
 # Composing backward steps
 
-Rules for composing `RightBackward` steps and counterexamples for three autograd defects.
+Rules for composing `RightBackward` steps and counterexamples for three wrong forms: one (a step
+run once per path) is repaired in the code; the other two (the current `PredictionGrad::backward`
+loss step, and `LinearProbe::forward` with no backward step) are still in the code.
 The theorems are about real numbers; floats and the fact that the Rust code computes these
 formulas are tested, not proved.
 -/
@@ -112,8 +114,9 @@ theorem rightBackward_loss {l : (ι → ℝ) → ℝ} {grad x : ι → ℝ}
 example : RightBackward (fun (y : Fin 1 → ℝ) (_ : Unit) => y 0 ^ 2)
     (fun g _ => g () * 6) (fun _ => 3) := rightBackward_loss hasFDerivAt_sq_three
 
-/-- Adding `grad` without reading what arrived on the loss is wrong whenever `grad ≠ 0` (old
-`PredictionGrad::backward` in `crates/aprender-train/src/train/loss/prediction_grad.rs`). -/
+/-- Adding `grad` without reading what arrived on the loss is wrong for `grad ≠ 0`. The current
+`PredictionGrad::backward` (`crates/aprender-train/src/train/loss/prediction_grad.rs`) does this;
+no repair is part of this change. -/
 theorem handOnGrad_wrong {l : (ι → ℝ) → ℝ} {grad x : ι → ℝ}
     (hl : HasFDerivAt l (asMap grad) x) (hgrad : grad ≠ 0) :
     ¬ RightBackward (fun y (_ : Unit) => l y) (fun _ => grad) x := fun h => by
@@ -123,8 +126,9 @@ example : ¬ RightBackward (fun (y : Fin 1 → ℝ) (_ : Unit) => y 0 ^ 2)
     (fun _ _ => 6) (fun _ => 3) :=
   handOnGrad_wrong hasFDerivAt_sq_three fun h => absurd (congrFun h 0) (by norm_num)
 
-/-- Scaling a loss by `c ≠ 1` exposes the old `PredictionGrad::backward` bug in
-`crates/aprender-train/src/train/loss/prediction_grad.rs` (`0.1 * loss` trained like `loss`). -/
+/-- Scaling a loss by `c ≠ 1` exposes the current `PredictionGrad::backward` bug in
+`crates/aprender-train/src/train/loss/prediction_grad.rs`: `0.1 * loss` trains like `loss` today
+(no repair is part of this change). -/
 theorem handOnGrad_scaled_wrong {l : (ι → ℝ) → ℝ} {grad x : ι → ℝ} {c : ℝ}
     (hl : HasFDerivAt l (asMap grad) x) (hgrad : grad ≠ 0) (hc : c ≠ 1) :
     ¬ RightBackward (fun y (_ : Unit) => c * l y) (fun _ => grad) x ∧
