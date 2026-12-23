@@ -8,7 +8,7 @@
 //! Trained models (e.g. `BAAI/bge-reranker-base`, `cross-encoder/ms-marco-MiniLM-L-6-v2`)
 //! output a scalar relevance score in `[0, 1]` per (query, passage) pair.
 
-use crate::autograd::Tensor;
+use crate::autograd::{no_grad, Tensor};
 use crate::models::bert::config::BertConfig;
 use crate::models::bert::embeddings::BertEmbeddings;
 use crate::models::bert::encoder::BertEncoder;
@@ -136,7 +136,7 @@ impl CrossEncoder {
     /// Applies sigmoid to the raw logit for relevance interpretation.
     #[must_use]
     pub fn score(&self, input_ids: &[u32], token_type_ids: &[u32]) -> f32 {
-        let logit_tensor = self.forward(input_ids, token_type_ids);
+        let logit_tensor = no_grad(|| self.forward(input_ids, token_type_ids));
         let logit = logit_tensor.data()[0];
         sigmoid(logit)
     }
@@ -201,3 +201,7 @@ mod tests {
         assert_eq!(out.shape(), &[1, 2]);
     }
 }
+
+#[cfg(test)]
+#[path = "cross_encoder_score_tests.rs"]
+mod cross_encoder_score_tests;

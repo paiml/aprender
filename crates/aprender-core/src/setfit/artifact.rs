@@ -1016,8 +1016,7 @@ fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifac
             reason,
         };
 
-        let pooled = model
-            .encode_texts(&[input.as_str()])
+        let pooled = crate::autograd::no_grad(|| model.encode_texts(&[input.as_str()]))
             .map_err(|e| fail(e.to_string()))?;
         if pooled.shape().to_vec() != vec![1, d] {
             return Err(fail(format!(
@@ -1808,11 +1807,11 @@ impl VerifiedSetFitModel {
         }
         let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
         let pooled =
-            self.model
-                .encode_texts(&borrowed)
-                .map_err(|e| SetFitArtifactError::EncodeFailed {
+            crate::autograd::no_grad(|| self.model.encode_texts(&borrowed)).map_err(|e| {
+                SetFitArtifactError::EncodeFailed {
                     reason: e.to_string(),
-                })?;
+                }
+            })?;
         split_embedding_rows(&pooled, texts.len())
             .map_err(|reason| SetFitArtifactError::EncodeFailed { reason })
     }
@@ -2755,11 +2754,10 @@ fn rung8_replay_probes(
             ));
         }
 
-        let pooled = model.encode_texts(&[record.input.as_str()]).map_err(|e| {
-            SetFitArtifactError::EncodeFailed {
+        let pooled = crate::autograd::no_grad(|| model.encode_texts(&[record.input.as_str()]))
+            .map_err(|e| SetFitArtifactError::EncodeFailed {
                 reason: format!("probe {index} ({id}): {e}"),
-            }
-        })?;
+            })?;
         if pooled.shape() != [1, width] {
             return Err(probe_diverged(
                 index,

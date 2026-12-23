@@ -642,12 +642,12 @@ impl crate::setfit::artifact::VerifiedSetFitModel {
                 })?;
 
         // (3) Encode, keeping the identity the invocation hands back.
-        let (pooled, backend) =
-            self.model()
-                .encode_batch_traced(&batch)
-                .map_err(|e| ClassifyError::EncodeFailed {
-                    reason: e.to_string(),
-                })?;
+        let (pooled, backend) = crate::autograd::no_grad(|| {
+            self.model().encode_batch_traced(&batch)
+        })
+        .map_err(|e| ClassifyError::EncodeFailed {
+            reason: e.to_string(),
+        })?;
         let features = embedding_rows(&pooled, request.texts.len())?;
 
         // (4) The head, through its SINGLE logit implementation. Probabilities
@@ -2335,3 +2335,7 @@ mod classify_path {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "classify_tape_tests.rs"]
+mod classify_tape_tests;
