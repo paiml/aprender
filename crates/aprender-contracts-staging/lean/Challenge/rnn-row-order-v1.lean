@@ -5,7 +5,7 @@ import ProvableContracts.Theorems.Autograd.RecurrentRowOrder
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.bidirectional_order {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ₁ H) (bwd : Cell α σ₂ H) (B T I : ℕ) (x : List α) (hf0 : List σ₁) (hb0 : List σ₂) (hx : x.length = B * T * I) (hhf : hf0.length = B) (hhb : hb0.length = B) : let y := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.bidirectional_order {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ₁ H) (bwd : Cell α σ₂ H) (B T I : ℕ) (x : List α) (hf0 : List σ₁) (hb0 : List σ₂) (hx : x.length = B * T * I) (hhf : hf0.length = B) (hhb : hb0.length = B) : ∀ y, y = bidirectional fwd bwd B T I x hf0 hb0 → y.length = B * T * (2 * H) ∧ ∀ b (hb : b < B), ∀ t < T, ∀ f < H, y[(b * T + t) * (2 * H) + f]? = (fwd.out (rowStateAt fwd.step T I x b (hf0[b]'(hhf.symm ▸ hb)) (t + 1)))[f]? ∧ y[(b * T + t) * (2 * H) + (H + f)]? = (bwd.out (rowStateAt bwd.step T I (reverseSequence x B T I) b (hb0[b]'(hhb.symm ▸ hb)) (T - 1 - t + 1)))[f]? := sorry
 end ProvableContracts.Autograd
 end
 

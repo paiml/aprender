@@ -341,7 +341,7 @@ step `T - 1 - t` of the reversed sequence, both for sample `b`. -/
 theorem bidirectional_order {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ₁ H) (bwd : Cell α σ₂ H)
     (B T I : ℕ) (x : List α) (hf0 : List σ₁) (hb0 : List σ₂)
     (hx : x.length = B * T * I) (hhf : hf0.length = B) (hhb : hb0.length = B) :
-    let y := bidirectional fwd bwd B T I x hf0 hb0
+    ∀ y, y = bidirectional fwd bwd B T I x hf0 hb0 →
     y.length = B * T * (2 * H) ∧
     ∀ b (hb : b < B), ∀ t < T, ∀ f < H,
       y[(b * T + t) * (2 * H) + f]? =
@@ -349,6 +349,7 @@ theorem bidirectional_order {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ
       y[(b * T + t) * (2 * H) + (H + f)]? =
         (bwd.out (rowStateAt bwd.step T I (reverseSequence x B T I) b
           (hb0[b]'(hhb.symm ▸ hb)) (T - 1 - t + 1)))[f]? := by
+  intro y hy; subst hy
   have hr := reverseSequence_spec x B T I hx
   have hfw := forwardSequence_spec fwd B T I x hf0 hx hhf
   have hbr := forwardSequence_spec bwd B T I _ hb0 hr.1 hhb
