@@ -49,6 +49,10 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 
 - **`LinearAttention` divided by the wrong normaliser (#6532)**: the sum over the keys ran over the head dimension instead of the sequence, so the output was wrong in training and inference, and sequences shorter than the head dimension panicked. Since aprender 0.12.0. Models trained with this layer should be trained again.
 - **Quantization in `aprender-core` returned wrong numbers (since 0.12.0)**: `QuantizedLinear` added `bias * input_scale` instead of the bias after `set_input_scale`; `DynamicQuantizer` with `symmetric: false` and 8 bits or more cut every stored value above 127; `QuantizedLinear` with that setting, or with more than 8 bits, cut large weights (its weights now use the symmetric range). Bit widths that do not fit `i8` now panic, as does `FakeQuantize::disable_calibration` before any data (its outputs were NaN). The asymmetric zero point that `quantize` returns is now shifted by `2^(bits-1)`.
+- **Mixing and smoothing refuse bad input**: `Mixup::new` and `CutMix::new` panic on an alpha that is not finite (NaN looped forever), `cross_entropy_with_smoothing` on an epsilon outside 0 to 1, `Mixup::mix_samples`, `mix_labels` and `CutMixParams::apply` on lengths that do not match, and `StochasticDepth::linear_decay` on a total depth of 0, a depth above the total or a `max_drop` outside 0 to 1.
+- **Mixup and CutMix with a small alpha often returned 0.5 (#6532)**: both gamma draws behind the Beta sample underflowed `f32` to zero, and the fallback value was 0.5, about one draw in eight at alpha 0.01; the draws are combined in log space now. In 0.12.0 the same underflow gave NaN.
+- **Augmentations that did nothing are refused**: `RandAugment::with_augmentations` panics on `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and `Equalize`, and `apply_single` panics when a translation gets an image that does not hold whole channels.
+- **SpecAugment never masked the last bin with a partial mask (#6532)**: the start of a frequency or time mask was drawn from `0..n - width`; it is uniform in `0..=n - width` now. Since aprender 0.12.0.
 - **Softmax, `log_softmax` and GELU trained nothing below them (#6532)**: the functional `softmax`, `log_softmax` and `gelu` recorded no backward step. Gradients now pass them.
 - **Smooth L1, BCE-with-logits, NLL and smoothed cross-entropy gave no gradient (#6532)**: a model trained with one of these losses did not change. It trains now, and the NLL loss refuses a target that is no class.
 - **Norms without weights and `BatchNorm1d` in eval mode passed no gradient (#6532)**: the layers below them now train, and a frozen-statistics `BatchNorm1d` learns its scale and shift.
@@ -69,6 +73,8 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
 - **The quantization observer refuses values that are not finite (#6532)**: `QuantObserver::observe`, `FakeQuantize::fake_quantize` while calibrating and `DynamicQuantizer::quantize` panic on NaN or infinity, naming index and value, and on a range that overflows. Before, such a call returned a result: a NaN among finite values was skipped and became some number in the output. Frozen layers take what they took.
 - **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
+- **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
+- **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
 
 ## [0.82.0] - 2026-12-19
 
