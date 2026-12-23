@@ -95,6 +95,10 @@ impl LabelModel {
     /// * `n_lfs` - Number of labeling functions
     #[must_use]
     pub fn new(n_classes: usize, n_lfs: usize) -> Self {
+        assert!(
+            n_classes >= 1,
+            "n_classes must be at least 1, got {n_classes}"
+        );
         Self {
             n_classes,
             n_lfs,
@@ -182,8 +186,28 @@ impl LabelModel {
             .collect()
     }
 
+    /// Panic on a row that does not fit this model.
+    fn check_row(&self, lf_outputs: &[LFOutput]) {
+        assert!(
+            lf_outputs.len() == self.n_lfs,
+            "each row must hold {} outputs, got {}",
+            self.n_lfs,
+            lf_outputs.len()
+        );
+        for output in lf_outputs {
+            if let LFOutput::Label(label) = *output {
+                assert!(
+                    label < self.n_classes,
+                    "label must be below {}, got {label}",
+                    self.n_classes
+                );
+            }
+        }
+    }
+
     /// Class probabilities for the labeling function outputs of one sample.
     fn posterior(&self, lf_outputs: &[LFOutput]) -> Vec<f32> {
+        self.check_row(lf_outputs);
         let mut log_probs = vec![0.0_f32; self.n_classes];
 
         for (c, log_prob) in log_probs.iter_mut().enumerate() {
@@ -310,6 +334,13 @@ impl ConfidentLearning {
     /// Indices of samples likely to be mislabeled.
     #[must_use]
     pub fn find_label_issues(&self, labels: &[usize], pred_probs: &[Vector<f32>]) -> Vec<usize> {
+        assert_eq!(
+            labels.len(),
+            pred_probs.len(),
+            "got {} labels and {} predictions",
+            labels.len(),
+            pred_probs.len()
+        );
         let mut issues = Vec::new();
 
         for (i, (&label, probs)) in labels.iter().zip(pred_probs.iter()).enumerate() {
