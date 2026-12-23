@@ -278,6 +278,10 @@ fn validate_bits(bits: usize, symmetric: bool) {
 }
 
 /// Index of the `p`-th percentile among `n >= 1` sorted samples.
+///
+/// Returns `n - 1` for `p >= 100.0`; otherwise computes `p * n / 100.0` in
+/// `f64`, truncates to `usize` (rounding down for `p >= 0.0`), and clamps to
+/// `n - 1`.
 pub(super) fn percentile_index(n: usize, p: f32) -> usize {
     assert!(n >= 1, "percentile_index requires n >= 1, got {n}");
     if p >= 100.0 {
