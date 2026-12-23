@@ -224,12 +224,12 @@ fn generate_defs_file(contract: &Contract, module_name: &str) -> LeanFile {
         }
     }
 
-    content.push_str("import Mathlib.Data.Real.Basic\n");
-    content.push_str("import Mathlib.Data.Finset.Basic\n");
+    content.push_str("module\n\npublic import Mathlib.Basic.Real.Basic\n");
+    content.push_str("public import Mathlib.Data.Finset.Basic\n");
     for imp in &imports {
-        content.push_str(&format!("import {imp}\n"));
+        content.push_str(&format!("public import {imp}\n"));
     }
-    content.push('\n');
+    content.push_str("\n@[expose] public section\n\n");
 
     content.push_str(&format!("namespace ProvableContracts.{module_name}\n\n"));
 
@@ -264,11 +264,13 @@ fn generate_theorem_file(
     content.push_str("-- Generated with `pv lean`\n\n");
 
     // Imports
-    content.push_str(&format!("import ProvableContracts.Defs.{module_name}\n"));
+    content.push_str(&format!(
+        "module\n\npublic import ProvableContracts.Defs.{module_name}\n"
+    ));
     for imp in &lean.mathlib_imports {
-        content.push_str(&format!("import {imp}\n"));
+        content.push_str(&format!("public import {imp}\n"));
     }
-    content.push('\n');
+    content.push_str("\n@[expose] public section\n\n");
 
     // Lean-level dependencies
     if !lean.depends_on.is_empty() {
@@ -375,6 +377,11 @@ falsification_tests: []
             .content
             .contains("Mathlib.Analysis.SpecialFunctions.ExpDeriv"));
 
+        assert!(defs
+            .content
+            .contains("\nmodule\n\npublic import Mathlib.Basic.Real.Basic\n"));
+        assert!(!defs.content.contains("\nimport "));
+
         // Check theorem file
         let thm = &files[1];
         assert!(thm.path.contains("Theorems/Softmax/partition_of_unity"));
@@ -382,6 +389,12 @@ falsification_tests: []
         assert!(thm.content.contains("sorry"));
         assert!(thm.content.contains("Real.exp_pos"));
         assert!(thm.content.contains("Proof over reals"));
+        assert!(thm
+            .content
+            .contains("\nmodule\n\npublic import ProvableContracts.Defs.Softmax\n"));
+        for f in &files {
+            assert_eq!(f.content.matches("\n@[expose] public section\n").count(), 1);
+        }
     }
 
     #[test]

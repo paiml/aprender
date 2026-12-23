@@ -83,9 +83,11 @@ fn is_lean_proof_or_challenge_rel(rel: &str) -> bool {
 }
 #[rustfmt::skip]
 fn forbidden_lean_import(line: &str) -> Option<&str> {
-    let mut it = line.split("--").next().unwrap_or("").split_whitespace();
+    // Lean's module system writes `public import X`, `meta import X`, `import all X`: the modifiers are not the module.
+    let words = line.split("--").next().unwrap_or("").split_whitespace();
+    let mut it = words.skip_while(|w| matches!(*w, "public" | "private" | "meta"));
     if it.next()? != "import" { return None; }
-    let module = it.next()?;
+    let module = it.find(|w| *w != "all")?;
     let bad = module.split('.').any(|seg| matches!(seg, "Proofs" | "Proof" | "Challenge"));
     bad.then_some(module)
 }

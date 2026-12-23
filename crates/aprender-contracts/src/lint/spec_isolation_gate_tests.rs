@@ -400,3 +400,27 @@ equations:
         _ => panic!("expected NamedGateOutcome::Ran"),
     }
 }
+
+#[test]
+fn an_import_with_module_system_modifiers_is_still_an_import() {
+    // Lean's module system writes `public import X`, `meta import X`, `import all X`. A reader that knows only the
+    // bare `import X` sees no import at all in a migrated tree, and the gate passes without looking.
+    let bad = Some("ProvableContracts.Proofs.X");
+    for line in [
+        "import ProvableContracts.Proofs.X",
+        "public import ProvableContracts.Proofs.X",
+        "public meta import ProvableContracts.Proofs.X",
+        "import all ProvableContracts.Proofs.X",
+        "private import all ProvableContracts.Proofs.X",
+    ] {
+        assert_eq!(forbidden_lean_import(line), bad, "{line}");
+    }
+    for line in [
+        "public import ProvableContracts.Defs.Softmax",
+        "@[expose] public section",
+        "public theorem t : True := trivial",
+        "-- public import ProvableContracts.Proofs.X",
+    ] {
+        assert_eq!(forbidden_lean_import(line), None, "{line}");
+    }
+}
