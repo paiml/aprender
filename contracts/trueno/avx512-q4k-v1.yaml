@@ -85,7 +85,7 @@ proof_obligations:
 
 kani_harnesses:
 - id: KANI-Q4K-001
-  obligation: AVX-512 Q4K matches AVX2
+  obligation: AVX-512 Q4K GEMV stays within a floating-point rounding bound of the AVX2 result that grows with in_dim
   property: '|avx512 - avx2| < epsilon'
   bound: 16
   strategy: bounded_int

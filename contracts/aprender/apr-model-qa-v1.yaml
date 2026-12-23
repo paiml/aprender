@@ -198,13 +198,13 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_check_readonly
 - id: KANI-QA-002
-  obligation: QA gate composition is correct
+  obligation: The QA run passes exactly when no executed gate failed and any --min-executed floor is met; a skipped gate does not fail the run
   property: score == passed / enabled
   bound: 8
   strategy: exhaustive
   harness: verify_qa_score
 - id: KANI-QA-003
-  obligation: Check is deterministic
+  obligation: Two checks of the same unchanged file give the same stage verdicts
   property: check(path) == check(path)
   bound: 4
   strategy: exhaustive

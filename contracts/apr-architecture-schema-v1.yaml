@@ -267,7 +267,7 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-ARCH-001
-  obligation: Head dimension divides hidden size evenly
+  obligation: When head_dim is derived, validation accepts only configs whose hidden_size is divisible by num_heads
   property: hidden_size % num_heads == 0
   bound: 16
   strategy: bounded_int

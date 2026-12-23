@@ -142,7 +142,7 @@ proof_obligations:
 
 kani_harnesses:
 - id: KANI-AVX512-001
-  obligation: AVX-512 matches scalar numerically
+  obligation: AVX-512 GEMM stays within a floating-point rounding bound of the scalar result, per element
   property: '|avx512 - scalar| < epsilon'
   bound: 8
   strategy: bounded_int

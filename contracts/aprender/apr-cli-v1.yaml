@@ -647,7 +647,7 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-ACLI-001
-  obligation: Command parsing is deterministic
+  obligation: Two parses of the same argv give the same parsed command or the same error
   property: forall argv, parse(argv) == parse(argv)
   bound: 11
   strategy: exhaustive
@@ -677,7 +677,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_training_apply_output_dir
 - id: KANI-ACLI-006
-  obligation: Tokenizer vocabulary size matches requested size
+  obligation: Trained vocabulary is never larger than the requested size or the initial alphabet plus special tokens, whichever is larger
   property: len(vocab) == vocab_size after tokenize_apply()
   bound: 8
   strategy: exhaustive
@@ -689,7 +689,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_stdin_tempfile_cleanup
 - id: KANI-ACLI-008
-  obligation: Directory resolution is deterministic
+  obligation: Two resolutions of the same unchanged directory give the same model file or the same error
   property: forall dir, resolve_model_path(dir) == resolve_model_path(dir)
   bound: 8
   strategy: exhaustive

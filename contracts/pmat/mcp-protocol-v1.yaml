@@ -141,7 +141,7 @@ kani_harnesses:
   bound: 16
   strategy: exhaustive
 - id: KANI-MCP-004
-  obligation: Read-only tools are pure
+  obligation: Read-only tools change no file
   property: idempotent tools produce same result
   bound: 8
   strategy: exhaustive

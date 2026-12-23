@@ -171,13 +171,13 @@ kani_harnesses:
   strategy: bounded_int
   harness: verify_split_conservation
 - id: KANI-DATA-002
-  obligation: DataLoader yields all samples exactly once
+  obligation: DataLoader yields every sample exactly once unless drop_last is set
   property: sum(batch.len()) == N
   bound: 16
   strategy: bounded_int
   harness: verify_dataloader_conservation
 - id: KANI-DATA-003
-  obligation: Preprocessing is idempotent for special tokens
+  obligation: Text preprocessing only normalises and adds no special tokens
   property: special_tokens counted once
   bound: 8
   strategy: exhaustive

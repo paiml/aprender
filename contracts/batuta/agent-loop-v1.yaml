@@ -48,6 +48,7 @@ equations:
     postconditions:
     - "Final state is Done or Failed (no intermediate state on exit)"
     - "Failed state is absorbing (no transitions out)"
+    lean_theorem: Theorems.Agent_State_Machine
   context_compaction:
     formula: |
       token_count(messages) <= context_window × auto_threshold
@@ -128,9 +129,12 @@ proof_obligations:
     status: sorry
 - id: AL0479-SM-002
   type: state_machine
-  property: 'The agent loop has five phases'
-  formal: '∀ phase: LoopPhase ⇒ phase ∈ {Perceive, Reason, Act, Done, Error}'
+  property: Valid state transitions only
+  formal: No state reached without valid transition edge
   applies_to: all
+  lean:
+    theorem: Theorems.AgentStateMachine
+    status: sorry
 - id: AL0479-INV-003
   type: invariant
   property: Context window never exceeded

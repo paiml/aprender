@@ -309,7 +309,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_gpu_detection
 - id: KANI-GPU-003
-  obligation: Temperature zero produces non-empty output
+  obligation: Temperature zero produces non-empty output when max_tokens is positive and the first greedy token is not a stop token
   property: 'temp=0 => output.len() > 0'
   bound: 8
   strategy: bounded_int

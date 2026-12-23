@@ -275,7 +275,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_truncation_detected
 - id: KANI-FMT-005
-  obligation: Provenance blocks when enforced and missing
+  obligation: Provenance enforcement rejects GGUF-looking sources
   property: "enforce && !hash => Err"
   bound: 4
   strategy: exhaustive

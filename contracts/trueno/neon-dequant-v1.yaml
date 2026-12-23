@@ -127,7 +127,7 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-NEON-001
-  obligation: Non-zero output for non-zero input
+  obligation: NEON Q4K dequant matches scalar dequant (a non-zero block can dequantize to all zeros)
   property: 'nonzero block => nonzero output'
   bound: 8
   strategy: bounded_int

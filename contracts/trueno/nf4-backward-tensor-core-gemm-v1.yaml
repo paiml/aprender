@@ -225,7 +225,7 @@ kani_harnesses:
     solver: cadical
 
   - id: KANI-NBTC-002
-    obligation: No NaN propagation from valid inputs
+    obligation: No NaN propagation from bounded inputs
     property: Finite inputs produce finite outputs
     bound: 16
     strategy: exhaustive

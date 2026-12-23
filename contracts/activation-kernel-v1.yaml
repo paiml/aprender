@@ -295,10 +295,10 @@ verification_summary:
       - ReLU monotonic               -> Elementwise.relu_monotone     (max_le_max)
       - ReLU non-negative            -> Elementwise.relu_nonneg       (le_max_left)
       - ReLU idempotent (relu∘relu)  -> Elementwise.relu_idempotent   (relu_of_nonneg ∘ relu_nonneg)
-    No proof label (both branches are the definition itself; checked by test):
-      - Leaky-ReLU nonneg and negative branches
       - GELU ≥ 0 for x ≥ 0           -> Gelu.gelu_nonneg_of_nonneg    (tanh a > -1)
       - GELU ≤ x for x ≥ 0           -> Gelu.gelu_le_self_of_nonneg   (tanh a < 1)
+    No proof label (both branches are the definition itself; checked by test):
+      - Leaky-ReLU nonneg and negative branches
     Not applicable (runtime/empirical, no algebraic statement):
       - SIMD matches scalar (avx2 vs scalar within 4 ULP) -> fast-math ULP
         equivalence is a hardware/rounding property, not an algebraic identity.

@@ -236,7 +236,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_cache_content_addressed
 - id: KANI-MLC-003
-  obligation: Quantization compresses
+  obligation: Quantizing an F32 model to a target with fewer bits shrinks the tensor payload when at least one quantized tensor holds a full block
   property: output_size < input_size
   bound: 16
   strategy: bounded_int
