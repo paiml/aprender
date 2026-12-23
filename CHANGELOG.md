@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`LoRAAdapter` started with a low-rank `A`, and ignored dropout (#6532)**: the start values of `A` repeated every 7 numbers, so its rank was at most 6 and, for example, rows 0 and 7 of a rank-8 adapter on 16 inputs stayed equal in training. `A` now starts Gaussian; `B` stays zero. `LoRAAdapter::new` now panics for a dropout other than 0: it was stored and never used, and `apply` works on the weight, where input dropout cannot be done. Both since aprender 0.12.0.
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.

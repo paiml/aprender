@@ -38,7 +38,8 @@ pub struct LoRAConfig {
     pub alpha: f32,
     /// Target module names (e.g., `["q_proj", "v_proj"]`)
     pub target_modules: Vec<String>,
-    /// Dropout probability for `LoRA` layers
+    /// Dropout probability for `LoRA` layers (must be `0.0` for [`LoRAAdapter::new`], which does
+    /// not support dropout because [`LoRAAdapter::apply`] operates on weights rather than inputs)
     pub dropout: f32,
 }
 
@@ -67,6 +68,10 @@ impl LoRAConfig {
     }
 
     /// Set dropout probability.
+    ///
+    /// Note that [`LoRAAdapter::new`] rejects configs with `dropout > 0.0` (as well as negative
+    /// or `NaN` values) because [`LoRAAdapter::apply`] operates on weight matrices rather than
+    /// layer inputs.
     #[must_use]
     pub fn with_dropout(mut self, dropout: f32) -> Self {
         self.dropout = dropout;
@@ -103,24 +108,37 @@ pub struct LoRAAdapter {
 impl LoRAAdapter {
     /// Create a new `LoRA` adapter for a layer.
     ///
+    /// Initializes `lora_a` with zero-mean Gaussian weights (`std = sqrt(2 / input_dim)`) via
+    /// `crate::nn::kaiming_normal` and `lora_b` with zeros so the adapter starts as identity
+    /// (`W' = W + 0`).
+    ///
     /// # Arguments
     ///
     /// * `input_dim` - Input dimension of the layer
     /// * `output_dim` - Output dimension of the layer
     /// * `config` - `LoRA` configuration
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.dropout` is greater than `0.0` (or negative / `NaN`), because
+    /// [`LoRAAdapter::apply`] operates on weight matrices rather than layer inputs and therefore
+    /// cannot apply input dropout.
     #[must_use]
     pub fn new(input_dim: usize, output_dim: usize, config: LoRAConfig) -> Self {
-        // Initialize A with small values (simulating kaiming init), B with zeros
-        // This ensures the adapter starts as identity (W' = W + 0)
-        // Use small values for A (1/sqrt(input_dim) scale factor)
-        let scale = 0.01;
-        let a_data: Vec<f32> = (0..config.rank * input_dim)
-            .map(|i| {
-                // Simple deterministic init that varies by position
-                ((i % 7) as f32 - 3.0) * scale
-            })
-            .collect();
-        let lora_a = Tensor::new(&a_data, &[config.rank, input_dim]).requires_grad();
+        let dropout = config.dropout;
+        assert!(
+            dropout <= 0.0,
+            "LoRA dropout is not supported (got {dropout}); LoRAAdapter::apply operates on weights"
+        );
+        assert!(
+            dropout >= 0.0,
+            "LoRA dropout must be non-negative (got {dropout})"
+        );
+
+        // Initialize A with zero-mean Gaussian weights (std = sqrt(2 / input_dim)) and B with
+        // zeros so A has full rank while the adapter starts as identity (W' = W + 0).
+        let shape = [config.rank, input_dim];
+        let lora_a = crate::nn::kaiming_normal(&shape, input_dim, None).requires_grad();
         let lora_b = Tensor::zeros(&[output_dim, config.rank]).requires_grad();
 
         Self {
