@@ -856,6 +856,17 @@ fn validate_view_structure(
     view: &SetFitArtifactView,
     hf_name_map: &BTreeMap<String, String>,
 ) -> Result<(), SetFitArtifactError> {
+    validate_view_tensor_names(view, hf_name_map)?;
+    validate_view_tensor_shapes(view)?;
+    validate_view_head(view)
+}
+
+/// Step 1a of [`write_setfit_apr`]: the view's HF names cover the map 1:1 and
+/// the canonical map is injective.
+fn validate_view_tensor_names(
+    view: &SetFitArtifactView,
+    hf_name_map: &BTreeMap<String, String>,
+) -> Result<(), SetFitArtifactError> {
     // An HF name with no canonical entry is a typed error, NEVER a silently
     // dropped tensor.
     for hf in view.tensors.keys() {
@@ -885,6 +896,12 @@ fn validate_view_structure(
             ),
         });
     }
+    Ok(())
+}
+
+/// Step 1b of [`write_setfit_apr`]: every tensor declares a non-empty shape
+/// whose product matches its payload length.
+fn validate_view_tensor_shapes(view: &SetFitArtifactView) -> Result<(), SetFitArtifactError> {
     // The structural per-entry rule, applied to the DECLARED shape before any
     // payload is written.
     for (hf, (shape, data)) in &view.tensors {
@@ -903,7 +920,12 @@ fn validate_view_structure(
             });
         }
     }
+    Ok(())
+}
 
+/// Step 1c of [`write_setfit_apr`]: the head's label count, feature width, and
+/// coefficient lengths agree with one another and with the encoder.
+fn validate_view_head(view: &SetFitArtifactView) -> Result<(), SetFitArtifactError> {
     let num_labels = view.ordered_labels.len();
     if num_labels < 2 {
         return Err(SetFitArtifactError::InconsistentTensorSet {
@@ -1026,14 +1048,7 @@ fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifac
             )));
         }
         let embedding: Vec<f32> = pooled.data().to_vec();
-        for (position, value) in embedding.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(SetFitArtifactError::NonFiniteValue {
-                    path: format!("probes.{index}.embedding_hex.{position}"),
-                });
-            }
-        }
-
+        check_probe_floats_finite(index, "embedding_hex", &embedding)?;
         // The recorded logits come from `predict_logits` — THE single logit
         // implementation — rather than a second accumulation written here, so the
         // recorded logits and the recorded probabilities below cannot describe two
@@ -1062,18 +1077,8 @@ fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifac
             .map(|p| p as f32)
             .collect();
 
-        for (field, values) in [
-            ("logits_hex", &logits),
-            ("probabilities_hex", &probabilities),
-        ] {
-            for (position, value) in values.iter().enumerate() {
-                if !value.is_finite() {
-                    return Err(SetFitArtifactError::NonFiniteValue {
-                        path: format!("probes.{index}.{field}.{position}"),
-                    });
-                }
-            }
-        }
+        check_probe_floats_finite(index, "logits_hex", &logits)?;
+        check_probe_floats_finite(index, "probabilities_hex", &probabilities)?;
 
         // The label goes through the head's own `predict`, so the tie-break
         // (lowest index on an exact tie) is the house rule and not a second one
@@ -1103,6 +1108,22 @@ fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifac
         records.push(Value::Object(record));
     }
     Ok(records)
+}
+
+/// Refuse the first non-finite value in one computed probe field.
+fn check_probe_floats_finite(
+    index: usize,
+    field: &str,
+    values: &[f32],
+) -> Result<(), SetFitArtifactError> {
+    for (position, value) in values.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(SetFitArtifactError::NonFiniteValue {
+                path: format!("probes.{index}.{field}.{position}"),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Step 7 of [`write_setfit_apr`]: hand the tensors and the ONE document to the
@@ -2773,111 +2794,114 @@ fn rung8_replay_probes(
         }
         let observed_embedding: Vec<f32> = pooled.data().to_vec();
 
-        let expected_embedding = decode_probe_field(&record.embedding_hex);
-        if expected_embedding.len() != observed_embedding.len() {
-            return Err(probe_diverged(
-                index,
-                id,
-                "embedding_width",
-                0,
-                expected_embedding.len().to_string(),
-                observed_embedding.len().to_string(),
-                "exact",
-            ));
-        }
-        compare_probe_component(
+        check_probe_vector(
             index,
             id,
+            "embedding_width",
             "embedding",
-            &expected_embedding,
+            &record.embedding_hex,
             &observed_embedding,
             PROBE_EMBEDDING_ABS_TOLERANCE,
         )?;
-
-        // The logits are accumulated in `f64` in the SAME order the writer used
-        // and then narrowed, so the recorded and the replayed logits cannot
-        // describe two different computations.
-        let observed_logits = replay_logits(head, &observed_embedding, index, id)?;
-        let expected_logits = decode_probe_field(&record.logits_hex);
-        if expected_logits.len() != observed_logits.len() {
-            return Err(probe_diverged(
-                index,
-                id,
-                "logit_count",
-                0,
-                expected_logits.len().to_string(),
-                observed_logits.len().to_string(),
-                "exact",
-            ));
-        }
-        compare_probe_component(
-            index,
-            id,
-            "logit",
-            &expected_logits,
-            &observed_logits,
-            PROBE_LOGITS_ABS_TOLERANCE,
-        )?;
-
-        let observed_probabilities: Vec<f32> = head
-            .predict_proba(&[observed_embedding.clone()])
-            .map_err(|e| SetFitArtifactError::EncodeFailed {
-                reason: format!("probe {index} ({id}): {e}"),
-            })?
-            .into_iter()
-            .next()
-            .ok_or_else(|| SetFitArtifactError::EncodeFailed {
-                reason: format!("probe {index} ({id}): predict_proba returned no rows"),
-            })?
-            .into_iter()
-            .map(|p| p as f32)
-            .collect();
-        let expected_probabilities = decode_probe_field(&record.probabilities_hex);
-        if expected_probabilities.len() != observed_probabilities.len() {
-            return Err(probe_diverged(
-                index,
-                id,
-                "probability_count",
-                0,
-                expected_probabilities.len().to_string(),
-                observed_probabilities.len().to_string(),
-                "exact",
-            ));
-        }
-        compare_probe_component(
-            index,
-            id,
-            "probability",
-            &expected_probabilities,
-            &observed_probabilities,
-            PROBE_PROBABILITIES_ABS_TOLERANCE,
-        )?;
-
-        // Labels are compared EXACTLY. A tolerance on a label is a category
-        // error, and a "close enough" label is a wrong answer.
-        let observed_label = head
-            .predict(&[observed_embedding])
-            .map_err(|e| SetFitArtifactError::EncodeFailed {
-                reason: format!("probe {index} ({id}): {e}"),
-            })?
-            .into_iter()
-            .next()
-            .ok_or_else(|| SetFitArtifactError::EncodeFailed {
-                reason: format!("probe {index} ({id}): predict returned no rows"),
-            })?;
-        if observed_label != record.label {
-            return Err(probe_diverged(
-                index,
-                id,
-                "label",
-                0,
-                record.label.clone(),
-                observed_label,
-                "exact",
-            ));
-        }
+        replay_probe_head(head, observed_embedding, record, index, id)?;
     }
     Ok(())
+}
+
+/// Replay one probe's logits, probabilities, and argmax label through the rebuilt head.
+fn replay_probe_head(
+    head: &MultinomialLogisticRegression,
+    observed_embedding: Vec<f32>,
+    record: &SetFitProbeRecord,
+    index: usize,
+    id: &str,
+) -> Result<(), SetFitArtifactError> {
+    // The logits are accumulated in `f64` in the SAME order the writer used
+    // and then narrowed, so the recorded and the replayed logits cannot
+    // describe two different computations.
+    let observed_logits = replay_logits(head, &observed_embedding, index, id)?;
+    check_probe_vector(
+        index,
+        id,
+        "logit_count",
+        "logit",
+        &record.logits_hex,
+        &observed_logits,
+        PROBE_LOGITS_ABS_TOLERANCE,
+    )?;
+
+    let observed_probabilities: Vec<f32> = head
+        .predict_proba(&[observed_embedding.clone()])
+        .map_err(|e| SetFitArtifactError::EncodeFailed {
+            reason: format!("probe {index} ({id}): {e}"),
+        })?
+        .into_iter()
+        .next()
+        .ok_or_else(|| SetFitArtifactError::EncodeFailed {
+            reason: format!("probe {index} ({id}): predict_proba returned no rows"),
+        })?
+        .into_iter()
+        .map(|p| p as f32)
+        .collect();
+    check_probe_vector(
+        index,
+        id,
+        "probability_count",
+        "probability",
+        &record.probabilities_hex,
+        &observed_probabilities,
+        PROBE_PROBABILITIES_ABS_TOLERANCE,
+    )?;
+
+    // Labels are compared EXACTLY. A tolerance on a label is a category
+    // error, and a "close enough" label is a wrong answer.
+    let observed_label = head
+        .predict(&[observed_embedding])
+        .map_err(|e| SetFitArtifactError::EncodeFailed {
+            reason: format!("probe {index} ({id}): {e}"),
+        })?
+        .into_iter()
+        .next()
+        .ok_or_else(|| SetFitArtifactError::EncodeFailed {
+            reason: format!("probe {index} ({id}): predict returned no rows"),
+        })?;
+    if observed_label != record.label {
+        return Err(probe_diverged(
+            index,
+            id,
+            "label",
+            0,
+            record.label.clone(),
+            observed_label,
+            "exact",
+        ));
+    }
+    Ok(())
+}
+
+/// Decode one expected probe vector, verify its arity, and compare elementwise.
+fn check_probe_vector(
+    probe: usize,
+    probe_id: &str,
+    count_component: &'static str,
+    component: &'static str,
+    expected_hex: &[String],
+    observed: &[f32],
+    bound: f64,
+) -> Result<(), SetFitArtifactError> {
+    let expected = decode_probe_field(expected_hex);
+    if expected.len() != observed.len() {
+        return Err(probe_diverged(
+            probe,
+            probe_id,
+            count_component,
+            0,
+            expected.len().to_string(),
+            observed.len().to_string(),
+            "exact",
+        ));
+    }
+    compare_probe_component(probe, probe_id, component, &expected, observed, bound)
 }
 
 /// Recompute one probe's logits the way the writer recorded them.
