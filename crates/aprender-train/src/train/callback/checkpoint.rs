@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use super::traits::{CallbackAction, CallbackContext, TrainerCallback};
+use crate::io::{save_model, Model, ModelFormat, ModelMetadata, SaveConfig};
+use crate::Tensor;
 
 /// Checkpoint callback to save model state periodically
 ///
@@ -19,6 +21,8 @@ pub struct CheckpointCallback {
     best_loss: f32,
     /// Last saved epoch
     pub(crate) last_saved_epoch: Option<usize>,
+    /// Pending checkpoint `(epoch, write_periodic, write_best)` to write in `on_weights`
+    pending: Option<(usize, bool, bool)>,
 }
 
 impl CheckpointCallback {
@@ -30,6 +34,7 @@ impl CheckpointCallback {
             save_best: true,
             best_loss: f32::INFINITY,
             last_saved_epoch: None,
+            pending: None,
         }
     }
 
@@ -55,57 +60,59 @@ impl CheckpointCallback {
         self.checkpoint_dir.join("checkpoint_best.json")
     }
 
-    /// Save checkpoint (placeholder - actual implementation needs model access)
-    fn save_checkpoint(&mut self, epoch: usize, is_best: bool) {
-        // Ensure directory exists
-        std::fs::create_dir_all(&self.checkpoint_dir).ok();
-
-        // Placeholder: In real implementation, would serialize model state
-        let path = if is_best { self.best_checkpoint_path() } else { self.checkpoint_path(epoch) };
-
-        // Write a marker file (real implementation would save model weights)
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let info =
-            format!(r#"{{"epoch": {epoch}, "is_best": {is_best}, "timestamp": {timestamp}}}"#);
-        std::fs::write(&path, info).ok();
-
-        self.last_saved_epoch = Some(epoch);
+    /// Write parameter weights to periodic and/or best JSON checkpoint files
+    fn write_weights(
+        &mut self,
+        epoch: usize,
+        write_periodic: bool,
+        write_best: bool,
+        params: &[Tensor],
+    ) {
+        if let Err(err) = std::fs::create_dir_all(&self.checkpoint_dir) {
+            eprintln!("checkpoint NOT written to {}: {err}", self.checkpoint_dir.display());
+            return;
+        }
+        let named =
+            params.iter().enumerate().map(|(i, t)| (format!("param_{i}"), t.clone())).collect();
+        let meta = ModelMetadata::new(format!("checkpoint_epoch_{epoch}"), "trainer");
+        let (model, cfg) = (Model::new(meta, named), SaveConfig::new(ModelFormat::Json));
+        let mut wrote = false;
+        let paths = [
+            write_periodic.then(|| self.checkpoint_path(epoch)),
+            write_best.then(|| self.best_checkpoint_path()),
+        ];
+        for path in paths.into_iter().flatten() {
+            match save_model(&model, &path, &cfg) {
+                Ok(()) => wrote = true,
+                Err(err) => eprintln!("checkpoint NOT written to {}: {err}", path.display()),
+            }
+        }
+        if wrote {
+            self.last_saved_epoch = Some(epoch);
+        }
     }
 }
 
 impl TrainerCallback for CheckpointCallback {
     fn on_epoch_end(&mut self, ctx: &CallbackContext) -> CallbackAction {
-        let mut should_save = false;
-        let mut is_best = false;
-
-        // Check if we should save periodically
-        if let Some(interval) = self.save_every {
-            if (ctx.epoch + 1).is_multiple_of(interval) {
-                should_save = true;
-            }
-        }
-
-        // Check if this is the best model
+        let periodic = self.save_every.is_some_and(|n| (ctx.epoch + 1).is_multiple_of(n));
         let loss = ctx.val_loss.unwrap_or(ctx.loss);
-        if self.save_best && loss < self.best_loss {
+        let is_best = self.save_best && loss < self.best_loss;
+        if is_best {
             self.best_loss = loss;
-            should_save = true;
-            is_best = true;
         }
-
-        if should_save {
-            self.save_checkpoint(ctx.epoch, is_best);
-        }
-
+        self.pending = (periodic || is_best).then_some((ctx.epoch, periodic, is_best));
         CallbackAction::Continue
     }
 
     fn on_train_end(&mut self, ctx: &CallbackContext) {
-        // Save final checkpoint
-        self.save_checkpoint(ctx.epoch, false);
+        self.pending = Some((ctx.epoch, true, false));
+    }
+
+    fn on_weights(&mut self, _ctx: &CallbackContext, params: &mut [Tensor]) {
+        if let Some((epoch, write_periodic, write_best)) = self.pending.take() {
+            self.write_weights(epoch, write_periodic, write_best, params);
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -134,24 +141,30 @@ mod tests {
     fn test_checkpoint_callback_save_every() {
         let temp_dir = tempfile::tempdir().expect("temp file creation should succeed");
         let mut cb = CheckpointCallback::new(temp_dir.path()).save_every(2);
+        let mut params = vec![Tensor::from_vec(vec![1.0, 2.0], true)];
 
         let mut ctx = CallbackContext::default();
         ctx.loss = 1.0;
         cb.on_epoch_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
 
         ctx.epoch = 1;
         cb.on_epoch_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
         assert_eq!(cb.last_saved_epoch, Some(1));
+        assert!(cb.checkpoint_path(1).is_file());
     }
 
     #[test]
     fn test_checkpoint_callback_save_best_disabled() {
         let temp_dir = tempfile::tempdir().expect("temp file creation should succeed");
         let mut cb = CheckpointCallback::new(temp_dir.path()).save_best(false);
+        let mut params = vec![Tensor::from_vec(vec![1.0], true)];
 
         let mut ctx = CallbackContext::default();
         ctx.loss = 0.1;
         cb.on_epoch_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
         assert!(cb.last_saved_epoch.is_none());
     }
 
@@ -159,11 +172,14 @@ mod tests {
     fn test_checkpoint_callback_on_train_end() {
         let temp_dir = tempfile::tempdir().expect("temp file creation should succeed");
         let mut cb = CheckpointCallback::new(temp_dir.path());
+        let mut params = vec![Tensor::from_vec(vec![1.0, 2.0], true)];
 
         let ctx = CallbackContext { epoch: 5, ..Default::default() };
 
         cb.on_train_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
         assert_eq!(cb.last_saved_epoch, Some(5));
+        assert!(cb.checkpoint_path(5).is_file());
     }
 
     #[test]

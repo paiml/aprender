@@ -53,6 +53,7 @@ impl Trainer {
         if self.callbacks.on_train_begin(&ctx) == CallbackAction::Stop {
             return self.make_early_stop_result();
         }
+        self.apply_callback_lr();
 
         for epoch in 0..max_epochs {
             let action = self.fire_epoch_begin(epoch, max_epochs, final_loss);

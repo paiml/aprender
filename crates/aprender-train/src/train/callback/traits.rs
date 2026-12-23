@@ -5,6 +5,8 @@
 //! - `CallbackAction` - Actions a callback can request
 //! - `TrainerCallback` - The trait all callbacks implement
 
+use crate::Tensor;
+
 /// Context passed to callbacks with current training state
 #[derive(Clone, Debug)]
 pub struct CallbackContext {
@@ -80,6 +82,13 @@ pub trait TrainerCallback: Send {
     /// Called after each epoch
     fn on_epoch_end(&mut self, _ctx: &CallbackContext) -> CallbackAction {
         CallbackAction::Continue
+    }
+
+    /// Called after `on_epoch_end` and after `on_train_end` with mutable access to model parameters
+    fn on_weights(&mut self, _ctx: &CallbackContext, _params: &mut [Tensor]) {}
+    /// Return the next learning rate if this callback schedules the LR
+    fn next_lr(&self) -> Option<f32> {
+        None
     }
 
     /// Called before each training step

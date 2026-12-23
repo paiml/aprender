@@ -226,6 +226,27 @@ impl Trainer {
 
         save_model(&model, path, &config)
     }
+
+    /// Save a configured checkpoint when `metrics.epoch` hits `save_interval`
+    pub(crate) fn save_due_checkpoint(&self) {
+        let (Some(interval), Some(dir)) = (self.config.save_interval, &self.config.checkpoint_dir)
+        else {
+            return;
+        };
+        let epoch = self.metrics.epoch;
+        if interval == 0 || epoch == 0 || !epoch.is_multiple_of(interval) {
+            return;
+        }
+        let name = format!("checkpoint_epoch_{}", epoch - 1);
+        let path = dir.join(format!("{name}.safetensors"));
+        if self.params.is_empty() {
+            eprintln!("checkpoint NOT written to {}: trainer has no parameters", path.display());
+        } else if let Err(err) = std::fs::create_dir_all(dir) {
+            eprintln!("checkpoint NOT written to {}: {err}", dir.display());
+        } else if let Err(err) = self.save(&path, &name, "trainer") {
+            eprintln!("checkpoint NOT written to {}: {err}", path.display());
+        }
+    }
 }
 
 #[cfg(test)]

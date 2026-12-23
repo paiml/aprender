@@ -1,6 +1,7 @@
 //! Early stopping callback to halt training when loss plateaus
 
 use super::traits::{CallbackAction, CallbackContext, TrainerCallback};
+use crate::Tensor;
 
 /// Early stopping callback to halt training when loss plateaus
 ///
@@ -25,10 +26,12 @@ pub struct EarlyStopping {
     best_loss: f32,
     /// Epochs without improvement
     pub(crate) epochs_without_improvement: usize,
-    /// Whether to restore best weights (placeholder)
+    /// Whether to restore best weights when training stops early
     pub(crate) restore_best: bool,
     /// Monitor validation loss instead of training loss
     monitor_val: bool,
+    /// Snapshot of best parameter data for `restore_best`
+    best_weights: Option<Vec<ndarray::Array1<f32>>>,
 }
 
 impl EarlyStopping {
@@ -41,10 +44,11 @@ impl EarlyStopping {
             epochs_without_improvement: 0,
             restore_best: false,
             monitor_val: false,
+            best_weights: None,
         }
     }
 
-    /// Configure to restore best weights on stop
+    /// Configure to restore best weights when training stops early
     pub fn with_restore_best(mut self) -> Self {
         self.restore_best = true;
         self
@@ -63,6 +67,7 @@ impl EarlyStopping {
     pub fn reset(&mut self) {
         self.best_loss = f32::INFINITY;
         self.epochs_without_improvement = 0;
+        self.best_weights = None;
     }
 
     /// Check if loss improved
@@ -92,6 +97,20 @@ impl TrainerCallback for EarlyStopping {
             CallbackAction::Stop
         } else {
             CallbackAction::Continue
+        }
+    }
+
+    fn on_weights(&mut self, _ctx: &CallbackContext, params: &mut [Tensor]) {
+        if !self.restore_best {
+            return;
+        }
+        if self.epochs_without_improvement == 0 {
+            self.best_weights = Some(params.iter().map(|p| p.data().clone()).collect());
+        } else if self.epochs_without_improvement >= self.patience {
+            let Some(best) = &self.best_weights else { return };
+            for (p, saved) in params.iter_mut().zip(best).filter(|(p, s)| p.len() == s.len()) {
+                p.data_mut().assign(saved);
+            }
         }
     }
 

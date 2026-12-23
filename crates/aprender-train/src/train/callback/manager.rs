@@ -1,6 +1,7 @@
 //! Callback manager for dispatching events to multiple callbacks
 
 use super::traits::{CallbackAction, CallbackContext, TrainerCallback};
+use crate::Tensor;
 
 /// Manages multiple callbacks and dispatches events
 pub struct CallbackManager {
@@ -65,6 +66,18 @@ impl CallbackManager {
             }
         }
         CallbackAction::Continue
+    }
+
+    /// Fire weights hook on every callback (called after `on_epoch_end` and after `on_train_end`)
+    pub fn on_weights(&mut self, ctx: &CallbackContext, params: &mut [Tensor]) {
+        for cb in &mut self.callbacks {
+            cb.on_weights(ctx, params);
+        }
+    }
+
+    /// Return the last learning rate reported by any callback
+    pub fn next_lr(&self) -> Option<f32> {
+        self.callbacks.iter().rev().find_map(|cb| cb.next_lr())
     }
 
     /// Fire step begin event

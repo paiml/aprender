@@ -60,6 +60,10 @@ impl<S: LRScheduler + Send> TrainerCallback for LRSchedulerCallback<S> {
         CallbackAction::Continue
     }
 
+    fn next_lr(&self) -> Option<f32> {
+        Some(self.scheduler.get_lr())
+    }
+
     fn name(&self) -> &'static str {
         "LRSchedulerCallback"
     }

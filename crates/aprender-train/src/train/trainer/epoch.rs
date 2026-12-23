@@ -46,6 +46,7 @@ impl Trainer {
 
         // Record epoch metrics
         self.metrics.record_epoch(avg_loss, self.lr());
+        self.save_due_checkpoint();
 
         avg_loss
     }
@@ -285,5 +286,29 @@ mod tests {
             "step count mismatch: train_epoch={}, train={}",
             epoch_trainer.metrics.steps, train_trainer.metrics.steps
         );
+    }
+
+    #[test]
+    fn train_epoch_with_writes_configured_checkpoint() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let w = Tensor::from_vec(vec![0.0, 0.0], true);
+        let config = TrainConfig::new()
+            .with_log_interval(1000)
+            .without_grad_clip()
+            .with_checkpoints(1, dir.path().to_path_buf());
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(0.05, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0, 2.0], false),
+            Tensor::from_vec(vec![10.0], false),
+        )];
+
+        trainer.train_epoch_with(batches, |params, x| matmul(&params[0], x, 1, 2, 1));
+
+        let ckpt = dir.path().join("checkpoint_epoch_0.safetensors");
+        assert!(ckpt.is_file(), "expected checkpoint at {ckpt:?}");
+        let loaded = crate::io::load_model(&ckpt).expect("load safetensors checkpoint");
+        assert_eq!(loaded.parameters.len(), 1);
     }
 }

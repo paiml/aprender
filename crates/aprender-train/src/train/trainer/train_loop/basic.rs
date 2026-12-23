@@ -50,6 +50,7 @@ impl Trainer {
         if self.callbacks.on_train_begin(&ctx) == CallbackAction::Stop {
             return self.make_early_stop_result();
         }
+        self.apply_callback_lr();
 
         for epoch in 0..max_epochs {
             let action = self.fire_epoch_begin(epoch, max_epochs, final_loss);
@@ -133,7 +134,18 @@ impl Trainer {
     ) -> bool {
         let ctx =
             self.build_context(epoch, max_epochs, steps_per_epoch, steps_per_epoch, loss, val_loss);
-        self.callbacks.on_epoch_end(&ctx) == CallbackAction::Stop
+        let should_stop = self.callbacks.on_epoch_end(&ctx) == CallbackAction::Stop;
+        self.save_due_checkpoint();
+        self.callbacks.on_weights(&ctx, &mut self.params);
+        self.apply_callback_lr();
+        should_stop
+    }
+
+    /// Apply the learning rate reported by any LR scheduler callback
+    pub(super) fn apply_callback_lr(&mut self) {
+        if let Some(lr) = self.callbacks.next_lr() {
+            self.set_lr(lr);
+        }
     }
 
     /// Run the inner step loop for one epoch
@@ -172,7 +184,9 @@ impl Trainer {
             self.metrics.increment_step();
 
             let ctx = self.build_context(epoch, max_epochs, step, steps_per_epoch, loss, None);
-            if self.callbacks.on_step_end(&ctx) == CallbackAction::Stop {
+            let stop = self.callbacks.on_step_end(&ctx) == CallbackAction::Stop;
+            self.apply_callback_lr();
+            if stop {
                 return EpochStepResult { total_loss, num_batches, stopped_early: true };
             }
         }
@@ -238,6 +252,7 @@ impl Trainer {
     ) -> TrainResult {
         let ctx = self.build_context(self.metrics.epoch, max_epochs, 0, 0, final_loss, None);
         self.callbacks.on_train_end(&ctx);
+        self.callbacks.on_weights(&ctx, &mut self.params);
 
         TrainResult {
             final_epoch: self.metrics.epoch,
