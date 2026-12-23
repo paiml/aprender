@@ -15,6 +15,20 @@ use aprender::format::{apr_merge, MergeOptions, MergeReport, MergeStrategy};
 use humansize::{format_size, BINARY};
 use std::path::{Path, PathBuf};
 
+/// Validate optional SLERP / NuSLERP weights: single share in `[0, 1]` or one share per file.
+fn validate_slerp_weights(w: &[f32], file_count: usize) -> Result<()> {
+    if w.len() != 1 {
+        return validate_weight_values(w, file_count);
+    }
+    if !w[0].is_finite() || !(0.0..=1.0).contains(&w[0]) {
+        return Err(CliError::ValidationFailed(format!(
+            "Single SLERP weight must be in [0, 1], got {}",
+            w[0]
+        )));
+    }
+    Ok(())
+}
+
 /// Validate and resolve merge weights based on strategy (BUG-MERGE-001..004).
 fn validate_merge_weights(
     merge_strategy: MergeStrategy,
@@ -23,7 +37,7 @@ fn validate_merge_weights(
     strategy_name: &str,
     json_output: bool,
 ) -> Result<Option<Vec<f32>>> {
-    match merge_strategy {
+    let resolved = match merge_strategy {
         MergeStrategy::Weighted => {
             let w = weights.ok_or_else(|| {
                 CliError::ValidationFailed(
@@ -32,34 +46,42 @@ fn validate_merge_weights(
                 )
             })?;
             validate_weight_values(&w, file_count)?;
-            // GH-514: Only print weights in text mode to avoid contaminating JSON output
-            if !json_output {
-                println!("Weights: {:?}", w);
-            }
-            Ok(Some(w))
+            Some(w)
         }
-        MergeStrategy::Slerp | MergeStrategy::Dare => {
-            // SLERP uses first weight as interpolation t (default 0.5)
-            // DARE uses weights for per-model scaling (optional)
+        MergeStrategy::Slerp | MergeStrategy::NuSlerp => {
+            // First weight is model 1's share (a single weight w means w and 1 - w).
             if let Some(ref w) = weights {
-                // GH-514: Only print weights in text mode
-                if !json_output {
-                    println!("Weights: {:?}", w);
-                }
+                validate_slerp_weights(w, file_count)?;
             }
-            Ok(weights)
+            weights
         }
-        _ => {
-            if weights.is_some() {
-                eprintln!(
-                    "  {} --weights argument ignored for '{}' strategy.",
-                    output::badge_warn("WARN"),
-                    strategy_name
-                );
+        MergeStrategy::MultiSlerp | MergeStrategy::Sce => {
+            if let Some(ref w) = weights {
+                validate_weight_values(w, file_count)?;
             }
-            Ok(None)
+            weights
         }
+        MergeStrategy::Dare | MergeStrategy::Della => {
+            // Per-model scale factors on task-vector deltas (not normalized shares).
+            if let Some(ref w) = weights {
+                validate_scale_weights(w, file_count)?;
+            }
+            weights
+        }
+        _ if weights.is_some() => {
+            return Err(CliError::ValidationFailed(format!(
+                "--weights is not used by the '{strategy_name}' strategy. \
+                 Omit --weights or use a strategy that takes weights \
+                 (weighted, slerp, nuslerp, multi-slerp, sce, dare, della)."
+            )));
+        }
+        _ => None,
+    };
+    // GH-514: Only print weights in text mode to avoid contaminating JSON output
+    if let (false, Some(w)) = (json_output, &resolved) {
+        println!("Weights: {:?}", w);
     }
+    Ok(resolved)
 }
 
 /// Validate individual weight values: count, non-negative, finite, sum warning.
@@ -84,12 +106,36 @@ fn validate_weight_values(w: &[f32], file_count: usize) -> Result<()> {
             )));
         }
     }
-    let sum: f32 = w.iter().sum();
+    let sum: f64 = w.iter().map(|&x| f64::from(x)).sum();
+    if !(sum > 0.0 && sum.is_finite()) {
+        return Err(CliError::ValidationFailed(
+            "Weights must have a positive finite sum.".to_string(),
+        ));
+    }
     if (sum - 1.0).abs() > 0.01 {
         eprintln!(
             "  {} Weights sum to {sum:.3}, not 1.0. Results will be scaled accordingly.",
             output::badge_warn("WARN"),
         );
+    }
+    Ok(())
+}
+
+/// Validate per-model delta scale factors for DARE/DELLA: count and finiteness only.
+fn validate_scale_weights(w: &[f32], file_count: usize) -> Result<()> {
+    if w.len() != file_count {
+        return Err(CliError::ValidationFailed(format!(
+            "Weight count ({}) must match file count ({file_count}). Provide one scale factor per input model.",
+            w.len()
+        )));
+    }
+    for (i, &weight) in w.iter().enumerate() {
+        if !weight.is_finite() {
+            return Err(CliError::ValidationFailed(format!(
+                "Weight {} is not a valid number ({weight:.3}). Use finite values.",
+                i + 1
+            )));
+        }
     }
     Ok(())
 }
@@ -135,9 +181,15 @@ pub(crate) fn run_plan(
 ) -> Result<()> {
     validate_merge_inputs(files)?;
 
+    if let Some(out) = output {
+        aprender::format::converter::check_merge_output(&files[0], out)
+            .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+    }
+
     let merge_strategy: MergeStrategy = strategy.parse().map_err(|_| {
         CliError::ValidationFailed(format!(
-            "Unknown merge strategy: {strategy}. Supported: average, weighted, slerp, ties, dare"
+            "Unknown merge strategy: {strategy}. Supported: average, weighted, slerp, nuslerp, \
+             multi-slerp, sce, ties, dare, della, task-arithmetic, breadcrumbs"
         ))
     })?;
 
@@ -149,6 +201,20 @@ pub(crate) fn run_plan(
 
     let validated_weights =
         validate_merge_weights(merge_strategy, weights, files.len(), strategy, json_output)?;
+
+    let plan_options = MergeOptions {
+        strategy: merge_strategy,
+        weights: validated_weights.clone(),
+        base_model: base_model.clone(),
+        drop_rate,
+        density,
+        seed,
+        scales: None,
+        outlier_k: 3.0,
+        layer_ranges: None,
+    };
+    aprender::format::converter::validate_merge_plan(files, &plan_options)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
 
     // Compute total input size
     let total_input_size: u64 = files
@@ -270,7 +336,8 @@ pub(crate) fn run(
     // Parse merge strategy
     let merge_strategy: MergeStrategy = strategy.parse().map_err(|_| {
         CliError::ValidationFailed(format!(
-            "Unknown merge strategy: {strategy}. Supported: average, weighted, slerp, ties, dare"
+            "Unknown merge strategy: {strategy}. Supported: average, weighted, slerp, nuslerp, \
+             multi-slerp, sce, ties, dare, della, task-arithmetic, breadcrumbs"
         ))
     })?;
 
@@ -377,3 +444,7 @@ fn display_report(report: &MergeReport) {
 #[cfg(test)]
 #[path = "merge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "merge_honesty_tests.rs"]
+mod honesty_tests;

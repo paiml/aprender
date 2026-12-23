@@ -1,4 +1,3 @@
-
 // R-0b (#3002): the backend-resolution module. Declared here (an included
 // file whose own analysis is clean) rather than in lib.rs, whose include! tree
 // pulls pre-existing over-threshold functions the complexity hook would charge.
@@ -806,25 +805,25 @@ pub enum Commands {
         /// Model files to merge
         #[arg(value_name = "FILES", num_args = 2..)]
         files: Vec<ModelPath>,
-        /// Merge strategy (average, weighted, slerp, ties, dare)
+        /// Merge strategy (average, weighted, slerp, nuslerp, multi-slerp, sce, ties, dare, della, task-arithmetic, breadcrumbs)
         #[arg(long, default_value = "average")]
         strategy: FreeText,
-        /// Output file path (optional in --plan mode)
+        /// Output: .safetensors, or .apr if the first input is APR (optional with --plan)
         #[arg(short, long, required_unless_present = "plan")]
         output: Option<OutputPath>,
-        /// Weights for weighted merge (comma-separated, e.g., "0.7,0.3")
+        /// Weights in input order: shares for weighted/slerp/nuslerp/multi-slerp/sce, delta scales for dare/della (e.g., "0.7,0.3")
         #[arg(long, value_delimiter = ',')]
         weights: Option<Vec<f32>>,
-        /// Base model for TIES/DARE (task vectors computed as delta from base)
+        /// Base model for task-vector strategies (ties, dare, della, task-arithmetic, breadcrumbs)
         #[arg(long)]
         base_model: Option<ModelPath>,
-        /// DARE drop probability (default: 0.9)
+        /// Drop probability for DARE/DELLA (default: 0.9)
         #[arg(long, default_value = "0.9")]
         drop_rate: f32,
         /// TIES trim density threshold (default: 0.2)
         #[arg(long, default_value = "0.2")]
         density: f32,
-        /// RNG seed for DARE (default: 42)
+        /// RNG seed for DARE/DELLA (default: 42)
         #[arg(long, default_value = "42")]
         seed: u64,
         /// Plan mode (validate inputs, show merge plan, no execution)
@@ -895,7 +894,6 @@ pub enum Commands {
         json: bool,
     },
     /// Sovereign AI coding assistant — all inference local via realizar (PMAT-182)
-    
     Code {
         /// Path to local GGUF/APR model file (prefers .apr format)
         #[arg(long)]

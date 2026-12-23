@@ -10,6 +10,8 @@ mod config;
 mod trainer;
 
 #[cfg(test)]
+mod honesty_tests;
+#[cfg(test)]
 mod tests;
 
 // Re-export all public types

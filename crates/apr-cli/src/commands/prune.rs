@@ -1,12 +1,10 @@
 //! Prune command implementation (GH-247)
 //!
-//! Structured pruning pipeline for removing attention heads, MLP neurons,
-//! or entire layers from transformer models.
+//! Zeroes small weights (magnitude) or removes whole layers (depth).
 //!
 //! # Example
 //!
 //! ```bash
-//! apr prune model.apr --method structured --target-ratio 0.5 -o pruned.apr
 //! apr prune model.apr --method depth --remove-layers 20-24 -o pruned.apr
 //! apr prune model.apr --method magnitude --sparsity 0.5 -o pruned.apr
 //! apr prune model.apr --analyze --json
@@ -48,7 +46,7 @@ impl std::str::FromStr for PruneMethod {
             "wanda" => Ok(Self::Wanda),
             "sparsegpt" | "sparse_gpt" => Ok(Self::SparseGpt),
             _ => Err(format!(
-                "Unknown pruning method: {s}. Supported: magnitude, structured, depth, width, wanda, sparsegpt"
+                "Unknown pruning method: {s}. Supported: magnitude, depth"
             )),
         }
     }
@@ -65,7 +63,10 @@ fn validate_prune_params(
         return Err(CliError::FileNotFound(file.to_path_buf()));
     }
     let prune_method: PruneMethod = method.parse().map_err(CliError::ValidationFailed)?;
-    if target_ratio <= 0.0 || target_ratio >= 1.0 {
+    if !matches!(prune_method, PruneMethod::Magnitude | PruneMethod::Depth) {
+        return Err(not_implemented(method));
+    }
+    if !(target_ratio > 0.0 && target_ratio < 1.0) {
         return Err(CliError::ValidationFailed(format!(
             "Target ratio must be between 0 and 1 (exclusive), got {target_ratio}"
         )));
@@ -76,6 +77,27 @@ fn validate_prune_params(
         )));
     }
     Ok(prune_method)
+}
+
+/// Prune writes APR, with the metadata of an APR input: refuse anything else first.
+fn check_prune_files(file: &Path, out: Option<&Path>) -> Result<()> {
+    let apr = Path::new("out.apr");
+    aprender::format::converter::check_merge_output(file, apr)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
+    match out.filter(|o| o.extension().is_none_or(|e| e != "apr")) {
+        Some(o) => Err(CliError::ValidationFailed(format!(
+            "prune writes APR only; use a .apr output instead of {}",
+            o.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn not_implemented(method: &str) -> CliError {
+    CliError::ValidationFailed(format!(
+        "--method {method} is not implemented. Use --method magnitude (zeroes small weights) \
+         or --method depth --remove-layers <N-M> (removes whole layers)."
+    ))
 }
 
 /// Print the configuration summary table before pruning.
@@ -109,12 +131,34 @@ fn print_config_table(
     println!();
 }
 
-/// Validate depth-pruning specific arguments.
-fn validate_depth_args(prune_method: PruneMethod, remove_layers: Option<&str>) -> Result<()> {
-    if matches!(prune_method, PruneMethod::Depth) && remove_layers.is_none() {
-        return Err(CliError::ValidationFailed(
-            "Depth pruning requires --remove-layers (e.g., --remove-layers 20-24)".to_string(),
-        ));
+/// Validate method-specific arguments so ignored flags are refused before work.
+fn validate_method_args(
+    prune_method: PruneMethod,
+    sparsity: f32,
+    remove_layers: Option<&str>,
+) -> Result<()> {
+    match prune_method {
+        PruneMethod::Depth => {
+            if remove_layers.is_none() {
+                return Err(CliError::ValidationFailed(
+                    "Depth pruning requires --remove-layers (e.g., --remove-layers 20-24)"
+                        .to_string(),
+                ));
+            }
+            if sparsity > 0.0 {
+                return Err(CliError::ValidationFailed(
+                    "--sparsity only applies to --method magnitude; --method depth removes \
+                     whole layers via --remove-layers"
+                        .to_string(),
+                ));
+            }
+        }
+        PruneMethod::Magnitude if remove_layers.is_some() => {
+            return Err(CliError::ValidationFailed(
+                "--remove-layers only applies to --method depth, not magnitude".to_string(),
+            ));
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -157,7 +201,8 @@ pub(crate) fn run(
     // the run would reject the same invocation — so reject it here too rather
     // than print a plan for a command that cannot execute.
     if plan_only {
-        validate_depth_args(prune_method, remove_layers)?;
+        validate_method_args(prune_method, sparsity, remove_layers)?;
+        check_prune_files(file, output_path)?;
         return run_plan(
             file,
             prune_method,
@@ -174,6 +219,9 @@ pub(crate) fn run(
         )
     })?;
 
+    validate_method_args(prune_method, sparsity, remove_layers)?;
+    check_prune_files(file, Some(out))?;
+
     if !json_output {
         print_config_table(
             file,
@@ -185,8 +233,6 @@ pub(crate) fn run(
             calibration,
         );
     }
-
-    validate_depth_args(prune_method, remove_layers)?;
 
     if !json_output {
         output::pipeline_stage("Pruning", output::StageStatus::Running);
@@ -328,13 +374,11 @@ fn apply_pruning(
             let layers = remove_layers.expect("validated above");
             prune_depth(tensors, layers)
         }
-        PruneMethod::Structured | PruneMethod::Width => Ok(prune_magnitude(tensors, frac)),
-        PruneMethod::Wanda | PruneMethod::SparseGpt => Ok(prune_magnitude(tensors, frac)),
+        other => Err(not_implemented(&format!("{other:?}").to_lowercase())),
     }
 }
 
-/// Serialize pruned tensors and write the APR file to disk.
-#[allow(clippy::disallowed_methods)]
+/// Write the pruned tensors as APR, keeping the source's architecture and tokenizer.
 fn write_pruned_model(
     source_file: &Path,
     prune_method: PruneMethod,
@@ -343,29 +387,38 @@ fn write_pruned_model(
     pruned_tensors: &std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     out: &Path,
 ) -> Result<Vec<u8>> {
-    let mut writer = aprender::serialization::apr::AprWriter::new();
-    writer.set_metadata(
-        "pruning_method",
-        serde_json::json!(format!("{prune_method:?}")),
-    );
-    writer.set_metadata("pruning_ratio", serde_json::json!(target_ratio));
-    writer.set_metadata("pruning_sparsity", serde_json::json!(sparsity));
-    writer.set_metadata(
-        "source_file",
-        serde_json::json!(source_file.display().to_string()),
-    );
-
-    for (name, (data, shape)) in pruned_tensors {
-        writer.add_tensor_f32(name, shape.clone(), data);
-    }
-
-    let bytes = writer.to_bytes().map_err(|e| {
-        CliError::ValidationFailed(format!("Failed to serialize pruned model: {e}"))
-    })?;
-    std::fs::write(out, &bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write output: {e}")))?;
-
-    Ok(bytes)
+    let layers = pruned_tensors.keys().filter_map(|n| layer_index(n));
+    let num_layers = layers.map(|(_, layer)| layer + 1).max();
+    aprender::format::converter::write_apr_keeping_metadata(
+        source_file,
+        pruned_tensors,
+        out,
+        |metadata| {
+            if matches!(prune_method, PruneMethod::Depth) {
+                metadata.num_layers = num_layers.or(metadata.num_layers);
+            }
+            metadata.custom.insert(
+                "pruning_method".to_string(),
+                serde_json::Value::String(format!("{prune_method:?}")),
+            );
+            if let Some(n) = serde_json::Number::from_f64(f64::from(target_ratio)) {
+                metadata
+                    .custom
+                    .insert("pruning_ratio".to_string(), serde_json::Value::Number(n));
+            }
+            if let Some(n) = serde_json::Number::from_f64(f64::from(sparsity)) {
+                metadata
+                    .custom
+                    .insert("pruning_sparsity".to_string(), serde_json::Value::Number(n));
+            }
+            metadata.custom.insert(
+                "source_file".to_string(),
+                serde_json::Value::String(source_file.display().to_string()),
+            );
+        },
+    )
+    .map_err(|e| CliError::ValidationFailed(format!("Failed to write pruned model: {e}")))?;
+    Ok(std::fs::read(out)?)
 }
 
 /// Print pruning results as JSON or human-readable table.
@@ -523,3 +576,7 @@ fn read_param_count(file: &Path) -> Result<u64> {
 }
 
 include!("prune_include_01.rs");
+
+#[cfg(test)]
+#[path = "prune_tests.rs"]
+mod prune_tests;

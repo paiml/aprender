@@ -1,40 +1,13 @@
-//! Neural network pruning integration for Entrenar
+//! Neural network pruning schedules, configuration, and calibration helpers for Entrenar
 //!
-//! This module provides training-time pruning capabilities that integrate
-//! with the Aprender pruning primitives. It implements:
+//! This module provides pruning schedules, calibration collectors, and sparse
+//! export helpers. `PruningCallback` and `PruneTrainer` do not hold a model and
+//! refuse execution rather than simulating pruning; apply real pruning with
+//! `apr prune` or `aprender::pruning`.
 //!
 //! - **Pruning Schedules**: OneShot, Gradual, and Cubic sparsity schedules
-//! - **Pruning Callback**: Integration with the training loop
-//! - **Calibration Pipeline**: Activation collection for Wanda/SparseGPT
-//! - **Prune-Finetune Pipeline**: End-to-end pruning workflow
-//!
-//! # Toyota Way Principles
-//!
-//! - **Kaizen** (Continuous Improvement): Gradual pruning schedules
-//! - **Jidoka** (Quality at Source): Validates sparsity at each step
-//! - **Genchi Genbutsu** (Go and See): Uses real activation data
-//!
-//! # Example
-//!
-//! ```ignore
-//! use entrenar::prune::{PruningSchedule, PruningCallback, PruningConfig};
-//! use aprender::pruning::{MagnitudeImportance, WandaPruner};
-//!
-//! let schedule = PruningSchedule::Gradual {
-//!     start_step: 1000,
-//!     end_step: 10000,
-//!     initial_sparsity: 0.0,
-//!     final_sparsity: 0.5,
-//!     frequency: 100,
-//! };
-//!
-//! let config = PruningConfig::default()
-//!     .with_schedule(schedule)
-//!     .with_target_sparsity(0.5);
-//!
-//! let callback = PruningCallback::new(config);
-//! trainer.add_callback(callback);
-//! ```
+//! - **Calibration Collector**: Welford activation statistics for Wanda/SparseGPT
+//! - **Sparse Export**: Sparse tensor packaging helpers
 //!
 //! # References
 //!

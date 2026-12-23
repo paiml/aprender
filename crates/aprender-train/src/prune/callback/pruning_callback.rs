@@ -10,38 +10,17 @@ use crate::prune::config::PruningConfig;
 use crate::prune::schedule::PruningSchedule;
 use crate::train::callback::{CallbackAction, CallbackContext, TrainerCallback};
 
-/// Callback for applying pruning during training.
+/// Pruning callback placeholder.
 ///
-/// Integrates with the training loop to apply pruning at scheduled steps,
-/// collect calibration data for activation-weighted methods, and log
-/// pruning metrics.
-///
-/// # Toyota Way: Kaizen (Continuous Improvement)
-/// Gradual pruning allows the model to adapt incrementally to sparsity.
-///
-/// # Example
-///
-/// ```ignore
-/// use entrenar::prune::{PruningCallback, PruningConfig, PruningSchedule};
-///
-/// let config = PruningConfig::new()
-///     .with_schedule(PruningSchedule::Gradual {
-///         start_step: 1000,
-///         end_step: 5000,
-///         initial_sparsity: 0.0,
-///         final_sparsity: 0.5,
-///         frequency: 100,
-///     })
-///     .with_target_sparsity(0.5);
-///
-/// let callback = PruningCallback::new(config);
-/// trainer.add_callback(callback);
-/// ```
+/// A `TrainerCallback` has no access to model weights, so when enabled both
+/// `on_train_begin` and `on_step_end` return [`CallbackAction::Stop`] without
+/// advancing `current_sparsity` or `last_prune_step`. Use `apr prune` on the
+/// trained model instead.
 #[derive(Debug)]
 pub struct PruningCallback {
     /// Configuration for pruning
     config: PruningConfig,
-    /// Current achieved sparsity
+    /// Sparsity the schedule has reached
     current_sparsity: f32,
     /// Total parameters pruned so far
     parameters_pruned: usize,
@@ -91,7 +70,7 @@ impl PruningCallback {
         self.enabled
     }
 
-    /// Get the current achieved sparsity.
+    /// Get the sparsity the schedule has reached.
     pub fn current_sparsity(&self) -> f32 {
         self.current_sparsity
     }
@@ -132,6 +111,7 @@ impl PruningCallback {
     }
 
     /// Check if pruning should be applied at the given step.
+    #[cfg(test)]
     pub(crate) fn should_prune(&self, step: usize) -> bool {
         if !self.enabled {
             return false;
@@ -157,43 +137,32 @@ impl TrainerCallback for PruningCallback {
             eprintln!("[PruningCallback] Invalid schedule configuration: {e}");
             return CallbackAction::Stop;
         }
+        if self.enabled {
+            eprintln!(
+                "[PruningCallback] Refused: a training callback has no access to the model, so no \
+                 weights would be pruned. Use `apr prune` on the trained model."
+            );
+            return CallbackAction::Stop;
+        }
         CallbackAction::Continue
     }
 
-    fn on_step_end(&mut self, ctx: &CallbackContext) -> CallbackAction {
+    fn on_step_end(&mut self, _ctx: &CallbackContext) -> CallbackAction {
         if !self.enabled {
             return CallbackAction::Continue;
         }
-
-        let step = ctx.global_step;
-        let target_sparsity = self.config.schedule().sparsity_at_step(step);
-
-        // Check if we should prune at this step
-        if self.should_prune(step) {
-            // In a real implementation, we would:
-            // 1. Collect calibration data if needed
-            // 2. Compute importance scores
-            // 3. Apply pruning masks
-            // 4. Update metrics
-
-            // For now, simulate pruning progress
-            self.current_sparsity = target_sparsity;
-            self.last_prune_step = Some(step);
-
-            // Log pruning event (placeholder for actual logging)
-            // In production, this would integrate with the monitoring system
-        }
-
-        CallbackAction::Continue
+        // A callback has no access to model weights: refuse instead of
+        // advancing current_sparsity or last_prune_step without pruning.
+        CallbackAction::Stop
     }
 
     fn on_train_end(&mut self, _ctx: &CallbackContext) {
         // Log final pruning summary
         if self.parameters_pruned > 0 || self.current_sparsity > 0.0 {
             eprintln!(
-                "[PruningCallback] Training complete. Final sparsity: {:.2}%, Parameters pruned: {}",
-                self.current_sparsity * 100.0,
-                self.parameters_pruned
+                "[PruningCallback] The schedule reached {:.2}% sparsity. No weights were changed: \
+                 this callback has no access to the model.",
+                self.current_sparsity * 100.0
             );
         }
     }

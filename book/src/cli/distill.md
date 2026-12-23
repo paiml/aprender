@@ -14,10 +14,15 @@ apr distill [OPTIONS]
 
 ## Example
 
+Generate training text with a teacher, from a config that has `synthetic_data`:
+
 <!-- example-cost: model-required model: 7b.apr -->
 ```bash
-apr distill --teacher 7b.apr --student 0.5b.apr --data train.jsonl
+apr distill --config distill.yaml --stage generate
 ```
+
+Logit distillation runs only with `--backend cuda --dataset <DIR>` (a build with
+`--features cuda,training`). Every other way of distilling is refused.
 
 ## Full help
 

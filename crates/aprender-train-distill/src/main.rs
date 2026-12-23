@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run the distillation pipeline
+    /// Validate a config (--dry-run); config-driven training is refused
     Run {
         /// Path to configuration file
         #[arg(short, long)]
@@ -71,7 +71,7 @@ enum Commands {
         #[arg(short, long)]
         input: PathBuf,
 
-        /// Output format: safetensors, gguf, apr
+        /// Output format: safetensors, gguf, json (a plain tensor dump)
         #[arg(short, long, default_value = "safetensors")]
         format: String,
 
@@ -79,7 +79,7 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
 
-        /// Quantization: none, q8_0, q4_0
+        /// Quantization: none; q8_0 and q4_0 for gguf only
         #[arg(long, default_value = "none")]
         quantize: String,
     },
@@ -160,22 +160,7 @@ fn run_command(
         return Ok(());
     }
 
-    // Run pipeline
-    let result = run(&config)?;
-
-    if !cli.is_quiet() {
-        println!(
-            "\n{}",
-            entrenar_common::cli::styles::success("Distillation complete")
-        );
-        println!("  Output: {}", result.output_path.display());
-        println!("  Duration: {:.1}s", result.duration_seconds);
-        println!(
-            "  Improvement: {:.1}%",
-            result.metrics.improvement_ratio() * 100.0
-        );
-    }
-
+    run(&config)?;
     Ok(())
 }
 
@@ -242,6 +227,25 @@ fn ensure_parent_dir(path: &std::path::Path) -> entrenar_common::Result<()> {
     })
 }
 
+/// Refuse, before anything is read or written, what `export` cannot do.
+fn check_export(format: &str, quantize: &str) -> entrenar_common::Result<()> {
+    let quantized = !matches!(quantize, "none" | "None" | "f32");
+    let message = match format {
+        "safetensors" | "json" if !quantized => return Ok(()),
+        "safetensors" | "json" => "only gguf is quantized: use `--format gguf`, or drop --quantize",
+        "gguf" if !cfg!(feature = "hub") => "gguf export needs a build with --features hub",
+        "gguf" if !quantized => return Ok(()),
+        "gguf" if matches!(quantize, "q4_0" | "Q4_0" | "q8_0" | "Q8_0") => return Ok(()),
+        "gguf" => "unknown quantization: use none, q4_0 or q8_0",
+        _ => "unknown format; there is no APR writer here (export safetensors, then `apr import`)",
+    };
+    Err(entrenar_common::EntrenarError::ConfigValue {
+        field: format!("--format {format} --quantize {quantize}"),
+        message: message.into(),
+        suggestion: "Use safetensors, gguf or json".into(),
+    })
+}
+
 /// Dispatch export to the correct format handler.
 fn dispatch_export(
     format: &str,
@@ -253,7 +257,7 @@ fn dispatch_export(
     match format {
         "safetensors" => export_safetensors(weights, shapes, output),
         "gguf" => export_gguf(weights, shapes, output, quantize),
-        "apr" | "json" => export_apr(weights, output),
+        "json" => export_json(weights, shapes, output),
         other => Err(entrenar_common::EntrenarError::UnsupportedFormat {
             format: other.to_string(),
         }),
@@ -270,6 +274,18 @@ fn export_command(
     if !input.exists() {
         return Err(entrenar_common::EntrenarError::ModelNotFound {
             path: input.to_path_buf(),
+        });
+    }
+    check_export(format, quantize)?;
+
+    let mut magic = [0u8; 4];
+    if std::fs::File::open(input)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+        .is_ok()
+        && (&magic == b"APR\0" || &magic == b"APRN")
+    {
+        return Err(entrenar_common::EntrenarError::UnsupportedFormat {
+            format: "APR input (export reads SafeTensors; use `apr export` for APR files)".into(),
         });
     }
 
@@ -402,32 +418,61 @@ fn export_gguf(
     }
 }
 
-/// Export weights as APR (JSON) format via entrenar's io module.
-fn export_apr(
+/// Export weights as a plain JSON dump: name, shape and values of each tensor.
+fn export_json(
     weights: &std::collections::HashMap<String, Vec<f32>>,
+    shapes: &std::collections::HashMap<String, Vec<usize>>,
     output: &std::path::Path,
 ) -> entrenar_common::Result<()> {
-    // Build a simple JSON representation of the model weights
-    let model_data = serde_json::json!({
-        "format": "apr",
-        "version": "1.0",
-        "tensors": weights.iter().map(|(name, data)| {
-            serde_json::json!({
-                "name": name,
-                "shape": [data.len()],
-                "data": data,
-            })
-        }).collect::<Vec<_>>(),
-    });
+    let mut sorted_names: Vec<&String> = weights.keys().collect();
+    sorted_names.sort();
 
-    let json = serde_json::to_string_pretty(&model_data).map_err(|e| {
-        entrenar_common::EntrenarError::Serialization {
-            message: format!("APR JSON serialization failed: {e}"),
-        }
-    })?;
+    let tensors: Vec<serde_json::Value> = sorted_names
+        .iter()
+        .map(|name| {
+            let data = &weights[*name];
+            let shape = shapes
+                .get(*name)
+                .cloned()
+                .unwrap_or_else(|| vec![data.len()]);
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), serde_json::Value::String((*name).clone()));
+            obj.insert(
+                "shape".into(),
+                serde_json::Value::Array(
+                    shape
+                        .into_iter()
+                        .map(|d| serde_json::Value::from(d as u64))
+                        .collect(),
+                ),
+            );
+            obj.insert(
+                "data".into(),
+                serde_json::Value::Array(
+                    data.iter().map(|&v| serde_json::Value::from(v)).collect(),
+                ),
+            );
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+
+    let mut model_data = serde_json::Map::new();
+    model_data.insert(
+        "format".into(),
+        serde_json::Value::String("tensor-json".into()),
+    );
+    model_data.insert("version".into(), serde_json::Value::String("1.0".into()));
+    model_data.insert("tensors".into(), serde_json::Value::Array(tensors));
+
+    let json =
+        serde_json::to_string_pretty(&serde_json::Value::Object(model_data)).map_err(|e| {
+            entrenar_common::EntrenarError::Serialization {
+                message: format!("JSON serialization failed: {e}"),
+            }
+        })?;
 
     std::fs::write(output, json).map_err(|e| entrenar_common::EntrenarError::Io {
-        context: format!("writing APR output: {}", output.display()),
+        context: format!("writing JSON output: {}", output.display()),
         source: e,
     })
 }

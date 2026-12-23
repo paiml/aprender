@@ -15,7 +15,7 @@ apr finetune model.gguf \
   --output adapter.safetensors
 
 # Apply the adapter
-apr merge model.gguf adapter.safetensors -o fine-tuned.gguf
+apr finetune --merge model.apr --adapter adapter.safetensors -o fine-tuned.apr
 ```
 
 ## Training Pipeline
@@ -36,9 +36,7 @@ apr monitor
 ## Knowledge Distillation
 
 ```bash
-apr distill \
-  --teacher large-model.gguf \
-  --student small-model.gguf \
-  --data train.jsonl \
-  -o distilled.gguf
+# The teacher writes training text (config with `synthetic_data`);
+# then train the student on it with `apr finetune`.
+apr distill --config distill.yaml --stage generate
 ```

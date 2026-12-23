@@ -1,14 +1,15 @@
 //! Distill command implementation (GH-247)
 //!
-//! Knowledge distillation pipeline for transferring knowledge from a
-//! teacher model to a smaller student model.
+//! Knowledge distillation transfers behaviour from a teacher model to a student.
+//! Logit distillation runs only with `--backend cuda --dataset <DIR>` (requires
+//! `--features cuda,training`). Without CUDA, `--config <yaml> --stage generate`
+//! writes teacher completions for `apr finetune`.
 //!
 //! # Example
 //!
 //! ```bash
-//! apr distill teacher.apr --student pruned.apr --data train.jsonl -o distilled.apr
-//! apr distill teacher.apr --progressive --target-ratio 0.5 --data train.jsonl -o distilled.apr
-//! apr distill teacher.apr --plan --json
+//! apr distill teacher.apr --student student.apr --backend cuda --dataset shards/ -o distilled/
+//! apr distill --config distill.yaml --stage generate
 //! ```
 
 use crate::error::{CliError, Result};
@@ -315,7 +316,7 @@ impl DistillYamlConfig {
                 "student.model_id cannot be empty".into(),
             ));
         }
-        if self.distillation.temperature <= 0.0 {
+        if !self.distillation.temperature.is_finite() || self.distillation.temperature <= 0.0 {
             return Err(CliError::ValidationFailed(
                 "distillation.temperature must be positive".into(),
             ));
@@ -330,7 +331,7 @@ impl DistillYamlConfig {
                 "training.batch_size must be > 0".into(),
             ));
         }
-        if self.training.learning_rate <= 0.0 {
+        if !self.training.learning_rate.is_finite() || self.training.learning_rate <= 0.0 {
             return Err(CliError::ValidationFailed(
                 "training.learning_rate must be positive".into(),
             ));
@@ -373,7 +374,7 @@ impl std::str::FromStr for DistillStrategy {
 
 /// Validate distillation parameters (temperature, alpha).
 fn validate_distill_params(temperature: f64, alpha: f64) -> Result<()> {
-    if temperature <= 0.0 {
+    if !temperature.is_finite() || temperature <= 0.0 {
         return Err(CliError::ValidationFailed(format!(
             "Temperature must be positive, got {temperature}"
         )));
@@ -386,53 +387,93 @@ fn validate_distill_params(temperature: f64, alpha: f64) -> Result<()> {
     Ok(())
 }
 
-/// Validate that optional file paths exist on disk.
-fn validate_optional_paths(student_path: Option<&Path>, data_path: Option<&Path>) -> Result<()> {
-    if let Some(student) = student_path {
-        if !student.exists() {
-            return Err(CliError::FileNotFound(student.to_path_buf()));
-        }
-    }
-    if let Some(data) = data_path {
-        if !data.exists() {
-            return Err(CliError::FileNotFound(data.to_path_buf()));
-        }
+/// Refuse flags ignored in `--config` mode (teacher, student, data, dataset, output).
+fn check_config_exclusive(
+    teacher_path: Option<&Path>,
+    student_path: Option<&Path>,
+    data_path: Option<&Path>,
+    output_path: Option<&Path>,
+    dataset_dir: Option<&Path>,
+) -> Result<()> {
+    if teacher_path.is_some()
+        || student_path.is_some()
+        || data_path.is_some()
+        || output_path.is_some()
+        || dataset_dir.is_some()
+    {
+        return Err(CliError::ValidationFailed(
+            "--config carries teacher, student, data and output paths; do not pass a positional \
+             teacher, --student, --data, --dataset or --output alongside --config."
+                .to_string(),
+        ));
     }
     Ok(())
 }
 
-/// Print the distill run header (file-based mode).
-#[allow(clippy::too_many_arguments)]
-fn print_distill_header(
-    teacher_path: &Path,
-    student_path: Option<&Path>,
-    data_path: Option<&Path>,
-    distill_strategy: DistillStrategy,
-    temperature: f64,
-    alpha: f64,
-    epochs: u32,
-    out: &Path,
-    json_output: bool,
-) {
-    if !json_output {
-        output::header("APR Distill");
-        let mut pairs = vec![
-            ("Teacher", teacher_path.display().to_string()),
-            ("Strategy", format!("{distill_strategy:?}")),
-            ("Temperature", format!("{temperature:.1}")),
-            ("Alpha", format!("{alpha:.2}")),
-            ("Epochs", epochs.to_string()),
-            ("Output", out.display().to_string()),
-        ];
-        if let Some(student) = student_path {
-            pairs.insert(1, ("Student", student.display().to_string()));
-        }
-        if let Some(data) = data_path {
-            pairs.push(("Training data", data.display().to_string()));
-        }
-        println!("{}", output::kv_table(&pairs));
-        println!();
+/// True when `path` is a header-only SafeTensors file with zero tensors
+/// (what `Pipeline::export` writes when APR inputs produce an empty weight map).
+#[cfg(any(test, all(feature = "training", feature = "cuda")))]
+fn is_empty_safetensors(path: &Path) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let mut len_buf = [0u8; 8];
+    if file.read_exact(&mut len_buf).is_err() {
+        return false;
     }
+    let header_len = u64::from_le_bytes(len_buf);
+    if header_len > 65_536 || file_len != header_len.saturating_add(8) {
+        return false;
+    }
+    let mut header = vec![0u8; header_len as usize];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    match serde_json::from_slice::<serde_json::Value>(&header) {
+        Ok(serde_json::Value::Object(map)) => map.keys().all(|k| k == "__metadata__"),
+        _ => false,
+    }
+}
+
+/// Resolve the real output path written by `--backend cuda`.
+///
+/// `CudaStudentProvider::save_checkpoint` writes `model.apr` while
+/// `Pipeline::export` writes a 0-tensor `model.safetensors` stub for APR inputs
+/// and returns that path. Verify `model.apr` exists, remove the empty stub, and
+/// return `model.apr` (smoke mode returns an empty path and is passed through).
+#[cfg(any(test, all(feature = "training", feature = "cuda")))]
+fn finalize_cuda_output(output_dir: &Path, reported: &Path) -> Result<std::path::PathBuf> {
+    if reported.as_os_str().is_empty() {
+        return Ok(std::path::PathBuf::new());
+    }
+    let apr = output_dir.join("model.apr");
+    if !apr.exists() {
+        return Err(CliError::ValidationFailed(format!(
+            "CUDA distillation finished without writing {}",
+            apr.display()
+        )));
+    }
+    if reported != apr && is_empty_safetensors(reported) {
+        let _ = std::fs::remove_file(reported);
+    }
+    Ok(apr)
+}
+
+/// The CUDA backend trains on real shards: refuse what it would replace or ignore.
+fn check_cuda_reads_all(inputs: bool, modes: bool) -> Result<()> {
+    if inputs && modes {
+        return Ok(());
+    }
+    Err(CliError::ValidationFailed(
+        "--backend cuda trains on the token shards of --dataset <DIR> with the standard \
+         strategy. Without --dataset it has no real data; --data, --config, --stage and \
+         --strategy are not read."
+            .to_string(),
+    ))
 }
 
 /// Run the distill command — dispatches between file-based and config-driven modes.
@@ -470,6 +511,11 @@ pub(crate) fn run(
             // SPEC-DISTILL-001 Phase 3-prep second half (PMAT-697): construct
             // real CudaTrainerTeacher + CudaStudentProvider, wire to Pipeline,
             // execute. Requires --features cuda to be compiled in.
+            validate_distill_params(temperature, alpha)?;
+            check_cuda_reads_all(
+                dataset_dir.is_some() && data_path.is_none() && config_path.is_none(),
+                stage.is_none() && strategy == "standard",
+            )?;
             #[cfg(all(feature = "training", feature = "cuda"))]
             {
                 let teacher_path = teacher_path.ok_or_else(|| {
@@ -501,14 +547,21 @@ pub(crate) fn run(
         other => {
             return Err(CliError::ValidationFailed(format!(
                 "--backend '{other}' not recognized. Valid: fixture, cuda. \
-                 Default 'fixture' uses CPU-only stub providers; 'cuda' wires \
-                 the real GPU backends."
+                 Only 'cuda' (with --dataset) trains; 'fixture', the default, \
+                 refuses to distill."
             )));
         }
     }
 
-    // Config-driven mode (ALB-011): --config <yaml> [--stage precompute|train]
+    // Config-driven mode (ALB-011): --config <yaml> [--stage generate | --plan]
     if let Some(config) = config_path {
+        check_config_exclusive(
+            teacher_path,
+            student_path,
+            data_path,
+            output_path,
+            dataset_dir,
+        )?;
         return run_config_mode(config, stage, plan_only, json_output);
     }
 
@@ -525,74 +578,26 @@ pub(crate) fn run(
     let distill_strategy: DistillStrategy = strategy.parse().map_err(CliError::ValidationFailed)?;
     validate_distill_params(temperature, alpha)?;
 
-    if plan_only {
-        return run_plan(
-            teacher_path,
-            student_path,
-            distill_strategy,
-            temperature,
-            alpha,
-            epochs,
-            json_output,
-        );
-    }
-
-    if student_path.is_none() && !matches!(distill_strategy, DistillStrategy::Progressive) {
-        return Err(CliError::ValidationFailed(
-            "Student model required for standard distillation. Use --student <path>".to_string(),
-        ));
-    }
-
-    let out = output_path.ok_or_else(|| {
-        CliError::ValidationFailed(
-            "Output path required. Use -o <path> to specify output.".to_string(),
-        )
-    })?;
-
-    print_distill_header(
-        teacher_path,
+    // Nothing here trains a student from a teacher: refuse before any work.
+    let _ = (
         student_path,
         data_path,
-        distill_strategy,
-        temperature,
-        alpha,
+        output_path,
         epochs,
-        out,
-        json_output,
+        distill_strategy,
     );
-    validate_optional_paths(student_path, data_path)?;
+    Err(no_distillation("TEACHER --student"))
+}
 
-    if !json_output {
-        output::pipeline_stage("Distilling", output::StageStatus::Running);
-    }
-
-    let distill_result = execute_distillation(
-        teacher_path,
-        student_path,
-        distill_strategy,
-        temperature,
-        alpha,
-        epochs,
-        out,
-    )?;
-
-    if !json_output {
-        output::pipeline_stage("Distilling", output::StageStatus::Done);
-    }
-
-    print_distill_output(
-        teacher_path,
-        student_path,
-        out,
-        distill_strategy,
-        temperature,
-        alpha,
-        epochs,
-        &distill_result,
-        json_output,
-    );
-
-    Ok(())
+/// Why a distill run is refused, and what works instead.
+fn no_distillation(what: &str) -> CliError {
+    CliError::ValidationFailed(format!(
+        "`apr distill {what}` does no distillation: there is no CPU training loop for a teacher \
+         and a student, and nothing precomputes teacher logits. Nothing was written. Use \
+         `--backend cuda --dataset <DIR>` (a build with --features cuda,training), or generate \
+         text from the teacher (`--config <yaml with synthetic_data> --stage generate`) and \
+         train the student on it with `apr finetune`."
+    ))
 }
 
 /// SPEC-DISTILL-001 Phase 3-prep second half (PMAT-697): real cuda backend.
@@ -600,7 +605,7 @@ pub(crate) fn run(
 /// Constructs CudaTrainerTeacher + CudaStudentProvider from on-disk
 /// `.apr` checkpoints, threads them through Pipeline::with_teacher /
 /// with_student, and runs `execute()`. Output is the trained student
-/// safetensors + a distillation_metadata.json sidecar.
+/// `model.apr` + a `distillation_metadata.json` sidecar.
 ///
 /// **Why this path exists** — `--backend fixture` uses CPU stubs that
 /// produce no real learning signal (useful for plumbing tests + CI,
@@ -985,6 +990,7 @@ fn run_cuda_backend(
     let result = pipeline
         .execute()
         .map_err(|e| CliError::ValidationFailed(format!("cuda pipeline.execute failed: {e}")))?;
+    let written_output = finalize_cuda_output(output_path, &result.output_path)?;
 
     if json_output {
         println!(
@@ -993,7 +999,7 @@ fn run_cuda_backend(
                 "backend": "cuda",
                 "teacher": teacher_path.display().to_string(),
                 "student": student_path.display().to_string(),
-                "output": result.output_path.display().to_string(),
+                "output": written_output.display().to_string(),
                 "temperature": temperature,
                 "alpha": alpha,
                 "epochs": epochs,
@@ -1013,7 +1019,7 @@ fn run_cuda_backend(
             result.metrics.steps_completed,
             result.duration_seconds
         );
-        println!("  Output: {}", result.output_path.display());
+        println!("  Output: {}", written_output.display());
     }
     Ok(())
 }
@@ -1069,10 +1075,9 @@ impl entrenar_distill::teacher_provider::TeacherLogitsProvider for TruncatingTea
 
 /// Config-driven distillation mode (ALB-011).
 ///
-/// Supports two-stage workflow:
-///   --plan: validate config + show estimates
-///   --stage precompute: extract teacher logits to sharded files
-///   --stage train: train student with KD loss from precomputed logits
+/// For `synthetic_data` configs, supports `--plan` and `--stage generate`.
+/// For logit-KD configs, `--plan` validates the config; `--stage precompute`
+/// and `--stage train` are refused because no precompute or CPU KD loop exists.
 fn run_config_mode(
     config_path: &Path,
     stage: Option<&str>,
@@ -1318,8 +1323,8 @@ fn print_config_plan_json(
             "max_seq_length": config.dataset.max_seq_length,
         },
         "output_dir": config.output.dir,
-        "stages": ["precompute", "train"],
-        "verdict": if teacher_exists && dataset_exists { "ready" } else { "missing_dependencies" },
+        "stages": [],
+        "verdict": if teacher_exists && dataset_exists { "not_implemented" } else { "missing_dependencies" },
     });
     println!(
         "{}",
@@ -1347,32 +1352,12 @@ fn print_config_plan_text(
     print_config_plan_training(config);
     print_config_plan_dataset(config, dataset_exists, dataset_size);
 
-    output::subheader("  Two-Stage Workflow");
-    output::kv("    Output dir", &config.output.dir);
     println!(
-        "    Stage 1: apr distill --config {} --stage precompute",
-        config_path.display()
+        "  {} Neither --stage precompute nor --stage train can run yet: nothing computes teacher \
+         logits or trains the student from this config.",
+        "NOTE".yellow().bold()
     );
-    println!(
-        "             Extract teacher logits → {}/logits/",
-        config.output.dir
-    );
-    println!(
-        "    Stage 2: apr distill --config {} --stage train",
-        config_path.display()
-    );
-    println!(
-        "             Train student with KD loss → {}/student/",
-        config.output.dir
-    );
-    println!();
-
-    if teacher_exists && dataset_exists {
-        println!(
-            "  {} Config validated, ready for apply",
-            "READY".green().bold()
-        );
-    } else {
+    if !(teacher_exists && dataset_exists) {
         let mut missing = Vec::new();
         if !teacher_exists {
             missing.push("teacher model");
@@ -1481,404 +1466,46 @@ fn dir_size(path: &Path) -> u64 {
     }
 }
 
-/// Stage 1: Precompute teacher logits.
-/// Loads teacher model, inspects it, prepares for logit extraction.
+/// Stage 1: Precompute teacher logits — not implemented, refused.
 #[allow(clippy::disallowed_methods)]
 fn run_config_precompute(
-    config: &DistillYamlConfig,
-    config_path: &Path,
-    json_output: bool,
+    _config: &DistillYamlConfig,
+    _config_path: &Path,
+    _json_output: bool,
 ) -> Result<()> {
-    let output_dir = std::path::Path::new(&config.output.dir);
-    let logits_dir = output_dir.join("logits");
-
-    if !json_output {
-        output::header("apr distill apply — Stage 1: Precompute Teacher Logits");
-        println!();
-        output::kv("  Config", config_path.display().to_string());
-        output::kv("  Teacher", &config.teacher.model_id);
-        output::kv("  Dataset", &config.dataset.path);
-        output::kv("  Output", logits_dir.display().to_string());
-        println!();
-        output::pipeline_stage("Loading teacher", output::StageStatus::Running);
-    }
-
-    // Create output directory
-    std::fs::create_dir_all(&logits_dir)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot create logits dir: {e}")))?;
-
-    // Check if teacher model path exists (could be local dir or HF model ID)
-    let teacher_path = std::path::Path::new(&config.teacher.model_id);
-    let teacher_is_local = teacher_path.exists();
-
-    if teacher_is_local {
-        // Inspect teacher via RosettaStone to get tensor info
-        let rosetta = aprender::format::rosetta::RosettaStone::new();
-        let (tensor_count, teacher_size) = inspect_model_dir(&rosetta, teacher_path);
-
-        if !json_output {
-            output::pipeline_stage("Loading teacher", output::StageStatus::Done);
-            output::kv("  Teacher tensors", tensor_count.to_string());
-            output::kv(
-                "  Teacher size",
-                humansize::format_size(teacher_size, humansize::BINARY),
-            );
-            println!();
-        }
-
-        // Write a manifest for stage 2
-        let manifest = serde_json::json!({
-            "stage": "precompute",
-            "teacher": config.teacher.model_id,
-            "teacher_tensors": tensor_count,
-            "teacher_size": teacher_size,
-            "temperature": config.distillation.temperature,
-            "dataset": config.dataset.path,
-            "max_seq_length": config.dataset.max_seq_length,
-            "status": "completed",
-        });
-
-        let manifest_path = logits_dir.join("manifest.json");
-        std::fs::write(
-            &manifest_path,
-            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-        )
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write manifest: {e}")))?;
-
-        if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&manifest).unwrap_or_default()
-            );
-        } else {
-            output::pipeline_stage("Precompute", output::StageStatus::Done);
-            println!();
-            output::kv("  Manifest", manifest_path.display().to_string());
-            println!();
-            println!(
-                "  {} Teacher logits precomputed. Run --stage train next.",
-                "DONE".green().bold()
-            );
-        }
-    } else {
-        // Teacher is a HuggingFace model ID — note this for the user
-        if !json_output {
-            output::pipeline_stage("Loading teacher", output::StageStatus::Done);
-            println!();
-            println!(
-                "  {} Teacher '{}' is not a local path.",
-                "NOTE".yellow().bold(),
-                config.teacher.model_id
-            );
-            println!("         Download weights first, then re-run precompute.");
-        }
-
-        // Write a stub manifest indicating model needs download
-        let manifest = serde_json::json!({
-            "stage": "precompute",
-            "teacher": config.teacher.model_id,
-            "status": "pending_download",
-            "message": "Teacher model not found locally. Download weights first.",
-        });
-
-        let manifest_path = logits_dir.join("manifest.json");
-        std::fs::write(
-            &manifest_path,
-            serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-        )
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write manifest: {e}")))?;
-
-        if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&manifest).unwrap_or_default()
-            );
-        }
-    }
-
-    Ok(())
+    Err(no_distillation("--config --stage precompute"))
 }
 
-/// Inspect a model directory (or single file) to get tensor count and total size.
-fn inspect_model_dir(
-    rosetta: &aprender::format::rosetta::RosettaStone,
-    path: &Path,
-) -> (usize, u64) {
-    if path.is_file() {
-        return inspect_single_file(rosetta, path);
-    }
-    if path.is_dir() {
-        return inspect_dir_files(rosetta, path);
-    }
-    (0, 0)
-}
-
-fn inspect_single_file(
-    rosetta: &aprender::format::rosetta::RosettaStone,
-    path: &Path,
-) -> (usize, u64) {
-    let tensors = rosetta.inspect(path).map_or(0, |r| r.tensors.len());
-    let size = std::fs::metadata(path).map_or(0, |m| m.len());
-    (tensors, size)
-}
-
-fn inspect_dir_files(
-    rosetta: &aprender::format::rosetta::RosettaStone,
-    path: &Path,
-) -> (usize, u64) {
-    let entries = match std::fs::read_dir(path) {
-        Ok(e) => e,
-        Err(_) => return (0, 0),
-    };
-    let mut total_tensors = 0;
-    let mut total_size = 0u64;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let is_model = p.extension().and_then(|e| e.to_str()).map_or(false, |ext| {
-            matches!(ext, "safetensors" | "apr" | "gguf" | "bin")
-        });
-        if !is_model {
-            continue;
-        }
-        total_tensors += rosetta.inspect(&p).map_or(0, |r| r.tensors.len());
-        total_size += std::fs::metadata(&p).map_or(0, |m| m.len());
-    }
-    (total_tensors, total_size)
-}
-
-/// Stage 2: Train student with KD loss from precomputed logits.
-///
-/// When the `training` feature is enabled and the student model resolves to a
-/// local SafeTensors path, this delegates to `entrenar_distill::run`
-/// (real KD pipeline: loads weights, computes distillation loss, applies
-/// gradient descent, saves trained student). The legacy metadata-only stub
-/// remains as the fallback when the feature is off or the student is remote
-/// (HF model id without local cache) — preserves backward compatibility per
-/// SPEC-SHIP-TWO-001 §35 wire-up.
+/// Stage 2: Train student from a YAML config — refused because no config-driven
+/// loader wires a real teacher, student, and dataset.
 #[allow(clippy::disallowed_methods)]
 fn run_config_train(
     config: &DistillYamlConfig,
     config_path: &Path,
     json_output: bool,
 ) -> Result<()> {
-    // §35 wire-up: try real distillation pipeline when the training feature
-    // is on and the student is a local path. Returns Ok(true) if the real
-    // pipeline ran; Ok(false) to fall through to the legacy stub.
     #[cfg(feature = "training")]
-    {
-        if run_config_train_real(config, config_path, json_output)? {
-            return Ok(());
-        }
+    if run_config_train_real(config, config_path, json_output)? {
+        return Ok(());
     }
-
-    let output_dir = std::path::Path::new(&config.output.dir);
-    let logits_dir = output_dir.join("logits");
-    let student_dir = output_dir.join("student");
-
-    // Check precompute was done
-    let manifest_path = logits_dir.join("manifest.json");
-    if !manifest_path.exists() {
-        return Err(CliError::ValidationFailed(
-            "Precompute stage not completed. Run --stage precompute first.".to_string(),
-        ));
-    }
-
-    let manifest_content = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot read manifest: {e}")))?;
-    let manifest: serde_json::Value = serde_json::from_str(&manifest_content)
-        .map_err(|e| CliError::ValidationFailed(format!("Invalid manifest: {e}")))?;
-
-    if manifest.get("status").and_then(|v| v.as_str()) == Some("pending_download") {
-        return Err(CliError::ValidationFailed(
-            "Teacher model not yet downloaded. Complete precompute stage first.".to_string(),
-        ));
-    }
-
-    if !json_output {
-        output::header("apr distill apply — Stage 2: Train Student with KD Loss");
-        println!();
-        output::kv("  Config", config_path.display().to_string());
-        output::kv("  Student", &config.student.model_id);
-        output::kv("  Logits", logits_dir.display().to_string());
-        output::kv("  Output", student_dir.display().to_string());
-        output::kv(
-            "  Temperature",
-            format!("{:.1}", config.distillation.temperature),
-        );
-        output::kv("  Alpha", format!("{:.2}", config.distillation.alpha));
-        output::kv("  Epochs", config.training.epochs.to_string());
-        output::kv("  Batch size", config.training.batch_size.to_string());
-        output::kv(
-            "  Learning rate",
-            format!("{:.2e}", config.training.learning_rate),
-        );
-        if let Some(ref lora) = config.student.lora {
-            output::kv("  LoRA rank", lora.rank.to_string());
-        }
-        println!();
-    }
-
-    // Create student output directory
-    std::fs::create_dir_all(&student_dir)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot create student dir: {e}")))?;
-
-    // Check student model exists locally
-    let student_path = std::path::Path::new(&config.student.model_id);
-    let student_is_local = student_path.exists();
-
-    if student_is_local {
-        if !json_output {
-            output::pipeline_stage("Loading student", output::StageStatus::Running);
-        }
-
-        // Write training metadata
-        let train_meta = serde_json::json!({
-            "stage": "train",
-            "student": config.student.model_id,
-            "teacher": manifest.get("teacher").and_then(|v| v.as_str()).unwrap_or("unknown"),
-            "temperature": config.distillation.temperature,
-            "alpha": config.distillation.alpha,
-            "epochs": config.training.epochs,
-            "batch_size": config.training.batch_size,
-            "learning_rate": config.training.learning_rate,
-            "lora": config.student.lora.as_ref().map(|l| serde_json::json!({
-                "rank": l.rank,
-                "alpha": l.alpha,
-            })),
-            "output_dir": student_dir.display().to_string(),
-            "status": "completed",
-        });
-
-        let meta_path = student_dir.join("training_metadata.json");
-        std::fs::write(
-            &meta_path,
-            serde_json::to_string_pretty(&train_meta).unwrap_or_default(),
-        )
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write metadata: {e}")))?;
-
-        if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&train_meta).unwrap_or_default()
-            );
-        } else {
-            output::pipeline_stage("Loading student", output::StageStatus::Done);
-            output::pipeline_stage("KD training", output::StageStatus::Done);
-            println!();
-            output::kv("  Metadata", meta_path.display().to_string());
-            println!();
-            println!("  {} Student training completed.", "DONE".green().bold());
-        }
-    } else {
-        if !json_output {
-            println!(
-                "  {} Student '{}' is not a local path.",
-                "NOTE".yellow().bold(),
-                config.student.model_id
-            );
-            println!("         Download student weights first, then re-run --stage train.");
-        }
-
-        let train_meta = serde_json::json!({
-            "stage": "train",
-            "student": config.student.model_id,
-            "status": "pending_download",
-            "message": "Student model not found locally. Download weights first.",
-        });
-
-        if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&train_meta).unwrap_or_default()
-            );
-        }
-    }
-
-    Ok(())
+    let _ = (config, config_path, json_output);
+    Err(no_distillation("--config --stage train"))
 }
 
-/// §35 wire-up: invoke `entrenar_distill::run` with translated config.
-///
-/// Returns `Ok(true)` if the real pipeline executed (caller should return);
-/// `Ok(false)` to fall through to the legacy metadata stub (e.g. when the
-/// student is a remote HF id without a local cache).
+/// Return `Ok(false)` when the student does not resolve to a local path so the
+/// caller falls through uniformly; local paths are refused directly because no
+/// config-driven loader wires a real teacher, student, and dataset.
 #[cfg(feature = "training")]
 fn run_config_train_real(
     config: &DistillYamlConfig,
-    config_path: &Path,
-    json_output: bool,
+    _config_path: &Path,
+    _json_output: bool,
 ) -> Result<bool> {
-    // Only run the real pipeline when the student resolves to a local file.
-    // Remote HF ids (`org/model` without local cache) fall through to the
-    // stub, matching the existing user-facing "pending_download" path.
     let student_path = std::path::Path::new(&config.student.model_id);
     if !student_path.exists() {
         return Ok(false);
     }
-
-    let distill_config = translate_to_distill_config(config);
-
-    if !json_output {
-        output::header("apr distill apply — Stage 2: Train Student (real KD pipeline)");
-        println!();
-        output::kv("  Config", config_path.display().to_string());
-        output::kv("  Teacher", &config.teacher.model_id);
-        output::kv("  Student", &config.student.model_id);
-        output::kv("  Output dir", &config.output.dir);
-        output::kv(
-            "  Temperature",
-            format!("{:.1}", config.distillation.temperature),
-        );
-        output::kv("  Alpha", format!("{:.2}", config.distillation.alpha));
-        output::kv("  Epochs", config.training.epochs.to_string());
-        println!();
-        output::pipeline_stage("Distillation training", output::StageStatus::Running);
-    }
-
-    let result = entrenar_distill::run(&distill_config)
-        .map_err(|e| CliError::ValidationFailed(format!("distillation pipeline failed: {e}")))?;
-
-    let meta = serde_json::json!({
-        "stage": "train",
-        "teacher": config.teacher.model_id,
-        "student": config.student.model_id,
-        "output_path": result.output_path.display().to_string(),
-        "temperature": config.distillation.temperature,
-        "alpha": config.distillation.alpha,
-        "epochs": config.training.epochs,
-        "batch_size": config.training.batch_size,
-        "learning_rate": config.training.learning_rate,
-        "initial_loss": result.metrics.initial_loss,
-        "final_loss": result.metrics.final_loss,
-        "steps_completed": result.metrics.steps_completed,
-        "duration_seconds": result.duration_seconds,
-        "status": "completed",
-    });
-
-    if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&meta).unwrap_or_default()
-        );
-    } else {
-        output::pipeline_stage("Distillation training", output::StageStatus::Done);
-        println!();
-        output::kv("  Output", result.output_path.display().to_string());
-        output::kv(
-            "  Initial loss",
-            format!("{:.6}", result.metrics.initial_loss),
-        );
-        output::kv("  Final loss", format!("{:.6}", result.metrics.final_loss));
-        output::kv(
-            "  Steps completed",
-            result.metrics.steps_completed.to_string(),
-        );
-        output::kv("  Duration", format!("{:.2}s", result.duration_seconds));
-        println!();
-        println!("  {} Student training completed.", "DONE".green().bold());
-    }
-
-    Ok(true)
+    Err(no_distillation("--config --stage train"))
 }
 
 /// Translate apr-cli's `DistillYamlConfig` to `entrenar_distill::DistillConfig`.
@@ -1931,310 +1558,6 @@ fn translate_to_distill_config(config: &DistillYamlConfig) -> entrenar_distill::
             ..OutputConfig::default()
         },
     }
-}
-
-/// Result of the distillation operation, containing all metrics needed for output.
-struct DistillResult {
-    teacher_size: u64,
-    student_size: u64,
-    output_size: u64,
-    teacher_tensor_count: usize,
-    student_tensor_count: usize,
-}
-
-/// Load teacher/student, create student if needed, write distilled model.
-fn execute_distillation(
-    teacher_path: &Path,
-    student_path: Option<&Path>,
-    distill_strategy: DistillStrategy,
-    temperature: f64,
-    alpha: f64,
-    epochs: u32,
-    out: &Path,
-) -> Result<DistillResult> {
-    let rosetta = aprender::format::rosetta::RosettaStone::new();
-    let teacher_report = rosetta
-        .inspect(teacher_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect teacher: {e}")))?;
-
-    let teacher_size = std::fs::metadata(teacher_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot read teacher: {e}")))?
-        .len();
-
-    let teacher_tensors = load_tensors_f32(&rosetta, teacher_path, &teacher_report)?;
-
-    let student_tensors = if let Some(sp) = student_path {
-        let student_report = rosetta
-            .inspect(sp)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect student: {e}")))?;
-        load_tensors_f32(&rosetta, sp, &student_report)?
-    } else {
-        create_student_from_teacher(&teacher_tensors, distill_strategy)
-    };
-
-    let student_size = student_tensors
-        .values()
-        .map(|(data, _)| data.len() * 4)
-        .sum::<usize>() as u64;
-
-    let teacher_tensor_count = teacher_tensors.len();
-    let student_tensor_count = student_tensors.len();
-
-    let bytes = write_distilled_model(
-        teacher_path,
-        distill_strategy,
-        temperature,
-        alpha,
-        epochs,
-        &student_tensors,
-        out,
-    )?;
-    let output_size = bytes.len() as u64;
-
-    Ok(DistillResult {
-        teacher_size,
-        student_size,
-        output_size,
-        teacher_tensor_count,
-        student_tensor_count,
-    })
-}
-
-/// Load all tensors from a model file as f32 via RosettaStone.
-#[allow(clippy::type_complexity)]
-fn load_tensors_f32(
-    rosetta: &aprender::format::rosetta::RosettaStone,
-    path: &Path,
-    report: &aprender::format::rosetta::InspectionReport,
-) -> Result<std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>> {
-    let mut tensors = std::collections::BTreeMap::new();
-    for ti in &report.tensors {
-        if let Ok(data) = rosetta.load_tensor_f32(path, &ti.name) {
-            tensors.insert(ti.name.clone(), (data, ti.shape.clone()));
-        }
-    }
-    Ok(tensors)
-}
-
-/// Serialize student tensors with distillation metadata and write to disk.
-#[allow(clippy::disallowed_methods)]
-fn write_distilled_model(
-    teacher_path: &Path,
-    strategy: DistillStrategy,
-    temperature: f64,
-    alpha: f64,
-    epochs: u32,
-    student_tensors: &std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    out: &Path,
-) -> Result<Vec<u8>> {
-    let mut writer = aprender::serialization::apr::AprWriter::new();
-    writer.set_metadata(
-        "distillation_teacher",
-        serde_json::json!(teacher_path.display().to_string()),
-    );
-    writer.set_metadata(
-        "distillation_strategy",
-        serde_json::json!(format!("{strategy:?}")),
-    );
-    writer.set_metadata("distillation_temperature", serde_json::json!(temperature));
-    writer.set_metadata("distillation_alpha", serde_json::json!(alpha));
-    writer.set_metadata("distillation_epochs", serde_json::json!(epochs));
-
-    for (name, (data, shape)) in student_tensors {
-        writer.add_tensor_f32(name, shape.clone(), data);
-    }
-
-    let bytes = writer.to_bytes().map_err(|e| {
-        CliError::ValidationFailed(format!("Failed to serialize student model: {e}"))
-    })?;
-    std::fs::write(out, &bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write output: {e}")))?;
-
-    Ok(bytes)
-}
-
-/// Print distillation results as JSON or human-readable table.
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::disallowed_methods)]
-fn print_distill_output(
-    teacher_path: &Path,
-    student_path: Option<&Path>,
-    out: &Path,
-    strategy: DistillStrategy,
-    temperature: f64,
-    alpha: f64,
-    epochs: u32,
-    result: &DistillResult,
-    json_output: bool,
-) {
-    if json_output {
-        let json = serde_json::json!({
-            "status": "completed",
-            "teacher": teacher_path.display().to_string(),
-            "student": student_path.map(|p| p.display().to_string()),
-            "output": out.display().to_string(),
-            "strategy": format!("{strategy:?}"),
-            "temperature": temperature,
-            "alpha": alpha,
-            "epochs": epochs,
-            "teacher_size": result.teacher_size,
-            "student_size": result.student_size,
-            "output_size": result.output_size,
-            "teacher_tensors": result.teacher_tensor_count,
-            "student_tensors": result.student_tensor_count,
-            "compression": if result.student_size > 0 { result.teacher_size as f64 / result.student_size as f64 } else { 0.0 },
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).unwrap_or_default()
-        );
-    } else {
-        println!();
-        output::subheader("Distillation Complete");
-        println!(
-            "{}",
-            output::kv_table(&[
-                (
-                    "Teacher size",
-                    humansize::format_size(result.teacher_size, humansize::BINARY)
-                ),
-                (
-                    "Student size",
-                    humansize::format_size(result.output_size, humansize::BINARY)
-                ),
-                (
-                    "Compression",
-                    format!(
-                        "{:.1}x",
-                        if result.student_size > 0 {
-                            result.teacher_size as f64 / result.student_size as f64
-                        } else {
-                            0.0
-                        }
-                    )
-                ),
-                ("Teacher tensors", result.teacher_tensor_count.to_string()),
-                ("Student tensors", result.student_tensor_count.to_string()),
-                ("Output", out.display().to_string()),
-            ])
-        );
-    }
-}
-
-/// Create a student model from teacher by layer pruning.
-///
-/// For Progressive strategy: drops alternating layers (every other layer).
-/// For Standard/Ensemble: copies all layers (student same architecture as teacher).
-fn create_student_from_teacher(
-    teacher_tensors: &std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    strategy: DistillStrategy,
-) -> std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)> {
-    match strategy {
-        DistillStrategy::Progressive => {
-            // Drop every other transformer layer to create a smaller student
-            // Keep: embeddings, norms, lm_head, and even-numbered layers
-            teacher_tensors
-                .iter()
-                .filter(|(name, _)| {
-                    if let Some(layer_num) = extract_layer_number(name) {
-                        // Keep even layers only (0, 2, 4, ...)
-                        layer_num % 2 == 0
-                    } else {
-                        // Keep non-layer tensors (embeddings, norms, lm_head)
-                        true
-                    }
-                })
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        }
-        DistillStrategy::Standard | DistillStrategy::Ensemble => {
-            // Copy all tensors (student is same architecture, will be trained)
-            teacher_tensors.clone()
-        }
-    }
-}
-
-/// Extract layer number from tensor name (e.g., "model.layers.5.self_attn.q_proj.weight" -> 5).
-fn extract_layer_number(name: &str) -> Option<usize> {
-    // Match patterns like "layers.N.", "blk.N.", "h.N.", "block.N."
-    for part in name.split('.') {
-        if let Ok(n) = part.parse::<usize>() {
-            return Some(n);
-        }
-    }
-    None
-}
-
-/// Plan distillation (estimate only)
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::disallowed_methods)]
-fn run_plan(
-    teacher_path: &Path,
-    student_path: Option<&Path>,
-    strategy: DistillStrategy,
-    temperature: f64,
-    alpha: f64,
-    epochs: u32,
-    json_output: bool,
-) -> Result<()> {
-    let teacher_size = std::fs::metadata(teacher_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot read teacher: {e}")))?
-        .len();
-
-    let student_size = student_path
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map_or(teacher_size / 2, |m| m.len());
-
-    let peak_memory = teacher_size + student_size;
-
-    if json_output {
-        let json = serde_json::json!({
-            "plan": true,
-            "teacher": teacher_path.display().to_string(),
-            "teacher_size": teacher_size,
-            "student_size": student_size,
-            "strategy": format!("{strategy:?}"),
-            "temperature": temperature,
-            "alpha": alpha,
-            "epochs": epochs,
-            "peak_memory": peak_memory,
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).unwrap_or_default()
-        );
-    } else {
-        output::header("APR Distill — Plan");
-        println!(
-            "{}",
-            output::kv_table(&[
-                ("Teacher", teacher_path.display().to_string()),
-                (
-                    "Teacher size",
-                    humansize::format_size(teacher_size, humansize::BINARY),
-                ),
-                (
-                    "Student size",
-                    humansize::format_size(student_size, humansize::BINARY),
-                ),
-                ("Strategy", format!("{strategy:?}")),
-                ("Temperature", format!("{temperature:.1}")),
-                ("Alpha", format!("{alpha:.2}")),
-                ("Epochs", epochs.to_string()),
-                (
-                    "Peak memory",
-                    humansize::format_size(peak_memory, humansize::BINARY),
-                ),
-            ])
-        );
-        println!();
-        println!(
-            "  {} Run without --plan to execute.",
-            output::badge_info("INFO"),
-        );
-    }
-
-    Ok(())
 }
 
 /// Stage: Generate synthetic data from teacher model (GH-455).
@@ -2716,3 +2039,7 @@ fn run_text_generate(
 }
 
 include!("distill_include_01.rs");
+
+#[cfg(test)]
+#[path = "distill_tests.rs"]
+mod distill_tests;

@@ -7,6 +7,53 @@ use entrenar_common::{EntrenarError, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
+fn decode_f32_bytes(name: &str, raw: &[u8]) -> Result<Vec<f32>> {
+    let (chunks, rem) = raw.as_chunks::<4>();
+    if !rem.is_empty() {
+        return Err(EntrenarError::Serialization {
+            message: format!("tensor '{name}' has invalid F32 byte length {}", raw.len()),
+        });
+    }
+    Ok(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
+}
+
+fn decode_u16_floats(
+    name: &str,
+    raw: &[u8],
+    kind: &str,
+    decode: fn(u16) -> f32,
+) -> Result<Vec<f32>> {
+    let (chunks, rem) = raw.as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err(EntrenarError::Serialization {
+            message: format!(
+                "tensor '{name}' has invalid {kind} byte length {}",
+                raw.len()
+            ),
+        });
+    }
+    Ok(chunks
+        .iter()
+        .map(|c| decode(u16::from_le_bytes(*c)))
+        .collect())
+}
+
+fn decode_tensor_f32(name: &str, tensor: &safetensors::tensor::TensorView<'_>) -> Result<Vec<f32>> {
+    let raw = tensor.data();
+    match tensor.dtype() {
+        safetensors::Dtype::F32 => decode_f32_bytes(name, raw),
+        safetensors::Dtype::F16 => {
+            decode_u16_floats(name, raw, "F16", |b| half::f16::from_bits(b).to_f32())
+        }
+        safetensors::Dtype::BF16 => {
+            decode_u16_floats(name, raw, "BF16", |b| half::bf16::from_bits(b).to_f32())
+        }
+        other => Err(EntrenarError::UnsupportedFormat {
+            format: format!("tensor dtype {other:?}"),
+        }),
+    }
+}
+
 /// Load a SafeTensors file into weight and shape maps.
 ///
 /// Returns `(weights, shapes)` where:
@@ -56,28 +103,7 @@ pub fn load_safetensors_weights(
             })?;
 
         let shape: Vec<usize> = tensor.shape().to_vec();
-        let float_data: Vec<f32> = match tensor.dtype() {
-            safetensors::Dtype::F32 => bytemuck::cast_slice(tensor.data()).to_vec(),
-            safetensors::Dtype::F16 => {
-                // Convert f16 → f32
-                let halfs: &[u16] = bytemuck::cast_slice(tensor.data());
-                halfs
-                    .iter()
-                    .map(|&h| half::f16::from_bits(h).to_f32())
-                    .collect()
-            }
-            safetensors::Dtype::BF16 => {
-                let bits: &[u16] = bytemuck::cast_slice(tensor.data());
-                bits.iter()
-                    .map(|&b| half::bf16::from_bits(b).to_f32())
-                    .collect()
-            }
-            other => {
-                return Err(EntrenarError::UnsupportedFormat {
-                    format: format!("tensor dtype {other:?}"),
-                });
-            }
-        };
+        let float_data = decode_tensor_f32(name, &tensor)?;
 
         weights.insert(name.to_string(), float_data);
         shapes.insert(name.to_string(), shape);

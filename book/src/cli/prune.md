@@ -2,7 +2,7 @@
 
 # apr prune
 
-Prune model (structured/unstructured pruning) (GH-247)
+Prune model weights or layers (magnitude, depth) (GH-247)
 
 **Category**: Model Transform
 
@@ -16,8 +16,11 @@ apr prune [OPTIONS]
 
 <!-- example-cost: model-required model: model.apr -->
 ```bash
-apr prune model.apr --ratio 0.5 -o pruned.apr
+apr prune model.apr --method magnitude --sparsity 0.5 -o pruned.apr
 ```
+
+Supports `--method magnitude` and `--method depth --remove-layers <N-M>` on
+`.apr` files; `structured`, `width`, `wanda`, and `sparsegpt` are refused.
 
 ## Full help
 

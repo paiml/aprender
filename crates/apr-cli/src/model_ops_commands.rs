@@ -160,12 +160,12 @@ pub enum ModelOpsCommands {
         #[arg(long, value_name = "FILE", conflicts_with_all = FINETUNE_RECIPE_CARRIES)]
         recipe: Option<ConfigPath>,
     },
-    /// Prune model (structured/unstructured pruning) (GH-247)
+    /// Prune model weights or layers (magnitude, depth) (GH-247)
     Prune {
         /// Input model file
         #[arg(value_name = "FILE")]
         file: ModelPath,
-        /// Pruning method: magnitude, structured, depth, width, wanda, sparsegpt
+        /// Pruning method: magnitude or depth
         #[arg(long, short = 'm', default_value = "magnitude")]
         method: FreeText,
         /// Target pruning ratio (0-1)
@@ -186,7 +186,7 @@ pub enum ModelOpsCommands {
         /// Plan mode (estimate only)
         #[arg(long)]
         plan: bool,
-        /// Calibration data file
+        /// Calibration data file (not yet implemented; refused)
         #[arg(long, value_name = "FILE")]
         calibration: Option<InputFile>,
     },
@@ -198,13 +198,13 @@ pub enum ModelOpsCommands {
         /// Student model file
         #[arg(long, value_name = "FILE")]
         student: Option<ModelPath>,
-        /// Training data file
+        /// Training data file (not read by --backend cuda; use --dataset)
         #[arg(long, short = 'd', value_name = "FILE")]
         data: Option<InputFile>,
         /// Output file path
         #[arg(short, long)]
         output: Option<OutputPath>,
-        /// Distillation strategy: standard, progressive, ensemble
+        /// Distillation strategy: standard (progressive and ensemble are refused)
         #[arg(long, default_value = "standard")]
         strategy: FreeText,
         /// Temperature for softmax scaling
@@ -219,15 +219,15 @@ pub enum ModelOpsCommands {
         /// Plan mode (estimate only)
         #[arg(long)]
         plan: bool,
-        /// YAML config file for two-stage distillation (ALB-011)
+        /// YAML config file (for --stage generate with synthetic_data, or --plan)
         #[arg(long, value_name = "FILE")]
         config: Option<ConfigPath>,
-        /// Distillation stage: precompute, train (logit KD), or generate (text-based, GH-455)
+        /// Distillation stage: generate (text-based). precompute and train are refused.
         #[arg(long, value_name = "STAGE")]
         stage: Option<FreeText>,
         /// SPEC-DISTILL-001 Phase 3-prep (PMAT-697): teacher/student backend
-        /// selector. `fixture` (default) uses the in-memory FixtureTeacher
-        /// + FixtureStudent (CPU-only, useful for plumbing tests + CI).
+        /// selector. `fixture` (default) has no teacher or student to train, so a
+        /// distill run with it is refused.
         /// `cuda` constructs CudaTrainerTeacher + CudaStudentProvider from
         /// the on-disk teacher / student checkpoints — required for the
         /// real F-DISTILL-SMOKE-001 falsifier on GPU hardware.
@@ -239,13 +239,7 @@ pub enum ModelOpsCommands {
         /// SPEC-DISTILL-001 Phase 4 Stage B-2: real-corpus training data.
         /// Path to a directory containing `.bin` token shards (u32 LE,
         /// matching the format `apr tokenize encode-corpus` produces).
-        /// When set, the distillation pipeline reads batches from this
-        /// directory via `ShardBatchSource`. When unset (the default),
-        /// the pipeline uses `SyntheticBatchSource` (identity-mapping
-        /// smoke; see PMAT-698m / PMAT-698o).
-        ///
-        /// Phase 4 50K-step dispatch sets this to a tokenized Python
-        /// corpus directory.
+        /// Required with `--backend cuda`.
         #[arg(long, value_name = "DIR")]
         dataset: Option<InputFile>,
     },
@@ -323,9 +317,15 @@ mod target_modules_parse_tests {
 
     #[test]
     fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
+        assert_eq!(
+            parse_tm(&["--target-modules", "q_proj,v_proj"])
+                .unwrap()
+                .as_deref(),
+            Some("q_proj,v_proj")
+        );
         assert_eq!(parse_tm(&[]).unwrap(), None);
-        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        let err =
+            parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }

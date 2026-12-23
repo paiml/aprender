@@ -66,3 +66,6 @@ pub use lottery::{
     LotteryTicketConfig, LotteryTicketPruner, LotteryTicketPrunerBuilder, RewindStrategy,
     WinningTicket,
 };
+
+#[cfg(test)]
+mod scores_rules_tests;

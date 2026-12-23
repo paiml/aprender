@@ -1,6 +1,4 @@
-//! Prune-finetune trainer implementation.
-//!
-//! Provides the main trainer that orchestrates the full pruning pipeline.
+//! Prune-finetune trainer (configuration and state only).
 
 use crate::prune::calibrate::CalibrationCollector;
 use crate::prune::data_loader::CalibrationDataLoader;
@@ -8,23 +6,12 @@ use crate::prune::pipeline::{PruneFinetunePipeline, PruningMetrics, PruningStage
 
 use super::config::PruneTrainerConfig;
 
-/// Prune-finetune trainer that orchestrates the full pipeline.
-///
-/// # Example
-///
-/// ```ignore
-/// use entrenar::prune::{PruneTrainer, PruneTrainerConfig, PruningConfig};
-///
-/// fn example() -> Result<(), Box<dyn std::error::Error>> {
-///     let config = PruneTrainerConfig::new()
-///         .with_pruning(PruningConfig::default().with_target_sparsity(0.5))
-///         .with_finetune_epochs(3);
-///
-///     let mut trainer = PruneTrainer::new(config);
-///     trainer.run()?;
-///     Ok(())
-/// }
-/// ```
+/// Why every phase of [`PruneTrainer`] is refused.
+const NO_MODEL: &str = "PruneTrainer holds no model, so it cannot calibrate, prune, fine-tune, \
+    evaluate or export anything. Use `apr prune <model> --method magnitude` or `--method depth`.";
+
+/// Configuration and state of a prune-finetune run. It holds no model: every
+/// phase returns an error instead of reporting work that was not done.
 #[derive(Debug)]
 pub struct PruneTrainer {
     /// Configuration.
@@ -112,157 +99,34 @@ impl PruneTrainer {
         Ok(())
     }
 
-    /// Run calibration phase.
-    ///
-    /// In a real implementation, this would:
-    /// 1. Run forward passes through the model
-    /// 2. Collect activation statistics for each layer
-    /// 3. Store statistics in the calibration collector
+    /// Refused: there is no model to run calibration batches through.
     pub fn calibrate(&mut self) -> Result<(), String> {
-        if self.pipeline.stage() != PruningStage::Idle
-            && self.pipeline.stage() != PruningStage::Calibrating
-        {
-            return Err("Cannot calibrate in current stage".to_string());
-        }
-
-        // Initialize calibration if not done
-        if self.calibration.is_none() && self.config.pruning.requires_calibration() {
-            self.calibration = Some(CalibrationCollector::new(
-                crate::prune::calibrate::CalibrationConfig::new()
-                    .with_num_samples(self.config.calibration.num_samples()),
-            ));
-        }
-
-        // Start calibration stage if at Idle
-        if self.pipeline.stage() == PruningStage::Idle {
-            if let Some(cal) = self.calibration.take() {
-                self.pipeline.start_calibration(cal);
-            } else {
-                // No calibration needed, advance from Idle to Calibrating
-                self.pipeline.advance();
-            }
-        }
-
-        // Process calibration batches
-        for _batch in &self.data_loader {
-            // In real implementation:
-            // 1. Forward pass through model
-            // 2. Extract activations at each layer
-            // 3. Update calibration statistics
-        }
-
-        // Advance from Calibrating to ComputingImportance
-        if self.pipeline.stage() == PruningStage::Calibrating {
-            self.pipeline.advance();
-        }
-
-        Ok(())
+        Err(NO_MODEL.to_string())
     }
 
-    /// Run the pruning phase.
-    ///
-    /// In a real implementation, this would:
-    /// 1. Compute importance scores using calibration data
-    /// 2. Generate sparsity masks
-    /// 3. Apply masks to model weights
+    /// Refused: there are no weights to prune.
     pub fn prune(&mut self) -> Result<(), String> {
-        // Advance through importance computation
-        while self.pipeline.stage() == PruningStage::ComputingImportance {
-            // Compute importance scores
-            self.pipeline.advance();
-        }
-
-        if self.pipeline.stage() != PruningStage::Pruning {
-            return Err(format!("Cannot prune in stage {:?}", self.pipeline.stage()));
-        }
-
-        // In real implementation:
-        // 1. Generate masks based on importance and target sparsity
-        // 2. Apply masks to model weights
-        // 3. Record metrics
-
-        let target_sparsity = self.config.pruning.target_sparsity();
-        self.pipeline.metrics_mut().target_sparsity = target_sparsity;
-        self.pipeline.metrics_mut().achieved_sparsity = target_sparsity;
-
-        self.pipeline.advance();
-        Ok(())
+        Err(NO_MODEL.to_string())
     }
 
-    /// Run the fine-tuning phase.
-    ///
-    /// In a real implementation, this would:
-    /// 1. Set up optimizer with fine-tuning learning rate
-    /// 2. Run training epochs
-    /// 3. Track loss and metrics
+    /// Refused: there is no model to fine-tune.
     pub fn finetune(&mut self) -> Result<(), String> {
-        if self.pipeline.stage() != PruningStage::FineTuning {
-            return Err(format!("Cannot finetune in stage {:?}", self.pipeline.stage()));
-        }
-
-        for epoch in 0..self.config.finetune_epochs {
-            self.current_epoch = epoch;
-
-            // In real implementation:
-            // 1. Run training epoch
-            // 2. Track loss
-            // 3. Optionally save checkpoint
-
-            // Simulate loss decrease
-            let loss = 1.0 / (epoch + 1) as f32;
-            self.pipeline.metrics_mut().record_finetune_loss(loss);
-        }
-
-        self.pipeline.advance();
-        Ok(())
+        Err(NO_MODEL.to_string())
     }
 
-    /// Run evaluation phase.
+    /// Refused: there is no model to evaluate.
     pub fn evaluate(&mut self) -> Result<(), String> {
-        if self.pipeline.stage() != PruningStage::Evaluating {
-            return Err(format!("Cannot evaluate in stage {:?}", self.pipeline.stage()));
-        }
-
-        // In real implementation:
-        // 1. Run evaluation on validation set
-        // 2. Compute perplexity/accuracy
-        // 3. Record metrics
-
-        self.pipeline.advance();
-        Ok(())
+        Err(NO_MODEL.to_string())
     }
 
-    /// Run export phase.
+    /// Refused: there is no model to export.
     pub fn export(&mut self) -> Result<(), String> {
-        if self.pipeline.stage() != PruningStage::Exporting {
-            return Err(format!("Cannot export in stage {:?}", self.pipeline.stage()));
-        }
-
-        // In real implementation:
-        // 1. Save pruned model
-        // 2. Export to desired format (SafeTensors, GGUF, etc.)
-
-        self.pipeline.advance();
-        Ok(())
+        Err(NO_MODEL.to_string())
     }
 
-    /// Run the full prune-finetune pipeline.
+    /// Always refused: see [`PruneTrainer`].
     pub fn run(&mut self) -> Result<PruningMetrics, String> {
-        self.initialize()?;
-        self.calibrate()?;
-        self.prune()?;
-
-        if self.config.pruning.fine_tune_after_pruning() {
-            self.finetune()?;
-        }
-
-        if self.config.evaluate_pre_post {
-            self.evaluate()?;
-        }
-
-        self.export()?;
-
-        Ok(self.metrics().clone())
+        Err(NO_MODEL.to_string())
     }
 
     /// Reset the trainer to initial state.
