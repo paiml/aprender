@@ -207,3 +207,80 @@ fn test_drop_mode_debug() {
     assert!(batch_debug.contains("Batch"));
     assert!(row_debug.contains("Row"));
 }
+
+#[test]
+#[should_panic(expected = "samples must have the same length, got 3 and 2")]
+fn test_mixup_length_mismatch_is_refused() {
+    let x1 = Vector::from_slice(&[1.0, 2.0, 3.0]);
+    let x2 = Vector::from_slice(&[4.0, 5.0]);
+    let _ = Mixup::new(0.4).mix_samples(&x1, &x2, 0.5);
+}
+
+#[test]
+fn test_mixup_empty_samples_give_empty() {
+    let empty = Vector::from_slice(&[]);
+    assert_eq!(Mixup::new(0.4).mix_samples(&empty, &empty, 0.5).len(), 0);
+}
+
+#[test]
+#[should_panic(expected = "images must hold 4 values, got 2 and 4")]
+fn test_cutmix_short_image_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.0,
+        x1: 0,
+        y1: 0,
+        x2: 2,
+        y2: 2,
+    };
+    let _ = params.apply(&[1.0; 2], &[2.0; 4], 1, 2, 2);
+}
+
+#[test]
+#[should_panic(expected = "total_depth must be at least 1 for depth 1, got 0")]
+fn test_linear_decay_zero_total_depth_is_refused() {
+    let _ = StochasticDepth::linear_decay(1, 0, 0.5);
+}
+
+#[test]
+fn test_linear_decay_total_depth_one() {
+    assert_eq!(StochasticDepth::linear_decay(1, 1, 0.5), 0.5);
+}
+
+#[test]
+#[should_panic(expected = "alpha must be finite, got NaN")]
+fn test_mixup_nan_alpha_is_refused() {
+    let _ = Mixup::new(f32::NAN);
+}
+
+#[test]
+#[should_panic(expected = "alpha must be finite, got inf")]
+fn test_cutmix_infinite_alpha_is_refused() {
+    let _ = CutMix::new(f32::INFINITY);
+}
+
+#[test]
+fn test_mixing_alpha_zero_and_below_mean_no_mixing() {
+    assert_eq!(Mixup::new(0.0).sample_lambda(), 1.0);
+    assert_eq!(CutMix::new(-1.0).sample(4, 4).lambda, 1.0);
+}
+
+#[test]
+#[should_panic(expected = "epsilon must be in [0, 1], got NaN")]
+fn test_smoothing_loss_nan_epsilon_is_refused() {
+    let _ = cross_entropy_with_smoothing(&Vector::from_slice(&[0.0, 1.0]), 0, f32::NAN);
+}
+
+#[test]
+#[should_panic(expected = "epsilon must be in [0, 1], got 1.5")]
+fn test_smoothing_loss_epsilon_above_one_is_refused() {
+    let _ = cross_entropy_with_smoothing(&Vector::from_slice(&[0.0, 1.0]), 0, 1.5);
+}
+
+/// At 1 the targets are uniform, so the target class no longer matters.
+#[test]
+fn test_smoothing_loss_epsilon_one_ignores_the_target() {
+    let logits = Vector::from_slice(&[0.0, 1.0]);
+    let first = cross_entropy_with_smoothing(&logits, 0, 1.0);
+    let second = cross_entropy_with_smoothing(&logits, 1, 1.0);
+    assert_eq!(first.to_bits(), second.to_bits());
+}
