@@ -131,3 +131,87 @@ mod lora_proptest_falsify {
         }
     }
 }
+
+/// FALSIFY-LORA-005: Default `LoRA` (rank 8, input 16) has distinct A rows and starts as identity
+#[test]
+fn falsify_lora_005_a_rows_distinct_and_zero_init_identity() {
+    let config = LoRAConfig::default();
+    let rank = config.rank;
+    let in_dim = 16;
+    let out_dim = 12;
+    let adapter = LoRAAdapter::new(in_dim, out_dim, config);
+
+    assert_eq!(adapter.lora_a.shape(), &[rank, in_dim]);
+    let rows: Vec<&[f32]> = adapter.lora_a.data().chunks_exact(in_dim).collect();
+    assert_eq!(rows.len(), rank);
+    for (row_idx, row) in rows.iter().enumerate() {
+        for (other_idx, other) in rows.iter().enumerate().skip(row_idx + 1) {
+            let max_diff = row
+                .iter()
+                .zip(other.iter())
+                .map(|(&a, &b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff > 1e-4,
+                "FALSIFIED LORA-005: rows {row_idx} and {other_idx} match (max_diff={max_diff})"
+            );
+        }
+    }
+
+    let base_data: Vec<f32> = (1_u16..=192).map(|idx| f32::from(idx) * 0.01).collect();
+    let base_weight = Tensor::new(&base_data, &[out_dim, in_dim]);
+    let result = adapter.apply(&base_weight);
+    assert_eq!(
+        result.data(),
+        base_weight.data(),
+        "FALSIFIED LORA-005: newly initialized adapter must act as identity"
+    );
+}
+
+/// FALSIFY-LORA-006: Default `LoRA` (rank 8, input 16) A matrix has full rank 8
+#[test]
+fn falsify_lora_006_a_full_rank_gram_schmidt() {
+    let config = LoRAConfig::default();
+    let rank = config.rank;
+    let in_dim = 16;
+    let out_dim = 12;
+    let adapter = LoRAAdapter::new(in_dim, out_dim, config);
+    assert_eq!(adapter.lora_a.shape(), &[rank, in_dim]);
+
+    // Modified Gram-Schmidt in f64 on the 8 rows (each in R^16).
+    // With std = sqrt(2/16), row m's residual norm squared / std^2 is chi^2(16 - m)
+    // (worst case df = 9), so P(min_m ||w_m|| <= 1e-4) < 1.1e-35.
+    let tol = 1e-4_f64;
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(rank);
+    for row in adapter.lora_a.data().chunks_exact(in_dim) {
+        let mut cur: Vec<f64> = row.iter().map(|&val| f64::from(val)).collect();
+        for unit in &basis {
+            let dot: f64 = cur.iter().zip(unit.iter()).map(|(&a, &b)| a * b).sum();
+            for (coord, &basis_val) in cur.iter_mut().zip(unit.iter()) {
+                *coord -= dot * basis_val;
+            }
+        }
+        let norm = cur.iter().map(|&val| val * val).sum::<f64>().sqrt();
+        if norm > tol {
+            for coord in &mut cur {
+                *coord /= norm;
+            }
+            basis.push(cur);
+        }
+    }
+
+    let computed_rank = basis.len();
+    assert_eq!(
+        computed_rank, rank,
+        "FALSIFIED LORA-006: lora_a has numerical rank {computed_rank} < {rank} (tol={tol})"
+    );
+}
+
+/// FALSIFY-LORA-007: `LoRAAdapter::new` rejects non-zero dropout
+#[test]
+#[should_panic(expected = "LoRA dropout is not supported")]
+fn falsify_lora_007_nonzero_dropout_rejected() {
+    let config = LoRAConfig::default().with_dropout(0.1);
+    let adapter = LoRAAdapter::new(16, 12, config);
+    assert_eq!(adapter.config.rank, 8);
+}
