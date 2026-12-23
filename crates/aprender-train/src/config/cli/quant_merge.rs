@@ -26,7 +26,7 @@ pub struct QuantizeArgs {
     #[arg(long)]
     pub per_channel: bool,
 
-    /// Path to calibration data
+    /// Path to calibration data (not implemented; passing this option is refused)
     #[arg(long)]
     pub calibration_data: Option<PathBuf>,
 

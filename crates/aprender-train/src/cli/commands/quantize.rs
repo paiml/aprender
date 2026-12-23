@@ -31,6 +31,11 @@ fn save_quantized_json(
 /// For each tensor `name`, outputs:
 /// - `name` → I8 data (the quantized weights)
 /// - `name.__scale` → F32 scale factors (per-tensor or per-channel)
+/// - `name.__zero_point` → I32 zero points (asymmetric mode only; omitted for symmetric)
+///
+/// Asymmetric dequantization: `value = (i32::from(byte_as_i8) + 128 - zero_point) * scale`,
+/// with one scale and zero point per tensor, or per first-dimension channel with
+/// `--per-channel` (also for 4-bit).
 fn save_quantized_safetensors(
     quantized_tensors: &HashMap<String, QuantizedTensor>,
     args: &QuantizeArgs,
@@ -40,6 +45,7 @@ fn save_quantized_safetensors(
     // Collect data buffers that live long enough for TensorView references
     let mut i8_buffers: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
     let mut scale_buffers: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
+    let mut zp_buffers: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
 
     for (name, qt) in quantized_tensors {
         // I8 data: reinterpret i8 as u8 for safetensors byte storage
@@ -51,6 +57,13 @@ fn save_quantized_safetensors(
         let scale_bytes: Vec<u8> = qt.params.scales.iter().flat_map(|s| s.to_le_bytes()).collect();
         let scale_shape = vec![qt.params.scales.len()];
         scale_buffers.push((scale_name, scale_bytes, scale_shape));
+
+        if !qt.params.zero_points.is_empty() {
+            let zp_bytes: Vec<u8> =
+                qt.params.zero_points.iter().flat_map(|z| z.to_le_bytes()).collect();
+            let zp_shape = vec![qt.params.zero_points.len()];
+            zp_buffers.push((format!("{name}.__zero_point"), zp_bytes, zp_shape));
+        }
     }
 
     // Build TensorViews
@@ -65,6 +78,12 @@ fn save_quantized_safetensors(
     for (name, bytes, shape) in &scale_buffers {
         let view = TensorView::new(Dtype::F32, shape.clone(), bytes)
             .map_err(|e| format!("Failed to create F32 TensorView for {name}: {e}"))?;
+        views.push((name.as_str(), view));
+    }
+
+    for (name, bytes, shape) in &zp_buffers {
+        let view = TensorView::new(Dtype::I32, shape.clone(), bytes)
+            .map_err(|e| format!("Failed to create I32 TensorView for {name}: {e}"))?;
         views.push((name.as_str(), view));
     }
 
@@ -148,7 +167,28 @@ fn log_quant_args(args: &QuantizeArgs, level: LogLevel) {
     log(level, LogLevel::Verbose, &format!("  Output: {}", args.output.display()));
 }
 
+/// Report skipped non-F32 tensors, or fail if no F32 tensor was quantized.
+fn report_skipped_tensors(mut skipped: Vec<String>, quantized_count: usize) -> Result<(), String> {
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    skipped.sort();
+    let list = skipped.join(", ");
+    if quantized_count == 0 {
+        return Err(format!("No F32 tensor to quantize; skipped non-F32 tensors: {list}"));
+    }
+    eprintln!("Warning: {} non-F32 tensor(s) not in output: {list}", skipped.len());
+    Ok(())
+}
+
 pub fn run_quantize(args: QuantizeArgs, level: LogLevel) -> Result<(), String> {
+    if args.calibration_data.is_some() {
+        return Err(String::from(concat!(
+            "--calibration-data is not implemented; scales come from the tensors themselves, ",
+            "so run without it",
+        )));
+    }
+
     log(
         level,
         LogLevel::Normal,
@@ -164,6 +204,7 @@ pub fn run_quantize(args: QuantizeArgs, level: LogLevel) -> Result<(), String> {
         SafeTensors::deserialize(&data).map_err(|e| format!("Failed to parse safetensors: {e}"))?;
 
     let mut quantized_tensors: HashMap<String, QuantizedTensor> = HashMap::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut bytes = ByteAccumulator::new();
 
     for name in tensors.names() {
@@ -171,7 +212,7 @@ pub fn run_quantize(args: QuantizeArgs, level: LogLevel) -> Result<(), String> {
             tensors.tensor(name).map_err(|e| format!("Failed to get tensor {name}: {e}"))?;
 
         if tensor.dtype() != safetensors::tensor::Dtype::F32 {
-            log(level, LogLevel::Verbose, &format!("  Skipping {name} (not F32)"));
+            skipped.push(format!("{name} ({:?})", tensor.dtype()));
             continue;
         }
 
@@ -193,6 +234,8 @@ pub fn run_quantize(args: QuantizeArgs, level: LogLevel) -> Result<(), String> {
 
         quantized_tensors.insert((*name).to_string(), quantized);
     }
+
+    report_skipped_tensors(skipped, quantized_tensors.len())?;
 
     if args.safetensors {
         save_quantized_safetensors(&quantized_tensors, &args)?;

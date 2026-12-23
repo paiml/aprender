@@ -175,7 +175,7 @@ entrenar quantize <MODEL> -o <OUTPUT> [OPTIONS]
 | `-b, --bits <N>` | Quantization bits: `4` or `8` (default: `4`) |
 | `-m, --method <METHOD>` | Method: `symmetric`, `asymmetric` (default: `symmetric`) |
 | `--per-channel` | Use per-channel quantization |
-| `--calibration-data <PATH>` | Path to calibration data for PTQ |
+| `--calibration-data <PATH>` | Not implemented (refused if passed; scales come from tensors) |
 
 **Examples:**
 
@@ -185,11 +185,6 @@ entrenar quantize model.json -o model_q4.json
 
 # 8-bit asymmetric quantization
 entrenar quantize model.json -o model_q8.json --bits 8 --method asymmetric
-
-# Per-channel with calibration
-entrenar quantize model.json -o model_q4.json \
-  --per-channel \
-  --calibration-data calibration.json
 ```
 
 **Quantization Methods:**
@@ -198,6 +193,10 @@ entrenar quantize model.json -o model_q4.json \
 |--------|-------------|----------|
 | `symmetric` | Zero-centered quantization | General purpose, faster inference |
 | `asymmetric` | Full range quantization | Better for non-symmetric weight distributions |
+
+Non-F32 tensors are skipped with a warning on stderr (or an error if no F32 tensors remain);
+with `--safetensors`, asymmetric mode writes `name.__zero_point` (I32) alongside `name` (I8)
+and `name.__scale` (F32).
 
 ### merge
 
