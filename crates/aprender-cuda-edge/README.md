@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-cuda-edge = "0.29"
+aprender-cuda-edge = "0.83"
 ```
 
 ## Links
