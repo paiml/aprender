@@ -54,7 +54,7 @@
 - **Data Quality**: Null detection, duplicate checking, outlier analysis
 - **Drift Detection**: KS test, Chi-square, PSI for distribution monitoring
 - **Federated Learning**: Local, proportional, and stratified dataset splits
-- **Built-in Datasets**: MNIST, Fashion-MNIST, CIFAR-10, CIFAR-100, Iris
+- **Built-in Datasets**: Embedded real Iris (150 rows), plus offline synthetic drawn/flat-color 100-sample fixtures for `mnist()` (10 identical drawn patterns per digit), `fashion_mnist()` (10 drawn silhouettes per class), `cifar10()` (10 flat-color images per class), and `cifar100()` (1 flat-color image per fine class). Enable the `hf-hub` feature and call `load_full()` (`MnistDataset::load_full()`, `FashionMnistDataset::load_full()`, `Cifar10Dataset::load_full()`, `Cifar100Dataset::load_full()`) to download the real datasets from HuggingFace Hub.
 - **WASM support**: Works in browsers via WebAssembly
 
 ## Installation

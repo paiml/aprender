@@ -131,9 +131,11 @@ fn test_fetcher_creation() {
 #[test]
 fn test_fetcher_fetch_mock() {
     let fetcher = HfDatasetFetcher::default();
-    let dataset = fetcher.fetch("wikitext", DatasetOptions::train().max_examples(50));
-    assert!(dataset.is_ok());
-    assert_eq!(dataset.expect("operation should succeed").len(), 50);
+    let err = fetcher
+        .fetch("wikitext", DatasetOptions::train().max_examples(50))
+        .expect_err("HfDatasetFetcher::fetch must refuse rather than substitute mock data");
+    assert!(matches!(err, crate::hf_pipeline::FetchError::NotImplemented { .. }));
+    assert!(err.to_string().contains("alimentar"));
 }
 
 #[test]

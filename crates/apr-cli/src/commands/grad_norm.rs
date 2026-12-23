@@ -98,11 +98,21 @@ pub(crate) fn run(
                 .to_string(),
         ));
     }
-    if report.max_exceeds_cap {
-        print_report(&report, history_file, max_grad_norm, json);
-        return Err(CliError::ValidationFailed(
-            "grad_norm_clipped exceeds --max-grad-norm cap on at least one step".to_string(),
-        ));
+    match report.max_exceeds_cap {
+        Some(true) => {
+            print_report(&report, history_file, max_grad_norm, json);
+            return Err(CliError::ValidationFailed(
+                "grad_norm_clipped exceeds --max-grad-norm cap on at least one step".to_string(),
+            ));
+        }
+        None if max_grad_norm.is_some() => {
+            print_report(&report, history_file, max_grad_norm, json);
+            return Err(CliError::ValidationFailed(
+                "--max-grad-norm cap could not be verified: at least one record has no grad_norm_clipped value"
+                    .to_string(),
+            ));
+        }
+        _ => {}
     }
 
     print_report(&report, history_file, max_grad_norm, json);
@@ -142,7 +152,12 @@ fn print_report(report: &HistoryReport, path: &Path, cap: Option<f64>, json: boo
             "  clipping_non_expansive: {}",
             report.clipping_non_expansive
         );
-        println!("  max_exceeds_cap:        {}", report.max_exceeds_cap);
+        let cap_status = match report.max_exceeds_cap {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "not measured",
+        };
+        println!("  max_exceeds_cap:        {cap_status}");
     }
 }
 

@@ -172,7 +172,11 @@ pub struct HistoryReport {
     pub num_spikes: usize,
     pub all_non_negative: bool,
     pub clipping_non_expansive: bool,
-    pub max_exceeds_cap: bool,
+    /// Whether any `grad_norm_clipped` exceeded `max_grad_norm + 1e-6`.
+    /// - `Some(true)`: at least one clipped value exceeded the cap.
+    /// - `Some(false)`: every record had a finite `grad_norm_clipped` and none exceeded the cap.
+    /// - `None`: not checked (no cap given, empty history, or at least one record lacked `grad_norm_clipped`).
+    pub max_exceeds_cap: Option<bool>,
 }
 
 /// Analyzes a full history, checking the three grad-norm invariants
@@ -194,7 +198,7 @@ pub fn analyze_history(
             num_spikes: 0,
             all_non_negative: true,
             clipping_non_expansive: true,
-            max_exceeds_cap: false,
+            max_exceeds_cap: None,
         };
     }
     let norms: Vec<f64> = records.iter().map(|r| r.grad_norm).collect();
@@ -208,10 +212,22 @@ pub fn analyze_history(
         })
     });
     let max_exceeds_cap = match max_grad_norm {
-        Some(cap) => records
-            .iter()
-            .any(|r| r.grad_norm_clipped.map_or(false, |c| c > cap + 1e-6)),
-        None => false,
+        Some(cap) => {
+            if records
+                .iter()
+                .any(|r| r.grad_norm_clipped.is_some_and(|c| c > cap + 1e-6))
+            {
+                Some(true)
+            } else if records
+                .iter()
+                .all(|r| r.grad_norm_clipped.is_some_and(f64::is_finite))
+            {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        None => None,
     };
 
     let mut num_spikes = 0usize;
@@ -464,7 +480,7 @@ mod tests {
         assert_eq!(report.num_spikes, 1);
         assert!(report.all_non_negative);
         assert!(report.clipping_non_expansive);
-        assert!(!report.max_exceeds_cap);
+        assert_eq!(report.max_exceeds_cap, Some(false));
     }
 
     #[test]
@@ -476,7 +492,7 @@ mod tests {
             loss: None,
         }];
         let report = analyze_history(&recs, Some(1.0), 0, 10.0);
-        assert!(report.max_exceeds_cap);
+        assert_eq!(report.max_exceeds_cap, Some(true));
     }
 
     #[test]

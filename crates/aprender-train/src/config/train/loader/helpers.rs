@@ -200,33 +200,31 @@ fn write_config_provenance(jsonl_file: &mut Option<std::fs::File>, spec: &TrainS
 }
 
 /// R-005: Load validation batches if val path is configured.
-fn load_val_batches(spec: &TrainSpec) -> Vec<LMBatch> {
-    let val_path = match &spec.data.val {
-        Some(p) if p.exists() => p,
-        _ => return Vec::new(),
+///
+/// Uses the same loader as training data (JSON, JSONL, Parquet file or directory)
+/// and returns an error if a configured validation path cannot be loaded.
+fn load_val_batches(spec: &TrainSpec) -> Result<Vec<LMBatch>> {
+    let Some(ref val_path) = spec.data.val else {
+        return Ok(Vec::new());
     };
     let batch_size = spec.data.batch_size;
-    let seq_len = spec.data.seq_len.unwrap_or(128);
-    let tokenizer = load_tokenizer(spec).ok().flatten();
-    let tokenizer_ref = tokenizer.as_ref();
-
-    // Try loading from parquet directory or file
-    if val_path.is_dir() {
-        if let Some(tok) = tokenizer_ref {
-            let column = spec.data.input_column.as_deref().unwrap_or("text");
-            if let Ok(batches) =
-                load_lm_batches_from_parquet(val_path, tok, batch_size, seq_len, column)
-            {
-                println!(
-                    "  ✓ {} validation batches loaded from {}",
-                    batches.len(),
-                    val_path.display()
-                );
-                return batches;
-            }
-        }
-    }
-    Vec::new()
+    let seq_len = spec.data.seq_len.unwrap_or(512);
+    let tokenizer = load_tokenizer(spec)?;
+    let batches = load_lm_batches_from_path(
+        val_path,
+        tokenizer.as_ref(),
+        batch_size,
+        seq_len,
+        spec.data.input_column.as_deref(),
+    )
+    .map_err(|e| {
+        Error::ConfigError(format!(
+            "Failed to load validation data '{}': {e}",
+            val_path.display()
+        ))
+    })?;
+    println!("  ✓ {} validation batches loaded from {}", batches.len(), val_path.display());
+    Ok(batches)
 }
 
 /// ALB-082: Scaling law predictor — fits L(D) = a - b × ln(D) to eval history.

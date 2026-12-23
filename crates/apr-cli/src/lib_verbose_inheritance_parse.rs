@@ -289,6 +289,7 @@
             threshold: 20.0,
             task: None,
             data: None,
+            benchmark: None,
             model_size: None,
             num_classes: 5,
             generate_card: false,

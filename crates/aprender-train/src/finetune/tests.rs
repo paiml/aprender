@@ -20,16 +20,13 @@ fn test_end_to_end_mock_evaluation() {
     let corpus = TestGenCorpus::mock(10, 2, 2);
     assert_eq!(corpus.len(), 14);
 
-    // Create evaluator
+    // Evaluator must refuse rather than invent compile/test/mutation results
     let eval = TestEvaluator::default().without_mutation();
-
-    // Evaluate first sample
     let sample = &corpus.train[0];
-    let result = eval.evaluate(&sample.function, &sample.unit_tests);
-
-    // Check result structure
-    assert!(!result.function.is_empty());
-    assert!(!result.generated_tests.is_empty());
+    let err = eval
+        .evaluate(&sample.function, &sample.unit_tests)
+        .expect_err("TestEvaluator::evaluate must refuse without a sandboxed runner");
+    assert!(err.to_string().contains("not measured"));
 }
 
 #[test]

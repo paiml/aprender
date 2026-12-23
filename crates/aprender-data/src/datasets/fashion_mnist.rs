@@ -1,7 +1,12 @@
 //! Fashion-MNIST dataset loader
 //!
-//! Embedded sample (10 per class = 100 total) works offline.
-//! Full dataset (70k) available with `hf-hub` feature.
+//! **Embedded default (`fashion_mnist()` / `FashionMnistDataset::load()`):**
+//! returns 100 synthetic code-drawn 28×28 clothing silhouettes (10 per class),
+//! NOT real Fashion-MNIST images. Works offline for smoke tests.
+//!
+//! **Real dataset:** `FashionMnistDataset::load_full()` (requires the `hf-hub`
+//! feature) downloads the real 70,000-sample Fashion-MNIST dataset from
+//! HuggingFace Hub (`zalando-datasets/fashion_mnist`).
 
 use std::sync::Arc;
 
@@ -30,7 +35,11 @@ pub const FASHION_MNIST_CLASSES: [&str; 10] = [
     "ankle boot",
 ];
 
-/// Load Fashion-MNIST dataset (embedded 100-sample subset)
+/// Load embedded synthetic Fashion-MNIST-shaped dataset (100 code-drawn
+/// samples: 10 drawn silhouettes per class; NOT real Fashion-MNIST).
+///
+/// For the real 70,000-sample Fashion-MNIST dataset, enable the `hf-hub`
+/// feature and call [`FashionMnistDataset::load_full`].
 ///
 /// # Errors
 ///
@@ -39,14 +48,18 @@ pub fn fashion_mnist() -> Result<FashionMnistDataset> {
     FashionMnistDataset::load()
 }
 
-/// Fashion-MNIST clothing classification dataset
+/// Fashion-MNIST-shaped dataset container (synthetic drawn 100-sample default
+/// via [`Self::load`]; real 70k dataset via [`Self::load_full`] with `hf-hub`).
 #[derive(Debug, Clone)]
 pub struct FashionMnistDataset {
     data: ArrowDataset,
 }
 
 impl FashionMnistDataset {
-    /// Load embedded Fashion-MNIST sample
+    /// Load 100 embedded synthetic code-drawn clothing patterns (10 per class;
+    /// NOT real Fashion-MNIST).
+    ///
+    /// Use [`Self::load_full`] (feature `hf-hub`) for the real dataset.
     ///
     /// # Errors
     ///
@@ -139,11 +152,11 @@ impl CanonicalDataset for FashionMnistDataset {
         "label"
     }
     fn description(&self) -> &'static str {
-        "Fashion-MNIST (Xiao et al. 2017). Embedded: 100 samples. Full: 70k (requires hf-hub)."
+        "Synthetic drawn Fashion-MNIST-shaped patterns (100 samples: 10 code-drawn 28x28 silhouettes per class; NOT real Fashion-MNIST by Xiao et al. 2017). Use FashionMnistDataset::load_full() (feature hf-hub) for the real 70k dataset."
     }
 }
 
-/// Embedded Fashion-MNIST sample - 10 per class with simple patterns
+/// Embedded synthetic Fashion-MNIST-shaped data: 10 code-drawn patterns per class (100 total).
 fn embedded_fashion_mnist_sample() -> (Vec<f32>, Vec<i32>) {
     let mut pixels = Vec::with_capacity(100 * 784);
     let mut labels = Vec::with_capacity(100);

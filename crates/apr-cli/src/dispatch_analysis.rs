@@ -1068,38 +1068,32 @@ fn dispatch_train_command(command: &TrainCommands, cli: &Cli) -> std::result::Re
             seed,
             profile,
             profile_interval,
-        } => {
-            if *profile {
-                eprintln!(
-                    "StepProfiler enabled (report every {} steps)",
-                    profile_interval
-                );
-            }
-            train::run_apply(
-                plan.as_deref(),
-                config.as_deref(),
-                task,
-                data.as_deref(),
-                model_size,
-                model_path.as_deref(),
-                *num_classes,
-                output.as_deref(),
-                strategy,
-                *budget,
-                *scout,
-                *max_epochs,
-                *learning_rate,
-                *lora_rank,
-                *batch_size,
-                cli.json,
-                *distributed,
-                *world_size,
-                *rank,
-                coordinator_addr.as_deref(),
-                *deterministic,
-                *seed,
-            )
-        }
+        } => train::run_apply(
+            plan.as_deref(),
+            config.as_deref(),
+            task,
+            data.as_deref(),
+            model_size.as_deref(),
+            model_path.as_deref(),
+            *num_classes,
+            output.as_deref(),
+            strategy.as_deref(),
+            *budget,
+            *scout,
+            *max_epochs,
+            *learning_rate,
+            *lora_rank,
+            *batch_size,
+            cli.json,
+            *distributed,
+            *world_size,
+            *rank,
+            coordinator_addr.as_deref(),
+            *deterministic,
+            *seed,
+            *profile,
+            *profile_interval,
+        ),
         TrainCommands::Watch {
             config,
             max_restarts,
@@ -1303,63 +1297,134 @@ fn dispatch_pipeline_command(
 }
 
 #[cfg(feature = "training")]
-/// Dispatch tune command — routes between classify-tune and general tune.
+fn refuse_flags(flags: &[(&str, bool)], reason: &str) -> std::result::Result<(), CliError> {
+    for &(flag, present) in flags {
+        if present {
+            return Err(CliError::ValidationFailed(format!("{flag} {reason}")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "training")]
+/// Dispatch tune command — routes between classify-tune planner and LoRA/QLoRA planner.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_tune_command(
     file: Option<&Path>,
-    method: &str,
+    method: Option<&str>,
     rank: Option<u32>,
-    vram: f64,
+    vram: Option<f64>,
     plan: bool,
     model: Option<&str>,
     freeze_base: bool,
     train_data: Option<&Path>,
     json: bool,
     task: Option<&str>,
-    budget: usize,
-    strategy: &str,
-    scheduler: &str,
+    budget: Option<usize>,
+    strategy: Option<&str>,
+    scheduler: Option<&str>,
     scout: bool,
     data: Option<&Path>,
-    num_classes: usize,
+    num_classes: Option<usize>,
     model_size: Option<&str>,
     from_scout: Option<&Path>,
-    max_epochs: usize,
+    max_epochs: Option<usize>,
     time_limit: Option<&str>,
 ) -> std::result::Result<(), CliError> {
-    if task == Some("classify") {
-        tune::run_classify_tune(
-            file,
-            budget,
-            strategy,
-            scheduler,
-            scout,
-            data.or(train_data),
-            num_classes,
-            model_size.or(model),
-            from_scout,
-            max_epochs,
-            time_limit,
-            json,
-        )
-    } else {
-        // `--method bogus` used to `unwrap_or(Auto)`: TuneMethod::from_str already
-        // produced a perfectly good "Unknown method: … Use: auto, full, lora,
-        // qlora" and it was thrown away, so a typo silently planned a DIFFERENT
-        // method and the banner confirmed the typo back to the user.
-        let method: tune::TuneMethod = method.parse().map_err(CliError::ValidationFailed)?;
-        tune::run(
-            file,
-            method,
-            rank,
-            vram,
-            plan,
-            model_size.or(model),
-            freeze_base,
-            train_data,
-            json,
-        )
+    refuse_flags(
+        &[
+            ("--from-scout", from_scout.is_some()),
+            ("--time-limit", time_limit.is_some()),
+        ],
+        "is not supported by `apr tune` (planner-only; no HPO trials are run).",
+    )?;
+    match task {
+        Some("classify") => {
+            refuse_flags(
+                &[
+                    ("model FILE", file.is_some()),
+                    ("--method", method.is_some()),
+                    ("--rank", rank.is_some()),
+                    ("--vram", vram.is_some()),
+                    ("--model", model.is_some()),
+                    ("--model-size", model_size.is_some()),
+                    ("--freeze-base", freeze_base),
+                    ("--train-data", train_data.is_some()),
+                ],
+                "is not used by `apr tune --task classify` (planner-only; no HPO trials are run). \
+                 Use `apr tune --task classify --plan` to inspect the search space, or train with `apr finetune --task classify`.",
+            )?;
+            tune::run_classify_tune(
+                None,
+                budget.unwrap_or(10),
+                strategy.unwrap_or("tpe"),
+                scheduler.unwrap_or("asha"),
+                scout,
+                data,
+                num_classes.unwrap_or(5),
+                None,
+                None,
+                max_epochs.unwrap_or(20),
+                None,
+                plan,
+                json,
+            )
+        }
+        None => {
+            refuse_flags(
+                &[
+                    ("--budget", budget.is_some()),
+                    ("--strategy", strategy.is_some()),
+                    ("--scheduler", scheduler.is_some()),
+                    ("--scout", scout),
+                    ("--data", data.is_some()),
+                    ("--num-classes", num_classes.is_some()),
+                    ("--max-epochs", max_epochs.is_some()),
+                ],
+                "is not used by LoRA/QLoRA memory planning in `apr tune` (only accepted with `--task classify --plan`).",
+            )?;
+            let method: tune::TuneMethod = method
+                .unwrap_or("auto")
+                .parse()
+                .map_err(CliError::ValidationFailed)?;
+            tune::run(
+                file,
+                method,
+                rank,
+                vram.unwrap_or(16.0),
+                plan,
+                model_size.or(model),
+                freeze_base,
+                train_data,
+                json,
+            )
+        }
+        Some(other) => Err(CliError::ValidationFailed(format!(
+            "Unknown --task '{other}' for `apr tune`. \
+             Supported: `--task classify --plan` (search-space planner), or omit `--task` for LoRA/QLoRA memory planning."
+        ))),
     }
+}
+
+/// Refuse `apr eval` input flags that are ignored by the chosen `--task`.
+fn validate_eval_task_flags(
+    task: Option<&str>,
+    data: Option<&Path>,
+    benchmark: Option<&Path>,
+) -> std::result::Result<(), CliError> {
+    if benchmark.is_some() && task != Some("contamination") {
+        return Err(CliError::ValidationFailed(
+            "--benchmark is only supported with `--task contamination`".to_string(),
+        ));
+    }
+    if data.is_some() && matches!(task, None | Some("verify")) {
+        let mode = task.unwrap_or("perplexity (default)");
+        return Err(CliError::ValidationFailed(format!(
+            "--data is not used by `apr eval` task '{mode}'. \
+             For perplexity use --dataset/--text; for --task verify only the model path is inspected."
+        )));
+    }
+    Ok(())
 }
 
 /// What `apr ptx` says when this binary was built without the PTX analyzer.
@@ -1474,13 +1539,16 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             threshold,
             task,
             data,
+            benchmark,
             model_size,
             num_classes,
             generate_card,
             device,
             samples,
             temperature,
-        } => crate::error::resolve_model_path(file).and_then(|r| match task.as_deref() {
+        } => validate_eval_task_flags(task.as_deref(), data.as_deref(), benchmark.as_deref())
+            .and_then(|()| crate::error::resolve_model_path(file))
+            .and_then(|r| match task.as_deref() {
             #[cfg(feature = "training")]
             Some("classify") => eval::run_classify_eval(
                 &r,
@@ -1517,9 +1585,13 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 *samples,
                 *temperature,
             ),
-            Some("contamination") => {
-                eval::run_contamination(&r, data.as_deref(), None, *threshold / 100.0, cli.json)
-            }
+            Some("contamination") => eval::run_contamination(
+                &r,
+                data.as_deref(),
+                benchmark.as_deref(),
+                *threshold / 100.0,
+                cli.json,
+            ),
             Some("compare") => eval::run_compare(&r, data.as_deref(), None, cli.json),
             Some("verify") => eval::run_verify(&r, cli.json),
             Some("correlation") => eval::run_correlation(&r, data.as_deref(), cli.json),
@@ -1692,7 +1764,7 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             time_limit,
         } => dispatch_tune_command(
             file.as_deref(),
-            method,
+            method.as_deref(),
             *rank,
             *vram,
             *plan,
@@ -1702,8 +1774,8 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             *json || cli.json,
             task.as_deref(),
             *budget,
-            strategy,
-            scheduler,
+            strategy.as_deref(),
+            scheduler.as_deref(),
             *scout,
             data.as_deref(),
             *num_classes,

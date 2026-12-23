@@ -433,13 +433,24 @@ mod tests {
         let cfg = dir.join("base.yaml");
         std::fs::write(&cfg, "training:\n  epochs: 1\n").unwrap();
 
-        let out = patch_yaml_config(&cfg, None, true, Some(2), Some(0), Some("a:1"), true, Some(123))
-            .expect("patch should succeed");
+        let out = patch_yaml_config(
+            &cfg,
+            None,
+            true,
+            Some(2),
+            Some(0),
+            Some("a:1"),
+            true,
+            Some(123),
+            Some(25),
+        )
+        .expect("patch should succeed");
         let patched = std::fs::read_to_string(&out).unwrap();
         let yaml: serde_json::Value = yaml_from_str(&patched).unwrap();
         assert_eq!(yaml["training"]["distributed"]["world_size"].as_u64(), Some(2));
         assert_eq!(yaml["training"]["deterministic"].as_bool(), Some(true));
         assert_eq!(yaml["training"]["seed"].as_u64(), Some(123));
+        assert_eq!(yaml["training"]["profile_interval"].as_u64(), Some(25));
 
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_dir_all(&dir);
@@ -460,7 +471,7 @@ mod tests {
         std::fs::write(&cfg, "training:\n  epochs: 1\n  output_dir: /tmp/FROM_YAML\n").unwrap();
 
         let flag = std::path::Path::new("/tmp/FROM_FLAG");
-        let out = patch_yaml_config(&cfg, Some(flag), false, None, None, None, false, None)
+        let out = patch_yaml_config(&cfg, Some(flag), false, None, None, None, false, None, None)
             .expect("patch should succeed");
         let yaml: serde_json::Value =
             yaml_from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
@@ -481,7 +492,7 @@ mod tests {
         let cfg = dir.join("base.yaml");
         std::fs::write(&cfg, "training:\n  epochs: 1\n  output_dir: /tmp/FROM_YAML\n").unwrap();
 
-        let out = patch_yaml_config(&cfg, None, false, None, None, None, true, None)
+        let out = patch_yaml_config(&cfg, None, false, None, None, None, true, None, None)
             .expect("patch should succeed");
         let yaml: serde_json::Value =
             yaml_from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
@@ -498,7 +509,7 @@ mod tests {
         let cfg = dir.join("notraining.yaml");
         std::fs::write(&cfg, "model:\n  path: foo\n").unwrap();
 
-        let err = patch_yaml_config(&cfg, None, false, None, None, None, true, None).unwrap_err();
+        let err = patch_yaml_config(&cfg, None, false, None, None, None, true, None, None).unwrap_err();
         match err {
             CliError::ValidationFailed(m) => assert!(m.contains("training")),
             _ => panic!("expected ValidationFailed for missing training section"),
@@ -512,7 +523,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = dir.join("bad.yaml");
         std::fs::write(&cfg, "training: [unterminated\n").unwrap();
-        let err = patch_yaml_config(&cfg, None, false, None, None, None, false, Some(1)).unwrap_err();
+        let err = patch_yaml_config(&cfg, None, false, None, None, None, false, Some(1), None).unwrap_err();
         assert!(matches!(err, CliError::ValidationFailed(_)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -813,8 +824,30 @@ mod tests {
     fn run_apply_unknown_task_errors() {
         let out_dir = std::path::Path::new(".");
         let err = run_apply(
-            None, None, "nope", None, "small", None, 2, Some(out_dir), "auto", 1, false, 1, None,
-            None, None, false, false, None, None, None, false, None,
+            None,
+            None,
+            "nope",
+            None,
+            None,
+            None,
+            None,
+            Some(out_dir),
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            false,
+            None,
+            false,
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, CliError::ValidationFailed(_)));
@@ -824,8 +857,30 @@ mod tests {
     fn run_apply_pretrain_missing_config_errors() {
         let out_dir = std::path::Path::new(".");
         let err = run_apply(
-            None, None, "pretrain", None, "small", None, 2, Some(out_dir), "auto", 1, false, 1,
-            None, None, None, false, false, None, None, None, false, None,
+            None,
+            None,
+            "pretrain",
+            None,
+            None,
+            None,
+            None,
+            Some(out_dir),
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            false,
+            None,
+            false,
+            None,
         )
         .unwrap_err();
         match err {
@@ -843,21 +898,23 @@ mod tests {
             Some(missing),
             "pretrain",
             None,
-            "small",
             None,
-            2,
+            None,
+            None,
             Some(out_dir),
-            "auto",
-            1,
-            false,
-            1,
-            None,
             None,
             None,
             false,
+            None,
+            None,
+            None,
+            None,
+            false,
             false,
             None,
             None,
+            None,
+            false,
             None,
             false,
             None,

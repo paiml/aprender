@@ -171,9 +171,12 @@ pub enum ExtendedCommands {
         /// verify, correlation, human, plan
         #[arg(long, value_parser = EVAL_TASK_VALUES)]
         task: Option<String>,
-        /// Test data file (JSONL) for classification evaluation
+        /// Input data file (JSONL or plain text for eval tasks; second model for --task compare)
         #[arg(long, value_name = "FILE")]
         data: Option<InputFile>,
+        /// Benchmark file (JSONL or plain text) to check against --data (required for --task contamination)
+        #[arg(long, value_name = "FILE")]
+        benchmark: Option<InputFile>,
         /// Model size hint: "0.5B", "tiny" (for classification eval)
         #[arg(long)]
         model_size: Option<FreeText>,
@@ -428,66 +431,70 @@ pub enum ExtendedCommands {
         verbose: bool,
     },
     /// ML tuning: LoRA/QLoRA configuration, memory planning, and HPO (GH-176, SPEC-TUNE-2026-001)
+    ///
+    /// Planner only: does not train models or execute HPO trials.
+    /// With `--task classify`, requires `--plan` to print the search space and
+    /// sample configurations; run `apr finetune --task classify` to train.
     #[cfg(feature = "training")]
     Tune {
-        /// Path to model file (optional if using --model)
+        /// Path to model file for LoRA/QLoRA memory planning (optional if using --model; refused with --task classify)
         #[arg(value_name = "FILE")]
         file: Option<ModelPath>,
-        /// Tuning method: auto, full, lora, qlora
-        #[arg(long, short = 'm', default_value = "auto")]
-        method: FreeText,
-        /// LoRA rank (default: auto-selected)
+        /// Tuning method for memory planning: auto, full, lora, qlora (default: auto)
+        #[arg(long, short = 'm')]
+        method: Option<FreeText>,
+        /// LoRA rank for memory planning (default: auto-selected)
         #[arg(long, short = 'r')]
         rank: Option<u32>,
-        /// Available VRAM in GB
-        #[arg(long, default_value = "16.0")]
-        vram: f64,
-        /// Only plan configuration, don't train
+        /// Available VRAM in GB for memory planning (default: 16.0)
+        #[arg(long)]
+        vram: Option<f64>,
+        /// Plan configuration / print search space without training (required for --task classify)
         #[arg(long)]
         plan: bool,
-        /// Model size for planning (e.g., "7B", "1.5B")
+        /// Model size for memory planning (e.g., "7B", "1.5B")
         #[arg(long, value_name = "SIZE")]
         model: Option<FreeText>,
-        /// Freeze base model weights
+        /// [UNSUPPORTED] Refused: apr tune is planner-only; use `apr finetune`
         #[arg(long)]
         freeze_base: bool,
-        /// Training data file (JSONL format)
+        /// [UNSUPPORTED] Refused: apr tune is planner-only; use `apr finetune`
         #[arg(long, value_name = "FILE")]
         train_data: Option<InputFile>,
         /// Output as JSON (for CI integration)
         #[arg(long)]
         json: bool,
-        /// Task type for HPO: classify (SPEC-TUNE-2026-001)
+        /// Planner task: `classify` (requires --plan; omit for LoRA/QLoRA memory planning)
         #[arg(long)]
         task: Option<FreeText>,
-        /// Number of HPO trials (default: 10)
-        #[arg(long, default_value = "10")]
-        budget: usize,
-        /// HPO search strategy: tpe, grid, random
-        #[arg(long, default_value = "tpe")]
-        strategy: FreeText,
-        /// HPO scheduler: asha, median, none
-        #[arg(long, default_value = "asha")]
-        scheduler: FreeText,
-        /// Scout mode: 1 epoch per trial for fast exploration
+        /// Planned trial budget for `--task classify --plan` (default: 10; no trials are run)
+        #[arg(long)]
+        budget: Option<usize>,
+        /// Planned search strategy for `--task classify --plan`: tpe, grid, random (default: tpe)
+        #[arg(long)]
+        strategy: Option<FreeText>,
+        /// Planned scheduler for `--task classify --plan`: asha, median, none (default: asha)
+        #[arg(long)]
+        scheduler: Option<FreeText>,
+        /// Planned scout mode (1 epoch/trial) for `--task classify --plan`
         #[arg(long)]
         scout: bool,
-        /// Training data file for HPO (JSONL format)
+        /// Data file path to verify during `--task classify --plan` (not read or trained on)
         #[arg(long, value_name = "FILE")]
         data: Option<InputFile>,
-        /// Number of output classes for classification
-        #[arg(long, default_value = "5")]
-        num_classes: usize,
-        /// Model size hint for HPO (e.g., "0.5B", "1.5B")
+        /// Number of output classes for `--task classify --plan` (default: 5)
+        #[arg(long)]
+        num_classes: Option<usize>,
+        /// Model size hint for memory planning (refused with --task classify)
         #[arg(long)]
         model_size: Option<FreeText>,
-        /// Warm-start from scout phase results directory
+        /// [UNSUPPORTED] Refused: apr tune does not run or warm-start HPO trials
         #[arg(long, value_name = "DIR")]
         from_scout: Option<DirPath>,
-        /// Maximum epochs per trial (full mode, default: 20)
-        #[arg(long, default_value = "20")]
-        max_epochs: usize,
-        /// Maximum wall-clock time (e.g., "8h", "30m")
+        /// Planned max epochs per trial for `--task classify --plan` (default: 20)
+        #[arg(long)]
+        max_epochs: Option<usize>,
+        /// [UNSUPPORTED] Refused: apr tune does not run HPO trials
         #[arg(long)]
         time_limit: Option<FreeText>,
     },

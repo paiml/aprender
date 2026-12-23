@@ -371,6 +371,44 @@ impl TransformerTrainer {
         self.lora_layers.as_mut()
     }
 
+    /// Compute PEFT LoRA config and ordered layer paths matching `self.lora_layers`.
+    fn lora_adapter_layout(&self) -> crate::Result<(LoRAConfig, Vec<String>)> {
+        let rank = self.config.lora_rank.unwrap_or(8);
+        let alpha = self.config.lora_alpha.unwrap_or(rank as f32 * 2.0);
+        let target_modules = self
+            .config
+            .lora_target_modules
+            .clone()
+            .unwrap_or_else(|| vec!["q_proj".to_string(), "v_proj".to_string()]);
+
+        // ENT-LoRA-005: Expand shorthand targets for correct naming
+        let (_, expanded) = LoRAConfig::validate_for(&target_modules, &self.config.model_config)?;
+        let lora_config = crate::lora::LoRAConfig::new(rank, alpha)
+            .target_modules(&expanded.iter().map(String::as_str).collect::<Vec<_>>());
+
+        // Layers are ordered per build(): [q, k, v, o, gate, up, down] per block
+        let module_paths: Vec<(&str, &str)> = [
+            ("q_proj", "self_attn.q_proj"),
+            ("k_proj", "self_attn.k_proj"),
+            ("v_proj", "self_attn.v_proj"),
+            ("o_proj", "self_attn.o_proj"),
+            ("gate_proj", "mlp.gate_proj"),
+            ("up_proj", "mlp.up_proj"),
+            ("down_proj", "mlp.down_proj"),
+        ]
+        .iter()
+        .filter(|(name, _)| expanded.iter().any(|t| t == *name))
+        .copied()
+        .collect();
+
+        let all_names = (0..self.model.layers.len())
+            .flat_map(|i| {
+                module_paths.iter().map(move |(_, path)| format!("model.layers.{i}.{path}"))
+            })
+            .collect();
+        Ok((lora_config, all_names))
+    }
+
     /// Save LoRA adapter in PEFT-compatible format (ENT-LoRA-003)
     ///
     /// Saves only LoRA A/B weights as `adapter_model.safetensors` + `adapter_config.json`.
@@ -390,55 +428,47 @@ impl TransformerTrainer {
         let lora = self.lora_layers.as_ref().ok_or_else(|| {
             crate::error::Error::ConfigError("Cannot save adapter: LoRA not enabled".into())
         })?;
+        let (lora_config, all_names) = self.lora_adapter_layout()?;
 
-        let rank = self.config.lora_rank.unwrap_or(8);
-        let alpha = self.config.lora_alpha.unwrap_or(rank as f32 * 2.0);
-        let target_modules = self
-            .config
-            .lora_target_modules
-            .clone()
-            .unwrap_or_else(|| vec!["q_proj".to_string(), "v_proj".to_string()]);
-
-        // ENT-LoRA-005: Expand shorthand targets for correct naming
-        let (_, expanded) = LoRAConfig::validate_for(&target_modules, &self.config.model_config)?;
-        let lora_config = crate::lora::LoRAConfig::new(rank, alpha)
-            .target_modules(&expanded.iter().map(String::as_str).collect::<Vec<_>>());
-
-        // ENT-LoRA-007: Build named adapter pairs with correct PEFT naming
-        // Layers are ordered per build(): [q, k, v, o, gate, up, down] per block
-        let num_layers = self.model.layers.len();
-
-        // Map target module names to their layer path prefix
-        let module_paths: Vec<(&str, &str)> = [
-            ("q_proj", "self_attn.q_proj"),
-            ("k_proj", "self_attn.k_proj"),
-            ("v_proj", "self_attn.v_proj"),
-            ("o_proj", "self_attn.o_proj"),
-            ("gate_proj", "mlp.gate_proj"),
-            ("up_proj", "mlp.up_proj"),
-            ("down_proj", "mlp.down_proj"),
-        ]
-        .iter()
-        .filter(|(name, _)| expanded.iter().any(|t| t == *name))
-        .copied()
-        .collect();
-
-        // Generate full path names for each (block, module) pair
-        let all_names: Vec<String> = (0..num_layers)
-            .flat_map(|i| {
-                module_paths.iter().map(move |(_, path)| format!("model.layers.{i}.{path}"))
-            })
-            .collect();
-
-        let mut adapters: Vec<(&str, &LoRALayer)> = Vec::new();
-        for (idx, layer) in lora.iter().enumerate() {
-            if idx < all_names.len() {
-                adapters.push((&all_names[idx], layer));
-            }
-        }
+        let adapters: Vec<(&str, &LoRALayer)> =
+            all_names.iter().zip(lora.iter()).map(|(name, layer)| (name.as_str(), layer)).collect();
 
         crate::lora::save_adapter_peft(&adapters, &lora_config, base_model_name, output_dir)
             .map_err(|e| crate::error::Error::Io(e.to_string()))
+    }
+
+    /// Load LoRA adapter weights from a PEFT-compatible directory (`adapter_model.safetensors`).
+    ///
+    /// Restores every expected layer's `lora_A` and `lora_B` matrices strictly.
+    pub fn load_lora_adapter(&mut self, dir: impl AsRef<Path>) -> crate::Result<usize> {
+        let dir = dir.as_ref();
+        let adapter_file = dir.join("adapter_model.safetensors");
+        let (_, all_names) = self.lora_adapter_layout()?;
+        let lora = self.lora_layers.as_mut().ok_or_else(|| {
+            crate::error::Error::ConfigError("Cannot load adapter: LoRA not enabled".into())
+        })?;
+        let (_, loaded) = crate::lora::load_adapter_peft(dir).map_err(|e| {
+            crate::error::Error::ConfigError(format!(
+                "Failed to load LoRA adapter '{}': {e}",
+                adapter_file.display()
+            ))
+        })?;
+        let tensors: std::collections::HashMap<String, Vec<f32>> = loaded.into_iter().collect();
+        if lora.len() != all_names.len() {
+            return Err(crate::error::Error::ConfigError(format!(
+                "LoRA adapter '{}': layer count mismatch ({} vs {})",
+                adapter_file.display(),
+                lora.len(),
+                all_names.len()
+            )));
+        }
+        for (name, layer) in all_names.iter().zip(lora.iter_mut()) {
+            let a_key = format!("base_model.model.{name}.lora_A.weight");
+            let b_key = format!("base_model.model.{name}.lora_B.weight");
+            copy_adapter_tensor(&adapter_file, &tensors, &a_key, layer.lora_a_mut())?;
+            copy_adapter_tensor(&adapter_file, &tensors, &b_key, layer.lora_b_mut())?;
+        }
+        Ok(lora.len())
     }
 
     /// Save model weights to a SafeTensors file
@@ -541,6 +571,32 @@ impl TransformerTrainer {
         }
         format!("{:x}", hasher.finalize())
     }
+}
+
+fn copy_adapter_tensor(
+    adapter_file: &Path,
+    tensors: &std::collections::HashMap<String, Vec<f32>>,
+    key: &str,
+    dst: &mut Tensor,
+) -> crate::Result<()> {
+    let values = tensors.get(key).ok_or_else(|| {
+        crate::error::Error::ConfigError(format!(
+            "LoRA adapter '{}' missing tensor '{key}'",
+            adapter_file.display()
+        ))
+    })?;
+    if values.len() != dst.len() {
+        return Err(crate::error::Error::ConfigError(format!(
+            "LoRA adapter '{}' tensor '{key}' length mismatch (got {}, expected {})",
+            adapter_file.display(),
+            values.len(),
+            dst.len()
+        )));
+    }
+    for (out, &val) in dst.data_mut().iter_mut().zip(values) {
+        *out = val;
+    }
+    Ok(())
 }
 
 fn scale_clip_and_step(

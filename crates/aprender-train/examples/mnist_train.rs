@@ -6,15 +6,20 @@
     clippy::similar_names,
     clippy::too_many_lines
 )]
-//! MNIST Training Example with Real-Time Visualization
+//! Synthetic Drawn MNIST-Shaped Training Example with Real-Time Visualization
+//!
+//! Note: `alimentar::datasets::mnist()` returns 100 synthetic code-drawn 28x28
+//! digit patterns (10 identical patterns per digit), NOT the real 70k MNIST
+//! dataset. For real MNIST, enable the `hf-hub` feature on `aprender-data` and
+//! call `MnistDataset::load_full()`.
 //!
 //! Demonstrates:
-//! - Loading MNIST from alimentar
+//! - Loading the 100-sample synthetic drawn MNIST-shaped fixture from alimentar
 //! - Training a simple neural network for ~60 seconds
 //! - Real-time loss curve visualization with trueno-viz
 //! - Saving model to .apr format via aprender
 //!
-//! Run with: cargo run --example mnist_train
+//! Run with: cargo run --example mnist_train --features parquet
 
 use alimentar::{datasets::mnist, Dataset};
 use aprender::format::{save, ModelType, SaveOptions};
@@ -253,20 +258,22 @@ fn apply_relu_grad(d_hidden: &mut [f32], pre_relu: &[f32]) {
     }
 }
 
-/// Load MNIST dataset and extract train/test splits
+/// Load embedded synthetic drawn MNIST-shaped data (100 samples) and extract train/test splits
 fn load_mnist_data() -> (Vec<Vec<f32>>, Vec<usize>, Vec<Vec<f32>>, Vec<usize>) {
-    println!("Loading MNIST dataset from alimentar...");
-    let dataset = mnist().expect("Failed to load MNIST");
+    println!(
+        "Loading embedded synthetic drawn MNIST-shaped patterns (100 samples; NOT real MNIST)..."
+    );
+    let dataset = mnist().expect("Failed to load synthetic MNIST-shaped patterns");
     let split = dataset.split().expect("Failed to split dataset");
 
-    println!("  Train samples: {}", split.train.len());
-    println!("  Test samples: {}", split.test.len());
+    println!("  Train samples: {} (synthetic drawn)", split.train.len());
+    println!("  Test samples: {} (synthetic drawn)", split.test.len());
 
     let (train_images, train_labels) = extract_data(&split.train);
     let (test_images, test_labels) = extract_data(&split.test);
 
     println!("  Image dimensions: 28x28 (784 features)");
-    println!("  Classes: 0-9 digits\n");
+    println!("  Classes: 0-9 code-drawn digit patterns\n");
 
     (train_images, train_labels, test_images, test_labels)
 }
@@ -359,7 +366,7 @@ fn render_training_display(
     print!("\x1B[2J\x1B[H");
 
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║          MNIST Neural Network Training Monitor               ║");
+    println!("║   Synthetic Drawn MNIST-Shaped Neural Network Monitor        ║");
     println!("╚══════════════════════════════════════════════════════════════╝\n");
 
     println!("┌─ Training Progress ─────────────────────────────────────────┐");
@@ -440,10 +447,13 @@ fn evaluate_and_save(
     let model_path = "/tmp/mnist_model.apr";
     println!("Saving model to {model_path}...");
 
-    let save_opts = SaveOptions::default().with_name("MNIST Classifier").with_description(format!(
-        "2-layer neural network (784->64->10) trained on MNIST digits. \
-             Learning rate: {lr}, Epochs: {epoch}, Final accuracy: {final_accuracy:.1}%"
-    ));
+    let save_opts = SaveOptions::default()
+        .with_name("Synthetic Drawn MNIST-Shaped Classifier")
+        .with_description(format!(
+            "2-layer neural network (784->64->10) trained on 100 synthetic drawn MNIST-shaped \
+             patterns (NOT real MNIST). Learning rate: {lr}, Epochs: {epoch}, \
+             Accuracy on drawn patterns: {final_accuracy:.1}%"
+        ));
 
     match save(model, ModelType::NeuralSequential, model_path, save_opts) {
         Ok(()) => println!("  Model saved successfully!"),
@@ -454,7 +464,7 @@ fn evaluate_and_save(
 }
 
 fn main() {
-    println!("=== MNIST Training with Real-Time Visualization ===\n");
+    println!("=== Synthetic Drawn MNIST-Shaped Training with Real-Time Visualization ===\n");
 
     let (train_images, train_labels, test_images, test_labels) = load_mnist_data();
 

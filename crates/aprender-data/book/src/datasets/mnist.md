@@ -4,8 +4,8 @@ Handwritten digit recognition dataset (LeCun et al., 1998).
 
 ## Overview
 
-- **Embedded**: 100 samples (10 per digit)
-- **Full** (hf-hub): 70,000 samples
+- **Embedded (`mnist()`)**: 100 synthetic code-drawn 28×28 digit patterns (10 identical drawn copies per digit — **NOT** real MNIST)
+- **Full (`MnistDataset::load_full()`, `hf-hub`)**: 70,000 real MNIST samples from HuggingFace Hub (`ylecun/mnist`)
 - **Features**: 784 pixels (28x28 grayscale)
 - **Classes**: 10 digits (0-9)
 - **Task**: Multi-class classification
@@ -77,11 +77,10 @@ fn pixel_index(row: usize, col: usize) -> usize {
 
 ## Embedded Sample
 
-The embedded dataset contains procedurally generated digit patterns:
+The embedded dataset (`mnist()`) is **synthetic drawn data**, NOT real MNIST handwritten digits:
 
-- 10 samples per digit class
-- Simple geometric representations
-- Useful for testing pipelines without downloads
+- 100 samples total (10 identical code-drawn geometric patterns per digit 0–9)
+- Useful only for offline pipeline smoke tests; use `MnistDataset::load_full()` with feature `hf-hub` for the real 70,000-sample MNIST dataset
 
 ## Example: Digit Classification Pipeline
 

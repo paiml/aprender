@@ -207,24 +207,104 @@ fn run_plan_pretrain(config_path: Option<&std::path::Path>, format: PlanFormat) 
     Ok(())
 }
 
-/// Run `apr train apply` — execute a training plan.
+/// Refuse CLI options on `apr train apply` that are not wired into training,
+/// naming the flag and which `--config` YAML key (or command) to use instead.
+#[allow(clippy::too_many_arguments)]
+fn refuse_unwired_apply_flags(
+    plan_file: Option<&std::path::Path>,
+    data: Option<&std::path::Path>,
+    model_size: Option<&str>,
+    model_path: Option<&std::path::Path>,
+    num_classes: Option<usize>,
+    strategy: Option<&str>,
+    budget: Option<usize>,
+    scout: bool,
+    max_epochs: Option<usize>,
+    manual_lr: Option<f32>,
+    manual_lora_rank: Option<usize>,
+    manual_batch_size: Option<usize>,
+    distributed: bool,
+    world_size: Option<usize>,
+    rank: Option<usize>,
+    coordinator_addr: Option<&str>,
+) -> Result<()> {
+    let yaml_keys = [
+        (data.is_some(), "--data", "data.train"),
+        (
+            model_size.is_some(),
+            "--model-size",
+            "model.config or model.architecture",
+        ),
+        (model_path.is_some(), "--model-path", "model.path"),
+        (scout, "--scout", "training.epochs: 1"),
+        (max_epochs.is_some(), "--max-epochs", "training.epochs"),
+        (manual_lr.is_some(), "--learning-rate", "optimizer.lr"),
+        (manual_lora_rank.is_some(), "--lora-rank", "lora.rank"),
+        (
+            manual_batch_size.is_some(),
+            "--batch-size",
+            "data.batch_size",
+        ),
+    ];
+    for (present, flag, key) in yaml_keys {
+        if present {
+            return Err(CliError::ValidationFailed(format!(
+                "apr train apply does not support {flag}; set `{key}` in --config <file.yaml>"
+            )));
+        }
+    }
+    let other = [
+        (plan_file.is_some(), "--plan", "pass a YAML training config with --config <file.yaml>"),
+        (num_classes.is_some(), "--num-classes", "for classification use `apr finetune --task classify --num-classes <N>`"),
+        (strategy.is_some(), "--strategy", "use `apr train sweep --config <file.yaml> --strategy <grid|random>`"),
+        (budget.is_some(), "--budget", "use `apr train sweep --config <file.yaml> --num-configs <N>`"),
+        (!distributed && world_size.is_some(), "--world-size", "pass --distributed, or set `training.distributed.world_size` in --config <file.yaml>"),
+        (!distributed && rank.is_some(), "--rank", "pass --distributed, or set `training.distributed.rank` in --config <file.yaml>"),
+        (!distributed && coordinator_addr.is_some(), "--coordinator-addr", "pass --distributed, or set `training.distributed.coordinator_addr` in --config <file.yaml>"),
+    ];
+    for (present, flag, instead) in other {
+        if present {
+            return Err(CliError::ValidationFailed(format!(
+                "apr train apply does not support {flag}; {instead}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve `--profile` and `--profile-interval` into an optional `training.profile_interval` patch.
+fn resolve_profile_interval(
+    profile: bool,
+    profile_interval: Option<usize>,
+) -> Result<Option<usize>> {
+    match (profile, profile_interval) {
+        (false, None) => Ok(None),
+        (true, None) => Ok(Some(50)),
+        (true, Some(0)) => Err(CliError::ValidationFailed(
+            "--profile-interval must be >= 1 when --profile is set".to_string(),
+        )),
+        (_, Some(n)) => Ok(Some(n)),
+    }
+}
+
+/// Run `apr train apply` — run causal LM pre-training from a YAML config.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_apply(
-    _plan_file: Option<&std::path::Path>,
+    plan_file: Option<&std::path::Path>,
     config_path: Option<&std::path::Path>,
     task: &str,
-    _data: Option<&std::path::Path>,
-    _model_size: &str,
-    _model_path: Option<&std::path::Path>,
-    _num_classes: usize,
+    data: Option<&std::path::Path>,
+    model_size: Option<&str>,
+    model_path: Option<&std::path::Path>,
+    num_classes: Option<usize>,
     output_dir: Option<&std::path::Path>,
-    _strategy: &str,
-    _budget: usize,
-    _scout: bool,
-    _max_epochs: usize,
-    _manual_lr: Option<f32>,
-    _manual_lora_rank: Option<usize>,
-    _manual_batch_size: Option<usize>,
+    strategy: Option<&str>,
+    budget: Option<usize>,
+    scout: bool,
+    max_epochs: Option<usize>,
+    manual_lr: Option<f32>,
+    manual_lora_rank: Option<usize>,
+    manual_batch_size: Option<usize>,
     json_output: bool,
     distributed: bool,
     world_size: Option<usize>,
@@ -232,19 +312,43 @@ pub(crate) fn run_apply(
     coordinator_addr: Option<&str>,
     deterministic: bool,
     seed: Option<u64>,
+    profile: bool,
+    profile_interval: Option<usize>,
 ) -> Result<()> {
     match task {
-        "pretrain" | "causal_lm" => run_apply_pretrain(
-            config_path,
-            output_dir,
-            json_output,
-            distributed,
-            world_size,
-            rank,
-            coordinator_addr,
-            deterministic,
-            seed,
-        ),
+        "pretrain" | "causal_lm" => {
+            refuse_unwired_apply_flags(
+                plan_file,
+                data,
+                model_size,
+                model_path,
+                num_classes,
+                strategy,
+                budget,
+                scout,
+                max_epochs,
+                manual_lr,
+                manual_lora_rank,
+                manual_batch_size,
+                distributed,
+                world_size,
+                rank,
+                coordinator_addr,
+            )?;
+            let effective_profile_interval = resolve_profile_interval(profile, profile_interval)?;
+            run_apply_pretrain(
+                config_path,
+                output_dir,
+                json_output,
+                distributed,
+                world_size,
+                rank,
+                coordinator_addr,
+                deterministic,
+                seed,
+                effective_profile_interval,
+            )
+        }
         "classify" => Err(classify_not_available()),
         _ => Err(CliError::ValidationFailed(format!(
             "Unknown task type: {task}. Supported: pretrain (classification fine-tuning is `apr finetune --task classify`)"
@@ -289,7 +393,8 @@ fn build_distributed_yaml(
     serde_json::Value::Object(m)
 }
 
-/// Patch a YAML training config with CLI overrides (distributed, deterministic, seed).
+/// Patch a YAML training config with CLI overrides (output_dir, distributed, deterministic, seed, profile_interval).
+#[allow(clippy::too_many_arguments)]
 fn patch_yaml_config(
     config_path: &std::path::Path,
     output_dir: Option<&std::path::Path>,
@@ -299,6 +404,7 @@ fn patch_yaml_config(
     coordinator_addr: Option<&str>,
     deterministic: bool,
     seed: Option<u64>,
+    profile_interval: Option<usize>,
 ) -> Result<std::path::PathBuf> {
     let yaml_content = std::fs::read_to_string(config_path)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to read config: {e}")))?;
@@ -331,6 +437,12 @@ fn patch_yaml_config(
                 serde_json::Value::Number(serde_json::Number::from(s)),
             );
         }
+        if let Some(interval) = profile_interval {
+            training_map.insert(
+                "profile_interval".into(),
+                serde_json::Value::Number(serde_json::Number::from(interval as u64)),
+            );
+        }
     }
 
     let temp_path = std::env::temp_dir().join(format!(
@@ -349,7 +461,8 @@ fn patch_yaml_config(
     Ok(temp_path)
 }
 
-/// Print pretrain CLI summary to stderr.
+/// Print pretrain CLI summary.
+#[allow(clippy::too_many_arguments)]
 fn print_pretrain_header(
     config_path: &std::path::Path,
     distributed: bool,
@@ -358,6 +471,7 @@ fn print_pretrain_header(
     coordinator_addr: Option<&str>,
     deterministic: bool,
     seed: Option<u64>,
+    profile_interval: Option<usize>,
 ) {
     if distributed {
         output::header("apr train apply — Distributed Causal LM Pre-training");
@@ -384,6 +498,13 @@ fn print_pretrain_header(
     if let Some(s) = seed {
         output::kv("  Seed", s.to_string());
     }
+    if let Some(interval) = profile_interval {
+        if interval > 0 {
+            output::kv("  StepProfiler", format!("every {interval} steps"));
+        } else {
+            output::kv("  StepProfiler", "disabled (interval=0)");
+        }
+    }
     println!();
 }
 
@@ -399,6 +520,7 @@ fn run_apply_pretrain(
     coordinator_addr: Option<&str>,
     deterministic: bool,
     seed: Option<u64>,
+    profile_interval: Option<usize>,
 ) -> Result<()> {
     let config_path = config_path.ok_or_else(|| {
         CliError::ValidationFailed("--config <yaml> is required for --task pretrain".to_string())
@@ -427,10 +549,15 @@ fn run_apply_pretrain(
             coordinator_addr,
             deterministic,
             seed,
+            profile_interval,
         );
     }
 
-    let needs_patch = distributed || deterministic || seed.is_some() || output_dir.is_some();
+    let needs_patch = distributed
+        || deterministic
+        || seed.is_some()
+        || output_dir.is_some()
+        || profile_interval.is_some();
 
     if needs_patch {
         let temp_path = patch_yaml_config(
@@ -442,6 +569,7 @@ fn run_apply_pretrain(
             coordinator_addr,
             deterministic,
             seed,
+            profile_interval,
         )?;
         let result = entrenar::config::train_from_yaml(&temp_path);
         let _ = std::fs::remove_file(&temp_path);

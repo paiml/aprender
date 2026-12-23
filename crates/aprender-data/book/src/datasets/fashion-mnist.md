@@ -4,8 +4,8 @@ Zalando's Fashion-MNIST clothing classification dataset (Xiao et al., 2017).
 
 ## Overview
 
-- **Embedded**: 100 samples (10 per class)
-- **Full** (hf-hub): 70,000 samples
+- **Embedded (`fashion_mnist()`)**: 100 synthetic code-drawn 28×28 clothing silhouettes (10 per class — **NOT** real Fashion-MNIST)
+- **Full (`FashionMnistDataset::load_full()`, `hf-hub`)**: 70,000 real Fashion-MNIST samples from HuggingFace Hub (`zalando-datasets/fashion_mnist`)
 - **Features**: 784 pixels (28x28 grayscale)
 - **Classes**: 10 clothing categories
 - **Task**: Multi-class classification

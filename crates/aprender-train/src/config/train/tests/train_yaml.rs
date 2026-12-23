@@ -63,12 +63,29 @@ optimizer:
 // ENT-115: Transformer Mode Tests
 // =========================================================================
 
+/// Write a small pre-tokenized LM dataset for transformer YAML tests.
+fn write_lm_pretokenized_dataset(dir: &TempDir) -> std::path::PathBuf {
+    let path = dir.path().join("train.json");
+    std::fs::write(
+        &path,
+        r#"{"examples": [
+            {"input_ids": [1, 2, 3, 4, 5, 6, 7, 8]},
+            {"input_ids": [10, 11, 12, 13, 14, 15, 16, 17]},
+            {"input_ids": [20, 21, 22, 23, 24, 25, 26, 27]},
+            {"input_ids": [30, 31, 32, 33, 34, 35, 36, 37]}
+        ]}"#,
+    )
+    .expect("lm dataset write should succeed");
+    path
+}
+
 /// Test that transformer mode is correctly detected and uses TransformerTrainer
-/// Uses a minimal config file to keep tests fast
+/// Uses a minimal config file in an empty model directory (pre-training from scratch)
 #[test]
 fn test_train_from_yaml_transformer_mode() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
+    let data_dir = TempDir::new().expect("temp file creation should succeed");
 
     // Create a minimal model config for fast testing
     let config_path = config_dir.path().join("config.json");
@@ -88,16 +105,17 @@ fn test_train_from_yaml_transformer_mode() {
         }"#,
     )
     .expect("operation should succeed");
+    let data_path = write_lm_pretokenized_dataset(&data_dir);
 
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
 data:
-  train: train.json
+  train: "{}"
   batch_size: 2
   seq_len: 8
 
@@ -110,7 +128,9 @@ training:
   mode: causal_lm
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
+        data_path.display(),
         output_dir.path().display()
     );
 
@@ -118,7 +138,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 
     // Check that model file was saved
     let output_path = output_dir.path().join("final_model.json");
@@ -134,6 +154,7 @@ training:
 fn test_train_from_yaml_transformer_with_gradient_accumulation() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
+    let data_dir = TempDir::new().expect("temp file creation should succeed");
 
     // Create a minimal model config
     let config_path = config_dir.path().join("config.json");
@@ -150,16 +171,17 @@ fn test_train_from_yaml_transformer_with_gradient_accumulation() {
         }"#,
     )
     .expect("operation should succeed");
+    let data_path = write_lm_pretokenized_dataset(&data_dir);
 
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
 data:
-  train: train.json
+  train: "{}"
   batch_size: 2
   seq_len: 8
 
@@ -174,7 +196,9 @@ training:
   warmup_steps: 1
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
+        data_path.display(),
         output_dir.path().display()
     );
 
@@ -182,7 +206,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 /// Test mixed precision is applied correctly
@@ -190,6 +214,7 @@ training:
 fn test_train_from_yaml_transformer_with_mixed_precision() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
+    let data_dir = TempDir::new().expect("temp file creation should succeed");
 
     // Create a minimal model config
     let config_path = config_dir.path().join("config.json");
@@ -206,16 +231,17 @@ fn test_train_from_yaml_transformer_with_mixed_precision() {
         }"#,
     )
     .expect("operation should succeed");
+    let data_path = write_lm_pretokenized_dataset(&data_dir);
 
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
 data:
-  train: train.json
+  train: "{}"
   batch_size: 2
   seq_len: 8
 
@@ -229,7 +255,9 @@ training:
   mixed_precision: bf16
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
+        data_path.display(),
         output_dir.path().display()
     );
 
@@ -237,15 +265,16 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 #[test]
 fn test_train_from_yaml_transformer_with_config_file() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
 
-    // Create a mock config.json file
+    // Create a minimal config.json file in an empty model dir
     let config_dir = TempDir::new().expect("temp file creation should succeed");
+    let data_dir = TempDir::new().expect("temp file creation should succeed");
     let config_path = config_dir.path().join("config.json");
     std::fs::write(
         &config_path,
@@ -263,16 +292,17 @@ fn test_train_from_yaml_transformer_with_config_file() {
         }"#,
     )
     .expect("operation should succeed");
+    let data_path = write_lm_pretokenized_dataset(&data_dir);
 
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
 data:
-  train: train.json
+  train: "{}"
   batch_size: 2
   seq_len: 64
 
@@ -285,7 +315,9 @@ training:
   mode: causal_lm
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
+        data_path.display(),
         output_dir.path().display()
     );
 
@@ -293,7 +325,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 // =========================================================================
@@ -337,7 +369,7 @@ fn test_train_from_yaml_transformer_with_text_json() {
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
@@ -356,6 +388,7 @@ training:
   mode: causal_lm
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
         data_path.display(),
         output_dir.path().display()
@@ -365,7 +398,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 #[test]
@@ -395,7 +428,7 @@ fn test_train_from_yaml_transformer_with_jsonl() {
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
@@ -413,6 +446,7 @@ training:
   mode: causal_lm
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
         data_path.display(),
         output_dir.path().display()
@@ -422,7 +456,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 #[test]
@@ -454,7 +488,7 @@ fn test_train_from_yaml_transformer_with_pretokenized() {
     let yaml = format!(
         r#"
 model:
-  path: model.safetensors
+  path: "{}"
   mode: transformer
   config: "{}"
 
@@ -472,6 +506,7 @@ training:
   mode: causal_lm
   output_dir: "{}"
 "#,
+        config_dir.path().display(),
         config_path.display(),
         data_path.display(),
         output_dir.path().display()
@@ -481,7 +516,7 @@ training:
     temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
 
     let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
 }
 
 /// Table mode compared the inputs with the targets and saved the starting weights.

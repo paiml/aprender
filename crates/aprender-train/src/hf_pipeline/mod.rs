@@ -4,7 +4,8 @@
 //! - Model downloading with authentication
 //! - Knowledge distillation from teacher to student models
 //! - Fine-tuning with LoRA/QLoRA
-//! - Dataset streaming
+//! - In-memory dataset batching and teacher output caching (for HF Hub dataset
+//!   downloads and Parquet reading, use `aprender-data` / `alimentar`)
 //!
 //! # References
 //!

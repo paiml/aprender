@@ -404,9 +404,9 @@
                 ..
             }) => {
                 assert_eq!(file, Some(PathBuf::from("model.apr")).map(Into::into));
-                assert_eq!(method, "lora");
+                assert_eq!(method.as_deref(), Some("lora"));
                 assert_eq!(rank, Some(16));
-                assert!((vram - 24.0).abs() < f64::EPSILON);
+                assert!(vram.is_some_and(|v| (v - 24.0).abs() < f64::EPSILON));
                 assert!(plan);
                 assert_eq!(model, Some("7B".to_string()).map(Into::into));
                 assert!(freeze_base);
@@ -436,9 +436,9 @@
                 ..
             }) => {
                 assert!(file.is_none());
-                assert_eq!(method, "auto");
+                assert!(method.is_none());
                 assert!(rank.is_none());
-                assert!((vram - 16.0).abs() < f64::EPSILON);
+                assert!(vram.is_none());
                 assert!(!plan);
                 assert!(model.is_none());
                 assert!(!freeze_base);

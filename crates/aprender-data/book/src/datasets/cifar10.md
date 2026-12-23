@@ -4,8 +4,8 @@ Color image classification dataset (Krizhevsky, 2009).
 
 ## Overview
 
-- **Embedded**: 100 samples (10 per class)
-- **Full** (hf-hub): 60,000 samples
+- **Embedded (`cifar10()`)**: 100 synthetic flat-color 32×32 RGB images (10 per class — **NOT** real CIFAR-10)
+- **Full (`Cifar10Dataset::load_full()`, `hf-hub`)**: 60,000 real CIFAR-10 samples from HuggingFace Hub (`uoft-cs/cifar10`)
 - **Features**: 3,072 pixels (32x32x3 RGB)
 - **Classes**: 10 object categories
 - **Task**: Multi-class image classification
@@ -92,7 +92,7 @@ assert_eq!(split.test.len(), 20);
 
 ## Embedded Sample
 
-The embedded dataset uses class-specific color patterns:
+The embedded dataset (`cifar10()`) is **synthetic flat-color data** (100 uniform-color images, NOT real CIFAR-10 photographs; use `Cifar10Dataset::load_full()` with feature `hf-hub` for real CIFAR-10):
 
 | Class | Color Pattern |
 |-------|---------------|

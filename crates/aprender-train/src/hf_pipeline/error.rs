@@ -98,6 +98,10 @@ pub enum FetchError {
     /// GGUF write/serialization error
     #[error("GGUF write error: {message}")]
     GgufWriteError { message: String },
+
+    /// Requested operation is not implemented
+    #[error("Not implemented: {message}")]
+    NotImplemented { message: String },
 }
 
 impl FetchError {
@@ -213,6 +217,7 @@ mod tests {
             FetchError::LeaderboardParseError { message: "missing field".into() },
             FetchError::HttpError { message: "connection refused".into() },
             FetchError::GgufWriteError { message: "alignment error".into() },
+            FetchError::NotImplemented { message: "not implemented".into() },
         ];
 
         for err in errors {

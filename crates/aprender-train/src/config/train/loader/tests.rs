@@ -1,28 +1,6 @@
 use super::*;
 
 #[test]
-fn test_create_demo_lm_batches() {
-    let batches = create_demo_lm_batches(4, 32).expect("operation should succeed");
-    assert_eq!(batches.len(), 4);
-    // Each batch should have valid data
-    for batch in &batches {
-        assert!(batch.has_tokens());
-    }
-}
-
-#[test]
-fn test_create_demo_lm_batches_small() {
-    let batches = create_demo_lm_batches(1, 16).expect("operation should succeed");
-    assert_eq!(batches.len(), 4);
-}
-
-#[test]
-fn test_create_demo_lm_batches_large_seq_len() {
-    let batches = create_demo_lm_batches(2, 512).expect("operation should succeed");
-    assert_eq!(batches.len(), 4);
-}
-
-#[test]
 fn test_create_lm_batches_from_sequences() {
     let sequences =
         vec![vec![1u32, 2, 3, 4, 5], vec![6u32, 7, 8, 9, 10], vec![11u32, 12, 13, 14, 15]];
@@ -42,9 +20,9 @@ fn test_create_lm_batches_from_sequences_single_batch() {
 #[test]
 fn test_create_lm_batches_from_sequences_empty() {
     let sequences: Vec<Vec<u32>> = vec![];
-    let batches =
-        create_lm_batches_from_sequences(&sequences, 4, 32).expect("operation should succeed");
-    assert!(batches.is_empty());
+    let err = create_lm_batches_from_sequences(&sequences, 4, 32)
+        .expect_err("empty sequences must error, not produce 0 batches");
+    assert!(err.to_string().contains("0 sequences"), "got: {err}");
 }
 
 #[test]
@@ -53,55 +31,58 @@ fn test_load_pretokenized_json_valid() {
         serde_json::json!({"input_ids": [1, 2, 3, 4, 5]}),
         serde_json::json!({"input_ids": [6, 7, 8, 9, 10]}),
     ];
-    let batches = load_pretokenized_json(&examples, 2, 32).expect("load should succeed");
+    let batches =
+        load_pretokenized_json(Path::new("<json>"), &examples, 2, 32).expect("load should succeed");
     assert!(!batches.is_empty());
 }
 
 #[test]
 fn test_load_pretokenized_json_empty() {
     let examples: Vec<serde_json::Value> = vec![];
-    // Falls back to demo batches
-    let batches = load_pretokenized_json(&examples, 2, 32).expect("load should succeed");
-    assert!(!batches.is_empty()); // Demo batches
+    let err = load_pretokenized_json(Path::new("<json>"), &examples, 2, 32)
+        .expect_err("empty pretokenized examples must error, not substitute demo data");
+    assert!(err.to_string().contains("no pre-tokenized examples"), "got: {err}");
 }
 
 #[test]
 fn test_load_pretokenized_json_no_input_ids() {
     let examples: Vec<serde_json::Value> =
         vec![serde_json::json!({"text": "hello"}), serde_json::json!({"text": "world"})];
-    // Falls back to demo batches
-    let batches = load_pretokenized_json(&examples, 2, 32).expect("load should succeed");
-    assert!(!batches.is_empty());
+    let err = load_pretokenized_json(Path::new("<json>"), &examples, 2, 32)
+        .expect_err("examples without input_ids must error");
+    assert!(err.to_string().contains("input_ids"), "got: {err}");
 }
 
 #[test]
 fn test_load_lm_batches_from_json_pretokenized() {
     let json = r#"{"examples": [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5, 6]}]}"#;
-    let batches = load_lm_batches_from_json(json, None, 2, 32, None).expect("load should succeed");
+    let batches = load_lm_batches_from_json(Path::new("<json>"), json, None, 2, 32, None)
+        .expect("load should succeed");
     assert!(!batches.is_empty());
 }
 
 #[test]
 fn test_load_lm_batches_from_json_array_pretokenized() {
     let json = r#"[{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5, 6]}]"#;
-    let batches = load_lm_batches_from_json(json, None, 2, 32, None).expect("load should succeed");
+    let batches = load_lm_batches_from_json(Path::new("<json>"), json, None, 2, 32, None)
+        .expect("load should succeed");
     assert!(!batches.is_empty());
 }
 
 #[test]
 fn test_load_lm_batches_from_json_invalid() {
     let json = "not valid json";
-    // Falls back to demo batches
-    let batches = load_lm_batches_from_json(json, None, 2, 32, None).expect("load should succeed");
-    assert!(!batches.is_empty());
+    let err = load_lm_batches_from_json(Path::new("<json>"), json, None, 2, 32, None)
+        .expect_err("invalid JSON must error, not substitute demo data");
+    assert!(err.to_string().contains("invalid JSON"), "got: {err}");
 }
 
 #[test]
 fn test_load_lm_batches_from_json_empty_examples() {
     let json = r#"{"examples": []}"#;
-    // Falls back to demo batches
-    let batches = load_lm_batches_from_json(json, None, 2, 32, None).expect("load should succeed");
-    assert!(!batches.is_empty());
+    let err = load_lm_batches_from_json(Path::new("<json>"), json, None, 2, 32, None)
+        .expect_err("empty examples array must error, not substitute demo data");
+    assert!(err.to_string().contains("0 examples"), "got: {err}");
 }
 
 #[test]
@@ -260,30 +241,28 @@ fn test_load_lm_batches_from_parquet_fallback() {
 fn test_tokenize_texts_to_batches_empty() {
     let tokenizer = HfTokenizer::qwen2();
     let texts: Vec<String> = vec![];
-    // Falls back to demo batches
-    let batches =
-        tokenize_texts_to_batches(&texts, &tokenizer, 4, 32).expect("operation should succeed");
-    assert!(!batches.is_empty());
+    let err = tokenize_texts_to_batches(Path::new("<text>"), &texts, &tokenizer, 4, 32)
+        .expect_err("empty texts must error, not substitute demo data");
+    assert!(err.to_string().contains("no text examples"), "got: {err}");
 }
 
 #[test]
 fn test_tokenize_texts_to_batches_valid() {
     let tokenizer = HfTokenizer::qwen2();
     let texts = vec!["Hello world".to_string(), "This is a test".to_string()];
-    let batches =
-        tokenize_texts_to_batches(&texts, &tokenizer, 2, 64).expect("operation should succeed");
+    let batches = tokenize_texts_to_batches(Path::new("<text>"), &texts, &tokenizer, 2, 64)
+        .expect("operation should succeed");
     assert!(!batches.is_empty());
 }
 
 #[test]
 fn test_tokenize_texts_to_batches_single_token() {
     let tokenizer = HfTokenizer::qwen2();
-    // Very short text that results in single token gets filtered
+    // Single-character text with seq_len=1 produces no sequence with >1 token
     let texts = vec!["a".to_string()];
-    let batches =
-        tokenize_texts_to_batches(&texts, &tokenizer, 2, 64).expect("operation should succeed");
-    // May fall back to demo batches if single token is filtered
-    assert!(!batches.is_empty());
+    let err = tokenize_texts_to_batches(Path::new("<text>"), &texts, &tokenizer, 2, 1)
+        .expect_err("no usable sequences must error, not substitute demo data");
+    assert!(err.to_string().contains("no usable sequences"), "got: {err}");
 }
 
 // =========================================================================
@@ -1794,26 +1773,34 @@ fn test_write_jsonl_event_with_real_file() {
 
 #[test]
 fn test_extract_texts_from_array_text_column() {
-    let array = vec![
-        serde_json::json!({"text": "hello"}),
-        serde_json::json!({"text": "world"}),
-        serde_json::json!({"other": "ignored"}),
-    ];
-    let texts = extract_texts_from_array(&array, "text");
+    let array = vec![serde_json::json!({"text": "hello"}), serde_json::json!({"text": "world"})];
+    let texts =
+        extract_texts_from_array(Path::new("train.json"), &array, "text").expect("valid array");
     assert_eq!(texts, vec!["hello", "world"]);
+}
+
+#[test]
+fn test_extract_texts_from_array_missing_column_errors() {
+    let array =
+        vec![serde_json::json!({"text": "hello"}), serde_json::json!({"other": "missing text"})];
+    let err = extract_texts_from_array(Path::new("train.json"), &array, "text")
+        .expect_err("entry missing text column must error");
+    let msg = err.to_string();
+    assert!(msg.contains("train.json") && msg.contains("example 1"), "got: {msg}");
 }
 
 #[test]
 fn test_extract_texts_from_array_content_fallback() {
     let array = vec![serde_json::json!({"content": "foo"}), serde_json::json!({"content": "bar"})];
-    let texts = extract_texts_from_array(&array, "text"); // primary "text" missing, falls back to "content"
+    let texts = extract_texts_from_array(Path::new("train.json"), &array, "text")
+        .expect("content fallback");
     assert_eq!(texts, vec!["foo", "bar"]);
 }
 
 #[test]
 fn test_extract_texts_from_array_empty() {
     let array: Vec<serde_json::Value> = vec![];
-    let texts = extract_texts_from_array(&array, "text");
+    let texts = extract_texts_from_array(Path::new("train.json"), &array, "text").expect("empty");
     assert!(texts.is_empty());
 }
 
@@ -1823,7 +1810,8 @@ fn test_extract_texts_from_array_custom_column() {
         serde_json::json!({"code": "fn main() {}"}),
         serde_json::json!({"code": "print('hi')"}),
     ];
-    let texts = extract_texts_from_array(&array, "code");
+    let texts =
+        extract_texts_from_array(Path::new("train.json"), &array, "code").expect("custom col");
     assert_eq!(texts, vec!["fn main() {}", "print('hi')"]);
 }
 
@@ -1839,22 +1827,24 @@ fn test_now_ms_returns_reasonable_value() {
 }
 
 // =========================================================================
-// JSONL text loading with tokenizer (try_load_from_jsonl)
+// JSONL text loading with tokenizer (load_from_jsonl)
 // =========================================================================
 
 #[test]
 fn test_try_load_from_jsonl_without_tokenizer() {
     let content = r#"{"text": "hello world"}
 {"text": "foo bar"}"#;
-    let result = try_load_from_jsonl(content, None, 2, 32, "text");
-    assert!(result.is_none(), "Without tokenizer, should return None");
+    let err = load_from_jsonl(Path::new("train.jsonl"), content, None, 2, 32, "text")
+        .expect_err("Without tokenizer, should error");
+    assert!(err.to_string().contains("tokenizer"), "got: {err}");
 }
 
 #[test]
 fn test_try_load_from_jsonl_empty_content() {
     let tokenizer = HfTokenizer::qwen2();
-    let result = try_load_from_jsonl("", Some(&tokenizer), 2, 32, "text");
-    assert!(result.is_none(), "Empty content should return None");
+    let err = load_from_jsonl(Path::new("train.jsonl"), "", Some(&tokenizer), 2, 32, "text")
+        .expect_err("Empty content should error");
+    assert!(err.to_string().contains("no JSONL records"), "got: {err}");
 }
 
 #[test]
@@ -1862,9 +1852,9 @@ fn test_try_load_from_jsonl_valid() {
     let tokenizer = HfTokenizer::qwen2();
     let content = r#"{"text": "Hello world, this is a test sentence for tokenization."}
 {"text": "Another sentence for testing purposes with more tokens."}"#;
-    let result = try_load_from_jsonl(content, Some(&tokenizer), 2, 64, "text");
-    assert!(result.is_some());
-    let batches = result.expect("should have result").expect("should succeed");
+    let batches =
+        load_from_jsonl(Path::new("train.jsonl"), content, Some(&tokenizer), 2, 64, "text")
+            .expect("should succeed");
     assert!(!batches.is_empty());
 }
 

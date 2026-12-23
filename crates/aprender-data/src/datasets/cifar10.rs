@@ -1,7 +1,12 @@
 //! CIFAR-10 dataset loader
 //!
-//! Embedded sample (10 per class = 100 total) works offline.
-//! Full dataset (60k) available with `hf-hub` feature.
+//! **Embedded default (`cifar10()` / `Cifar10Dataset::load()`):** returns 100
+//! synthetic code-generated flat-color 32×32 RGB images (10 per class), NOT
+//! real CIFAR-10 photographs. Works offline for smoke tests.
+//!
+//! **Real dataset:** `Cifar10Dataset::load_full()` (requires the `hf-hub`
+//! feature) downloads the real 60,000-sample CIFAR-10 dataset from HuggingFace
+//! Hub (`uoft-cs/cifar10`).
 
 use std::sync::Arc;
 
@@ -30,7 +35,11 @@ pub const CIFAR10_CLASSES: [&str; 10] = [
     "truck",
 ];
 
-/// Load CIFAR-10 dataset (embedded 100-sample subset)
+/// Load embedded synthetic CIFAR-10-shaped dataset (100 code-drawn flat-color
+/// 32×32 RGB images: 10 per class; NOT real CIFAR-10).
+///
+/// For the real 60,000-sample CIFAR-10 dataset, enable the `hf-hub` feature
+/// and call [`Cifar10Dataset::load_full`].
 ///
 /// # Errors
 ///
@@ -39,14 +48,18 @@ pub fn cifar10() -> Result<Cifar10Dataset> {
     Cifar10Dataset::load()
 }
 
-/// CIFAR-10 image classification dataset
+/// CIFAR-10-shaped dataset container (synthetic flat-color 100-sample default
+/// via [`Self::load`]; real 60k dataset via [`Self::load_full`] with `hf-hub`).
 #[derive(Debug, Clone)]
 pub struct Cifar10Dataset {
     data: ArrowDataset,
 }
 
 impl Cifar10Dataset {
-    /// Load embedded CIFAR-10 sample
+    /// Load 100 embedded synthetic flat-color 32×32 RGB images (10 per class;
+    /// NOT real CIFAR-10).
+    ///
+    /// Use [`Self::load_full`] (feature `hf-hub`) for the real dataset.
     ///
     /// # Errors
     ///
@@ -138,11 +151,11 @@ impl CanonicalDataset for Cifar10Dataset {
         "label"
     }
     fn description(&self) -> &'static str {
-        "CIFAR-10 (Krizhevsky 2009). Embedded: 100 samples. Full: 60k (requires hf-hub)."
+        "Synthetic drawn CIFAR-10-shaped flat-color images (100 samples: 10 code-generated flat-color 32x32 RGB images per class; NOT real CIFAR-10 by Krizhevsky 2009). Use Cifar10Dataset::load_full() (feature hf-hub) for the real 60k dataset."
     }
 }
 
-/// Embedded CIFAR-10 sample - 10 per class with simple color patterns
+/// Embedded synthetic CIFAR-10-shaped data: 10 flat-color 32x32 RGB images per class (100 total).
 #[allow(clippy::cast_precision_loss)]
 fn embedded_cifar10_sample() -> (Vec<f32>, Vec<i32>) {
     let mut pixels = Vec::with_capacity(100 * 3072);

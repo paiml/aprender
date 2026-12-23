@@ -684,12 +684,13 @@ fn test_classify_tune_json_output() {
         "tpe",  // strategy
         "asha", // scheduler
         true,   // scout
-        None,   // no data (dry run)
+        None,   // no data (plan only)
         5,      // num_classes
         None,   // model_size
         None,   // from_scout
         20,     // max_epochs
         None,   // time_limit
+        true,   // plan_only
         true,   // json output
     );
     assert!(result.is_ok(), "JSON classify tune should succeed");
@@ -708,6 +709,7 @@ fn test_classify_tune_human_output() {
         None,     // from_scout
         10,       // max_epochs
         None,     // time_limit
+        true,     // plan_only
         false,    // human output
     );
     assert!(result.is_ok(), "Human classify tune should succeed");
@@ -727,6 +729,7 @@ fn test_classify_tune_invalid_strategy() {
         None,
         20,
         None,
+        true,
         false,
     );
     assert!(result.is_err(), "Invalid strategy should fail");
@@ -745,7 +748,7 @@ fn test_classify_tune_invalid_strategy() {
 fn test_classify_tune_budget_zero() {
     let result = run_classify_tune(
         None, 0, // budget=0
-        "tpe", "asha", true, None, 5, None, None, 20, None, false,
+        "tpe", "asha", true, None, 5, None, None, 20, None, true, false,
     );
     assert!(result.is_err(), "Budget=0 should fail");
     match result {
@@ -773,6 +776,7 @@ fn test_classify_tune_missing_data() {
         None,
         20,
         None,
+        true,
         false,
     );
     assert!(result.is_err(), "Missing data file should fail");
@@ -792,7 +796,8 @@ fn test_classify_tune_missing_data() {
 #[test]
 fn test_classify_tune_grid_strategy_json() {
     let result = run_classify_tune(
-        None, 5, "grid", "median", false, None, 3, None, None, 10, None, true, // JSON output
+        None, 5, "grid", "median", false, None, 3, None, None, 10, None, true,
+        true, // JSON output
     );
     assert!(
         result.is_ok(),
@@ -803,7 +808,7 @@ fn test_classify_tune_grid_strategy_json() {
 #[test]
 fn test_classify_tune_random_strategy() {
     let result = run_classify_tune(
-        None, 3, "random", "none", true, None, 5, None, None, 1, None, false,
+        None, 3, "random", "none", true, None, 5, None, None, 1, None, true, false,
     );
     assert!(result.is_ok(), "Random strategy should succeed");
 }
@@ -822,6 +827,7 @@ fn test_classify_tune_invalid_scheduler() {
         None,
         20,
         None,
+        true,
         false,
     );
     assert!(result.is_err(), "Invalid scheduler should fail");
@@ -831,7 +837,7 @@ fn test_classify_tune_invalid_scheduler() {
 fn test_classify_tune_num_classes_zero() {
     let result = run_classify_tune(
         None, 3, "tpe", "asha", true, None, 0, // num_classes=0
-        None, None, 20, None, false,
+        None, None, 20, None, true, false,
     );
     assert!(result.is_err(), "num_classes=0 should fail");
     match result {
@@ -850,7 +856,7 @@ fn test_classify_tune_scout_mode_caps_epochs() {
     // Scout mode should succeed with budget=1 (minimal)
     let result = run_classify_tune(
         None, 1, "tpe", "asha", true, // scout mode
-        None, 5, None, None, 100, None, true, // JSON for easy verification
+        None, 5, None, None, 100, None, true, true, // JSON for easy verification
     );
     assert!(result.is_ok(), "Scout mode with budget=1 should succeed");
 }
@@ -858,8 +864,9 @@ fn test_classify_tune_scout_mode_caps_epochs() {
 #[test]
 fn test_classify_tune_large_budget_json() {
     let result = run_classify_tune(
-        None, 100, "tpe", "asha", false, None, 10, None, None, 20, None, true, // JSON output
+        None, 100, "tpe", "asha", false, None, 10, None, None, 20, None, true,
+        true, // JSON output
     );
-    // Should succeed — budget=100 with no data just shows sample configs
+    // Should succeed — budget=100 with --plan shows sample configs
     assert!(result.is_ok(), "Large budget with JSON should succeed");
 }

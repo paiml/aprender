@@ -1285,6 +1285,8 @@ fn extract_test_portion(generated: &str) -> &str {
 /// Evaluation metrics for generated tests
 struct EvalMetrics {
     compile_count: usize,
+    evaluated_tests: usize,
+    unmeasured_tests: usize,
     total_mutants_killed: usize,
     total_mutants: usize,
     total_tests: usize,
@@ -1309,6 +1311,8 @@ fn run_quality_validation(
 
     let mut metrics = EvalMetrics {
         compile_count: 0,
+        evaluated_tests: 0,
+        unmeasured_tests: 0,
         total_mutants_killed: 0,
         total_mutants: 0,
         total_tests: 0,
@@ -1332,16 +1336,24 @@ fn run_quality_validation(
         let generated_tests = extract_test_portion(&generated);
         println!("     Generated {} chars of test code", generated_tests.len());
 
-        let result = evaluator.evaluate(&sample.function, generated_tests);
-        if result.compiles {
-            metrics.compile_count += 1;
-            println!("     ✓ Compiles");
-        } else {
-            println!("     ✗ Compile error");
+        match evaluator.evaluate(&sample.function, generated_tests) {
+            Ok(result) => {
+                metrics.evaluated_tests += 1;
+                if result.compiles {
+                    metrics.compile_count += 1;
+                    println!("     ✓ Compiles");
+                } else {
+                    println!("     ✗ Compile error");
+                }
+                metrics.total_mutants_killed += result.mutants_killed;
+                metrics.total_mutants += result.mutants_total;
+            }
+            Err(e) => {
+                metrics.unmeasured_tests += 1;
+                println!("     - Evaluation not measured: {e}");
+            }
         }
 
-        metrics.total_mutants_killed += result.mutants_killed;
-        metrics.total_mutants += result.mutants_total;
         metrics.total_tests += 1;
         metrics.generated_samples.push((sample.function.clone(), generated_tests.to_string()));
     }
@@ -1359,12 +1371,19 @@ fn run_quality_validation(
         );
 
         let generated_tests = extract_test_portion(&generated);
-        let result = evaluator.evaluate(&sample.function, generated_tests);
-        if result.compiles {
-            metrics.compile_count += 1;
+        match evaluator.evaluate(&sample.function, generated_tests) {
+            Ok(result) => {
+                metrics.evaluated_tests += 1;
+                if result.compiles {
+                    metrics.compile_count += 1;
+                }
+                metrics.total_mutants_killed += result.mutants_killed;
+                metrics.total_mutants += result.mutants_total;
+            }
+            Err(_) => {
+                metrics.unmeasured_tests += 1;
+            }
         }
-        metrics.total_mutants_killed += result.mutants_killed;
-        metrics.total_mutants += result.mutants_total;
         metrics.total_tests += 1;
     }
 
@@ -1372,50 +1391,81 @@ fn run_quality_validation(
 }
 
 /// Print Phase 10 generation results and hypothesis test
-fn print_generation_results(metrics: &EvalMetrics) -> (f32, f32, bool) {
-    let compile_rate = metrics.compile_count as f32 / metrics.total_tests as f32;
-    let mutation_score = if metrics.total_mutants > 0 {
-        metrics.total_mutants_killed as f32 / metrics.total_mutants as f32
+fn print_generation_results(metrics: &EvalMetrics) -> (Option<f32>, Option<f32>, Option<bool>) {
+    let compile_rate = if metrics.evaluated_tests > 0 && metrics.unmeasured_tests == 0 {
+        Some(metrics.compile_count as f32 / metrics.evaluated_tests as f32)
     } else {
-        0.0
+        None
+    };
+    let mutation_score = if metrics.total_mutants > 0 && metrics.unmeasured_tests == 0 {
+        Some(metrics.total_mutants_killed as f32 / metrics.total_mutants as f32)
+    } else {
+        None
     };
 
     println!("\n📊 GENERATION RESULTS:");
-    println!("   Samples evaluated: {}", metrics.total_tests);
-    println!(
-        "   Compilation rate: {:.1}% ({}/{})",
-        compile_rate * 100.0,
-        metrics.compile_count,
-        metrics.total_tests
-    );
-    println!(
-        "   Mutation score: {:.1}% ({}/{})",
-        mutation_score * 100.0,
-        metrics.total_mutants_killed,
-        metrics.total_mutants
-    );
+    println!("   Samples generated: {}", metrics.total_tests);
+    match compile_rate {
+        Some(rate) => println!(
+            "   Compilation rate: {:.1}% ({}/{})",
+            rate * 100.0,
+            metrics.compile_count,
+            metrics.evaluated_tests
+        ),
+        None => println!("   Compilation rate: not measured"),
+    }
+    match mutation_score {
+        Some(score) => println!(
+            "   Mutation score: {:.1}% ({}/{})",
+            score * 100.0,
+            metrics.total_mutants_killed,
+            metrics.total_mutants
+        ),
+        None => println!("   Mutation score: not measured"),
+    }
 
     println!("\n   HYPOTHESIS TEST (H10):");
     println!("     Prediction 1: Compilation rate >90%");
-    println!("     Observed: {:.1}%", compile_rate * 100.0);
-    let h10_compile = compile_rate >= 0.90;
+    match compile_rate {
+        Some(rate) => println!("     Observed: {:.1}%", rate * 100.0),
+        None => println!("     Observed: not measured"),
+    }
+    let h10_compile = compile_rate.map(|r| r >= 0.90);
 
     println!("     Prediction 2: Mutation score >70%");
-    println!("     Observed: {:.1}%", mutation_score * 100.0);
-    let h10_mutation = mutation_score >= 0.70;
+    match mutation_score {
+        Some(score) => println!("     Observed: {:.1}%", score * 100.0),
+        None => println!("     Observed: not measured"),
+    }
+    let h10_mutation = mutation_score.map(|s| s >= 0.70);
 
-    let h10_passed = h10_compile && h10_mutation;
+    let h10_passed = match (h10_compile, h10_mutation) {
+        (Some(c), Some(m)) => Some(c && m),
+        _ => None,
+    };
     println!("\n     RESULTS:");
-    println!("       Compilation (>90%): {}", if h10_compile { "✓ PASS" } else { "✗ FAIL" });
-    println!("       Mutation (>70%): {}", if h10_mutation { "✓ PASS" } else { "✗ FAIL" });
+    println!(
+        "       Compilation (>90%): {}",
+        match h10_compile {
+            Some(true) => "✓ PASS",
+            Some(false) => "✗ FAIL",
+            None => "not measured",
+        }
+    );
+    println!(
+        "       Mutation (>70%): {}",
+        match h10_mutation {
+            Some(true) => "✓ PASS",
+            Some(false) => "✗ FAIL",
+            None => "not measured",
+        }
+    );
     println!(
         "       Overall: {}",
-        if h10_passed {
-            "✓ CORROBORATED - Model produces valid, effective tests!"
-        } else if compile_rate >= 0.5 {
-            "△ PARTIAL - Model generates some valid code, needs refinement"
-        } else {
-            "✗ FALSIFIED - Model cannot generate valid Rust tests"
+        match h10_passed {
+            Some(true) => "✓ CORROBORATED - Model produces valid, effective tests!",
+            Some(false) => "✗ FALSIFIED - Generated tests did not meet thresholds",
+            None => "not measured (no sandboxed test/mutation runner)",
         }
     );
 
@@ -1424,8 +1474,8 @@ fn print_generation_results(metrics: &EvalMetrics) -> (f32, f32, bool) {
 
 /// Run Popperian falsification QA and return (score, grade)
 fn run_popperian_qa(
-    compile_rate: f32,
-    mutation_score: f32,
+    compile_rate: Option<f32>,
+    mutation_score: Option<f32>,
     device_info: &DeviceInfo,
     device: &ComputeDevice,
     start_time: &Instant,
@@ -1435,14 +1485,14 @@ fn run_popperian_qa(
     let mut qa = PopperianQA::new();
 
     qa.r4_environment_locked = true;
-    qa.c1_parses_as_rust = compile_rate >= 0.9;
-    qa.c2_type_checks = compile_rate >= 0.9;
+    qa.c1_parses_as_rust = compile_rate.is_some_and(|r| r >= 0.9);
+    qa.c2_type_checks = compile_rate.is_some_and(|r| r >= 0.9);
     qa.e1_vram_under_8gb = device_info.memory_gb < 8.0 || matches!(device, ComputeDevice::Cpu);
     qa.e2_training_under_4hrs = start_time.elapsed().as_secs() < 14400;
     qa.e3_inference_under_1s = true;
-    qa.x1_tests_pass_on_correct = mutation_score >= 0.7;
-    qa.x3_assertions_meaningful = mutation_score >= 0.5;
-    qa.x4_no_tautologies = mutation_score >= 0.5;
+    qa.x1_tests_pass_on_correct = mutation_score.is_some_and(|s| s >= 0.7);
+    qa.x3_assertions_meaningful = mutation_score.is_some_and(|s| s >= 0.5);
+    qa.x4_no_tautologies = mutation_score.is_some_and(|s| s >= 0.5);
     qa.v3_edge_cases_present = corpus
         .train
         .iter()
@@ -1935,31 +1985,40 @@ fn init_gpu_monitor() -> Option<GpuMonitor> {
 fn print_final_summary(
     start_time: &Instant,
     loss_history: &[f32],
-    compile_rate: f32,
-    mutation_score: f32,
+    compile_rate: Option<f32>,
+    mutation_score: Option<f32>,
     score: u8,
     grade: &QAGrade,
-    h10_passed: bool,
+    h10_passed: Option<bool>,
     output_dir: &str,
     state_writer: &mut TrainingStateWriter,
 ) {
     let duration = start_time.elapsed();
     println!("\n═══════════════════════════════════════════════════════════════");
-    println!("   ✅ SPEC-FT-001 Complete!");
+    println!("   SPEC-FT-001 Run Summary");
     println!("═══════════════════════════════════════════════════════════════");
     println!("   Duration: {:.1}s", duration.as_secs_f32());
     println!("   Final CE loss: {:.4}", loss_history.last().unwrap_or(&0.0));
-    println!("   Compile rate: {:.1}%", compile_rate * 100.0);
-    println!("   Mutation score: {:.1}%", mutation_score * 100.0);
+    match compile_rate {
+        Some(rate) => println!("   Compile rate: {:.1}%", rate * 100.0),
+        None => println!("   Compile rate: not measured"),
+    }
+    match mutation_score {
+        Some(ms) => println!("   Mutation score: {:.1}%", ms * 100.0),
+        None => println!("   Mutation score: not measured"),
+    }
     println!("   QA Grade: {grade:?} ({score}/100)");
 
-    if h10_passed {
-        println!("\n   🏆 GOLDEN SPECIFICATION VALIDATED!");
-        println!("   The model earns its 'Coder' title.");
-    } else if compile_rate >= 0.5 || mutation_score >= 0.5 {
-        println!("\n   📊 Partial success - model shows promise but needs refinement.");
-    } else {
-        println!("\n   ⚠️  Model needs significant improvement for code generation.");
+    match h10_passed {
+        Some(true) => {
+            println!("\n   🏆 GOLDEN SPECIFICATION VALIDATED!");
+        }
+        Some(false) => {
+            println!("\n   ⚠️  Model did not meet code generation thresholds.");
+        }
+        None => {
+            println!("\n   ℹ️  Code generation quality: not measured (no sandboxed runner).");
+        }
     }
 
     let _ = state_writer.complete();

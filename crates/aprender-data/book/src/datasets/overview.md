@@ -11,13 +11,15 @@ Alimentar provides built-in access to well-known ML datasets for tutorials, benc
 
 ## Available Datasets
 
-| Dataset | Function | Embedded | Full (hf-hub) | Use Case |
-|---------|----------|----------|---------------|----------|
-| Iris | `iris()` | 150 | N/A | Classification intro |
-| MNIST | `mnist()` | 100 | 70,000 | Digit recognition |
-| Fashion-MNIST | `fashion_mnist()` | 100 | 70,000 | Clothing classification |
-| CIFAR-10 | `cifar10()` | 100 | 60,000 | Image classification |
-| CIFAR-100 | `cifar100()` | 100 | 60,000 | Fine-grained classification |
+> **Important:** The default offline functions `mnist()`, `fashion_mnist()`, `cifar10()`, and `cifar100()` return **100 synthetic code-drawn patterns or flat-color images each** (NOT the real benchmark datasets). Enable `hf-hub` and call `load_full()` to download the real datasets from HuggingFace Hub. `iris()` embeds the real 150-row Iris dataset.
+
+| Dataset | Function | Embedded (offline) | Full (`load_full()`, `hf-hub`) | Use Case |
+|---------|----------|--------------------|-------------------------------|----------|
+| Iris | `iris()` | 150 (real) | N/A | Classification intro |
+| MNIST | `mnist()` | 100 (synthetic drawn, 10 identical copies/digit) | 70,000 (real) | Digit recognition |
+| Fashion-MNIST | `fashion_mnist()` | 100 (synthetic drawn, 10/class) | 70,000 (real) | Clothing classification |
+| CIFAR-10 | `cifar10()` | 100 (synthetic flat-color, 10/class) | 60,000 (real) | Image classification |
+| CIFAR-100 | `cifar100()` | 100 (synthetic flat-color, 1/fine class) | 60,000 (real) | Fine-grained classification |
 
 ## Quick Start
 

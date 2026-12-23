@@ -265,22 +265,19 @@ println!("Memory savings: {:.0}%", requirement.savings_percent);
 
 ### Dataset Loading
 
-Load and process datasets for distillation:
+`HfDatasetFetcher::fetch` and `HfDatasetFetcher::load_parquet` are not
+implemented and return `FetchError::NotImplemented`. To load real datasets, use
+`aprender-data` (`alimentar::hf_hub::HfDataset` with feature `hf-hub`, or
+`alimentar::ArrowDataset::from_parquet` for local Parquet files). For synthetic
+unit tests, construct `Dataset::mock` explicitly:
 
 ```rust
-use entrenar::hf_pipeline::{
-    Dataset, DatasetOptions, HfDatasetFetcher,
-    DistillationCollator, TeacherCache, Split
-};
+use entrenar::hf_pipeline::{Dataset, DistillationCollator, TeacherCache};
 
-// Fetch dataset from HuggingFace
-let fetcher = HfDatasetFetcher::new()?;
-let dataset = fetcher.fetch("wikitext", DatasetOptions::default()
-    .split(Split::Train)
-    .streaming(true))?;
-
-// Or load from local parquet
-let dataset = fetcher.load_parquet("train.parquet")?;
+// For real HuggingFace datasets, use `alimentar::hf_hub::HfDataset` (`aprender-data`, feature `hf-hub`).
+// For local Parquet files, use `alimentar::ArrowDataset::from_parquet` (`aprender-data`).
+// For synthetic tests only:
+let dataset = Dataset::mock(100, 64);
 
 // Create collator for batching
 let collator = DistillationCollator::new(0)  // pad_token_id = 0
@@ -288,14 +285,14 @@ let collator = DistillationCollator::new(0)  // pad_token_id = 0
     .pad_left(false);
 
 // Batch examples
-let batch = collator.collate(&examples);
+let batch = collator.collate(dataset.examples());
 
 // Cache teacher outputs for efficiency
-let mut cache = TeacherCache::new(1000);  // Cache 1000 examples
+let mut cache = TeacherCache::new();
 cache.cache_logits(0, teacher_logits);
 cache.cache_hidden_states(0, teacher_hidden);
 
-println!("Cache hit rate: {:.1}%", cache.hit_rate() * 100.0);
+println!("Cache hit rate: {:.1}%", cache.stats().hit_rate() * 100.0);
 ```
 
 ### YAML Configuration

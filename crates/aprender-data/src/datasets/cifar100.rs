@@ -1,7 +1,12 @@
 //! CIFAR-100 dataset loader
 //!
-//! Embedded sample (1 per class = 100 total) works offline.
-//! Full dataset (60k) available with `hf-hub` feature.
+//! **Embedded default (`cifar100()` / `Cifar100Dataset::load()`):** returns 100
+//! synthetic code-generated flat-color 32×32 RGB images (1 per fine class), NOT
+//! real CIFAR-100 photographs. Works offline for smoke tests.
+//!
+//! **Real dataset:** `Cifar100Dataset::load_full()` (requires the `hf-hub`
+//! feature) downloads the real 60,000-sample CIFAR-100 dataset from HuggingFace
+//! Hub (`uoft-cs/cifar100`).
 
 use std::sync::Arc;
 
@@ -144,7 +149,11 @@ pub const CIFAR100_COARSE_CLASSES: [&str; 20] = [
     "vehicles_2",
 ];
 
-/// Load CIFAR-100 dataset (embedded 100-sample subset)
+/// Load embedded synthetic CIFAR-100-shaped dataset (100 code-drawn flat-color
+/// 32×32 RGB images: 1 per fine class; NOT real CIFAR-100).
+///
+/// For the real 60,000-sample CIFAR-100 dataset, enable the `hf-hub` feature
+/// and call [`Cifar100Dataset::load_full`].
 ///
 /// # Errors
 ///
@@ -153,14 +162,18 @@ pub fn cifar100() -> Result<Cifar100Dataset> {
     Cifar100Dataset::load()
 }
 
-/// CIFAR-100 image classification dataset
+/// CIFAR-100-shaped dataset container (synthetic flat-color 100-sample default
+/// via [`Self::load`]; real 60k dataset via [`Self::load_full`] with `hf-hub`).
 #[derive(Debug, Clone)]
 pub struct Cifar100Dataset {
     data: ArrowDataset,
 }
 
 impl Cifar100Dataset {
-    /// Load embedded CIFAR-100 sample
+    /// Load 100 embedded synthetic flat-color 32×32 RGB images (1 per fine
+    /// class; NOT real CIFAR-100).
+    ///
+    /// Use [`Self::load_full`] (feature `hf-hub`) for the real dataset.
     ///
     /// # Errors
     ///
@@ -266,7 +279,7 @@ impl CanonicalDataset for Cifar100Dataset {
         "fine_label"
     }
     fn description(&self) -> &'static str {
-        "CIFAR-100 (Krizhevsky 2009). 100 fine classes, 20 coarse. Embedded: 100. Full: 60k."
+        "Synthetic drawn CIFAR-100-shaped flat-color images (100 samples: 1 code-generated flat-color 32x32 RGB image per class across 100 fine classes, 20 coarse; NOT real CIFAR-100 by Krizhevsky 2009). Use Cifar100Dataset::load_full() (feature hf-hub) for the real 60k dataset."
     }
 }
 
@@ -278,7 +291,7 @@ const FINE_TO_COARSE: [usize; 100] = [
     16, 19, 2, 4, 6, 19, 5, 5, 8, 19, 18, 1, 2, 15, 6, 0, 17, 8, 14, 13,
 ];
 
-/// Embedded CIFAR-100 sample - 1 per fine class
+/// Embedded synthetic CIFAR-100-shaped data: 1 flat-color 32x32 RGB image per fine class (100 total).
 #[allow(clippy::cast_precision_loss)]
 fn embedded_cifar100_sample() -> (Vec<f32>, Vec<i32>, Vec<i32>) {
     let mut pixels = Vec::with_capacity(100 * 3072);

@@ -514,7 +514,10 @@ pub(crate) fn run_eval_plan(
 
 /// Run benchmark contamination detection.
 ///
-/// Checks training data for overlap with benchmark problems using n-gram matching.
+/// Checks training data (`--data`) for overlap with a separate benchmark
+/// (`--benchmark`) using 10-gram matching. Refuses when either file is missing,
+/// unreadable, Parquet, unparsable JSONL, lacks text fields, has no usable
+/// 10-grams in training data, or has 0 benchmark samples.
 pub(crate) fn run_contamination(
     model_path: &Path,
     data_path: Option<&Path>,
@@ -524,14 +527,44 @@ pub(crate) fn run_contamination(
 ) -> Result<()> {
     let data_path = data_path.ok_or_else(|| {
         CliError::ValidationFailed(
-            "--data <training-data.parquet|.jsonl> is required for contamination detection"
+            "--data <training-data.jsonl|.txt> is required for contamination detection".to_string(),
+        )
+    })?;
+    let benchmark_path = benchmark_path.ok_or_else(|| {
+        CliError::ValidationFailed(
+            "--benchmark <benchmark.jsonl|.txt> is required for contamination detection \
+             (refusing to compare training data against itself)"
                 .to_string(),
         )
     })?;
-    let benchmark_path = benchmark_path.unwrap_or(data_path);
 
     if !data_path.exists() {
         return Err(CliError::FileNotFound(data_path.to_path_buf()));
+    }
+    if !benchmark_path.exists() {
+        return Err(CliError::FileNotFound(benchmark_path.to_path_buf()));
+    }
+
+    let start = Instant::now();
+
+    let train_records = load_text_records(data_path)?;
+    let mut train_ngrams = std::collections::HashSet::new();
+    for rec in &train_records {
+        train_ngrams.extend(extract_ngrams(rec, 10));
+    }
+    if train_ngrams.is_empty() {
+        return Err(CliError::ValidationFailed(format!(
+            "Training data '{}' has no usable text (no record reached one 10-gram)",
+            data_path.display()
+        )));
+    }
+
+    let bench_records = load_text_records(benchmark_path)?;
+    if bench_records.is_empty() {
+        return Err(CliError::ValidationFailed(format!(
+            "Benchmark '{}' contains 0 samples",
+            benchmark_path.display()
+        )));
     }
 
     if !json_output {
@@ -544,40 +577,19 @@ pub(crate) fn run_contamination(
         println!();
     }
 
-    let start = Instant::now();
-
-    // Load training data text
-    let train_text = load_text_corpus(data_path)?;
-    let train_ngrams = extract_ngrams(&train_text, 10);
-
-    // Load benchmark problems
-    let bench_text = load_text_corpus(benchmark_path)?;
-    let bench_lines: Vec<&str> = bench_text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-
     let mut contaminated = 0usize;
-    let mut results = Vec::new();
-
-    for (i, line) in bench_lines.iter().enumerate() {
-        let line_ngrams = extract_ngrams(line, 10);
-        let overlap = compute_ngram_overlap(&line_ngrams, &train_ngrams);
-        let is_contaminated = overlap > threshold;
-        if is_contaminated {
+    for sample in &bench_records {
+        let sample_ngrams = extract_ngrams(sample, 10);
+        let overlap = compute_ngram_overlap(&sample_ngrams, &train_ngrams);
+        if overlap > threshold {
             contaminated += 1;
         }
-        results.push((i, overlap, is_contaminated));
     }
 
     let elapsed = start.elapsed().as_secs_f32();
-    let total = bench_lines.len();
+    let total = bench_records.len();
     let clean = total - contaminated;
-    let contamination_rate = if total > 0 {
-        contaminated as f64 / total as f64
-    } else {
-        0.0
-    };
+    let contamination_rate = contaminated as f64 / total as f64;
 
     if json_output {
         let out = serde_json::json!({
@@ -616,30 +628,78 @@ pub(crate) fn run_contamination(
     Ok(())
 }
 
-/// Load text from a file (JSONL or plain text).
-fn load_text_corpus(path: &Path) -> Result<String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Cannot read {}: {e}", path.display())))?;
-
-    // If it looks like JSONL, extract text fields
-    if content.starts_with('{') {
-        let mut texts = Vec::new();
-        for line in content.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if let Some(t) = v.get("prompt").and_then(|v| v.as_str()) {
-                    texts.push(t.to_string());
-                }
-                if let Some(t) = v.get("text").and_then(|v| v.as_str()) {
-                    texts.push(t.to_string());
-                }
-                if let Some(t) = v.get("content").and_then(|v| v.as_str()) {
-                    texts.push(t.to_string());
-                }
+/// Extract concatenated text fields (`prompt`, `text`, `content`) from one JSONL object.
+fn extract_record_text(v: &serde_json::Value) -> Option<String> {
+    let mut parts = Vec::new();
+    for key in ["prompt", "text", "content"] {
+        if let Some(s) = v.get(key).and_then(serde_json::Value::as_str) {
+            if !s.trim().is_empty() {
+                parts.push(s);
             }
         }
-        Ok(texts.join("\n"))
+    }
+    if parts.is_empty() {
+        None
     } else {
-        Ok(content)
+        Some(parts.join("\n"))
+    }
+}
+
+/// Parse strict JSONL records: every non-empty line must be valid JSON with a text field.
+fn parse_jsonl_text_records(path: &Path, content: &str) -> Result<Vec<String>> {
+    let mut records = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let line_no = idx + 1;
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "{}:{}: invalid JSONL: {e}",
+                path.display(),
+                line_no
+            ))
+        })?;
+        let text = extract_record_text(&v).ok_or_else(|| {
+            CliError::ValidationFailed(format!(
+                "{}:{}: JSONL record has none of 'prompt', 'text', or 'content' as a non-empty string",
+                path.display(),
+                line_no
+            ))
+        })?;
+        records.push(text);
+    }
+    Ok(records)
+}
+
+/// Load text records (1 JSONL record = 1 sample; 1 non-empty line = 1 plain-text sample).
+/// Refuses `.parquet` files and malformed or text-less JSONL lines.
+fn load_text_records(path: &Path) -> Result<Vec<String>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if ext.as_deref() == Some("parquet") {
+        return Err(CliError::ValidationFailed(format!(
+            "Parquet file '{}' is not supported for contamination detection; convert to JSONL or plain text",
+            path.display()
+        )));
+    }
+
+    let content = std::fs::read_to_string(path).map_err(|e| {
+        CliError::ValidationFailed(format!("Cannot read '{}': {e}", path.display()))
+    })?;
+
+    let is_jsonl = matches!(ext.as_deref(), Some("jsonl" | "ndjson" | "json"))
+        || content.trim_start().starts_with('{');
+    if is_jsonl {
+        parse_jsonl_text_records(path, &content)
+    } else {
+        Ok(content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(ToString::to_string)
+            .collect())
     }
 }
 

@@ -1,6 +1,9 @@
-//! ML Tuning Command (GH-176, PMAT-184)
+//! ML Tuning Planner Command (GH-176, PMAT-184)
 //!
-//! Provides LoRA/QLoRA fine-tuning capabilities via entrenar-lora.
+//! Plans LoRA/QLoRA memory requirements via entrenar-lora and prints
+//! classification hyperparameter search spaces via `entrenar::finetune`.
+//! This command is planner-only: it does not run HPO trials or train models
+//! (use `apr finetune` to train).
 //!
 //! Toyota Way: Muda Elimination - Reuses entrenar instead of reimplementing.
 //!
@@ -10,8 +13,7 @@
 //! apr tune model.gguf --method lora --rank 8           # Plan LoRA config
 //! apr tune model.gguf --method qlora --vram 16         # Plan QLoRA for 16GB VRAM
 //! apr tune --model 7B --vram 24                        # Memory planning, no model file
-//!                                                      # (`--plan` is a boolean; the
-//!                                                      #  size flag is `--model`)
+//! apr tune --task classify --plan --budget 5           # Inspect classification search space
 //! ```
 
 use crate::error::CliError;
@@ -217,14 +219,13 @@ pub fn run(
         return Ok(());
     }
 
-    // If training data provided, show next steps
+    // Planner-only: point the user at `apr finetune` for actual training.
     println!();
     println!("{}", "NEXT STEPS".white().bold());
     println!("{}", "─".repeat(50));
     println!("  1. Prepare training data in JSONL format");
-    println!("  2. Run: apr tune model.gguf --train-data data.jsonl");
     println!(
-        "  3. Output adapter saved to: model-lora-r{}.bin",
+        "  2. Run: apr finetune model.gguf --data data.jsonl --rank {}",
         config.rank
     );
 
@@ -327,13 +328,13 @@ fn read_params_from_file(path: &Path) -> Result<u64, CliError> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Classify tune (SPEC-TUNE-2026-001)
+// Classify tune planner (SPEC-TUNE-2026-001)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Run automatic hyperparameter tuning for classification fine-tuning.
+/// Inspect the classification hyperparameter search space and sample configs (`--plan` only).
 ///
-/// Orchestrates HPO search over LoRA + classifier configurations using
-/// entrenar's ClassifyTuner with TPE/Grid/Random searchers and ASHA/Median schedulers.
+/// Refuses unless `plan_only` is true: this command runs zero HPO trials and trains nothing.
+/// Use `apr finetune --task classify` to train a classification model.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::disallowed_methods)]
 pub fn run_classify_tune(
@@ -348,9 +349,19 @@ pub fn run_classify_tune(
     _from_scout: Option<&Path>,
     max_epochs: usize,
     _time_limit: Option<&str>,
+    plan_only: bool,
     json_output: bool,
 ) -> Result<(), CliError> {
     use entrenar::finetune::{ClassifyTuner, SchedulerKind, TuneConfig, TuneStrategy};
+
+    if !plan_only {
+        return Err(CliError::ValidationFailed(
+            "`apr tune --task classify` does not run HPO trials and trains nothing. \
+             Use `--plan` to see the search space and sample configurations, \
+             and train with `apr finetune --task classify`."
+                .to_string(),
+        ));
+    }
 
     // Parse strategy
     let tune_strategy: TuneStrategy = strategy
@@ -362,7 +373,7 @@ pub fn run_classify_tune(
         .parse()
         .map_err(|e: String| CliError::ValidationFailed(e))?;
 
-    // Validate data path
+    // Validate data path if provided
     if let Some(path) = data_path {
         if !path.exists() {
             return Err(CliError::ValidationFailed(format!(
@@ -407,6 +418,7 @@ pub fn run_classify_tune(
     print_classify_tune_text(
         &mut searcher,
         tune_strategy,
+        scheduler,
         scout,
         budget,
         num_classes,
@@ -416,7 +428,7 @@ pub fn run_classify_tune(
     Ok(())
 }
 
-/// Print classify tune results as JSON.
+/// Print classify tune plan as JSON (always reports `trials_run: 0`).
 #[allow(clippy::disallowed_methods)]
 fn print_classify_tune_json(
     searcher: &mut Box<dyn entrenar::finetune::TuneSearcher>,
@@ -436,6 +448,8 @@ fn print_classify_tune_json(
 
     let json = serde_json::json!({
         "task": "classify",
+        "plan_only": true,
+        "trials_run": 0,
         "strategy": strategy,
         "scheduler": scheduler,
         "mode": if scout { "scout" } else { "full" },
@@ -452,20 +466,24 @@ fn print_classify_tune_json(
     Ok(())
 }
 
-/// Print classify tune results as human-readable text.
+/// Print classify tune plan as human-readable text.
+#[allow(clippy::too_many_arguments)]
 fn print_classify_tune_text(
     searcher: &mut Box<dyn entrenar::finetune::TuneSearcher>,
     tune_strategy: entrenar::finetune::TuneStrategy,
+    scheduler: &str,
     scout: bool,
     budget: usize,
     num_classes: usize,
     max_epochs: usize,
     data_path: Option<&Path>,
 ) {
-    output::section("apr tune — Classification HPO (SPEC-TUNE-2026-001)");
+    output::section("apr tune — Classification Search Space Plan (no trials run)");
     println!();
     output::kv("Task", "classify");
+    output::kv("Trials run", "0 (plan only; no training was executed)");
     output::kv("Strategy", format!("{tune_strategy}"));
+    output::kv("Scheduler", scheduler);
     output::kv(
         "Mode",
         if scout {
@@ -474,7 +492,7 @@ fn print_classify_tune_text(
             "full"
         },
     );
-    output::kv("Budget", format!("{budget} trials"));
+    output::kv("Planned budget", format!("{budget} trials"));
     output::kv("Classes", num_classes.to_string());
     output::kv(
         "Max epochs",
@@ -486,7 +504,10 @@ fn print_classify_tune_text(
     );
 
     if let Some(path) = data_path {
-        output::kv("Data", path.display().to_string());
+        output::kv(
+            "Data",
+            format!("{} (exists; not read in --plan mode)", path.display()),
+        );
     }
     println!();
 
@@ -503,29 +524,26 @@ fn print_classify_tune_text(
     println!("  lr_min_ratio:       0.001 .. 0.1 (log)");
     println!();
 
-    println!("{}", "SAMPLE CONFIGURATIONS".bold());
+    println!("{}", "SAMPLE CONFIGURATIONS (not executed)".bold());
     println!("{}", "─".repeat(50));
     for i in 0..budget.min(3) {
         if let Ok(trial) = searcher.suggest() {
             let (lr, rank, alpha, batch, warmup, clip, weights, targets, lr_min) =
                 entrenar::finetune::extract_trial_params(&trial.config);
             println!(
-                "  Trial {}: lr={:.2e} rank={} alpha={:.1} batch={} warmup={:.2} clip={:.1} wt={} tgt={} lr_min={:.4}",
+                "  Sample {}: lr={:.2e} rank={} alpha={:.1} batch={} warmup={:.2} clip={:.1} wt={} tgt={} lr_min={:.4}",
                 i + 1, lr, rank, alpha, batch, warmup, clip, weights, targets, lr_min
             );
         }
     }
     println!();
 
-    if data_path.is_none() {
-        println!("{}", "NEXT STEPS".bold());
-        println!("{}", "─".repeat(50));
-        println!("  Provide training data to start tuning:");
-        println!(
-            "  apr tune --task classify --data corpus.jsonl --budget {budget} {}",
-            if scout { "--scout" } else { "" }
-        );
-    }
+    println!("{}", "NEXT STEPS".bold());
+    println!("{}", "─".repeat(50));
+    println!("  No trial was run. To train a classifier, run:");
+    println!(
+        "  apr finetune <model> --task classify --data <corpus.jsonl> --num-classes {num_classes}"
+    );
 }
 
 /// Format parameter count for display

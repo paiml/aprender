@@ -39,90 +39,270 @@ fn resolve_model_path(model_path: &Path) -> Result<PathBuf> {
     Ok(model_path.to_path_buf())
 }
 
+/// Weight file extensions recognized when inspecting a model directory.
+const WEIGHT_EXTENSIONS: &[&str] = &["apr", "safetensors", "gguf", "bin"];
+
+/// Return true if `path` has extension `ext` (case-insensitive).
+fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Return true if `path` is a PEFT LoRA adapter (`adapter_model.safetensors`), not base weights.
+fn is_adapter_safetensors(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("adapter_model.safetensors"))
+}
+
+/// Return sorted weight files directly inside `dir`.
+fn list_weight_files_in_dir(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        Error::ConfigError(format!("Failed to read directory '{}': {e}", dir.display()))
+    })?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            Error::ConfigError(format!("Failed to read entry in '{}': {e}", dir.display()))
+        })?;
+        let path = entry.path();
+        if path.is_file() && WEIGHT_EXTENSIONS.iter().any(|w| has_ext(&path, w)) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Print summary statistics for loaded embedding weights.
+fn log_embed_stats(transformer: &Transformer, format_label: &str) {
+    let embed = &transformer.embed_tokens.weight;
+    let embed_data = embed.data();
+    let embed_slice = embed_data.as_slice().unwrap_or(&[]);
+    let (emin, emax, emean) = if embed_slice.is_empty() {
+        (0.0, 0.0, 0.0)
+    } else {
+        let min = embed_slice.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = embed_slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mean = embed_slice.iter().sum::<f32>() / embed_slice.len() as f32;
+        (min, max, mean)
+    };
+    println!("✓ Loaded pre-trained weights successfully ({format_label})");
+    println!("  embed_tokens stats: min={emin:.4e} max={emax:.4e} mean={emean:.4e}");
+}
+
+/// Return true when an explicit model configuration is available (config file,
+/// `config.json` inside `model_path`, or full `model.architecture` overrides).
+fn has_explicit_model_config(spec: &TrainSpec, resolved_model_path: &Path) -> bool {
+    spec.model.config.is_some()
+        || resolved_model_path.join("config.json").exists()
+        || spec.model.path.join("config.json").exists()
+        || spec.model.architecture.as_ref().and_then(config_from_overrides).is_some()
+}
+
 /// ALB-096: Load transformer model from APR or SafeTensors weights.
 ///
-/// Tries APR first (sovereign format), then falls back to SafeTensors.
-/// Returns `(model, checkpoint_step)` where checkpoint_step is extracted
-/// from APR metadata or parsed from checkpoint filename.
+/// Checks `output_dir` first for an existing checkpoint to resume. If a checkpoint
+/// file is present in `output_dir` and cannot be loaded, returns an error rather
+/// than silently restarting from base weights and overwriting it.
+///
+/// If `output_dir` has no checkpoint weights, loads initial weights from `model_path`.
+/// Random initialization is allowed ONLY when `model_path` is an existing directory
+/// containing no weight files at all and `has_explicit_config` is true (pre-training
+/// from scratch).
 fn load_transformer_model(
     model_path: &Path,
     config: &TransformerConfig,
     output_dir: &Path,
+    has_explicit_config: bool,
 ) -> Result<(Option<Transformer>, usize)> {
     // ALB-097: Check output_dir first for checkpoint resume (APR, then SafeTensors)
-    if output_dir.is_dir() {
-        // ENT-282: Check if checkpoint is a delta (NF4+QLoRA — no frozen base weights).
-        // If delta, load base model from model_path first, then overlay delta tensors.
-        if let Some(result) = try_load_apr_delta(output_dir, config, model_path) {
-            return Ok(result);
-        }
-        // Try full APR checkpoint
-        if let Some(result) = try_load_apr(output_dir, config) {
-            return Ok(result);
-        }
-        // Try SafeTensors from output_dir (backward compat with pre-APR checkpoints)
-        if let Some(result) = try_load_safetensors_dir(output_dir, config) {
-            return Ok(result);
-        }
+    if let Some((transformer, step)) =
+        try_resume_from_output_dir(output_dir, config, model_path)?
+    {
+        return Ok((Some(transformer), step));
     }
 
-    if !model_path.exists() {
-        println!("  Model path not found, using random initialization");
-        return Ok((None, 0));
-    }
-
-    println!("Loading model weights from {}...", model_path.display());
-
-    // ALB-117: When loading from model_path (initial weights, NOT resume from output_dir),
-    // always return step=0. The checkpoint step from the source model is irrelevant —
-    // we're starting fresh training with pre-trained weights, not resuming a training run.
-    // Without this, loading model-step-14500.apr as initial weights would set step=14500,
-    // causing immediate exit when max_steps < 14500 (loss=0.0, no training executed).
-
-    // ALB-096: Try APR format from model_path (direct .apr file or HF download)
-    if let Some((model, _source_step)) = try_load_apr(model_path, config) {
-        return Ok((model, 0));
-    }
-
-    // Fallback: SafeTensors from model_path
-    if let Some((model, _source_step)) = try_load_safetensors_dir(model_path, config) {
-        return Ok((model, 0));
-    }
-
-    eprintln!("Warning: No loadable checkpoint found, using random initialization");
-    Ok((None, 0))
+    // ALB-117: Initial weights from model_path always start at step=0.
+    let model = load_model_from_path(model_path, config, has_explicit_config)?;
+    Ok((model, 0))
 }
 
-/// Try loading SafeTensors checkpoint from a directory.
-/// Returns `Some((model, step))` if successful, `None` to fall back.
-fn try_load_safetensors_dir(
-    dir: &Path,
+/// Resume from an existing checkpoint in `output_dir`, if any weight file is present.
+///
+/// Returns `Ok(None)` when `output_dir` does not exist or contains no checkpoint
+/// weight files (`model-step-*.apr`, `model-best.apr`, `model.apr`, or `*.safetensors`).
+/// Any checkpoint present that fails to open, parse, or match `config` is an error.
+fn try_resume_from_output_dir(
+    output_dir: &Path,
     config: &TransformerConfig,
-) -> Option<(Option<Transformer>, usize)> {
-    let checkpoint_step = detect_checkpoint_step(dir);
+    base_model_path: &Path,
+) -> Result<Option<(Transformer, usize)>> {
+    if !output_dir.is_dir() {
+        return Ok(None);
+    }
 
-    match load_safetensors_weights(dir, Architecture::Auto) {
-        Ok(weights) => {
-            println!("  Found {} weight tensors (SafeTensors)", weights.len());
-            if let Some(transformer) = Transformer::from_params(config, &weights) {
-                let embed = &transformer.embed_tokens.weight;
-                let embed_data = embed.data();
-                let embed_slice = embed_data.as_slice().unwrap_or(&[]);
-                let (emin, emax, emean) = if embed_slice.is_empty() {
-                    (0.0, 0.0, 0.0)
-                } else {
-                    let min = embed_slice.iter().copied().fold(f32::INFINITY, f32::min);
-                    let max = embed_slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let mean = embed_slice.iter().sum::<f32>() / embed_slice.len() as f32;
-                    (min, max, mean)
-                };
-                println!("✓ Loaded pre-trained weights successfully (SafeTensors)");
-                println!("  embed_tokens stats: min={emin:.4e} max={emax:.4e} mean={emean:.4e}");
-                return Some((Some(transformer), checkpoint_step));
-            }
-            None
+    if let Some(apr_path) = find_latest_apr_checkpoint(output_dir) {
+        use aprender::serialization::apr::AprReader;
+        let reader = AprReader::open(&apr_path).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to load existing checkpoint '{}': {e}",
+                apr_path.display()
+            ))
+        })?;
+        let is_delta = reader
+            .get_metadata("format")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s == "entrenar-delta-checkpoint");
+        if is_delta {
+            return load_apr_delta_strict(&apr_path, &reader, config, base_model_path).map(Some);
         }
-        Err(_) => None,
+        return load_apr_reader_strict(&apr_path, &reader, config).map(Some);
+    }
+
+    let weight_files = list_weight_files_in_dir(output_dir)?;
+    if weight_files.iter().any(|p| has_ext(p, "safetensors") && !is_adapter_safetensors(p)) {
+        return load_safetensors_strict(output_dir, config).map(Some);
+    }
+
+    Ok(None)
+}
+
+/// Load initial weights from `model_path` (file or directory).
+fn load_model_from_path(
+    model_path: &Path,
+    config: &TransformerConfig,
+    has_explicit_config: bool,
+) -> Result<Option<Transformer>> {
+    if !model_path.exists() {
+        return Err(Error::ConfigError(format!(
+            "Model path '{}' does not exist",
+            model_path.display()
+        )));
+    }
+
+    if model_path.is_file() {
+        println!("Loading model weights from {}...", model_path.display());
+        let ext = model_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("apr") {
+            let (model, _) = load_apr_file_strict(model_path, config)?;
+            return Ok(Some(model));
+        }
+        if ext.eq_ignore_ascii_case("safetensors") {
+            let (model, _) = load_safetensors_strict(model_path, config)?;
+            return Ok(Some(model));
+        }
+        return Err(Error::ConfigError(format!(
+            "Cannot load model weights from '{}': unsupported format (expected .apr or .safetensors)",
+            model_path.display()
+        )));
+    }
+
+    if model_path.is_dir() {
+        return load_model_from_dir(model_path, config, has_explicit_config);
+    }
+
+    Err(Error::ConfigError(format!(
+        "Model path '{}' is neither a file nor a directory",
+        model_path.display()
+    )))
+}
+
+/// Load weights from a directory, or start from random initialization if the directory
+/// holds no weight files and an explicit model configuration is available.
+fn load_model_from_dir(
+    model_dir: &Path,
+    config: &TransformerConfig,
+    has_explicit_config: bool,
+) -> Result<Option<Transformer>> {
+    let weight_files = list_weight_files_in_dir(model_dir)?;
+    if weight_files.is_empty() {
+        if has_explicit_config {
+            println!(
+                "  Starting from random initialization: directory '{}' contains no weight files and an explicit model config was provided",
+                model_dir.display()
+            );
+            return Ok(None);
+        }
+        return Err(Error::ConfigError(format!(
+            "Model directory '{}' contains no weight files (.apr or .safetensors) and no explicit model config was provided; set model.config, add config.json in that directory, or specify full model.architecture overrides to pre-train from scratch",
+            model_dir.display()
+        )));
+    }
+
+    println!("Loading model weights from {}...", model_dir.display());
+    if let Some(apr_path) = find_latest_apr_checkpoint(model_dir) {
+        let (model, _) = load_apr_file_strict(&apr_path, config)?;
+        return Ok(Some(model));
+    }
+    if weight_files.iter().any(|p| has_ext(p, "safetensors") && !is_adapter_safetensors(p)) {
+        let (model, _) = load_safetensors_strict(model_dir, config)?;
+        return Ok(Some(model));
+    }
+    let other_aprs: Vec<&PathBuf> = weight_files.iter().filter(|p| has_ext(p, "apr")).collect();
+    if let [single] = other_aprs.as_slice() {
+        let (model, _) = load_apr_file_strict(single, config)?;
+        return Ok(Some(model));
+    }
+    if other_aprs.len() > 1 {
+        let names: Vec<String> = other_aprs
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        return Err(Error::ConfigError(format!(
+            "Model directory '{}' contains multiple non-checkpoint .apr files ({}); specify the desired .apr file directly in model.path",
+            model_dir.display(),
+            names.join(", ")
+        )));
+    }
+
+    let names: Vec<String> = weight_files
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    Err(Error::ConfigError(format!(
+        "Model directory '{}' contains no loadable full-model weights ({}); training requires .apr or base .safetensors weights",
+        model_dir.display(),
+        names.join(", ")
+    )))
+}
+
+/// Load SafeTensors weights from a file or directory, returning an error on any failure.
+fn load_safetensors_strict(
+    path: &Path,
+    config: &TransformerConfig,
+) -> Result<(Transformer, usize)> {
+    let checkpoint_step = detect_checkpoint_step(path);
+    let weights = load_safetensors_weights(path, Architecture::Auto).map_err(|e| {
+        Error::ConfigError(format!("Failed to load SafeTensors weights from '{}': {e}", path.display()))
+    })?;
+    if weights.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "SafeTensors '{}' contains no weight tensors",
+            path.display()
+        )));
+    }
+    println!("  Found {} weight tensors (SafeTensors)", weights.len());
+    let transformer = Transformer::from_params(config, &weights).ok_or_else(|| {
+        Error::ConfigError(format!(
+            "SafeTensors weights in '{}' do not match model architecture (loaded {} tensors)",
+            path.display(),
+            weights.len()
+        ))
+    })?;
+    log_embed_stats(&transformer, "SafeTensors");
+    Ok((transformer, checkpoint_step))
+}
+
+/// Resolve an `.apr` file path from a direct file or directory for inference loading.
+fn resolve_apr_path(model_path: &Path) -> Option<PathBuf> {
+    if model_path.is_file()
+        && model_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("apr"))
+    {
+        Some(model_path.to_path_buf())
+    } else if model_path.is_dir() {
+        find_latest_apr_checkpoint(model_path)
+    } else {
+        None
     }
 }
 
@@ -136,32 +316,21 @@ pub fn try_load_apr_for_inference(
     model_path: &Path,
     config: &TransformerConfig,
 ) -> Option<(Option<Transformer>, usize)> {
-    try_load_apr(model_path, config)
+    let apr_path = resolve_apr_path(model_path)?;
+    let (transformer, step) = load_apr_file_strict(&apr_path, config).ok()?;
+    Some((Some(transformer), step))
 }
 
-/// ENT-282: Load a delta checkpoint (NF4+QLoRA lazy save).
+/// ENT-282: Load a delta checkpoint (NF4+QLoRA lazy save) strictly.
 ///
-/// Delta checkpoints only contain trainable/updated weights (norms, embed, lm_head, LoRA)
-/// and skip frozen NF4 base weights (~15 GB). On resume, base weights are loaded from the
-/// original model_path first, then delta tensors are overlaid.
-///
-/// Returns None if the checkpoint is not a delta (falls through to full-checkpoint load).
-fn try_load_apr_delta(
-    output_dir: &Path,
+/// Base weights MUST load from `base_model_path`, and every delta tensor MUST read
+/// cleanly; failures return an error rather than restarting from random weights.
+fn load_apr_delta_strict(
+    apr_path: &Path,
+    reader: &aprender::serialization::apr::AprReader,
     config: &TransformerConfig,
     base_model_path: &Path,
-) -> Option<(Option<Transformer>, usize)> {
-    use aprender::serialization::apr::AprReader;
-
-    let apr_path = find_latest_apr_checkpoint(output_dir)?;
-    let reader = AprReader::open(&apr_path).ok()?;
-
-    // Only handle delta checkpoints
-    let format = reader.get_metadata("format").and_then(|v| v.as_str().map(String::from))?;
-    if format != "entrenar-delta-checkpoint" {
-        return None; // Not a delta — fall through to full load
-    }
-
+) -> Result<(Transformer, usize)> {
     let checkpoint_step = reader
         .get_metadata("checkpoint_step")
         .and_then(|v| v.as_str())
@@ -169,57 +338,69 @@ fn try_load_apr_delta(
         .unwrap_or(0);
 
     println!(
-        "  Delta checkpoint at step {checkpoint_step} (loading base from {})",
+        "  Delta checkpoint '{}' at step {checkpoint_step} (loading base from {})",
+        apr_path.display(),
         base_model_path.display()
     );
 
-    // Step 1: Load full base model from original pretrained weights
-    let (base_model, _) = try_load_apr(base_model_path, config)
-        .or_else(|| try_load_safetensors_dir(base_model_path, config))?;
-    let mut transformer = base_model?;
+    let mut transformer = load_model_from_path(base_model_path, config, false)
+        .map_err(|e| {
+            Error::ConfigError(format!(
+                "Cannot resume delta checkpoint '{}': failed to load base model '{}': {e}",
+                apr_path.display(),
+                base_model_path.display()
+            ))
+        })?
+        .ok_or_else(|| {
+            Error::ConfigError(format!(
+                "Cannot resume delta checkpoint '{}': base model '{}' contains no weights",
+                apr_path.display(),
+                base_model_path.display()
+            ))
+        })?;
 
-    // Step 2: Overlay delta tensors (norms, embed, lm_head)
     let mut overlaid = 0usize;
     for desc in &reader.tensors {
         let name = &desc.name;
         if name.starts_with("__training__") || name.starts_with("lora.") {
-            continue; // Handled separately by restore_lora_from_apr / load_optimizer_state_apr
+            continue;
         }
-        if let Ok(data) = reader.read_tensor_as_f32(name) {
-            let tensor = crate::Tensor::from_vec(data, false);
-            if transformer.set_named_parameter(name, tensor) {
-                overlaid += 1;
-            }
+        let data = reader.read_tensor_as_f32(name).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to read delta tensor '{name}' from checkpoint '{}': {e}",
+                apr_path.display()
+            ))
+        })?;
+        let tensor = crate::Tensor::from_vec(data, false);
+        if transformer.set_named_parameter(name, tensor) {
+            overlaid += 1;
         }
     }
     println!("  ✓ Delta: {overlaid} tensors overlaid on base model");
 
-    Some((Some(transformer), checkpoint_step))
+    Ok((transformer, checkpoint_step))
 }
 
-fn try_load_apr(
-    model_path: &Path,
+/// Open and strictly load an `.apr` weight file.
+fn load_apr_file_strict(
+    apr_path: &Path,
     config: &TransformerConfig,
-) -> Option<(Option<Transformer>, usize)> {
+) -> Result<(Transformer, usize)> {
     use aprender::serialization::apr::AprReader;
+    let reader = AprReader::open(apr_path).map_err(|e| {
+        Error::ConfigError(format!("Failed to open APR weights '{}': {e}", apr_path.display()))
+    })?;
+    load_apr_reader_strict(apr_path, &reader, config)
+}
+
+/// Strictly construct a `Transformer` from an opened `AprReader`.
+fn load_apr_reader_strict(
+    apr_path: &Path,
+    reader: &aprender::serialization::apr::AprReader,
+    config: &TransformerConfig,
+) -> Result<(Transformer, usize)> {
     use std::collections::HashMap;
 
-    // Determine which APR file to load
-    let apr_path =
-        if model_path.is_file() && model_path.extension().and_then(|e| e.to_str()) == Some("apr") {
-            model_path.to_path_buf()
-        } else if model_path.is_dir() {
-            find_latest_apr_checkpoint(model_path)?
-        } else {
-            return None;
-        };
-
-    let reader = match AprReader::open(&apr_path) {
-        Ok(r) => r,
-        Err(_) => return None,
-    };
-
-    // Extract checkpoint step from APR metadata
     let checkpoint_step = reader
         .get_metadata("checkpoint_step")
         .and_then(|v| v.as_str())
@@ -232,8 +413,6 @@ fn try_load_apr(
                 .unwrap_or(0)
         });
 
-    // Load weight tensors (skip __training__.* namespace)
-    // Detect GGUF tensor names and map to HF convention (PMAT-489)
     let mut weights = HashMap::new();
     let is_gguf_names = reader.tensors.iter().any(|t| t.name == "token_embd.weight");
     if is_gguf_names {
@@ -244,45 +423,40 @@ fn try_load_apr(
         if tensor_name.starts_with("__training__") {
             continue;
         }
-        match reader.read_tensor_as_f32(tensor_name) {
-            Ok(data) => {
-                let mapped_name = if is_gguf_names {
-                    use crate::transformer::weights::{Architecture, mapping::map_weight_name};
-                    map_weight_name(tensor_name, Architecture::Gguf)
-                } else {
-                    tensor_name.clone()
-                };
-                weights.insert(mapped_name, crate::Tensor::from_vec(data, false));
-            }
-            Err(e) => {
-                eprintln!("Warning: Failed to read APR tensor '{tensor_name}': {e}");
-                return None;
-            }
-        }
+        let data = reader.read_tensor_as_f32(tensor_name).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to read tensor '{tensor_name}' from APR file '{}': {e}",
+                apr_path.display()
+            ))
+        })?;
+        let mapped_name = if is_gguf_names {
+            use crate::transformer::weights::{mapping::map_weight_name, Architecture};
+            map_weight_name(tensor_name, Architecture::Gguf)
+        } else {
+            tensor_name.clone()
+        };
+        weights.insert(mapped_name, crate::Tensor::from_vec(data, false));
+    }
+
+    if weights.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "APR file '{}' contains no weight tensors",
+            apr_path.display()
+        )));
     }
 
     println!("  Found {} weight tensors (APR)", weights.len());
 
-    let transformer = Transformer::from_params(config, &weights)?;
+    let transformer = Transformer::from_params(config, &weights).ok_or_else(|| {
+        Error::ConfigError(format!(
+            "Weights in APR file '{}' do not match model architecture (loaded {} tensors)",
+            apr_path.display(),
+            weights.len()
+        ))
+    })?;
 
-    let embed = &transformer.embed_tokens.weight;
-    let embed_data = embed.data();
-    let embed_slice = embed_data.as_slice().unwrap_or(&[]);
-    let (emin, emax, emean) = if embed_slice.is_empty() {
-        (0.0, 0.0, 0.0)
-    } else {
-        let min = embed_slice.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = embed_slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let mean = embed_slice.iter().sum::<f32>() / embed_slice.len() as f32;
-        (min, max, mean)
-    };
-    println!("✓ Loaded pre-trained weights successfully (APR)");
-    // ALB-117: Don't print "Resuming from step" here — the caller decides whether
-    // this is a genuine resume (output_dir) or fresh training (model_path).
-    // The caller at set_initial_step prints the resume message when appropriate.
-    println!("  embed_tokens stats: min={emin:.4e} max={emax:.4e} mean={emean:.4e}");
-
-    Some((Some(transformer), checkpoint_step))
+    log_embed_stats(&transformer, "APR");
+    Ok((transformer, checkpoint_step))
 }
 
 /// Find the latest APR checkpoint in a directory.
@@ -416,18 +590,25 @@ fn build_transformer_config_from_spec(spec: &TrainSpec) -> Result<TransformerCon
 
     let mut config = if let Some(config_path) = &config_path_resolved {
         let config_file = std::path::Path::new(config_path);
-        if config_file.exists() {
-            let config_content = std::fs::read_to_string(config_file)
-                .map_err(|e| Error::ConfigError(format!("Failed to read model config: {e}")))?;
-
-            if let Ok(hf_config) = serde_json::from_str::<serde_json::Value>(&config_content) {
-                parse_hf_config(&hf_config)?
-            } else {
-                fallback_demo_config()
-            }
-        } else {
-            fallback_demo_config()
+        if !config_file.exists() {
+            return Err(Error::ConfigError(format!(
+                "Model config file not found: '{}'",
+                config_file.display()
+            )));
         }
+        let config_content = std::fs::read_to_string(config_file).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to read model config '{}': {e}",
+                config_file.display()
+            ))
+        })?;
+        let hf_config: serde_json::Value = serde_json::from_str(&config_content).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to parse model config '{}': {e}",
+                config_file.display()
+            ))
+        })?;
+        parse_hf_config(&hf_config)?
     } else if let Some(ref overrides) = spec.model.architecture {
         // No config file specified — try to build entirely from architecture overrides
         if let Some(cfg) = config_from_overrides(overrides) {
@@ -607,12 +788,15 @@ fn parse_hf_config(hf_config: &serde_json::Value) -> Result<TransformerConfig> {
     })
 }
 
-/// Load training data as LMBatches for transformer training
+/// Load training data as LMBatches for transformer training.
 ///
 /// Supports:
-/// 1. Pre-tokenized JSON with `input_ids` arrays
-/// 2. Text JSON/JSONL with `text` or `content` fields (requires tokenizer)
-/// 3. Demo mode fallback for testing
+/// 1. Pre-tokenized JSON/JSONL with `input_ids` arrays
+/// 2. Text JSON/JSONL with `text`, `content`, or `input_column` fields
+/// 3. Parquet file or directory of Parquet shards (requires `parquet` feature)
+///
+/// Fails with an error naming the path and reason whenever data cannot be read,
+/// parsed, or converted into usable sequences.
 fn load_lm_batches(spec: &TrainSpec) -> Result<Vec<LMBatch>> {
     let batch_size = spec.data.batch_size;
     let seq_len = spec.data.seq_len.unwrap_or_else(|| {
@@ -620,82 +804,110 @@ fn load_lm_batches(spec: &TrainSpec) -> Result<Vec<LMBatch>> {
         512
     });
     let tokenizer = load_tokenizer(spec)?;
-
-    if let Some(result) = try_load_lm_from_file(spec, tokenizer.as_ref(), batch_size, seq_len) {
-        return result;
-    }
-
-    eprintln!(
-        "Warning: Training data not found at '{}', using demo LM batches",
-        spec.data.train.display()
-    );
-    create_demo_lm_batches(batch_size, seq_len)
+    load_lm_batches_from_path(
+        &spec.data.train,
+        tokenizer.as_ref(),
+        batch_size,
+        seq_len,
+        spec.data.input_column.as_deref(),
+    )
 }
 
-/// Attempt to load LM batches from the training data file or directory
-fn try_load_lm_from_file(
-    spec: &TrainSpec,
+/// Load LM batches from a file or directory path (shared by train and validation loaders).
+fn load_lm_batches_from_path(
+    path: &Path,
     tokenizer: Option<&HfTokenizer>,
     batch_size: usize,
     seq_len: usize,
-) -> Option<Result<Vec<LMBatch>>> {
-    if !spec.data.train.exists() {
-        return None;
+    input_column: Option<&str>,
+) -> Result<Vec<LMBatch>> {
+    if !path.exists() {
+        return Err(Error::ConfigError(format!(
+            "LM data path '{}' does not exist",
+            path.display()
+        )));
     }
 
-    // Handle directory of Parquet shards (ALB-007)
-    if spec.data.train.is_dir() {
-        let tokenizer = tokenizer?;
-        return Some(load_lm_batches_from_parquet(
-            &spec.data.train,
-            tokenizer,
+    if path.is_dir() {
+        let tok = tokenizer.ok_or_else(|| {
+            Error::ConfigError(format!(
+                "Tokenizer is required to load LM data directory '{}'",
+                path.display()
+            ))
+        })?;
+        return load_lm_batches_from_parquet(
+            path,
+            tok,
             batch_size,
             seq_len,
-            spec.data.input_column.as_deref().unwrap_or("text"),
-        ));
+            input_column.unwrap_or("text"),
+        );
     }
 
-    let ext = spec.data.train.extension()?;
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return Err(Error::ConfigError(format!(
+            "LM data file '{}' has no extension; expected .json, .jsonl, or .parquet",
+            path.display()
+        )));
+    };
 
-    if ext == "json" || ext == "jsonl" {
-        let content = std::fs::read_to_string(&spec.data.train).ok()?;
-        return Some(load_lm_batches_from_json(
+    if ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("jsonl") {
+        let content = std::fs::read_to_string(path).map_err(|e| {
+            Error::ConfigError(format!("Failed to read LM data file '{}': {e}", path.display()))
+        })?;
+        return load_lm_batches_from_json(
+            path,
             &content,
             tokenizer,
             batch_size,
             seq_len,
-            spec.data.input_column.as_deref(),
-        ));
+            input_column,
+        );
     }
 
-    if ext == "parquet" {
-        let tokenizer = tokenizer?;
-        return Some(load_lm_batches_from_parquet(
-            &spec.data.train,
-            tokenizer,
+    if ext.eq_ignore_ascii_case("parquet") {
+        let tok = tokenizer.ok_or_else(|| {
+            Error::ConfigError(format!(
+                "Tokenizer is required to load Parquet file '{}'",
+                path.display()
+            ))
+        })?;
+        return load_lm_batches_from_parquet(
+            path,
+            tok,
             batch_size,
             seq_len,
-            spec.data.input_column.as_deref().unwrap_or("text"),
-        ));
+            input_column.unwrap_or("text"),
+        );
     }
 
-    None
+    Err(Error::ConfigError(format!(
+        "Unsupported LM data extension '.{ext}' for '{}'; expected .json, .jsonl, .parquet, or a parquet directory",
+        path.display()
+    )))
 }
 
-/// Load HfTokenizer from spec if tokenizer path is specified
+/// Load HfTokenizer from spec if tokenizer path is specified.
+///
+/// Returns an error if an explicit tokenizer path is missing or cannot be loaded.
+/// When no tokenizer path is configured, uses the default Qwen2 tokenizer.
 fn load_tokenizer(spec: &TrainSpec) -> Result<Option<HfTokenizer>> {
     if let Some(ref tokenizer_path) = spec.data.tokenizer {
-        if tokenizer_path.exists() {
-            println!("  Loading tokenizer from: {}", tokenizer_path.display());
-            let tokenizer = HfTokenizer::from_file(tokenizer_path)
-                .map_err(|e| Error::ConfigError(format!("Failed to load tokenizer: {e}")))?;
-            println!("  Tokenizer vocab size: {}", tokenizer.vocab_size());
-            return Ok(Some(tokenizer));
+        if !tokenizer_path.exists() {
+            return Err(Error::ConfigError(format!(
+                "Tokenizer file not found: '{}'",
+                tokenizer_path.display()
+            )));
         }
-        eprintln!(
-            "Warning: Tokenizer not found at '{}', using default Qwen2 tokenizer",
-            tokenizer_path.display()
-        );
+        println!("  Loading tokenizer from: {}", tokenizer_path.display());
+        let tokenizer = HfTokenizer::from_file(tokenizer_path).map_err(|e| {
+            Error::ConfigError(format!(
+                "Failed to load tokenizer '{}': {e}",
+                tokenizer_path.display()
+            ))
+        })?;
+        println!("  Tokenizer vocab size: {}", tokenizer.vocab_size());
+        return Ok(Some(tokenizer));
     }
 
     // No tokenizer specified - use default for transformer mode
@@ -703,107 +915,164 @@ fn load_tokenizer(spec: &TrainSpec) -> Result<Option<HfTokenizer>> {
     Ok(Some(HfTokenizer::qwen2()))
 }
 
-/// Extract text strings from a JSON array using the given column names
-fn extract_texts_from_array(array: &[serde_json::Value], text_col: &str) -> Vec<String> {
-    array
-        .iter()
-        .filter_map(|e| {
-            e.get(text_col).or_else(|| e.get("content")).and_then(|v| v.as_str()).map(String::from)
-        })
-        .collect()
+/// Extract text strings from a JSON array strictly — every entry must have a string column.
+fn extract_texts_from_array(
+    path: &Path,
+    array: &[serde_json::Value],
+    text_col: &str,
+) -> Result<Vec<String>> {
+    let mut texts = Vec::with_capacity(array.len());
+    for (idx, entry) in array.iter().enumerate() {
+        let text = entry
+            .get(text_col)
+            .or_else(|| entry.get("content"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                Error::ConfigError(format!(
+                    "LM data '{}', example {idx}: missing string column '{text_col}' (or 'content')",
+                    path.display()
+                ))
+            })?;
+        texts.push(text.to_string());
+    }
+    Ok(texts)
 }
 
-/// Try loading from a JSON array (either pre-tokenized or text)
-fn try_load_from_array(
+/// Parse one `input_ids` JSON array into token IDs, rejecting missing or non-integer entries.
+fn parse_input_ids_value(
+    path: &Path,
+    location: &str,
+    example: &serde_json::Value,
+) -> Result<Vec<u32>> {
+    let tokens = example.get("input_ids").and_then(|t| t.as_array()).ok_or_else(|| {
+        Error::ConfigError(format!(
+            "LM data '{}', {location}: missing 'input_ids' array",
+            path.display()
+        ))
+    })?;
+    let mut seq = Vec::with_capacity(tokens.len());
+    for (tok_idx, tok) in tokens.iter().enumerate() {
+        let id = tok.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| {
+            Error::ConfigError(format!(
+                "LM data '{}', {location}: input_ids[{tok_idx}] is not a valid u32 token ID ({tok})",
+                path.display()
+            ))
+        })?;
+        seq.push(id);
+    }
+    if seq.len() < 2 {
+        return Err(Error::ConfigError(format!(
+            "LM data '{}', {location}: input_ids has {} token(s); need at least 2 tokens for causal LM",
+            path.display(),
+            seq.len()
+        )));
+    }
+    Ok(seq)
+}
+
+/// Load from a JSON array (either pre-tokenized or text) strictly.
+fn load_from_json_array(
+    path: &Path,
     array: &[serde_json::Value],
     tokenizer: Option<&HfTokenizer>,
     batch_size: usize,
     seq_len: usize,
     text_col: &str,
     label: &str,
-) -> Option<Result<Vec<LMBatch>>> {
-    // Check for pre-tokenized
-    if array.first().and_then(|e| e.get("input_ids")).is_some() {
-        return Some(load_pretokenized_json(array, batch_size, seq_len));
+) -> Result<Vec<LMBatch>> {
+    if array.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "LM data '{}': {label} contains 0 examples",
+            path.display()
+        )));
     }
 
-    // Extract text and tokenize
-    let tokenizer = tokenizer?;
-    let texts = extract_texts_from_array(array, text_col);
-    if texts.is_empty() {
-        return None;
+    if array.iter().any(|e| e.get("input_ids").is_some()) {
+        return load_pretokenized_json(path, array, batch_size, seq_len);
     }
 
+    let tok = tokenizer.ok_or_else(|| {
+        Error::ConfigError(format!(
+            "LM data '{}': tokenizer is required to tokenize text examples",
+            path.display()
+        ))
+    })?;
+    let texts = extract_texts_from_array(path, array, text_col)?;
     println!("  Loaded {} text examples from {label}, tokenizing...", texts.len());
-    Some(tokenize_texts_to_batches(&texts, tokenizer, batch_size, seq_len))
+    tokenize_texts_to_batches(path, &texts, tok, batch_size, seq_len)
 }
 
-/// Try loading from JSONL (newline-delimited JSON)
-fn try_load_from_jsonl(
+/// Load strictly from JSONL (newline-delimited JSON). Every non-empty line must parse
+/// and contain either `input_ids` or the configured text column.
+fn load_from_jsonl(
+    path: &Path,
     content: &str,
     tokenizer: Option<&HfTokenizer>,
     batch_size: usize,
     seq_len: usize,
     text_col: &str,
-) -> Option<Result<Vec<LMBatch>>> {
-    let tokenizer = tokenizer?;
-    let texts: Vec<String> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).ok().and_then(|obj| {
-                obj.get(text_col)
-                    .or_else(|| obj.get("content"))
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-            })
-        })
-        .collect();
+) -> Result<Vec<LMBatch>> {
+    let mut records: Vec<(usize, serde_json::Value)> = Vec::new();
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let obj: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+            Error::ConfigError(format!(
+                "LM data '{}', line {line_no}: invalid JSON: {e}",
+                path.display()
+            ))
+        })?;
+        records.push((line_no, obj));
+    }
 
-    if texts.is_empty() {
-        return None;
+    if records.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "LM data '{}': no JSONL records found",
+            path.display()
+        )));
+    }
+
+    if records.iter().any(|(_, obj)| obj.get("input_ids").is_some()) {
+        let mut all_sequences = Vec::with_capacity(records.len());
+        for (line_no, obj) in &records {
+            let seq = parse_input_ids_value(path, &format!("line {line_no}"), obj)?;
+            all_sequences.push(seq);
+        }
+        println!("  Loaded {} pre-tokenized sequences from JSONL", all_sequences.len());
+        return create_lm_batches_from_sequences(&all_sequences, batch_size, seq_len);
+    }
+
+    let tok = tokenizer.ok_or_else(|| {
+        Error::ConfigError(format!(
+            "LM data '{}': tokenizer is required to tokenize JSONL text records",
+            path.display()
+        ))
+    })?;
+    let mut texts = Vec::with_capacity(records.len());
+    for (line_no, obj) in &records {
+        let text = obj
+            .get(text_col)
+            .or_else(|| obj.get("content"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                Error::ConfigError(format!(
+                    "LM data '{}', line {line_no}: missing string column '{text_col}' (or 'content')",
+                    path.display()
+                ))
+            })?;
+        texts.push(text.to_string());
     }
 
     println!("  Loaded {} text examples from JSONL, tokenizing...", texts.len());
-    Some(tokenize_texts_to_batches(&texts, tokenizer, batch_size, seq_len))
+    tokenize_texts_to_batches(path, &texts, tok, batch_size, seq_len)
 }
 
-/// Try to load LM batches from a parsed JSON value (object or array)
-fn try_load_from_json_value(
-    data: &serde_json::Value,
-    tokenizer: Option<&HfTokenizer>,
-    batch_size: usize,
-    seq_len: usize,
-    text_col: &str,
-) -> Option<Result<Vec<LMBatch>>> {
-    // Try {"examples": [...]} format
-    if let Some(examples) = data.get("examples").and_then(|e| e.as_array()) {
-        if let Some(result) =
-            try_load_from_array(examples, tokenizer, batch_size, seq_len, text_col, "JSON")
-        {
-            return Some(result);
-        }
-    }
-
-    // Try top-level array format
-    if let Some(array) = data.as_array() {
-        if let Some(result) =
-            try_load_from_array(array, tokenizer, batch_size, seq_len, text_col, "JSON array")
-        {
-            return Some(result);
-        }
-    }
-
-    None
-}
-
-/// Load LM batches from JSON content
-///
-/// Supports formats:
-/// - Pre-tokenized: `{"examples": [{"input_ids": [...]}]}`
-/// - Text data: `{"examples": [{"text": "..."}]}` or `[{"text": "..."}]`
-/// - JSONL: `{"text": "..."}\n{"text": "..."}`
+/// Load LM batches from JSON or JSONL content, reporting `path` in every error.
 fn load_lm_batches_from_json(
+    path: &Path,
     content: &str,
     tokenizer: Option<&HfTokenizer>,
     batch_size: usize,
@@ -811,60 +1080,108 @@ fn load_lm_batches_from_json(
     input_column: Option<&str>,
 ) -> Result<Vec<LMBatch>> {
     let text_col = input_column.unwrap_or("text");
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err(Error::ConfigError(format!("LM data file '{}' is empty", path.display())));
+    }
 
-    // Try parsing as single JSON object or array
-    if let Ok(data) = serde_json::from_str::<serde_json::Value>(content) {
-        if let Some(result) =
-            try_load_from_json_value(&data, tokenizer, batch_size, seq_len, text_col)
-        {
-            return result;
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+    {
+        return load_from_jsonl(path, content, tokenizer, batch_size, seq_len, text_col);
+    }
+
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(data) => {
+            if let Some(examples_val) = data.get("examples") {
+                let examples = examples_val.as_array().ok_or_else(|| {
+                    Error::ConfigError(format!(
+                        "LM data '{}': 'examples' field must be an array",
+                        path.display()
+                    ))
+                })?;
+                return load_from_json_array(
+                    path,
+                    examples,
+                    tokenizer,
+                    batch_size,
+                    seq_len,
+                    text_col,
+                    "JSON",
+                );
+            }
+            if let Some(array) = data.as_array() {
+                return load_from_json_array(
+                    path,
+                    array,
+                    tokenizer,
+                    batch_size,
+                    seq_len,
+                    text_col,
+                    "JSON array",
+                );
+            }
+            if data.is_object() {
+                return load_from_jsonl(path, content, tokenizer, batch_size, seq_len, text_col);
+            }
+            Err(Error::ConfigError(format!(
+                "LM data '{}': expected JSON array, '{{\"examples\": [...]}}', or JSONL objects",
+                path.display()
+            )))
+        }
+        Err(json_err) => {
+            if trimmed.starts_with('[') {
+                return Err(Error::ConfigError(format!(
+                    "Failed to parse JSON array in '{}': {json_err}",
+                    path.display()
+                )));
+            }
+            load_from_jsonl(path, content, tokenizer, batch_size, seq_len, text_col)
         }
     }
-
-    // Try JSONL format
-    if let Some(result) = try_load_from_jsonl(content, tokenizer, batch_size, seq_len, text_col) {
-        return result;
-    }
-
-    // Fallback to demo batches
-    eprintln!("Warning: Could not parse training data, using demo LM batches");
-    create_demo_lm_batches(batch_size, seq_len)
 }
 
-/// Load pre-tokenized sequences from JSON
+/// Load pre-tokenized sequences from JSON array with file path context.
 fn load_pretokenized_json(
+    path: &Path,
     examples: &[serde_json::Value],
     batch_size: usize,
     seq_len: usize,
 ) -> Result<Vec<LMBatch>> {
-    let mut all_sequences: Vec<Vec<u32>> = Vec::new();
-
-    for example in examples {
-        if let Some(tokens) = example.get("input_ids").and_then(|t| t.as_array()) {
-            let seq: Vec<u32> =
-                tokens.iter().filter_map(|t| t.as_u64().map(|v| v as u32)).collect();
-            if !seq.is_empty() {
-                all_sequences.push(seq);
-            }
-        }
+    if examples.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "LM data '{}': no pre-tokenized examples found",
+            path.display()
+        )));
     }
 
-    if !all_sequences.is_empty() {
-        println!("  Loaded {} pre-tokenized sequences from JSON", all_sequences.len());
-        return create_lm_batches_from_sequences(&all_sequences, batch_size, seq_len);
+    let mut all_sequences: Vec<Vec<u32>> = Vec::with_capacity(examples.len());
+    for (idx, example) in examples.iter().enumerate() {
+        let seq = parse_input_ids_value(path, &format!("example {idx}"), example)?;
+        all_sequences.push(seq);
     }
 
-    eprintln!("Warning: No valid sequences found in JSON");
-    create_demo_lm_batches(batch_size, seq_len)
+    println!("  Loaded {} pre-tokenized sequences from JSON", all_sequences.len());
+    create_lm_batches_from_sequences(&all_sequences, batch_size, seq_len)
 }
 
-/// Tokenize texts and create LM batches
+/// Tokenize texts and create LM batches, failing if no usable sequence is produced.
 fn tokenize_texts_to_batches(
+    path: &Path,
     texts: &[String],
     tokenizer: &HfTokenizer,
     batch_size: usize,
     seq_len: usize,
 ) -> Result<Vec<LMBatch>> {
+    if texts.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "LM data '{}': no text examples to tokenize",
+            path.display()
+        )));
+    }
+
     let sequences: Vec<Vec<u32>> = texts
         .iter()
         .map(|text| {
@@ -876,8 +1193,10 @@ fn tokenize_texts_to_batches(
         .collect();
 
     if sequences.is_empty() {
-        eprintln!("Warning: No valid sequences after tokenization");
-        return create_demo_lm_batches(batch_size, seq_len);
+        return Err(Error::ConfigError(format!(
+            "LM data '{}': no usable sequences after tokenization (need at least 2 tokens per sequence)",
+            path.display()
+        )));
     }
 
     println!("  Tokenized {} sequences", sequences.len());
@@ -938,10 +1257,13 @@ fn load_lm_batches_from_parquet(
 
     if let Some(texts) = texts {
         println!("  Extracted {} text rows, tokenizing...", texts.len());
-        return tokenize_texts_to_batches(&texts, tokenizer, batch_size, seq_len);
+        return tokenize_texts_to_batches(path, &texts, tokenizer, batch_size, seq_len);
     }
 
-    Err(Error::ConfigError("No pre-tokenized or text column found".into()))
+    Err(Error::ConfigError(format!(
+        "No pre-tokenized or text column found in Parquet '{}'",
+        path.display()
+    )))
 }
 
 /// Load LM batches from a directory of Parquet shard files (ALB-007, ALB-101)
@@ -999,6 +1321,13 @@ fn load_lm_batches_from_parquet_dir(
             let j = (rng_state >> 33) as usize % (i + 1);
             all_batches.swap(i, j);
         }
+    }
+
+    if all_batches.is_empty() {
+        return Err(Error::ConfigError(format!(
+            "No usable LM sequences found in parquet directory '{}'",
+            dir.display()
+        )));
     }
 
     println!("  Total: {} batches from {} shards (shuffled)", all_batches.len(), total_shards);
@@ -1146,28 +1475,23 @@ fn extract_strings_from_array(
     Ok(())
 }
 
-/// Fallback: Parquet loading without alimentar feature
+/// Parquet loading when built without the `parquet` feature: refuse loudly.
 #[cfg(not(all(not(target_arch = "wasm32"), feature = "parquet")))]
 fn load_lm_batches_from_parquet(
     path: &std::path::Path,
     _tokenizer: &HfTokenizer,
-    batch_size: usize,
-    seq_len: usize,
+    _batch_size: usize,
+    _seq_len: usize,
     text_column: &str,
 ) -> Result<Vec<LMBatch>> {
     if !path.exists() {
-        return Err(Error::Io(format!("Parquet path does not exist: {}", path.display())));
+        return Err(Error::Io(format!("Parquet path does not exist: '{}'", path.display())));
     }
-    eprintln!(
-        "Warning: Parquet LM loading requires the 'parquet' feature. \
-         Build with: cargo build --features parquet"
-    );
-    eprintln!(
-        "  Alternatively, convert to JSONL: aprender-data export {} -o train.jsonl --text-column {}",
-        path.display(),
-        text_column
-    );
-    create_demo_lm_batches(batch_size, seq_len)
+    Err(Error::ConfigError(format!(
+        "Cannot load Parquet LM data '{}': the 'parquet' feature is not enabled. \
+         Rebuild with `--features parquet`, or convert to JSONL (text column '{text_column}').",
+        path.display()
+    )))
 }
 
 /// Create LMBatches from tokenized sequences
@@ -1176,6 +1500,11 @@ fn create_lm_batches_from_sequences(
     batch_size: usize,
     _seq_len: usize,
 ) -> Result<Vec<LMBatch>> {
+    if sequences.is_empty() {
+        return Err(Error::ConfigError(
+            "No usable LM sequences found (0 sequences)".to_string(),
+        ));
+    }
     // ALB-099: Pre-allocate with known batch count
     let num_batches = sequences.len().div_ceil(batch_size);
     let mut batches = Vec::with_capacity(num_batches);
@@ -1184,30 +1513,6 @@ fn create_lm_batches_from_sequences(
 
     for chunk in sequences.chunks(batch_size) {
         let batch = LMBatch::from_sequences(chunk, pad_id, eos_id);
-        batches.push(batch);
-    }
-
-    Ok(batches)
-}
-
-/// Create demo LM batches for testing
-fn create_demo_lm_batches(batch_size: usize, seq_len: usize) -> Result<Vec<LMBatch>> {
-    let mut batches = Vec::new();
-
-    // Create a few demo sequences with synthetic tokens
-    // Simulating simple patterns like: [1, 2, 3, 4, ...] with slight variations
-    for batch_idx in 0..4 {
-        let mut sequences = Vec::new();
-        for item in 0..batch_size {
-            let offset = (batch_idx * batch_size + item) as u32;
-            // Create a sequence with incrementing tokens
-            let seq: Vec<u32> = (0..seq_len.min(64))
-                .map(|i| (offset + i as u32) % 1000 + 1) // Keep in reasonable token range
-                .collect();
-            sequences.push(seq);
-        }
-
-        let batch = LMBatch::from_sequences(&sequences, 0, 2);
         batches.push(batch);
     }
 

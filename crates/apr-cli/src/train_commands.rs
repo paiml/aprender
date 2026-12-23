@@ -66,19 +66,20 @@ pub enum TrainCommands {
         format: FreeText,
     },
 
-    /// Execute a training plan (allocate GPU, run trials).
+    /// Run causal LM pre-training from a YAML config (`--config <file.yaml>`).
     ///
-    /// Reads a previously generated plan (YAML/JSON) and executes it:
-    /// - Manual strategy: single training run with specified hyperparameters
-    /// - HPO strategy: multiple trials with automatic hyperparameter tuning
+    /// Loads the training specification from `--config`, applies supported CLI
+    /// overrides (`-o`, `--distributed`, `--deterministic`, `--seed`,
+    /// `--profile`, `--profile-interval`), and runs training.
     ///
-    /// Analogous to `forjar apply` — commits resources and executes the plan.
+    /// Plan files and HPO/inline plan options are not supported here and are
+    /// refused with the YAML key or command to use instead.
     Apply {
-        /// Path to a saved plan file (YAML or JSON from `apr train plan`)
+        /// [UNSUPPORTED] Plan files are not executed here; use `--config <file.yaml>`
         #[arg(long, value_name = "FILE")]
         plan: Option<ConfigPath>,
 
-        /// YAML training config (for --task pretrain)
+        /// YAML training config (required for --task pretrain)
         #[arg(long, value_name = "FILE")]
         config: Option<ConfigPath>,
 
@@ -87,45 +88,45 @@ pub enum TrainCommands {
         #[arg(long, default_value = "pretrain")]
         task: FreeText,
 
-        // ── Inline plan params (used when no --plan file is given) ─────
-        /// Path to training data (JSONL)
+        // ── Refused inline plan params (configure these in --config YAML instead) ──
+        /// [UNSUPPORTED] Set `data.train` in `--config <file.yaml>` instead
         #[arg(long, value_name = "FILE")]
         data: Option<InputFile>,
-        /// Model size: "0.5B", "9B", "7B", "13B"
-        #[arg(long, default_value = "0.5B")]
-        model_size: FreeText,
-        /// Path to model weights directory
+        /// [UNSUPPORTED] Set `model.config` or `model.architecture` in `--config <file.yaml>` instead
+        #[arg(long)]
+        model_size: Option<FreeText>,
+        /// [UNSUPPORTED] Set `model.path` in `--config <file.yaml>` instead
         #[arg(long, value_name = "DIR")]
         model_path: Option<ModelPath>,
-        /// Number of output classes
-        #[arg(long, default_value = "5")]
-        num_classes: usize,
-        /// Output directory for checkpoints and leaderboard.
+        /// [UNSUPPORTED] Causal LM pre-training only; use `apr finetune --task classify`
+        #[arg(long)]
+        num_classes: Option<usize>,
+        /// Output directory for checkpoints.
         ///
         /// When given it OVERRIDES `training.output_dir` in the YAML config.
         /// When omitted, the config's `training.output_dir` is used (default
         /// `./checkpoints`). The directory is created if it does not exist.
         #[arg(short, long, value_name = "DIR")]
         output: Option<OutputPath>,
-        /// HPO strategy: tpe, grid, random, manual
-        #[arg(long, default_value = "tpe")]
-        strategy: FreeText,
-        /// HPO budget (number of trials)
-        #[arg(long, default_value = "20")]
-        budget: usize,
-        /// Scout mode: 1 epoch per trial
+        /// [UNSUPPORTED] Single-config runner; use `apr train sweep --strategy` instead
+        #[arg(long)]
+        strategy: Option<FreeText>,
+        /// [UNSUPPORTED] Single-config runner; use `apr train sweep --num-configs` instead
+        #[arg(long)]
+        budget: Option<usize>,
+        /// [UNSUPPORTED] Set `training.epochs: 1` in `--config <file.yaml>` instead
         #[arg(long)]
         scout: bool,
-        /// Maximum epochs per trial
-        #[arg(long, default_value = "3")]
-        max_epochs: usize,
-        /// Manual learning rate (only used with --strategy manual)
+        /// [UNSUPPORTED] Set `training.epochs` in `--config <file.yaml>` instead
+        #[arg(long)]
+        max_epochs: Option<usize>,
+        /// [UNSUPPORTED] Set `optimizer.lr` in `--config <file.yaml>` instead
         #[arg(long)]
         learning_rate: Option<f32>,
-        /// Manual LoRA rank (only used with --strategy manual)
+        /// [UNSUPPORTED] Set `lora.rank` in `--config <file.yaml>` instead
         #[arg(long)]
         lora_rank: Option<usize>,
-        /// Manual batch size (only used with --strategy manual)
+        /// [UNSUPPORTED] Set `data.batch_size` in `--config <file.yaml>` instead
         #[arg(long)]
         batch_size: Option<usize>,
 
@@ -133,13 +134,13 @@ pub enum TrainCommands {
         /// Enable distributed data-parallel training
         #[arg(long)]
         distributed: bool,
-        /// Total number of workers (default: auto-detect GPUs)
+        /// Total number of workers (requires --distributed; default: 2)
         #[arg(long, value_name = "N")]
         world_size: Option<usize>,
-        /// This worker's global rank (default: 0 = coordinator)
+        /// This worker's global rank (requires --distributed; default: 0 = coordinator)
         #[arg(long, value_name = "N")]
         rank: Option<usize>,
-        /// Coordinator address for distributed training (default: 0.0.0.0:9000)
+        /// Coordinator address for distributed training (requires --distributed; default: 0.0.0.0:9000)
         #[arg(long, value_name = "HOST:PORT")]
         coordinator_addr: Option<FreeText>,
 
@@ -152,12 +153,12 @@ pub enum TrainCommands {
         seed: Option<u64>,
 
         // ── Profiling params (PMAT-486) ──
-        /// Enable StepProfiler for per-phase wall-clock timing (KAIZEN-047)
+        /// Enable StepProfiler for per-phase wall-clock timing (sets training.profile_interval, default 50)
         #[arg(long)]
         profile: bool,
-        /// StepProfiler report interval (every N steps, default: 50)
-        #[arg(long, value_name = "N", default_value = "50")]
-        profile_interval: usize,
+        /// StepProfiler report interval in steps (sets training.profile_interval in YAML config)
+        #[arg(long, value_name = "N")]
+        profile_interval: Option<usize>,
     },
 
     /// Watch a training run with automatic restart on crash and hang detection.

@@ -1,20 +1,30 @@
 //! Canonical ML dataset loaders
 //!
-//! Provides convenient one-liner access to well-known ML datasets
-//! for tutorials, examples, and benchmarking.
+//! Provides offline synthetic smoke-test fixtures and HuggingFace Hub loaders
+//! for well-known ML datasets.
+//!
+//! **Important:** The default offline functions [`mnist`], [`fashion_mnist`],
+//! [`cifar10`], and [`cifar100`] return **100 synthetic code-drawn patterns or
+//! flat-color images each** (NOT the real datasets). To download the real
+//! datasets (70k MNIST / Fashion-MNIST, 60k CIFAR-10 / CIFAR-100), enable the
+//! `hf-hub` feature and call `load_full()` on the corresponding dataset type.
+//! [`iris`] embeds the real 150-row Iris dataset.
 //!
 //! # Example
 //!
 //! ```ignore
-//! use alimentar::datasets::{iris, mnist, cifar10};
+//! use alimentar::datasets::{iris, mnist, MnistDataset};
 //!
-//! // Load Iris dataset (embedded, no download)
+//! // Load real Iris dataset (150 samples, embedded offline)
 //! let iris = iris()?;
 //! println!("Iris: {} samples", iris.len());
 //!
-//! // Load MNIST (downloads from HuggingFace Hub on first use)
-//! let mnist = mnist()?;
-//! let (train, test) = mnist.split()?;
+//! // Load 100 synthetic code-drawn MNIST-shaped patterns (offline smoke test)
+//! let synthetic = mnist()?;
+//! let split = synthetic.split()?;
+//!
+//! // Load the real 70k MNIST dataset from HuggingFace Hub (requires `hf-hub` feature)
+//! // let real_mnist = MnistDataset::load_full()?;
 //! ```
 
 mod cifar10;

@@ -7,20 +7,8 @@ use std::fs;
 use std::io::Write;
 use tempfile::{NamedTempFile, TempDir};
 
-/// Create a dummy SafeTensors file (minimal valid header)
-fn create_dummy_safetensors(dir: &TempDir, name: &str) -> std::path::PathBuf {
-    let path = dir.path().join(name);
-    // Minimal SafeTensors format: 8 bytes header length + empty JSON header
-    let header = b"{}";
-    let header_len = (header.len() as u64).to_le_bytes();
-    let mut content = Vec::new();
-    content.extend_from_slice(&header_len);
-    content.extend_from_slice(header);
-    fs::write(&path, content).expect("file write should succeed");
-    path
-}
-
-/// Create a minimal model config.json file for testing
+/// Create a scratch model directory (contains config.json, no weight files)
+/// for pre-training from random initialization.
 fn create_minimal_config(config_dir: &TempDir) -> std::path::PathBuf {
     let config_path = config_dir.path().join("config.json");
     fs::write(
@@ -66,11 +54,10 @@ fn test_e2e_transformer_training() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
     let data_path = create_pretokenized_data(&data_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     let yaml = format!(
         r#"
@@ -122,11 +109,10 @@ fn test_e2e_training_with_gradient_accumulation() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
     let data_path = create_pretokenized_data(&data_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     let yaml = format!(
         r#"
@@ -174,11 +160,10 @@ fn test_e2e_training_with_mixed_precision() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
     let data_path = create_pretokenized_data(&data_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     let yaml = format!(
         r#"
@@ -221,11 +206,10 @@ fn test_e2e_loss_tracking() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
     let data_path = create_pretokenized_data(&data_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     let yaml = format!(
         r#"
@@ -280,10 +264,9 @@ fn test_e2e_text_tokenization() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     // Create text training data
     let data_path = data_dir.path().join("train.json");
@@ -338,10 +321,9 @@ fn test_e2e_jsonl_format() {
     let output_dir = TempDir::new().expect("temp file creation should succeed");
     let config_dir = TempDir::new().expect("temp file creation should succeed");
     let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let model_dir = TempDir::new().expect("temp file creation should succeed");
 
     let config_path = create_minimal_config(&config_dir);
-    let model_path = create_dummy_safetensors(&model_dir, "model.safetensors");
+    let model_path = config_dir.path().to_path_buf();
 
     // Create JSONL training data
     let data_path = data_dir.path().join("train.jsonl");

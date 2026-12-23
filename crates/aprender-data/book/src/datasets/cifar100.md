@@ -4,8 +4,8 @@ Fine-grained image classification dataset (Krizhevsky, 2009).
 
 ## Overview
 
-- **Embedded**: 100 samples (1 per fine class)
-- **Full** (hf-hub): 60,000 samples
+- **Embedded (`cifar100()`)**: 100 synthetic flat-color 32×32 RGB images (1 per fine class — **NOT** real CIFAR-100)
+- **Full (`Cifar100Dataset::load_full()`, `hf-hub`)**: 60,000 real CIFAR-100 samples from HuggingFace Hub (`uoft-cs/cifar100`)
 - **Features**: 3,072 pixels (32x32x3 RGB)
 - **Fine classes**: 100 object categories
 - **Coarse classes**: 20 superclasses

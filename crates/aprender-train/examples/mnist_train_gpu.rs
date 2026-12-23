@@ -6,15 +6,20 @@
     clippy::similar_names,
     clippy::too_many_lines
 )]
-//! GPU-Accelerated MNIST Training Example
+//! GPU-Accelerated Synthetic Drawn MNIST-Shaped Training Example
+//!
+//! Note: `alimentar::datasets::mnist()` returns 100 synthetic code-drawn 28x28
+//! digit patterns (10 identical patterns per digit), NOT the real 70k MNIST
+//! dataset. For real MNIST, enable the `hf-hub` feature on `aprender-data` and
+//! call `MnistDataset::load_full()`.
 //!
 //! Demonstrates:
-//! - Loading MNIST from alimentar
+//! - Loading the 100-sample synthetic drawn MNIST-shaped fixture from alimentar
 //! - GPU-accelerated neural network training via trueno wgpu backend
 //! - Real-time loss curve visualization with trueno-viz
 //! - Saving model to .apr format via aprender
 //!
-//! Run with: cargo run --example mnist_train_gpu --features gpu
+//! Run with: cargo run --example mnist_train_gpu --features "gpu parquet"
 
 use alimentar::{datasets::mnist, Dataset};
 use aprender::format::{save, ModelType, SaveOptions};
@@ -271,12 +276,18 @@ fn init_gpu() -> Result<bool, String> {
     Ok(gpu_available)
 }
 
-/// Load MNIST dataset and return train/test splits
+/// Load embedded synthetic drawn MNIST-shaped data (100 samples) and return train/test splits
 fn load_mnist_data_gpu() -> (Vec<Vec<f32>>, Vec<usize>, Vec<Vec<f32>>, Vec<usize>) {
-    println!("Loading MNIST dataset from alimentar...");
-    let dataset = mnist().expect("Failed to load MNIST");
+    println!(
+        "Loading embedded synthetic drawn MNIST-shaped patterns (100 samples; NOT real MNIST)..."
+    );
+    let dataset = mnist().expect("Failed to load synthetic MNIST-shaped patterns");
     let split = dataset.split().expect("Failed to split dataset");
-    println!("  Train: {} | Test: {}\n", split.train.len(), split.test.len());
+    println!(
+        "  Train: {} (synthetic drawn) | Test: {} (synthetic drawn)\n",
+        split.train.len(),
+        split.test.len()
+    );
 
     let (train_images, train_labels) = extract_data(&split.train);
     let (test_images, test_labels) = extract_data(&split.test);
@@ -367,7 +378,7 @@ fn render_gpu_training_display(
     print!("\x1B[2J\x1B[H");
 
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║     GPU-Accelerated MNIST Training (trueno wgpu backend)     ║");
+    println!("║  Synthetic Drawn MNIST-Shaped Training (trueno wgpu backend) ║");
     println!("╚══════════════════════════════════════════════════════════════╝\n");
 
     println!("┌─ Training Progress ─────────────────────────────────────────┐");
@@ -445,9 +456,11 @@ fn evaluate_and_save_gpu(
 
     let model_path = "/tmp/mnist_model_gpu.apr";
     println!("Saving to {model_path}...");
-    let save_opts =
-        SaveOptions::default().with_name("MNIST Classifier (GPU)").with_description(format!(
-            "GPU-trained 784->64->10 network. Accuracy: {:.1}%, Backend: {}",
+    let save_opts = SaveOptions::default()
+        .with_name("Synthetic Drawn MNIST-Shaped Classifier (GPU)")
+        .with_description(format!(
+            "784->64->10 network trained on 100 synthetic drawn MNIST-shaped patterns \
+             (NOT real MNIST). Accuracy on drawn patterns: {:.1}%, Backend: {}",
             final_accuracy,
             if gpu_available { "GPU" } else { "CPU" }
         ));
@@ -461,7 +474,7 @@ fn evaluate_and_save_gpu(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), String> {
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║     GPU-Accelerated MNIST Training (trueno wgpu backend)     ║");
+    println!("║  Synthetic Drawn MNIST-Shaped Training (trueno wgpu backend) ║");
     println!("╚══════════════════════════════════════════════════════════════╝\n");
 
     let gpu_available = init_gpu()?;

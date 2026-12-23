@@ -2,9 +2,8 @@
 
 use super::schema::{OptimSpec, TrainSpec};
 use crate::error::{Error, Result};
-use crate::io::{load_model, Model, ModelMetadata};
+use crate::io::{load_model, Model};
 use crate::optim::{Adam, AdamW, Optimizer, SGD};
-use crate::Tensor;
 
 // Optimizer parameter field name constants (CB-525)
 const PARAM_MOMENTUM: &str = "momentum";
@@ -63,72 +62,50 @@ pub fn build_optimizer(spec: &OptimSpec) -> Result<Box<dyn Optimizer>> {
     }
 }
 
-/// Build a model from configuration by loading from file
+/// Build a model from configuration by loading from file.
 ///
 /// Loads the model from the path specified in the TrainSpec. Supports:
 /// - SafeTensors (.safetensors) - HuggingFace compatible binary format
 /// - JSON (.json) - Entrenar serialization format
 /// - YAML (.yaml, .yml) - Entrenar serialization format
 ///
-/// Falls back to demo mode (simple MLP) if the model file doesn't exist,
-/// to support testing and demonstration workflows.
+/// Returns an error if the model file does not exist or cannot be loaded.
 pub fn build_model(spec: &TrainSpec) -> Result<Model> {
     let model_path = &spec.model.path;
 
-    // Try to load the actual model if it exists
-    if model_path.exists() {
-        println!("Loading model from: {}", model_path.display());
-        let mut model = load_model(model_path)?;
-
-        // Add training metadata
-        model.metadata = model
-            .metadata
-            .with_custom("config_path", serde_json::json!(model_path))
-            .with_custom("optimizer", serde_json::json!(spec.optimizer.name))
-            .with_custom("learning_rate", serde_json::json!(spec.optimizer.lr))
-            .with_custom("batch_size", serde_json::json!(spec.data.batch_size));
-
-        // Enable gradients on all parameters for training
-        for (_, tensor) in &mut model.parameters {
-            tensor.set_requires_grad(true);
-        }
-
-        println!(
-            "Loaded model '{}' with {} parameters",
-            model.metadata.name,
-            model.parameters.len()
-        );
-
-        return Ok(model);
+    if !model_path.exists() {
+        return Err(Error::ConfigError(format!(
+            "Model file not found: '{}'",
+            model_path.display()
+        )));
     }
 
-    // Demo mode fallback: create a simple model for testing
-    eprintln!(
-        "Warning: Model file not found at '{}', using demo mode (simple MLP)",
-        model_path.display()
-    );
+    println!("Loading model from: {}", model_path.display());
+    let mut model = load_model(model_path)?;
 
-    let params = vec![
-        ("layer1.weight".to_string(), Tensor::from_vec(vec![0.1, 0.2, 0.3, 0.4], true)),
-        ("layer1.bias".to_string(), Tensor::from_vec(vec![0.01, 0.02], true)),
-        ("layer2.weight".to_string(), Tensor::from_vec(vec![0.5, 0.6], true)),
-        ("layer2.bias".to_string(), Tensor::from_vec(vec![0.1], true)),
-    ];
+    // Add training metadata
+    model.metadata = model
+        .metadata
+        .with_custom("config_path", serde_json::json!(model_path))
+        .with_custom("optimizer", serde_json::json!(spec.optimizer.name))
+        .with_custom("learning_rate", serde_json::json!(spec.optimizer.lr))
+        .with_custom("batch_size", serde_json::json!(spec.data.batch_size));
 
-    let metadata =
-        ModelMetadata::new(format!("demo-model-from-{}", model_path.display()), "simple-mlp")
-            .with_custom("demo_mode", serde_json::json!(true))
-            .with_custom("config_path", serde_json::json!(model_path))
-            .with_custom("optimizer", serde_json::json!(spec.optimizer.name))
-            .with_custom("learning_rate", serde_json::json!(spec.optimizer.lr))
-            .with_custom("batch_size", serde_json::json!(spec.data.batch_size));
+    // Enable gradients on all parameters for training
+    for (_, tensor) in &mut model.parameters {
+        tensor.set_requires_grad(true);
+    }
 
-    Ok(Model::new(metadata, params))
+    println!("Loaded model '{}' with {} parameters", model.metadata.name, model.parameters.len());
+
+    Ok(model)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::ModelMetadata;
+    use crate::Tensor;
     use std::path::PathBuf;
 
     #[test]
@@ -178,10 +155,9 @@ mod tests {
     }
 
     #[test]
-    fn test_build_model_demo_mode() {
+    fn test_build_model_missing_file_errors() {
         use super::super::schema::{DataConfig, ModelRef, TrainSpec, TrainingParams};
 
-        // When model file doesn't exist, should fall back to demo mode
         let spec = TrainSpec {
             model: ModelRef { path: PathBuf::from("nonexistent.gguf"), ..Default::default() },
             data: DataConfig {
@@ -201,12 +177,8 @@ mod tests {
             publish: None,
         };
 
-        let model = build_model(&spec).expect("operation should succeed");
-        assert_eq!(model.parameters.len(), 4);
-        assert!(model.get_parameter("layer1.weight").is_some());
-        // Verify demo mode indicator
-        assert_eq!(model.metadata.architecture, "simple-mlp");
-        assert!(model.metadata.name.starts_with("demo-model"));
+        let err = build_model(&spec).expect_err("missing model file must fail");
+        assert!(err.to_string().contains("nonexistent.gguf"), "error should name path: {err}");
     }
 
     #[test]

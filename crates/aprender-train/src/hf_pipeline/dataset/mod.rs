@@ -1,13 +1,10 @@
-//! HuggingFace Dataset Fetcher and Collator
+//! Distillation Dataset Types, Collator, and Teacher Cache
 //!
-//! Provides dataset loading and batching for distillation training.
-//!
-//! # Features
-//!
-//! - Streaming support for large datasets
-//! - Parquet file loading
-//! - Dynamic padding and batching
-//! - Teacher output caching
+//! Provides in-memory dataset batching, dynamic padding, and teacher output caching.
+//! For downloading HuggingFace datasets or reading local Parquet files, use
+//! `alimentar::hf_hub::HfDataset` (`aprender-data`, feature `hf-hub`) or
+//! `alimentar::ArrowDataset::from_parquet`; [`HfDatasetFetcher::fetch`] and
+//! [`HfDatasetFetcher::load_parquet`] are unimplemented and return errors.
 
 mod batch;
 mod cache;

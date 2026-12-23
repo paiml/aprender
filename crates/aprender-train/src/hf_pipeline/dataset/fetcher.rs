@@ -1,4 +1,4 @@
-//! HuggingFace dataset fetcher
+//! HuggingFace dataset fetcher (stub — returns errors instead of mock data).
 
 use std::path::PathBuf;
 
@@ -7,7 +7,12 @@ use crate::hf_pipeline::error::{FetchError, Result};
 use super::dataset_impl::Dataset;
 use super::options::DatasetOptions;
 
-/// HuggingFace dataset fetcher
+/// HuggingFace dataset fetcher.
+///
+/// Remote HuggingFace dataset downloads and local Parquet reads are not
+/// implemented here. Use `alimentar::hf_hub::HfDataset` (crate `aprender-data`,
+/// feature `hf-hub`) for HuggingFace datasets, `alimentar::ArrowDataset::from_parquet`
+/// for local Parquet files, or [`Dataset::mock`] explicitly for synthetic tests.
 pub struct HfDatasetFetcher {
     /// HuggingFace token
     #[allow(dead_code)]
@@ -34,32 +39,30 @@ impl HfDatasetFetcher {
         self
     }
 
-    /// Fetch dataset from HuggingFace
+    /// Fetch dataset from HuggingFace (not implemented; always returns an error).
     ///
-    /// # Arguments
-    ///
-    /// * `dataset_id` - Dataset ID (e.g., "wikitext", "squad")
-    /// * `options` - Fetch options
-    pub fn fetch(&self, dataset_id: &str, options: DatasetOptions) -> Result<Dataset> {
-        // Validate dataset ID
+    /// Use `alimentar::hf_hub::HfDataset` (crate `aprender-data`, feature `hf-hub`)
+    /// to download real HuggingFace datasets, or call [`Dataset::mock`] explicitly
+    /// for synthetic test data.
+    pub fn fetch(&self, dataset_id: &str, _options: DatasetOptions) -> Result<Dataset> {
         if dataset_id.is_empty() {
             return Err(FetchError::InvalidRepoId { repo_id: dataset_id.into() });
         }
 
-        // For now, create mock dataset (actual HF API integration later)
-        let num_examples = options.max_examples.unwrap_or(1000);
-        let mut dataset = Dataset::mock(num_examples, 128);
-
-        if options.shuffle {
-            if let Some(seed) = options.seed {
-                dataset.shuffle(seed);
-            }
-        }
-
-        Ok(dataset)
+        Err(FetchError::NotImplemented {
+            message: format!(
+                "HfDatasetFetcher::fetch('{dataset_id}') is not implemented and will not \
+                 substitute mock data. Use `alimentar::hf_hub::HfDataset` (crate `aprender-data`, \
+                 feature `hf-hub`) to download HuggingFace datasets, or call `Dataset::mock(...)` \
+                 explicitly for synthetic tests."
+            ),
+        })
     }
 
-    /// Load dataset from local parquet file
+    /// Load dataset from local parquet file (not implemented; always returns an error).
+    ///
+    /// Use `alimentar::ArrowDataset::from_parquet` (crate `aprender-data`) to load
+    /// local Parquet files, or call [`Dataset::mock`] explicitly for synthetic tests.
     pub fn load_parquet(&self, path: &std::path::Path) -> Result<Dataset> {
         if !path.exists() {
             return Err(FetchError::FileNotFound {
@@ -68,8 +71,15 @@ impl HfDatasetFetcher {
             });
         }
 
-        // Mock implementation - actual parquet parsing later
-        Ok(Dataset::mock(100, 128))
+        Err(FetchError::NotImplemented {
+            message: format!(
+                "HfDatasetFetcher::load_parquet('{}') is not implemented and will not \
+                 substitute mock data. Use `alimentar::ArrowDataset::from_parquet` (crate \
+                 `aprender-data`) to read local Parquet files, or call `Dataset::mock(...)` \
+                 explicitly for synthetic tests.",
+                path.display()
+            ),
+        })
     }
 }
 

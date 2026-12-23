@@ -197,18 +197,27 @@ fn train_transformer_from_spec(spec: &TrainSpec) -> Result<()> {
 
     // Resolve model path (downloads from HF Hub if repo ID)
     let resolved_path = resolve_model_path(&spec.model.path)?;
+    let has_explicit_config = has_explicit_model_config(spec, &resolved_path);
 
     // C-INIT-001: Set init seed BEFORE model construction (entrenar#309)
     crate::transformer::init::set_init_seed(spec.training.seed.unwrap_or(42));
 
-    // Try to load model weights if path exists (ENT-117)
-    // ALB-097: Check output_dir first for checkpoint resume, then model_path for initial weights
+    // Load weights strictly BEFORE anything writes to output_dir.
+    // ALB-097: Check output_dir first for checkpoint resume, then model_path for initial weights.
     #[cfg(feature = "cuda")]
-    let (transformer, checkpoint_step) =
-        load_transformer_model(&resolved_path, &model_config, &spec.training.output_dir)?;
+    let (transformer, checkpoint_step) = load_transformer_model(
+        &resolved_path,
+        &model_config,
+        &spec.training.output_dir,
+        has_explicit_config,
+    )?;
     #[cfg(not(feature = "cuda"))]
-    let (transformer, _checkpoint_step) =
-        load_transformer_model(&resolved_path, &model_config, &spec.training.output_dir)?;
+    let (transformer, _checkpoint_step) = load_transformer_model(
+        &resolved_path,
+        &model_config,
+        &spec.training.output_dir,
+        has_explicit_config,
+    )?;
 
     // Build TransformerTrainConfig from YAML spec fields
     let train_config = build_train_config(model_config, spec);
@@ -216,13 +225,17 @@ fn train_transformer_from_spec(spec: &TrainSpec) -> Result<()> {
     // Apply deterministic settings before any CUDA operations
     train_config.apply_deterministic_settings();
 
-    // Load training data as LMBatches (supports tokenizer + text data)
+    // Load training and validation data strictly BEFORE trainer init or writing to output_dir.
     println!("Loading training data...");
     let batches = load_lm_batches(spec)?;
     println!("✓ {} LM batches created", batches.len());
+    #[cfg(feature = "cuda")]
+    let val_batches = load_val_batches(spec)?;
+    #[cfg(not(feature = "cuda"))]
+    load_val_batches(spec)?;
     println!();
 
-    // Try CUDA-resident training first (ALB-040), fall back to CPU
+    // Try CUDA-resident training first (ALB-040); fail rather than dropping loaded weights.
     #[cfg(feature = "cuda")]
     if train_config.use_cuda {
         let cuda_config = train_config.clone();
@@ -261,17 +274,12 @@ fn train_transformer_from_spec(spec: &TrainSpec) -> Result<()> {
                 if train_config.distributed.is_some() {
                     return train_loop_cuda_distributed(cuda_trainer, &batches, spec);
                 }
-                return train_loop_cuda(&mut cuda_trainer, &batches, spec);
+                return train_loop_cuda(&mut cuda_trainer, &batches, &val_batches, spec);
             }
             Err(e) => {
-                eprintln!("Warning: CUDA training failed ({e}), falling back to CPU");
-                // transformer was consumed — rebuild from config
-                let mut trainer = TransformerTrainer::new(train_config);
-                println!("✓ TransformerTrainer initialized (CPU fallback)");
-                println!("  Mixed precision: {}", trainer.is_mixed_precision());
-                println!("  Checkpointing: {}", trainer.is_checkpointing());
-                println!();
-                return train_loop_cpu(&mut trainer, &batches, spec);
+                return Err(Error::ConfigError(format!(
+                    "CUDA training initialization failed: {e}"
+                )));
             }
         }
     }
@@ -282,6 +290,13 @@ fn train_transformer_from_spec(spec: &TrainSpec) -> Result<()> {
     } else {
         TransformerTrainer::new(train_config)
     };
+    if trainer.is_lora() && spec.training.output_dir.join("adapter_model.safetensors").exists() {
+        let restored = trainer.load_lora_adapter(&spec.training.output_dir)?;
+        println!(
+            "  ✓ Resumed LoRA adapter ({restored} layers) from {}",
+            spec.training.output_dir.display()
+        );
+    }
     println!("✓ TransformerTrainer initialized (CPU)");
     println!("  Mixed precision: {}", trainer.is_mixed_precision());
     println!("  Checkpointing: {}", trainer.is_checkpointing());
@@ -696,6 +711,7 @@ fn print_max_steps(max_steps: Option<usize>) {
 fn train_loop_cuda(
     trainer: &mut CudaTransformerTrainer,
     batches: &[LMBatch],
+    val_batches: &[LMBatch],
     spec: &TrainSpec,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -826,9 +842,6 @@ fn train_loop_cuda(
     // R-015: Prepare shuffled batch indices
     let shuffle = spec.training.shuffle;
     let seed = spec.training.seed.unwrap_or(42);
-
-    // R-005: Load validation batches if val path exists
-    let val_batches = load_val_batches(spec);
 
     // R-018: NaN/Inf detection counter
     let mut nan_skips: usize = 0;
@@ -1034,7 +1047,7 @@ fn train_loop_cuda(
                 last_eval_step = current_step;
                 let eval_val_loss = run_validation_eval(
                     trainer,
-                    &val_batches,
+                    val_batches,
                     current_step,
                     &mut jsonl_file,
                     &mut scaling_predictor,
@@ -1243,9 +1256,6 @@ fn train_loop_cuda_distributed(
         .and_then(|n| n.to_str())
         .unwrap_or("entrenar-model")
         .to_string();
-
-    // R-005: Load validation batches
-    let _val_batches = load_val_batches(spec);
 
     let mut loss_history: Vec<f32> = Vec::new();
     let mut last_save_step: usize = 0;

@@ -1,7 +1,12 @@
 //! MNIST dataset loader
 //!
-//! Embedded sample (100 per digit = 1000 total) works offline.
-//! Full dataset (70k) available with `hf-hub` feature.
+//! **Embedded default (`mnist()` / `MnistDataset::load()`):** returns 100
+//! synthetic code-drawn 28×28 digit patterns (10 identical drawn copies per
+//! digit 0–9), NOT real MNIST handwritten digits. Works offline for smoke tests.
+//!
+//! **Real dataset:** `MnistDataset::load_full()` (requires the `hf-hub`
+//! feature) downloads the real 70,000-sample MNIST dataset from HuggingFace Hub
+//! (`ylecun/mnist`).
 
 use std::sync::Arc;
 
@@ -13,7 +18,11 @@ use arrow::{
 use super::CanonicalDataset;
 use crate::{split::DatasetSplit, ArrowDataset, Result};
 
-/// Load MNIST dataset (embedded 1000-sample subset)
+/// Load embedded synthetic MNIST-shaped dataset (100 code-drawn samples:
+/// 10 identical drawn patterns per digit 0–9; NOT real MNIST).
+///
+/// For the real 70,000-sample MNIST dataset, enable the `hf-hub` feature and
+/// call [`MnistDataset::load_full`].
 ///
 /// # Errors
 ///
@@ -22,14 +31,18 @@ pub fn mnist() -> Result<MnistDataset> {
     MnistDataset::load()
 }
 
-/// MNIST handwritten digits dataset
+/// MNIST-shaped dataset container (synthetic drawn 100-sample default via [`Self::load`];
+/// real 70k MNIST via [`Self::load_full`] with the `hf-hub` feature).
 #[derive(Debug, Clone)]
 pub struct MnistDataset {
     data: ArrowDataset,
 }
 
 impl MnistDataset {
-    /// Load embedded MNIST sample
+    /// Load 100 embedded synthetic code-drawn digit patterns (10 identical drawn
+    /// copies per digit 0–9; NOT real MNIST).
+    ///
+    /// Use [`Self::load_full`] (feature `hf-hub`) for the real MNIST dataset.
     ///
     /// # Errors
     ///
@@ -42,8 +55,7 @@ impl MnistDataset {
         fields.push(Field::new("label", DataType::Int32, false));
         let schema = Arc::new(Schema::new(fields));
 
-        // Embedded sample: 10 samples per digit (100 total for now)
-        // Real values from MNIST - representative samples
+        // Embedded synthetic data: 10 identical code-drawn 28x28 patterns per digit (100 total).
         let (pixels, labels) = embedded_mnist_sample();
 
         let num_samples = labels.len();
@@ -112,11 +124,11 @@ impl CanonicalDataset for MnistDataset {
         "label"
     }
     fn description(&self) -> &'static str {
-        "MNIST handwritten digits (LeCun 1998). Embedded: 100 samples. Full: 70k (requires hf-hub)."
+        "Synthetic drawn MNIST-shaped patterns (100 samples: 10 identical code-drawn 28x28 patterns per digit; NOT real MNIST by LeCun 1998). Use MnistDataset::load_full() (feature hf-hub) for the real 70k dataset."
     }
 }
 
-/// Embedded MNIST sample - 10 representative samples per digit
+/// Embedded synthetic MNIST-shaped data: 10 identical code-drawn patterns per digit (100 total).
 fn embedded_mnist_sample() -> (Vec<f32>, Vec<i32>) {
     // 100 samples total, 784 pixels each = 78,400 floats
     // Using simplified digit patterns (0-1 normalized)

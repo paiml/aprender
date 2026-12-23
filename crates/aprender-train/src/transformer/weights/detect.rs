@@ -28,13 +28,19 @@ pub(crate) fn find_safetensors_files(path: &std::path::Path) -> Result<Vec<std::
         return Ok(vec![single]);
     }
 
-    // Collect all .safetensors files
+    // Collect base-model .safetensors files (excluding PEFT LoRA adapter files)
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(path)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "safetensors"))
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "safetensors")
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("adapter_model.safetensors"))
+        })
         .collect();
     files.sort();
 

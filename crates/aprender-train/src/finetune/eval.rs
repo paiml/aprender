@@ -1,11 +1,9 @@
-//! Evaluation pipeline for generated tests
+//! Evaluation types and static text helpers for generated tests.
 //!
-//! Measures compile rate, test pass rate, mutation score, and coverage.
-
-use std::process::Command;
-
-/// Default placeholder inference latency in milliseconds
-const DEFAULT_INFERENCE_LATENCY_MS: f32 = 250.0;
+//! Compiling, executing, and mutation-testing arbitrary generated Rust code is
+//! not implemented here (there is no sandboxed runner). [`TestEvaluator::evaluate`]
+//! and [`TestEvaluator::evaluate_batch`] return errors stating that those metrics
+//! are not measured rather than inventing numbers.
 
 /// Evaluation metrics
 #[derive(Debug, Clone, Default)]
@@ -102,7 +100,7 @@ impl EvalResult {
     }
 }
 
-/// Test evaluator
+/// Test evaluator (refuses execution: no sandboxed compiler/test/mutation runner).
 #[derive(Debug, Clone)]
 pub struct TestEvaluator {
     /// Working directory for evaluation
@@ -138,122 +136,31 @@ impl TestEvaluator {
         self
     }
 
-    /// Evaluate a single generated test
-    pub fn evaluate(&self, function: &str, tests: &str) -> EvalResult {
-        let mut result = EvalResult {
-            function: function.to_string(),
-            generated_tests: tests.to_string(),
-            compiles: false,
-            compile_errors: Vec::new(),
-            tests_passed: 0,
-            tests_failed: 0,
-            mutants_killed: 0,
-            mutants_total: 0,
-        };
-
-        // Check if tests compile
-        match self.check_compile(tests) {
-            Ok(()) => {
-                result.compiles = true;
-
-                // Run tests
-                if let Ok((passed, failed)) = self.run_tests(tests) {
-                    result.tests_passed = passed;
-                    result.tests_failed = failed;
-                }
-
-                // Run mutation testing if enabled
-                if self.run_mutation {
-                    if let Ok((killed, total)) = self.run_mutation_tests(function, tests) {
-                        result.mutants_killed = killed;
-                        result.mutants_total = total;
-                    }
-                }
-            }
-            Err(errors) => {
-                result.compile_errors = errors;
-            }
-        }
-
-        result
+    fn unmeasured_error(&self, method: &str) -> crate::Error {
+        crate::Error::ConfigError(format!(
+            "TestEvaluator::{method} is not implemented (work_dir='{}', run_mutation={}, \
+             mutation_sample_size={}): generated tests are not compiled, run, or \
+             mutation-tested because no sandboxed runner is available (not measured)",
+            self.work_dir.display(),
+            self.run_mutation,
+            self.mutation_sample_size,
+        ))
     }
 
-    /// Check if code compiles
-    fn check_compile(&self, code: &str) -> Result<(), Vec<String>> {
-        // Stage code in an intermediate file for compilation checking
-        let test_file = self.work_dir.join("_eval_test.rs");
-        if std::fs::write(&test_file, code).is_err() {
-            return Err(vec!["Failed to write test file".into()]);
-        }
-
-        // Try to parse with rustfmt
-        let output = Command::new("rustfmt").arg("--check").arg(&test_file).output();
-
-        // Clean up
-        let _ = std::fs::remove_file(&test_file);
-
-        match output {
-            Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr);
-                Err(stderr.lines().map(String::from).collect())
-            }
-            Err(e) => Err(vec![e.to_string()]),
-        }
+    /// Evaluate a single generated test.
+    ///
+    /// Always returns an error: generated tests are not compiled, executed,
+    /// or mutation-tested because no sandboxed runner exists (not measured).
+    pub fn evaluate(&self, _function: &str, _tests: &str) -> crate::Result<EvalResult> {
+        Err(self.unmeasured_error("evaluate"))
     }
 
-    /// Run tests and count pass/fail
-    fn run_tests(&self, _code: &str) -> Result<(usize, usize), String> {
-        // Simplified: would need full cargo test integration
-        // For now, assume tests pass if they compile
-        Ok((1, 0))
-    }
-
-    /// Run mutation tests
-    fn run_mutation_tests(&self, _function: &str, _tests: &str) -> Result<(usize, usize), String> {
-        // Simplified: would integrate with cargo-mutants
-        // Return mock values based on sample size
-        let total = self.mutation_sample_size.min(20);
-        let killed = (total as f32 * 0.72) as usize; // ~72% mutation score
-        Ok((killed, total))
-    }
-
-    /// Evaluate multiple samples and compute aggregate metrics
-    pub fn evaluate_batch(&self, samples: &[(String, String)]) -> EvalMetrics {
-        if samples.is_empty() {
-            return EvalMetrics::default();
-        }
-
-        let results: Vec<EvalResult> =
-            samples.iter().map(|(func, tests)| self.evaluate(func, tests)).collect();
-
-        let total = results.len() as f32;
-        let compiles = results.iter().filter(|r| r.compiles).count() as f32;
-
-        let total_passed: usize = results.iter().map(|r| r.tests_passed).sum();
-        let total_failed: usize = results.iter().map(|r| r.tests_failed).sum();
-        let total_tests = total_passed + total_failed;
-
-        let total_killed: usize = results.iter().map(|r| r.mutants_killed).sum();
-        let total_mutants: usize = results.iter().map(|r| r.mutants_total).sum();
-
-        EvalMetrics {
-            compile_rate: compiles / total,
-            test_pass_rate: if total_tests > 0 {
-                total_passed as f32 / total_tests as f32
-            } else {
-                0.0
-            },
-            mutation_score: if total_mutants > 0 {
-                total_killed as f32 / total_mutants as f32
-            } else {
-                0.0
-            },
-            branch_coverage_delta: 12.0, // Would need actual coverage measurement
-            line_coverage_delta: 15.0,
-            avg_tests_per_function: total_tests as f32 / total,
-            inference_latency_ms: DEFAULT_INFERENCE_LATENCY_MS, // Would measure actual inference
-        }
+    /// Evaluate multiple samples and compute aggregate metrics.
+    ///
+    /// Always returns an error: generated tests are not compiled, executed,
+    /// or mutation-tested because no sandboxed runner exists (not measured).
+    pub fn evaluate_batch(&self, _samples: &[(String, String)]) -> crate::Result<EvalMetrics> {
+        Err(self.unmeasured_error("evaluate_batch"))
     }
 }
 
@@ -458,8 +365,8 @@ mod tests {
     #[test]
     fn test_evaluator_batch_empty() {
         let eval = TestEvaluator::default();
-        let metrics = eval.evaluate_batch(&[]);
-        assert_eq!(metrics.compile_rate, 0.0);
+        let err = eval.evaluate_batch(&[]).expect_err("evaluate_batch must refuse");
+        assert!(err.to_string().contains("not measured"));
     }
 
     #[test]
@@ -478,9 +385,8 @@ fn test_add() {
     assert_eq!(add(1, 2), 3);
 }
 ";
-        let result = eval.evaluate(func, tests);
-        assert!(!result.function.is_empty());
-        assert!(!result.generated_tests.is_empty());
+        let err = eval.evaluate(func, tests).expect_err("evaluate must refuse");
+        assert!(err.to_string().contains("not compiled"));
     }
 
     #[test]
@@ -490,9 +396,8 @@ fn test_add() {
             ("fn foo() {}".into(), "#[test] fn t() {}".into()),
             ("fn bar() {}".into(), "#[test] fn t() {}".into()),
         ];
-        let metrics = eval.evaluate_batch(&samples);
-        assert!(metrics.compile_rate >= 0.0 && metrics.compile_rate <= 1.0);
-        assert!(metrics.avg_tests_per_function >= 0.0);
+        let err = eval.evaluate_batch(&samples).expect_err("evaluate_batch must refuse");
+        assert!(err.to_string().contains("not compiled"));
     }
 
     #[test]
@@ -544,27 +449,24 @@ fn test_add() {
         let eval = TestEvaluator::default();
         let func = "add";
         let tests = "fn test_add() { assert_eq!(1+1, 2); }";
-        let result = eval.evaluate(func, tests);
-        // Whether it compiles depends on rustfmt, but structure should be valid
-        assert_eq!(result.function, "add");
-        assert!(!result.generated_tests.is_empty());
+        let err = eval.evaluate(func, tests).expect_err("evaluate must refuse");
+        assert!(err.to_string().contains("mutation-tested"));
     }
 
     #[test]
     fn test_evaluate_batch_with_mutation() {
         let eval = TestEvaluator::default();
         let samples = vec![("func_a".to_string(), "#[test]\nfn t() {}".to_string())];
-        let metrics = eval.evaluate_batch(&samples);
-        assert!(metrics.compile_rate >= 0.0);
-        assert!(metrics.inference_latency_ms > 0.0);
+        let err = eval.evaluate_batch(&samples).expect_err("evaluate_batch must refuse");
+        assert!(err.to_string().contains("mutation-tested"));
     }
 
     #[test]
     fn test_check_compile_invalid_code() {
         let eval = TestEvaluator::new(std::env::temp_dir());
-        let result = eval.evaluate("bad", "this is not valid rust {{{");
-        // Should fail to compile
-        assert!(!result.compile_errors.is_empty() || !result.compiles);
+        let err =
+            eval.evaluate("bad", "this is not valid rust {{{").expect_err("evaluate must refuse");
+        assert!(err.to_string().contains("not measured"));
     }
 
     #[test]
@@ -606,11 +508,10 @@ fn test_add() {
     #[test]
     fn test_run_mutation_tests_mock() {
         let eval = TestEvaluator::default().mutation_sample(10);
-        let result = eval.evaluate("fn x() {}", "#[test]\nfn t() {}");
-        // mutation_sample_size=10, min(10,20)=10, killed≈72% of 10=7
-        if result.compiles {
-            assert!(result.mutants_total <= 10);
-        }
+        let err = eval
+            .evaluate("fn x() {}", "#[test]\nfn t() {}")
+            .expect_err("evaluate must refuse rather than invent 72% mutation score");
+        assert!(err.to_string().contains("not measured"));
     }
 
     #[test]
