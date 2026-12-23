@@ -357,3 +357,38 @@ fn groupnorm_backward_flows_grad_to_input() {
         assert_close(x_grad.data()[i], num, &format!("GroupNorm dL/dx[{i}]"));
     }
 }
+
+/// Exact values, 2 samples x 2 groups x 2 channels x 2 positions. With eps = 0
+/// every group has a variance of 1 or 4, so all of the arithmetic is exact.
+#[test]
+fn groupnorm_backward_exact_values_over_batch_groups_and_positions() {
+    autograd::clear_graph();
+
+    #[rustfmt::skip]
+    let x = Tensor::new(&[
+        9.0, 11.0, 11.0, 9.0, -1.0, -1.0, 3.0, 3.0,
+        7.0, 3.0, 3.0, 7.0, -4.0, -6.0, -4.0, -6.0,
+    ], &[2, 4, 2]).requires_grad();
+    #[rustfmt::skip]
+    let c = [
+        1.0, 2.0, 3.0, 5.0, 8.0, 4.0, 2.0, 1.0,
+        4.0, 8.0, 2.0, 6.0, 2.0, 10.0, 3.0, 1.0,
+    ];
+    let mut gn = GroupNorm::with_eps(2, 4, 0.0);
+    gn.set_weight(Tensor::new(&[2.0, 3.0, 0.5, 4.0], &[4]).requires_grad());
+    gn.set_bias(Tensor::new(&[10.0, 20.0, 30.0, 40.0], &[4]).requires_grad());
+    let (x_id, gamma_id, beta_id) = (x.id(), gn.weight().id(), gn.bias().id());
+
+    let y = gn.forward(&x);
+    y.mul(&Tensor::new(&c, y.shape())).sum().backward();
+
+    #[rustfmt::skip]
+    let want_x = [
+        -6.5, -2.5, 2.5, 6.5, 0.5, -0.5, 1.0, -1.0,
+        -2.5, 2.5, -2.5, 2.5, -5.5, 0.5, 5.5, -0.5,
+    ];
+    let grad = |id| autograd::get_grad(id).expect("GroupNorm gradient");
+    assert_eq!(grad(x_id).data(), want_x);
+    assert_eq!(grad(gamma_id).data(), [-3.0, 2.0, -20.0, 5.0]);
+    assert_eq!(grad(beta_id).data(), [15.0, 16.0, 24.0, 7.0]);
+}
