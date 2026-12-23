@@ -23,15 +23,7 @@
     },
     {
       "contract": "agent-loop-v1",
-      "label": "Theorems.Agent_State_Machine"
-    },
-    {
-      "contract": "agent-loop-v1",
       "label": "Theorems.Context_Compaction"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Crash_Recovery"
     },
     {
       "contract": "agent-loop-v1",
@@ -40,14 +32,6 @@
     {
       "contract": "agent-loop-v1",
       "label": "Theorems.Loop_Termination"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Parallel_Tool_Safety"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Sandbox_Enforcement"
     },
     {
       "contract": "agent-orchestration-v1",
@@ -111,43 +95,7 @@
     },
     {
       "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.ArchitectureConfigInvariants"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.ArchitectureOracleDetection"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.AttentionTensorShapes"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.EmbeddingTensorShapes"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.FfnTensorShapes"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.LayerCountConsistency"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.NormalizationTensorShapes"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
       "label": "Theorems.RopePositionEncoding"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.TensorNameRecognition"
-    },
-    {
-      "contract": "apr-architecture-schema-v1",
-      "label": "Theorems.TotalTensorCount"
     },
     {
       "contract": "apr-chat-session-v1",
@@ -156,14 +104,6 @@
     {
       "contract": "apr-chat-session-v1",
       "label": "Theorems.KvCacheManagement"
-    },
-    {
-      "contract": "apr-chat-session-v1",
-      "label": "Theorems.SessionPersistence"
-    },
-    {
-      "contract": "apr-chat-session-v1",
-      "label": "Theorems.SessionStateMachine"
     },
     {
       "contract": "apr-checkpoint-v1",
@@ -200,30 +140,6 @@
     {
       "contract": "apr-cli-mutating-v1",
       "label": "Theorems.Rm_Confirmation_Gate"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Concurrent_Model_Access"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Inference_Determinism"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Progress_Reporting"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Resource_Cleanup"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Side_Effect_Classification"
-    },
-    {
-      "contract": "apr-cli-operations-v1",
-      "label": "Theorems.Tokenizer_Consistency"
     },
     {
       "contract": "apr-cli-readonly-v1",
@@ -263,39 +179,7 @@
     },
     {
       "contract": "apr-cli-v1",
-      "label": "Theorems.Command_Parse_Determinism"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.Contract_Gate_Enforcement"
-    },
-    {
-      "contract": "apr-cli-v1",
       "label": "Theorems.ExitCodeSemantics"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.Model_Path_Resolution"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.Pipe_Stdin_Support"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.SigpipeHandling"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.Tokenizer_Training_Correctness"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.Training_Plan_Apply_Semantics"
-    },
-    {
-      "contract": "apr-cli-v1",
-      "label": "Theorems.TtyDetection"
     },
     {
       "contract": "apr-code-no-arg-startup-v1",
@@ -354,18 +238,6 @@
       "label": "Theorems.DataSplitDeterminism"
     },
     {
-      "contract": "apr-data-pipeline-v1",
-      "label": "Theorems.DataValidation"
-    },
-    {
-      "contract": "apr-data-pipeline-v1",
-      "label": "Theorems.PreprocessingIdempotency"
-    },
-    {
-      "contract": "apr-data-pipeline-v1",
-      "label": "Theorems.StreamingDataLoader"
-    },
-    {
       "contract": "apr-distill-smoke-validation-v1",
       "label": "Theorems.Early_Break_Condition"
     },
@@ -415,14 +287,6 @@
     },
     {
       "contract": "apr-finetune-v1",
-      "label": "Theorems.AlphaRankRatio"
-    },
-    {
-      "contract": "apr-finetune-v1",
-      "label": "Theorems.CheckpointRoundtrip"
-    },
-    {
-      "contract": "apr-finetune-v1",
       "label": "Theorems.MergeTensorShape"
     },
     {
@@ -459,75 +323,11 @@
     },
     {
       "contract": "apr-format-safety-v1",
-      "label": "Theorems.DtypeCoercionSafety"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.FlagIntegrity"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.HeaderIntegrity"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.MagicByteValidation"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.MetadataCompleteness"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.ProvenanceEnforcement"
-    },
-    {
-      "contract": "apr-format-safety-v1",
       "label": "Theorems.StrictImportValidation"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.TruncationDetection"
-    },
-    {
-      "contract": "apr-format-safety-v1",
-      "label": "Theorems.ValidateExitCodeConsistency"
     },
     {
       "contract": "apr-gguf-export-symmetry-v1",
       "label": "Theorems.GgufExportSymmetry.Roundtrip"
-    },
-    {
-      "contract": "apr-gpu-backend-v1",
-      "label": "Theorems.BackendSelection"
-    },
-    {
-      "contract": "apr-gpu-backend-v1",
-      "label": "Theorems.GenerationTemperatureZero"
-    },
-    {
-      "contract": "apr-gpu-backend-v1",
-      "label": "Theorems.GpuDetectionAccuracy"
-    },
-    {
-      "contract": "apr-gpu-backend-v1",
-      "label": "Theorems.JsonOutputConsistency"
-    },
-    {
-      "contract": "apr-gpu-diagnostics-v1",
-      "label": "Theorems.Cbtop_Measurement_Accuracy"
-    },
-    {
-      "contract": "apr-gpu-diagnostics-v1",
-      "label": "Theorems.Cbtop_Monitoring"
-    },
-    {
-      "contract": "apr-gpu-diagnostics-v1",
-      "label": "Theorems.Ptx_Code_Generation"
-    },
-    {
-      "contract": "apr-gpu-diagnostics-v1",
-      "label": "Theorems.Ptx_Kernel_Mapping"
     },
     {
       "contract": "apr-inspect-dtype-naming-v1",
@@ -543,23 +343,7 @@
     },
     {
       "contract": "apr-model-diagnostics-v1",
-      "label": "Theorems.Diagnose_Fault_Isolation"
-    },
-    {
-      "contract": "apr-model-diagnostics-v1",
-      "label": "Theorems.Hex_Display_Fidelity"
-    },
-    {
-      "contract": "apr-model-diagnostics-v1",
-      "label": "Theorems.Oracle_Compatibility_Matrix"
-    },
-    {
-      "contract": "apr-model-diagnostics-v1",
       "label": "Theorems.Oracle_Family_Detection"
-    },
-    {
-      "contract": "apr-model-diagnostics-v1",
-      "label": "Theorems.Rosetta_Fingerprint_Determinism"
     },
     {
       "contract": "apr-model-discovery-v1",
@@ -611,39 +395,7 @@
     },
     {
       "contract": "apr-model-lifecycle-v1",
-      "label": "Theorems.ExportRoundtrip"
-    },
-    {
-      "contract": "apr-model-lifecycle-v1",
-      "label": "Theorems.ImportFormatDetection"
-    },
-    {
-      "contract": "apr-model-lifecycle-v1",
       "label": "Theorems.MergeWeightConservation"
-    },
-    {
-      "contract": "apr-model-lifecycle-v1",
-      "label": "Theorems.PullCacheIntegrity"
-    },
-    {
-      "contract": "apr-model-lifecycle-v1",
-      "label": "Theorems.QuantizePrecisionBound"
-    },
-    {
-      "contract": "apr-model-optimization-v1",
-      "label": "Theorems.DistillKnowledgeTransfer"
-    },
-    {
-      "contract": "apr-model-optimization-v1",
-      "label": "Theorems.FinetuneCheckpointDeterminism"
-    },
-    {
-      "contract": "apr-model-optimization-v1",
-      "label": "Theorems.FinetuneLora_RankCorrectness"
-    },
-    {
-      "contract": "apr-model-optimization-v1",
-      "label": "Theorems.PruneArchitecturePreservation"
     },
     {
       "contract": "apr-model-optimization-v1",
@@ -651,39 +403,7 @@
     },
     {
       "contract": "apr-model-qa-v1",
-      "label": "Theorems.CanaryRegressionDetection"
-    },
-    {
-      "contract": "apr-model-qa-v1",
       "label": "Theorems.GoldenOutputShipBlocker"
-    },
-    {
-      "contract": "apr-model-qa-v1",
-      "label": "Theorems.LintModelConventions"
-    },
-    {
-      "contract": "apr-model-qa-v1",
-      "label": "Theorems.ModelIntegrityCheck"
-    },
-    {
-      "contract": "apr-model-qa-v1",
-      "label": "Theorems.ProbarPropertyTests"
-    },
-    {
-      "contract": "apr-model-qa-v1",
-      "label": "Theorems.QaGateComposition"
-    },
-    {
-      "contract": "apr-model-security-v1",
-      "label": "Theorems.AuthenticationIntegrity"
-    },
-    {
-      "contract": "apr-model-security-v1",
-      "label": "Theorems.EncryptionRoundtrip"
-    },
-    {
-      "contract": "apr-model-security-v1",
-      "label": "Theorems.KeyDerivationCorrectness"
     },
     {
       "contract": "apr-model-security-v1",
@@ -695,43 +415,11 @@
     },
     {
       "contract": "apr-serve-v1",
-      "label": "Theorems.ConcurrentInferenceIsolation"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.CorsPreflight"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.ErrorSanitization"
-    },
-    {
-      "contract": "apr-serve-v1",
       "label": "Theorems.FormatDetection"
     },
     {
       "contract": "apr-serve-v1",
-      "label": "Theorems.GpuTokenIntegrity"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.GracefulShutdown"
-    },
-    {
-      "contract": "apr-serve-v1",
       "label": "Theorems.MaxTokensBound"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.RequestRouting"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.ServerLifecycle"
-    },
-    {
-      "contract": "apr-serve-v1",
-      "label": "Theorems.UnknownRouteJson404"
     },
     {
       "contract": "apr-training-parity-v1",
@@ -832,22 +520,6 @@
     {
       "contract": "avx512-blis-v1",
       "label": "Theorems.FlopsPerTile"
-    },
-    {
-      "contract": "avx512-blis-v1",
-      "label": "Theorems.NumericalEquivalence"
-    },
-    {
-      "contract": "avx512-blis-v1",
-      "label": "Theorems.PeakThroughput"
-    },
-    {
-      "contract": "avx512-q4k-v1",
-      "label": "Theorems.Q4kDequant"
-    },
-    {
-      "contract": "avx512-q4k-v1",
-      "label": "Theorems.Q4kThroughput"
     },
     {
       "contract": "backend-dispatch-v1",
@@ -984,14 +656,6 @@
     {
       "contract": "blake3-state-v1",
       "label": "Theorems.Hash_String"
-    },
-    {
-      "contract": "blis-gemm-v1",
-      "label": "Theorems.ElementwiseParity"
-    },
-    {
-      "contract": "blis-gemm-v1",
-      "label": "Theorems.GemmCorrectness"
     },
     {
       "contract": "blis-thread-cap-v1",
@@ -1667,19 +1331,7 @@
     },
     {
       "contract": "document-integrity-v1",
-      "label": "Theorems.AnimationBounds"
-    },
-    {
-      "contract": "document-integrity-v1",
       "label": "Theorems.BadgeFormat"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.CodeFenceLanguage"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.HeadingHierarchy"
     },
     {
       "contract": "document-integrity-v1",
@@ -1687,31 +1339,11 @@
     },
     {
       "contract": "document-integrity-v1",
-      "label": "Theorems.MediaDimensionBounds"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.MediaMagicBytes"
-    },
-    {
-      "contract": "document-integrity-v1",
       "label": "Theorems.MediaMetadataPresent"
     },
     {
       "contract": "document-integrity-v1",
-      "label": "Theorems.ReadmeDrift"
-    },
-    {
-      "contract": "document-integrity-v1",
       "label": "Theorems.RequiredSections"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.SvgStructuralSafety"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.TableColumnParity"
     },
     {
       "contract": "document-integrity-v1",
@@ -1720,10 +1352,6 @@
     {
       "contract": "document-integrity-v1",
       "label": "Theorems.YamlKeyConvention"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.YamlStructuralValidity"
     },
     {
       "contract": "dpo-loss-v1",
@@ -2171,19 +1799,7 @@
     },
     {
       "contract": "http-api-v1",
-      "label": "Theorems.CORS_Negotiation"
-    },
-    {
-      "contract": "http-api-v1",
-      "label": "Theorems.Error_Envelope"
-    },
-    {
-      "contract": "http-api-v1",
       "label": "Theorems.Max_Tokens_Cap"
-    },
-    {
-      "contract": "http-api-v1",
-      "label": "Theorems.Request_Response_Schema"
     },
     {
       "contract": "http-api-v1",
@@ -2192,10 +1808,6 @@
     {
       "contract": "http-api-v1",
       "label": "Theorems.Thinking_Block_Strip"
-    },
-    {
-      "contract": "http-api-v1",
-      "label": "Theorems.Timeout_Honoring"
     },
     {
       "contract": "http-api-v1",
@@ -2491,55 +2103,11 @@
     },
     {
       "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.BatchRequestOrdering"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
       "label": "Theorems.CancellationSafety"
     },
     {
       "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.ErrorCodeMapping"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
       "label": "Theorems.JsonRpcFraming"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.PayloadLimits"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.ProtocolVersionNegotiation"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.SessionLifecycle"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.ToolDispatchIntegrity"
-    },
-    {
-      "contract": "mcp-protocol-sdk-v1",
-      "label": "Theorems.TransportAbstraction"
-    },
-    {
-      "contract": "mcp-protocol-v1",
-      "label": "Theorems.ErrorMappingLossless"
-    },
-    {
-      "contract": "mcp-protocol-v1",
-      "label": "Theorems.SessionLifecycle"
-    },
-    {
-      "contract": "mcp-protocol-v1",
-      "label": "Theorems.ToolIdempotency"
-    },
-    {
-      "contract": "mcp-protocol-v1",
-      "label": "Theorems.ToolSchemaFidelity"
     },
     {
       "contract": "mcp-tool-schema-v1",
@@ -2827,15 +2395,7 @@
     },
     {
       "contract": "neon-dequant-v1",
-      "label": "Theorems.NeonQ4kDequant"
-    },
-    {
-      "contract": "neon-dequant-v1",
       "label": "Theorems.NeonQ6kDequant"
-    },
-    {
-      "contract": "neon-dequant-v1",
-      "label": "Theorems.NeonScalarEquivalence"
     },
     {
       "contract": "nf4-fused-gate-up-swiglu-v1",
@@ -3170,18 +2730,6 @@
       "label": "Theorems.Privacy_Enforcement"
     },
     {
-      "contract": "ptx-codegen-safety-v1",
-      "label": "Theorems.InstructionValidity"
-    },
-    {
-      "contract": "ptx-codegen-safety-v1",
-      "label": "Theorems.RegisterBudget"
-    },
-    {
-      "contract": "ptx-codegen-safety-v1",
-      "label": "Theorems.TargetDirectivePresent"
-    },
-    {
       "contract": "ptx-target-parity-v1",
       "label": "Theorems.Jit_Compilation_Success"
     },
@@ -3304,18 +2852,6 @@
     {
       "contract": "quantize-dequant-roundtrip-v1",
       "label": "Theorems.Nf4CodebookBijectivity"
-    },
-    {
-      "contract": "quantize-dequant-roundtrip-v1",
-      "label": "Theorems.Q4_0Roundtrip"
-    },
-    {
-      "contract": "quantize-dequant-roundtrip-v1",
-      "label": "Theorems.Q4kRoundtrip"
-    },
-    {
-      "contract": "quantize-dequant-roundtrip-v1",
-      "label": "Theorems.Q6kRoundtrip"
     },
     {
       "contract": "quantized-dot-product-v1",
@@ -3874,26 +3410,6 @@
       "label": "Theorems.Silhouette_Singleton_Zero"
     },
     {
-      "contract": "simd-scalar-parity-v1",
-      "label": "Theorems.ActivationParity"
-    },
-    {
-      "contract": "simd-scalar-parity-v1",
-      "label": "Theorems.DotProductParity"
-    },
-    {
-      "contract": "simd-scalar-parity-v1",
-      "label": "Theorems.ElementwiseParity"
-    },
-    {
-      "contract": "simd-scalar-parity-v1",
-      "label": "Theorems.RmsnormParity"
-    },
-    {
-      "contract": "simd-scalar-parity-v1",
-      "label": "Theorems.SoftmaxParity"
-    },
-    {
       "contract": "simulation-determinism-v1",
       "label": "Theorems.Audit_Trail"
     },
@@ -4136,10 +3652,6 @@
     {
       "contract": "tensor-shape-flow-v1",
       "label": "Theorems.Swiglu_Shape"
-    },
-    {
-      "contract": "tensor-transpose-roundtrip-v1",
-      "label": "Theorems.TensorTranspose.Roundtrip"
     },
     {
       "contract": "threading-safety-v1",
@@ -4459,47 +3971,11 @@
     },
     {
       "contract": "work-dbc-v1",
-      "label": "Theorems.CheckpointVerification"
-    },
-    {
-      "contract": "work-dbc-v1",
       "label": "Theorems.ContractProfile"
     },
     {
       "contract": "work-dbc-v1",
-      "label": "Theorems.EnsureClauseEvaluation"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.FalsifiableClaim"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.FalsificationProtocol"
-    },
-    {
-      "contract": "work-dbc-v1",
       "label": "Theorems.LifecycleStateMachine"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.MeyerTriad"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.OverrideAccountability"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.RequireClauseEvaluation"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.RescueEscalation"
-    },
-    {
-      "contract": "work-dbc-v1",
-      "label": "Theorems.RescueProtocol"
     },
     {
       "contract": "work-dbc-v1",
