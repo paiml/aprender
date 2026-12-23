@@ -230,3 +230,17 @@ fn test_emc_with_threshold() {
     let scores = emc.score(&preds, Some(&grads));
     assert!((scores[0] - 0.0).abs() < 1e-6); // Should be filtered
 }
+
+#[test]
+#[should_panic(expected = "min_grad_norm 1 is not supported yet")]
+fn test_emc_threshold_without_gradient_norms_is_refused() {
+    let emc = ExpectedModelChange::with_min_grad(1.0);
+    let _ = emc.select(&[Vector::from_slice(&[0.5, 0.5])], 1);
+}
+
+#[test]
+fn test_emc_zero_threshold_without_gradient_norms() {
+    let emc = ExpectedModelChange::with_min_grad(0.0);
+    let selected = emc.select(&[Vector::from_slice(&[0.5, 0.5])], 1);
+    assert_eq!(selected, vec![0]);
+}
