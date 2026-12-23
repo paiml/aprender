@@ -44,7 +44,7 @@ impl Trainer {
         let predictions = forward_fn(&batch.inputs);
 
         // Compute loss
-        let loss = self
+        let mut loss = self
             .loss_fn
             .as_ref()
             .expect("loss function must be set before training")
@@ -53,9 +53,7 @@ impl Trainer {
         let loss_val = loss.data()[0];
 
         // Backward pass
-        if let Some(backward_op) = loss.backward_op() {
-            backward_op.backward();
-        }
+        crate::autograd::backward(&mut loss, None);
 
         // Gradient clipping
         if let Some(max_norm) = self.config.max_grad_norm {
@@ -85,7 +83,7 @@ impl Trainer {
         let predictions = forward_fn(&batch.inputs);
 
         // Compute loss
-        let loss = self
+        let mut loss = self
             .loss_fn
             .as_ref()
             .expect("loss function must be set before training")
@@ -94,9 +92,7 @@ impl Trainer {
         let loss_val = loss.data()[0];
 
         // Backward pass (gradients accumulate)
-        if let Some(backward_op) = loss.backward_op() {
-            backward_op.backward();
-        }
+        crate::autograd::backward(&mut loss, None);
 
         loss_val
     }

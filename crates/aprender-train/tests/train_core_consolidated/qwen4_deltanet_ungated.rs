@@ -74,7 +74,7 @@ fn dn_tensor_ungated_fd_grad_and_control() {
     for idx in 0..5 {
         let mut fd = Vec::with_capacity(base[idx].len());
         for i in 0..base[idx].len() {
-            let mut eval = |delta: f32| {
+            let eval = |delta: f32| {
                 let mut cur = base.clone();
                 cur[idx][i] += delta;
                 let ts: [Tensor; 6] = [
@@ -130,7 +130,7 @@ fn gated_rms_norm_tensor_fd_grad_and_control() {
     for idx in 0..3 {
         let mut fd = Vec::with_capacity(base[idx].len());
         for i in 0..base[idx].len() {
-            let mut eval = |delta: f32| {
+            let eval = |delta: f32| {
                 let mut cur = base.clone();
                 cur[idx][i] += delta;
                 let ot = Tensor::from_vec(cur[0].clone(), false);

@@ -47,6 +47,9 @@ pub(crate) mod weights;
 #[cfg(feature = "gpu")]
 pub mod wgpu_block;
 
+#[cfg(test)]
+mod second_pass_tests;
+
 pub use attention::{LoRAProjection, MultiHeadAttention, MultiHeadAttentionWithLoRA};
 pub use config::{ModelArchitecture, TransformerConfig};
 #[cfg(feature = "cuda")]

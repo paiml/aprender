@@ -62,8 +62,8 @@ pub mod wgpu_training;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use backward::finish;
 pub use backward::BackwardOp;
+pub(crate) use backward::{finish, step_has_stale_grad};
 pub use checkpoint::{
     checkpoint, checkpoint_if, estimate_memory_savings, estimate_policy_tradeoff,
     optimal_checkpoints, BinomialCheckpointing, CheckpointConfig, CheckpointManager,
@@ -86,6 +86,9 @@ pub use tensor::Tensor;
 
 /// Perform backward pass on a tensor
 pub fn backward(tensor: &mut Tensor, grad_output: Option<ndarray::Array1<f32>>) {
+    if !tensor.requires_grad() {
+        return;
+    }
     if let Some(grad) = grad_output {
         tensor.set_grad(grad);
     } else {

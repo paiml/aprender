@@ -274,7 +274,7 @@ fn scatter_head_grads_q(
     }
     let mut grad_q = vec![0.0_f32; seq_len * q_dim];
     for (head_idx, head_q) in head_q_tensors.iter().enumerate() {
-        if let Some(hgrad) = head_q.grad() {
+        if let Some(hgrad) = head_q.take_grad() {
             let hg = hgrad.as_slice().expect("contiguous");
             for s in 0..seq_len {
                 let src_base = s * head_dim;
@@ -303,7 +303,7 @@ fn scatter_head_grads_kv(
     let mut grad = vec![0.0_f32; seq_len * kv_hidden_size];
     for (head_idx, head_t) in head_tensors.iter().enumerate() {
         let kv_h = kv_indices[head_idx];
-        if let Some(hgrad) = head_t.grad() {
+        if let Some(hgrad) = head_t.take_grad() {
             let hg = hgrad.as_slice().expect("contiguous");
             for s in 0..seq_len {
                 let src_base = s * head_dim;
@@ -328,7 +328,7 @@ impl BackwardOp for BridgeBwd {
         };
         if let Some(g) = self.3.borrow().clone() {
             crate::autograd::finish(&self.1, || run(&self.2, g));
-            if let Some(gx) = self.1.grad_cell().borrow_mut().take() {
+            if let Some(gx) = self.1.take_grad() {
                 run(&self.0, gx);
             }
         }
