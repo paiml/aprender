@@ -211,3 +211,37 @@ fn test_label_model_fit_exact_values() {
         }
     }
 }
+
+#[test]
+#[should_panic(expected = "n_classes must be at least 1, got 0")]
+fn test_label_model_no_classes_is_refused() {
+    let _ = LabelModel::new(0, 1);
+}
+
+#[test]
+fn test_label_model_one_class() {
+    let probs = LabelModel::new(1, 1).predict_proba(&[vec![LFOutput::Label(0)]]);
+    assert_eq!(probs[0][0], 1.0);
+}
+
+#[test]
+#[should_panic(expected = "label must be below 1, got 1")]
+fn test_label_model_label_out_of_range_is_refused() {
+    let _ = LabelModel::new(1, 1).predict_proba(&[vec![LFOutput::Label(1)]]);
+}
+
+#[test]
+#[should_panic(expected = "each row must hold 2 outputs, got 1")]
+fn test_label_model_short_row_is_refused() {
+    let _ = LabelModel::new(2, 2).predict_proba(&[vec![LFOutput::Label(0)]]);
+}
+
+#[test]
+#[should_panic(expected = "got 1 labels and 2 predictions")]
+fn test_find_label_issues_length_mismatch_is_refused() {
+    let preds = [
+        Vector::from_slice(&[0.6, 0.4]),
+        Vector::from_slice(&[0.9, 0.1]),
+    ];
+    let _ = ConfidentLearning::new(2).find_label_issues(&[0], &preds);
+}
