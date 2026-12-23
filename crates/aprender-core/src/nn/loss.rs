@@ -29,7 +29,12 @@
 
 use crate::autograd::grad_fn::CrossEntropyBackward;
 use crate::autograd::{is_grad_enabled, with_graph, Tensor};
+use crate::nn::functional::backward::record;
 use std::sync::Arc;
+
+#[path = "loss_backward.rs"]
+mod backward;
+use backward::{record_bce, NllBackward, SmoothL1Backward};
 
 /// Reduction mode for loss functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -185,7 +190,11 @@ impl SmoothL1Loss {
             })
             .collect();
 
-        let loss = Tensor::new(&loss_data, pred.shape());
+        let mut loss = Tensor::new(&loss_data, pred.shape());
+        record(&diff, &mut loss, |_| SmoothL1Backward {
+            diff: diff.clone(),
+            beta: self.beta,
+        });
 
         match self.reduction {
             Reduction::None => loss,
@@ -425,7 +434,9 @@ impl BCEWithLogitsLoss {
             })
             .collect();
 
-        let loss = Tensor::new(&loss_data, logits.shape());
+        let mut loss = Tensor::new(&loss_data, logits.shape());
+        let pos_weight = self.pos_weight.unwrap_or(1.0);
+        record_bce(logits, targets, &mut loss, pos_weight);
 
         match self.reduction {
             Reduction::None => loss,

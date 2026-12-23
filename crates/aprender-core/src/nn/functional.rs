@@ -18,7 +18,7 @@
 use crate::autograd::Tensor;
 
 #[path = "functional_backward.rs"]
-mod backward;
+pub(super) mod backward;
 use crate::autograd::grad_fn::SoftmaxLastDimBackward;
 use backward::{record, LogSoftmaxBackward, SiluBackward};
 
