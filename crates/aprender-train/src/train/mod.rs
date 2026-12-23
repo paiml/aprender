@@ -65,6 +65,7 @@ pub use curriculum::{
     LinearCurriculum, TieredCurriculum,
 };
 pub use device::{resolve_device, Device, DeviceError};
+pub(crate) use loss::set_loss_grad;
 pub use loss::{
     BCEWithLogitsLoss, CausalLMLoss, CrossEntropyLoss, HuberLoss, L1Loss, LossFn, MSELoss,
     SampleWeightedLoss, SmoothL1Loss, WeightedLoss,

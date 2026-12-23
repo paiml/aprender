@@ -2250,3 +2250,169 @@ fn test_cov4_zero_grads_then_check() {
     let norm = p.compute_grad_norm();
     assert!(norm.abs() < 1e-6, "After zero_all_gradients, norm should be ~0, got {norm}");
 }
+
+fn cpu_lora_test_pipeline() -> ClassifyPipeline {
+    let mut model_config = TransformerConfig::tiny();
+    model_config.hidden_size = 16;
+    model_config.num_attention_heads = 2;
+    model_config.num_kv_heads = 2;
+    model_config.intermediate_size = 32;
+    model_config.num_hidden_layers = 2;
+    model_config.vocab_size = 256;
+    model_config.max_position_embeddings = 64;
+
+    let classify_config = ClassifyConfig {
+        num_classes: 2,
+        lora_rank: 4,
+        lora_alpha: 8.0,
+        learning_rate: 1e-2,
+        max_seq_len: 16,
+        batch_size: 4,
+        ..ClassifyConfig::default()
+    };
+
+    #[allow(unused_mut)]
+    let mut pipeline = ClassifyPipeline::new(&model_config, classify_config);
+    #[cfg(feature = "cuda")]
+    {
+        pipeline.cuda_trainer = None;
+        pipeline.cuda_blocks = None;
+        pipeline.gpu_training = None;
+    }
+    #[cfg(feature = "gpu")]
+    {
+        pipeline.wgpu_forward_pass = None;
+    }
+    pipeline
+}
+
+#[test]
+fn test_classify_pipeline_cpu_lora_adapters_train_and_frozen_weights_stay_fixed() {
+    let mut pipeline = cpu_lora_test_pipeline();
+    assert!(!pipeline.lora_layers.is_empty(), "expected LoRA adapters");
+
+    let base_before: Vec<(String, Vec<f32>)> = pipeline
+        .model
+        .named_parameters()
+        .into_iter()
+        .map(|(name, tensor)| (name, tensor.data().to_vec()))
+        .collect();
+    let head_weight_before = pipeline.classifier.weight.data().to_vec();
+    let head_bias_before = pipeline.classifier.bias.data().to_vec();
+    let lora_before: Vec<(Vec<f32>, Vec<f32>)> = pipeline
+        .lora_layers
+        .iter()
+        .map(|l| (l.lora_a().data().to_vec(), l.lora_b().data().to_vec()))
+        .collect();
+
+    assert!(
+        pipeline.lora_layers.iter().all(|l| l.lora_b().data().iter().all(|&v| v == 0.0)),
+        "LoRA B matrices should start at zero"
+    );
+
+    let samples: Vec<SafetySample> = (0..20)
+        .map(|i| SafetySample {
+            input: if i % 2 == 0 { format!("aaaa{}", i % 3) } else { format!("zzzz{}", i % 3) },
+            label: i % 2,
+        })
+        .collect();
+
+    let first_loss = pipeline.train_batch(&samples).avg_loss;
+    let mut last_loss = first_loss;
+    for _ in 0..20 {
+        last_loss = pipeline.train_batch(&samples).avg_loss;
+    }
+
+    assert!(
+        last_loss < first_loss * 0.5,
+        "loss should drop during CPU training: {first_loss} -> {last_loss}"
+    );
+
+    for (idx, (lora, (a_before, b_before))) in
+        pipeline.lora_layers.iter().zip(&lora_before).enumerate()
+    {
+        let b_grad = lora.lora_b().grad().unwrap_or_else(|| {
+            panic!("lora[{idx}].lora_b should receive a gradient on CPU train_batch")
+        });
+        assert!(
+            b_grad.iter().any(|&v| v.abs() > 1e-12),
+            "lora[{idx}].lora_b gradient should be non-zero on CPU train_batch"
+        );
+
+        let b_after = lora.lora_b().data().to_vec();
+        assert_ne!(
+            b_after, *b_before,
+            "lora[{idx}].lora_b should change from its zero initialization"
+        );
+        assert!(
+            b_after.iter().any(|&v| v != 0.0),
+            "lora[{idx}].lora_b must not remain all zero after training"
+        );
+
+        let a_after = lora.lora_a().data().to_vec();
+        assert_ne!(a_after, *a_before, "lora[{idx}].lora_a should update after training");
+    }
+
+    assert_ne!(
+        pipeline.classifier.weight.data().to_vec(),
+        head_weight_before,
+        "classifier weight should update"
+    );
+    assert_ne!(
+        pipeline.classifier.bias.data().to_vec(),
+        head_bias_before,
+        "classifier bias should update"
+    );
+
+    let moved_frozen: Vec<String> = base_before
+        .iter()
+        .zip(pipeline.model.named_parameters())
+        .filter(|((_, before), (_, after))| *before != after.data().to_vec())
+        .map(|((name, _), _)| name.clone())
+        .collect();
+    assert!(
+        moved_frozen.is_empty(),
+        "frozen base transformer weights must not move during LoRA training: {moved_frozen:?}"
+    );
+}
+
+#[test]
+fn test_classify_pipeline_cpu_train_step_updates_lora_b_and_freezes_base() {
+    let mut pipeline = cpu_lora_test_pipeline();
+    assert!(!pipeline.lora_layers.is_empty(), "expected LoRA adapters");
+
+    let base_before: Vec<(String, Vec<f32>)> = pipeline
+        .model
+        .named_parameters()
+        .into_iter()
+        .map(|(name, tensor)| (name, tensor.data().to_vec()))
+        .collect();
+
+    let loss = pipeline.train_step(&[97, 98, 99, 100], 0);
+    assert!(loss.is_finite(), "train_step loss must be finite");
+
+    for (idx, lora) in pipeline.lora_layers.iter().enumerate() {
+        let b_grad = lora.lora_b().grad().unwrap_or_else(|| {
+            panic!("lora[{idx}].lora_b should receive a gradient on CPU train_step")
+        });
+        assert!(
+            b_grad.iter().any(|&v| v.abs() > 1e-12),
+            "lora[{idx}].lora_b gradient should be non-zero on CPU train_step"
+        );
+        assert!(
+            lora.lora_b().data().iter().any(|&v| v != 0.0),
+            "lora[{idx}].lora_b must change from all-zero after CPU train_step"
+        );
+    }
+
+    let moved_frozen: Vec<String> = base_before
+        .iter()
+        .zip(pipeline.model.named_parameters())
+        .filter(|((_, before), (_, after))| *before != after.data().to_vec())
+        .map(|((name, _), _)| name.clone())
+        .collect();
+    assert!(
+        moved_frozen.is_empty(),
+        "frozen base transformer weights must not move during CPU train_step: {moved_frozen:?}"
+    );
+}

@@ -5702,3 +5702,128 @@ fn train_with_monitor_writer_completes_the_state_file_5686() {
     assert!(!state.is_empty(), "the monitor wrote a state file");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn resume_test_pipeline() -> ClassifyPipeline {
+    let mut model_config = TransformerConfig::tiny();
+    model_config.hidden_size = 16;
+    model_config.num_attention_heads = 2;
+    model_config.num_kv_heads = 2;
+    model_config.intermediate_size = 32;
+    model_config.num_hidden_layers = 2;
+    model_config.vocab_size = 256;
+    model_config.max_position_embeddings = 64;
+
+    let classify_config = ClassifyConfig {
+        num_classes: 2,
+        lora_rank: 4,
+        lora_alpha: 8.0,
+        learning_rate: 1e-2,
+        max_seq_len: 16,
+        batch_size: 4,
+        ..ClassifyConfig::default()
+    };
+    ClassifyPipeline::new(&model_config, classify_config)
+}
+
+fn resume_test_corpus() -> Vec<SafetySample> {
+    (0..20)
+        .map(|i| SafetySample {
+            input: if i % 2 == 0 { format!("aaaa{}", i % 3) } else { format!("zzzz{}", i % 3) },
+            label: i % 2,
+        })
+        .collect()
+}
+
+#[test]
+fn test_classify_trainer_resume_continues_epochs_lr_and_weights() {
+    let make_cfg = |dir: &Path| TrainingConfig {
+        epochs: 4,
+        save_every: 1,
+        early_stopping_patience: 100,
+        checkpoint_dir: dir.to_path_buf(),
+        ..TrainingConfig::default()
+    };
+
+    let dir_whole = tempfile::tempdir().expect("create uninterrupted tempdir");
+    let mut whole = ClassifyTrainer::new(
+        resume_test_pipeline(),
+        resume_test_corpus(),
+        make_cfg(dir_whole.path()),
+    )
+    .expect("create uninterrupted trainer");
+    let whole_result = whole.train();
+    assert_eq!(
+        whole_result.epoch_metrics.len(),
+        4,
+        "uninterrupted run should execute all 4 epochs"
+    );
+
+    let dir_resumed = tempfile::tempdir().expect("create resumed tempdir");
+    let mut resumed = ClassifyTrainer::new(
+        resume_test_pipeline(),
+        resume_test_corpus(),
+        make_cfg(dir_resumed.path()),
+    )
+    .expect("create resumed trainer");
+    let ckpt_path = dir_whole.path().join("epoch-1").join("model.apr");
+    let done_epoch =
+        resumed.resume_from_apr_checkpoint(&ckpt_path).expect("resume from epoch-1 checkpoint");
+    assert_eq!(done_epoch, 1, "checkpoint should report epoch 1");
+
+    let resumed_result = resumed.train();
+    let resumed_epochs: Vec<usize> = resumed_result.epoch_metrics.iter().map(|m| m.epoch).collect();
+    assert_eq!(
+        resumed_epochs,
+        vec![2, 3],
+        "resumed run should continue from next epoch (2, 3), got {resumed_epochs:?}"
+    );
+
+    for (resumed_m, whole_m) in
+        resumed_result.epoch_metrics.iter().zip(&whole_result.epoch_metrics[2..])
+    {
+        assert_eq!(resumed_m.epoch, whole_m.epoch, "epoch index mismatch");
+        let lr_diff = (resumed_m.learning_rate - whole_m.learning_rate).abs();
+        assert!(
+            lr_diff < 1e-7,
+            "epoch {} learning rate mismatch: resumed={} vs uninterrupted={}",
+            resumed_m.epoch,
+            resumed_m.learning_rate,
+            whole_m.learning_rate
+        );
+    }
+
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        assert_eq!(a.len(), b.len(), "parameter length mismatch");
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max)
+    };
+
+    let w_diff = max_diff(
+        &whole.pipeline_mut().classifier.weight.data().to_vec(),
+        &resumed.pipeline_mut().classifier.weight.data().to_vec(),
+    );
+    assert!(w_diff < 1e-5, "classifier weight mismatch after resume: max diff = {w_diff}");
+
+    let b_diff = max_diff(
+        &whole.pipeline_mut().classifier.bias.data().to_vec(),
+        &resumed.pipeline_mut().classifier.bias.data().to_vec(),
+    );
+    assert!(b_diff < 1e-5, "classifier bias mismatch after resume: max diff = {b_diff}");
+
+    assert_eq!(
+        whole.pipeline_mut().lora_layers.len(),
+        resumed.pipeline_mut().lora_layers.len(),
+        "LoRA adapter count mismatch"
+    );
+    for (idx, (lw, lr)) in whole
+        .pipeline_mut()
+        .lora_layers
+        .iter()
+        .zip(resumed.pipeline_mut().lora_layers.iter())
+        .enumerate()
+    {
+        let a_diff = max_diff(&lw.lora_a().data().to_vec(), &lr.lora_a().data().to_vec());
+        assert!(a_diff < 1e-5, "lora[{idx}].lora_a mismatch after resume: max diff = {a_diff}");
+        let b_diff = max_diff(&lw.lora_b().data().to_vec(), &lr.lora_b().data().to_vec());
+        assert!(b_diff < 1e-5, "lora[{idx}].lora_b mismatch after resume: max diff = {b_diff}");
+    }
+}
