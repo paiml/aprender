@@ -98,21 +98,10 @@ proof_obligations:
   property: State shape preserved
   formal: shape(state_{t+1}) == shape(state_t) == [k_dim, v_dim]
   applies_to: all
-  lean:
-    theorem: GatedDeltaNet.write_iterate_preserves_shape
-    module: ProvableContracts.GatedDeltaNet
-    file: lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
-    status: proved
-    mathlib_imports: []
-    notes: >-
-      Write S_{t+1}=α·S_t+k⊗δ keeps shape [k_dim,v_dim]: the outer product
-      k⊗δ is [k_dim,v_dim], scalar-scale and elementwise-add preserve shape.
-      Proved for n iterations by induction (write_iterate_preserves_shape);
-      also outer_shape and write_preserves_shape. Core-only, no Mathlib.
 - id: GDN-INV-003
   type: invariant
-  property: Causal conv1d
-  formal: conv1d output at t depends only on t..t-k+1
+  property: 'Conv1d output at t ignores inputs after t'
+  formal: '∀ x, y over the reals: (∀ i ≤ t: x[i] = y[i]) ⇒ conv1d(x)[t] = conv1d(y)[t]'
   applies_to: all
   lean:
     theorem: GatedDeltaNet.conv1d_causal
@@ -128,6 +117,7 @@ proof_obligations:
       o[t]=Σ_{j<k} w[j]·x[t−j] reads only indices t−j ≤ t. If two signals agree
       on all indices ≤ t the outputs at t are equal, so no future (>t) input can
       change o[t] (conv1d_causal + corollary conv1d_future_indep).
+      Not proved: that o[t] depends only on indices t-k+1..t.
 - id: GDN-INV-004
   type: invariant
   property: L2 norm preserves direction
@@ -156,18 +146,18 @@ verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 0
-  l4_lean_proved: 4
+  l4_lean_proved: 3
   l4_sorry_count: 0
   l4_not_applicable: 1
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
   lean_standalone_verified: false
   notes: >-
-    4 of 5 obligations proved sorry-free in Lean 4 (Mathlib), verified by
+    3 of 5 obligations proved sorry-free in Lean 4 (Mathlib), verified by
     `lake env lean ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean`
-    (exit 0, 0 sorry): decay∈(0,1) [GDN-BND-001], write preserves [k_dim,v_dim]
-    shape for n steps [GDN-INV-002], causal conv1d finite-support independence
+    (exit 0, 0 sorry): decay∈(0,1) [GDN-BND-001], causal conv1d independence
     of future inputs [GDN-INV-003], L2-normalize is a positive scalar multiple
-    hence direction-preserving [GDN-INV-004]. 4 proved + 1 N/A == 5 → L4.
+    hence direction-preserving [GDN-INV-004]. State shape preservation
+    [GDN-INV-002] carries no proof label. 3 proved + 1 N/A of 5.
     GDN-EQ-005 (SIMD==scalar within 8 ULP) is a runtime floating-point
     reduction-order property with NO exact algebraic identity — genuinely
     l4_not_applicable, verified empirically at L2 by FALSIFY-GDN-005, not faked

@@ -47,7 +47,6 @@ equations:
     postconditions:
     - result.head_dim * result.num_heads == result.hidden_size
     - result.kv_group_size * result.num_kv_heads == result.num_heads
-    lean_theorem: Theorems.ArchitectureConfigInvariants
 
   attention_tensor_shapes:
     formula: |
@@ -70,7 +69,6 @@ equations:
     postconditions:
     - all 4 projection tensors exist for each layer
     - shapes match config exactly
-    lean_theorem: Theorems.AttentionTensorShapes
 
   ffn_tensor_shapes:
     formula: |
@@ -93,7 +91,6 @@ equations:
     postconditions:
     - standard FFN has 3 tensors (gate, up, down) OR 2 tensors (merged gate_up, down)
     - MoE FFN has 3 * num_experts tensors per layer
-    lean_theorem: Theorems.FfnTensorShapes
 
   normalization_tensor_shapes:
     formula: |
@@ -113,7 +110,6 @@ equations:
     postconditions:
     - norm_count_per_layer == 2
     - final_norm exists
-    lean_theorem: Theorems.NormalizationTensorShapes
 
   embedding_tensor_shapes:
     formula: |
@@ -133,7 +129,6 @@ equations:
     postconditions:
     - embedding_count >= 1 (token embedding)
     - lm_head_exists || tied_embeddings
-    lean_theorem: Theorems.EmbeddingTensorShapes
 
   rope_position_encoding:
     formula: |
@@ -172,7 +167,6 @@ equations:
     - config is fully validated
     postconditions:
     - "abs(actual - expected) <= 5"
-    lean_theorem: Theorems.TotalTensorCount
 
 kernel_structure:
   phases:
@@ -186,53 +180,35 @@ kernel_structure:
 proof_obligations:
 - id: AAS-INV-001
   type: invariant
-  property: Head dimension divides hidden size evenly
-  formal: hidden_size % num_heads == 0
+  property: When head_dim is derived, validation accepts only configs whose hidden_size is divisible by num_heads
+  formal: "explicit_head_dim = none ∧ validate(config) = Ok ⇒ hidden_size % num_heads == 0"
   tolerance: 1e-6
   applies_to: architecture_config_invariants
-  lean:
-    theorem: Theorems.ArchitectureConfigInvariants
-    status: sorry
 - id: AAS-INV-002
   type: invariant
-  property: GQA group size consistency
-  formal: num_heads % num_kv_heads == 0
+  property: Validation refuses configs whose num_heads is not divisible by num_kv_heads
+  formal: "num_heads % num_kv_heads != 0 ⇒ validate(config) = Err"
   applies_to: architecture_config_invariants
-  lean:
-    theorem: Theorems.ArchitectureConfigGqaInvariant
-    status: sorry
 - id: AAS-POST-003
   type: postcondition
   property: Attention shapes match config
   formal: "Q=[h, n_h*d_h], K=V=[h, n_kv*d_h], O=[n_h*d_h, h]"
   applies_to: attention_tensor_shapes
-  lean:
-    theorem: Theorems.AttentionTensorShapes
-    status: sorry
 - id: AAS-POST-004
   type: postcondition
   property: FFN transpose consistency
   formal: "gate.shape == up.shape, down.shape == transpose(gate.shape)"
   applies_to: ffn_tensor_shapes
-  lean:
-    theorem: Theorems.FfnTensorShapes
-    status: sorry
 - id: AAS-INV-005
   type: invariant
-  property: Norm tensors per layer
-  formal: norm_count_per_layer == 2 for all layers
+  property: Family compliance requires every per-layer tensor of the family template, norm tensors included, in every layer
+  formal: "compliant ⇒ ∀ l < num_layers, ∀ t ∈ template.per_layer: t(l) ∈ tensor_names"
   applies_to: normalization_tensor_shapes
-  lean:
-    theorem: Theorems.NormalizationTensorShapes
-    status: sorry
 - id: AAS-POST-006
   type: postcondition
   property: Embedding shape matches vocab
   formal: "embed.shape == [vocab_size, hidden_size]"
   applies_to: embedding_tensor_shapes
-  lean:
-    theorem: Theorems.EmbeddingTensorShapes
-    status: sorry
 - id: AAS-INV-007
   type: invariant
   property: RoPE type is valid
@@ -243,12 +219,9 @@ proof_obligations:
     status: sorry
 - id: AAS-BND-008
   type: bound
-  property: Total tensor count within tolerance
-  formal: "abs(actual_tensors - expected_tensors(config)) <= 5"
+  property: Family compliance requires the exact tensor count of the family template and no missing templated tensor
+  formal: "compliant ⇒ missing = ∅ ∧ actual_tensors == expected_tensor_count(size)"
   applies_to: total_tensor_count
-  lean:
-    theorem: Theorems.TotalTensorCount
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-ARCH-001

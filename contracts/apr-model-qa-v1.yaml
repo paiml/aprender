@@ -103,7 +103,6 @@ equations:
     postconditions:
     - report.stages.len() >= 8
     - report.pass == report.stages.iter().all(|s| s.passed)
-    lean_theorem: Theorems.ModelIntegrityCheck
 
   qa_gate_composition:
     formula: |
@@ -124,7 +123,6 @@ equations:
     postconditions:
     - report.score == passed_count / enabled_count
     - report.pass == (report.score == 1.0)
-    lean_theorem: Theorems.QaGateComposition
 
   golden_output_ship_blocker:
     formula: |
@@ -173,7 +171,6 @@ equations:
     postconditions:
     - report.regressions.len() == count of diverged prompts
     - report.pass == (report.regressions.is_empty())
-    lean_theorem: Theorems.CanaryRegressionDetection
 
   lint_model_conventions:
     formula: |
@@ -193,7 +190,6 @@ equations:
     postconditions:
     - report.findings sorted by severity desc
     - no duplicate findings (same rule + same location)
-    lean_theorem: Theorems.LintModelConventions
 
   probar_property_tests:
     formula: |
@@ -215,7 +211,6 @@ equations:
     postconditions:
     - report.tested == properties.len()
     - report.pass == report.failures.is_empty()
-    lean_theorem: Theorems.ProbarPropertyTests
 
 kernel_structure:
   phases:
@@ -232,50 +227,32 @@ proof_obligations:
   property: Check is read-only
   formal: hash(file_before) == hash(file_after) for check(file)
   applies_to: model_integrity_check
-  lean:
-    theorem: Theorems.ModelIntegrityCheck
-    status: sorry
 - id: AMQ-POST-002
   type: postcondition
-  property: QA gate composition score
-  formal: report.score == passed_count / enabled_count
+  property: 'QA verdict passes only when no executed gate fails and the minimum number of gates ran'
+  formal: 'report.passed == true ↔ (∀ g ∈ report.gates: g.passed ∨ g.skipped) ∧ report.gates_executed >= min_executed (0 when unset)'
   tolerance: 1e-6
   applies_to: qa_gate_composition
-  lean:
-    theorem: Theorems.QaGateComposition
-    status: sorry
 - id: AMQ-DET-003
   type: determinism
   property: Check is deterministic
   formal: check(path) == check(path) for all valid paths
   applies_to: model_integrity_check
-  lean:
-    theorem: Theorems.ModelIntegrityCheckDeterminism
-    status: sorry
 - id: AMQ-INV-004
   type: invariant
-  property: Canary detects regression
-  formal: baseline_after == baseline_before for canary(model, baseline)
+  property: 'Canary check fails a tensor that is missing, has another shape or drifted in mean or standard deviation (a permutation of values is not detected)'
+  formal: '∀ t ∈ baseline: passed(t) ↔ t ∈ model ∧ shape(t) == baseline_shape(t) ∧ drift(mean) <= 0.1 ∧ drift(std) <= 0.2, where drift(a, e) = |a - e| / |e| if |e| > 1e-6 else |a - e|'
   applies_to: canary_regression_detection
-  lean:
-    theorem: Theorems.CanaryRegressionDetection
-    status: sorry
 - id: AMQ-POST-005
   type: postcondition
   property: Lint findings deduplicated
   formal: no two findings have same (rule, location) pair
   applies_to: lint_model_conventions
-  lean:
-    theorem: Theorems.LintModelConventions
-    status: sorry
 - id: AMQ-CMP-006
   type: completeness
   property: Probar tests all properties
   formal: report.tested == properties.len()
   applies_to: probar_property_tests
-  lean:
-    theorem: Theorems.ProbarPropertyTests
-    status: sorry
 - id: AMQ-POST-007
   type: postcondition
   property: Golden Output ship-blocker promotes skipped to failed
@@ -307,21 +284,9 @@ proof_obligations:
     status: sorry
 - id: AMQ-INV-010
   type: invariant
-  property: >
-    PMAT-748: the performance_regression gate uses per-metric thresholds — same-run
-    RATIO metrics (ollama_parity, gpu_speedup) keep the tight base threshold (they
-    cancel environment variance), while ABSOLUTE throughput uses a wider band
-    (2.5×, floored 25%) so normal GPU tok/s noise (~10-15%) never false-fails the gate
-    but a catastrophic throughput regression (e.g. >25%) still does. A flaky quality
-    gate in the primary diagnostic tool is a defect.
-  formal: |
-    throughput_regression_threshold(base) == max(base*2.5, 0.25)
-    AND regression(throughput, ~10%) => pass  AND  regression(throughput, >25%) => fail
-    AND regression(ratio_metric, >base) => fail
+  property: 'PMAT-748: the performance_regression gate uses per-metric thresholds: same-run ratio metrics (ollama_parity, gpu_speedup) use the base threshold, absolute throughput uses a wider band (2.5x, floored at 25%)'
+  formal: 'throughput_regression_threshold(base) == max(base * 2.5, 0.25) ∧ (fails(throughput) ↔ (prev - curr) / prev > max(base * 2.5, 0.25)) ∧ (fails(ratio_metric) ↔ (prev - curr) / prev > base)'
   applies_to: performance_regression_gate
-  lean:
-    theorem: Theorems.PerfRegressionGateNoiseRobust
-    status: sorry
 - id: AMQ-INV-011
   type: invariant
   property: >
@@ -334,9 +299,6 @@ proof_obligations:
     is_synthetic_conversion_artifact(name) => name not in discovered_references
     AND convert(reference) == Err(_) => gate_result == Failed(reason) (never panic/abort)
   applies_to: format_parity_gate
-  lean:
-    theorem: Theorems.FormatParityDiscoveryRobust
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-QA-001

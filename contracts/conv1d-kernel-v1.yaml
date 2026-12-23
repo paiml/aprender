@@ -23,7 +23,7 @@ proof_obligations:
 - id: CV-INV-001
   type: invariant
   property: Output shape correctness
-  formal: L_out = floor((L + 2*pad - K) / stride) + 1
+  formal: "∀ x, w with pad = 0 ∧ stride = 1 ∧ K <= L, over the real numbers: L_out = (L - K) + 1"
   applies_to: all
   lean:
     theorem: Conv1D.conv1d_valid_length_eq_outLen
@@ -36,11 +36,12 @@ proof_obligations:
     - Mathlib.Data.List.Basic
     notes: The concrete List-valued valid convolution produces exactly
       x.length - w.length + 1 outputs, which equals the contract's L_out formula
-      at pad=0, stride=1 (List.length_map / List.length_range).
+      at pad=0, stride=1 (List.length_map / List.length_range). Not proved - any
+      other pad or stride.
 - id: CV-LIN-002
   type: linearity
   property: Convolution linearity
-  formal: '|conv(a*x + b*z) - (a*conv(x) + b*conv(z))| < eps'
+  formal: '∀ n, one channel, stride 1, no padding, bias = 0, over the real numbers: |conv(a*x + b*z) - (a*conv(x) + b*conv(z))| < eps'
   tolerance: 1.0e-05
   applies_to: all
   lean:
@@ -54,6 +55,7 @@ proof_obligations:
     - Mathlib.Algebra.BigOperators.Ring.Finset
     notes: Exact (eps=0) real identity conv w (a·x+b·z) = a·conv w x + b·conv w z,
       strictly stronger than the FP-tolerance form. Corollaries conv_add, conv_smul.
+      Not proved - several channels, stride, padding, bias, or f32 arithmetic.
 - id: CV-EQ-003
   type: equivalence
   property: Direct conv matches im2col+GEMM
@@ -69,7 +71,7 @@ proof_obligations:
 - id: CV-BND-004
   type: bound
   property: Output bounded by input and kernel
-  formal: '|y[n]| <= C_in * K * max(|w|) * max(|x|) + |bias|'
+  formal: '∀ n, one input channel (C_in = 1), bias = 0, over the real numbers: |y[n]| <= K * max(|w|) * max(|x|)'
   applies_to: all
   lean:
     theorem: Conv1D.conv_abs_le
@@ -83,7 +85,7 @@ proof_obligations:
     - Mathlib.Algebra.Order.BigOperators.Group.Finset
     notes: Single-channel (C_in=1), zero-bias case |conv w x n| <= w.length·Wmax·Xmax
       given |w[k]|<=Wmax, |x[m]|<=Xmax. Multi-channel adds C_in factor; bias adds
-      |bias| by triangle inequality.
+      |bias| by triangle inequality. Neither of those two steps is proved in Lean.
 - id: CV-EQ-005
   type: equivalence
   property: SIMD matches scalar within ULP

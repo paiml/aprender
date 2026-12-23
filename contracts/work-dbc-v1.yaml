@@ -50,7 +50,6 @@ equations:
     - contract has at least 1 require clause
     postconditions:
     - all clauses pass or error with specific failing clause
-    lean_theorem: Theorems.RequireClauseEvaluation
 
   ensure_clause_evaluation:
     formula: |
@@ -69,7 +68,6 @@ equations:
     - contract has at least 1 ensure clause
     postconditions:
     - all clauses pass or error with rescue advice
-    lean_theorem: Theorems.EnsureClauseEvaluation
 
   falsification_protocol:
     formula: |
@@ -88,7 +86,6 @@ equations:
     - work item has a contract (contract.json exists)
     postconditions:
     - result categorizes each clause as pass/fail/warning
-    lean_theorem: Theorems.FalsificationProtocol
 
   rescue_escalation:
     formula: |
@@ -107,7 +104,6 @@ equations:
     - falsification failed
     postconditions:
     - rescue record saved
-    lean_theorem: Theorems.RescueEscalation
 
 kernel_structure:
   phases:
@@ -132,33 +128,21 @@ proof_obligations:
   property: Require clauses block InProgress transition
   formal: 'any_require_fails => state remains Planned'
   applies_to: require_clause_evaluation
-  lean:
-    theorem: Theorems.RequireClauseEvaluation
-    status: sorry
 - id: WD53E5-INV-003
   type: invariant
   property: Ensure clauses block Completed transition
   formal: 'any_ensure_fails => state remains InProgress'
   applies_to: ensure_clause_evaluation
-  lean:
-    theorem: Theorems.EnsureClauseEvaluation
-    status: sorry
 - id: WD53E5-INV-004
   type: invariant
   property: Falsification is non-destructive
   formal: 'state_before(falsify(item)) == state_after(falsify(item))'
   applies_to: falsification_protocol
-  lean:
-    theorem: Theorems.FalsificationProtocol
-    status: sorry
 - id: WD53E5-BND-005
   type: bound
   property: Rescue attempts bounded
   formal: 'rescue_count <= max_attempts'
   applies_to: rescue_escalation
-  lean:
-    theorem: Theorems.RescueEscalation
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-DBC-001

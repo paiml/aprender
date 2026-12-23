@@ -44,7 +44,6 @@ equations:
     - command is a valid Commands variant
     postconditions:
     - returned class matches documented behavior
-    lean_theorem: Theorems.Side_Effect_Classification
   resource_cleanup:
     formula: |
       cleanup(cmd): Command -> Result<(), CleanupError>
@@ -65,7 +64,6 @@ equations:
     postconditions:
     - GPU memory usage returns to pre-command level
     - /tmp file count returns to pre-command level
-    lean_theorem: Theorems.Resource_Cleanup
   inference_determinism:
     formula: |
       run(model, prompt, seed): (Model, String, u64) -> Result<String, InferenceError>
@@ -85,7 +83,6 @@ equations:
     postconditions:
     - output is valid UTF-8
     - output token count <= max_tokens
-    lean_theorem: Theorems.Inference_Determinism
   progress_reporting:
     formula: |
       progress(cmd, callback): (Command, Fn(Progress)) -> ()
@@ -105,7 +102,6 @@ equations:
     - command is in LongRunning class
     postconditions:
     - final progress == 1.0 on Ok
-    lean_theorem: Theorems.Progress_Reporting
   concurrent_model_access:
     formula: |
       concurrent(model, requests): (Model, Vec<Request>) -> Vec<Result>
@@ -126,7 +122,6 @@ equations:
     postconditions:
     - results.len() == requests.len()
     - each result independent of others
-    lean_theorem: Theorems.Concurrent_Model_Access
   tokenizer_consistency:
     formula: |
       tokenize(text): String -> Vec<Token>
@@ -145,7 +140,6 @@ equations:
     - tokenizer model loaded
     postconditions:
     - decode(result) == text
-    lean_theorem: Theorems.Tokenizer_Consistency
 
 kernel_structure:
   phases:
@@ -162,58 +156,37 @@ proof_obligations:
   property: ReadOnly commands have no side effects
   formal: forall cmd in ReadOnly, fs_state_before == fs_state_after
   applies_to: side_effect_classification
-  lean:
-    theorem: Theorems.SideEffectClassification
-    status: sorry
 - id: ACO-INV-002
   type: invariant
   property: No resource leaks after command exit
   formal: forall cmd, gpu_mem_after <= gpu_mem_before AND tmp_files_after <= tmp_files_before
   applies_to: resource_cleanup
-  lean:
-    theorem: Theorems.ResourceCleanup
-    status: sorry
 - id: ACO-DET-003
   type: determinism
   property: Greedy decoding is deterministic
   formal: temperature=0 -> run(m,p,s) == run(m,p,s)
   applies_to: inference_determinism
-  lean:
-    theorem: Theorems.InferenceDeterminism
-    status: sorry
 - id: ACO-MON-004
   type: monotonicity
   property: Progress percentage monotonically increasing
   formal: forall t1 < t2, progress(t1).pct <= progress(t2).pct
   applies_to: progress_reporting
-  lean:
-    theorem: Theorems.ProgressReporting
-    status: sorry
 - id: ACO-INV-005
   type: invariant
   property: Concurrent inference results independent
   formal: result_i independent of request ordering
   applies_to: concurrent_model_access
-  lean:
-    theorem: Theorems.ConcurrentModelAccess
-    status: sorry
 - id: ACO-RT-006
   type: roundtrip
-  property: Tokenizer encode/decode roundtrip
-  formal: decode(encode(text)) == text for valid UTF-8
+  property: Byte-level BPE encode/decode roundtrip
+  formal: '∀ text: decode(encode(text)) == text for the byte-level BPE (all 256 bytes in the vocabulary, no normalisation)'
   applies_to: tokenizer_consistency
-  lean:
-    theorem: Theorems.TokenizerConsistency
-    status: sorry
 - id: ACO-BND-007
   type: bound
-  property: Token count bounded by input length
-  formal: encode(text).len() <= text.len() * MAX_EXPANSION_RATIO
+  property: Byte-level BPE token count bounded by byte length
+  formal: '∀ text: encode(text).len() <= text.len() in bytes, for the byte-level BPE'
   tolerance: 1e-6
   applies_to: tokenizer_consistency
-  lean:
-    theorem: Theorems.TokenizerConsistencyBound
-    status: sorry
 falsification_tests:
 - id: FALSIFY-OPS-001
   rule: ReadOnly commands have no side effects
@@ -357,13 +330,13 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_concurrent_independence
 - id: KANI-OPS-006
-  obligation: Tokenizer encode/decode roundtrip
+  obligation: Byte-level BPE encode/decode roundtrip
   property: decode(encode(s)) == s
   bound: 8
   strategy: exhaustive
   harness: verify_tokenizer_roundtrip
 - id: KANI-OPS-007
-  obligation: Token count bounded by input length
+  obligation: Byte-level BPE token count bounded by byte length
   property: tokens.len() <= input.len() * 4
   bound: 16
   strategy: bounded_int

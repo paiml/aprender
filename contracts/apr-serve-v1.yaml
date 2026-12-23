@@ -40,7 +40,6 @@ equations:
     postconditions:
     - "Ready state /health returns 200"
     - "Stopped state — TCP port released, GPU memory freed"
-    lean_theorem: Theorems.ServerLifecycle
 
   request_routing:
     formula: |
@@ -67,7 +66,6 @@ equations:
     postconditions:
     - response has correct Content-Type header
     - response status code semantically correct for the outcome
-    lean_theorem: Theorems.RequestRouting
 
   concurrent_inference_isolation:
     formula: |
@@ -88,7 +86,6 @@ equations:
     postconditions:
     - all responses returned (none dropped silently)
     - server still in Ready state after all requests complete
-    lean_theorem: Theorems.ConcurrentInferenceIsolation
 
   graceful_shutdown:
     formula: |
@@ -110,7 +107,6 @@ equations:
     - process exit code 0
     - GPU memory fully released
     - TCP port available for rebinding
-    lean_theorem: Theorems.GracefulShutdown
 
 kernel_structure:
   phases:
@@ -129,34 +125,22 @@ proof_obligations:
     Init->Binding->Loading->Ready->Draining->Stopped, no skip.
     Health returns 200 only in Ready state.
   applies_to: server_lifecycle
-  lean:
-    theorem: Theorems.ServerLifecycle
-    status: sorry
 - id: ASCB49-INV-002
   type: invariant
   property: Concurrent inference isolation
   formal: result(req_a, concurrent=[]) == result(req_a, concurrent=[req_b])
   tolerance: 1e-6
   applies_to: concurrent_inference_isolation
-  lean:
-    theorem: Theorems.ConcurrentInferenceIsolation
-    status: sorry
 - id: ASCB49-POST-003
   type: postcondition
   property: Graceful shutdown completes in-flight
   formal: in_flight_count == 0 before process exit
   applies_to: graceful_shutdown
-  lean:
-    theorem: Theorems.GracefulShutdown
-    status: sorry
 - id: ASCB49-CMP-004
   type: completeness
   property: Unknown path returns 404
   formal: no path returns 500 Internal Server Error for routing failures
   applies_to: request_routing
-  lean:
-    theorem: Theorems.RequestRouting
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-SRV-001

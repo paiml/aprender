@@ -35,7 +35,7 @@ proof_obligations:
 - id: GE-BND-001
   type: bound
   property: Non-negativity for positive inputs
-  formal: x > 0 implies GELU(x) >= 0
+  formal: x > 0 implies GELU_approx(x) >= 0, over the reals
   applies_to: all
   lean:
     theorem: Gelu.gelu_nonneg_of_pos
@@ -49,11 +49,12 @@ proof_obligations:
     - Mathlib.Analysis.SpecialFunctions.Pow.Real
     notes: 'GELU(x) = (0.5·x)·(1 + tanh g(x)); for x>0 the left factor 0.5·x ≥ 0 and
       the right factor 1 + tanh g(x) > 0 since tanh > -1 (Real.neg_one_lt_tanh), so
-      the product is ≥ 0 by mul_nonneg. Proved in Theorems/Gelu/GeluSign.lean.'
+      the product is ≥ 0 by mul_nonneg. Proved in Theorems/Gelu/GeluSign.lean.
+      Not proved: the same for x·Φ(x).'
 - id: GE-MON-002
   type: monotonicity
   property: Monotonically increasing for positive inputs
-  formal: x > y > 0 implies GELU(x) > GELU(y)
+  formal: x > y > 0 implies GELU_approx(x) > GELU_approx(y), over the reals
   applies_to: all
   lean:
     theorem: Gelu.gelu_strictMono_of_pos
@@ -73,7 +74,8 @@ proof_obligations:
       g(t)=√(2/π)(t+0.044715·t³) increases (cube strictMono via Odd.pow_lt_pow, √>0);
       tanh strictMono (proved as tanh_strictMono from sinh(β−α)>0 via Real.sinh_pos_iff
       + Real.sinh_sub); left factor 0.5·t increases and is >0. Product of two positive
-      increasing factors increases: (0.5·y)Rᵧ<(0.5·x)Rᵧ<(0.5·x)Rₓ. Theorems/Gelu/GeluMono.lean.'
+      increasing factors increases: (0.5·y)Rᵧ<(0.5·x)Rᵧ<(0.5·x)Rₓ. Theorems/Gelu/GeluMono.lean.
+      Not proved: the same for x·Φ(x).'
 - id: GE-SYM-003
   type: symmetry
   property: Odd-function symmetry around origin

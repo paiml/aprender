@@ -41,7 +41,6 @@ equations:
     postconditions:
     - cached_path.exists() && sha256(cached_path) == manifest.hash
     - tokenizer companion present for LLM models
-    lean_theorem: Theorems.PullCacheIntegrity
 
   import_format_detection:
     formula: |
@@ -61,7 +60,6 @@ equations:
     postconditions:
     - result.tensors.len() > 0
     - result.config matches architecture from file metadata
-    lean_theorem: Theorems.ImportFormatDetection
 
   export_roundtrip:
     formula: |
@@ -81,7 +79,6 @@ equations:
     postconditions:
     - output_path.exists()
     - import(output_path).config == model.config
-    lean_theorem: Theorems.ExportRoundtrip
 
   quantize_precision_bound:
     formula: |
@@ -101,7 +98,6 @@ equations:
     postconditions:
     - result.tensors.len() == model.tensors.len()
     - file_size(result) < file_size(model)
-    lean_theorem: Theorems.QuantizePrecisionBound
 
   quantize_plan_estimate_honesty:
     formula: |
@@ -157,25 +153,16 @@ proof_obligations:
   formal: import(export(model, fmt)).config == model.config
   tolerance: 1e-6
   applies_to: export_roundtrip
-  lean:
-    theorem: Theorems.ExportRoundtrip
-    status: sorry
 - id: AML-INV-002
   type: invariant
   property: Cache is content-addressed
   formal: pull(source1) == pull(source2) iff source1.hash == source2.hash
   applies_to: pull_cache_integrity
-  lean:
-    theorem: Theorems.PullCacheIntegrity
-    status: sorry
 - id: AML-BND-003
   type: bound
-  property: Quantization compresses
-  formal: file_size(quantize(m, s)) < file_size(m)
+  property: Quantizing an F32 model to a target with fewer bits shrinks the tensor payload when at least one quantized tensor holds a full block
+  formal: "dtype(m) = F32 ∧ bits(s) < 32 ∧ (∃ quantized t ∈ m: len(t) >= block_len(s)) ⇒ payload_bytes(quantize(m, s)) < payload_bytes(m)"
   applies_to: quantize_precision_bound
-  lean:
-    theorem: Theorems.QuantizePrecisionBound
-    status: sorry
 - id: AML-CON-004
   type: conservation
   property: Merge preserves tensor count
@@ -189,9 +176,6 @@ proof_obligations:
   property: Import never modifies source
   formal: hash(path_before) == hash(path_after) for import(path)
   applies_to: import_format_detection
-  lean:
-    theorem: Theorems.ImportFormatDetection
-    status: sorry
 - id: AML-DET-006
   type: determinism
   property: Partial download does not corrupt cache

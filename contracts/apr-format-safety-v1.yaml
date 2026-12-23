@@ -40,7 +40,6 @@ equations:
     postconditions:
     - result is one of {GGUF, SafeTensors, APR, Err(UnknownFormat)}
     - bytes.len() < 4 => result is Err
-    lean_theorem: Theorems.MagicByteValidation
 
   header_integrity:
     formula: |
@@ -61,7 +60,6 @@ equations:
     postconditions:
     - header.tensor_count <= MAX_TENSORS (bounded)
     - all tensor data offsets within file bounds
-    lean_theorem: Theorems.HeaderIntegrity
 
   provenance_enforcement:
     formula: |
@@ -82,7 +80,6 @@ equations:
     postconditions:
     - enforced && no_hash => Err(MissingProvenance)
     - not_enforced => Ok(()) regardless of hash
-    lean_theorem: Theorems.ProvenanceEnforcement
 
   strict_import_validation:
     formula: |
@@ -127,7 +124,6 @@ equations:
     - result.shape == input.shape
     - result.dtype == target
     - "widening => result values == input values"
-    lean_theorem: Theorems.DtypeCoercionSafety
 
   truncation_detection:
     formula: |
@@ -146,7 +142,6 @@ equations:
     postconditions:
     - actual_size == expected_size => Ok
     - actual_size != expected_size => Err with both sizes
-    lean_theorem: Theorems.TruncationDetection
 
 kernel_structure:
   phases:
@@ -163,42 +158,27 @@ proof_obligations:
   property: Magic byte detection never panics
   formal: "for all bytes: detect_format(bytes) does not panic"
   applies_to: magic_byte_validation
-  lean:
-    theorem: Theorems.MagicByteValidation
-    status: sorry
 - id: AFS-BND-002
   type: bound
   property: Header allocation is bounded
   formal: "alloc_size(header) <= file_size + OVERHEAD_CAP"
   tolerance: 1e-6
   applies_to: header_integrity
-  lean:
-    theorem: Theorems.HeaderIntegrity
-    status: sorry
 - id: AFS-POST-003
   type: postcondition
-  property: Provenance blocks when enforced and missing
-  formal: "enforce && !has_hash => Err(MissingProvenance)"
+  property: 'Provenance enforcement rejects GGUF-looking sources'
+  formal: '∀ source: (enforce ∧ (lowercase(source) ends with ".gguf" ∨ source contains "-GGUF" ∨ source contains "-gguf") ⇒ Err(ValidationFailed)) ∧ (¬enforce ⇒ Ok)'
   applies_to: provenance_enforcement
-  lean:
-    theorem: Theorems.ProvenanceEnforcement
-    status: sorry
 - id: AFS-INV-004
   type: invariant
   property: Dtype coercion preserves shape
   formal: coerce(tensor, dtype).shape == tensor.shape
   applies_to: dtype_coercion_safety
-  lean:
-    theorem: Theorems.DtypeCoercionSafety
-    status: sorry
 - id: AFS-POST-005
   type: postcondition
   property: Truncation detected
   formal: "actual_size != expected_size => Err"
   applies_to: truncation_detection
-  lean:
-    theorem: Theorems.TruncationDetection
-    status: sorry
 - id: AFS-INV-006
   type: invariant
   property: Strict import rejects NaN tensors
@@ -215,9 +195,6 @@ proof_obligations:
     returns Err(InvalidTensorIndex) not panic; and (data_offset + offset) or
     (start + size) overflow => get_tensor_data returns None not OOB read
   applies_to: header_integrity
-  lean:
-    theorem: Theorems.HeaderIntegrity
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-FMT-001

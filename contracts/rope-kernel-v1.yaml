@@ -37,14 +37,6 @@ proof_obligations:
   property: Output has same dimension as input, all elements finite
   formal: 'len(out) = len(x) ∧ ∀i: isFinite(out_i)'
   requires: ROPE-PRE-001
-  lean:
-    theorem: ProvableContracts.Rope.ropeList_length
-    module: ProvableContracts.Theorems.Rope
-    status: proved
-    notes: 'Length preservation proved over ℝ (RoPE maps ℝ^d → ℝ^d via a per-pair
-      map, so len(out)=len(x)); real-valued outputs are always finite, so the
-      analytic content is discharged. The f32/IEEE isFinite(out_i) check is a
-      runtime concern.'
 - id: RP-FRM-003
   type: frame
   property: Input vector and position unchanged
@@ -65,8 +57,8 @@ proof_obligations:
       squared norm), reduced pairwise to rope_norm_sq, which uses sin²+cos²=1.'
 - id: RP-INV-005
   type: invariant
-  property: Relative position encoding
-  formal: ⟨RoPE(q, m), RoPE(k, n)⟩ = f(q, k, m-n)
+  property: Relative position for one rotation pair
+  formal: '∀ 2-D pairs q, k and angles a, b, over the reals: ⟨R(a)q, R(b)k⟩ = ⟨q, R(b−a)k⟩'
   applies_to: all
   lean:
     theorem: ProvableContracts.Rope.rope_relative
@@ -76,7 +68,8 @@ proof_obligations:
     - Real.cos_sub
     - Real.sin_sub
     notes: '⟨R(a)q, R(b)k⟩ = ⟨q, R(b−a)k⟩, so with a=mθ, b=nθ the inner product
-      depends only on n−m. Pure polynomial identity after cos_sub/sin_sub.'
+      depends only on n−m. Pure polynomial identity after cos_sub/sin_sub. Not proved:
+      the sum over d/2 pairs with frequencies θ_k.'
 - id: RP-EQ-006
   type: equivalence
   property: SIMD matches scalar
@@ -98,7 +91,7 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 8
-  l4_lean_proved: 4
+  l4_lean_proved: 3
   l4_sorry_count: 0
   l4_not_applicable: 3
 kernel_structure:
@@ -176,8 +169,8 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_K-006
-  obligation: Relative position encoding
-  property: Relative position encoding
+  obligation: Relative position for one rotation pair
+  property: Relative position for one rotation pair
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_K-007

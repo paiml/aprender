@@ -5,8 +5,8 @@ metadata:
   description: >-
     GGUF column-major -> APR row-major tensor-transpose round-trip involution —
     the Pillar-4 (BEAT Ollama) data-layer correctness the import boundary rests
-    on. Proves the shape swap and the element (byte) reindex are involutions, so
-    the LAYOUT-001/002 transpose neither loses nor duplicates any weight.
+    on. Tests that the shape swap and the element (byte) reindex are involutions,
+    so the LAYOUT-001/002 transpose neither loses nor duplicates any weight.
   references:
   - 'LAYOUT-001/002: contracts/tensor-layout-v1.yaml (SOURCE OF TRUTH for layout)'
   - Salmon et al. row-major storage; GGUF spec column-major weight tensors
@@ -27,67 +27,36 @@ equations:
     - 'Bijection on index pairs: no element lost or duplicated'
     preconditions:
     - shape.len() == 2 (1-D tensors are a fixed point — not transposed)
-    lean_theorem: Theorems.TensorTranspose.Roundtrip
 proof_obligations:
 - id: TT-SHAPE-INVOL-001
   type: idempotency
   property: Shape swap is an involution
   formal: transpose(transpose((rows, cols))) = (rows, cols)
   applies_to: all
-  lean:
-    theorem: TensorTranspose.shape_transpose_involution
-    module: ProvableContracts.TensorTranspose
-    file: lean/ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean
-    status: proved
-    core_only: true
-    mathlib_imports: []
-    notes: >-
-      Core-only port of Theorems/Transpose/Involution.lean; Prod-swap style
-      involution over a Nat (rows, cols) Shape struct — rfl.
 - id: TT-BYTE-PRESERVE-001
   type: idempotency
   property: Round-trip element (byte) preservation
   formal: transpose(transpose(A)).get i j = A.get i j (bitwise exact, all i,j)
   applies_to: all
-  lean:
-    theorem: TensorTranspose.roundtrip_preserves_element
-    module: ProvableContracts.TensorTranspose
-    file: lean/ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean
-    status: proved
-    core_only: true
-    mathlib_imports: []
-    notes: >-
-      Also backed by TensorTranspose.transpose_involution ((A^T)^T = A) — the
-      full-tensor bit-for-bit round trip, rfl.
 - id: TT-ELEMENT-001
   type: invariant
   property: Single transpose relocates each element without loss
   formal: transpose(A).get j i = A.get i j (bijection on index pairs)
   applies_to: all
-  lean:
-    theorem: TensorTranspose.transpose_element
-    module: ProvableContracts.TensorTranspose
-    file: lean/ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean
-    status: proved
-    core_only: true
-    mathlib_imports: []
-    notes: 'B^T[j][i] = A[i][j] — definitional equality (rfl).'
 verification_summary:
   total_obligations: 3
   l2_property_tested: 3
   l3_kani_proved: 0
-  l4_lean_proved: 3
+  l4_lean_proved: 0
   l4_sorry_count: 0
   l4_not_applicable: 0
-  lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean
-  lean_standalone_verified: true
   notes: >-
-    All 3 algebraic proof obligations proved sorry-free by the standalone `lean`
-    binary (no Mathlib import). 3 == 3 → L4. The lossy Q4K/Q6K
+    No obligation carries a proof label: the Lean model defines the transpose as
+    the swap itself, so it says nothing about the flat-buffer reindex. All 3 are
+    checked at L2 by the falsification tests. The lossy Q4K/Q6K
     dequant->transpose->requant numeric tolerance has no exact algebraic
     identity, so it is NOT a formal proof obligation — it is verified at L2 by
-    falsification test FALSIFY-TT-004 (proving a lossy-requant bound would be
-    theater).
+    falsification test FALSIFY-TT-004.
 falsification_tests:
 - id: FALSIFY-TT-001
   rule: Shape swap involution

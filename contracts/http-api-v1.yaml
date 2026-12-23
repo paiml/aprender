@@ -57,7 +57,6 @@ equations:
     - "On Ok: response body is valid JSON matching endpoint schema"
     - "Content-Type header is application/json for all API responses"
     - "Streaming responses use text/event-stream with valid SSE framing"
-    lean_theorem: Theorems.Request_Response_Schema
   error_envelope_preservation:
     formula: |
       ∀ err ∈ HandlerError:
@@ -79,7 +78,6 @@ equations:
     postconditions:
     - "Response body is valid JSON with {error: {message, type, code}} structure"
     - "HTTP status code is semantically correct (4xx for client errors, 5xx for server errors)"
-    lean_theorem: Theorems.Error_Envelope
   cors_negotiation:
     formula: |
       cors_enabled ∧ request.origin ∈ Origin:
@@ -99,7 +97,6 @@ equations:
     postconditions:
     - "CORS enabled: Access-Control-Allow-Origin header present on all responses"
     - "CORS disabled: zero CORS headers in any response"
-    lean_theorem: Theorems.CORS_Negotiation
   timeout_honoring:
     formula: |
       ∀ request with timeout T:
@@ -117,7 +114,6 @@ equations:
     postconditions:
     - "Timed-out requests return 408 or 504 with JSON error envelope"
     - "Model state is unchanged after timeout (no partial mutation)"
-    lean_theorem: Theorems.Timeout_Honoring
 
 kernel_structure:
   phases:
@@ -134,34 +130,22 @@ proof_obligations:
   property: Error responses always have JSON envelope
   formal: '∀ err: response(err).content_type = "application/json" ∧ is_valid_json(response(err).body)'
   applies_to: error_envelope_preservation
-  lean:
-    theorem: Theorems.ErrorEnvelopePreservation
-    status: sorry
 - id: HA-INV-002
   type: invariant
   property: CORS headers are all-or-nothing
   formal: '¬cors_enabled → (∀ h ∈ CORS_HEADERS: h ∉ response.headers)'
   applies_to: cors_negotiation
-  lean:
-    theorem: Theorems.CorsNegotiation
-    status: sorry
 - id: HA-INV-003
   type: invariant
   property: Streaming uses SSE framing
-  formal: '∀ chunk ∈ stream: chunk.starts_with("data: ") ∧ chunk.ends_with("\n\n")'
+  formal: '∀ data frame ∈ stream: (frame.starts_with("data: ") ∨ (frame.starts_with("event: ") ∧ frame.contains("\ndata: "))) ∧ frame.ends_with("\n\n")'
   applies_to: request_response_schema
-  lean:
-    theorem: Theorems.RequestResponseSchema
-    status: sorry
 - id: HA-INV-004
   type: invariant
   property: Timeout does not corrupt model state
   formal: '∀ timeout: model.state_after == model.state_before'
   tolerance: 1e-6
   applies_to: timeout_honoring
-  lean:
-    theorem: Theorems.TimeoutHonoring
-    status: sorry
 falsification_tests:
 - id: FALSIFY-HTTP-001
   rule: Streaming uses SSE framing

@@ -41,7 +41,6 @@ equations:
     postconditions:
     - returned PtxAssembly contains one entry per kernel type (matmul, softmax, rope)
     - each PTX module is syntactically valid (parseable by ptxas --parse-only)
-    lean_theorem: Theorems.Ptx_Code_Generation
 
   ptx_kernel_mapping:
     formula: |
@@ -69,7 +68,6 @@ equations:
     - kernel_map.layers.len() == model.layers.len() (one-to-one mapping)
     - total_kernels == sum of per-layer kernel counts
     - all occupancy values in (0.0, 1.0]
-    lean_theorem: Theorems.Ptx_Kernel_Mapping
 
   cbtop_monitoring:
     formula: |
@@ -98,7 +96,6 @@ equations:
     - in Headless(n) mode, exactly n JSON lines are emitted before exit
     - in Json mode, every emitted line parses as valid JSON
     - in Tui mode, terminal state is restored on exit (raw mode disabled, cursor visible)
-    lean_theorem: Theorems.Cbtop_Monitoring
 
   cbtop_measurement_accuracy:
     formula: |
@@ -125,7 +122,6 @@ equations:
     postconditions:
     - reported GPU memory error <= 5% of actual
     - reported CPU core count is exact match to actual
-    lean_theorem: Theorems.Cbtop_Measurement_Accuracy
 
 kernel_structure:
   phases:
@@ -152,34 +148,22 @@ proof_obligations:
   formal: "forall arch in supported_archs, ptx_emit(model, arch).is_ok() implies ptxas_parse(ptx).is_ok()"
   tolerance: 1e-6
   applies_to: ptx_code_generation
-  lean:
-    theorem: Theorems.PtxCodeGeneration
-    status: sorry
 - id: AGD-INV-002
   type: invariant
   property: Every model layer maps to at least one GPU kernel
   formal: "forall layer in model.layers, kernel_map[layer].len() >= 1"
   applies_to: ptx_kernel_mapping
-  lean:
-    theorem: Theorems.PtxKernelMapping
-    status: sorry
 - id: AGD-POST-003
   type: postcondition
   property: JSON headless mode emits valid NDJSON
   formal: "forall tick in 0..n, serde_json::from_str(output_lines[tick]).is_ok()"
   applies_to: cbtop_monitoring
-  lean:
-    theorem: Theorems.CbtopMonitoring
-    status: sorry
 - id: AGD-BND-004
   type: bound
   property: GPU memory measurement within 5% of actual
   formal: "|reported.gpu_mem - actual.gpu_mem| / actual.gpu_mem <= 0.05"
   tolerance: 0.05
   applies_to: cbtop_measurement_accuracy
-  lean:
-    theorem: Theorems.CbtopMeasurementAccuracy
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-GPU-001
