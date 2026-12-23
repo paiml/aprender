@@ -50,6 +50,59 @@ impl BackwardOp for AddBackward {
     }
 }
 
+/// Add `bias` to each of the `rows` rows of `a` (row-major, `rows * bias.len()`).
+pub(crate) fn add_row_bias(a: &Tensor, bias: &Tensor, rows: usize) -> Tensor {
+    let width = bias.len();
+    assert_eq!(a.len(), rows * width, "bias length must match the row length");
+    let data: Vec<f32> = {
+        let b = bias.data();
+        a.data().iter().enumerate().map(|(i, &v)| v + b[i % width]).collect()
+    };
+    let requires_grad = a.requires_grad() || bias.requires_grad();
+
+    let mut result = Tensor::new(Array1::from(data), requires_grad);
+
+    if requires_grad {
+        let backward_op = Rc::new(AddRowBiasBackward {
+            a: a.clone(),
+            bias: bias.clone(),
+            result_grad: result.grad_cell(),
+        });
+        result.set_backward_op(backward_op);
+    }
+
+    result
+}
+
+struct AddRowBiasBackward {
+    a: Tensor,
+    bias: Tensor,
+    result_grad: Rc<RefCell<Option<Array1<f32>>>>,
+}
+
+impl BackwardOp for AddRowBiasBackward {
+    fn backward(&self) {
+        if let Some(grad) = self.result_grad.borrow().as_ref() {
+            if self.a.requires_grad() {
+                self.a.accumulate_grad(grad.clone());
+            }
+            if self.bias.requires_grad() {
+                // ∂L/∂bias = ∂L/∂out, summed over rows
+                let mut sum = Array1::<f32>::zeros(self.bias.len());
+                grad.iter().enumerate().for_each(|(i, &g)| sum[i % self.bias.len()] += g);
+                self.bias.accumulate_grad(sum);
+            }
+
+            if let Some(op) = self.a.backward_op() {
+                op.backward();
+            }
+            if let Some(op) = self.bias.backward_op() {
+                op.backward();
+            }
+        }
+    }
+}
+
 /// Multiply two tensors element-wise
 pub fn mul(a: &Tensor, b: &Tensor) -> Tensor {
     let data = a.data() * b.data();
