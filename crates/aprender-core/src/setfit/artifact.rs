@@ -1007,12 +1007,14 @@ fn scan_view_floats(view: &SetFitArtifactView) -> Result<(), SetFitArtifactError
 /// probes from anything other than the view's OWN tensors would record
 /// expectations for a model the artifact does not contain.
 fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifactError> {
-    let model = SetFitMiniLm::from_bundle_parts(
-        &view.tokenizer_bytes,
-        &view.architecture,
-        view.tensors.clone(),
-        view.root_seed,
-    )
+    let model = crate::autograd::no_grad(|| {
+        SetFitMiniLm::from_bundle_parts(
+            &view.tokenizer_bytes,
+            &view.architecture,
+            view.tensors.clone(),
+            view.root_seed,
+        )
+    })
     .map_err(|e| SetFitArtifactError::ProbeComputation {
         probe: "<rebuild>".to_string(),
         reason: e.to_string(),
@@ -2689,12 +2691,14 @@ fn rung7_rebuild(
     tensors: BTreeMap<String, (Vec<usize>, Vec<f32>)>,
     parts: &SetFitAprParts,
 ) -> Result<(SetFitMiniLm, MultinomialLogisticRegression), SetFitArtifactError> {
-    let model = SetFitMiniLm::from_bundle_parts(
-        &parts.tokenizer_bytes,
-        &parts.doc.architecture,
-        tensors,
-        parts.doc.root_seed,
-    )
+    let model = crate::autograd::no_grad(|| {
+        SetFitMiniLm::from_bundle_parts(
+            &parts.tokenizer_bytes,
+            &parts.doc.architecture,
+            tensors,
+            parts.doc.root_seed,
+        )
+    })
     .map_err(|e| SetFitArtifactError::ArtifactRebuildFailed {
         what: "encoder",
         reason: e.to_string(),
