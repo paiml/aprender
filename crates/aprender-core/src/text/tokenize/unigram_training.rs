@@ -4,13 +4,22 @@ use crate::text::Tokenizer;
 use crate::AprenderError;
 use std::collections::HashMap;
 
+const UNIGRAM_SPECIAL_COUNT: usize = 1_000_000;
+const UNIGRAM_MAX_NGRAM: usize = 16;
+
 impl UnigramTokenizer {
     /// Train a Unigram tokenizer on the given corpus.
+    ///
+    /// The 4 reserved tokens (`<unk>`, `<s>`, `</s>`, `▁`) always survive
+    /// pruning regardless of corpus token counts, so the resulting vocabulary
+    /// never exceeds `vocab_size` and may be smaller when the corpus contains
+    /// fewer distinct character n-grams. Frequency ties are broken
+    /// lexicographically by token string.
     ///
     /// # Arguments
     ///
     /// * `corpus` - Slice of text documents to train on
-    /// * `vocab_size` - Target vocabulary size
+    /// * `vocab_size` - Maximum vocabulary size (must be at least 10)
     pub fn train(corpus: &[&str], vocab_size: usize) -> Result<Self, AprenderError> {
         if vocab_size < 10 {
             return Err(AprenderError::InvalidHyperparameter {
@@ -23,63 +32,33 @@ impl UnigramTokenizer {
         let unk_token = "<unk>".to_string();
         let bos_token = "<s>".to_string();
         let eos_token = "</s>".to_string();
+        let word_boundary = "▁".to_string();
 
-        // Initialize vocab with special tokens and high counts
-        let mut token_counts: HashMap<String, usize> = HashMap::new();
-        token_counts.insert(unk_token.clone(), 1_000_000);
-        token_counts.insert(bos_token.clone(), 1_000_000);
-        token_counts.insert(eos_token.clone(), 1_000_000);
+        let mut ngram_counts = Self::count_corpus_ngrams(corpus, &word_boundary);
+        let reserved_tokens = [&unk_token, &bos_token, &eos_token, &word_boundary];
+        let mut vocab_items: Vec<(String, usize)> = reserved_tokens
+            .iter()
+            .map(|&tok| {
+                let extra = ngram_counts.remove(tok).unwrap_or(0);
+                (tok.clone(), UNIGRAM_SPECIAL_COUNT.saturating_add(extra))
+            })
+            .collect();
 
-        // Add word marker
-        let word_boundary = "▁".to_string(); // SentencePiece word boundary
-        token_counts.insert(word_boundary.clone(), 1_000_000);
+        let mut regular_items: Vec<(String, usize)> = ngram_counts.into_iter().collect();
+        regular_items.sort_by(|(t1, c1), (t2, c2)| c2.cmp(c1).then_with(|| t1.cmp(t2)));
+        regular_items.truncate(vocab_size.saturating_sub(vocab_items.len()));
 
-        // Count all character n-grams up to length 16
-        let max_ngram = 16;
-        for doc in corpus {
-            // Replace spaces with word boundary
-            let mut processed = String::new();
-            for w in doc.split_whitespace() {
-                processed.push_str(&word_boundary);
-                processed.push_str(w);
-            }
+        vocab_items.extend(regular_items);
+        vocab_items.sort_by(|(t1, c1), (t2, c2)| c2.cmp(c1).then_with(|| t1.cmp(t2)));
 
-            let chars: Vec<char> = processed.chars().collect();
-            for start in 0..chars.len() {
-                for end in start + 1..=std::cmp::min(start + max_ngram, chars.len()) {
-                    let ngram: String = chars[start..end].iter().collect();
-                    *token_counts.entry(ngram).or_insert(0) += 1;
-                }
-            }
-        }
-
-        // Calculate initial vocabulary size
-        let mut vocab_items: Vec<(String, usize)> = token_counts.into_iter().collect();
-
-        // Sort by frequency (descending), keep top tokens
-        vocab_items.sort_by_key(|b| std::cmp::Reverse(b.1));
-
-        // Prune to target size (keep special tokens + most frequent)
-        if vocab_items.len() > vocab_size {
-            vocab_items.truncate(vocab_size);
-        }
-
-        // Calculate log probabilities
         let total: f64 = vocab_items.iter().map(|(_, c)| *c as f64).sum();
-        let mut vocab: HashMap<String, (u32, f64)> = HashMap::new();
-        let mut inverse_vocab: HashMap<u32, String> = HashMap::new();
+        let mut vocab: HashMap<String, (u32, f64)> = HashMap::with_capacity(vocab_items.len());
+        let mut inverse_vocab: HashMap<u32, String> = HashMap::with_capacity(vocab_items.len());
 
-        for (id, (token, count)) in vocab_items.iter().enumerate() {
-            let log_prob = ((*count as f64) / total).ln();
+        for (id, (token, count)) in vocab_items.into_iter().enumerate() {
+            let log_prob = (count as f64 / total).ln();
             vocab.insert(token.clone(), (id as u32, log_prob));
-            inverse_vocab.insert(id as u32, token.clone());
-        }
-
-        // Ensure special tokens are present
-        let num_tokens = vocab.len() as u32;
-        if !vocab.contains_key(&unk_token) {
-            vocab.insert(unk_token.clone(), (num_tokens, -10.0));
-            inverse_vocab.insert(num_tokens, unk_token.clone());
+            inverse_vocab.insert(id as u32, token);
         }
 
         Ok(Self {
@@ -89,6 +68,31 @@ impl UnigramTokenizer {
             bos_token,
             eos_token,
         })
+    }
+
+    fn count_corpus_ngrams(corpus: &[&str], word_boundary: &str) -> HashMap<String, usize> {
+        let mut token_counts: HashMap<String, usize> = HashMap::new();
+        for doc in corpus {
+            let processed = Self::preprocess_text(doc, word_boundary);
+            let chars: Vec<char> = processed.chars().collect();
+            for start in 0..chars.len() {
+                let limit = std::cmp::min(start + UNIGRAM_MAX_NGRAM, chars.len());
+                for end in start + 1..=limit {
+                    let ngram: String = chars[start..end].iter().collect();
+                    *token_counts.entry(ngram).or_insert(0) += 1;
+                }
+            }
+        }
+        token_counts
+    }
+
+    fn preprocess_text(text: &str, word_boundary: &str) -> String {
+        let mut processed = String::new();
+        for w in text.split_whitespace() {
+            processed.push_str(word_boundary);
+            processed.push_str(w);
+        }
+        processed
     }
 
     /// Create from pre-built vocabulary with probabilities.
@@ -107,21 +111,18 @@ impl UnigramTokenizer {
 
     /// Encode text using Viterbi algorithm for optimal segmentation.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, AprenderError> {
-        let word_boundary = "▁";
-        let mut processed = String::new();
-        for w in text.split_whitespace() {
-            processed.push_str(word_boundary);
-            processed.push_str(w);
-        }
-
+        let processed = Self::preprocess_text(text, "▁");
         if processed.is_empty() {
             return Ok(Vec::new());
         }
 
         let chars: Vec<char> = processed.chars().collect();
-        let n = chars.len();
+        let best = self.viterbi_forward(&chars);
+        Ok(self.viterbi_backtrack(&best))
+    }
 
-        // Viterbi: best[i] = (best_score, best_token_end, token)
+    fn viterbi_forward(&self, chars: &[char]) -> Vec<(f64, usize, String)> {
+        let n = chars.len();
         let mut best: Vec<(f64, usize, String)> =
             vec![(f64::NEG_INFINITY, 0, String::new()); n + 1];
         best[0] = (0.0, 0, String::new());
@@ -130,45 +131,48 @@ impl UnigramTokenizer {
             if best[i].0 == f64::NEG_INFINITY {
                 continue;
             }
+            self.viterbi_step(chars, i, &mut best);
+        }
+        best
+    }
 
-            for j in i + 1..=std::cmp::min(i + 16, n) {
-                let substr: String = chars[i..j].iter().collect();
-                if let Some(&(_, log_prob)) = self.vocab.get(&substr) {
-                    let score = best[i].0 + log_prob;
-                    if score > best[j].0 {
-                        best[j] = (score, i, substr);
-                    }
+    fn viterbi_step(&self, chars: &[char], i: usize, best: &mut [(f64, usize, String)]) {
+        let limit = std::cmp::min(i + UNIGRAM_MAX_NGRAM, chars.len());
+        for j in i + 1..=limit {
+            let substr: String = chars[i..j].iter().collect();
+            if let Some(&(_, log_prob)) = self.vocab.get(&substr) {
+                let score = best[i].0 + log_prob;
+                if score > best[j].0 {
+                    best[j] = (score, i, substr);
                 }
-            }
-
-            // Fallback: single character as UNK
-            if best[i + 1].0 == f64::NEG_INFINITY {
-                let char_str = chars[i].to_string();
-                let log_prob = self.vocab.get(&char_str).map_or(-100.0, |(_, p)| *p);
-                best[i + 1] = (best[i].0 + log_prob, i, char_str);
             }
         }
 
-        // Backtrack to find tokens
+        if best[i + 1].0 == f64::NEG_INFINITY {
+            let char_str = chars[i].to_string();
+            let log_prob = self.vocab.get(&char_str).map_or(-100.0, |(_, p)| *p);
+            best[i + 1] = (best[i].0 + log_prob, i, char_str);
+        }
+    }
+
+    fn viterbi_backtrack(&self, best: &[(f64, usize, String)]) -> Vec<u32> {
+        let unk_id = self.vocab.get(&self.unk_token).map(|&(id, _)| id);
         let mut tokens = Vec::new();
-        let mut pos = n;
+        let mut pos = best.len() - 1;
+
         while pos > 0 {
             let token = &best[pos].2;
             let prev = best[pos].1;
-
             if let Some(&(id, _)) = self.vocab.get(token) {
                 tokens.push(id);
-            } else {
-                // Use UNK for unknown tokens
-                if let Some(&(id, _)) = self.vocab.get(&self.unk_token) {
-                    tokens.push(id);
-                }
+            } else if let Some(id) = unk_id {
+                tokens.push(id);
             }
             pos = prev;
         }
 
         tokens.reverse();
-        Ok(tokens)
+        tokens
     }
 
     /// Decode token IDs back to text.
@@ -235,3 +239,7 @@ impl Tokenizer for UnigramTokenizer {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "unigram_determinism_tests.rs"]
+mod unigram_determinism_tests;

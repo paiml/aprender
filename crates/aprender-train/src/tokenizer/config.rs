@@ -61,7 +61,11 @@ pub enum Normalization {
 /// Tokenizer configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenizerConfig {
-    /// Target vocabulary size
+    /// Target vocabulary size.
+    ///
+    /// Special tokens plus the base alphabet (256 byte tokens + 5 special tokens
+    /// = 261 for BPE) form a minimum floor; merges stop early if no pair meets
+    /// `min_frequency`.
     pub vocab_size: usize,
     /// Minimum token frequency for training
     pub min_frequency: usize,

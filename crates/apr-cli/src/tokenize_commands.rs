@@ -15,7 +15,7 @@ pub enum TokenizeCommands {
         /// Path to training corpus (text file, one document per line)
         #[arg(long, value_name = "FILE")]
         data: InputFile,
-        /// Target vocabulary size
+        /// Target vocabulary size (special tokens plus base alphabet form a minimum floor; final size may be smaller if merges run out)
         #[arg(long, default_value = "32000")]
         vocab_size: usize,
         /// Tokenizer algorithm: bpe, wordpiece, unigram
@@ -39,7 +39,7 @@ pub enum TokenizeCommands {
         /// Path to training corpus (text file, one document per line)
         #[arg(long, value_name = "FILE")]
         data: InputFile,
-        /// Target vocabulary size
+        /// Target vocabulary size (special tokens plus base alphabet form a minimum floor; final size may be smaller if merges run out)
         #[arg(long, default_value = "32000")]
         vocab_size: usize,
         /// Tokenizer algorithm: bpe, wordpiece, unigram
@@ -68,6 +68,8 @@ pub enum TokenizeCommands {
         /// Target vocabulary size. Default 50_257 matches GPT-2 convention
         /// (50_000 BPE merges + 256 byte-level fallback tokens + 1 sentinel)
         /// and the MODEL-2 albor tokenizer contract (tokenizer-bpe-v1 v1.2.0).
+        /// Special tokens plus the 256 base bytes form a minimum floor (refused
+        /// if `--vocab-size` is smaller); shortfalls are reported when pairs run out.
         #[arg(long, default_value = "50257")]
         vocab_size: usize,
         /// Minimum frequency a byte-pair must reach before BPE merges it into

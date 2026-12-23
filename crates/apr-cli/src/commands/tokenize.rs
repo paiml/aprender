@@ -85,7 +85,12 @@ pub(crate) fn run_apply(
     json_output: bool,
 ) -> Result<()> {
     validate_algorithm(algorithm)?;
-    validate_vocab_size(vocab_size)?;
+    validate_vocab_upper_bound(vocab_size)?;
+    match algorithm {
+        "bpe" => enforce_min_vocab_size(vocab_size, APPLY_BPE_MIN_VOCAB, algorithm)?,
+        "unigram" => enforce_min_vocab_size(vocab_size, 10, algorithm)?,
+        _ => {}
+    }
 
     if !data.exists() {
         return Err(CliError::FileNotFound(data.to_path_buf()));
@@ -101,6 +106,11 @@ pub(crate) fn run_apply(
         ));
     }
 
+    if algorithm == "wordpiece" {
+        let min_vocab = wordpiece_min_vocab_size(&corpus_refs);
+        enforce_min_vocab_size(vocab_size, min_vocab, algorithm)?;
+    }
+
     if !json_output {
         print_apply_header(data, vocab_size, algorithm, output_dir, corpus_refs.len());
     }
@@ -110,6 +120,9 @@ pub(crate) fn run_apply(
     let tokenizer = train_tokenizer(&corpus_refs, vocab_size, algorithm)?;
     let elapsed = start.elapsed();
 
+    let actual_vocab_size = tokenizer.vocab_size();
+    let warning = check_trained_vocab_size(vocab_size, actual_vocab_size, algorithm, None)?;
+
     // Write output
     std::fs::create_dir_all(output_dir).map_err(|e| {
         CliError::ValidationFailed(format!(
@@ -118,13 +131,14 @@ pub(crate) fn run_apply(
         ))
     })?;
 
-    let actual_vocab_size = tokenizer.vocab_size();
     write_vocab_json(output_dir, &tokenizer)?;
     write_merges_txt(output_dir, &tokenizer)?;
 
     let result = TokenizeResult {
         algorithm: algorithm.to_string(),
+        requested_vocab_size: vocab_size,
         vocab_size: actual_vocab_size,
+        warning,
         corpus_lines: corpus_refs.len(),
         training_seconds: elapsed.as_secs_f64(),
         output_dir: output_dir.display().to_string(),
@@ -152,18 +166,69 @@ fn validate_algorithm(algorithm: &str) -> Result<()> {
     }
 }
 
-fn validate_vocab_size(vocab_size: usize) -> Result<()> {
-    if vocab_size < 10 {
-        return Err(CliError::ValidationFailed(format!(
-            "vocab_size must be at least 10, got {vocab_size}"
-        )));
-    }
+const APPLY_BPE_MIN_VOCAB: usize = 260;
+const TRAIN_BPE_MIN_VOCAB: usize = if cfg!(feature = "training") { 261 } else { 260 };
+
+fn validate_vocab_upper_bound(vocab_size: usize) -> Result<()> {
     if vocab_size > 1_000_000 {
         return Err(CliError::ValidationFailed(format!(
             "vocab_size {vocab_size} is unreasonably large (max 1M)"
         )));
     }
     Ok(())
+}
+
+fn validate_vocab_size(vocab_size: usize) -> Result<()> {
+    if vocab_size < 10 {
+        return Err(CliError::ValidationFailed(format!(
+            "vocab_size must be at least 10, got {vocab_size}"
+        )));
+    }
+    validate_vocab_upper_bound(vocab_size)
+}
+
+fn enforce_min_vocab_size(requested: usize, min_vocab: usize, algorithm: &str) -> Result<()> {
+    if requested < min_vocab {
+        return Err(CliError::ValidationFailed(format!(
+            "Requested vocab_size {requested} is smaller than the minimum {min_vocab} tokens \
+             required by '{algorithm}' (special tokens plus base alphabet). Pass --vocab-size \
+             {min_vocab} or larger."
+        )));
+    }
+    Ok(())
+}
+
+fn wordpiece_min_vocab_size(corpus: &[&str]) -> usize {
+    let mut atoms = std::collections::HashSet::new();
+    for doc in corpus {
+        for word in doc.split_whitespace() {
+            for (i, ch) in word.to_lowercase().chars().enumerate() {
+                atoms.insert((i > 0, ch));
+            }
+        }
+    }
+    (5 + atoms.len()).max(10)
+}
+
+fn check_trained_vocab_size(
+    requested: usize,
+    actual: usize,
+    algorithm: &str,
+    min_frequency: Option<usize>,
+) -> Result<Option<String>> {
+    enforce_min_vocab_size(requested, actual, algorithm)?;
+    if actual < requested {
+        let reason = match min_frequency {
+            Some(min_freq) => format!(
+                "corpus ran out of mergeable pairs or no pair reached --min-frequency {min_freq}"
+            ),
+            None => "corpus ran out of mergeable pairs or distinct tokens".to_string(),
+        };
+        return Ok(Some(format!(
+            "Final vocabulary has {actual} tokens, fewer than requested {requested} ({reason})."
+        )));
+    }
+    Ok(None)
 }
 
 #[derive(serde::Serialize)]
@@ -182,7 +247,10 @@ struct TokenizePlan {
 #[derive(serde::Serialize)]
 struct TokenizeResult {
     algorithm: String,
+    requested_vocab_size: usize,
     vocab_size: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
     corpus_lines: usize,
     training_seconds: f64,
     output_dir: String,
@@ -440,6 +508,9 @@ fn print_apply_result(result: &TokenizeResult) {
     output::section("Result");
     println!("  {} Tokenizer trained successfully", "OK".green().bold());
     output::kv("  Final vocab size", format_number(result.vocab_size));
+    if let Some(ref warn) = result.warning {
+        println!("  {} {warn}", "WARN".yellow().bold());
+    }
     output::kv(
         "  Training time",
         format!("{:.1}s", result.training_seconds),
@@ -486,7 +557,10 @@ fn format_duration(minutes: f64) -> String {
 #[derive(serde::Serialize)]
 struct TokenizeTrainResult {
     algorithm: String,
+    requested_vocab_size: usize,
     vocab_size: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
     corpus_lines: usize,
     corpus_files: usize,
     min_frequency: usize,
@@ -504,7 +578,8 @@ pub(crate) fn run_train(
     normalization: &str,
     json_output: bool,
 ) -> Result<()> {
-    validate_vocab_size(vocab_size)?;
+    validate_vocab_upper_bound(vocab_size)?;
+    enforce_min_vocab_size(vocab_size, TRAIN_BPE_MIN_VOCAB, "bpe")?;
     validate_normalization(normalization)?;
 
     if !corpus.exists() {
@@ -549,6 +624,10 @@ pub(crate) fn run_train(
     let trained = train_bpe_via_entrenar(&refs, vocab_size, min_frequency, normalization)?;
     let elapsed = start.elapsed();
 
+    let actual_vocab_size = trained.vocab_size();
+    let warning =
+        check_trained_vocab_size(vocab_size, actual_vocab_size, "bpe", Some(min_frequency))?;
+
     std::fs::create_dir_all(output_dir).map_err(|e| {
         CliError::ValidationFailed(format!(
             "Cannot create output directory {}: {e}",
@@ -561,7 +640,9 @@ pub(crate) fn run_train(
 
     let result = TokenizeTrainResult {
         algorithm: "bpe".to_string(),
-        vocab_size: trained.vocab_size(),
+        requested_vocab_size: vocab_size,
+        vocab_size: actual_vocab_size,
+        warning,
         corpus_lines: lines.len(),
         corpus_files: files.len(),
         min_frequency,
@@ -2012,6 +2093,9 @@ fn print_train_result(result: &TokenizeTrainResult) {
         "OK".green().bold()
     );
     output::kv("  Final vocab size", format_number(result.vocab_size));
+    if let Some(ref warn) = result.warning {
+        println!("  {} {warn}", "WARN".yellow().bold());
+    }
     output::kv("  Normalization", &result.normalization);
     output::kv(
         "  Training time",
@@ -3668,3 +3752,7 @@ mod tests {
         assert_eq!(&a[11..19], &b[11..19]); // same HH:MM:SS
     }
 }
+
+#[cfg(test)]
+#[path = "tokenize_repair_tests.rs"]
+mod tokenize_repair_tests;
