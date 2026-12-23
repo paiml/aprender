@@ -22,7 +22,7 @@
 #        quick_tier_targets.sh --covers LIST TOKEN...     LIST = `cargo nextest list --message-format json`; print and
 #                                                         fail every TOKEN (crate:--lib[:MOD]|--bins|--test:NAME) not in it
 # EXIT   0 printed or covered · 1 the table broke, a mutant survived or a token is not covered · 3 caller error
-#        (no metadata or list, no crate or token, a crate the metadata does not name)
+#        (no metadata or usable list, no crate or token, a crate the metadata does not name)
 set -euo pipefail
 
 # jq program: $sel = the call's crate names. Prints the flags.
@@ -62,9 +62,14 @@ COVERS='
   | $t
 '
 
+# A list that can be checked is ONE JSON object whose "rust-suites" is a non-empty object. COVERS alone over an
+# empty file prints nothing and exits 0, which reads as "nothing is missing".
+USABLE='length == 1 and (.[0] | type == "object" and (."rust-suites" | type == "object" and length > 0))'
+
 covers() { # covers <list.json> <token>...
     local list="$1" missing; shift
     [ "$#" -gt 0 ] || { echo "quick_tier_targets: --covers needs at least one target" >&2; return 3; }
+    jq -es "${QTT_MUTANT_USABLE:-$USABLE}" "$list" > /dev/null 2>&1 || { echo "quick_tier_targets: no usable list in $list" >&2; return 3; }
     missing="$(jq -r "${QTT_MUTANT_COVERS:-$COVERS}" "$list" --args "$@")" || { echo "quick_tier_targets: cannot read $list" >&2; return 3; }
     [ -z "$missing" ] && return 0
     printf '%s\n' "$missing"
@@ -100,9 +105,11 @@ mutants() { # each mutant of a rule must turn --self-test red
         '.targets[] | .kind[]@@.targets[0] | .kind[]'
         '.kind[] | select@@.kind[0] | select'
     )
-    for var in JQ COVERS; do
+    local -a U=('length == 1 and@@true or') # takes the usable-list check away
+    for var in JQ COVERS USABLE; do
         local -n list=M
         if [ "$var" = COVERS ]; then local -n list=C; fi
+        if [ "$var" = USABLE ]; then local -n list=U; fi
         rule="${!var}"
         for m in "${list[@]}"; do
             from="${m%%@@*}"; to="${m#*@@}"
@@ -114,7 +121,7 @@ mutants() { # each mutant of a rule must turn --self-test red
         done
         unset -n list
     done
-    echo "quick_tier_targets mutants: $killed killed, $survived survived of $((${#M[@]} + ${#C[@]}))"
+    echo "quick_tier_targets mutants: $killed killed, $survived survived of $((${#M[@]} + ${#C[@]} + ${#U[@]}))"
     [ "$survived" = 0 ]
 }
 
@@ -191,6 +198,13 @@ self_test() {
     covers_row left_out_crates_not_owed    0 "" aprender-gpu:--lib aprender-cuda-edge:--bins aprender-compute:--test:t
     covers_row only_those_three_left_out   1 "aprender-gpu2:--lib" aprender-gpu2:--lib
     covers_row no_token_is_caller_error    3 ""
+    # No usable list is an error, never "nothing is missing". Each row is <name>=<content of the list file>.
+    local good='{"rust-suites":{"a":{}}}' u
+    for u in empty_file= $'blank_file= \n\t\n' null_document=null empty_object='{}' empty_array='[]' \
+        empty_suites='{"rust-suites":{}}' suites_not_an_object='{"rust-suites":["a"]}' two_documents="$good$good"; do
+        printf '%s' "${u#*=}" > "$T/l.json"
+        covers_row "no_list_${u%%=*}" 3 "" a:--lib
+    done
     # The counting step in ci/sections.yml: flags from the tier step's own list, then --covers; never a wide literal.
     # Fails closed: the file must be readable and hold all three lines.
     local sec; sec="$(cd "$(dirname "$0")/../.." && pwd)/ci/sections.yml"
