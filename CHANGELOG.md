@@ -45,6 +45,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
 ### Fixed
+- **Generation refuses bad input**: `TeacherForcing::exponential` with exactly one ratio of 0, `with_min_tokens_to_keep(0)` and `GreedyDecoder::decode` on empty logits panic with the value; a `BeamHypothesis` without tokens keeps its score instead of NaN or -inf.
 - **Settings that did nothing are refused**: `ExpectedModelChange` with a `min_grad_norm` above 0 panics when no gradient norms are given (also from `select`), and `QueryByCommittee::score_committee` panics when the number of members differs from the one given to `new`.
 
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.

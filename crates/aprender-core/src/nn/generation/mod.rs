@@ -158,6 +158,10 @@ impl BeamHypothesis {
     /// Get the length-normalized score.
     #[must_use]
     pub fn normalized_score(&self, length_penalty: f32) -> f32 {
+        // Nothing to normalize without tokens
+        if self.tokens.is_empty() {
+            return self.score;
+        }
         let len = self.tokens.len() as f32;
         self.score / len.powf(length_penalty)
     }

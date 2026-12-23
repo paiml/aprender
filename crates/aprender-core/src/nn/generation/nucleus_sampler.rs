@@ -27,6 +27,10 @@ impl NucleusSampler {
     /// Set minimum tokens to keep (even if below `top_p` threshold).
     #[must_use]
     pub fn with_min_tokens_to_keep(mut self, min_tokens: usize) -> Self {
+        assert!(
+            min_tokens >= 1,
+            "min_tokens_to_keep must be at least 1, got {min_tokens}"
+        );
         self.min_tokens_to_keep = min_tokens;
         self
     }
@@ -235,6 +239,10 @@ impl GreedyDecoder {
     /// Decode the most likely token.
     #[must_use]
     pub fn decode(&self, logits: &Tensor) -> usize {
+        assert!(
+            !logits.data().is_empty(),
+            "logits must hold at least 1 value, got 0"
+        );
         argmax(logits.data())
     }
 }

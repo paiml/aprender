@@ -44,6 +44,10 @@ impl TeacherForcing {
             (0.0..=1.0).contains(&final_ratio),
             "Final ratio must be in [0, 1]"
         );
+        assert!(
+            (initial == 0.0) == (final_ratio == 0.0),
+            "exponential decay needs both ratios above 0, or both 0; got initial {initial} and final {final_ratio}"
+        );
         Self {
             schedule: TeacherForcingSchedule::Exponential,
             initial_ratio: initial,
