@@ -472,3 +472,23 @@ fn test_attention_transfer_wrong_length_is_refused() {
     let at = AttentionTransfer::new(2);
     let _ = at.compute_loss(&[1.0, 0.0], &[1.0, 0.0, 0.0, 10.0], 1, 2);
 }
+
+#[test]
+#[should_panic(expected = "features must hold at least 1 value, got 0")]
+fn test_feature_distillation_empty_features_are_refused() {
+    let _ = FeatureDistillation::new(FeatureLossType::MSE).compute_loss(&[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "outputs must hold at least 1 value, got 0")]
+fn test_progressive_distillation_empty_outputs_are_refused() {
+    let _ = ProgressiveDistillation::new(8, 4, 1.0).compute_loss(&[], &[]);
+}
+
+#[test]
+fn test_distillation_of_one_value() {
+    let feature = FeatureDistillation::new(FeatureLossType::MAE);
+    assert_eq!(feature.compute_loss(&[2.0], &[1.0]), 1.0);
+    let progressive = ProgressiveDistillation::new(8, 4, 1.0);
+    assert_eq!(progressive.compute_loss(&[2.0], &[1.0]), 1.0);
+}
