@@ -1,0 +1,35 @@
+.version 8.0
+.target sm_70
+.address_size 64
+.visible .entry gemv_ref(.param .u64 y_ptr, .param .u64 a_ptr, .param .u64 x_ptr, .param .u32 k_dim, .param .u32 n_dim) {
+    .reg .f32 %f<4>;
+    .reg .pred %p<2>;
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<12>;
+    mov.u32 %r0, %ctaid.x;
+    ld.param.u32 %r1, [k_dim];
+    ld.param.u64 %rd0, [y_ptr];
+    ld.param.u64 %rd1, [a_ptr];
+    ld.param.u64 %rd2, [x_ptr];
+    mul.lo.u32 %r2, %r0, %r1;
+    mov.u32 %r3, 0;
+    mov.f32 %f0, 0F00000000;
+L_loop:
+    setp.ge.u32 %p0, %r3, %r1;
+    @%p0 bra L_done;
+    add.u32 %r4, %r2, %r3;
+    mul.wide.u32 %rd3, %r4, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    mul.wide.u32 %rd5, %r3, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f1, [%rd4];
+    ld.global.f32 %f2, [%rd6];
+    fma.rn.f32 %f0, %f1, %f2, %f0;
+    add.u32 %r3, %r3, 1;
+    bra L_loop;
+L_done:
+    mul.wide.u32 %rd7, %r0, 4;
+    add.u64 %rd8, %rd0, %rd7;
+    st.global.f32 [%rd8], %f0;
+    ret;
+}

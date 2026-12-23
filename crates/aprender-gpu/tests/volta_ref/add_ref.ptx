@@ -1,0 +1,29 @@
+.version 8.0
+.target sm_70
+.address_size 64
+.visible .entry add_ref(.param .u64 a_ptr, .param .u64 b_ptr, .param .u64 o_ptr, .param .u32 n) {
+    .reg .f32 %f<3>;
+    .reg .pred %p<2>;
+    .reg .u32 %r<2>;
+    .reg .u64 %rd<8>;
+    ld.param.u32 %r1, [n];
+    ld.param.u64 %rd0, [a_ptr];
+    ld.param.u64 %rd1, [b_ptr];
+    ld.param.u64 %rd2, [o_ptr];
+    mov.u32 %r0, 0;
+L_loop:
+    setp.ge.u32 %p0, %r0, %r1;
+    @%p0 bra L_done;
+    mul.wide.u32 %rd3, %r0, 4;
+    add.u64 %rd4, %rd0, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    add.u64 %rd6, %rd2, %rd3;
+    ld.global.f32 %f0, [%rd4];
+    ld.global.f32 %f1, [%rd5];
+    add.f32 %f2, %f1, %f0;
+    st.global.f32 [%rd6], %f2;
+    add.u32 %r0, %r0, 1;
+    bra L_loop;
+L_done:
+    ret;
+}
