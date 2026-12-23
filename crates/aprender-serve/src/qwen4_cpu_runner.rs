@@ -86,6 +86,7 @@ pub struct Qwen4CpuRunner {
     last_gpu_reset_error: Option<String>,
     gpu_ops: u64,
     cpu_fallback_ops: u64,
+    first_cpu_fallback: Option<(String, u32)>,
     f32_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
     raw_cache: std::sync::Mutex<(usize, std::collections::HashMap<String, Raw>)>,
     #[cfg(test)]
@@ -238,6 +239,7 @@ impl Qwen4CpuRunner {
             last_gpu_reset_error: None,
             gpu_ops: 0,
             cpu_fallback_ops: 0,
+            first_cpu_fallback: None,
             f32_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             raw_cache: std::sync::Mutex::new((0, std::collections::HashMap::new())),
             #[cfg(test)]
@@ -272,6 +274,19 @@ impl Qwen4CpuRunner {
     pub fn gpu_op_counts(&self) -> (u64, u64) {
         (self.gpu_ops, self.cpu_fallback_ops)
     }
+    /// Returns the first `(tensor_name, gguf_qtype)` that fell back to CPU while GPU was attached.
+    #[must_use]
+    pub fn first_cpu_fallback(&self) -> Option<(&str, u32)> {
+        self.first_cpu_fallback
+            .as_ref()
+            .map(|(n, q)| (n.as_str(), *q))
+    }
+    fn note_cpu_fallback(&mut self, name: &str, qtype: u32) {
+        self.cpu_fallback_ops += 1;
+        if self.first_cpu_fallback.is_none() {
+            self.first_cpu_fallback = Some((name.to_string(), qtype));
+        }
+    }
     /// Returns `true` iff GPU is attached, >=1 GPU-capable op ran on GPU, and
     /// zero GPU-capable dispatch sites fell back to CPU (excludes intentionally
     /// CPU-hosted F32 router/shared-gate, norm, and conv ops).
@@ -294,6 +309,7 @@ impl Qwen4CpuRunner {
         self.last_gpu_reset_error = None;
         self.gpu_ops = 0;
         self.cpu_fallback_ops = 0;
+        self.first_cpu_fallback = None;
         if let Some(g) = &mut self.gpu { if let Err(e) = g.reset_gpu() { eprintln!("[apr] Qwen4 GPU reset failed: {e}"); self.last_gpu_reset_error = Some(e); } }
     }
     /// Resets per-request CPU and CUDA states, returning any CUDA reset error.
@@ -305,6 +321,7 @@ impl Qwen4CpuRunner {
         self.last_gpu_reset_error = None;
         self.gpu_ops = 0;
         self.cpu_fallback_ops = 0;
+        self.first_cpu_fallback = None;
         Ok(())
     }
     #[rustfmt::skip]
@@ -400,34 +417,44 @@ impl Qwen4CpuRunner {
         let mut ple = self.ple.take().ok_or("PLE state uninitialized")?;
         let gpu = std::cell::RefCell::new(self.gpu.take());
         let (g_ops, c_ops) = (std::cell::Cell::new(0u64), std::cell::Cell::new(0u64));
+        let first_fb: std::cell::RefCell<Option<(String, u32)>> = std::cell::RefCell::new(None);
         let mv = |key: &str, t: &[f32]| -> OpResult<Vec<f32>> {
             let full = format!("blk.{il}.{key}");
-            if gpu.borrow().is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, t.len())) {
+            if gpu.borrow().is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_dense_gpu_matvec_spec(l.qtype, &l.dims, t.len())) {
                 let out = gpu.borrow_mut().as_mut().ok_or("missing gpu")?.matvec_q8_gpu(Some(il), key, t)?;
                 g_ops.set(g_ops.get() + 1);
                 return Ok(out);
             }
-            let out = qm(&self.raw(&full)?)?.matvec(t)?;
-            if gpu.borrow().is_some() { c_ops.set(c_ops.get() + 1); }
+            let raw = self.raw(&full)?;
+            let out = qm(&raw)?.matvec(t)?;
+            if gpu.borrow().is_some() {
+                c_ops.set(c_ops.get() + 1);
+                if first_fb.borrow().is_none() { *first_fb.borrow_mut() = Some((full, raw.1)); }
+            }
             Ok(out)
         };
         let res = ple.1.step_with(&self.reader, &ple.0, (hc.count, hc.hidden, k), hc.eps, [&ns[0], &ns[1], &ns[2]], &cw, dims, x, &[i64::from(tok)],
             |t| mv("ple_key.weight", t), |t| mv("ple_value.weight", t));
         self.gpu = gpu.into_inner();
         self.ple = Some(ple);
-        if res.is_ok() { self.gpu_ops += g_ops.get(); self.cpu_fallback_ops += c_ops.get(); }
+        if res.is_ok() {
+            self.gpu_ops += g_ops.get();
+            self.cpu_fallback_ops += c_ops.get();
+            if self.first_cpu_fallback.is_none() { self.first_cpu_fallback = first_fb.into_inner(); }
+        }
         res
     }
     #[rustfmt::skip]
     fn matvec_gpu_or_cpu(&mut self, layer: Option<usize>, key: &str, x: &[f32]) -> OpResult<Vec<f32>> {
         let full = match layer { Some(il) => format!("blk.{il}.{key}"), None => key.to_string() };
-        if self.gpu.is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, x.len())) {
+        if self.gpu.is_some() && self.reader.locate(&full).is_some_and(|l| crate::qwen4_gpu_plan::supports_dense_gpu_matvec_spec(l.qtype, &l.dims, x.len())) {
             let out = self.gpu.as_mut().ok_or("missing gpu")?.matvec_q8_gpu(layer, key, x)?;
             self.gpu_ops += 1;
             return Ok(out);
         }
-        let out = qm(&self.raw(&full)?)?.matvec(x)?;
-        if self.gpu.is_some() { self.cpu_fallback_ops += 1; }
+        let raw = self.raw(&full)?;
+        let out = qm(&raw)?.matvec(x)?;
+        if self.gpu.is_some() { self.note_cpu_fallback(&full, raw.1); }
         Ok(out)
     }
     #[rustfmt::skip]
@@ -542,20 +569,26 @@ impl Qwen4CpuRunner {
     fn logits_with_hc_gpu(&mut self, x: &[f32], pfx: &str) -> OpResult<Vec<f32>> {
         let mut gpu = self.gpu.take();
         let (mut g_ops, mut c_ops) = (0u64, 0u64);
+        let mut first_fb: Option<(String, u32)> = None;
         let hid_res = self.hidden_for_logits_with(x, pfx, |k, v| {
-            if gpu.is_some() && self.reader.locate(k).is_some_and(|l| crate::qwen4_gpu_plan::supports_q8_matvec_spec(l.qtype, &l.dims, v.len())) {
+            if gpu.is_some() && self.reader.locate(k).is_some_and(|l| crate::qwen4_gpu_plan::supports_dense_gpu_matvec_spec(l.qtype, &l.dims, v.len())) {
                 let out = gpu.as_mut().ok_or("missing gpu")?.matvec_q8_gpu(None, k, v)?;
                 g_ops += 1;
                 return Ok(out);
             }
-            let out = qm(&self.raw(k)?)?.matvec(v)?;
-            if gpu.is_some() { c_ops += 1; }
+            let raw = self.raw(k)?;
+            let out = qm(&raw)?.matvec(v)?;
+            if gpu.is_some() {
+                c_ops += 1;
+                if first_fb.is_none() { first_fb = Some((k.to_string(), raw.1)); }
+            }
             Ok(out)
         });
         self.gpu = gpu;
         let hid = hid_res?;
         self.gpu_ops += g_ops;
         self.cpu_fallback_ops += c_ops;
+        if self.first_cpu_fallback.is_none() { self.first_cpu_fallback = first_fb; }
         let out = if self.gpu.is_some() && crate::qwen4_gpu_plan::supports_lm_head_gpu_for_reader(&self.reader, self.hc.hidden) {
             let out = self.gpu.as_mut().ok_or("missing gpu")?.lm_head_gpu(&hid)?;
             self.gpu_ops += 1;
@@ -570,12 +603,12 @@ impl Qwen4CpuRunner {
     ) -> OpResult<Vec<f32>> {
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_inp_shexp.weight")?;
         let logits = qm(&m[0])?.matvec(x)?;
-        if self.gpu.is_some() && m[0].1 != GGUF_TYPE_F32 { self.cpu_fallback_ops += 1; }
+        if self.gpu.is_some() && m[0].1 != GGUF_TYPE_F32 { self.note_cpu_fallback(&format!("blk.{il}.ffn_gate_inp.weight"), m[0].1); }
         let routed = es(crate::qwen4_parity::route_top_k(&logits, self.cfg.layer.top_k, true, crate::qwen4_parity::TieBreakOrder::LowestIndex))?;
         let (mut ids, mut wts) = (Vec::with_capacity(routed.len()), Vec::with_capacity(routed.len()));
         for (id, wt) in routed { ids.push(u32::try_from(id).map_err(|_| "expert id overflows u32".to_string())?); wts.push(wt); }
         let sg = qm(&m[1])?.matvec(x)?;
-        if self.gpu.is_some() && m[1].1 != GGUF_TYPE_F32 { self.cpu_fallback_ops += 1; }
+        if self.gpu.is_some() && m[1].1 != GGUF_TYPE_F32 { self.note_cpu_fallback(&format!("blk.{il}.ffn_gate_inp_shexp.weight"), m[1].1); }
         let mut ps = self.matvec_gpu_or_cpu_multi(il, &["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], x)?;
         let (sh_u, sh_g) = (ps.pop().ok_or("missing sh_u")?, ps.pop().ok_or("missing sh_g")?);
         let sh_h: Vec<f32> = sh_g.into_iter().zip(sh_u).map(|(a, b)| silu(a) * b).collect();
@@ -592,7 +625,7 @@ impl Qwen4CpuRunner {
         let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
         let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
         let out = qmat_moe(&self.cfg.layer, &mw, x)?;
-        if self.gpu.is_some() { self.cpu_fallback_ops += 1; }
+        if self.gpu.is_some() { self.note_cpu_fallback(&format!("blk.{il}.ffn_gate_exps.weight"), m[1].1); }
         Ok(out)
     }
     #[rustfmt::skip]

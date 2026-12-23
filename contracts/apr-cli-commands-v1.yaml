@@ -322,6 +322,14 @@ commands:
     kinds: {generative: receipt, embedding: receipt}
     side_effects: [filesystem, gpu]
 
+  # APR-LEARN-001: `apr learn` (clap: ModelOpsCommands::Learn, commands/learn.rs).
+  - name: learn
+    category: tools
+    description: "Deterministic contextual bandit policy for kernel/inference RL (APR-LEARN-001)"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem]
+
   - name: train
     category: training
     description: "Training pipeline (plan/apply)"
@@ -919,7 +927,7 @@ commands:
     requires_model: false
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
-    subcommands: [audit, axioms, book, census, certify, challenge, check-parity, check-symbolic, codegen, coq, coverage, diff, discharge, equations, explain, extract, extract-pytorch, flux, fuzz, generate, grade, graph, infer, invariants, kaizen, kani, lean, lean-status, lint, migrate, mirai, obligations, ontology, pipeline, probar, proof-status, query, roofline, scaffold, score, shape-validate, status, style, tla, unlock, validate, verify-bindings, verify-pipeline, verify-structure]
+    subcommands: [audit, axioms, book, census, certify, challenge, check-parity, check-symbolic, codegen, coq, coverage, diff, discharge, equations, explain, extract, extract-pytorch, flux, fuzz, generate, grade, graph, hw-matrix-verify, infer, invariants, kaizen, kani, lean, lean-status, lint, migrate, mirai, obligations, ontology, pipeline, probar, proof-status, ptx-audit, query, roofline, scaffold, score, shape-validate, status, style, tla, unlock, validate, verify-bindings, verify-pipeline, verify-structure]
 
   # #6991: the proven-only plot verb (trueno_viz::plot_cli::cli::run). It draws only the
   # grammar the ggplot2 conformance rows prove; anything else is refused by name.

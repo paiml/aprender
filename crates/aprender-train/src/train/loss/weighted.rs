@@ -63,38 +63,37 @@ impl LossFn for WeightedLoss {
     fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
         let inner_loss = self.inner.forward(predictions, targets);
 
-        if (self.weight - 1.0).abs() < 1e-7 {
-            // No weighting needed
-            return inner_loss;
-        }
-
         // Apply weight to loss value
         let weighted_val = inner_loss.data()[0] * self.weight;
         let mut weighted_loss = Tensor::from_vec(vec![weighted_val], true);
 
-        // Scale gradient by weight
         use crate::autograd::BackwardOp;
         use std::rc::Rc;
 
         struct WeightedBackward {
-            inner_backward: Option<Rc<dyn BackwardOp>>,
-            #[allow(dead_code)]
-            weight: f32, // Stored for future gradient scaling
+            inner_loss: Tensor,
+            predictions: Tensor,
+            weight: f32,
         }
 
         impl BackwardOp for WeightedBackward {
             fn backward(&self) {
-                // The inner backward already computed gradient
-                // We just need to ensure it's called (weight is applied in forward)
-                if let Some(ref inner) = self.inner_backward {
-                    inner.backward();
+                let Some(inner) = self.inner_loss.backward_op() else { return };
+                let cell = self.predictions.grad_cell();
+                let earlier = cell.borrow_mut().take();
+                // Only the inner loss runs here; older steps wait for the weighted value.
+                crate::autograd::finish(&self.inner_loss, || inner.backward());
+                self.predictions.scale_grad(self.weight);
+                if let Some(earlier) = earlier {
+                    self.predictions.accumulate_grad(earlier);
                 }
             }
         }
 
         if predictions.requires_grad() {
             weighted_loss.set_backward_op(Rc::new(WeightedBackward {
-                inner_backward: inner_loss.backward_op(),
+                inner_loss,
+                predictions: predictions.clone(),
                 weight: self.weight,
             }));
         }
@@ -167,31 +166,7 @@ impl SampleWeightedLoss {
         let grad: Array1<f32> =
             diff.iter().zip(weights.iter()).map(|(&d, &w)| 2.0 * w * d / n).collect();
 
-        use crate::autograd::BackwardOp;
-        use std::rc::Rc;
-
-        struct SampleWeightedBackward {
-            pred_grad_cell: Rc<std::cell::RefCell<Option<Array1<f32>>>>,
-            grad: Array1<f32>,
-        }
-
-        impl BackwardOp for SampleWeightedBackward {
-            fn backward(&self) {
-                let mut pred_grad = self.pred_grad_cell.borrow_mut();
-                if let Some(existing) = pred_grad.as_mut() {
-                    *existing = &*existing + &self.grad;
-                } else {
-                    *pred_grad = Some(self.grad.clone());
-                }
-            }
-        }
-
-        if predictions.requires_grad() {
-            loss.set_backward_op(Rc::new(SampleWeightedBackward {
-                pred_grad_cell: predictions.grad_cell(),
-                grad,
-            }));
-        }
+        crate::train::loss::set_loss_grad(&mut loss, predictions, grad);
 
         loss
     }
@@ -416,5 +391,63 @@ mod tests {
         let grad = pred.grad().expect("gradient should be available");
         assert!(grad[0].is_finite());
         assert!(grad[1].is_finite());
+    }
+}
+
+#[cfg(test)]
+mod gradient_weight_tests {
+    use super::*;
+    use crate::autograd::scale;
+    use crate::train::{CausalLMLoss, MSELoss};
+
+    fn twice_mse() -> WeightedLoss {
+        WeightedLoss::new(Box::new(MSELoss), 2.0)
+    }
+
+    fn run(loss: &Tensor) {
+        loss.backward_op().expect("loss op").backward();
+    }
+
+    fn grad(t: &Tensor) -> Vec<f32> {
+        t.grad().expect("grad").to_vec()
+    }
+
+    #[test]
+    fn leaf_prediction_gets_the_weighted_gradient() {
+        let p = Tensor::from_vec(vec![1.0, 2.0], true);
+        run(&twice_mse().forward(&p, &Tensor::from_vec(vec![1.5, 2.5], false)));
+        assert_eq!(grad(&p), vec![-1.0, -1.0]);
+    }
+
+    #[test]
+    fn earlier_gradient_is_not_weighted() {
+        let p = Tensor::from_vec(vec![1.0, 2.0], true);
+        p.set_grad(ndarray::Array1::from(vec![10.0, 20.0]));
+        run(&twice_mse().forward(&p, &Tensor::from_vec(vec![1.5, 2.5], false)));
+        assert_eq!(grad(&p), vec![9.0, 19.0]);
+    }
+
+    #[test]
+    fn computed_prediction_passes_the_weighted_gradient_down() {
+        let w = Tensor::from_vec(vec![1.0, 2.0], true);
+        let p = scale(&w, 3.0);
+        run(&twice_mse().forward(&p, &Tensor::from_vec(vec![2.0, 4.0], false)));
+        assert_eq!(grad(&p), vec![2.0, 4.0]);
+        assert_eq!(grad(&w), vec![6.0, 12.0]);
+    }
+
+    /// `CausalLMLoss` runs the prediction's own op, so it must wait for the weight.
+    #[test]
+    fn weighted_causal_loss_is_twice_the_plain_one() {
+        let below = |weight: f32| {
+            let w = Tensor::from_vec(vec![0.1, 0.5, -0.2, 0.3, 0.0, 0.4], true);
+            let p = scale(&w, 3.0);
+            let loss = WeightedLoss::new(Box::new(CausalLMLoss::new(3)), weight);
+            run(&loss.forward(&p, &Tensor::from_vec(vec![0.0, 2.0], false)));
+            grad(&w)
+        };
+        let plain = below(1.0);
+        assert!(plain.iter().any(|g| *g != 0.0));
+        assert_eq!(below(2.0), plain.iter().map(|g| 2.0 * g).collect::<Vec<_>>());
     }
 }

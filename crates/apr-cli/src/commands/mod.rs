@@ -16,6 +16,7 @@ pub(crate) mod threshold_arg;
 #[cfg(test)]
 mod threshold_arg_gh2391;
 
+#[cfg(feature = "inference")]
 pub mod amd_dispatch;
 pub(crate) mod attn_parity_classifier;
 pub(crate) mod attn_parity_lint;

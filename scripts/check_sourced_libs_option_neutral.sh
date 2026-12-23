@@ -23,6 +23,7 @@
 #
 # `--self-test` proves the check can still turn RED, by running it against a
 # reconstruction of the exact pre-fix apr_bin.sh header.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -euo pipefail
 

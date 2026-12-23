@@ -157,6 +157,7 @@ pub(super) fn handle_syscall_entry(
 
     // Return syscall entry data
     Ok(Some(SyscallEntry {
+        number: syscall_num,
         name: name.to_string(),
         args,
         source: json_source,
@@ -481,8 +482,13 @@ pub(super) fn handle_syscall_exit(
 
     // Sprint 52-55: Send event to visualizer
     if let (Some(entry), Some(ref sink)) = (syscall_entry, &tracers.visualizer_sink) {
-        let event =
-            VisualizerEvent { name: entry.name.clone(), duration_us, result, pid: child.as_raw() };
+        let event = VisualizerEvent {
+            syscall_nr: entry.number,
+            name: entry.name.clone(),
+            duration_us,
+            result,
+            pid: child.as_raw(),
+        };
         // Non-blocking send - if channel is full, drop the event
         let _ = sink.send(event);
     }

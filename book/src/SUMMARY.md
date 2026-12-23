@@ -333,6 +333,7 @@
 - [apr inspect](./cli/inspect.md)
 - [apr kernel](./cli/kernel.md)
 - [apr kv-timeline-lint](./cli/kv-timeline-lint.md)
+- [apr learn](./cli/learn.md)
 - [apr lint](./cli/lint.md)
 - [apr list](./cli/list.md)
 - [apr manifest](./cli/manifest.md)

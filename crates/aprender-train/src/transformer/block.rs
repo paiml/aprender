@@ -263,3 +263,57 @@ mod tests {
         assert!(block.is_none());
     }
 }
+
+/// Gradient through a block (see `autograd/tests/order_proof.rs`). It sits
+/// here because `TransformerBlock` is private to `transformer`.
+#[cfg(test)]
+mod order_proof_tests {
+    use super::*;
+
+    const H: usize = 8;
+
+    fn config() -> TransformerConfig {
+        TransformerConfig { hidden_size: H, intermediate_size: 16, ..TransformerConfig::tiny() }
+    }
+
+    /// Worst |analytic - finite difference| of the input gradient, relative to the
+    /// largest one. The loss is sum(go * f(x)) with uneven `go`, over two positions.
+    fn input_gradient_error(f: impl Fn(&Tensor) -> Tensor) -> f32 {
+        let x0: Vec<f32> = (0..2 * H).map(|i| (i as f32 * 0.7).sin() + 0.1).collect();
+        let go: Vec<f32> = (0..2 * H).map(|i| (i as f32 * 1.3).cos()).collect();
+        let loss = |v: &[f32]| -> f32 {
+            let y = f(&Tensor::from_vec(v.to_vec(), false));
+            y.data().iter().zip(&go).map(|(y, g)| y * g).sum()
+        };
+        let x = Tensor::from_vec(x0.clone(), true);
+        crate::autograd::backward(&mut f(&x), Some(go.clone().into()));
+        let grad = x.grad().expect("input gradient");
+        let (mut worst, mut largest) = (0.0_f32, 0.0_f32);
+        for i in 0..x0.len() {
+            let (mut hi, mut lo) = (x0.clone(), x0.clone());
+            hi[i] += 1e-2;
+            lo[i] -= 1e-2;
+            let fd = (loss(&hi) - loss(&lo)) / 2e-2;
+            worst = worst.max((grad[i] - fd).abs());
+            largest = largest.max(fd.abs());
+        }
+        worst / largest
+    }
+
+    /// Control: the two halves of the block, each on a leaf input.
+    #[test]
+    fn order_proof_control_attention_and_ffn_alone() {
+        let attn = MultiHeadAttention::new(&config());
+        let ffn = FeedForward::new(&config());
+        let a = input_gradient_error(|x| attn.forward(x, 2));
+        let f = input_gradient_error(|x| ffn.forward(x, 2));
+        assert!(a < 0.02 && f < 0.02, "attention error {a}, ffn error {f}");
+    }
+
+    #[test]
+    fn order_proof_block_input_gradient() {
+        let block = TransformerBlock::new(&config(), 0);
+        let err = input_gradient_error(|x| block.forward(x, 2));
+        assert!(err < 0.02, "block input gradient, relative error {err}");
+    }
+}
