@@ -439,6 +439,42 @@ mod tests {
         assert!((gelu(1.0) - 0.8412).abs() < 0.01);
     }
 
+    /// Central finite differences for x, w_up, b_up, w_down and b_down, two rows,
+    /// with a weighted loss.
+    #[test]
+    fn enc_004_encoder_ffn_gradients_match_finite_difference() {
+        let config =
+            TransformerConfig { hidden_size: 3, intermediate_size: 4, ..TransformerConfig::tiny() };
+        let wave =
+            |n: usize, k: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * k + 0.3).sin()).collect() };
+        let at = [wave(6, 0.7), wave(12, 1.1), wave(4, 1.7), wave(12, 2.3), wave(3, 2.9)];
+        let go = wave(6, 1.9);
+        let build = |p: &[Vec<f32>; 5], grad: bool| {
+            let t = |i: usize| Tensor::from_vec(p[i].clone(), grad);
+            let mut ffn = EncoderFeedForward::new(&config);
+            (ffn.w_up, ffn.b_up, ffn.w_down, ffn.b_down) = (t(1), t(2), t(3), t(4));
+            (ffn, t(0))
+        };
+        let loss = |p: &[Vec<f32>; 5]| -> f32 {
+            let (ffn, x) = build(p, false);
+            ffn.forward(&x, 2).data().iter().zip(&go).map(|(y, g)| y * g).sum()
+        };
+        let (ffn, x) = build(&at, true);
+        crate::autograd::backward(&mut ffn.forward(&x, 2), Some(go.clone().into()));
+        let params = [&x, &ffn.w_up, &ffn.b_up, &ffn.w_down, &ffn.b_down];
+        for (k, param) in params.into_iter().enumerate() {
+            let grad = param.grad().unwrap_or_else(|| panic!("no gradient for input {k}"));
+            assert_eq!(grad.len(), at[k].len());
+            for i in 0..at[k].len() {
+                let (mut hi, mut lo) = (at.clone(), at.clone());
+                hi[k][i] += 1e-2;
+                lo[k][i] -= 1e-2;
+                let fd = (loss(&hi) - loss(&lo)) / 2e-2;
+                assert!((grad[i] - fd).abs() < 2e-3, "d{k}[{i}] analytic={} fd={fd}", grad[i]);
+            }
+        }
+    }
+
     #[test]
     fn enc_004_encoder_ffn_output_shape() {
         let config = TransformerConfig::tiny();
