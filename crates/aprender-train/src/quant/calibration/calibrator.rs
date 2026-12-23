@@ -34,7 +34,11 @@ pub struct Calibrator {
 
 impl Calibrator {
     /// Create new calibrator with min-max method
+    ///
+    /// # Panics
+    /// Panics if `bits` is outside `2..=30` (symmetric) or `1..=30` (asymmetric).
     pub fn min_max(bits: usize, symmetric: bool) -> Self {
+        validate_bits(bits, symmetric);
         Self {
             method: CalibrationMethod::MinMax,
             symmetric,
@@ -56,6 +60,9 @@ impl Calibrator {
     /// * `lower` - Lower percentile (e.g., 0.01 for 0.01%)
     /// * `upper` - Upper percentile (e.g., 99.99 for 99.99%)
     /// * `max_samples` - Maximum number of samples to collect
+    ///
+    /// # Panics
+    /// Panics if `bits` is out of range or unless `0.0 <= lower <= upper <= 100.0`.
     pub fn percentile(
         bits: usize,
         symmetric: bool,
@@ -63,6 +70,11 @@ impl Calibrator {
         upper: f32,
         max_samples: usize,
     ) -> Self {
+        validate_bits(bits, symmetric);
+        assert!(
+            (0.0..=100.0).contains(&lower) && (lower..=100.0).contains(&upper),
+            "Calibrator percentile bounds ({lower}, {upper}) require 0 <= lower <= upper <= 100"
+        );
         Self {
             method: CalibrationMethod::Percentile { lower, upper },
             symmetric,
@@ -77,7 +89,15 @@ impl Calibrator {
     }
 
     /// Create new calibrator with moving average method
+    ///
+    /// # Panics
+    /// Panics if `bits` is out of range or `momentum` is outside `0.0..=1.0`.
     pub fn moving_average(bits: usize, symmetric: bool, momentum: f32) -> Self {
+        validate_bits(bits, symmetric);
+        assert!(
+            (0.0..=1.0).contains(&momentum),
+            "moving_average momentum {momentum} outside 0..=1"
+        );
         Self {
             method: CalibrationMethod::MovingAverage { momentum },
             symmetric,
@@ -222,7 +242,7 @@ impl Calibrator {
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
         let n = sorted.len();
-        let lower_idx = ((lower / 100.0) * n as f32) as usize;
+        let lower_idx = ((lower / 100.0) * n as f32).min((n - 1) as f32) as usize;
         let upper_idx = ((upper / 100.0) * n as f32).min((n - 1) as f32) as usize;
 
         (sorted[lower_idx], sorted[upper_idx])
@@ -242,4 +262,12 @@ impl Calibrator {
             asymmetric_params(min_val, max_val, qmin, qmax_full)
         }
     }
+}
+
+fn validate_bits(bits: usize, symmetric: bool) {
+    let min = if symmetric { 2 } else { 1 };
+    assert!(
+        (min..=30).contains(&bits),
+        "Calibrator bits {bits} outside {min}..=30 (symmetric={symmetric})"
+    );
 }

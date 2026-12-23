@@ -57,6 +57,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **Calibration and quantization in `aprender-train` refuse input they cannot handle**: `Calibrator::percentile` needs `0 <= lower <= upper <= 100` (a lower percentile of 100 or more panicked on an index, other bad bounds passed silently), the `Calibrator` constructors need 2 to 30 bits (1 to 30 asymmetric) and a momentum in 0 to 1, and `quantize_tensor` and `quantize_with_params` need 2 to 8 bits (1 to 8 asymmetric), because wider values do not fit the `i8` output. The `quantize` command allows only 4 and 8 and is not affected.
 
 ## [0.82.0] - 2026-12-19
 

@@ -10,7 +10,11 @@ use super::{
 /// # Arguments
 /// * `values` - Input f32 values
 /// * `params` - Quantization parameters
+///
+/// # Panics
+/// Panics if `params.bits` is outside `2..=8` (symmetric) or `1..=8` (asymmetric).
 pub fn quantize_with_params(values: &[f32], params: &QuantParams) -> Vec<i8> {
+    validate_bits(params.bits, params.mode);
     let qmax_signed = ((1i32 << (params.bits - 1)) - 1) as f32;
     let qmin_signed = -qmax_signed - 1.0;
     let qmax_unsigned = ((1i32 << params.bits) - 1) as f32;
@@ -85,6 +89,9 @@ pub fn dequantize_with_params(quantized: &[i8], params: &QuantParams) -> Vec<f32
 /// * `granularity` - Quantization granularity
 /// * `mode` - Quantization mode
 /// * `bits` - Bit width (4 or 8)
+///
+/// # Panics
+/// Panics if `bits` is outside `2..=8` (symmetric) or `1..=8` (asymmetric).
 pub fn quantize_tensor(
     values: &[f32],
     shape: &[usize],
@@ -92,6 +99,7 @@ pub fn quantize_tensor(
     mode: QuantMode,
     bits: u8,
 ) -> QuantizedTensor {
+    validate_bits(bits, mode);
     let params = match granularity {
         QuantGranularity::PerTensor => calibrate_per_tensor(values, bits, mode),
         QuantGranularity::PerChannel => {
@@ -111,4 +119,9 @@ pub fn quantize_tensor(
 /// Dequantize tensor
 pub fn dequantize_tensor(quantized: &QuantizedTensor) -> Vec<f32> {
     dequantize_with_params(&quantized.data, &quantized.params)
+}
+
+fn validate_bits(bits: u8, mode: QuantMode) {
+    let min = if mode == QuantMode::Symmetric { 2 } else { 1 };
+    assert!((min..=8).contains(&bits), "quantize bits {bits} outside {min}..=8 ({mode:?})");
 }
