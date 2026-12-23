@@ -52,7 +52,7 @@ proof_obligations:
 - id: SG-INV-001
   type: invariant
   property: Zero preservation
-  formal: SwiGLU(0, W, V, 0, 0) = 0
+  formal: "∀ one scalar output component over the real numbers, gate = 0 ∧ value = 0: SiLU(0) * 0 = 0"
   applies_to: all
   lean:
     theorem: Sigmoid.swiglu_zero_preservation
@@ -66,22 +66,13 @@ proof_obligations:
       With x=0, b=c=0 both affine projections collapse to 0 (0·W=0, 0·V=0),
       so each component is SiLU(0)·0 = 0·0 = 0. Reuses silu_zero. The stronger
       gate-zero lemma swiglu_gate_zero proves the output component is 0 for ANY
-      value pre-activation when the gate pre-activation is 0.
+      value pre-activation when the gate pre-activation is 0. Not proved - the
+      matrix projections (x, W, V, b, c) or any f32 result.
 - id: SG-EQ-002
   type: equivalence
   property: Gating identity
   formal: SwiGLU(g, v) = SiLU(g) * v
   applies_to: all
-  lean:
-    theorem: Sigmoid.swiglu_gating_identity
-    module: ProvableContracts.Sigmoid
-    status: proved
-    depends_on: []
-    mathlib_imports: []
-    notes: >-
-      The SwiGLU output component factors definitionally as SiLU(gate)*value —
-      the contract's "decomposable as gate * value where gate = SiLU(xW+b)"
-      invariant. Proved by rfl over the swigluElem definition.
 - id: SG-BND-003
   type: bound
   property: Sigmoid range
@@ -156,10 +147,10 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 4
   l4_sorry_count: 0
   l4_not_applicable: 2
-  honest_level: L4
+  honest_level: L3
   not_applicable_detail:
   - property: Fused matches unfused
     reason: >-

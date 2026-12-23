@@ -43,7 +43,6 @@ equations:
     postconditions:
     - decrypt(encrypt(model, key), key) == model
     - encrypt(model, key1) != encrypt(model, key2) when key1 != key2
-    lean_theorem: Theorems.EncryptionRoundtrip
 
   authentication_integrity:
     formula: |
@@ -67,7 +66,6 @@ equations:
     - tampered ciphertext => Err(AuthenticationError)
     - wrong key => Err(AuthenticationError)
     - correct key + unmodified ciphertext => Ok(plaintext)
-    lean_theorem: Theorems.AuthenticationIntegrity
 
   publish_manifest_integrity:
     formula: |
@@ -119,7 +117,6 @@ equations:
     postconditions:
     - output is exactly 256 bits (32 bytes)
     - output passes NIST SP 800-22 randomness tests
-    lean_theorem: Theorems.KeyDerivationCorrectness
 
 kernel_structure:
   phases:
@@ -137,17 +134,11 @@ proof_obligations:
   formal: "decrypt(encrypt(model, key), key) == model for all model, key"
   tolerance: 0
   applies_to: encryption_roundtrip
-  lean:
-    theorem: Theorems.EncryptionRoundtrip
-    status: sorry
 - id: AMS-INV-002
   type: invariant
   property: Tampered ciphertext fails authentication
   formal: "for all i in 0..ct.len(): decrypt(tamper(ct, i), key) => Err(AuthenticationError)"
   applies_to: authentication_integrity
-  lean:
-    theorem: Theorems.AuthenticationIntegrity
-    status: sorry
 - id: AMS-POST-003
   type: postcondition
   property: Published manifest detects tensor modification
@@ -158,12 +149,9 @@ proof_obligations:
     status: sorry
 - id: AMS-DET-004
   type: determinism
-  property: Key derivation is deterministic and salt-sensitive
-  formal: "derive(pw, s, p) == derive(pw, s, p) && derive(pw, s1, p) != derive(pw, s2, p)"
+  property: Key derivation is deterministic; different salts give different keys in tests
+  formal: "∀ pw, s, p: two runs of derive(pw, s, p) give the same key; for sampled s1 != s2 the keys differ (tested, not proved)"
   applies_to: key_derivation_correctness
-  lean:
-    theorem: Theorems.KeyDerivationCorrectness
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-SEC-001
@@ -265,7 +253,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_manifest_integrity
 - id: KANI-SEC-004
-  obligation: Key derivation is deterministic and salt-sensitive
+  obligation: Key derivation is deterministic; different salts give different keys in tests
   property: "derive(pw, s, p) is deterministic && salt-sensitive"
   bound: 8
   strategy: exhaustive

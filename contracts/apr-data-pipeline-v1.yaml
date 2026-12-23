@@ -33,7 +33,6 @@ equations:
     postconditions:
     - report.line_count == actual line count of file
     - report.invalid_lines subset of 1..=line_count
-    lean_theorem: Theorems.DataValidation
 
   data_split_determinism:
     formula: |
@@ -75,7 +74,6 @@ equations:
     postconditions:
     - sum(batch.len() for batch in iterator) == dataset.len()
     - max(batch.len()) == batch_size
-    lean_theorem: Theorems.StreamingDataLoader
 
   preprocessing_idempotency:
     formula: |
@@ -95,7 +93,6 @@ equations:
     postconditions:
     - result.token_ids.len() <= max_length
     - special tokens appear exactly once
-    lean_theorem: Theorems.PreprocessingIdempotency
 
 kernel_structure:
   phases:
@@ -119,35 +116,23 @@ proof_obligations:
 - id: ADP-DET-002
   type: determinism
   property: No cross-contamination
-  formal: split(data, ratios, seed) == split(data, ratios, seed)
+  formal: '∀ stratified split: train ∩ val = ∅ ∧ train ∩ test = ∅ ∧ val ∩ test = ∅ (row indices)'
   applies_to: data_split_determinism
-  lean:
-    theorem: Theorems.DataSplitDeterminismPure
-    status: sorry
 - id: ADP-CON-003
   type: conservation
-  property: DataLoader yields all samples
-  formal: sum(batch.len()) == dataset.len()
+  property: DataLoader yields all samples when drop_last is off
+  formal: 'drop_last = false ⇒ sum(batch.len()) == dataset.len()'
   applies_to: streaming_data_loader
-  lean:
-    theorem: Theorems.StreamingDataLoader
-    status: sorry
 - id: ADP-IDEM-004
   type: idempotency
   property: Preprocessing idempotent for special tokens
   formal: preprocess(preprocess(text)).special_token_count == preprocess(text).special_token_count
   applies_to: preprocessing_idempotency
-  lean:
-    theorem: Theorems.PreprocessingIdempotency
-    status: sorry
 - id: ADP-INV-005
   type: invariant
   property: Validation is read-only
   formal: hash(file_before) == hash(file_after) for validate(file)
   applies_to: data_validation
-  lean:
-    theorem: Theorems.DataValidation
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-DATA-001
@@ -184,7 +169,7 @@ kani_harnesses:
   strategy: bounded_int
   harness: verify_split_conservation
 - id: KANI-DATA-002
-  obligation: DataLoader yields all samples exactly once
+  obligation: DataLoader yields all samples when drop_last is off
   property: sum(batch.len()) == N
   bound: 16
   strategy: bounded_int

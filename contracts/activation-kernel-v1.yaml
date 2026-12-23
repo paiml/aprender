@@ -133,27 +133,11 @@ proof_obligations:
   property: Leaky-ReLU identity on non-negative inputs
   formal: x ≥ 0 ⟹ LeakyReLU(α, x) = x
   applies_to: all
-  lean:
-    theorem: Elementwise.leaky_relu_of_nonneg
-    module: ProvableContracts.Elementwise
-    status: proved
-    depends_on: []
-    mathlib_imports: []
-    notes: 'leaky_relu(α,x) = if x ≥ 0 then x else α·x; the non-negative branch is the
-      identity, closed by if_pos. Matches Rust nn::functional::leaky_relu (x>0 ⟹ x).'
 - id: ACT-INV-008
   type: invariant
   property: Leaky-ReLU negative-slope branch
   formal: x < 0 ⟹ LeakyReLU(α, x) = α · x
   applies_to: all
-  lean:
-    theorem: Elementwise.leaky_relu_of_neg
-    module: ProvableContracts.Elementwise
-    status: proved
-    depends_on: []
-    mathlib_imports: []
-    notes: 'leaky_relu(α,x) = if x ≥ 0 then x else α·x; for x < 0 the else-branch gives
-      α·x, closed by if_neg (not_le.mpr hx).'
 - id: ACT-BND-009
   type: bound
   property: GELU non-negative on non-negative inputs
@@ -301,7 +285,7 @@ verification_summary:
   total_obligations: 11
   l2_property_tested: 6
   l3_kani_proved: 2
-  l4_lean_proved: 9
+  l4_lean_proved: 7
   l4_sorry_count: 0
   l4_not_applicable: 1
   notes: |
@@ -311,8 +295,8 @@ verification_summary:
       - ReLU monotonic               -> Elementwise.relu_monotone     (max_le_max)
       - ReLU non-negative            -> Elementwise.relu_nonneg       (le_max_left)
       - ReLU idempotent (relu∘relu)  -> Elementwise.relu_idempotent   (relu_of_nonneg ∘ relu_nonneg)
-      - Leaky-ReLU nonneg branch     -> Elementwise.leaky_relu_of_nonneg (if_pos)
-      - Leaky-ReLU negative branch   -> Elementwise.leaky_relu_of_neg    (if_neg)
+    No proof label (both branches are the definition itself; checked by test):
+      - Leaky-ReLU nonneg and negative branches
       - GELU ≥ 0 for x ≥ 0           -> Gelu.gelu_nonneg_of_nonneg    (tanh a > -1)
       - GELU ≤ x for x ≥ 0           -> Gelu.gelu_le_self_of_nonneg   (tanh a < 1)
     Not applicable (runtime/empirical, no algebraic statement):
@@ -323,13 +307,13 @@ verification_summary:
         This is a genuine numerical bound between the tanh approximation and the
         exact erf-based GELU; closing it in Lean requires interval/erf bounds we
         have not discharged. Honestly left UNPROVEN rather than marked N/A.
-    Strict leveling: l4_lean_proved(9) + l4_not_applicable(1) = 10 != 11, so this
-    contract is HONESTLY L3 (not L4). The sole blocker is the GELU approximation
-    error bound (hard transcendental / interval reasoning). Every other analytic
-    obligation — including the wave-3 additions relu∘relu idempotency, both
-    Leaky-ReLU branches, and the GELU 0 ≤ GELU(x) ≤ x envelope on x ≥ 0 — is
-    machine-checked in Lean with 0 sorry. A truthful L3 with a hardened analytic
-    core, not a faked L4.
+    Strict leveling: l4_lean_proved(7) + l4_not_applicable(1) = 8 != 11, so this
+    contract is L3 (not L4): the GELU approximation error bound (transcendental /
+    interval reasoning) and the two Leaky-ReLU branches carry no proof label. The
+    other analytic obligations, including relu∘relu idempotency
+    and the GELU 0 ≤ GELU(x) ≤ x envelope on x ≥ 0, are
+    machine-checked in Lean with 0 sorry.
+
 simd_dispatch:
   activation:
     scalar: activation_scalar

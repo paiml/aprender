@@ -79,7 +79,7 @@ proof_obligations:
 - id: SM54B5-INV-005
   type: invariant
   property: All outputs strictly positive
-  formal: σ(x)_i > 0 for all i
+  formal: "∀ i, len(x) >= 1, over the real numbers: σ(x)_i > 0"
   applies_to: all
   lean:
     theorem: Softmax.softmax_pos
@@ -89,11 +89,11 @@ proof_obligations:
     - Real.exp_pos
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    notes: Follows from exp_pos and positivity of denominator
+    notes: Follows from exp_pos and positivity of denominator. Not proved - the f32 result, where exp underflows to 0 for a wide enough logit spread.
 - id: SM54B5-BND-006
   type: bound
   property: Each output bounded in (0,1)
-  formal: 0 < σ(x)_i < 1 for all i
+  formal: "∀ i, len(x) >= 2, over the real numbers: 0 < σ(x)_i < 1"
   applies_to: all
   lean:
     theorem: Softmax.softmax_bounded
@@ -104,7 +104,7 @@ proof_obligations:
     - Softmax.partition_of_unity
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    notes: Upper bound from partition-of-unity; lower bound from positivity
+    notes: Upper bound from partition-of-unity; lower bound from positivity. Not proved - len(x) = 1 (the output is exactly 1) and the f32 result.
 - id: SM54B5-MON-007
   type: monotonicity
   property: Order preservation

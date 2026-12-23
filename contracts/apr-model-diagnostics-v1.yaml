@@ -46,7 +46,6 @@ equations:
     - output.lines.len() == ceil(len / bytes_per_line)
     - concatenating all displayed bytes reconstructs original byte range
     - output.offset_start == offset
-    lean_theorem: Theorems.Hex_Display_Fidelity
 
   rosetta_fingerprint_determinism:
     formula: |
@@ -74,7 +73,6 @@ equations:
     - fingerprint is deterministic (same model -> same fingerprint)
     - compare report lists every tensor present in either model
     - identical tensors have byte_hash match = true
-    lean_theorem: Theorems.Rosetta_Fingerprint_Determinism
 
   oracle_family_detection:
     formula: |
@@ -132,7 +130,6 @@ equations:
     - report.checks.len() >= 5
     - report.pass == report.checks.iter().all(|c| c.passed)
     - each failing check includes remediation suggestion
-    lean_theorem: Theorems.Oracle_Compatibility_Matrix
 
   diagnose_fault_isolation:
     formula: |
@@ -160,7 +157,6 @@ equations:
     - report.faults is sorted by severity descending (Critical first)
     - report.faults has no duplicates (same fault_type + tensor_name)
     - every fault has non-empty remediation string
-    lean_theorem: Theorems.Diagnose_Fault_Isolation
 
 kernel_structure:
   phases:
@@ -174,21 +170,15 @@ kernel_structure:
 proof_obligations:
 - id: AMD-INV-001
   type: invariant
-  property: Hex byte offsets are correct and display matches raw storage
-  formal: "∀ offset, len: hex_display(t, offset, len).bytes == t.raw_bytes[offset..offset+len]"
+  property: 'Tensor hex dump shows the bytes of the decoded f32 values, or the stored bytes when the tensor cannot be decoded'
+  formal: '∀ tensor t: (decodable_to_f32(t) ⇒ hex_display(t).bytes == prefix(le_bytes(decode_f32(t)))) ∧ (¬decodable_to_f32(t) ⇒ hex_display(t).bytes == prefix(t.raw_bytes))'
   applies_to: hex_display_fidelity
-  lean:
-    theorem: Theorems.Hex_Display_Fidelity
-    status: sorry
 - id: AMD-DET-002
   type: determinism
   property: Rosetta fingerprint is format-independent and deterministic
   formal: "fingerprint(load_gguf(m)) == fingerprint(load_safetensors(m)) for same logical model m"
   tolerance: 1e-6
   applies_to: rosetta_fingerprint_determinism
-  lean:
-    theorem: Theorems.Rosetta_Fingerprint_Determinism
-    status: sorry
 - id: AMD-POST-003
   type: postcondition
   property: Oracle never misidentifies unknown architecture as known family
@@ -202,17 +192,11 @@ proof_obligations:
   property: Compatibility check has no false positives
   formal: "check_compatibility(m, r).pass == true => m loads and runs on r"
   applies_to: oracle_compatibility_matrix
-  lean:
-    theorem: Theorems.Oracle_Compatibility_Matrix
-    status: sorry
 - id: AMD-POST-005
   type: postcondition
   property: Diagnosis isolates faults with actionable remediation
   formal: "∀ fault in diagnose(m).faults: fault.remediation.len() > 0 ∧ fault.tensor_name is specific"
   applies_to: diagnose_fault_isolation
-  lean:
-    theorem: Theorems.Diagnose_Fault_Isolation
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-DIAG-001

@@ -13,7 +13,7 @@ metadata:
 equations:
   alibi_slope_exponent:
     formula: m[h] = 2^(-8(h+1)/n)
-    domain: h in {0, ..., n - 1}, n >= 1
+    domain: h in {0, ..., n - 1}, n a power of two (other head counts use interpolated slopes)
     codomain: m[h] in (0, 1)
     invariants:
     - m[h] > 0 for all heads (slopes are strictly positive)
@@ -28,7 +28,7 @@ proof_obligations:
 - id: AS-EQ-001
   type: equivalence
   property: Head-zero slope equals m0
-  formal: m[0] = 2^(-8/n) and in particular m[0] = 0.5 when n = 8
+  formal: 'for n a power of two, over the reals: m[0] = 2^(-8/n), and m[0] = 0.5 when n = 8'
   applies_to: all
   lean:
     theorem: Alibi.alibi_head_zero
@@ -39,7 +39,8 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.Pow.Real
     notes: 'alibiSlope n 0 = alibiM0 n = 2^(-8/n) (the (h+1) offset collapses to 1);
-      concrete alibi_head_zero_eight proves alibiSlope 8 0 = 1/2 via Real.rpow_neg_one.'
+      concrete alibi_head_zero_eight proves alibiSlope 8 0 = 1/2 via Real.rpow_neg_one.
+      Not proved: the interpolated slopes used when n is not a power of two.'
 - id: AS-BND-002
   type: bound
   property: Slopes are below one
@@ -59,7 +60,7 @@ proof_obligations:
 - id: AS-EQ-003
   type: equivalence
   property: Matches ggml reference exponent
-  formal: m[h] = m0^(h+1) with m0 = 2^(-8/n) (llama.cpp soft_max_ext)
+  formal: 'for n a power of two, over the reals: m[h] = m0^(h+1) with m0 = 2^(-8/n) (llama.cpp soft_max_ext)'
   applies_to: all
   lean:
     theorem: Alibi.alibi_slope_ggml
@@ -70,7 +71,8 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.Pow.Real
     notes: 'alibiSlope n h = (alibiM0 n)^(h+1) via (x^y)^z = x^(y*z) (Real.rpow_mul);
-      alibi_slope_strict_anti additionally proves m[0] > m[1] > ... (strictly decreasing).'
+      alibi_slope_strict_anti additionally proves m[0] > m[1] > ... (strictly decreasing).
+      Not proved: the interpolated slopes used when n is not a power of two.'
 verification_summary:
   total_obligations: 3
   l2_property_tested: 3

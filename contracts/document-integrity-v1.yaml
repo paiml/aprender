@@ -53,7 +53,6 @@ equations:
     - input.len() > 0
     postconditions:
     - result == true implies headings form a proper outline tree
-    lean_theorem: Theorems.HeadingHierarchy
 
   link_wellformedness:
     formula: |
@@ -81,7 +80,6 @@ equations:
     - input is valid UTF-8
     postconditions:
     - result == true implies no untagged code fences
-    lean_theorem: Theorems.CodeFenceLanguage
 
   table_column_parity:
     formula: |
@@ -94,7 +92,6 @@ equations:
     - input is valid UTF-8
     postconditions:
     - result == true implies column count invariant holds
-    lean_theorem: Theorems.TableColumnParity
 
   readme_drift:
     formula: |
@@ -109,7 +106,6 @@ equations:
     - contracts.len() > 0
     postconditions:
     - result.stale == false implies actual == generated
-    lean_theorem: Theorems.ReadmeDrift
 
   svg_structural_safety:
     formula: |
@@ -128,7 +124,6 @@ equations:
     - input.len() > 0
     postconditions:
     - result.is_empty() implies file is safe to render
-    lean_theorem: Theorems.SvgStructuralSafety
 
   required_sections:
     formula: |
@@ -190,7 +185,6 @@ equations:
     - input.len() > 0
     postconditions:
     - result.is_empty() implies file is structurally sound YAML
-    lean_theorem: Theorems.YamlStructuralValidity
 
   yaml_key_convention:
     formula: |
@@ -223,7 +217,6 @@ equations:
     - file.len() >= 4
     postconditions:
     - result == true implies extension matches actual file format
-    lean_theorem: Theorems.MediaMagicBytes
 
   media_metadata_present:
     formula: |
@@ -251,7 +244,6 @@ equations:
     - metadata successfully decoded
     postconditions:
     - result.is_empty() implies all dimensions within bounds
-    lean_theorem: Theorems.MediaDimensionBounds
 
   animation_bounds:
     formula: |
@@ -265,7 +257,6 @@ equations:
     - file is a recognized animation format
     postconditions:
     - result.is_empty() implies animation is bounded
-    lean_theorem: Theorems.AnimationBounds
 
 kernel_structure:
   phases:
@@ -282,33 +273,21 @@ proof_obligations:
   property: Heading hierarchy forms valid tree
   formal: '∀ i: h_i ≤ h_{i-1} + 1 ∧ h_1 = 1 ∧ |{h=1}| = 1'
   applies_to: heading_hierarchy
-  lean:
-    theorem: Theorems.HeadingHierarchy
-    status: sorry
 - id: DI-INV-002
   type: invariant
   property: No script injection in SVG
   formal: 'count(script) = 0 ∧ count(foreignObject) = 0'
   applies_to: svg_structural_safety
-  lean:
-    theorem: Theorems.SvgStructuralSafety
-    status: sorry
 - id: DI-INV-003
   type: invariant
   property: Table column count consistent
   formal: '∀ rows r in table: |r| = |header|'
   applies_to: table_column_parity
-  lean:
-    theorem: Theorems.TableColumnParity
-    status: sorry
 - id: DI-POST-004
   type: postcondition
-  property: README drift detection is sound
-  formal: '¬stale ⟹ actual = generated'
+  property: 'README drift ignores only trailing whitespace and trailing empty lines'
+  formal: '¬stale ↔ norm(actual) = norm(generated), where norm(s) = the lines of s with trailing whitespace removed and trailing empty lines dropped'
   applies_to: readme_drift
-  lean:
-    theorem: Theorems.ReadmeDrift
-    status: sorry
 - id: DI-INV-005
   type: invariant
   property: Link URLs are non-empty and safe
@@ -322,41 +301,26 @@ proof_obligations:
   property: All code fences have language tags
   formal: '∀ fence: lang.len() > 0'
   applies_to: code_fence_language
-  lean:
-    theorem: Theorems.CodeFenceLanguage
-    status: sorry
 - id: DI-INV-007
   type: invariant
   property: YAML parses without errors
   formal: 'serde_yaml::from_str(content).is_ok()'
   applies_to: yaml_structural_validity
-  lean:
-    theorem: Theorems.YamlStructuralValidity
-    status: sorry
 - id: DI-INV-008
   type: invariant
   property: Media magic bytes match extension
   formal: '∀ file: magic(content) = expected_magic(ext)'
   applies_to: media_magic_bytes
-  lean:
-    theorem: Theorems.MediaMagicBytes
-    status: sorry
 - id: DI-BND-009
   type: bound
   property: Media dimensions within safe bounds
   formal: '1 <= width <= 8192 ∧ 1 <= height <= 8192'
   applies_to: media_dimension_bounds
-  lean:
-    theorem: Theorems.MediaDimensionBounds
-    status: sorry
 - id: DI-BND-010
   type: bound
   property: Animation frame count bounded
   formal: '1 <= frame_count <= 1000 ∧ duration_ms <= 60000'
   applies_to: animation_bounds
-  lean:
-    theorem: Theorems.AnimationBounds
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-DOC-001

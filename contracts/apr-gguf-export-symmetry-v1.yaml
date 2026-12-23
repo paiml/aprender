@@ -73,16 +73,6 @@ proof_obligations:
     relabeled as Q8_0), and importDtype Q8_0 = none (APR cannot represent the
     per-32-block Q8_0 layout exactly).
   applies_to: all
-  lean:
-    theorem: GgufExportSymmetry.export_rejects_aprq8
-    module: ProvableContracts.GgufExportSymmetry
-    file: lean/ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
-    status: proved
-    core_only: true
-    mathlib_imports: []
-    notes: >-
-      Companion theorems export_rejects_aprq4 and import_rejects_q8_0 in the
-      same file — all rfl.
 - id: GES-SHAPE-PRESERVE-001
   type: invariant
   property: 'a successful export copies the tensor shape verbatim (shape preserved)'
@@ -90,20 +80,10 @@ proof_obligations:
     exportTensor t = some gt → gt.shape = t.shape. The export path copies dims
     unchanged; the mapped GGML label carries the same shape.
   applies_to: all
-  lean:
-    theorem: GgufExportSymmetry.export_preserves_shape
-    module: ProvableContracts.GgufExportSymmetry
-    file: lean/ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
-    status: proved
-    core_only: true
-    mathlib_imports: []
 - id: GES-PAYLOAD-INVOL-001
   type: idempotency
-  property: 'full-tensor round trip importTensor ∘ exportTensor = id (dtype+shape+bytes preserved bit-for-bit)'
-  formal: |
-    exportTensor t = some gt → importTensor gt = some t. On the exportable
-    subset the raw byte payload, shape, and dtype are all restored exactly —
-    the export/import involution on the tensor payload.
+  property: 'In the Lean model of a tensor, export then import restores it (dtype map inverse; shape and bytes are copied by construction)'
+  formal: 'In the Lean model: exportTensor t = some gt → importTensor gt = some t.'
   prose: true
   applies_to: all
   lean:
@@ -113,6 +93,8 @@ proof_obligations:
     status: proved
     core_only: true
     mathlib_imports: []
+    notes: >-
+      Not proved: the round trip through the Rust exporter and the GGUF import.
 # ── GENUINELY-NOT-APPLICABLE (runtime file-IO / string / GgufReader — L2) ───
 - id: GES-RUNTIME-REJECT-ERRMSG-001
   type: classification
@@ -141,16 +123,17 @@ verification_summary:
   total_obligations: 6
   l2_property_tested: 6
   l3_kani_proved: 1
-  l4_lean_proved: 4
+  l4_lean_proved: 2
   l4_sorry_count: 0
   l4_not_applicable: 2
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
   lean_standalone_verified: true
   notes: >-
-    4 analytic obligations (dtype roundtrip involution, symmetric APR-native
-    rejection, shape preservation, full-tensor payload round-trip identity)
-    proved sorry-free by the standalone `lean` binary (no Mathlib, core-only).
-    4 proved + 2 genuinely-N/A == 6 total → L4. The 2 N/A obligations are
+    2 obligations (dtype roundtrip involution, and the payload round trip on the
+    Lean tensor model) proved sorry-free by the standalone `lean` binary (no
+    Mathlib, core-only). The symmetric APR-native rejection and shape
+    preservation obligations carry no proof label.
+    2 proved + 2 genuinely-N/A of 6 total. The 2 N/A obligations are
     RUNTIME facts (export_apr_to_gguf_raw error-message string; GgufReader
     parsing an on-disk GGUF) — file-IO / byte-layout / string content with no
     algebraic identity; proving them in Lean would be theater. They are

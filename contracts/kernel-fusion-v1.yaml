@@ -318,8 +318,8 @@ proof_obligations:
 # memory-traffic optimization, never a semantic change). Proved sorry-free in
 # CORE Lean 4 (no Mathlib) over List Int, verified with the standalone `lean`.
 - type: equivalence
-  property: SwiGLU activation×multiply fusion — fused(x) == unfused(x)
-  formal: swigluFused f u v = hmul (vmap f u) v
+  property: Loop fusion of activation and multiply — one pass equals two passes (integer list model, exact arithmetic)
+  formal: "∀ f : Int → Int, ∀ u v : List Int: swigluFused f u v = hmul (vmap f u) v"
   applies_to: all
   id: FUSION-FWD-001
   lean:
@@ -333,9 +333,10 @@ proof_obligations:
       (single pass) equals mapping f then multiplying — for ANY f : Int → Int
       (SiLU/SwiGLU is one instance). Covers FUSION-001 (FusedSwigluKernel) and
       FUSION-007 (FusedGateUpKernel SwiGLU output). Structural induction, sorry-free.
+      Not proved - anything about SiLU or the f32 results of the fused kernels.
 - type: equivalence
-  property: Multi-projection GEMV fusion — stacked GEMV == concatenated GEMVs
-  formal: matvec (A ++ B) x = matvec A x ++ matvec B x
+  property: GEMV over stacked rows equals the concatenated GEMVs (integer list model, exact arithmetic)
+  formal: "∀ A B : List (List Int), ∀ x : List Int: matvec (A ++ B) x = matvec A x ++ matvec B x"
   applies_to: all
   id: FUSION-FWD-002
   lean:
@@ -350,43 +351,33 @@ proof_obligations:
       concatenation of the separate per-projection GEMV outputs. This is the
       forward-equivalence of FUSION-006 (FusedQKVKernel, 3-way matvec_append3)
       and FUSION-010 (FusedGateUpQ4KGemvKernel, 2-way). Structural induction, sorry-free.
+      Not proved - anything about the f32 or quantized fused GEMV kernels.
 - type: equivalence
   property: Pipeline fusion — fused GEMM+bias+GELU == staged composition
   formal: fuse3 f g h x = f (g (h x))
   applies_to: all
   id: FUSION-FWD-003
-  lean:
-    theorem: Fusion.pipeline_fusion_correct
-    module: ProvableContracts.Fusion
-    status: proved
-    depends_on:
-    - Fusion.gemm_bias_gelu_fusion
-    mathlib_imports: []
-    notes: >-
-      CORE-ONLY Lean. A fused 3-stage pipeline equals the composition of its
-      stages; gemm_bias_gelu_fusion instantiates f=vmap gelu, g=vadd bias,
-      h=matvec W to certify FUSION-008 (FusedGemmBiasGeluKernel) computes exactly
-      gelu(bias + W·x). Proved by rfl, sorry-free.
 verification_summary:
   total_obligations: 6
   l2_property_tested: 3
   l3_kani_proved: 3
-  l4_lean_proved: 3
+  l4_lean_proved: 2
   l4_sorry_count: 0
   l4_not_applicable: 3
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Fusion/Correctness.lean
   scope_honesty: >-
-    HONEST L4: 3 analytic-proved + 3 genuinely-N/A == 6 total obligations.
+    2 analytic-proved + 3 genuinely-N/A + 1 without a proof label == 6 total obligations.
 
-    The 3 fusion forward-equivalence obligations (FUSION-FWD-001/002/003) are
-    ALGEBRAIC identities — a fused kernel computes exactly the value of the
-    unfused sequence it replaces — proved sorry-free in CORE Lean 4 (no Mathlib,
+    The 2 fusion identities (FUSION-FWD-001/002) are list identities over an
+    integer model, not statements about the f32 kernels — proved sorry-free in
+    CORE Lean 4 (no Mathlib,
     no ProvableContracts imports) over List Int, verified with the standalone
     `lean` binary (exit 0, 0 sorry). The integer fold model is exact arithmetic;
-    it establishes the exact-arithmetic forward map is invariant under fusion,
-    which is the real-number result modulo the fold model. FUSION-FWD-001 is
+    it establishes the exact-arithmetic forward map is invariant under fusion.
+    FUSION-FWD-001 is
     proved for ANY activation f : Int → Int (strictly stronger than a
-    SiLU-specific claim).
+    SiLU-specific claim). FUSION-FWD-003 carries no proof label, because its
+    theorem only restates a definition.
 
     The 3 registry obligations (registry completeness, ACTIVE call-site validity,
     BLOCKED benchmark completeness) are GENUINELY-NOT-APPLICABLE to Lean: they

@@ -66,7 +66,6 @@ equations:
     - result.num_layers == model.num_layers
     - result.hidden_dim == model.hidden_dim
     - result.tensors.iter().zip(model.tensors.iter()).all(|(r, o)| r.shape() == o.shape())
-    lean_theorem: Theorems.PruneArchitecturePreservation
 
   distill_knowledge_transfer:
     formula: |
@@ -91,7 +90,6 @@ equations:
     - kl_final < kl_initial (student learned from teacher)
     - teacher.weights == teacher_original.weights (teacher unchanged)
     - result.output_dim == teacher.output_dim
-    lean_theorem: Theorems.DistillKnowledgeTransfer
 
   finetune_lora_rank_correctness:
     formula: |
@@ -117,7 +115,6 @@ equations:
     - result.adapters.len() > 0
     - result.adapters.iter().all(|a| a.B.shape()[1] == r && a.A.shape()[0] == r)
     - result.base_weights_hash() == model.weights_hash()
-    lean_theorem: Theorems.FinetuneLora_RankCorrectness
 
   finetune_checkpoint_determinism:
     formula: |
@@ -142,7 +139,6 @@ equations:
     - sha256(ckpt1_bytes) == sha256(ckpt2_bytes) for same inputs
     - ckpt.base_model_ref.is_some()
     - ckpt.adapter_weights.len() > 0
-    lean_theorem: Theorems.FinetuneCheckpointDeterminism
 
 kernel_structure:
   phases:
@@ -165,37 +161,25 @@ proof_obligations:
     status: sorry
 - id: AMO-INV-002
   type: invariant
-  property: Pruned model preserves original architecture
-  formal: result.num_layers == model.num_layers && result.hidden_dim == model.hidden_dim && shapes_equal(result, model)
+  property: Pruning without depth removal preserves architecture
+  formal: method != Depth ⇒ result.num_layers == model.num_layers && result.hidden_dim == model.hidden_dim && names_equal(result, model) && shapes_equal(result, model)
   applies_to: prune_architecture_preservation
-  lean:
-    theorem: Theorems.PruneArchitecturePreservation
-    status: sorry
 - id: AMO-MON-003
   type: monotonicity
-  property: Student KL divergence from teacher decreases during distillation
-  formal: KL(student_T, teacher_T) decreases monotonically (EMA-smoothed)
+  property: Distillation ends with a lower student KL divergence on the test fixture
+  formal: smoothed KL(student_T, teacher_T) at the last step < smoothed KL at the first step, on the test fixture
   tolerance: 1e-4
   applies_to: distill_knowledge_transfer
-  lean:
-    theorem: Theorems.DistillKnowledgeTransfer
-    status: sorry
 - id: AMO-INV-004
   type: invariant
   property: LoRA adapters have correct rank and base weights are frozen
   formal: adapter.B.shape == (d, r) && adapter.A.shape == (r, k) && base_weights unchanged
   applies_to: finetune_lora_rank_correctness
-  lean:
-    theorem: Theorems.FinetuneLora_RankCorrectness
-    status: sorry
 - id: AMO-DET-005
   type: determinism
   property: Same seed and data produce bit-identical fine-tuning checkpoints
   formal: sha256(finetune(m, d, s)) == sha256(finetune(m, d, s))
   applies_to: finetune_checkpoint_determinism
-  lean:
-    theorem: Theorems.FinetuneCheckpointDeterminism
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-OPT-001
@@ -380,13 +364,13 @@ kani_harnesses:
   strategy: bounded_int
   harness: verify_prune_sparsity_target
 - id: KANI-OPT-002
-  obligation: Pruned model preserves original architecture
+  obligation: Pruning without depth removal preserves architecture
   property: Layer count, hidden dim, and tensor shapes unchanged after pruning
   bound: 8
   strategy: exhaustive
   harness: verify_prune_architecture_preserved
 - id: KANI-OPT-003
-  obligation: Student KL divergence from teacher decreases during distillation
+  obligation: Distillation ends with a lower student KL divergence on the test fixture
   property: KL divergence between student and teacher outputs decreases over training
   bound: 16
   strategy: bounded_int

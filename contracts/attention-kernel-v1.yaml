@@ -54,7 +54,7 @@ proof_obligations:
 - id: ATT-BND-002
   type: bound
   property: Attention weights in (0,1)
-  formal: 0 < attn_{ij} < 1 for all i,j
+  formal: "∀ i,j with m >= 2 keys, over the real numbers: 0 < attn_{ij} < 1"
   applies_to: all
   lean:
     theorem: Attention.attention_weights_bounded
@@ -64,7 +64,7 @@ proof_obligations:
     - Softmax.softmax_bounded
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    notes: With ≥2 keys, each softmax weight lies strictly in (0,1); reuses softmax_bounded
+    notes: With ≥2 keys, each softmax weight lies strictly in (0,1); reuses softmax_bounded. Not proved - f32 arithmetic, and m = 1 (there w = 1).
 - id: ATT-BND-003
   type: bound
   property: Output bounded by V
@@ -92,7 +92,7 @@ proof_obligations:
 - id: ATT-INV-005
   type: invariant
   property: Scaling factor
-  formal: Uses 1/√d_k scaling (not 1/d_k)
+  formal: "∀ d_k > 0, over the real numbers: (1/√d_k)^2 = 1/d_k"
   applies_to: all
   lean:
     theorem: Attention.scale_factor_sq
@@ -105,7 +105,7 @@ proof_obligations:
     - Mathlib.Analysis.SpecialFunctions.Sqrt
     notes: 'scale = 1/√d_k is well-defined and positive (scale_factor_pos), squares to 1/d_k
       (scale_factor_sq → pins it to d_k^{-1/2}), and strictly exceeds the linear 1/d_k for d_k>1
-      (scale_factor_ne_linear) — proving the sqrt scaling, not 1/d_k'
+      (scale_factor_ne_linear) — proving the sqrt scaling, not 1/d_k. Not proved: that the attention weights apply this scale.'
 verification_summary:
   total_obligations: 5
   l2_property_tested: 5

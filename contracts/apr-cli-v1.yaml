@@ -48,7 +48,6 @@ equations:
     postconditions:
     - "On Ok: cli.command is a valid Commands variant"
     - "On Err: exit code 2 (clap convention)"
-    lean_theorem: Theorems.Command_Parse_Determinism
 
   contract_gate_enforcement:
     formula: |
@@ -87,7 +86,6 @@ equations:
     postconditions:
     - "On Ok: model files pass metadata-only validation (ALB-099)"
     - "On Err(ValidationFailed): exit code 5"
-    lean_theorem: Theorems.Contract_Gate_Enforcement
 
   training_plan_apply_semantics:
     formula: |
@@ -119,7 +117,6 @@ equations:
     postconditions:
     - "plan: serializable to JSON/YAML"
     - "apply: checkpoints exist at output_dir"
-    lean_theorem: Theorems.Training_Plan_Apply_Semantics
 
   tokenizer_training_correctness:
     formula: |
@@ -150,7 +147,6 @@ equations:
     - algorithm in {"bpe", "wordpiece", "unigram"}
     postconditions:
     - "apply: vocab.json is valid JSON with exactly vocab_size entries"
-    lean_theorem: Theorems.Tokenizer_Training_Correctness
 
   pipe_stdin_support:
     formula: |
@@ -193,7 +189,6 @@ equations:
     postconditions:
     - Resolved path points to an existing regular file
     - No temporary files remain after command completes
-    lean_theorem: Theorems.Pipe_Stdin_Support
 
   model_path_resolution:
     formula: |
@@ -221,7 +216,6 @@ equations:
     postconditions:
     - Ok(p) implies p.exists() && p.is_file()
     - Err(FileNotFound) implies !path.exists()
-    lean_theorem: Theorems.Model_Path_Resolution
 
 kernel_structure:
   phases:
@@ -236,35 +230,23 @@ proof_obligations:
 - id: AC-DET-001
   type: determinism
   property: Command parsing is deterministic
-  formal: forall argv, parse(argv) == parse(argv)
+  formal: 'forall argv: two runs of parse(argv) give the same result'
   applies_to: command_parse_determinism
-  lean:
-    theorem: Theorems.CommandParseDeterminism
-    status: sorry
 - id: AC-CMP-002
   type: completeness
   property: Contract gate exempts diagnostic commands
   formal: forall cmd in DiagnosticCommands, extract_model_paths(cmd) == []
   applies_to: contract_gate_enforcement
-  lean:
-    theorem: Theorems.ContractGateEnforcement
-    status: sorry
 - id: AC-INV-003
   type: invariant
   property: Skip-contract flag bypasses model validation
   formal: cli.skip_contract == true -> no validate_model_contract() call
   applies_to: contract_gate_enforcement
-  lean:
-    theorem: Theorems.ContractGateEnforcementSkip
-    status: sorry
 - id: AC-INV-004
   type: invariant
   property: Training plan is pure (no side effects)
   formal: fs_state_before(train_plan(args)) == fs_state_after(train_plan(args))
   applies_to: training_plan_apply_semantics
-  lean:
-    theorem: Theorems.TrainingPlanApplySemantics
-    status: sorry
 - id: AC-POST-005
   type: postcondition
   property: Global --json flag propagates to all subcommands
@@ -275,29 +257,20 @@ proof_obligations:
     status: sorry
 - id: AC-POST-006
   type: postcondition
-  property: Tokenizer vocabulary size matches requested size
-  formal: len(vocab) == vocab_size after tokenize_apply()
+  property: Tokenizer vocabulary size is bounded
+  formal: 'BPE and WordPiece: len(vocab) <= max(vocab_size, special tokens + initial symbols); Unigram: len(vocab) <= vocab_size + 1'
   tolerance: 1e-6
   applies_to: tokenizer_training_correctness
-  lean:
-    theorem: Theorems.TokenizerTrainingCorrectness
-    status: sorry
 - id: AC-INV-007
   type: invariant
   property: Stdin tempfile cleaned up via RAII
   formal: forall invocation, tmp_files_after <= tmp_files_before
   applies_to: pipe_stdin_support
-  lean:
-    theorem: Theorems.PipeStdinSupport
-    status: sorry
 - id: AC-INV-008
   type: invariant
   property: Alias commands parse identically
-  formal: forall dir, resolve_model_path(dir) == resolve_model_path(dir)
+  formal: 'forall alias argv: parse(alias argv) == parse(canonical argv)'
   applies_to: model_path_resolution
-  lean:
-    theorem: Theorems.ModelPathResolution
-    status: sorry
 - id: AC-POST-009
   type: postcondition
   property: Directory resolution prioritizes index.json over shard files
@@ -305,9 +278,6 @@ proof_obligations:
     dir.contains("model.safetensors.index.json") ->
     resolve_model_path(dir) == Ok(dir/"model.safetensors.index.json")
   applies_to: model_path_resolution
-  lean:
-    theorem: Theorems.ModelPathResolutionShardPriority
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-ACLI-001
@@ -557,7 +527,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_training_apply_output_dir
 - id: KANI-ACLI-006
-  obligation: Tokenizer vocabulary size matches requested size
+  obligation: Tokenizer vocabulary size is bounded
   property: len(vocab) == vocab_size after tokenize_apply()
   bound: 8
   strategy: exhaustive

@@ -50,7 +50,7 @@ proof_obligations:
 - id: RN-INV-005
   type: invariant
   property: Scale invariance
-  formal: "∀ α ≠ 0: RMSNorm(α·x) = sign(α) · RMSNorm(x) · √((m + ε) / (m + ε/α²)), m = mean(x²); the factor → 1 as α²·m/ε → ∞"
+  formal: "∀ α, x: RMS(α·x) = |α| · RMS(x) at ε = 0, over the reals"
   applies_to: all
   lean:
     theorem: RMSNorm.rms_scale_zero_eps
@@ -62,7 +62,7 @@ proof_obligations:
     - Real.sqrt_sq_eq_abs
     mathlib_imports:
     - Mathlib.Data.Real.Sqrt
-    notes: "Proved for ε=0: RMS(αx) = |α|·RMS(x), i.e. the formal's factor is exactly 1. That is the α²·mean(x²) ≫ ε regime ONLY. With ε = 1e-6 in the implementation the factor is < 1 whenever α²·mean(x²) is comparable to ε -- PMAT-3627: data = [0, -0.15964308], α = 0.012254778 gives α²·m = 1.91e-6 and a 19% discrepancy from the ε=0 form. The proptest asserts the ε>0 formal with a relative tolerance; the ε=0 theorem is its limit, not its statement."
+    notes: "Proved for ε=0 only: RMS(αx) = |α|·RMS(x). Not proved: for ε>0, RMSNorm(α·x) = sign(α)·RMSNorm(x)·√((m+ε)/(m+ε/α²)) with m = mean(x²) and α ≠ 0. With ε = 1e-6 the factor differs from 1 when α²·m is comparable to ε (PMAT-3627: a 19% discrepancy from the ε=0 form). The proptest prop_scale_invariance asserts the ε>0 identity with a relative tolerance."
 
 - id: RN-BND-006
   type: bound
@@ -87,7 +87,7 @@ proof_obligations:
 - id: RN-IDEM-008
   type: idempotency
   property: Normalized RMS ≈ 1
-  formal: RMS(RMSNorm(x)/γ) ≈ 1 when γ = 1
+  formal: RMS(RMSNorm(x)) = 1 when γ = 1, ε = 0 and mean(x²) > 0, over the reals
   applies_to: all
   lean:
     theorem: RMSNorm.normalized_rms_one
@@ -103,7 +103,8 @@ proof_obligations:
     - Mathlib.Data.Real.Sqrt
     notes: 'Proved for γ=1, ε=0, non-degenerate input (mean(x²)>0): mean((xᵢ/RMS)²)
       = mean(x²)/RMS² = 1, so RMS(RMSNorm(x)) = √1 = 1. Zero-vector edge case
-      (RMS=0) covered by FALSIFY-RN-004.'
+      (RMS=0) covered by FALSIFY-RN-004. Not proved: the ε>0 case, where the RMS is
+      below 1.'
 verification_summary:
   total_obligations: 8
   l2_property_tested: 8
@@ -116,7 +117,7 @@ verification_summary:
   - obligation: Scale invariance
     theorem: RMSNorm.rms_scale_zero_eps
     file: ProvableContracts/Theorems/RMSNorm/ScaleInvariance.lean
-    note: proved for eps=0 (RMS(alpha*x) = |alpha|*RMS(x)); full scale invariance follows
+    note: proved for eps=0 only (RMS(alpha*x) = |alpha|*RMS(x))
   - obligation: RMS denominator is positive
     theorem: RMSNorm.rms_pos
     file: ProvableContracts/Theorems/RMSNorm/DenominatorPositive.lean

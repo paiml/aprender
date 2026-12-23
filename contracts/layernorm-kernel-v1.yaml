@@ -57,7 +57,7 @@ proof_obligations:
 - id: LN-INV-002
   type: invariant
   property: Standardization
-  formal: '|var(LN(x)) - 1.0| < eps when gamma = 1, beta = 0'
+  formal: 'over the reals, eps = 0 and var(x) > 0: var(LN(x)) = 1 when gamma = 1, beta = 0'
   tolerance: 1.0e-05
   applies_to: all
   lean:
@@ -70,7 +70,7 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Algebra.BigOperators.Field
     - Mathlib.Data.Real.Sqrt
-    notes: var(LN(x))=variance(x)/(variance(x)+ε); ideal ε=0 with variance>0 gives exactly 1
+    notes: var(LN(x))=variance(x)/(variance(x)+ε); ideal ε=0 with variance>0 gives exactly 1. Not proved, |var(LN(x)) - 1| within a tolerance for ε>0
 - id: LN-BND-003
   type: bound
   property: Denominator strictly positive
@@ -94,7 +94,7 @@ proof_obligations:
 - id: LN-IDEM-005
   type: idempotency
   property: Idempotent under identity affine
-  formal: '|LN(LN(x)) - LN(x)| < eps when gamma = 1, beta = 0'
+  formal: 'over the reals, eps = 0 and var(x) > 0: LN(LN(x)) = LN(x) when gamma = 1, beta = 0'
   tolerance: 1.0e-05
   applies_to: all
   lean:
@@ -107,11 +107,11 @@ proof_obligations:
     - LayerNorm.variance_layernorm_standardized
     mathlib_imports:
     - Mathlib.Data.Real.Sqrt
-    notes: LN(x) is mean-0 unit-variance (ε=0, variance>0), so re-normalizing is the identity
+    notes: LN(x) is mean-0 unit-variance (ε=0, variance>0), so re-normalizing is the identity. Not proved, the ε>0 case
 - id: LN-INV-006
   type: invariant
-  property: Shift invariance
-  formal: '|LN(x + c) - LN(x)| < eps for any scalar c'
+  property: Shift invariance of the variance
+  formal: '∀ x, c: var(x + c) = var(x), over the reals'
   tolerance: 1.0e-06
   applies_to: all
   lean:
@@ -123,7 +123,7 @@ proof_obligations:
     - LayerNorm.centered_shift
     mathlib_imports:
     - Mathlib.Algebra.BigOperators.Group.Finset
-    notes: mean(x+c) = mean(x)+c, so centered values unchanged, variance unchanged
+    notes: mean(x+c) = mean(x)+c, so centered values unchanged, variance unchanged. Not proved, LN(x + c) = LN(x)
 verification_summary:
   total_obligations: 6
   l2_property_tested: 6
@@ -136,7 +136,7 @@ verification_summary:
   - obligation: Denominator strictly positive
     theorem: LayerNorm.ln_denom_pos
     file: ProvableContracts/Theorems/LayerNorm/DenominatorPositive.lean
-  - obligation: Shift invariance
+  - obligation: Shift invariance of the variance
     theorem: LayerNorm.variance_shift
     file: ProvableContracts/Theorems/LayerNorm/ShiftInvariance.lean
   - obligation: Centering
@@ -149,8 +149,8 @@ verification_summary:
     theorem: LayerNorm.layernorm_idempotent
     file: ProvableContracts/Theorems/LayerNorm/Idempotency.lean
   notes: 5 of 6 obligations proved sorry-free in Lean 4 (Mathlib-backed) — centering,
-    standardization (var=variance/(variance+ε); =1 at ε=0), idempotency, shift
-    invariance, denominator positivity. The 1 remaining obligation (SIMD-matches-scalar
+    standardization (var=variance/(variance+ε); =1 at ε=0), idempotency at ε=0, shift
+    invariance of the variance, denominator positivity. The 1 remaining obligation (SIMD-matches-scalar
     within 8 ULP) is a runtime floating-point equivalence with no algebraic statement
     — genuinely not analytically provable (N/A). Analytic proofs use ε=0 for the
     exact standardization/idempotency invariants (ε>0 gives the variance/(variance+ε)
@@ -267,8 +267,8 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-LAYERN-009
-  obligation: Shift invariance
-  property: Shift invariance
+  obligation: Shift invariance of the variance
+  property: Shift invariance of the variance
   bound: 8
   strategy: exhaustive
 qa_gate:

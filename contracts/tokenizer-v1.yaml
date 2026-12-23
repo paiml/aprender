@@ -67,8 +67,8 @@ proof_obligations:
 
   - id: T2901-BND-002
     type: bound
-    property: "Vocab-id bound: every emitted id is a valid index"
-    formal: "∀ t ∈ vocab: encode(t) < vocab.length"
+    property: 'Vocab-id bound in a list model: the id of an in-vocabulary token is a valid index'
+    formal: '∀ t ∈ vocab (a list, encode = index of): encode(t) < vocab.length'
     applies_to: all
     lean:
       theorem: Tokenizer.encode_lt_vocab_size
@@ -78,12 +78,12 @@ proof_obligations:
         - List.idxOf_lt_length_of_mem
       mathlib_imports:
         - Mathlib.Data.List.Basic
-      notes: "Every id produced by encode for an in-vocab token lies in [0, vocab_size)."
+      notes: "Every id produced by encode for an in-vocab token lies in [0, vocab_size). Not proved: the bound for ids emitted by the BPE, WordPiece or Unigram encoders."
 
   - id: T2901-INV-003
     type: invariant
-    property: "Encode is injective on the vocabulary (ids are single-valued)"
-    formal: "∀ t₁ t₂ ∈ vocab: encode(t₁) = encode(t₂) ⟹ t₁ = t₂"
+    property: 'Encode is injective on a list vocabulary'
+    formal: '∀ t₁ t₂ ∈ vocab (a list, encode = index of): encode(t₁) = encode(t₂) ⟹ t₁ = t₂'
     applies_to: all
     lean:
       theorem: Tokenizer.encode_injOn
@@ -93,12 +93,12 @@ proof_obligations:
         - Tokenizer.decode_encode
       mathlib_imports:
         - Mathlib.Data.List.Basic
-      notes: "Distinct in-vocab tokens get distinct ids — what makes decode a genuine inverse."
+      notes: "Distinct in-vocab tokens get distinct ids — what makes decode a genuine inverse. Not proved: injectivity for the map vocabularies of the Rust loaders."
 
   - id: T2901-INV-004
     type: invariant
-    property: "BPE merge-order determinism: lowest-rank applicable merge is unique"
-    formal: "∀ s : Finset ℕ, r₁ r₂ ∈ s minimal ⟹ r₁ = r₂"
+    property: 'The minimum rank in a finite set of ranks is unique'
+    formal: '∀ s : Finset ℕ, r₁ r₂ ∈ s minimal ⟹ r₁ = r₂'
     applies_to: all
     lean:
       theorem: Tokenizer.merge_rank_unique
@@ -108,7 +108,7 @@ proof_obligations:
         - le_antisymm
       mathlib_imports:
         - Mathlib.Data.Finset.Lattice.Fold
-      notes: "One BPE step is deterministic: the minimum-rank applicable merge is uniquely determined (no dependence on iteration order/tie-break)."
+      notes: "One BPE step is deterministic: the minimum-rank applicable merge is uniquely determined (no dependence on iteration order/tie-break). Not proved: that two merge pairs cannot share the minimum rank."
 
   # ── Runtime / empirical obligations (no algebraic core) ──────────
   - id: T2901-PRE-005

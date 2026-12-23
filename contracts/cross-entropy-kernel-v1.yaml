@@ -75,17 +75,6 @@ proof_obligations:
   formal: '|CE(t, x) - (-sum(t_i * log_softmax(x)_i))| < eps'
   tolerance: 1.0e-06
   applies_to: all
-  lean:
-    theorem: ProvableContracts.CrossEntropy.cross_entropy_eq_nll
-    module: ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
-    status: proved
-    mathlib_imports:
-    - Mathlib.Data.Real.Basic
-    notes: >-
-      Exact real-arithmetic identity CE(t,z) = -sum_i t_i * log_softmax(z)_i (rfl).
-      The fused and separate (log_softmax then NLL) evaluations compute the same
-      real expression; the contract's 1e-6 tolerance is the residual float rounding
-      between the two computation orders.
 - id: CE-BND-004
   type: bound
   property: Finite output for finite inputs
@@ -97,12 +86,8 @@ proof_obligations:
   tolerance: 8.0
   applies_to: simd
 - type: equivalence
-  property: Backward gradient respects reduction mode (PyTorch parity)
-  formal: >-
-    dCE/dlogits = (softmax(logits) - onehot(targets)) * s, where the upstream
-    scale s is: 1/batch for Reduction::Mean, 1 for Reduction::Sum, and the
-    per-sample upstream gradient upstream[b] broadcast across sample b's classes
-    for Reduction::None. Sum MUST NOT divide by batch.
+  property: One-hot cross-entropy gradient for one sample is softmax minus one-hot (scale 1)
+  formal: "∀ one sample z over the real numbers, target class k, index i: dCE/dz_i = softmax(z)_i - onehot(k)_i"
   tolerance: 1.0e-06
   applies_to: all
   id: F-AUTOGRAD-CE-REDUCTION-001
@@ -130,7 +115,8 @@ proof_obligations:
       (per-sample upstream) reduction scales are the scalar multiple
       s·(softmax-onehot) via HasDerivAt.const_mul — an algebraic corollary
       still enforced Rust-side by the F-AUTOGRAD-CE-REDUCTION-001-{SUM,MEAN,NONE}
-      falsification tests (Bishop 2006, eq. 4.108).
+      falsification tests (Bishop 2006, eq. 4.108). Not proved: the Mean, Sum
+      and None reduction scales over a batch, and any f32 result.
 - type: equivalence
   property: Label smoothing distributes eps/C off-target mass (PyTorch parity)
   formal: >-
@@ -155,18 +141,9 @@ proof_obligations:
   formal: sum_i softmax(z)_i = 1, i.e. the numerators sum to the denominator Z = sum_j exp(z_j)
   applies_to: all
   id: OBLIG-SOFTMAX-PARTITION-OF-UNITY
-  lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_partition
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
-    status: proved
-    core_only: true
-    notes: >-
-      Core-only (prelude, no Mathlib). softmax normalizes by exactly Z = sum_j
-      exp(z_j), so the numerator list sums to the denominator; in Z-scaled fixed
-      point the outputs sum to the full scale Z, which is Sum_i w_i/Z = 1.
 - type: bound
-  property: Softmax outputs are strictly positive (lower bound of (0,1])
-  formal: softmax(z)_i > 0 for all i; equivalently the partition function Z > 0
+  property: The softmax denominator is strictly positive (integer-weight model)
+  formal: "∀ integer weights with w_0 > 0 ∧ (∀ j > 0: w_j >= 0): Z = Σ_j w_j > 0"
   applies_to: all
   id: OBLIG-SOFTMAX-POSITIVE
   lean:
@@ -177,9 +154,10 @@ proof_obligations:
     notes: >-
       Core-only. Z = sum of exp-weights is strictly positive (each exp(z_j) > 0),
       so softmax(z)_i = w_i/Z > 0. Proved over Int weights with positive head.
+      Not proved: exp, the division, softmax(z)_i > 0 itself, or any f32 result.
 - type: bound
-  property: Softmax outputs are at most one (upper bound of (0,1])
-  formal: softmax(z)_i <= 1 for all i; equivalently each weight w_i <= Z
+  property: Each softmax weight is at most the sum of the weights (integer-weight model)
+  formal: "∀ integer weights w_j >= 0, ∀ i: w_i <= Z = Σ_j w_j"
   applies_to: all
   id: OBLIG-SOFTMAX-LE-ONE
   lean:
@@ -190,38 +168,22 @@ proof_obligations:
     notes: >-
       Core-only. Each exp-weight is one term of the positive sum Z, so w_i <= Z,
       hence softmax(z)_i = w_i/Z <= 1. Proved by induction over Int weight lists.
+      Not proved: exp, the division, softmax(z)_i <= 1 itself, or any f32 result.
 - type: bound
   property: Softmax outputs are strictly below one when mass exists elsewhere
   formal: softmax(z)_i < 1 when sum_{j!=i} exp(z_j) > 0; equivalently w_i < Z
   applies_to: all
   id: OBLIG-SOFTMAX-LT-ONE
-  lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_num_lt_denom
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
-    status: proved
-    core_only: true
-    notes: >-
-      Core-only. With strictly-positive mass in the remaining classes, the head
-      weight is strictly below Z, so softmax(z)_i < 1 (never saturates at 1).
 - type: equivalence
   property: Log-softmax decomposition (log_softmax = z - logsumexp)
   formal: log_softmax(z)_i = z_i - lse, with lse = log(sum_j exp(z_j))
   applies_to: all
   id: OBLIG-LOG-SOFTMAX-DECOMPOSITION
-  lean:
-    theorem: ProvableContracts.LogSoftmaxCore.log_softmax_decomp
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
-    status: proved
-    core_only: true
-    notes: >-
-      Core-only definitional identity log_softmax(z)_i = z_i - lse; the companion
-      core theorem log_softmax_nonpos re-proves CE-BND-001 (log_softmax <= 0) over
-      Int from z_i <= lse, independent of the Mathlib proof of the same bound.
 verification_summary:
   total_obligations: 12
   l2_property_tested: 11
   l3_kani_proved: 3
-  l4_lean_proved: 9
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true

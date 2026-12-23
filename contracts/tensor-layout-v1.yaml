@@ -742,30 +742,6 @@ proof_obligations:
   property: Transpose shape correctness
   formal: for all 2D tensors, apr_shape[0] == gguf_shape[1] and apr_shape[1] == gguf_shape[0]
   applies_to: all
-  lean:
-    theorem: TensorLayout.transpose_shape_swap
-    module: ProvableContracts.Theorems.TensorLayout.IndexAlgebra
-    status: proved
-    depends_on:
-    - TensorLayout.transpose_size_preserved
-    - TensorLayout.transpose_shape_1d_identity
-    - TensorLayout.idx_lt
-    - TensorLayout.unrow_idx
-    - TensorLayout.uncol_idx
-    - TensorLayout.idx_unrow_uncol
-    - TensorLayout.idx_injective
-    - TensorLayout.transpose_reindex_bijective
-    - TensorLayout.row_stride
-    - TensorLayout.col_stride
-    notes: >-
-      Core-only Lean (no imports), verifies with `lean <file>`. Proves the
-      full row-major index algebra: 2-D transpose swaps the shape pair exactly
-      (apr_shape[0]=gguf_shape[1], apr_shape[1]=gguf_shape[0]), 1-D is identity,
-      element count preserved; and the underlying idx(i,j)=i*ncols+j is a
-      bijection on the valid rectangle (range + two-sided inverse unidx =
-      (·/ncols, ·%ncols) ⇒ injective/surjective), the transpose reindex
-      out[r*cols+c]=in[c*rows+r] is an element-preserving bijection, and strides
-      are contiguous (row=ncols, col=1).
 - id: TL7266-POST-003
   type: postcondition
   property: Density enforcement
@@ -781,14 +757,11 @@ verification_summary:
   total_obligations: 4
   l2_property_tested: 4
   l3_kani_proved: 4
-  l4_lean_proved: 1
+  l4_lean_proved: 0
   l4_sorry_count: 0
   l4_not_applicable: 3
   mathlib_imports: false
-  lean_proved_obligations:
-  - obligation: Transpose shape correctness
-    theorem: TensorLayout.transpose_shape_swap
-    file: ProvableContracts/Theorems/TensorLayout/IndexAlgebra.lean
+  lean_proved_obligations: []
   not_applicable_obligations:
   - obligation: Validated tensor rejects NaN and Inf
     reason: >-
@@ -810,10 +783,9 @@ verification_summary:
       KANI-LAYOUT-004 + FALSIFY-007/008. Class (b) — compile-time-enforced, not
       Lean-analytic.
   notes: >-
-    1 of 4 obligations is analytic (Transpose shape correctness) and is proved
-    core-only in Lean 4 (no Mathlib, no `sorry`); the other 3 are genuinely
+    Transpose shape correctness carries no proof label; the other 3 are genuinely
     non-analytic runtime/compile-time obligations marked N/A with reasons above.
-    proved(1) + N/A(3) == total(4), proved > 0 ⇒ honest L4.
+    proved(0) + N/A(3) + unlabelled(1) == total(4).
 kani_harnesses:
 - id: KANI-LAYOUT-001
   obligation: Validated tensor rejects NaN and Inf

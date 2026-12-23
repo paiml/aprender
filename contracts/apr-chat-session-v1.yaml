@@ -36,7 +36,6 @@ equations:
     - model is loaded and ready for inference
     postconditions:
     - "on Exit: KV-cache freed, session optionally saved to disk"
-    lean_theorem: Theorems.SessionStateMachine
 
   chat_template_application:
     formula: |
@@ -57,7 +56,6 @@ equations:
     postconditions:
     - result contains the original prompt text
     - result starts with template prefix
-    lean_theorem: Theorems.ChatTemplateApplication
 
   kv_cache_management:
     formula: |
@@ -100,7 +98,6 @@ equations:
     postconditions:
     - "save: file exists and is valid JSON"
     - "load: session.history == saved session.history"
-    lean_theorem: Theorems.SessionPersistence
 
 kernel_structure:
   phases:
@@ -117,17 +114,11 @@ proof_obligations:
   property: Ctrl-C returns to input
   formal: "Init->WaitInput->Generating->WaitInput->...->Exit, Ctrl-C returns to WaitInput"
   applies_to: session_state_machine
-  lean:
-    theorem: Theorems.SessionStateMachine
-    status: sorry
 - id: ACS-IDEM-002
   type: idempotency
-  property: Template application idempotent
-  formal: structure(apply(apply(p))) == structure(apply(p))
+  property: 'Template application is deterministic (it is not idempotent: formatting a formatted prompt wraps it again)'
+  formal: '∀ runs r₁ r₂ with the same prompt, history and template ⇒ apply_template(r₁) == apply_template(r₂)'
   applies_to: chat_template_application
-  lean:
-    theorem: Theorems.ChatTemplateApplication
-    status: sorry
 - id: ACS-BND-003
   type: bound
   property: KV-cache bounded
@@ -143,17 +134,11 @@ proof_obligations:
   formal: load(save(session)).history == session.history
   tolerance: 0.0
   applies_to: session_persistence
-  lean:
-    theorem: Theorems.SessionPersistence
-    status: sorry
 - id: ACS-INV-005
   type: invariant
   property: History is append-only
   formal: history[0..n] unchanged after appending turn n+1
   applies_to: session_state_machine
-  lean:
-    theorem: Theorems.SessionHistoryAppendOnly
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-CHAT-001
