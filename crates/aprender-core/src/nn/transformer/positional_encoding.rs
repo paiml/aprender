@@ -273,9 +273,19 @@ pub(crate) fn transpose_last_two(x: &Tensor) -> Tensor {
     result
 }
 
+/// Records the backward step of `x + constant`, `result` having the shape of `x`:
+/// the gradient passes through unchanged.
+pub(super) fn record_add_constant(x: &Tensor, result: &mut Tensor) {
+    record_attention_grad(x, result, || {
+        std::sync::Arc::new(crate::autograd::grad_fn::ViewBackward {
+            input_shape: x.shape().to_vec(),
+        })
+    });
+}
+
 /// Record a single-input attention helper backward edge on the autograd tape
 /// (PMAT-914). No-op unless grad tracking is on AND the input requires grad.
-fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad<F>(input: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {
@@ -293,7 +303,7 @@ where
 
 /// Record a two-input attention helper backward edge (PMAT-914).
 /// No-op unless grad tracking is on AND at least one input requires grad.
-fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {
@@ -497,18 +507,8 @@ pub(super) fn add_mask(scores: &Tensor, mask: &Tensor) -> Tensor {
 ///
 /// ONE PATH: Delegates to `nn::functional::softmax` (UCBD §4).
 pub(super) fn softmax_last_dim(x: &Tensor) -> Tensor {
-    let mut result = crate::nn::functional::softmax(x, -1);
-
-    // PMAT-914 / OBLIG-ATTENTION-BACKWARD-GRAD-FLOW: record the softmax edge so
-    // gradient flows back through the attention weights to Q and K.
-    let out_for_grad = Tensor::from_vec(result.data().to_vec(), result.shape());
-    record_attention_grad(x, &mut result, move || {
-        std::sync::Arc::new(crate::autograd::grad_fn::SoftmaxLastDimBackward {
-            output: out_for_grad,
-        })
-    });
-
-    result
+    // PMAT-914: the functional op records the edge; a second record doubles it.
+    crate::nn::functional::softmax(x, -1)
 }
 
 /// ONE PATH: Delegates to `nn::functional::dropout` (UCBD §4).

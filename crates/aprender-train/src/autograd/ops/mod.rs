@@ -13,6 +13,7 @@ mod normalize;
 // Re-export all public operations
 pub use activations::{gelu, relu, softmax, swish};
 pub use attention::{attention, attention_causal};
+pub(crate) use basic::add_row_bias;
 pub use basic::{add, add_scaled, mul, scale, sum};
 #[cfg(all(feature = "realizar", feature = "cuda"))]
 pub use matmul::pre_warm_realizador_gemm;
@@ -24,6 +25,7 @@ pub use matmul::{
 #[cfg(feature = "gpu")]
 pub use matmul::{suppress_per_op_wgpu, unsuppress_per_op_wgpu};
 pub use normalize::layer_norm;
+pub(crate) use normalize::LayerNormBackward;
 
 pub mod gdn_cuda_bridge;
 pub use gdn_cuda_bridge::{require_cuda_bridge, GdnDeviceConfig, GdnDevicePlan};

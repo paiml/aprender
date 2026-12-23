@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-18'
   author: PAIML Engineering
   description: Cross-entropy kernel — log-sum-exp stable cross-entropy loss
@@ -148,8 +148,8 @@ proof_obligations:
     inflating the smoothed loss by ~3.2x for typical eps/C (e.g. eps=0.1, C=5 gave
     2.384 vs the correct 0.7244). The uniform smoothing mass is eps/C per class
     (Szegedy et al. 2016, Rethinking the Inception Architecture, eq. label
-    smoothing); backward is unaffected because autograd is only recorded when
-    label_smoothing == 0.0.
+    smoothing); the backward step records it too and gives softmax - q, the
+    gradient of this loss.
 - type: invariant
   property: Softmax partition of unity (outputs sum to 1)
   formal: sum_i softmax(z)_i = 1, i.e. the numerators sum to the denominator Z = sum_j exp(z_j)

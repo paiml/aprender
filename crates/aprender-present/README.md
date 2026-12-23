@@ -52,8 +52,8 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-present-lib = "0.71"
-aprender-present-widgets = "0.71"
+aprender-present-lib = "0.83"
+aprender-present-widgets = "0.83"
 ```
 
 ## Usage

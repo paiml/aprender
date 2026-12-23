@@ -25,7 +25,11 @@
 #                 live tip moved under a waiting run: main 2+ squashes past HEAD grafted main to two
 #                 commits, HEAD left its first-parent line, and seven differential guards read
 #                 NOT_MEASURED. `before` does not move; a failed fetch of it refuses.
-#   otherwise     the origin/main tip (workflow_dispatch, none).
+#   on main       a run of main started by the clock or by hand (schedule, workflow_dispatch on
+#                 refs/heads/main): HEAD's first parent, as a tag push. Such a run has no event base,
+#                 and HEAD is the tip, or behind it: the tip would compare the tree with itself, which
+#                 every ratchet refuses, so each full run of main read red in six rows (2026-12-19..23).
+#   otherwise     the origin/main tip (workflow_dispatch on a branch, none).
 #
 # EXIT 0 pinned · 1 refused (no build base can be named) or a fetch failed · 64 usage
 #
@@ -48,6 +52,12 @@ is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]] && [ "$1" != "$ZERO" ]; }
 refuse() {
     printf '::error::pin_build_base: %s\n' "$1"
     return 1
+}
+
+first_parent() { # first_parent <repo dir> <what runs>: sets pin's base to HEAD^1, fetched when the clone is depth 1
+    git -C "$1" rev-parse -q --verify 'HEAD^1^{commit}' >/dev/null 2>&1 \
+        || fetch "$1" -q --no-tags --depth=2 origin "$(git -C "$1" rev-parse HEAD)" || return 1
+    base=$(git -C "$1" rev-parse -q --verify 'HEAD^1^{commit}') || refuse "$2: HEAD has no first parent to pin"
 }
 
 pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
@@ -77,10 +87,7 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
                     # always does. Its base is the tagged commit's first parent, never `before`. The
                     # old pin took the tip here and never refused; this pins HEAD^1, a base that names
                     # the tagged commit's own change, so it is the same or stricter and never red on the zero.
-                    git -C "$dir" rev-parse -q --verify 'HEAD^1^{commit}' >/dev/null 2>&1 \
-                        || fetch "$dir" -q --no-tags --depth=2 origin "$(git -C "$dir" rev-parse HEAD)" || return 1
-                    base=$(git -C "$dir" rev-parse -q --verify 'HEAD^1^{commit}') \
-                        || refuse "push of tag ${GITHUB_REF#refs/tags/}: HEAD has no first parent to pin" || return 1
+                    first_parent "$dir" "push of tag ${GITHUB_REF#refs/tags/}" || return 1
                     how="tag push: first parent of the tagged commit"
                     ;;
                 *)
@@ -90,9 +97,17 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
             esac
             ;;
         *)
-            fetch "$dir" -q --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main || return 1
-            printf 'comparand: %s pinned as origin/main (the tip; event %s)\n' "$(git -C "$dir" rev-parse 'origin/main^{commit}')" "${ev:-none}"
-            return 0
+            case "$ev:${GITHUB_REF:-}" in
+                schedule:refs/heads/main | workflow_dispatch:refs/heads/main) # PIN-BUILD-BASE-RUN-ON-MAIN-ARM
+                    first_parent "$dir" "$ev on main" || return 1
+                    how="run on main: first parent of HEAD"
+                    ;;
+                *)
+                    fetch "$dir" -q --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main || return 1
+                    printf 'comparand: %s pinned as origin/main (the tip; event %s)\n' "$(git -C "$dir" rev-parse 'origin/main^{commit}')" "${ev:-none}"
+                    return 0
+                    ;;
+            esac
             ;;
     esac
     fetch "$dir" -q --no-tags --depth=1 origin "$base" || refuse "cannot fetch the build base $base" || return 1
@@ -306,6 +321,27 @@ self_test() {
     row "T4 tag push on a root commit (no first parent) refuses" "$rc $PINNED $(said 'has no first parent')" "1 unset says-cause"
     d=$(clone_at wd2 "$c4"); rc=0; PBS=$c3 run_pin "$d" workflow_dispatch "" "" || rc=$?
     row "workflow_dispatch still pins the live tip, ignoring any before" "$rc $PINNED" "0 $c4"
+
+    # A run on main started by hand or by the clock. HEAD is main itself, so the tip is HEAD: the diff
+    # guards then have only HEAD as a base and refuse (run 51236890816, and every nightly of 19-22 Dec).
+    local mev
+    for mev in schedule workflow_dispatch; do
+        d=$(clone_at "m1_$mev" "$c4"); rc=0; REF=refs/heads/main run_pin "$d" "$mev" "" "" || rc=$?
+        row "M1 $mev on main, HEAD is the tip: pins HEAD^1, never HEAD itself" "$rc $PINNED" "0 $c3"
+        d=$(clone_at "m2_$mev" "$c2"); rc=0; REF=refs/heads/main PBS=$c4 run_pin "$d" "$mev" "" "" || rc=$?
+        row "M2 $mev on main, main moved 2 past HEAD: still HEAD^1, not the moved tip" "$rc $PINNED" "0 $c0"
+        d=$(clone_at "m3_$mev" "$c0"); rc=0; REF=refs/heads/main run_pin "$d" "$mev" "" "" || rc=$?
+        row "M3 $mev on main, HEAD is a root commit: refuses" "$rc $PINNED $(said 'has no first parent')" "1 unset says-cause"
+        d=$(clone_at "m4_$mev" "$m"); rc=0; REF=refs/heads/feature run_pin "$d" "$mev" "" "" || rc=$?
+        row "M4 $mev on another branch still pins the live tip" "$rc $PINNED" "0 $c4"
+    done
+    d=$(clone_at m5 "$c4"); rc=0; REF=refs/heads/main run_pin_p6 "1 2 3" "$d" schedule "" "" || rc=$?
+    row "M5 schedule on main, every read of HEAD's parent dead: refuses, nothing pinned" "$rc $PINNED $READS" "1 unset 3"
+    d=$(clone_at m6 "$c4"); rc=0; REF=refs/heads/main run_pin "$d" workflow_dispatch "" "" || rc=$?
+    ( unset BASELINE_RATCHET_BASE_REF GITHUB_EVENT_NAME; REPO_ROOT="$d"; PROG=pin_build_base_st
+      . "$here/scripts/lib/resolve_base.sh" || exit 2
+      resolve_base HEAD && printf '%s' "$BASE_REF" ) > "$TD/last.log" 2>&1 || rc=$?
+    row "M6 workflow_dispatch on main: the real resolve_base names HEAD^1 in the depth-1 clone" "$rc $(cat "$TD/last.log")" "0 $c3"
 
     row "the table runs in a cwd that is no repository, so a fetch without -C reaches no checkout" \
         "$(if git rev-parse --git-dir >/dev/null 2>&1; then printf repo; else printf none; fi)" none

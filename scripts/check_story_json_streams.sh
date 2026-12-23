@@ -16,6 +16,7 @@
 # library over commands with known stream behaviour. A grep-for-the-idiom guard
 # would have passed the whole time the bug was live, because `2>&1` is correct
 # in most of the places it appears.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -uo pipefail
 

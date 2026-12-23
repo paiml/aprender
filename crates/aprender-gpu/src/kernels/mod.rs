@@ -88,12 +88,12 @@ pub use fused::{
     QloraStepMetrics,
 };
 pub use fused::{
-    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4Bf16GemvKernel,
-    Qwen4DeviceArgmaxKernel, Qwen4F32GemvV4Kernel, Qwen4F32ToF16Kernel, Qwen4FusedAdamwStepKernel,
-    Qwen4FusedGdnDecode2Kernel, Qwen4FusedLoraGradAbKernel, Qwen4FusedNf4LoraBackwardKernel,
-    Qwen4FusedNf4LoraKernel, Qwen4HcCombinePleKernel, Qwen4HcDownInjectKernel,
-    Qwen4HcPostDownKernel, Qwen4HcStreamMixSumKernel, Qwen4HcUpMixKernel, Qwen4InitStreamsKernel,
-    Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectDownShared4Kernel,
+    FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4Bf16Gemv1Kernel,
+    Qwen4Bf16GemvKernel, Qwen4DeviceArgmaxKernel, Qwen4F32GemvV4Kernel, Qwen4F32ToF16Kernel,
+    Qwen4FusedAdamwStepKernel, Qwen4FusedGdnDecode2Kernel, Qwen4FusedLoraGradAbKernel,
+    Qwen4FusedNf4LoraBackwardKernel, Qwen4FusedNf4LoraKernel, Qwen4HcCombinePleKernel,
+    Qwen4HcDownInjectKernel, Qwen4HcPostDownKernel, Qwen4HcStreamMixSumKernel, Qwen4HcUpMixKernel,
+    Qwen4InitStreamsKernel, Qwen4MoeIndirectDownShared2Kernel, Qwen4MoeIndirectDownShared4Kernel,
     Qwen4MoeIndirectDownSharedKernel, Qwen4MoeIndirectDownSharedQ4kKernel,
     Qwen4MoeIndirectDownSharedQ5k4Kernel, Qwen4MoeIndirectDownSharedQ6k4Kernel,
     Qwen4MoeIndirectGateUpSwiglu2Kernel, Qwen4MoeIndirectGateUpSwiglu4Kernel,

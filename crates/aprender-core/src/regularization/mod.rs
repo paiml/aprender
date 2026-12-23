@@ -19,6 +19,7 @@ impl Mixup {
     /// Create new Mixup with alpha parameter for Beta distribution.
     #[must_use]
     pub fn new(alpha: f32) -> Self {
+        assert!(alpha.is_finite(), "alpha must be finite, got {alpha}");
         Self { alpha }
     }
 
@@ -34,6 +35,12 @@ impl Mixup {
     /// Mix two samples: x' = λ*x1 + (1-λ)*x2
     #[must_use]
     pub fn mix_samples(&self, x1: &Vector<f32>, x2: &Vector<f32>, lambda: f32) -> Vector<f32> {
+        assert!(
+            x1.len() == x2.len(),
+            "samples must have the same length, got {} and {}",
+            x1.len(),
+            x2.len()
+        );
         let mixed: Vec<f32> = x1
             .as_slice()
             .iter()
@@ -101,6 +108,10 @@ impl LabelSmoothing {
 /// ONE PATH: Uses `nn::functional::log_softmax_1d` for numerical stability (UCBD §4).
 #[must_use]
 pub fn cross_entropy_with_smoothing(logits: &Vector<f32>, target_idx: usize, epsilon: f32) -> f32 {
+    assert!(
+        (0.0..=1.0).contains(&epsilon),
+        "epsilon must be in [0, 1], got {epsilon}"
+    );
     let n_classes = logits.len();
     let log_probs = crate::nn::functional::log_softmax_1d(logits.as_slice());
 
@@ -116,44 +127,38 @@ pub fn cross_entropy_with_smoothing(logits: &Vector<f32>, target_idx: usize, eps
     loss
 }
 
-/// Sample from Beta distribution using Gamma samples.
+/// Sample from Beta distribution in log space to avoid underflow for small shapes.
 fn sample_beta(alpha: f32, beta: f32) -> f32 {
     let mut rng = rand::rng();
-    let x = sample_gamma(alpha, &mut rng);
-    let y = sample_gamma(beta, &mut rng);
-    let sum = x + y;
-    // With extreme shape parameters (e.g. 0.01), f32 gamma samples can
-    // underflow to 0.0, producing 0/0 = NaN. Return 0.5 in that case
-    // (unbiased midpoint, correct for the symmetric alpha==beta case).
-    if sum <= 0.0 {
-        return 0.5;
-    }
-    (x / sum).clamp(0.0, 1.0)
+    let log_x = sample_log_gamma(f64::from(alpha), &mut rng);
+    let log_y = sample_log_gamma(f64::from(beta), &mut rng);
+    let lambda = 1.0 / (1.0 + (log_y - log_x).exp());
+    (lambda as f32).clamp(0.0, 1.0)
 }
 
-fn sample_gamma(shape: f32, rng: &mut impl Rng) -> f32 {
-    // Marsaglia and Tsang's method
+fn sample_log_gamma(shape: f64, rng: &mut impl Rng) -> f64 {
     if shape < 1.0 {
-        return sample_gamma(1.0 + shape, rng) * rng.random::<f32>().powf(1.0 / shape);
+        let u = 1.0 - rng.random::<f64>();
+        return sample_log_gamma(1.0 + shape, rng) + u.ln() / shape;
     }
     let d = shape - 1.0 / 3.0;
     let c = 1.0 / (9.0 * d).sqrt();
     loop {
-        let x: f32 = sample_normal(rng);
+        let x = sample_normal(rng);
         let v = (1.0 + c * x).powi(3);
         if v > 0.0 {
-            let u: f32 = rng.random();
+            let u = 1.0 - rng.random::<f64>();
             if u < 1.0 - 0.0331 * x.powi(4) || u.ln() < 0.5 * x * x + d * (1.0 - v + v.ln()) {
-                return d * v;
+                return (d * v).ln();
             }
         }
     }
 }
 
-fn sample_normal(rng: &mut impl Rng) -> f32 {
-    let u1: f32 = rng.random::<f32>().max(1e-10);
-    let u2: f32 = rng.random();
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+fn sample_normal(rng: &mut impl Rng) -> f64 {
+    let u1 = 1.0 - rng.random::<f64>();
+    let u2 = rng.random::<f64>();
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
 /// `CutMix` data augmentation (Yun et al., 2019).
@@ -167,6 +172,7 @@ pub struct CutMix {
 impl CutMix {
     #[must_use]
     pub fn new(alpha: f32) -> Self {
+        assert!(alpha.is_finite(), "alpha must be finite, got {alpha}");
         Self { alpha }
     }
 
@@ -238,6 +244,31 @@ impl CutMixParams {
         height: usize,
         width: usize,
     ) -> Vec<f32> {
+        let expected = channels
+            .checked_mul(height)
+            .and_then(|ch| ch.checked_mul(width));
+        assert!(
+            expected == Some(img1.len()) && expected == Some(img2.len()),
+            "images must hold {} values, got {} and {}",
+            match expected {
+                Some(n) => n.to_string(),
+                None => format!("{channels} * {height} * {width} (overflow)"),
+            },
+            img1.len(),
+            img2.len()
+        );
+        assert!(
+            self.x1 <= self.x2 && self.x2 <= width,
+            "cutmix x bounds [{}..{}] must satisfy x1 <= x2 <= width ({width})",
+            self.x1,
+            self.x2
+        );
+        assert!(
+            self.y1 <= self.y2 && self.y2 <= height,
+            "cutmix y bounds [{}..{}] must satisfy y1 <= y2 <= height ({height})",
+            self.y1,
+            self.y2
+        );
         let mut result = img1.to_vec();
 
         for c in 0..channels {
@@ -290,6 +321,16 @@ impl StochasticDepth {
     /// Compute survival probability for linear decay schedule.
     #[must_use]
     pub fn linear_decay(depth: usize, total_depth: usize, max_drop: f32) -> f32 {
+        assert!(total_depth >= 1, "total_depth must be at least 1, got 0");
+        assert!(
+            depth <= total_depth,
+            "depth must be at most total_depth {total_depth}, got {depth}"
+        );
+        assert!(
+            (0.0..=1.0).contains(&max_drop),
+            "max_drop must be in [0, 1], got {max_drop}"
+        );
+
         1.0 - (depth as f32 / total_depth as f32) * max_drop
     }
 

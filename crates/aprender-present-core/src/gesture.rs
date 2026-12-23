@@ -11,7 +11,7 @@
 use crate::event::{Event, GestureState, PointerId, PointerType, TouchId};
 use crate::geometry::Point;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// Configuration for gesture recognition.
 #[derive(Debug, Clone)]
