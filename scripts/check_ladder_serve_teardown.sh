@@ -185,6 +185,64 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
   else echo "  ok   foreign: '$td', foreign listener untouched"; fi
   kill -9 "$fpid" 2>/dev/null || true
 
+  # orphaned: wrapper dies before teardown while marked server loads; wrong-cwd marked server -> failed+alive
+  rm -f "$TMP/orphan.pid" "$TMP/orphan-wcwd.pid"
+  port=$(( 20000 + (RANDOM % 20000) ))
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$port" 30 "$TMP/orphan.pid" & pid=$!
+  wait_pidfile "$TMP/orphan.pid" || { echo "  orphaned: fake server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2; }
+  spid=$(cat "$TMP/orphan.pid")
+  kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  td=$(ladder_serve_teardown "$pid" "$port") || true
+  local port2=$(( 20000 + (RANDOM % 20000) )) fpid2 pid2 td2
+  (cd /tmp && LADDER_SERVE_MARK="$$:$port2" exec python3 "$TMP/fake_server.py" "$port2" 30 "$TMP/orphan-wcwd.pid") & fpid2=$!
+  wait_pidfile "$TMP/orphan-wcwd.pid" || { echo "  orphaned: wrong-cwd fake never started" >&2; kill -9 "$spid" "$fpid2" 2>/dev/null || true; return 2; }
+  sleep 30 & pid2=$!; kill -9 "$pid2" 2>/dev/null || true; wait "$pid2" 2>/dev/null || true
+  td2=$(ladder_serve_teardown "$pid2" "$port2") || true
+  if [ "$td" != "escalated" ] || alive "$spid" || [ "$td2" != "failed" ] || ! alive "$fpid2"; then
+    echo "  FAIL orphaned: teardown='$td' alive=$(alive "$spid" && echo yes || echo no), wrong-cwd='$td2' alive=$(alive "$fpid2" && echo yes || echo no)"; fails=1
+  else echo "  ok   orphaned: '$td', server dead; wrong-cwd '$td2'+alive"; fi
+  kill -9 "$spid" "$fpid2" 2>/dev/null || true
+
+  # late-fork: wrapper blocked on lock while tree walk runs, spawns marked server after lock releases
+  rm -f "$TMP/lf-hold.pid" "$TMP/lf-ready.pid" "$TMP/lf.pid"
+  port=$(( 20000 + (RANDOM % 20000) ))
+  local hpid lflock="$TMP/lf.lock"
+  flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; sleep 2" & hpid=$!
+  wait_pidfile "$TMP/lf-hold.pid" || { echo "  late-fork: lock holder never started" >&2; kill -9 "$hpid" 2>/dev/null || true; return 2; }
+  LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 10 '$lflock' python3 '$TMP/fake_server.py' '$port' 30 '$TMP/lf.pid'" & pid=$!
+  wait_pidfile "$TMP/lf-ready.pid" || { echo "  late-fork: wrapper never armed trap" >&2; kill -9 "$pid" "$hpid" 2>/dev/null || true; return 2; }
+  sleep 0.2
+  td=$(ladder_serve_teardown "$pid" "$port") || true
+  wait "$hpid" 2>/dev/null || true
+  wait_pidfile "$TMP/lf.pid" || true
+  if [ ! -s "$TMP/lf.pid" ]; then
+    echo "  FAIL late-fork: late server never started (teardown='$td')"; fails=1
+  else
+    spid=$(cat "$TMP/lf.pid")
+    if [ "$td" != "escalated" ] || alive "$spid"; then
+      echo "  FAIL late-fork: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'escalated' and dead"; fails=1
+    else echo "  ok   late-fork: '$td', server dead"; fi
+    kill -9 "$spid" 2>/dev/null || true
+  fi
+  kill -9 "$pid" "$hpid" 2>/dev/null || true
+
+  # nondump: execute-only server with unreadable /proc/<pid>/cwd must fail, never report clean
+  rm -f "$TMP/nondump.pid"
+  if [ ! -x "$TMP/fake_nondump" ]; then cp "$(command -v sleep)" "$TMP/fake_nondump" && chmod 111 "$TMP/fake_nondump"; fi
+  port=$(( 20000 + (RANDOM % 20000) ))
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump" 60 & pid=$!
+  spid=""
+  for _ in $(seq 1 50); do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] && break; sleep 0.1; done
+  if [ -z "$spid" ]; then
+    echo "  nondump: server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2
+  fi
+  printf '%s' "$spid" > "$TMP/nondump.pid"
+  td=$(ladder_serve_teardown "$pid" "$port") || true
+  if [ "$td" != "failed" ] || ! alive "$spid"; then
+    echo "  FAIL nondump: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'failed' and alive"; fails=1
+  else echo "  ok   nondump: '$td', unreadable-proc server not misreported clean"; fi
+  kill -9 "$spid" "$pid" 2>/dev/null || true
+
   return "$fails"
 }
 
@@ -276,6 +334,25 @@ if [ "$SELF_TEST" -eq 1 ]; then
   if run_cases "$planted"; then
     echo "SELF-TEST FAIL: the planted teardown regression passed — this check cannot see the defect"; exit 1
   fi
+  # Plant no-mark-scan regression: EXACTLY orphaned (clean+alive) and late-fork (escalated+alive) must turn red.
+  mplanted=$(awk '/grep -alszxF "LADDER_SERVE_MARK=/{print "            c=()  # PLANTED: no mark scan"; next} {print}' <<< "$body")
+  grep -q 'PLANTED' <<< "$mplanted" || { echo "  self-test: could not plant the no-mark-scan regression — the anchor moved" >&2; exit 2; }
+  mout=$(run_cases "$mplanted" 2>&1) || true
+  printf '%s\n' "$mout"
+  if ! grep -q "^  FAIL orphaned: teardown='clean' alive=yes" <<< "$mout" \
+    || ! grep -q "^  FAIL late-fork: teardown='escalated', server alive=yes" <<< "$mout" \
+    || [ "$(grep -c '^  FAIL' <<< "$mout")" -ne 2 ]; then
+    echo "SELF-TEST FAIL: no-mark-scan plant must turn EXACTLY orphaned (clean/alive) and late-fork (escalated/alive) red"; exit 1
+  fi
+  # Plant unreadable-cwd regression (the eb69999f bug): EXACTLY nondump (clean/alive) must turn red.
+  uplanted=$(awk '/elif kill -0 "\$p"/{print "            elif false; then  # PLANTED: ignore unreadable cwd"; next} {print}' <<< "$body")
+  grep -q 'PLANTED' <<< "$uplanted" || { echo "  self-test: could not plant the unreadable-cwd regression — the anchor moved" >&2; exit 2; }
+  uout=$(run_cases "$uplanted" 2>&1) || true
+  printf '%s\n' "$uout"
+  if ! grep -q "^  FAIL nondump: teardown='clean', server alive=yes" <<< "$uout" \
+    || [ "$(grep -c '^  FAIL' <<< "$uout")" -ne 1 ]; then
+    echo "SELF-TEST FAIL: unreadable-cwd plant must turn EXACTLY nondump red with clean/alive"; exit 1
+  fi
   # Second plant: progress judged by the LOG ONLY. A silent-but-busy load must then be
   # called hung, which is exactly why the CPU leg exists.
   wplanted=$(sed 's/ || \[ "\$jif" != "\$last_jif" \]; then/; then  # PLANTED: log-only progress/' <<< "$wbody")
@@ -288,7 +365,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
   if ! grep -q "FAIL slow-cpu" <<< "$wout" || [ "$(grep -c '^  FAIL' <<< "$wout")" -ne 1 ]; then
     echo "SELF-TEST FAIL: the log-only plant must turn EXACTLY slow-cpu red — anything else means the check is not measuring the CPU leg"; exit 1
   fi
-  echo "SELF-TEST OK: all four planted regressions turned this RED"; exit 0
+  echo "SELF-TEST OK: all six planted regressions turned this RED"; exit 0
 fi
 
 rc=0
