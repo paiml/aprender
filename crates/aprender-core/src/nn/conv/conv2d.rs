@@ -436,6 +436,7 @@ impl Module for MaxPool1d {
 
         let shape = input.shape();
         let (batch_size, channels, in_length) = (shape[0], shape[1], shape[2]);
+        check_window("MaxPool1d", in_length, 0, self.kernel_size, self.stride);
 
         let out_length = (in_length - self.kernel_size) / self.stride + 1;
         let mut output = vec![f32::NEG_INFINITY; batch_size * channels * out_length];

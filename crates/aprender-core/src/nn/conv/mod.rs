@@ -294,12 +294,17 @@ impl Conv1d {
     }
 }
 
-/// Refuse a window that does not fit the padded input, and a stride of 0.
+/// Refuse a window that does not fit the padded input, a kernel of 0, or a stride of 0.
 fn check_window(layer: &str, length: usize, padding: usize, kernel: usize, stride: usize) {
     assert!(
-        stride > 0 && kernel <= length + 2 * padding,
+        stride > 0
+            && kernel > 0
+            && padding
+                .checked_mul(2)
+                .and_then(|p| length.checked_add(p))
+                .is_some_and(|padded| kernel <= padded),
         "{layer}: input length {length} with padding {padding}, kernel {kernel} and stride \
-         {stride} do not fit; need stride >= 1 and kernel <= length + 2 * padding"
+         {stride} do not fit; need stride >= 1 and kernel <= length + 2 * padding, kernel >= 1"
     );
 }
 

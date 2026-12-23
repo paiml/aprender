@@ -68,6 +68,8 @@ impl Module for MaxPool2d {
 
         let shape = input.shape();
         let (batch_size, channels, in_h, in_w) = (shape[0], shape[1], shape[2], shape[3]);
+        check_window("MaxPool2d height", in_h, 0, self.kernel_h, self.stride_h);
+        check_window("MaxPool2d width", in_w, 0, self.kernel_w, self.stride_w);
 
         let out_h = (in_h - self.kernel_h) / self.stride_h + 1;
         let out_w = (in_w - self.kernel_w) / self.stride_w + 1;
@@ -175,6 +177,8 @@ impl Module for AvgPool2d {
 
         let shape = input.shape();
         let (batch_size, channels, in_h, in_w) = (shape[0], shape[1], shape[2], shape[3]);
+        check_window("AvgPool2d height", in_h, 0, self.kernel_h, self.stride_h);
+        check_window("AvgPool2d width", in_w, 0, self.kernel_w, self.stride_w);
 
         let out_h = (in_h - self.kernel_h) / self.stride_h + 1;
         let out_w = (in_w - self.kernel_w) / self.stride_w + 1;
@@ -245,6 +249,8 @@ impl Module for GlobalAvgPool2d {
 
         let shape = input.shape();
         let (batch_size, channels, h, w) = (shape[0], shape[1], shape[2], shape[3]);
+        check_window("GlobalAvgPool2d height", h, 0, h, 1);
+        check_window("GlobalAvgPool2d width", w, 0, w, 1);
         let spatial_size = (h * w) as f32;
 
         let mut output = vec![0.0; batch_size * channels];
