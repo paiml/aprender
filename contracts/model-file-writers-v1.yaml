@@ -1,0 +1,102 @@
+metadata:
+  version: '1.0.0'
+  kind: pattern  # across several quantizers and writers; no Kani harness exists for them
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    The writers behind apr quantize, apr convert, apr export and apr rosetta convert: the stored bytes
+    are those of the declared type, a request that a file cannot hold is refused, the numbers come
+    back within a stated bound, and what the source says about the model stays. The theorems take
+    whole-number steps exactly and floating point steps over the real numbers; the f32 rounding of
+    single steps, and that the Rust code follows the formulas, are tested, not proved.
+  references:
+  - 'crates/apr-format/src/v2/writer.rs: add_q8_tensor, add_q4_tensor, add_f16_tensor'
+  - 'crates/aprender-quant/src/quantize.rs: quantize_q4_k, quantize_q4_k_matrix'
+  - 'crates/aprender-core/src/format/converter: mod.rs, f16_convert.rs, convert_report.rs, inferred_q4k_config.rs'
+  - 'IEEE 754-2019 4.3.1 roundTiesToEven; ggml-quants.c make_qkx2_quants (min > 0 counts as 0)'
+  depends_on: [q4k-q6k-superblock-v1, apr-q4-dequant-v1, safetensors-f16-round-v1]
+  valid_under: {world: committed}
+equations:
+  stored_bytes: {formula: 'len(bytes) = 4n (F32), 2n (F16), 4 + n (APR_Q8), 18·⌈n/32⌉ (APR_Q4), 144·⌈n/256⌉ (Q4_K)', preconditions: ['n > 0'], lean_theorem: ProvableContracts.Formats.stored_length}
+  row_blocks: {formula: 'len(Q4_K matrix) = 144 · ⌈cols/256⌉ · rows', lean_theorem: ProvableContracts.Formats.matrix_length}
+  row_blocks_300: {formula: '4 x 300 as Q4_K: 1152 bytes stored, ⌈1200/256⌉ · 144 = 720 needed; read in one row, number (1, 0) is 0 (known defect)', lean_theorem: ProvableContracts.Formats.flat_reader_300}
+  flat_reader: {formula: 'reading a Q4_K matrix number after number is right for every content ⇔ 256 divides cols', preconditions: ['rows >= 2', 'cols >= 1'], lean_theorem: ProvableContracts.Formats.flat_reader_right_iff}
+  header_bits: {formula: 'unpack(pack(8 scales, 8 offsets of 6 bits)) = the same', lean_theorem: ProvableContracts.Formats.six_bits_unpack}
+  int8_read_back: {formula: '|q·s − v| ≤ s/2, s = max|v|/127', lean_theorem: ProvableContracts.Formats.q8_half_step}
+  int8_ends: {formula: '|v| = max|v| ⇒ q·s = v (also all equal, all zero)', lean_theorem: ProvableContracts.Formats.q8_ends_exact}
+  int4_read_back: {formula: '|q·s* − v| ≤ s/2 + 7·|s* − s|, s = max|v|/7 in 32 numbers, s* = s kept as f16', preconditions: ['|s*| >= 6.1e-5'], lean_theorem: ProvableContracts.Formats.q4_read_back}
+  int4_ends: {formula: '|v| = max|v| in the block ⇒ |q·s* − v| ≤ 7·|s* − s| (also all equal)', preconditions: ['|s*| >= 6.1e-5'], lean_theorem: ProvableContracts.Formats.q4_ends}
+  int4_small_block: {formula: '|s*| < 6.1e-5 ⇒ all 32 numbers read back as 0', lean_theorem: ProvableContracts.Formats.q4_small_block_lost}
+  q4k_read_back: {formula: '|read − v| ≤ max(step_j/2, 7.5·d + m/2 + max(min_j, 0)) + 945·|d* − d| + 63·|m* − m|', lean_theorem: ProvableContracts.Formats.q4k_read_back}
+  q4k_read_back_from_zero: {formula: 'with min_j counted as at most 0 the term max(min_j, 0) is gone (rule of ggml, not yet in the code)', lean_theorem: ProvableContracts.Formats.q4k_read_back_from_zero}
+  q4k_ends: {formula: 'part with the largest scale and offset: its min and max read back exactly (d* = d, m* = m)', lean_theorem: ProvableContracts.Formats.q4k_ends_exact}
+  q4k_all_zero: {formula: 'all 256 numbers 0 ⇒ read = 0, for every header', lean_theorem: ProvableContracts.Formats.q4k_zero_exact}
+  q4k_all_positive: {formula: 'all 256 numbers a ≥ 9.15e-4 ⇒ read = 9.15e-4, whatever a is', lean_theorem: ProvableContracts.Formats.q4k_positive_lost}
+  q4k_small_range: {formula: 'max_j − min_j < 4.6e-4 in all 8 parts ⇒ every part reads back as one number', lean_theorem: ProvableContracts.Formats.q4k_small_range_flat}
+  half_read_back: {formula: '|f16(v) − v| ≤ 2^(max(e, 113) − 138), half a step; v < 65520', lean_theorem: ProvableContracts.Formats.half_error}
+  half_relative: {formula: '|f16(v) − v| ≤ max(v/2048, 2^-25)', lean_theorem: ProvableContracts.Formats.half_error_rel}
+  half_tie: {formula: 'a tie goes to the even neighbour', lean_theorem: ProvableContracts.Formats.dropBits_tie_even}
+  half_infinity: {formula: 'v ≥ 65520 ⇒ f16(v) = 0x7C00 (+Inf)', lean_theorem: ProvableContracts.Formats.half_overflow}
+  convert_request: {formula: 'not refused ⇒ file format = name, tensor type = type asked for', lean_theorem: ProvableContracts.Formats.convert_refuses_or_does}
+  q4k_of_k_source: {formula: 'q4k asked of a GGUF source with K types is met or refused ⇔ the type is not Q6_K (known defect: it stays Q6_K)', lean_theorem: ProvableContracts.Formats.pass_through_met_iff}
+  convert_old: {formula: 'old: q4k into .safetensors wrote APR; int8 into .gguf wrote SafeTensors', lean_theorem: ProvableContracts.Formats.convert_old_wrong}
+  bare_int8_old: {formula: 'old I8 without scale: [1, −1] and [2, −2] give the same bytes', lean_theorem: ProvableContracts.Formats.bareI8_forgets_scale}
+  export_request: {formula: 'not refused ⇒ F32 as before, or GGUF with Q4_K for q4k and int4', lean_theorem: ProvableContracts.Formats.export_refuses_or_does}
+  export_old: {formula: 'old: int8 and fp16 into GGUF, and all into SafeTensors, wrote F32', lean_theorem: ProvableContracts.Formats.export_old_wrong}
+  same_format: {formula: 'copy ⇔ no quantization asked; else refused or the type asked for', lean_theorem: ProvableContracts.Formats.copy_only_if_nothing_asked}
+  apr_to_apr: {formula: 'facts(convert^k(m)) = facts(m) ∧ tokenizer(m) kept, for every k', lean_theorem: ProvableContracts.Formats.apr_chain_keeps}
+  config_to_apr: {formula: 'facts(out) = facts(config), or refused; refused ⇔ architecture missing or no name', lean_theorem: ProvableContracts.Formats.config_carries_or_refuses}
+  export_config: {formula: 'config.json states a count n ⇔ the source states n ∧ n > 0', lean_theorem: ProvableContracts.Formats.companion_invents_nothing}
+  export_config_file: {formula: 'config.json was there ⇒ it stays as it was; not refused ⇒ it is that of the export', lean_theorem: ProvableContracts.Formats.config_that_is_there_stays}
+  q4k_facts_old: {formula: 'old: a Llama with 4 heads came out as Qwen2 with 0 heads', lean_theorem: ProvableContracts.Formats.old_q4k_says_qwen2}
+  heads_from_shapes: {formula: 'every rule shape → heads is wrong for some model', lean_theorem: ProvableContracts.Formats.no_rule_finds_heads}
+proof_obligations:
+- id: MFW-001
+  type: invariant
+  property: The stored bytes are as many as the declared type and the shape need
+  formal: '∀ type, n > 0: len(bytes) = need(type, n)'
+  lean: {theorem: ProvableContracts.Formats.stored_length, module: ProvableContracts.Theorems.Formats.Writers, status: proved, depends_on: [], mathlib_imports: [Mathlib.Tactic], notes: 'Also matrix_length and six_bits_unpack. A Q4_K matrix has whole blocks in every row; get_tensor_as_f32 reads it as if it had not, which is right only when 256 divides the row (flat_reader_right_iff). apr export copies the same bytes into a GGUF.'}
+- id: MFW-002
+  type: bound
+  property: int8 is at most half a step off and exact at the ends
+  formal: '∀ v ∈ data: |read(v) − v| ≤ s/2 ∧ (|v| = max ⇒ read(v) = v)'
+  lean: {theorem: ProvableContracts.Formats.q8_half_step, module: ProvableContracts.Theorems.Formats.BlockWriters, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.Real.Archimedean], notes: 'Real numbers; the f32 rounding is tested.'}
+- id: MFW-003
+  type: bound
+  property: int4 is at most half a step off, plus what the f16 scale loses
+  formal: '∀ v ∈ block: |s*| ≥ 6.1e-5 ⇒ |read(v) − v| ≤ s/2 + 7·|s* − s|'
+  lean: {theorem: ProvableContracts.Formats.q4_read_back, module: ProvableContracts.Theorems.Formats.BlockWriters, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.Real.Archimedean], notes: 'A block whose largest number is below about 4.3e-4 reads back as zeros (q4_small_block_lost). A tensor of 1024 numbers or more with over 99 percent zeros is not written at all: add_q4_tensor panics.'}
+- id: MFW-004
+  type: bound
+  property: Q4_K as the code computes it stays within the bound of its scales and offsets
+  formal: '∀ x, j, i: |read − x| ≤ max(step/2, 7.5·d + m/2 + max(min, 0)) + 945·|d* − d| + 63·|m* − m|'
+  lean: {theorem: ProvableContracts.Formats.q4k_read_back, module: ProvableContracts.Theorems.Formats.SuperBlockWriter, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.Finset.Lattice.Fold], notes: 'The term max(min, 0) is a defect of the code: 32 numbers that are all positive lose their smallest value. q4k_read_back_from_zero is the same bound for the rule that ggml has; the code does not have it yet.'}
+- id: MFW-005
+  type: bound
+  property: Half precision is at most half a step off, ties to even, infinite from 65520
+  formal: '∀ v < 65520: |f16(v) − v| ≤ half a step; v ≥ 65520 ⇒ f16(v) = +Inf'
+  lean: {theorem: ProvableContracts.Formats.half_error, module: ProvableContracts.Theorems.Formats.HalfWriter, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.Nat.Bitwise], notes: 'The bit masks of f32_to_f16 in convert_report.rs. That the half crate, which the APR writer calls, gives the same bits is tested.'}
+- id: MFW-006
+  type: invariant
+  property: A request is refused, or the file holds what was asked for
+  formal: '∀ name, request: ¬refused ⇒ format = name ∧ type = asked'
+  lean: {theorem: ProvableContracts.Formats.convert_refuses_or_does, module: ProvableContracts.Theorems.Formats.Writers, status: proved, depends_on: [], mathlib_imports: [Mathlib.Tactic], notes: 'Also export_refuses_or_does and copy_only_if_nothing_asked; both, and export_config and export_config_file, are about the repair of apr export and apr rosetta convert that is not in this tree yet, so no test is named for them here. A GGUF source that is Q4_K, Q5_K or Q6_K already goes another way: pass_through_met_iff.'}
+- id: MFW-007
+  type: invariant
+  property: What the source says about its model is carried over, or refused
+  formal: '∀ m, k: facts(convert^k(m)) = facts(m) ∧ tokenizer(m) kept'
+  lean: {theorem: ProvableContracts.Formats.apr_chain_keeps, module: ProvableContracts.Theorems.Formats.SourceFacts, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.Rat.Defs], notes: 'Architecture, class, layers, heads, context, rotation base, tokenizer; into an APR file. Also config_carries_or_refuses. Without any statement the head count is a guess from the shapes, and no such guess can be right for all models (no_rule_finds_heads). A SafeTensors output keeps none of the facts: not covered.'}
+falsification_tests:
+- {id: FALSIFY-MFW-001, rule: Bytes fit the declared type, prediction: 'n = 1024, 1025, 1055, 1279, 1300 in all five types', test: 'cargo test -p aprender-core --lib written_bytes_are_as_long_as_the_declared_type_needs', if_fails: a short last block is cut or the declared type is another}
+- {id: FALSIFY-MFW-002, rule: Every row of a Q4_K matrix has whole blocks, prediction: '4 x 300 takes 1152 bytes', test: 'cargo test -p aprender-core --lib q4k_pads_every_row_to_whole_blocks', if_fails: rows run into each other}
+- {id: FALSIFY-MFW-003, rule: int8 half a step and exact ends, prediction: 'error <= max/254; 3, -3 and 0 come back', test: 'cargo test -p aprender-core --lib int8_is_half_a_step_off_and_exact_at_the_ends', if_fails: scale or rounding changed}
+- {id: FALSIFY-MFW-004, rule: int4 half a step plus the loss on the scale, prediction: 'bound holds for every number of a wave', test: 'cargo test -p aprender-core --lib int4_is_half_a_step_off_plus_the_loss_on_its_scale', if_fails: scale, nibble order or f16 changed}
+- {id: FALSIFY-MFW-005, rule: Q4_K stays within the proved bound, prediction: 'mixed, positive, small and all-equal blocks', test: 'cargo test -p aprender-core --lib q4k_is_within_the_proved_bound', if_fails: scales or offsets of the parts changed}
+- {id: FALSIFY-MFW-006, rule: Half precision, prediction: 'half a step, ties to even, 65520 is infinite, same bits as the half crate', test: 'cargo test -p aprender-core --lib half_precision_is_half_a_step_off_and_infinite_from_65520', if_fails: f32_to_f16 truncates or flushes}
+- {id: FALSIFY-MFW-007, rule: convert refuses what the output cannot hold, prediction: 'error and no file for six requests', test: 'cargo test -p aprender-core --lib convert_refuses_what_the_output_cannot_hold', if_fails: check_output_can_hold removed}
+- {id: FALSIFY-MFW-008, rule: APR to APR keeps the facts and the tokenizer, prediction: 'llama with 4 heads stays in all four schemes', test: 'cargo test -p aprender-core --lib apr_source_keeps_its_metadata_and_tokenizer_in_every_scheme', if_fails: metadata built anew}
+- {id: FALSIFY-MFW-009, rule: q4k says what config.json says, prediction: 'llama and 4 heads', test: 'cargo test -p aprender-core --lib q4k_from_safetensors_says_what_config_json_says', if_fails: Qwen2 defaults are back}
+qa_gate:
+  id: F-MFW-001
+  name: Model File Writers Contract
+  pass_criteria: All falsification tests pass

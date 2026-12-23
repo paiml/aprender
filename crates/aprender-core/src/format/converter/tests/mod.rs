@@ -32,3 +32,4 @@ mod dogfood_2392;
 mod streaming_gguf_quantize_tests;
 mod arch_fail_fast_tests;
 mod written_files;
+mod writer_read_back_tests;
