@@ -24,6 +24,13 @@ equations:
     - q.len() > 0
     - k.len() == v.len()
     lean_theorem: Theorems.Gqa
+  repeat_kv_heads_backward:
+    formula: 'out[b, k*G+c] = x[b, k]; backward: x[b, k] gets sum_c g[b, k*G+c]'
+    domain: x in R^{B x K x S x D}, G copies of every key/value head, g the gradient of out
+    codomain: gradient of x in R^{B x K x S x D}
+    invariants:
+    - the backward step is the transpose of the head repetition
+    lean_theorem: ProvableContracts.Autograd.repeatKv_backward
 proof_obligations:
 - id: GQ-SUB-001
   type: subcontract
@@ -68,11 +75,30 @@ proof_obligations:
   property: GPU head mapping for non-power-of-2 ratios
   formal: kv_head_idx(q) == q * num_kv_heads / num_heads for all q in [0..num_heads)
   applies_to: cuda
+- id: GQ-GRAD-009
+  type: equivalence
+  property: Backward step of the key/value head repetition
+  formal: 'bwd(g)[b,k] = sum_c g[b, k*G+c] is the transpose of x -> repeat_kv_heads(x, G)'
+  applies_to: repeat_kv_heads_backward
+  lean_theorem: ProvableContracts.Autograd.repeatKv_backward
+  lean:
+    theorem: ProvableContracts.Autograd.repeatKv_backward
+    module: ProvableContracts.Theorems.Autograd.RepeatKvHeads
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_copy
+    - ProvableContracts.Autograd.repeatKv_zero_backward_wrong
+    mathlib_imports:
+    - Mathlib.Logic.Equiv.Fin.Basic
+    notes: >-
+      Over real numbers, for all sizes. Rounding, and that the Rust code follows the formula, are
+      tested (FALSIFY-GQ-010), not proved. repeatKv_zero_backward_wrong: the zero gradient of a
+      missing backward step is wrong.
 verification_summary:
-  total_obligations: 8
-  l2_property_tested: 8
+  total_obligations: 9
+  l2_property_tested: 9
   l3_kani_proved: 9
-  l4_lean_proved: 6
+  l4_lean_proved: 7
   l4_sorry_count: 0
   l4_not_applicable: 2
   lean_module: ProvableContracts.Theorems.Gqa
@@ -194,6 +220,11 @@ falsification_tests:
   prediction: kv_head_idx(q) == q * num_kv_heads / num_heads for all q
   test: Extract PTX div.u32 output for each q_head_idx, verify mapping
   if_fails: PTX integer division produces wrong kv_head_idx on target GPU
+- id: FALSIFY-GQ-010
+  rule: Backward step of the key/value head repetition
+  prediction: the gradient of repeat_kv_heads equals a central difference
+  test: cargo test -p aprender-core --lib falsify_fg_repeat_kv_heads_backward
+  if_fails: no backward step, or only one copy of a head gives its gradient back
 kani_harnesses:
 - id: KANI-GQ-001
   obligation: GQ-INV-001

@@ -1,4 +1,4 @@
-import ProvableContracts.Defs.Autograd
+import ProvableContracts.Theorems.Autograd.Linear
 import Mathlib.Analysis.SpecialFunctions.Log.Deriv
 import Mathlib.Algebra.BigOperators.Field
 
@@ -100,19 +100,6 @@ theorem rightBackward_rows {ρ κ : Type*} [Fintype ρ] [Fintype κ]
   · apply ContinuousLinearMap.ext; intro v
     simp [asMap]
     exact Fintype.sum_prod_type _
-
-/-- Two right backward steps for the same operation agree at every coordinate. -/
-theorem rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ]
-    {F : (ι → ℝ) → κ → ℝ} {b₁ b₂ : (κ → ℝ) → ι → ℝ} {x : ι → ℝ}
-    (h₁ : RightBackward F b₁ x) (h₂ : RightBackward F b₂ x) (g : κ → ℝ) (i : ι) :
-    b₁ g i = b₂ g i := by
-  classical
-  have heval (u : ι → ℝ) : asMap u (fun j => if j = i then (1 : ℝ) else 0) = u i := by
-    have h : asMap u (fun j => if j = i then (1 : ℝ) else 0) =
-        ∑ j, u j * (if j = i then (1 : ℝ) else 0) := by simp [asMap]
-    rw [h, Finset.sum_eq_single i (fun j _ hj => by rw [if_neg hj, mul_zero])
-      (fun hi => absurd (Finset.mem_univ i) hi), if_pos rfl, mul_one]
-  rw [← heval (b₁ g), ← heval (b₂ g), (h₁ g).unique (h₂ g)]
 
 /-- `nn/functional.rs` `log_softmax` applied independently to each row `r : ρ`. -/
 noncomputable def logSoftmaxRows {ρ κ : Type*} [Fintype κ] [Nonempty κ]
