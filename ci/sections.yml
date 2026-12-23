@@ -458,7 +458,7 @@ jobs:
       # with the EVENT's base commit -- pull_request.base.sha, merge_group.base_sha,
       # push's `before` (a tag push: the tagged commit's first parent, #5172) -- and
       # fall back to the origin/main tip only for
-      # workflow_dispatch. That commit is pinned as refs/remotes/origin/main, so at
+      # workflow_dispatch on a branch (on main it is the nightly run: first parent). That commit is pinned as refs/remotes/origin/main, so at
       # depth 1 (no merge-base) the gate's tip fallback compares against exactly it.
       # AFTER the tier step: its pull_request arm fetches main's CURRENT tip into
       # origin/main, which would replace the base. A missing base fails the step here,
@@ -470,7 +470,10 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          case "${GITHUB_EVENT_NAME}" in
+          ev="${GITHUB_EVENT_NAME}"
+          # A hand start on main is the nightly run off the clock: it takes the same base.
+          [ "$ev:${GITHUB_REF:-}" != workflow_dispatch:refs/heads/main ] || ev=schedule
+          case "$ev" in
             pull_request) base="${PR_BASE_SHA:-}" ;;
             merge_group) base="${MG_BASE_SHA:-}" ;;
             push)
@@ -497,7 +500,7 @@ jobs:
               git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 \
                 || bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}"
               base="$(git rev-parse -q --verify 'HEAD^1^{commit}' || true)"
-              printf 'refinement base: scheduled run %s has no event base; using its first parent %s\n' "${GITHUB_SHA}" "${base:-<none>}"
+              printf 'refinement base: full run of main %s has no event base; using its first parent %s\n' "${GITHUB_SHA}" "${base:-<none>}"
               ;;
             workflow_dispatch)
               bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
