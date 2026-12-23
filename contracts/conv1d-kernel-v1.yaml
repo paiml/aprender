@@ -192,6 +192,11 @@ falsification_tests:
   prediction: a window larger than the padded input, or stride 0, is refused by name
   test: cargo test -p aprender-core --lib window_refusals
   if_fails: check_window is missing for a length, height or width
+- id: FALSIFY-CV-008
+  rule: Pooling window check
+  prediction: MaxPool1d, MaxPool2d and AvgPool2d refuse a window that does not fit (CV-WIN-006)
+  test: cargo test -p aprender-core --lib pool_window
+  if_fails: a pooling layer subtracts the kernel from a shorter length
 - id: FALSIFY-CV-001
   rule: Output shape
   prediction: Output length = floor((L + 2*pad - K) / stride) + 1
