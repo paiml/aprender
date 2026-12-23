@@ -893,3 +893,172 @@ fn test_safety_corpus_stats_clone() {
     assert_eq!(cloned.class_counts, vec![5, 5]);
     assert_eq!(cloned.avg_input_len, 20);
 }
+
+fn grad_check_data(n: usize, seed: f32) -> Vec<f32> {
+    (0..n)
+        .map(|i| {
+            let v =
+                0.6 * (0.73 * i as f32 + seed).sin() + 0.25 * (2.1 * i as f32 + 3.0 * seed).cos();
+            if v.abs() < 0.08 {
+                v + 0.17
+            } else {
+                v
+            }
+        })
+        .collect()
+}
+
+fn grad_check_weights(n: usize) -> Vec<f32> {
+    (0..n).map(|i| (1.7 * i as f32 + 0.3).sin() + 0.2 * (5.1 * i as f32).cos()).collect()
+}
+
+fn assert_grad_matches_central_diff(
+    op_name: &str,
+    inputs: &[(&str, Vec<f32>)],
+    f: impl Fn(&[Tensor]) -> Tensor,
+) {
+    use crate::autograd::{add, backward};
+    use ndarray::Array1;
+
+    for twice in [false, true] {
+        let run = |ts: &[Tensor]| -> Tensor {
+            if twice {
+                add(&f(ts), &f(ts))
+            } else {
+                f(ts)
+            }
+        };
+
+        let tensors: Vec<Tensor> =
+            inputs.iter().map(|(_, vals)| Tensor::from_vec(vals.clone(), true)).collect();
+        let mut out = run(&tensors);
+        // A loss is a scalar and is the root of its graph, so its seed is 1.
+        let w = if out.len() == 1 { vec![1.0] } else { grad_check_weights(out.len()) };
+        backward(&mut out, Some(Array1::from(w.clone())));
+
+        let eval_loss = |raw: &[(&str, Vec<f32>)]| -> f64 {
+            let ts: Vec<Tensor> =
+                raw.iter().map(|(_, vals)| Tensor::from_vec(vals.clone(), false)).collect();
+            let y = run(&ts);
+            y.data().iter().zip(&w).map(|(&o, &wi)| f64::from(o) * f64::from(wi)).sum()
+        };
+
+        let h = 5e-3_f32;
+        for (i, (input_name, vals)) in inputs.iter().enumerate() {
+            let mut numeric = Vec::with_capacity(vals.len());
+            for (j, &val) in vals.iter().enumerate() {
+                let mut perturbed: Vec<(&str, Vec<f32>)> = inputs.to_vec();
+                let xp = val + h;
+                let xm = val - h;
+                perturbed[i].1[j] = xp;
+                let lp = eval_loss(&perturbed);
+                perturbed[i].1[j] = xm;
+                let lm = eval_loss(&perturbed);
+                let step = f64::from(xp) - f64::from(xm);
+                numeric.push(((lp - lm) / step) as f32);
+            }
+
+            let max_num = numeric.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+            assert!(
+                max_num > 1e-3,
+                "{op_name} (twice={twice}): expected nonzero numeric gradient for {input_name}, got max={max_num}"
+            );
+
+            let grad = tensors[i].grad().unwrap_or_else(|| {
+                panic!(
+                    "{op_name} (twice={twice}): missing gradient for {input_name} \
+                     (central diff max |g| = {max_num:.4})"
+                )
+            });
+            assert_eq!(
+                grad.len(),
+                numeric.len(),
+                "{op_name} (twice={twice}): grad length mismatch for {input_name}"
+            );
+
+            let scale = grad.iter().fold(max_num, |m, v| m.max(v.abs())).max(5e-2);
+            for (j, (&a, &n)) in grad.iter().zip(&numeric).enumerate() {
+                let err = (a - n).abs();
+                assert!(
+                    a.is_finite() && err / scale <= 1e-2,
+                    "{op_name} (twice={twice}) {input_name}[{j}]: \
+                     autograd={a:.6} vs central_diff={n:.6} (err={err:.6}, scale={scale:.6})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_mean_pool_backward_matches_central_diff() {
+    let inputs = [("hidden", grad_check_data(12, 1.0))];
+    assert_grad_matches_central_diff("ClassificationHead::mean_pool", &inputs, |ts| {
+        ClassificationHead::new(4, 3).mean_pool(&ts[0], 3)
+    });
+}
+
+#[test]
+fn test_cls_pool_backward_matches_central_diff() {
+    let inputs = [("hidden", grad_check_data(12, 1.0))];
+    assert_grad_matches_central_diff("ClassificationHead::cls_pool", &inputs, |ts| {
+        ClassificationHead::new(4, 3).cls_pool(&ts[0])
+    });
+}
+
+#[test]
+fn test_last_token_pool_backward_matches_central_diff() {
+    let inputs = [("hidden", grad_check_data(12, 1.0))];
+    assert_grad_matches_central_diff("ClassificationHead::last_token_pool", &inputs, |ts| {
+        ClassificationHead::new(4, 3).last_token_pool(&ts[0], 3)
+    });
+}
+
+#[test]
+fn test_classification_head_forward_backward_matches_central_diff() {
+    let inputs = [
+        ("hidden", grad_check_data(12, 1.0)),
+        ("weight", grad_check_data(12, 2.0)),
+        ("bias", grad_check_data(3, 3.0)),
+    ];
+    assert_grad_matches_central_diff("ClassificationHead::forward", &inputs, |ts| {
+        let mut head = ClassificationHead::new(4, 3);
+        head.weight = ts[1].clone();
+        head.bias = ts[2].clone();
+        head.forward(&ts[0], 3)
+    });
+}
+
+#[test]
+fn test_classification_head_forward_with_pooling_backward_matches_central_diff() {
+    let inputs = [
+        ("hidden", grad_check_data(12, 1.0)),
+        ("weight", grad_check_data(12, 2.0)),
+        ("bias", grad_check_data(3, 3.0)),
+    ];
+    for strategy in [PoolingStrategy::Mean, PoolingStrategy::Cls, PoolingStrategy::LastToken] {
+        let name = format!("ClassificationHead::forward_with_pooling({strategy:?})");
+        assert_grad_matches_central_diff(&name, &inputs, |ts| {
+            let mut head = ClassificationHead::new(4, 3);
+            head.weight = ts[1].clone();
+            head.bias = ts[2].clone();
+            head.forward_with_pooling(&ts[0], 3, strategy)
+        });
+    }
+}
+
+#[test]
+fn test_cross_entropy_loss_backward_matches_central_diff() {
+    let inputs = [("logits", grad_check_data(4, 1.0))];
+    assert_grad_matches_central_diff("finetune::cross_entropy_loss", &inputs, |ts| {
+        cross_entropy_loss(&ts[0], 1, 4)
+    });
+}
+
+#[test]
+fn test_bce_with_logits_loss_backward_matches_central_diff() {
+    let inputs = [("logits", grad_check_data(4, 1.0))];
+    let targets = [1.0_f32, 0.0, 1.0, 0.0];
+    assert_grad_matches_central_diff("finetune::bce_with_logits_loss", &inputs, |ts| {
+        bce_with_logits_loss(&ts[0], &targets, 4)
+    });
+}

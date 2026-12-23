@@ -18,7 +18,7 @@
 //! - Probability simplex: softmax sums to 1.0
 //! - Embedding determinism: bit-identical on repeated calls
 
-use crate::autograd::{matmul, Tensor};
+use crate::autograd::{add, matmul, Tensor};
 
 /// Classification metrics for binary or multi-class evaluation (CLF-003).
 #[derive(Debug, Clone)]
@@ -98,14 +98,7 @@ impl LinearProbe {
     /// Logits tensor [num_classes]
     pub fn forward(&self, embedding: &Tensor) -> Tensor {
         let logits = matmul(embedding, &self.weight, 1, self.hidden_size, self.num_classes);
-        let logits_data = logits.data();
-        let logits_slice = logits_data.as_slice().expect("contiguous logits");
-        let bias_data = self.bias.data();
-        let bias_slice = bias_data.as_slice().expect("contiguous bias");
-
-        let output: Vec<f32> =
-            logits_slice.iter().zip(bias_slice.iter()).map(|(&l, &b)| l + b).collect();
-        Tensor::from_vec(output, logits.requires_grad())
+        add(&logits, &self.bias)
     }
 
     /// Predict class probabilities via softmax.
@@ -197,9 +190,7 @@ impl LinearProbe {
             }
 
             final_loss = epoch_loss / n as f32;
-            if epoch == 0 || (epoch + 1) % 5 == 0 || epoch == epochs - 1 {
-                eprintln!("  Epoch {}/{epochs}: loss={final_loss:.4}", epoch + 1);
-            }
+            log_epoch_loss(epoch, epochs, final_loss);
         }
 
         final_loss
@@ -213,6 +204,13 @@ impl LinearProbe {
     /// Get number of classes.
     pub fn num_classes(&self) -> usize {
         self.num_classes
+    }
+}
+
+/// Print the loss of the first, every fifth and the last epoch.
+fn log_epoch_loss(epoch: usize, epochs: usize, loss: f32) {
+    if epoch == 0 || (epoch + 1) % 5 == 0 || epoch == epochs - 1 {
+        eprintln!("  Epoch {}/{epochs}: loss={loss:.4}", epoch + 1);
     }
 }
 
@@ -1518,3 +1516,7 @@ mod tests {
         assert!(metrics.mcc.abs() < 1e-5 || metrics.mcc.is_finite());
     }
 }
+
+#[cfg(test)]
+#[path = "linear_probe_tests.rs"]
+mod gradient_tests;

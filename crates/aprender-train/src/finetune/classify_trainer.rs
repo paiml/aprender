@@ -144,6 +144,8 @@ pub struct ClassifyTrainer {
     data_hash: String,
     /// Training start timestamp (ISO 8601) for provenance
     train_start: String,
+    /// Pending resume state: `(start_epoch, original_lr_max)`, consumed by `train()`.
+    resume_state: Option<(usize, f32)>,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -278,6 +280,7 @@ impl ClassifyTrainer {
             monitor_writer: None,
             data_hash,
             train_start,
+            resume_state: None,
         })
     }
 
@@ -400,6 +403,24 @@ impl ClassifyTrainer {
         self.monitor_writer = Some(writer);
     }
 
+    /// Consume pending resume state, build and advance the LR scheduler, and
+    /// fast-forward skipped epoch shuffles so batch order matches an uninterrupted run.
+    fn prepare_schedule(&mut self, batches_per_epoch: usize) -> (usize, WarmupCosineDecayLR) {
+        let (start_epoch, lr_max) =
+            self.resume_state.take().unwrap_or_else(|| (0, self.pipeline.optimizer_lr()));
+        let total_steps = self.config.epochs * batches_per_epoch;
+        let warmup_steps = (self.config.warmup_fraction * total_steps as f32) as usize;
+        let mut scheduler =
+            WarmupCosineDecayLR::new(lr_max, self.config.lr_min, warmup_steps, total_steps);
+        for _ in 0..(start_epoch * batches_per_epoch) {
+            scheduler.step();
+        }
+        for epoch in 0..start_epoch {
+            self.shuffle_training_data(epoch);
+        }
+        (start_epoch, scheduler)
+    }
+
     /// Run the full training loop.
     ///
     /// For each epoch:
@@ -419,12 +440,7 @@ impl ClassifyTrainer {
         let total_start = std::time::Instant::now();
         let batch_size = self.pipeline.config.batch_size;
         let batches_per_epoch = self.train_data.len().div_ceil(batch_size);
-        let total_steps = self.config.epochs * batches_per_epoch;
-        let warmup_steps = (self.config.warmup_fraction * total_steps as f32) as usize;
-        let lr_max = self.pipeline.optimizer_lr();
-
-        let mut scheduler =
-            WarmupCosineDecayLR::new(lr_max, self.config.lr_min, warmup_steps, total_steps);
+        let (start_epoch, mut scheduler) = self.prepare_schedule(batches_per_epoch);
 
         // Initialize monitor writer if attached
         if let Some(ref mut writer) = self.monitor_writer {
@@ -432,14 +448,15 @@ impl ClassifyTrainer {
             let _ = writer.start();
         }
 
-        let mut epoch_metrics_vec: Vec<EpochMetrics> = Vec::with_capacity(self.config.epochs);
+        let mut epoch_metrics_vec: Vec<EpochMetrics> =
+            Vec::with_capacity(self.config.epochs.saturating_sub(start_epoch));
         let mut best_val_loss = f32::INFINITY;
-        let mut best_epoch: usize = 0;
+        let mut best_epoch: usize = start_epoch;
         let mut epochs_without_improvement: usize = 0;
         let mut stopped_early = false;
         let mut training_failed = false;
 
-        for epoch in 0..self.config.epochs {
+        for epoch in start_epoch..self.config.epochs {
             let epoch_start = std::time::Instant::now();
 
             // F-LOOP-007: Shuffle training data with epoch-specific seed
@@ -568,12 +585,18 @@ impl ClassifyTrainer {
             self.train_data.len(),
         );
 
-        let mut epoch_metrics_vec: Vec<EpochMetrics> = Vec::with_capacity(self.config.epochs);
+        let start_epoch = self.resume_state.take().map_or(0, |(e, _)| e);
+        for epoch in 0..start_epoch {
+            self.shuffle_training_data(epoch);
+        }
+
+        let mut epoch_metrics_vec: Vec<EpochMetrics> =
+            Vec::with_capacity(self.config.epochs.saturating_sub(start_epoch));
         let mut best_val_loss = f32::INFINITY;
-        let mut best_epoch = 0usize;
+        let mut best_epoch = start_epoch;
         let mut stopped_early = false;
 
-        for epoch in 0..self.config.epochs {
+        for epoch in start_epoch..self.config.epochs {
             let epoch_start = std::time::Instant::now();
 
             self.shuffle_training_data(epoch);
@@ -1392,9 +1415,11 @@ impl ClassifyTrainer {
                 .map_or(0, |e| e as usize)
         };
 
+        let lr_max = self.resume_state.map_or_else(|| self.pipeline.optimizer_lr(), |(_, lr)| lr);
         if let Ok(lr_data) = reader.read_tensor_f32("__training__.learning_rate") {
             self.pipeline.set_optimizer_lr(lr_data[0]);
         }
+        self.resume_state = Some((epoch.saturating_add(1), lr_max));
 
         println!(
             "  Resumed from APR checkpoint: epoch {epoch}, optimizer step {}",
