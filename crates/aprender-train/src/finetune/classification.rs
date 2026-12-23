@@ -19,10 +19,70 @@
 //!   → softmax   → class probabilities
 //! ```
 
-use crate::autograd::{matmul, Tensor};
+use crate::autograd::{add, matmul, BackwardOp, Tensor};
 use crate::transformer::ModelArchitecture;
+use ndarray::Array1;
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
+
+enum PoolKind {
+    Mean { seq_len: usize },
+    Token { offset: usize },
+}
+
+struct PoolBackward {
+    hidden: Tensor,
+    hidden_size: usize,
+    kind: PoolKind,
+    result_grad: Rc<RefCell<Option<Array1<f32>>>>,
+}
+
+impl BackwardOp for PoolBackward {
+    fn backward(&self) {
+        let Some(grad) = self.result_grad.borrow().as_ref().cloned() else { return };
+        if self.hidden.requires_grad() {
+            let mut grad_in = vec![0.0f32; self.hidden.len()];
+            match self.kind {
+                PoolKind::Mean { seq_len } => {
+                    let inv_len = 1.0 / seq_len as f32;
+                    for pos in 0..seq_len {
+                        let start = pos * self.hidden_size;
+                        for (dst, &g) in
+                            grad_in[start..start + self.hidden_size].iter_mut().zip(grad.iter())
+                        {
+                            *dst = g * inv_len;
+                        }
+                    }
+                }
+                PoolKind::Token { offset } => {
+                    for (dst, &g) in
+                        grad_in[offset..offset + self.hidden_size].iter_mut().zip(grad.iter())
+                    {
+                        *dst = g;
+                    }
+                }
+            }
+            self.hidden.accumulate_grad(Array1::from(grad_in));
+        }
+        if let Some(op) = self.hidden.backward_op() {
+            op.backward();
+        }
+    }
+}
+
+fn attach_pool_backward(result: &mut Tensor, hidden: &Tensor, hidden_size: usize, kind: PoolKind) {
+    if hidden.requires_grad() {
+        let result_grad = result.grad_cell();
+        result.set_backward_op(Rc::new(PoolBackward {
+            hidden: hidden.clone(),
+            hidden_size,
+            kind,
+            result_grad,
+        }));
+    }
+}
 
 /// Pooling strategy for extracting a fixed-size vector from sequence hidden states.
 ///
@@ -107,23 +167,7 @@ impl ClassificationHead {
     /// # Contract (F-CLASS-001)
     /// Output always has exactly num_classes elements.
     pub fn forward(&self, hidden_states: &Tensor, seq_len: usize) -> Tensor {
-        // Mean pool across sequence dimension
-        let pooled = self.mean_pool(hidden_states, seq_len);
-
-        // Linear: pooled [1, hidden_size] @ weight [hidden_size, num_classes] = [1, num_classes]
-        let logits = matmul(&pooled, &self.weight, 1, self.hidden_size, self.num_classes);
-
-        // Add bias
-        let logits_data: Vec<f32> = logits
-            .data()
-            .as_slice()
-            .expect("contiguous logits data")
-            .iter()
-            .zip(self.bias.data().as_slice().expect("contiguous bias data").iter())
-            .map(|(&l, &b)| l + b)
-            .collect();
-
-        Tensor::from_vec(logits_data, logits.requires_grad())
+        self.forward_with_pooling(hidden_states, seq_len, PoolingStrategy::Mean)
     }
 
     /// Mean pool hidden states across sequence length.
@@ -146,7 +190,9 @@ impl ClassificationHead {
             *v *= inv_len;
         }
 
-        Tensor::from_vec(pooled, hidden_states.requires_grad())
+        let mut result = Tensor::from_vec(pooled, hidden_states.requires_grad());
+        attach_pool_backward(&mut result, hidden_states, h, PoolKind::Mean { seq_len });
+        result
     }
 
     /// CLS pooling: extract the first token's hidden state.
@@ -160,7 +206,9 @@ impl ClassificationHead {
         let data = hidden_states.data();
         let slice = data.as_slice().expect("contiguous hidden states");
         let h = self.hidden_size;
-        Tensor::from_vec(slice[..h].to_vec(), hidden_states.requires_grad())
+        let mut result = Tensor::from_vec(slice[..h].to_vec(), hidden_states.requires_grad());
+        attach_pool_backward(&mut result, hidden_states, h, PoolKind::Token { offset: 0 });
+        result
     }
 
     /// Last-token pooling: extract the last token's hidden state.
@@ -172,7 +220,10 @@ impl ClassificationHead {
         let slice = data.as_slice().expect("contiguous hidden states");
         let h = self.hidden_size;
         let start = (seq_len - 1) * h;
-        Tensor::from_vec(slice[start..start + h].to_vec(), hidden_states.requires_grad())
+        let mut result =
+            Tensor::from_vec(slice[start..start + h].to_vec(), hidden_states.requires_grad());
+        attach_pool_backward(&mut result, hidden_states, h, PoolKind::Token { offset: start });
+        result
     }
 
     /// Pool hidden states using the specified strategy.
@@ -197,19 +248,8 @@ impl ClassificationHead {
         strategy: PoolingStrategy,
     ) -> Tensor {
         let pooled = self.pool(hidden_states, seq_len, strategy);
-
         let logits = matmul(&pooled, &self.weight, 1, self.hidden_size, self.num_classes);
-
-        let logits_data: Vec<f32> = logits
-            .data()
-            .as_slice()
-            .expect("contiguous logits data")
-            .iter()
-            .zip(self.bias.data().as_slice().expect("contiguous bias data").iter())
-            .map(|(&l, &b)| l + b)
-            .collect();
-
-        Tensor::from_vec(logits_data, logits.requires_grad())
+        add(&logits, &self.bias)
     }
 
     /// Get trainable parameters (weight + bias).
@@ -470,7 +510,25 @@ pub fn bce_with_logits_loss(logits: &Tensor, targets: &[f32], num_classes: usize
     // F-CLASS-005: finite check
     let total_loss = if total_loss.is_finite() { total_loss } else { 100.0 };
 
-    Tensor::from_vec(vec![total_loss], logits.requires_grad())
+    let mut loss = Tensor::from_vec(vec![total_loss], logits.requires_grad());
+    if logits.requires_grad() {
+        let n = num_classes as f32;
+        let grad: Array1<f32> = slice
+            .iter()
+            .zip(targets.iter())
+            .map(|(&x, &t)| {
+                let sigma = if x >= 0.0 {
+                    1.0 / (1.0 + (-x).exp())
+                } else {
+                    let e = x.exp();
+                    e / (1.0 + e)
+                };
+                (sigma - t) / n
+            })
+            .collect();
+        crate::train::set_loss_grad(&mut loss, logits, grad);
+    }
+    loss
 }
 
 /// Class weight computation strategy for imbalanced datasets.
@@ -582,13 +640,21 @@ pub fn cross_entropy_loss(logits: &Tensor, target: usize, num_classes: usize) ->
 
     // Numerically stable log-softmax: log(softmax(x_i)) = x_i - max - log(sum(exp(x_j - max)))
     let max_val = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let log_sum_exp: f32 = slice.iter().map(|&v| (v - max_val).exp()).sum::<f32>().ln() + max_val;
-    let loss = -(slice[target] - log_sum_exp);
+    let exps: Vec<f32> = slice.iter().map(|&v| (v - max_val).exp()).collect();
+    let sum_exp: f32 = exps.iter().sum();
+    let log_sum_exp = sum_exp.ln() + max_val;
+    let loss_val = -(slice[target] - log_sum_exp);
 
     // F-CLASS-005: finite check
-    let loss = if loss.is_finite() { loss } else { 100.0 };
+    let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
 
-    Tensor::from_vec(vec![loss], logits.requires_grad())
+    let mut loss = Tensor::from_vec(vec![loss_val], logits.requires_grad());
+    if logits.requires_grad() {
+        let mut grad: Vec<f32> = exps.iter().map(|&e| e / sum_exp).collect();
+        grad[target] -= 1.0;
+        crate::train::set_loss_grad(&mut loss, logits, Array1::from(grad));
+    }
+    loss
 }
 
 #[cfg(test)]
