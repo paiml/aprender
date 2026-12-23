@@ -26,6 +26,36 @@ version: 1
 status: enforced
 date: 2026-06-24
 
+equations:
+  layer_norm_backward:
+    formula: >-
+      dbeta = sum g; dgamma = sum g*z; dx = (g' - mean(g') - z*mean(g'*z)) / std, g' = g*gamma
+    lean_theorem: ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos
+  plain_layer_norm_backward:
+    formula: >-
+      dx = (g - mean(g) - z*mean(g*z)) / std
+    lean_theorem: ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos
+  group_norm_backward:
+    formula: >-
+      layer norm step per (sample, group); weight and bias per channel
+    lean_theorem: ProvableContracts.Autograd.groupNorm_rightBackward_pos
+  rms_norm_backward:
+    formula: >-
+      dgamma = sum g*z; dx = (g' - z*mean(g'*z)) / rms, z = x/rms
+    lean_theorem: ProvableContracts.Autograd.rmsNormRows_rightBackward_pos
+  plain_rms_norm_backward:
+    formula: >-
+      dx = (g - z*mean(g*z)) / rms
+    lean_theorem: ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos
+  batch_norm_train_backward:
+    formula: >-
+      dx = gamma/(std*m) * (m*g - sum(g) - z*sum(g*z)) per feature
+    lean_theorem: ProvableContracts.Autograd.batchNorm1dTrain_rightBackward_pos
+  batch_norm_eval_backward:
+    formula: >-
+      dx = g*gamma/std; dgamma = sum g*(x - mean)/std; dbeta = sum g
+    lean_theorem: ProvableContracts.Autograd.batchNorm1dEval_rightBackward
+
 proof_obligations:
   - id: NBG-INV-001
     type: invariant
@@ -76,6 +106,83 @@ proof_obligations:
       *= 1.5 fails the corresponding gradcheck). For BatchNorm1d the loss
       coefficient varies across the BATCH reduction so dL/dgamma is genuinely
       nonzero (a feature-constant coefficient gives sum_b x_hat == 0, vacuous).
+  - id: NBG-LEAN-LN
+    type: equivalence
+    property: >
+      LayerNormBackward is the gradient for x, weight and bias, eps > 0
+    lean:
+      theorem: ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.CoreNorm
+      status: proved
+      notes: >-
+        Covers nn::functional::layer_norm with rows of the length of the weight; x.len() is a multiple of it. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-LN-PLAIN
+    type: equivalence
+    property: >
+      LayerNorm without weights records the gradient by x, eps > 0
+    lean:
+      theorem: ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.CoreNorm
+      status: proved
+      notes: >-
+        LayerNorm::without_affine, LayerNormBackward with weight one. The same theorem over the rows (sample, group) covers GroupNorm::without_affine and InstanceNorm::without_affine. layerNormNoWeight_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-GN
+    type: equivalence
+    property: >
+      GroupNormBackward is the gradient for x and the per-channel weight and bias
+    lean:
+      theorem: ProvableContracts.Autograd.groupNorm_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.CoreNorm
+      status: proved
+      notes: >-
+        Covers GroupNorm and, with one channel per group, InstanceNorm; eps > 0. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-RMS
+    type: equivalence
+    property: >
+      RmsNormBackward is the gradient for x and weight, eps > 0
+    lean:
+      theorem: ProvableContracts.Autograd.rmsNormRows_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.RmsNorm
+      status: proved
+      notes: >-
+        Covers nn::functional::rms_norm. With eps = 0 a zero row gives NaN. rmsNormRows_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-RMS-PLAIN
+    type: equivalence
+    property: >
+      RMSNorm without weights records the gradient by x, eps > 0
+    lean:
+      theorem: ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.RmsNorm
+      status: proved
+      notes: >-
+        RMSNorm::without_affine, RmsNormBackward with weight one. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-BN
+    type: equivalence
+    property: >
+      BatchNorm1dBackward (train) is the gradient for x, weight and bias, eps > 0
+    lean:
+      theorem: ProvableContracts.Autograd.batchNorm1dTrain_rightBackward_pos
+      module: ProvableContracts.Theorems.Autograd.BatchNorm1d
+      status: proved
+      notes: >-
+        Batch statistics per feature over [N, C] or [N, C, L], biased variance. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
+  - id: NBG-LEAN-BN-EVAL
+    type: equivalence
+    property: >
+      BatchNorm1dEvalBackward is the gradient for x, weight and bias
+    lean:
+      theorem: ProvableContracts.Autograd.batchNorm1dEval_rightBackward
+      module: ProvableContracts.Theorems.Autograd.BatchNorm1d
+      status: proved
+      notes: >-
+        Running mean and variance are constants. batchNorm1dEval_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the
+        formula, are tested, not proved.
 
 falsification_tests:
   - id: FALSIFY-LAYERNORM-BACKWARD-GRAD-FLOW-001
@@ -132,3 +239,15 @@ falsification_tests:
     test_harness: "cargo test -p aprender-train --lib batched_backward_tests"
     expected_output: "test result: ok"
     if_fails: "RMSNormBatchedBackward dL/dx dropped the -x*c coupling term (c = sum(go*w*x)/(n*rms^2)) or stopped chaining into x.backward_op() (#5531)."
+  - id: FALSIFY-NB-NO-AFFINE-BACKWARD
+    name: falsify_nb_norms_without_affine_backward
+    prediction: "Norms without weights pass the finite-difference gradient to x"
+    test_harness: "cargo test -p aprender-core --lib falsify_nb_norms_without_affine_backward"
+    expected_output: "test result: ok"
+    if_fails: "A norm without weights records no step, or not the step with weight one."
+  - id: FALSIFY-NB-BN-EVAL-BACKWARD
+    name: falsify_nb_batchnorm1d_eval_backward
+    prediction: "Eval BatchNorm1d gradients of x, weight and bias match the finite difference"
+    test_harness: "cargo test -p aprender-core --lib falsify_nb_batchnorm1d_eval_backward"
+    expected_output: "test result: ok"
+    if_fails: "Eval mode records no step or the train-mode step."
