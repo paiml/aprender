@@ -71,6 +71,10 @@ import ProvableContracts.Theorems.Embedding.Determinism
 import ProvableContracts.Theorems.Embedding.Finite
 import ProvableContracts.Theorems.Embedding.Rows
 import ProvableContracts.Theorems.Embedding.Shape
+import ProvableContracts.Theorems.Explain.Counterfactual
+import ProvableContracts.Theorems.Explain.Explainers
+import ProvableContracts.Theorems.Explain.LabelTools
+import ProvableContracts.Theorems.Explain.Shapley
 import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
 import ProvableContracts.Theorems.GEMV.Correctness

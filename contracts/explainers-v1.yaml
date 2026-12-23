@@ -1,0 +1,96 @@
+metadata:
+  version: '1.0.0'
+  created: '2026-12-23'
+  kind: pattern  # invariants of library functions, not one kernel; there is no Kani harness to name
+  author: PAIML Engineering
+  description: >-
+    Explainers and label tools: Shapley values (aprender-core `interpret`, aprender-serve `explain`),
+    permutation importance, counterfactual search, confident learning. The theorems are about exact
+    numbers and hold for every size; f32 and f64 rounding, and that the Rust code follows the
+    formulas, are tested, not proved. That the seeded generator draws every order equally often is
+    assumed where a mean over the draws is named. The rules hold for the code after its repair; the
+    rows named *_old state what the code gave before.
+  references: ['Shapley (1953) A Value for n-Person Games', 'Lundberg & Lee (2017) A Unified Approach to Interpreting Model Predictions', 'Breiman (2001) Random Forests', 'Wachter et al. (2017) Counterfactual Explanations Without Opening the Black Box', 'Northcutt et al. (2021) Confident Learning']
+  depends_on: []
+  valid_under: {world: committed}
+equations:
+  shap_sum: {formula: 'Σ_i φ_i = f(x) − mean_b f(b), at most 10 features (all coalitions)', preconditions: ['background is not empty', 'every background row has n features'], lean_theorem: ProvableContracts.Explain.shap_adds_up}
+  shap_sum_sampled: {formula: 'Σ_i φ_i = f(x) − mean_b f(b), more than 10 features, any drawn orders', preconditions: ['background is not empty', 'every background row has n features'], lean_theorem: ProvableContracts.Explain.shap_sampled_adds_up}
+  shap_unused: {formula: 'f does not read x_i ⇒ φ_i = 0, listed and sampled', lean_theorem: ProvableContracts.Explain.shap_unused_feature}
+  shap_place: {formula: 'columns moved by a permutation e ⇒ φ_e(i) = φ_i (all coalitions)', lean_theorem: ProvableContracts.Explain.shap_place_does_not_matter}
+  shap_equal: {formula: 'f symmetric in i, j ∧ x_i = x_j ∧ b_i = b_j ⇒ φ_i = φ_j (all coalitions)', lean_theorem: ProvableContracts.Explain.shap_equal_features}
+  shap_linear: {formula: 'f = c + Σ_j w_j x_j ⇒ φ_i = w_i (x_i − mean_b b_i)', lean_theorem: ProvableContracts.Explain.shap_linear}
+  shap_mask_loop: {formula: 'loop over masks = mean over all n! orders of V(before ∪ i) − V(before)', lean_theorem: ProvableContracts.Explain.shapleyExact_eq_mean_orders}
+  shap_sampling_unbiased: {formula: 'mean of the sampled φ_i over all draws of k ≥ 1 orders = exact φ_i', lean_theorem: ProvableContracts.Explain.shapleySampled_mean}
+  shap_product_old: {formula: 'x0·x1 at (1,1) against 0: old (0, 0); repaired (1/2, 1/2)', lean_theorem: ProvableContracts.Explain.shap_product_old_and_new}
+  shap_stretched_old: {formula: 'x0 + x1·x2 at 1 against 0: old (2, 0, 0); repaired (1, 1/2, 1/2)', lean_theorem: ProvableContracts.Explain.shap_stretched_old_and_new}
+  shap_kernel_old: {formula: 'x0 + 2·x1 + 3·x2 at 1, N samples: old (2N, 0, 2N); repaired (1, 2, 3)', lean_theorem: ProvableContracts.Explain.shap_linear_old_and_new}
+  shap_tree_old: {formula: 'x0 AND x1 at (1,1): old (1, 1); repaired (1/2, 1/2)', lean_theorem: ProvableContracts.Explain.shap_and_tree_old_and_new}
+  importance_unused: {formula: 'f does not read x_j ⇒ importance_j = 0, any shuffles', lean_theorem: ProvableContracts.Explain.importance_unused_feature}
+  importance_mean: {formula: 'mean over the draws = Σ_i Σ_r loss(f(x_i with x_rj), y_i) / m² − baseline', preconditions: ['at least one row'], lean_theorem: ProvableContracts.Explain.importance_mean}
+  importance_sorted_old: {formula: 'column 0..m−1, squared loss: old m − 1; repaired (m² − 1)/6 on average', lean_theorem: ProvableContracts.Explain.importance_sorted_old_and_new}
+  ranking: {formula: 'ranking holds every feature once ∧ importance never rises along it', lean_theorem: ProvableContracts.Explain.ranking_sorted}
+  ranking_old: {formula: '(−0.9, 0.5, 0): old [0, 1, 2]; repaired [1, 2, 0]', lean_theorem: ProvableContracts.Explain.ranking_old_and_new}
+  counterfactual_class: {formula: 'find = Some(c) ⇒ f(c) = target', lean_theorem: ProvableContracts.Explain.counterfactual_has_the_class}
+  counterfactual_none: {formula: 'find = None ⇔ no point that was tried has the class', lean_theorem: ProvableContracts.Explain.counterfactual_none_iff}
+  counterfactual_near: {formula: '‖c − x‖ ≤ ‖b − x‖ for every drawn b of the class ∧ another class is within ‖b − x‖ / 2^30 of c', lean_theorem: ProvableContracts.Explain.counterfactual_is_near}
+  counterfactual_unused: {formula: 'f does not read x_j ⇒ c_j = x_j', lean_theorem: ProvableContracts.Explain.counterfactual_unused_feature}
+  counterfactual_old: {formula: 'class constant within ε of the start ⇒ old find = None for every max_iter', lean_theorem: ProvableContracts.Explain.oldFind_never_leaves}
+  confident_class: {formula: 'k reaches t_k = mean p_k over given label k ∧ no class that reaches its own is likelier', lean_theorem: ProvableContracts.Explain.confidentClass_spec}
+  confident_rows: {formula: 'Σ_k count(i, k) = examples with given label i for which some class reaches its threshold', lean_theorem: ProvableContracts.Explain.confidentCount_row}
+  confident_sum: {formula: 'Σ_i Σ_k joint(i, k) = 1', preconditions: ['at least one example'], lean_theorem: ProvableContracts.Explain.confidentJoint_adds_up}
+  noise_columns: {formula: 'Σ_i noise(i, k) = 1 for every class k, no data included', lean_theorem: ProvableContracts.Explain.noiseMatrix_column_adds_up}
+  confident_old: {formula: 'labels 0,0,1,1, model 0,1,1,0: old 0 label errors; repaired 1/2', lean_theorem: ProvableContracts.Explain.confident_old_and_new}
+  confident_tie: {formula: 'p = 1/2 for both classes, labels 0,1: joint(1, 0) = 1/2 (open: a tie goes to the first class)', lean_theorem: ProvableContracts.Explain.confident_tie_counts_as_error}
+proof_obligations:
+- id: EXP-001
+  type: invariant
+  property: Shapley values add up to the prediction minus the base value
+  formal: '∀ f x: Σ φ_i = f(x) − mean f(b)'
+  lean: {theorem: ProvableContracts.Explain.shap_adds_up, module: ProvableContracts.Theorems.Explain.Explainers, status: proved, depends_on: [ProvableContracts.Explain.shapleyExact_eq_mean_orders], mathlib_imports: [Mathlib.Tactic], notes: 'Listed coalitions; shap_sampled_adds_up is the sampled path. Background rows are taken to have n columns: the code does not check it, and a row of another length breaks the sum.'}
+- id: EXP-002
+  type: invariant
+  property: An unused feature gets 0; a share goes with the feature, not with its column
+  formal: '∀ e: φ_e(i) = φ_i ∧ (f ignores i ⇒ φ_i = 0)'
+  lean: {theorem: ProvableContracts.Explain.shap_place_does_not_matter, module: ProvableContracts.Theorems.Explain.Explainers, status: proved, depends_on: [ProvableContracts.Explain.shap_unused_feature], mathlib_imports: [Mathlib.Tactic], notes: 'With more than 10 features the place matters for one draw (shap_one_order_splits_by_place), not on average (shapleySampled_mean).'}
+- id: EXP-003
+  type: equivalence
+  property: Permutation importance estimates the loss over all pairs of a row and a value
+  formal: '∀ k ≥ 1: mean over draws = Σ_i Σ_r loss / m² − baseline'
+  lean: {theorem: ProvableContracts.Explain.importance_mean, module: ProvableContracts.Theorems.Explain.Explainers, status: proved, depends_on: [ProvableContracts.Explain.mean_of_draws], mathlib_imports: [Mathlib.Tactic], notes: 'The code draws 10 shuffles with one fixed seed; how far one draw is from the mean is tested, not proved.'}
+- id: EXP-004
+  type: ordering
+  property: The ranking is sorted by the signed importance
+  formal: '∀ a before b: importance_a ≥ importance_b'
+  lean: {theorem: ProvableContracts.Explain.ranking_sorted, module: ProvableContracts.Theorems.Explain.Explainers, status: proved, depends_on: [], mathlib_imports: [Mathlib.Tactic], notes: 'total_cmp on numbers that are not NaN.'}
+- id: EXP-005
+  type: invariant
+  property: A returned counterfactual has the class and lies at the border
+  formal: 'find = Some(c) ⇒ f(c) = target ∧ ‖c − x‖ ≤ ‖b − x‖'
+  lean: {theorem: ProvableContracts.Explain.counterfactual_has_the_class, module: ProvableContracts.Theorems.Explain.Counterfactual, status: proved, depends_on: [ProvableContracts.Explain.counterfactual_is_near], mathlib_imports: [Mathlib.Data.Real.Sqrt], notes: 'For any list of drawn points. It is near, not nearest; undoing goes over the columns once.'}
+- id: EXP-006
+  type: invariant
+  property: The confident joint adds up to 1 and counts an example at most once
+  formal: 'Σ_i Σ_k joint(i, k) = 1 ∧ Σ_k count(i, k) ≤ examples with label i'
+  lean: {theorem: ProvableContracts.Explain.confidentJoint_adds_up, module: ProvableContracts.Theorems.Explain.LabelTools, status: proved, depends_on: [ProvableContracts.Explain.confidentCount_row], mathlib_imports: [Mathlib.Tactic], notes: 'An example for which no class reaches its threshold is not counted. The rows are not scaled to the number of given labels, as Northcutt et al. do in a second step.'}
+- id: EXP-007
+  type: invariant
+  property: Every column of the noise matrix adds up to 1
+  formal: '∀ k: Σ_i noise(i, k) = 1'
+  lean: {theorem: ProvableContracts.Explain.noiseMatrix_column_adds_up, module: ProvableContracts.Theorems.Explain.LabelTools, status: proved, depends_on: [], mathlib_imports: [Mathlib.Tactic], notes: 'P(given = i | true = k); a class that is never counted gets the unit column.'}
+falsification_tests:
+- {id: FALSIFY-EXP-001, rule: Shares add up and go to the right features, prediction: 'x0 + x1·x2, 3 and 12 columns', test: cargo test -p aprender-core --lib law_shap_shares_add_up_and_go_to_the_features_that_earn_them, if_fails: features are changed one at a time}
+- {id: FALSIFY-EXP-002, rule: A share does not depend on the column, prediction: 'the same shares in all 6 orders of 3 columns', test: cargo test -p aprender-core --lib law_shap_share_does_not_depend_on_the_column, if_fails: a coalition is tied to column numbers or the shares are stretched}
+- {id: FALSIFY-EXP-003, rule: Same rules in aprender-serve, prediction: 'even and odd columns get their shares', test: cargo test -p aprender-serve --lib law_serve_shap_adds_up_wherever_the_features_stand, if_fails: the coalition is not drawn}
+- {id: FALSIFY-EXP-004, rule: Tree values add up, prediction: '6·(x0 AND x1) gives 3 and 3', test: cargo test -p aprender-serve --lib law_serve_tree_values_add_up, if_fails: one prediction difference for each column}
+- {id: FALSIFY-EXP-005, rule: Importance of a sorted column, prediction: '(m² − 1)/6 within 20 percent', test: cargo test -p aprender-core --lib law_importance_of_a_sorted_column_is_twice_its_variance, if_fails: the column is shifted, not shuffled}
+- {id: FALSIFY-EXP-006, rule: Ranking by signed importance, prediction: 'harmful features last', test: cargo test -p aprender-core --lib law_ranking_is_sorted_by_the_signed_importance, if_fails: sorted by absolute value}
+- {id: FALSIFY-EXP-007, rule: Counterfactual has the class and lies at the border, prediction: 'found away from the border, unused column unchanged', test: cargo test -p aprender-core --lib law_counterfactual_has_the_class_and_lies_at_the_border, if_fails: the search needs a slope}
+- {id: FALSIFY-EXP-008, rule: None only if no tried point has the class, prediction: 'borders from 0.05 to 1e9', test: cargo test -p aprender-core --lib law_counterfactual_gives_up_only_if_no_tried_point_has_the_class, if_fails: a point of the class was dropped}
+- {id: FALSIFY-EXP-009, rule: Joint adds up and leaves unseen classes empty, prediction: 'sum 1 for 1, 2 and 5 examples', test: cargo test -p aprender-core --lib law_confident_joint_adds_up_and_counts_an_example_in_its_own_row, if_fails: thresholds follow the predicted class}
+- {id: FALSIFY-EXP-010, rule: Threshold is the mean over the given label, prediction: 'two of five examples are label errors', test: cargo test -p aprender-core --lib law_confident_threshold_is_the_mean_over_the_given_label, if_fails: thresholds follow the predicted class}
+- {id: FALSIFY-EXP-011, rule: Noise columns add up to 1, prediction: 'also for no data and unseen classes', test: cargo test -p aprender-core --lib law_noise_matrix_columns_add_up_to_one, if_fails: a column is not normalised}
+qa_gate:
+  id: F-EXP-001
+  name: Explainers Contract
+  pass_criteria: All 11 falsification tests pass

@@ -4,6 +4,10 @@
 // ============================================================================
 
 #[cfg(test)]
+#[path = "explain_laws_tests.rs"]
+mod laws_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

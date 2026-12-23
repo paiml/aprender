@@ -87,6 +87,15 @@ equations:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
     lean_theorem: Theorems.Platt_Scaling
+  platt_fit:
+    formula: 'fit refuses ⇔ no logits ∨ lengths differ; otherwise |A − 1| ≤ 10·max|f_i| ∧ |B| ≤ 10 after the 1000 steps'
+    domain: logits ∈ ℝⁿ, labels ∈ {0,1}ᵐ
+    invariants:
+    - 'Labels of one class only still end with two numbers'
+    lean_theorem: ProvableContracts.Explain.platt_refuses_or_ends_with_numbers
+  platt_fit_old:
+    formula: 'before the repair: no logits ⇒ A and B are NaN'
+    lean_theorem: ProvableContracts.Explain.platt_old_no_data
   isotonic_regression:
     formula: ĝ = argmin_{g monotone} Σ(g(f_i) - y_i)²
     domain: f ∈ [0,1]ⁿ (probabilities), labels ∈ {0,1}ⁿ
@@ -147,6 +156,20 @@ proof_obligations:
   property: Reliability bin bounds
   formal: confidence, accuracy ∈ [0, 1] for all bins
   applies_to: all
+- id: CAL-BND-008
+  type: bound
+  property: Platt fit refuses bad input and otherwise ends with bounded numbers
+  formal: 'n = m > 0 ⇒ |A − 1| ≤ 10·max|f_i| ∧ |B| ≤ 10'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Explain.platt_refuses_or_ends_with_numbers
+    module: ProvableContracts.Theorems.Explain.LabelTools
+    status: proved
+    depends_on: [ProvableContracts.Sigmoid.sigmoid_bounded]
+    mathlib_imports: [Mathlib.Tactic]
+    notes: >-
+      Real numbers: in f32 the sums can overflow for logits near f32::MAX. It says that the fit ends
+      with numbers, not that they are the best ones.
 falsification_tests:
 - id: FALSIFY-CAL-001
   rule: ECE bounded
@@ -183,6 +206,16 @@ falsification_tests:
   prediction: All bin (confidence, accuracy) pairs in [0,1]²
   test: proptest with random inputs
   if_fails: Division by zero in empty bins
+- id: FALSIFY-CAL-008
+  rule: Platt fit refuses bad input
+  prediction: no logits, or another number of labels, panics with a message and leaves no NaN
+  test: cargo test -p aprender-core --lib law_platt_refuses_no_data_and_other_lengths
+  if_fails: 0/0 in the gradient step, or labels cut off by zip
+- id: FALSIFY-CAL-009
+  rule: Platt fit ends with bounded numbers
+  prediction: '|A − 1| ≤ 10·max|f_i| and |B| ≤ 10, also when all labels are the same'
+  test: cargo test -p aprender-core --lib law_platt_ends_with_bounded_numbers
+  if_fails: the step is not divided by the number of logits
 enforcement:
   bounded:
     description: ECE and MCE must be in [0, 1]
@@ -254,5 +287,5 @@ qa_gate:
   - platt_bounded
   - isotonic_monotonicity
   - reliability_bounded
-  pass_criteria: All 7 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 9 falsification tests pass + Kani harnesses verify
   falsification: Omit bin normalization or allow empty-bin division

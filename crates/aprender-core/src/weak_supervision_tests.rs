@@ -1,5 +1,8 @@
 pub(crate) use super::*;
 
+#[path = "confident_learning_laws_tests.rs"]
+mod confident_learning_laws_tests;
+
 #[test]
 fn test_lf_output() {
     let abstain = LFOutput::Abstain;

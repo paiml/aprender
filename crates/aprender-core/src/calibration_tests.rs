@@ -1,5 +1,8 @@
 pub(crate) use super::*;
 
+#[path = "platt_fit_laws_tests.rs"]
+mod platt_fit_laws_tests;
+
 #[test]
 fn test_temperature_scaling_new() {
     let ts = TemperatureScaling::new();

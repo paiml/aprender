@@ -1,4 +1,8 @@
 pub(crate) use super::*;
+
+#[path = "explainer_laws_tests.rs"]
+mod explainer_laws_tests;
+
 pub(super) fn simple_linear_model(x: &Vector<f32>) -> f32 {
     // Simple linear model: y = 2*x0 + 3*x1 - 1*x2 + 1.5
     2.0 * x[0] + 3.0 * x[1] - 1.0 * x[2] + 1.5
