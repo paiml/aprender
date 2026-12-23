@@ -9,6 +9,7 @@
 //! - He, K., et al. (2015). Delving deep into rectifiers: Surpassing
 //!   human-level performance on `ImageNet` classification. ICCV.
 
+mod backward;
 pub(crate) mod im2col;
 pub(crate) mod layout;
 pub(crate) mod permute;
@@ -319,11 +320,20 @@ impl Module for Conv1d {
             self.in_channels, in_channels
         );
 
-        let result = if self.use_im2col {
+        let mut result = if self.use_im2col {
             self.forward_im2col(&ncl_input)
         } else {
             self.forward_naive(&ncl_input)
         };
+
+        backward::record(
+            &mut result,
+            &ncl_input,
+            &self.weight,
+            self.bias.as_ref(),
+            (1, self.stride),
+            (0, self.padding),
+        );
 
         // Convert output back to original layout if needed
         if self.layout == ConvLayout::NLC {
