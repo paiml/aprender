@@ -1,0 +1,49 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-23'
+  author: PAIML Engineering
+  kind: schema
+  description: Stochastic depth - survival probability of the linear decay schedule
+  references:
+  - Huang et al. (2016) Deep Networks with Stochastic Depth
+  - crates/aprender-core/src/regularization/mod.rs
+equations:
+  linear_decay:
+    formula: s(d) = 1 - (d / T) * m
+    domain: T >= 1, d <= T, m in [0, 1]
+    codomain: s in [0, 1]
+    invariants:
+    - s is a probability
+    preconditions:
+    - total_depth >= 1
+    - depth <= total_depth
+    - max_drop >= 0.0 && max_drop <= 1.0
+    lean_theorem: ProvableContracts.Autograd.depthSurvival_unit
+  linear_decay_falls:
+    formula: d <= d' implies s(d') <= s(d), and s(0) = 1
+    domain: m >= 0
+    codomain: order of survival probabilities
+    invariants:
+    - a deeper block survives no more often than a shallower one
+    lean_theorem: ProvableContracts.Autograd.depthSurvival_antitone
+proof_obligations:
+- id: SD-BND-001
+  type: bound
+  property: The survival probability is a probability that falls with depth
+  formal: T ≥ 1 ∧ d ≤ T ∧ 0 ≤ m ≤ 1 ⇒ 0 ≤ s(d) ≤ 1
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.depthSurvival_unit
+    module: ProvableContracts.Theorems.Autograd.DepthDecay
+    status: proved
+    notes: >-
+      Covers StochasticDepth::linear_decay. Also depthSurvival_mem (range [1 - m, 1]),
+      depthSurvival_antitone, depthSurvival_zero_depth, depthSurvival_last, and one
+      example for each refused input (depthSurvival_needs_*). No theorem about T = 0.
+      Real numbers; f32 rounding, and that the code follows the formula, are tested.
+falsification_tests:
+- id: FALSIFY-SD-001
+  rule: Range of the inputs
+  prediction: each input outside its range is refused, max_drop 1 gives 0 at the end
+  test: cargo test -p aprender-core --lib linear_decay
+  if_fails: A value outside [0, 1] or NaN is returned as a probability
