@@ -168,3 +168,46 @@ fn test_noise_matrix_estimation() {
         assert!((col_sum - 1.0).abs() < 0.1 || col_sum == 0.0);
     }
 }
+
+/// One EM epoch gives these exact bits: the expected values repeat the f32
+/// operations of the algorithm, in its order, for two samples and two LFs.
+#[test]
+fn test_label_model_fit_exact_values() {
+    let samples = vec![
+        vec![LFOutput::Label(0), LFOutput::Label(1)],
+        vec![LFOutput::Label(1), LFOutput::Abstain],
+    ];
+    let right = std::hint::black_box(0.7_f32);
+    let prior = std::hint::black_box(0.5_f32);
+    let wrong = (1.0 - right).max(1e-10);
+    let softmax = |l: [f32; 2]| {
+        let max = l[0].max(l[1]);
+        let e = [(l[0] - max).exp(), (l[1] - max).exp()];
+        let sum = e[0] + e[1];
+        [e[0] / sum, e[1] / sum]
+    };
+    let s0 = softmax([
+        prior.ln() + right.ln() + wrong.ln(),
+        prior.ln() + wrong.ln() + right.ln(),
+    ]);
+    let s1 = softmax([prior.ln() + wrong.ln(), prior.ln() + right.ln()]);
+    let step = |old: f32, new: f32| (1.0 - 0.5) * old + 0.5 * new;
+
+    let mut model = LabelModel::new(2, 2);
+    model.fit(&samples, 1, 0.5);
+
+    for (c, learned) in model.class_priors.iter().enumerate() {
+        let expected = step(prior, (s0[c] + s1[c]) / 2.0);
+        assert_eq!(learned.to_bits(), expected.to_bits());
+    }
+    // LF 0 voted class 0 on sample 0 and class 1 on sample 1.
+    let lf0 = [s0[0] / (s0[0] + s1[0]), s1[1] / (s0[1] + s1[1])];
+    // LF 1 voted class 1 on sample 0 only: right never for 0, always for 1.
+    let lf1 = [0.0_f32, 1.0];
+    for (j, ratios) in [lf0, lf1].into_iter().enumerate() {
+        for (c, ratio) in ratios.into_iter().enumerate() {
+            let expected = step(right, ratio.clamp(0.1, 0.99));
+            assert_eq!(model.accuracies[j][c].to_bits(), expected.to_bits());
+        }
+    }
+}
