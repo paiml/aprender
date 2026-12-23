@@ -79,6 +79,7 @@ equations:
     - rank > 0
     postconditions:
     - effective learning rate scales with alpha / rank
+    lean_theorem: Theorems.AlphaRankRatio
 
   merge_tensor_shape:
     formula: |
@@ -173,9 +174,12 @@ proof_obligations:
     status: sorry
 - id: AF-INV-003
   type: invariant
-  property: apr finetune with --rank and no alpha from --lora-alpha or a recipe sets alpha to twice the rank
-  formal: 'rank_flag = r ∧ no_lora_alpha_flag ∧ no_recipe_alpha ⇒ alpha == 2 * r'
+  property: Alpha-rank ratio constant under default config
+  formal: 'alpha / rank == 2.0 for default alpha'
   applies_to: alpha_rank_ratio
+  lean:
+    theorem: Theorems.AlphaRankRatio
+    status: sorry
 - id: AF-POST-004
   type: postcondition
   property: Merge preserves base tensor shape

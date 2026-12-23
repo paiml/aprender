@@ -23,6 +23,10 @@
     },
     {
       "contract": "agent-loop-v1",
+      "label": "Theorems.Agent_State_Machine"
+    },
+    {
+      "contract": "agent-loop-v1",
       "label": "Theorems.Context_Compaction"
     },
     {
@@ -284,6 +288,10 @@
     {
       "contract": "apr-eval-humaneval-inference-failure-handling-v1",
       "label": "Theorems.Per_Problem_Pass_Counter_Invariant"
+    },
+    {
+      "contract": "apr-finetune-v1",
+      "label": "Theorems.AlphaRankRatio"
     },
     {
       "contract": "apr-finetune-v1",

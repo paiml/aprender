@@ -152,19 +152,19 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-QROUND-001
-  obligation: Q4_0 roundtrip MSE bounded
+  obligation: Q4_0 roundtrip error per value is at most half a quantization step of max(|x|)/7
   property: 'MSE < error_bound'
   bound: 32
   strategy: bounded_int
   harness: verify_q4_0_roundtrip
 - id: KANI-QROUND-002
-  obligation: Q4K cosine similarity > 0.99
+  obligation: Q4K roundtrip keeps cosine similarity above 0.99 on blocks drawn uniformly from [-1, 1]
   property: 'cos > 0.99'
   bound: 8
   strategy: bounded_int
   harness: verify_q4k_roundtrip
 - id: KANI-QROUND-003
-  obligation: Q6K cosine similarity > 0.999
+  obligation: Q6K roundtrip keeps cosine similarity above 0.999 on blocks drawn uniformly from [-1, 1]
   property: 'cos > 0.999'
   bound: 8
   strategy: bounded_int

@@ -226,7 +226,7 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-BATCHN-006
-  obligation: Eval mode uses running stats
+  obligation: Eval output differs from train output when the running mean differs from the batch mean
   property: Eval output differs from train output when the running mean differs from the batch mean
   bound: 8
   strategy: exhaustive

@@ -209,7 +209,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_cache_content_addressed
 - id: KANI-MLC-003
-  obligation: Quantization compresses
+  obligation: Quantizing full-precision weights to fewer bits shrinks a large model file
   property: output_size < input_size
   bound: 16
   strategy: bounded_int
@@ -227,7 +227,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_import_readonly
 - id: KANI-MLC-006
-  obligation: Format detection is deterministic
+  obligation: Format detection follows the magic bytes
   property: detect_format(bytes) is pure
   bound: 8
   strategy: exhaustive

@@ -323,7 +323,7 @@ falsification_tests:
 
 kani_harnesses:
 - id: KANI-DIAG-001
-  obligation: Hex byte offsets are correct and display matches raw storage
+  obligation: Tensor hex dump shows the bytes of the decoded f32 values, or the stored bytes when the tensor cannot be decoded
   property: "∀ offset, len within bounds: displayed bytes == raw bytes"
   bound: 16
   strategy: bounded_int

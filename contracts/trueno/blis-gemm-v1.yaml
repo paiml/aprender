@@ -117,7 +117,7 @@ proof_obligations:
   applies_to: elementwise_parity
 kani_harnesses:
 - id: KANI-BLIS-001
-  obligation: GEMM numerical correctness
+  obligation: GEMM matches the reference within a bound relative to the size of the operands
   property: output matches reference within tolerance
   bound: 8
   strategy: exhaustive
