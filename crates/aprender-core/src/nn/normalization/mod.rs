@@ -13,8 +13,13 @@
 
 use super::init::{constant, zeros};
 use super::module::Module;
-use crate::autograd::Tensor;
-use std::sync::Mutex;
+use crate::autograd::grad_fn::LayerNormBackward;
+use crate::autograd::{GradFn, Tensor};
+use crate::nn::functional::backward::record;
+use std::sync::{Arc, Mutex};
+
+mod eval_backward;
+use eval_backward::BatchNorm1dEvalBackward;
 
 /// Layer Normalization (Ba et al., 2016).
 ///
@@ -169,7 +174,13 @@ impl Module for LayerNorm {
                 }
             }
 
-            Tensor::new(&output_data, shape)
+            let mut result = Tensor::new(&output_data, shape);
+            record(input, &mut result, |_| LayerNormBackward {
+                x: input.clone(),
+                gamma: Tensor::ones(&[norm_size]),
+                eps: self.eps,
+            });
+            result
         }
     }
 
@@ -338,11 +349,34 @@ impl BatchNorm1d {
         }
     }
 
-    /// Record the BatchNorm1d (train-mode) backward edge on the autograd tape
+    /// The backward step for the current mode.
+    fn backward_step(&self, input: &Tensor) -> Arc<dyn GradFn> {
+        if self.training {
+            Arc::new(crate::autograd::grad_fn::BatchNorm1dBackward {
+                x: input.clone(),
+                gamma: self.weight.clone(),
+                eps: self.eps,
+            })
+        } else {
+            let var = self.running_var();
+            Arc::new(BatchNorm1dEvalBackward {
+                x: input.clone(),
+                gamma: self.weight.clone(),
+                mean: self.running_mean(),
+                std_inv: var.iter().map(|v| 1.0 / (v + self.eps).sqrt()).collect(),
+            })
+        }
+    }
+
+    /// Record the BatchNorm1d backward edge on the autograd tape
     /// (PMAT-911 / OBLIG-BATCHNORM1D-BACKWARD-GRAD-FLOW).
-    fn record_batchnorm_backward(&self, input: &Tensor, result: &mut Tensor) {
+    fn record_batchnorm_backward(
+        &self,
+        input: &Tensor,
+        result: &mut Tensor,
+        make: impl FnOnce() -> Arc<dyn GradFn>,
+    ) {
         use crate::autograd::{is_grad_enabled, with_graph};
-        use std::sync::Arc;
 
         if is_grad_enabled()
             && (input.requires_grad_enabled()
@@ -350,11 +384,7 @@ impl BatchNorm1d {
                 || self.bias.requires_grad_enabled())
         {
             result.requires_grad_(true);
-            let grad_fn = Arc::new(crate::autograd::grad_fn::BatchNorm1dBackward {
-                x: input.clone(),
-                gamma: self.weight.clone(),
-                eps: self.eps,
-            });
+            let grad_fn = make();
             result.set_grad_fn(grad_fn.clone());
 
             with_graph(|graph| {
@@ -468,13 +498,9 @@ impl Module for BatchNorm1d {
 
         // PMAT-911 / OBLIG-BATCHNORM1D-BACKWARD-GRAD-FLOW: wire the autograd
         // backward so gradients flow to the affine params (gamma=weight,
-        // beta=bias) AND the input x. Without this the layer is non-fine-tunable
-        // (graph severed by Tensor::new). Train-mode uses BATCH statistics for
-        // the gradient (the eval-mode running-stat path is a frozen affine and
-        // is intentionally not differentiated through here).
-        if self.training {
-            self.record_batchnorm_backward(input, &mut result);
-        }
+        // beta=bias) AND the input x. Train mode differentiates through the
+        // BATCH statistics; in eval mode the running statistics are constants.
+        self.record_batchnorm_backward(input, &mut result, || self.backward_step(input));
 
         result
     }
