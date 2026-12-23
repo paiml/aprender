@@ -263,10 +263,18 @@ apr_listed() { # APR_CLI_READERS from $SET (fail closed on an unreadable file)
   sort -u <<<"$lines" || return 2
 }
 pat_hits() { # $1 = ERE, $2 = crates dir; $3 = optional ERE matched across lines; prints package names with a non-comment line matching $1 (apr-cli itself excluded)
-  local scan wrapped filtered dirs d pkg out=""
+  local scan wrapped listed_files f body hit filtered dirs d pkg out=""
   scan="$(g -rEn --include='*.rs' "$1" "$2")" || return 2
-  if [ -n "${3:-}" ]; then   # -z reads a whole file as one line; a matching file enters the scan as path:0:
-    wrapped="$(g -rzlE --include='*.rs' "$3" "$2")" || return 2
+  if [ -n "${3:-}" ]; then   # -z reads a whole file as one line; a file that matches without its comment-only lines enters the scan as path:0:
+    listed_files="$(g -rzlE --include='*.rs' "$3" "$2")" || return 2
+    wrapped=""
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      body="$(g -avE '^[[:space:]]*//' "$f")" || return 2
+      hit="$(g -zlE "$3" <<<"$body")" || return 2
+      [ -z "$hit" ] || wrapped="$wrapped$f"$'\n'
+    done <<<"$listed_files"
+    wrapped="${wrapped%$'\n'}"
     if [ -n "$wrapped" ]; then wrapped="$(sed 's/$/:0:/' <<<"$wrapped")" || return 2; scan="${scan:-$wrapped}"$'\n'"$wrapped"; fi
   fi
   [ -n "$scan" ] || return 0
@@ -368,6 +376,9 @@ if [ "${1:-}" = "--self-test" ]; then
   fresh zz-apr13; printf '%s\n' 'fn f() { let _ = Command::new("cargo").args(["run",' '    "--bin",' '    "apr-corpus-ingest",' ']); }' >"$t/crates/zz-apr13/src/x.rs"
   rc=0; out="$(check crates 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (a two-line list naming another program is not a reader): rc=$rc out=$out"; fail=1; }
+  fresh zz-apr14; printf '%s\n' '// run with cargo: ["--bin", "apr"]' 'fn f() {}' >"$t/crates/zz-apr14/src/x.rs"
+  rc=0; out="$(check crates 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL self-test (\"--bin\", \"apr\" in a comment only is not a reader): rc=$rc out=$out"; fail=1; }
   fresh zz-apr4; printf '%s\n' '//! apr-cli is named in prose: crates/apr-cli/src/main.rs' 'fn f() {}' >"$t/crates/zz-apr4/src/x.rs"
   rc=0; out="$(check crates 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (apr-cli comment only is not a reader): rc=$rc out=$out"; fail=1; }
