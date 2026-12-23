@@ -14,18 +14,18 @@ equations:
     invariants:
     - Score is 0 when model is perfectly confident (one class has probability 1)
     - Score is 1 - 1/k when uniform distribution over k classes
-    - Score is always in [0, 1] for valid probability vectors
+    - Score is always in [0, 1 - 1/k] (hence [0, 1]) for valid probability vectors
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Autograd.queryUncertainty_mem_Icc
+    lean_theorem: ProvableContracts.Autograd.queryUncertainty_invariants
   margin_score:
     formula: m(p) = 1 - (p_(1) - p_(2))
     domain: p sorted descending, p_i in [0, 1], sum(p_i) = 1, |p| >= 2
     codomain: m in [0, 1]
     invariants:
     - Score is 0 when top class has probability 1 (maximum margin)
-    - Score is 1 when top two classes have equal probability (zero margin)
+    - Score is 1 when top two classes have equal probability (zero margin; proved on sorted input by topTwoScore_eq_one_of_top_two_eq)
     - Score is always in [0, 1] for valid probability vectors
     preconditions:
     - input.len() > 0
@@ -40,28 +40,28 @@ equations:
     lean_theorem: ProvableContracts.Autograd.topTwoScore_single
   entropy_score:
     formula: H(p) = -sum_i(p_i * ln(p_i))
-    domain: p in R^k, p_i in [0, 1], sum(p_i) = 1, 0*ln(0) defined as 0
-    codomain: H >= 0
+    domain: p in R^k, p_i in [0, 1], sum(p_i) = 1, 0*ln(0) defined as 0 (formula has cut 0; EntropySampling::score cuts at p_i > 1e-10)
+    codomain: H in [0, ln(k)]
     invariants:
-    - Entropy is 0 for degenerate distributions (single class has probability 1)
-    - Entropy is maximized at ln(k) for uniform distribution
-    - Entropy is always non-negative
+    - Entropy is 0 for degenerate distributions (single class has probability 1, for any cut c >= 0)
+    - Entropy is at most ln(k) for any cut c >= 0, attaining ln(k) for uniform distribution when c < 1/k (all k >= 1 for formula; k < 10^10 for code's 1e-10 cut)
+    - Entropy is always non-negative (for any cut c >= 0)
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Autograd.queryEntropy_nonneg
+    lean_theorem: ProvableContracts.Autograd.queryEntropy_invariants
   qbc_score:
     formula: H_vote(x) = -sum_c(V(c)/C * ln(V(c)/C))
-    domain: V(c) = vote count for class c, C = committee size, sum(V(c)) = C
-    codomain: H_vote >= 0
+    domain: V(c) = vote count for class c, C = committee size > 0, sum(V(c)) = C
+    codomain: H_vote in [0, ln(k)]
     invariants:
-    - Vote entropy is 0 when all committee members agree
-    - Vote entropy is maximized when votes are uniformly split
-    - Vote entropy is always non-negative
+    - Vote entropy is 0 iff all committee members agree (for C > 0)
+    - Vote entropy is at most ln(k) (for C > 0), attaining ln(k) when all k classes receive equal votes
+    - Vote entropy is always non-negative (for C > 0)
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff
+    lean_theorem: ProvableContracts.Autograd.queryVoteEntropy_invariants
 proof_obligations:
 - id: AL-BND-001
   type: bound
@@ -72,6 +72,12 @@ proof_obligations:
     theorem: ProvableContracts.Autograd.queryUncertainty_mem_Icc
     module: ProvableContracts.Theorems.Autograd.QueryScores
     status: proved
+    notes: >-
+      Proves the tighter bound [0, 1 - 1/k] (hence [0, 1]) over R (sum = 1 implies k > 0;
+      UncertaintySampling::score panics on empty via check_non_empty_prediction and does not
+      check non-negativity or sum 1). Also queryUncertainty_oneHot,
+      queryUncertainty_eq_zero_of_one, queryUncertainty_uniform, queryUncertainty_invariants,
+      and queryUncertainty_empty. f32 rounding, NaN, and code fidelity are tested, not proved.
 - id: AL-BND-002
   type: bound
   property: Margin score in [0, 1]
@@ -100,30 +106,56 @@ proof_obligations:
     theorem: ProvableContracts.Autograd.queryEntropy_nonneg
     module: ProvableContracts.Theorems.Autograd.QueryScores
     status: proved
+    notes: >-
+      Proves 0 <= queryEntropy c p over R for any cut c >= 0 and p_i <= 1 (the formula uses
+      cut 0, while EntropySampling::score cuts at p_i > 1e-10, dropping terms <= 1e-10; code
+      panics on empty via check_non_empty_prediction and does not check p_i <= 1 or sum 1).
+      Also queryEntropy_le_log (<= ln k for c >= 0), queryEntropy_uniform (= ln k when
+      c < 1/k, i.e., k < 10^10 at c = 1e-10), queryEntropy_oneHot, queryEntropy_eq_zero_of_one,
+      queryEntropy_invariants, and queryEntropy_empty. f32 rounding, NaN, and code fidelity
+      are tested, not proved.
 - id: AL-BND-004
   type: bound
   property: Vote entropy is non-negative
-  formal: 'forall committee predictions: H_vote >= 0'
+  formal: 'forall non-empty committee predictions (C > 0): H_vote >= 0'
   applies_to: all
   lean:
-    theorem: ProvableContracts.Autograd.queryEntropy_nonneg
+    theorem: ProvableContracts.Autograd.queryVoteEntropy_nonneg
     module: ProvableContracts.Theorems.Autograd.QueryScores
     status: proved
-    notes: The vote entropy is this theorem with cut 0 on the vote shares.
+    notes: >-
+      Composes queryVoteShare_mem_Icc and queryEntropy_nonneg at cut 0 for committee size
+      m > 0 (on m = 0, score_committee returns vec![] early; for m > 0, it panics on member
+      count mismatch, differing sample counts, or empty/mismatched predictions). Also
+      queryVoteEntropy_le_log (<= ln k), queryVoteEntropy_evenSplit (= ln k at an even split),
+      and queryVoteEntropy_invariants. Real numbers; f32 rounding, NaN, argmax tie-breaking,
+      and code fidelity are tested, not proved.
 - id: AL-INV-005
   type: invariant
   property: Higher uncertainty selects more ambiguous samples
   formal: u(uniform(k)) >= u(one_hot(k)) for all k >= 2
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.queryUncertainty_oneHot_lt_uniform
+    module: ProvableContracts.Theorems.Autograd.QueryScores
+    status: proved
+    notes: >-
+      Proves the strict inequality u(one_hot(k)) < u(uniform(k)) (hence >=) over R for k >= 2
+      from queryUncertainty_oneHot and queryUncertainty_uniform. QueryStrategy::select sorting,
+      f32 rounding, NaN, and code fidelity are tested, not proved.
 - id: AL-INV-006
   type: invariant
   property: Vote entropy is 0 exactly when all members vote for the same class
-  formal: H_vote = 0 ⇒ ∀ m m', top(m) = top(m')
+  formal: 'C > 0 ⇒ (H_vote = 0 ↔ ∀ i j, top(i) = top(j))'
   applies_to: all
   lean:
     theorem: ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff
     module: ProvableContracts.Theorems.Autograd.QueryScores
     status: proved
+    notes: >-
+      Requires committee size m > 0 (on m = 0, score_committee returns vec![] early) and proves
+      the biconditional over abstract votes vote : Fin m -> Fin k in R. Argmax top(i) over f32,
+      NaN/tie handling, and code fidelity are tested, not proved.
 falsification_tests:
 - id: FALSIFY-AL-007
   rule: Margin of one class

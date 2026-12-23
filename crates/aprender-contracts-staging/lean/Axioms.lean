@@ -63,9 +63,9 @@ run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.lnBroadcastMod_rightBackward
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.lnBroadcast_rightBackward pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.poolMax_attained_iff pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.poolMean_mem_Icc pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryEntropy_nonneg pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryUncertainty_mem_Icc pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryEntropy_invariants pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryUncertainty_invariants pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryVoteEntropy_invariants pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_of_unsorted pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_single pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv1d_valid_length pvlPinned

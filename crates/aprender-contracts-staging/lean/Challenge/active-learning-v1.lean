@@ -7,21 +7,21 @@ import ProvableContracts.Theorems.Autograd.SamplingMargin
 section
 namespace ProvableContracts.Autograd
 open scoped Classical
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryEntropy_nonneg {k : ℕ} (c : ℝ) (hc : 0 ≤ c) (p : Fin k → ℝ) (hp : ∀ i, p i ≤ 1) : 0 ≤ queryEntropy c p := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryEntropy_invariants {k : ℕ} (c : ℝ) (hc : 0 ≤ c) : (∀ p : Fin k → ℝ, (∀ i, p i ≤ 1) → 0 ≤ queryEntropy c p) ∧ (∀ p : Fin k → ℝ, (∀ i, 0 ≤ p i) → (∑ i, p i = 1) → queryEntropy c p ≤ Real.log (k : ℝ)) ∧ (∀ p : Fin k → ℝ, (∀ i, 0 ≤ p i) → (∑ i, p i = 1) → ∀ j : Fin k, p j = 1 → queryEntropy c p = 0) ∧ (0 < k → c < 1 / (k : ℝ) → queryEntropy c (fun _ : Fin k => 1 / (k : ℝ)) = Real.log (k : ℝ)) := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open scoped Classical
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryUncertainty_mem_Icc {k : ℕ} (p : Fin k → ℝ) (h0 : ∀ i, 0 ≤ p i) (hs : ∑ i, p i = 1) : queryUncertainty p ∈ Set.Icc (0 : ℝ) (1 - 1 / (k : ℝ)) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryUncertainty_invariants {k : ℕ} (hk : 0 < k) : (∀ p : Fin k → ℝ, (∀ i, 0 ≤ p i) → (∑ i, p i = 1) → queryUncertainty p ∈ Set.Icc (0 : ℝ) (1 - 1 / (k : ℝ)) ∧ queryUncertainty p ∈ Set.Icc (0 : ℝ) 1) ∧ (∀ p : Fin k → ℝ, (∀ i, p i ≤ 1) → ∀ j : Fin k, p j = 1 → queryUncertainty p = 0) ∧ queryUncertainty (fun _ : Fin k => 1 / (k : ℝ)) = 1 - 1 / (k : ℝ) := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open scoped Classical
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff {m k : ℕ} (hm : 0 < m) (vote : Fin m → Fin k) : queryEntropy 0 (queryVoteShare vote) = 0 ↔ ∀ i j, vote i = vote j := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryVoteEntropy_invariants {m k : ℕ} (hm : 0 < m) (vote : Fin m → Fin k) : 0 ≤ queryEntropy 0 (queryVoteShare vote) ∧ queryEntropy 0 (queryVoteShare vote) ≤ Real.log (k : ℝ) ∧ (queryEntropy 0 (queryVoteShare vote) = 0 ↔ ∀ i j, vote i = vote j) ∧ ((∀ c₁ c₂ : Fin k, (Finset.univ.filter fun j : Fin m => vote j = c₁).card = (Finset.univ.filter fun j : Fin m => vote j = c₂).card) → queryEntropy 0 (queryVoteShare vote) = Real.log (k : ℝ)) := sorry
 end ProvableContracts.Autograd
 end
 
