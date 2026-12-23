@@ -7,6 +7,7 @@ impl IntegratedGradients {
     /// * `n_steps` - Number of steps for Riemann approximation (default: 50)
     #[must_use]
     pub fn new(n_steps: usize) -> Self {
+        assert!(n_steps >= 1, "n_steps must be at least 1, got {n_steps}");
         Self { n_steps }
     }
 
@@ -115,6 +116,14 @@ impl LIME {
     /// * `kernel_width` - Width of exponential kernel (default: 0.75)
     #[must_use]
     pub fn new(n_samples: usize, kernel_width: f32) -> Self {
+        assert!(
+            n_samples >= 1,
+            "n_samples must be at least 1, got {n_samples}"
+        );
+        assert!(
+            kernel_width * kernel_width > 0.0,
+            "kernel_width must not be 0 or NaN, got {kernel_width}"
+        );
         Self {
             n_samples,
             kernel_width,
@@ -343,6 +352,10 @@ impl SaliencyMap {
     /// Create with custom epsilon.
     #[must_use]
     pub fn with_epsilon(epsilon: f32) -> Self {
+        assert!(
+            epsilon.is_finite() && epsilon != 0.0,
+            "epsilon must be finite and not 0, got {epsilon}"
+        );
         Self { epsilon }
     }
 
@@ -417,6 +430,10 @@ impl SaliencyMap {
     where
         F: Fn(&Vector<f32>) -> f32,
     {
+        assert!(
+            n_samples >= 1,
+            "n_samples must be at least 1, got {n_samples}"
+        );
         use rand::Rng;
         let mut rng = rand::rng();
         let n = sample.len();

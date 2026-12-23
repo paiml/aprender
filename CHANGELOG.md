@@ -45,6 +45,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
 ### Fixed
+- **Explainers and active learning refuse bad input**: `IntegratedGradients::new(0)`, `LIME::new` with 0 samples or a kernel width of 0, `SaliencyMap` with an epsilon of 0 or `smooth_grad` with 0 samples, `LIMEExplanation::local_prediction` with another feature count and `ExpectedModelChange::score` with another number of gradient norms now panic with the values.
 - **Few-shot and mutual learning refuse bad input**: `MatchingNetwork` with a temperature of 0 or less or an empty support set, `PrototypicalNetwork` with unequal embedding lengths or no prototypes, and `OnlineDistillation` with unequal logit lengths now panic with the values.
 - **Generation refuses bad input**: `TeacherForcing::exponential` with exactly one ratio of 0, `with_min_tokens_to_keep(0)` and `GreedyDecoder::decode` on empty logits panic with the value; a `BeamHypothesis` without tokens keeps its score instead of NaN or -inf.
 - **Settings that did nothing are refused**: `ExpectedModelChange` with a `min_grad_norm` above 0 panics when no gradient norms are given (also from `select`), and `QueryByCommittee::score_committee` panics when the number of members differs from the one given to `new`.

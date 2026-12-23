@@ -230,6 +230,12 @@ impl LIMEExplanation {
     /// Local prediction using the linear model.
     #[must_use]
     pub fn local_prediction(&self, sample: &Vector<f32>) -> f32 {
+        assert!(
+            sample.len() == self.coefficients.len(),
+            "sample must have {} features, got {}",
+            self.coefficients.len(),
+            sample.len()
+        );
         self.intercept
             + self
                 .coefficients

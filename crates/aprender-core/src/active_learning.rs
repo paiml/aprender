@@ -370,6 +370,12 @@ impl ExpectedModelChange {
     #[must_use]
     pub fn score(&self, predictions: &[Vector<f32>], gradient_norms: Option<&[f32]>) -> Vec<f32> {
         if let Some(norms) = gradient_norms {
+            assert!(
+                norms.len() == predictions.len(),
+                "got {} predictions and {} gradient norms",
+                predictions.len(),
+                norms.len()
+            );
             // Use actual gradient norms if provided
             norms
                 .iter()
