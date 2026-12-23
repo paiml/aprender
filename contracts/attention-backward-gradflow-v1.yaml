@@ -28,6 +28,40 @@ version: 1
 status: enforced
 date: 2026-06-24
 
+equations:
+  linear_attention_feature_map_backward:
+    formula: y = elu(x) + 1; dx = g where x > 0, else g*exp(x)
+    domain: any finite set of real elements x, g arriving on y
+    codomain: gradient of x, of the shape of x
+    invariants:
+    - the result is the gradient of sum(g * y) by x, also at x = 0
+    lean_theorem: ProvableContracts.Autograd.eluFeatureMap_rightBackward
+  linear_attention_row_sum_backward:
+    formula: y[r] = Σ_d x[r,d]; dx[r,d] = g[r]
+    domain: x in R^(rows x d)
+    codomain: gradient of x, of the shape of x
+    invariants:
+    - every element of a summed row gets the row's gradient
+    lean_theorem: ProvableContracts.Autograd.sumLastDim_rightBackward
+  linear_attention_dot_backward:
+    formula: y[r,s] = Σ_d q[r,s,d]*k[e(r,d)]; dq[r,s,d] = g[r,s]*k[e(r,d)]; dk[e(r,d)] = Σ_s g[r,s]*q[r,s,d]
+    domain: q in R^(rows x seq x d), a buffer k read at the places e(r,d)
+    codomain: gradients of q and of the buffer, zero where no place is read
+    invariants:
+    - the two results are the gradient of sum(g * y) by q and k
+    lean_theorem: ProvableContracts.Autograd.broadcastDot_rightBackward
+  linear_attention_divide_backward:
+    formula: >-
+      y[r,d] = x[r,d] / max(n[r], eps); dx[r,d] = g[r,d] / max(n[r], eps);
+      dn[r] = -Σ_d g[r,d]*x[r,d] / max(n[r], eps)^2 where n[r] > eps, else 0
+    domain: x in R^(rows x d), n in R^rows, eps > 0, n[r] different from eps
+    codomain: gradients of x and n, each of the shape of its operand
+    invariants:
+    - the two results are the gradient of sum(g * y) by x and n
+    preconditions:
+    - eps > 0
+    lean_theorem: ProvableContracts.Autograd.divideWithEps_rightBackward
+
 proof_obligations:
   - id: ABG-INV-001
     type: invariant
@@ -55,6 +89,66 @@ proof_obligations:
       SoftmaxLastDimBackward Jacobian dot term makes the k_proj central-difference
       comparison go RED. The correct math is GREEN.
 
+  - id: ABG-BWD-003
+    type: equivalence
+    property: The backward step of the linear attention feature map is the gradient
+    formal: ∀ x g ⇒ dx = ∇ Σ g·(elu(x) + 1)
+    lean:
+      theorem: ProvableContracts.Autograd.eluFeatureMap_rightBackward
+      module: ProvableContracts.Theorems.Autograd.LinearAttention
+      status: proved
+      depends_on:
+        - ProvableContracts.Autograd.hasDerivAt_eluFeature
+      mathlib_imports:
+        - Mathlib.Analysis.SpecialFunctions.ExpDeriv
+      notes: >-
+        EluFeatureMapBackward in attention_helpers.rs. Differentiable everywhere, also at 0.
+        eluFeatureMap_zero_step_wrong shows that recording no step is wrong. About real numbers;
+        rounding, and that the code follows the formula, are tested, not proved.
+  - id: ABG-BWD-004
+    type: equivalence
+    property: The backward step of the linear attention row sum is the gradient
+    formal: ∀ x g ⇒ dx[r,d] = g[r]
+    lean:
+      theorem: ProvableContracts.Autograd.sumLastDim_rightBackward
+      module: ProvableContracts.Theorems.Autograd.LinearAttention
+      status: proved
+      mathlib_imports:
+        - Mathlib.Analysis.Calculus.FDeriv.Mul
+      notes: >-
+        SumLastDimBackward. sumLastDim_zero_step_wrong shows that recording no step is wrong.
+        About real numbers; rounding and the code are tested, not proved.
+  - id: ABG-BWD-005
+    type: equivalence
+    property: The backward step of the linear attention normaliser product is the gradient
+    formal: ∀ q k g ⇒ (dq, dk) = ∇ Σ g·(q·k)
+    lean:
+      theorem: ProvableContracts.Autograd.broadcastDot_rightBackward
+      module: ProvableContracts.Theorems.Autograd.LinearAttention
+      status: proved
+      mathlib_imports:
+        - Mathlib.Analysis.Calculus.FDeriv.Mul
+      notes: >-
+        BroadcastDotBackward in matmul_with_broadcast. The theorem holds for any places the
+        code reads in the k buffer. It does not say that LinearAttention hands in the right
+        buffer: forward_linear sums phi(K) over the head dimension, not over the sequence.
+        broadcastDot_zero_step_wrong shows that recording no step is wrong. About real
+        numbers; rounding and the code are tested, not proved.
+  - id: ABG-BWD-006
+    type: equivalence
+    property: The backward step of the division by the normaliser is the gradient off the kink
+    formal: ∀ x n g ⇒ eps > 0 ∧ n[r] ≠ eps ⇒ (dx, dn) = ∇ Σ g·(x / max(n, eps))
+    lean:
+      theorem: ProvableContracts.Autograd.divideWithEps_rightBackward
+      module: ProvableContracts.Theorems.Autograd.LinearAttention
+      status: proved
+      mathlib_imports:
+        - Mathlib.Analysis.Calculus.Deriv.Inv
+      notes: >-
+        DivideWithEpsBackward in divide_with_eps. At n = eps there is no derivative
+        (divideWithEps_no_step_at_eps), so the 0 of the code there is a choice. eps > 0 is not
+        checked by the code. divideWithEps_zero_step_wrong shows that recording no step is
+        wrong. About real numbers; rounding and the code are tested, not proved.
 falsification_tests:
   - id: FALSIFY-ATTENTION-BACKWARD-GRAD-FLOW-001
     name: attention_backward_flows_grad_to_qkv_and_out_proj
@@ -62,3 +156,10 @@ falsification_tests:
     test_harness: "cargo test -p aprender-core --lib attention_backward_flows_grad_to_qkv_and_out_proj"
     expected_output: "test result: ok"
     if_fails: "The scaled-dot-product attention helpers severed the autograd graph (Tensor::from_vec). Record SoftmaxLastDimBackward / TransposeLastTwoBackward / BatchedMatmul4dBackward / ReshapeFor+FromAttentionBackward on the tape so gradient flows back to the Q/K/V/out projection weights."
+  - id: FALSIFY-LINEAR-ATTENTION-BACKWARD-002
+    name: linear_attention_helpers_backward
+    prediction: "the four helpers' backward steps match the central difference"
+    test_harness: "cargo test -p aprender-core --lib falsify_fg_linear_attention_helpers_backward"
+    test: cargo test -p aprender-core --lib falsify_fg_linear_attention_helpers_backward
+    expected_output: "test result: ok"
+    if_fails: "A linear attention helper records no backward step or a wrong one."
