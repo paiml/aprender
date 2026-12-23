@@ -37,6 +37,28 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Log_Softmax
+  log_softmax_backward:
+    formula: dx_j = g_j - exp(y_j) * sum_k g_k, row by row, y = log_softmax(x), g arriving
+    domain: x, g in R^(rows x n), n >= 1
+    codomain: dx in R^(rows x n)
+    invariants:
+    - dx is the gradient of sum(g * log_softmax(x)) by x
+    preconditions:
+    - x.len() > 0
+    - grad_output.len() == x.len()
+    lean_theorem: ProvableContracts.Autograd.logSoftmaxRows_rightBackward
+  cross_entropy_smoothing_backward:
+    formula: >-
+      dlogits[b,c] = (softmax(logits)[b,c] - q[b,c]) * s[b], q = eps/C + (1-eps) on
+      the target; s = upstream/batch (mean), upstream (sum), upstream[b] (none)
+    domain: logits in R^(batch x C), targets class indices, 0 <= eps < 1
+    codomain: dlogits in R^(batch x C)
+    invariants:
+    - dlogits is the gradient of the loss by the logits; targets get none
+    preconditions:
+    - logits.len() > 0
+    - (0.0..1.0).contains(&label_smoothing)
+    lean_theorem: ProvableContracts.Autograd.ceMean_rightBackward
 proof_obligations:
 - id: CE-INV-001
   type: invariant
@@ -217,11 +239,52 @@ proof_obligations:
       Core-only definitional identity log_softmax(z)_i = z_i - lse; the companion
       core theorem log_softmax_nonpos re-proves CE-BND-001 (log_softmax <= 0) over
       Int from z_i <= lse, independent of the Mathlib proof of the same bound.
+- id: CE-BWD-LOG-SOFTMAX
+  type: equivalence
+  property: The recorded backward step of log_softmax is the gradient (last dimension)
+  formal: dx_j = g_j - exp(y_j) * sum_k g_k for every row, y = log_softmax(x)
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.logSoftmaxRows_rightBackward
+    module: ProvableContracts.Theorems.Autograd.LogSoftmax
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.logSoftmaxRow_eq_plain
+    - ProvableContracts.Autograd.logSoftmaxRow_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Log.Deriv
+    notes: >-
+      Covers nn::functional::log_softmax with LogSoftmaxBackward. The forward code
+      subtracts the row maximum; logSoftmaxRow_eq_plain shows that this is the plain
+      log-softmax. logSoftmaxRows_zero_wrong shows that recording no step is wrong.
+      The theorem is about real numbers; f32 rounding, and that the code follows the
+      formula, are tested, not proved.
+- id: CE-BWD-SMOOTHING
+  type: equivalence
+  property: Cross entropy with label smoothing records the gradient of its loss
+  formal: dlogits = (softmax(logits) - q) * s, with s by the reduction
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.ceMean_rightBackward
+    module: ProvableContracts.Theorems.Autograd.CrossEntropy
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.ceNone_rightBackward
+    - ProvableContracts.Autograd.logSoftmaxRows_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Log.Deriv
+    notes: >-
+      Covers CrossEntropyLoss::forward with minus_smoothing and CrossEntropyBackward,
+      for every eps >= 0, so also eps = 0. ceNone_rightBackward and
+      ceSum_rightBackward are the other two reductions. ceMean_zero_wrong shows that
+      recording no step (the old code for eps > 0) is wrong. The theorem is about real
+      numbers; f32 rounding, and that the code follows the formula, are tested, not
+      proved.
 verification_summary:
-  total_obligations: 12
+  total_obligations: 14
   l2_property_tested: 11
   l3_kani_proved: 3
-  l4_lean_proved: 9
+  l4_lean_proved: 11
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -334,6 +397,16 @@ falsification_tests:
   prediction: '|log_softmax(z)_i - (z_i - logsumexp(z))| < 1e-6 for all i'
   test: proptest comparing log_softmax vs z_i minus log-sum-exp, dim 2..128
   if_fails: Log-softmax does not equal z minus the log-sum-exp normalizer
+- id: FALSIFY-CE-BWD-LOG-SOFTMAX
+  rule: Log-softmax backward step
+  prediction: backward of a weighted sum of log_softmax(x) equals the central difference
+  test: cargo test -p aprender-core --lib falsify_fg_log_softmax_backward
+  if_fails: No backward step is recorded, or it is not g - exp(y) * sum(g)
+- id: FALSIFY-CE-BWD-SMOOTHING
+  rule: Cross entropy backward step with and without label smoothing
+  prediction: backward equals the central difference for eps 0 and 0.3, all reductions
+  test: cargo test -p aprender-core --lib falsify_lg_cross_entropy_label_smoothing_backward
+  if_fails: No step is recorded for eps > 0, or it is not softmax - q times the scale
 kani_harnesses:
 - id: KANI-CE-001
   obligation: CE-INV-001

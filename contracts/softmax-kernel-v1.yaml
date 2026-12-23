@@ -41,6 +41,16 @@ equations:
       constraints:
       - "output.iter().all(|v| v > 0.0 && v < 1.0)"
       - "output.iter().sum::<f32>() ≈ 1.0"
+  softmax_backward:
+    formula: dx_i = y_i * (g_i - sum_j g_j * y_j), row by row, y = softmax(x), g arriving
+    domain: x, g in R^(rows x n), n >= 1
+    codomain: dx in R^(rows x n)
+    invariants:
+    - dx is the gradient of sum(g * softmax(x)) by x
+    preconditions:
+    - x.len() > 0
+    - grad_output.len() == x.len()
+    lean_theorem: ProvableContracts.Autograd.softmaxRows_rightBackward
 proof_obligations:
 - id: SM54B5-PRE-001
   type: precondition
@@ -137,11 +147,32 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
     notes: Key for numerical stability; exp(x-c)/Σexp(x-c) = exp(x)/Σexp(x)
+- id: SM-BWD-010
+  type: equivalence
+  property: The recorded backward step of softmax is the gradient (last dimension)
+  formal: dx_i = y_i * (g_i - sum_j g_j * y_j) for every row, y = softmax(x)
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.softmaxRows_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Softmax
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.softmaxRow_eq_plain
+    - ProvableContracts.Autograd.softmaxRow_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Log.Deriv
+    notes: >-
+      Covers nn::functional::softmax with SoftmaxLastDimBackward and Tensor::softmax
+      (2D) with SoftmaxBackward, which compute the same formula. The forward code
+      subtracts the row maximum; softmaxRow_eq_plain shows that this is the plain
+      softmax. softmaxRows_zero_wrong shows that recording no step is wrong. The
+      theorem is about real numbers; f32 rounding, and that the code follows the
+      formula, are tested, not proved.
 verification_summary:
-  total_obligations: 9
+  total_obligations: 10
   l2_property_tested: 9
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 6
   l4_sorry_count: 0
   l4_not_applicable: 4
 kernel_structure:
@@ -218,6 +249,11 @@ falsification_tests:
   prediction: Input vector byte-identical before and after softmax call
   test: 'proptest: clone input, call softmax, assert clone == original'
   if_fails: Kernel corrupts input buffer (in-place mutation bug)
+- id: FALSIFY-SM-010
+  rule: Softmax backward step
+  prediction: backward of a weighted sum of softmax(x) equals the central difference
+  test: cargo test -p aprender-core --lib falsify_fg_softmax_backward
+  if_fails: No backward step is recorded, or it is not y * (g - dot(g, y))
 kani_harnesses:
 - id: KANI-SM-001
   obligation: SM-INV-001
