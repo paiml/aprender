@@ -1,0 +1,185 @@
+metadata:
+  version: 1.0.0
+  kind: pattern   # quantization arithmetic, not a SIMD kernel
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    Quantize and dequantize error bounds, the straight-through rule and the calibration
+    sample. Theorems are about real numbers and integers; rounding is any R with
+    |R v - v| <= 1/2. f32 rounding, integer overflow and non-finite input are not covered.
+    That the code follows the formulas is tested, not proved.
+  references:
+  - Jacob et al. (2018) Quantization and Training for Integer-Arithmetic-Only Inference
+  - Vitter (1985) Random Sampling with a Reservoir
+equations:
+  qlinear_weight:
+    {formula: 's = M / (2^(bits-1) - 1)', domain: 'QuantizedLinear::from_float weights, bits 2..=8',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_weight_roundtrip}
+  qlinear_weight_old:
+    {formula: 'old weight rule, asymmetric config', domain: 'the old range cut large weights',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_old_weight_range_wrong}
+  qlinear_forward:
+    {formula: '(Σ wq xq + round(b/(ws is))) ws is', domain: 'QuantizedLinear::set_input_scale and forward_quantized',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_forward_bias_halfStep}
+  qlinear_forward_exact:
+    {formula: 'same, bias on the output grid', domain: 'QuantizedLinear forward with a representable bias',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_forward_exact}
+  qlinear_old_bias:
+    {formula: 'bias stored at input scale 1, b = m ws', domain: 'old bias rule after set_input_scale',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_old_bias_exact_iff}
+  qlinear_old_bias_example:
+    {formula: 'round(b/ws) ws is', domain: 'old bias rule, one number',
+     lean_theorem: ProvableContracts.Autograd.quantLinear_old_bias_wrong}
+  dynquant_asym:
+    {formula: 'clamp(round(x/s + z)) - 2^(bits-1), z = -lo/s', domain: 'DynamicQuantizer quantize and dequantize, asymmetric, bits 1..=8',
+     lean_theorem: ProvableContracts.Autograd.dynQuant_asym_roundtrip}
+  dynquant_sym:
+    {formula: 'clamp(round(x/s), -qmax, qmax)', domain: 'DynamicQuantizer symmetric, bits 2..=8',
+     lean_theorem: ProvableContracts.Autograd.dynQuant_sym_roundtrip}
+  dynquant_old:
+    {formula: 'old: unshifted value saturated at 127', domain: 'old DynamicQuantizer asymmetric on [-1, 0.8, 3]',
+     lean_theorem: ProvableContracts.Autograd.dynQuant_old_saturation_wrong}
+  asym_zero_point:
+    {formula: 'zp = round(qmin - min(lo,0)/s)', domain: 'asymmetric_params, all five callers',
+     lean_theorem: ProvableContracts.Autograd.asymRange_zeroPoint_mem}
+  asym_zero_exact:
+    {formula: '(clamp(round(0/s + zp)) - zp) s', domain: 'asymmetric_params users, the value 0',
+     lean_theorem: ProvableContracts.Autograd.asymRange_zero_exact}
+  asym_roundtrip:
+    {formula: '(clamp(round(x/s + zp), qmin, qmax) - zp) s', domain: 'FakeQuantize forward, per tensor, per channel, per group, Calibrator',
+     lean_theorem: ProvableContracts.Autograd.asymRange_roundtrip_halfStep}
+  asym_tight:
+    {formula: 'zp = 128, round 255.5 = 256', domain: 'the half step bound is reached at a cut end value',
+     lean_theorem: ProvableContracts.Autograd.asymRange_halfStep_attained}
+  asym_end_value:
+    {formula: 'zp = 64, stored 255', domain: 'end value that is not cut',
+     lean_theorem: ProvableContracts.Autograd.asymRange_end_value_example}
+  asym_old:
+    {formula: 'old zp clamped, range not anchored at 0', domain: 'old calibration of all five callers',
+     lean_theorem: ProvableContracts.Autograd.asymRange_old_rule_wrong}
+  ste_not_derivative:
+    {formula: 'backward(g) = g', domain: 'aprender-train FakeQuantize::forward recorded step',
+     lean_theorem: ProvableContracts.Autograd.trainFq_identityStep_not_derivative}
+  ste_chain:
+    {formula: 'pass J seed, J identity edges', domain: 'two FakeQuantize layers in a row, one element',
+     lean_theorem: ProvableContracts.Autograd.trainFq_chain_pass}
+  clamped_backward:
+    {formula: '0 outside [(qmin-z)s, (qmax-z)s], else g', domain: 'FakeQuantize::backward_clamped',
+     lean_theorem: ProvableContracts.Autograd.trainFq_clamped_passes_iff}
+  clamped_old_limits:
+    {formula: 'old limits qmin s, qmax s', domain: 'old backward_clamped',
+     lean_theorem: ProvableContracts.Autograd.trainFq_oldLimits_differ}
+  clamped_old_example:
+    {formula: 's = 4/255, z = 64', domain: 'old backward_clamped on [-1, 3]',
+     lean_theorem: ProvableContracts.Autograd.trainFq_oldLimits_wrong_example}
+  reservoir:
+    {formula: 'Algorithm R with any index source', domain: 'Calibrator::observe_percentile; nothing about chance',
+     lean_theorem: ProvableContracts.Autograd.reservoir_sample_length_and_mem}
+proof_obligations:
+- {id: QZR-001, type: bound, applies_to: qlinear_weight,
+   property: 'QuantizedLinear::from_float weights, bits 2..=8', formal: '|w| ≤ M ⇒ no value is cut and |q s - w| ≤ s/2',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_weight_roundtrip, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-002, type: bound, applies_to: qlinear_weight_old,
+   property: 'the old range cut large weights', formal: 's = M/255 ∧ clamp 127 ⇒ error > 1.9',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_old_weight_range_wrong, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-003, type: bound, applies_to: qlinear_forward,
+   property: 'QuantizedLinear::set_input_scale and forward_quantized', formal: 'exact w and x ⇒ |out - (Σ x w + b)| ≤ ws is/2',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_forward_bias_halfStep, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-004, type: equivalence, applies_to: qlinear_forward_exact,
+   property: 'QuantizedLinear forward with a representable bias', formal: 'b = m ws is ⇒ out = Σ x w + b',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_forward_exact, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-005, type: equivalence, applies_to: qlinear_old_bias,
+   property: 'old bias rule after set_input_scale', formal: 'old out = Σ x w + b ↔ (is = 1 ∨ b = 0)',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_old_bias_exact_iff, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-006, type: bound, applies_to: qlinear_old_bias_example,
+   property: 'old bias rule, one number', formal: 'ws = 1 ∧ is = 1/4 ∧ b = 4 ⇒ old term = 1',
+   lean: {theorem: ProvableContracts.Autograd.quantLinear_old_bias_wrong, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantizedLinearLayer}}
+- {id: QZR-007, type: bound, applies_to: dynquant_asym,
+   property: 'DynamicQuantizer quantize and dequantize, asymmetric, bits 1..=8', formal: 'x ∈ [lo,hi] ⇒ stored in i8 ∧ |y - x| ≤ s/2',
+   lean: {theorem: ProvableContracts.Autograd.dynQuant_asym_roundtrip, status: proved,
+     module: ProvableContracts.Theorems.Autograd.DynamicQuantizerRange}}
+- {id: QZR-008, type: bound, applies_to: dynquant_sym,
+   property: 'DynamicQuantizer symmetric, bits 2..=8', formal: '|x| ≤ s qmax ⇒ no value is cut ∧ |y - x| ≤ s/2',
+   lean: {theorem: ProvableContracts.Autograd.dynQuant_sym_roundtrip, status: proved,
+     module: ProvableContracts.Theorems.Autograd.DynamicQuantizerRange}}
+- {id: QZR-009, type: bound, applies_to: dynquant_old,
+   property: 'old DynamicQuantizer asymmetric on [-1, 0.8, 3]', formal: '3 comes back as 253/255 ∧ error > 2',
+   lean: {theorem: ProvableContracts.Autograd.dynQuant_old_saturation_wrong, status: proved,
+     module: ProvableContracts.Theorems.Autograd.DynamicQuantizerRange}}
+- {id: QZR-010, type: bound, applies_to: asym_zero_point,
+   property: 'asymmetric_params, all five callers', formal: 's > 0 ∧ range ≤ s (qmax - qmin) ⇒ zp ∈ [qmin,qmax]',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_zeroPoint_mem, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-011, type: equivalence, applies_to: asym_zero_exact,
+   property: 'asymmetric_params users, the value 0', formal: 'dequantize(quantize 0) = 0 ∧ no clamp error',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_zero_exact, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-012, type: bound, applies_to: asym_roundtrip,
+   property: 'FakeQuantize forward, per tensor, per channel, per group, Calibrator', formal: 'x ∈ [lo,hi] ⇒ |y - x| ≤ s/2',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_roundtrip_halfStep, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-013, type: bound, applies_to: asym_tight,
+   property: 'the half step bound is reached at a cut end value', formal: '[-1,1] 8 bit: x = 1 is cut ∧ error = s/2',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_halfStep_attained, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-014, type: equivalence, applies_to: asym_end_value,
+   property: 'end value that is not cut', formal: '[-1,3] 8 bit: 3 ⇒ 764/255',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_end_value_example, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-015, type: bound, applies_to: asym_old,
+   property: 'old calibration of all five callers', formal: '[10,11] ⇒ |y - x| > 8',
+   lean: {theorem: ProvableContracts.Autograd.asymRange_old_rule_wrong, status: proved,
+     module: ProvableContracts.Theorems.Autograd.AsymmetricRange}}
+- {id: QZR-016, type: equivalence, applies_to: ste_not_derivative,
+   property: 'aprender-train FakeQuantize::forward recorded step', formal: 'backward(g) = g is chosen ∧ ¬ RightBackward forward',
+   lean: {theorem: ProvableContracts.Autograd.trainFq_identityStep_not_derivative, status: proved,
+     module: ProvableContracts.Theorems.Autograd.FakeQuantizeTrain}}
+- {id: QZR-017, type: equivalence, applies_to: ste_chain,
+   property: 'two FakeQuantize layers in a row, one element', formal: 'two identity steps on the tape ⇒ input gradient = g',
+   lean: {theorem: ProvableContracts.Autograd.trainFq_chain_pass, status: proved,
+     module: ProvableContracts.Theorems.Autograd.FakeQuantizeTrain}}
+- {id: QZR-018, type: equivalence, applies_to: clamped_backward,
+   property: 'FakeQuantize::backward_clamped', formal: 'g ≠ 0 ⇒ (out = g ↔ qmin ≤ x/s + z ≤ qmax)',
+   lean: {theorem: ProvableContracts.Autograd.trainFq_clamped_passes_iff, status: proved,
+     module: ProvableContracts.Theorems.Autograd.FakeQuantizeTrain}}
+- {id: QZR-019, type: equivalence, applies_to: clamped_old_limits,
+   property: 'old backward_clamped', formal: 's > 0 ∧ z ≠ 0 ⇒ old interval ≠ new interval',
+   lean: {theorem: ProvableContracts.Autograd.trainFq_oldLimits_differ, status: proved,
+     module: ProvableContracts.Theorems.Autograd.FakeQuantizeTrain}}
+- {id: QZR-020, type: equivalence, applies_to: clamped_old_example,
+   property: 'old backward_clamped on [-1, 3]', formal: 'x = -1/2 passes now ∧ lies outside the old limits',
+   lean: {theorem: ProvableContracts.Autograd.trainFq_oldLimits_wrong_example, status: proved,
+     module: ProvableContracts.Theorems.Autograd.FakeQuantizeTrain}}
+- {id: QZR-021, type: invariant, applies_to: reservoir,
+   property: 'Calibrator::observe_percentile; nothing about chance', formal: '∀ values: kept = min(seen, max) ∧ kept ⊆ seen',
+   lean: {theorem: ProvableContracts.Autograd.reservoir_sample_length_and_mem, status: proved,
+     module: ProvableContracts.Theorems.Autograd.CalibrationReservoir}}
+falsification_tests:
+- {id: FALSIFY-QZR-001, rule: 'QuantizedLinear bias follows the input scale', prediction: 'QuantizedLinear bias follows the input scale holds',
+   test: cargo test -p aprender-core --lib test_quantized_linear_bias_set_input_scale_no_drift, if_fails: 'the bias is added with the wrong scale'}
+- {id: FALSIFY-QZR-002, rule: 'QuantizedLinear weights use the symmetric range', prediction: 'QuantizedLinear weights use the symmetric range holds',
+   test: cargo test -p aprender-core --lib test_quantized_linear_asymmetric_uses_symmetric_weight_range, if_fails: 'large weights are cut'}
+- {id: FALSIFY-QZR-003, rule: 'DynamicQuantizer round trip for bits 2 to 8', prediction: 'DynamicQuantizer round trip for bits 2 to 8 holds',
+   test: cargo test -p aprender-core --lib test_dynamic_quantizer_roundtrip_bits_2_to_8, if_fails: 'stored values are cut at 127'}
+- {id: FALSIFY-QZR-004, rule: 'FakeQuantize asymmetric zero point', prediction: 'FakeQuantize asymmetric zero point holds',
+   test: cargo test -p aprender-train --lib fake_quantize_asymmetric_zero_point, if_fails: 'the range does not include zero'}
+- {id: FALSIFY-QZR-005, rule: 'Per tensor asymmetric zero point', prediction: 'Per tensor asymmetric zero point holds',
+   test: cargo test -p aprender-train --lib per_tensor_asymmetric_zero_point, if_fails: 'the range does not include zero'}
+- {id: FALSIFY-QZR-006, rule: 'Per channel asymmetric zero point', prediction: 'Per channel asymmetric zero point holds',
+   test: cargo test -p aprender-train --lib per_channel_asymmetric_zero_point, if_fails: 'the range does not include zero'}
+- {id: FALSIFY-QZR-007, rule: 'Per group asymmetric zero point', prediction: 'Per group asymmetric zero point holds',
+   test: cargo test -p aprender-train --lib per_group_asymmetric_zero_point, if_fails: 'the range does not include zero'}
+- {id: FALSIFY-QZR-008, rule: 'Calibrator asymmetric zero point', prediction: 'Calibrator asymmetric zero point holds',
+   test: cargo test -p aprender-train --lib calibrator_asymmetric_zero_point, if_fails: 'the range does not include zero'}
+- {id: FALSIFY-QZR-009, rule: 'Straight through gradient over two layers', prediction: 'Straight through gradient over two layers holds',
+   test: cargo test -p aprender-train --lib test_forward_ste_backward_chained, if_fails: 'the gradient is lost or doubled'}
+- {id: FALSIFY-QZR-010, rule: 'Clamped backward uses the zero point', prediction: 'Clamped backward uses the zero point holds',
+   test: cargo test -p aprender-train --lib test_backward_clamped_asymmetric_zero_point, if_fails: 'the limits ignore the zero point'}
+- {id: FALSIFY-QZR-011, rule: 'Percentile sample covers all values', prediction: 'Percentile sample covers all values holds',
+   test: cargo test -p aprender-train --lib test_percentile_reservoir_uniform, if_fails: 'later values are never sampled'}
