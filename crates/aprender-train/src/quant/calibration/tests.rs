@@ -530,3 +530,10 @@ fn quant_input_percentile_index_exact_f32_inputs() {
     assert_eq!(percentile_index(10_000, 0.01), 0);
     assert_eq!(percentile_index(1 << 24, 100.0), (1 << 24) - 1);
 }
+
+#[test]
+#[should_panic(expected = "percentile_index requires n >= 1, got 0")]
+fn quant_input_percentile_index_zero_n() {
+    use super::calibrator::percentile_index;
+    percentile_index(0, 50.0);
+}
