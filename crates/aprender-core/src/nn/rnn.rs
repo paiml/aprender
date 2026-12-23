@@ -354,33 +354,17 @@ impl std::fmt::Debug for Bidirectional {
 
 fn reverse_sequence(x: &Tensor) -> Tensor {
     let (batch, seq_len, features) = (x.shape()[0], x.shape()[1], x.shape()[2]);
-    let mut data = vec![0.0; batch * seq_len * features];
-
-    for b in 0..batch {
-        for t in 0..seq_len {
-            let src = b * seq_len * features + t * features;
-            let dst = b * seq_len * features + (seq_len - 1 - t) * features;
-            data[dst..dst + features].copy_from_slice(&x.data()[src..src + features]);
-        }
-    }
-    Tensor::new(&data, &[batch, seq_len, features])
+    let picks = (0..batch)
+        .flat_map(|b| (0..seq_len).rev().map(move |t| (0, b * seq_len + t)))
+        .collect();
+    gather_rows(&[x], picks, features, &[batch, seq_len, features])
 }
 
 fn concat_last_dim(a: &Tensor, b: &Tensor, batch: usize, seq_len: usize, hidden: usize) -> Tensor {
-    let out_size = hidden * 2;
-    let mut data = vec![0.0; batch * seq_len * out_size];
-
-    for ba in 0..batch {
-        for t in 0..seq_len {
-            let dst = ba * seq_len * out_size + t * out_size;
-            let src_a = ba * seq_len * hidden + t * hidden;
-            let src_b = ba * seq_len * hidden + t * hidden;
-
-            data[dst..dst + hidden].copy_from_slice(&a.data()[src_a..src_a + hidden]);
-            data[dst + hidden..dst + out_size].copy_from_slice(&b.data()[src_b..src_b + hidden]);
-        }
-    }
-    Tensor::new(&data, &[batch, seq_len, out_size])
+    let picks = (0..batch * seq_len)
+        .flat_map(|i| [(0, i), (1, i)])
+        .collect();
+    gather_rows(&[a, b], picks, hidden, &[batch, seq_len, hidden * 2])
 }
 
 /// Long Short-Term Memory (LSTM) layer.
