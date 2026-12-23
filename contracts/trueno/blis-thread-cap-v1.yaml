@@ -13,11 +13,11 @@ thread_cap_policy:
 - id: C-THREADCAP-001
   name: 4-tier FLOPs-to-threads mapping
   description: |
-    Thread count is capped based on problem size (FLOPs = M × N × K):
+    Thread count is capped based on problem size (FLOPs = M × N × K), never over phys_cores:
       <64M FLOPs (≤256³):  cap at 2 (thread overhead dominates)
       <512M FLOPs (≤512³): cap at 4 (L2 contention at higher counts)
-      <4B FLOPs (≤1024³):  cap at phys_cores/2 (single CCD L3 boundary)
-      ≥4B FLOPs:           cap at phys_cores (use all cores)
+      <4B FLOPs (≤1024³):  cap at 8 (one CCD, its 32 MB of L3)
+      ≥4B FLOPs:           cap at the larger of phys_cores/2 and 8
     
     cgp profile scaling evidence (Threadripper 7960X, 24C/48T):
       256: peak at 2T (35 GFLOPS), regresses at 4T+
@@ -58,16 +58,34 @@ falsification_tests:
   test: cgp profile scaling --size 512 (4T=176, 8T=173)
   if_fails: L3 size increased or cache sharing changed
 
+- id: FT-THREADCAP-003
+  rule: Thread cap within [1, physical_cores]
+  prediction: Pools of 16 and of 3 threads give the bits of the proved number of row pieces
+  test: cargo test -p aprender-compute --lib --features parallel gemm_thread_count_is_the_one_of_the_proof
+  if_fails: A size tier, the core count or the pool no longer limits the threads as proved
+
+- id: FT-THREADCAP-004
+  rule: A larger product gets no fewer threads
+  prediction: No step up in M, N or K sends a parallel product back to one thread
+  test: cargo test -p aprender-compute --lib --features parallel gemm_thread_count_does_not_fall_with_the_size
+  if_fails: gemm_should_run_serial is not monotone in each dimension
+
+- id: FT-THREADCAP-005
+  rule: Amdahl speedup bounded by n and by 1/(1-p)
+  prediction: p from 0 to 1 in steps of 0.001 with 1 to 256 threads stays inside both bounds
+  test: cargo test -p aprender-cgp --lib amdahl_gain_stays_between_one_and_both_bounds
+  if_fails: amdahl no longer computes 1 / ((1-p) + p/n)
+
 equations:
   amdahl_speedup:
     formula: "speedup = 1 / ((1-p) + p/n)"
-    domain: Parallel fraction p, thread count n
+    domain: Parallel fraction p, thread count n (aprender-cgp rayon_parallel.rs, amdahl)
     codomain: Speedup factor
     preconditions:
-    - "0 < p <= 1, n >= 1"
+    - "0 <= p <= 1, n >= 1"
     postconditions:
     - result >= 1.0
-    lean_theorem: Theorems.AmdahlSpeedup
+    lean_theorem: ProvableContracts.Claims.amdahl_bounds
   working_set:
     formula: "ws = 3 × M × K × 4 bytes (A + B + C)"
     domain: Matrix dimensions M, K
@@ -79,34 +97,58 @@ equations:
     lean_theorem: Theorems.WorkingSet
   thread_cap_policy:
     formula: |
-      cap(flops) = match flops {
-        <8M => 1, <64M => 2, <512M => 4, <4B => cores/2, _ => cores
-      }
-    domain: FLOPs count (M*N*K*2)
-    codomain: Thread cap
+      flops = (M*N*K) mod 2^w, w the width of usize
+      threads = 1 when flops < 8M, or flops < 64M and N < 192
+      else min(pool, phys_cores, match flops {
+        <64M => 2, <512M => 4, <4B => 8, _ => max(phys_cores/2, 8)
+      })
+    domain: All M, N, K (aprender-compute blis/parallel.rs, gemm_blis_parallel)
+    codomain: Number of threads that get rows to compute
     preconditions:
-    - "flops > 0"
+    - "phys_cores >= 1, pool >= 1"
     postconditions:
     - result >= 1
-    lean_theorem: Theorems.ThreadCapPolicy
+    lean_theorem: ProvableContracts.Claims.gemmThreads_range
+  thread_cap_grows:
+    formula: "M <= M2 ∧ N <= N2 ∧ K <= K2 ⇒ threads(M,N,K) <= threads(M2,N2,K2)"
+    domain: M2*N2*K2 < 2^w; not in flops alone, a thin product (N < 192) gets one thread
+    codomain: Order of two thread counts
+    lean_theorem: ProvableContracts.Claims.gemmThreads_mono
 
 proof_obligations:
 - id: BTC-INV-001
   type: invariant
   property: Thread cap within [1, physical_cores]
-  formal: '1 <= cap <= phys_cores'
+  formal: '1 ≤ threads ∧ threads ≤ phys_cores ∧ threads ≤ pool'
   applies_to: thread_cap_policy
   lean:
-    theorem: Theorems.ThreadCapPolicy
-    status: sorry
+    theorem: ProvableContracts.Claims.gemmThreads_range
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: >
+      For all sizes, also when flops wraps. That num_cpus and rayon give at least 1 is assumed;
+      with 0 the code divides by zero.
 - id: BTC-BND-002
   type: bound
   property: Amdahl speedup bounded by n
-  formal: 'speedup(p, n) <= n'
+  formal: '0 ≤ p ≤ 1 ∧ n ≥ 1 ⇒ 1 ≤ speedup ≤ n ∧ (p < 1 ⇒ speedup ≤ 1/(1-p))'
   applies_to: amdahl_speedup
   lean:
-    theorem: Theorems.AmdahlSpeedup
-    status: sorry
+    theorem: ProvableContracts.Claims.amdahl_bounds
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: Over the real numbers; the f64 code may be over a bound by rounding, which is tested.
+- id: BTC-MONO-003
+  type: monotonicity
+  property: A product larger in every direction gets no fewer threads
+  formal: 'M ≤ M2 ∧ N ≤ N2 ∧ K ≤ K2 ∧ M2*N2*K2 < 2^w ⇒ threads(M,N,K) ≤ threads(M2,N2,K2)'
+  applies_to: thread_cap_grows
+  lean:
+    theorem: ProvableContracts.Claims.gemmThreads_mono
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: >
+      With a 32-bit usize M2*N2*K2 can pass 2^32: 1626 cubed wraps to 3975080 and gets one thread.
 
 kani_harnesses:
 - id: KANI-TC-001

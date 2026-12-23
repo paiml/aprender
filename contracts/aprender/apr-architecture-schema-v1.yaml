@@ -202,7 +202,6 @@ equations:
     postconditions:
     - freq.len() == head_dim / 2
     - all freq values are finite and positive
-    lean_theorem: Theorems.RopePositionEncoding
     assumes:
       constraints:
       - "config.head_dim % 2 == 0"
@@ -214,6 +213,18 @@ equations:
       constraints:
       - "rope_theta > 0"
       - "all freq values finite and positive"
+
+  rope_inverse_frequencies:
+    formula: 'freq_i = theta^(-2i / head_dim), i in 0..head_dim/2'
+    domain: Even head_dim > 0, theta > 0 (aprender-serve layers/position.rs, RoPE::new)
+    codomain: head_dim/2 numbers, all positive, falling from 1 when theta > 1
+    lean_theorem: ProvableContracts.Claims.invFreq_spec
+
+  rope_engine_frequency:
+    formula: '∀ i: 1 / theta^(2i / head_dim) = theta^(-2i / head_dim)'
+    domain: theta > 0, head_dim <= 256 (aprender-serve gguf/inference/rope.rs, apply_rope)
+    codomain: The angle by which the engine turns pair i at position 1
+    lean_theorem: ProvableContracts.Claims.invFreq_engine
 
   architecture_oracle_detection:
     formula: |
@@ -364,11 +375,15 @@ proof_obligations:
 - id: AAS3DF1-INV-007
   type: invariant
   property: RoPE frequency vector length matches head_dim
-  formal: freq.len() == head_dim / 2
-  applies_to: rope_position_encoding
+  formal: '2 * freq.len() = head_dim ∧ (∀ f: f > 0) ∧ (theta > 1 ⇒ f ≤ 1, each less than the last)'
+  applies_to: rope_inverse_frequencies
   lean:
-    theorem: Theorems.RopePositionEncoding
-    status: sorry
+    theorem: ProvableContracts.Claims.invFreq_spec
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: >
+      Over the real numbers. RoPE::new refuses only 0 and an odd head_dim (invFreq_refuses); it
+      does not check theta, and theta <= 0 gives infinite or NaN entries.
 - id: AAS3DF1-INV-008
   type: invariant
   property: Architecture oracle matches GGUF metadata
@@ -459,6 +474,16 @@ falsification_tests:
     Run apr explain --tensor k_proj, v_proj, o_proj, gate_proj.
     Assert all return recognized role descriptions.
   if_fails: apr explain only recognizes q_proj, reports unknown for others (GH-635)
+- id: FALSIFY-ARCH-012
+  rule: RoPE frequency vector length matches head_dim
+  prediction: Head sizes 2 to 512 give head_dim/2 positive falling frequencies, 0 and odd are refused
+  test: cargo test -p aprender-serve --lib rope_inverse_frequencies
+  if_fails: A frequency is missing, not positive, or not smaller than the one before
+- id: FALSIFY-ARCH-013
+  rule: RoPE frequency vector length matches head_dim
+  prediction: The engine turns each pair of a head of 64, 128 or 256 by the proved frequency
+  test: cargo test -p aprender-serve --lib rope_inverse_frequencies_of_the_engine_are_the_same
+  if_fails: apply_rope no longer turns pair i by theta^(-2i / head_dim)
 - id: FALSIFY-ARCH-008
   rule: Total tensor count within tolerance
   prediction: Model missing 10 tensors fails check
@@ -541,7 +566,7 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 11 falsification tests pass
+  pass_criteria: All falsification tests pass
 
 toyota_way_principles:
   jidoka: >

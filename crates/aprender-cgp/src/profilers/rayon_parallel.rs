@@ -404,6 +404,10 @@ fn find_parallel_binary() -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "amdahl_tests.rs"]
+mod amdahl_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

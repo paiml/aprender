@@ -7,6 +7,7 @@
 //! - `packing` - Matrix packing tests
 //! - `blis_gemm` - BLIS GEMM integration tests
 //! - `profiler_heijunka` - Profiler and Heijunka tests
+//! - `thread_count_tests` - How many threads a product gets
 //! - `falsification` - Falsification tests (F21-F30)
 //! - `numerical` - Numerical stability tests (F31-F42)
 
@@ -19,5 +20,6 @@ mod microkernel;
 mod numerical;
 mod packing;
 mod profiler_heijunka;
+mod thread_count_tests;
 mod uninit_falsify;
 mod validate_and_parallel;

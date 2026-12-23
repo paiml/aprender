@@ -53,6 +53,7 @@ import ProvableContracts.Theorems.CMAES.CovarianceSymmetry
 import ProvableContracts.Theorems.CMAES.StepSizePositive
 import ProvableContracts.Theorems.CMAES.WeightsNormalized
 import ProvableContracts.Theorems.Cholesky.SPD
+import ProvableContracts.Theorems.Claims.Numbers
 import ProvableContracts.Theorems.Conv1D.Bound
 import ProvableContracts.Theorems.Conv1D.Linearity
 import ProvableContracts.Theorems.Conv1D.OutputLength

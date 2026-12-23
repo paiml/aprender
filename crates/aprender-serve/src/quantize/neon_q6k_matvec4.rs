@@ -115,5 +115,8 @@ pub fn q6k_f32_matvec4_neon_into(
     imp::run(w, x, d, o)
 }
 #[cfg(test)]
+#[path = "neon_q6k_all_values_tests.rs"]
+mod all_values_tests;
+#[cfg(test)]
 #[path = "neon_q6k_matvec4_tests.rs"]
 mod tests;

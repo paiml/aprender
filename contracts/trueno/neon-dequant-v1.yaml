@@ -40,12 +40,14 @@ equations:
 
   neon_q6k_dequant:
     formula: |
-      dequant_q6k_neon(block): Q6KBlock -> [f32; 256]
-        scale = f16_to_f32(block.d)
-        For each 6-bit value in block.ql/qh:
-          val = ((ql & 0xF) | ((qh & 3) << 4)) - 32
-          output[i] = scale * val
-    domain: Q6K quantized block
+      q6k_f32_matvec4_neon_into unpacks and multiplies in one step; the weights it uses are
+        d = f16_to_f32(block.d)
+        For place i = 128h + 32k + l (h < 2, k < 4, l < 32):
+          low4 = low half of ql[64h + 32(k mod 2) + l] for k < 2, its high half for k >= 2
+          high2 = (qh[32h + l] >> 2k) & 3
+          val = (low4 | (high2 << 4)) - 32, in 8 bits
+          weight[i] = d * block.scales[i / 16] * val
+    domain: Q6K quantized block (aprender-serve quantize/neon_q6k_matvec4.rs, slice_dot)
     codomain: 256 dequantized f32 values
     invariants:
     - 6-bit extraction uses correct bit masks (GH-646 root cause)
@@ -56,7 +58,19 @@ equations:
     postconditions:
     - result.iter().any(|v| *v != 0.0) when block has non-zero weights
     - result.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.NeonQ6kDequant
+    lean_theorem: ProvableContracts.Claims.q6Unpack_range
+
+  neon_q6k_repack:
+    formula: '∀ bytes ql0, ql1, qh: pack(unpack(ql0, ql1, qh)) = (ql0, ql1, qh)'
+    domain: The two low bytes and the high byte of one place l, all patterns; pack is GGML's rule
+    codomain: The same three bytes
+    lean_theorem: ProvableContracts.Claims.q6Pack_unpack
+
+  neon_q6k_all_values:
+    formula: 'v0..v3 in [-32, 31] ⇒ unpack(pack(v0, v1, v2, v3)) = (v0, v1, v2, v3)'
+    domain: All 64 values in each of the four places
+    codomain: The same four values
+    lean_theorem: ProvableContracts.Claims.q6Unpack_pack
 
   neon_scalar_equivalence:
     formula: |
@@ -96,11 +110,15 @@ proof_obligations:
 - id: ND-INV-002
   type: invariant
   property: Q6K 6-bit extraction correct
-  formal: 'val = ((ql & 0xF) | ((qh & 3) << 4)) - 32, val in [-32, 31]'
+  formal: '∀ ql0, ql1, qh, k: -32 ≤ val ∧ val ≤ 31'
   applies_to: neon_q6k_dequant
   lean:
-    theorem: Theorems.NeonQ6kDequant
-    status: sorry
+    theorem: ProvableContracts.Claims.q6Unpack_range
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: >
+      Exact, in 8-bit arithmetic with wrap-around as the ARM instructions have it. That each
+      instruction does what its name says, and which byte belongs to which place, is tested.
 - id: ND-EQ-003
   type: equivalence
   property: NEON matches scalar dequant
@@ -110,6 +128,17 @@ proof_obligations:
   lean:
     theorem: Theorems.NeonScalarEquivalence
     status: sorry
+
+- id: ND-RT-004
+  type: invariant
+  property: Q6K unpack and pack undo each other
+  formal: 'pack(unpack(b)) = b ∧ (v in [-32, 31] ⇒ unpack(pack(v)) = v)'
+  applies_to: neon_q6k_all_values
+  lean:
+    theorem: ProvableContracts.Claims.q6Unpack_pack
+    module: ProvableContracts.Theorems.Claims.Numbers
+    status: proved
+    notes: The first half is ProvableContracts.Claims.q6Pack_unpack. The tree has no Q6_K packer.
 
 falsification_tests:
 - id: FALSIFY-NEON-001
@@ -132,6 +161,11 @@ falsification_tests:
   test: |
     Dequant 1000 random blocks. Assert all outputs finite.
   if_fails: Dequant produces NaN from division by zero or overflow
+- id: FALSIFY-NEON-004
+  rule: Q6K 6-bit extraction correct
+  prediction: Each of the 64 values comes back exactly from each of the 256 places
+  test: cargo test -p aprender-serve --lib neon_q6k_gives_back_all_64_values_in_every_place
+  if_fails: A mask, a shift, the offset 32 or a byte position in slice_dot is wrong
 
 kani_harnesses:
 - id: KANI-NEON-001
@@ -160,4 +194,4 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 3 falsification tests pass
+  pass_criteria: All falsification tests pass

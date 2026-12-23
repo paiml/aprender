@@ -280,3 +280,7 @@ pub struct ScaledRoPE {
 include!("scaled_rope.rs");
 include!("alibi.rs");
 include!("position_alibi_get.rs");
+
+#[cfg(test)]
+#[path = "rope_frequency_tests.rs"]
+mod rope_frequency_tests;
