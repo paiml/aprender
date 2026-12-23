@@ -59,6 +59,23 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Softmax_Sum
+  mean_pool_backward: {formula: 'meanPool L x j = (sum_{p<L} x(p,j))*(1/L); bwd g (p,j) = [p<L]*g j*(1/L)', domain: 'x in R^{T x h}, 0 < L <= T', codomain: 'R^h / R^{T x h}', invariants: ['RightBackward for 0 < L <= T; L=0 NaN in f32, L>T panics'], lean_theorem: ProvableContracts.Autograd.meanPool_rightBackward}
+  token_pool_backward: {formula: 'tokenPool k x j = x(k,j); bwd g (p,j) = [p=k]*g j', domain: 'x in R^{T x h}, k in Fin T', codomain: 'R^h / R^{T x h}', invariants: ['RightBackward for every in-bounds position k < T'], lean_theorem: ProvableContracts.Autograd.tokenPool_rightBackward}
+  cls_pool_backward: {formula: 'clsPool x j = x(0,j); bwd g (p,j) = [p=0]*g j', domain: 'x in R^{T x h}, 0 < T', codomain: 'R^h / R^{T x h}', invariants: ['RightBackward at position 0; T=0 panics on slice[..h]'], lean_theorem: ProvableContracts.Autograd.clsPool_rightBackward}
+  last_token_pool_backward: {formula: 'lastTokenPool L x j = x(L-1,j); bwd g (p,j) = [p=L-1]*g j', domain: 'x in R^{T x h}, 0 < L <= T', codomain: 'R^h / R^{T x h}', invariants: ['Selects L-1 not T-1; L=0 underflows and panics, L>T panics'], lean_theorem: ProvableContracts.Autograd.lastTokenPool_rightBackward}
+  mean_pool_zero_backward_defect: {formula: 'not RightBackward(meanPool L, 0, x)', domain: 'x in R^{T x h}, 0 < h, 0 < L <= T', codomain: 'Prop', invariants: ['Omitting PoolBackward (zero grad) violates RightBackward for all valid shapes and inputs'], lean_theorem: ProvableContracts.Autograd.meanPool_zeroBwd_not_rightBackward}
+  token_pool_zero_backward_defect: {formula: 'not RightBackward(tokenPool k, 0, x)', domain: 'x in R^{T x h}, 0 < h, k in Fin T', codomain: 'Prop', invariants: ['Omitting PoolBackward (zero grad) violates RightBackward for all valid shapes, k, and inputs'], lean_theorem: ProvableContracts.Autograd.tokenPool_zeroBwd_not_rightBackward}
+  bias_backward: {formula: 'logits(b,c) = z(b,c) + bias(c); bwd g c = sum_b g(b,c)', domain: 'z in R^{B x C}, bias in R^C', codomain: 'R^{B x C} / R^C', invariants: ['RightBackward for bias -> logits with sum across batch B'], lean_theorem: ProvableContracts.Autograd.clfBias_rightBackward}
+  bias_grad_accumulate_mean: {formula: 'fold(accumulate_grad, None, gs) = Some(sum_b gs_b); scale(1/B) = Some(mean_b gs_b)', domain: 'gs in (Fin B -> Fin C -> R), 0 < B', codomain: 'Option (Fin C -> R)', invariants: ['Nonempty batch accumulates sum; scaling by 1/B gives mean'], lean_theorem: ProvableContracts.Autograd.clfAccumBatch_sum_mean}
+  checkpoint_resume_equivalence: {formula: 'run(lr2, rebuilt(e), e, E-e) = run(lr1, (m0, order0, 0), 0, E)', domain: 'peak1 = peak2, 1 <= e <= E, len-preserving shuffle, fixed n chunks', codomain: 'M x List alpha x Nat', invariants: ['Replaying shuffles 0..e-1 and step e*n with same peak matches uninterrupted run'], lean_theorem: ProvableContracts.Autograd.clfResume_eq_uninterrupted}
+  moment_restore_prefix: {formula: 'restoreMoments(init, saved) = saved', domain: 'init, saved: Nat -> Option X, k <= 256, prefix(saved, k), init(j)=None for k<=j', codomain: 'Nat -> Option X', invariants: ['Loop 0..256 restores prefixes <= 256 when pre-existing tail buffers are None'], lean_theorem: ProvableContracts.Autograd.clfRestoreMoments_prefix}
+  moment_restore_gap_loss: {formula: 'restoreMoments(init, saved)(j) = init(j) != saved(j)', domain: 'g < j, g < 256, saved(g) = None, init(j) != saved(j)', codomain: 'Prop', invariants: ['Break at missing index g leaves pre-existing init(j) (stale or None) at all j > g'], lean_theorem: ProvableContracts.Autograd.clfRestoreMoments_gap_ne}
+  moment_restore_cap_loss: {formula: 'restoreMoments(init, saved)(j) = init(j) != saved(j)', domain: '256 <= j, init(j) != saved(j)', codomain: 'Prop', invariants: ['Loop 0..256 never writes j >= 256, leaving init(j) (stale or None); no prefix needed'], lean_theorem: ProvableContracts.Autograd.clfRestoreMoments_over256_ne}
+  cosine_lr_other_peak_decay: {formula: 'cosineLR q m w T k != cosineLR p m w T k', domain: 'q != p, w <= k < T, m in R', codomain: 'Prop', invariants: ['Any altered peak changes LR at every decay step including k = w'], lean_theorem: ProvableContracts.Autograd.cosineLR_otherPeak_decay_ne}
+  cosine_lr_other_peak_warmup: {formula: 'cosineLR q m w T k != cosineLR p m w T k', domain: 'q != p, 0 < k < w', codomain: 'Prop', invariants: ['Any altered peak changes LR at every positive warmup step'], lean_theorem: ProvableContracts.Autograd.cosineLR_otherPeak_warmup_ne}
+  cosine_lr_saved_rate_below_peak: {formula: 'cosineLR p m w T s < p', domain: 'm < p, w < s', codomain: 'Prop', invariants: ['Saved LR past warmup is strictly below peak (s >= T gives m)'], lean_theorem: ProvableContracts.Autograd.cosineLR_savedRate_lt_peak}
+  cosine_lr_decayed_peak_mismatch: {formula: 'cosineLR (cosineLR p m w T s) m w T k != cosineLR p m w T k', domain: 'm < p, w < s, w <= k < T', codomain: 'Prop', invariants: ['Reading peak from decayed optimizer at step s corrupts every decay step k >= w'], lean_theorem: ProvableContracts.Autograd.cosineLR_decayedPeak_ne}
+  cosine_lr_decayed_peak_concrete: {formula: 'cosineLR 1 0 0 2 1 = 1/2 and cosineLR (cosineLR 1 0 0 2 1) 0 0 2 1 = 1/4', domain: 'p = 1, m = 0, w = 0, T = 2, k = 1', codomain: 'Prop', invariants: ['Decayed peak halves midpoint LR from 1/2 to 1/4'], lean_theorem: ProvableContracts.Autograd.cosineLR_decayedPeak_concrete}
 proof_obligations:
 - id: FT-INV-001
   type: invariant
@@ -100,6 +117,114 @@ proof_obligations:
   property: A plan survives serialization in both formats
   formal: '∀ P: fromStr(toJson(P)) ≡ P ∧ fromStr(toYaml(P)) ≡ P'
   applies_to: all
+- id: FT-BWD-001
+  type: invariant
+  property: Mean pooling backward matches exact gradient over valid sequence length
+  formal: '∀ T h L x: 0 < L ∧ L ≤ T ⇒ RightBackward(meanPool(L), meanPoolBwd(L), x)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.meanPool_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add]
+    notes: 'The theorem is about real numbers; f32 rounding, and that ClassificationHead::mean_pool and PoolBackward follow the formula, are tested, not proved. L=0 (NaN in f32) and L>T (slice panic) are excluded.'
+- id: FT-BWD-002
+  type: invariant
+  property: Token pooling backward routes upstream gradient to selected position k
+  formal: '∀ T h k x: k < T ⇒ RightBackward(tokenPool(k), tokenPoolBwd(k), x)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.tokenPool_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add]
+    notes: 'The theorem is about real numbers; rounding, and that cls_pool (k=0), last_token_pool (k=L-1), and PoolBackward follow the formula, are tested, not proved. last_token_pool indexes L-1 (L=0 underflows and panics; L>T panics).'
+- id: FT-BWD-003
+  type: invariant
+  property: Batched bias addition backward sums upstream logit gradients across batch
+  formal: '∀ B C z b: RightBackward(clfBiasLogits(z), clfBiasBwd, b)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfBias_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add]
+    notes: 'The theorem is about real numbers; rounding, and that ClassificationHead::forward_with_pooling (B=1) follows the formula, are tested by FALSIFY-CLASS-015 (one sample). No test checks the hand-written batch accumulation in forward_backward_single against the sum formula.'
+- id: FT-BWD-004
+  type: equivalence
+  property: Folding accumulate_grad over a nonempty batch gives sum and 1/B scaling gives mean
+  formal: '∀ B C gs: 0 < B ⇒ accum(gs) ≡ Some(Σ_b gs_b) ∧ scale(1/B, accum(gs)) ≡ Some((Σ_b gs_b)/B)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfAccumBatch_sum_mean
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Data.List.FinRange]
+    notes: 'The theorem is about real numbers; rounding is not proved. No test checks the hand-written batch accumulation in forward_backward_single or scale_all_gradients against this sum/mean formula (FALSIFY-CLASS-015 tests forward_with_pooling on one sample).'
+- id: FT-BWD-005
+  type: equivalence
+  property: Checkpoint resume with replayed shuffles, step e*n, and same peak matches uninterrupted run
+  formal: '∀ E e: peak1 ≡ peak2 ∧ 1 ≤ e ∧ e ≤ E ⇒ run(lr2, rebuilt(e), e, E - e) ≡ run(lr1, init, 0, E)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfResume_eq_uninterrupted
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic]
+    notes: 'The theorem is about real numbers; rounding, and that ClassifyTrainer::train, prepare_schedule, and remember_base_lr follow the formula, are tested, not proved. Peak LR is read from the fresh optimizer and cached by remember_base_lr (not in TrainingConfig). Not covered: best_val_loss, patience of early stopping, best epoch, corpus order (data_hash sorts), GPU optimizer paths, GPU transformer block weights/optimizer, coordinator, restore_train_order, f32 step/epoch casts.'
+- id: FT-BWD-006
+  type: equivalence
+  property: Moment restore loop reproduces contiguous prefixes up to 256 buffers when tail is empty
+  formal: '∀ k: k ≤ 256 ∧ prefix(saved, k) ∧ (∀ j: k ≤ j ⇒ init(j) ≡ None) ⇒ restore(init, saved) ≡ saved'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfRestoreMoments_prefix
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: 'The theorem is about the abstract restore model; that resume_from_apr_checkpoint follows it is tested, not proved. Reused trainers do not clear optimizer.m/v, so stale entries at k <= j persist. No test exercises the 256 cap; with 2 adapters of 2 buffers per layer plus 2 head buffers, host LoRA models with 64 layers or more lose the last moment buffers on resume (NF4 QLoRA steps only the 2 head tensors in host AdamW).'
+- id: FT-BWD-007
+  type: invariant
+  property: Moment restore loop stops at first missing buffer and leaves pre-existing buffers at later indices
+  formal: '∀ g j: g < j ∧ g < 256 ∧ saved(g) ≡ None ∧ init(j) ≠ saved(j) ⇒ restore(init, saved)(j) ≡ init(j) ∧ restore(init, saved) ≠ saved'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfRestoreMoments_gap_ne
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: 'The theorem is about the abstract restore model. A reused trainer keeps stale moments at j > g; a fresh trainer keeps None.'
+- id: FT-BWD-008
+  type: invariant
+  property: Moment restore loop never writes indices >= 256 and leaves pre-existing buffers there
+  formal: '∀ j: 256 ≤ j ∧ init(j) ≠ saved(j) ⇒ restore(init, saved)(j) ≡ init(j) ∧ restore(init, saved) ≠ saved'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.clfRestoreMoments_over256_ne
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: 'The theorem is about the abstract restore model (no prefix hypothesis). No test exercises the 256 cap; a reused trainer keeps stale moments at j >= 256 and a fresh trainer keeps None. The 64-layer count holds for host LoRA training only (NF4 QLoRA steps only the 2 head tensors in host AdamW).'
+- id: FT-BWD-009
+  type: invariant
+  property: Reading peak LR from the already-decayed optimizer corrupts the schedule at every decay step
+  formal: '∀ p m w T s k: m < p ∧ w < s ∧ w ≤ k ∧ k < T ⇒ cosineLR(cosineLR(p, m, w, T, s), m, w, T, k) ≠ cosineLR(p, m, w, T, k)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.cosineLR_decayedPeak_ne
+    module: ProvableContracts.Theorems.Autograd.Classification
+    status: proved
+    depends_on: [ProvableContracts.Autograd.cosineLR_otherPeak_decay_ne, ProvableContracts.Autograd.cosineLR_savedRate_lt_peak]
+    mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic]
+    notes: 'The theorem is about real numbers; rounding, and that WarmupCosineDecayLR::get_lr and remember_base_lr follow the formula, are tested, not proved. Concrete witness: p=1, m=0, w=0, T=2, k=1 gives 1/2 vs 1/4.'
 falsification_tests:
 - id: FALSIFY-CLASS-001
   rule: Logit shape
@@ -156,6 +281,36 @@ falsification_tests:
   prediction: 'execute_plan returns ConfigError naming a missing model dir, Io naming missing training data, and ConfigError for an unknown model size (GH-377) after creating the output dir; none fall through to training'
   test: 'aprender-train --test execute_plan_guards_5674 (4 tests)'
   if_fails: 'A precondition was dropped or its error kind changed; apply would start training against a missing model/data or silently default the model size. MUTANT: execute_plan missing-data guard returning ConfigError instead of Io turns missing_training_data_is_an_io_error RED.'
+- id: FALSIFY-CLASS-012
+  rule: Mean pool backward matches central finite differences
+  prediction: 'mean_pool backward propagates g_j / seq_len to every position 0..seq_len matching central differences'
+  test: 'aprender-train finetune::classification::tests::test_mean_pool_backward_matches_central_diff'
+  if_fails: 'PoolBackward is detached or wrong for mean_pool, leaving hidden states with zero gradient (repair branch commit bb73ce02f1; goes red without repair).'
+- id: FALSIFY-CLASS-013
+  rule: CLS pool backward matches central finite differences
+  prediction: 'cls_pool backward routes upstream gradient to position 0 and zero elsewhere matching central differences'
+  test: 'aprender-train finetune::classification::tests::test_cls_pool_backward_matches_central_diff'
+  if_fails: 'PoolBackward is detached or wrong for cls_pool, leaving hidden states with zero gradient (repair branch commit bb73ce02f1; goes red without repair).'
+- id: FALSIFY-CLASS-014
+  rule: Last-token pool backward matches central finite differences
+  prediction: 'last_token_pool backward routes upstream gradient to position seq_len-1 matching central differences'
+  test: 'aprender-train finetune::classification::tests::test_last_token_pool_backward_matches_central_diff'
+  if_fails: 'PoolBackward is detached or indexes wrong offset for last_token_pool (repair branch commit bb73ce02f1; goes red without repair).'
+- id: FALSIFY-CLASS-015
+  rule: Classification head forward/backward including bias matches central finite differences
+  prediction: 'ClassificationHead forward+backward gradients for hidden, weight, and bias match central differences'
+  test: 'aprender-train finetune::classification::tests::test_classification_head_forward_backward_matches_central_diff'
+  if_fails: 'Bias or head backward gradient is missing or wrong (repair branch commit bb73ce02f1; goes red without repair).'
+- id: FALSIFY-CLASS-016
+  rule: Fresh-trainer resume continues epochs, LR schedule, and weights identically
+  prediction: 'Resuming from epoch e-1 checkpoint into a fresh trainer matches uninterrupted training epochs, LR, and weights'
+  test: 'aprender-train finetune::classify_trainer::tests::test_classify_trainer_resume_continues_epochs_lr_and_weights'
+  if_fails: 'Resume restarts epoch/step at 0 or corrupts peak LR/shuffle state (repair branch commit bb73ce02f1; goes red without repair).'
+- id: FALSIFY-CLASS-017
+  rule: Reused-trainer resume preserves peak LR, batch order, and weights
+  prediction: 'Resuming on an already-used trainer remembers peak LR, restores/replays train order, and matches uninterrupted weights'
+  test: 'aprender-train finetune::classify_trainer::tests::test_classify_trainer_reuse_resume_preserves_lr_order_and_weights'
+  if_fails: 'Reused trainer reads decayed LR as peak or fails to replay shuffles from construction order (repair branch commit bb73ce02f1; goes red without repair).'
 kani_harnesses:
 - id: KANI-FT-001
   obligation: FT-INV-001
@@ -214,5 +369,5 @@ qa_gate:
   - softmax_sum_invariant
   - nan_inf_rejection
   - config_factory_contract_sync
-  pass_criteria: All 10 falsification tests pass
+  pass_criteria: All 17 falsification tests pass
   falsification: Bypass ValidatedClassLogits::new() with unsafe or wrong constructor
