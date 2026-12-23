@@ -264,6 +264,10 @@ impl FeatureDistillation {
     #[must_use]
     pub fn compute_loss(&self, student: &[f32], teacher: &[f32]) -> f32 {
         assert_eq!(student.len(), teacher.len());
+        assert!(
+            !student.is_empty(),
+            "features must hold at least 1 value, got 0"
+        );
 
         match self.loss_type {
             FeatureLossType::MSE => {

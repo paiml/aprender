@@ -147,6 +147,10 @@ impl ProgressiveDistillation {
     #[must_use]
     pub fn compute_loss(&self, teacher_output: &[f32], student_output: &[f32]) -> f32 {
         assert_eq!(teacher_output.len(), student_output.len());
+        assert!(
+            !teacher_output.is_empty(),
+            "outputs must hold at least 1 value, got 0"
+        );
         let mse: f32 = teacher_output
             .iter()
             .zip(student_output.iter())
