@@ -171,7 +171,7 @@ impl BackwardOp for Bridge {
         self.inner.accumulate_grad(g);
         let op = self.inner.backward_op().expect("inner op");
         crate::autograd::finish(&self.x_in, || op.backward());
-        self.x.accumulate_grad(self.x_in.grad().expect("inner graph has finished"));
+        self.x.accumulate_grad(self.x_in.take_grad().expect("inner graph has finished"));
         if let Some(op) = self.x.backward_op() {
             op.backward();
         }
@@ -192,6 +192,21 @@ fn nested_pass_leaves_older_steps_to_the_outer_pass() {
     run_backward(&add(&out, &x), &[1.0]);
     assert_eq!(w.grad().expect("grad").to_vec(), vec![3.0]);
     assert!(all.iter().all(|c| c.get() == 1));
+}
+
+#[test]
+fn step_shared_by_nested_and_outer_pass_runs_once() {
+    let (w, v) = (Tensor::from_vec(vec![1.0], true), Tensor::from_vec(vec![1.0], true));
+    let cut = Tensor::new(w.data().clone(), true);
+    let s = add(&cut, &v);
+    let inner = crate::autograd::scale(&s, 3.0);
+    let mut out = Tensor::new(inner.data().clone(), true);
+    let op = Bridge { inner, x_in: cut, x: w.clone(), out_grad: out.grad_cell() };
+    out.set_backward_op(Rc::new(op));
+    let z = add(&out, &s);
+    run_backward(&z, &[1.0]);
+    assert_eq!(v.grad().expect("grad").to_vec(), vec![4.0]);
+    assert_eq!(w.grad().expect("grad").to_vec(), vec![4.0]);
 }
 
 struct Panics;
@@ -226,13 +241,11 @@ fn finish_outside_a_pass_loses_no_step() {
 }
 
 /// Asks twice for a step that is newer than the cut, so each nested pass runs it.
-#[cfg(debug_assertions)]
 struct Twice {
     x: Tensor,
     cut: Tensor,
 }
 
-#[cfg(debug_assertions)]
 impl BackwardOp for Twice {
     fn backward(&self) {
         for _ in 0..2 {
@@ -242,7 +255,6 @@ impl BackwardOp for Twice {
     }
 }
 
-#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "ran twice")]
 fn a_step_run_twice_in_one_pass_panics() {
@@ -251,4 +263,98 @@ fn a_step_run_twice_in_one_pass_panics() {
     let mut y = Tensor::from_vec(vec![1.0], true);
     y.set_backward_op(Rc::new(Twice { x, cut }));
     run_backward(&y, &[1.0]);
+}
+
+/// Runs `inner` down to an old `cut` (running `shared` early), then adds another gradient to `shared`.
+struct EarlyAdd {
+    inner: Tensor,
+    shared: Tensor,
+    cut: Tensor,
+}
+
+impl BackwardOp for EarlyAdd {
+    fn backward(&self) {
+        crate::autograd::finish(&self.cut, || {
+            self.inner.accumulate_grad(ndarray::Array1::ones(1));
+            self.inner.backward_op().expect("inner op").backward();
+        });
+        self.shared.accumulate_grad(ndarray::Array1::ones(1));
+    }
+}
+
+#[test]
+#[should_panic(expected = "already ran in this pass")]
+fn nested_pass_running_shared_step_early_panics() {
+    let w = Tensor::from_vec(vec![1.0], true);
+    let cut = Tensor::from_vec(vec![0.0], true);
+    let shared = crate::autograd::scale(&w, 2.0);
+    let inner = crate::autograd::scale(&shared, 5.0);
+    let mut y = Tensor::from_vec(vec![1.0], true);
+    y.set_backward_op(Rc::new(EarlyAdd { inner, shared, cut }));
+    run_backward(&y, &[1.0]);
+}
+
+#[test]
+#[should_panic(expected = "already ran in this pass")]
+fn tensor_built_before_input_op_set_panics() {
+    let w = Tensor::from_vec(vec![1.0], true);
+    let mut x = Tensor::from_vec(vec![2.0], true);
+    let y = crate::autograd::scale(&x, 3.0);
+    let op = Counted { x: w, out_grad: x.grad_cell(), runs: Rc::new(Cell::new(0)) };
+    x.set_backward_op(Rc::new(op));
+    run_backward(&add(&x, &y), &[1.0]);
+}
+
+struct Replaceable {
+    input: Rc<std::cell::RefCell<Tensor>>,
+    out_grad: Rc<std::cell::RefCell<Option<ndarray::Array1<f32>>>>,
+}
+
+impl BackwardOp for Replaceable {
+    fn backward(&self) {
+        let Some(g) = self.out_grad.borrow().clone() else { return };
+        let input = self.input.borrow().clone();
+        input.accumulate_grad(g);
+        if let Some(op) = input.backward_op() {
+            op.backward();
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "already ran in this pass")]
+fn tensor_whose_input_was_replaced_panics() {
+    let w = Tensor::from_vec(vec![1.0], true);
+    let slot = Rc::new(std::cell::RefCell::new(Tensor::from_vec(vec![1.0], true)));
+    let mut out = Tensor::from_vec(vec![1.0], true);
+    out.set_backward_op(Rc::new(Replaceable {
+        input: Rc::clone(&slot),
+        out_grad: out.grad_cell(),
+    }));
+    let newer = crate::autograd::scale(&w, 2.0);
+    *slot.borrow_mut() = newer.clone();
+    run_backward(&add(&out, &newer), &[1.0]);
+}
+
+#[test]
+#[should_panic(expected = "already set")]
+fn setting_backward_op_twice_panics() {
+    let mut y = crate::autograd::scale(&Tensor::from_vec(vec![1.0], true), 2.0);
+    y.set_backward_op(Rc::new(Panics));
+}
+
+#[test]
+fn frozen_non_leaf_does_not_leak_stale_gradient() {
+    let w = Tensor::from_vec(vec![1.0], true);
+    let mut mid = crate::autograd::scale(&w, 2.0);
+    crate::autograd::backward(&mut mid, None);
+    assert_eq!(w.grad().expect("pass 1 grad").to_vec(), vec![2.0]);
+    w.zero_grad();
+    mid.set_requires_grad(false);
+    assert!(mid.backward_op().is_none());
+    let v = Tensor::from_vec(vec![3.0], true);
+    let mut out = add(&mid, &v);
+    crate::autograd::backward(&mut out, None);
+    assert!(w.grad().is_none(), "frozen non-leaf must not leak stale grad");
+    assert_eq!(v.grad().expect("trainable input grad").to_vec(), vec![1.0]);
 }

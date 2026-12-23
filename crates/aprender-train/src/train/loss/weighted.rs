@@ -61,44 +61,10 @@ impl WeightedLoss {
 
 impl LossFn for WeightedLoss {
     fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
-        let inner_loss = self.inner.forward(predictions, targets);
-
-        // Apply weight to loss value
-        let weighted_val = inner_loss.data()[0] * self.weight;
-        let mut weighted_loss = Tensor::from_vec(vec![weighted_val], true);
-
-        use crate::autograd::BackwardOp;
-        use std::rc::Rc;
-
-        struct WeightedBackward {
-            inner_loss: Tensor,
-            predictions: Tensor,
-            weight: f32,
-        }
-
-        impl BackwardOp for WeightedBackward {
-            fn backward(&self) {
-                let Some(inner) = self.inner_loss.backward_op() else { return };
-                let cell = self.predictions.grad_cell();
-                let earlier = cell.borrow_mut().take();
-                // Only the inner loss runs here; older steps wait for the weighted value.
-                crate::autograd::finish(&self.inner_loss, || inner.backward());
-                self.predictions.scale_grad(self.weight);
-                if let Some(earlier) = earlier {
-                    self.predictions.accumulate_grad(earlier);
-                }
-            }
-        }
-
-        if predictions.requires_grad() {
-            weighted_loss.set_backward_op(Rc::new(WeightedBackward {
-                inner_loss,
-                predictions: predictions.clone(),
-                weight: self.weight,
-            }));
-        }
-
-        weighted_loss
+        let inner = self.inner.forward(predictions, targets);
+        let mut weighted = Tensor::from_vec(vec![inner.data()[0] * self.weight], false);
+        super::set_loss_grad(&mut weighted, &inner, Array1::from(vec![self.weight]));
+        weighted
     }
 
     fn name(&self) -> &'static str {

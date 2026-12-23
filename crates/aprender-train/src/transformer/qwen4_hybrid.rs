@@ -11,7 +11,7 @@ fn bridge(x: &Tensor, xin: &Tensor, out: Tensor, extra: impl Fn() + 'static) -> 
             let Some(go) = rg.borrow().as_ref().cloned() else { return };
             finish(&xi, || prop(&out, go.to_vec()));
             finish(&xi, &extra);
-            xi.grad_cell().borrow_mut().take().into_iter().for_each(|g| prop(&xc, g.to_vec()));
+            xi.take_grad().into_iter().for_each(|g| prop(&xc, g.to_vec()));
         })));
     }
     r
@@ -39,7 +39,7 @@ fn dn_fwd(hid: usize, dm: [usize; 4], w: &[Tensor; 5], x: &Tensor, seq: usize) -
     let [z, a, b] = [(1, vd), (2, vh), (3, vh)].map(|(i, n)| matmul_nt(&xi, &w[i], seq, h, n));
     let core = super::deltanet::dn_tensor([seq, vh, d], [&qt, &kt, &vt, &a, &b, &z])?;
     Ok(bridge(x, &xi, matmul_nt(&core, &w[4], seq, vd, h), move || {
-        let [Some(gq), Some(gk), Some(gv)] = [qt.grad(), kt.grad(), vt.grad()] else { return };
+        let [Some(gq), Some(gk), Some(gv)] = [&qt, &kt, &vt].map(Tensor::take_grad) else { return };
         let mut g = vec![0.0_f32; seq * st];
         for tv in 0..seq * vh {
             let (t, v, s) = (tv / vh, tv % vh, tv * d);
@@ -82,7 +82,7 @@ fn qsa_fwd(b: &Qwen4HybridBlock, x: &Tensor, s: usize, sel: &[Vec<usize>]) -> Re
     let c = QsaConfig { seq_len: s, num_heads: nh, num_kv_heads: kv, head_dim: d, local_window: l };
     let out = matmul_nt(&qsa_tensor(c, [&qn, &kn, &v, &gi], sel)?, &w[3], s, qd, h);
     Ok(bridge(x, &xi, out, move || {
-        let [Some(gq), Some(gg)] = [qi.grad(), gi.grad()] else { return };
+        let [Some(gq), Some(gg)] = [&qi, &gi].map(Tensor::take_grad) else { return };
         let (a, b) = (gq.as_slice().unwrap_or(&[]), gg.as_slice().unwrap_or(&[]));
         let g = (0..s * nh).flat_map(|t| [&a[t * d..(t + 1) * d], &b[t * d..(t + 1) * d]]);
         prop(&qg, g.flatten().copied().collect());
