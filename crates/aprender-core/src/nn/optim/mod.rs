@@ -254,7 +254,9 @@ pub struct Adam {
     m: Vec<Vec<f32>>,
     /// Second moment estimates
     v: Vec<Vec<f32>>,
-    /// Current timestep for bias correction
+    /// Per-parameter step counts for bias correction
+    pub(crate) steps: Vec<usize>,
+    /// Current timestep (total optimizer steps)
     pub(crate) t: usize,
     pub(crate) initialized: bool,
 }
@@ -276,6 +278,7 @@ impl Adam {
             weight_decay: 0.0,
             m: Vec::new(),
             v: Vec::new(),
+            steps: Vec::new(),
             t: 0,
             initialized: false,
         }
@@ -316,17 +319,23 @@ impl Adam {
             self.m.resize(idx + 1, Vec::new());
             self.v.resize(idx + 1, Vec::new());
         }
+        if idx >= self.steps.len() {
+            self.steps.resize(idx + 1, 0);
+        }
         if !self.initialized || self.m[idx].len() != param_data.len() {
             self.m[idx] = vec![0.0; param_data.len()];
             self.v[idx] = vec![0.0; param_data.len()];
+            self.steps[idx] = 0;
         }
 
+        self.steps[idx] += 1;
+        let step = self.steps[idx] as i32;
         let m = &mut self.m[idx];
         let v = &mut self.v[idx];
 
         // Bias correction factors
-        let bias_correction1 = 1.0 - self.beta1.powi(self.t as i32);
-        let bias_correction2 = 1.0 - self.beta2.powi(self.t as i32);
+        let bias_correction1 = 1.0 - self.beta1.powi(step);
+        let bias_correction2 = 1.0 - self.beta2.powi(step);
 
         for i in 0..param_data.len() {
             let mut g = grad_data[i];
@@ -402,6 +411,7 @@ pub struct AdamW {
     pub(crate) weight_decay: f32,
     pub(crate) m: Vec<Vec<f32>>,
     pub(crate) v: Vec<Vec<f32>>,
+    pub(crate) steps: Vec<usize>,
     pub(crate) t: usize,
     pub(crate) initialized: bool,
 }
