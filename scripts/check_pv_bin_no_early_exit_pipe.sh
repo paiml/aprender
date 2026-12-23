@@ -16,6 +16,7 @@
 #
 # Control: the same fake with a WRONG version must still be refused, so the
 # check cannot pass by accepting everything.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -euo pipefail
 

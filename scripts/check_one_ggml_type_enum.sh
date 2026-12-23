@@ -22,6 +22,7 @@
 #
 #   bash scripts/check_one_ggml_type_enum.sh              # check
 #   bash scripts/check_one_ggml_type_enum.sh --self-test  # the case table
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
