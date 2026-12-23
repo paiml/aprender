@@ -978,7 +978,7 @@ mod gelu_contract_tests {
 
 #[cfg(test)]
 #[path = "functional_tests_backward.rs"]
-mod functional_tests_backward;
+pub(in crate::nn) mod functional_tests_backward;
 
 #[cfg(test)]
 #[path = "functional_tests_bias_contract.rs"]

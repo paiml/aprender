@@ -449,6 +449,9 @@ mod ucbd;
 use ucbd::*;
 #[path = "loss_tests.rs"]
 mod loss_tests;
+#[cfg(test)]
+#[path = "loss_tests_backward.rs"]
+mod loss_tests_backward;
 #[path = "loss_tests_ce_contract.rs"]
 mod loss_tests_ce_contract;
 #[path = "loss_tests_lf_contract.rs"]
