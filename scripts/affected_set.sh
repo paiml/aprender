@@ -9,7 +9,7 @@
 #
 # Consumed on the PR path by scripts/ci/pr_fast_plan.sh (ORDER 222), which NARROWS READERS to
 # aprender-contracts (AFFECTED_READERS): pr-fast owes the changed crates and their reverse dependencies;
-# the reader tests run in workspace-test on push to main and nightly. The full READERS list therefore
+# workspace-test on push to main runs the tree-reader targets, not every test of each reader. The full READERS list therefore
 # gates no PR, and scripts/check_affected_readers.sh stays the nightly LAB step.
 #   crates/<pkg>/...        the package + its reverse-dependency closure (cargo metadata)
 #   a CORE crate            ALL (its closure is the workspace; naming it would only hide that)
