@@ -63,7 +63,7 @@ let gin = GINConv::new(64, 128, 64);
 assert_eq!(gin.in_features(), 64);
 assert_eq!(gin.hidden_features(), 128);
 assert_eq!(gin.out_features(), 64);
-assert!(!gin.train_eps(), "default GIN keeps epsilon fixed");
+assert!(gin.train_eps(), "default GIN trains epsilon");
 ```
 
 ## See also

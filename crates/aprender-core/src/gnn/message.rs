@@ -18,12 +18,12 @@ pub(crate) fn propagate(x: &Tensor, edges: &[(usize, usize, f32)], n: usize) -> 
 
 /// Row `i` is the sum of the rows of `x` listed in `lists[i]`.
 pub(crate) fn sum_rows(x: &Tensor, lists: &[Vec<usize>]) -> Tensor {
-    let edges: Vec<_> = lists
+    let (srcs, dsts): (Vec<usize>, Vec<usize>) = lists
         .iter()
         .enumerate()
-        .flat_map(|(i, list)| list.iter().map(move |&r| (r, i, 1.0)))
-        .collect();
-    propagate(x, &edges, lists.len())
+        .flat_map(|(i, list)| list.iter().map(move |&r| (r, i)))
+        .unzip();
+    scatter_add_rows(&gather_rows(x, &srcs), &dsts, lists.len())
 }
 
 /// Row `i` is the mean of the rows of `x` listed in `lists[i]`, 0 for an empty list.
@@ -38,15 +38,22 @@ pub(crate) fn mean_rows(x: &Tensor, lists: &[Vec<usize>]) -> Tensor {
 
 /// Columns of `a` followed by the columns of `b`.
 pub(crate) fn concat_cols(a: &Tensor, b: &Tensor) -> Tensor {
-    let (left, right) = (a.shape()[1], b.shape()[1]);
-    if a.shape()[0] == 0 {
-        return Tensor::zeros(&[0, left + right]); // transpose refuses an empty tensor
-    }
-    let first: Vec<usize> = (0..left).collect();
-    let second: Vec<usize> = (left..left + right).collect();
-    scatter_add_rows(&a.transpose(), &first, left + right)
-        .add(&scatter_add_rows(&b.transpose(), &second, left + right))
-        .transpose()
+    let (n, left, right) = (a.shape()[0], a.shape()[1], b.shape()[1]);
+    assert_eq!(n, b.shape()[0], "concat_cols: row count mismatch");
+    let total = left + right;
+    let picks_a = (0..n * total)
+        .map(|k| {
+            let (r, c) = (k / total, k % total);
+            (c < left).then_some(r * left + c)
+        })
+        .collect();
+    let picks_b = (0..n * total)
+        .map(|k| {
+            let (r, c) = (k / total, k % total);
+            (c >= left).then_some(r * right + (c - left))
+        })
+        .collect();
+    take(a, picks_a, &[n, total]).add(&take(b, picks_b, &[n, total]))
 }
 
 /// Row `i`, column `j` is the largest `x[r][j]` over `r` in `lists[i]` (the first
@@ -71,7 +78,8 @@ pub(crate) fn unit_rows(x: &Tensor, eps: f32, small: f32) -> Tensor {
     if n == 0 {
         return x.clone();
     }
-    let squares = scatter_add_rows(&x.mul(x).transpose(), &vec![0; width], 1);
+    let row_of: Vec<usize> = (0..n * width).map(|i| i / width).collect();
+    let squares = scatter_add_rows(&x.mul(x).view(&[n * width, 1]), &row_of, n);
     let is_small: Vec<bool> = squares
         .data()
         .iter()
@@ -79,7 +87,7 @@ pub(crate) fn unit_rows(x: &Tensor, eps: f32, small: f32) -> Tensor {
         .collect();
     // 1 is added under the root of a small row: its slope at 0 is infinite.
     let shift = is_small.iter().map(|&s| f32::from(u8::from(s))).collect();
-    let norms = squares.add(&Tensor::from_vec(shift, &[1, n])).sqrt();
+    let norms = squares.add(&Tensor::from_vec(shift, &[n, 1])).sqrt();
     let picks = (0..n * width)
         .map(|i| Some(i / width).filter(|&row| !is_small[row]))
         .collect();
@@ -105,9 +113,16 @@ pub(crate) fn attend(
 ) -> Tensor {
     let (n, width) = (h.shape()[0], h.shape()[1]);
     let (heads, d, e) = (a_src.shape()[0], a_src.shape()[1], edges.len());
-    if e == 0 {
-        return Tensor::zeros(&[n, width]);
-    }
+    assert_eq!(
+        a_src.shape(),
+        a_dst.shape(),
+        "attend: attention weight shape mismatch"
+    );
+    assert_eq!(
+        width,
+        heads * d,
+        "attend: feature width must equal heads * d"
+    );
     let srcs: Vec<usize> = edges.iter().map(|edge| edge.0).collect();
     let dsts: Vec<usize> = edges.iter().map(|edge| edge.1).collect();
     let (h_src, h_dst) = (gather_rows(h, &srcs), gather_rows(h, &dsts));
@@ -118,9 +133,9 @@ pub(crate) fn attend(
     let products = h_src
         .mul(&per_edge(a_src))
         .add(&h_dst.mul(&per_edge(a_dst)));
-    // Sum the d products of each head: [e * heads, d] -> [e, heads]
-    let columns = products.view(&[e * heads, d]).transpose();
-    let scores = scatter_add_rows(&columns, &vec![0; d], 1)
+    // Sum the d products of each (edge, head): [e * width, 1] -> [e, heads]
+    let eh_of: Vec<usize> = (0..e * width).map(|i| i / d).collect();
+    let scores = scatter_add_rows(&products.view(&[e * width, 1]), &eh_of, e * heads)
         .view(&[e, heads])
         .leaky_relu(slope);
 

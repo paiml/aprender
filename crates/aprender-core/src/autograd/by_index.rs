@@ -22,7 +22,16 @@ pub(crate) fn take(x: &Tensor, picks: Vec<Option<usize>>, shape: &[usize]) -> Te
 
 /// Row `r` of the result is row `rows[r]` of the 2D tensor `x`.
 pub(crate) fn gather_rows(x: &Tensor, rows: &[usize]) -> Tensor {
-    let width = x.shape()[1];
+    assert_eq!(
+        x.ndim(),
+        2,
+        "gather_rows requires a 2D tensor, got shape {:?}",
+        x.shape()
+    );
+    let (n, width) = (x.shape()[0], x.shape()[1]);
+    for &r in rows {
+        assert!(r < n, "gather_rows: row {r} out of bounds for {n} rows");
+    }
     let picks = rows
         .iter()
         .flat_map(|&r| (0..width).map(move |j| Some(r * width + j)))
@@ -32,9 +41,26 @@ pub(crate) fn gather_rows(x: &Tensor, rows: &[usize]) -> Tensor {
 
 /// Adds row `r` of the 2D tensor `x` into row `rows[r]` of `n` zero rows.
 pub(crate) fn scatter_add_rows(x: &Tensor, rows: &[usize], n: usize) -> Tensor {
+    assert_eq!(
+        x.ndim(),
+        2,
+        "scatter_add_rows requires a 2D tensor, got shape {:?}",
+        x.shape()
+    );
+    assert_eq!(
+        rows.len(),
+        x.shape()[0],
+        "scatter_add_rows: rows length {} does not match input rows {}",
+        rows.len(),
+        x.shape()[0]
+    );
     let width = x.shape()[1];
     let mut data = vec![0.0; n * width];
     for (r, &to) in rows.iter().enumerate() {
+        assert!(
+            to < n,
+            "scatter_add_rows: target row {to} out of bounds for {n} rows"
+        );
         for j in 0..width {
             data[to * width + j] += x.data()[r * width + j];
         }
@@ -101,3 +127,7 @@ impl GradFn for ScatterAddRowsBackward {
         "ScatterAddRowsBackward"
     }
 }
+
+#[cfg(test)]
+#[path = "by_index_tests.rs"]
+mod tests;

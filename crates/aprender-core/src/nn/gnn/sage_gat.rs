@@ -120,6 +120,30 @@ impl SAGEConv {
         self.aggregation
     }
 
+    /// Get references to all learnable parameters (`weight_self` if root weight is
+    /// enabled, `weight_neigh`, and `bias` if enabled).
+    #[must_use]
+    pub fn parameters(&self) -> Vec<&Tensor> {
+        let mut params = Vec::new();
+        if self.root_weight {
+            params.push(&self.weight_self);
+        }
+        params.push(&self.weight_neigh);
+        params.extend(self.bias.as_ref());
+        params
+    }
+
+    /// Get mutable references to all learnable parameters (for optimizers).
+    pub fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params = Vec::new();
+        if self.root_weight {
+            params.push(&mut self.weight_self);
+        }
+        params.push(&mut self.weight_neigh);
+        params.extend(self.bias.as_mut());
+        params
+    }
+
     /// Forward pass with neighbor aggregation.
     ///
     /// # Arguments

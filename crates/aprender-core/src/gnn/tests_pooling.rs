@@ -54,7 +54,7 @@ fn test_gat_parameters_mut() {
 fn test_gin_parameters_mut() {
     let mut gin = GINConv::new(4, 16, 8);
     let params_mut = gin.parameters_mut();
-    assert_eq!(params_mut.len(), 4);
+    assert_eq!(params_mut.len(), 5);
 }
 
 #[test]

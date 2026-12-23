@@ -387,6 +387,21 @@ impl GCNConv {
     pub fn bias(&self) -> Option<&Tensor> {
         self.bias.as_ref()
     }
+
+    /// Get references to all learnable parameters (`weight`, and `bias` if enabled).
+    #[must_use]
+    pub fn parameters(&self) -> Vec<&Tensor> {
+        let mut params = vec![&self.weight];
+        params.extend(self.bias.as_ref().filter(|_| self.use_bias));
+        params
+    }
+
+    /// Get mutable references to all learnable parameters (for optimizers).
+    pub fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params = vec![&mut self.weight];
+        params.extend(self.bias.as_mut().filter(|_| self.use_bias));
+        params
+    }
 }
 
 /// Aggregation method for `GraphSAGE`.
@@ -410,3 +425,6 @@ pub use sage_gat::*;
 #[path = "message_passing.rs"]
 mod message_passing;
 pub use message_passing::*;
+
+#[cfg(test)]
+mod params_tests;

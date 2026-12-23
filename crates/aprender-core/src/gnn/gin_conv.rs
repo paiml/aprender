@@ -1,7 +1,7 @@
-use crate::autograd::{gather_rows, Tensor};
+use crate::autograd::{gather_rows, scatter_add_rows, take, Tensor};
 use crate::nn::{Linear, Module};
 
-use super::message::{concat_cols, max_rows, mean_rows, propagate, sum_rows, unit_rows};
+use super::message::{concat_cols, max_rows, mean_rows, sum_rows, unit_rows};
 use super::{EdgeIndex, GNNModule};
 
 /// Graph Isomorphism Network layer (Xu et al., 2019).
@@ -18,10 +18,8 @@ pub struct GINConv {
     /// MLP for transformation
     linear1: Linear,
     linear2: Linear,
-    /// Learnable epsilon parameter
-    eps: f32,
-    /// Whether epsilon is trainable
-    train_eps: bool,
+    /// Learnable epsilon, shape `[1]`
+    eps: Tensor,
     /// Input/hidden/output dimensions
     in_features: usize,
     hidden_features: usize,
@@ -41,8 +39,7 @@ impl GINConv {
         Self {
             linear1: Linear::new(in_features, hidden_features),
             linear2: Linear::new(hidden_features, out_features),
-            eps: 0.0,
-            train_eps: true,
+            eps: Tensor::zeros(&[1]).requires_grad(),
             in_features,
             hidden_features,
             out_features,
@@ -52,18 +49,18 @@ impl GINConv {
     /// Get epsilon value.
     #[must_use]
     pub fn eps(&self) -> f32 {
-        self.eps
+        self.eps.data()[0]
     }
 
     /// Set epsilon value.
     pub fn set_eps(&mut self, eps: f32) {
-        self.eps = eps;
+        self.eps.data_mut()[0] = eps;
     }
 
     /// Check if epsilon is trainable.
     #[must_use]
     pub fn train_eps(&self) -> bool {
-        self.train_eps
+        self.eps.requires_grad_enabled()
     }
 
     /// Get input feature dimension.
@@ -93,12 +90,14 @@ impl Module for GINConv {
     fn parameters(&self) -> Vec<&Tensor> {
         let mut params = self.linear1.parameters();
         params.extend(self.linear2.parameters());
+        params.push(&self.eps);
         params
     }
 
     fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
         let mut params = self.linear1.parameters_mut();
         params.extend(self.linear2.parameters_mut());
+        params.push(&mut self.eps);
         params
     }
 }
@@ -114,20 +113,26 @@ impl GNNModule for GINConv {
             self.in_features, in_features
         );
 
-        if num_nodes == 0 {
-            return Tensor::zeros(&[0, self.out_features]); // relu refuses an empty tensor
-        }
-
-        // Sum aggregation: h' = (1 + eps) * h_i + Σ_j h_j
-        let self_weight = 1.0 + self.eps;
-        let mut edges: Vec<_> = (0..num_nodes).map(|i| (i, i, self_weight)).collect();
+        // Sum aggregation: h' = (1 + eps) * h_i + Σ_j h_j, self edges first.
+        let (mut srcs, mut dsts): (Vec<_>, Vec<_>) = (0..num_nodes).map(|i| (i, i)).unzip();
         for &(src, tgt) in edge_index {
-            edges.extend([(src, tgt, 1.0), (tgt, src, 1.0)]);
+            srcs.extend([src, tgt]);
+            dsts.extend([tgt, src]);
         }
+        // Weight 1 on every edge, plus eps on a self edge: recorded, so eps gets a gradient.
+        let shape = [srcs.len(), in_features];
+        let picks = (0..srcs.len() * in_features)
+            .map(|k| (k < num_nodes * in_features).then_some(0))
+            .collect();
+        let weights = take(&self.eps, picks, &shape).add(&Tensor::ones(&shape));
+        let messages = gather_rows(x, &srcs).mul(&weights);
 
         // Apply MLP: ReLU(Linear1(x)) -> Linear2
-        let h1 = self.linear1.forward(&propagate(x, &edges, num_nodes));
-        self.linear2.forward(&h1.relu())
+        let h1 = self
+            .linear1
+            .forward(&scatter_add_rows(&messages, &dsts, num_nodes));
+        let h1 = if h1.numel() == 0 { h1 } else { h1.relu() };
+        self.linear2.forward(&h1)
     }
 }
 
@@ -157,9 +162,6 @@ pub struct GraphSAGEConv {
     aggregation: SAGEAggregation,
     /// Input feature dimension
     in_features: usize,
-    /// Output feature dimension
-    #[allow(dead_code)]
-    out_features: usize,
     /// Whether to normalize output
     normalize: bool,
     /// Sample size for neighbors (None = all)
@@ -186,7 +188,6 @@ impl GraphSAGEConv {
             linear: Linear::new(in_features * 2, out_features),
             aggregation: SAGEAggregation::Mean,
             in_features,
-            out_features,
             normalize: true,
             sample_size: None,
         }
@@ -299,9 +300,6 @@ pub struct EdgeConv {
     linear2: Linear,
     /// Input feature dimension
     in_features: usize,
-    /// Hidden features
-    #[allow(dead_code)]
-    hidden_features: usize,
     /// Output features
     out_features: usize,
 }
@@ -315,7 +313,6 @@ impl EdgeConv {
             linear1: Linear::new(in_features * 2, hidden_features),
             linear2: Linear::new(hidden_features, out_features),
             in_features,
-            hidden_features,
             out_features,
         }
     }
@@ -360,9 +357,6 @@ impl GNNModule for EdgeConv {
             "Expected {} input features, got {}",
             self.in_features, in_features
         );
-        if num_nodes == 0 {
-            return Tensor::zeros(&[0, self.out_features]);
-        }
         let mut neighbors: Vec<Vec<usize>> = vec![vec![]; num_nodes];
         for &(src, tgt) in edge_index {
             neighbors[tgt].push(src);
@@ -380,9 +374,9 @@ impl GNNModule for EdgeConv {
         }
         let h_i = gather_rows(x, &centre);
         let edge_feat = concat_cols(&h_i, &gather_rows(x, &other).sub(&h_i));
-        let h = self
-            .linear2
-            .forward(&self.linear1.forward(&edge_feat).relu());
+        let h1 = self.linear1.forward(&edge_feat);
+        let h1 = if h1.numel() == 0 { h1 } else { h1.relu() };
+        let h = self.linear2.forward(&h1);
         max_rows(&h, &rows, |max| max == f32::NEG_INFINITY)
     }
 }

@@ -353,3 +353,9 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod tests_gradient;
+
+#[cfg(test)]
+mod gin_eps_tests;
+
+#[cfg(test)]
+mod gnn_edge_cases_tests;

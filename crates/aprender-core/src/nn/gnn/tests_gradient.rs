@@ -10,11 +10,7 @@ fn adjacency() -> AdjacencyMatrix {
 
 #[test]
 fn nn_gcn_gradients() {
-    let p: Params<GCNConv> = |m| {
-        let mut all = vec![&mut m.weight];
-        all.extend(m.bias.as_mut());
-        all
-    };
+    let p: Params<GCNConv> = GCNConv::parameters_mut;
     let weighted = adjacency().with_weights(vec![0.5, 2.0, 1.5, 0.7]);
     for adj in [adjacency(), weighted] {
         let f = |m: &GCNConv, x: &Tensor| m.forward(x, &adj);
@@ -36,14 +32,7 @@ fn nn_gcn_gradients() {
 
 #[test]
 fn nn_sage_gradients() {
-    let p: Params<SAGEConv> = |m| {
-        let mut all = vec![&mut m.weight_neigh];
-        if m.root_weight {
-            all.push(&mut m.weight_self);
-        }
-        all.extend(m.bias.as_mut());
-        all
-    };
+    let p: Params<SAGEConv> = SAGEConv::parameters_mut;
     let adj = adjacency();
     let f = |m: &SAGEConv, x: &Tensor| m.forward(x, &adj);
     for agg in [
@@ -56,16 +45,13 @@ fn nn_sage_gradients() {
         check("nn SAGEConv", &mut new(), p, &f);
         check("nn SAGEConv unit rows", &mut new().with_normalize(), p, &f);
         check("nn SAGEConv no root", &mut new().without_root(), p, &f);
+        check("nn SAGEConv no bias", &mut new().without_bias(), p, &f);
     }
 }
 
 #[test]
 fn nn_gat_gradients() {
-    let p: Params<GATConv> = |m| {
-        let mut all = vec![&mut m.weight, &mut m.att_src, &mut m.att_tgt];
-        all.extend(m.bias.as_mut());
-        all
-    };
+    let p: Params<GATConv> = GATConv::parameters_mut;
     let adj = adjacency();
     let f = |m: &GATConv, x: &Tensor| m.forward(x, &adj);
     check("nn GATConv", &mut GATConv::new(3, 2, 2), p, &f);
@@ -78,6 +64,12 @@ fn nn_gat_gradients() {
     check(
         "nn GATConv no loops",
         &mut GATConv::new(3, 2, 2).without_self_loops(),
+        p,
+        &f,
+    );
+    check(
+        "nn GATConv no bias",
+        &mut GATConv::new(3, 2, 2).without_bias(),
         p,
         &f,
     );

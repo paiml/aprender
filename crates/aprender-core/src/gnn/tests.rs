@@ -130,8 +130,8 @@ fn test_gin_conv_parameters() {
     let gin = GINConv::new(4, 16, 8);
     let params = gin.parameters();
 
-    // Two Linear layers (2 weights + 2 biases)
-    assert_eq!(params.len(), 4);
+    // Two Linear layers (2 weights + 2 biases) and epsilon
+    assert_eq!(params.len(), 5);
 }
 
 #[test]

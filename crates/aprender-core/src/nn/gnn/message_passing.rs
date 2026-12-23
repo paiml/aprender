@@ -108,6 +108,22 @@ impl GATConv {
         }
     }
 
+    /// Get references to all learnable parameters (`weight`, `att_src`, `att_tgt`,
+    /// and `bias` if enabled).
+    #[must_use]
+    pub fn parameters(&self) -> Vec<&Tensor> {
+        let mut params = vec![&self.weight, &self.att_src, &self.att_tgt];
+        params.extend(self.bias.as_ref());
+        params
+    }
+
+    /// Get mutable references to all learnable parameters (for optimizers).
+    pub fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params = vec![&mut self.weight, &mut self.att_src, &mut self.att_tgt];
+        params.extend(self.bias.as_mut());
+        params
+    }
+
     /// Sum over the heads of `[rows, heads * d]`: `[rows, d]`.
     fn sum_heads(&self, t: &Tensor) -> Tensor {
         let (rows, d) = (t.shape()[0], self.out_features);
