@@ -19,6 +19,7 @@ impl Mixup {
     /// Create new Mixup with alpha parameter for Beta distribution.
     #[must_use]
     pub fn new(alpha: f32) -> Self {
+        assert!(alpha.is_finite(), "alpha must be finite, got {alpha}");
         Self { alpha }
     }
 
@@ -34,6 +35,12 @@ impl Mixup {
     /// Mix two samples: x' = λ*x1 + (1-λ)*x2
     #[must_use]
     pub fn mix_samples(&self, x1: &Vector<f32>, x2: &Vector<f32>, lambda: f32) -> Vector<f32> {
+        assert!(
+            x1.len() == x2.len(),
+            "samples must have the same length, got {} and {}",
+            x1.len(),
+            x2.len()
+        );
         let mixed: Vec<f32> = x1
             .as_slice()
             .iter()
@@ -101,6 +108,10 @@ impl LabelSmoothing {
 /// ONE PATH: Uses `nn::functional::log_softmax_1d` for numerical stability (UCBD §4).
 #[must_use]
 pub fn cross_entropy_with_smoothing(logits: &Vector<f32>, target_idx: usize, epsilon: f32) -> f32 {
+    assert!(
+        (0.0..=1.0).contains(&epsilon),
+        "epsilon must be in [0, 1], got {epsilon}"
+    );
     let n_classes = logits.len();
     let log_probs = crate::nn::functional::log_softmax_1d(logits.as_slice());
 
@@ -161,6 +172,7 @@ pub struct CutMix {
 impl CutMix {
     #[must_use]
     pub fn new(alpha: f32) -> Self {
+        assert!(alpha.is_finite(), "alpha must be finite, got {alpha}");
         Self { alpha }
     }
 
@@ -232,6 +244,13 @@ impl CutMixParams {
         height: usize,
         width: usize,
     ) -> Vec<f32> {
+        let n = channels * height * width;
+        assert!(
+            img1.len() == n && img2.len() == n,
+            "images must hold {n} values, got {} and {}",
+            img1.len(),
+            img2.len()
+        );
         let mut result = img1.to_vec();
 
         for c in 0..channels {
@@ -284,6 +303,10 @@ impl StochasticDepth {
     /// Compute survival probability for linear decay schedule.
     #[must_use]
     pub fn linear_decay(depth: usize, total_depth: usize, max_drop: f32) -> f32 {
+        assert!(
+            total_depth >= 1 || depth == 0,
+            "total_depth must be at least 1 for depth {depth}, got 0"
+        );
         1.0 - (depth as f32 / total_depth as f32) * max_drop
     }
 
