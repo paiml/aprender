@@ -115,6 +115,11 @@ pub mod neon_q6k_matvec4;
 pub mod neon_q80_matvec4;
 pub mod parallel_dequant;
 pub mod parallel_k;
+mod q4k_chunk_sums;
+#[cfg(kani)]
+mod q4k_chunk_sums_kani;
+#[cfg(test)]
+mod q4k_chunk_sums_tests;
 pub mod simd;
 pub mod types;
 pub(crate) mod wasm_simd;

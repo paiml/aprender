@@ -299,27 +299,11 @@ pub fn fused_q4k_q8k_dot(q4k_data: &[u8], q8k_scales: &[f32], q8k_quants: &[i8])
             let d_sc2_q8 = d * sc2 * q8_scale;
             let dm2_q8 = dmin * m2 * q8_scale;
 
-            // Accumulators for low and high nibbles
-            let mut sum_lo: i32 = 0; // q4_lo × q8 (for activations[j..j+32])
-            let mut sum_hi: i32 = 0; // q4_hi × q8 (for activations[j+32..j+64])
-            let mut q8_sum_lo: i32 = 0;
-            let mut q8_sum_hi: i32 = 0;
-
-            for b in 0..32 {
-                let q4_byte = q4k_data[q_offset + b];
-
-                // Low nibble × activation[j + b] (first 32 positions in dequant order)
-                let q4_lo = (q4_byte & 0x0F) as i32;
-                let q8_lo = q8k_quants[q8_offset + b] as i32;
-                sum_lo += q4_lo * q8_lo;
-                q8_sum_lo += q8_lo;
-
-                // High nibble × activation[j + 32 + b] (second 32 positions in dequant order)
-                let q4_hi = ((q4_byte >> 4) & 0x0F) as i32;
-                let q8_hi = q8k_quants[q8_offset + 32 + b] as i32;
-                sum_hi += q4_hi * q8_hi;
-                q8_sum_hi += q8_hi;
-            }
+            // Whole-number sums of the chunk (proved in Lean: contract q4k-q8k-chunk-sums-v1)
+            let (sum_lo, sum_hi, q8_sum_lo, q8_sum_hi) = super::q4k_chunk_sums::q4k_q8k_chunk_sums(
+                &q4k_data[q_offset..q_offset + 32],
+                &q8k_quants[q8_offset..q8_offset + 64],
+            );
 
             // Apply formula: (d * scale * sum_q4_q8 - dmin * min * sum_q8) * q8_scale
             total_acc += d_sc1_q8 * (sum_lo as f32) - dm1_q8 * (q8_sum_lo as f32);

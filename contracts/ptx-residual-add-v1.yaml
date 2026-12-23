@@ -1,0 +1,114 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-23'
+  author: PAIML Engineering
+  kind: pattern     # one PTX text and a theorem about it, not a Rust function that Kani can run
+  description: The GPU addition of every layer (residual_add), PTX proved for all sizes and all thread orders
+  references:
+  - NVIDIA PTX ISA 8.8
+  - crates/aprender-gpu/src/kernels/elementwise/residual.rs
+equations:
+  text:
+    formula: print(residualAdd) = the PTX text ResidualAddKernel writes, from .visible on
+    domain: every target sm_70 to sm_121, every n
+    invariants:
+    - The text does not depend on n or on the target; only the header lines before .visible do
+    - The late patch for sm_121 leaves this text alone
+    preconditions: []
+    lean_theorem: ProvableContracts.Ptx.residual_add_text
+  residual_add:
+    formula: 'out[i] = fadd(in1[i], in2[i]) for all i < n; no other word changes; no thread does anything undefined'
+    domain: >-
+      n < 2^32, blocks of 256 threads with n <= 256 blocks <= 2^32, buffers on 4-byte boundaries that end at or below
+      2^64, output the same buffer as an input or apart from it, any order of the threads' instructions
+    invariants:
+    - Every thread is finished after 20 turns
+    preconditions:
+    - n <= 256 * blocks
+    - 256 * blocks <= 2^32
+    lean_theorem: ProvableContracts.Ptx.residual_add_spec
+  blocks:
+    formula: '(n + 255) / 256 in 32 bits covers n and stays in range for n <= 2^32 - 256'
+    domain: n <= 2^32 - 256
+    invariants:
+    - The launcher (residual_add_into, residual_add_gpu in aprender-serve) computes this formula
+    preconditions:
+    - n <= 2^32 - 256
+    lean_theorem: ProvableContracts.Ptx.residual_blocks_ok
+  blocks_wrap:
+    formula: 'for n = 2^32 - 255 the same formula gives 0 blocks: nothing is launched'
+    domain: n = 2^32 - 255
+    invariants:
+    - The limit in `blocks` cannot be raised without another formula
+    preconditions: []
+    lean_theorem: ProvableContracts.Ptx.residual_blocks_wrap
+proof_obligations:
+- id: PRA-EQ-001
+  type: equivalence
+  property: The proved text is the text our writer makes
+  formal: '∀ target n, body(emit_ptx_for_target(target)) = print(residualAdd)'
+  applies_to: all
+  lean:
+    theorem: Ptx.residual_add_text
+    module: ProvableContracts.Theorems.Ptx.ResidualAdd
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: >-
+      Lean proves print(residualAdd) = the file Ptx/residual_add.ptx. That our writer makes this file is a Rust test,
+      not a theorem.
+- id: PRA-INV-002
+  type: invariant
+  property: Right words, nothing else touched, no undefined step
+  formal: '∀ schedule, i < n ⇒ out[i] = fadd(in1[i], in2[i]) ∧ ∀ a ∉ out, mem(a) = mem0(a)'
+  applies_to: all
+  lean:
+    theorem: Ptx.residual_add_spec
+    module: ProvableContracts.Theorems.Ptx.ResidualAdd
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: >-
+      PTX proved, not machine code: NVIDIA's compiler is closed. fadd stands for the GPU's add.f32; its rounding is not
+      part of the theorem. The meaning of the 14 instruction forms (Defs/Ptx.lean) is written by hand from the ISA.
+- id: PRA-BND-003
+  type: bound
+  property: The launcher's block count is right up to n = 2^32 - 256 and wraps to 0 just above
+  formal: 'n ≤ 2^32 - 256 ⇒ n ≤ 256 * blocks(n) ∧ 256 * blocks(n) ≤ 2^32'
+  applies_to: all
+  lean:
+    theorem: Ptx.residual_blocks_ok
+    module: ProvableContracts.Theorems.Ptx.ResidualAdd
+    status: proved
+    depends_on: []
+    mathlib_imports: []
+    notes: >-
+      The formula is copied by hand from residual_add_into and residual_add_gpu (aprender-serve). They do not check the
+      limit; a buffer of that size is 16 GiB.
+falsification_tests:
+- id: FALSIFY-PRA-001
+  rule: The proved text is the running text
+  prediction: The text for 8 targets and 5 sizes is the file Lean proves, and only header lines come before it
+  test: cargo test -p aprender-gpu --features cuda --lib -- residual_add_text_is_the_proved_text
+  if_fails: The writer changed. The proof is about an old text; renew Ptx/residual_add.ptx and the proof
+- id: FALSIFY-PRA-002
+  rule: No change between the proved text and the driver
+  prediction: The patch for sm_121 returns None for this text
+  test: cargo test -p aprender-gpu --features cuda --lib -- residual_add_text_is_not_patched_before_it_runs
+  if_fails: The text that runs on the newest GPUs is not the proved one
+- id: FALSIFY-PRA-003
+  rule: The launcher computes the formula of `blocks`
+  prediction: Both launch functions in aprender-serve take 256 threads and (n + 255) / 256 blocks
+  test: cargo test -p aprender-gpu --features cuda --lib -- residual_add_launcher_has_the_proved_formula
+  if_fails: The theorem about the number of blocks is about an old launcher
+kani_harnesses: []
+qa_gate:
+  id: F-PRA-001
+  name: PTX residual_add proof
+  description: The text the GPU driver gets is the text Lean proves
+  checks:
+  - residual_add_text_is_the_proved_text
+  - residual_add_text_is_not_patched_before_it_runs
+  - residual_add_launcher_has_the_proved_formula
+  pass_criteria: The tests pass and the Lean tree builds without sorry
+  falsification: Change any instruction in residual.rs

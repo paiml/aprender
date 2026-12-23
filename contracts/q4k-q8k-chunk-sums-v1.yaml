@@ -1,0 +1,71 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: One whole-number step of the scalar 4-bit CPU product, proved about the Rust that Aeneas translated
+  lean_tree: aeneas
+  references:
+  - crates/aprender-serve/src/quantize/q4k_chunk_sums.rs
+  - https://github.com/AeneasVerif/aeneas
+equations:
+  chunk_sums:
+    formula: 'lo = Σ (q4[i] mod 16)·q8[i], hi = Σ (q4[i] div 16)·q8[32+i], qlo = Σ q8[i], qhi = Σ q8[32+i], i < 32'
+    domain: q4 of at least 32 bytes, q8 of at least 64 signed bytes, any values
+    invariants:
+    - No panic, no 32-bit overflow, no read out of bounds
+    - '|lo| <= 61440 and |hi| <= 61440'
+    - '|qlo| <= 4096 and |qhi| <= 4096, so all four are exact as f32 (below 2^24)'
+    preconditions:
+    - q4.len() >= 32
+    - q8.len() >= 64
+    lean_theorem: ProvableContracts.Q4K.q4k_q8k_chunk_sums_spec
+proof_obligations:
+- id: QCS-EQ-001
+  type: equivalence
+  property: The four sums are exact, and the function returns for every input of enough length
+  formal: '∀ q4 q8, len(q4) ≥ 32 ∧ len(q8) ≥ 64 ⇒ chunk_sums(q4, q8) = (Σ lo·q8, Σ hi·q8, Σ q8_lo, Σ q8_hi)'
+  applies_to: all
+  lean:
+    theorem: Q4K.q4k_q8k_chunk_sums_spec
+    module: ProvableContracts.Theorems.Q4K.ChunkSums
+    status: proved
+    depends_on: []
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Intervals
+    notes: >-
+      Lives in the second Lean tree, crates/aprender-contracts-staging/lean-aeneas (Lean 4.36.0, the version Aeneas
+      supports). The model is the output of Charon + Aeneas, which are trusted. The scalar path only: AVX2, AVX-512,
+      NEON and WASM are other code and not proved.
+falsification_tests:
+- id: FALSIFY-QCS-001
+  rule: Exact sums
+  prediction: 200 random inputs give the same sums as a plain i64 loop, also with longer slices
+  test: cargo test -p aprender-serve --lib -- chunk_sums_are_the_exact_sums
+  if_fails: The step no longer does what the theorem says
+- id: FALSIFY-QCS-002
+  rule: The bounds are reached, so they cannot be smaller
+  prediction: All bytes 0xFF against all -128 give -61440 and -4096
+  test: cargo test -p aprender-serve --lib -- chunk_sums_reach_the_proved_bounds
+  if_fails: The nibble or sign handling changed
+- id: FALSIFY-QCS-003
+  rule: The theorem is about this source
+  prediction: The copy that Aeneas translated is the source file, byte for byte
+  test: cargo test -p aprender-serve --lib -- chunk_sums_source_is_the_translated_one
+  if_fails: Run lean-aeneas/regen.sh --write and build the proof again
+kani_harnesses:
+- id: KANI-QCS-001
+  obligation: QCS-EQ-001
+  property: No panic, no overflow and the proved bounds, for all inputs of 32 and 64 bytes
+  bound: 32
+  strategy: exhaustive
+  harness: verify_chunk_sums_never_overflows
+qa_gate:
+  id: F-QCS-001
+  name: Q4_K x Q8_K chunk sums
+  description: The scalar whole-number step is exact and cannot overflow
+  checks:
+  - chunk_sums_are_the_exact_sums
+  - chunk_sums_reach_the_proved_bounds
+  - chunk_sums_source_is_the_translated_one
+  pass_criteria: The tests pass and the Lean tree builds without sorry
+  falsification: Change the shift or the mask in q4k_chunk_sums.rs

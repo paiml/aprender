@@ -30,6 +30,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(feature, 
 
 [lints.rust]
 unsafe_code = "allow"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [lints.clippy]
 # Every `unsafe { ... }` block must carry a `// SAFETY:` comment (PMAT-134).

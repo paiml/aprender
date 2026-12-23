@@ -25,6 +25,7 @@ import ProvableContracts.Defs.Image
 import ProvableContracts.Defs.LU
 import ProvableContracts.Defs.LayerNorm
 import ProvableContracts.Defs.MatMul
+import ProvableContracts.Defs.Ptx
 import ProvableContracts.Defs.QR
 import ProvableContracts.Defs.Quantization
 import ProvableContracts.Defs.RMSNorm
@@ -88,6 +89,7 @@ import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
 import ProvableContracts.Theorems.LayerNorm.Standardization
 import ProvableContracts.Theorems.MatMul.Associativity
 import ProvableContracts.Theorems.MatMul.Identity
+import ProvableContracts.Theorems.Ptx.ResidualAdd
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.RoundtripBound
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition

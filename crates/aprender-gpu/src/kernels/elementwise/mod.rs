@@ -55,6 +55,9 @@ mod swiglu;
 mod transform;
 
 #[cfg(test)]
+mod residual_text_tests;
+
+#[cfg(test)]
 mod rope_tests;
 
 #[cfg(test)]

@@ -346,7 +346,25 @@ fn is_theorem(d: &lex::Decl) -> bool {
     matches!(d.keyword.as_str(), "theorem" | "lemma") && !d.private
 }
 
-/// Join every contract under `contract_dir` to the tree.
+/// The name a Lean tree gives itself: `tree:` in its `formalization.yaml`. The main tree has none.
+fn tree_name(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("formalization.yaml")).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    Some(doc.get("tree")?.as_str()?.to_string())
+}
+
+/// The Lean tree a contract's `lean_theorem:` names live in: `metadata.lean_tree`, else the main tree. A second
+/// tree exists where a tool needs its own Lean version (`lean-aeneas`: the Lean that Aeneas supports).
+fn contract_tree(doc: &serde_yaml::Value) -> Option<String> {
+    Some(doc.get("metadata")?.get("lean_tree")?.as_str()?.to_string())
+}
+
+/// `lean-<name>` beside the tree at `dir` exists and calls itself `name`.
+fn is_tree(dir: &Path, name: &str) -> bool {
+    tree_name(&dir.with_file_name(format!("lean-{name}"))).as_deref() == Some(name)
+}
+
+/// Join every contract under `contract_dir` to the tree. Contracts of another tree are skipped.
 #[must_use]
 pub fn bind(tree: &Tree, contract_dir: &Path) -> Binding {
     let stmts = statements(tree);
@@ -362,8 +380,18 @@ pub fn bind(tree: &Tree, contract_dir: &Path) -> Binding {
         })
         .map(|(fqn, module)| (fqn.clone(), Root { fqn, module }))
         .collect();
+    let home = tree_name(&tree.dir);
     let mut b = Binding::default();
     for (stem, _rel, doc) in crate::ontology::extract::pv_contract::documents(contract_dir) {
+        let named = contract_tree(&doc);
+        if named != home {
+            // Its theorems live in another Lean tree, which binds them; a tree that is not there binds nothing.
+            if let Some(t) = named.filter(|t| !is_tree(&tree.dir, t)) {
+                let r = format!("metadata.lean_tree: {t} (no such tree)");
+                b.missing.insert((stem, r));
+            }
+            continue;
+        }
         for r in references_of(&doc) {
             bind_one(&mut b, &stem, &r, &theorems, &stmts, &accepted);
         }
@@ -826,3 +854,6 @@ fn judge_axioms_file(lean_dir: &Path, text: &str, r: &mut Report) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lean_tree_tests;
