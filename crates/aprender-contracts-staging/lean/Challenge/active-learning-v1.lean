@@ -6,19 +6,22 @@ import ProvableContracts.Theorems.Autograd.SamplingMargin
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryEntropy_nonneg {k : ℕ} (c : ℝ) (p : Fin k → ℝ) (hc : 0 ≤ c) (h1 : ∀ i, p i ≤ 1) : 0 ≤ queryEntropy c p := sorry
+open scoped Classical
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryEntropy_nonneg {k : ℕ} (c : ℝ) (hc : 0 ≤ c) (p : Fin k → ℝ) (hp : ∀ i, p i ≤ 1) : 0 ≤ queryEntropy c p := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryUncertainty_mem_Icc {k : ℕ} (p : Fin k → ℝ) (h1 : ∀ i, p i ≤ 1) (hsum : ∑ i, p i = 1) : queryUncertainty p ∈ Set.Icc 0 (1 - 1 / (k : ℝ)) := sorry
+open scoped Classical
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryUncertainty_mem_Icc {k : ℕ} (p : Fin k → ℝ) (h0 : ∀ i, 0 ≤ p i) (hs : ∑ i, p i = 1) : queryUncertainty p ∈ Set.Icc (0 : ℝ) (1 - 1 / (k : ℝ)) := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff {n k : ℕ} (top : Fin n → Fin k) : queryEntropy 0 (queryVoteShare top) = 0 ↔ ∀ m m', top m = top m' := sorry
+open scoped Classical
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.queryVoteEntropy_eq_zero_iff {m k : ℕ} (hm : 0 < m) (vote : Fin m → Fin k) : queryEntropy 0 (queryVoteShare vote) = 0 ↔ ∀ i j, vote i = vote j := sorry
 end ProvableContracts.Autograd
 end
 
