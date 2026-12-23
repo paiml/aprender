@@ -511,3 +511,24 @@ fn quant_input_percentile_index() {
     assert_eq!(percentile_index(16_777_220, 50.0), 8_388_610);
     assert_eq!(percentile_index(1 << 25, 50.0), 1 << 24);
 }
+
+#[test]
+fn quant_input_percentile_index_large_n() {
+    use super::calibrator::percentile_index;
+    for n in [(1 << 25) + 2, (1 << 25) + 3, (1 << 26) + 3] {
+        assert_eq!(percentile_index(n, 0.0), 0, "n={n}");
+        assert_eq!(percentile_index(n, 100.0), n - 1, "n={n}");
+        let idx = [0.0, 1.0, 50.0, 99.99, 99.99999, 100.0].map(|p| percentile_index(n, p));
+        assert!(idx.windows(2).all(|w| w[0] <= w[1]) && idx[5] == n - 1, "n={n}: {idx:?}");
+    }
+    assert_eq!(percentile_index((1 << 25) + 2, 50.0), (1 << 24) + 1);
+    assert_eq!(percentile_index(100, 29.0), 29);
+}
+
+#[test]
+fn quant_input_percentile_index_exact_f32_inputs() {
+    use super::calibrator::percentile_index;
+    assert_eq!(percentile_index(10_000, 99.99), 9998);
+    assert_eq!(percentile_index(10_000, 0.01), 0);
+    assert_eq!(percentile_index(1 << 24, 100.0), (1 << 24) - 1);
+}
