@@ -36,11 +36,13 @@
 //! - Rumelhart, D. E., et al. (1986). Learning representations by back-propagating errors. Nature.
 //! - Griewank, A., & Walther, A. (2008). Evaluating derivatives. SIAM.
 
+mod by_index;
 pub(crate) mod grad_fn;
 mod graph;
 mod ops;
 mod tensor;
 
+pub(crate) use by_index::{gather_rows, scatter_add_rows, take};
 pub use grad_fn::GradFn;
 pub use graph::ComputationGraph;
 pub use tensor::{Tensor, TensorId};
