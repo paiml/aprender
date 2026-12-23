@@ -508,3 +508,104 @@ fn falsify_specaugment_apply_uniform_start() {
         );
     }
 }
+
+#[test]
+fn falsify_mixup_small_alpha_no_midpoint_mass() {
+    let mixup = Mixup::new(0.01);
+    let trials = 500;
+    let half: f32 = 0.5;
+    let half_bits = half.to_bits();
+    for _ in 0..trials {
+        let lambda = mixup.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(0.01, 0.01) sample out of finite [0, 1]: {lambda}"
+        );
+        assert_ne!(
+            lambda.to_bits(),
+            half_bits,
+            "Beta(0.01, 0.01) produced exact 0.5 midpoint spike"
+        );
+    }
+}
+
+#[test]
+fn falsify_mixup_beta_distribution() {
+    let small = Mixup::new(0.01);
+    let trials: u32 = 4_000;
+    let mut near_ends: u32 = 0;
+    let mut below_half: u32 = 0;
+    for _ in 0..trials {
+        let lambda = small.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(0.01, 0.01) sample out of range: {lambda}"
+        );
+        if !(0.01..=0.99).contains(&lambda) {
+            near_ends += 1;
+        }
+        if lambda < 0.5 {
+            below_half += 1;
+        }
+    }
+    assert!(
+        (3_740..=3_890).contains(&near_ends),
+        "Beta(0.01, 0.01) extreme share {near_ends}/{trials}, expected ~3821 (p = 0.9552)"
+    );
+    assert!(
+        (1_820..=2_180).contains(&below_half),
+        "Beta(0.01, 0.01) asymmetry: {below_half}/{trials} below 0.5, expected ~2000"
+    );
+
+    let large = Mixup::new(5.0);
+    let mut sum: f64 = 0.0;
+    let mut sum_sq: f64 = 0.0;
+    for _ in 0..trials {
+        let lambda = large.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(5.0, 5.0) sample out of range: {lambda}"
+        );
+        let x = f64::from(lambda);
+        sum += x;
+        sum_sq += x * x;
+    }
+    let n = f64::from(trials);
+    let mean = sum / n;
+    let var = sum_sq / n - mean * mean;
+    assert!(
+        (0.485..=0.515).contains(&mean),
+        "Beta(5.0, 5.0) mean {mean:.5} outside [0.485, 0.515], expected 0.5"
+    );
+    assert!(
+        (0.019..=0.027).contains(&var),
+        "Beta(5.0, 5.0) variance {var:.5} outside [0.019, 0.027], expected 0.02273"
+    );
+}
+
+#[test]
+fn falsify_mixup_small_alpha_moments() {
+    // A symmetric Beta(a, a) has mean 1/2 and variance 1 / (4 (2a + 1)):
+    // 0.245098 at a = 0.01, close to the 1/4 of a draw that is always 0 or 1.
+    // Over 4000 draws the standard deviation of the mean is 0.0078 and that of
+    // the variance (about 1/2) is 0.00045; the bounds are over five of each.
+    let mixup = Mixup::new(0.01);
+    let trials: u32 = 4_000;
+    let mut sum: f64 = 0.0;
+    let mut sum_sq: f64 = 0.0;
+    for _ in 0..trials {
+        let offset = f64::from(mixup.sample_lambda()) - 0.5;
+        sum += offset;
+        sum_sq += offset * offset;
+    }
+    let mean = 0.5 + sum / f64::from(trials);
+    let var = sum_sq / f64::from(trials);
+    assert!(
+        (0.455..=0.545).contains(&mean),
+        "Beta(0.01, 0.01) mean {mean:.5}, expected 0.5"
+    );
+    assert!(
+        (0.2421..=0.2481).contains(&var),
+        "Beta(0.01, 0.01) variance {var:.5}, expected 0.24510"
+    );
+}
