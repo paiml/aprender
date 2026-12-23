@@ -48,6 +48,12 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Silu
+  swiglu_backward:
+    formula: 'grad_x = g * silu(gate); grad_gate = g * x * (s + gate*s*(1-s)), s = sigmoid(gate)'
+    domain: x, gate in R^n of the same shape
+    codomain: R^n x R^n
+    invariants:
+    - the backward step is the transpose of the derivative
 proof_obligations:
 - id: SG-INV-001
   type: invariant
@@ -152,11 +158,29 @@ proof_obligations:
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+- id: SG-GRAD-008
+  type: equivalence
+  property: SwiGLU backward step for x and gate
+  formal: 'RightBackward ((x, gate) -> x * silu(gate)) (MulBackward then SiluBackward)'
+  applies_to: swiglu_backward
+  lean_theorem: ProvableContracts.Autograd.swiglu_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.swiglu_rightBackward
+    module: ProvableContracts.Theorems.Autograd.SiluSwiglu
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.hasDerivAt_siluScalar
+    - ProvableContracts.Autograd.swiglu_zero_not_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Mul
+    notes: >-
+      Over real numbers, for x and gate of one shape (the two-input form of nn::functional::swiglu,
+      not the form with weight matrices). Rounding and the Rust code are tested (FALSIFY-SG-009).
 verification_summary:
-  total_obligations: 7
+  total_obligations: 8
   l2_property_tested: 7
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 6
   l4_sorry_count: 0
   l4_not_applicable: 2
   honest_level: L4
@@ -243,6 +267,11 @@ falsification_tests:
   prediction: 0 < sigmoid(z) < 1 for all z in [-1000, 1000]
   test: proptest with random z values across the domain
   if_fails: Sigmoid saturates outside (0, 1)
+- id: FALSIFY-SG-009
+  rule: SwiGLU backward step
+  prediction: the gradients by x and by gate equal central differences
+  test: cargo test -p aprender-core --lib falsify_fg_swiglu_backward
+  if_fails: swiglu records no backward step or a wrong one
 kani_harnesses:
 - id: KANI-SG-001
   obligation: SG-INV-001

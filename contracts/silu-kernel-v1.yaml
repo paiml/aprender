@@ -42,6 +42,12 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Sigmoid
+  silu_backward:
+    formula: 'bwd(g) = g * (s + x*s*(1-s)), s = sigmoid(x)'
+    domain: x in R^n, g the gradient of the loss
+    codomain: R^n
+    invariants:
+    - the backward step is the transpose of the derivative
 proof_obligations:
 - id: SIC037-INV-001
   type: invariant
@@ -136,11 +142,29 @@ proof_obligations:
       Empirical floating-point ULP equivalence between the AVX2 exp approximation and
       the scalar path is a runtime/hardware property (IEEE-754 rounding), not an
       analytic real-number identity. Enforced by FALSIFY-SI-004 / KANI-SILU_K-007.
+- id: SIC037-GRAD-008
+  type: equivalence
+  property: SiLU backward step
+  formal: 'RightBackward (x -> x*sigmoid(x)) (g -> g * (s + x*s*(1-s))) for every size'
+  applies_to: silu_backward
+  lean_theorem: ProvableContracts.Autograd.silu_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.silu_rightBackward
+    module: ProvableContracts.Theorems.Autograd.SiluSwiglu
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_elementwise
+    - ProvableContracts.Autograd.silu_zero_not_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.ExpDeriv
+    notes: >-
+      Over real numbers. Rounding, and that SiluBackward follows the formula, are tested
+      (FALSIFY-SI-008), not proved. silu_zero_not_rightBackward: recording no step is wrong.
 verification_summary:
-  total_obligations: 7
+  total_obligations: 8
   l2_property_tested: 6
   l3_kani_proved: 3
-  l4_lean_proved: 6
+  l4_lean_proved: 7
   l4_sorry_count: 0
   l4_not_applicable: 1
 kernel_structure:
@@ -201,6 +225,11 @@ falsification_tests:
   prediction: SiLU(x) > 0 for x > 0 and SiLU(x) < 0 for x < 0
   test: proptest with random nonzero x asserting sign(SiLU(x)) == sign(x)
   if_fails: sigmoid returned a non-positive value, flipping the sign
+- id: FALSIFY-SI-008
+  rule: SiLU backward step
+  prediction: the gradient of nn::functional::silu equals a central difference
+  test: cargo test -p aprender-core --lib falsify_fg_silu_backward
+  if_fails: silu records no backward step or a wrong one
 kani_harnesses:
 - id: KANI-SI-001
   obligation: SI-INV-001

@@ -53,6 +53,12 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Relu
+  leaky_relu_backward:
+    formula: 'bwd(g) = g if x > 0 else g * slope'
+    domain: x in R^n with no coordinate 0; at 0 the slope side is a choice of the code
+    codomain: R^n
+    invariants:
+    - the backward step is the transpose of the derivative where it exists
 proof_obligations:
 - id: ACT-INV-001
   type: invariant
@@ -189,6 +195,25 @@ proof_obligations:
   property: SIMD matches scalar
   tolerance: 4.0
   applies_to: simd
+- id: ACT-GRAD-012
+  type: equivalence
+  property: Leaky-ReLU backward step away from 0
+  formal: 'x_i != 0 for all i => RightBackward leaky_relu (g -> if x>0 then g else g*slope)'
+  applies_to: leaky_relu_backward
+  lean_theorem: ProvableContracts.Autograd.leakyRelu_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.leakyRelu_rightBackward
+    module: ProvableContracts.Theorems.Autograd.LeakyRelu
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_elementwise
+    - ProvableContracts.Autograd.leakyReluScalar_not_differentiableAt_zero
+    - ProvableContracts.Autograd.leakyRelu_zero_not_rightBackward
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.Deriv.Basic
+    notes: >-
+      Over real numbers. At x = 0 the function has no derivative for slope != 1; the code takes
+      slope, which is a choice. Rounding and the Rust code are tested (FALSIFY-ACT-012).
 falsification_tests:
 - id: FALSIFY-ACT-001
   rule: GELU zero
@@ -245,6 +270,11 @@ falsification_tests:
   prediction: x >= 0 => GELU(x) <= x
   test: proptest with random x >= 0
   if_fails: GELU exceeds the identity envelope for a non-negative input
+- id: FALSIFY-ACT-012
+  rule: Leaky-ReLU backward step
+  prediction: the gradient of nn::functional::leaky_relu equals a central difference away from 0
+  test: cargo test -p aprender-core --lib falsify_fg_leaky_relu_backward
+  if_fails: leaky_relu records no backward step or a wrong one
 kani_harnesses:
 - id: KANI-ACT-001
   obligation: ACT-INV-001
@@ -298,10 +328,10 @@ qa_gate:
   pass_criteria: All 11 falsification tests pass + Kani verifies ReLU
   falsification: Replace max(0,x) with x to break ReLU non-negativity
 verification_summary:
-  total_obligations: 11
+  total_obligations: 12
   l2_property_tested: 6
   l3_kani_proved: 2
-  l4_lean_proved: 9
+  l4_lean_proved: 10
   l4_sorry_count: 0
   l4_not_applicable: 1
   notes: |

@@ -44,11 +44,16 @@ import ProvableContracts.Theorems.Alibi.Slopes
 import ProvableContracts.Theorems.Attention.ScaledDotProduct
 import ProvableContracts.Theorems.Attention.Scaling
 import ProvableContracts.Theorems.Autograd.CrossEntropy
+import ProvableContracts.Theorems.Autograd.ElementwiseMap
+import ProvableContracts.Theorems.Autograd.GeluTanh
+import ProvableContracts.Theorems.Autograd.LeakyRelu
 import ProvableContracts.Theorems.Autograd.Linear
 import ProvableContracts.Theorems.Autograd.LogSoftmax
 import ProvableContracts.Theorems.Autograd.NllBackward
+import ProvableContracts.Theorems.Autograd.RecurrentRowOrder
 import ProvableContracts.Theorems.Autograd.RepeatKvHeads
 import ProvableContracts.Theorems.Autograd.RowBias
+import ProvableContracts.Theorems.Autograd.SiluSwiglu
 import ProvableContracts.Theorems.Autograd.Softmax
 import ProvableContracts.Theorems.BLAS.SyrkSymmetric
 import ProvableContracts.Theorems.BatchNorm.Centering
