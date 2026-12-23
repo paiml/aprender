@@ -93,3 +93,25 @@ fn falsify_fg_grouped_query_attention_backward() {
     // Two key/value heads for four query heads.
     check_layer(&mut GroupedQueryAttention::new(8, 4, 2), &[2, 3, 8]);
 }
+
+#[test]
+fn falsify_fg_positional_encoding_backward() {
+    let mut pe = PositionalEncoding::new(4, 8);
+    pe.eval(); // no dropout
+    check(&values(24, 1.0), &[2, 3, 4], |x| pe.forward(x));
+}
+
+#[test]
+fn falsify_fg_rotary_position_embedding_backward() {
+    let rope = RotaryPositionEmbedding::new(4, 8);
+    // [batch, seq, heads, head_dim], at positions with gaps between them.
+    check(&values(48, 2.0), &[2, 3, 2, 4], |x| {
+        rope.apply(x, &[1, 3, 7])
+    });
+}
+
+#[test]
+fn falsify_fg_alibi_backward() {
+    let alibi = ALiBi::new(2);
+    check(&values(36, 3.0), &[2, 2, 3, 3], |x| alibi.apply(x));
+}
