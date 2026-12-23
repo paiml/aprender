@@ -29,6 +29,12 @@ equations:
     - a.len() > 0
     - b.len() > 0
     lean_theorem: Theorems.Linear_No_Bias
+  row_bias_backward:
+    formula: 'out[r,w] = x[r,w] + b[w]; backward: x gets g, b[w] gets sum_r g[r,w]'
+    domain: x in R^{R x W}, b in R^{W}, g the gradient of out
+    codomain: gradient of x in R^{R x W}, gradient of b in R^{W}
+    invariants:
+    - the backward step is the transpose of the bias add
 proof_obligations:
 - id: LP127A-BND-001
   type: bound
@@ -55,6 +61,40 @@ proof_obligations:
   property: SIMD matches scalar within ULP
   tolerance: 4.0
   applies_to: simd
+- id: LP127A-GRAD-006
+  type: equivalence
+  property: Backward step of the per-row bias add
+  formal: 'bwd(g) = (g, w -> sum_r g[r,w]) is the transpose of (x, b) -> x + b'
+  applies_to: row_bias_backward
+  lean_theorem: ProvableContracts.Autograd.rowBias_backward
+  lean:
+    theorem: ProvableContracts.Autograd.rowBias_backward
+    module: ProvableContracts.Theorems.Autograd.RowBias
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_of_eq
+    - ProvableContracts.Autograd.rowBias_zero_backward_wrong
+    mathlib_imports:
+    - Mathlib.Data.Fintype.BigOperators
+    notes: >-
+      Over real numbers, for all R and W; covers broadcast_add (aprender-core) and add_row_bias
+      (aprender-train). Rounding, and that the Rust code follows the formula, are tested, not
+      proved. rowBias_zero_backward_wrong: the zero gradient of a missing backward step is wrong.
+- id: LP127A-GRAD-007
+  type: equivalence
+  property: The flat i mod width sum of add_row_bias is the bias gradient
+  formal: 'sum over i < R*W with i mod W = w of g[i] = sum_r g[r,w]'
+  applies_to: row_bias_backward
+  lean_theorem: ProvableContracts.Autograd.rowBiasBwd_flat_sum
+  lean:
+    theorem: ProvableContracts.Autograd.rowBiasBwd_flat_sum
+    module: ProvableContracts.Theorems.Autograd.RowBias
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.flat_index_decomp
+    mathlib_imports:
+    - Mathlib.Logic.Equiv.Fin.Basic
+    notes: Ties the row and column form to the row-major index used in the Rust loop.
 kernel_structure:
   phases:
   - name: matmul
@@ -107,6 +147,21 @@ falsification_tests:
   prediction: '|linear_forward_avx2(x, W, b) - linear_forward_scalar(x, W, b)| < 4 ULP'
   test: proptest comparing scalar vs SIMD output element-wise
   if_fails: SIMD FMA instruction accumulation differs from scalar
+- id: FALSIFY-LP-006
+  rule: Bias backward step in functional linear
+  prediction: gradients of input, weight and bias equal a central difference
+  test: cargo test -p aprender-core --lib falsify_fg_linear_bias_backward
+  if_fails: the bias add records no backward step
+- id: FALSIFY-LP-007
+  rule: Bias backward step in the encoder feed-forward
+  prediction: gradients of input, weights and biases equal a central difference
+  test: cargo test -p aprender-train --lib enc_004_encoder_ffn_gradients_match_finite_difference
+  if_fails: add_row_bias gives a bias anything but the sum over the rows
+- id: FALSIFY-LP-008
+  rule: Bias backward step in attention
+  prediction: with Q, K and V biases the gradients equal a central difference
+  test: cargo test -p aprender-train --lib attention_with_biases_gradients_match_finite_difference
+  if_fails: the attention bias add cuts the gradient
 kani_harnesses:
 - id: KANI-LP-001
   obligation: LP-SHP-001

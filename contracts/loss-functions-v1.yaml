@@ -141,27 +141,29 @@ proof_obligations:
   property: NLL backward step, reduction none
   formal: 'bwd(g)[b,c] = -g[b] if c = t[b] else 0 is the transpose of x -> -x[b, t[b]]'
   applies_to: nll_backward
+  lean_theorem: ProvableContracts.Autograd.pickedNllNone_rightBackward
   lean:
-    theorem: ProvableContracts.Autograd.nllNone_rightBackward
-    module: ProvableContracts.Theorems.Autograd.Nll
+    theorem: ProvableContracts.Autograd.pickedNllNone_rightBackward
+    module: ProvableContracts.Theorems.Autograd.NllBackward
     status: proved
     depends_on:
     - ProvableContracts.Autograd.rightBackward_of_eq
-    - ProvableContracts.Autograd.nllNone_zero_backward_false
+    - ProvableContracts.Autograd.pickedNllNone_zero_backward_false
     mathlib_imports:
     - Mathlib.Analysis.Calculus.FDeriv.Linear
     notes: >-
       Over real numbers, for all B and C. Rounding, and that the Rust code follows the formula,
-      are tested (FALSIFY-LF-009), not proved. nllNone_zero_backward_false: the zero gradient of
+      are tested (FALSIFY-LF-009), not proved. pickedNllNone_zero_backward_false: the zero gradient of
       the code without a backward step is wrong.
 - id: LF-GRAD-010
   type: equivalence
   property: NLL backward step, reduction sum
   formal: 'bwd(g)[b,c] = -g if c = t[b] else 0'
   applies_to: nll_backward
+  lean_theorem: ProvableContracts.Autograd.pickedNllSum_rightBackward
   lean:
-    theorem: ProvableContracts.Autograd.nllSum_rightBackward
-    module: ProvableContracts.Theorems.Autograd.Nll
+    theorem: ProvableContracts.Autograd.pickedNllSum_rightBackward
+    module: ProvableContracts.Theorems.Autograd.NllBackward
     status: proved
     depends_on:
     - ProvableContracts.Autograd.rightBackward_of_eq
@@ -173,9 +175,10 @@ proof_obligations:
   property: NLL backward step, reduction mean
   formal: 'bwd(g)[b,c] = -g / B if c = t[b] else 0'
   applies_to: nll_backward
+  lean_theorem: ProvableContracts.Autograd.pickedNllMean_rightBackward
   lean:
-    theorem: ProvableContracts.Autograd.nllMean_rightBackward
-    module: ProvableContracts.Theorems.Autograd.Nll
+    theorem: ProvableContracts.Autograd.pickedNllMean_rightBackward
+    module: ProvableContracts.Theorems.Autograd.NllBackward
     status: proved
     depends_on:
     - ProvableContracts.Autograd.rightBackward_of_eq

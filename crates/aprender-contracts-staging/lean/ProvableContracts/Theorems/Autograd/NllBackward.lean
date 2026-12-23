@@ -69,12 +69,12 @@ private lemma asMap_nllBwd {B C : ℕ} (t : Fin B → Fin C) (g : Fin B → ℝ)
   rw [if_pos (rfl : t b = t b)]; ring
 
 /-- `NllBackward` is the right backward step for `NLLLoss` with `Reduction::None`. -/
-theorem nllNone_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
+theorem pickedNllNone_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
     RightBackward (nllNone t) (nllBwd t) x :=
   rightBackward_of_eq fun g y => (asMap_nllBwd t g y).symm
 
 /-- `SumBackward` then `NllBackward` is the right backward step for `Reduction::Sum`. -/
-theorem nllSum_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
+theorem pickedNllSum_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
     RightBackward (nllSum t) (nllSumBwd t) x :=
   rightBackward_of_eq fun g y => by
     calc ∑ u : Unit, g u * nllSum t y u = g () * ∑ b : Fin B, -y (b, t b) := sum_unit _
@@ -83,7 +83,7 @@ theorem nllSum_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin
 
 /-- `MeanBackward` then `NllBackward` is the right backward step for `Reduction::Mean`.
 At `B = 0`, real `x / 0 = 0` while Rust divides by `0.0`; this theorem says nothing there. -/
-theorem nllMean_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
+theorem pickedNllMean_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fin C → ℝ) :
     RightBackward (nllMean t) (nllMeanBwd t) x :=
   rightBackward_of_eq fun g y => by
     calc ∑ u : Unit, g u * nllMean t y u
@@ -94,12 +94,12 @@ theorem nllMean_rightBackward {B C : ℕ} (t : Fin B → Fin C) (x : Fin B × Fi
       _ = asMap (nllMeanBwd t g) y := (asMap_nllBwd t (fun _ => g () / (B : ℝ)) y).symm
 
 /-- A detached loss with no backward step (zero gradient) fails `RightBackward`. -/
-theorem nllNone_zero_backward_false :
+theorem pickedNllNone_zero_backward_false :
     ¬ RightBackward (nllNone (fun _ : Fin 1 => (0 : Fin 2))) (fun _ _ => 0) 0 := by
   intro hzero
   let t : Fin 1 → Fin 2 := fun _ => 0
   have hval := congrArg (fun L : (Fin 1 × Fin 2 → ℝ) →L[ℝ] ℝ => L (fun _ => 1))
-    ((nllNone_rightBackward t 0 (fun _ => 1)).unique (hzero (fun _ => 1)))
+    ((pickedNllNone_rightBackward t 0 (fun _ => 1)).unique (hzero (fun _ => 1)))
   dsimp only at hval; rw [asMap_nllBwd, asMap_apply] at hval
   have hlhs : ∑ _ : Fin 1, (1 : ℝ) * -1 = -1 :=
     (Finset.sum_eq_single (0 : Fin 1)
