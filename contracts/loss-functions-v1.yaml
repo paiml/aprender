@@ -84,6 +84,28 @@ equations:
     - predicted.len() == target.len()
     - predicted.len() > 0
     lean_theorem: Theorems.Mse_Loss
+  smooth_l1_backward:
+    formula: >-
+      d = pred - target; dpred = g*d/beta if |d| < beta, else 0 if d = 0, else
+      g*sign(d); dtarget = -dpred; g per element (none), g (sum), g/n (mean)
+    domain: pred, target in R^n; beta > 0, or no d equal to 0
+    codomain: dpred, dtarget in R^n
+    invariants:
+    - dpred and dtarget are the gradient of the reduced loss
+    preconditions:
+    - pred.len() == target.len()
+    lean_theorem: ProvableContracts.Autograd.smoothL1Mean_bwd
+  bce_with_logits_backward:
+    formula: >-
+      dx = g*((1-y) - (1+(w-1)y)*sigmoid(-x)); dy = g*((w-1)*log(1+exp(-x)) - x),
+      w = pos_weight or 1; g per element (none), g (sum), g/n (mean)
+    domain: logits x, targets y in R^n, w in R
+    codomain: dx, dy in R^n
+    invariants:
+    - dx and dy are the gradient of the reduced loss by logits and targets
+    preconditions:
+    - logits.len() == targets.len()
+    lean_theorem: ProvableContracts.Autograd.bceMean_rightBackward
 proof_obligations:
 - id: LF-BND-001
   type: bound
@@ -130,6 +152,26 @@ proof_obligations:
     loss = (1-y)·x + log_weight·(log(1+exp(-|x|)) + max(-x,0)). The previous whole-loss scaling base·(y·(w-1)+1)
     coincides only for hard y ∈ {0,1}; it diverges for soft targets 0 < y < 1.'
   applies_to: bce
+- id: LF-BWD-SMOOTH-L1
+  type: equivalence
+  property: The recorded backward step of smooth L1 is the gradient
+  formal: see equation smooth_l1_backward
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.smoothL1Mean_bwd
+    module: ProvableContracts.Theorems.Autograd.SmoothL1
+    status: proved
+    notes: "Covers SmoothL1Loss with SmoothL1Backward; smoothL1None_bwd and smoothL1Sum_bwd are the other reductions. For beta > 0 the loss is differentiable at |d| = beta and d = 0. For beta <= 0 the value 0 at d = 0 is a choice of the code, not a derivative (smoothL1_not_diff_zero). Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+- id: LF-BWD-BCE-LOGITS
+  type: equivalence
+  property: The recorded backward step of BCE with logits and pos_weight is the gradient
+  formal: see equation bce_with_logits_backward
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.bceMean_rightBackward
+    module: ProvableContracts.Theorems.Autograd.BceWithLogits
+    status: proved
+    notes: "Covers BCEWithLogitsLoss with BceWithLogitsBackward for logits and targets; bceNone_rightBackward and bceSum_rightBackward are the other reductions; bceElem_eq_plain shows that the stable form equals the plain weighted BCE. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -171,6 +213,21 @@ falsification_tests:
   prediction: 'BCEWithLogitsLoss::with_pos_weight(3.0).forward([0.5,-1.2,2.0,0.1], soft=[0.7,0.2,0.9,0.4]) mean == torch 1.0379231 within 1e-5'
   test: cargo test -p aprender-core --lib falsify_lf_007_bce_pos_weight_pytorch_parity
   if_fails: pos_weight scales the whole loss instead of only the positive log-sigmoid term, diverging from PyTorch for soft targets
+- id: FALSIFY-LF-BWD-SMOOTH-L1
+  rule: Smooth L1 backward step
+  prediction: backward equals the central difference on both branches
+  test: cargo test -p aprender-core --lib falsify_lg_smooth_l1_backward
+  if_fails: No step is recorded, or a branch is wrong
+- id: FALSIFY-LF-BWD-SMOOTH-L1-ZERO
+  rule: Smooth L1 with beta 0 at difference 0
+  prediction: the gradient is 0 and finite
+  test: cargo test -p aprender-core --lib falsify_lg_smooth_l1_zero_beta_zero_difference
+  if_fails: 0/0 gives NaN
+- id: FALSIFY-LF-BWD-BCE-LOGITS
+  rule: BCE with logits backward step
+  prediction: backward by logits and targets equals the central difference
+  test: cargo test -p aprender-core --lib falsify_lg_bce_with_logits_backward
+  if_fails: No step is recorded, or pos_weight is applied to the whole loss
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
