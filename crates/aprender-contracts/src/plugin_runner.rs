@@ -76,12 +76,15 @@ fn own_group(cmd: &mut Command) -> &mut Command {
 }
 
 /// End a timed-out plugin and its process group, then reap the plugin. Without a
-/// `kill` program (and off Unix) only the plugin itself is ended.
+/// shell (and off Unix) only the plugin itself is ended.
 fn end_plugin(child: &mut Child) {
-    // `--` is required: some `kill` programs misread a bare negative id.
+    // The shell's own `kill`, not the `kill` program: some versions of that
+    // program read a small group number as a signal number and end nothing.
+    // `--` keeps the negative id from being read as an option.
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+    let _ = Command::new("sh")
+        .args(["-c", r#"kill -s KILL -- "-$1""#, "sh"])
+        .arg(child.id().to_string())
         .stderr(Stdio::null())
         .status();
     let _ = child.kill();
