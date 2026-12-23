@@ -19,6 +19,10 @@ impl NLLLoss {
         let mut picked = Vec::with_capacity(batch_size);
         for b in 0..batch_size {
             let target = targets.data()[b] as usize;
+            assert!(
+                target < num_classes,
+                "Target class {target} out of bounds for {num_classes} classes"
+            );
             picked.push(b * num_classes + target);
             losses.push(-log_probs.data()[b * num_classes + target]);
         }
