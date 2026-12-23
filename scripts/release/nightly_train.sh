@@ -107,7 +107,7 @@ LANES='ci-main;verdict;ci / gate + workspace-test (merge, autopilot wait);.githu
 deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
 deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
-deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
+deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^(x86_64|aarch64)-unknown-linux-gnu on ;2
 deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
 models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$
 readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^readiness$
@@ -1009,6 +1009,14 @@ self_test() {
     }
     d="$tmp/assets"; mkdir -p "$d"
     row a_failed_rehearsal_tag_job_is_red_not_older_green 0 "$(printf 'assets\tlab\tred')" "RELEASABLE H=" -- st_assets_row
+    # deep-bins-build is the build matrix's two jobs only (#7073): an assets job never votes, a missing build job is not green
+    st_bins_row() {
+        local d="$tmp/bins$#" n; mkdir -p "$d"; printf '%s\n' "$ST_C" > "$d/C"; printf 'ok\n' > "$d/read"; printf '601\t1\n' > "$d/attempts.tsv"
+        for n in "$@" "all [[bin]]s x86_64-unknown-linux-gnu on intel=FAILURE"; do printf 'wf\t.github/workflows/nightly.yml\t601\tschedule\tmain\t%s\t2026-10-04T00:37:00Z\tCOMPLETED\tFAILURE\t%s\tCOMPLETED\t%s\t2026-10-04T00:38:00Z\t2026-10-04T00:40:00Z\t1\n' "$ST_C" "${n%=*}" "${n##*=}"; done > "$d/runs.tsv"
+        decide "$(printf '%s\n' "$LANES" | awk -F ';' '$1 == "deep-bins-build"')" "$d" 2026-10-04T06:00:00Z; cat "$d/lanes.tsv"
+    }
+    row deep_bins_build_ignores_assets_jobs 0 "$(printf 'deep-bins-build\tverdict\tgreen')" "" -- st_bins_row "x86_64-unknown-linux-gnu on yoga=SUCCESS" "aarch64-unknown-linux-gnu on gx10=SUCCESS"
+    row deep_bins_build_missing_a_build_job 0 "1 of 2 required job(s) present" "" -- st_bins_row "x86_64-unknown-linux-gnu on yoga=SUCCESS"
     d="$tmp/noprod"; fixture "$d"
     st_a_lane_without_a_producer_is_not_measured() { decide "$ST_LANES
 v-e;verdict;check E;-;-;-" "$d" 2026-10-04T06:00:00Z; cat "$d/line" "$d/lanes.tsv"; }
