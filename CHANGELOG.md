@@ -59,6 +59,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **Active learning queries refuse input they cannot score**: `UncertaintySampling`, `EntropySampling` and `ExpectedModelChange` (without gradient norms) panic on an empty prediction (they scored it 1.0, 0.0 and 0.0), and `QueryByCommittee::score_committee` checks the number of members first and refuses empty or uneven predictions and uneven sample counts.
 
 ## [0.82.0] - 2026-12-19
 

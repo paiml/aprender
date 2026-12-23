@@ -10,6 +10,10 @@ use crate::primitives::Vector;
 /// Active learning query strategy trait.
 pub trait QueryStrategy {
     /// Score samples for querying (higher = more informative).
+    ///
+    /// # Panics
+    ///
+    /// Panics if any prediction is empty.
     fn score(&self, predictions: &[Vector<f32>]) -> Vec<f32>;
 
     /// Select top-k samples to query.
@@ -24,6 +28,13 @@ pub trait QueryStrategy {
         indices.truncate(k);
         indices
     }
+}
+
+fn check_non_empty_prediction(p: &Vector<f32>) {
+    assert!(
+        !p.as_slice().is_empty(),
+        "a prediction must hold at least 1 probability, got 0"
+    );
 }
 
 /// Uncertainty sampling: query samples with lowest confidence.
@@ -43,6 +54,7 @@ impl QueryStrategy for UncertaintySampling {
         predictions
             .iter()
             .map(|p| {
+                check_non_empty_prediction(p);
                 let max_prob = p.as_slice().iter().fold(0.0_f32, |a, &b| a.max(b));
                 1.0 - max_prob // Lower confidence = higher score
             })
@@ -97,6 +109,7 @@ impl QueryStrategy for EntropySampling {
         predictions
             .iter()
             .map(|p| {
+                check_non_empty_prediction(p);
                 let mut entropy = 0.0;
                 for &prob in p.as_slice() {
                     if prob > 1e-10 {
@@ -125,11 +138,12 @@ impl QueryByCommittee {
     ///
     /// # Panics
     ///
-    /// If there are predictions from other than `n_members` members.
+    /// Panics if the number of members differs from `n_members`, members have
+    /// different sample counts, or any prediction is empty or differs in length.
     // Contract: active-learning-v1, equation = "qbc_score"
     #[must_use]
     pub fn score_committee(&self, committee_preds: &[Vec<Vector<f32>>]) -> Vec<f32> {
-        if committee_preds.is_empty() || committee_preds[0].is_empty() {
+        if committee_preds.is_empty() {
             return vec![];
         }
 
@@ -142,7 +156,27 @@ impl QueryByCommittee {
         );
 
         let n_samples = committee_preds[0].len();
+        for (m, member) in committee_preds.iter().enumerate() {
+            let len = member.len();
+            assert!(
+                len == n_samples,
+                "member {m} has {len} samples, expected {n_samples}"
+            );
+        }
+        if n_samples == 0 {
+            return vec![];
+        }
         let n_classes = committee_preds[0][0].len();
+        for (m, member) in committee_preds.iter().enumerate() {
+            for (s, pred) in member.iter().enumerate() {
+                check_non_empty_prediction(pred);
+                let len = pred.len();
+                assert!(
+                    len == n_classes,
+                    "member {m} sample {s} has {len} probabilities, expected {n_classes}"
+                );
+            }
+        }
 
         (0..n_samples)
             .map(|i| {
@@ -368,6 +402,11 @@ impl ExpectedModelChange {
     /// Score samples by expected gradient magnitude.
     ///
     /// Uses prediction uncertainty as proxy for gradient magnitude.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `gradient_norms` length differs from `predictions`, or without
+    /// norms if any prediction is empty or `min_grad_norm > 0.0` with predictions.
     #[must_use]
     pub fn score(&self, predictions: &[Vector<f32>], gradient_norms: Option<&[f32]>) -> Vec<f32> {
         if let Some(norms) = gradient_norms {
@@ -393,6 +432,7 @@ impl ExpectedModelChange {
             predictions
                 .iter()
                 .map(|p| {
+                    check_non_empty_prediction(p);
                     let mut entropy = 0.0;
                     for &prob in p.as_slice() {
                         if prob > 1e-10 {
