@@ -1041,14 +1041,7 @@ impl ClassifyPipeline {
             }
         }
 
-        let mut params: Vec<&mut Tensor> = Vec::new();
-        if !self.config.quantize_nf4 {
-            for lora in &mut self.lora_layers {
-                params.extend(lora.trainable_params());
-            }
-        }
-        params.extend(self.classifier.parameters_mut());
-        self.optimizer.step_refs(&mut params);
+        self.step_host_optimizer();
 
         BatchResult {
             avg_loss: total_loss / batch_size as f32,
@@ -1078,18 +1071,12 @@ impl ClassifyPipeline {
         &mut self,
         samples: &[TokenizedSample],
     ) -> Option<(f32, usize)> {
-        self.wgpu_forward_pass.as_ref()?;
+        let wgpu_pass = self.wgpu_forward_pass.as_ref().filter(|_| self.wgpu_pass_allowed())?;
 
         let batch_token_ids: Vec<Vec<u32>> = samples.iter().map(|s| s.token_ids.clone()).collect();
 
-        let lora_ref =
-            if self.lora_layers.is_empty() { None } else { Some(self.lora_layers.as_slice()) };
-
-        let hiddens = self
-            .wgpu_forward_pass
-            .as_ref()
-            .expect("checked is_none above")
-            .forward_hidden_batch(&self.model, &batch_token_ids, lora_ref)
+        let hiddens = wgpu_pass
+            .forward_hidden_batch(&self.model, &batch_token_ids, None)
             .map_err(|e| {
                 eprintln!("[wgpu] Batched forward failed, falling back to per-sample: {e}");
             })

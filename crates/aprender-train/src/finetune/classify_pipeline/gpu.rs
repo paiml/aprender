@@ -194,10 +194,9 @@ impl ClassifyPipeline {
         }
 
         // GPU-SHARE-002: Acquire VRAM reservation before allocating
-        let mut vram_guard = Self::acquire_vram_guard(model_config, classify_config);
-        if vram_guard.is_none() {
+        let Some(mut vram_guard) = Self::acquire_vram_guard(model_config, classify_config) else {
             return (None, None, None, None);
-        }
+        };
 
         let trainer = match CudaTrainer::new() {
             Ok(t) => {
@@ -252,33 +251,18 @@ impl ClassifyPipeline {
                 let q_lora_idx = i * 2;
                 let v_lora_idx = i * 2 + 1;
 
-                // Q LoRA
-                let q_a_data;
-                let q_b_data;
-                let q_lora = if q_lora_idx < lora_layers.len() {
-                    q_a_data = lora_layers[q_lora_idx].lora_a().data();
-                    q_b_data = lora_layers[q_lora_idx].lora_b().data();
-                    Some((
-                        q_a_data.as_slice().expect("contiguous lora_a_q"),
-                        q_b_data.as_slice().expect("contiguous lora_b_q"),
-                    ))
-                } else {
-                    None
-                };
-
-                // V LoRA
-                let v_a_data;
-                let v_b_data;
-                let v_lora = if v_lora_idx < lora_layers.len() {
-                    v_a_data = lora_layers[v_lora_idx].lora_a().data();
-                    v_b_data = lora_layers[v_lora_idx].lora_b().data();
-                    Some((
-                        v_a_data.as_slice().expect("contiguous lora_a_v"),
-                        v_b_data.as_slice().expect("contiguous lora_b_v"),
-                    ))
-                } else {
-                    None
-                };
+                let q_lora = lora_layers.get(q_lora_idx).map(|l| {
+                    (
+                        l.lora_a().data().as_slice().expect("contiguous lora_a_q"),
+                        l.lora_b().data().as_slice().expect("contiguous lora_b_q"),
+                    )
+                });
+                let v_lora = lora_layers.get(v_lora_idx).map(|l| {
+                    (
+                        l.lora_a().data().as_slice().expect("contiguous lora_a_v"),
+                        l.lora_b().data().as_slice().expect("contiguous lora_b_v"),
+                    )
+                });
 
                 // ENT-270: Extract QK-norm weights if present
                 let q_norm_data = layer
@@ -377,25 +361,23 @@ impl ClassifyPipeline {
         assert_eq!(blocks.len(), model.config.num_hidden_layers);
 
         // C-SCRATCH-001: Allocate one shared scratch for NF4 (saves 7.5 GB for Qwen3-4B)
-        let shared_scratch = if quantize_nf4 {
-            match CudaBlockScratch::new(model_config, max_seq_len, &ctx, classify_config.lora_rank)
-            {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("[CUDA] Failed to allocate shared scratch: {e} — using CPU");
-                    return (None, None, None, None);
-                }
+        let shared_scratch = match quantize_nf4
+            .then(|| {
+                CudaBlockScratch::new(model_config, max_seq_len, &ctx, classify_config.lora_rank)
+            })
+            .transpose()
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[CUDA] Failed to allocate shared scratch: {e} — using CPU");
+                return (None, None, None, None);
             }
-        } else {
-            None // fp32 blocks own their scratch (needed for backward)
         };
 
         // GPU-SHARE-002: Update actual VRAM usage after all allocations
-        if let Some(ref mut guard) = vram_guard {
-            let _ = guard.update_actual(guard.budget_mb());
-        }
+        let _ = vram_guard.update_actual(vram_guard.budget_mb());
 
-        (Some(trainer), Some(blocks), shared_scratch, vram_guard)
+        (Some(trainer), Some(blocks), shared_scratch, Some(vram_guard))
     }
 
     /// Initialize GPU training state for full-finetune backward pass (F-CUDA-014).
@@ -1222,6 +1204,15 @@ impl ClassifyPipeline {
         }
     }
 
+    /// Whether the wgpu forward pass may run on this pipeline.
+    ///
+    /// Allowed only for linear-probe pipelines (no LoRA adapters): the batched wgpu
+    /// forward detaches FFN outputs from autograd and the single-sample pass ignores adapters.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn wgpu_pass_allowed(&self) -> bool {
+        self.lora_layers.is_empty()
+    }
+
     /// Forward pass through transformer layers, dispatching to GPU when available.
     ///
     /// Priority: CUDA > wgpu > CPU
@@ -1243,7 +1234,9 @@ impl ClassifyPipeline {
 
         // wgpu fallback (batched FFN matmuls on GPU, attention on CPU)
         #[cfg(feature = "gpu")]
-        if let Some(ref wgpu_pass) = self.wgpu_forward_pass {
+        if let Some(wgpu_pass) =
+            self.wgpu_forward_pass.as_ref().filter(|_| self.wgpu_pass_allowed())
+        {
             match wgpu_pass.forward_hidden(&self.model, token_ids) {
                 Ok(tensor) => return tensor,
                 Err(e) => {

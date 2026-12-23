@@ -105,26 +105,8 @@ impl ClassifyPipeline {
             }
         }
 
-        // CPU optimizer step
-        // KAIZEN-011: Include LoRA in CPU optimizer when NOT on CUDA
-        let has_cuda_training = {
-            #[cfg(feature = "cuda")]
-            {
-                self.gpu_training.is_some()
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                false
-            }
-        };
-        let mut params: Vec<&mut Tensor> = Vec::new();
-        if !self.config.quantize_nf4 || !has_cuda_training {
-            for lora in &mut self.lora_layers {
-                params.extend(lora.trainable_params());
-            }
-        }
-        params.extend(self.classifier.parameters_mut());
-        self.optimizer.step_refs(&mut params);
+        // CPU optimizer step (KAIZEN-011)
+        self.step_host_optimizer();
 
         loss_val
     }
@@ -213,18 +195,15 @@ impl ClassifyPipeline {
             }
         }
         // CPU optimizer step (KAIZEN-011)
-        let has_cuda_training = {
-            #[cfg(feature = "cuda")]
-            {
-                self.gpu_training.is_some()
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                false
-            }
-        };
+        self.step_host_optimizer();
+    }
+
+    /// Step the host AdamW optimizer over classifier weights and host-trained LoRA adapters.
+    ///
+    /// Skips LoRA on the host only when NF4 QLoRA runs on CUDA (`quantize_nf4 && is_gpu_training`).
+    fn step_host_optimizer(&mut self) {
         let mut params: Vec<&mut Tensor> = Vec::new();
-        if !self.config.quantize_nf4 || !has_cuda_training {
+        if !(self.config.quantize_nf4 && self.is_gpu_training()) {
             for lora in &mut self.lora_layers {
                 params.extend(lora.trainable_params());
             }
@@ -260,20 +239,13 @@ impl ClassifyPipeline {
     /// Returns `Some((total_loss, correct))` on success, `None` to fall back.
     #[cfg(feature = "gpu")]
     fn try_train_batch_wgpu(&mut self, samples: &[SafetySample]) -> Option<(f32, usize)> {
-        self.wgpu_forward_pass.as_ref()?;
+        let wgpu_pass = self.wgpu_forward_pass.as_ref().filter(|_| self.wgpu_pass_allowed())?;
 
         let batch_token_ids: Vec<Vec<u32>> =
             samples.iter().map(|s| self.tokenize(&s.input)).collect();
 
-        // KAIZEN-010: Pass LoRA layers so gradients flow through Q/V adapters
-        let lora_ref =
-            if self.lora_layers.is_empty() { None } else { Some(self.lora_layers.as_slice()) };
-
-        let hiddens = self
-            .wgpu_forward_pass
-            .as_ref()
-            .expect("checked is_none above")
-            .forward_hidden_batch(&self.model, &batch_token_ids, lora_ref)
+        let hiddens = wgpu_pass
+            .forward_hidden_batch(&self.model, &batch_token_ids, None)
             .map_err(|e| {
                 eprintln!("[wgpu] Batched forward failed, falling back to per-sample: {e}");
             })
@@ -371,15 +343,7 @@ impl ClassifyPipeline {
         }
 
         // ── 3. Optimizer step ──────────────────────────────────────────
-        // NF4 mode: only classifier head (LoRA trained on GPU in backward)
-        let mut params: Vec<&mut Tensor> = Vec::new();
-        if !self.config.quantize_nf4 {
-            for lora in &mut self.lora_layers {
-                params.extend(lora.trainable_params());
-            }
-        }
-        params.extend(self.classifier.parameters_mut());
-        self.optimizer.step_refs(&mut params);
+        self.step_host_optimizer();
 
         // ── 4. Zero gradients for next cycle ───────────────────────────
         self.zero_all_gradients();
