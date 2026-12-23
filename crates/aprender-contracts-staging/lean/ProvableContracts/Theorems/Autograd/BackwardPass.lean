@@ -10,10 +10,9 @@ import Mathlib.Tactic.Ring
 /-!
 # Backward Pass Order and Total Derivative
 
-Proves that the backward pass in `crates/aprender-train/src/autograd/backward.rs` (`pass`,
-`finish`, and `Step::backward`) computes the exact total derivative when each step runs once from
-newest value to oldest, is linear in the incoming seed, splits cleanly across nested `finish`
-calls, and differs from the old run-at-once order on shared values.
+Proves that the backward pass in `crates/aprender-train/src/autograd/backward.rs` (`pass` and
+`Step::backward`) computes the exact total derivative when each step runs once from newest value
+to oldest, is linear in the incoming seed, and differs from the old order on shared values.
 -/
 
 namespace ProvableContracts.Autograd
@@ -434,27 +433,18 @@ theorem pass_add {n : ℕ} (J : Fin n → Fin n → ℝ) (a b : Fin n → ℝ) :
     pass J (a + b) = pass J a + pass J b :=
   foldl_step_add J (List.finRange n).reverse a b
 
-/-- Splitting `pass` after the first `c` newest steps and resuming on the remaining older steps
-gives the same gradients; this models nested `finish` inside an outer `pass` in
-`crates/aprender-train/src/autograd/backward.rs`. -/
-theorem nested_pass {n : ℕ} (J : Fin n → Fin n → ℝ) (seed : Fin n → ℝ) (c : ℕ) :
-    pass J seed =
-      ((List.finRange n).reverse.drop c).foldl (step J)
-        (((List.finRange n).reverse.take c).foldl (step J) seed) := by
-  unfold pass
-  rw [← List.foldl_append, List.take_append_drop]
-
-/-- The old run-at-once order before `pass` and `Step::backward` in
-`crates/aprender-train/src/autograd/backward.rs`: each entry `(j, d)` in `uses k` adds
-`g k * d` into `j` and immediately runs `j`'s step, with `fuel` ensuring termination. -/
+/-- The old order of `AddBackward`, `MulBackward`, and `AddScaledBackward` in
+`crates/aprender-train/src/autograd/ops/basic.rs` before the repair in `backward.rs`: first add
+`g k * d` to all inputs `(j, d)` in `uses k`, then run each input's step in turn, with `fuel`
+ensuring termination. -/
 def runAtOnce {n : ℕ} (uses : Fin n → List (Fin n × ℝ)) :
     ℕ → (Fin n → ℝ) → Fin n → (Fin n → ℝ)
   | 0, g, _ => g
   | fuel + 1, g, k =>
     let gk := g k
-    (uses k).foldl (fun acc p =>
-      let acc' := fun i => if i = p.1 then acc i + gk * p.2 else acc i
-      runAtOnce uses fuel acc' p.1) g
+    let added := (uses k).foldl
+      (fun acc p => fun i => if i = p.1 then acc i + gk * p.2 else acc i) g
+    (uses k).foldl (fun acc p => runAtOnce uses fuel acc p.1) added
 
 /-- Jacobian induced by a list of uses: sums the derivatives of all uses of `j` in `uses k`. -/
 def jacobianOfUses {n : ℕ} (uses : Fin n → List (Fin n × ℝ)) (k j : Fin n) : ℝ :=
@@ -467,39 +457,35 @@ def twoUseGraph (k : Fin 3) : List (Fin 3 × ℝ) :=
   | 2 => [(1, 1), (1, 1)]
   | _ => []
 
-/-- Counterexample to the old run-at-once order replaced by `Step::backward` and `pass` in
-`crates/aprender-train/src/autograd/backward.rs`: on `a = 2 * w`, `loss = a + a`, running each
-step immediately upon gradient arrival gives `6` for `w`, whereas `pass` gives `4`. -/
+/-- Counterexample to the old order of `AddBackward`, `MulBackward`, and `AddScaledBackward` in
+`crates/aprender-train/src/autograd/ops/basic.rs` before the repair in `backward.rs` (add to all
+inputs, then run each input's step): on `a = 2 * w`, `loss = a + a`, `a` has gradient `2` when
+its step runs twice, giving `8` for `w`, whereas `pass` gives `4`. -/
 theorem run_at_once_is_wrong :
-    runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 6 ∧
+    runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 0 = 8 ∧
     pass (jacobianOfUses twoUseGraph) (Pi.single 2 1) 0 = 4 := by
-  set s : Fin 3 → ℝ := Pi.single 2 1
-  have hs0 : s 0 = 0 := Pi.single_eq_of_ne (by decide : (0 : Fin 3) ≠ 2) 1
-  have hs1 : s 1 = 0 := Pi.single_eq_of_ne (by decide : (1 : Fin 3) ≠ 2) 1
-  have hs2 : s 2 = 1 := by
-    dsimp only [s]
-    rw [Pi.single_eq_same]
-  have h01 : (0 : Fin 3) ≠ 1 := by decide
-  have h10 : (1 : Fin 3) ≠ 0 := by decide
   constructor
-  · have hr1 : ∀ g, runAtOnce twoUseGraph 2 g 1 =
-        fun i => if i = 0 then g i + g 1 * 2 else g i := fun _ => rfl
-    have hr1_0 : ∀ g, runAtOnce twoUseGraph 2 g 1 0 = g 0 + g 1 * 2 := fun g => by
-      exact (congrFun (hr1 g) 0).trans (if_pos rfl)
-    have hr1_1 : ∀ g, runAtOnce twoUseGraph 2 g 1 1 = g 1 := fun g => by
-      exact (congrFun (hr1 g) 1).trans (if_neg h10)
-    have hr2 : runAtOnce twoUseGraph 3 s 2 =
-        runAtOnce twoUseGraph 2
+  · have h0 : ∀ g, runAtOnce twoUseGraph 2 g 1 =
+        (fun i => if i = 0 then g i + g 1 * 2 else g i) := fun _ => rfl
+    have h1 : runAtOnce twoUseGraph 3 (Pi.single 2 1) 2 =
+        runAtOnce twoUseGraph 2 (runAtOnce twoUseGraph 2
           (fun i => if i = 1 then
-            runAtOnce twoUseGraph 2 (fun j => if j = 1 then s j + s 2 * 1 else s j) 1 i +
-              s 2 * 1
-          else
-            runAtOnce twoUseGraph 2 (fun j => if j = 1 then s j + s 2 * 1 else s j) 1 i)
-          1 := rfl
-    rw [hr2, hr1_0, if_neg h01, if_pos (rfl : (1 : Fin 3) = 1), hr1_0, hr1_1,
-      if_neg h01, if_pos (rfl : (1 : Fin 3) = 1), hs0, hs1, hs2]
-    norm_num
-  · let J := jacobianOfUses twoUseGraph
+              (if i = 1 then (Pi.single 2 1 : Fin 3 → ℝ) i + (Pi.single 2 1 : Fin 3 → ℝ) 2 * 1
+                else (Pi.single 2 1 : Fin 3 → ℝ) i) + (Pi.single 2 1 : Fin 3 → ℝ) 2 * 1
+            else (if i = 1 then
+              (Pi.single 2 1 : Fin 3 → ℝ) i + (Pi.single 2 1 : Fin 3 → ℝ) 2 * 1
+              else (Pi.single 2 1 : Fin 3 → ℝ) i)) 1) 1 := rfl
+    rw [h1, h0, h0]
+    norm_num [Pi.single_apply, show (0 : Fin 3) ≠ 2 by decide, show (1 : Fin 3) ≠ 2 by decide,
+      show (1 : Fin 3) ≠ 0 by decide]
+  · set s : Fin 3 → ℝ := Pi.single 2 1
+    have hs0 : s 0 = 0 := Pi.single_eq_of_ne (by decide : (0 : Fin 3) ≠ 2) 1
+    have hs1 : s 1 = 0 := Pi.single_eq_of_ne (by decide : (1 : Fin 3) ≠ 2) 1
+    have hs2 : s 2 = 1 := by
+      dsimp only [s]
+      rw [Pi.single_eq_same]
+    have h10 : (1 : Fin 3) ≠ 0 := by decide
+    let J := jacobianOfUses twoUseGraph
     have hJ00 : J 0 0 = 0 := by
       change (([] : List (Fin 3 × ℝ)).map fun p => if p.1 = 0 then p.2 else 0).sum = 0
       rw [List.map_nil, List.sum_nil]
