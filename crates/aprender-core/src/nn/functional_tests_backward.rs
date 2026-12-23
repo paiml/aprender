@@ -62,3 +62,17 @@ fn falsify_fg_linear_bias_backward() {
     // A bias with a leading axis of one is accepted too.
     check(&[0.5, -0.5], &[1, 2], |b| linear(&x, &weight, Some(b)));
 }
+
+#[test]
+fn falsify_fg_softmax_backward() {
+    check(&X, &[2, 3], |x| softmax(x, -1));
+    check(&X, &[1, 2, 3], |x| softmax(x, -1));
+    // The tensor method shares the forward code and records its own step once.
+    check(&X, &[2, 3], Tensor::softmax);
+}
+
+#[test]
+fn falsify_fg_log_softmax_backward() {
+    check(&X, &[2, 3], |x| log_softmax(x, -1));
+    check(&X, &[1, 2, 3], |x| log_softmax(x, -1));
+}
