@@ -172,6 +172,16 @@ fn test_teacher_forcing_exponential_both_zero_stays_zero() {
 }
 
 #[test]
+fn test_teacher_forcing_exponential_tiny_initial_ratio_is_not_clamped() {
+    let flat = TeacherForcing::exponential(1e-12, 1e-12, 2);
+    assert_eq!(flat.get_ratio(1), 1e-12);
+    let decay = TeacherForcing::exponential(1e-12, 1e-14, 2);
+    assert!((decay.get_ratio(1) - 1e-13).abs() < 1e-15);
+    let grow = TeacherForcing::exponential(1e-40, 1.0, 2);
+    assert!((grow.get_ratio(1) - 1e-20).abs() < 1e-22);
+}
+
+#[test]
 #[should_panic(expected = "min_tokens_to_keep must be at least 1, got 0")]
 fn test_nucleus_min_tokens_zero_is_refused() {
     let _ = NucleusSampler::new(0.5).with_min_tokens_to_keep(0);
