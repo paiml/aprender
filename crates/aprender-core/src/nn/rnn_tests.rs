@@ -474,3 +474,14 @@ fn test_lstm_num_parameters() {
     // Total: 880 + 1680 = 2560
     assert_eq!(lstm.num_parameters(), 2560);
 }
+
+#[test]
+fn falsify_rnn_gru_backward() {
+    // Two samples, three steps: every step depends on the one before.
+    crate::nn::conv::tests_conv_backward::check(&mut GRU::new(3, 2), &[2, 3, 3]);
+}
+
+#[test]
+fn falsify_rnn_lstm_backward() {
+    crate::nn::conv::tests_conv_backward::check(&mut LSTM::new(3, 2), &[2, 3, 3]);
+}

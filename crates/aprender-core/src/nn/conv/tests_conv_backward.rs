@@ -16,7 +16,7 @@ fn loss<M: Module>(layer: &M, x: &Tensor) -> f32 {
 }
 
 /// Checks the gradient of the input and of every parameter of `layer`.
-fn check<M: Module>(layer: &mut M, shape: &[usize]) {
+pub(crate) fn check<M: Module>(layer: &mut M, shape: &[usize]) {
     clear_graph();
     let data = wave(shape.iter().product(), 0.9);
     let x = Tensor::new(&data, shape).requires_grad();

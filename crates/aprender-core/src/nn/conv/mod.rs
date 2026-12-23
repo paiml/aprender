@@ -426,7 +426,7 @@ pub use maxpool2d::*;
 
 #[cfg(test)]
 #[path = "tests_conv_backward.rs"]
-mod tests_conv_backward;
+pub(crate) mod tests_conv_backward;
 
 #[cfg(test)]
 #[path = "tests_pool_flatten_backward_gradflow.rs"]
