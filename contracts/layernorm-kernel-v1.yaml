@@ -38,7 +38,45 @@ equations:
     preconditions:
     - input.iter().all(|v| v.is_finite())
     - input.len() > 0
+  layernorm_broadcast_backward:
+    formula: >-
+      y_i = z_i*gamma_(i mod p) + beta_(i mod q); dgamma_j = Σ g_i*z_i and dbeta_j = Σ g_i,
+      over all i read at entry j
+    domain: z fixed (normalised values), gamma in R^p, beta in R^q, p, q >= 1
+    codomain: gradients of gamma (length p) and beta (length q)
+    invariants:
+    - a length-1 weight or bias gets one number, the sum over all elements
+    preconditions:
+    - gamma.len() >= 1
+    - beta.len() >= 1
+    lean_theorem: ProvableContracts.Autograd.lnBroadcast_rightBackward
+  layernorm_broadcast_backward_mod:
+    formula: entry j of a parameter of length p gets the sum over all i with i mod p = j
+    domain: rows of length n, p, q >= 1
+    codomain: gradients of length p and q
+    invariants:
+    - the index map is i mod p
+    lean_theorem: ProvableContracts.Autograd.lnBroadcastMod_rightBackward
 proof_obligations:
+- id: LN-BCAST-012
+  type: equivalence
+  property: A broadcast weight or bias of layer norm gets the sum of the arriving gradient
+  formal: ∀ j ⇒ dbeta_j = Σ g_i ∧ dgamma_j = Σ g_i*z_i over all i with i mod len = j
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.lnBroadcast_rightBackward
+    module: ProvableContracts.Theorems.Autograd.LayerNormBroadcast
+    status: proved
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      The weight and bias part of LayerNormBackward (aprender-train
+      autograd::ops::normalize, used by layer_norm and LayerNorm::forward_batched);
+      the normalised values are constants for this step, the input step is not covered here.
+      Also lnBroadcastMod_rightBackward (index i mod p) and lnBroadcastBwd_one (length 1).
+      lnBroadcastOldBias_not_rightBackward and lnBroadcastOldWeight_not_rightBackward
+      show that one gradient per element, read at entry 0, is wrong. The theorem is about
+      real numbers; f32 rounding, and that the code follows the formula, are tested, not proved.
 - id: LN-INV-001
   type: invariant
   property: Centering
@@ -125,10 +163,10 @@ proof_obligations:
     - Mathlib.Algebra.BigOperators.Group.Finset
     notes: mean(x+c) = mean(x)+c, so centered values unchanged, variance unchanged
 verification_summary:
-  total_obligations: 6
+  total_obligations: 7
   l2_property_tested: 6
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 6
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -184,6 +222,11 @@ enforcement:
     check: contract_tests::FALSIFY-LN-002
     severity: ERROR
 falsification_tests:
+- id: FALSIFY-LN-BCAST-001
+  rule: Broadcast weight and bias gradients
+  prediction: a length-1 weight or bias gets one gradient equal to the central difference
+  test: cargo test -p aprender-train --lib ln_broadcast_grad_tests
+  if_fails: One gradient per element is kept instead of their sum
 - id: FALSIFY-LN-001
   rule: Centering
   prediction: '|mean(LN(x)) - mean(beta)| < 1e-5 with gamma=1'
