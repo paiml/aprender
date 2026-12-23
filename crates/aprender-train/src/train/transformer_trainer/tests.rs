@@ -929,7 +929,7 @@ fn test_ent_lora_001_lora_train_batch() {
 #[test]
 fn test_ent_lora_001_lora_updates_only_adapters() {
     // FALSIFY-LoRA-FREEZE-001: Base attention/FFN weights must NOT change during LoRA training
-    // Norm weights ARE allowed to change (they're trainable in LoRA mode)
+    // Norm weights must not change either: the saved adapter does not hold them
     let model_config = TransformerConfig::tiny();
     let config = TransformerTrainConfig::new(model_config.clone()).with_lora(
         4,
