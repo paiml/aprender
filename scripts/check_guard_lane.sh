@@ -120,7 +120,7 @@ n=$((n + 1))
 stop_out="$work/stop-out"; : > "$stop_out"
 env -u GH_TOKEN GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$stop_out" bash "$REPO_ROOT/scripts/guard_lane_stop.sh" --run > /dev/null 2>&1
 stop_rc=$?
-wf="$REPO_ROOT/.github/workflows/guards-nightly.yml"
+wf="$REPO_ROOT/.github/workflows/nightly-quality.yml"
 if [ "$stop_rc" -ne 0 ] && [ ! -s "$stop_out" ] && grep -q "steps.lab_guard_lane_stop.outputs.decision == 'run'" "$wf" &&
     ! grep -q "steps.lab_guard_lane_stop.outputs.decision != " "$wf"; then
     echo "ok   stop-step-error (rc=$stop_rc, no decision written, lane runs only on decision == run)"

@@ -52,8 +52,6 @@ on:
         required: false
         default: false
         type: boolean
-env:
-  MANIFEST_URL: "https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json"
 permissions:
   contents: read
 concurrency:
@@ -80,6 +78,7 @@ jobs:
         id: gate
         timeout-minutes: 150
         env:
+          MANIFEST_URL: "https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -332,6 +331,8 @@ jobs:
           merge-multiple: true
       - name: Merge the manifest
         id: merge
+        env:
+          MANIFEST_URL: "https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json"
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -1160,6 +1161,7 @@ jobs:
       checks: read
       issues: read
       pull-requests: read
+  # assets-*: GENERATED from binary-release.yml by scripts/release/assets_rehearsal.sh gen. Do not edit.
   assets-check:
     name: Rehearsal tag, and the rehearsal is still the release's build
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -1192,7 +1194,7 @@ jobs:
           done
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The workflow is binary-release.yml's build, regenerated, and cannot upload
         run: |
           set -euo pipefail
@@ -1204,11 +1206,9 @@ jobs:
           bash scripts/release/assets_rehearsal.sh --check
       - name: Rehearsal tag
         id: tag
-        shell: bash
+        shell: bash # -eo pipefail: a failed tag fails the step, never an empty tag under tee
         run: bash scripts/release/assets_rehearsal.sh tag | tee -a "$GITHUB_OUTPUT"
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-build:
     name: pv ${{ matrix.target }} on ${{ matrix.host }}
     timeout-minutes: 120
@@ -1220,12 +1220,12 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             image: rust:1.93.0-bookworm
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
           - target: x86_64-unknown-linux-gnu
             image: rust:1.93.0-bullseye
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
           - target: aarch64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: gx10
@@ -1376,15 +1376,13 @@ jobs:
           if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
           echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the checksums as a run artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/rehearsal-keep/
           if-no-files-found: error
           retention-days: 5
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-build-all-bins:
     name: all [[bin]]s ${{ matrix.target }} on ${{ matrix.host }}
     needs: assets-check
@@ -1395,8 +1393,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1545,15 +1543,13 @@ jobs:
           if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
           echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the checksums as a run artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/rehearsal-keep/
           if-no-files-found: error
           retention-days: 5
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-build-apr-cuda:
     name: apr (cuda) ${{ matrix.target }} on ${{ matrix.host }}
     timeout-minutes: 120
@@ -1564,8 +1560,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -1618,7 +1614,12 @@ jobs:
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
       - name: Preflight — this box has the tools this job assumes
-        run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+        run: |
+          if [ "${{ matrix.host }}" = "gx10" ]; then
+            bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+          else
+            bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+          fi
       - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -1654,12 +1655,13 @@ jobs:
           cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
           grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
           GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
-          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; nvidia-smi -L | head -1
+          GPU_LINE=$(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L | head -1 || echo "none (PTX/dlopen build on ${{ matrix.host }})")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; echo "$GPU_LINE"
           {
             echo "### apr (cuda) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
             echo "- toolchain: $RUSTC"
             echo "- glibc floor of this asset (the container's): $GLIBC"
-            echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
+            echo "- device present on the builder host: $GPU_LINE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the cuda feature is in the artifact
         run: |
@@ -1701,15 +1703,13 @@ jobs:
           if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
           echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the checksums as a run artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/rehearsal-keep/
           if-no-files-found: error
           retention-days: 5
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-build-apr-cpu:
     name: apr (cpu) ${{ matrix.target }} on ${{ matrix.host }}
     timeout-minutes: 120
@@ -1720,8 +1720,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1870,15 +1870,13 @@ jobs:
           if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
           echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the checksums as a run artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/rehearsal-keep/
           if-no-files-found: error
           retention-days: 5
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-build-apr-darwin:
     name: apr (cpu) aarch64-apple-darwin on mini
     timeout-minutes: 120
@@ -1912,6 +1910,12 @@ jobs:
           done
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1922,12 +1926,6 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Resolve release tag
-        id: tag
-        run: |
-          TAG="${{ needs.assets-check.outputs.tag }}"
-          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
@@ -1990,15 +1988,13 @@ jobs:
           if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
           echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the checksums as a run artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/rehearsal-keep/
           if-no-files-found: error
           retention-days: 5
     if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
-    permissions:
-      contents: read
   assets-verify:
     name: The rehearsal built every asset the release owes
     needs: [assets-check, assets-build, assets-build-all-bins, assets-build-apr-cuda, assets-build-apr-cpu, assets-build-apr-darwin]
@@ -2031,10 +2027,10 @@ jobs:
           done
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the kept checksums
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: rehearsal-*
           merge-multiple: true
@@ -2045,8 +2041,6 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           TAG: ${{ needs.assets-check.outputs.tag }}
         run: bash scripts/release/assets_rehearsal.sh verify "$TAG" "$RUNNER_TEMP/rehearsal-got" | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
-    permissions:
-      contents: read
   preflight-scope:
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 10
