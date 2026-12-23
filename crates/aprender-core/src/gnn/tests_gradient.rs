@@ -116,6 +116,80 @@ fn gcn_stacked_first_layer_gradients() {
 }
 
 #[test]
+fn gin_gradients() {
+    let mut gin = GINConv::new(3, 4, 2);
+    gin.set_eps(0.3);
+    check("GINConv", &mut gin, |m| m.parameters_mut(), &|m, x| {
+        m.forward_gnn(x, &EDGES)
+    });
+}
+
+#[test]
+fn graph_sage_gradients() {
+    let p: Params<GraphSAGEConv> = |m| m.parameters_mut();
+    let f = |m: &GraphSAGEConv, x: &Tensor| m.forward_gnn(x, &EDGES);
+    for agg in [
+        SAGEAggregation::Mean,
+        SAGEAggregation::Max,
+        SAGEAggregation::Sum,
+    ] {
+        let new = || GraphSAGEConv::new(3, 2).with_aggregation(agg);
+        check("GraphSAGEConv", &mut new(), p, &f);
+        check("GraphSAGEConv raw", &mut new().without_normalize(), p, &f);
+        check(
+            "GraphSAGEConv sampled",
+            &mut new().with_sample_size(2),
+            p,
+            &f,
+        );
+    }
+}
+
+#[test]
+fn edge_conv_gradients() {
+    check(
+        "EdgeConv",
+        &mut EdgeConv::new(3, 4, 2),
+        |m| m.parameters_mut(),
+        &|m, x| m.forward_gnn(x, &EDGES),
+    );
+}
+
+#[test]
+fn global_pool_gradients() {
+    let batch = [0, 1, 0, 1, 1];
+    let none: Params<()> = |()| Vec::new();
+    for b in [None, Some(&batch[..])] {
+        check("global_sum_pool", &mut (), none, &|(), x| {
+            global_sum_pool(x, b)
+        });
+        check("global_mean_pool", &mut (), none, &|(), x| {
+            global_mean_pool(x, b)
+        });
+        check("global_max_pool", &mut (), none, &|(), x| {
+            global_max_pool(x, b)
+        });
+    }
+}
+
+#[test]
+fn graphs_without_edges_or_nodes_still_run() {
+    let x = Tensor::ones(&[2, 3]).requires_grad();
+    let none = Tensor::zeros(&[0, 3]).requires_grad();
+    let gcn = GCNConv::without_self_loops(3, 2);
+    assert_eq!(gcn.forward_gnn(&x, &[]).shape(), &[2, 2]);
+    let sage = GraphSAGEConv::new(3, 2).with_aggregation(SAGEAggregation::Max);
+    assert_eq!(sage.forward_gnn(&x, &[]).shape(), &[2, 2]);
+    assert_eq!(
+        EdgeConv::new(3, 4, 2).forward_gnn(&none, &[]).shape(),
+        &[0, 2]
+    );
+    assert_eq!(global_sum_pool(&none, None).data(), &[0.0; 3]);
+    assert_eq!(global_max_pool(&none, None).data(), &[0.0; 3]);
+    assert_eq!(global_mean_pool(&none, None).data(), &[0.0; 3]);
+}
+
+#[test]
 fn gat_gradients() {
     check(
         "GATConv",

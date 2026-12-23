@@ -34,6 +34,7 @@
 //!   Large Graphs. `NeurIPS`.
 
 use crate::autograd::Tensor;
+use crate::gnn::message::propagate;
 use crate::primitives::Matrix;
 
 /// Adjacency matrix representation for GNN operations.
@@ -267,8 +268,8 @@ impl GCNConv {
         Self {
             in_features,
             out_features,
-            weight: Tensor::new(&weight_data, &[in_features, out_features]),
-            bias: Some(Tensor::new(&bias_data, &[out_features])),
+            weight: Tensor::new(&weight_data, &[in_features, out_features]).requires_grad(),
+            bias: Some(Tensor::new(&bias_data, &[out_features]).requires_grad()),
             use_bias: true,
             add_self_loops: true,
             normalize: true,
@@ -344,73 +345,35 @@ impl GCNConv {
             .collect();
 
         // Step 1: Transform features: H = X * W
-        let x_data = x.data();
-        let w_data = self.weight.data();
-        let mut h_data = vec![0.0f32; num_nodes * self.out_features];
+        let h = x.matmul(&self.weight);
 
-        for node in 0..num_nodes {
-            for out_f in 0..self.out_features {
-                let mut sum = 0.0f32;
-                for in_f in 0..self.in_features {
-                    sum += x_data[node * in_feat + in_f] * w_data[in_f * self.out_features + out_f];
-                }
-                h_data[node * self.out_features + out_f] = sum;
-            }
-        }
-
-        // Step 2: Message passing with normalization
-        let mut output = vec![0.0f32; num_nodes * self.out_features];
-
-        if self.normalize {
-            // Normalized adjacency: D^(-1/2) A D^(-1/2)
-            for (i, (&src, &tgt)) in adj_normalized
-                .edge_src()
-                .iter()
-                .zip(adj_normalized.edge_tgt().iter())
-                .enumerate()
-            {
-                if src < num_nodes && tgt < num_nodes {
+        // Step 2: Message passing, with D^(-1/2) A D^(-1/2) if normalizing
+        let edges: Vec<(usize, usize, f32)> = adj_normalized
+            .edge_src()
+            .iter()
+            .zip(adj_normalized.edge_tgt().iter())
+            .enumerate()
+            .filter(|(_, (&src, &tgt))| src < num_nodes && tgt < num_nodes)
+            .map(|(i, (&src, &tgt))| {
+                let coeff = if self.normalize {
                     let edge_weight = adj_normalized
                         .edge_weights
                         .as_ref()
                         .map_or(1.0, |w| w.get(i).copied().unwrap_or(1.0));
-
-                    let norm = norm_coeffs[src] * norm_coeffs[tgt] * edge_weight;
-
-                    for f in 0..self.out_features {
-                        output[tgt * self.out_features + f] +=
-                            norm * h_data[src * self.out_features + f];
-                    }
-                }
-            }
-        } else {
-            // Simple sum aggregation without normalization
-            for (&src, &tgt) in adj_normalized
-                .edge_src()
-                .iter()
-                .zip(adj_normalized.edge_tgt().iter())
-            {
-                if src < num_nodes && tgt < num_nodes {
-                    for f in 0..self.out_features {
-                        output[tgt * self.out_features + f] += h_data[src * self.out_features + f];
-                    }
-                }
-            }
-        }
+                    norm_coeffs[src] * norm_coeffs[tgt] * edge_weight
+                } else {
+                    1.0
+                };
+                (src, tgt, coeff)
+            })
+            .collect();
+        let output = propagate(&h, &edges, num_nodes);
 
         // Step 3: Add bias
-        if self.use_bias {
-            if let Some(ref bias) = self.bias {
-                let bias_data = bias.data();
-                for node in 0..num_nodes {
-                    for f in 0..self.out_features {
-                        output[node * self.out_features + f] += bias_data[f];
-                    }
-                }
-            }
+        match &self.bias {
+            Some(bias) if self.use_bias => output.broadcast_add(bias),
+            _ => output,
         }
-
-        Tensor::new(&output, &[num_nodes, self.out_features])
     }
 
     /// Get weight tensor (for inspection/serialization).

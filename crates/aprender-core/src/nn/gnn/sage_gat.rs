@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::gnn::message::{max_rows, mean_rows, sum_rows, unit_rows};
 
 /// `GraphSAGE` convolutional layer (Hamilton et al., 2017).
 ///
@@ -62,9 +63,11 @@ impl SAGEConv {
         Self {
             in_features,
             out_features,
-            weight_self: Tensor::new(&weight_self_data, &[in_features, out_features]),
-            weight_neigh: Tensor::new(&weight_neigh_data, &[in_features, out_features]),
-            bias: Some(Tensor::new(&bias_data, &[out_features])),
+            weight_self: Tensor::new(&weight_self_data, &[in_features, out_features])
+                .requires_grad(),
+            weight_neigh: Tensor::new(&weight_neigh_data, &[in_features, out_features])
+                .requires_grad(),
+            bias: Some(Tensor::new(&bias_data, &[out_features]).requires_grad()),
             aggregation: SAGEAggregation::Mean,
             normalize: false,
             root_weight: true,
@@ -117,124 +120,6 @@ impl SAGEConv {
         self.aggregation
     }
 
-    /// Accumulate neighbor features into `agg` by summing.
-    fn accumulate_neighbors(
-        x_data: &[f32],
-        neighbors: &[usize],
-        in_features: usize,
-        agg: &mut [f32],
-    ) {
-        for &neigh in neighbors {
-            for f in 0..in_features {
-                agg[f] += x_data[neigh * in_features + f];
-            }
-        }
-    }
-
-    /// Scale aggregated features in-place by `1 / count`.
-    fn scale_by_mean(agg: &mut [f32], count: usize) {
-        let divisor = count as f32;
-        for f in agg.iter_mut() {
-            *f /= divisor;
-        }
-    }
-
-    /// Aggregate neighbor features for a single node according to `self.aggregation`.
-    fn aggregate_neighbors(&self, x_data: &[f32], neighbors: &[usize]) -> Vec<f32> {
-        if neighbors.is_empty() {
-            return vec![0.0f32; self.in_features];
-        }
-
-        match self.aggregation {
-            SAGEAggregation::Mean | SAGEAggregation::Lstm => {
-                // Lstm uses mean as simplified fallback (full LSTM would need state)
-                let mut agg = vec![0.0f32; self.in_features];
-                Self::accumulate_neighbors(x_data, neighbors, self.in_features, &mut agg);
-                Self::scale_by_mean(&mut agg, neighbors.len());
-                agg
-            }
-            SAGEAggregation::Sum => {
-                let mut agg = vec![0.0f32; self.in_features];
-                Self::accumulate_neighbors(x_data, neighbors, self.in_features, &mut agg);
-                agg
-            }
-            SAGEAggregation::Max => {
-                let mut agg = vec![f32::NEG_INFINITY; self.in_features];
-                for &neigh in neighbors {
-                    for f in 0..self.in_features {
-                        agg[f] = agg[f].max(x_data[neigh * self.in_features + f]);
-                    }
-                }
-                // Replace -inf with 0 for features that had no finite value
-                for f in &mut agg {
-                    if f.is_infinite() {
-                        *f = 0.0;
-                    }
-                }
-                agg
-            }
-        }
-    }
-
-    /// Linear transform for a single node: out = W_self * x_node + W_neigh * agg_neigh.
-    fn transform_node(
-        &self,
-        node: usize,
-        x_data: &[f32],
-        in_feat: usize,
-        ws_data: &[f32],
-        wn_data: &[f32],
-        agg_features: &[f32],
-        output: &mut [f32],
-    ) {
-        for out_f in 0..self.out_features {
-            let mut val = 0.0f32;
-
-            // Self contribution
-            if self.root_weight {
-                for in_f in 0..self.in_features {
-                    val +=
-                        x_data[node * in_feat + in_f] * ws_data[in_f * self.out_features + out_f];
-                }
-            }
-
-            // Neighbor contribution
-            for in_f in 0..self.in_features {
-                val += agg_features[in_f] * wn_data[in_f * self.out_features + out_f];
-            }
-
-            output[node * self.out_features + out_f] = val;
-        }
-    }
-
-    /// Add bias to every node row in `output`.
-    fn add_bias_to_output(
-        bias_data: &[f32],
-        num_nodes: usize,
-        out_features: usize,
-        output: &mut [f32],
-    ) {
-        for node in 0..num_nodes {
-            for f in 0..out_features {
-                output[node * out_features + f] += bias_data[f];
-            }
-        }
-    }
-
-    /// L2-normalize each node row in `output`.
-    fn l2_normalize_rows(num_nodes: usize, out_features: usize, output: &mut [f32]) {
-        for node in 0..num_nodes {
-            let start = node * out_features;
-            let end = start + out_features;
-            let norm: f32 = output[start..end].iter().map(|x| x * x).sum::<f32>().sqrt();
-            if norm > 1e-8 {
-                for val in &mut output[start..end] {
-                    *val /= norm;
-                }
-            }
-        }
-    }
-
     /// Forward pass with neighbor aggregation.
     ///
     /// # Arguments
@@ -250,37 +135,29 @@ impl SAGEConv {
 
         assert_eq!(in_feat, self.in_features);
 
-        let x_data = x.data();
-        let ws_data = self.weight_self.data();
-        let wn_data = self.weight_neigh.data();
-
-        // Build neighbor lists for aggregation
+        // Aggregate the neighbors of each node (zeros for a node without any)
         let neighbor_lists = Self::build_neighbor_lists(adj, num_nodes);
+        let aggregated = match self.aggregation {
+            // Lstm uses mean as simplified fallback (full LSTM would need state)
+            SAGEAggregation::Mean | SAGEAggregation::Lstm => mean_rows(x, &neighbor_lists),
+            SAGEAggregation::Sum => sum_rows(x, &neighbor_lists),
+            SAGEAggregation::Max => max_rows(x, &neighbor_lists, f32::is_infinite),
+        };
 
-        let mut output = vec![0.0f32; num_nodes * self.out_features];
-
-        for node in 0..num_nodes {
-            let agg_features = self.aggregate_neighbors(x_data, &neighbor_lists[node]);
-            self.transform_node(
-                node,
-                x_data,
-                in_feat,
-                ws_data,
-                wn_data,
-                &agg_features,
-                &mut output,
-            );
+        // out = x W_self + aggregated W_neigh + b
+        let mut output = aggregated.matmul(&self.weight_neigh);
+        if self.root_weight {
+            output = x.matmul(&self.weight_self).add(&output);
         }
-
         if let Some(ref bias) = self.bias {
-            Self::add_bias_to_output(bias.data(), num_nodes, self.out_features, &mut output);
+            output = output.broadcast_add(bias);
         }
 
         if self.normalize {
-            Self::l2_normalize_rows(num_nodes, self.out_features, &mut output);
+            unit_rows(&output, 1e-8, 1.0) // a zero row stays as it is
+        } else {
+            output
         }
-
-        Tensor::new(&output, &[num_nodes, self.out_features])
     }
 
     /// Build adjacency neighbor lists (target -> list of sources).
@@ -337,3 +214,7 @@ pub struct GATConv {
     /// Add self-loops
     pub(crate) add_self_loops: bool,
 }
+
+#[cfg(test)]
+#[path = "tests_gradient.rs"]
+mod tests_gradient;

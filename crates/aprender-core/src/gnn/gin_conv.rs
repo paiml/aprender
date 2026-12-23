@@ -1,6 +1,7 @@
-use crate::autograd::Tensor;
+use crate::autograd::{gather_rows, Tensor};
 use crate::nn::{Linear, Module};
 
+use super::message::{concat_cols, max_rows, mean_rows, propagate, sum_rows, unit_rows};
 use super::{EdgeIndex, GNNModule};
 
 /// Graph Isomorphism Network layer (Xu et al., 2019).
@@ -113,37 +114,20 @@ impl GNNModule for GINConv {
             self.in_features, in_features
         );
 
-        let x_data = x.data();
+        if num_nodes == 0 {
+            return Tensor::zeros(&[0, self.out_features]); // relu refuses an empty tensor
+        }
 
         // Sum aggregation: h' = (1 + eps) * h_i + Σ_j h_j
-        let mut aggregated = vec![0.0f32; num_nodes * in_features];
-
-        // Self contribution: (1 + eps) * h_i
         let self_weight = 1.0 + self.eps;
-        for i in 0..num_nodes {
-            for f in 0..in_features {
-                aggregated[i * in_features + f] = self_weight * x_data[i * in_features + f];
-            }
-        }
-
-        // Neighbor contribution: Σ_j h_j (sum, not mean!)
+        let mut edges: Vec<_> = (0..num_nodes).map(|i| (i, i, self_weight)).collect();
         for &(src, tgt) in edge_index {
-            for f in 0..in_features {
-                aggregated[tgt * in_features + f] += x_data[src * in_features + f];
-                aggregated[src * in_features + f] += x_data[tgt * in_features + f];
-            }
+            edges.extend([(src, tgt, 1.0), (tgt, src, 1.0)]);
         }
-
-        // Create aggregated tensor
-        let agg_tensor = Tensor::new(&aggregated, &[num_nodes, in_features]);
 
         // Apply MLP: ReLU(Linear1(x)) -> Linear2
-        let h1 = self.linear1.forward(&agg_tensor);
-        let h1_data = h1.data();
-        let h1_relu: Vec<f32> = h1_data.iter().map(|&v| v.max(0.0)).collect();
-        let h1_relu_tensor = Tensor::new(&h1_relu, h1.shape());
-
-        self.linear2.forward(&h1_relu_tensor)
+        let h1 = self.linear1.forward(&propagate(x, &edges, num_nodes));
+        self.linear2.forward(&h1.relu())
     }
 }
 
@@ -174,6 +158,7 @@ pub struct GraphSAGEConv {
     /// Input feature dimension
     in_features: usize,
     /// Output feature dimension
+    #[allow(dead_code)]
     out_features: usize,
     /// Whether to normalize output
     normalize: bool,
@@ -256,7 +241,6 @@ impl Module for GraphSAGEConv {
 }
 
 impl GNNModule for GraphSAGEConv {
-    #[allow(clippy::needless_range_loop)]
     fn forward_gnn(&self, x: &Tensor, edge_index: &[EdgeIndex]) -> Tensor {
         let num_nodes = x.shape()[0];
         let in_features = x.shape()[1];
@@ -266,8 +250,6 @@ impl GNNModule for GraphSAGEConv {
             "Expected {} input features, got {}",
             self.in_features, in_features
         );
-
-        let x_data = x.data();
 
         // Build neighbor lists
         let mut neighbors: Vec<Vec<usize>> = vec![vec![]; num_nodes];
@@ -279,95 +261,27 @@ impl GNNModule for GraphSAGEConv {
         // Sample neighbors if needed
         if let Some(sample_size) = self.sample_size {
             for nbrs in &mut neighbors {
-                if nbrs.len() > sample_size {
-                    // Simple deterministic sampling (first N)
-                    nbrs.truncate(sample_size);
-                }
+                // Simple deterministic sampling (first N)
+                nbrs.truncate(sample_size);
             }
         }
 
-        // Aggregate neighbors for each node
-        let mut concat_features = vec![0.0f32; num_nodes * in_features * 2];
-
-        for i in 0..num_nodes {
-            // Copy self features
-            for f in 0..in_features {
-                concat_features[i * in_features * 2 + f] = x_data[i * in_features + f];
-            }
-
-            // Aggregate neighbor features
-            let nbrs = &neighbors[i];
-            if nbrs.is_empty() {
-                // No neighbors: use zeros (or could use self)
-                continue;
-            }
-
-            match self.aggregation {
-                SAGEAggregation::Mean => {
-                    for &n in nbrs {
-                        for f in 0..in_features {
-                            concat_features[i * in_features * 2 + in_features + f] +=
-                                x_data[n * in_features + f];
-                        }
-                    }
-                    let count = nbrs.len() as f32;
-                    for f in 0..in_features {
-                        concat_features[i * in_features * 2 + in_features + f] /= count;
-                    }
-                }
-                SAGEAggregation::Max => {
-                    // Initialize with first neighbor
-                    if let Some(&first) = nbrs.first() {
-                        for f in 0..in_features {
-                            concat_features[i * in_features * 2 + in_features + f] =
-                                x_data[first * in_features + f];
-                        }
-                    }
-                    for &n in nbrs.iter().skip(1) {
-                        for f in 0..in_features {
-                            let current = concat_features[i * in_features * 2 + in_features + f];
-                            let neighbor = x_data[n * in_features + f];
-                            concat_features[i * in_features * 2 + in_features + f] =
-                                current.max(neighbor);
-                        }
-                    }
-                }
-                SAGEAggregation::Sum => {
-                    for &n in nbrs {
-                        for f in 0..in_features {
-                            concat_features[i * in_features * 2 + in_features + f] +=
-                                x_data[n * in_features + f];
-                        }
-                    }
-                }
-            }
-        }
+        // Aggregate neighbors for each node; zeros for a node without neighbors
+        let aggregated = match self.aggregation {
+            SAGEAggregation::Mean => mean_rows(x, &neighbors),
+            SAGEAggregation::Max => max_rows(x, &neighbors, |_| false),
+            SAGEAggregation::Sum => sum_rows(x, &neighbors),
+        };
 
         // Apply linear transformation
-        let concat_tensor = Tensor::new(&concat_features, &[num_nodes, in_features * 2]);
-        let mut out = self.linear.forward(&concat_tensor);
+        let out = self.linear.forward(&concat_cols(x, &aggregated));
 
         // Normalize output if enabled
         if self.normalize {
-            let out_data = out.data();
-            let mut normalized = Vec::with_capacity(out_data.len());
-
-            for i in 0..num_nodes {
-                let mut norm = 0.0f32;
-                for f in 0..self.out_features {
-                    norm += out_data[i * self.out_features + f].powi(2);
-                }
-                norm = norm.sqrt().max(1e-8);
-
-                for f in 0..self.out_features {
-                    normalized.push(out_data[i * self.out_features + f] / norm);
-                }
-            }
-
-            out = Tensor::new(&normalized, &[num_nodes, self.out_features]);
+            unit_rows(&out, 1e-8, 1e-8)
+        } else {
+            out
         }
-
-        out
     }
 }
 
@@ -386,6 +300,7 @@ pub struct EdgeConv {
     /// Input feature dimension
     in_features: usize,
     /// Hidden features
+    #[allow(dead_code)]
     hidden_features: usize,
     /// Output features
     out_features: usize,
@@ -437,7 +352,6 @@ impl Module for EdgeConv {
 }
 
 impl GNNModule for EdgeConv {
-    #[allow(clippy::needless_range_loop)]
     fn forward_gnn(&self, x: &Tensor, edge_index: &[EdgeIndex]) -> Tensor {
         let num_nodes = x.shape()[0];
         let in_features = x.shape()[1];
@@ -446,42 +360,29 @@ impl GNNModule for EdgeConv {
             "Expected {} input features, got {}",
             self.in_features, in_features
         );
-        let x_data = x.data();
+        if num_nodes == 0 {
+            return Tensor::zeros(&[0, self.out_features]);
+        }
         let mut neighbors: Vec<Vec<usize>> = vec![vec![]; num_nodes];
         for &(src, tgt) in edge_index {
             neighbors[tgt].push(src);
             neighbors[src].push(tgt);
         }
-        let mut output = vec![f32::NEG_INFINITY; num_nodes * self.out_features];
-        for i in 0..num_nodes {
-            if neighbors[i].is_empty() {
-                neighbors[i].push(i);
+        // One row per (node, neighbor); a node without neighbors is its own.
+        let (mut centre, mut other, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, nbrs) in neighbors.iter_mut().enumerate() {
+            if nbrs.is_empty() {
+                nbrs.push(i);
             }
-            for &j in &neighbors[i] {
-                let mut edge_feat = Vec::with_capacity(in_features * 2);
-                for f in 0..in_features {
-                    edge_feat.push(x_data[i * in_features + f]);
-                }
-                for f in 0..in_features {
-                    edge_feat.push(x_data[j * in_features + f] - x_data[i * in_features + f]);
-                }
-                let edge_tensor = Tensor::new(&edge_feat, &[1, in_features * 2]);
-                let h1 = self.linear1.forward(&edge_tensor);
-                let h1_relu: Vec<f32> = h1.data().iter().map(|&v| v.max(0.0)).collect();
-                let h1_tensor = Tensor::new(&h1_relu, &[1, self.hidden_features]);
-                let h2 = self.linear2.forward(&h1_tensor);
-                let h2_data = h2.data();
-                for f in 0..self.out_features {
-                    output[i * self.out_features + f] =
-                        output[i * self.out_features + f].max(h2_data[f]);
-                }
-            }
+            rows.push((other.len()..other.len() + nbrs.len()).collect());
+            centre.extend(std::iter::repeat_n(i, nbrs.len()));
+            other.extend_from_slice(nbrs);
         }
-        for o in &mut output {
-            if *o == f32::NEG_INFINITY {
-                *o = 0.0;
-            }
-        }
-        Tensor::new(&output, &[num_nodes, self.out_features])
+        let h_i = gather_rows(x, &centre);
+        let edge_feat = concat_cols(&h_i, &gather_rows(x, &other).sub(&h_i));
+        let h = self
+            .linear2
+            .forward(&self.linear1.forward(&edge_feat).relu());
+        max_rows(&h, &rows, |max| max == f32::NEG_INFINITY)
     }
 }

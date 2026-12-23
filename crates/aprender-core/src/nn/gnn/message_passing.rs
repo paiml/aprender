@@ -1,5 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::autograd::scatter_add_rows;
+use crate::gnn::message::attend;
 
 impl GATConv {
     /// Create a new GAT layer.
@@ -32,10 +34,10 @@ impl GATConv {
             in_features,
             out_features,
             num_heads,
-            weight: Tensor::new(&weight_data, &[in_features, total_out]),
-            att_src: Tensor::new(&att_src_data, &[num_heads, out_features]),
-            att_tgt: Tensor::new(&att_tgt_data, &[num_heads, out_features]),
-            bias: Some(Tensor::new(&bias_data, &[total_out])),
+            weight: Tensor::new(&weight_data, &[in_features, total_out]).requires_grad(),
+            att_src: Tensor::new(&att_src_data, &[num_heads, out_features]).requires_grad(),
+            att_tgt: Tensor::new(&att_tgt_data, &[num_heads, out_features]).requires_grad(),
+            bias: Some(Tensor::new(&bias_data, &[total_out]).requires_grad()),
             negative_slope: 0.2,
             dropout: 0.0,
             concat: true,
@@ -106,130 +108,13 @@ impl GATConv {
         }
     }
 
-    /// `LeakyReLU` activation.
-    fn leaky_relu(&self, x: f32) -> f32 {
-        if x > 0.0 {
-            x
-        } else {
-            self.negative_slope * x
-        }
-    }
-
-    /// Linear transformation: H = X * W [num_nodes, total_out].
-    fn linear_transform(
-        x_data: &[f32],
-        w_data: &[f32],
-        num_nodes: usize,
-        in_features: usize,
-        total_out: usize,
-    ) -> Vec<f32> {
-        let mut h_data = vec![0.0f32; num_nodes * total_out];
-        for node in 0..num_nodes {
-            for out_f in 0..total_out {
-                let mut sum = 0.0f32;
-                for in_f in 0..in_features {
-                    sum += x_data[node * in_features + in_f] * w_data[in_f * total_out + out_f];
-                }
-                h_data[node * total_out + out_f] = sum;
-            }
-        }
-        h_data
-    }
-
-    /// Build adjacency neighbor lists (target -> list of sources).
-    fn build_neighbor_lists(adj: &AdjacencyMatrix, num_nodes: usize) -> Vec<Vec<usize>> {
-        let mut lists: Vec<Vec<usize>> = vec![Vec::new(); num_nodes];
-        for (&src, &tgt) in adj.edge_src().iter().zip(adj.edge_tgt().iter()) {
-            if tgt < num_nodes && src < num_nodes {
-                lists[tgt].push(src);
-            }
-        }
-        lists
-    }
-
-    /// Compute attention score for a single edge (node → neighbor) for one head.
-    fn edge_attention_score(
-        &self,
-        att_src_data: &[f32],
-        att_tgt_data: &[f32],
-        h_data: &[f32],
-        node: usize,
-        neigh: usize,
-        head: usize,
-        total_out: usize,
-    ) -> f32 {
-        let head_off = head * self.out_features;
-        let mut score = 0.0f32;
-        for f in 0..self.out_features {
-            score += att_src_data[head * self.out_features + f]
-                * h_data[node * total_out + head_off + f];
-            score += att_tgt_data[head * self.out_features + f]
-                * h_data[neigh * total_out + head_off + f];
-        }
-        self.leaky_relu(score)
-    }
-
-    /// Softmax over raw attention scores, returning normalized weights.
-    fn softmax_attention(scores: &[f32]) -> Vec<f32> {
-        let max_s = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp: Vec<f32> = scores.iter().map(|&s| (s - max_s).exp()).collect();
-        let sum: f32 = exp.iter().sum();
-        exp.iter().map(|&e| e / (sum + 1e-8)).collect()
-    }
-
-    /// Scatter attention-weighted neighbor features into output for one head.
-    fn scatter_attention(
-        &self,
-        h_data: &[f32],
-        neighbors: &[usize],
-        attn_weights: &[f32],
-        node: usize,
-        head: usize,
-        total_out: usize,
-        final_out: usize,
-        output: &mut [f32],
-    ) {
-        let head_off = head * self.out_features;
-        for (i, &neigh) in neighbors.iter().enumerate() {
-            let alpha = attn_weights[i];
-            let scale = if self.concat {
-                1.0
-            } else {
-                1.0 / self.num_heads as f32
-            };
-            let out_off = if self.concat { head_off } else { 0 };
-            for f in 0..self.out_features {
-                output[node * final_out + out_off + f] +=
-                    alpha * scale * h_data[neigh * total_out + head_off + f];
-            }
-        }
-    }
-
-    /// Add bias to GAT output, handling concat vs average mode.
-    fn add_gat_bias(
-        bias_data: &[f32],
-        num_nodes: usize,
-        out_features: usize,
-        num_heads: usize,
-        final_out: usize,
-        concat: bool,
-        output: &mut [f32],
-    ) {
-        for node in 0..num_nodes {
-            if concat {
-                for f in 0..final_out {
-                    output[node * final_out + f] += bias_data[f];
-                }
-            } else {
-                for f in 0..out_features {
-                    let avg_bias: f32 = (0..num_heads)
-                        .map(|h| bias_data[h * out_features + f])
-                        .sum::<f32>()
-                        / num_heads as f32;
-                    output[node * final_out + f] += avg_bias;
-                }
-            }
-        }
+    /// Sum over the heads of `[rows, heads * d]`: `[rows, d]`.
+    fn sum_heads(&self, t: &Tensor) -> Tensor {
+        let (rows, d) = (t.shape()[0], self.out_features);
+        let row_of: Vec<usize> = (0..rows * self.num_heads)
+            .map(|i| i / self.num_heads)
+            .collect();
+        scatter_add_rows(&t.view(&[rows * self.num_heads, d]), &row_of, rows)
     }
 
     /// Forward pass with multi-head attention.
@@ -252,72 +137,48 @@ impl GATConv {
             adj.clone()
         };
 
-        let total_out = self.out_features * self.num_heads;
-        let h_data = Self::linear_transform(
-            x.data(),
-            self.weight.data(),
-            num_nodes,
-            self.in_features,
-            total_out,
-        );
-        let neighbor_lists = Self::build_neighbor_lists(&adj_with_loops, num_nodes);
-        let att_src_data = self.att_src.data();
-        let att_tgt_data = self.att_tgt.data();
-
-        let final_out = if self.concat {
-            total_out
+        // Edges (source, target) inside the graph
+        let edges: Vec<(usize, usize)> = adj_with_loops
+            .edge_src()
+            .iter()
+            .zip(adj_with_loops.edge_tgt().iter())
+            .map(|(&src, &tgt)| (src, tgt))
+            .filter(|&(src, tgt)| src < num_nodes && tgt < num_nodes)
+            .collect();
+        let h = x.matmul(&self.weight);
+        let scale = if self.concat {
+            1.0
         } else {
-            self.out_features
+            1.0 / self.num_heads as f32
         };
-        let mut output = vec![0.0f32; num_nodes * final_out];
+        // att_src weighs the node itself (the edge target), att_tgt its neighbor
+        let output = attend(
+            &h,
+            &self.att_tgt,
+            &self.att_src,
+            &edges,
+            self.negative_slope,
+            scale,
+        );
 
-        for node in 0..num_nodes {
-            let neighbors = &neighbor_lists[node];
-            if neighbors.is_empty() {
-                continue;
-            }
-            for head in 0..self.num_heads {
-                let scores: Vec<f32> = neighbors
-                    .iter()
-                    .map(|&n| {
-                        self.edge_attention_score(
-                            att_src_data,
-                            att_tgt_data,
-                            &h_data,
-                            node,
-                            n,
-                            head,
-                            total_out,
-                        )
-                    })
-                    .collect();
-                let weights = Self::softmax_attention(&scores);
-                self.scatter_attention(
-                    &h_data,
-                    neighbors,
-                    &weights,
-                    node,
-                    head,
-                    total_out,
-                    final_out,
-                    &mut output,
+        // Heads are concatenated, or averaged along with their biases
+        let output = if self.concat {
+            output
+        } else {
+            self.sum_heads(&output)
+        };
+        match &self.bias {
+            Some(bias) if self.concat => output.broadcast_add(bias),
+            Some(bias) => {
+                let summed = self.sum_heads(&bias.view(&[1, bias.numel()]));
+                let heads = Tensor::from_vec(
+                    vec![self.num_heads as f32; self.out_features],
+                    &[1, self.out_features],
                 );
+                output.broadcast_add(&summed.div(&heads).view(&[self.out_features]))
             }
+            None => output,
         }
-
-        if let Some(ref bias) = self.bias {
-            Self::add_gat_bias(
-                bias.data(),
-                num_nodes,
-                self.out_features,
-                self.num_heads,
-                final_out,
-                self.concat,
-                &mut output,
-            );
-        }
-
-        Tensor::new(&output, &[num_nodes, final_out])
     }
 }
 

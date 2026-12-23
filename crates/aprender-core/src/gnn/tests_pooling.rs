@@ -37,16 +37,6 @@ fn test_global_sum_pool_batched() {
 }
 
 #[test]
-fn test_replace_neg_infinity() {
-    let mut values = vec![1.0, f32::NEG_INFINITY, 3.0, f32::NEG_INFINITY];
-    replace_neg_infinity(&mut values);
-    assert!((values[0] - 1.0).abs() < 1e-6);
-    assert!((values[1] - 0.0).abs() < 1e-6);
-    assert!((values[2] - 3.0).abs() < 1e-6);
-    assert!((values[3] - 0.0).abs() < 1e-6);
-}
-
-#[test]
 fn test_gcn_parameters_mut() {
     let mut gcn = GCNConv::new(4, 8);
     let params_mut = gcn.parameters_mut();

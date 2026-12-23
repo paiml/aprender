@@ -444,3 +444,17 @@ fn test_error_encoder_type_features_complex() {
     let type_region: f32 = embedding.vector[128..192].iter().map(|v| v.abs()).sum();
     assert!(type_region > 0.0);
 }
+
+#[test]
+fn test_gnn_encoder_leaves_the_autograd_tape_alone() {
+    let encoder = GNNErrorEncoder::new(32, 128);
+    let code = ErrorCode::new("E0308", ErrorCategory::TypeMismatch, Difficulty::Easy);
+    let span = SourceSpan::single_line("test.rs", 10, 5, 20);
+    let diagnostic =
+        CompilerDiagnostic::new(code, DiagnosticSeverity::Error, "mismatched types", span);
+
+    let before = crate::autograd::graph_tape_len();
+    let _ = encoder.encode(&diagnostic, "fn main() {}");
+
+    assert_eq!(crate::autograd::graph_tape_len(), before);
+}

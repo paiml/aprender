@@ -122,12 +122,15 @@ impl GNNErrorEncoder {
         let node_tensor = self.graph_to_tensor(graph);
         let adj = self.graph_to_adjacency(graph);
 
-        // 2. Apply GNN layers
-        let h1 = self.gcn1.forward(&node_tensor, &adj);
-        let h1_relu = Self::relu(&h1);
-        let h2 = self.sage.forward(&h1_relu, &adj);
-        let h2_relu = Self::relu(&h2);
-        let h3 = self.gcn2.forward(&h2_relu, &adj);
+        // 2. Apply GNN layers. Inference only: nothing here takes a gradient, so
+        // nothing is recorded (a recorded step stays on the tape until cleared).
+        let h3 = crate::autograd::no_grad(|| {
+            let h1 = self.gcn1.forward(&node_tensor, &adj);
+            let h1_relu = Self::relu(&h1);
+            let h2 = self.sage.forward(&h1_relu, &adj);
+            let h2_relu = Self::relu(&h2);
+            self.gcn2.forward(&h2_relu, &adj)
+        });
 
         // 3. Mean pool over all nodes
         let embedding = self.mean_pool(&h3, graph.num_nodes());
