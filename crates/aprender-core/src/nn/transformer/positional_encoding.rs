@@ -303,7 +303,7 @@ where
 
 /// Record a two-input attention helper backward edge (PMAT-914).
 /// No-op unless grad tracking is on AND at least one input requires grad.
-fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
+pub(super) fn record_attention_grad2<F>(a: &Tensor, b: &Tensor, result: &mut Tensor, make: F)
 where
     F: FnOnce() -> std::sync::Arc<dyn crate::autograd::GradFn>,
 {

@@ -160,3 +160,15 @@ fn falsify_fg_linear_attention_helpers_backward() {
 fn falsify_fg_linear_attention_backward() {
     check_layer(&mut LinearAttention::new(4, 2), &[2, 3, 4]);
 }
+
+#[test]
+fn falsify_fg_linear_attention_helpers_empty_rows() {
+    clear_graph();
+    let q = Tensor::new(&[], &[1, 2, 3, 0]).requires_grad();
+    let k = Tensor::new(&[], &[1, 2, 0]).requires_grad();
+    let y = divide_with_eps(&q, &matmul_with_broadcast(&q, &k), 1e-6);
+    y.backward_with_grad(Tensor::new(&[], y.shape()));
+    if let Some(grad) = get_grad(q.id()) {
+        assert_eq!(grad.shape(), q.shape());
+    }
+}
