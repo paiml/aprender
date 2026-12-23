@@ -52,5 +52,8 @@ models:
   - module: ProvableContracts/Theorems/Autograd/KeySumNormaliser.lean
     model_of: aprender::nn::transformer::LinearAttention::forward_linear
     relation: {kind: test_witnessed, evidence: FALSIFY-ALA-003 (contracts/adapter-loss-attention-v1.yaml)}
+  - module: ProvableContracts/Theorems/Autograd/CutMixBox.lean
+    model_of: aprender::regularization::CutMixParams::apply
+    relation: {kind: test_witnessed, evidence: FALSIFY-CMX-001 (contracts/cutmix-box-v1.yaml)}
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

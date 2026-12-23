@@ -1,0 +1,57 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    The CutMix box inside the image. Theorems are about naturals and real numbers; usize
+    overflow, f32 rounding, and that the code follows the formulas, are tested, not proved.
+  references:
+  - Yun et al. (2019) CutMix
+equations:
+  box_index:
+    formula: 'idx = c H W + y W + x < C H W'
+    domain: CutMixParams::apply, c < C, y < y2 <= H, x < x2 <= W
+    lean_theorem: ProvableContracts.Autograd.cutmixBox_index_lt
+  box_pixel:
+    formula: 'x = idx mod W, y = idx / W mod H, c = idx / (H W)'
+    domain: the same, x < W and y < H
+    lean_theorem: ProvableContracts.Autograd.cutmixBox_index_coords
+  mixing_weight:
+    formula: 'lambda = 1 - (x2-x1)(y2-y1) / (H W) in [0, 1]'
+    domain: CutMix::sample, x1 <= x2 <= W, y1 <= y2 <= H, H W > 0
+    lean_theorem: ProvableContracts.Autograd.cutmixBox_lambda_mem
+proof_obligations:
+- id: CMX-BND-001
+  type: bound
+  property: Every written index is inside the image
+  formal: 'c < C ∧ y < y2 ≤ H ∧ x < x2 ≤ W ⇒ c·H·W + y·W + x < C·H·W'
+  applies_to: box_index
+  lean:
+    theorem: ProvableContracts.Autograd.cutmixBox_index_lt
+    module: ProvableContracts.Theorems.Autograd.CutMixBox
+    status: proved
+- id: CMX-INV-002
+  type: invariant
+  property: A write lands on the pixel and channel it was meant for
+  formal: 'x < W ∧ y < H ⇒ x, y and c are recovered from the index'
+  applies_to: box_pixel
+  lean:
+    theorem: ProvableContracts.Autograd.cutmixBox_index_coords
+    module: ProvableContracts.Theorems.Autograd.CutMixBox
+    status: proved
+- id: CMX-BND-003
+  type: bound
+  property: The mixing weight lies in [0, 1]
+  formal: 'box inside the image ⇒ 0 ≤ lambda ≤ 1'
+  applies_to: mixing_weight
+  lean:
+    theorem: ProvableContracts.Autograd.cutmixBox_lambda_mem
+    module: ProvableContracts.Theorems.Autograd.CutMixBox
+    status: proved
+falsification_tests:
+- id: FALSIFY-CMX-001
+  rule: CutMix box
+  prediction: an inverted box or a box past the image is refused
+  test: cargo test -p aprender-core --lib cutmix_box_
+  if_fails: a box past the width writes into the next row
