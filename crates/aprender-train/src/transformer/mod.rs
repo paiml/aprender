@@ -17,6 +17,8 @@ mod encoder;
 mod encoder_block;
 mod feedforward;
 pub mod init;
+#[cfg(test)]
+mod lora_attention_gradient_tests;
 mod model;
 mod norm;
 mod ple;
@@ -27,6 +29,8 @@ pub mod qwen4_gdn_ops;
 pub mod qwen4_hybrid;
 #[cfg(feature = "realizar")]
 pub mod qwen4_moe;
+#[cfg(all(test, feature = "realizar"))]
+mod qwen4_moe_gradient_tests;
 #[cfg(feature = "realizar")]
 pub mod qwen4_qsa_attn;
 #[cfg(feature = "realizar")]

@@ -6,7 +6,7 @@
 //! Memory savings: ~75% for base weights (4-bit vs 32-bit)
 //! LoRA adapters remain in full precision for training.
 
-use crate::autograd::matmul;
+use crate::autograd::{add, matmul, scale};
 use crate::lora::LoRALayer;
 use crate::quant::{
     dequantize_4bit, dequantize_4bit_double, quantize_4bit, quantize_4bit_double,
@@ -129,18 +129,8 @@ impl QLoRALayer {
             let lora_out_a = matmul(&self.lora_a, x, self.rank, self.d_in, 1);
             let lora_out_b = matmul(&self.lora_b, &lora_out_a, self.d_out, self.rank, 1);
 
-            // Scale and add
-            let mut scaled_lora_data = lora_out_b.data().to_owned();
-            for val in &mut scaled_lora_data {
-                *val *= self.scale;
-            }
-            let scaled_lora = Tensor::new(scaled_lora_data, false);
-
-            let mut result_data = base_output.data().to_owned();
-            for (i, val) in result_data.iter_mut().enumerate() {
-                *val += scaled_lora.data()[i];
-            }
-            Tensor::new(result_data, base_output.requires_grad())
+            // Recorded operations, so that the gradient reaches A, B and x
+            add(&base_output, &scale(&lora_out_b, self.scale))
         }
     }
 

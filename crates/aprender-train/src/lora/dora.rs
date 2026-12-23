@@ -9,8 +9,32 @@
 //!
 //! Reference: Liu et al. (2024). "DoRA: Weight-Decomposed Low-Rank Adaptation."
 
+use crate::autograd::{add, matmul, scale};
 use crate::lora::{LoRALayer, LoRAScaling};
+use crate::transformer::qwen4_gated_residual::wrap_op;
 use crate::Tensor;
+
+/// `out[i] = m[i] * y[i] / n[i]` with `n[i] = max(||E[i, :]||, 1e-8)`.
+fn normalize_rows(m: &Tensor, y: &Tensor, e: &Tensor, d_in: usize) -> Tensor {
+    let (md, yd, ed) = (m.data().to_vec(), y.data().to_vec(), e.data().to_vec());
+    let norms: Vec<f32> =
+        ed.chunks(d_in).map(|row| row.iter().map(|v| v * v).sum::<f32>().sqrt()).collect();
+    let out = (0..yd.len()).map(|i| md[i] * (yd[i] / norms[i].max(1e-8))).collect();
+    wrap_op(out, [m, y, e], move |g| {
+        let n: Vec<f32> = norms.iter().map(|v| v.max(1e-8)).collect();
+        let gm = (0..yd.len()).map(|i| g[i] * yd[i] / n[i]).collect();
+        let gy = (0..yd.len()).map(|i| g[i] * md[i] / n[i]).collect();
+        // d n[i] / d E[i, j] = E[i, j] / n[i], and zero where the floor holds n[i]
+        let ge = (0..ed.len())
+            .map(|ij| {
+                let i = ij / d_in;
+                let dn = if norms[i] > 1e-8 { ed[ij] / n[i] } else { 0.0 };
+                -g[i] * md[i] * yd[i] / (n[i] * n[i]) * dn
+            })
+            .collect();
+        Some([gm, gy, ge])
+    })
+}
 
 /// DoRA layer: magnitude-direction decomposed LoRA
 ///
@@ -67,21 +91,12 @@ impl DoRALayer {
     pub fn forward(&self, x: &Tensor) -> Tensor {
         assert_eq!(x.len(), self.d_in, "Input size must match d_in");
 
-        // Compute V + scale * B @ A direction matrix
-        // For efficiency, compute (W + scale * B @ A) @ x first, then normalize
-        let lora_output = self.lora.forward(x); // (W + scale*B@A) @ x
-
-        // Normalize per row and apply magnitude
-        // Row norms of the effective weight matrix
-        let row_norms = self.compute_effective_row_norms();
-
-        let mut result = lora_output.data().to_owned();
-        for (i, val) in result.iter_mut().enumerate() {
-            let norm = row_norms[i].max(1e-8);
-            *val = self.magnitude.data()[i] * (*val / norm);
-        }
-
-        Tensor::new(result, self.magnitude.requires_grad())
+        // (W + scale*B@A) @ x, and the matrix E = W + scale*B@A whose rows are its norms
+        let y = self.lora.forward(x);
+        let lora = &self.lora;
+        let ba = matmul(lora.lora_b(), lora.lora_a(), self.d_out, lora.rank(), self.d_in);
+        let e = add(lora.base_weight(), &scale(&ba, lora.scale()));
+        normalize_rows(&self.magnitude, &y, &e, self.d_in)
     }
 
     /// Compute row norms of the effective weight matrix (W + scale * B @ A)

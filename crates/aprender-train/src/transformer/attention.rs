@@ -772,6 +772,27 @@ impl MultiHeadAttention {
             (q, k)
         };
 
+        let concat_tensor = Self::attend(&self.config, &q, &k, &v, seq_len);
+
+        // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
+        let o = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
+        let result = bridge(x, o, x_in);
+        contract_post_lora_forward!(result);
+        result
+    }
+
+    /// Attention over all heads of the projected `q`, `k` and `v`, with its backward step.
+    fn attend(
+        config: &TransformerConfig,
+        q: &Tensor,
+        k: &Tensor,
+        v: &Tensor,
+        seq_len: usize,
+    ) -> Tensor {
+        let (num_heads, num_kv_heads) = (config.num_attention_heads, config.num_kv_heads);
+        let (head_dim, q_dim) = (config.head_dim(), config.q_dim());
+        let kv_hidden_size = num_kv_heads * head_dim;
+
         let requires_grad = q.requires_grad() || k.requires_grad() || v.requires_grad();
         let heads_per_kv = num_heads / num_kv_heads;
 
@@ -822,7 +843,7 @@ impl MultiHeadAttention {
             // attend to FUTURE tokens, leaking the training labels backwards
             // (deceptively low train/eval loss) and diverging from the
             // causal CUDA training forward. Encoders stay bidirectional.
-            let attn_out = if self.config.architecture == ModelArchitecture::Decoder {
+            let attn_out = if config.architecture == ModelArchitecture::Decoder {
                 crate::autograd::attention_causal(
                     &q_tensor, &k_tensor, &v_tensor, seq_len, head_dim, seq_len, head_dim,
                 )
@@ -872,11 +893,7 @@ impl MultiHeadAttention {
             concat_tensor.set_backward_op(backward_op);
         }
 
-        // Output projection — w_o is [hidden_size, q_dim] in HF (ENT-269)
-        let o = proj_lora(&concat_tensor, &self.w_o, [seq_len, q_dim, hidden_size], p[3]);
-        let result = bridge(x, o, x_in);
-        contract_post_lora_forward!(result);
-        result
+        concat_tensor
     }
 
     /// Get all parameters as a vector
@@ -1106,88 +1123,12 @@ impl MultiHeadAttentionWithLoRA {
     ///
     /// LoRA is applied to all Q, K, V, O projections
     pub fn forward(&self, x: &Tensor, seq_len: usize) -> Tensor {
-        let num_heads = self.config.num_attention_heads;
-        let num_kv_heads = self.config.num_kv_heads;
-        let head_dim = self.config.head_dim();
-        let q_dim = self.config.q_dim();
-        let kv_hidden_size = num_kv_heads * head_dim;
-
         // Project Q, K, V with LoRA
         let q = self.q_proj.forward(x, seq_len);
         let k = self.k_proj.forward(x, seq_len);
         let v = self.v_proj.forward(x, seq_len);
 
-        // Multi-head attention with grouped-query attention support
-        let mut attn_outputs = Vec::with_capacity(num_heads * seq_len * head_dim);
-        let heads_per_kv = num_heads / num_kv_heads;
-
-        // KAIZEN-016: Hoist data borrows outside head loop
-        let q_data = q.data();
-        let q_slice = q_data.as_slice().expect("contiguous Q tensor");
-        let k_data = k.data();
-        let k_slice = k_data.as_slice().expect("contiguous K tensor");
-        let v_data = v.data();
-        let v_slice = v_data.as_slice().expect("contiguous V tensor");
-
-        for h in 0..num_heads {
-            let kv_h = h / heads_per_kv;
-
-            // KAIZEN-016: extend_from_slice replaces flat_map+to_vec
-            let mut q_head = Vec::with_capacity(seq_len * head_dim);
-            for s in 0..seq_len {
-                let start = s * q_dim + h * head_dim;
-                q_head.extend_from_slice(&q_slice[start..start + head_dim]);
-            }
-
-            let mut k_head = Vec::with_capacity(seq_len * head_dim);
-            for s in 0..seq_len {
-                let start = s * kv_hidden_size + kv_h * head_dim;
-                k_head.extend_from_slice(&k_slice[start..start + head_dim]);
-            }
-
-            let mut v_head = Vec::with_capacity(seq_len * head_dim);
-            for s in 0..seq_len {
-                let start = s * kv_hidden_size + kv_h * head_dim;
-                v_head.extend_from_slice(&v_slice[start..start + head_dim]);
-            }
-
-            // Scaled dot-product attention
-            let q_tensor = Tensor::from_vec(q_head, false);
-            let k_tensor = Tensor::from_vec(k_head, false);
-            let v_tensor = Tensor::from_vec(v_head, false);
-
-            // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: decoder-only models
-            // MUST use causal attention. The unmasked path let every position
-            // attend to FUTURE tokens, leaking the training labels backwards
-            // (deceptively low train/eval loss) and diverging from the
-            // causal CUDA training forward. Encoders stay bidirectional.
-            let attn_out = if self.config.architecture == ModelArchitecture::Decoder {
-                crate::autograd::attention_causal(
-                    &q_tensor, &k_tensor, &v_tensor, seq_len, head_dim, seq_len, head_dim,
-                )
-            } else {
-                crate::autograd::attention(
-                    &q_tensor, &k_tensor, &v_tensor, seq_len, head_dim, seq_len, head_dim,
-                )
-            };
-
-            attn_outputs.extend_from_slice(
-                attn_out.data().as_slice().expect("contiguous attention output"),
-            );
-        }
-
-        // Concatenate heads and reorder: (seq_len, q_dim)
-        let mut concat_output = vec![0.0; seq_len * q_dim];
-        for h in 0..num_heads {
-            for s in 0..seq_len {
-                let src_idx = h * seq_len * head_dim + s * head_dim;
-                let dst_idx = s * q_dim + h * head_dim;
-                concat_output[dst_idx..dst_idx + head_dim]
-                    .copy_from_slice(&attn_outputs[src_idx..src_idx + head_dim]);
-            }
-        }
-
-        let concat_tensor = Tensor::from_vec(concat_output, true);
+        let concat_tensor = MultiHeadAttention::attend(&self.config, &q, &k, &v, seq_len);
 
         // Output projection with LoRA: (seq_len, q_dim) -> (seq_len, hidden_size)
         self.o_proj.forward(&concat_tensor, seq_len)
