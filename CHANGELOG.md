@@ -45,6 +45,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
 ### Fixed
+- **BYOL and SimCSE refuse bad input**: `SimCSE::new` with a temperature of 0 or less and `BYOL` with embeddings or parameter lists of unequal length now panic with the values.
 - **LoRA and distillation refuse bad input**: a LoRA rank of 0, `SelfDistillation` with a temperature of 0 or less, unequal output or logit lengths in `SelfDistillation` and `KnowledgeDistillation`, and `AttentionTransfer` with 0 positions or a wrong activation count now panic with the values.
 - **Explainers and active learning refuse bad input**: `IntegratedGradients::new(0)`, `LIME::new` with 0 samples or a kernel width of 0, `SaliencyMap` with an epsilon of 0 or `smooth_grad` with 0 samples, `LIMEExplanation::local_prediction` with another feature count and `ExpectedModelChange::score` with another number of gradient norms now panic with the values.
 - **Few-shot and mutual learning refuse bad input**: `MatchingNetwork` with a temperature of 0 or less or an empty support set, `PrototypicalNetwork` with unequal embedding lengths or no prototypes, and `OnlineDistillation` with unequal logit lengths now panic with the values.

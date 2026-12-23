@@ -43,6 +43,13 @@ impl BYOL {
 
         for i in 0..batch_size {
             // L2 normalize
+            assert!(
+                online_pred[i].len() == target_proj[i].len(),
+                "embeddings must have the same length, got {} and {}",
+                online_pred[i].len(),
+                target_proj[i].len()
+            );
+
             let pred_norm = l2_normalize(&online_pred[i]);
             let target_norm = l2_normalize(&target_proj[i]);
 
@@ -73,6 +80,12 @@ impl BYOL {
 
     /// Update target network parameters with momentum.
     pub fn momentum_update(&self, online_params: &[f32], target_params: &mut [f32]) {
+        assert!(
+            online_params.len() == target_params.len(),
+            "parameters must have the same length, got {} and {}",
+            online_params.len(),
+            target_params.len()
+        );
         for (t, o) in target_params.iter_mut().zip(online_params) {
             *t = self.momentum * *t + (1.0 - self.momentum) * o;
         }
@@ -105,6 +118,10 @@ impl SimCSE {
     /// Create `SimCSE`.
     #[must_use]
     pub fn new(temperature: f32) -> Self {
+        assert!(
+            temperature > 0.0,
+            "temperature must be positive, got {temperature}"
+        );
         Self { temperature }
     }
 
