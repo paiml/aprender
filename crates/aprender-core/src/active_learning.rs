@@ -69,11 +69,12 @@ impl QueryStrategy for MarginSampling {
             .map(|p| {
                 let mut sorted: Vec<f32> = p.as_slice().to_vec();
                 sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-                if sorted.len() >= 2 {
-                    1.0 - (sorted[0] - sorted[1]) // Smaller margin = higher score
-                } else {
-                    1.0
-                }
+                assert!(
+                    !sorted.is_empty(),
+                    "a prediction must hold at least 1 probability, got 0"
+                );
+                let second = sorted.get(1).copied().unwrap_or(0.0);
+                1.0 - (sorted[0] - second) // Smaller margin = higher score
             })
             .collect()
     }
