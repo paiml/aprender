@@ -55,8 +55,13 @@ impl BackwardOp for Step {
 /// For an op that reads a gradient of its own inner graph. `cut` is the tensor
 /// made just before that graph. Older steps are left to the outer pass.
 pub(crate) fn finish(cut: &Tensor, start: impl FnOnce()) {
-    pass(cut.born(), start);
+    // With no outer pass there is nobody to leave older steps to.
+    let nested = PENDING.with_borrow(Option::is_some);
+    pass(if nested { cut.born() } else { 0 }, start);
 }
+
+// The steps run by the current outermost pass, kept in debug builds only.
+thread_local!(static RAN: RefCell<std::collections::BTreeSet<u64>> = RefCell::default());
 
 /// Puts the outer pass back, also on a panic.
 struct Outer(Option<Pending>);
@@ -74,6 +79,9 @@ impl Drop for Outer {
 
 fn pass(floor: u64, start: impl FnOnce()) {
     let _outer = Outer(PENDING.replace(Some(Pending::new())));
+    if _outer.0.is_none() {
+        RAN.take();
+    }
     start();
     let highest = || {
         PENDING.with_borrow_mut(|p| {
@@ -82,7 +90,11 @@ fn pass(floor: u64, start: impl FnOnce()) {
             (number >= floor).then(|| p.pop_last()).flatten()
         })
     };
-    while let Some((_, op)) = highest() {
+    while let Some((number, op)) = highest() {
+        debug_assert!(
+            RAN.with_borrow_mut(|r| r.insert(number)),
+            "backward step {number} ran twice"
+        );
         op.backward();
     }
 }

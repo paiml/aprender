@@ -212,3 +212,43 @@ fn pass_is_reset_after_a_panic() {
     run_backward(&crate::autograd::scale(&w, 2.0), &[1.0]);
     assert_eq!(w.grad().expect("grad").to_vec(), vec![2.0]);
 }
+
+#[test]
+fn finish_outside_a_pass_loses_no_step() {
+    let w = Tensor::from_vec(vec![1.0], true);
+    let s = counted(&w, &mut Vec::new());
+    // the cut is newer than `s`, and there is no outer pass to leave it to
+    let cut = Tensor::from_vec(vec![0.0], true);
+    s.set_grad(ndarray::Array1::from(vec![1.0]));
+    let op = s.backward_op().expect("op");
+    crate::autograd::finish(&cut, || op.backward());
+    assert_eq!(w.grad().expect("no step was dropped").to_vec(), vec![1.0]);
+}
+
+/// Asks twice for a step that is newer than the cut, so each nested pass runs it.
+#[cfg(debug_assertions)]
+struct Twice {
+    x: Tensor,
+    cut: Tensor,
+}
+
+#[cfg(debug_assertions)]
+impl BackwardOp for Twice {
+    fn backward(&self) {
+        for _ in 0..2 {
+            let op = self.x.backward_op().expect("op");
+            crate::autograd::finish(&self.cut, || op.backward());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "ran twice")]
+fn a_step_run_twice_in_one_pass_panics() {
+    let cut = Tensor::from_vec(vec![0.0], true);
+    let x = counted(&Tensor::from_vec(vec![1.0], true), &mut Vec::new());
+    let mut y = Tensor::from_vec(vec![1.0], true);
+    y.set_backward_op(Rc::new(Twice { x, cut }));
+    run_backward(&y, &[1.0]);
+}
