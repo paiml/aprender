@@ -313,3 +313,66 @@ fn test_linear_decay_nan_max_drop_is_refused() {
 fn test_linear_decay_max_drop_one() {
     assert_eq!(StochasticDepth::linear_decay(2, 2, 1.0), 0.0);
 }
+
+#[test]
+#[should_panic(expected = "augmentation Sharpness is not supported yet")]
+fn test_randaugment_refuses_unsupported_augmentation() {
+    let _ = RandAugment::new(1, 15).with_augmentations(vec![
+        AugmentationType::Identity,
+        AugmentationType::Sharpness,
+    ]);
+}
+
+#[test]
+fn test_randaugment_accepts_every_supported_augmentation() {
+    use AugmentationType::{Brightness, Contrast, Identity, Rotate, TranslateX, TranslateY};
+    let all = vec![
+        Identity, Rotate, TranslateX, TranslateY, Brightness, Contrast,
+    ];
+    let ra = RandAugment::new(3, 15).with_augmentations(all);
+    assert_eq!(ra.sample_augmentations().len(), 3);
+}
+
+#[test]
+#[should_panic(expected = "image of 6 values does not hold whole 1x7 channels")]
+fn test_randaugment_translate_partial_image_is_refused() {
+    let ra = RandAugment::new(1, 30);
+    let _ = ra.apply_single(&[1.0; 6], AugmentationType::TranslateX, 1, 7);
+}
+
+#[test]
+fn test_randaugment_translate_empty_image_gives_empty() {
+    let ra = RandAugment::new(1, 30);
+    let result = ra.apply_single(&[], AugmentationType::TranslateY, 4, 4);
+    assert!(result.is_empty());
+}
+
+#[test]
+fn augment_empty_translate_x_zero_height_returns_empty() {
+    let ra = RandAugment::new(1, 30);
+    let out = ra.apply_single(&[], AugmentationType::TranslateX, 0, 10);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn augment_empty_translate_y_zero_width_returns_empty() {
+    let ra = RandAugment::new(1, 30);
+    let out = ra.apply_single(&[], AugmentationType::TranslateY, 10, 0);
+    assert!(out.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "image of 1 values does not hold whole")]
+fn augment_empty_translate_x_overflow_dims_is_refused() {
+    let ra = RandAugment::new(1, 15);
+    let k = (usize::MAX / 2) + 2;
+    let _ = ra.apply_single(&[0.5], AugmentationType::TranslateX, k, k);
+}
+
+#[test]
+#[should_panic(expected = "image of 1 values does not hold whole")]
+fn augment_empty_translate_y_overflow_dims_is_refused() {
+    let ra = RandAugment::new(1, 15);
+    let k = (usize::MAX / 2) + 2;
+    let _ = ra.apply_single(&[0.5], AugmentationType::TranslateY, k, k);
+}
