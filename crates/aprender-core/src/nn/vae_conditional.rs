@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::autograd::{is_grad_enabled, with_graph, GradFn};
 
 impl ConditionalVAE {
     /// Create a new CVAE.
@@ -216,6 +219,33 @@ pub(super) fn lerp(a: &Tensor, b: &Tensor, alpha: f32) -> Tensor {
     Tensor::from_vec(data, a.shape())
 }
 
+/// Backward pass for `concat_one_hot`: drop the constant one-hot class columns.
+struct ConcatOneHotBackward {
+    batch_size: usize,
+    input_dim: usize,
+    num_classes: usize,
+}
+
+impl GradFn for ConcatOneHotBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let out_dim = self.input_dim + self.num_classes;
+        let grad_out = grad_output.data();
+        let mut grad_x = vec![0.0; self.batch_size * self.input_dim];
+
+        for b in 0..self.batch_size {
+            let src = b * out_dim;
+            let dst = b * self.input_dim;
+            grad_x[dst..dst + self.input_dim].copy_from_slice(&grad_out[src..src + self.input_dim]);
+        }
+
+        vec![Tensor::from_vec(grad_x, &[self.batch_size, self.input_dim])]
+    }
+
+    fn name(&self) -> &'static str {
+        "ConcatOneHotBackward"
+    }
+}
+
 /// Concatenate one-hot encoding of class label to tensor.
 pub(super) fn concat_one_hot(x: &Tensor, class_label: usize, num_classes: usize) -> Tensor {
     let batch_size = x.shape()[0];
@@ -232,5 +262,22 @@ pub(super) fn concat_one_hot(x: &Tensor, class_label: usize, num_classes: usize)
         data[b * (input_dim + num_classes) + input_dim + class_label] = 1.0;
     }
 
-    Tensor::from_vec(data, &[batch_size, input_dim + num_classes])
+    let mut result = Tensor::from_vec(data, &[batch_size, input_dim + num_classes]);
+
+    if is_grad_enabled() && x.requires_grad_enabled() {
+        result.requires_grad_(true);
+        let grad_fn = Arc::new(ConcatOneHotBackward {
+            batch_size,
+            input_dim,
+            num_classes,
+        });
+        result.set_grad_fn(grad_fn.clone());
+
+        with_graph(|graph| {
+            graph.register_tensor(x.clone());
+            graph.record(result.id(), grad_fn, vec![x.id()]);
+        });
+    }
+
+    result
 }

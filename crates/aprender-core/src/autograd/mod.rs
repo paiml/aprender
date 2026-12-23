@@ -138,11 +138,11 @@ pub fn clear_graph() {
 /// this workspace needs to gate on are otherwise unobservable:
 ///
 /// 1. **"The tape was cleared this step."** Nothing prunes the tape; every recorded op
-///    appends. A training loop that forgets [`clear_graph`] still produces correct gradients
-///    — `register_tensor` overwrites the leaf entry each forward, and a previous step's
-///    sub-tape has no seeded output gradient, so it is skipped — but the tape grows without
-///    bound across an epoch and every backward re-walks it. That is a resource defect with
-///    no wrong-number symptom, which is exactly the kind a test has to be able to see.
+///    appends. `register_tensor` keeps the gradient collected so far, so gradients add up
+///    over backward calls until `zero_grad` or [`clear_graph`]; and even when a training
+///    loop calls `zero_grad`, forgetting [`clear_graph`] still grows the tape without bound
+///    across an epoch and re-walks it on every backward — a resource defect with no
+///    wrong-number symptom that a test has to be able to see.
 /// 2. **"No graph was built."** Asserting that a block ran under [`no_grad`] by checking
 ///    that some tensor has no gradient is weaker than checking that the block recorded no
 ///    operations at all.

@@ -154,9 +154,16 @@ pub fn swiglu_scalar(x: f32, gate: f32) -> f32 {
 /// Equation: softmax(x)\_i = exp(x\_i - max) / sum\_j exp(x\_j - max)
 #[must_use]
 pub fn softmax_1d(logits: &[f32]) -> Vec<f32> {
-    let logits = finite_masks(logits, logits.len());
-    contract_pre_softmax!(logits);
-    let result = trueno::blis::softmax::softmax_1d_alloc(&logits);
+    let finite = finite_masks(logits, logits.len());
+    contract_pre_softmax!(finite);
+    let mut result = trueno::blis::softmax::softmax_1d_alloc(&finite);
+    if matches!(finite, Cow::Owned(_)) && logits.iter().any(|v| v.is_finite()) {
+        for (out, &src) in result.iter_mut().zip(logits) {
+            if src == f32::NEG_INFINITY {
+                *out = 0.0;
+            }
+        }
+    }
     contract_post_softmax!(&result);
     result
 }
@@ -241,17 +248,19 @@ pub fn gelu(x: &Tensor) -> Tensor {
     result
 }
 
-/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Give it
-/// `f32::MIN`, which the kernel turns into the same probability 0 and which keeps
-/// the kernel's finite-input contract. A row with every position masked stays as
-/// it is, so the contract still refuses it.
+/// `-inf` marks a masked position, as `generate_causal_mask` writes it. Replace
+/// it with `f32::MIN` so the finite-input contract passes; callers whose kernel
+/// clamps `exp` rather than underflowing to 0 (such as `softmax_1d`) must still
+/// zero masked positions afterwards. A row with no finite value above `f32::MIN`
+/// stays as it is, so the contract still refuses it (otherwise replacing `-inf`
+/// with `f32::MIN` would split probability evenly with masked positions).
 fn finite_masks(data: &[f32], row_len: usize) -> Cow<'_, [f32]> {
     if !data.contains(&f32::NEG_INFINITY) {
         return Cow::Borrowed(data);
     }
     let mut out = data.to_vec();
     for row in out.chunks_mut(row_len.max(1)) {
-        if row.iter().any(|v| v.is_finite()) {
+        if row.iter().any(|&v| v.is_finite() && v > f32::MIN) {
             row.iter_mut()
                 .filter(|v| **v == f32::NEG_INFINITY)
                 .for_each(|v| *v = f32::MIN);
