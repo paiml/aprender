@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -53,3 +53,3 @@
+     else ⟨s.t + 1, x, 0, vx, vy, tilt, s.fuel - b, if Safe x vx vy tilt then .landed else .crashed⟩
+-  else s
++  else { s with t := s.t + 1 }
+ 

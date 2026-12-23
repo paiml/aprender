@@ -1,0 +1,24 @@
+[package]
+name = "world-lander-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A sketch, never merged: a lunar lander whose rules are proved from the lines that fly it"
+license = "MIT"
+
+[lib]
+name = "world_lander"
+
+# Its own workspace. Nothing here touches the normal build or CI.
+[workspace]
+members = ["web"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.test]
+opt-level = 2

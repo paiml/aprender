@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -47,3 +47,3 @@
+     let b : Int := if i.burn = true ∧ 0 < s.fuel then 1 else 0
+-    let vx := s.vx + b * side tilt
++    let vx := 2 * s.vx + b * side tilt
+     let vy := s.vy + b * up tilt - G

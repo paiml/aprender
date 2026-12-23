@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -357,3 +357,3 @@
+   | [], _ => []
+-  | i :: is, s => if s.phase = .flying then (burns s i * up (tiltAfter s i), -G) :: account is (step s i) else []
++  | i :: is, s => if s.phase = .flying then (burns s i * up (tiltAfter s i), 0) :: account is (step s i) else []
+ 

@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -46,3 +46,3 @@
+     let tilt := clamp (s.tilt + clamp i.turn (-1) 1) (-6) 6
+-    let b : Int := if i.burn = true ∧ 0 < s.fuel then 1 else 0
++    let b : Int := if i.burn = true then 1 else 0
+     let vx := s.vx + b * side tilt

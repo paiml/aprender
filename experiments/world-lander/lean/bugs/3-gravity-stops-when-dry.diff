@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -48,3 +48,3 @@
+     let vx := s.vx + b * side tilt
+-    let vy := s.vy + b * up tilt - G
++    let vy := s.vy + b * up tilt - (if s.fuel = 0 then 0 else G)
+     let x := s.x + vx

@@ -1,0 +1,7 @@
+--- Lander.lean
++++ Lander.lean
+@@ -51,3 +51,3 @@
+     let y := s.y + vy
+-    if 0 < y then ⟨s.t + 1, x, y, vx, vy, tilt, s.fuel - b, .flying⟩
++    if 0 < y ∧ i.turn ≠ -1 then ⟨s.t + 1, x, y, vx, vy, tilt, s.fuel - b, .flying⟩
+     else ⟨s.t + 1, x, 0, vx, vy, tilt, s.fuel - b, if Safe x vx vy tilt then .landed else .crashed⟩
