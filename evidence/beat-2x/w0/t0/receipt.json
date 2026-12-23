@@ -1,0 +1,172 @@
+{
+  "row": "2X-T0",
+  "issue": "paiml/aprender#9769",
+  "host": "GB10 host",
+  "driver": "590.48.01",
+  "tracer": "Nsight Systems 2026.1.3",
+  "apr": {
+    "version": "0.82.0",
+    "commit": "fe07cacdf8",
+    "contains": "1454327949",
+    "release": "nightly",
+    "sha256": "b6e4b0ac629ad173c216e25abedc23a2515027e0b765c8a32028740c21805c57",
+    "flags": "serve run MODEL --gpu-layers all; CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0",
+    "backend_line": "Backend: GPU (CUDA, NVIDIA GB10) [qwen35 hybrid forward]"
+  },
+  "llama_server": {
+    "build": 13639,
+    "commit": "5c9cd370b",
+    "sha256": "dcf59a84f62896e79e9419c9a0d192ea862d7ae389ac5fb5879a2d87e54297c9",
+    "flags": "-ngl 99 -c 4096 -np 1 -b 4096 -ub 4096 (traced: --metrics -lv 4)",
+    "log": "using device CUDA0 (NVIDIA GB10); offloaded 33/33 layers; n_batch 4096; n_ubatch 4096",
+    "default_batch_log": "n_batch 2048; n_ubatch 512"
+  },
+  "model": {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  "tracer_flags": "--trace=cuda-sw --cuda-graph-trace=node --sample=none --cpuctxsw=none --cuda-flush-interval=100",
+  "discarded_runs": "first traces (--trace=cuda, no flush interval) lost CUPTI events at process stop and are not counted; one earlier attempt used a wrong model name",
+  "turn2_read_tokens": {
+    "apr": [
+      31,
+      7
+    ],
+    "llama_cpp": [
+      16,
+      15,
+      4
+    ]
+  },
+  "turn2": {
+    "apr": [
+      {
+        "run": 1,
+        "recurrent_launches": 48,
+        "reads_from_trace": 2,
+        "reads_from_server": 2,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1025,
+        "traced_wall_us": 182187
+      },
+      {
+        "run": 2,
+        "recurrent_launches": 48,
+        "reads_from_trace": 2,
+        "reads_from_server": 2,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1025,
+        "traced_wall_us": 166341
+      },
+      {
+        "run": 3,
+        "recurrent_launches": 48,
+        "reads_from_trace": 2,
+        "reads_from_server": 2,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1025,
+        "traced_wall_us": 165053
+      }
+    ],
+    "llama_cpp": [
+      {
+        "run": 1,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 102241
+      },
+      {
+        "run": 2,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 95286
+      },
+      {
+        "run": 3,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 94858
+      }
+    ],
+    "llama_cpp_default_batch": [
+      {
+        "run": 1,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 107204
+      },
+      {
+        "run": 2,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 106205
+      },
+      {
+        "run": 3,
+        "recurrent_launches": 72,
+        "reads_from_trace": 3,
+        "reads_from_server": 3,
+        "prompt_tokens": 1063,
+        "cached_tokens": 1028,
+        "traced_wall_us": 107314
+      }
+    ]
+  },
+  "token_ids": "both servers report 1063 prompt tokens for turn 2; the first 1062 ids are equal; the last id was lost on the llama side only by the check script (shell substitution drops trailing newlines)",
+  "reply": "turn 1 and turn 2 replies equal on both engines",
+  "clean_timing": {
+    "client": "one curl process, --next, kept connections; turn 2 time_total, max_tokens 1",
+    "order": "alternating",
+    "result": [
+      "selfA n=10 median_ms=174.6 min_ms=160.2 max_ms=177.3",
+      "selfB n=10 median_ms=172.4 min_ms=158.1 max_ms=180.8",
+      "apr n=12 median_ms=175.0 min_ms=158.1 max_ms=178.4",
+      "llama n=12 median_ms=103.1 min_ms=97.0 max_ms=108.4",
+      "ratio selfB/selfA median=1.008 lcb95=0.942 ucb95=1.032 pairs=10",
+      "ratio llama/apr median=0.591 lcb95=0.582 ucb95=0.616 pairs=12"
+    ]
+  },
+  "idle": {
+    "apr_trace": [
+      "2026-12-23T04:29:07Z",
+      "name, utilization.gpu [%], driver_version",
+      "NVIDIA GB10, 0 %, 590.48.01",
+      "pid, process_name, used_gpu_memory [MiB]",
+      " 04:29:07 up 22 min,  2 users,  load average: 1.14, 1.39, 1.67"
+    ],
+    "llama_trace": [
+      "2026-12-23T04:29:36Z",
+      "name, utilization.gpu [%], driver_version",
+      "NVIDIA GB10, 0 %, 590.48.01",
+      "pid, process_name, used_gpu_memory [MiB]",
+      " 04:29:36 up 22 min,  3 users,  load average: 1.58, 1.47, 1.69"
+    ],
+    "clean_before_and_after": [
+      "2026-12-23T04:30:46Z",
+      "name, utilization.gpu [%], driver_version",
+      "NVIDIA GB10, 0 %, 590.48.01",
+      "pid, process_name, used_gpu_memory [MiB]",
+      " 04:30:46 up 24 min,  2 users,  load average: 1.59, 1.52, 1.69",
+      " 04:31:38 up 25 min,  2 users,  load average: 2.11, 1.71, 1.75",
+      "pid, process_name, used_gpu_memory [MiB]",
+      "397916, llama-server, 3577 MiB",
+      "397915, apr, 309 MiB"
+    ]
+  },
+  "verdict": "F1 OPEN"
+}
