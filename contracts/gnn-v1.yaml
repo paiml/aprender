@@ -51,6 +51,122 @@ equations:
     preconditions:
     - n > 0
     lean_theorem: Theorems.Global_Max_Pool
+  take_backward:
+    formula: '∀ g, bwd(g)_i = Σ_{o : picks(o) = some i} g_o'
+    domain: 'x ∈ R^I, g ∈ R^O, picks : O → Option I'
+    codomain: 'R^I'
+    invariants: ['RightBackward (take picks) (takeBwd picks) x']
+    lean_theorem: ProvableContracts.Autograd.take_rightBackward
+  gather_rows_backward:
+    formula: '∀ g, bwd(g)_{i,d} = Σ_{r : rows(r) = i} g_{r,d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{R×D}, rows : R → N'
+    codomain: 'R^{N×D}'
+    invariants: ['scatterAddRows is the backward step of gatherRows']
+    lean_theorem: ProvableContracts.Autograd.gatherRows_rightBackward
+  scatter_add_rows_backward:
+    formula: '∀ g, bwd(g)_{r,d} = g_{rows(r),d}'
+    domain: 'x ∈ R^{R×D}, g ∈ R^{N×D}, rows : R → N'
+    codomain: 'R^{R×D}'
+    invariants: ['gatherRows is the backward step of scatterAddRows']
+    lean_theorem: ProvableContracts.Autograd.scatterAddRows_rightBackward
+  propagate_backward:
+    formula: '∀ g, bwd(g)_{s,d} = Σ_{e : src(e) = s} c_e · g_{tgt(e),d}'
+    domain: 'x ∈ R^{S×D}, g ∈ R^{T×D}, c ∈ R^E fixed'
+    codomain: 'R^{S×D}'
+    invariants: ['Holds for every finite graph including loops and parallel edges']
+    lean_theorem: ProvableContracts.Autograd.propagate_rightBackward
+  mean_rows_backward:
+    formula: '∀ g, bwd(g)_{s,d} = Σ_{e : src(e) = s} g_{tgt(e),d} / max(inCount(tgt(e)), 1)'
+    domain: 'x ∈ R^{S×D}, g ∈ R^{T×D}, src : E → S, tgt : E → T'
+    codomain: 'R^{S×D}'
+    invariants: ['RightBackward with divisor max(inCount, 1); isolated-node 0 in meanRows_empty_or_mean']
+    lean_theorem: ProvableContracts.Autograd.meanRows_rightBackward
+  gnn_gcn_backward:
+    formula: '∀ g, bwd(g)_{s,d} = Σ_{e : symSrc(e) = s} gnnGcnCoef(e) · g_{symTgt(e),d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{N×D}, gcn_edges coefficients fixed'
+    codomain: 'R^{N×D}'
+    invariants: ['RightBackward for gnnGcnCoef propagation; backward equals forward in gnnGcnPropagate_bwd_eq_fwd']
+    lean_theorem: ProvableContracts.Autograd.gnnGcn_rightBackward
+  nn_gcn_backward:
+    formula: '∀ g, bwd(g)_{s,d} = Σ_{e : src(e) = s} nnGcnCoef(e) · g_{tgt(e),d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{N×D}, in-degree norm and edge weights fixed'
+    codomain: 'R^{N×D}'
+    invariants: ['RightBackward for nnGcnCoef propagation with fixed in-degrees, weights, and normalize flag']
+    lean_theorem: ProvableContracts.Autograd.nnGcn_rightBackward
+  gin_agg_x_backward:
+    formula: '∀ g, bwd(g)_{s,d} = Σ_{e : symSrc(e) = s} ginCoef(eps, e) · g_{symTgt(e),d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{N×D}, eps fixed'
+    codomain: 'R^{N×D}'
+    invariants: ['Weights 1 + eps on self edges and 1 on symmetrized edges']
+    lean_theorem: ProvableContracts.Autograd.ginAgg_rightBackward_x
+  gin_agg_eps_backward:
+    formula: '∀ g, bwd(g) = Σ_{p ∈ N×D} g_p · x_p'
+    domain: 'eps ∈ R, g ∈ R^{N×D}, x ∈ R^{N×D} fixed'
+    codomain: 'R'
+    invariants: ['RightBackward for eps with x fixed; zero-step defect in ginAgg_eps_zero_wrong']
+    lean_theorem: ProvableContracts.Autograd.ginAgg_rightBackward_eps
+  group_softmax_backward:
+    formula: '∀ g, bwd(g)_e = y_e · (g_e - Σ_{e2 : dst(e2) = dst(e)} g_{e2} · y_{e2})'
+    domain: 's ∈ R^E, g ∈ R^E, y = groupSoftmax(dst, s), dst fixed, single head'
+    codomain: 'R^E'
+    invariants: ['RightBackward per target-node fibre; shifted-exp equality in attendAlphaShifted_eq_groupSoftmax']
+    lean_theorem: ProvableContracts.Autograd.groupSoftmax_rightBackward
+  attend_out_alpha_backward:
+    formula: '∀ g, bwd(g)_e = Σ_{j ∈ D} scale · g_{dst(e),j} · h_{src(e),j}'
+    domain: 'alpha ∈ R^E, g ∈ R^{N×D}, h ∈ R^{N×D} and scale fixed, single head'
+    codomain: 'R^E'
+    invariants: ['Single head only; RightBackward for alpha with src, dst, scale, and h fixed']
+    lean_theorem: ProvableContracts.Autograd.attendOut_rightBackward_alpha
+  global_sum_pool_backward:
+    formula: '∀ g, bwd(g)_{i,d} = g_{graph(i),d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{G×D}, graph : N → G'
+    codomain: 'R^{N×D}'
+    invariants: ['RightBackward with backward gatherRows; empty-graph 0 in globalSumPool_empty']
+    lean_theorem: ProvableContracts.Autograd.globalSumPool_rightBackward
+  global_mean_pool_backward:
+    formula: '∀ g, bwd(g)_{i,d} = g_{graph(i),d} / max(inCount(graph(i)), 1)'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{G×D}, graph : N → G'
+    codomain: 'R^{N×D}'
+    invariants: ['RightBackward for globalMeanPool; empty/mean cases in globalMeanPool_empty_or_mean']
+    lean_theorem: ProvableContracts.Autograd.globalMeanPool_rightBackward
+  max_rows_backward:
+    formula: '∀ g, bwd(g)_{i,d} = Σ_{r : pick(r,d) = some (i,d)} g_{r,d}'
+    domain: 'x ∈ R^{N×D}, g ∈ R^{R×D}, lists : R → List N'
+    codomain: 'R^{N×D}'
+    invariants: ['RightBackward under unique argmax per nonempty list (empty-list 0 in maxRows_empty)']
+    preconditions: ['Every nonempty list attains its max at a unique node index per feature']
+    lean_theorem: ProvableContracts.Autograd.maxRows_rightBackward
+  max_rows_distinct_tie_no_backward:
+    formula: '(i1 ≠ i2 ∧ i1 ∈ lists(r0) ∧ i2 ∈ lists(r0) ∧ (∀ k ∈ lists(r0), x_{k,d0} ≤ x_{i1,d0}) ∧ x_{i2,d0} = x_{i1,d0}) ⇒ ¬∃ bwd, RightBackward (maxRows lists) bwd x'
+    domain: 'x ∈ R^{N×D}, lists : R → List N fixed, r0 ∈ R, d0 ∈ D, i1 i2 ∈ N'
+    codomain: 'Prop'
+    invariants: ['No RightBackward when two distinct nodes tie for max; duplicate-node ties like [0,0] stay differentiable']
+    lean_theorem: ProvableContracts.Autograd.maxRows_distinct_tie_no_rightBackward
+  nn_gcn_layer_x_backward:
+    formula: '∀ g, bwd(g) = (matmul2DBwdL W ∘ propagateBwd src tgt nnGcnCoef) g'
+    domain: 'x ∈ R^{N×D1}, g ∈ R^{N×D2}, W and b and graph coefficients fixed'
+    codomain: 'R^{N×D1}'
+    invariants: ['Composes matmul, propagate, and broadcast_add without activation']
+    lean_theorem: ProvableContracts.Autograd.nnGcnLayer_rightBackward_x
+  nn_gcn_layer_w_backward:
+    formula: '∀ g, bwd(g) = (matmul2DBwdR x ∘ propagateBwd src tgt nnGcnCoef) g'
+    domain: 'W ∈ R^{D1×D2}, g ∈ R^{N×D2}, x and b and graph coefficients fixed'
+    codomain: 'R^{D1×D2}'
+    invariants: ['Composes matmul, propagate, and broadcast_add without activation']
+    lean_theorem: ProvableContracts.Autograd.nnGcnLayer_rightBackward_W
+  gnn_gcn_layer_x_backward:
+    formula: '∀ g, bwd(g) = (propagateBwd symSrc symTgt gnnGcnCoef ∘ matmul2DBwdL W^T) g'
+    domain: 'x ∈ R^{N×D1}, g ∈ R^{N×D2}, W and b and gcn_edges coefficients fixed'
+    codomain: 'R^{N×D1}'
+    invariants: ['Composes gcn_edges propagate then Linear::forward without activation']
+    lean_theorem: ProvableContracts.Autograd.gnnGcnLayer_rightBackward_x
+  propagate_zero_defect:
+    formula: 'D ≠ ∅ ⇒ (¬RightBackward (propagate src tgt c) 0 x ↔ ∃ s t, Σ_{e : src(e)=s ∧ tgt(e)=t} c_e ≠ 0)'
+    domain: 'x ∈ R^{S×D}, c ∈ R^E, D nonempty'
+    codomain: 'Prop'
+    invariants: ['Cancelling parallel edges (1, -1) show one nonzero c_e is not enough (propagate_cancelling_zero_right)']
+    preconditions: ['Feature dimension D is nonempty']
+    lean_theorem: ProvableContracts.Autograd.propagate_zero_wrong_iff
 proof_obligations:
 - id: GNN-INV-001
   type: invariant
@@ -77,6 +193,42 @@ proof_obligations:
   property: Pooling output dimension matches feature dimension
   formal: pool(H).shape[1] == H.shape[1]
   applies_to: all
+- id: GNN-BWD-001
+  type: invariant
+  property: Index, propagate, mean, GCN-norm backward steps and zero-step defect
+  formal: '∀ x, RightBackward propagate propagateBwd x ∧ (D ≠ ∅ ⇒ (¬RightBackward propagate 0 x ↔ ∃ s t, adjEntry s t ≠ 0))'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.propagate_rightBackward
+    module: ProvableContracts.Theorems.Autograd.GraphLayers
+    status: proved
+    depends_on: [ProvableContracts.Autograd.take_rightBackward, ProvableContracts.Autograd.gatherRows_rightBackward, ProvableContracts.Autograd.scatterAddRows_rightBackward, ProvableContracts.Autograd.meanRows_rightBackward, ProvableContracts.Autograd.gnnGcn_rightBackward, ProvableContracts.Autograd.nnGcn_rightBackward, ProvableContracts.Autograd.propagate_zero_wrong_iff]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Linear, Mathlib.Analysis.SpecialFunctions.Sqrt]
+    notes: 'Theorems are about real numbers; float rounding and that Rust follows the formula are tested, not proved; degrees and edge coefficients are held fixed; zero-step defect requires nonempty D.'
+- id: GNN-BWD-002
+  type: invariant
+  property: GIN aggregation (x, eps) and whole GCN layer backward steps
+  formal: '∀ x eps, RightBackward ginAgg_eps (g → Σ g · x) eps ∧ RightBackward nnGcnLayer_x (matmul2DBwdL W ∘ propagateBwd) x'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.nnGcnLayer_rightBackward_x
+    module: ProvableContracts.Theorems.Autograd.GraphGcn
+    status: proved
+    depends_on: [ProvableContracts.Autograd.ginAgg_rightBackward_x, ProvableContracts.Autograd.ginAgg_rightBackward_eps, ProvableContracts.Autograd.nnGcnLayer_rightBackward_W, ProvableContracts.Autograd.gnnGcnLayer_rightBackward_x]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul, Mathlib.Analysis.Calculus.FDeriv.Linear]
+    notes: 'Theorems are about real numbers; float rounding and that Rust follows the formula are tested, not proved; degrees, coefficients, and non-differentiated inputs are held fixed; no activation inside GCN layers.'
+- id: GNN-BWD-003
+  type: invariant
+  property: Single-head grouped attention, pooling, and max_rows (unique argmax and distinct-node tie)
+  formal: '∀ s alpha x, RightBackward groupSoftmax (groupSoftmaxBwd (groupSoftmax s)) s ∧ RightBackward attendOut_alpha attendOutBwdAlpha alpha ∧ (uniqueMax x ⇒ RightBackward maxRows (takeBwd (maxRowsPick x)) x) ∧ (distinctMaxTie x ⇒ ¬∃ bwd, RightBackward maxRows bwd x)'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.groupSoftmax_rightBackward
+    module: ProvableContracts.Theorems.Autograd.GraphAttention
+    status: proved
+    depends_on: [ProvableContracts.Autograd.softmaxRow_rightBackward, ProvableContracts.Autograd.attendOut_rightBackward_alpha, ProvableContracts.Autograd.globalSumPool_rightBackward, ProvableContracts.Autograd.globalMeanPool_rightBackward, ProvableContracts.Autograd.maxRows_rightBackward, ProvableContracts.Autograd.maxRows_distinct_tie_no_rightBackward]
+    mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Log.Deriv, Mathlib.Tactic.Linarith]
+    notes: 'Theorems are about real numbers; float rounding and that Rust follows the formula are tested, not proved; degrees, coefficients, and the per-node max shift of softmax are held fixed; attention is proved for one head only; max_rows has no right backward when two distinct nodes in a list tie for the maximum at a feature (duplicate-node ties such as [0,0] remain differentiable).'
 falsification_tests:
 - id: FALSIFY-GNN-001
   rule: GCN node count preservation
@@ -108,6 +260,46 @@ falsification_tests:
   prediction: GCN output is finite for finite inputs and weights
   test: 'proptest: generate bounded random inputs and weights, apply GCN, check all outputs finite'
   if_fails: Numerical instability in degree normalization or matmul
+- id: FALSIFY-GNN-007
+  rule: gnn::GCNConv gradients match central finite differences
+  prediction: Input and linear parameter grads match central differences with and without self-loops
+  test: 'cargo test -p aprender-core --lib -- gcn_gradients'
+  if_fails: Broken tape recording or wrong backward formula in gnn::GCNConv
+- id: FALSIFY-GNN-008
+  rule: gnn::GINConv gradients match central finite differences
+  prediction: Input, MLP parameter, and eps grads match central differences on single and double use
+  test: 'cargo test -p aprender-core --lib -- gin_gradients'
+  if_fails: Broken tape recording or wrong aggregation backward in gnn::GINConv
+- id: FALSIFY-GNN-009
+  rule: gnn::GraphSAGEConv gradients match central finite differences
+  prediction: Input and linear grads match central differences across Mean, Max, and Sum aggregations
+  test: 'cargo test -p aprender-core --lib -- graph_sage_gradients'
+  if_fails: Broken backward in mean_rows, max_rows, sum_rows, concat_cols, or unit_rows
+- id: FALSIFY-GNN-010
+  rule: Global pooling gradients match central finite differences
+  prediction: Input grads match central differences for sum, mean, and max pools with and without batch
+  test: 'cargo test -p aprender-core --lib -- global_pool_gradients'
+  if_fails: Broken scatter_add_rows, mean_rows, or max_rows backward in global pools
+- id: FALSIFY-GNN-011
+  rule: gnn::GATConv gradients match central finite differences
+  prediction: Input, linear, attention_src, and attention_tgt grads match central differences
+  test: 'cargo test -p aprender-core --lib -- gat_gradients'
+  if_fails: Broken grouped softmax or weighted aggregation backward in attend
+- id: FALSIFY-GNN-012
+  rule: nn::gnn::GCNConv gradients match central finite differences
+  prediction: Input, weight, and bias grads match central differences on weighted and unweighted graphs
+  test: 'cargo test -p aprender-core --lib -- nn_gcn_gradients'
+  if_fails: Broken matmul, propagate, or broadcast_add backward in nn::gnn::GCNConv
+- id: FALSIFY-GNN-013
+  rule: GINConv eps is a trainable parameter with central-difference gradient
+  prediction: eps appears in parameters() and its grad matches central difference at eps=0.3
+  test: 'cargo test -p aprender-core --lib -- gin_epsilon_is_a_parameter_with_the_central_difference_gradient'
+  if_fails: eps detached as plain f32 or missing take/add backward path
+- id: FALSIFY-GNN-014
+  rule: max_rows handles ties, negative infinity, and NaN
+  prediction: On a tie the gradient goes to the first maximum in list order
+  test: 'cargo test -p aprender-core --lib -- max_rows_handles_ties_neg_infinity_and_nan'
+  if_fails: Broken handling of ties, negative infinity, or NaN in max_rows
 enforcement:
   node_count_gcn:
     description: GCN must preserve node count
