@@ -44,6 +44,7 @@ import ProvableContracts.Theorems.Alibi.Slopes
 import ProvableContracts.Theorems.Attention.ScaledDotProduct
 import ProvableContracts.Theorems.Attention.Scaling
 import ProvableContracts.Theorems.Autograd.CrossEntropy
+import ProvableContracts.Theorems.Autograd.DropoutMask
 import ProvableContracts.Theorems.Autograd.ElementwiseMap
 import ProvableContracts.Theorems.Autograd.GeluTanh
 import ProvableContracts.Theorems.Autograd.LeakyRelu

@@ -52,6 +52,25 @@ proof_obligations:
   formal: p in [0, 1) — p = 1 would cause division by zero
   prose: true
   applies_to: all
+- id: DO-BWD-005
+  type: equivalence
+  property: For a drawn mask the backward step multiplies by the slope used at each place
+  formal: y = m * x + o gives dx = g * m, for every slope vector m and offset o
+  applies_to: all
+  lean_theorem: ProvableContracts.Autograd.maskMap_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.maskMap_rightBackward
+    module: ProvableContracts.Theorems.Autograd.DropoutMask
+    status: proved
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      The mask is fixed data once drawn; nothing about randomness is claimed. Covers
+      Dropout and nn::functional::dropout (MulBackward by the mask), Dropout2d,
+      AlphaDropout, DropBlock and DropConnect (forward and apply_to_weights) with
+      SlopeBackward. maskMap_zero_wrong and maskMap_passthrough_wrong refute no step and
+      an unmasked gradient. About real numbers; rounding, and that the code follows the
+      formula, are tested, not proved.
 kernel_structure:
   phases:
   - name: generate_mask
@@ -106,6 +125,36 @@ falsification_tests:
   prediction: p = 0.0 yields identity, p near 1.0 drops almost all, p = 1.0 panics or errors
   test: direct evaluation at p = 0.0, p = 0.5, p = 0.999; verify p = 1.0 is rejected
   if_fails: Missing guard for p = 1.0 causing division by zero
+- id: FALSIFY-DO-BWD-001
+  rule: Backward step of dropout2d
+  prediction: backward equals the central difference under one seeded mask
+  test: cargo test -p aprender-core --lib falsify_db_dropout2d_backward
+  if_fails: No step is recorded, or it uses another mask than the forward pass
+- id: FALSIFY-DO-BWD-002
+  rule: Backward step of alpha_dropout
+  prediction: backward equals the central difference under one seeded mask
+  test: cargo test -p aprender-core --lib falsify_db_alpha_dropout_backward
+  if_fails: No step is recorded, or it uses another mask than the forward pass
+- id: FALSIFY-DO-BWD-003
+  rule: Backward step of drop_block
+  prediction: backward equals the central difference under one seeded mask
+  test: cargo test -p aprender-core --lib falsify_db_drop_block_backward
+  if_fails: No step is recorded, or it uses another mask than the forward pass
+- id: FALSIFY-DO-BWD-004
+  rule: Backward step of drop_connect
+  prediction: backward equals the central difference under one seeded mask
+  test: cargo test -p aprender-core --lib falsify_db_drop_connect_backward
+  if_fails: No step is recorded, or it uses another mask than the forward pass
+- id: FALSIFY-DO-BWD-005
+  rule: Gradient through plain dropout
+  prediction: the input of dropout in training mode gets a gradient
+  test: cargo test -p aprender-core --lib dropout_layer_grad_flows_to_input_in_training_mode
+  if_fails: The graph is cut at the dropout
+- id: FALSIFY-DO-BWD-006
+  rule: Gradient through plain dropout
+  prediction: the input of dropout in training mode gets a gradient
+  test: cargo test -p aprender-core --lib functional_dropout_grad_flows_to_input
+  if_fails: The graph is cut at the dropout
 kani_harnesses:
 - id: KANI-DO-001
   obligation: DO-INV-001
