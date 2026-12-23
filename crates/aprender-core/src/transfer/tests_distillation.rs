@@ -430,3 +430,45 @@ fn test_prototypes_of_nothing_are_empty() {
     assert!(pn.compute_prototypes(&[]).is_empty());
     assert!(pn.predict_proba(&[1.0], &[]).is_empty());
 }
+
+#[test]
+#[should_panic(expected = "LoRA rank must be at least 1, got 0")]
+fn test_lora_rank_zero_is_refused() {
+    let _ = LoRAConfig::new(0, 8.0);
+}
+
+#[test]
+fn test_lora_rank_one_scaling() {
+    assert_eq!(LoRAConfig::new(1, 8.0).scaling(), 8.0);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive, got 0")]
+fn test_self_distillation_zero_temperature_is_refused() {
+    let _ = SelfDistillation::new(0.0);
+}
+
+#[test]
+#[should_panic(expected = "outputs must have the same length, got 1 and 2")]
+fn test_self_distillation_length_mismatch_is_refused() {
+    let _ = SelfDistillation::new(1.0).layer_loss(&[0.0], &[0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "logits must have the same length, got 1 and 2")]
+fn test_distillation_loss_length_mismatch_is_refused() {
+    let _ = KnowledgeDistillation::new(1.0, 0.5).distillation_loss(&[0.0], &[0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "spatial must be at least 1, got 0")]
+fn test_attention_transfer_zero_spatial_is_refused() {
+    let _ = AttentionTransfer::new(2).compute_loss(&[], &[], 1, 0);
+}
+
+#[test]
+#[should_panic(expected = "activations must hold 2 values, got 4")]
+fn test_attention_transfer_wrong_length_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_loss(&[1.0, 0.0], &[1.0, 0.0, 0.0, 10.0], 1, 2);
+}
