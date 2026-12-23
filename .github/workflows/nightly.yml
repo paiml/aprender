@@ -941,7 +941,7 @@ jobs:
       - run: bash scripts/release/release_lanes.sh --mutants
       - run: bash scripts/release/falsify_worktree_prune.sh --self-test
       - run: bash scripts/release/falsify_worktree_prune.sh --mutants
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -951,7 +951,7 @@ jobs:
     uses: ./.github/workflows/nightly-gpu.yml
     with:
       ref: ${{ needs.pick.outputs.c }}
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: write
@@ -1020,7 +1020,7 @@ jobs:
           INFRA_TOKEN: ${{ secrets.INFRA_ACTIONS_READ }}
           LANES_REF: ${{ needs.pick.outputs.c }}
         run: bash scripts/release/release_lanes.sh measure cleanroom-cpu
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1066,7 +1066,7 @@ jobs:
         run: git worktree prune && git worktree add --detach "$RUNNER_TEMP/lanes-c" "$REF"
       - id: m
         run: bash scripts/release/release_lanes.sh measure publish-dryrun "$RUNNER_TEMP/lanes-c"
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1160,6 +1160,46 @@ jobs:
       checks: read
       issues: read
       pull-requests: read
+  lanes-ran:
+    name: every release lane job ran
+    # A skipped job is not red, so a night could end green with its lanes never run. On the two release
+    # schedules this job is red, naming each lane job that neither succeeded nor failed. readiness is NOT
+    # listed: it waits for the dogfood-receipt artifact, which no workflow uploads today.
+    needs: [pick, case-table, b2-gpu-at-c, measure-cleanroom-gpu, cleanroom-gpu, measure-cleanroom-cpu, cleanroom-cpu, measure-publish-dryrun, publish-dryrun, rehearsal-pick, rehearsal-models, rehearse]
+    if: always() && github.event_name == 'schedule' && (github.event.schedule == '17 23 * * *' || github.event.schedule == '20 5 * * *')
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: A lane job that was skipped or cancelled is not a pass
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          LANES: >-
+            pick=${{ needs.pick.result }}
+            case-table=${{ needs.case-table.result }}
+            b2-gpu-at-c=${{ needs.b2-gpu-at-c.result }}
+            measure-cleanroom-gpu=${{ needs.measure-cleanroom-gpu.result }}
+            cleanroom-gpu=${{ needs.cleanroom-gpu.result }}
+            measure-cleanroom-cpu=${{ needs.measure-cleanroom-cpu.result }}
+            cleanroom-cpu=${{ needs.cleanroom-cpu.result }}
+            measure-publish-dryrun=${{ needs.measure-publish-dryrun.result }}
+            publish-dryrun=${{ needs.publish-dryrun.result }}
+          REHEARSAL: >-
+            rehearsal-pick=${{ needs.rehearsal-pick.result }}
+            rehearsal-models=${{ needs.rehearsal-models.result }}
+            rehearse=${{ needs.rehearse.result }}
+        run: |
+          rows=$LANES
+          [ "$SCHEDULE" != '20 5 * * *' ] || rows="$rows $REHEARSAL"
+          bad=0
+          for row in $rows; do
+            case "$row" in
+              *=success | *=failure) ;;
+              *) echo "::error::lane job ${row%=*} did not finish (result '${row#*=}'): not a pass"; bad=1 ;;
+            esac
+          done
+          exit "$bad"
   assets-check:
     name: Rehearsal tag, and the rehearsal is still the release's build
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -2223,7 +2263,7 @@ jobs:
       actions: read
   readiness:
     needs: readiness-inputs
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
+    if: always() && !failure() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.result == 'success' && needs.readiness-inputs.outputs.ok == 'yes'
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 120
     env:
