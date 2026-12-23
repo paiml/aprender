@@ -424,3 +424,163 @@ mod ln_contract_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ln_broadcast_grad_tests {
+    use super::*;
+
+    fn weighted_loss(x: &[f32], gamma: &[f32], beta: &[f32], weights: &[f32], eps: f32) -> f64 {
+        let y = layer_norm(
+            &Tensor::from_vec(x.to_vec(), false),
+            &Tensor::from_vec(gamma.to_vec(), false),
+            &Tensor::from_vec(beta.to_vec(), false),
+            eps,
+        );
+        y.data().iter().zip(weights.iter()).map(|(&yi, &wi)| f64::from(yi) * f64::from(wi)).sum()
+    }
+
+    fn central_fd(f: impl Fn(f32) -> f64, point: f32, step: f32) -> f64 {
+        (f(point + step) - f(point - step)) / (2.0 * f64::from(step))
+    }
+
+    fn assert_close(label: &str, actual: f32, expected: f64, tol: f64) {
+        let diff = (f64::from(actual) - expected).abs();
+        assert!(
+            diff < tol,
+            "{label}: actual={actual}, expected={expected}, diff={diff}, tol={tol}"
+        );
+    }
+
+    fn assert_slice_close(label: &str, actual: &Array1<f32>, expected: &[f64], tol: f64) {
+        assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
+        for (i, (&got, &want)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_close(&format!("{label}[{i}]"), got, want, tol);
+        }
+    }
+
+    fn run_multi_row(gamma: &Tensor, beta: &Tensor) {
+        let grad_out = Array1::from(vec![1.0_f32, -2.0, 3.0, 0.5, -1.5, 2.5, -0.5, 4.0]);
+        let op = LayerNormBackward {
+            x: Tensor::from_vec(vec![0.0; 8], false),
+            gamma: gamma.clone(),
+            beta: beta.clone(),
+            normalized: Array1::from(vec![-1.0_f32, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0]),
+            stds: vec![1.0, 2.0],
+            row_len: 4,
+            result_grad: Rc::new(RefCell::new(Some(grad_out))),
+        };
+        op.backward();
+    }
+
+    /// FALSIFY-LN-BCAST-001: length-1 gamma and beta gradients match central finite differences
+    /// and have length 1; input gradient matches central finite differences.
+    #[test]
+    fn falsify_ln_broadcast_param_and_input_grads_finite_diff() {
+        let x_data = vec![-5.0_f32, 1.0, 3.0, 4.0, 7.0];
+        let gamma_val = 1.5_f32;
+        let beta_val = -0.25_f32;
+        let weights = vec![0.5_f32, -1.25, 2.0, -0.75, 1.75];
+        let eps = 1e-5_f32;
+        let step = 1.0_f32 / 64.0;
+
+        let x = Tensor::from_vec(x_data.clone(), true);
+        let gamma = Tensor::from_vec(vec![gamma_val], true);
+        let beta = Tensor::from_vec(vec![beta_val], true);
+        let mut y = layer_norm(&x, &gamma, &beta, eps);
+        crate::autograd::backward(&mut y, Some(Array1::from(weights.clone())));
+
+        let beta_grad = beta.grad().expect("beta gradient");
+        let fd_beta = central_fd(
+            |b| weighted_loss(&x_data, &[gamma_val], &[b], &weights, eps),
+            beta_val,
+            step,
+        );
+        assert_slice_close("beta_grad vs fd", &beta_grad, &[fd_beta], 1e-3);
+        assert_slice_close("beta_grad vs exact", &beta_grad, &[2.25], 1e-5);
+
+        let gamma_grad = gamma.grad().expect("gamma gradient");
+        let fd_gamma = central_fd(
+            |g| weighted_loss(&x_data, &[g], &[beta_val], &weights, eps),
+            gamma_val,
+            step,
+        );
+        assert_slice_close("gamma_grad vs fd", &gamma_grad, &[fd_gamma], 1e-3);
+        assert_slice_close("gamma_grad vs exact", &gamma_grad, &[1.75], 1e-4);
+
+        let x_grad = x.grad().expect("x gradient");
+        let exact_x: [f64; 5] =
+            [159.0 / 640.0, -387.0 / 640.0, 351.0 / 640.0, -33.0 / 64.0, 207.0 / 640.0];
+        assert_slice_close("x_grad vs exact", &x_grad, &exact_x, 1e-4);
+        for (i, &actual) in x_grad.iter().enumerate() {
+            let fd_xi = central_fd(
+                |xi| {
+                    let mut x_pert = x_data.clone();
+                    x_pert[i] = xi;
+                    weighted_loss(&x_pert, &[gamma_val], &[beta_val], &weights, eps)
+                },
+                x_data[i],
+                step,
+            );
+            assert_close(&format!("x_grad[{i}] vs fd"), actual, fd_xi, 1e-3);
+        }
+    }
+
+    /// FALSIFY-LN-BCAST-002: broadcasting only gamma or only beta keeps length-1 gradient on the
+    /// broadcast parameter and full-row gradient on the non-broadcast parameter.
+    #[test]
+    fn falsify_ln_mixed_broadcast_single_param_grads() {
+        let x_data = vec![-5.0_f32, 1.0, 3.0, 4.0, 7.0];
+        let weights = vec![0.5_f32, -1.25, 2.0, -0.75, 1.75];
+        let eps = 1e-5_f32;
+        let step = 1.0_f32 / 64.0;
+
+        let x1 = Tensor::from_vec(x_data.clone(), false);
+        let gamma1 = Tensor::from_vec(vec![1.5], true);
+        let beta1_data = vec![0.1_f32, -0.2, 0.3, -0.4, 0.5];
+        let beta1 = Tensor::from_vec(beta1_data.clone(), true);
+        let mut y1 = layer_norm(&x1, &gamma1, &beta1, eps);
+        crate::autograd::backward(&mut y1, Some(Array1::from(weights.clone())));
+
+        let g1 = gamma1.grad().expect("broadcast gamma gradient");
+        let fd_g1 =
+            central_fd(|g| weighted_loss(&x_data, &[g], &beta1_data, &weights, eps), 1.5, step);
+        assert_slice_close("mixed gamma_grad vs fd", &g1, &[fd_g1], 1e-3);
+        let b1 = beta1.grad().expect("full beta gradient");
+        assert_slice_close("mixed beta_grad", &b1, &[0.5, -1.25, 2.0, -0.75, 1.75], 1e-5);
+
+        let x2 = Tensor::from_vec(x_data.clone(), false);
+        let gamma2_data = vec![1.0_f32, 2.0, 0.5, -1.0, 1.5];
+        let gamma2 = Tensor::from_vec(gamma2_data.clone(), true);
+        let beta2 = Tensor::from_vec(vec![-0.25], true);
+        let mut y2 = layer_norm(&x2, &gamma2, &beta2, eps);
+        crate::autograd::backward(&mut y2, Some(Array1::from(weights.clone())));
+
+        let b2 = beta2.grad().expect("broadcast beta gradient");
+        let fd_b2 =
+            central_fd(|b| weighted_loss(&x_data, &gamma2_data, &[b], &weights, eps), -0.25, step);
+        assert_slice_close("mixed beta_grad vs fd", &b2, &[fd_b2], 1e-3);
+        let g2 = gamma2.grad().expect("full gamma gradient");
+        assert_slice_close("mixed gamma_grad", &g2, &[-0.875, 0.3125, 0.5, -0.375, 2.1875], 1e-4);
+    }
+
+    /// FALSIFY-LN-BCAST-003: multi-row LayerNormBackward sums a length-1 parameter to length 1
+    /// while preserving zeros past the row for a parameter longer than one row.
+    #[test]
+    fn falsify_ln_backward_multi_row_broadcast_and_longer_param() {
+        let gamma_short = Tensor::from_vec(vec![2.0], true);
+        let beta_long = Tensor::from_vec(vec![0.0; 6], true);
+        run_multi_row(&gamma_short, &beta_long);
+        let g_short = gamma_short.grad().expect("multi-row length-1 gamma grad");
+        let b_long = beta_long.grad().expect("multi-row longer beta grad");
+        assert_slice_close("multi-row gamma_short", &g_short, &[13.0], 1e-5);
+        assert_slice_close("beta_long", &b_long, &[-0.5, 0.5, 2.5, 4.5, 0.0, 0.0], 1e-5);
+
+        let gamma_long = Tensor::from_vec(vec![1.0; 6], true);
+        let beta_short = Tensor::from_vec(vec![0.5], true);
+        run_multi_row(&gamma_long, &beta_short);
+        let b_short = beta_short.grad().expect("multi-row length-1 beta grad");
+        let g_long = gamma_long.grad().expect("multi-row longer gamma grad");
+        assert_slice_close("multi-row beta_short", &b_short, &[7.0], 1e-5);
+        assert_slice_close("gamma_long", &g_long, &[0.5, 4.5, 3.5, 4.5, 0.0, 0.0], 1e-5);
+    }
+}
