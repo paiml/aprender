@@ -3,16 +3,18 @@
 //! Atomic state updates written by the trainer, read by the TUI monitor.
 //! Uses JSON file as the IPC mechanism for simplicity and portability.
 
+use super::history;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// A live status older than this is read as stale.
 pub const STALE_AFTER_MS: u64 = 15 * 60 * 1000;
 static LIVE_RUN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 fn nan_f32() -> f32 {
@@ -449,6 +451,7 @@ pub struct TrainingState {
     last_pid: u32,
     /// Last modification time
     last_modified: Option<std::time::SystemTime>,
+    history_step: AtomicU64,
 }
 
 impl TrainingState {
@@ -459,7 +462,8 @@ impl TrainingState {
     /// * `experiment_dir` - Path to the experiment directory
     pub fn new<P: AsRef<Path>>(experiment_dir: P) -> Self {
         let state_path = experiment_dir.as_ref().join("training_state.json");
-        Self { state_path, last_snapshot: None, last_pid: 0, last_modified: None }
+        let history_step = AtomicU64::new(u64::MAX);
+        Self { state_path, last_snapshot: None, last_pid: 0, last_modified: None, history_step }
     }
 
     /// Write a training snapshot atomically
@@ -486,6 +490,12 @@ impl TrainingState {
         fs::rename(&temp_path, &self.state_path)?;
         if let Some(dir) = self.state_path.parent() {
             track_live_dir(dir, !clean.status.is_ended());
+            let cpu = snapshot.status == TrainingStatus::Running
+                && snapshot.gpu.as_ref().is_some_and(|g| g.device_name == "CPU");
+            let s = clean.step as u64;
+            if cpu && self.history_step.swap(s, Ordering::Relaxed) != s {
+                history::record(dir, s, clean.loss, clean.learning_rate, clean.gradient_norm);
+            }
         }
 
         Ok(())

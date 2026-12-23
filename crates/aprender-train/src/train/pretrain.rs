@@ -41,6 +41,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::monitor::tui::history;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
@@ -606,6 +607,7 @@ impl<S: StepFn, V: ValFn> PretrainLoop<S, V> {
 
         self.tokens_seen += batch_tokens;
         self.step_metrics.push(metrics.clone());
+        history::record(&self.config.run_dir, step + 1, train_loss, lr, grad_norm);
         Ok(metrics)
     }
 

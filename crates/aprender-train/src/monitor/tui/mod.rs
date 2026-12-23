@@ -32,6 +32,7 @@ pub mod app;
 pub mod color;
 pub mod dashboard;
 pub mod headless;
+pub mod history;
 pub mod panel;
 pub mod render;
 pub mod state;
@@ -42,6 +43,7 @@ pub use dashboard::TrainingDashboard;
 pub use headless::{
     HeadlessGpu, HeadlessMonitor, HeadlessOutput, HeadlessSample, HeadlessWriter, OutputFormat,
 };
+pub use history::{append_history, read_history, HistoryPoint};
 pub use panel::{
     layout_can_render, verify_layout, GpuPanel, LossCurvePanel, MetricsPanel, Panel,
     PanelVerification, ProcessPanel, SamplePanel,

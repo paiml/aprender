@@ -1,12 +1,14 @@
 //! Monitor callback that integrates with entrenar's monitoring system
 
 use super::traits::{CallbackAction, CallbackContext, TrainerCallback};
+use std::path::{Path, PathBuf};
 
 /// Callback that integrates with entrenar's monitoring system
 #[derive(Debug)]
 pub struct MonitorCallback {
     collector: crate::monitor::MetricsCollector,
     andon: crate::monitor::AndonSystem,
+    run_dir: Option<PathBuf>,
 }
 
 impl MonitorCallback {
@@ -15,7 +17,13 @@ impl MonitorCallback {
         Self {
             collector: crate::monitor::MetricsCollector::new(),
             andon: crate::monitor::AndonSystem::new(),
+            run_dir: None,
         }
+    }
+    /// Write one line for each step into `training_log.jsonl` in `dir`
+    pub fn with_run_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.run_dir = Some(dir.as_ref().to_path_buf());
+        self
     }
 
     /// Get the metrics collector
@@ -47,6 +55,10 @@ impl TrainerCallback for MonitorCallback {
         // Record loss at each step
         self.collector.record(crate::monitor::Metric::Loss, f64::from(ctx.loss));
         self.collector.record(crate::monitor::Metric::LearningRate, f64::from(ctx.lr));
+        if let Some(dir) = &self.run_dir {
+            let step = ctx.global_step as u64;
+            crate::monitor::tui::history::record(dir, step, ctx.loss, ctx.lr, f32::NAN);
+        }
         CallbackAction::Continue
     }
 

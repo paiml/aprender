@@ -348,6 +348,11 @@ impl TrainingStateWriter {
             }
         }
 
+        if let Some(dir) = self.state.path().parent() {
+            let step = self.snapshot.step as u64;
+            super::history::record(dir, step, loss, learning_rate, gradient_norm);
+        }
+
         self.state.write(&self.snapshot)
     }
 
