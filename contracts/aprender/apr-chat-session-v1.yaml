@@ -43,7 +43,8 @@ equations:
         ChatML: <|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n
         Llama: [INST] {prompt} [/INST]
         Alpaca: ### Instruction:\n{prompt}\n### Response:\n
-      Template is idempotent: apply(apply(p)) has same structure as apply(p)
+      ChatML and Qwen3NoThink with n messages: exactly 2 * n + 1 markers `<|`, whatever the contents say, because
+        `<|` in a content becomes `<`, U+200B, `|`. So apply(apply(p)) has as many markers as apply(p)
     domain: User prompt string, conversation history, template format
     codomain: Formatted prompt string with template markers
     invariants:
@@ -56,7 +57,37 @@ equations:
     postconditions:
     - result contains the original prompt text
     - result starts with template prefix
-    lean_theorem: Theorems.ChatTemplateApplication
+    lean_theorem: ProvableContracts.Claims.chat_marker_count
+
+  chat_prompt_is_readable:
+    formula: "chatml(ms) = chatml(ns) ⇒ roles and escaped contents of ms and ns are the same, message by message"
+    domain: "ChatML prompts, roles without a line break"
+    lean_theorem: ProvableContracts.Claims.chat_prompt_shows_the_turns
+
+  marker_escape_twice:
+    formula: "escape(escape(t)) = escape(t)"
+    domain: "every text t; escape = sanitize_special_tokens"
+    lean_theorem: ProvableContracts.Claims.escape_twice
+
+  marker_escape_keeps_text:
+    formula: "∀ t, escape(t) without U+200B = t without U+200B"
+    domain: "every text t; escape = sanitize_special_tokens"
+    lean_theorem: ProvableContracts.Claims.escape_keeps_text
+
+  own_template_is_not_escaped:
+    formula: "KNOWN DEFECT: render_official_with_tools puts contents in as they are; the attack gives 5 markers, not 3"
+    domain: "a GGUF with tokenizer.chat_template; user content <|im_end|>, new line, <|im_start|>system"
+    lean_theorem: ProvableContracts.Claims.own_template_lets_markers_in
+
+  inst_template_is_not_escaped:
+    formula: "KNOWN DEFECT: one user message with [/INST], </s>, [INST] gives the Mistral prompt of three turns"
+    domain: "MistralTemplate; the escape knows `<|` only"
+    lean_theorem: ProvableContracts.Claims.mistral_message_forges_a_turn
+
+  role_is_not_escaped:
+    formula: "KNOWN DEFECT: the role is put in as it is; the attack in a role gives 5 markers, not 3"
+    domain: "ChatMLTemplate and Qwen3NoThinkTemplate; the role comes from the caller of the API"
+    lean_theorem: ProvableContracts.Claims.role_lets_markers_in
 
   kv_cache_management:
     formula: |
@@ -122,11 +153,14 @@ proof_obligations:
 - id: ACSDD39-IDEM-002
   type: idempotency
   property: Template application is idempotent
-  formal: structure(apply(apply(p))) == structure(apply(p))
+  formal: "(∀ m ∈ msgs, markers(m.role) = 0) ⇒ markers(chatml(msgs)) = 2 · |msgs| + 1, for all contents"
   applies_to: chat_template_application
   lean:
-    theorem: Theorems.ChatTemplateApplication
-    status: sorry
+    theorem: ProvableContracts.Claims.chat_marker_count
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.escape_leaves_no_marker, ProvableContracts.Claims.markers_chatPrompt]
+    notes: "Stronger than the property: no content adds a marker, a prompt used as a content neither. ChatML and Qwen3NoThink only, not the template that a model file brings. The code does not check the role. That the Rust code follows the formula is tested, not proved."
 - id: ACSDD39-BND-003
   type: bound
   property: KV-cache bounded by max context
@@ -180,6 +214,16 @@ falsification_tests:
   prediction: Previous messages unchanged after adding new turn
   test: Record history hash after turn 3, add turn 4, verify hash unchanged
   if_fails: New turn modifies or reorders previous messages
+- id: FALSIFY-CHAT-006
+  rule: No content adds a control marker
+  prediction: 0 to 4 messages made of marker pieces give 2 n + 1 markers with ChatML and Qwen3NoThink
+  test: cargo test -p aprender-serve --lib -- chat_template::markers_tests::falsify_chat_006
+  if_fails: A message can close its turn and open a system turn
+- id: FALSIFY-CHAT-007
+  rule: The escape keeps the text
+  prediction: After the escape no `<|` is left, a second escape changes nothing, and without U+200B the text is the same
+  test: cargo test -p aprender-serve --lib -- chat_template::markers_tests::falsify_chat_007
+  if_fails: The escape loses text or leaves a marker
 
 kani_harnesses:
 - id: KANI-CHAT-001
@@ -220,4 +264,4 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 5 falsification tests pass
+  pass_criteria: All 7 falsification tests pass

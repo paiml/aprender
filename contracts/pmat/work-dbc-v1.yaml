@@ -44,7 +44,15 @@ equations:
     postconditions:
     - new state follows transition rules
     - roadmap.yaml updated with new status and timestamp
-    lean_theorem: Theorems.WorkLifecycle
+    lean_theorem: ProvableContracts.Claims.final_state_stays
+  work_done_was_started:
+    formula: "requests lead from Planned to Completed ⇒ a first part of them leads to InProgress"
+    domain: "every sequence of requested states; a refused request changes nothing"
+    lean_theorem: ProvableContracts.Claims.completed_was_in_progress
+  begun_work_cannot_be_cancelled:
+    formula: "KNOWN DEFECT: no requests lead from InProgress to Cancelled, but Abandon in rescue_protocol cancels the item"
+    domain: "ItemStatus::can_transition_to"
+    lean_theorem: ProvableContracts.Claims.begun_work_cannot_be_cancelled
   meyer_triad:
     formula: |
       triad: (Contract, Phase) -> Result<TriadReport, ClauseError>
@@ -146,7 +154,7 @@ equations:
     postconditions:
     - profile.score in [0.0, 1.0]
     - all active claims evaluated, none silently skipped
-    lean_theorem: Theorems.ContractProfile
+    lean_theorem: ProvableContracts.Claims.profile_score_bounded
   override_accountability:
     formula: |
       override: (ClaimId, TicketId) -> Result<Override, AccountabilityError>
@@ -196,10 +204,13 @@ proof_obligations:
     forall s1 s2 : ItemStatus, transition(s1, s2) -> (s1, s2) in adjacency_set.
     Planned->Completed not in adjacency_set.
     forall s : {Completed, Cancelled}, no outgoing edge from s.
-  applies_to: all
+  applies_to: work_lifecycle
   lean:
-    theorem: Theorems.WorkLifecycle
-    status: sorry
+    theorem: ProvableContracts.Claims.final_state_stays
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.canMove]
+    notes: "For every sequence of requests: ∀ rs, a Completed item stays Completed and a Cancelled one Cancelled. The Rust code is in another repository. `pmat work start` with an issue number does not ask can_transition_to and reopens a Completed item."
 - id: WD-DET-002
   type: determinism
   property: Falsifiable claim determinism
@@ -211,11 +222,14 @@ proof_obligations:
 - id: WD-BND-003
   type: bound
   property: Contract profile score bounded
-  formal: 0.0 <= score <= 1.0 for all profiles
-  applies_to: all
+  formal: "∀ clauses, 0 ≤ score(clauses) ∧ score(clauses) ≤ 1"
+  applies_to: contract_profile
   lean:
-    theorem: Theorems.ContractProfileScoreBounded
-    status: sorry
+    theorem: ProvableContracts.Claims.profile_score_bounded
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.activeCount_le]
+    notes: "Over real numbers, for every rounding that keeps the order and keeps 0 and 1, as f64 does. No clause at all scores 0. The Rust code is in another repository."
 - id: WD-POST-004
   type: postcondition
   property: Falsified blocks completion
@@ -280,7 +294,7 @@ falsification_tests:
 - id: FALSIFY-WDB-001
   rule: Work lifecycle valid transitions
   prediction: Planned->Completed transition returns LifecycleError (no skip)
-  test: Create work item in Planned, attempt direct transition to Completed
+  test: "in the repository paiml-mcp-agent-toolkit: cargo test --lib -- test_lifecycle_invalid_planned_to_completed test_lifecycle_valid_transitions"
   if_fails: Transition validation missing adjacency check
 - id: FALSIFY-WDB-002
   rule: Falsified blocks completion
@@ -290,7 +304,7 @@ falsification_tests:
 - id: FALSIFY-WDB-003
   rule: Contract profile score bounded
   prediction: Extreme inputs produce score in [0.0, 1.0]
-  test: Create work item with all-zero and all-max metrics
+  test: "in the repository paiml-mcp-agent-toolkit: cargo test --lib -- test_contract_quality_full test_contract_quality_zero_applicable"
   if_fails: Score overflow or division by zero
 - id: FALSIFY-WDB-004
   rule: Rescue retry bounded
@@ -305,7 +319,7 @@ falsification_tests:
 - id: FALSIFY-WDB-006
   rule: Work lifecycle valid transitions
   prediction: Completed work item cannot transition to any state (terminal finality)
-  test: Create Completed item, attempt all 6 transitions
+  test: "in the repository paiml-mcp-agent-toolkit: cargo test --lib -- test_lifecycle_terminal_states"
   if_fails: Terminal check missing for Completed state
 - id: FALSIFY-WDB-007
   rule: Override requires ticket

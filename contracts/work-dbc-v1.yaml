@@ -24,7 +24,7 @@ equations:
     domain: Work item with current state, requested action
     codomain: Work item with new state or TransitionError
     invariants:
-    - Only forward transitions allowed (no regression)
+    - Never back to an earlier phase, 0 = Planned, 1 = InProgress, Blocked, Review, 2 = Completed, Cancelled (Review → InProgress is allowed)
     - Terminal states cannot be restarted
     - Each transition records timestamp and actor
     preconditions:
@@ -32,7 +32,7 @@ equations:
     - action is valid for current state
     postconditions:
     - new state is a valid successor of old state
-    lean_theorem: Theorems.LifecycleStateMachine
+    lean_theorem: ProvableContracts.Claims.phase_never_drops
 
   require_clause_evaluation:
     formula: |
@@ -122,11 +122,14 @@ proof_obligations:
 - id: WD53E5-SM-001
   type: state_machine
   property: Only forward lifecycle transitions
-  formal: 'Planned->InProgress->Completed, no backward'
+  formal: '∀ s requests, phase(s) ≤ phase(state after requests)'
   applies_to: lifecycle_state_machine
   lean:
-    theorem: Theorems.LifecycleStateMachine
-    status: sorry
+    theorem: ProvableContracts.Claims.phase_never_drops
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.canMove]
+    notes: "With final_state_stays and completed_was_in_progress in contracts/pmat/work-dbc-v1.yaml. The Rust code is ItemStatus::can_transition_to in the repository paiml-mcp-agent-toolkit."
 - id: WD53E5-INV-002
   type: invariant
   property: Require clauses block InProgress transition
@@ -164,9 +167,7 @@ falsification_tests:
 - id: FALSIFY-DBC-001
   rule: Only forward transitions
   prediction: Completed → InProgress rejected with TransitionError
-  test: |
-    Create item in Completed state, attempt start.
-    Assert error contains "Invalid transition".
+  test: "in the repository paiml-mcp-agent-toolkit: cargo test --lib -- test_lifecycle_terminal_states test_lifecycle_valid_transitions"
   if_fails: Terminal state can be restarted (violates lifecycle)
 - id: FALSIFY-DBC-002
   rule: Require blocks InProgress

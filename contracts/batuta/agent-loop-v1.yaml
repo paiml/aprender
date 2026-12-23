@@ -28,7 +28,11 @@ equations:
     postconditions:
     - result.iterations <= max_iterations
     - result.cost <= cost_budget
-    lean_theorem: Theorems.Loop_Termination
+    lean_theorem: ProvableContracts.Claims.loop_guard_allows_max_rounds
+  loop_guard_at_u32_max:
+    formula: "max_iterations = 2^32 - 1: the u32 counter wraps to 0 in a release build, no round is refused"
+    domain: "LoopGuard::check_iteration"
+    lean_theorem: ProvableContracts.Claims.loop_guard_open_at_u32_max
   state_machine:
     formula: |
       States: {Idle, Perceive, Reason, Act, Remember, Done, Failed}
@@ -64,7 +68,27 @@ equations:
     postconditions:
     - "token_count(messages) <= context_window after compaction"
     - "System prompt is preserved verbatim through compaction"
-    lean_theorem: Theorems.Context_Compaction
+    lean_theorem: ProvableContracts.Claims.compact_twice
+  compaction_keeps:
+    formula: "talk(compact(h)) = talk(h) ∧ last10(compact(h)) = last10(h) ∧ compact(h) is a sublist of h"
+    domain: "compact_history; talk = the messages of user, assistant and system"
+    lean_theorem: ProvableContracts.Claims.compact_keeps
+  window_keeps_newest:
+    formula: "window(h) = w ⇒ tokens(w) <= room ∧ last(w) = last(h) ∧ w is a sublist of h"
+    domain: "ContextManager::truncate with SlidingWindow, before every call of the model"
+    lean_theorem: ProvableContracts.Claims.window_keeps_newest
+  compaction_splits_a_pair:
+    formula: "KNOWN DEFECT: the cut before the last ten can drop a tool call and keep its result"
+    domain: "compact_history, 12 messages, the call at index 1 and its result at index 2"
+    lean_theorem: ProvableContracts.Claims.compact_splits_a_pair
+  compaction_repaired:
+    formula: "cut one message earlier when the message at the cut is a tool result ⇒ every call keeps its result"
+    domain: "the repair, not yet in the code; histories where each call is followed by its result"
+    lean_theorem: ProvableContracts.Claims.compactWhole_keeps_pairs
+  window_drops_the_call:
+    formula: "KNOWN DEFECT: a call that does not fit is skipped while fewer than two messages are taken, its result stays"
+    domain: "ContextManager::truncate_sliding_window with min_messages = 2"
+    lean_theorem: ProvableContracts.Claims.window_drops_the_call
   sandbox_enforcement:
     formula: |
       allowed(tool_call) = capability(tool) ∈ manifest.capabilities
@@ -125,11 +149,14 @@ proof_obligations:
 - id: AL0479-TERM-001
   type: termination
   property: Agent loop always terminates
-  formal: iterations <= max_iterations for all executions
-  applies_to: all
+  formal: "∀ n, max_iterations < 2^32 - 1 ⇒ rounds started in n checks = min(n, max_iterations)"
+  applies_to: loop_termination
   lean:
-    theorem: Theorems.LoopTermination
-    status: sorry
+    theorem: ProvableContracts.Claims.loop_guard_allows_max_rounds
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.roundsAllowed_eq]
+    notes: "The guard lets exactly the first max_iterations rounds of a turn through. A round may repeat a failed call up to 3 times, and run_agent_loop_with_nudge runs two turns. That the Rust code follows the formula is tested, not proved."
 - id: AL0479-SM-002
   type: state_machine
   property: Valid state transitions only
@@ -165,11 +192,14 @@ proof_obligations:
 - id: AL0479-IDEM-006
   type: idempotency
   property: Compaction is idempotent
-  formal: compact(compact(messages)) == compact(messages)
-  applies_to: all
+  formal: "∀ messages, compact(compact(messages)) = compact(messages)"
+  applies_to: context_compaction
   lean:
-    theorem: Theorems.ContextCompactionIdempotent
-    status: sorry
+    theorem: ProvableContracts.Claims.compact_twice
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.cutAt_again, List.filter_filter]
+    notes: "About compact_history of the REPL. What must stay is proved in compaction_keeps; that a tool call keeps its result is false, see compaction_splits_a_pair. That the Rust code follows the formula is tested, not proved."
 - id: AL0479-FRM-007
   type: frame
   property: Message history append-only
@@ -190,7 +220,7 @@ falsification_tests:
 - id: FALSIFY-AL-001
   rule: Loop termination
   prediction: Agent terminates within max_iterations with adversarial LLM
-  test: Mock LLM to always return tool_use; assert LoopGuard fires
+  test: cargo test -p aprender-orchestrate --lib -- agent::runtime::rounds_tests::falsify_al_001_exactly_max_iterations_rounds
   if_fails: LoopGuard bypassed — infinite agent loop possible
 - id: FALSIFY-AL-002
   rule: State machine transitions
@@ -232,6 +262,16 @@ falsification_tests:
   prediction: Compaction triggers fresh memory recall
   test: Write memory, compact, update memory, verify next recall returns updated
   if_fails: Stale memories persist through compaction
+- id: FALSIFY-AL-010
+  rule: Compaction keeps the talk and the last ten messages
+  prediction: Histories of 0 to 39 random messages keep both, in order, and a second compaction changes nothing
+  test: cargo test -p aprender-orchestrate --lib -- agent::repl_display::compact_tests::falsify_al_010
+  if_fails: /compact loses a question, an answer or a recent message
+- id: FALSIFY-AL-011
+  rule: What is sent to the model fits and ends with the newest message
+  prediction: Random histories and rooms, sent within the room, in order, newest last, the open question in it, or an error
+  test: cargo test -p aprender-orchestrate --lib -- agent::runtime::rounds_tests::falsify_al_011
+  if_fails: The model answers a conversation without its question
 kani_harnesses:
 - id: KANI-AL-001
   obligation: Agent loop always terminates
@@ -289,5 +329,5 @@ qa_gate:
   - hook_blocking
   - ping_pong_detection
   - memory_refetch
-  pass_criteria: All 9 falsification tests pass + 6 Kani harnesses verify
+  pass_criteria: All 11 falsification tests pass + 6 Kani harnesses verify
   falsification: Adversarial LLM mock that tries to escape loop, sandbox, and context bounds

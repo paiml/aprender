@@ -475,6 +475,9 @@ fn push_tool_error(messages: &mut Vec<Message>, call: &ToolCall, error: &str) {
 #[cfg(feature = "agents-mcp")]
 use super::runtime_helpers::validate_mcp_privacy;
 #[cfg(test)]
+#[path = "runtime_rounds_tests.rs"]
+mod rounds_tests;
+#[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
 #[cfg(test)]

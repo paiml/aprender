@@ -186,6 +186,7 @@ equations:
         if request.max_tokens > model.context_length:
           clamp and warn (not hang)
         Generation loop: token_count <= max_tokens (hard bound)
+        generate(prompt) = prompt ++ new, |new| <= max_tokens, |prompt| + |new| <= context_length
     domain: Completion request with max_tokens field
     codomain: Clamped max_tokens value
     invariants:
@@ -198,7 +199,22 @@ equations:
     postconditions:
     - response.usage.completion_tokens <= max_tokens
     - request completes in bounded time
-    lean_theorem: Theorems.MaxTokensBound
+    lean_theorem: ProvableContracts.Claims.generate_at_most
+
+  max_tokens_reached:
+    formula: "a model that never stops: |new| = min(max_tokens, context_length - |prompt|)"
+    domain: "OwnedQuantizedModel::generate, generate_with_cache, generate_with_cache_streaming; Session::generate"
+    lean_theorem: ProvableContracts.Claims.generate_exact
+
+  max_tokens_zero:
+    formula: "KNOWN DEFECT: a first token before `for _ in 1..max_tokens` gives 1 token for max_tokens = 0"
+    domain: "GpuModel::generate_gpu, generate_with_cache, generate_optimized; SafeTensorsCudaModel::generate_until; the three OwnedQuantizedModelCuda::generate_gpu_resident functions, greedy"
+    lean_theorem: ProvableContracts.Claims.first_then_loop_gives_one_for_none
+
+  speculative_overshoot:
+    formula: "KNOWN DEFECT: |new| <= max_tokens + k - 1; 5 asked for with k = 4 gives 8"
+    domain: "generate_speculative_cuda, generate_speculative_with_draft; k tokens at most in a round"
+    lean_theorem: ProvableContracts.Claims.speculate_at_most
 
   gpu_token_integrity:
     formula: |
@@ -350,11 +366,14 @@ proof_obligations:
 - id: AS5DD7-BND-011
   type: bound
   property: Generation bounded by max_tokens
-  formal: 'response.usage.completion_tokens <= max_tokens'
+  formal: '∀ model sampler prompt, generate(prompt) = prompt ++ new ∧ |new| ≤ max_tokens ∧ |prompt| + |new| ≤ context_length'
   applies_to: max_tokens_bound
   lean:
-    theorem: Theorems.MaxTokensBound
-    status: sorry
+    theorem: ProvableContracts.Claims.generate_at_most
+    module: ProvableContracts.Theorems.Claims.Sessions
+    status: proved
+    depends_on: [ProvableContracts.Claims.generateLoop_adds]
+    notes: "For every model and sampler, about the loops of OwnedQuantizedModel and Session. The loops of max_tokens_zero keep the bound from 1 token on, the speculative ones do not. The f32 AprTransformer loop keeps the bound but not the window: its full cache panics. That the Rust code follows the formula is tested, not proved."
 - id: AS5DD7-INV-012
   type: invariant
   property: GPU batched decode produces non-zero tokens
@@ -451,6 +470,16 @@ falsification_tests:
     # All-zero tokens indicate broken batched KV-cache
   if_fails: Batched decode generates all token_id=0 (GH-659)
 
+- id: FALSIFY-SRV-013
+  rule: Generation gives min(max_tokens, room in the window) tokens
+  prediction: Prompts of 1 to 8 tokens, window 8, max_tokens 0 to 10000, four loops, the prompt first and then exactly that number
+  test: cargo test -p aprender-serve --lib -- gguf::inference::generation_budget_tests::falsify_srv_013
+  if_fails: A loop gives more tokens than asked for, or runs past the context window
+- id: FALSIFY-SRV-014
+  rule: A prompt over the window is refused
+  prediction: 9 tokens with a window of 8 give an error
+  test: cargo test -p aprender-serve --lib -- gguf::inference::generation_budget_tests::falsify_srv_014
+  if_fails: A prompt that does not fit is cut in silence
 kani_harnesses:
 - id: KANI-SRV-001
   obligation: Server lifecycle valid transitions
@@ -532,4 +561,4 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 12 falsification tests pass (4 lifecycle + 3 chat template + 5 error/CORS/routing)
+  pass_criteria: All 14 falsification tests pass (4 lifecycle + 3 chat template + 5 error/CORS/routing)

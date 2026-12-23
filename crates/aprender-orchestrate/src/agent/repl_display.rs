@@ -254,3 +254,7 @@ pub(super) fn compact_history(history: &mut Vec<super::driver::Message>) {
     compacted.extend_from_slice(&history[compact_boundary..]);
     *history = compacted;
 }
+
+#[cfg(test)]
+#[path = "repl_compact_tests.rs"]
+mod compact_tests;

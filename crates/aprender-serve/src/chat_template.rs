@@ -461,3 +461,7 @@ include!("chat_template_special_tokens.rs");
 include!("chat_template_prop_format.rs");
 include!("chat_template_alpaca_format.rs");
 include!("chat_template_contract_tests.rs");
+
+#[cfg(test)]
+#[path = "chat_template_markers_tests.rs"]
+mod markers_tests;
