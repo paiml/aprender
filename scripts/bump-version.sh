@@ -163,22 +163,6 @@ short_pin_re() {  # root
     printf '^((%s) *= *(\\{[^}]*version *= *)?")[0-9]+\\.[0-9]+"' "$names"
 }
 
-# check_readme_short_pins <root> - every such pin in crates/*/README.md names the current X.Y.
-check_readme_short_pins() {  # root
-    local re want stale
-    want="$(root_version "$1")"; want="${want%.*}"
-    re="$(short_pin_re "$1")" || { printf 'FAIL  no published crate found in %s (nothing to check)\n' "$1"; return 1; }
-    stale="$(grep -HnE "$re" "$1"/crates/*/README.md \
-        | grep -vE ":[0-9]+:[a-z0-9-]+ *= *(\{[^}]*version *= *)?\"${want//./\\.}\"")"
-    if [ -z "$stale" ]; then
-        printf 'ok    crate README short version pins name %s\n' "$want"
-        return 0
-    fi
-    printf 'FAIL  crate README short version pins do not name %s:\n' "$want"
-    printf '%s\n' "${stale//"$1"\//}" | sed 's/^/        /'
-    return 1
-}
-
 # ---------------------------------------------------------------------------
 # #6270: roadmap PRs add only entries/*.yaml, so docs/roadmaps/roadmap.yaml lags them until a bump PR
 # regenerates it. The regeneration is part of the bump, not left to whoever remembers.
@@ -387,33 +371,37 @@ if [ "${1:-}" = "--self-test" ]; then
         printf 'ok    row 27 a bare-form README install pin at the old version moves; a short X.Y pin stays\n'
     else printf 'FAIL  row 27 the bare-form README install pin did not follow the bump\n'; fails=1; fi
 
-    # Rows 28-32: a short X.Y pin of one of this repo's published crates follows the bump, and --check
-    # reports a stale one. A foreign crate (even one named aprender-*) and an unpublished one are not touched.
+    # Rows 28-30: a short X.Y pin of one of this repo's published crates follows the bump. A foreign crate
+    # (even one named aprender-*) and an unpublished one are not touched.
     mkdir -p "$TD/t6/crates/m2" "$TD/t6/crates/m3"
     printf '[package]\nname = "aprender"\nversion = "0.72.4"\n' > "$TD/t6/Cargo.toml"
     printf '[package]\nname = "aprender-m2"\nversion = "0.72.4"\n' > "$TD/t6/crates/m2/Cargo.toml"
     printf '[package]\nname = "aprender-m3"\nversion = "0.72.4"\npublish = false\n' > "$TD/t6/crates/m3/Cargo.toml"
     printf 'aprender = "0.29"\naprender-m2 = "0.29"\naprender-m2 = { version = "0.71", features = ["gpu"] }\nserde = "0.29"\naprender-other = "0.29"\naprender-m3 = "0.29"\n' > "$TD/t6/crates/m2/README.md"
-    if ! check_readme_short_pins "$TD/t6" > "$TD/t6.out" 2>&1 && grep -q 'README.md:2:aprender-m2 = "0.29"' "$TD/t6.out"; then
-        printf 'ok    row 28 a stale short pin is RED and named\n'
-    else printf 'FAIL  row 28 a stale short pin was not reported\n'; fails=1; fi
     set_workspace_version "$TD/t6" 0.73.0 >/dev/null 2>&1
     if grep -qx 'aprender = "0.73"' "$TD/t6/crates/m2/README.md" && grep -qx 'aprender-m2 = "0.73"' "$TD/t6/crates/m2/README.md" \
        && grep -qx 'aprender-m2 = { version = "0.73", features = \["gpu"\] }' "$TD/t6/crates/m2/README.md"; then
-        printf 'ok    row 29 a stale short pin of an own crate is rewritten in the short form\n'
-    else printf 'FAIL  row 29 a stale short pin was not rewritten\n'; fails=1; fi
+        printf 'ok    row 28 a stale short pin of an own crate is rewritten in the short form\n'
+    else printf 'FAIL  row 28 a stale short pin was not rewritten\n'; fails=1; fi
     if [ "$(grep -cxE '(serde|aprender-other|aprender-m3) = "0\.29"' "$TD/t6/crates/m2/README.md")" = 3 ]; then
-        printf 'ok    row 30 foreign and unpublished short pins are left alone\n'
-    else printf 'FAIL  row 30 a foreign or unpublished short pin was rewritten\n'; fails=1; fi
-    if check_readme_short_pins "$TD/t6" >/dev/null 2>&1; then
-        printf 'ok    row 31 the short-pin check is green after the bump\n'
-    else printf 'FAIL  row 31 the short-pin check is still red after the bump\n'; fails=1; fi
-    if grep -qx '    check_readme_short_pins "\$REPO_ROOT" || rc=1' "$0"; then
-        printf 'ok    row 32 --check runs the short-pin check\n'
-    else printf 'FAIL  row 32 --check does not run the short-pin check\n'; fails=1; fi
+        printf 'ok    row 29 foreign and unpublished short pins are left alone\n'
+    else printf 'FAIL  row 29 a foreign or unpublished short pin was rewritten\n'; fails=1; fi
+
+    # Row 30: --check does not judge short pins. It runs as a copy inside the fixture; cargo is stubbed.
+    mkdir -p "$TD/t6/scripts" "$TD/t6/crates/facades/reexport"
+    cp "$0" "$TD/t6/scripts/bump-version.sh"
+    printf '#!/bin/sh\nexit 0\n' > "$TD/t6/scripts/cargo"
+    chmod +x "$TD/t6/scripts/cargo"
+    printf '[workspace.package]\nversion = "0.4.0"\n' > "$TD/t6/crates/facades/Cargo.toml"
+    printf '[dependencies]\nupstream = { version = "0.73.0", package = "aprender" }\n' > "$TD/t6/crates/facades/reexport/Cargo.toml"
+    printf 'aprender = "0.29"\n' > "$TD/t6/crates/m2/README.md"
+    if PATH="$TD/t6/scripts:$PATH" bash "$TD/t6/scripts/bump-version.sh" --check > "$TD/t6.out" 2>&1 \
+       && grep -q '^ok .*reexport/Cargo.toml upstream pin 0\.73\.0' "$TD/t6.out"; then
+        printf 'ok    row 30 --check stays green on a stale short pin\n'
+    else printf 'FAIL  row 30 --check is red on a stale short pin:\n'; cat "$TD/t6.out"; fails=1; fi
 
     [ "$fails" -eq 0 ] || { printf '\nSELF-TEST FAILED\n'; exit 1; }
-    printf '\nSELF-TEST PASSED (32/32)\n'
+    printf '\nSELF-TEST PASSED (30/30)\n'
     exit 0
 fi
 
@@ -426,8 +414,7 @@ if [ "${1:-}" = "--check" ]; then
         "$(facade_own_version "$REPO_ROOT")"
     rc=0
     check_facade_pins "$REPO_ROOT" || rc=1
-    check_readme_short_pins "$REPO_ROOT" || rc=1
-    if( cd "$REPO_ROOT/crates/facades" && cargo metadata --format-version 1 --locked ) >/dev/null 2>&1; then
+    if ( cd "$REPO_ROOT/crates/facades" && cargo metadata --format-version 1 --locked ) >/dev/null 2>&1; then
         printf 'ok    crates/facades/Cargo.lock matches its manifests (--locked)\n'
     else
         printf 'FAIL  crates/facades/Cargo.lock is stale\n'; rc=1
