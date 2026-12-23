@@ -1,0 +1,179 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  author: PAIML Engineering
+  description: "Repaired inference entry points (CrossEncoder::score and SetFit classify/embed/probe passes) run under no_grad and leave the thread-local autograd tape and switch unchanged in the single-threaded model (distinct from nn-training-gradient-path-v1, which covers the training loop)"
+  references: ["crates/aprender-core/src/autograd/mod.rs", "crates/aprender-core/src/autograd/graph.rs", "crates/aprender-core/src/autograd/ops/mod.rs", "crates/aprender-core/src/nn/linear.rs", "crates/aprender-core/src/setfit/classify.rs", "crates/aprender-core/src/setfit/artifact.rs", "crates/aprender-core/src/models/bert/cross_encoder.rs", "crates/aprender-core/src/nn/vae.rs"]
+equations:
+  switch_restored:
+    formula: "run(p, st, env).state.on = st.on"
+    domain: "p in Prog alpha, st = (tape, on) in State, env in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.run_on
+  off_leaves_tape:
+    formula: "st.on = false -> run(p, st, env).state.tape = st.tape"
+    domain: "p in Prog alpha, st = (tape, false), env in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.run_tape_of_off
+  inference_leaves_state:
+    formula: "run(noGrad(body, done), st, env).state = st"
+    domain: "body in Prog alpha, st = (tape, on) in State, env in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.inference_leaves_state
+  training_around_inference:
+    formula: "run(after, call(repaired(infer), envInf, r1.state), r1.env) = run(after, r1.state, r1.env) where r1 = run(before, st, envTrain)"
+    domain: "before, after in Prog alpha, infer in Prog beta, st in State, envTrain in List (Val alpha), envInf in List (Val beta)"
+    lean_theorem: ProvableContracts.Autograd.training_around_inference
+  repaired_n_calls:
+    formula: "len(iter(n, call(repaired(body), env), st).tape) = len(st.tape)"
+    domain: "n in N, body in Prog alpha, env in List (Val alpha), st in State"
+    lean_theorem: ProvableContracts.Autograd.repaired_n_calls
+  tape_append_composition:
+    formula: "run(p, st, env).state.tape = st.tape ++ run(p, ([], st.on), env).state.tape"
+    domain: "p in Prog alpha, st in State, env in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.run_tape_append
+  old_n_calls:
+    formula: "st.on = true -> len(iter(n, call(body, env), st).tape) = len(st.tape) + n * k where k = len(run(body, ([], true), env).state.tape)"
+    domain: "n in N, body in Prog alpha, env in List (Val alpha), st = (tape, true)"
+    lean_theorem: ProvableContracts.Autograd.old_n_calls
+  values_independence:
+    formula: "vals(env1) = vals(env2) -> vals(run(p, st1, env1).env) = vals(run(p, st2, env2).env) and run(p, st1, env1).ok = run(p, st2, env2).ok"
+    domain: "p in Prog alpha, st1, st2 in State, env1, env2 in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.run_values_indep
+  tape_prefix_preserved:
+    formula: "st.tape <+: run(p, st, env).state.tape"
+    domain: "p in Prog alpha, st in State, env in List (Val alpha)"
+    lean_theorem: ProvableContracts.Autograd.run_tape_prefix
+  backward_around_inference:
+    formula: "backward(run(after, call(repaired(infer), envInf, r1.state), r1.env).state.tape) = backward(run(after, r1.state, r1.env).state.tape)"
+    domain: "backward : List Entry -> gamma, before, after in Prog alpha, infer in Prog beta, st in State"
+    lean_theorem: ProvableContracts.Autograd.backward_around_inference
+  old_no_grad_broken_on_panic:
+    formula: "oldNoGrad(panicBody, ([], true), env).on = false and run(trainAddOp, oldNoGrad(panicBody, ([], true), env).state, env).tape = [] and run(repaired(panicBody), ([], true), env).on = true and len(run(trainAddOp, run(repaired(panicBody), ([], true), env).state, env).tape) = 1"
+    domain: "panicBody = op(sum, [0, 1], fail), trainAddOp = op(sum, [0, 1], done), env = [(1, true), (2, true)]"
+    lean_theorem: ProvableContracts.Autograd.old_no_grad_broken_on_panic
+proof_obligations:
+- id: AG-IT-001
+  type: invariant
+  property: "Every Prog in the model restores GRAD_ENABLED to its entry value, including after failure or panic"
+  formal: "∀ p st env, (run p st env).1.on = st.on"
+  lean:
+    theorem: ProvableContracts.Autograd.run_on
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    mathlib_imports: [Mathlib.Data.List.Basic]
+    notes: "Single-thread operational model only; rounding, multi-threading, and conformance of Rust code to this model are tested or unchecked, not proved. Holds because Prog has no enable-recording constructor (and autograd/mod.rs keeps GRAD_ENABLED private with no API to enable recording)."
+- id: AG-IT-002
+  type: invariant
+  property: "With on = false, no Prog in the model modifies the autograd tape"
+  formal: "∀ p st env, st.on = false ⇒ (run p st env).1.tape = st.tape"
+  lean:
+    theorem: ProvableContracts.Autograd.run_tape_of_off
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+- id: AG-IT-003
+  type: frame
+  property: "A repaired entry point (noGrad body done) leaves both tape and switch as found for every Prog body"
+  formal: "∀ body st env, (run (repaired body) st env).1 = st"
+  lean:
+    theorem: ProvableContracts.Autograd.inference_leaves_state
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "Holds in the model because no Prog can call clear_graph or switch recording on; manual inspection of the five repaired entry points (CrossEncoder::score, VerifiedSetFitModel::classify, VerifiedSetFitModel::embed, compute_probes, rung8_replay_probes) and their forward callees confirmed none calls clear_graph (not mechanically checked). Direct Module::forward outside no_grad still records by design (Module::eval does not disable recording). Checked vae.rs and vae_conditional.rs: VAE::new builds Linear::new layers (requires_grad=true), and VAE::sample, VAE::interpolate, and ConditionalVAE::sample call encode/decode outside no_grad; repair.diff did not touch vae.rs, so they are NOT covered."
+- id: AG-IT-004
+  type: equivalence
+  property: "Interleaving a repaired inference call (locals dropped) between two training segments leaves training identical"
+  formal: "∀ before after infer st envTrain envInf, run after (call (repaired infer) envInf (run before st envTrain).1) (run before st envTrain).2.1 = run after (run before st envTrain).1 (run before st envTrain).2.1"
+  lean:
+    theorem: ProvableContracts.Autograd.training_around_inference
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+- id: AG-IT-005
+  type: conservation
+  property: "Iterating a repaired inference call n times preserves the initial tape length"
+  formal: "∀ n body env st, (iter n (call (repaired body) env) st).tape.length = st.tape.length"
+  lean:
+    theorem: ProvableContracts.Autograd.repaired_n_calls
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "Applies to repeated calls on an already-built model. Building or loading a model calls weight.transpose() on each Linear layer once per build/load outside no_grad (SetFit reload attaches requires_grad before set_weight), so a loop that repeatedly loads or builds models still grows the tape."
+- id: AG-IT-006
+  type: equivalence
+  property: "Every run appends to the current tape the exact suffix it appends to an empty tape"
+  formal: "∀ p st env, (run p st env).1.tape = st.tape ++ (run p ⟨[], st.on⟩ env).1.tape"
+  lean:
+    theorem: ProvableContracts.Autograd.run_tape_append
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+- id: AG-IT-007
+  type: linearity
+  property: "Without no_grad and with recording enabled, n calls grow tape length by n * k"
+  formal: "∀ n body env st, st.on = true ⇒ (iter n (call body env) st).tape.length = st.tape.length + n * (run body ⟨[], true⟩ env).1.tape.length"
+  lean:
+    theorem: ProvableContracts.Autograd.old_n_calls
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "Concrete Lean witness at k = 3, n = 1000 gives size + 3000 unguarded vs size repaired."
+- id: AG-IT-008
+  type: independence
+  property: "In this model, computed forward numbers and ok/fail status are independent of on, tape, and grad flags"
+  formal: "∀ p st1 st2 env1 env2, vals env1 = vals env2 ⇒ vals (run p st1 env1).2.1 = vals (run p st2 env2).2.1 ∧ (run p st1 env1).2.2 = (run p st2 env2).2.2"
+  lean:
+    theorem: ProvableContracts.Autograd.run_values_indep
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "Holds by construction because op and branch read only numerical payloads (matching autograd/ops/mod.rs computing data before checking is_grad_enabled()); concrete witness shows tape length (1 != 0) and output flags ([true, true] != [true, false]) genuinely differ."
+- id: AG-IT-009
+  type: monotonicity
+  property: "Recording preserves all prior tape entries as a prefix of the new tape"
+  formal: "∀ p st env, List.IsPrefix st.tape (run p st env).1.tape"
+  lean:
+    theorem: ProvableContracts.Autograd.run_tape_prefix
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+- id: AG-IT-010
+  type: equivalence
+  property: "Any pure function over the tape returns an identical result with or without an interleaved repaired inference call"
+  formal: "∀ backward before after infer st envTrain envInf, backward (run after (call (repaired infer) envInf (run before st envTrain).1) (run before st envTrain).2.1).1.tape = backward (run after (run before st envTrain).1 (run before st envTrain).2.1).1.tape"
+  lean:
+    theorem: ProvableContracts.Autograd.backward_around_inference
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "ComputationGraph::tensors and the stored gradients are not modelled; every register_tensor call sits behind the same is_grad_enabled gate as record."
+- id: AG-IT-011
+  type: soundness
+  property: "Pre-repair no_grad leaves recording off after a caught panic so a following training op records nothing, while GradGuard restores it and records one entry"
+  formal: "(oldNoGrad panicBody ⟨[], true⟩ [⟨1, true⟩, ⟨2, true⟩]).1.on = false ∧ (run trainAddOp (oldNoGrad panicBody ⟨[], true⟩ [⟨1, true⟩, ⟨2, true⟩]).1 [⟨1, true⟩, ⟨2, true⟩]).1.tape = [] ∧ (run (repaired panicBody) ⟨[], true⟩ [⟨1, true⟩, ⟨2, true⟩]).1.on = true ∧ (run trainAddOp (run (repaired panicBody) ⟨[], true⟩ [⟨1, true⟩, ⟨2, true⟩]).1 [⟨1, true⟩, ⟨2, true⟩]).1.tape.length = 1"
+  lean:
+    theorem: ProvableContracts.Autograd.old_no_grad_broken_on_panic
+    module: ProvableContracts.Theorems.Autograd.InferenceTape
+    status: proved
+    notes: "Falsified in Rust by FALSIFY-AG-IT-003. In the new guard `fail` covers both early Err returns and panics, whereas in Rust an Err return is a normal return and restored under pre-repair no_grad; only an unwinding panic breaks it."
+falsification_tests:
+- id: FALSIFY-AG-IT-001
+  rule: "CrossEncoder::score runs under no_grad while direct forward still records (all 6 tests arrive with the repair branch, not in the base tree; GOES RED without entry-point repair)"
+  prediction: "graph_tape_len() == 0 after CrossEncoder::score and > 0 after direct CrossEncoder::forward"
+  test: "cargo test -p aprender-core --lib -- models::bert::cross_encoder::cross_encoder_score_tests::cross_encoder_score_leaves_autograd_tape_empty"
+  if_fails: "CrossEncoder::score ran outside no_grad or direct CrossEncoder::forward stopped recording"
+- id: FALSIFY-AG-IT-002
+  rule: "SetFit probe passes, classify, and embed add zero entries beyond once-per-build Linear transposes while encode_texts still records (GOES RED without entry-point repair)"
+  prediction: "Artifact write+load tape equals 2 * one_build, classify and embed leave graph_tape_len() == 0, direct encode_texts leaves > 0"
+  test: "cargo test -p aprender-core --features setfit --lib -- setfit::classify::classify_tape_tests::classify_and_embed_leave_autograd_tape_empty"
+  if_fails: "compute_probes, rung8_replay_probes, classify, or embed ran outside no_grad, or encode_texts stopped recording"
+- id: FALSIFY-AG-IT-003
+  rule: "Falsifies AG-IT-011: no_grad restores GRAD_ENABLED after a panic (single or nested) so subsequent ops record (GOES RED without GradGuard::drop; Err return was normal and already restored)"
+  prediction: "After catch_unwind around panicking no_grad, graph_tape_len() == 0, is_grad_enabled() == true, and following ops record"
+  test: "cargo test -p aprender-core --lib -- nn::inference_tape_tests::no_grad_restores_flag_after_panic"
+  if_fails: "no_grad restored GRAD_ENABLED only after normal return instead of in GradGuard::drop"
+- id: FALSIFY-AG-IT-004
+  rule: "Caught inner panic inside outer no_grad keeps recording off until outer exits (DOES NOT go red on pre-repair code; guards against a Drop guard that unconditionally sets true)"
+  prediction: "is_grad_enabled() == false and graph_tape_len() == 0 inside outer no_grad; recording resumes after outer exits"
+  test: "cargo test -p aprender-core --lib -- nn::inference_tape_tests::no_grad_nested_inner_panic_preserves_outer_disabled_state"
+  if_fails: "GradGuard::drop unconditionally set GRAD_ENABLED = true instead of restoring saved prev"
+- id: FALSIFY-AG-IT-005
+  rule: "1000 forwards with plain loaded weights or explicit no_grad stay at [0, 0, 0] (DOES NOT go red without entry-point repair; tests no_grad and plain weights directly)"
+  prediction: "Tape lengths at calls 1, 10, 1000 are [0, 0, 0] for Small::loaded() and no_grad(|| Small::new().forward(&x))"
+  test: "cargo test -p aprender-core --lib -- nn::inference_tape_tests::inference_tape_stays_empty_with_loaded_weights_and_under_no_grad"
+  if_fails: "Ops recorded despite GRAD_ENABLED = false or all inputs having requires_grad = false"
+- id: FALSIFY-AG-IT-006
+  rule: "Direct Module::forward outside no_grad grows linearly in train and eval modes (DOES NOT go red without repair; characterization control that eval() does not disable recording)"
+  prediction: "Tape lengths at calls 1, 10, 1000 equal [per_call, 10 * per_call, 1000 * per_call] with per_call > 0 in train and eval"
+  test: "cargo test -p aprender-core --lib -- nn::inference_tape_tests::inference_tape_grows_with_every_call_without_no_grad"
+  if_fails: "Direct Module::forward stopped recording or Module::eval silently altered GRAD_ENABLED"
