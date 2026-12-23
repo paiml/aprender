@@ -78,6 +78,10 @@ pub(crate) mod tests_named_module;
 #[path = "inference_tape_tests.rs"]
 mod inference_tape_tests;
 
+#[cfg(test)]
+#[path = "cvae_module_tests.rs"]
+mod cvae_module_tests;
+
 pub use activation::{LeakyReLU, ReLU, Sigmoid, Softmax, Tanh, GELU};
 pub use container::{ModuleDict, ModuleList, Sequential};
 pub use conv::{

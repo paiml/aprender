@@ -27,7 +27,11 @@ impl Tensor {
     #[must_use]
     pub fn add(&self, other: &Tensor) -> Tensor {
         // Delegate to trueno's AVX2 SIMD add with zero-copy allocation.
-        let data = trueno::blis::elementwise::add_alloc(self.data(), other.data());
+        let data = if self.data().is_empty() && other.data().is_empty() {
+            Vec::new()
+        } else {
+            trueno::blis::elementwise::add_alloc(self.data(), other.data())
+        };
 
         let mut result = Tensor::from_vec(data, self.shape());
 
@@ -173,7 +177,11 @@ impl Tensor {
     #[must_use]
     pub fn mul_scalar(&self, scalar: f32) -> Tensor {
         // Delegate to trueno's AVX2 SIMD mul_scalar with zero-copy allocation.
-        let data = trueno::blis::elementwise::mul_scalar_alloc(self.data(), scalar);
+        let data = if self.data().is_empty() {
+            Vec::new()
+        } else {
+            trueno::blis::elementwise::mul_scalar_alloc(self.data(), scalar)
+        };
         let mut result = Tensor::from_vec(data, self.shape());
 
         if is_grad_enabled() && self.requires_grad_enabled() {
