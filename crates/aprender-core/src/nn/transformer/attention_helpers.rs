@@ -216,6 +216,54 @@ pub(super) fn repeat_kv_heads(x: &Tensor, groups: usize) -> Tensor {
     result
 }
 
+/// Rotates the feature pairs of `x` (`[batch, seq, heads, head_dim]`) by the
+/// angles of their sequence step; `turn` is 1 forwards and -1 in reverse.
+fn rotate_pairs(
+    x: &[f32],
+    angles: &[(f32, f32)],
+    num_heads: usize,
+    head_dim: usize,
+    turn: f32,
+) -> Vec<f32> {
+    let mut output = vec![0.0; x.len()];
+    // Empty input or no pairs: nothing to rotate, and `chunks` needs at least 1.
+    if x.is_empty() || angles.is_empty() {
+        return output;
+    }
+    let step = num_heads * head_dim;
+    let steps = angles.chunks(head_dim / 2).cycle(); // once per batch
+    for ((src, dst), angles) in x.chunks(step).zip(output.chunks_mut(step)).zip(steps) {
+        for (src, dst) in src.chunks(head_dim).zip(dst.chunks_mut(head_dim)) {
+            for (i, &(cos, sin)) in angles.iter().enumerate() {
+                let sin = turn * sin;
+                let (x1, x2) = (src[2 * i], src[2 * i + 1]);
+                dst[2 * i] = x1 * cos - x2 * sin;
+                dst[2 * i + 1] = x1 * sin + x2 * cos;
+            }
+        }
+    }
+    output
+}
+
+/// Backward of [`RotaryPositionEmbedding::apply`]: the reverse rotation.
+struct RopeBackward {
+    angles: Vec<(f32, f32)>,
+    num_heads: usize,
+    head_dim: usize,
+}
+
+impl crate::autograd::GradFn for RopeBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let (heads, dim) = (self.num_heads, self.head_dim);
+        let grad = rotate_pairs(grad_output.data(), &self.angles, heads, dim, -1.0);
+        vec![Tensor::from_vec(grad, grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "RopeBackward"
+    }
+}
+
 // ============================================================================
 // Modern Positional Encoding Variants
 // ============================================================================
@@ -314,41 +362,31 @@ impl RotaryPositionEmbedding {
             "Expected 4D tensor [batch, seq, heads, head_dim]"
         );
 
-        let (batch, seq_len, num_heads, head_dim) = (shape[0], shape[1], shape[2], shape[3]);
+        let (seq_len, num_heads, head_dim) = (shape[1], shape[2], shape[3]);
         assert_eq!(head_dim, self.head_dim);
 
         let half_dim = head_dim / 2;
-        let mut output = vec![0.0; x.data().len()];
-
-        for b in 0..batch {
-            for s in 0..seq_len {
-                let pos = position_ids.get(s).copied().unwrap_or(s);
-                assert!(pos < self.max_seq_len, "Position {pos} exceeds max_seq_len");
-
-                for h in 0..num_heads {
-                    for i in 0..half_dim {
-                        let cos_val = self.cos_cache[pos * half_dim + i];
-                        let sin_val = self.sin_cache[pos * half_dim + i];
-
-                        // Get pair of values
-                        let idx1 = b * seq_len * num_heads * head_dim
-                            + s * num_heads * head_dim
-                            + h * head_dim
-                            + 2 * i;
-                        let idx2 = idx1 + 1;
-
-                        let x1 = x.data()[idx1];
-                        let x2 = x.data()[idx2];
-
-                        // Apply rotation
-                        output[idx1] = x1 * cos_val - x2 * sin_val;
-                        output[idx2] = x1 * sin_val + x2 * cos_val;
-                    }
-                }
+        // (cos, sin) for every sequence step and feature pair.
+        let mut angles = Vec::with_capacity(seq_len * half_dim);
+        for s in 0..seq_len {
+            let pos = position_ids.get(s).copied().unwrap_or(s);
+            assert!(pos < self.max_seq_len, "Position {pos} exceeds max_seq_len");
+            for i in 0..half_dim {
+                let at = pos * half_dim + i;
+                angles.push((self.cos_cache[at], self.sin_cache[at]));
             }
         }
 
-        Tensor::from_vec(output, shape)
+        let output = rotate_pairs(x.data(), &angles, num_heads, head_dim, 1.0);
+        let mut result = Tensor::from_vec(output, shape);
+        record_attention_grad(x, &mut result, || {
+            std::sync::Arc::new(RopeBackward {
+                angles,
+                num_heads,
+                head_dim,
+            })
+        });
+        result
     }
 
     /// Get head dimension.
