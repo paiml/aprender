@@ -52,7 +52,9 @@ training:
   epochs: 3
 ```
 
-## Running from YAML
+> **Table mode does not train yet.** A config whose `model.mode` is `tabular`, or names no `mode`,
+> is refused. Set `mode: transformer` under `model:`, or use the library's `Trainer` with your own
+> forward function.
 
 ```rust
 use entrenar::config::train_from_yaml;

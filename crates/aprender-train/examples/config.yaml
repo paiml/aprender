@@ -1,6 +1,9 @@
 # Example training configuration for entrenar
 #
-# This demonstrates the declarative YAML API for model training
+# This demonstrates the declarative YAML API for model training.
+#
+# It names no `model.mode`, so it is table mode, which does not train a model yet:
+# training refuses it. It still loads and validates.
 
 model:
   path: examples/example-model.gguf

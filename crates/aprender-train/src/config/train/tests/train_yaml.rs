@@ -4,16 +4,7 @@ use crate::config::train::train_from_yaml;
 use std::io::Write;
 use tempfile::{NamedTempFile, TempDir};
 
-/// Write a real tabular training set and return its path.
-///
-/// The tabular tests below used to point `data.train` at a `train.parquet` that
-/// did not exist and assert the whole run succeeded — they passed only because
-/// `load_training_batches` silently substituted fabricated demo batches (issue
-/// #2374 finding 3). An unreadable dataset is now a hard error, so these tests
-/// supply the data they always claimed to be training on.
-///
-/// Tabular mode scores predictions against targets elementwise, so input and
-/// target widths must match.
+/// Write a well-formed table-mode training set and return its path.
 fn write_tabular_dataset(dir: &TempDir, rows: usize, width: usize) -> std::path::PathBuf {
     let examples: Vec<String> = (0..rows)
         .map(|i| {
@@ -34,156 +25,6 @@ fn write_tabular_dataset(dir: &TempDir, rows: usize, width: usize) -> std::path:
 fn test_train_from_yaml_nonexistent() {
     let result = train_from_yaml("/nonexistent/config.yaml");
     assert!(result.is_err());
-}
-
-#[test]
-fn test_train_from_yaml_success() {
-    let output_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_path = write_tabular_dataset(&data_dir, 32, 4);
-    let yaml = format!(
-        r#"
-model:
-  path: nonexistent_test_model.gguf
-  layers: []
-
-data:
-  train: "{}"
-  batch_size: 8
-
-optimizer:
-  name: adam
-  lr: 0.001
-
-training:
-  epochs: 2
-  output_dir: "{}"
-"#,
-        data_path.display(),
-        output_dir.path().display()
-    );
-
-    let mut temp_file = NamedTempFile::new().expect("temp file creation should succeed");
-    temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
-
-    let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
-
-    // Check that model file was saved
-    let output_path = output_dir.path().join("final_model.json");
-    assert!(output_path.exists());
-}
-
-#[test]
-fn test_train_from_yaml_with_grad_clip() {
-    let output_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_path = write_tabular_dataset(&data_dir, 16, 4);
-    let yaml = format!(
-        r#"
-model:
-  path: nonexistent_test_model.gguf
-  layers: []
-
-data:
-  train: "{}"
-  batch_size: 4
-
-optimizer:
-  name: sgd
-  lr: 0.01
-
-training:
-  epochs: 1
-  grad_clip: 1.0
-  output_dir: "{}"
-"#,
-        data_path.display(),
-        output_dir.path().display()
-    );
-
-    let mut temp_file = NamedTempFile::new().expect("temp file creation should succeed");
-    temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
-
-    let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_train_from_yaml_with_lora() {
-    let output_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_path = write_tabular_dataset(&data_dir, 16, 4);
-    let yaml = format!(
-        r#"
-model:
-  path: nonexistent_test_model.gguf
-  layers: [q_proj, v_proj]
-
-data:
-  train: "{}"
-  batch_size: 4
-
-optimizer:
-  name: adamw
-  lr: 0.0001
-
-lora:
-  rank: 16
-  alpha: 32
-  target_modules: [q_proj, v_proj]
-
-training:
-  epochs: 1
-  output_dir: "{}"
-"#,
-        data_path.display(),
-        output_dir.path().display()
-    );
-
-    let mut temp_file = NamedTempFile::new().expect("temp file creation should succeed");
-    temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
-
-    let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_train_from_yaml_with_quantize() {
-    let output_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_path = write_tabular_dataset(&data_dir, 16, 4);
-    let yaml = format!(
-        r#"
-model:
-  path: nonexistent_test_model.gguf
-  layers: []
-
-data:
-  train: "{}"
-  batch_size: 4
-
-optimizer:
-  name: adam
-  lr: 0.001
-
-quantize:
-  bits: 4
-  symmetric: true
-
-training:
-  epochs: 1
-  output_dir: "{}"
-"#,
-        data_path.display(),
-        output_dir.path().display()
-    );
-
-    let mut temp_file = NamedTempFile::new().expect("temp file creation should succeed");
-    temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
-
-    let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
 }
 
 #[test]
@@ -388,40 +229,6 @@ training:
   output_dir: "{}"
 "#,
         config_path.display(),
-        output_dir.path().display()
-    );
-
-    let mut temp_file = NamedTempFile::new().expect("temp file creation should succeed");
-    temp_file.write_all(yaml.as_bytes()).expect("file write should succeed");
-
-    let result = train_from_yaml(temp_file.path());
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_train_from_yaml_default_mode_is_tabular() {
-    // When mode is not specified, should default to tabular
-    let output_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_dir = TempDir::new().expect("temp file creation should succeed");
-    let data_path = write_tabular_dataset(&data_dir, 16, 4);
-    let yaml = format!(
-        r#"
-model:
-  path: nonexistent_test_model.gguf
-
-data:
-  train: "{}"
-  batch_size: 4
-
-optimizer:
-  name: adam
-  lr: 0.001
-
-training:
-  epochs: 1
-  output_dir: "{}"
-"#,
-        data_path.display(),
         output_dir.path().display()
     );
 
@@ -674,4 +481,36 @@ training:
 
     let result = train_from_yaml(temp_file.path());
     assert!(result.is_ok());
+}
+
+/// Table mode compared the inputs with the targets and saved the starting weights.
+fn assert_table_mode_refused(mode_line: &str) {
+    let dir = TempDir::new().expect("temp dir");
+    let data = write_tabular_dataset(&dir, 16, 4);
+    let out = dir.path().join("out");
+    let yaml = format!(
+        "model:\n  path: none.gguf\n{mode_line}data:\n  train: \"{}\"\n  batch_size: 4\n\
+         optimizer:\n  name: adam\n  lr: 0.001\ntraining:\n  epochs: 1\n  output_dir: \"{}\"\n",
+        data.display(),
+        out.display()
+    );
+    let mut config = NamedTempFile::new().expect("temp file");
+    config.write_all(yaml.as_bytes()).expect("write config");
+
+    let err = train_from_yaml(config.path()).expect_err("table mode must be refused");
+    let msg = err.to_string();
+    for want in ["does not train", "`tabular` or missing", "mode: transformer", "Trainer"] {
+        assert!(msg.contains(want), "message lacks {want:?}: {msg}");
+    }
+    assert!(!out.exists(), "nothing may be written");
+}
+
+#[test]
+fn test_train_from_yaml_refuses_a_config_without_mode() {
+    assert_table_mode_refused("");
+}
+
+#[test]
+fn test_train_from_yaml_refuses_mode_tabular() {
+    assert_table_mode_refused("  mode: tabular\n");
 }

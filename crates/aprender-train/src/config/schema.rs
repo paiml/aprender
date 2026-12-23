@@ -2,6 +2,7 @@
 //!
 //! ENT-114: Added `ModelMode` and `TrainingMode` for LLM training support.
 
+use crate::error::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,15 +34,34 @@ where
 
 /// Model execution mode
 ///
-/// Determines whether to use generic tabular ML training or transformer-based LLM training.
+/// Only `transformer` trains. `tabular`, the default, is refused at training time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelMode {
-    /// Generic tabular ML (uses Trainer + MSELoss)
+    /// Table mode: does not train a model yet, so training refuses it (the default)
     #[default]
     Tabular,
     /// Transformer-based LLM (uses TransformerTrainer + CausalLMLoss)
     Transformer,
+}
+
+/// Refuse table mode before anything is loaded or written.
+///
+/// It took the inputs as the prediction, so the model's weights were never used.
+///
+/// # Errors
+///
+/// Returns [`Error::ConfigError`] when `model.mode` is `tabular` or missing.
+pub fn check_mode_trains(spec: &TrainSpec) -> crate::error::Result<()> {
+    match spec.model.mode {
+        ModelMode::Transformer => Ok(()),
+        ModelMode::Tabular => Err(Error::ConfigError(
+            "Table mode does not train a model yet: `model.mode` is `tabular` or missing \
+             (missing means `tabular`). Nothing was trained or written. Use `mode: transformer` \
+             under `model:`, or the library's `Trainer` with your own forward function."
+                .to_string(),
+        )),
+    }
 }
 
 /// Training loss mode

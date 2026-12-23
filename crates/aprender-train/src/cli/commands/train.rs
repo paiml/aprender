@@ -31,6 +31,9 @@ fn log_dry_run_summary(spec: &TrainSpec, level: LogLevel) {
 
     let mode_str = format!("{:?}", spec.model.mode).to_lowercase();
     log(level, LogLevel::Normal, &format!("  Model: {} ({})", spec.model.path.display(), mode_str));
+    if let Err(e) = crate::config::check_mode_trains(spec) {
+        log(level, LogLevel::Normal, &format!("  A real run is refused: {e}"));
+    }
 
     let training_mode = format!("{:?}", spec.training.mode).to_lowercase();
     log(level, LogLevel::Normal, &format!("  Training mode: {training_mode}"));

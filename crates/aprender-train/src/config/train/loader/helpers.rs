@@ -941,6 +941,9 @@ pub(crate) fn validate_tabular_batch_shapes(
 ///
 /// Uses generic Trainer with MSELoss for regression tasks.
 fn train_tabular_from_spec(spec: &TrainSpec) -> Result<()> {
+    // Nothing below is reached until table mode has a forward function of its own.
+    crate::config::check_mode_trains(spec)?;
+
     println!("✓ Config loaded and validated (Tabular mode)");
     println!("  Model: {}", spec.model.path.display());
     println!("  Optimizer: {} (lr={})", spec.optimizer.name, spec.optimizer.lr);

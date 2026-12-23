@@ -1,7 +1,8 @@
 //! Example: Training Loop
 //!
-//! Demonstrates the high-level Trainer abstraction for training models.
+//! Trains `y = w * x + b` with the high-level `Trainer` until it fits `y = 2x + 1`.
 
+use entrenar::autograd::{add, mul};
 use entrenar::optim::Adam;
 use entrenar::train::{Batch, MSELoss, TrainConfig, Trainer};
 use entrenar::Tensor;
@@ -9,81 +10,45 @@ use entrenar::Tensor;
 fn main() {
     println!("=== Training Loop Example ===\n");
 
-    // Setup model parameters (simple linear model)
+    // The model's own weights: a slope and an offset for each of 3 positions
     let params = vec![
-        Tensor::from_vec(vec![0.1, 0.2, 0.3], true), // Weights
+        Tensor::from_vec(vec![0.0; 3], true), // w
+        Tensor::from_vec(vec![0.0; 3], true), // b
     ];
 
-    // Create optimizer
-    let optimizer = Adam::new(0.01, 0.9, 0.999, 1e-8);
-
-    // Configure training
-    let config = TrainConfig::new().with_grad_clip(1.0).with_log_interval(5);
-
-    // Create trainer
+    let optimizer = Adam::new(0.05, 0.9, 0.999, 1e-8);
+    let config = TrainConfig::new().with_log_interval(1).with_grad_clip(1.0);
     let mut trainer = Trainer::new(params, Box::new(optimizer), config);
     trainer.set_loss(Box::new(MSELoss));
 
-    println!("Initial learning rate: {:.6}", trainer.lr());
-    println!("Gradient clipping: enabled (max_norm=1.0)\n");
+    // Batches of inputs with targets 2x + 1
+    let batches: Vec<Batch> = [[1.0, 2.0, 3.0], [2.0, 3.0, 4.0], [3.0, 4.0, 5.0]]
+        .iter()
+        .map(|x: &[f32; 3]| {
+            let y: Vec<f32> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+            Batch::new(Tensor::from_vec(x.to_vec(), false), Tensor::from_vec(y, false))
+        })
+        .collect();
 
-    // Create training data
-    let batches = vec![
-        Batch::new(
-            Tensor::from_vec(vec![1.0, 2.0, 3.0], false),
-            Tensor::from_vec(vec![2.0, 3.0, 4.0], false),
-        ),
-        Batch::new(
-            Tensor::from_vec(vec![2.0, 3.0, 4.0], false),
-            Tensor::from_vec(vec![3.0, 4.0, 5.0], false),
-        ),
-        Batch::new(
-            Tensor::from_vec(vec![3.0, 4.0, 5.0], false),
-            Tensor::from_vec(vec![4.0, 5.0, 6.0], false),
-        ),
-    ];
-
-    println!("Training data:");
-    println!("  Batches: {}", batches.len());
-    println!("  Batch size: {}", batches[0].size());
-    println!();
-
-    // Training loop
-    println!("Starting training...\n");
-
-    for epoch in 0..10 {
-        let avg_loss = trainer.train_epoch(batches.clone(), |x| {
-            // Simple identity function for demo
-            x.clone()
-        });
-
-        println!("Epoch {}: loss={:.4}, lr={:.6}", epoch + 1, avg_loss, trainer.lr());
-
-        // Optional: Learning rate schedule
-        if epoch == 5 {
-            println!("  → Reducing learning rate");
-            trainer.set_lr(trainer.lr() * 0.1);
+    let mut losses = Vec::new();
+    for epoch in 1..=300 {
+        let mut total = 0.0;
+        for batch in &batches {
+            // Read the weights before every step: the optimizer updates the
+            // trainer's copy, so a handle taken earlier keeps the old values.
+            let p = trainer.params().to_vec();
+            total += trainer.train_step(batch, |x| add(&mul(&p[0], x), &p[1]));
+        }
+        losses.push(total / batches.len() as f32);
+        if epoch == 1 || epoch % 50 == 0 {
+            println!("Epoch {epoch}: loss={:.6}", losses[losses.len() - 1]);
         }
     }
 
-    println!("\n=== Training Complete ===\n");
+    println!("\nSteps: {}", trainer.metrics.steps);
+    println!("w = {:?}", trainer.params()[0].data().to_vec());
+    println!("b = {:?}", trainer.params()[1].data().to_vec());
 
-    // Show metrics
-    println!("Training Metrics:");
-    println!("  Total epochs: {}", trainer.metrics.epoch);
-    println!("  Total steps: {}", trainer.metrics.steps);
-    println!("  Best loss: {:.4}", trainer.metrics.best_loss().expect("operation should succeed"));
-    println!("  Avg loss (last 3 epochs): {:.4}", trainer.metrics.avg_loss(3));
-
-    // Check if training improved
-    if trainer.metrics.is_improving(3) {
-        println!("\n✓ Training is improving!");
-    } else {
-        println!("\n⚠ Training may have plateaued");
-    }
-
-    println!("\nFinal parameters:");
-    for (i, param) in trainer.params().iter().enumerate() {
-        println!("  param[{}]: {:?}", i, param.data());
-    }
+    let (first, last) = (losses[0], losses[losses.len() - 1]);
+    assert!(last < 0.01 * first, "the loss did not fall: {first} to {last}");
 }

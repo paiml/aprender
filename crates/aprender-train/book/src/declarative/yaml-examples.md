@@ -32,7 +32,8 @@ entrenar train examples/yaml/mnist_cpu.yaml
 
 ### csv_data.yaml
 
-Training on local CSV tabular data.
+Loading local CSV data. Note: a config whose `model.mode` is `tabular` or missing is refused at
+training time, because table mode does not train a model yet.
 
 ```bash
 entrenar train examples/yaml/csv_data.yaml
