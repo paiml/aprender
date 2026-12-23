@@ -58,3 +58,11 @@ fn ts_rmsnorm_forward_grad_matches_finite_difference() {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "RMSNorm input length")]
+fn ts_rmsnorm_forward_refuses_wrong_length() {
+    let norm = RMSNorm::new(64, 1e-6);
+    let x = Tensor::from_vec(vec![1.0, 2.0, 3.0], false);
+    let _ = norm.forward(&x);
+}
