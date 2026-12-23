@@ -242,8 +242,8 @@ impl Calibrator {
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
         let n = sorted.len();
-        let lower_idx = ((lower / 100.0) * n as f32).min((n - 1) as f32) as usize;
-        let upper_idx = ((upper / 100.0) * n as f32).min((n - 1) as f32) as usize;
+        let lower_idx = percentile_index(n, lower);
+        let upper_idx = percentile_index(n, upper);
 
         (sorted[lower_idx], sorted[upper_idx])
     }
@@ -270,4 +270,9 @@ fn validate_bits(bits: usize, symmetric: bool) {
         (min..=30).contains(&bits),
         "Calibrator bits {bits} outside {min}..=30 (symmetric={symmetric})"
     );
+}
+
+/// Index of the `p`-th percentile among `n >= 1` sorted samples.
+pub(super) fn percentile_index(n: usize, p: f32) -> usize {
+    ((p / 100.0) * n as f32).min((n - 1) as f32) as usize
 }

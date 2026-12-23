@@ -497,3 +497,17 @@ fn test_percentile_reservoir_deterministic_and_reset() {
     a.reset();
     assert_eq!(first, run(&mut a));
 }
+
+#[test]
+fn quant_input_percentile_index() {
+    use super::calibrator::percentile_index;
+    assert_eq!([0.0, 50.0, 100.0].map(|p| percentile_index(4, p)), [0, 2, 3]);
+    for n in [1, 4, 100, 16_777_219, 16_777_220, 1 << 25] {
+        assert_eq!(percentile_index(n, 0.0), 0);
+        assert_eq!(percentile_index(n, 100.0), n - 1);
+        let idx = [0.0, 1.0, 50.0, 99.99, 99.99999, 100.0].map(|p| percentile_index(n, p));
+        assert!(idx.windows(2).all(|w| w[0] <= w[1]) && idx[5] < n);
+    }
+    assert_eq!(percentile_index(16_777_220, 50.0), 8_388_610);
+    assert_eq!(percentile_index(1 << 25, 50.0), 1 << 24);
+}
