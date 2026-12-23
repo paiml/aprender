@@ -82,6 +82,7 @@ fn falsify_aw_002_second_moment_non_negative() {
             weight_decay: adamw.weight_decay,
             m: adamw.m.clone(),
             v: adamw.v.clone(),
+            steps: adamw.steps.clone(),
             t: adamw.t,
             initialized: adamw.initialized,
         };
