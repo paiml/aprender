@@ -9,6 +9,7 @@ import ProvableContracts.Basic
 import ProvableContracts.Defs.AbsolutePosition
 import ProvableContracts.Defs.AdamW
 import ProvableContracts.Defs.Alibi
+import ProvableContracts.Defs.Autograd
 import ProvableContracts.Defs.BLAS
 import ProvableContracts.Defs.BatchNorm
 import ProvableContracts.Defs.CMAES
