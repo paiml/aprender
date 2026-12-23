@@ -73,70 +73,26 @@ pub fn masked_mean_pool(hidden: &Tensor, mask: &[u8]) -> Result<Tensor, OpError>
         return Err(OpError::ZeroDimension { which: "hidden" });
     }
 
-    let positions = batch.checked_mul(seq).ok_or(OpError::ShapeOverflow {
-        dims: vec![batch, seq, hidden_size],
-    })?;
-    let total = positions
-        .checked_mul(hidden_size)
-        .ok_or(OpError::ShapeOverflow {
-            dims: vec![batch, seq, hidden_size],
-        })?;
-
-    if mask.len() != positions {
-        return Err(OpError::LengthMismatch {
-            ids: positions,
-            mask: mask.len(),
-        });
-    }
-
-    // ---- 2. Mask values --------------------------------------------------
-    for (position, &v) in mask.iter().enumerate() {
-        if v > 1 {
-            return Err(OpError::NonBinaryMaskValue { value: v, position });
-        }
-    }
-
-    // ---- 3. Checked denominators (D-03) ----------------------------------
-    // Every row count is computed and validated BEFORE any pooling arithmetic
-    // runs, so a zero denominator can never reach a division and no NaN output
-    // is reachable. `total` above is deliberately unused until this point.
-    let mut counts = Vec::with_capacity(batch);
-    for row in 0..batch {
-        let base = row * seq;
-        let count = mask[base..base + seq]
-            .iter()
-            .fold(0usize, |acc, &m| acc + usize::from(m == 1));
-        if count == 0 {
-            return Err(OpError::AllPaddingRow { row });
-        }
-        counts.push(count);
-    }
+    let total = validate_pool_mask(mask, batch, seq, hidden_size)?;
+    let counts = compute_pool_row_counts(mask, batch, seq)?;
 
     contract_pre_masked_mean_pool!(mask);
 
     // ---- 4. Forward (row-major, LAYOUT-001) ------------------------------
     debug_assert_eq!(hidden.numel(), total, "shape product must match numel");
     let x = hidden.data();
+    let row_stride = seq * hidden_size;
     let mut out = vec![0.0f32; batch * hidden_size];
-
     for (row, &count) in counts.iter().enumerate() {
         let base = row * seq;
         let out_off = row * hidden_size;
-        for pos in 0..seq {
-            if mask[base + pos] != 1 {
-                continue;
-            }
-            let src = base * hidden_size + pos * hidden_size;
-            for j in 0..hidden_size {
-                out[out_off + j] += x[src + j];
-            }
-        }
-        // PER-ROW divisor — a shared one is invisible on a uniform-length batch
-        // and wrong on every mixed-length one.
-        let inv = 1.0 / count as f32;
-        for j in 0..hidden_size {
-            out[out_off + j] *= inv;
-        }
+        pool_row(
+            &x[row * row_stride..(row + 1) * row_stride],
+            &mask[base..base + seq],
+            count,
+            hidden_size,
+            &mut out[out_off..out_off + hidden_size],
+        );
     }
 
     let mut result = Tensor::from_vec(out, &[batch, hidden_size]);
@@ -160,4 +116,55 @@ pub fn masked_mean_pool(hidden: &Tensor, mask: &[u8]) -> Result<Tensor, OpError>
 
     contract_post_masked_mean_pool!(result.data());
     Ok(result)
+}
+
+fn validate_pool_mask(mask: &[u8], b: usize, s: usize, h: usize) -> Result<usize, OpError> {
+    let overflow = || OpError::ShapeOverflow {
+        dims: vec![b, s, h],
+    };
+    let positions = b.checked_mul(s).ok_or_else(overflow)?;
+    let total = positions.checked_mul(h).ok_or_else(overflow)?;
+    if mask.len() != positions {
+        return Err(OpError::LengthMismatch {
+            ids: positions,
+            mask: mask.len(),
+        });
+    }
+    for (position, &v) in mask.iter().enumerate() {
+        if v > 1 {
+            return Err(OpError::NonBinaryMaskValue { value: v, position });
+        }
+    }
+    Ok(total)
+}
+
+fn compute_pool_row_counts(mask: &[u8], batch: usize, seq: usize) -> Result<Vec<usize>, OpError> {
+    let mut counts = Vec::with_capacity(batch);
+    for row in 0..batch {
+        let base = row * seq;
+        let count = mask[base..base + seq]
+            .iter()
+            .fold(0usize, |acc, &m| acc + usize::from(m == 1));
+        if count == 0 {
+            return Err(OpError::AllPaddingRow { row });
+        }
+        counts.push(count);
+    }
+    Ok(counts)
+}
+
+fn pool_row(x_row: &[f32], mask_row: &[u8], count: usize, hidden: usize, out: &mut [f32]) {
+    for (pos, &m) in mask_row.iter().enumerate() {
+        if m != 1 {
+            continue;
+        }
+        let src = pos * hidden;
+        for j in 0..hidden {
+            out[j] += x_row[src + j];
+        }
+    }
+    let inv = 1.0 / count as f32;
+    for v in out.iter_mut() {
+        *v *= inv;
+    }
 }

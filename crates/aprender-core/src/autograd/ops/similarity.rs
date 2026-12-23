@@ -57,81 +57,23 @@
     equation = "cosine_similarity_rows"
 )]
 pub fn cosine_similarity_rows(a: &Tensor, b: &Tensor, eps: f32) -> Result<Tensor, OpError> {
-    // ---- 1. Shape --------------------------------------------------------
-    if a.shape().len() != 2 {
-        return Err(OpError::ShapeMismatch {
-            expected: vec![0, 0],
-            got: a.shape().to_vec(),
-        });
-    }
-    if b.shape().len() != 2 {
-        return Err(OpError::ShapeMismatch {
-            expected: vec![0, 0],
-            got: b.shape().to_vec(),
-        });
-    }
-    if a.shape() != b.shape() {
-        return Err(OpError::ShapeMismatch {
-            expected: a.shape().to_vec(),
-            got: b.shape().to_vec(),
-        });
-    }
-    let batch = a.shape()[0];
-    let hidden = a.shape()[1];
-    if batch == 0 {
-        return Err(OpError::ZeroDimension { which: "batch" });
-    }
-    if hidden == 0 {
-        return Err(OpError::ZeroDimension { which: "hidden" });
-    }
-
-    // ---- 2. The epsilon floor --------------------------------------------
-    // `eps <= 0.0` is FALSE for NaN, so the finiteness test is not redundant.
-    if !(eps.is_finite() && eps > 0.0) {
-        return Err(OpError::invalid_epsilon(eps));
-    }
-
-    // ---- 3. Value-level guards -------------------------------------------
-    let ad = a.data();
-    let bd = b.data();
-    if let Some(position) = ad.iter().position(|v| !v.is_finite()) {
-        return Err(OpError::NonFiniteInput { position });
-    }
-    if let Some(position) = bd.iter().position(|v| !v.is_finite()) {
-        return Err(OpError::NonFiniteInput { position });
-    }
+    let (batch, hidden) = validate_cosine_shapes(a, b)?;
+    let (ad, bd) = (a.data(), b.data());
+    validate_cosine_inputs(ad, bd, eps)?;
 
     // Domain proven by the guards above; asserted here rather than at entry so a
     // `debug_assert!` cannot turn a fail-closed error into a debug panic.
     contract_pre_cosine_similarity_rows!(ad);
 
     // ---- 4. Forward (row-major, LAYOUT-001) ------------------------------
-    // Norms and the dot product accumulate in f64 for the same reason
-    // `l2_normalize_rows` does: a 1e-20 component squares to a subnormal in f32
-    // and would silently round the norm to zero, deciding the clamp branch on a
-    // fabricated value.
     let mut out = vec![0.0f32; batch];
     let mut norms_a = Vec::with_capacity(batch);
     let mut norms_b = Vec::with_capacity(batch);
-
     for row in 0..batch {
         let base = row * hidden;
-        let (mut sa, mut sb, mut dot) = (0.0f64, 0.0f64, 0.0f64);
-        for j in 0..hidden {
-            let (x, y) = (f64::from(ad[base + j]), f64::from(bd[base + j]));
-            sa += x * x;
-            sb += y * y;
-            dot += x * y;
-        }
-        let na = sa.sqrt() as f32;
-        let nb = sb.sqrt() as f32;
-
-        // Each factor is clamped INDEPENDENTLY. `n > eps` selects the projected
-        // branch for that input; `n == eps` is assigned to the constant branch.
-        let da = if na > eps { na } else { eps };
-        let db = if nb > eps { nb } else { eps };
-
-        out[row] = (dot / (f64::from(da) * f64::from(db))) as f32;
+        let (sim, na, nb) =
+            cosine_similarity_row(&ad[base..base + hidden], &bd[base..base + hidden], eps);
+        out[row] = sim;
         norms_a.push(na);
         norms_b.push(nb);
     }
@@ -162,6 +104,64 @@ pub fn cosine_similarity_rows(a: &Tensor, b: &Tensor, eps: f32) -> Result<Tensor
 
     contract_post_cosine_similarity_rows!(result.data());
     Ok(result)
+}
+
+fn validate_cosine_shapes(a: &Tensor, b: &Tensor) -> Result<(usize, usize), OpError> {
+    if a.shape().len() != 2 {
+        return Err(OpError::ShapeMismatch {
+            expected: vec![0, 0],
+            got: a.shape().to_vec(),
+        });
+    }
+    if b.shape().len() != 2 {
+        return Err(OpError::ShapeMismatch {
+            expected: vec![0, 0],
+            got: b.shape().to_vec(),
+        });
+    }
+    if a.shape() != b.shape() {
+        return Err(OpError::ShapeMismatch {
+            expected: a.shape().to_vec(),
+            got: b.shape().to_vec(),
+        });
+    }
+    let (batch, hidden) = (a.shape()[0], a.shape()[1]);
+    if batch == 0 {
+        return Err(OpError::ZeroDimension { which: "batch" });
+    }
+    if hidden == 0 {
+        return Err(OpError::ZeroDimension { which: "hidden" });
+    }
+    Ok((batch, hidden))
+}
+
+fn validate_cosine_inputs(ad: &[f32], bd: &[f32], eps: f32) -> Result<(), OpError> {
+    if !(eps.is_finite() && eps > 0.0) {
+        return Err(OpError::invalid_epsilon(eps));
+    }
+    if let Some(position) = ad.iter().position(|v| !v.is_finite()) {
+        return Err(OpError::NonFiniteInput { position });
+    }
+    if let Some(position) = bd.iter().position(|v| !v.is_finite()) {
+        return Err(OpError::NonFiniteInput { position });
+    }
+    Ok(())
+}
+
+fn cosine_similarity_row(a_row: &[f32], b_row: &[f32], eps: f32) -> (f32, f32, f32) {
+    let (mut sa, mut sb, mut dot) = (0.0f64, 0.0f64, 0.0f64);
+    for j in 0..a_row.len() {
+        let (x, y) = (f64::from(a_row[j]), f64::from(b_row[j]));
+        sa += x * x;
+        sb += y * y;
+        dot += x * y;
+    }
+    let na = sa.sqrt() as f32;
+    let nb = sb.sqrt() as f32;
+    let da = if na > eps { na } else { eps };
+    let db = if nb > eps { nb } else { eps };
+    let sim = (dot / (f64::from(da) * f64::from(db))) as f32;
+    (sim, na, nb)
 }
 
 /// Mean squared error between a graph-connected `[B]` prediction and a detached

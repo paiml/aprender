@@ -64,47 +64,10 @@ pub fn embedding_gather(
         return Err(OpError::ZeroDimension { which: "hidden" });
     }
 
-    // ---- 2. Shape of the request -----------------------------------------
-    if batch == 0 {
-        return Err(OpError::ZeroDimension { which: "batch" });
-    }
-    if seq == 0 {
-        return Err(OpError::ZeroDimension { which: "seq" });
-    }
-
-    // Checked BEFORE allocating: a wrapping element count would produce an
-    // under-sized buffer and turn every later index into silent corruption.
-    let overflow = || OpError::ShapeOverflow {
-        dims: vec![batch, seq, hidden],
-    };
-    let positions = batch.checked_mul(seq).ok_or_else(overflow)?;
-    let total = positions.checked_mul(hidden).ok_or_else(overflow)?;
-
-    if ids.len() != positions {
-        return Err(OpError::ShapeMismatch {
-            expected: vec![batch, seq],
-            got: vec![ids.len()],
-        });
-    }
-
-    // ---- 3. Value-level guards -------------------------------------------
+    // ---- 2. Shape of the request & value guards --------------------------
+    let total = validate_embed_req(ids.len(), batch, seq, hidden)?;
     let w = weight.data();
-    if let Some(position) = w.iter().position(|v| !v.is_finite()) {
-        return Err(OpError::NonFiniteInput { position });
-    }
-
-    // Fail CLOSED on out-of-vocabulary ids. Validated up front, over the whole
-    // id slice, so the reported position is the FIRST offender rather than
-    // whichever one happened to be reached mid-copy.
-    for (position, &id) in ids.iter().enumerate() {
-        if id as usize >= vocab_size {
-            return Err(OpError::OutOfVocabulary {
-                id,
-                vocab_size,
-                position,
-            });
-        }
-    }
+    validate_embedding_values(w, ids, vocab_size)?;
 
     // Domain is now proven by the guards above, so the contract precondition
     // cannot fire. It is asserted HERE rather than at entry deliberately: at
@@ -143,4 +106,41 @@ pub fn embedding_gather(
 
     contract_post_embedding_gather!(result.data());
     Ok(result)
+}
+
+fn validate_embed_req(ids_len: usize, b: usize, s: usize, h: usize) -> Result<usize, OpError> {
+    if b == 0 {
+        return Err(OpError::ZeroDimension { which: "batch" });
+    }
+    if s == 0 {
+        return Err(OpError::ZeroDimension { which: "seq" });
+    }
+    let overflow = || OpError::ShapeOverflow {
+        dims: vec![b, s, h],
+    };
+    let positions = b.checked_mul(s).ok_or_else(overflow)?;
+    let total = positions.checked_mul(h).ok_or_else(overflow)?;
+    if ids_len != positions {
+        return Err(OpError::ShapeMismatch {
+            expected: vec![b, s],
+            got: vec![ids_len],
+        });
+    }
+    Ok(total)
+}
+
+fn validate_embedding_values(w: &[f32], ids: &[u32], vocab_size: usize) -> Result<(), OpError> {
+    if let Some(position) = w.iter().position(|v| !v.is_finite()) {
+        return Err(OpError::NonFiniteInput { position });
+    }
+    for (position, &id) in ids.iter().enumerate() {
+        if id as usize >= vocab_size {
+            return Err(OpError::OutOfVocabulary {
+                id,
+                vocab_size,
+                position,
+            });
+        }
+    }
+    Ok(())
 }
