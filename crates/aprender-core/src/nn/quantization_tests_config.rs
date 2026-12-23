@@ -444,3 +444,24 @@ fn test_quantized_linear_set_input_scale() {
     assert!((ql.output_scale() - ql.weight_scale * 2.0).abs() < 1e-6);
     assert!((ql.output_scale() - original_output_scale * 2.0).abs() < 1e-6);
 }
+
+#[test]
+fn falsify_fg_fake_quantize_backward() {
+    crate::autograd::clear_graph();
+    // Scale 1 and int8: rounded values outside [-127, 127] are clamped.
+    let fq = FakeQuantize::new(FakeQuantConfig::int8());
+    let data = [-200.0, -127.4, -127.6, 0.6, 5.0, 127.4, 127.6, 300.0];
+    let weights = [0.3, -0.8, 1.9, -2.0, 0.7, 0.6, -1.1, 0.4];
+    // Expected by hand: the weight inside the range, zero where clamped.
+    let expected = [0.0, -0.8, 0.0, -2.0, 0.7, 0.6, 0.0, 0.0];
+
+    let plain = fq.forward(&Tensor::new(&data, &[2, 4]));
+    assert!(!plain.requires_grad_enabled());
+    let x = Tensor::new(&data, &[2, 4]).requires_grad();
+    let y = fq.forward(&x);
+    assert_eq!(y.data(), plain.data());
+    y.mul(&Tensor::new(&weights, &[2, 4])).sum().backward();
+    let grad = crate::autograd::get_grad(x.id()).expect("the gradient stopped");
+    assert_eq!(grad.shape(), &[2, 4]);
+    assert_eq!(grad.data(), &expected);
+}
