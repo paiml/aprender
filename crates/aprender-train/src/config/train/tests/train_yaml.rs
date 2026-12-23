@@ -1,6 +1,7 @@
 //! Tests for train_from_yaml functionality
 
-use crate::config::train::train_from_yaml;
+use crate::config::schema::check_mode_trains;
+use crate::config::train::{load_config, train_from_yaml};
 use std::io::Write;
 use tempfile::{NamedTempFile, TempDir};
 
@@ -513,4 +514,47 @@ fn test_train_from_yaml_refuses_a_config_without_mode() {
 #[test]
 fn test_train_from_yaml_refuses_mode_tabular() {
     assert_table_mode_refused("  mode: tabular\n");
+}
+
+fn minimal_manifest_yaml(arch_lines: &str) -> String {
+    let body = r#"entrenar: "1.0"
+name: "test-bridge"
+version: "1.0.0"
+
+model:
+  source: "./models/test.safetensors"
+{ARCH}
+data:
+  source: "./data/train.parquet"
+  loader:
+    batch_size: 16
+    shuffle: true
+
+optimizer:
+  name: adam
+  lr: 0.0001
+
+training:
+  epochs: 5
+"#;
+    body.replace("{ARCH}", arch_lines)
+}
+
+#[test]
+fn test_manifest_refused_without_architecture_type_and_accepted_with_transformer() {
+    let mut without_arch = NamedTempFile::new().expect("temp file");
+    without_arch.write_all(minimal_manifest_yaml("").as_bytes()).expect("write manifest");
+    let err = train_from_yaml(without_arch.path())
+        .expect_err("manifest without architecture type must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("model.architecture.type: transformer"),
+        "message lacks manifest fix: {msg}"
+    );
+
+    let mut with_arch = NamedTempFile::new().expect("temp file");
+    let transformer_yaml = minimal_manifest_yaml("  architecture:\n    type: transformer");
+    with_arch.write_all(transformer_yaml.as_bytes()).expect("write manifest");
+    let spec = load_config(with_arch.path()).expect("manifest should load");
+    check_mode_trains(&spec).expect("manifest with architecture.type: transformer must pass");
 }

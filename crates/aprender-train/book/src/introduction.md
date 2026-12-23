@@ -258,8 +258,9 @@ training:
 ```
 
 > **Table mode does not train yet.** A config whose `model.mode` is `tabular`, or names no `mode`,
-> is refused. Set `mode: transformer` under `model:`, or use the library's `Trainer` with your own
-> forward function.
+> is refused. For a plain training spec, set `model.mode: transformer`; for an `entrenar:` manifest,
+> set `model.architecture.type: transformer`; or use the library's `Trainer` with your own forward
+> function.
 
 ```rust
 use entrenar::config::train_from_yaml;
