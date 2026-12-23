@@ -1,0 +1,186 @@
+metadata:
+  version: 1.0.0
+  kind: pattern   # training rules that are not plain derivatives, not a SIMD kernel
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    Gradient reversal, SimCSE hard negatives, smoothed target, SpecAugment starts, Beta draw
+    and the old LoRA start values. Theorems are about real numbers.
+  references:
+  - Ganin & Lempitsky (2015) Unsupervised Domain Adaptation by Backpropagation
+  - Gao et al. (2021) SimCSE
+  - Park et al. (2019) SpecAugment
+equations:
+  gradient_reversal_backward:
+    formula: 'forward(x) = x; backward(g) = -scale * g'
+    domain: DomainAdapter features; the backward rule is chosen, it is NOT a derivative
+    lean_theorem: ProvableContracts.Autograd.gradReversal_then_operation
+  gradient_reversal_not_identity:
+    formula: 'scale != -1 => -scale * g is not the backward step of the identity'
+    domain: nonempty tensor
+    lean_theorem: ProvableContracts.Autograd.gradReversal_not_rightBackward_identity
+  simcse_hard_negative_difference:
+    formula: 'loss_all - loss_own = log(den_all / den_own)'
+    domain: one anchor of SimCSE::supervised_loss, batch n
+    lean_theorem: ProvableContracts.Autograd.simcse_allHardNegatives_loss_sub
+  simcse_old_loss_too_small:
+    formula: 'n >= 2 => loss_all - loss_own > 0'
+    domain: one anchor, batch n
+    lean_theorem: ProvableContracts.Autograd.simcse_allHardNegatives_loss_sub_pos
+  smoothed_target_outside:
+    formula: 'target >= C and epsilon = 0 => unchecked sum = 0 for all logits'
+    domain: the old cross_entropy_with_smoothing; the code now panics
+    lean_theorem: ProvableContracts.Autograd.smoothedCe_outside_target_eps_zero
+  smoothed_target_inside:
+    formula: 'target < C and epsilon = 0 => loss = -log softmax(logits)[target]'
+    domain: cross_entropy_with_smoothing
+    lean_theorem: ProvableContracts.Autograd.smoothedCe_inside_target_eps_zero
+  specaugment_last_bin:
+    formula: 'starts 0..=n-f: exactly one start covers bin n-1'
+    domain: 0 < f <= n; frequency bins and time steps
+    lean_theorem: ProvableContracts.Autograd.specAugment_last_bin_one_start
+  specaugment_first_bin:
+    formula: 'starts 0..=n-f: exactly one start covers bin 0'
+    domain: 0 < f <= n
+    lean_theorem: ProvableContracts.Autograd.specAugment_first_bin_one_start
+  specaugment_old_last_bin:
+    formula: 'starts 0..n-f: no start covers bin n-1'
+    domain: 0 < f < n
+    lean_theorem: ProvableContracts.Autograd.specAugment_old_last_bin_no_start
+  specaugment_not_uniform:
+    formula: 'n = 3, f = 2: bins are covered by 1, 2, 1 starts'
+    domain: inner bins are covered more often; equal coverage is not claimed
+    lean_theorem: ProvableContracts.Autograd.specAugment_bins_not_uniform
+  beta_log_form:
+    formula: 'x / (x + y) = 1 / (1 + exp(log y - log x))'
+    domain: x > 0, y > 0
+    lean_theorem: ProvableContracts.Autograd.betaDraw_ratio_eq_logForm
+  beta_range:
+    formula: '0 < x / (x + y) < 1'
+    domain: x > 0, y > 0; f32 rounding can give 0 or 1
+    lean_theorem: ProvableContracts.Autograd.betaDraw_ratio_mem_Ioo
+  lora_old_start_rank:
+    formula: 'A_i = ((i mod 7) - 3) * 0.01 => rank(A) <= 6'
+    domain: the old start values of LoRAAdapter::new, every rank and input width
+    lean_theorem: ProvableContracts.Autograd.oldAdapterStartMatrix_rank_le_six
+proof_obligations:
+- id: TRR-REV-001
+  type: equivalence
+  property: DomainAdapter encoder gradient is -scale times the discriminator gradient
+  formal: 'RightBackward F bwd x => -s * bwd g is the gradient of -s * Σ g_i * F_i at x'
+  applies_to: gradient_reversal_backward
+  lean:
+    theorem: ProvableContracts.Autograd.gradReversal_then_operation
+    module: ProvableContracts.Theorems.Autograd.GradientReversal
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.gradReversal_not_rightBackward_identity
+    - ProvableContracts.Autograd.gradReversal_ne_unreversed
+    notes: The rule is a choice. That reverse_gradients follows it is tested, not proved.
+- id: TRR-CSE-002
+  type: invariant
+  property: All hard negatives of the batch count; the old loss was too small
+  formal: 'n ≥ 2 ⇒ loss with all hard negatives - loss with the own one > 0'
+  applies_to: simcse_old_loss_too_small
+  lean:
+    theorem: ProvableContracts.Autograd.simcse_allHardNegatives_loss_sub_pos
+    module: ProvableContracts.Theorems.Autograd.SimcseHardNegatives
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.simcse_allHardNegatives_loss_sub
+    - ProvableContracts.Autograd.simcse_allHardNegatives_batch_loss_sub_pos
+    - ProvableContracts.Autograd.simcse_allHardNegatives_single_sample
+    - ProvableContracts.Autograd.simcse_shifted_logSumExp
+    notes: >-
+      Similarities are arbitrary reals. The statement is about non-empty negatives of batch
+      length. Rounding and the code are tested.
+- id: TRR-SMO-003
+  type: invariant
+  property: A target outside the classes gave a loss of 0 and is refused
+  formal: 'C ≤ t ⇒ unchecked sum at epsilon 0 = 0; t < C ⇒ sum = -log p_t'
+  applies_to: smoothed_target_inside
+  lean:
+    theorem: ProvableContracts.Autograd.smoothedCe_inside_target_eps_zero
+    module: ProvableContracts.Theorems.Autograd.SmoothedCrossEntropy
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.smoothedCe_outside_target_eps_zero
+    - ProvableContracts.Autograd.smoothedCe_outside_target_weight_sum
+    - ProvableContracts.Autograd.smoothedCe_inside_target_eps_zero_pos
+    notes: The panic itself is Rust behaviour; only the test covers it.
+- id: TRR-SPA-004
+  type: invariant
+  property: A SpecAugment mask of width f reaches the last bin and step
+  formal: '0 < f ≤ n ⇒ starts 0..=n-f cover bin n-1 once; f < n ⇒ 0..n-f never'
+  applies_to: specaugment_last_bin
+  lean:
+    theorem: ProvableContracts.Autograd.specAugment_last_bin_one_start
+    module: ProvableContracts.Theorems.Autograd.SpecAugmentStarts
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.specAugment_first_bin_one_start
+    - ProvableContracts.Autograd.specAugment_old_last_bin_no_start
+    - ProvableContracts.Autograd.specAugment_every_bin_some_start
+    - ProvableContracts.Autograd.specAugment_mask_inside
+    - ProvableContracts.Autograd.specAugment_bins_not_uniform
+    notes: >-
+      Counting of starts for draw_freq_mask and draw_time_mask. That the generator draws the
+      starts uniformly is not proved.
+- id: TRR-BET-005
+  type: equivalence
+  property: The log form of sample_beta is x / (x + y)
+  formal: 'x > 0 ∧ y > 0 ⇒ x / (x + y) = 1 / (1 + exp(log y - log x))'
+  applies_to: beta_log_form
+  lean:
+    theorem: ProvableContracts.Autograd.betaDraw_ratio_eq_logForm
+    module: ProvableContracts.Theorems.Autograd.BetaDraw
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.betaDraw_ratio_mem_Ioo
+    - ProvableContracts.Autograd.betaDraw_logForm_mem_Ioo
+    - ProvableContracts.Autograd.betaDraw_logForm_eq_half_iff
+    - ProvableContracts.Autograd.betaDraw_smallShape_log_boost
+    notes: Nothing is proved about the distribution of the draws.
+- id: TRR-LOR-006
+  type: bound
+  property: The old LoRA A had rank at most 6
+  formal: '∀ rank k: rank(A_old) ≤ 6; rows r and r + 7 are equal'
+  applies_to: lora_old_start_rank
+  lean:
+    theorem: ProvableContracts.Autograd.oldAdapterStartMatrix_rank_le_six
+    module: ProvableContracts.Theorems.Autograd.AdapterOldStart
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.oldAdapterStart_row_period_seven
+    notes: About the old values only. Nothing is claimed about the new random values.
+falsification_tests:
+- id: FALSIFY-TRR-001
+  rule: Gradient reversal
+  prediction: features and encoder get -scale times the gradient, the discriminator its own
+  test: cargo test -p aprender-core --lib falsify_domain_adapter_
+  if_fails: the encoder learns to help the discriminator
+- id: FALSIFY-TRR-002
+  rule: SimCSE hard negatives
+  prediction: a batch of two gives log(2 + 2/e)
+  test: cargo test -p aprender-core --lib falsify_simcse_supervised_all_batch_hard_negatives
+  if_fails: only the own hard negative is counted
+- id: FALSIFY-TRR-003
+  rule: Smoothed target outside the classes
+  prediction: cross_entropy_with_smoothing panics for target >= C
+  test: cargo test -p aprender-core --lib falsify_cross_entropy_with_smoothing_target
+  if_fails: a bad target gives a loss without the true class
+- id: FALSIFY-TRR-004
+  rule: SpecAugment start range
+  prediction: the last bin and step are masked as often as the first
+  test: cargo test -p aprender-core --lib falsify_specaugment_
+  if_fails: a partial mask never reaches the end
+- id: FALSIFY-TRR-005
+  rule: Beta draw at small shapes
+  prediction: no point mass at 0.5 and draws near 0 or 1
+  test: cargo test -p aprender-core --lib falsify_mixup_
+  if_fails: both gamma draws underflow
+- id: FALSIFY-TRR-006
+  rule: LoRA start values
+  prediction: the default A has rank 8
+  test: cargo test -p aprender-core --lib falsify_lora_006_a_full_rank_gram_schmidt
+  if_fails: A repeats and rows stay equal in training
