@@ -1,0 +1,67 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-23'
+  author: PAIML Engineering
+  kind: training-loop
+  description: 'Language-model batch layout, trainer shift slicing, and special token IDs. Note: EOS is stored in split-layout target rows beyond valid_len and is NEVER a counted target in this trainer (the model is not trained to stop); the CUDA trainer reads whole rows and still counts filler.'
+  references:
+  - 'crates/aprender-train/src/train/transformer_trainer/batch.rs (LMBatch::from_sequences, get_input, get_target, valid_len)'
+  - 'crates/aprender-train/src/train/transformer_trainer/trainer.rs (TransformerTrainer::compute_batch_gradients)'
+  - 'crates/aprender-train/src/config/train/loader/data.rs (tokenizer_special_ids, create_lm_batches_from_sequences)'
+  depends_on: [cross-entropy-kernel-v1]
+equations:
+  trainer_shift: {formula: 'trainerItem(fromSequences(texts,pad,eos), i) = some(dropLast(s), tail(s)) if len(s) > 1 else none (EOS is never counted)', domain: 'texts : List (List Nat), pad, eos, i : Nat', lean_theorem: ProvableContracts.Autograd.trainer_takes_exact_shift}
+  split_short_target: {formula: 'for 0 < k = len(texts[i]) < M: target[k-1] = eos, target[k..M-1] = pad, valid_len = k-1 (EOS lies past valid_len)', domain: 'i < len(texts), 0 < len(texts[i]) < maxLen(texts)', preconditions: ['i < texts.len()', 'texts[i].len() > 0', 'texts[i].len() < max_len'], lean_theorem: ProvableContracts.Autograd.split_short_target_eos_and_pad}
+  longest_target: {formula: 'for len(texts[i]) = M: getTarget(b, i) = some(tail(texts[i])) with no EOS or pad entry', domain: 'i < len(texts), len(texts[i]) = maxLen(texts)', preconditions: ['i < texts.len()', 'texts[i].len() == max_len'], lean_theorem: ProvableContracts.Autograd.longest_target_no_eos}
+  tokenizer_special_ids_eos: {formula: 'tokenizerSpecialIds(pad, some(e)) puts e (and none puts pad) at target[k-1] of short rows; old loader put 2', domain: 'i < len(texts), 0 < len(texts[i]) < maxLen(texts)', preconditions: ['i < texts.len()', 'texts[i].len() > 0', 'texts[i].len() < max_len'], lean_theorem: ProvableContracts.Autograd.tokenizer_special_ids_target_eos}
+  old_loader_eos_wrong: {formula: 'concrete witness e = 7 on [[10,11],[10,11,12]]: new target[1] = 7, old target[1] = 2, 2 != 7', domain: 'concrete Nat lists', lean_theorem: ProvableContracts.Autograd.old_loader_eos_wrong_at_7}
+  uniform_ge_two_parity: {formula: 'for uniform len M >= 2: repaired getInput/getTarget equal old layout and valid_len = M - 1', domain: 'M >= 2, all s in texts have len(s) = M', preconditions: ['max_len >= 2'], lean_theorem: ProvableContracts.Autograd.uniform_ge_two_eq_old}
+  old_one_token_wrong: {formula: 'on [[5],[7]]: old getTarget(0) = some([7]) (cross-read); repaired getTarget(0) = some([]) and trainer takes nothing', domain: 'pad, eos : Nat', lean_theorem: ProvableContracts.Autograd.old_batch_one_token_wrong}
+proof_obligations:
+- id: LMB-INV-001
+  type: invariant
+  property: Trainer takes exact (dropLast, tail) shift for every text; split buffer stores EOS at len-1 then pad beyond valid_len and no EOS on longest rows (EOS is never counted; CUDA trainer still counts filler)
+  formal: '∀ texts pad eos i: (trainerItem(fromSequences(texts,pad,eos), i) = some(dropLast(s), tail(s)) ↔ len(s) > 1) ∧ (0 < len(s) < M ⇒ target[len(s)-1] = eos ∧ target[len(s)..M-1] = pad ∧ validLen = len(s)-1) ∧ (len(s) = M ⇒ target = tail(s))'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.trainer_takes_exact_shift, module: ProvableContracts.Theorems.Autograd.LmBatchLayout, status: proved, depends_on: [Autograd.split_short_target_eos_and_pad, Autograd.longest_target_no_eos], mathlib_imports: [], notes: 'Theorem is about natural numbers and lists; rounding and that LMBatch::from_sequences and TransformerTrainer::compute_batch_gradients follow the model are tested, not proved. EOS is stored at len-1 of short split rows but NEVER counted by this trainer (the model is not trained to stop); the CUDA trainer reads whole rows and still counts filler.'}
+- id: LMB-INV-002
+  type: invariant
+  property: One-token batches yield empty slices and valid_len 0 so trainer takes nothing, preventing pre-repair cross-sequence read
+  formal: '∀ pad eos: getTarget(oldFromSequences([[5],[7]],pad,eos), 0) = some([7]) ∧ getTarget(fromSequences([[5],[7]],pad,eos), 0) = some([]) ∧ trainerItem(fromSequences([[5],[7]],pad,eos), 0) = none ∧ trainerItem(fromSequences([[5],[7]],pad,eos), 1) = none'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.old_batch_one_token_wrong, module: ProvableContracts.Theorems.Autograd.LmBatchLayout, status: proved, depends_on: [Autograd.trainer_takes_exact_shift], mathlib_imports: [], notes: 'Theorem is about natural numbers and lists; rounding and that LMBatch::from_sequences follows the model are tested, not proved. Old Rust also panicked (length underflow) on an empty text in a mixed batch, not modelled in oldFromSequences.'}
+- id: LMB-EQ-003
+  type: equivalence
+  property: Equal-length texts of length M >= 2 match pre-repair inputs and targets with all M-1 positions valid
+  formal: '∀ texts M pad eos: M ≥ 2 ∧ (∀ s ∈ texts: len(s) = M) ⇒ (∀ i: getInput(new,i) = getInput(old,i) ∧ getTarget(new,i) = getTarget(old,i)) ∧ (∀ i < len(texts): validLen(new,i) = some(M-1))'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.uniform_ge_two_eq_old, module: ProvableContracts.Theorems.Autograd.LmBatchLayout, status: proved, depends_on: [], mathlib_imports: [], notes: 'Theorem is about natural numbers and lists; f32 rounding, bit-for-bit equality, and that LMBatch::from_sequences follows the model are tested, not proved.'}
+- id: LMB-EQ-004
+  type: equivalence
+  property: tokenizer_special_ids passes tokenizer EOS (or pad fallback) into split target rows instead of pre-repair hardcoded (0, 2)
+  formal: '∀ texts pad e i: i < len(texts) ∧ 0 < len(texts[i]) ∧ len(texts[i]) < M ⇒ target_some_e[k-1] = some(e) ∧ target_none[k-1] = some(pad) ∧ target_old[k-1] = some(2) ∧ (e = 7 ⇒ some(2) ≠ some(7))'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.tokenizer_special_ids_target_eos, module: ProvableContracts.Theorems.Autograd.LmBatchLayout, status: proved, depends_on: [Autograd.split_short_target_eos_and_pad, Autograd.old_loader_eos_wrong_at_7], mathlib_imports: [], notes: 'Theorem is about natural numbers and lists; rounding and that tokenizer_special_ids and LMBatch::from_sequences follow the model are tested, not proved. Stored EOS is beyond valid_len and never counted by this trainer; the CUDA trainer reads whole rows and still counts filler.'}
+verification_summary:
+  total_obligations: 4
+  l2_property_tested: 0
+  l3_kani_proved: 0
+  l4_lean_proved: 4
+  l4_sorry_count: 0
+  l4_not_applicable: 0
+falsification_tests:
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-LMB-001, obligation: LMB-INV-001, rule: 'Mixed-length batch training ignores padding and EOS filler', prediction: 'Gradients and loss on mixed-length batches match exact unpadded (dropLast, tail) slices with EOS and pad ignored', test: 'cargo test -p aprender-train --lib mixed_length_batch_training_ignores_padding_and_eos_filler', if_fails: 'Trainer counts pad or EOS filler positions beyond valid_len'}
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-LMB-002, obligation: LMB-INV-002, rule: 'Short uniform one-token sequences do not cross-read or panic', prediction: 'One-token batches produce empty slices and valid_len 0 without reading across sequences or panicking', test: 'cargo test -p aprender-train --lib short_uniform_one_token_sequences_do_not_cross_read_or_panic', if_fails: 'Batch builder still clamps seq_len to 1 or panics on short texts'}
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-LMB-003, obligation: LMB-EQ-003, rule: 'Equal-length batch is bit-identical to unpadded items', prediction: 'Equal-length M >= 2 batches produce bit-identical results to unpadded items in f32', test: 'cargo test -p aprender-train --lib equal_length_batch_is_bit_identical_to_unpadded_items', if_fails: 'Shared layout slicing or valid_len diverged on uniform sequences'}
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-LMB-004, obligation: LMB-EQ-004, rule: 'tokenize_texts uses tokenizer pad and EOS not hardcoded 0 and 2', prediction: 'Batch builder receives tokenizer pad and EOS (falling back to pad) rather than hardcoded (0, 2)', test: 'cargo test -p aprender-train --lib tokenize_texts_uses_tokenizer_pad_and_eos_not_hardcoded_0_and_2', if_fails: 'Loader still hardcodes pad=0 and eos=2'}
+qa_gate:
+  id: F-LMB-001
+  name: LM Batch Layout Contract
+  description: Language-model batch layout, trainer slicing, and special token IDs quality gate
+  checks: [trainer_shift, short_sequences, uniform_parity, tokenizer_special_ids]
+  pass_criteria: All 4 falsification tests pass
+  falsification: Count all seq_len positions instead of valid_len to break filler exclusion

@@ -110,8 +110,9 @@ theorem mse_backward (t y : ι → ℝ) : HasFDerivAt (mseValue t) (asMap (mseGr
     funext fun _ => by unfold mseGrad; ring]
   exact h
 
-/-- Sign matching `f32::signum` on `+0.0`: `-1` if `d < 0`, else `1` (`mse/l1_loss.rs`);
-    difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients);
+/-- Sign matching `f32::signum` on `+0.0`: `-1` if `d < 0`, else `1` (`mse/l1_loss.rs`,
+    `L1Loss::forward` BEFORE the repair; for the repaired gradient see `LmBatches.lean`,
+    `l1GradZero`). Difference +0.0 gave +1/n, -0.0 gave -1/n (both valid subgradients);
     the theorem over the reals models +0.0 only. -/
 noncomputable def signum (d : ℝ) : ℝ := if d < 0 then -1 else 1
 
@@ -119,11 +120,13 @@ noncomputable def signum (d : ℝ) : ℝ := if d < 0 then -1 else 1
 noncomputable def l1Value (t y : ι → ℝ) : ℝ :=
   (∑ i, |y i - t i|) / Fintype.card ι
 
-/-- L1 gradient `signum (y i - t i) / n` (`mse/l1_loss.rs`, `L1Loss::forward`). -/
+/-- L1 gradient `signum (y i - t i) / n` (`mse/l1_loss.rs`, `L1Loss::forward` BEFORE the
+    repair; see `LmBatches.lean`, `l1GradZero`, for the repaired gradient). -/
 noncomputable def l1Grad (t y : ι → ℝ) (i : ι) : ℝ :=
   signum (y i - t i) / Fintype.card ι
 
-/-- `L1Loss::forward` (`mse/l1_loss.rs`) gives the exact gradient when `∀ i, y i ≠ t i`. -/
+/-- `L1Loss::forward` (`mse/l1_loss.rs`, BEFORE the repair; see `LmBatches.lean`, `l1GradZero`)
+    gives the exact gradient when `∀ i, y i ≠ t i`. -/
 theorem l1_backward (t y : ι → ℝ) (h : ∀ i, y i ≠ t i) :
     HasFDerivAt (l1Value t) (asMap (l1Grad t y)) y :=
   hasFDerivAt_mean (f := fun i x => |x - t i|) (g := fun i => signum (y i - t i)) fun i => by
@@ -171,9 +174,9 @@ theorem l1_not_differentiable (t y : ι → ℝ) (h : ∃ i, y i = t i) :
 example : ¬ DifferentiableAt ℝ (l1Value (fun _ : Fin 1 => (1 : ℝ))) (fun _ => 1) :=
   l1_not_differentiable (fun _ : Fin 1 => (1 : ℝ)) (fun _ => 1) ⟨0, rfl⟩
 
-/-- At `y i = t i` (`mse/l1_loss.rs`, `L1Loss::forward`):
-    difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients);
-    the theorem over the reals models +0.0 only. -/
+/-- At `y i = t i` (`mse/l1_loss.rs`, `L1Loss::forward` BEFORE the repair; see `LmBatches.lean`,
+    `l1GradZero` for the repaired gradient): difference +0.0 gave +1/n, -0.0 gave -1/n (both
+    valid subgradients); the theorem over the reals models +0.0 only. -/
 theorem l1_at_zero (t y : ι → ℝ) {i : ι} (h : y i = t i) :
     l1Grad t y i = 1 / Fintype.card ι := by
   simp [l1Grad, signum, h]
@@ -181,7 +184,8 @@ theorem l1_at_zero (t y : ι → ℝ) {i : ι} (h : y i = t i) :
 example : l1Grad (fun _ : Fin 2 => (3 : ℝ)) (fun _ => 3) 0 = 1 / 2 := by
   simpa using l1_at_zero (fun _ : Fin 2 => (3 : ℝ)) (fun _ => 3) (i := 0) rfl
 
-/-- `L1Loss::forward` (`mse/l1_loss.rs`) returns a valid subgradient of `mae_loss` everywhere. -/
+/-- `L1Loss::forward` (`mse/l1_loss.rs`, BEFORE the repair; see `LmBatches.lean`, `l1GradZero`)
+    returned a valid subgradient of `mae_loss` everywhere. -/
 theorem l1_subgradient (t y y' : ι → ℝ) :
     l1Value t y + ∑ i, l1Grad t y i * (y' i - y i) ≤ l1Value t y' := by
   have hlhs : l1Value t y + ∑ i, l1Grad t y i * (y' i - y i) =

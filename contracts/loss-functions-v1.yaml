@@ -85,7 +85,10 @@ equations:
     - predicted.len() > 0
     lean_theorem: Theorems.Mse_Loss
   train_mse_backward: {formula: '∂MSE/∂y_i = (y_i − t_i)·(2/n)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.mse_backward}
-  train_l1_backward: {formula: '∂L1/∂y_i = signum(y_i − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.l1_backward}
+  train_l1_backward: {formula: '∂L1/∂y_i = signZero(y_i − t_i)/n with signZero(0) = 0', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.l1GradZero_backward}
+  train_l1_subgradient: {formula: 'l1Value(t,y) + Σ l1GradZero(t,y,i)·(w_i − y_i) ≤ l1Value(t,w) everywhere', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], lean_theorem: ProvableContracts.Autograd.l1GradZero_subgradient}
+  train_l1_at_zero: {formula: 'y_i = t_i ⇒ l1GradZero(t,y,i) = 0 (+0.0 and -0.0 in Rust)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], lean_theorem: ProvableContracts.Autograd.l1GradZero_at_zero}
+  train_l1_old_perfect_fit_step: {formula: 'before repair: l1Grad(t,t) = 1/n so t − η·l1Grad(t,t) ≠ t for η > 0, n ≥ 1', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], lean_theorem: ProvableContracts.Autograd.l1Grad_perfect_fit_step}
   train_huber_backward: {formula: '∂Huber_δ/∂y_i = (d if |d| ≤ δ else δ·signum(d))/n', preconditions: ['predictions.len() == targets.len()', 'delta > 0.0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.huber_backward}
   train_bce_backward: {formula: '∂BCE/∂y_i = (σ(y_i) − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.bce_backward}
   train_sample_weighted_backward: {formula: '∂L/∂y_i = 2·w_i·(y_i − t_i)/n', preconditions: ['predictions.len() == weights.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.sample_weighted_backward}
@@ -150,16 +153,16 @@ proof_obligations:
     notes: 'Real-number proof; f32 rounding and that MSELoss::forward follows the formula are tested, not proved; length 0 gives NaN in Rust, 0 in Lean; PredictionGrad ignores incoming upstream (valid for seed 1).'
 - id: LF-GRAD-010
   type: equivalence
-  property: aprender-train L1Loss backward equals true gradient off zero differences
-  formal: '∀ y t: (∀ i: y_i ≠ t_i) ⇒ ∂l1Value(t,y)/∂y_i = signum(y_i − t_i)/n'
+  property: Repaired aprender-train L1Loss backward equals sign(y_i - t_i)/n with sign(0)=0 (exact off zero, subgradient everywhere)
+  formal: '∀ y t: ((∀ i: y_i ≠ t_i) ⇒ ∂l1Value(t,y)/∂y_i = l1GradZero(t,y,i)) ∧ (∀ i: y_i = t_i ⇒ l1GradZero(t,y,i) = 0) ∧ (∀ w: l1Value(t,y) + Σ l1GradZero(t,y,i)·(w_i − y_i) ≤ l1Value(t,w))'
   applies_to: l1_loss
   lean:
-    theorem: ProvableContracts.Autograd.l1_backward
-    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    theorem: ProvableContracts.Autograd.l1GradZero_backward
+    module: ProvableContracts.Theorems.Autograd.LmBatches
     status: proved
-    depends_on: [Autograd.hasFDerivAt_mean]
+    depends_on: [Autograd.l1_backward, Autograd.l1GradZero_subgradient, Autograd.l1GradZero_at_zero]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Add]
-    notes: 'Real-number proof; f32 rounding and code fidelity are tested, not proved; at y_i = t_i mae_loss is not differentiable, and unlike sign(0)=0 elsewhere in this file, difference +0.0 gives +1/n, -0.0 gives -1/n (both valid subgradients); the theorem over the reals models +0.0 only.'
+    notes: 'Theorem is about real numbers; f32 rounding and that L1Loss::forward follows the model are tested, not proved. At y_i = t_i (both +0.0 and -0.0 in Rust) l1GradZero_at_zero gives 0 and l1GradZero_subgradient proves a valid subgradient everywhere; a NaN difference gives NaN in Rust, not modelled; length 0 gives NaN in Rust, 0 in Lean.'
 - id: LF-GRAD-011
   type: equivalence
   property: aprender-train HuberLoss backward equals true gradient everywhere
@@ -208,6 +211,12 @@ proof_obligations:
     depends_on: [Autograd.smul_asMap]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.FDeriv.Add]
     notes: 'Real-number proof; f32 rounding and that WeightedLoss::forward follows the formula are tested, not proved; WeightedBackward::backward stashes earlier gradients before scaling so earlier accumulated gradients stay unscaled (weightedCell_eq).'
+- id: LF-GRAD-015
+  type: invariant
+  property: Pre-repair L1Loss pushed a perfect fit by -eta/n while repaired l1GradZero leaves it fixed
+  formal: '∀ n ≥ 1, η > 0, t: l1Grad(t,t) = 1/n ∧ (t − η·l1Grad(t,t)) ≠ t ∧ (t − η·l1GradZero(t,t)) = t'
+  applies_to: l1_loss
+  lean: {theorem: ProvableContracts.Autograd.l1Grad_perfect_fit_step, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.l1_at_zero, Autograd.l1GradZero_perfect_fit_step], mathlib_imports: [Mathlib.Data.Real.Basic], notes: 'Theorem is about real numbers; f32 rounding and that L1Loss::forward follows the model are tested, not proved. Old l1Grad was 1/n at a perfect fit and moved t; repaired l1GradZero is 0 and leaves t unchanged; a NaN difference gives NaN in Rust, not modelled.'}
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -279,6 +288,8 @@ falsification_tests:
   prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
   test: cargo test -p aprender-train --lib weighted_reaches_the_leaf
   if_fails: WeightedLoss scaling or WeightedBackward chain broken
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-LF-TRAIN-007, obligation: 'LF-GRAD-010, LF-GRAD-015', rule: 'L1Loss gradient is zero at both +0.0 and -0.0 differences', prediction: 'L1Loss::forward produces gradient 0.0 when y - t is +0.0 or -0.0', test: 'cargo test -p aprender-train --lib l1_gradient_at_positive_and_negative_zero_is_zero', if_fails: 'L1Loss still uses nonzero f32::signum at zero differences'}
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
@@ -338,5 +349,5 @@ qa_gate:
   - huber_continuity
   - l1_symmetry
   - nll_lower_bound
-  pass_criteria: All 14 falsification tests pass
+  pass_criteria: All 15 falsification tests pass
   falsification: Remove log-sum-exp trick from BCE

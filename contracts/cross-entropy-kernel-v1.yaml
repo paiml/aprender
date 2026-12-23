@@ -38,7 +38,12 @@ equations:
     - x.len() > 0
     lean_theorem: Theorems.Log_Softmax
   train_cross_entropy_backward: {formula: '∂CE_exact/∂z_i = softmax(z)_i − t_i when sum(t) = 1 (exact-log CE; aprender-train CrossEntropyLoss adds 1e-10 inside log, so softmax − t is not the exact gradient of its returned value)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.ce_backward}
-  train_causal_lm_backward: {formula: '∂L/∂z_{p,i} = (softmax(z_p)_i − 1_{i=tgt_p})/S if tgt_p < V else 0', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.causal_lm_backward}
+  train_causal_lm_backward: {formula: '∂L/∂z_{p,i} = (softmax(z_p)_i − 1_{i=tgt_p})/S if tgt_p < V else 0 (before repair; mean over all S positions)', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.causal_lm_backward}
+  train_counted_lm_clamped_backward: {formula: '∂countedLmClampedValue/∂z_{p,i} = (softmax(z_p)_i − 1_{i=k})/N at counted tgt_p = some(k) above 1e-10 clamp, else 0 (what repaired CausalLMLoss::forward computes)', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.counted_lm_clamped_backward}
+  train_counted_lm_backward: {formula: '∂countedLmValue/∂z_{p,i} = (softmax(z_p)_i − 1_{i=k})/N at counted tgt_p = some(k), else 0 (unclamped counted loss)', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.counted_lm_backward}
+  train_counted_lm_append_filler: {formula: 'appending K uncounted filler positions leaves countedLmValue and old countedLmGrad unchanged and sets filler grad to 0', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.counted_lm_append_filler}
+  train_counted_lm_all_counted_eq_old: {formula: 'when every position is counted, countedLmClampedValue = causalLmValue and countedLmGrad = causalLmGrad over R', preconditions: ['predictions.len() == targets.len() * vocab_size'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: ProvableContracts.Autograd.counted_lm_all_counted_eq_old}
+  train_old_causal_lm_filler_differs: {formula: 'V=2 witness: countedLmValue = log(2) vs old causalLmValue = (log(2)+log(4/3))/2, unequal', lean_theorem: ProvableContracts.Autograd.old_causal_lm_filler_differs}
 proof_obligations:
 - id: CE-INV-001
   type: invariant
@@ -233,7 +238,7 @@ proof_obligations:
     notes: 'Real-number proof; f32 rounding and that CrossEntropyLoss::forward follows the formula are tested, not proved; requires sum(t) = 1 (ce_needs_probability_targets), and the code adds 1e-10 inside log so its true one-hot gradient is scaled by the factor p_k/(p_k+1e-10) (ce_eps_onehot_gradient).'
 - id: CE-GRAD-007
   type: equivalence
-  property: CausalLMLoss backward equals true gradient above 1e-10 clamp
+  property: CausalLMLoss backward before repair (mean over all S positions) equals true gradient above 1e-10 clamp
   formal: '∀ tgt z: (∀ p: tgt(p) < V ⇒ softmax(z_p)[tgt(p)] > 1e-10) ⇒ ∂causalLmValue(tgt,z)/∂z_{p,i} = causalLmGrad(tgt,z,p,i)'
   applies_to: all
   lean:
@@ -242,12 +247,42 @@ proof_obligations:
     status: proved
     depends_on: [Autograd.ce_backward, Autograd.exp_neg_ce_onehot]
     mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
-    notes: 'Real-number proof; f32 rounding and that CausalLMLoss::forward follows the formula are tested, not proved; mean divides by all S positions including skipped tgt >= V; probability is clamped at 1e-10 so below 1e-10 the loss is locally constant (causal_lm_clamp_wrong).'
+    notes: 'Before the repair (mean over all S positions, including filler). Theorem is about real numbers; f32 rounding and that CausalLMLoss::forward follows the model are tested, not proved; probability is clamped at 1e-10 so below 1e-10 the loss is locally constant (causal_lm_clamp_wrong). For the repaired loss see CE-GRAD-008..012.'
+- id: CE-GRAD-008
+  type: equivalence
+  property: Repaired CausalLMLoss::forward clamped loss backward equals countedLmGrad above 1e-10
+  formal: '∀ tgt z: (∀ p k: tgt(p) = some(k) ⇒ softmax(z_p)[k] > 1e-10) ⇒ ∂countedLmClampedValue(tgt,z)/∂z_{p,i} = countedLmGrad(tgt,z,p,i)'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.counted_lm_clamped_backward, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.ce_backward, Autograd.exp_neg_ce_onehot], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv], notes: 'Theorem is about real numbers; f32 rounding and that CausalLMLoss::forward follows the model are tested, not proved. Models the 1e-10 probability clamp used by the code; below 1e-10 the clamped loss is locally constant; with 0 counted positions Rust returns NaN and no gradient while Lean 0/0 is 0.'}
+- id: CE-GRAD-009
+  type: equivalence
+  property: Unclamped counted causal LM loss backward equals countedLmGrad for all logits
+  formal: '∀ tgt z: ∂countedLmValue(tgt,z)/∂z_{p,i} = countedLmGrad(tgt,z,p,i)'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.counted_lm_backward, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.ce_backward, Autograd.exp_neg_ce_onehot], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv], notes: 'Theorem is about real numbers; f32 rounding and that CausalLMLoss::forward follows the model are tested, not proved. Unclamped loss (the code clamps at 1e-10, see CE-GRAD-008); with 0 counted positions Rust returns NaN and no gradient while Lean 0/0 is 0.'}
+- id: CE-GRAD-010
+  type: invariant
+  property: Appending uncounted filler positions leaves counted loss and old gradients unchanged and gives zero filler gradient
+  formal: '∀ tgt z f: countedLmValue(appendFillerTargets(K,tgt), appendFillerLogits(z,f)) = countedLmValue(tgt,z) ∧ grad_old = countedLmGrad(tgt,z) ∧ grad_new = 0'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.counted_lm_append_filler, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.countedCount_appendFiller], mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Log.Basic], notes: 'Theorem is about real numbers; f32 rounding and that CausalLMLoss::forward follows the model are tested, not proved. Uncounted positions (negative or NaN targets in Rust) do not change numerator, denominator, or valid gradients.'}
+- id: CE-GRAD-011
+  type: equivalence
+  property: When every position is counted, repaired clamped loss and gradient equal old causalLmValue and causalLmGrad
+  formal: '∀ tgt z: countedLmClampedValue(some(tgt), z) = causalLmValue(tgt, z) ∧ countedLmGrad(some(tgt), z) = causalLmGrad(tgt, z)'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.counted_lm_all_counted_eq_old, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.countedLmClampedValue, Autograd.causalLmValue], mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Log.Basic], notes: 'Theorem is about real numbers; f32 rounding, bit-for-bit equality, and that CausalLMLoss::forward follows the model are tested, not proved.'}
+- id: CE-GRAD-012
+  type: invariant
+  property: Old causalLmValue counts pad filler and differs from countedLmValue on concrete V=2 logits
+  formal: '∃ z: countedLmValue(newTgt, z) = log(2) ∧ causalLmValue(oldTgt, z) = (log(2) + log(4/3))/2 ∧ countedLmValue(newTgt, z) ≠ causalLmValue(oldTgt, z)'
+  applies_to: all
+  lean: {theorem: ProvableContracts.Autograd.old_causal_lm_filler_differs, module: ProvableContracts.Theorems.Autograd.LmBatches, status: proved, depends_on: [Autograd.softmax_zero_two], mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Log.Basic], notes: 'Theorem is about real numbers; f32 rounding and that CausalLMLoss::forward follows the model are tested, not proved. Concrete witness V=2 showing the pre-repair pad-counting error.'}
 verification_summary:
-  total_obligations: 14
-  l2_property_tested: 13
+  total_obligations: 19
+  l2_property_tested: 18
   l3_kani_proved: 3
-  l4_lean_proved: 11
+  l4_lean_proved: 16
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -370,6 +405,10 @@ falsification_tests:
   prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
   test: cargo test -p aprender-train --lib causal_lm_reaches_the_leaf
   if_fails: CausalLMLoss gradient formula or PredictionGrad chain broken
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-CE-TRAIN-003, obligation: 'CE-GRAD-008, CE-GRAD-009, CE-GRAD-010, CE-GRAD-012', rule: 'CausalLMLoss ignores negative and NaN targets in loss and gradient', prediction: 'Appending negative or NaN filler targets leaves loss and valid gradients unchanged and sets filler gradients to 0', test: 'cargo test -p aprender-train --lib causal_lm_negative_and_nan_targets_are_ignored_in_loss_and_grad', if_fails: 'Filler targets are counted in loss sum or denominator, or receive nonzero gradients'}
+# Lands with the Rust repair on another branch.
+- {id: FALSIFY-CE-TRAIN-004, obligation: CE-GRAD-011, rule: 'CausalLMLoss with all valid targets is bit-identical to reference', prediction: 'Loss and gradients match the all-counted reference bit-for-bit in f32', test: 'cargo test -p aprender-train --lib causal_lm_all_valid_targets_bit_identical_to_reference', if_fails: 'Counted path altered values when every target is valid'}
 kani_harnesses:
 - id: KANI-CE-001
   obligation: CE-INV-001
@@ -426,5 +465,5 @@ qa_gate:
   - log_softmax_bound
   - numerical_stability
   - simd_equivalence
-  pass_criteria: All 18 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 20 falsification tests pass + Kani harnesses verify
   falsification: Remove max subtraction from log-sum-exp
