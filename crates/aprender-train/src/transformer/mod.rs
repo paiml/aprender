@@ -48,6 +48,12 @@ pub(crate) mod weights;
 pub mod wgpu_block;
 
 #[cfg(test)]
+mod embedding_grad_tests;
+#[cfg(test)]
+mod model_grad_tests;
+#[cfg(test)]
+mod norm_grad_tests;
+#[cfg(test)]
 mod second_pass_tests;
 
 pub use attention::{LoRAProjection, MultiHeadAttention, MultiHeadAttentionWithLoRA};

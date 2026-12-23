@@ -2,7 +2,6 @@
 //!
 //! This module provides RMS normalization layers for transformer models.
 
-use crate::autograd::scale;
 use crate::Tensor;
 use std::collections::HashMap;
 
@@ -47,17 +46,7 @@ impl RMSNorm {
     /// RMSNorm(x) = x / sqrt(mean(x^2) + eps) * weight
     pub fn forward(&self, x: &Tensor) -> Tensor {
         contract_pre_rmsnorm!(x.data());
-        let n = x.len() as f32;
-
-        // Compute RMS
-        let sq_sum: f32 = x.data().iter().map(|v| v * v).sum();
-        let rms = (sq_sum / n + self.eps).sqrt();
-
-        // Normalize and scale
-        let normalized = scale(x, 1.0 / rms);
-        let result = crate::autograd::mul(&normalized, &self.weight);
-        contract_post_rmsnorm!(result.data().as_slice().unwrap_or(&[]));
-        result
+        self.forward_batched(x, 1, x.len())
     }
 
     /// Forward pass for batched input

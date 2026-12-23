@@ -253,12 +253,12 @@ impl TransformerTrainConfig {
 
     /// Enable LoRA fine-tuning with rank, alpha, and target modules
     ///
-    /// When LoRA is enabled, only LoRA adapter weights (A, B matrices) and
-    /// layer norms are trainable. Base model weights are frozen.
+    /// When LoRA is enabled, the CPU trainer updates only the LoRA adapter weights
+    /// (A, B matrices). Base model weights, norms included, are frozen.
     ///
     /// # Contract (ENT-LoRA-001)
     /// - Base weights frozen (requires_grad=false)
-    /// - Only LoRA A/B + norms are optimizer targets
+    /// - Only LoRA A/B are optimizer targets on the CPU path
     /// - scale = alpha / rank
     pub fn with_lora(mut self, rank: usize, alpha: f32, target_modules: Vec<String>) -> Self {
         self.lora_rank = Some(rank);

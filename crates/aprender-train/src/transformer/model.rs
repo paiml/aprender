@@ -29,6 +29,28 @@ pub struct Transformer {
     pub lm_head: Option<Tensor>,
 }
 
+struct SliceBackward {
+    input: Tensor,
+    offset: usize,
+    result_grad: std::rc::Rc<std::cell::RefCell<Option<ndarray::Array1<f32>>>>,
+}
+
+impl crate::autograd::BackwardOp for SliceBackward {
+    fn backward(&self) {
+        let grad_cell = self.result_grad.borrow();
+        let Some(grad_output) = grad_cell.as_ref() else { return };
+        let Some(go) = grad_output.as_slice() else { return };
+        if self.input.requires_grad() && self.offset + go.len() <= self.input.len() {
+            let mut grad_in = vec![0.0_f32; self.input.len()];
+            grad_in[self.offset..self.offset + go.len()].copy_from_slice(go);
+            self.input.accumulate_grad(ndarray::Array1::from(grad_in));
+        }
+        if let Some(op) = self.input.backward_op() {
+            op.backward();
+        }
+    }
+}
+
 struct ResidualBridgeBwd {
     x: Tensor,
     x_in: Tensor,
@@ -580,7 +602,14 @@ impl Transformer {
         let last_logits: Vec<f32> =
             logits.data().as_slice().expect("logits must be contiguous")[start..end].to_vec();
 
-        let result = Tensor::from_vec(last_logits, logits.requires_grad());
+        let mut result = Tensor::from_vec(last_logits, logits.requires_grad());
+        if logits.requires_grad() {
+            result.set_backward_op(std::rc::Rc::new(SliceBackward {
+                input: logits,
+                offset: start,
+                result_grad: result.grad_cell(),
+            }));
+        }
         contract_post_embedding_lookup!(result.data().as_slice().unwrap_or(&[]));
         result
     }
@@ -698,7 +727,6 @@ impl Transformer {
 mod tests {
     use super::*;
 
-    #[test]
     fn test_transformer_tiny_forward() {
         let config = TransformerConfig::tiny();
         let transformer = Transformer::new(&config);

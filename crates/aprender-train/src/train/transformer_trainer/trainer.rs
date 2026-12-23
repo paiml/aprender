@@ -1,6 +1,7 @@
 //! Transformer trainer implementation
 
 use crate::autograd::{checkpoint, GradScaler};
+use crate::finetune::instruct_pipeline::LoraModule as M;
 use crate::io::{save_model, Model, ModelFormat, ModelMetadata, SaveConfig};
 use crate::lora::{LoRAConfig, LoRALayer};
 use crate::optim::{clip_grad_norm_refs, AdamW, Optimizer};
@@ -61,7 +62,8 @@ impl TransformerTrainer {
     /// Internal builder: initializes LoRA layers when config has LoRA enabled
     fn build(model: Transformer, config: TransformerTrainConfig) -> Self {
         let loss_fn = CausalLMLoss::new(config.model_config.vocab_size);
-        let optimizer = AdamW::default_params(config.lr);
+        let optimizer =
+            AdamW::new(config.lr, config.beta1, config.beta2, 1e-8, config.weight_decay);
         let grad_scaler = GradScaler::from_config(&config.precision_config);
 
         // ENT-LoRA-001: Create LoRA layers when config has LoRA rank
@@ -75,6 +77,17 @@ impl TransformerTrainer {
             let (is_q4, expanded) = LoRAConfig::validate_for(raw_targets, &config.model_config)
                 .unwrap_or_else(|e| panic!("{e}"));
             let target_modules = expanded.as_slice();
+            assert!(!target_modules.is_empty(), "LoRA target_modules must not be empty");
+            if !is_q4 {
+                let supported =
+                    ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"];
+                for t in target_modules {
+                    assert!(
+                        supported.contains(&t.as_str()),
+                        "Unsupported LoRA target module '{t}' (supported: {supported:?})"
+                    );
+                }
+            }
 
             let mut layers = Vec::new();
             let hidden_size = config.model_config.hidden_size;
@@ -82,74 +95,24 @@ impl TransformerTrainer {
             let head_dim = config.model_config.head_dim();
             let q_dim = config.model_config.q_dim();
             let kv_hidden_size = num_kv_heads * head_dim;
-
             let intermediate = config.model_config.intermediate_size;
 
             for block in &model.layers {
-                // Attention projections (ENT-LoRA-005: flexible targets)
-                if target_modules.iter().any(|m| m == "q_proj") {
-                    layers.push(LoRALayer::new(
-                        block.self_attn.w_q.clone(),
-                        q_dim,
-                        hidden_size,
-                        rank,
-                        alpha,
-                    ));
-                }
-                if target_modules.iter().any(|m| m == "k_proj") {
-                    layers.push(LoRALayer::new(
-                        block.self_attn.w_k.clone(),
-                        kv_hidden_size,
-                        hidden_size,
-                        rank,
-                        alpha,
-                    ));
-                }
-                if target_modules.iter().any(|m| m == "v_proj") {
-                    layers.push(LoRALayer::new(
-                        block.self_attn.w_v.clone(),
-                        kv_hidden_size,
-                        hidden_size,
-                        rank,
-                        alpha,
-                    ));
-                }
-                if target_modules.iter().any(|m| m == "o_proj") {
-                    layers.push(LoRALayer::new(
-                        block.self_attn.w_o.clone(),
-                        hidden_size,
-                        q_dim,
-                        rank,
-                        alpha,
-                    ));
-                }
-                // MLP projections (ENT-LoRA-005)
-                if target_modules.iter().any(|m| m == "gate_proj") {
-                    layers.push(LoRALayer::new(
-                        block.ffn.w_gate.clone(),
-                        intermediate,
-                        hidden_size,
-                        rank,
-                        alpha,
-                    ));
-                }
-                if target_modules.iter().any(|m| m == "up_proj") {
-                    layers.push(LoRALayer::new(
-                        block.ffn.w_up.clone(),
-                        intermediate,
-                        hidden_size,
-                        rank,
-                        alpha,
-                    ));
-                }
-                if target_modules.iter().any(|m| m == "down_proj") {
-                    layers.push(LoRALayer::new(
-                        block.ffn.w_down.clone(),
-                        hidden_size,
-                        intermediate,
-                        rank,
-                        alpha,
-                    ));
+                let specs = [
+                    ("q_proj", &block.self_attn.w_q, q_dim, hidden_size, M::QProj),
+                    ("k_proj", &block.self_attn.w_k, kv_hidden_size, hidden_size, M::KProj),
+                    ("v_proj", &block.self_attn.w_v, kv_hidden_size, hidden_size, M::VProj),
+                    ("o_proj", &block.self_attn.w_o, hidden_size, q_dim, M::OProj),
+                    ("gate_proj", &block.ffn.w_gate, intermediate, hidden_size, M::GateProj),
+                    ("up_proj", &block.ffn.w_up, intermediate, hidden_size, M::UpProj),
+                    ("down_proj", &block.ffn.w_down, hidden_size, intermediate, M::DownProj),
+                ];
+                for (name, w, d_out, d_in, module) in specs {
+                    if target_modules.iter().any(|m| m == name) {
+                        layers.push(
+                            LoRALayer::new(w.clone(), d_out, d_in, rank, alpha).with_target(module),
+                        );
+                    }
                 }
             }
             assert!(!is_q4 || !layers.is_empty(), "0 LoRA");
@@ -224,7 +187,7 @@ impl TransformerTrainer {
                 backward_op.backward();
             }
 
-            total_loss += loss_val / self.config.accumulation_steps as f32;
+            total_loss += loss_val;
         }
 
         total_loss / batch.batch_size as f32
@@ -232,43 +195,31 @@ impl TransformerTrainer {
 
     /// Apply gradient clipping and run the optimizer step, then reset accumulation.
     fn clip_and_step(&mut self) {
-        // ENT-LoRA-002: Only update trainable params (LoRA A/B + norms when active)
+        let window = self.accumulated_batches.max(1);
+        let step_lr = self.lr_for_step(self.step + 1);
+        self.optimizer.set_lr(step_lr);
+        let max_grad_norm = self.config.base.max_grad_norm;
+
+        // ENT-LoRA-002: Only update trainable LoRA A/B params (base weights & norms stay frozen)
         if let Some(ref mut lora) = self.lora_layers {
             // ENT-LoRA-006: LoRA+ gradient scaling for B matrices
             let ratio = self.config.lora_plus_ratio;
             if ratio != 1.0 {
-                for layer in lora.iter_mut() {
-                    if let Some(grad) = layer.lora_b_mut().grad() {
-                        let scaled = grad.mapv(|g| g * ratio);
-                        layer.lora_b_mut().set_grad(scaled);
-                    }
+                for layer in lora.iter() {
+                    layer.lora_b().scale_grad(ratio);
                 }
             }
 
             let mut params: Vec<&mut Tensor> =
                 lora.iter_mut().flat_map(|l| l.trainable_params()).collect();
-            // Also include norm weights (small, critical for adaptation)
-            for layer in &mut self.model.layers {
-                params.push(&mut layer.input_norm.weight);
-                params.push(&mut layer.post_attn_norm.weight);
-            }
-            params.push(&mut self.model.norm.weight);
-            // Clip the gradients ACTUALLY being optimized (torch clip_grad_norm_) BEFORE
-            // the step. Previously the clip coefficient was computed then discarded (no-op).
-            if let Some(max_norm) = self.config.base.max_grad_norm {
-                clip_grad_norm_refs(&mut params, max_norm);
-            }
-            self.optimizer.step_refs(&mut params);
+            scale_clip_and_step(&mut self.optimizer, max_grad_norm, &mut params, window);
         } else {
             let mut params = self.model.parameters_mut();
-            if let Some(max_norm) = self.config.base.max_grad_norm {
-                clip_grad_norm_refs(&mut params, max_norm);
-            }
-            self.optimizer.step_refs(&mut params);
+            scale_clip_and_step(&mut self.optimizer, max_grad_norm, &mut params, window);
         }
 
         self.step += 1;
-        self.metrics.losses.push(self.accumulated_loss);
+        self.metrics.losses.push(self.accumulated_loss / window as f32);
         self.metrics.increment_step();
 
         self.accumulated_loss = 0.0;
@@ -284,15 +235,10 @@ impl TransformerTrainer {
         }
 
         if self.accumulated_batches == 0 {
-            // ENT-LoRA-002: Zero grad only on trainable params (LoRA A/B + norms)
+            // ENT-LoRA-002: Zero grad only on trainable LoRA A/B params
             if let Some(ref mut lora) = self.lora_layers {
                 let mut params: Vec<&mut Tensor> =
                     lora.iter_mut().flat_map(|l| l.trainable_params()).collect();
-                for layer in &mut self.model.layers {
-                    params.push(&mut layer.input_norm.weight);
-                    params.push(&mut layer.post_attn_norm.weight);
-                }
-                params.push(&mut self.model.norm.weight);
                 self.optimizer.zero_grad_refs(&mut params);
             } else {
                 let mut params = self.model.parameters_mut();
@@ -349,6 +295,10 @@ impl TransformerTrainer {
             on_batch(i, batch_loss, self);
         }
 
+        if self.accumulated_batches > 0 && !self.reached_max_steps() {
+            self.clip_and_step();
+        }
+
         total_loss / batches_processed.max(1) as f32
     }
 
@@ -372,16 +322,19 @@ impl TransformerTrainer {
         &mut self.model
     }
 
-    /// Get current learning rate (with warmup applied)
-    pub fn current_lr(&self) -> f32 {
+    /// Compute learning rate for a given step count (with linear warmup).
+    fn lr_for_step(&self, step: usize) -> f32 {
         let base_lr = self.config.lr;
-
-        if self.step < self.config.warmup_steps {
-            // Linear warmup
-            base_lr * (self.step as f32 / self.config.warmup_steps as f32)
+        if step < self.config.warmup_steps {
+            base_lr * (step as f32 / self.config.warmup_steps as f32)
         } else {
             base_lr
         }
+    }
+
+    /// Get current learning rate (with warmup applied)
+    pub fn current_lr(&self) -> f32 {
+        self.lr_for_step(self.step)
     }
 
     /// Get gradient scaler stats
@@ -588,6 +541,24 @@ impl TransformerTrainer {
         }
         format!("{:x}", hasher.finalize())
     }
+}
+
+fn scale_clip_and_step(
+    optimizer: &mut AdamW,
+    max_grad_norm: Option<f32>,
+    params: &mut [&mut Tensor],
+    window: usize,
+) {
+    if window > 1 {
+        let inv = 1.0 / window as f32;
+        for p in params.iter() {
+            p.scale_grad(inv);
+        }
+    }
+    if let Some(max_norm) = max_grad_norm {
+        clip_grad_norm_refs(params, max_norm);
+    }
+    optimizer.step_refs(params);
 }
 
 #[cfg(test)]
