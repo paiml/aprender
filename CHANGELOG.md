@@ -55,6 +55,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **`ProgressiveDistillation::hidden_state_loss` refuses a mapped pair it cannot compare** (index out of range, also from a default or YAML layer mapping on a shallower model, shapes that differ without a fitting projection, empty arrays): such a pair was skipped in silence, is refused now.
 
 ## [0.82.0] - 2026-12-19
 
