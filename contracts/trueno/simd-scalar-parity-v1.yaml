@@ -117,14 +117,15 @@ equations:
     lean_theorem: Theorems.ActivationParity
   kahan_sum_parity:
     formula: |
-      A = sum |x_i|; forall backend B, C:
+      A = sum |x_i|; forall backend B:
         |sum_B(x) - exact_sum(x)| <= max(1e-5, (3 + n * EPS) * EPS * A)
-        |sum_B(x) - sum_C(x)| <= max(1e-5, (4 + n * EPS) * EPS * A)
+        |sum_B(x) - sum_scalar(x)| <= max(1e-5, (4 + n * EPS) * EPS * A)
     domain: finite f32 vector, backend
     codomain: f32 scalar
     invariants:
-    - "3: a vector sum rounds in its lanes, its merge and its lane compensations"
-    - "4: the 3 of a vector sum plus the 1 of the scalar Kahan sum (Higham 2002); two vector widths are measured under 2"
+    - "in EPS * A: scalar Kahan sum 1.5 (last addition 0.5, uncompensated steps 1)"
+    - "vector sum 2.5 (lanes 1, merge 1.5), limit 3; scalar against vector 4 = 1.5 + 2.5"
+    - "n * EPS * EPS * A covers the second order"
     - "average: the sum bound divided by n, never below 1e-4"
     preconditions:
     - x.iter().all(|v| v.is_finite())
@@ -190,7 +191,7 @@ proof_obligations:
 - id: SSP-EQ-006
   type: equivalence
   property: Kahan sum parity
-  formal: '|sum_B(x) - sum_C(x)| <= max(1e-5, (4 + n * EPS) * EPS * sum|x_i|)'
+  formal: '|sum_B(x) - sum_scalar(x)| <= max(1e-5, (4 + n * EPS) * EPS * sum|x_i|)'
   applies_to: kahan_sum_parity
 
 falsification_tests:

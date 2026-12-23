@@ -251,7 +251,7 @@ impl Aggregation<f32> for GpuBackend {
 // Rounding bound for f32 sums: contract simd-scalar-parity-v1, kahan_sum_parity
 
 /// How far a sum of finite `data` may be off: `terms` is 3 against the exact sum and
-/// 4 between two backends, in units of EPS * sum|x|. Never below the old 1e-5.
+/// 4 against the scalar sum, in units of EPS * sum|x|. Never below the old 1e-5.
 fn sum_bound(data: &[f32], terms: f64) -> f64 {
     let eps = f64::from(f32::EPSILON);
     let abs_sum: f64 = data.iter().map(|&x| f64::from(x).abs()).sum();
@@ -259,9 +259,9 @@ fn sum_bound(data: &[f32], terms: f64) -> f64 {
 }
 
 /// Check results for finite `data` (sums: `divisor` 1, averages: n) against the exact
-/// value and against each other. The referee adds in f64; its own error is about 2^-46
-/// of sum|x|. A result may be NaN or infinite only when the scalar one is not finite
-/// either and sum|x| > (1 - 4 * EPS) * `f32::MAX`.
+/// value and against the result named "scalar", if that one is finite. The referee adds
+/// in f64; its own error is about 2^-46 of sum|x|. A result may be NaN or infinite only
+/// when the scalar one is not finite either and sum|x| > (1 - 4 * EPS) * `f32::MAX`.
 fn check_results(
     data: &[f32],
     results: &[(&str, f64)],
@@ -271,18 +271,17 @@ fn check_results(
     let exact = data.iter().map(|&x| f64::from(x)).sum::<f64>() / divisor;
     let limit = f64::from(f32::MAX) * (1.0 - 4.0 * f64::from(f32::EPSILON));
     let may_overflow = data.iter().map(|&x| f64::from(x).abs()).sum::<f64>() > limit;
-    let scalar_finite = results.iter().any(|&(name, b)| name == "scalar" && b.is_finite());
+    let scalar = results.iter().find(|&&(name, b)| name == "scalar" && b.is_finite());
     let [one, two] = [3.0, 4.0].map(|terms| (sum_bound(data, terms) / divisor).max(floor));
-    for (i, &(name, a)) in results.iter().enumerate() {
-        if !a.is_finite() && (scalar_finite || !may_overflow) {
+    for &(name, a) in results {
+        if !a.is_finite() && (scalar.is_some() || !may_overflow) {
             return Err(format!("{name} is {a}, finite scalar sum or small sum|x|"));
         }
         if a.is_finite() && (a - exact).abs() > one {
             return Err(format!("{name} is {a}, exact {exact}, allowed {one}"));
         }
-        let far = |&&(_, b): &&(&str, f64)| (a - b).is_finite() && (a - b).abs() > two;
-        if let Some(&(other, b)) = results[i + 1..].iter().find(far) {
-            return Err(format!("{name} {a} != {other} {b}, allowed {two}"));
+        if let Some(&(_, b)) = scalar.filter(|&&(_, b)| a.is_finite() && (a - b).abs() > two) {
+            return Err(format!("{name} is {a}, scalar {b}, allowed {two}"));
         }
     }
     Ok(())
@@ -567,9 +566,9 @@ mod edge_cases {
         assert_eq!(check_sums(&row), Ok(()));
         assert!(refused(&row, &[("short", f64::from(row[10] + row[12]))]));
 
-        // Each within 3 of the exact sum, but more than 4 apart
+        // Within 3 of the exact sum, but more than 4 from the scalar one
         let off = 2.5 * f64::from(f32::EPSILON) * 1e6;
-        assert!(refused(&[1e6], &[("high", 1e6 + off), ("low", 1e6 - off)]));
+        assert!(refused(&[1e6], &[("scalar", 1e6 + off), ("low", 1e6 - off)]));
 
         assert_eq!(sum_bound(&[1.0, -2.0, 3.0], 4.0), 1e-5);
         assert!([f64::NAN, f64::INFINITY].iter().all(|&v| refused(&[1.0], &[("bad", v)])));
