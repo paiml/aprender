@@ -301,6 +301,67 @@ fn save_output(
     }
 }
 
+/// Refuse, before any work, what the output file could not hold (#6532).
+fn check_output_can_hold(output: &Path, options: &ConvertOptions) -> Result<()> {
+    let extension = output.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let why = if options.compress.is_some_and(|c| c != Compression::None) {
+        "Compression is not implemented: no output format would be smaller. Leave out --compress"
+    } else if extension == "gguf" {
+        "This conversion writes the APR or SafeTensors format, not GGUF. Use `apr export --format gguf`"
+    } else {
+        match options.quantize {
+            Some(QuantizationType::Int8 | QuantizationType::Int4) if extension != "apr" => {
+                "The SafeTensors format has no place for the int8/int4 scale factors. Write an .apr file"
+            }
+            Some(QuantizationType::Q4K) if extension == "safetensors" => {
+                "The SafeTensors format has no q4k block layout. Write an .apr file"
+            }
+            _ => return Ok(()),
+        }
+    };
+    Err(AprenderError::FormatError {
+        message: why.to_string(),
+    })
+}
+
+/// The metadata of an APR source; `None` when the source is another format.
+fn apr_source_metadata(input: &Path) -> Result<Option<AprV2Metadata>> {
+    use crate::format::{rosetta::FormatType, v2::AprV2Reader};
+    if !matches!(FormatType::from_magic(input), Ok(FormatType::Apr)) {
+        return Ok(None);
+    }
+    let data = fs::read(input)?;
+    let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+        message: format!("Failed to read APR metadata: {e}"),
+    })?;
+    Ok(Some(reader.metadata().clone()))
+}
+
+/// Write a new APR from an APR source: what the source says about the model
+/// (architecture, heads, rope, tokenizer) stays, only the weights are repacked.
+fn write_apr_from_source(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    output: &Path,
+    mut metadata: AprV2Metadata,
+    quantize: Option<QuantizationType>,
+    tokenizer: Option<&GgufTokenizer>,
+) -> Result<()> {
+    metadata.quantization = None;
+    metadata.total_size = 0;
+    metadata.param_count = param_count_of(tensors);
+    // A tokenizer.json beside the source counts only when the source has none.
+    if !metadata.custom.contains_key("tokenizer.vocabulary") {
+        if let Some(tok) = tokenizer {
+            write::insert_f32_tokenizer_metadata(tok, &mut metadata.custom);
+        }
+    }
+    if quantize == Some(QuantizationType::Q4K) {
+        write_q4k_apr(tensors, output, metadata)
+    } else {
+        write_dispatched_apr(tensors, output, metadata, quantize)
+    }
+}
+
 /// Convert a model with quantization and/or compression
 ///
 /// # Arguments
@@ -329,6 +390,7 @@ pub fn apr_convert<P: AsRef<Path>>(
 ) -> Result<ConvertReport> {
     let input_path = input.as_ref();
     let output_path = output.as_ref();
+    check_output_can_hold(output_path, &options)?;
     // PMAT-271: Use magic bytes first, extension fallback for extensionless HF cache blobs
     let is_gguf = crate::format::rosetta::FormatType::from_magic(input_path)
         .map(|f| matches!(f, crate::format::rosetta::FormatType::Gguf))
@@ -430,34 +492,44 @@ pub fn apr_convert<P: AsRef<Path>>(
         _ => tensors,
     };
 
-    // Step 2: Handle Q4K specially - store raw Q4K bytes in APR format
-    // PMAT-154: Pass tokenizer so APR files are self-contained (Jidoka)
-    if options.quantize == Some(QuantizationType::Q4K) {
-        save_model_tensors_q4k(&tensors, output_path, gguf_tokenizer.as_ref())?;
-        return Ok(ConvertReport::build(
-            original_size,
+    // #6532: an APR written from an APR keeps the source's metadata.
+    let writes_apr = options.quantize == Some(QuantizationType::Q4K)
+        || output_path.extension().and_then(|e| e.to_str()) == Some("apr");
+    let source_metadata = if writes_apr {
+        apr_source_metadata(input_path)?
+    } else {
+        None
+    };
+
+    if let Some(metadata) = source_metadata {
+        write_apr_from_source(
+            &tensors,
             output_path,
-            original_count,
+            metadata,
             options.quantize,
+            gguf_tokenizer.as_ref(),
+        )?;
+    } else if options.quantize == Some(QuantizationType::Q4K) {
+        // Step 2: Handle Q4K specially - store raw Q4K bytes in APR format
+        // PMAT-154: Pass tokenizer so APR files are self-contained (Jidoka)
+        save_model_tensors_q4k(
+            &tensors,
+            output_path,
+            gguf_config.as_ref(),
+            gguf_tokenizer.as_ref(),
+        )?;
+    } else {
+        // Step 3: Save output with GGUF config if available. Quantization is
+        // applied during save via writer dispatch (GH-237).
+        save_output(
+            &tensors,
+            output_path,
             options.compress,
-        ));
+            gguf_config.as_ref(),
+            gguf_tokenizer.as_ref(),
+            options.quantize,
+        )?;
     }
-
-    // Step 2b: Quantization is applied during save via writer dispatch (GH-237)
-    // Previously, apply_quantization() did a round-trip simulation (quantize→dequantize
-    // to f32) and save functions always called add_f32_tensor(). Now quantization type
-    // is passed through to save functions which call add_q8_tensor/add_q4_tensor/
-    // add_f16_tensor directly, producing real packed bytes.
-
-    // Step 3: Save output with GGUF config if available
-    save_output(
-        &tensors,
-        output_path,
-        options.compress,
-        gguf_config.as_ref(),
-        gguf_tokenizer.as_ref(),
-        options.quantize,
-    )?;
 
     // Step 4: Build report
     Ok(ConvertReport::build(

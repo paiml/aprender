@@ -14,7 +14,7 @@ Arguments:
 
 Options:
       --quantize <QUANTIZE>  Quantize to format (int8, int4, fp16, q4k)
-      --compress <COMPRESS>  Compress output (none, zstd, zstd-max, lz4)
+      --compress <COMPRESS>  Compression is not implemented: only `none` is accepted
   -o, --output <OUTPUT>      Output file path
   -f, --force                Force overwrite existing files
       --json                 Output as JSON

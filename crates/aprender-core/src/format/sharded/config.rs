@@ -171,63 +171,24 @@ impl ShardedImporter {
             })
     }
 
-    /// Stream merge multiple shards into single output.
+    /// Merging shards into one file is not implemented.
     ///
-    /// # Arguments
-    /// * `index` - Parsed shard index
-    /// * `output_path` - Output APR file path
+    /// To get one APR file from a sharded model, give its
+    /// `model.safetensors.index.json` to [`crate::format::converter::apr_import`].
     ///
     /// # Errors
-    /// Returns error if merge fails.
+    /// Always returns an error: nothing is written.
     pub fn stream_merge(
         &mut self,
-        index: &ShardIndex,
-        _output_path: &Path,
+        _index: &ShardIndex,
+        output_path: &Path,
     ) -> Result<ImportReport> {
-        self.config.validate()?;
-
-        let start_time = std::time::Instant::now();
-        let mut warnings = Vec::new();
-
-        let tensor_names = if self.config.sort_tensors {
-            index.tensor_names()
-        } else {
-            index.weight_map.keys().map(String::as_str).collect()
-        };
-
-        let mut bytes_written = 0u64;
-        let mut peak_memory = 0u64;
-
-        // Process tensors in order
-        for tensor_name in &tensor_names {
-            if let Some(shard_file) = index.shard_for_tensor(tensor_name) {
-                // Load shard (may hit cache)
-                match self.load_shard(shard_file) {
-                    Ok(_shard) => {
-                        // Would write tensor to output here
-                        bytes_written += 1024; // Placeholder
-                    }
-                    Err(e) => {
-                        warnings.push(format!("Failed to load shard {shard_file}: {e}"));
-                    }
-                }
-            }
-
-            // Track peak memory
-            let current_memory = self.cache.stats().cached_bytes as u64;
-            peak_memory = peak_memory.max(current_memory);
-        }
-
-        let duration_ms = start_time.elapsed().as_millis() as u64;
-
-        Ok(ImportReport {
-            tensor_count: tensor_names.len(),
-            shard_count: index.shard_count(),
-            bytes_written,
-            peak_memory_bytes: peak_memory,
-            cache_hit_rate: self.cache.hit_rate(),
-            duration_ms,
-            warnings,
+        Err(AprenderError::FormatError {
+            message: format!(
+                "stream_merge is not implemented, {} was not written. Import the shard index \
+                 instead: `apr import model.safetensors.index.json -o model.apr`",
+                output_path.display()
+            ),
         })
     }
 

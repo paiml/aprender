@@ -1,98 +1,3 @@
-/// Update inferred config from a single tensor's name and shape.
-fn infer_q4k_single_tensor(cfg: &mut InferredQ4kConfig, name: &str, shape: &[usize]) {
-    // Infer hidden_size from norm weights (1D tensor of hidden_dim)
-    if name.contains("input_layernorm.weight") && shape.len() == 1 {
-        cfg.hidden_size = Some(shape[0]);
-    }
-    // Infer vocab_size from embedding [vocab_size, hidden_dim]
-    if name.contains("embed_tokens.weight") && shape.len() == 2 {
-        cfg.vocab_size = Some(shape[0]);
-        if cfg.hidden_size.is_none() {
-            cfg.hidden_size = Some(shape[1]);
-        }
-    }
-    // Count layers
-    if let Some(idx) = name.strip_prefix("model.layers.") {
-        if let Some(layer_num) = idx.split('.').next().and_then(|s| s.parse::<usize>().ok()) {
-            cfg.num_layers = Some(
-                cfg.num_layers
-                    .map_or(layer_num + 1, |n| n.max(layer_num + 1)),
-            );
-        }
-    }
-    // Infer kv_heads from k_proj shape [kv_dim, hidden_dim]
-    if name.contains("k_proj.weight") && shape.len() == 2 && cfg.hidden_size.is_some() {
-        // kv_dim = shape[0], hidden_dim = shape[1]
-        // num_kv_heads = kv_dim / head_dim where head_dim = hidden_dim / num_heads
-        // For Qwen2-0.5B: kv_dim=128, hidden_dim=896, head_dim=64, num_kv_heads=2
-        cfg.num_kv_heads = Some(shape[0] / 64); // Assume head_dim=64 for now
-    }
-    // Infer num_heads from q_proj shape [q_dim, hidden_dim]
-    if name.contains("q_proj.weight") && shape.len() == 2 {
-        // q_dim = hidden_dim for standard attention
-        // num_heads = hidden_dim / head_dim = hidden_dim / 64
-        cfg.num_heads = Some(shape[0] / 64);
-    }
-    // Infer intermediate_size from gate_proj [intermediate, hidden]
-    if name.contains("gate_proj.weight") && shape.len() == 2 {
-        cfg.intermediate_size = Some(shape[0]);
-    }
-}
-
-/// Build APR v2 metadata for a Q4K-quantized model.
-///
-/// Populates architecture fields from the inferred config and sets Qwen2-specific
-/// defaults for RoPE, norm epsilon, and position embeddings.
-fn build_q4k_metadata(cfg: &InferredQ4kConfig, param_count: u64) -> AprV2Metadata {
-    AprV2Metadata {
-        model_type: "qwen2".to_string(),
-        name: Some("Quantized Model".to_string()),
-        description: Some("Q4K quantized from SafeTensors".to_string()),
-        author: None,
-        license: None,
-        data_source: None,
-        data_license: None,
-        version: Some("1.0.0".to_string()),
-        source: None,
-        original_format: Some("safetensors".to_string()),
-        created_at: None,
-        total_size: 0,
-        param_count,
-        quantization: Some(QuantizationMetadata {
-            quant_type: "q4_k".to_string(),
-            bits: 4,
-            block_size: Some(256),
-            symmetric: false,
-        }),
-        sharding: None,
-        chat_template: None,
-        chat_format: None,
-        special_tokens: None,
-        architecture: Some("qwen2".to_string()),
-        // PMAT-690 P0-K: Q4K-quantize-from-SafeTensors path. The caller-side
-        // load_model_config_from_json populates these in the standard import
-        // flow; this builder is the bespoke Q4K Qwen2 path so default to the
-        // canonical Qwen2 class name and family slug rather than None.
-        hf_architecture: Some("Qwen2ForCausalLM".to_string()),
-        hf_model_type: Some("qwen2".to_string()),
-        hidden_size: cfg.hidden_size,
-        num_layers: cfg.num_layers,
-        num_heads: cfg.num_heads,
-        num_kv_heads: cfg.num_kv_heads,
-        vocab_size: cfg.vocab_size,
-        intermediate_size: cfg.intermediate_size,
-        max_position_embeddings: Some(32768), // Default for Qwen2
-        rope_theta: Some(1000000.0),          // Default for Qwen2
-        rope_type: Some(2),                   // NEOX style for Qwen2 (PMAT-114)
-        rms_norm_eps: Some(1e-6),             // Default for Qwen2
-        head_dim: None,
-        num_experts: None,
-        num_experts_per_tok: None,
-        moe_intermediate_size: None,
-        custom: std::collections::HashMap::new(),
-    }
-}
-
 /// Determine whether a tensor should be quantized to Q4K.
 ///
 /// Returns `true` for large (>= 256 elements) multi-dimensional weight tensors,
@@ -133,17 +38,22 @@ fn write_q4k_apr_file(mut writer: AprV2Writer, output: &Path) -> Result<()> {
 /// Selectively quantizes large weight tensors while keeping biases and norms as F32.
 /// Uses APR format with proper Q4K dtype for GPU-accelerated inference.
 ///
+/// The metadata says what the source's config says, or, without a config, only
+/// what the tensors show (#6532: it used to say Qwen2 for every source).
+///
 /// **PMAT-154 (P0 fix):** Now accepts an optional GGUF tokenizer and embeds it
 /// into APR metadata via `insert_f32_tokenizer_metadata()`. Previously omitted,
 /// producing APR files that failed inference with "Tokenizer encode failed".
 fn save_model_tensors_q4k(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     output: &Path,
+    config: Option<&GgufModelConfig>,
     gguf_tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
-    let cfg = infer_q4k_config(tensors);
-    let param_count: u64 = tensors.values().map(|(data, _)| data.len() as u64).sum();
-    let mut metadata = build_q4k_metadata(&cfg, param_count);
+    let mut metadata = match config {
+        Some(config) => metadata_from_config(config)?,
+        None => inferred_apr_metadata(tensors),
+    };
 
     // PMAT-154: Embed tokenizer into APR metadata (Jidoka: APR files MUST be self-contained)
     if let Some(tok) = gguf_tokenizer {
@@ -154,7 +64,27 @@ fn save_model_tensors_q4k(
             tok.merges.len()
         );
     }
+    metadata.param_count = param_count_of(tensors);
 
+    write_q4k_apr(tensors, output, metadata)
+}
+
+fn param_count_of(tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>) -> u64 {
+    tensors.values().map(|(data, _)| data.len() as u64).sum()
+}
+
+/// Write `tensors` as a Q4K APR under `metadata`.
+fn write_q4k_apr(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    output: &Path,
+    mut metadata: AprV2Metadata,
+) -> Result<()> {
+    metadata.quantization = Some(QuantizationMetadata {
+        quant_type: "q4_k".to_string(),
+        bits: 4,
+        block_size: Some(256),
+        symmetric: false,
+    });
     let mut writer = AprV2Writer::new(metadata);
 
     // Add tensors, selectively quantizing to Q4K

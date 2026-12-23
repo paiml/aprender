@@ -457,7 +457,7 @@ apr convert model.apr --quantize q8_0 -o model-q8.apr        # 8 bits/weight
 
 ##### Compression
 
-Lossless compression of tensor data:
+Not implemented: `apr convert` and `apr quantize` refuse every codec and write nothing. The planned form is:
 
 ```bash
 # LZ4 (fast, default)
