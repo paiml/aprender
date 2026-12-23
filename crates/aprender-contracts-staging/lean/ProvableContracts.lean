@@ -49,6 +49,7 @@ import ProvableContracts.Theorems.Autograd.DynamicQuantizerRange
 import ProvableContracts.Theorems.Autograd.FakeQuantizeTrain
 import ProvableContracts.Theorems.Autograd.MovingAverageStep
 import ProvableContracts.Theorems.Autograd.PercentileIndex
+import ProvableContracts.Theorems.Autograd.QuantGroupIndex
 import ProvableContracts.Theorems.Autograd.QuantAccumulate
 import ProvableContracts.Theorems.Autograd.QuantWidth
 import ProvableContracts.Theorems.Autograd.QuantizedLinearLayer

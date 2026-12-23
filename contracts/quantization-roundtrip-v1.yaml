@@ -111,6 +111,12 @@ equations:
   width_scale_train:
     {formula: 'symmetric scale of compute_scale_zero_point', domain: 'accepted width',
      lean_theorem: ProvableContracts.Autograd.qwidthTrainScale_pos}
+  pct_index_clamp:
+    {formula: 'min(k, n-1) < n for any k', domain: 'percentile_index, k = the float product after the cast, n >= 1',
+     lean_theorem: ProvableContracts.Autograd.pctIndex_clamp_lt}
+  group_index:
+    {formula: 'i < n ∧ ceil(n/step) <= len ⇒ i/step < len', domain: 'aprender-train quantize_with_params scales and zero points',
+     lean_theorem: ProvableContracts.Autograd.quantGroup_index_lt}
 proof_obligations:
 - {id: QZR-001, type: bound, applies_to: qlinear_weight,
    property: 'QuantizedLinear::from_float weights, bits 2..=8', formal: '|w| ≤ M ⇒ no value is cut and |q s - w| ≤ s/2',
@@ -216,6 +222,14 @@ proof_obligations:
    property: 'accepted bit widths give qmax >= 1 and a positive scale', formal: 'width accepted ∧ lo ≤ hi ⇒ qmax ≥ 1 ∧ scale > 0',
    lean: {theorem: ProvableContracts.Autograd.qwidth_range, status: proved,
      module: ProvableContracts.Theorems.Autograd.QuantWidth}}
+- {id: QZR-027, type: bound, applies_to: pct_index_clamp,
+   property: 'the clamped percentile index is below the sample count', formal: 'n ≥ 1 ⇒ min(k, n-1) < n',
+   lean: {theorem: ProvableContracts.Autograd.pctIndex_clamp_lt, status: proved,
+     module: ProvableContracts.Theorems.Autograd.PercentileIndex}}
+- {id: QZR-028, type: bound, applies_to: group_index,
+   property: 'checked scale and zero point arrays are long enough', formal: 'i < n ∧ step > 0 ∧ ceil(n/step) ≤ len ⇒ i/step < len',
+   lean: {theorem: ProvableContracts.Autograd.quantGroup_index_lt, status: proved,
+     module: ProvableContracts.Theorems.Autograd.QuantGroupIndex}}
 falsification_tests:
 - {id: FALSIFY-QZR-001, rule: 'QuantizedLinear bias follows the input scale', prediction: 'QuantizedLinear bias follows the input scale holds',
    test: cargo test -p aprender-core --lib test_quantized_linear_bias_set_input_scale_no_drift, if_fails: 'the bias is added with the wrong scale'}
@@ -251,3 +265,11 @@ falsification_tests:
    test: cargo test -p aprender-core --lib quant_input_fake_quantize_bits_boundaries, if_fails: 'the scale is infinite or NaN'}
 - {id: FALSIFY-QZR-017, rule: 'Calibrator widths', prediction: 'the end widths give the expected scale and zero point',
    test: cargo test -p aprender-train --lib quant_input_calibrator_boundaries, if_fails: 'a shift overflows or the scale is wrong'}
+- {id: FALSIFY-QZR-018, rule: 'Percentile index in large samples', prediction: 'the index stays below the sample count (QZR-027)',
+   test: cargo test -p aprender-train --lib quant_input_percentile_index, if_fails: 'the index equals the sample count'}
+- {id: FALSIFY-QZR-019, rule: 'Scales and zero points per group', prediction: 'short arrays and scale 0 are refused (QZR-028, QZR-012)',
+   test: cargo test -p aprender-train --lib quant_input_qp_extra_and_calibrate, if_fails: 'a group is quantized with a made up scale'}
+- {id: FALSIFY-QZR-020, rule: 'FakeQuantConfig widths', prediction: 'the widths of qwidthOk are accepted (QZR-026)',
+   test: cargo test -p aprender-train --lib quant_input_fq_boundaries, if_fails: 'a width overflows the shift'}
+- {id: FALSIFY-QZR-021, rule: 'Percentile sample limit', prediction: 'max_samples 0 is refused, the reservoir keeps min(n, m) values (QZR-021)',
+   test: cargo test -p aprender-train --lib quant_input_percentile_zero_max_samples, if_fails: 'an empty sample falls back to min and max'}

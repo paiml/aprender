@@ -5,6 +5,7 @@ import ProvableContracts.Theorems.Autograd.FakeQuantizeTrain
 import ProvableContracts.Theorems.Autograd.MovingAverageStep
 import ProvableContracts.Theorems.Autograd.PercentileIndex
 import ProvableContracts.Theorems.Autograd.QuantAccumulate
+import ProvableContracts.Theorems.Autograd.QuantGroupIndex
 import ProvableContracts.Theorems.Autograd.QuantWidth
 import ProvableContracts.Theorems.Autograd.QuantizedLinearLayer
 import ProvableContracts.Theorems.Autograd.StoredByteRange
@@ -104,7 +105,19 @@ end
 
 section
 namespace ProvableContracts.Autograd
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.pctIndex_clamp_lt (k n : ℕ) (hn : 1 ≤ n) : min k (n - 1) < n := sorry
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
 theorem _root_.PvlChallenge.ProvableContracts.Autograd.pctIndex_ends (n : ℕ) (hn : 1 ≤ n) : pctIndex 0 n = 0 ∧ pctIndex 100 n = n - 1 := sorry
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.quantGroup_index_lt (n step len i : ℕ) (hstep : 0 < step) (hi : i < n) (hlen : (n + step - 1) / step ≤ len) : i / step < len := sorry
 end ProvableContracts.Autograd
 end
 

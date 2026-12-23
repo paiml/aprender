@@ -5,10 +5,14 @@ import Mathlib.Tactic.NormNum
 /-!
 # Percentile Calibration Index Bounds
 
-Models the index calculation in `Calibrator::compute_percentile_bounds` and the input bounds
-checked by `Calibrator::percentile`
+Models `percentile_index` (called by `Calibrator::compute_percentile_bounds`) and the input
+bounds checked by `Calibrator::percentile`
 (`crates/aprender-train/src/quant/calibration/calibrator.rs`):
-`idx = ((p / 100.0) * n as f32).min((n - 1) as f32) as usize`.
+`assert!(n >= 1, ...); (((p / 100.0) * n as f32) as usize).min(n - 1)`.
+
+The old code clamped in `f32` via `.min((n - 1) as f32) as usize`, where `(n - 1) as f32` can
+round up to `n` for `n ≥ 2^24 + 4`, so the old index could reach `n`; mathematical reals `ℝ`
+cannot show that `f32` rounding failure.
 
 All statements below are about mathematical real numbers `ℝ` and natural numbers `ℕ`, not
 IEEE 754 `f32` arithmetic.
@@ -23,9 +27,10 @@ private lemma cast_nat_sub_one {n : ℕ} (hn : 1 ≤ n) : ((n - 1 : ℕ) : ℝ) 
   linarith
 
 /-- Clamped percentile sample index `⌊min (l / 100 * n) (n - 1)⌋₊` in `ℝ`/`ℕ` (not `f32`),
-modeling `((p / 100.0) * n as f32).min((n - 1) as f32) as usize` in
-`Calibrator::compute_percentile_bounds`
-(`crates/aprender-train/src/quant/calibration/calibrator.rs`). -/
+modeling `(((p / 100.0) * n as f32) as usize).min(n - 1)` in `percentile_index`
+(`crates/aprender-train/src/quant/calibration/calibrator.rs`). Over `ℝ`/`ℕ` this agrees with
+`min ⌊l / 100 * n⌋₊ (n - 1)` for `1 ≤ n` (`pctIndex_eq_clamp`); `ℝ` cannot show that the old
+`.min((n - 1) as f32) as usize` can round `(n - 1) as f32` up to `n` for `n ≥ 2^24 + 4`. -/
 noncomputable def pctIndex (l : ℝ) (n : ℕ) : ℕ :=
   ⌊min (l / 100 * n) (n - 1 : ℝ)⌋₊
 
@@ -84,7 +89,7 @@ theorem pctIndex_ends (n : ℕ) (hn : 1 ≤ n) :
 example : pctIndex 0 10 = 0 ∧ pctIndex 100 10 = 9 :=
   pctIndex_ends 10 (by norm_num)
 
-/-- Without the `.min((n - 1) as f32)` cap on `lower_idx` in the old
+/-- Without the `.min(n - 1)` clamp on `lower_idx` in the old
 `Calibrator::compute_percentile_bounds`
 (`crates/aprender-train/src/quant/calibration/calibrator.rs`), `lower = 100` evaluates to `n`
 (in `ℝ`/`ℕ`, not `f32`), which is not below `n` and panics when indexing `sorted[lower_idx]`.
@@ -94,5 +99,47 @@ theorem pctIndex_oldLower_past_end (n : ℕ) :
   have h : ⌊(100 : ℝ) / 100 * n⌋₊ = n := by
     rw [div_self (by norm_num : (100 : ℝ) ≠ 0), one_mul, Nat.floor_natCast]
   exact ⟨h, by omega⟩
+
+/-- Over `ℝ`/`ℕ` (not `f32`), when `1 ≤ n`, `pctIndex l n` equals the clamp-after-floor form
+`min ⌊l / 100 * n⌋₊ (n - 1)`, matching the structure of
+`(((p / 100.0) * n as f32) as usize).min(n - 1)` in `percentile_index`
+(`crates/aprender-train/src/quant/calibration/calibrator.rs`). Real arithmetic cannot show why
+the old `.min((n - 1) as f32) as usize` differed in `f32`, where `(n - 1) as f32` can round up
+to `n` for `n ≥ 2^24 + 4`.
+- `hn : 1 ≤ n`: at least one sample; `percentile_index` asserts `n >= 1` and
+  `compute_percentile_bounds` returns early when `n = 0`. -/
+theorem pctIndex_eq_clamp (l : ℝ) (n : ℕ) (hn : 1 ≤ n) :
+    pctIndex l n = min ⌊l / 100 * n⌋₊ (n - 1) := by
+  unfold pctIndex
+  rw [← cast_nat_sub_one hn]
+  cases le_total (l / 100 * (n : ℝ)) ((n - 1 : ℕ) : ℝ) with
+  | inl h =>
+      have hfl : ⌊l / 100 * (n : ℝ)⌋₊ ≤ n - 1 := by
+        calc ⌊l / 100 * (n : ℝ)⌋₊
+            ≤ ⌊((n - 1 : ℕ) : ℝ)⌋₊ := Nat.floor_mono h
+          _ = n - 1 := Nat.floor_natCast (n - 1)
+      rw [min_eq_left h, min_eq_left hfl]
+  | inr h =>
+      have hfl : n - 1 ≤ ⌊l / 100 * (n : ℝ)⌋₊ := by
+        calc n - 1
+            = ⌊((n - 1 : ℕ) : ℝ)⌋₊ := (Nat.floor_natCast (n - 1)).symm
+          _ ≤ ⌊l / 100 * (n : ℝ)⌋₊ := Nat.floor_mono h
+      rw [min_eq_right h, Nat.floor_natCast, min_eq_right hfl]
+
+example : pctIndex 50 10 = min ⌊(50 : ℝ) / 100 * ((10 : ℕ) : ℝ)⌋₊ (10 - 1) :=
+  pctIndex_eq_clamp 50 10 (by norm_num)
+
+/-- In-bounds guarantee carried in the machine (stated over `ℕ`, not `f32`): for ANY `k : ℕ`
+produced by the `f32` product and cast `((p / 100.0) * n as f32) as usize` (rounded up,
+saturated at `usize::MAX`, or `0` for `NaN`/negative), clamping in `usize` via `.min(n - 1)`
+in `percentile_index` (`crates/aprender-train/src/quant/calibration/calibrator.rs`) keeps the
+index strictly below `n`.
+- `hn : 1 ≤ n`: at least one sample; `percentile_index` asserts `n >= 1` and panics if
+  `n = 0`. -/
+theorem pctIndex_clamp_lt (k n : ℕ) (hn : 1 ≤ n) : min k (n - 1) < n :=
+  lt_of_le_of_lt (min_le_right k (n - 1)) (by omega)
+
+example : min 20 (10 - 1) < 10 :=
+  pctIndex_clamp_lt 20 10 (by norm_num)
 
 end ProvableContracts.Autograd
