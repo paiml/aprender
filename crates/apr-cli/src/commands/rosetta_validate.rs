@@ -269,7 +269,7 @@ fn load_safetensors_tensors_direct(
     let mapped = MappedSafeTensors::open(model_path).ok()?;
     let mut tensor_map = std::collections::HashMap::new();
     for name in mapped.tensor_names() {
-        if let Ok(values) = mapped.get_tensor(name) {
+        if let Ok((values, _)) = mapped.get_tensor_widened(name) {
             tensor_map.insert((*name).to_string(), values);
         }
     }

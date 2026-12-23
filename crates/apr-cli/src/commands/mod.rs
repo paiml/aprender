@@ -40,6 +40,8 @@ pub mod chat;
 pub mod check;
 pub(crate) mod check_finite_classifier;
 pub(crate) mod check_finite_lint;
+#[cfg(test)]
+mod checks_mend_tests;
 pub mod compare_hf;
 pub(crate) mod compile;
 /// #3793: `apr run --json-schema` / `--grammar`.

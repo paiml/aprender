@@ -275,7 +275,7 @@ fn num_layers_from_tensors(report: &aprender::format::rosetta::InspectionReport)
     max_layer.map(|m| m + 1) // 0-indexed → count
 }
 
-fn build_compliance(
+pub(crate) fn build_compliance(
     family: &dyn ModelFamily,
     tensor_names: &[&str],
     size_name: Option<&str>,
@@ -318,10 +318,29 @@ fn build_compliance(
     }
 }
 
-/// `tie_word_embeddings` of the `config.json` beside the model file.
-fn config_ties_embeddings(model: &Path) -> bool {
-    std::fs::read_to_string(model.with_file_name("config.json"))
-        .ok()
+/// Where a `config.json` for `file` may live: the pacha cache writes
+/// `<hash>.config.json` next to `<hash>.safetensors`, while a HuggingFace
+/// checkout puts a plain `config.json` in the same directory.
+pub(crate) fn sibling_config_candidates(file: &Path) -> Vec<std::path::PathBuf> {
+    let Some(dir) = file.parent() else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    if let Some(stem) = file.file_stem() {
+        let mut name = stem.to_os_string();
+        name.push(".config.json");
+        candidates.push(dir.join(name));
+    }
+    candidates.push(dir.join("config.json"));
+    candidates
+}
+
+/// `tie_word_embeddings` of the first existing sibling config beside the model file.
+pub(crate) fn config_ties_embeddings(model: &Path) -> bool {
+    sibling_config_candidates(model)
+        .into_iter()
+        .find(|p| p.exists())
+        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|config| config["tie_word_embeddings"].as_bool())
         .unwrap_or(false)

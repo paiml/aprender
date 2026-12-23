@@ -7,6 +7,7 @@
 //!
 //! `TransformerConfig::tiny()` MUST NOT appear outside `#[cfg(test)]` code.
 
+use super::oracle::sibling_config_candidates;
 use crate::error::{CliError, Result};
 use std::path::Path;
 
@@ -427,23 +428,6 @@ mod arch_resolution_tests {
         let cfg = read_hf_config_file(&p).expect("nested text_config must parse");
         assert_eq!((cfg.vocab_size, cfg.hidden_size), (248_320, 2560));
     }
-}
-
-/// Where a `config.json` for `file` may live: the pacha cache writes
-/// `<hash>.config.json` next to `<hash>.safetensors`, while a HuggingFace
-/// checkout puts a plain `config.json` in the same directory.
-fn sibling_config_candidates(file: &Path) -> Vec<std::path::PathBuf> {
-    let Some(dir) = file.parent() else {
-        return Vec::new();
-    };
-    let mut candidates = Vec::new();
-    if let Some(stem) = file.file_stem() {
-        let mut name = stem.to_os_string();
-        name.push(".config.json");
-        candidates.push(dir.join(name));
-    }
-    candidates.push(dir.join("config.json"));
-    candidates
 }
 
 /// Read TransformerConfig from a `config.json` sitting beside a model file.
