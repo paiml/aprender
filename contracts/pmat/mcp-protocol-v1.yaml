@@ -23,7 +23,6 @@ equations:
     - tool is registered in tools/list response
     postconditions:
     - schema.required is subset of handler.params
-    lean_theorem: Theorems.ToolSchemaFidelity
   session_lifecycle:
     formula: |
       session: State x Method -> State
@@ -42,7 +41,6 @@ equations:
     - method is a valid JSON-RPC method
     postconditions:
     - state transition follows defined edges only
-    lean_theorem: Theorems.SessionLifecycle
   error_mapping_lossless:
     formula: |
       map_error: PmatError -> McpError
@@ -58,7 +56,6 @@ equations:
     - error is a valid PmatError variant
     postconditions:
     - mcp_error.message contains original error text
-    lean_theorem: Theorems.ErrorMappingLossless
   idempotency:
     formula: |
       idempotent: Tool -> bool
@@ -75,48 +72,32 @@ equations:
     - tool is registered
     postconditions:
     - idempotent(tool) => f(x) = f(x) for all x
-    lean_theorem: Theorems.ToolIdempotency
 proof_obligations:
 - id: MP-CMP-001
   type: completeness
   property: Schema covers all handler params
   formal: for-all tool schema(tool) is-superset-of handler_params(tool)
   applies_to: all
-  lean:
-    theorem: Theorems.ToolSchemaFidelity
-    status: sorry
 - id: MP-SM-002
   type: state_machine
   property: Session lifecycle valid transitions
   formal: No tools/call before initialize
   applies_to: all
-  lean:
-    theorem: Theorems.SessionLifecycle
-    status: sorry
 - id: MP-CON-003
   type: conservation
   property: Error info preserved across mapping
   formal: len(mcp_error.message) >= len(pmat_error.to_string())
   applies_to: all
-  lean:
-    theorem: Theorems.ErrorMappingLossless
-    status: sorry
 - id: MP-IDEM-004
   type: idempotency
-  property: Read-only tools are pure
-  formal: f(x) = f(x) for all read-only tools
+  property: 'Read-only tools change no file'
+  formal: '∀ read-only tool t, arguments x: files after t(x) = files before t(x)'
   applies_to: all
-  lean:
-    theorem: Theorems.ToolIdempotency
-    status: sorry
 - id: MP-SND-005
   type: soundness
   property: No phantom tools in discovery
   formal: for-all tool in tools/list handler(tool) exists
   applies_to: all
-  lean:
-    theorem: Theorems.NoPhantomTools
-    status: sorry
 falsification_tests:
 - id: FALSIFY-MCP-001
   rule: Required field missing

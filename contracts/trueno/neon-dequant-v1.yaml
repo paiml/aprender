@@ -36,7 +36,6 @@ equations:
     postconditions:
     - result.iter().any(|v| *v != 0.0) when block has non-zero weights
     - result.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.NeonQ4kDequant
 
   neon_q6k_dequant:
     formula: |
@@ -73,7 +72,6 @@ equations:
     postconditions:
     - max absolute difference < epsilon per element
     tolerance: 1.0e-5
-    lean_theorem: Theorems.NeonScalarEquivalence
 
 kernel_structure:
   phases:
@@ -87,12 +85,9 @@ kernel_structure:
 proof_obligations:
 - id: ND-INV-001
   type: invariant
-  property: Non-zero output for non-zero input
-  formal: 'block.has_nonzero_weights() => output.any(|v| v != 0.0)'
+  property: 'NEON Q4K dequant matches scalar dequant (a non-zero block can dequantize to all zeros)'
+  formal: '∀ block, i: |dequant_neon(block)[i] - dequant_scalar(block)[i]| < 1e-5'
   applies_to: neon_q4k_dequant
-  lean:
-    theorem: Theorems.NeonQ4kDequant
-    status: sorry
 - id: ND-INV-002
   type: invariant
   property: Q6K 6-bit extraction correct
@@ -107,9 +102,6 @@ proof_obligations:
   formal: '|neon - scalar| < epsilon per element'
   tolerance: 1.0e-5
   applies_to: neon_scalar_equivalence
-  lean:
-    theorem: Theorems.NeonScalarEquivalence
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-NEON-001

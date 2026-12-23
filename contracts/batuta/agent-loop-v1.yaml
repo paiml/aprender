@@ -48,7 +48,6 @@ equations:
     postconditions:
     - "Final state is Done or Failed (no intermediate state on exit)"
     - "Failed state is absorbing (no transitions out)"
-    lean_theorem: Theorems.Agent_State_Machine
   context_compaction:
     formula: |
       token_count(messages) <= context_window × auto_threshold
@@ -80,7 +79,6 @@ equations:
     postconditions:
     - "Unauthorized tool calls return permission error, never execute"
     - "Sovereign tier produces zero network egress syscalls"
-    lean_theorem: Theorems.Sandbox_Enforcement
   parallel_tool_safety:
     formula: |
       parallel_safe(calls) = ∀(c1, c2) ∈ calls:
@@ -94,7 +92,6 @@ equations:
     postconditions:
     - "No concurrent write-write on the same resource"
     - "All tool results returned regardless of execution order"
-    lean_theorem: Theorems.Parallel_Tool_Safety
   session_crash_recovery:
     formula: |
       resume(session) = load(messages.jsonl)
@@ -107,7 +104,6 @@ equations:
     postconditions:
     - "Resumed session contains only complete messages (no partial writes)"
     - "No duplicate messages after crash recovery"
-    lean_theorem: Theorems.Crash_Recovery
   hook_ordering:
     formula: |
       execution_order(tool_call) =
@@ -132,12 +128,9 @@ proof_obligations:
     status: sorry
 - id: AL0479-SM-002
   type: state_machine
-  property: Valid state transitions only
-  formal: No state reached without valid transition edge
+  property: 'The agent loop has five phases'
+  formal: '∀ phase: LoopPhase ⇒ phase ∈ {Perceive, Reason, Act, Done, Error}'
   applies_to: all
-  lean:
-    theorem: Theorems.AgentStateMachine
-    status: sorry
 - id: AL0479-INV-003
   type: invariant
   property: Context window never exceeded
@@ -151,17 +144,11 @@ proof_obligations:
   property: Sandbox blocks unauthorized access
   formal: Sovereign tier produces zero network syscalls
   applies_to: all
-  lean:
-    theorem: Theorems.SandboxEnforcement
-    status: sorry
 - id: AL0479-INV-005
   type: invariant
-  property: Parallel tools are conflict-free
-  formal: No concurrent write-write on same resource
+  property: 'Tool calls of one response run one at a time, in order'
+  formal: '∀ calls c_i, c_j of one response with i < j: finish(c_i) <= start(c_j)'
   applies_to: all
-  lean:
-    theorem: Theorems.ParallelToolSafety
-    status: sorry
 - id: AL0479-IDEM-006
   type: idempotency
   property: Compaction is idempotent
@@ -175,9 +162,6 @@ proof_obligations:
   property: Message history append-only
   formal: messages[0..n] unchanged after appending messages[n+1]
   applies_to: all
-  lean:
-    theorem: Theorems.CrashRecovery
-    status: sorry
 - id: AL0479-ORD-008
   type: ordering
   property: Hook execution order

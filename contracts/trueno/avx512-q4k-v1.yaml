@@ -61,7 +61,6 @@ equations:
     postconditions:
     - result.iter().all(|v| v.is_finite())
     tolerance: 1.0e-5
-    lean_theorem: Theorems.Q4kDequant
   throughput:
     formula: "avx512_gflops > avx2_gflops * 1.3"
     domain: Q4K GEMV on 4096x4096 matrix
@@ -70,26 +69,19 @@ equations:
     - "avx512f feature detected"
     postconditions:
     - result > 0.0
-    lean_theorem: Theorems.Q4kThroughput
 
 proof_obligations:
 - id: AQ27D4-EQ-001
   type: equivalence
-  property: AVX-512 Q4K matches AVX2
-  formal: '|avx512 - avx2| < f32::EPSILON'
+  property: AVX-512 Q4K GEMV stays within a floating-point rounding bound of the AVX2 result that grows with in_dim
+  formal: '∀ output row with finite inputs and no overflow or underflow: |avx512 - avx2| <= 2 * gamma_(n+2) * Σ_i (|d_i * q_i| + |dmin_i|) * |x_i|, where n = in_dim, gamma_m = m*u / (1 - m*u), u = 2^-24'
   tolerance: 1.0e-5
   applies_to: dequant
-  lean:
-    theorem: Theorems.Q4kDequant
-    status: sorry
 - id: AQ27D4-BND-002
   type: bound
   property: AVX-512 throughput > 1.3x AVX2
   formal: 'avx512_gflops > avx2_gflops * 1.3'
   applies_to: throughput
-  lean:
-    theorem: Theorems.Q4kThroughput
-    status: sorry
 
 kani_harnesses:
 - id: KANI-Q4K-001

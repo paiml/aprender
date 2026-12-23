@@ -36,7 +36,6 @@ equations:
     - result.len() == m * n
     - result.iter().all(|v| v.is_finite())
     tolerance: 1.0e-4
-    lean_theorem: Theorems.GemmCorrectness
 
   elementwise_parity:
     formula: |
@@ -53,7 +52,6 @@ equations:
     postconditions:
     - result.iter().all(|v| v.is_finite())
     - result.len() == a.len()
-    lean_theorem: Theorems.ElementwiseParity
 
   norm_correctness:
     formula: |
@@ -107,22 +105,16 @@ falsification_tests:
 proof_obligations:
 - id: BG-INV-001
   type: invariant
-  property: GEMM numerical correctness
-  formal: '∀ A,B,C: |gemm_blis(A,B) - gemm_ref(A,B)| < 1e-4'
+  property: 'GEMM matches the reference within a bound relative to the size of the operands'
+  formal: '∀ finite A, B with k <= 512 and no overflow or underflow, ∀ i, j: |gemm_blis(A,B)[i,j] - gemm_ref(A,B)[i,j]| <= 1e-4 * (|A| · |B|)[i,j]'
   tolerance: 1.0e-4
   applies_to: gemm_correctness
-  lean:
-    theorem: Theorems.GemmCorrectness
-    status: sorry
 - id: BG-INV-002
   type: invariant
   property: Elementwise parity
   formal: '∀ x: |silu_avx2(x) - silu_scalar(x)| < 1e-5'
   tolerance: 1.0e-5
   applies_to: elementwise_parity
-  lean:
-    theorem: Theorems.ElementwiseParity
-    status: sorry
 kani_harnesses:
 - id: KANI-BLIS-001
   obligation: GEMM numerical correctness

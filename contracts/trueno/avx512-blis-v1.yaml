@@ -116,7 +116,6 @@ equations:
     postconditions:
     - max element-wise error < n * machine epsilon
     tolerance: 1.0e-4
-    lean_theorem: Theorems.NumericalEquivalence
 
   peak_throughput:
     formula: "peak = 2 × FMA_ports × zmm_width × clock = 2 × 2 × 16 × freq"
@@ -127,26 +126,19 @@ equations:
     - "At 4.0 GHz sustained AVX-512: peak = 256 GFLOPS/core"
     postconditions:
     - "measured throughput > 40% of peak (no severe regression)"
-    lean_theorem: Theorems.PeakThroughput
 
 proof_obligations:
 - id: AB17B3-EQ-001
   type: equivalence
-  property: AVX-512 matches scalar numerically
-  formal: '|avx512 - scalar| < n * eps per element'
+  property: AVX-512 GEMM stays within a floating-point rounding bound of the scalar result, per element
+  formal: '∀ i,j with finite inputs and no overflow or underflow: |C_avx512[i,j] - C_scalar[i,j]| <= 2 * gamma_K * Σ_k |A[i,k] * B[k,j]|, where gamma_K = K*u / (1 - K*u) and u = 2^-24'
   tolerance: 1.0e-4
   applies_to: numerical_equivalence
-  lean:
-    theorem: Theorems.NumericalEquivalence
-    status: sorry
 - id: AB17B3-BND-002
   type: bound
   property: Throughput above 40% of peak
   formal: 'measured GFLOPS > 0.4 * peak GFLOPS'
   applies_to: peak_throughput
-  lean:
-    theorem: Theorems.PeakThroughput
-    status: sorry
 
 kani_harnesses:
 - id: KANI-AVX512-001

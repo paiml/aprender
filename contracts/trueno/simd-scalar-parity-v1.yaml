@@ -39,7 +39,6 @@ equations:
     - max element-wise difference < epsilon
     tolerance: 1.0e-5
     float_tolerance: 1.0e-7
-    lean_theorem: Theorems.SoftmaxParity
     guarantees:
       constraints:
       - "all backends produce equivalent results"
@@ -60,7 +59,6 @@ equations:
     postconditions:
     - absolute difference < tolerance
     tolerance: 8.0
-    lean_theorem: Theorems.DotProductParity
 
   rmsnorm_parity:
     formula: |
@@ -78,7 +76,6 @@ equations:
     postconditions:
     - element-wise difference < tolerance
     tolerance: 1.0e-4
-    lean_theorem: Theorems.RmsnormParity
 
   elementwise_parity:
     formula: |
@@ -96,7 +93,6 @@ equations:
     postconditions:
     - exact match for add/sub/mul
     - 1 ULP tolerance for div
-    lean_theorem: Theorems.ElementwiseParity
 
   activation_parity:
     formula: |
@@ -114,7 +110,6 @@ equations:
     postconditions:
     - element-wise difference < tolerance
     tolerance: 1.0e-5
-    lean_theorem: Theorems.ActivationParity
   kahan_sum_parity:
     formula: |
       A = sum |x_i|; forall backend B:
@@ -150,44 +145,29 @@ proof_obligations:
   formal: '|softmax_B(x) - softmax_scalar(x)| < n * eps'
   tolerance: 1.0e-5
   applies_to: softmax_parity
-  lean:
-    theorem: Theorems.SoftmaxParity
-    status: sorry
 - id: SSP-EQ-002
   type: equivalence
   property: Dot product parity
-  formal: '|dot_B(a,b) - dot_scalar(a,b)| < n * eps * max(|a_i*b_i|)'
+  formal: '|dot_B(a,b) - dot_scalar(a,b)| <= 2 * gamma_n * sum_i |a_i*b_i|, gamma_n = n*u/(1 - n*u), u = eps/2, finite inputs, no overflow or underflow'
   tolerance: 8.0
   applies_to: dot_product_parity
-  lean:
-    theorem: Theorems.DotProductParity
-    status: sorry
 - id: SSP-EQ-003
   type: equivalence
   property: RMSNorm parity
   formal: '|rmsnorm_B - rmsnorm_scalar| < 1e-4'
   tolerance: 1.0e-4
   applies_to: rmsnorm_parity
-  lean:
-    theorem: Theorems.RmsnormParity
-    status: sorry
 - id: SSP-EQ-004
   type: equivalence
   property: Elementwise exact for add/sub/mul
   formal: 'add_B(a,b) == add_scalar(a,b) (bitwise)'
   applies_to: elementwise_parity
-  lean:
-    theorem: Theorems.ElementwiseParity
-    status: sorry
 - id: SSP-EQ-005
   type: equivalence
   property: Activation parity
   formal: '|act_B(x) - act_scalar(x)| < 1e-5'
   tolerance: 1.0e-5
   applies_to: activation_parity
-  lean:
-    theorem: Theorems.ActivationParity
-    status: sorry
 - id: SSP-EQ-006
   type: equivalence
   property: Kahan sum parity
