@@ -22,6 +22,8 @@ mod lora_attention_gradient_tests;
 mod model;
 mod norm;
 mod ple;
+#[cfg(test)]
+mod proj_lora_qv_gradient_tests;
 pub mod qsa;
 pub mod qwen4_fixture;
 pub mod qwen4_gated_residual;

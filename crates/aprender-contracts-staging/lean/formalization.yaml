@@ -50,7 +50,7 @@ models:
     model_of: entrenar::lora::layer::core::forward
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-ADG-01, FALSIFY-ADG-03, FALSIFY-ADG-05, FALSIFY-ADG-06, FALSIFY-ADG-07, FALSIFY-ADG-08, FALSIFY-ADG-09, FALSIFY-ADG-10, FALSIFY-ADG-11, FALSIFY-ADG-12 (contracts/adapter-gradients-v1.yaml), comparing analytic LoRA/QLoRA/attention gradients against central differences, merged weights against forward outputs, B=0 start/SGD steps, and tag dispatch
+      evidence: FALSIFY-ADG-01, FALSIFY-ADG-03, FALSIFY-ADG-05, FALSIFY-ADG-06, FALSIFY-ADG-07, FALSIFY-ADG-08, FALSIFY-ADG-09, FALSIFY-ADG-10, FALSIFY-ADG-11, FALSIFY-ADG-12, FALSIFY-ADG-13 (contracts/adapter-gradients-v1.yaml), comparing analytic LoRA/QLoRA/attention gradients against central differences, merged weights against forward outputs, B=0 start/SGD steps, and tag dispatch
   - module: ProvableContracts/Theorems/Autograd/AdaptersDora.lean
     model_of: entrenar::lora::dora::normalize_rows
     relation:

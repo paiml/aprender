@@ -233,7 +233,7 @@ section
 namespace ProvableContracts.Autograd
 open Finset
 section StartAndSGD
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.lora_start_sgd_step_progress : loraBwdB unitMat1 1 unitVec1 unitVec1 unitVec1 (0, 0) ≠ 0 ∧ loraStartSgdB1 (0, 0) ≠ 0 ∧ loraForward (fun _ : Fin 1 × Fin 1 => (2 : ℝ)) unitMat1 loraStartSgdB1 1 unitVec1 unitVec1 0 ≠ loraForward (fun _ : Fin 1 × Fin 1 => (2 : ℝ)) unitMat1 (0 : Fin 1 × Fin 1 → ℝ) 1 unitVec1 unitVec1 0 ∧ loraBwdA loraStartSgdB1 1 unitVec1 unitVec1 unitVec1 (0, 0) ≠ 0 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.lora_start_sgd_step_progress {d_out d_in r : ℕ} (W : Fin d_out × Fin d_in → ℝ) (A : Fin r × Fin d_in → ℝ) (s lr wd : ℝ) (δ x : Fin d_in → ℝ) (g : Fin d_out → ℝ) (i : Fin d_out) (k : Fin r) (hs : s ≠ 0) (hlr : lr ≠ 0) (hg : g i ≠ 0) (hAx : (∑ j : Fin d_in, A (k, j) * (δ j * x j)) ≠ 0) : loraBwdB A s δ x g (i, k) ≠ 0 ∧ sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k) ≠ 0 ∧ loraForward W A (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x i ≠ loraForward W A 0 s δ x i ∧ ∃ j : Fin d_in, loraBwdA (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x g (k, j) ≠ 0 := sorry
 end StartAndSGD
 end ProvableContracts.Autograd
 end
@@ -252,6 +252,15 @@ namespace ProvableContracts.Autograd
 open Finset
 section StartAndSGD
 theorem _root_.PvlChallenge.ProvableContracts.Autograd.lora_zero_backward_B_not_right : ¬ RightBackward (fun B' : Fin 1 × Fin 1 → ℝ => loraForward (0 : Fin 1 × Fin 1 → ℝ) unitMat1 B' 1 unitVec1 unitVec1) (fun _ _ => 0) (0 : Fin 1 × Fin 1 → ℝ) := sorry
+end StartAndSGD
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
+open Finset
+section StartAndSGD
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.lora_zero_backward_B_not_right_of_ne {d_out d_in r : ℕ} (W : Fin d_out × Fin d_in → ℝ) (A : Fin r × Fin d_in → ℝ) (B : Fin d_out × Fin r → ℝ) (s : ℝ) (δ x : Fin d_in → ℝ) (i : Fin d_out) (k : Fin r) (hs : s ≠ 0) (hAx : (∑ j : Fin d_in, A (k, j) * (δ j * x j)) ≠ 0) : ¬ RightBackward (fun B' => loraForward W A B' s δ x) (fun _ _ => 0) B := sorry
 end StartAndSGD
 end ProvableContracts.Autograd
 end

@@ -1,4 +1,5 @@
 import ProvableContracts.Defs.Autograd
+import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Analysis.Calculus.FDeriv.Add
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.Ring
@@ -584,32 +585,119 @@ def sgdDecayIter {ι : Type*} (lr wd : ℝ) (grads : ℕ → ι → ℝ) : ℕ �
   | 0, θ => θ
   | n + 1, θ => sgdDecayStep lr wd (sgdDecayIter lr wd grads n θ) (grads n)
 
-/-- One-step SGD result `B₁` from `B₀ = 0` (`LoRALayer::new`, `lora/layer/core.rs`;
-    `optim/sgd.rs`). -/
-noncomputable def loraStartSgdB1 : Fin 1 × Fin 1 → ℝ :=
-  sgdDecayStep (1 / 10) 0 (0 : Fin 1 × Fin 1 → ℝ) (loraBwdB unitMat1 1 unitVec1 unitVec1 unitVec1)
+private lemma sum_mul_self_pos {ι : Type*} [Fintype ι] {f : ι → ℝ} {a : ι}
+    (ha : f a ≠ 0) : 0 < ∑ t : ι, f t * f t :=
+  lt_of_lt_of_le (mul_self_pos.mpr ha)
+    (Finset.single_le_sum (fun t _ => mul_self_nonneg (f t)) (Finset.mem_univ a))
 
-/-- Concrete step from `LoRALayer::new` (`lora/layer/core.rs`, `B = 0`): `grad_B ≠ 0`, one SGD
-    step (`optim/sgd.rs`) gives `B₁ ≠ 0`, output changes, and then `grad_A ≠ 0`. -/
-theorem lora_start_sgd_step_progress :
-    loraBwdB unitMat1 1 unitVec1 unitVec1 unitVec1 (0, 0) ≠ 0 ∧
-      loraStartSgdB1 (0, 0) ≠ 0 ∧
-      loraForward (fun _ : Fin 1 × Fin 1 => (2 : ℝ)) unitMat1 loraStartSgdB1 1 unitVec1
-        unitVec1 0 ≠
-      loraForward (fun _ : Fin 1 × Fin 1 => (2 : ℝ)) unitMat1 (0 : Fin 1 × Fin 1 → ℝ) 1 unitVec1
-        unitVec1 0 ∧
-      loraBwdA loraStartSgdB1 1 unitVec1 unitVec1 unitVec1 (0, 0) ≠ 0 := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · simp only [loraBwdB, unitMat1, unitVec1, Fin.sum_univ_one]; norm_num
-  · simp only [loraStartSgdB1, sgdDecayStep, loraBwdB, unitMat1, unitVec1, Fin.sum_univ_one,
-      Pi.zero_apply]
-    norm_num
-  · simp only [loraForward, loraStartSgdB1, sgdDecayStep, loraBwdB, unitMat1, unitVec1,
-      Fin.sum_univ_one, Pi.zero_apply]
-    norm_num
-  · simp only [loraBwdA, loraStartSgdB1, sgdDecayStep, loraBwdB, unitMat1, unitVec1,
-      Fin.sum_univ_one, Pi.zero_apply]
-    norm_num
+/-- General step from `LoRALayer::new` (`lora/layer/core.rs`, `B = 0`) under one SGD step
+    (`optim/sgd.rs`, `sgdDecayStep lr wd 0 (loraBwdB A s δ x g)`): for all sizes, if
+    - `hs : s ≠ 0` (when `s = 0`, the LoRA branch is scaled out and gets zero gradient),
+    - `hlr : lr ≠ 0` (when `lr = 0`, SGD leaves `B = 0`),
+    - `hg : g i ≠ 0` (when `g i = 0`, row `i` receives no upstream signal), and
+    - `hAx : (∑ j, A (k, j) * (δ j * x j)) ≠ 0` (when the rank-`k` projection of `δ ⊙ x` is zero
+      — e.g. `x = 0`, `δ = 0`, or `A = 0` as in `LoRALayer::new` at `r = 1, d_in = 1` where
+      `sin(0) = 0` — then `grad_B (i, k) = 0`),
+    then `grad_B (i, k) ≠ 0`, `B₁ (i, k) ≠ 0`, the forward output at row `i` changes from the
+    `B = 0` start, and `grad_A` at `B₁` is non-zero at some `(k, j)`. -/
+theorem lora_start_sgd_step_progress {d_out d_in r : ℕ}
+    (W : Fin d_out × Fin d_in → ℝ) (A : Fin r × Fin d_in → ℝ)
+    (s lr wd : ℝ) (δ x : Fin d_in → ℝ) (g : Fin d_out → ℝ)
+    (i : Fin d_out) (k : Fin r)
+    (hs : s ≠ 0) (hlr : lr ≠ 0) (hg : g i ≠ 0)
+    (hAx : (∑ j : Fin d_in, A (k, j) * (δ j * x j)) ≠ 0) :
+    loraBwdB A s δ x g (i, k) ≠ 0 ∧
+      sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k) ≠ 0 ∧
+      loraForward W A (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x i ≠
+        loraForward W A 0 s δ x i ∧
+      ∃ j : Fin d_in,
+        loraBwdA (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x g (k, j) ≠ 0 := by
+  let h : Fin r → ℝ := fun k' => ∑ j : Fin d_in, A (k', j) * (δ j * x j)
+  have hB1 : ∀ p, sgdDecayStep lr wd 0 (loraBwdB A s δ x g) p =
+      -(lr * loraBwdB A s δ x g p) := by
+    intro p; simp only [sgdDecayStep, Pi.zero_apply]; ring
+  have hgradB : loraBwdB A s δ x g (i, k) ≠ 0 :=
+    mul_ne_zero (mul_ne_zero hs hg) hAx
+  have hB1_ne : sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k) ≠ 0 := by
+    rw [hB1]
+    exact neg_ne_zero.mpr (mul_ne_zero hlr hgradB)
+  have hout : loraForward W A (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x i ≠
+      loraForward W A 0 s δ x i := by
+    intro heq
+    have h0 := congr_fun (lora_start_output W A 0 s δ x rfl) i
+    rw [h0] at heq
+    simp only [loraForward] at heq
+    have hz : s * ∑ k' : Fin r,
+        sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k') * h k' = 0 := by
+      calc s * ∑ k' : Fin r, sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k') * h k'
+          = ((∑ j : Fin d_in, W (i, j) * x j) + s * ∑ k' : Fin r,
+              sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k') * h k') -
+              ∑ j : Fin d_in, W (i, j) * x j := by ring
+        _ = (∑ j : Fin d_in, W (i, j) * x j) - ∑ j : Fin d_in, W (i, j) * x j := by
+          dsimp only [h]; rw [heq]
+        _ = 0 := sub_self _
+    have hsum_k : s * ∑ k' : Fin r,
+        sgdDecayStep lr wd 0 (loraBwdB A s δ x g) (i, k') * h k' =
+        -(lr * (s * s) * g i) * ∑ k' : Fin r, h k' * h k' := by
+      rw [Finset.mul_sum, Finset.mul_sum]
+      refine Finset.sum_congr rfl fun k' _ => ?_
+      rw [hB1]
+      simp only [loraBwdB, h]
+      ring
+    rw [hsum_k] at hz
+    have hne : -(lr * (s * s) * g i) * ∑ k' : Fin r, h k' * h k' ≠ 0 :=
+      mul_ne_zero (neg_ne_zero.mpr (mul_ne_zero (mul_ne_zero hlr (mul_ne_zero hs hs)) hg))
+        (ne_of_gt (sum_mul_self_pos hAx))
+    exact hne hz
+  have hgradA : ∃ j : Fin d_in,
+      loraBwdA (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x g (k, j) ≠ 0 := by
+    have hex : ∃ j : Fin d_in, δ j * x j ≠ 0 := by
+      by_contra hall
+      apply hAx
+      refine Finset.sum_eq_zero fun j _ => ?_
+      have hdj : δ j * x j = 0 := by
+        by_contra hne
+        exact hall ⟨j, hne⟩
+      rw [hdj, mul_zero]
+    rcases hex with ⟨j, hdx⟩
+    refine ⟨j, ?_⟩
+    have hsum_i : loraBwdA (sgdDecayStep lr wd 0 (loraBwdB A s δ x g)) s δ x g (k, j) =
+        (-(lr * (s * s) * h k) * ∑ i' : Fin d_out, g i' * g i') * (δ j * x j) := by
+      simp only [loraBwdA]
+      congr 1
+      rw [Finset.mul_sum]
+      refine Finset.sum_congr rfl fun i' _ => ?_
+      rw [hB1]
+      simp only [loraBwdB, h]
+      ring
+    rw [hsum_i]
+    exact mul_ne_zero
+      (mul_ne_zero (neg_ne_zero.mpr (mul_ne_zero (mul_ne_zero hlr (mul_ne_zero hs hs)) hAx))
+        (ne_of_gt (sum_mul_self_pos hg)))
+      hdx
+  exact ⟨hgradB, hB1_ne, hout, hgradA⟩
+
+-- Shape `d_out = 1, d_in = 2, r = 1`: `LoRALayer::new` sets `A[0,0] = sin(0)*0.01 = 0` and
+-- `A[0,1] = sin(0.1)*0.01 ≠ 0`, so `A` is non-zero (unlike `1 × 1` where `A = 0`).
+example :
+    let W : Fin 1 × Fin 2 → ℝ := fun p => if p.2.val = 0 then 2 else 3
+    let A : Fin 1 × Fin 2 → ℝ := fun p => if p.2.val = 0 then 0 else 1 / 1000
+    let δ : Fin 2 → ℝ := fun _ => 1
+    let x : Fin 2 → ℝ := fun j => if j.val = 0 then 1 else 2
+    let g : Fin 1 → ℝ := fun _ => 1
+    loraBwdB A 1 δ x g (0, 0) ≠ 0 ∧
+      sgdDecayStep (1 / 10) 0 0 (loraBwdB A 1 δ x g) (0, 0) ≠ 0 ∧
+      loraForward W A (sgdDecayStep (1 / 10) 0 0 (loraBwdB A 1 δ x g)) 1 δ x 0 ≠
+        loraForward W A 0 1 δ x 0 ∧
+      ∃ j : Fin 2,
+        loraBwdA (sgdDecayStep (1 / 10) 0 0 (loraBwdB A 1 δ x g)) 1 δ x g (0, j) ≠ 0 := by
+  dsimp only
+  refine lora_start_sgd_step_progress _ _ 1 (1 / 10) 0 _ _ _ 0 0
+    (by norm_num) (by norm_num) (by norm_num) ?_
+  have h0 : ∀ a b : ℝ, (if (0 : Fin 2).val = 0 then a else b) = a := fun _ _ => rfl
+  have h1 : ∀ a b : ℝ, (if (1 : Fin 2).val = 0 then a else b) = b := fun _ _ => rfl
+  simp only [Fin.sum_univ_two, h0, h1]
+  norm_num
 
 /-- Old broken adapters (`lora/qlora.rs`, `lora/dora.rs`, `transformer/attention.rs`): SGD with
     weight decay fed a zero gradient keeps `B = 0` for every step count `n`. -/
@@ -644,15 +732,38 @@ example :
       fun i => ∑ j : Fin 1, (fun _ : Fin 1 × Fin 1 => (2 : ℝ)) (i, j) * (fun _ => 3) j :=
   lora_zero_grad_output_stuck _ _ 1 _ _ (1 / 10) (1 / 100) _ (fun _ => rfl) 10
 
+/-- General refutation (`lora/qlora.rs`, `lora/layer/core.rs`, `transformer/attention.rs`):
+    for all sizes, if `s ≠ 0` and `(A (δ ⊙ x))_k ≠ 0`, the zero backward for `B` is not
+    `RightBackward`. (If `s = 0` or `A (δ ⊙ x) = 0`, the `B` branch is zero so the zero backward
+    coincides with the true derivative.) -/
+theorem lora_zero_backward_B_not_right_of_ne {d_out d_in r : ℕ}
+    (W : Fin d_out × Fin d_in → ℝ) (A : Fin r × Fin d_in → ℝ)
+    (B : Fin d_out × Fin r → ℝ) (s : ℝ) (δ x : Fin d_in → ℝ)
+    (i : Fin d_out) (k : Fin r)
+    (hs : s ≠ 0) (hAx : (∑ j : Fin d_in, A (k, j) * (δ j * x j)) ≠ 0) :
+    ¬ RightBackward (fun B' => loraForward W A B' s δ x) (fun _ _ => 0) B := by
+  refine not_rightBackward_of_ne (lora_backward_B W A B s δ x)
+    (fun i' => if i' = i then 1 else 0) (i, k) ?_
+  simp only [loraBwdB, ite_true, mul_one]
+  exact mul_ne_zero hs hAx
+
+example :
+    ¬ RightBackward
+        (fun B' : Fin 1 × Fin 1 → ℝ =>
+          loraForward (0 : Fin 1 × Fin 1 → ℝ) unitMat1 B' 1 unitVec1 unitVec1)
+        (fun _ _ => 0) (0 : Fin 1 × Fin 1 → ℝ) :=
+  lora_zero_backward_B_not_right_of_ne _ _ _ 1 _ _ 0 0 (by norm_num) (by
+    simp only [unitMat1, unitVec1, Fin.sum_univ_one]; norm_num)
+
 /-- Old code refutation (`lora/qlora.rs`, `lora/layer/core.rs`, `transformer/attention.rs`):
     the zero backward for `B` is not `RightBackward` on concrete numbers. -/
 theorem lora_zero_backward_B_not_right :
     ¬ RightBackward
         (fun B' : Fin 1 × Fin 1 → ℝ =>
           loraForward (0 : Fin 1 × Fin 1 → ℝ) unitMat1 B' 1 unitVec1 unitVec1)
-        (fun _ _ => 0) (0 : Fin 1 × Fin 1 → ℝ) := by
-  refine not_rightBackward_of_ne (lora_backward_B _ _ _ _ _ _) (fun _ => 1) (0, 0) ?_
-  simp only [loraBwdB, unitMat1, unitVec1, Fin.sum_univ_one]; norm_num
+        (fun _ _ => 0) (0 : Fin 1 × Fin 1 → ℝ) :=
+  lora_zero_backward_B_not_right_of_ne _ _ _ 1 _ _ 0 0 (by norm_num) (by
+    simp only [unitMat1, unitVec1, Fin.sum_univ_one]; norm_num)
 
 end StartAndSGD
 
