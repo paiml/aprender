@@ -173,3 +173,34 @@ fn maxpool2d_two_channel_independent_argmax() {
         MaxPool2d::new(2).forward(t)
     });
 }
+
+/// Exact values, stride (1,2) under kernel (2,3): windows overlap, and on a tie
+/// the first maximum in row-major order takes the gradient.
+#[test]
+fn maxpool2d_backward_exact_values_with_ties_and_unequal_stride() {
+    autograd::clear_graph();
+
+    // Plane 0 has repeated maxima; planes 1..4 are constant, so every window ties.
+    #[rustfmt::skip]
+    let mut x = vec![
+        1.0, 3.0, 7.0, 2.0, 0.0,
+        6.0, 3.0, 7.0, 1.0, 5.0,
+        4.0, 7.0, 2.0, 9.0, 9.0,
+    ];
+    x.resize(60, -2.0);
+    let x = Tensor::new(&x, &[2, 2, 3, 5]).requires_grad();
+    let c: Vec<f32> = (1..=16).map(|i| i as f32).collect();
+
+    let y = MaxPool2d::with_options((2, 3), (1, 2)).forward(&x);
+    y.mul(&Tensor::new(&c, y.shape())).sum().backward();
+
+    let mut want = vec![0.0f32; 60];
+    (want[2], want[7], want[13]) = (3.0, 3.0, 4.0);
+    for plane in 1..4 {
+        for (i, at) in [0, 2, 5, 7].into_iter().enumerate() {
+            want[plane * 15 + at] = (plane * 4 + i + 1) as f32;
+        }
+    }
+    let grad = autograd::get_grad(x.id()).expect("MaxPool2d gradient");
+    assert_eq!(grad.data(), want);
+}

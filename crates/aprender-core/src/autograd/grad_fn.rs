@@ -1091,6 +1091,22 @@ impl GradFn for BatchNorm1dBackward {
     }
 }
 
+/// Mean and inverse standard deviation (biased, ÷ len) of one GroupNorm group.
+fn group_stats(group: &[f32], eps: f32) -> (f32, f32) {
+    let gs = group.len() as f32;
+    let mut sum = 0.0f32;
+    for &v in group {
+        sum += v;
+    }
+    let mean = sum / gs;
+    let mut var_sum = 0.0f32;
+    for &v in group {
+        var_sum += (v - mean).powi(2);
+    }
+    let var = var_sum / gs;
+    (mean, 1.0 / (var + eps).sqrt())
+}
+
 /// Gradient function for affine GroupNorm: y = x_hat * gamma_c + beta_c,
 /// where x_hat normalizes within each (sample, group) over the
 /// `channels_per_group * spatial` elements (biased ÷group_size variance).
@@ -1134,26 +1150,9 @@ impl GradFn for GroupNormBackward {
 
         for n in 0..batch_size {
             for grp in 0..self.num_groups {
-                // Group mean / biased variance.
-                let mut sum = 0.0f32;
-                for c in 0..channels_per_group {
-                    let channel_idx = grp * channels_per_group + c;
-                    for s in 0..spatial_size {
-                        let idx = n * channels * spatial_size + channel_idx * spatial_size + s;
-                        sum += x_data[idx];
-                    }
-                }
-                let mean = sum / gs;
-                let mut var_sum = 0.0f32;
-                for c in 0..channels_per_group {
-                    let channel_idx = grp * channels_per_group + c;
-                    for s in 0..spatial_size {
-                        let idx = n * channels * spatial_size + channel_idx * spatial_size + s;
-                        var_sum += (x_data[idx] - mean).powi(2);
-                    }
-                }
-                let var = var_sum / gs;
-                let std_inv = 1.0 / (var + self.eps).sqrt();
+                // A group's channels are adjacent, so its elements are one slice.
+                let first = (n * channels + grp * channels_per_group) * spatial_size;
+                let (mean, std_inv) = group_stats(&x_data[first..first + group_size], self.eps);
 
                 // First pass: x_hat, g' = g*gamma, group reductions, affine grads.
                 let mut sum_gp = 0.0f32;
@@ -1300,6 +1299,28 @@ pub(crate) struct MaxPool2dBackward {
     pub(crate) stride_w: usize,
 }
 
+impl MaxPool2dBackward {
+    /// Index into `x` of the first maximum, in row-major order, of the window at
+    /// output position `(oh, ow)` of the plane that starts at `plane`.
+    fn window_argmax(&self, x: &[f32], plane: usize, in_w: usize, at: (usize, usize)) -> usize {
+        let (oh, ow) = at;
+        let mut max_val = f32::NEG_INFINITY;
+        let mut argmax = 0usize;
+        for kh in 0..self.kernel_h {
+            for kw in 0..self.kernel_w {
+                let ih = oh * self.stride_h + kh;
+                let iw = ow * self.stride_w + kw;
+                let idx = plane + ih * in_w + iw;
+                if x[idx] > max_val {
+                    max_val = x[idx];
+                    argmax = idx;
+                }
+            }
+        }
+        argmax
+    }
+}
+
 impl GradFn for MaxPool2dBackward {
     fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
         let shape = self.input.shape();
@@ -1315,19 +1336,7 @@ impl GradFn for MaxPool2dBackward {
                 let plane = n * channels * in_h * in_w + c * in_h * in_w;
                 for oh in 0..out_h {
                     for ow in 0..out_w {
-                        let mut max_val = f32::NEG_INFINITY;
-                        let mut argmax = 0usize;
-                        for kh in 0..self.kernel_h {
-                            for kw in 0..self.kernel_w {
-                                let ih = oh * self.stride_h + kh;
-                                let iw = ow * self.stride_w + kw;
-                                let idx = plane + ih * in_w + iw;
-                                if x[idx] > max_val {
-                                    max_val = x[idx];
-                                    argmax = idx;
-                                }
-                            }
-                        }
+                        let argmax = self.window_argmax(x, plane, in_w, (oh, ow));
                         let out_idx =
                             n * channels * out_h * out_w + c * out_h * out_w + oh * out_w + ow;
                         grad_x[argmax] += g[out_idx];
