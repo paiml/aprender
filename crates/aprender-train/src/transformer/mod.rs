@@ -18,6 +18,8 @@ mod encoder_block;
 mod feedforward;
 pub mod init;
 #[cfg(test)]
+mod lora_attention_base_tests;
+#[cfg(test)]
 mod lora_attention_gradient_tests;
 mod model;
 mod norm;

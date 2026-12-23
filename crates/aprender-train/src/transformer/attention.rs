@@ -1105,17 +1105,34 @@ impl MultiHeadAttentionWithLoRA {
     /// * `attn` - Base MultiHeadAttention with pretrained weights
     /// * `rank` - LoRA rank
     /// * `alpha` - LoRA alpha scaling factor
+    ///
+    /// # Panics
+    /// Panics if `attn` carries Q/K/V biases or Q/K norm weights (this type has neither),
+    /// or if a base weight tensor does not match the configured projection dimensions.
     pub fn from_attention(attn: &MultiHeadAttention, rank: usize, alpha: f32) -> Self {
+        assert!(
+            [&attn.b_q, &attn.b_k, &attn.b_v, &attn.q_norm, &attn.k_norm]
+                .into_iter()
+                .all(Option::is_none),
+            "MultiHeadAttentionWithLoRA has no Q/K/V biases or QK norm; use forward_with_lora_adapters"
+        );
         let hidden_size = attn.config.hidden_size;
         let q_dim = attn.config.q_dim();
         let kv_hidden_size = attn.config.num_kv_heads * attn.config.head_dim();
 
+        let proj = |w: &Tensor, d_in: usize, d_out: usize| {
+            assert_eq!(w.len(), d_out * d_in, "Base weight size mismatch");
+            let data = w.data();
+            let slice = data.as_slice().expect("contiguous base weight");
+            let transposed = crate::autograd::transpose(slice, d_out, d_in);
+            LoRAProjection::new(Tensor::from_vec(transposed, false), d_in, d_out, rank, alpha)
+        };
         Self {
             config: attn.config.clone(),
-            q_proj: LoRAProjection::new(attn.w_q.clone(), hidden_size, q_dim, rank, alpha),
-            k_proj: LoRAProjection::new(attn.w_k.clone(), hidden_size, kv_hidden_size, rank, alpha),
-            v_proj: LoRAProjection::new(attn.w_v.clone(), hidden_size, kv_hidden_size, rank, alpha),
-            o_proj: LoRAProjection::new(attn.w_o.clone(), q_dim, hidden_size, rank, alpha),
+            q_proj: proj(&attn.w_q, hidden_size, q_dim),
+            k_proj: proj(&attn.w_k, hidden_size, kv_hidden_size),
+            v_proj: proj(&attn.w_v, hidden_size, kv_hidden_size),
+            o_proj: proj(&attn.w_o, q_dim, hidden_size),
         }
     }
 
@@ -1124,9 +1141,18 @@ impl MultiHeadAttentionWithLoRA {
     /// LoRA is applied to all Q, K, V, O projections
     pub fn forward(&self, x: &Tensor, seq_len: usize) -> Tensor {
         // Project Q, K, V with LoRA
-        let q = self.q_proj.forward(x, seq_len);
-        let k = self.k_proj.forward(x, seq_len);
+        let mut q = self.q_proj.forward(x, seq_len);
+        let mut k = self.k_proj.forward(x, seq_len);
         let v = self.v_proj.forward(x, seq_len);
+
+        let rope_theta = self.config.rope_theta;
+        if rope_theta > 0.0 {
+            let head_dim = self.config.head_dim();
+            q = apply_rope(&q, seq_len, self.config.num_attention_heads, head_dim, rope_theta)
+                .expect("rope");
+            k = apply_rope(&k, seq_len, self.config.num_kv_heads, head_dim, rope_theta)
+                .expect("rope");
+        }
 
         let concat_tensor = MultiHeadAttention::attend(&self.config, &q, &k, &v, seq_len);
 

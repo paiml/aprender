@@ -5,7 +5,7 @@ use crate::transformer::qwen4_gated_residual::wrap_op;
 use crate::transformer::qwen4_real_load::QuantTensor;
 use crate::{Error, Result, Tensor};
 use realizar::qwen4_parity::{route_top_k, TieBreakOrder};
-use realizar::qwen4_qmat::{QExperts, QMat};
+use realizar::qwen4_qmat::QExperts;
 use std::collections::BTreeMap;
 
 /// Frozen-expert MoE layer: quantized routed experts + trainable `shexp` SwiGLU + `shared_gate`.
@@ -83,17 +83,18 @@ struct RoutedTape<'a> {
     steps: Vec<Vec<ExpertStep>>,
 }
 
-/// `out += m^T v`, one decoded row at a time.
-fn add_transposed(m: &QMat<'_>, v: &[f32], out: &mut [f32]) -> std::result::Result<(), String> {
+/// `out += q^T v`, decoding one row at a time.
+fn add_transposed(q: &QuantTensor, v: &[f32], out: &mut [f32]) -> std::result::Result<(), String> {
+    let m = q.qmat().map_err(|e| e.to_string())?;
     for (r, &vr) in v.iter().enumerate() {
         out.iter_mut().zip(m.row(r)?).for_each(|(o, mv)| *o += vr * mv);
     }
     Ok(())
 }
 
-/// The matrix of expert `id` out of a merged `[experts, rows, cols]` tensor.
-fn expert_of(qt: &QuantTensor, id: usize, experts: usize) -> QuantTensor {
-    let len = qt.bytes.len() / experts;
+/// The matrix of expert `id` out of a validated `[experts, rows, cols]` tensor.
+fn expert_of(qt: &QuantTensor, id: usize) -> QuantTensor {
+    let len = qt.bytes.len() / (qt.dims[0] as usize);
     QuantTensor {
         name: qt.name.clone(),
         qtype: qt.qtype,
@@ -110,7 +111,7 @@ impl<'a> RoutedTape<'a> {
     fn push(&mut self, t: usize, step: ExpertStep) {
         let m = self.moe;
         self.experts.entry(step.id).or_insert_with(|| {
-            [&m.gate_exps, &m.up_exps, &m.down_exps].map(|q| expert_of(q, step.id, m.num_experts))
+            [&m.gate_exps, &m.up_exps, &m.down_exps].map(|q| expert_of(q, step.id))
         });
         self.steps[t].push(step);
     }
@@ -127,8 +128,23 @@ impl<'a> RoutedTape<'a> {
     }
 }
 
-fn mat(q: &QuantTensor) -> std::result::Result<QMat<'_>, String> {
-    q.qmat().map_err(|e| e.to_string())
+/// Accumulate `dL/dx` from `w * down(silu(gate x) * up x)` into `gxt`.
+fn expert_vjp(
+    [gate, up, down]: &[QuantTensor; 3],
+    step: &ExpertStep,
+    go: &[f32],
+    gxt: &mut [f32],
+) -> std::result::Result<(), String> {
+    let mut back = vec![0.0f32; step.g.len()];
+    add_transposed(down, go, &mut back)?;
+    let (mut gg, mut gu) = (back.clone(), back);
+    for ((&g, &u), (dg, du)) in step.g.iter().zip(&step.u).zip(gg.iter_mut().zip(&mut gu)) {
+        let sig = 1.0 / (1.0 + (-g).exp());
+        *dg *= step.w * u * (sig + g * sig * (1.0 - sig));
+        *du *= step.w * g * sig;
+    }
+    add_transposed(gate, &gg, gxt)?;
+    add_transposed(up, &gu, gxt)
 }
 
 /// `dL/dx` of `sum_e w_e(x) * down_e(silu(gate_e x) * up_e x)`, where `w` is the
@@ -140,24 +156,14 @@ fn routed_vjp(
     grad: &[f32],
     h: usize,
 ) -> std::result::Result<Vec<f32>, String> {
-    let router = mat(router)?;
+    let router = router.qmat().map_err(|e| e.to_string())?;
     let mut gx = vec![0.0f32; grad.len()];
     for ((token, go), gxt) in steps.iter().zip(grad.chunks(h)).zip(gx.chunks_mut(h)) {
         let score: Vec<f32> =
             token.iter().map(|s| s.d.iter().zip(go).map(|(a, b)| a * b).sum()).collect();
         let mean: f32 = token.iter().zip(&score).map(|(s, v)| s.w * v).sum();
         for (s, &sc) in token.iter().zip(&score) {
-            let [gate, up, down] = &experts[&s.id];
-            let mut back = vec![0.0f32; s.g.len()];
-            add_transposed(&mat(down)?, go, &mut back)?;
-            let (mut gg, mut gu) = (back.clone(), back);
-            for i in 0..s.g.len() {
-                let sig = 1.0 / (1.0 + (-s.g[i]).exp());
-                gg[i] *= s.w * s.u[i] * (sig + s.g[i] * sig * (1.0 - sig));
-                gu[i] *= s.w * s.g[i] * sig;
-            }
-            add_transposed(&mat(gate)?, &gg, gxt)?;
-            add_transposed(&mat(up)?, &gu, gxt)?;
+            expert_vjp(&experts[&s.id], s, go, gxt)?;
             // d softmax: dL/dlogit[e] = w[e] * (score[e] - mean)
             let gl = s.w * (sc - mean);
             gxt.iter_mut().zip(router.row(s.id)?).for_each(|(o, r)| *o += gl * r);
@@ -168,6 +174,12 @@ fn routed_vjp(
 
 impl Qwen4FrozenMoe {
     /// Forward pass: frozen top-k routed experts + trainable `shared_gate * shexp(x)`.
+    ///
+    /// When `x.requires_grad()` is true, the backward tape retains a copy of `router` and of
+    /// the encoded `gate_exps`, `up_exps`, and `down_exps` slices for each distinct routed
+    /// expert selected in this call (at most `min(num_experts, seq * top_k)` experts) until
+    /// the autograd graph is dropped. When `x.requires_grad()` is false, no tape is allocated
+    /// and nothing is copied.
     pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
         let h = self.hidden;
         if h == 0 || x.is_empty() || x.len() % h != 0 {
@@ -223,7 +235,7 @@ impl Qwen4FrozenMoe {
         let gate = sigmoid_t(&matmul_nt(x, &self.ffn_gate_inp_shexp, seq, h, 1));
         let shared_scaled = broadcast_gate_mul(&gate, &shexp, seq, h);
         let routed = match tape {
-            Some(tape) => tape.wrap(routed_out, x),
+            Some(t) => t.wrap(routed_out, x),
             None => Tensor::from_vec(routed_out, false),
         };
         Ok(add(&routed, &shared_scaled))

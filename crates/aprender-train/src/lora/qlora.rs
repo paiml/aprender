@@ -61,7 +61,7 @@ impl QLoRALayer {
             d_in: lora_layer.d_in(),
             rank: lora_layer.rank(),
             scale: lora_layer.scale(),
-            merged: false,
+            merged: lora_layer.is_merged(),
         }
     }
 
@@ -80,7 +80,7 @@ impl QLoRALayer {
             d_in: lora_layer.d_in(),
             rank: lora_layer.rank(),
             scale: lora_layer.scale(),
-            merged: false,
+            merged: lora_layer.is_merged(),
         }
     }
 
@@ -199,7 +199,7 @@ impl QLoRALayer {
         }
     }
 
-    /// Check if merged (always false for quantized layers)
+    /// Check if merged (preserved from `LoRALayer`; in-place merge is not supported)
     pub fn is_merged(&self) -> bool {
         self.merged
     }
@@ -217,6 +217,9 @@ impl QLoRALayer {
         } else {
             dequantize_4bit(&self.base_weight_quantized)
         };
+        if self.merged {
+            return merged;
+        }
 
         // Compute scale * B @ A and add to merged weights
         // A: [rank, d_in], B: [d_out, rank]

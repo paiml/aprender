@@ -22,14 +22,17 @@ fn normalize_rows(m: &Tensor, y: &Tensor, e: &Tensor, d_in: usize) -> Tensor {
     let out = (0..yd.len()).map(|i| md[i] * (yd[i] / norms[i].max(1e-8))).collect();
     wrap_op(out, [m, y, e], move |g| {
         let n: Vec<f32> = norms.iter().map(|v| v.max(1e-8)).collect();
-        let gm = (0..yd.len()).map(|i| g[i] * yd[i] / n[i]).collect();
-        let gy = (0..yd.len()).map(|i| g[i] * md[i] / n[i]).collect();
+        let gm = (0..yd.len()).map(|i| g[i] * (yd[i] / n[i])).collect();
+        let gy = (0..yd.len()).map(|i| g[i] * (md[i] / n[i])).collect();
         // d n[i] / d E[i, j] = E[i, j] / n[i], and zero where the floor holds n[i]
         let ge = (0..ed.len())
             .map(|ij| {
                 let i = ij / d_in;
-                let dn = if norms[i] > 1e-8 { ed[ij] / n[i] } else { 0.0 };
-                -g[i] * md[i] * yd[i] / (n[i] * n[i]) * dn
+                if norms[i] > 1e-8 {
+                    -g[i] * md[i] * (yd[i] / n[i]) * (ed[ij] / n[i]) / n[i]
+                } else {
+                    0.0
+                }
             })
             .collect();
         Some([gm, gy, ge])
@@ -91,7 +94,7 @@ impl DoRALayer {
     pub fn forward(&self, x: &Tensor) -> Tensor {
         assert_eq!(x.len(), self.d_in, "Input size must match d_in");
 
-        // (W + scale*B@A) @ x, and the matrix E = W + scale*B@A whose rows are its norms
+        // (W + scale*B@A) @ x, and the matrix E = W + scale*B@A whose rows give the norms
         let y = self.lora.forward(x);
         let lora = &self.lora;
         let ba = matmul(lora.lora_b(), lora.lora_a(), self.d_out, lora.rank(), self.d_in);

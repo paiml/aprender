@@ -1,7 +1,7 @@
 //! `MultiHeadAttentionWithLoRA`: every adapter and the input have the gradient a
 //! central difference gives, and training moves the adapters only.
 
-use super::{MultiHeadAttention, MultiHeadAttentionWithLoRA, TransformerConfig};
+use super::{ModelArchitecture, MultiHeadAttention, MultiHeadAttentionWithLoRA, TransformerConfig};
 use crate::autograd::{add_scaled, backward};
 use crate::optim::{Optimizer, SGD};
 use crate::Tensor;
@@ -27,13 +27,17 @@ fn config() -> TransformerConfig {
 }
 
 /// Adapters moved away from zero so that `A` and `B` both have a gradient.
-fn model() -> MultiHeadAttentionWithLoRA {
-    let base = MultiHeadAttention::new(&config());
+fn model_for(cfg: TransformerConfig) -> MultiHeadAttentionWithLoRA {
+    let base = MultiHeadAttention::new(&cfg);
     let mut model = MultiHeadAttentionWithLoRA::from_attention(&base, 2, 2.0);
     for (i, t) in model.lora_params_mut().into_iter().enumerate() {
         *t.data_mut() = Array1::from(pseudo(t.len(), i as f32));
     }
     model
+}
+
+fn model() -> MultiHeadAttentionWithLoRA {
+    model_for(config())
 }
 
 fn input() -> Vec<f32> {
@@ -120,4 +124,28 @@ fn training_moves_all_adapters_and_no_frozen_weight() {
         assert_ne!(model.lora_params()[p].data().to_vec(), before[p], "{name} did not move");
     }
     assert_eq!(frozen_bits(&model), frozen);
+}
+
+#[test]
+fn encoder_adapters_and_input_match_central_differences() {
+    let enc =
+        TransformerConfig { architecture: ModelArchitecture::Encoder, rope_theta: 0.0, ..config() };
+    let mut model = model_for(enc);
+    let x = Tensor::from_vec(input(), true);
+    run_backward(&mut model.forward(&x, SEQ));
+    assert_matches("x", &grad_of(&x, "x"), |i, d| {
+        let mut moved = input();
+        moved[i] += d;
+        loss(&model, moved)
+    });
+    for (p, name) in NAMES.iter().enumerate() {
+        let analytic = grad_of(model.lora_params()[p], name);
+        assert_matches(name, &analytic, |i, d| {
+            let old = model.lora_params()[p].data()[i];
+            model.lora_params_mut()[p].data_mut()[i] = old + d;
+            let value = loss(&model, input());
+            model.lora_params_mut()[p].data_mut()[i] = old;
+            value
+        });
+    }
 }
