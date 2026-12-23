@@ -56,38 +56,11 @@ impl SpecAugment {
         let mut result = spec.to_vec();
         let mut rng = rand::rng();
 
-        // Apply frequency masks
         for _ in 0..self.num_freq_masks {
-            let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
-            let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
-
-            for freq in f0..f0 + f {
-                if freq < freq_bins {
-                    for t in 0..time_steps {
-                        let idx = freq * time_steps + t;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_freq_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
-
-        // Apply time masks
         for _ in 0..self.num_time_masks {
-            let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
-            let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
-
-            for time in t0..t0 + t {
-                if time < time_steps {
-                    for freq in 0..freq_bins {
-                        let idx = freq * time_steps + time;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_time_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
 
         result
@@ -100,19 +73,7 @@ impl SpecAugment {
         let mut rng = rand::rng();
 
         for _ in 0..self.num_freq_masks {
-            let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
-            let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
-
-            for freq in f0..f0 + f {
-                if freq < freq_bins {
-                    for t in 0..time_steps {
-                        let idx = freq * time_steps + t;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_freq_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
 
         result
@@ -125,22 +86,56 @@ impl SpecAugment {
         let mut rng = rand::rng();
 
         for _ in 0..self.num_time_masks {
-            let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
-            let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
+            self.draw_time_mask(&mut result, &mut rng, freq_bins, time_steps);
+        }
 
-            for time in t0..t0 + t {
-                if time < time_steps {
-                    for freq in 0..freq_bins {
-                        let idx = freq * time_steps + time;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
+        result
+    }
+
+    /// Draw one frequency mask and write it into `result`.
+    fn draw_freq_mask(
+        &self,
+        result: &mut [f32],
+        rng: &mut impl Rng,
+        freq_bins: usize,
+        time_steps: usize,
+    ) {
+        let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
+        let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
+
+        for freq in f0..f0 + f {
+            if freq < freq_bins {
+                for t in 0..time_steps {
+                    let idx = freq * time_steps + t;
+                    if idx < result.len() {
+                        result[idx] = self.mask_value;
                     }
                 }
             }
         }
+    }
 
-        result
+    /// Draw one time mask and write it into `result`.
+    fn draw_time_mask(
+        &self,
+        result: &mut [f32],
+        rng: &mut impl Rng,
+        freq_bins: usize,
+        time_steps: usize,
+    ) {
+        let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
+        let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
+
+        for time in t0..t0 + t {
+            if time < time_steps {
+                for freq in 0..freq_bins {
+                    let idx = freq * time_steps + time;
+                    if idx < result.len() {
+                        result[idx] = self.mask_value;
+                    }
+                }
+            }
+        }
     }
 
     #[must_use]
