@@ -198,6 +198,8 @@ impl RandAugment {
     ///
     /// * `n` - Number of augmentations to apply
     /// * `m` - Magnitude (0-30)
+    ///
+    /// The default set holds `Sharpness`, which has no effect today.
     #[must_use]
     pub fn new(n: usize, m: usize) -> Self {
         Self {
@@ -216,8 +218,24 @@ impl RandAugment {
     }
 
     /// Set custom augmentation types.
+    ///
+    /// # Panics
+    ///
+    /// On `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and
+    /// `Equalize`: they are not supported yet and leave the image unchanged.
     #[must_use]
     pub fn with_augmentations(mut self, augs: Vec<AugmentationType>) -> Self {
+        use AugmentationType::{Brightness, Contrast, Identity, Rotate, TranslateX, TranslateY};
+        for aug in &augs {
+            assert!(
+                matches!(
+                    aug,
+                    Identity | Rotate | TranslateX | TranslateY | Brightness | Contrast
+                ),
+                "augmentation {aug:?} is not supported yet; use Identity, Rotate, \
+                 TranslateX, TranslateY, Brightness or Contrast"
+            );
+        }
         self.augmentations = augs;
         self
     }
@@ -245,6 +263,14 @@ impl RandAugment {
     }
 
     /// Apply a single augmentation to image data (simplified).
+    ///
+    /// `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and `Equalize`
+    /// have no effect today: the image is returned unchanged.
+    ///
+    /// # Panics
+    ///
+    /// For a translation, on a non-empty image whose length is not a multiple
+    /// of `h * w`.
     ///
     /// # Arguments
     ///
@@ -284,10 +310,12 @@ impl RandAugment {
                 }
             }
             AugmentationType::TranslateX => {
+                Self::check_whole_channels(image.len(), h, w);
                 let shift = ((mag - 0.5) * w as f32 * 0.3) as i32;
                 Self::shift_horizontal(&mut result, h, w, shift);
             }
             AugmentationType::TranslateY => {
+                Self::check_whole_channels(image.len(), h, w);
                 let shift = ((mag - 0.5) * h as f32 * 0.3) as i32;
                 Self::shift_vertical(&mut result, h, w, shift);
             }
@@ -302,6 +330,14 @@ impl RandAugment {
         }
 
         result
+    }
+
+    /// A translation moves whole `h`x`w` channels; an empty image stays empty.
+    fn check_whole_channels(len: usize, h: usize, w: usize) {
+        assert!(
+            len == 0 || (h * w > 0 && len % (h * w) == 0),
+            "image of {len} values does not hold whole {h}x{w} channels"
+        );
     }
 
     fn shift_horizontal(data: &mut [f32], h: usize, w: usize, shift: i32) {
