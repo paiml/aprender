@@ -1,0 +1,160 @@
+metadata:
+  version: 1.0.0
+  kind: pattern   # a row-layout rule over three layers, not a SIMD kernel
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: Row order of the GRU, LSTM and Bidirectional outputs, and the backward step of the row gather
+  references:
+  - Cho et al. (2014) Learning Phrase Representations using RNN Encoder-Decoder
+  - Hochreiter & Schmidhuber (1997) Long Short-Term Memory
+equations:
+  gru_rows:
+    formula: 'output[(b*T + t)*H + f] = h_t[b*H + f]'
+    domain: batch B, steps T, hidden size H; h_t the flat [B, H] state after step t
+    codomain: flat [B, T, H]
+    invariants:
+    - a sample in a batch gets the rows it gets alone
+  lstm_rows:
+    formula: 'output[(b*T + t)*H + f] = h_t[b*H + f]'
+    domain: as gru_rows; the cell state is carried next to h and not stacked
+    codomain: flat [B, T, H]
+    invariants:
+    - a sample in a batch gets the rows it gets alone
+  bidirectional_rows:
+    formula: 'output[(b*T + t)*2H + f] = fwd_t[b, f]; output[(b*T + t)*2H + H + f] = bwd_(T-1-t)[b, f]'
+    domain: bwd runs on the sequence with the time axis reversed
+    codomain: flat [B, T, 2H]
+    invariants:
+    - a sample in a batch gets the rows it gets alone
+  gather_rows_backward:
+    formula: 'grad_x[j] = sum of g[i] over the output positions i that read x[j]'
+    domain: output[i] = x[source(i)]
+    codomain: shape of x
+    invariants:
+    - the backward step is the transpose of the gather
+proof_obligations:
+- id: RNN-ORD-001
+  type: equivalence
+  property: GRU output is in the order [sample][step]
+  formal: 'stack_steps(h)[(b*T + t)*H + f] = h_t[b*H + f] for all B, T, H'
+  applies_to: gru_rows
+  lean_theorem: ProvableContracts.Autograd.stackSteps_order
+  lean:
+    theorem: ProvableContracts.Autograd.stackSteps_order
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.getElem?_flatMap_const
+    - ProvableContracts.Autograd.stackStepsWrong_mismatch
+    mathlib_imports: []
+    notes: >-
+      About the list model of gather_rows and stack_steps; that the Rust code follows it is tested
+      (FALSIFY-RNN-001), not proved. stackStepsWrong_mismatch: the old [step][sample] order is wrong
+      for B = 2, T = 2, H = 1.
+- id: RNN-ORD-002
+  type: invariant
+  property: A sample in a batch gets the GRU rows it gets alone
+  formal: 'block b of the output on the batch = output on sample b with batch size 1'
+  applies_to: gru_rows
+  lean_theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
+  lean:
+    theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.stackSteps_order
+    mathlib_imports: []
+    notes: >-
+      Hypothesis, assumed and not proved here: forward_step applies one per-row function to each
+      row. Initial states are given per row. Real-valued or f32: the statement holds for any
+      element type, so no rounding argument is needed for the layout.
+- id: RNN-ORD-003
+  type: invariant
+  property: A sample in a batch gets the LSTM rows it gets alone
+  formal: 'as RNN-ORD-002, with the row state (h, c)'
+  applies_to: lstm_rows
+  lean_theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
+  lean:
+    theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.stackSteps_order
+    mathlib_imports: []
+    notes: Same hypothesis as RNN-ORD-002; the row state type holds h and c.
+- id: RNN-ORD-004
+  type: equivalence
+  property: Bidirectional output layout
+  formal: 'row t of sample b = forward state after step t, then backward state after step T-1-t'
+  applies_to: bidirectional_rows
+  lean_theorem: ProvableContracts.Autograd.bidirectional_order
+  lean:
+    theorem: ProvableContracts.Autograd.bidirectional_order
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.stackSteps_order
+    mathlib_imports: []
+    notes: Covers reverse_sequence and concat_last_dim. Same row-wise hypothesis.
+- id: RNN-ORD-005
+  type: invariant
+  property: A sample in a batch gets the Bidirectional rows it gets alone
+  formal: 'Bidirectional: block b of the batch output = output on sample b alone'
+  applies_to: bidirectional_rows
+  lean_theorem: ProvableContracts.Autograd.bidirectional_sample_eq
+  lean:
+    theorem: ProvableContracts.Autograd.bidirectional_sample_eq
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.bidirectional_order
+    mathlib_imports: []
+    notes: Same row-wise hypothesis.
+- id: RNN-GRAD-006
+  type: equivalence
+  property: Backward step of gather_rows
+  formal: 'RightBackward (x -> x . source) (scatter-add of g into the sources)'
+  applies_to: gather_rows_backward
+  lean_theorem: ProvableContracts.Autograd.gather_rightBackward
+  lean:
+    theorem: ProvableContracts.Autograd.gather_rightBackward
+    module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
+    status: proved
+    depends_on: []
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      Over real numbers, for an index map from output to source positions; a source position read
+      twice adds up. Rounding, and that GatherBackward's loop follows the fold, are tested
+      (FALSIFY-RNN-006), not proved.
+falsification_tests:
+- id: FALSIFY-RNN-001
+  rule: GRU row order
+  prediction: each sample of a batch of two gets the rows it gets alone
+  test: cargo test -p aprender-core --lib test_gru_batch_layout_matches_single
+  if_fails: stack_steps returns [step][sample] under the shape [batch, step]
+- id: FALSIFY-RNN-002
+  rule: LSTM row order
+  prediction: each sample of a batch of two gets the rows it gets alone
+  test: cargo test -p aprender-core --lib test_lstm_batch_layout_matches_single
+  if_fails: LSTM mixes rows of different samples
+- id: FALSIFY-RNN-003
+  rule: Bidirectional row order
+  prediction: each sample of a batch of two gets the rows it gets alone
+  test: cargo test -p aprender-core --lib test_bidirectional_batch_layout_matches_single
+  if_fails: the reversed or concatenated output mixes rows of different samples
+- id: FALSIFY-RNN-006
+  rule: Gradients through the row gathers
+  prediction: the gradients of a GRU equal central differences
+  test: cargo test -p aprender-core --lib falsify_rnn_gru_backward
+  if_fails: GatherBackward sends gradient rows to the wrong source
+- id: FALSIFY-RNN-004
+  rule: Gradients through the LSTM row gathers
+  prediction: the gradients of an LSTM equal central differences
+  test: cargo test -p aprender-core --lib falsify_rnn_lstm_backward
+  if_fails: the stacked LSTM states pass no gradient back
+- id: FALSIFY-RNN-005
+  rule: Gradients through reverse and concatenation
+  prediction: the gradients of a Bidirectional layer equal central differences
+  test: cargo test -p aprender-core --lib falsify_rnn_bidirectional_backward
+  if_fails: reverse_sequence or concat_last_dim sends gradient rows to the wrong source
