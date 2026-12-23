@@ -70,3 +70,11 @@ fn falsify_lg_cross_entropy_label_smoothing_backward() {
         }
     }
 }
+
+#[test]
+#[should_panic(expected = "Target class 3 out of bounds for 3 classes")]
+fn falsify_lg_nll_target_out_of_range() {
+    // One row too far in the first of two rows would read the second row.
+    let targets = Tensor::new(&[3.0, 0.0], &[2]);
+    let _ = NLLLoss::new().forward(&Tensor::new(&P, &[2, 3]), &targets);
+}
