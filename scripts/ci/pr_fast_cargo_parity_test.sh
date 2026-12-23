@@ -235,5 +235,25 @@ run_plan compute-bin 'aprender-compute dep bin\n' '' || no "compute-bin: pr_fast
 expect_call compute-bin 'nextest run --profile ci -p aprender-compute --bins --locked --no-tests=pass'
 absent compute-bin 'test -p aprender-compute --bins --locked'
 
+# cases 36-39 (#7073): a DIRECTLY changed apr-cli owes the root e2e tests, which start the built `apr`, in the same call ALL
+# mode makes, after its own integration tests. The planner cannot list them: tests.txt drops targets with required-features.
+E2E='test -p aprender --tests --locked'
+run_plan apr-direct 'apr-cli direct bin,lib,test\naprender dep bin,lib,test\n' 'apr-cli cli_commands\n' || no "apr-direct: pr_fast_cargo.sh failed"
+expect_call apr-direct 'test -p apr-cli --test cli_commands --locked'
+expect_call apr-direct "$E2E"
+run_plan apr-direct-no-tests 'apr-cli direct bin,lib\naprender dep bin,lib,test\n' '' || no "apr-direct-no-tests: pr_fast_cargo.sh failed"
+expect_call apr-direct-no-tests "$E2E"
+run_plan apr-dep 'aprender-serve direct lib,test\napr-cli dep bin,lib,test\naprender dep bin,lib,test\n' "$TESTS_OK" || no "apr-dep: pr_fast_cargo.sh failed"
+absent apr-dep "$E2E"
+# a failing e2e run fails the script
+cat > "$t/bin-red" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" != 'test -p aprender --tests --locked' ] || exit 101
+STUB
+mkdir -p "$t/redbin"; mv -- "$t/bin-red" "$t/redbin/cargo"; chmod +x "$t/redbin/cargo"
+if PATH="$t/redbin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-apr-direct" > "$t/run-e2e-red.log" 2>&1; then
+  no "a failing root e2e run exited 0"
+else ok; fi
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

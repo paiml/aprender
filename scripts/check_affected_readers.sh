@@ -13,10 +13,10 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
 EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"|"evidence"'
-APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)|(join|new|from)\("([^"]*/)?apr-cli/?"\)|cargo_bin!?\("apr"\)'   # apr-cli's files, package or binary, named by a non-comment line
+APR_CLI_PAT='crates/apr-cli|apr-cli/|"apr-cli"|-p apr-cli|CARGO_BIN_EXE_apr"|Command::new\("apr"\)|crate_(dir|src_text)\("apr-cli"\)|(join|new|from)\("([^"]*/)?apr-cli/?"\)|cargo_bin!?\("apr"\)|"--bin",[[:space:]]*"apr"|--bin[ =]apr([^A-Za-z0-9_-]|$)|cargo_bin_cmd!\("apr"\)|which(::which)?\("apr"\)'   # apr-cli's files, package or binary, named by a non-comment line
 # A walk or root over crates/ reads every member's files, apr-cli's included, without naming it. The guard cannot tell a test
 # walk from a production one, so every crate that matches this is in APR_CLI_READERS (fail closed, by pattern).
-WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*|(join|new|from)\("([^"]*/)?crates/?"\)'
+WALK_ROOT_PAT='join\("crates"\)|new\("crates"\)|from\("crates"\)|crates_dir|crates/\*|(join|new|from)\("([^"]*/)?crates/?"\)|\.\./\.\./crates"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() {
   local raw lines
@@ -350,6 +350,14 @@ if [ "${1:-}" = "--self-test" ]; then
   assert_red 'cargo_bin("apr") binary (APR_CLI_READERS)' 'zz-apr6(APR_CLI_READERS)'
   fresh zz-apr7; printf '%s\n' 'fn f() { let _ = root.join("../apr-cli"); }' >"$t/crates/zz-apr7/src/x.rs"
   assert_red 'root.join("../apr-cli") (APR_CLI_READERS)' 'zz-apr7(APR_CLI_READERS)'
+  fresh zz-apr8; printf '%s\n' 'fn f() { let _ = Command::new("cargo").args(["run", "--bin", "apr"]); }' >"$t/crates/zz-apr8/src/x.rs"
+  assert_red 'cargo run "--bin", "apr" (APR_CLI_READERS)' 'zz-apr8(APR_CLI_READERS)'
+  fresh zz-apr9; printf '%s\n' 'fn f() { let _ = sh("cargo run --bin apr -- --version"); }' >"$t/crates/zz-apr9/src/x.rs"
+  assert_red 'cargo run --bin apr in one string (APR_CLI_READERS)' 'zz-apr9(APR_CLI_READERS)'
+  fresh zz-apr10; printf '%s\n' 'fn f() { let _ = cargo_bin_cmd!("apr"); }' >"$t/crates/zz-apr10/src/x.rs"
+  assert_red 'cargo_bin_cmd!("apr") binary (APR_CLI_READERS)' 'zz-apr10(APR_CLI_READERS)'
+  fresh zz-apr11; printf '%s\n' 'fn f() { let _ = which::which("apr"); }' >"$t/crates/zz-apr11/src/x.rs"
+  assert_red 'which("apr") on the PATH (APR_CLI_READERS)' 'zz-apr11(APR_CLI_READERS)'
   fresh zz-apr4; printf '%s\n' '//! apr-cli is named in prose: crates/apr-cli/src/main.rs' 'fn f() {}' >"$t/crates/zz-apr4/src/x.rs"
   rc=0; out="$(check crates 2>&1)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test (apr-cli comment only is not a reader): rc=$rc out=$out"; fail=1; }
@@ -361,6 +369,8 @@ if [ "${1:-}" = "--self-test" ]; then
   assert_red 'walk over crates/ by an unlisted crate (APR_CLI_READERS walk)' 'zz-walk(APR_CLI_READERS walk over crates/)'
   fresh zz-walk5; printf '%s\n' 'fn f() { let _ = std::fs::read_dir(root.join("../../crates")); }' >"$t/crates/zz-walk5/src/x.rs"
   assert_red 'read_dir(root.join("../../crates")) walk (APR_CLI_READERS walk)' 'zz-walk5(APR_CLI_READERS walk over crates/)'
+  fresh zz-walk6; printf '%s\n' 'fn f() { let _ = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates")); }' >"$t/crates/zz-walk6/src/x.rs"
+  assert_red 'concat!(.., "/../../crates") walk (APR_CLI_READERS walk)' 'zz-walk6(APR_CLI_READERS walk over crates/)'
   fresh zz-walk2; printf '%s\n' 'fn f() { let _ = PathBuf::from("crates"); }' >"$t/crates/zz-walk2/src/x.rs"
   assert_red 'PathBuf::from("crates") root by an unlisted crate' 'zz-walk2(APR_CLI_READERS walk over crates/)'
   fresh zz-walk3; printf '%s\n' 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-walk3/src/x.rs"
