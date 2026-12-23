@@ -60,10 +60,16 @@ pub(crate) struct LayerNormBackward {
 impl BackwardOp for LayerNormBackward {
     fn backward(&self) {
         if let Some(grad_output) = self.result_grad.borrow().as_ref() {
-            let h = (self.normalized.len() / self.stds.len().max(1)).max(1);
+            // A row is as long as gamma, also with zero rows. A single row is all of
+            // `normalized`: `layer_norm` does not force gamma to the length of x.
+            let width = match self.stds.len() {
+                1 => self.normalized.len(),
+                _ => self.gamma.len(),
+            };
+            let h = width.max(1); // `chunks(0)` panics
             let n = h as f32;
             let sum_rows = |v: &Array1<f32>| {
-                let mut sum = Array1::<f32>::zeros(h);
+                let mut sum = Array1::<f32>::zeros(width);
                 v.iter().enumerate().for_each(|(i, &g)| sum[i % h] += g);
                 sum
             };

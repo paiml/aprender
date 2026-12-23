@@ -921,6 +921,17 @@ mod batched_backward_tests {
     }
 
     #[test]
+    fn layernorm_batched_zero_rows_gives_gradients_of_the_hidden_size() {
+        let ln = LayerNorm::new(4, EPS);
+        let x = Tensor::from_vec(Vec::new(), false);
+        let mut y = ln.forward_batched(&x, 0, 4);
+        crate::autograd::backward(&mut y, Some(Vec::new().into()));
+        for grad in [ln.weight.grad(), ln.bias.grad()].into_iter().flatten() {
+            assert_eq!(grad.to_vec(), vec![0.0; 4]);
+        }
+    }
+
+    #[test]
     fn layernorm_from_params_rejects_missing_weight_or_bias() {
         let h = 4;
         let mut only_weight = HashMap::new();
