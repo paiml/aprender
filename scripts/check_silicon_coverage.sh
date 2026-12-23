@@ -711,6 +711,10 @@ if [ "$f" = "@E403" ]; then
     printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2
     exit 1
 fi
+if [ "$f" = "@E403RATE" ]; then
+    printf 'gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n' >&2
+    exit 1
+fi
 if [ "$f" = "@E404" ]; then
     printf '{"message":"Not Found","status":"404"}'
     printf 'gh: Not Found (HTTP 404)\n' >&2
@@ -733,8 +737,10 @@ st_fail_route() {
 }
 # st_deny_runners: both runner listings answer 403 with gh's error body on
 # stdout, exactly as the job token's do on a pull_request run (#5213).
-st_deny_runners() {
-    awk -F'\t' -v OFS='\t' '$1 ~ /actions[/]runners[?]/ { $2 = "@E403" } { print }' \
+st_deny_runners() { st_route_runners "@E403" "${1:-}"; }  # optional: only the listings under this path
+st_route_runners() { # st_route_runners <answer> [path prefix]
+    awk -F'\t' -v OFS='\t' -v a="$1" -v p="${2:-}" \
+        '$1 ~ /actions[/]runners[?]/ && (p == "" || index($1, p) == 1) { $2 = a } { print }' \
         "$ST/u/routes.tsv" > "$ST/u/routes.new" && mv "$ST/u/routes.new" "$ST/u/routes.tsv"
 }
 st_cancel_route() {
@@ -1248,7 +1254,7 @@ selftest_rows() {
 
     # (m9..m12) a run of main started by the clock or by hand from ci.yml reads with the JOB token
     # (GH_TOKEN is set), which can never list runners. They come from the ledger there: the runners
-    # seen at work, each with the labels its jobs asked for. No listing call is made.
+    # seen at work, each with the labels its jobs asked for. The live lists are still asked first.
     for _me in schedule workflow_dispatch; do
         st_reset; st_deny_runners
         st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-2"
@@ -1256,8 +1262,8 @@ selftest_rows() {
         _rows=$((_rows + 1))
         ST_EVENT="$_me"; ST_AUTH=job
         if st_check "m9-job-token-$_me" 0 '^runners seen at work .*: 2$' \
-            && [ "$(st_calls 'actions/runners')" = 0 ]; then :
-        else printf '  FAIL %-14s runner listing read %s time(s), want 0\n' "m9-$_me" "$(st_calls 'actions/runners')"
+            && [ "$(st_calls 'actions/runners')" = 2 ]; then :
+        else printf '  FAIL %-14s runner listing read %s time(s), want 2\n' "m9-$_me" "$(st_calls 'actions/runners')"
             _rows_bad=$((_rows_bad + 1))
         fi
     done
@@ -1283,6 +1289,24 @@ selftest_rows() {
     st_finish
     _rows=$((_rows + 1))
     st_check m12-can-serve 1 '^  UNCOVERED +cpu-axis .* box-9 CAN serve' || _rows_bad=$((_rows_bad + 1))
+
+    # (m13) the live list is asked first, also with a job token: where it answers, it is what counts.
+    st_reset
+    st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-1"
+    st_finish
+    _rows=$((_rows + 1))
+    st_check m13-live-first 0 '^online runners visible \(org \+ this repo\): 2$' || _rows_bad=$((_rows_bad + 1))
+
+    # (m14) only GitHub's refusal to the job token opens the ledger. A server error and a rate limit
+    # (also HTTP 403) on both lists, or one list that answers with nobody online, stay NO-GO.
+    for _me in @ERROR @E403RATE one-list; do
+        st_reset
+        case "$_me" in one-list) st_deny_runners "orgs/" ;; *) st_route_runners "$_me" ;; esac
+        st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-2"
+        st_finish
+        _rows=$((_rows + 1))
+        st_check "m14-$_me" 2 '^NO-GO: zero online runners' || _rows_bad=$((_rows_bad + 1))
+    done
     ST_EVENT=""; ST_AUTH=""
 
     # (e2) a listing read that fails keeps gh's stderr too.
@@ -1438,16 +1462,10 @@ fi
 # reading one. So the probe runs only where the listing has ever been
 # readable: schedule and workflow_dispatch (silicon-nightly.yml, host auth)
 # and a local run (no event). Every other event is the job token.
-# ci.yml's full run of main is a schedule or a workflow_dispatch too, but its guard-tree step reads
-# with the job token (it sets GH_TOKEN, infra#721), so both listings are 403 there and every full run
-# read NO-GO (2026-12-19..23). That run takes its runners from the job ledger, which the job token
-# can read: the runners seen at work. nightly-gpu.yml's coverage job sets no token: live listing.
 RUNNER_PROBE=1; RUNNERS_AT_WORK=0; runner_kind=online
 if [ "$MODE" = "live" ]; then
     case "${GITHUB_EVENT_NAME:-}" in
-        '') ;;
-        schedule|workflow_dispatch)
-            [ -z "${GH_TOKEN:-}" ] || { RUNNER_PROBE=0; RUNNERS_AT_WORK=1; runner_kind=at-work; } ;;
+        ''|schedule|workflow_dispatch) ;;
         *) RUNNER_PROBE=0 ;;
     esac
 fi
@@ -1458,6 +1476,7 @@ if [ "$MODE" = "live" ] && [ "$RUNNER_PROBE" = 1 ]; then
     # output, so a short count says why it is short. On an HTTP error gh prints
     # the error body on stdout, so a failed scope's stdout is discarded: it was
     # once counted as one online runner, and probe 2a could not fire (#5213).
+    refused=0
     for src in "orgs/$ORG/actions/runners" "repos/$REPO/actions/runners"; do
         api_calls=$((api_calls + 1))
         if gh api --paginate "$src?per_page=100" \
@@ -1466,16 +1485,22 @@ if [ "$MODE" = "live" ] && [ "$RUNNER_PROBE" = 1 ]; then
             cat "$RUNNERS_OUT" >> "$RUNNERS"
         else
             printf 'runner listing FAILED: %s: %s\n' "$src" "$(gh_err "$RUNNERS_ERR")"
+            if grep -q 'not accessible by integration' "$RUNNERS_ERR"; then refused=$((refused + 1)); fi
         fi
     done
     sort -u -o "$RUNNERS" "$RUNNERS"
+    # ci.yml's full run of main (its clock, or a dispatch) arrives here with the job token (GH_TOKEN,
+    # infra#721). GitHub refuses it both lists, so every full run read NO-GO (2026-12-19..23). Then, and
+    # only then, the runners come from the job ledger below: the ones seen at work. Any other error, a
+    # rate limit, a host login that lost its scope (no GH_TOKEN) and a list that shows nobody stay NO-GO.
+    if [ -n "${GH_TOKEN:-}" ] && [ "$refused" -eq 2 ]; then RUNNERS_AT_WORK=1; runner_kind=at-work; fi
 fi
 n_runners="$(grep -cve '^[[:space:]]*$' "$RUNNERS" || true)"
 runners_shown="${n_runners:-0}"; [ "$RUNNER_PROBE" = 1 ] || runners_shown="not read"
 
 printf -- '\n-- runners --\n'
 if [ "$RUNNERS_AT_WORK" = 1 ]; then
-    printf 'runners: read from the jobs below (the job token of this %s run cannot list runners)\n' "$GITHUB_EVENT_NAME"
+    printf 'runners: GitHub refuses both lists to the job token of this %s run; read from the jobs below\n' "${GITHUB_EVENT_NAME:-local}"
 elif [ "$RUNNER_PROBE" = 0 ]; then
     printf 'runners: not read on a %s run (the job token cannot list runners; the scheduled nightly reads them)\n' \
         "$GITHUB_EVENT_NAME"
@@ -1483,7 +1508,7 @@ else
     printf 'online runners visible (org + this repo): %s\n' "${n_runners:-0}"
 fi
 # Probe 2a: the positive control on the runner listing.
-if [ "$RUNNER_PROBE" = 1 ] && [ "${n_runners:-0}" -eq 0 ]; then
+if [ "$RUNNER_PROBE" = 1 ] && [ "$RUNNERS_AT_WORK" = 0 ] && [ "${n_runners:-0}" -eq 0 ]; then
     printf 'NO-GO: zero online runners. That looks identical whether the fleet is\n'
     printf 'down or this token lost its scope, and GPU runners are REPO-scoped and\n'
     printf 'invisible in the org listing. Blind is a NO-GO, not a pass.\n'
