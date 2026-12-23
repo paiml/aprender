@@ -14,6 +14,8 @@ mod qlora;
 mod qwen4_targets;
 
 #[cfg(test)]
+mod adapter_gradient_tests;
+#[cfg(test)]
 mod benchmarks;
 #[cfg(test)]
 mod fd_gradient_tests;
