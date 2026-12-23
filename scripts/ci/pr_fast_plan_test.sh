@@ -20,7 +20,7 @@ pk() { # name dir kinds(space separated) deps...
 }
 {
   pk aprender "" "lib bin test"
-  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-orchestrate aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
+  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-orchestrate aprender-pv-grade aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
     pk "$c" "crates/$c" "lib test"
   done
   pk leaf crates/leaf "lib test"
@@ -61,7 +61,7 @@ row "root test fixture is unmapped" ALL tests/fixtures/x.json
 row "contracts yaml" "SOME aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep" contracts/x-v1.yaml
 row "contracts binding" ALL contracts/binding.yaml
 row "contracts build input" ALL contracts/kernel-fusion-v1.yaml
-EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-orchestrate:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
+EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-orchestrate:dep aprender-pv-grade:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
 row "evidence json" "SOME $EV" evidence/crux/0.76.0/lambda-gpu.json
 row "evidence build input" ALL evidence/verbs/refusals.json
 row "evidence plus docs" "SOME $EV" docs/a.md evidence/crux/0.76.0/lambda-gpu.json

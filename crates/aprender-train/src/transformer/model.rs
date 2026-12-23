@@ -41,7 +41,7 @@ impl crate::autograd::BackwardOp for ResidualBridgeBwd {
         let Some(g) = self.result_grad.borrow().as_ref().cloned() else { return };
         self.inner.accumulate_grad(g);
         if let Some(op) = self.inner.backward_op() {
-            op.backward();
+            crate::autograd::finish(&self.x_in, || op.backward());
         }
         if let (true, Some(gx)) =
             (self.x.requires_grad(), self.x_in.grad_cell().borrow_mut().take())

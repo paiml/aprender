@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-test-derive = "0.29"
+aprender-test-derive = "0.83"
 ```
 
 ## Links

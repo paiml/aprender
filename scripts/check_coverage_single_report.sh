@@ -2,6 +2,7 @@
 # LAB (#5879): the coverage scan updates ONE report (epic #5875), it never files a ticket per function.
 # RED when an open issue titled "test: cover ..." is not named in the epic body (the epic lists each row's
 # original ticket as "was #N" while a live PR keeps it open). Usage: check_coverage_single_report.sh [--self-test]
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -euo pipefail
 EPIC="${COVERAGE_EPIC:-5875}"
 check() { # $1 = file of "number<TAB>title" (open issues)  $2 = epic body file ; prints offenders, returns 1 on any
