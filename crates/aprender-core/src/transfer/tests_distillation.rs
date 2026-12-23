@@ -384,3 +384,49 @@ fn test_matching_network_temperature_effect() {
     assert_eq!(mn_low.predict(&query, &support), 0);
     assert_eq!(mn_high.predict(&query, &support), 0);
 }
+
+#[test]
+#[should_panic(expected = "Temperature must be positive, got 0")]
+fn test_matching_network_zero_temperature_is_refused() {
+    let _ = MatchingNetwork::new(0.0);
+}
+
+#[test]
+#[should_panic(expected = "support must hold at least 1 example, got 0")]
+fn test_matching_network_empty_support_is_refused() {
+    let _ = MatchingNetwork::new(0.1).predict(&[1.0, 0.0], &[]);
+}
+
+#[test]
+#[should_panic(expected = "peer logits must have length 1, got 2")]
+fn test_mutual_loss_length_mismatch_is_refused() {
+    let od = OnlineDistillation::new(2, 1.0, 1.0);
+    let _ = od.mutual_loss(0, &[vec![0.0], vec![0.0, 0.0]]);
+}
+
+#[test]
+#[should_panic(expected = "query and prototype must have the same length, got 1 and 2")]
+fn test_prototype_length_mismatch_is_refused() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let _ = pn.classify(&[1.0], &[(0, vec![1.0, 100.0])]);
+}
+
+#[test]
+#[should_panic(expected = "prototypes must hold at least 1 class, got 0")]
+fn test_classify_without_prototypes_is_refused() {
+    let _ = PrototypicalNetwork::new(DistanceMetric::Euclidean).classify(&[1.0], &[]);
+}
+
+#[test]
+#[should_panic(expected = "embeddings of class 0 must have length 2, got 1")]
+fn test_compute_prototypes_length_mismatch_is_refused() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    let _ = pn.compute_prototypes(&[(vec![2.0, 4.0], 0), (vec![2.0], 0)]);
+}
+
+#[test]
+fn test_prototypes_of_nothing_are_empty() {
+    let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
+    assert!(pn.compute_prototypes(&[]).is_empty());
+    assert!(pn.predict_proba(&[1.0], &[]).is_empty());
+}
