@@ -151,6 +151,8 @@ fn run_plan_pretrain(config_path: Option<&std::path::Path>, format: PlanFormat) 
 
     entrenar::config::validate_config(&spec)
         .map_err(|e| CliError::ValidationFailed(format!("Validation error: {e}")))?;
+    entrenar::config::check_mode_trains(&spec)
+        .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
 
     // Display the pre-training plan
     if format == PlanFormat::Json {

@@ -11,6 +11,7 @@ fn main() {
     // Create output directory
     fs::create_dir_all("./output").expect("Failed to create output directory");
 
+    // examples/config.yaml is table mode, which is refused: this prints why and exits 1.
     // Run training from YAML config
     println!("Loading configuration from examples/config.yaml...\n");
 

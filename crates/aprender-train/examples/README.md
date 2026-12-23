@@ -40,7 +40,7 @@ cargo run --example cluster_training -- --config cluster.yaml
 
 | Example | Description | Features |
 |---------|-------------|----------|
-| `training_loop` | Core training loop with autograd and optimizer | — |
+| `training_loop` | `Trainer` fits `y = 2x + 1`; the loss falls | — |
 | `train_from_yaml` | YAML-driven training config | — |
 | `train_from_yaml_example` | Extended YAML training with checkpoint loading | — |
 | `distillation` | Knowledge distillation (teacher → student) | — |

@@ -129,54 +129,17 @@ pub fn build_optimizer(spec: &OptimSpec) -> Result<Box<dyn Optimizer>> {
 
 ## Workflow
 
+> **Table mode does not train yet.** A config whose `model.mode` is `tabular`, or names no `mode`,
+> is refused. Set `mode: transformer` under `model:`, or use the library's `Trainer` with your own
+> forward function.
+
 The `train_from_yaml()` function orchestrates:
 
 1. **Load config** from YAML file
 2. **Validate config** (check paths exist, validate parameters)
-3. **Build model** from model path
-4. **Build optimizer** from optimizer spec
-5. **Setup trainer** with training config
-6. **Run training loop** for specified epochs
-7. **Save trained model** to output directory
-
-```rust
-// From src/config/train.rs
-pub fn train_from_yaml<P: AsRef<Path>>(config_path: P) -> Result<()> {
-    // 1. Load and validate config
-    let yaml_content = fs::read_to_string(config_path.as_ref())?;
-    let spec: TrainSpec = serde_yaml::from_str(&yaml_content)?;
-    validate_config(&spec)?;
-
-    // 2. Build components
-    let model = build_model(&spec)?;
-    let optimizer = build_optimizer(&spec.optimizer)?;
-
-    // 3. Setup trainer
-    let mut train_config = TrainConfig::new().with_log_interval(100);
-    if let Some(clip) = spec.training.grad_clip {
-        train_config = train_config.with_grad_clip(clip);
-    }
-
-    let mut trainer = Trainer::new(
-        model.parameters.into_iter().map(|(_, t)| t).collect(),
-        optimizer,
-        train_config,
-    );
-    trainer.set_loss(Box::new(MSELoss));
-
-    // 4. Training loop
-    for epoch in 0..spec.training.epochs {
-        let avg_loss = trainer.train_epoch(batches.clone(), |x| x.clone());
-        println!("Epoch {}/{}: loss={:.6}", epoch + 1, spec.training.epochs, avg_loss);
-    }
-
-    // 5. Save trained model
-    let output_path = spec.training.output_dir.join("final_model.json");
-    save_model(&final_model, &output_path, &save_config)?;
-
-    Ok(())
-}
-```
+3. **Refuse table mode** (see the note above)
+4. **Train the transformer** for the specified epochs
+5. **Save the trained model** to the output directory
 
 ## Example Usage
 
@@ -208,6 +171,8 @@ fn main() {
 ```bash
 cargo run --example train_from_yaml_example
 ```
+
+The shipped `examples/config.yaml` is table mode, so this prints the refusal and exits with 1.
 
 ## Validation
 
