@@ -236,7 +236,7 @@ fn test_cutmix_short_image_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "total_depth must be at least 1 for depth 1, got 0")]
+#[should_panic(expected = "total_depth must be at least 1, got 0")]
 fn test_linear_decay_zero_total_depth_is_refused() {
     let _ = StochasticDepth::linear_decay(1, 0, 0.5);
 }
@@ -283,4 +283,33 @@ fn test_smoothing_loss_epsilon_one_ignores_the_target() {
     let first = cross_entropy_with_smoothing(&logits, 0, 1.0);
     let second = cross_entropy_with_smoothing(&logits, 1, 1.0);
     assert_eq!(first.to_bits(), second.to_bits());
+}
+
+#[test]
+#[should_panic(expected = "total_depth must be at least 1, got 0")]
+fn test_linear_decay_without_layers_is_refused() {
+    let _ = StochasticDepth::linear_decay(0, 0, 0.5);
+}
+
+#[test]
+#[should_panic(expected = "depth must be at most total_depth 2, got 3")]
+fn test_linear_decay_depth_beyond_total_is_refused() {
+    let _ = StochasticDepth::linear_decay(3, 2, 0.5);
+}
+
+#[test]
+#[should_panic(expected = "max_drop must be in [0, 1], got 1.5")]
+fn test_linear_decay_max_drop_above_one_is_refused() {
+    let _ = StochasticDepth::linear_decay(1, 2, 1.5);
+}
+
+#[test]
+#[should_panic(expected = "max_drop must be in [0, 1], got NaN")]
+fn test_linear_decay_nan_max_drop_is_refused() {
+    let _ = StochasticDepth::linear_decay(1, 2, f32::NAN);
+}
+
+#[test]
+fn test_linear_decay_max_drop_one() {
+    assert_eq!(StochasticDepth::linear_decay(2, 2, 1.0), 0.0);
 }
