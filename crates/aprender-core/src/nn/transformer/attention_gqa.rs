@@ -141,14 +141,14 @@ impl LinearAttention {
 
         // Linear attention: φ(Q) @ (φ(K)^T @ V) / (φ(Q) @ Σφ(K)^T)
         // Compute K^T @ V first: [batch, heads, head_dim, head_dim]
-        let k_prime_t = transpose_last_two(&k_prime);
+        let k_prime_t = transpose_last_two(&k_prime); // [batch, heads, head_dim, src_len]
         let kv = matmul_batched(&k_prime_t, &v); // [batch, heads, head_dim, head_dim]
 
         // Compute Q @ KV
         let output = matmul_batched(&q_prime, &kv); // [batch, heads, tgt_len, head_dim]
 
         // Compute normalizer: Q @ sum(K^T, dim=-1)
-        let k_sum = sum_last_dim(&k_prime); // [batch, heads, head_dim]
+        let k_sum = sum_last_dim(&k_prime_t); // [batch, heads, head_dim]
         let normalizer = matmul_with_broadcast(&q_prime, &k_sum); // [batch, heads, tgt_len, 1]
 
         // Normalize output
