@@ -1126,6 +1126,12 @@ selftest() {
     selftest_lanes_argv
     selftest_after_c
     selftest_wiring
+    selftest_total || return # a line added below cannot turn a red table green
+}
+
+# The case table's own end: the total, and rc 0 only when no row broke. A function, so a row can run it: a mutant's
+# table stops at its first broken row and never reaches this.
+selftest_total() {
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
 }
@@ -1997,6 +2003,10 @@ selftest_runner() {
     mr no_mutant_at_all_is_red 1 '--- 0/0 mutants killed, 0 answered ---' mutant_tally "$ans"
     printf '%s\n' '  BROKE c SURVIVED' > "$ans/3" || return 2
     mr one_surviving_answer_is_red 1 '--- 2/3 mutants killed, 3 answered ---' mutant_tally "$ans" a b c
+    tbad() { local pass=3 fail=1; printf '  BROKE one\n'; selftest_total; } # a table run past a broken row to its end
+    tgood() { local pass=4 fail=0; selftest_total; }
+    mr a_table_with_a_broken_row_ends_red 1 '--- 3/4 rows ---' tbad
+    mr a_table_with_no_broken_row_ends_green 0 '--- 4/4 rows ---' tgood
     printf '  %s runner rows\n' "$((pass + fail - p0))"
 }
 
@@ -2314,6 +2324,7 @@ mutant_no_row_is_a_kill      rehearse.sh         s/^        \*"  BROKE "\*) row=
 mutant_unanswered_is_green   rehearse.sh         s/then printf '  BROKE %-40s no answer.*; continue; fi$/then pass=$((pass + 1)); answered=$((answered + 1)); continue; fi/
 mutant_survivor_tallied_ok   rehearse.sh         s/case \$(cat -- "\$d\/\$i") in "  ok    "\*)/case $(cat -- "$d\/$i") in *)/
 mutant_none_is_green         rehearse.sh         s/\[ "\$#" -gt 0 \] \&\& \[ "\$answered"/[ "$answered"/
+mutant_total_always_green    rehearse.sh         /^selftest_total() {$/,/^}$/s/^    \[ "\$fail" -eq 0 \]$/    return 0/
 MUTANTS
     wait
     mutant_tally "$tmp/ans" "${names[@]}"
