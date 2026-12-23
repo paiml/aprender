@@ -1,21 +1,44 @@
 use super::*;
 
 #[test]
-fn classify_and_embed_leave_autograd_tape_empty() {
-    // Building a model records the cached weight transposes, once per build.
-    // Writing and loading an artifact builds two models and encodes the
-    // probes, and the probes must add nothing.
+fn write_and_load_setfit_apr_leave_autograd_tape_empty() {
+    // Control: building an encoder directly outside no_grad records its cached
+    // weight transposes, so the zero assertions below are non-vacuous.
     crate::autograd::clear_graph();
     drop(fixture_encoder_model());
-    let one_build = crate::autograd::graph_tape_len();
+    assert!(
+        crate::autograd::graph_tape_len() > 0,
+        "direct from_bundle_parts outside no_grad must record on the tape"
+    );
+
+    crate::autograd::clear_graph();
+    let view = crate::setfit::artifact::fixture::fixture_view_full_pin_shape();
+    let bytes =
+        crate::setfit::artifact::write_setfit_apr(&view).expect("the fixture view is writable");
+    assert_eq!(
+        crate::autograd::graph_tape_len(),
+        0,
+        "write_setfit_apr must leave the autograd tape empty"
+    );
+
+    let _model =
+        crate::setfit::artifact::load_setfit_apr(&bytes).expect("the fixture artifact verifies");
+    assert_eq!(
+        crate::autograd::graph_tape_len(),
+        0,
+        "load_setfit_apr must leave the autograd tape empty"
+    );
+}
+
+#[test]
+fn classify_and_embed_leave_autograd_tape_empty() {
     crate::autograd::clear_graph();
     let model = fixture_verified_model();
     assert_eq!(
         crate::autograd::graph_tape_len(),
-        2 * one_build,
-        "the probe encodes must leave nothing on the tape"
+        0,
+        "writing and loading the verified model must leave nothing on the tape"
     );
-    crate::autograd::clear_graph();
 
     let _ = model
         .classify(&ClassifyRequestDocument::new(["ok", "the quick brown fox"]))
