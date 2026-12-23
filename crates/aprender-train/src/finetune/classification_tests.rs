@@ -1062,3 +1062,34 @@ fn test_bce_with_logits_loss_backward_matches_central_diff() {
         bce_with_logits_loss(&ts[0], &targets, 4)
     });
 }
+
+/// Both finetune losses multiply their gradient by the one that arrives from a later step.
+#[test]
+fn test_finetune_losses_scale_by_the_arriving_gradient() {
+    type Loss = fn(&Tensor) -> Tensor;
+    let cases: [(&str, Loss); 2] = [
+        ("cross_entropy", |x| cross_entropy_loss(x, 2, 5)),
+        ("bce_with_logits", |x| bce_with_logits_loss(x, &[1.0, 0.0, 1.0, 0.0, 0.0], 5)),
+    ];
+    let values = [0.7_f32, -1.2, 0.3, 1.1, -0.4];
+    let arriving = 3.0_f32;
+    for (name, loss_fn) in cases {
+        let logits = Tensor::from_vec(values.to_vec(), true);
+        let mut loss = loss_fn(&logits);
+        crate::autograd::backward(&mut loss, Some(ndarray::Array1::from(vec![arriving])));
+        let grad = logits.grad().expect("logits get a gradient");
+        for j in 0..values.len() {
+            let at = |d: f32| {
+                let mut moved = values.to_vec();
+                moved[j] += d;
+                loss_fn(&Tensor::from_vec(moved, false)).data()[0]
+            };
+            let expected = arriving * (at(1e-2) - at(-1e-2)) / 2e-2;
+            assert!(
+                (grad[j] - expected).abs() < 5e-3,
+                "{name}: grad[{j}]={} but {arriving} times the central difference is {expected}",
+                grad[j]
+            );
+        }
+    }
+}
