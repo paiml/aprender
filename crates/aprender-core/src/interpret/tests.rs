@@ -451,3 +451,12 @@ fn test_counterfactual_result_debug() {
 
 #[path = "tests_explainers.rs"]
 mod tests_explainers;
+
+#[path = "shap_values_are_right_tests.rs"]
+mod shap_values_are_right_tests;
+
+#[path = "counterfactual_search_tests.rs"]
+mod counterfactual_search_tests;
+
+#[path = "permutation_importance_tests.rs"]
+mod permutation_importance_tests;

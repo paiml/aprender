@@ -168,3 +168,72 @@ fn test_noise_matrix_estimation() {
         assert!((col_sum - 1.0).abs() < 0.1 || col_sum == 0.0);
     }
 }
+
+/// Northcutt et al.: the threshold of class j is the mean probability of j over
+/// the items whose GIVEN label is j. Two of these four items then sit off the
+/// diagonal.
+#[test]
+fn test_confident_joint_thresholds_follow_the_given_label() {
+    let cl = ConfidentLearning::new(2);
+    let labels = vec![0, 0, 1, 1];
+    let pred_probs = vec![
+        Vector::from_slice(&[0.9, 0.1]),
+        Vector::from_slice(&[0.3, 0.7]),
+        Vector::from_slice(&[0.1, 0.9]),
+        Vector::from_slice(&[0.6, 0.4]),
+    ];
+
+    let joint = cl.compute_confident_joint(&labels, &pred_probs);
+
+    let errors = joint[0][1] + joint[1][0];
+    assert!(
+        (errors - 0.5).abs() < 1e-6,
+        "label errors: {errors}, joint {joint:?}"
+    );
+}
+
+/// An item that reaches the threshold of one class only is counted there, even
+/// when another class has the higher probability.
+#[test]
+fn test_confident_joint_picks_among_classes_over_their_threshold() {
+    let cl = ConfidentLearning::new(3);
+    let labels = vec![0, 1, 2, 2];
+    let pred_probs = vec![
+        Vector::from_slice(&[0.9, 0.05, 0.05]), // t0 = 0.9
+        Vector::from_slice(&[0.05, 0.3, 0.65]), // t1 = 0.3
+        Vector::from_slice(&[0.0, 0.0, 1.0]),
+        Vector::from_slice(&[0.0, 0.0, 1.0]), // t2 = 1.0
+    ];
+
+    let joint = cl.compute_confident_joint(&labels, &pred_probs);
+
+    // item 1: class 2 is the likeliest but below t2; class 1 reaches t1
+    assert!((joint[1][1] - 0.25).abs() < 1e-6, "{joint:?}");
+    assert!(joint[1][2].abs() < 1e-6, "{joint:?}");
+}
+
+/// The split of `LabelModel::fit` into steps must not move a single number.
+#[test]
+fn test_label_model_fit_numbers_are_unchanged() {
+    use LFOutput::{Abstain, Label};
+    let matrix = vec![
+        vec![Label(1), Abstain, Label(1)],
+        vec![Label(0), Label(0), Abstain],
+        vec![Label(1), Label(0), Label(1)],
+        vec![Abstain, Abstain, Abstain],
+        vec![Label(0), Label(1), Label(0)],
+    ];
+    let mut model = LabelModel::new(2, 3);
+    model.fit(&matrix, 25, 0.1);
+    let bits: Vec<u32> = model
+        .get_accuracies()
+        .iter()
+        .flatten()
+        .chain(model.get_class_priors())
+        .map(|v| v.to_bits())
+        .collect();
+    println!("LABEL_BITS {bits:?}");
+    assert_eq!(bits, LABEL_MODEL_BITS);
+}
+
+const LABEL_MODEL_BITS: [u32; 8] = [0; 8];

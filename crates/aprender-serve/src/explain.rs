@@ -1,14 +1,14 @@
-//! Model Explainability (SHAP, LIME, Attention)
+//! Model Explainability (SHAP)
 //!
-//! Per spec §13: Model explainability for APR classical ML models.
-//! Implements SHAP TreeExplainer for tree ensembles and KernelSHAP for any model.
+//! Per spec §13: Model-agnostic Shapley value explainability for APR classical
+//! ML models (including tree ensembles via [`Explainable::predict`]).
 //!
-//! ## Methods
+//! ## Method
 //!
-//! | Method | Type | Models | Output |
-//! |--------|------|--------|--------|
-//! | **TreeSHAP** | Model-specific | Tree ensembles | Feature contributions |
-//! | **KernelSHAP** | Model-agnostic | Any | Feature contributions |
+//! | Features | Algorithm | Output |
+//! |----------|-----------|--------|
+//! | `<= 10` | Exact coalition enumeration (`2^n` coalitions) | Exact Shapley values (for `<= 10` features) |
+//! | `> 10` | Seeded random permutation sampling (`nsamples` permutations) | Approximate Shapley values |
 //!
 //! ## References
 //!
@@ -47,7 +47,7 @@ pub enum ExplainError {
     },
 
     /// Background dataset required but not provided
-    #[error("Background dataset required for KernelSHAP")]
+    #[error("Background dataset required for SHAP")]
     NoBackground,
 
     /// Computation error
@@ -73,13 +73,13 @@ pub trait Explainable {
         false
     }
 
-    /// Get tree structure for TreeSHAP (if applicable)
+    /// Get tree structure metadata (if applicable)
     fn get_tree_structure(&self) -> Option<&TreeStructure> {
         None
     }
 }
 
-/// Tree structure for TreeSHAP algorithm
+/// Ensemble tree structure metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreeStructure {
     /// Number of trees in the ensemble
@@ -234,12 +234,17 @@ impl fmt::Display for ShapExplanation {
     }
 }
 
-/// SHAP explainer for APR classical ML models
+/// SHAP explainer for APR classical ML models.
+///
+/// Computes exact Shapley values over all `2^n` coalitions for models with at
+/// most 10 features, and approximates them via seeded permutation sampling
+/// (`nsamples` permutations) above 10 features.
+///
 /// Reference: [16] Lundberg & Lee (2017) SHAP
 pub struct ShapExplainer {
     /// Background dataset for computing expected values
     background: Vec<Vec<f32>>,
-    /// Number of samples for KernelSHAP
+    /// Number of random feature permutations sampled when `n_features > 10`
     nsamples: usize,
     /// Feature names
     feature_names: Vec<String>,
@@ -247,3 +252,7 @@ pub struct ShapExplainer {
 
 include!("explain_nsamples_shap_explainer.rs");
 include!("simple.rs");
+
+#[cfg(test)]
+#[path = "explain_shapley_tests.rs"]
+mod shapley_tests;

@@ -19,8 +19,8 @@ use aprender::interpret::{Explainer, ShapExplainer, PermutationImportance, Featu
 ## Module summary
 
 `aprender::interpret` is the explainable-AI layer. It exposes the
-`Explainer` trait plus four post-hoc explainers: `ShapExplainer` (KernelSHAP-
-style sampled approximation), `PermutationImportance` (Breiman 2001),
+`Explainer` trait plus four post-hoc explainers: `ShapExplainer` (Shapley values:
+exact for up to 10 features, sampled above), `PermutationImportance` (Breiman 2001),
 `IntegratedGradients` (Sundararajan et al. 2017 for differentiable models),
 and `FeatureContributions` (closed-form decomposition for linear models).
 These produce per-feature attribution scores that answer "why did the model
@@ -31,7 +31,7 @@ make this prediction?"
 | Type | Description |
 |------|-------------|
 | `Explainer` | Trait defining `explain(sample) -> Vector<f32>` for per-feature attributions. |
-| `ShapExplainer` | Sampled-SHAP estimator over a background distribution. |
+| `ShapExplainer` | Shapley values against a background set: exact for up to 10 features, seeded permutation sampling above. |
 | `PermutationImportance` | Permutation-based feature importance. Static `compute(predict, x, y, score)` constructor. |
 | `IntegratedGradients` | Path-integral attributions for differentiable models. |
 | `FeatureContributions` | Linear / additive feature attributions. `from_linear(weights, features, bias)` for instant decomposition. `top_features(k)` / `verify_sum(tol)` accessors. |
@@ -68,11 +68,8 @@ use aprender::interpret::PermutationImportance;
 use aprender::primitives::Vector;
 
 let predict_fn = |x: &Vector<f32>| -> f32 { 2.0 * x[0] + 0.5 * x[1] };
-let score_fn = |preds: &[f32], y: &[f32]| -> f32 {
-    let mse: f32 = preds.iter().zip(y).map(|(p, t)| (p - t).powi(2)).sum::<f32>()
-        / preds.len() as f32;
-    1.0 - mse  // higher is better
-};
+// A loss: lower is better.
+let score_fn = |pred: f32, target: f32| -> f32 { (pred - target).powi(2) };
 
 let x = vec![
     Vector::from_slice(&[1.0, 2.0]),

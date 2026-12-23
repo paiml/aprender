@@ -270,3 +270,15 @@ fn test_brier_score() {
     let brier = brier_score(&predictions, &labels);
     assert!((brier - 1.0).abs() < 1e-6);
 }
+
+#[test]
+#[should_panic(expected = "PlattScaling::fit needs")]
+fn test_platt_fit_refuses_no_data() {
+    PlattScaling::new().fit(&[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "PlattScaling::fit needs")]
+fn test_platt_fit_refuses_labels_of_another_length() {
+    PlattScaling::new().fit(&[1.0, -1.0], &[true]);
+}
