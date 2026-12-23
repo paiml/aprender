@@ -64,10 +64,10 @@ run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.lnBroadcast_rightBackward pv
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.poolMax_attained_iff pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.poolMean_mem_Icc pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryEntropy_invariants pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryMargin_of_unsorted pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryMargin_single pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryUncertainty_invariants pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.queryVoteEntropy_invariants pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_of_unsorted pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Autograd.topTwoScore_single pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv1d_valid_length pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv1d_valid_length_eq_outLen pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Conv1D.conv_abs_le pvlPinned

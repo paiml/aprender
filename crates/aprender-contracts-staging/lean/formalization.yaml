@@ -52,7 +52,7 @@ models:
   - module: ProvableContracts/Theorems/Autograd/ConvWindow.lean
     model_of: aprender::nn::conv::Conv1d
     relation: {kind: test_witnessed, evidence: FALSIFY-CV-007 (contracts/conv1d-kernel-v1.yaml)}
-  - module: ProvableContracts/Theorems/Autograd/SamplingMargin.lean
+  - module: ProvableContracts/Theorems/Autograd/QueryMargin.lean
     model_of: aprender::active_learning::MarginSampling
     relation: {kind: test_witnessed, evidence: FALSIFY-AL-007 (contracts/active-learning-v1.yaml)}
   - module: ProvableContracts/Theorems/Autograd/DepthDecay.lean
