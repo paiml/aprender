@@ -88,6 +88,7 @@ pub mod gesture;
 pub mod history;
 pub mod html;
 pub mod lifecycle;
+pub mod live_page;
 pub mod map;
 pub mod mvu;
 pub use mvu::{MvuApp, MvuController, MvuError, MvuStep, MAX_MVU_REENTRY};
