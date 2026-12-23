@@ -55,10 +55,10 @@ equations:
     lean_theorem: Theorems.Relu
   leaky_relu_backward:
     formula: 'bwd(g) = g if x > 0 else g * slope'
-    domain: x in R^n with no coordinate 0; at 0 the slope side is a choice of the code
+    domain: 'x in R^n with x_i != 0 for all i (for slope != 1, scalar leaky_relu is not differentiable at 0; the code takes slope there)'
     codomain: R^n
     invariants:
-    - the backward step is the transpose of the derivative where it exists
+    - for x in R^n with x_i != 0 for all i, the backward step is the transpose of the derivative
 proof_obligations:
 - id: ACT-INV-001
   type: invariant
@@ -198,7 +198,7 @@ proof_obligations:
 - id: ACT-GRAD-012
   type: equivalence
   property: Leaky-ReLU backward step away from 0
-  formal: 'x_i != 0 for all i => RightBackward leaky_relu (g -> if x>0 then g else g*slope)'
+  formal: '∀ slope ∈ ℝ, ∀ x ∈ ℝ^n: (∀ i, x_i ≠ 0) ⇒ RightBackward (y → (if y_i > 0 then y_i else slope · y_i)) (g → (if x_i > 0 then g_i else g_i · slope)) x'
   applies_to: leaky_relu_backward
   lean_theorem: ProvableContracts.Autograd.leakyRelu_rightBackward
   lean:
@@ -207,13 +207,14 @@ proof_obligations:
     status: proved
     depends_on:
     - ProvableContracts.Autograd.rightBackward_elementwise
-    - ProvableContracts.Autograd.leakyReluScalar_not_differentiableAt_zero
-    - ProvableContracts.Autograd.leakyRelu_zero_not_rightBackward
+    - ProvableContracts.Autograd.hasDerivAt_leakyReluScalar
     mathlib_imports:
     - Mathlib.Analysis.Calculus.Deriv.Basic
     notes: >-
-      Over real numbers. At x = 0 the function has no derivative for slope != 1; the code takes
-      slope, which is a choice. Rounding and the Rust code are tested (FALSIFY-ACT-012).
+      Over ℝ, for inputs with x_i ≠ 0 for all i. For slope ≠ 1, scalar leakyReluScalar is not
+      differentiable at 0 (companion theorem leakyReluScalar_not_differentiableAt_zero); the code
+      takes slope at 0. Rounding and that the Rust code follows the formula are tested
+      (FALSIFY-ACT-012), not proved.
 falsification_tests:
 - id: FALSIFY-ACT-001
   rule: GELU zero
@@ -325,7 +326,7 @@ qa_gate:
   - gelu_zero
   - relu_nonnegative
   - simd_equivalence
-  pass_criteria: All 11 falsification tests pass + Kani verifies ReLU
+  pass_criteria: All 12 falsification tests pass + Kani verifies ReLU
   falsification: Replace max(0,x) with x to break ReLU non-negativity
 verification_summary:
   total_obligations: 12
@@ -345,6 +346,7 @@ verification_summary:
       - Leaky-ReLU negative branch   -> Elementwise.leaky_relu_of_neg    (if_neg)
       - GELU ≥ 0 for x ≥ 0           -> Gelu.gelu_nonneg_of_nonneg    (tanh a > -1)
       - GELU ≤ x for x ≥ 0           -> Gelu.gelu_le_self_of_nonneg   (tanh a < 1)
+      - Leaky-ReLU backward (x_i ≠ 0)-> Autograd.leakyRelu_rightBackward (rightBackward_elementwise)
     Not applicable (runtime/empirical, no algebraic statement):
       - SIMD matches scalar (avx2 vs scalar within 4 ULP) -> fast-math ULP
         equivalence is a hardware/rounding property, not an algebraic identity.
@@ -353,13 +355,13 @@ verification_summary:
         This is a genuine numerical bound between the tanh approximation and the
         exact erf-based GELU; closing it in Lean requires interval/erf bounds we
         have not discharged. Honestly left UNPROVEN rather than marked N/A.
-    Strict leveling: l4_lean_proved(9) + l4_not_applicable(1) = 10 != 11, so this
+    Strict leveling: l4_lean_proved(10) + l4_not_applicable(1) = 11 != 12, so this
     contract is HONESTLY L3 (not L4). The sole blocker is the GELU approximation
     error bound (hard transcendental / interval reasoning). Every other analytic
     obligation — including the wave-3 additions relu∘relu idempotency, both
-    Leaky-ReLU branches, and the GELU 0 ≤ GELU(x) ≤ x envelope on x ≥ 0 — is
-    machine-checked in Lean with 0 sorry. A truthful L3 with a hardened analytic
-    core, not a faked L4.
+    Leaky-ReLU branches, the GELU 0 ≤ GELU(x) ≤ x envelope on x ≥ 0, and the
+    Leaky-ReLU backward step away from 0 — is machine-checked in Lean with 0 sorry.
+    A truthful L3 with a hardened analytic core, not a faked L4.
 simd_dispatch:
   activation:
     scalar: activation_scalar

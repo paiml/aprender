@@ -33,10 +33,10 @@ equations:
     lean_theorem: Theorems.Gelu_Tanh_Approx
   gelu_backward:
     formula: 'bwd(g) = g * (0.5(1 + tanh z) + 0.5x(1 - tanh^2 z) c(1 + 3*0.044715 x^2))'
-    domain: x in R^n, z = c(x + 0.044715 x^3), c = sqrt(2/pi)
+    domain: 'x in R^n, z = c(x + 0.044715 x^3), c in R (sqrt(2/pi) in aprender-core; 0.7978846 in aprender-train GeluBackward)'
     codomain: R^n
     invariants:
-    - the backward step is the transpose of the derivative
+    - for any c in R, the backward step with constant c is the transpose of the derivative of gelu_tanh with the same c
 proof_obligations:
 - id: GE-BND-001
   type: bound
@@ -98,7 +98,7 @@ proof_obligations:
 - id: GE-GRAD-006
   type: equivalence
   property: GELU (tanh form) backward step, aprender-core
-  formal: 'RightBackward gelu_tanh (GeluBackward) for every size, c = sqrt(2/pi)'
+  formal: '∀ x ∈ ℝ^n: c = √(2 / π) ∧ k = 44715 / 1000000 ⇒ RightBackward (y → geluTanhScalar(c, k, y)) (g → g · geluTanhDeriv(c, k, x)) x'
   applies_to: gelu_backward
   lean_theorem: ProvableContracts.Autograd.geluCore_rightBackward
   lean:
@@ -107,16 +107,16 @@ proof_obligations:
     status: proved
     depends_on:
     - ProvableContracts.Autograd.geluTanh_rightBackward
-    - ProvableContracts.Autograd.geluCore_zero_not_rightBackward
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
     notes: >-
-      Over real numbers. Covers Tensor::gelu and nn::functional::gelu. Rounding and the Rust code
-      are tested (FALSIFY-GE-007), not proved.
+      Over ℝ, proves RightBackward for tanh-GELU with c = sqrt(2/pi), k = 0.044715 (the
+      real-valued formula of aprender-core Tensor::gelu, nn::functional::gelu, and GeluBackward).
+      Rounding and that the Rust code follows the formula are tested (FALSIFY-GE-007), not proved.
 - id: GE-GRAD-007
   type: equivalence
-  property: GELU (tanh form) backward step, aprender-train encoder
-  formal: 'RightBackward gelu_tanh (GeluBackward) for every size, c = 0.7978846'
+  property: GELU (tanh form) backward step for the c = 0.7978846 literal (aprender-train GeluBackward)
+  formal: '∀ x ∈ ℝ^n: c = 7978846 / 10^7 ∧ k = 44715 / 1000000 ⇒ RightBackward (y → geluTanhScalar(c, k, y)) (g → g · geluTanhDeriv(c, k, x)) x'
   applies_to: gelu_backward
   lean_theorem: ProvableContracts.Autograd.geluTrainBwd_rightBackward
   lean:
@@ -125,13 +125,15 @@ proof_obligations:
     status: proved
     depends_on:
     - ProvableContracts.Autograd.geluTanh_rightBackward
-    - ProvableContracts.Autograd.geluTrainC_ne_geluCoreC
     mathlib_imports:
-    - Mathlib.Analysis.Real.Pi.Bounds
+    - Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
     notes: >-
-      Same formula as GE-GRAD-006. The train backward writes c as the literal 0.7978846 while its
-      forward computes sqrt(2/pi); over the reals the two differ, so the step is exact only for the
-      forward with the literal. The gap is the rounding of the constant (FALSIFY-GE-008).
+      Over ℝ, proves RightBackward for the tanh-GELU pair where both forward and backward use
+      the literal c = 7978846 / 10^7 (the constant in aprender-train GeluBackward).
+      aprender-train's actual forward calls trueno::gelu_scalar with c = sqrt(2/pi);
+      geluTrainC_ne_geluCoreC proves only 7978846 / 10^7 ≠ sqrt(2/pi) over ℝ (at x = 0 both
+      derivatives equal 1/2 by geluTanhDeriv_zero). That the mixed f32 forward/backward pair in
+      aprender-train matches finite differences is tested (FALSIFY-GE-008), not proved.
 kernel_structure:
   phases:
   - name: compute_cdf
@@ -253,7 +255,7 @@ qa_gate:
   - odd_symmetry
   - simd_equivalence
   - approximation_accuracy
-  pass_criteria: All 6 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
   falsification: Replace CDF with constant 0.5 to reduce GELU to 0.5*x
 verification_summary:
   total_obligations: 7
@@ -263,14 +265,17 @@ verification_summary:
   l4_sorry_count: 0
   l4_not_applicable: 1
   notes: |
-    Analytic obligations proved in verified Lean (0 sorry), reusing the prior-wave
-    tanh-approximation GELU definition ProvableContracts.Gelu.gelu:
+    Analytic obligations proved in verified Lean (0 sorry) — the first two reuse
+    ProvableContracts.Gelu.gelu, and the two backward steps use Autograd.geluTanhScalar:
       - Non-negativity for positive inputs -> Gelu.gelu_nonneg_of_pos
           x>0 ⟹ (0.5·x)≥0 and (1+tanh g(x))>0 (Real.neg_one_lt_tanh) ⟹ product ≥0.
       - Monotonically increasing for positive inputs -> Gelu.gelu_strictMono_of_pos
           0<y<x ⟹ both GELU factors positive and strictly increasing (cube strictMono,
           tanh strictMono via sinh(β−α)>0) ⟹ GELU(y)<GELU(x).
-    Files: Theorems/Gelu/GeluSign.lean, Theorems/Gelu/GeluMono.lean
+      - GELU tanh backward (aprender-core, c = √(2/π)) -> Autograd.geluCore_rightBackward
+      - GELU tanh backward (c = 7978846/10^7 literal) -> Autograd.geluTrainBwd_rightBackward
+    Files: Theorems/Gelu/GeluSign.lean, Theorems/Gelu/GeluMono.lean,
+    Theorems/Autograd/GeluTanh.lean
     (Defs/Gelu.lean + Theorems/Gelu/GeluZero.lean reused verbatim from the prior wave;
     gelu_zero — GELU(0)=0 — remains proved and underpins the sign argument.)
     Not applicable (runtime/hardware, no algebraic statement):
@@ -286,6 +291,6 @@ verification_summary:
         error bound between the tanh approximation and the exact erf-based GELU. The
         exact erf-GELU is not formalized and the bound needs interval/erf estimates we
         have not discharged (verified empirically by FALSIFY-GE-005).
-    Strict leveling: l4_lean_proved(2) + l4_not_applicable(1) = 3 != 5, so this
-    contract is HONESTLY L3 (not L4) — two of five obligations (odd-symmetry limit,
+    Strict leveling: l4_lean_proved(4) + l4_not_applicable(1) = 5 != 7, so this
+    contract is HONESTLY L3 (not L4) — two of seven obligations (odd-symmetry limit,
     tanh-approx accuracy) are analytic-but-unproven and left uncovered.

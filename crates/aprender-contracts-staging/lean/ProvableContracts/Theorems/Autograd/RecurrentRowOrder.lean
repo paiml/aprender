@@ -3,8 +3,10 @@ import Mathlib.Analysis.Calculus.FDeriv.Linear
 
 /-! # Recurrent Row Order and Gather Backward
 Models the repaired row-gather layout of GRU, LSTM, and Bidirectional RNNs on flat `List α`,
-proves `[B, T, H]` row-major order, per-sample batch independence, bidirectional layout, a
-counterexample to the old `[T, B, H]` order, and `gather_rows` backward correctness over `ℝ`. -/
+proves `[B, T, H]` row-major order, per-sample batch independence for any row-wise `Cell`,
+bidirectional layout, a counterexample to the old `[T, B, H]` order, and `RightBackward` over `ℝ`
+for an abstract index-map gather (`y ↦ y ∘ σ`) via `scatterAdd` (connection to `gatherRows` and
+Rust `GatherBackward` is tested, not proved). -/
 
 namespace ProvableContracts.Autograd
 
@@ -234,7 +236,9 @@ def stepStates {α σ : Type*} (step : List α → σ → σ) (B T I : ℕ) (x :
   | 0 => h0
   | t + 1 => batchStep step I (sliceTimestep x B T I t) (stepStates step B T I x h0 t)
 /-- Recurrent sequence forward pass: run `T` steps via `batchStep` and stack outputs into
-`[B, T, H]`. Assumes `forward_step` acts row-by-row (true for GRU/LSTM, not proved here). -/
+`[B, T, H]`. Assumes `forward_step` acts row-by-row (`batchStep c.step I`); for Rust GRU/LSTM
+this holds over `ℝ` (not proved here) and is tested up to `f32` tolerance, not bit-identically
+(`Tensor::matmul` dispatches `m = 1` to GEMV and `m > 1` to GEMM). -/
 def forwardSequence {α σ : Type*} {H : ℕ} (c : Cell α σ H) (B T I : ℕ)
     (x : List α) (h0 : List σ) : List α :=
   stackSteps ((List.range T).map fun t => (stepStates c.step B T I x h0 (t + 1)).flatMap c.out) B H
@@ -298,7 +302,9 @@ private lemma forwardSequence_spec {α σ : Type*} {H : ℕ} (c : Cell α σ H) 
 
 /-- Batch independence of `forwardSequence`: sample `b`'s `[T, H]` block equals running
 `forwardSequence` on sample `b` alone (batch 1). Assumes `forward_step` acts row-by-row
-(`batchStep c.step I`), which holds for GRU and LSTM (not proved here). -/
+(`batchStep c.step I`); for Rust GRU/LSTM this holds over `ℝ` (not proved here), while `f32`
+batch-vs-single parity is tested within tolerance, not bit-identically (`Tensor::matmul` switches
+between GEMV at `m = 1` and GEMM at `m > 1`). -/
 theorem forwardSequence_sample_eq {α σ : Type*} {H : ℕ} (c : Cell α σ H) (B T I b : ℕ)
     (x : List α) (h0 : List σ) (hx : x.length = B * T * I) (hh0 : h0.length = B) (hb : b < B) :
     ((forwardSequence c B T I x h0).drop (b * (T * H))).take (T * H) =
@@ -361,7 +367,7 @@ theorem bidirectional_order {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ
     hci.2.trans ((hbw.2.2 b hb t ht f hf).trans (hbr.2.2 b hb (T - 1 - t) (by omega) f hf))⟩
 
 /-- Batch independence of `bidirectional`: sample `b`'s `[T, 2*H]` block equals running
-`bidirectional` on sample `b` alone (batch 1). -/
+`bidirectional` on sample `b` alone (batch 1), under the row-wise `Cell` model. -/
 theorem bidirectional_sample_eq {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell α σ₁ H)
     (bwd : Cell α σ₂ H) (B T I b : ℕ) (x : List α) (hf0 : List σ₁) (hb0 : List σ₂)
     (hx : x.length = B * T * I) (hhf : hf0.length = B) (hhb : hb0.length = B) (hb : b < B) :
@@ -385,10 +391,11 @@ theorem bidirectional_sample_eq {α σ₁ σ₂ : Type*} {H : ℕ} (fwd : Cell �
 at `(b = 0, t = 1)` instead of step 1 of row 0. -/
 theorem stackStepsWrong_mismatch :
     let steps : List (List ℕ) := [[10, 20], [30, 40]]
+    (stackStepsWrong steps 2 1)[(0 * 2 + 1) * 1 + 0]? = steps[0][1 * 1 + 0]? ∧
     (stackStepsWrong steps 2 1)[(0 * 2 + 1) * 1 + 0]? ≠ steps[1][0 * 1 + 0]? := by decide
 
-/-- Backward scatter-add loop for `gather_rows`: starting from zero, fold over output
-positions `order` and add `g i` into source slot `σ i`. Repeated reads accumulate. -/
+/-- Backward scatter-add fold for an index-map gather (`y ↦ y ∘ σ`): starting from zero, fold
+over output positions `order` and add `g i` into source slot `σ i`. Repeated reads accumulate. -/
 def scatterAdd {ι κ : Type*} [DecidableEq ι] (σ : κ → ι) (order : List κ) (g : κ → ℝ) : ι → ℝ :=
   order.foldl (fun acc i j => if j = σ i then acc j + g i else acc j) (fun _ => 0)
 
@@ -409,8 +416,9 @@ private lemma foldl_scatterAdd {ι κ : Type*} [DecidableEq ι] (σ : κ → ι)
     · rw [if_pos h, if_pos h, add_assoc]
     · rw [if_neg h, if_neg h, zero_add]
 
-/-- The scatter-add fold is the right backward step of `gather_rows` (`F y i = y (σ i)`) at
-every input `x`, including when multiple output positions read the same source slot. -/
+/-- The scatter-add fold is `RightBackward` for an abstract index-map gather (`F y i = y (σ i)`)
+at every input `x`, including repeated reads of a source slot. (Connection to list `gatherRows`
+and Rust `GatherBackward` is tested, not proved.) -/
 theorem gather_rightBackward {ι κ : Type*} [Fintype ι] [Fintype κ] [DecidableEq ι]
     (σ : κ → ι) (order : List κ) (hnd : order.Nodup) (hmem : ∀ i, i ∈ order) (x : ι → ℝ) :
     RightBackward (fun y i => y (σ i)) (scatterAdd σ order) x := by

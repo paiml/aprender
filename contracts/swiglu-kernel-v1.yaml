@@ -161,7 +161,7 @@ proof_obligations:
 - id: SG-GRAD-008
   type: equivalence
   property: SwiGLU backward step for x and gate
-  formal: 'RightBackward ((x, gate) -> x * silu(gate)) (MulBackward then SiluBackward)'
+  formal: '∀ (x, gate) ∈ ℝ^n × ℝ^n: RightBackward ((u, v) → u · silu(v)) (g → (g · silu(gate), (g · x) · siluDeriv(gate))) (x, gate)'
   applies_to: swiglu_backward
   lean_theorem: ProvableContracts.Autograd.swiglu_rightBackward
   lean:
@@ -170,12 +170,14 @@ proof_obligations:
     status: proved
     depends_on:
     - ProvableContracts.Autograd.hasDerivAt_siluScalar
-    - ProvableContracts.Autograd.swiglu_zero_not_rightBackward
     mathlib_imports:
     - Mathlib.Analysis.Calculus.FDeriv.Mul
+    - Mathlib.Analysis.SpecialFunctions.ExpDeriv
     notes: >-
       Over real numbers, for x and gate of one shape (the two-input form of nn::functional::swiglu,
-      not the form with weight matrices). Rounding and the Rust code are tested (FALSIFY-SG-009).
+      not the form with weight matrices). Rounding and that the Rust code follows the formula are
+      tested (FALSIFY-SG-009), not proved. Companion theorem swiglu_zero_not_rightBackward refutes
+      a zero backward step.
 verification_summary:
   total_obligations: 8
   l2_property_tested: 7
@@ -323,5 +325,5 @@ qa_gate:
   - fused_equivalence
   - silu_bound
   - simd_equivalence
-  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 9 falsification tests pass + Kani harnesses verify
   falsification: Replace SiLU with ReLU in gate path

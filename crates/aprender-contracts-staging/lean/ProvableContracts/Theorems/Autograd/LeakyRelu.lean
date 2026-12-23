@@ -5,9 +5,10 @@ import Mathlib.Tactic.Linarith
 
 /-! # Backward step for `leaky_relu`
 Proves `RightBackward` away from `0` for `Tensor::leaky_relu` (`aprender-core/src/autograd/ops/`
-`activation.rs`) and `LeakyReluBackward` (`grad_fn.rs`), shows non-differentiability at `0` when
-`slope ≠ 1` (taking the `slope` side at `0` is a choice, not a derivative), and refutes the
-pre-repair zero backward step of `nn::functional::leaky_relu` (`nn/functional.rs`). -/
+`activation.rs`) and `LeakyReluBackward` (`grad_fn.rs`), shows scalar non-differentiability at `0`
+when `slope ≠ 1` (so taking the `slope` side at `0` is a choice when `slope ≠ 1`, not a
+derivative), and refutes the pre-repair zero backward step of `nn::functional::leaky_relu`
+(`nn/functional.rs`). -/
 
 namespace ProvableContracts.Autograd
 
@@ -61,8 +62,8 @@ example : RightBackward
     · rw [if_neg h]; norm_num
 
 /-- At `x = 0`, `LeakyReluBackward` (`crates/aprender-core/src/autograd/grad_fn.rs`) picks
-the `slope` side (`0 > 0` is false); this is a choice, not a derivative, because
-`leakyReluScalar slope` is not differentiable at `0` whenever `slope ≠ 1`. -/
+the `slope` side (`0 > 0` is false); when `slope ≠ 1` this is a choice, not a derivative,
+because the scalar function `leakyReluScalar slope` is not differentiable at `0`. -/
 theorem leakyReluScalar_not_differentiableAt_zero (slope : ℝ) (hs : slope ≠ 1) :
     ¬ DifferentiableAt ℝ (leakyReluScalar slope) 0 := by
   intro hdiff

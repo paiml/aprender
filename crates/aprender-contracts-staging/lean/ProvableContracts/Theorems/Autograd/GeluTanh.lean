@@ -10,10 +10,13 @@ import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 import Mathlib.Tactic.Linarith
 
 /-! # Backward step for tanh-approximation GELU
-Proves `RightBackward` for `Tensor::gelu` (`aprender-core/src/autograd/ops/activation.rs`),
-`GeluBackward` (`grad_fn.rs`), and `trueno::gelu_scalar` (`aprender-compute/src/activations.rs`);
-analyzes the rounded literal in `aprender-train` (`autograd/ops/activations.rs` `gelu` and
-`GeluBackward`); and refutes the pre-repair zero backward step of `nn::functional::gelu`. -/
+Proves `RightBackward` over `ℝ` for parameterized tanh-GELU (`geluTanhScalar c k`,
+`geluTanhDeriv c k`), specialized to `c = sqrt(2 / pi)` (`aprender-core` `Tensor::gelu`,
+`nn::functional::gelu`, and `GeluBackward`) and to `c = 7978846 / 10 ^ 7` (matching both sides
+with the literal in `aprender-train` `GeluBackward`; the mixed pair with `trueno::gelu_scalar`'s
+`sqrt(2 / pi)` forward is tested in `f32`, not proved over `ℝ`). Also proves
+`7978846 / 10 ^ 7 ≠ sqrt(2 / pi)` over `ℝ` and refutes the pre-repair zero backward step of
+`nn::functional::gelu`. -/
 
 namespace ProvableContracts.Autograd
 
@@ -59,16 +62,16 @@ noncomputable def geluTrainC : ℝ := 7978846 / 10 ^ 7
 /-- Cubic coefficient `0.044715 = 44715 / 1000000` shared by core and train tanh-GELU. -/
 noncomputable def geluK : ℝ := 44715 / 1000000
 
-/-- Corollary for `aprender-core` (`Tensor::gelu` in `autograd/ops/activation.rs` and
-`GeluBackward` in `autograd/grad_fn.rs`): `c = sqrt(2 / pi)`, `k = 44715 / 1000000`. -/
+/-- Real-valued tanh-GELU with `c = sqrt(2 / pi)`, `k = 44715 / 1000000`, matching the formula of
+`aprender-core` `Tensor::gelu` (`activation.rs`), `nn::functional::gelu`, and `GeluBackward`. -/
 theorem geluCore_rightBackward {ι : Type*} [Fintype ι] (x : ι → ℝ) :
     RightBackward (fun y i => geluTanhScalar geluCoreC geluK (y i))
       (fun g i => g i * geluTanhDeriv geluCoreC geluK (x i)) x :=
   geluTanh_rightBackward geluCoreC geluK x
 
-/-- Over `ℝ`, the `aprender-train` backward literal `7978846 / 10 ^ 7` is not equal to
-`sqrt(2 / pi)` (`trueno::gelu_scalar` forward), so the train backward differs from the exact
-derivative of its paired forward only by the rounding of that constant. -/
+/-- Over `ℝ`, the literal `geluTrainC = 7978846 / 10 ^ 7` in `aprender-train` `GeluBackward` is
+not equal to `geluCoreC = sqrt(2 / pi)`. (Compares only the constants; e.g. at `x = 0`,
+`geluTanhDeriv_zero` gives `1 / 2` for every `c`.) -/
 theorem geluTrainC_ne_geluCoreC : geluTrainC ≠ geluCoreC := by
   intro h
   have hsq : geluTrainC ^ 2 = 2 / Real.pi := by
@@ -78,8 +81,9 @@ theorem geluTrainC_ne_geluCoreC : geluTrainC ≠ geluCoreC := by
   have hpi : (314159265 / 10 ^ 8 : ℝ) < Real.pi := lt_trans (by norm_num) Real.pi_gt_d20
   have hpos : (0 : ℝ) < geluTrainC ^ 2 := by unfold geluTrainC; norm_num
   linarith [mul_lt_mul_of_pos_left hpi hpos]
-/-- Corollary for `aprender-train` (`crates/aprender-train/src/autograd/ops/activations.rs`
-`GeluBackward`): over `ℝ`, it is `RightBackward` for the forward with `c = 7978846 / 10 ^ 7`. -/
+/-- Real-valued tanh-GELU with `c = 7978846 / 10 ^ 7` in both forward and backward
+(`aprender-train` `GeluBackward` uses this literal while its forward calls `trueno::gelu_scalar`
+with `sqrt(2 / pi)`; the mixed `f32` pair is tested, not proved). -/
 theorem geluTrainBwd_rightBackward {ι : Type*} [Fintype ι] (x : ι → ℝ) :
     RightBackward (fun y i => geluTanhScalar geluTrainC geluK (y i))
       (fun g i => g i * geluTanhDeriv geluTrainC geluK (x i)) x :=

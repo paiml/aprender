@@ -13,30 +13,30 @@ equations:
     domain: batch B, steps T, hidden size H; h_t the flat [B, H] state after step t
     codomain: flat [B, T, H]
     invariants:
-    - a sample in a batch gets the rows it gets alone
+    - under a row-wise forward_step (exact over R), sample b in a batch gets the rows it gets alone
   lstm_rows:
     formula: 'output[(b*T + t)*H + f] = h_t[b*H + f]'
     domain: as gru_rows; the cell state is carried next to h and not stacked
     codomain: flat [B, T, H]
     invariants:
-    - a sample in a batch gets the rows it gets alone
+    - under a row-wise forward_step (exact over R), sample b in a batch gets the rows it gets alone
   bidirectional_rows:
     formula: 'output[(b*T + t)*2H + f] = fwd_t[b, f]; output[(b*T + t)*2H + H + f] = bwd_(T-1-t)[b, f]'
     domain: bwd runs on the sequence with the time axis reversed
     codomain: flat [B, T, 2H]
     invariants:
-    - a sample in a batch gets the rows it gets alone
+    - under row-wise forward and backward steps (exact over R), sample b in a batch gets the rows it gets alone
   gather_rows_backward:
     formula: 'grad_x[j] = sum of g[i] over the output positions i that read x[j]'
     domain: output[i] = x[source(i)]
     codomain: shape of x
     invariants:
-    - the backward step is the transpose of the gather
+    - for an index-map gather over R, scatter-add is the transpose of the derivative
 proof_obligations:
 - id: RNN-ORD-001
   type: equivalence
   property: GRU output is in the order [sample][step]
-  formal: 'stack_steps(h)[(b*T + t)*H + f] = h_t[b*H + f] for all B, T, H'
+  formal: '∀ B, T, H ∈ ℕ: (len(steps) = T ∧ ∀ t < T, len(steps[t]) = B · H) ⇒ (len(stackSteps(steps, B, H)) = B · T · H ∧ ∀ b < B, ∀ t < T, ∀ f < H, stackSteps(steps, B, H)[(b · T + t) · H + f] = steps[t][b · H + f])'
   applies_to: gru_rows
   lean_theorem: ProvableContracts.Autograd.stackSteps_order
   lean:
@@ -44,17 +44,17 @@ proof_obligations:
     module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
     status: proved
     depends_on:
+    - ProvableContracts.Autograd.length_flatMap_const
     - ProvableContracts.Autograd.getElem?_flatMap_const
-    - ProvableContracts.Autograd.stackStepsWrong_mismatch
     mathlib_imports: []
     notes: >-
-      About the list model of gather_rows and stack_steps; that the Rust code follows it is tested
-      (FALSIFY-RNN-001), not proved. stackStepsWrong_mismatch: the old [step][sample] order is wrong
-      for B = 2, T = 2, H = 1.
+      About the list model of gatherRows and stackSteps; that the Rust code follows it is tested
+      (FALSIFY-RNN-001), not proved. Companion theorem stackStepsWrong_mismatch shows the old
+      [step][sample] order misplaces (b = 0, t = 1) for B = 2, T = 2, H = 1.
 - id: RNN-ORD-002
   type: invariant
   property: A sample in a batch gets the GRU rows it gets alone
-  formal: 'block b of the output on the batch = output on sample b with batch size 1'
+  formal: '∀ (c : Cell), ∀ B, T, I, H, b ∈ ℕ: (len(x) = B · T · I ∧ len(h₀) = B ∧ b < B) ⇒ slice(forwardSequence(c, B, T, I, x, h₀), T · H, b) = forwardSequence(c, 1, T, I, slice(x, T · I, b), [h₀[b]])'
   applies_to: gru_rows
   lean_theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
   lean:
@@ -62,16 +62,19 @@ proof_obligations:
     module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
     status: proved
     depends_on:
-    - ProvableContracts.Autograd.stackSteps_order
+    - ProvableContracts.Autograd.length_flatMap_const
+    - ProvableContracts.Autograd.getElem?_flatMap_const
     mathlib_imports: []
     notes: >-
-      Hypothesis, assumed and not proved here: forward_step applies one per-row function to each
-      row. Initial states are given per row. Real-valued or f32: the statement holds for any
-      element type, so no rounding argument is needed for the layout.
+      Proved for any element type α and any row-wise Cell (forward_step = batchStep c.step I) with
+      per-row initial states. That Rust GRU::forward_step acts row-by-row is not proved here: it
+      holds over ℝ, while in f32 Tensor::matmul dispatches m = 1 to GEMV and m > 1 to GEMM, so
+      Rust batch-vs-single parity is tested within tolerance (FALSIFY-RNN-001), not proved
+      bit-identical.
 - id: RNN-ORD-003
   type: invariant
   property: A sample in a batch gets the LSTM rows it gets alone
-  formal: 'as RNN-ORD-002, with the row state (h, c)'
+  formal: '∀ (cell : Cell_LSTM), ∀ B, T, I, H, b ∈ ℕ: (len(x) = B · T · I ∧ len(hc₀) = B ∧ b < B) ⇒ slice(forwardSequence(cell, B, T, I, x, hc₀), T · H, b) = forwardSequence(cell, 1, T, I, slice(x, T · I, b), [hc₀[b]])'
   applies_to: lstm_rows
   lean_theorem: ProvableContracts.Autograd.forwardSequence_sample_eq
   lean:
@@ -79,13 +82,17 @@ proof_obligations:
     module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
     status: proved
     depends_on:
-    - ProvableContracts.Autograd.stackSteps_order
+    - ProvableContracts.Autograd.length_flatMap_const
+    - ProvableContracts.Autograd.getElem?_flatMap_const
     mathlib_imports: []
-    notes: Same hypothesis as RNN-ORD-002; the row state type holds h and c.
+    notes: >-
+      Same row-wise Cell model and hypothesis as RNN-ORD-002, with row state (h, c). That Rust
+      LSTM::forward_step is row-wise and matches batch-1 in f32 is tested (FALSIFY-RNN-002), not
+      proved.
 - id: RNN-ORD-004
   type: equivalence
   property: Bidirectional output layout
-  formal: 'row t of sample b = forward state after step t, then backward state after step T-1-t'
+  formal: '∀ fwd, bwd, ∀ B, T, I, H ∈ ℕ: (len(x) = B · T · I ∧ len(hf₀) = B ∧ len(hb₀) = B ∧ y = bidirectional(fwd, bwd, B, T, I, x, hf₀, hb₀)) ⇒ (len(y) = B · T · (2 · H) ∧ ∀ b < B, ∀ t < T, ∀ f < H, y[(b · T + t) · (2 · H) + f] = fwd.out(rowStateAt(fwd.step, T, I, x, b, hf₀[b], t + 1))[f] ∧ y[(b · T + t) · (2 · H) + H + f] = bwd.out(rowStateAt(bwd.step, T, I, reverseSequence(x, B, T, I), b, hb₀[b], T - 1 - t + 1))[f])'
   applies_to: bidirectional_rows
   lean_theorem: ProvableContracts.Autograd.bidirectional_order
   lean:
@@ -93,13 +100,17 @@ proof_obligations:
     module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
     status: proved
     depends_on:
-    - ProvableContracts.Autograd.stackSteps_order
+    - ProvableContracts.Autograd.length_flatMap_const
+    - ProvableContracts.Autograd.getElem?_flatMap_const
     mathlib_imports: []
-    notes: Covers reverse_sequence and concat_last_dim. Same row-wise hypothesis.
+    notes: >-
+      Covers the list models reverseSequence and concatLastDim under the same row-wise Cell
+      hypothesis as RNN-ORD-002. That Rust Bidirectional follows this layout is tested
+      (FALSIFY-RNN-003), not proved.
 - id: RNN-ORD-005
   type: invariant
   property: A sample in a batch gets the Bidirectional rows it gets alone
-  formal: 'Bidirectional: block b of the batch output = output on sample b alone'
+  formal: '∀ fwd, bwd, ∀ B, T, I, H, b ∈ ℕ: (len(x) = B · T · I ∧ len(hf₀) = B ∧ len(hb₀) = B ∧ b < B) ⇒ slice(bidirectional(fwd, bwd, B, T, I, x, hf₀, hb₀), T · (2 · H), b) = bidirectional(fwd, bwd, 1, T, I, slice(x, T · I, b), [hf₀[b]], [hb₀[b]])'
   applies_to: bidirectional_rows
   lean_theorem: ProvableContracts.Autograd.bidirectional_sample_eq
   lean:
@@ -107,13 +118,17 @@ proof_obligations:
     module: ProvableContracts.Theorems.Autograd.RecurrentRowOrder
     status: proved
     depends_on:
-    - ProvableContracts.Autograd.bidirectional_order
+    - ProvableContracts.Autograd.forwardSequence_sample_eq
+    - ProvableContracts.Autograd.length_flatMap_const
+    - ProvableContracts.Autograd.getElem?_flatMap_const
     mathlib_imports: []
-    notes: Same row-wise hypothesis.
+    notes: >-
+      Under the same row-wise Cell hypothesis as RNN-ORD-002. That Rust Bidirectional matches
+      batch-1 in f32 is tested (FALSIFY-RNN-003), not proved.
 - id: RNN-GRAD-006
   type: equivalence
-  property: Backward step of gather_rows
-  formal: 'RightBackward (x -> x . source) (scatter-add of g into the sources)'
+  property: Backward step of an index-map gather (model for gather_rows)
+  formal: '∀ (σ : κ → ι), ∀ order, ∀ x ∈ ℝ^ι: (Nodup(order) ∧ ∀ i ∈ κ, i ∈ order) ⇒ RightBackward (y → y ∘ σ) (scatterAdd(σ, order)) x'
   applies_to: gather_rows_backward
   lean_theorem: ProvableContracts.Autograd.gather_rightBackward
   lean:
@@ -124,9 +139,9 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.Calculus.FDeriv.Linear
     notes: >-
-      Over real numbers, for an index map from output to source positions; a source position read
-      twice adds up. Rounding, and that GatherBackward's loop follows the fold, are tested
-      (FALSIFY-RNN-006), not proved.
+      Over ℝ, for an abstract index map σ : κ → ι from output to source positions; a source position
+      read twice adds up. Connection to list gatherRows, f32 rounding, and that Rust GatherBackward
+      follows the fold are tested (FALSIFY-RNN-006), not proved.
 falsification_tests:
 - id: FALSIFY-RNN-001
   rule: GRU row order

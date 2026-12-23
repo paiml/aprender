@@ -145,7 +145,7 @@ proof_obligations:
 - id: SIC037-GRAD-008
   type: equivalence
   property: SiLU backward step
-  formal: 'RightBackward (x -> x*sigmoid(x)) (g -> g * (s + x*s*(1-s))) for every size'
+  formal: '∀ x ∈ ℝ^n: RightBackward (y → y / (1 + exp(-y))) (g → g · (σ(x) + x · σ(x) · (1 - σ(x)))) x'
   applies_to: silu_backward
   lean_theorem: ProvableContracts.Autograd.silu_rightBackward
   lean:
@@ -154,12 +154,13 @@ proof_obligations:
     status: proved
     depends_on:
     - ProvableContracts.Autograd.rightBackward_elementwise
-    - ProvableContracts.Autograd.silu_zero_not_rightBackward
+    - ProvableContracts.Autograd.hasDerivAt_siluScalar
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
     notes: >-
       Over real numbers. Rounding, and that SiluBackward follows the formula, are tested
-      (FALSIFY-SI-008), not proved. silu_zero_not_rightBackward: recording no step is wrong.
+      (FALSIFY-SI-008), not proved. Companion theorem silu_zero_not_rightBackward refutes a zero
+      backward step at 0.
 verification_summary:
   total_obligations: 8
   l2_property_tested: 6
@@ -286,5 +287,5 @@ qa_gate:
   - lower_bound
   - positive_monotonicity
   - simd_equivalence
-  pass_criteria: All 7 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
   falsification: Replace sigmoid with constant 0.5
