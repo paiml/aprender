@@ -60,7 +60,6 @@ equations:
     - client_version is a non-empty string
     postconditions:
     - Result is always in SUPPORTED_PROTOCOL_VERSIONS
-    lean_theorem: Theorems.ProtocolVersionNegotiation
 
   session_lifecycle:
     formula: |
@@ -83,7 +82,6 @@ equations:
     postconditions:
     - Pre-initialize ClientRequest returns error code -32002
     - Post-initialize ClientRequest dispatches to handler
-    lean_theorem: Theorems.SessionLifecycle
 
   tool_dispatch_integrity:
     formula: |
@@ -109,7 +107,6 @@ equations:
     postconditions:
     - Successful dispatch returns CallToolResult with non-empty content
     - Authorization failure returns Error::Authentication
-    lean_theorem: Theorems.ToolDispatchIntegrity
 
   transport_abstraction:
     formula: |
@@ -133,7 +130,6 @@ equations:
     postconditions:
     - After close(), all subsequent send/receive return ConnectionClosed
     - Atomic ordering ensures visibility across threads (Release/Acquire)
-    lean_theorem: Theorems.TransportAbstraction
 
   error_code_mapping:
     formula: |
@@ -162,7 +158,6 @@ equations:
     postconditions:
     - JSONRPCError.code is a well-known error code
     - JSONRPCError.message contains the original error text
-    lean_theorem: Theorems.ErrorCodeMapping
 
   payload_limits:
     formula: |
@@ -183,7 +178,6 @@ equations:
     - PayloadLimits is configured on ServerCore
     postconditions:
     - Oversized payloads rejected before tool handler invocation
-    lean_theorem: Theorems.PayloadLimits
 
   cancellation_safety:
     formula: |
@@ -224,7 +218,6 @@ equations:
     - Each request in batch has a valid id
     postconditions:
     - Every request receives exactly one response
-    lean_theorem: Theorems.BatchRequestOrdering
 
 proof_obligations:
 - id: MPS-SM-001
@@ -234,9 +227,6 @@ proof_obligations:
     for-all req in ClientRequest: !stateless_mode && !initialized =>
     handle_request_internal returns error(-32002)
   applies_to: session_lifecycle
-  lean:
-    theorem: Theorems.SessionLifecycle
-    status: sorry
 - id: MPS-CMP-002
   type: completeness
   property: Tool dispatch covers all registered tools
@@ -244,18 +234,12 @@ proof_obligations:
     for-all name in tool_infos.keys(): tools.contains_key(name) &&
     for-all name in tools.keys(): tool_infos.contains_key(name)
   applies_to: tool_dispatch_integrity
-  lean:
-    theorem: Theorems.ToolDispatchIntegrity
-    status: sorry
 - id: MPS-DET-003
   type: determinism
-  property: Protocol version negotiation is deterministic
+  property: Negotiation echoes a supported version, maps every other string to the latest version, and always returns a supported one
   formal: >-
-    negotiate_protocol_version(v) always returns the same result for the same v
+    ∀ v: (v ∈ SUPPORTED ⇒ negotiate(v) = v) ∧ (v ∉ SUPPORTED ⇒ negotiate(v) = LATEST) ∧ negotiate(v) ∈ SUPPORTED
   applies_to: protocol_version_negotiation
-  lean:
-    theorem: Theorems.ProtocolVersionNegotiation
-    status: sorry
 - id: MPS-INV-004
   type: invariant
   property: Closed transport rejects operations
@@ -263,36 +247,24 @@ proof_obligations:
     after close(): send() returns Err(ConnectionClosed) &&
     receive() returns Err(ConnectionClosed)
   applies_to: transport_abstraction
-  lean:
-    theorem: Theorems.TransportAbstraction
-    status: sorry
 - id: MPS-CON-005
   type: conservation
   property: Error information preserved across mapping
   formal: >-
     for-all e in Error: JSONRPCError.message.contains(e.to_string())
   applies_to: error_code_mapping
-  lean:
-    theorem: Theorems.ErrorCodeMapping
-    status: sorry
 - id: MPS-ORD-006
   type: ordering
   property: Batch response ordering matches request ordering
   formal: >-
     for-all i in 0..n: batch_responses[i].id == batch_requests[i].id
   applies_to: batch_request_ordering
-  lean:
-    theorem: Theorems.BatchRequestOrdering
-    status: sorry
 - id: MPS-BND-007
   type: bound
   property: Payload limits enforced before handler dispatch
   formal: >-
     len(tool_args) > max_tool_args_bytes => handler never invoked
   applies_to: payload_limits
-  lean:
-    theorem: Theorems.PayloadLimits
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-PMCP-001

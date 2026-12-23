@@ -34,7 +34,6 @@ equations:
     postconditions:
     - y.len() == 32
     - MSE(x, y) < expected_error_bound
-    lean_theorem: Theorems.Q4_0Roundtrip
 
   q4k_roundtrip:
     formula: |
@@ -55,7 +54,6 @@ equations:
     - y.len() == 256
     - cosine_similarity(x, y) > 0.99
     tolerance: 0.01
-    lean_theorem: Theorems.Q4kRoundtrip
 
   q6k_roundtrip:
     formula: |
@@ -75,7 +73,6 @@ equations:
     postconditions:
     - cosine_similarity(x, y) > 0.999
     tolerance: 0.001
-    lean_theorem: Theorems.Q6kRoundtrip
 
   nf4_codebook_bijectivity:
     formula: |
@@ -106,31 +103,22 @@ kernel_structure:
 proof_obligations:
 - id: QDR-BND-001
   type: bound
-  property: Q4_0 roundtrip MSE bounded
-  formal: 'MSE(x, dequant(quant(x))) < (max(|x|)/7.5/8)^2'
+  property: Q4_0 roundtrip error per value is at most half a quantization step of max(|x|)/7
+  formal: '∀ finite block x with max(|x|) >= 1e-10, up to f32 rounding: |x_i - dequant(quant(x))_i| <= max(|x|)/14, so MSE <= (max(|x|)/14)^2'
   tolerance: 0.01
   applies_to: q4_0_roundtrip
-  lean:
-    theorem: Theorems.Q4_0Roundtrip
-    status: sorry
 - id: QDR-BND-002
   type: bound
-  property: Q4K cosine similarity > 0.99
-  formal: 'cos(x, dequant_q4k(quant_q4k(x))) > 0.99'
+  property: Q4K roundtrip keeps cosine similarity above 0.99 on blocks drawn uniformly from [-1, 1]
+  formal: '∀ sampled x ∈ f32^256, x != 0, entries i.i.d. uniform on [-1, 1]: cos(x, dequant_q4k(quant_q4k(x))) > 0.99'
   tolerance: 0.01
   applies_to: q4k_roundtrip
-  lean:
-    theorem: Theorems.Q4kRoundtrip
-    status: sorry
 - id: QDR-BND-003
   type: bound
-  property: Q6K cosine similarity > 0.999
-  formal: 'cos(x, dequant_q6k(quant_q6k(x))) > 0.999'
+  property: Q6K roundtrip keeps cosine similarity above 0.999 on blocks drawn uniformly from [-1, 1]
+  formal: '∀ sampled x ∈ f32^256, x != 0, entries i.i.d. uniform on [-1, 1]: cos(x, dequant_q6k(quant_q6k(x))) > 0.999'
   tolerance: 0.001
   applies_to: q6k_roundtrip
-  lean:
-    theorem: Theorems.Q6kRoundtrip
-    status: sorry
 - id: QDR-INV-004
   type: invariant
   property: NF4 codebook is bijective

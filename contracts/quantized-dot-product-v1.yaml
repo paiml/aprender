@@ -379,8 +379,8 @@ proof_obligations:
 # independent). Proved in Lean.
 - id: QDP-POST-003
   type: postcondition
-  property: Bsum precomputation equivalence
-  formal: precompute_bsums(act) == inline_bsums(act) (exact integer equality)
+  property: Bsum decomposition preserves the total
+  formal: '∀ integer sub-blocks: Σ_j sum(block_j) == sum(concatenation of all blocks)'
   applies_to: all
   requires: format.has_dmin == true
   lean:
@@ -397,14 +397,15 @@ proof_obligations:
       bsum_precompute_eq_inline (the literal per-sub-block precompute==inline
       identity, via List.getElem_map) and bsum_decomposition_total (summing the
       precomputed bsums equals summing the flattened activations — decomposition
-      soundness). Exact integer arithmetic, no rounding.
+      soundness). Exact integer arithmetic, no rounding. Not proved: that the real
+      precompute_bsums and inline_bsums loops give equal values per sub-block.
 # CLASS (a) ANALYTIC-PROVABLE: the central correctness bound of a quantized dot
 # product — dequantized-weight dot product deviates from the exact dot product by
 # at most (scale/2)*||y||_1. Triangle inequality + per-element round-trip bound.
 - id: QDP-BND-004
   type: bound
-  property: Quantized dot-product error bound
-  formal: '|<dequant(quant(x)), y> - <x, y>| <= (scale/2) * sum_i |y_i|'
+  property: Error bound of the ideal unclipped quantizer
+  formal: 'over the reals, quant unclipped, scale > 0: |<dequant(quant(x)), y> - <x, y>| <= (scale/2) * sum_i |y_i|'
   applies_to: all
   lean:
     theorem: QuantizedDotProduct.quant_dot_error_bound
@@ -421,7 +422,8 @@ proof_obligations:
       roundtrip_bound (|dequant(quant(x))-x| <= scale/2) per element, then folds
       via linearity, the finite-sum triangle inequality, and factoring the
       constant. This is the analytic foundation underlying the runtime
-      SIMD/scalar equivalence obligation above.
+      SIMD/scalar equivalence obligation above. Not proved: the bound with clipping
+      to a bit range or with f32 rounding.
 verification_summary:
   total_obligations: 4
   l2_property_tested: 3
@@ -443,7 +445,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_format_isolation
 - id: KANI-QDOT-003
-  obligation: Bsum precomputation equivalence
+  obligation: Bsum decomposition preserves the total
   property: precompute_bsums(act) == inline_bsums(act) (exact integer equality)
   bound: 8
   strategy: exhaustive

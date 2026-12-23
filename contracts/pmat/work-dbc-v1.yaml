@@ -69,7 +69,6 @@ equations:
     - all clauses evaluated, none skipped
     - blocking failures prevent transition
     - non-blocking failures logged but allowed
-    lean_theorem: Theorems.MeyerTriad
   checkpoint_verification:
     formula: |
       checkpoint: (WorkItem, Contract) -> Result<CheckpointReport, VerifyError>
@@ -92,7 +91,6 @@ equations:
     - all invariant clauses evaluated
     - no file in baseline manifest deleted (ManifestIntegrity)
     - report includes score delta from baseline
-    lean_theorem: Theorems.CheckpointVerification
   falsifiable_claim:
     formula: |
       claim: (Claim, Evidence) -> Verdict
@@ -119,7 +117,6 @@ equations:
     postconditions:
     - verdict is exactly one of {Verified, Falsified, Blocked}
     - evidence collected and stored in falsification receipt
-    lean_theorem: Theorems.FalsifiableClaim
   contract_profile:
     formula: |
       profile: (WorkItem, ProfileName) -> ContractProfile
@@ -166,7 +163,6 @@ equations:
     postconditions:
     - override recorded in contract.json
     - falsification receipt updated with override entry
-    lean_theorem: Theorems.OverrideAccountability
   rescue_protocol:
     formula: |
       rescue: (WorkItem, Failure) -> RescueStrategy
@@ -187,7 +183,6 @@ equations:
     postconditions:
     - rescue strategy is one of {Retry, Fallback, Escalate, Abandon}
     - retry counter decremented on each Retry
-    lean_theorem: Theorems.RescueProtocol
 proof_obligations:
 - id: WD-SM-001
   type: state_machine
@@ -203,11 +198,8 @@ proof_obligations:
 - id: WD-DET-002
   type: determinism
   property: Falsifiable claim determinism
-  formal: forall c e, evaluate(c, e) = evaluate(c, e) (same evidence -> same verdict)
+  formal: 'forall c e: two runs of evaluate(c, e) on the same evidence give the same verdict'
   applies_to: all
-  lean:
-    theorem: Theorems.FalsifiableClaimDeterminism
-    status: sorry
 - id: WD-BND-003
   type: bound
   property: Contract profile score bounded
@@ -221,26 +213,17 @@ proof_obligations:
   property: Falsified blocks completion
   formal: any_falsified(claims) AND NOT overridden -> completion returns Error
   applies_to: all
-  lean:
-    theorem: Theorems.FalsifiedBlocksCompletion
-    status: sorry
   requires: claim.falsification_method is executable
 - id: WD-TERM-005
   type: termination
   property: Rescue retry bounded
   formal: retries <= max_retries, after max_retries either Escalate or Abandon
   applies_to: all
-  lean:
-    theorem: Theorems.RescueRetryBounded
-    status: sorry
 - id: WD-CON-006
   type: conservation
-  property: Profile weights sum to unity
+  property: Profile score is the ratio of active to applicable claims
   formal: active_claims / applicable_claims = contract_quality.score
   applies_to: all
-  lean:
-    theorem: Theorems.ProfileWeightsSumToUnity
-    status: sorry
 - id: WD-INV-007
   type: invariant
   property: Meyer triad phase correctness
@@ -249,33 +232,21 @@ proof_obligations:
     ensure checked only at Complete,
     invariant checked at Start AND Checkpoint AND Complete
   applies_to: all
-  lean:
-    theorem: Theorems.MeyerTriadPhaseCorrectness
-    status: sorry
 - id: WD-IDEM-008
   type: idempotency
   property: Checkpoint is idempotent
-  formal: checkpoint(item, contract) = checkpoint(item, contract) (no side effects)
+  formal: 'forall item contract: state_after(checkpoint; checkpoint) = state_after(checkpoint)'
   applies_to: all
-  lean:
-    theorem: Theorems.CheckpointIsIdempotent
-    status: sorry
 - id: WD-MON-009
   type: monotonicity
   property: Profile composition is monotonic
   formal: claims(rust) superset claims(universal), claims(pmat) superset claims(rust)
   applies_to: all
-  lean:
-    theorem: Theorems.ProfileCompositionIsMonotonic
-    status: sorry
 - id: WD-PRE-010
   type: precondition
   property: Override requires ticket
   formal: override(claim, None) -> AccountabilityError
   applies_to: all
-  lean:
-    theorem: Theorems.OverrideRequiresTicket
-    status: sorry
 falsification_tests:
 - id: FALSIFY-WDB-001
   rule: Work lifecycle valid transitions
@@ -358,7 +329,7 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_rescue_bounded
 - id: KANI-WDB-005
-  obligation: Profile weights sum to unity
+  obligation: Profile score is the ratio of active to applicable claims
   property: active_claims / applicable_claims = score
   bound: 8
   strategy: stub_float
