@@ -533,3 +533,29 @@ fn proto_input_matching_network_infinite_temperature_is_refused() {
 fn proto_input_matching_network_tiny_temperature_is_refused() {
     let _ = MatchingNetwork::new(1e-40);
 }
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 0")]
+fn lora_overflow_attention_map_dims_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_attention_map(&[], usize::MAX, 2);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 1")]
+fn lora_overflow_attention_map_wrap_to_zero_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_attention_map(&[0.0], (usize::MAX / 2) + 1, 2);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn lora_overflow_self_distillation_infinite_temp_is_refused() {
+    let _ = SelfDistillation::new(f32::INFINITY);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn lora_overflow_self_distillation_tiny_temp_is_refused() {
+    let _ = SelfDistillation::new(1e-40);
+}
