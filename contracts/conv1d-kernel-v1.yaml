@@ -19,7 +19,43 @@ equations:
     - a.len() > 0
     - b.len() > 0
     lean_theorem: Theorems.Conv1D
+  window_fit:
+    formula: L_out = floor((L + 2*pad - K) / stride) + 1; window t reads t*stride + k, k < K
+    domain: stride >= 1 and K <= L + 2*pad, for Conv1d length and Conv2d height and width
+    codomain: L_out >= 1 windows, each inside the padded input
+    invariants:
+    - t < L_out if and only if window t fits, t*stride + K <= L + 2*pad
+    preconditions:
+    - stride > 0
+    - kernel <= length + 2 * padding
+    lean_theorem: ProvableContracts.Autograd.convOutLen_iff
+  window_reads:
+    formula: t*stride + k < L + 2*pad for t < L_out and k < K
+    domain: stride >= 1 and K <= L + 2*pad
+    codomain: read index inside the padded input
+    invariants:
+    - no read is past the end of the padded input
+    lean_theorem: ProvableContracts.Autograd.convWindow_read_lt
 proof_obligations:
+- id: CV-WIN-006
+  type: bound
+  property: A checked window has at least one position and every read is inside the input
+  formal: s ≥ 1 ∧ K ≤ L + 2p ⇒ (t < L_out → t*s + K ≤ L + 2p)
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.convOutLen_iff
+    module: ProvableContracts.Theorems.Autograd.ConvWindow
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.Nat.Basic
+    notes: >-
+      Covers nn::conv check_window as used by Conv1d::forward and by Conv2d::forward for
+      height and width, and the window reads of forward_naive, kernel_sum, im2col_1d and
+      im2col_2d. Also convWindow_fits, convWindow_read_lt, convNoWindow (a refused input
+      has no window) and convWindow_check_needed (with subtraction cut at 0 a too large
+      window gives length 1 and a read past the end; Rust usize subtraction panics in
+      debug and wraps in release). Natural numbers; usize overflow, and that the code
+      follows the formula, are tested, not proved. Pooling layers are not covered.
 - id: CV-INV-001
   type: invariant
   property: Output shape correctness
@@ -94,10 +130,10 @@ proof_obligations:
     within 8 ULP (FALSIFY-CV-004) is an IEEE-754/hardware property, not an
     analytic identity over the reals.
 verification_summary:
-  total_obligations: 5
+  total_obligations: 6
   l2_property_tested: 5
   l3_kani_proved: 7
-  l4_lean_proved: 3
+  l4_lean_proved: 4
   l4_sorry_count: 0
   l4_not_applicable: 2
   mathlib_imports: true
@@ -151,6 +187,11 @@ enforcement:
     check: contract_tests::FALSIFY-CV-002
     severity: ERROR
 falsification_tests:
+- id: FALSIFY-CV-007
+  rule: Window check
+  prediction: a window larger than the padded input, or stride 0, is refused by name
+  test: cargo test -p aprender-core --lib window_refusals
+  if_fails: check_window is missing for a length, height or width
 - id: FALSIFY-CV-001
   rule: Output shape
   prediction: Output length = floor((L + 2*pad - K) / stride) + 1

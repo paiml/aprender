@@ -49,5 +49,8 @@ models:
   - module: ProvableContracts/Theorems/Autograd/LayerNormBroadcast.lean
     model_of: entrenar::autograd::ops::normalize::layer_norm
     relation: {kind: test_witnessed, evidence: FALSIFY-LN-BCAST-001 (contracts/layernorm-kernel-v1.yaml)}
+  - module: ProvableContracts/Theorems/Autograd/ConvWindow.lean
+    model_of: aprender::nn::conv::Conv1d
+    relation: {kind: test_witnessed, evidence: FALSIFY-CV-007 (contracts/conv1d-kernel-v1.yaml)}
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
