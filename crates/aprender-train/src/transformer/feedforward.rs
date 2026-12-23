@@ -2,7 +2,7 @@
 //!
 //! This module provides position-wise feed-forward networks with SwiGLU activation.
 
-use crate::autograd::{add_scaled, matmul_nt, mul, swish, BackwardOp};
+use crate::autograd::{add_row_bias, add_scaled, gelu, matmul_nt, mul, swish, BackwardOp};
 use crate::lora::LoRALayer;
 use crate::Tensor;
 use ndarray::Array1;
@@ -221,15 +221,6 @@ fn project_with_lora(
     wrap_bridge(add_scaled(&base, &delta, lora.scale()), x_p, x)
 }
 
-/// GELU activation function (used by BERT/RoBERTa encoders).
-///
-/// GELU(x) = x * Φ(x) where Φ is the standard normal CDF.
-/// Approximation: 0.5 * x * (1 + tanh(√(2/π) * (x + 0.044715 * x³)))
-fn gelu(x: f32) -> f32 {
-    let c = (2.0_f32 / std::f32::consts::PI).sqrt();
-    0.5 * x * (1.0 + (c * (x + 0.044715 * x * x * x)).tanh())
-}
-
 /// Encoder feed-forward network with GELU activation (BERT/RoBERTa/CodeBERT).
 ///
 /// Unlike decoder SwiGLU (3 projections), encoder FFN uses 2 projections:
@@ -285,24 +276,20 @@ impl EncoderFeedForward {
         let w_down = params.get(&format!("{prefix}.output.dense.weight"))?.clone();
         let b_down = params.get(&format!("{prefix}.output.dense.bias"))?.clone();
 
-        let expected_up = config.hidden_size * config.intermediate_size;
-        let expected_down = config.intermediate_size * config.hidden_size;
-
-        if w_up.len() != expected_up {
-            eprintln!(
-                "[ENC-004] {prefix}.intermediate.dense.weight: shape mismatch — \
-                 got {} elements, expected {expected_up}",
-                w_up.len()
-            );
-            return None;
-        }
-        if w_down.len() != expected_down {
-            eprintln!(
-                "[ENC-004] {prefix}.output.dense.weight: shape mismatch — \
-                 got {} elements, expected {expected_down}",
-                w_down.len()
-            );
-            return None;
+        let (h, inter) = (config.hidden_size, config.intermediate_size);
+        for (name, tensor, expected) in [
+            ("intermediate.dense.weight", &w_up, h * inter),
+            ("intermediate.dense.bias", &b_up, inter),
+            ("output.dense.weight", &w_down, inter * h),
+            ("output.dense.bias", &b_down, h),
+        ] {
+            if tensor.len() != expected {
+                eprintln!(
+                    "[ENC-004] {prefix}.{name}: shape mismatch — got {} elements, expected {expected}",
+                    tensor.len()
+                );
+                return None;
+            }
         }
 
         Some(Self { config: config.clone(), w_up, b_up, w_down, b_down })
@@ -315,24 +302,13 @@ impl EncoderFeedForward {
 
         // Up projection — HF weights [inter, h] (ENT-269)
         let up = matmul_nt(x, &self.w_up, seq_len, h, inter);
-        let up_data = up.data();
-        let up_slice = up_data.as_slice().expect("contiguous");
-        let b_up_slice = self.b_up.data().as_slice().expect("contiguous");
-
-        // GELU(W_up * x + b_up)
-        let activated: Vec<f32> =
-            (0..seq_len * inter).map(|i| gelu(up_slice[i] + b_up_slice[i % inter])).collect();
-        let activated_t = Tensor::from_vec(activated, true);
+        // GELU(W_up * x + b_up), the same tanh form as before. Every step here
+        // records its backward step.
+        let activated = gelu(&add_row_bias(&up, &self.b_up, seq_len));
 
         // Down projection — HF weights [h, inter] (ENT-269)
-        let down = matmul_nt(&activated_t, &self.w_down, seq_len, inter, h);
-        let down_data = down.data();
-        let down_slice = down_data.as_slice().expect("contiguous");
-        let b_down_slice = self.b_down.data().as_slice().expect("contiguous");
-
-        let output: Vec<f32> =
-            (0..seq_len * h).map(|i| down_slice[i] + b_down_slice[i % h]).collect();
-        Tensor::from_vec(output, true)
+        let down = matmul_nt(&activated, &self.w_down, seq_len, inter, h);
+        add_row_bias(&down, &self.b_down, seq_len)
     }
 
     /// Get all parameters
@@ -430,13 +406,49 @@ mod tests {
     #[test]
     fn enc_004_gelu_approximation() {
         // GELU(0) = 0
-        assert!((gelu(0.0)).abs() < 1e-6);
+        assert!((trueno::gelu_scalar(0.0)).abs() < 1e-6);
         // GELU is approximately identity for large positive x
-        assert!((gelu(3.0) - 3.0).abs() < 0.01);
+        assert!((trueno::gelu_scalar(3.0) - 3.0).abs() < 0.01);
         // GELU is approximately 0 for large negative x
-        assert!(gelu(-3.0).abs() < 0.01);
+        assert!(trueno::gelu_scalar(-3.0).abs() < 0.01);
         // GELU(1) ≈ 0.8412
-        assert!((gelu(1.0) - 0.8412).abs() < 0.01);
+        assert!((trueno::gelu_scalar(1.0) - 0.8412).abs() < 0.01);
+    }
+
+    /// Central finite differences for x, w_up, b_up, w_down and b_down, two rows,
+    /// with a weighted loss.
+    #[test]
+    fn enc_004_encoder_ffn_gradients_match_finite_difference() {
+        let config =
+            TransformerConfig { hidden_size: 3, intermediate_size: 4, ..TransformerConfig::tiny() };
+        let wave =
+            |n: usize, k: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * k + 0.3).sin()).collect() };
+        let at = [wave(6, 0.7), wave(12, 1.1), wave(4, 1.7), wave(12, 2.3), wave(3, 2.9)];
+        let go = wave(6, 1.9);
+        let build = |p: &[Vec<f32>; 5], grad: bool| {
+            let t = |i: usize| Tensor::from_vec(p[i].clone(), grad);
+            let mut ffn = EncoderFeedForward::new(&config);
+            (ffn.w_up, ffn.b_up, ffn.w_down, ffn.b_down) = (t(1), t(2), t(3), t(4));
+            (ffn, t(0))
+        };
+        let loss = |p: &[Vec<f32>; 5]| -> f32 {
+            let (ffn, x) = build(p, false);
+            ffn.forward(&x, 2).data().iter().zip(&go).map(|(y, g)| y * g).sum()
+        };
+        let (ffn, x) = build(&at, true);
+        crate::autograd::backward(&mut ffn.forward(&x, 2), Some(go.clone().into()));
+        let params = [&x, &ffn.w_up, &ffn.b_up, &ffn.w_down, &ffn.b_down];
+        for (k, param) in params.into_iter().enumerate() {
+            let grad = param.grad().unwrap_or_else(|| panic!("no gradient for input {k}"));
+            assert_eq!(grad.len(), at[k].len());
+            for i in 0..at[k].len() {
+                let (mut hi, mut lo) = (at.clone(), at.clone());
+                hi[k][i] += 1e-2;
+                lo[k][i] -= 1e-2;
+                let fd = (loss(&hi) - loss(&lo)) / 2e-2;
+                assert!((grad[i] - fd).abs() < 2e-3, "d{k}[{i}] analytic={} fd={fd}", grad[i]);
+            }
+        }
     }
 
     #[test]
@@ -487,6 +499,25 @@ mod tests {
 
         let ffn = EncoderFeedForward::from_params(&config, &params, "layer");
         assert!(ffn.is_some());
+    }
+
+    #[test]
+    fn enc_004_encoder_ffn_from_params_rejects_wrong_bias_length() {
+        let config = TransformerConfig::tiny();
+        let (h, inter) = (config.hidden_size, config.intermediate_size);
+        let lens = [
+            ("layer.intermediate.dense.weight", h * inter),
+            ("layer.intermediate.dense.bias", inter),
+            ("layer.output.dense.weight", inter * h),
+            ("layer.output.dense.bias", h),
+        ];
+        for bad in [lens[1].0, lens[3].0] {
+            let params: HashMap<String, Tensor> = lens
+                .iter()
+                .map(|&(n, len)| (n.to_string(), Tensor::zeros(len + usize::from(n == bad), true)))
+                .collect();
+            assert!(EncoderFeedForward::from_params(&config, &params, "layer").is_none(), "{bad}");
+        }
     }
 
     #[test]

@@ -958,6 +958,16 @@ mod batched_backward_tests {
     }
 
     #[test]
+    fn layernorm_batched_zero_rows_wider_than_weight_keeps_parameter_length() {
+        let ln = LayerNorm::new(2, EPS);
+        let mut y = ln.forward_batched(&Tensor::from_vec(Vec::new(), false), 0, 4);
+        crate::autograd::backward(&mut y, Some(Vec::new().into()));
+        for grad in [ln.weight.grad(), ln.bias.grad()] {
+            assert_eq!(grad.expect("gradient").to_vec(), vec![0.0; 2]);
+        }
+    }
+
+    #[test]
     fn layernorm_from_params_rejects_missing_weight_or_bias() {
         let h = 4;
         let mut only_weight = HashMap::new();

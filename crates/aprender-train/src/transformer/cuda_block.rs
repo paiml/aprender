@@ -2888,7 +2888,7 @@ pub struct CudaNf4TransformerBlock {
     // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: Q/K/V projection biases
     // replicated across max_seq_len rows (Qwen2 family use_bias=true).
     // Pre-fix the NF4 QLoRA block silently DROPPED the biases the CPU model
-    // applies (attention.rs add_bias) — every layer's attention computed a
+    // applies (attention.rs, add_row_bias) — every layer's attention computed a
     // different function than the model being fine-tuned.
     b_q_replicated: Option<GpuBuffer<f32>>,
     b_k_replicated: Option<GpuBuffer<f32>>,
