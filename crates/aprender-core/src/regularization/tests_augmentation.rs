@@ -449,3 +449,62 @@ fn test_cutmix_alpha_negative() {
     assert_eq!(params.x2, 0);
     assert_eq!(params.y2, 0);
 }
+
+// =========================================================================
+// Falsification tests for SpecAugment start range
+// =========================================================================
+
+fn count_masked<const N: usize>(trials: usize, run: impl Fn() -> Vec<f32>) -> [usize; N] {
+    let mut masked = [0; N];
+    for _ in 0..trials {
+        let out = run();
+        for (count, &val) in masked.iter_mut().zip(&out) {
+            if val < 0.5 {
+                *count += 1;
+            }
+        }
+    }
+    masked
+}
+
+#[test]
+fn falsify_specaugment_freq_mask_uniform_start() {
+    let sa = SpecAugment::with_params(1, 1, 0, 0).with_mask_value(0.0);
+    let spec: [f32; 2] = [1.0; 2];
+    let trials = 2_000;
+    let masked = count_masked::<2>(trials, || sa.freq_mask(&spec, 2, 1));
+    for (bin, &count) in masked.iter().enumerate() {
+        assert!(
+            (390..=610).contains(&count),
+            "freq bin {bin} masked {count}/{trials} times, expected ~500 (p = 0.25)"
+        );
+    }
+}
+
+#[test]
+fn falsify_specaugment_time_mask_uniform_start() {
+    let sa = SpecAugment::with_params(0, 0, 1, 1).with_mask_value(0.0);
+    let spec: [f32; 2] = [1.0; 2];
+    let trials = 2_000;
+    let masked = count_masked::<2>(trials, || sa.time_mask(&spec, 1, 2));
+    for (step, &count) in masked.iter().enumerate() {
+        assert!(
+            (390..=610).contains(&count),
+            "time step {step} masked {count}/{trials} times, expected ~500 (p = 0.25)"
+        );
+    }
+}
+
+#[test]
+fn falsify_specaugment_apply_uniform_start() {
+    let sa = SpecAugment::with_params(1, 1, 1, 1).with_mask_value(0.0);
+    let spec: [f32; 4] = [1.0; 4];
+    let trials = 2_000;
+    let masked = count_masked::<4>(trials, || sa.apply(&spec, 2, 2));
+    for (cell, &count) in masked.iter().enumerate() {
+        assert!(
+            (740..=1_010).contains(&count),
+            "cell {cell} masked {count}/{trials} times, expected ~875 (p = 7/16)"
+        );
+    }
+}
