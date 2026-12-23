@@ -189,6 +189,27 @@ impl Conv1d {
 }
 
 impl Conv1d {
+    /// Dot product of the kernel of channel `oc` with the window at `ol`.
+    fn kernel_sum(&self, batch_input: &[f32], weight_data: &[f32], oc: usize, ol: usize) -> f32 {
+        let in_length = batch_input.len() / self.in_channels;
+        let mut sum = 0.0;
+        for ic in 0..self.in_channels {
+            for k in 0..self.kernel_size {
+                let il = ol * self.stride + k;
+
+                let val = if il < self.padding || il >= in_length + self.padding {
+                    0.0
+                } else {
+                    batch_input[ic * in_length + il - self.padding]
+                };
+
+                let w_idx = oc * self.in_channels * self.kernel_size + ic * self.kernel_size + k;
+                sum += val * weight_data[w_idx];
+            }
+        }
+        sum
+    }
+
     /// Naive 5-loop convolution (fallback path).
     fn forward_naive(&self, input: &Tensor) -> Tensor {
         let shape = input.shape();
@@ -203,25 +224,9 @@ impl Conv1d {
         for n in 0..batch_size {
             for oc in 0..self.out_channels {
                 for ol in 0..out_length {
-                    let mut sum = 0.0;
-
-                    for ic in 0..self.in_channels {
-                        for k in 0..self.kernel_size {
-                            let il = ol * self.stride + k;
-
-                            let val = if il < self.padding || il >= in_length + self.padding {
-                                0.0
-                            } else {
-                                let actual_il = il - self.padding;
-                                input_data[n * in_channels * in_length + ic * in_length + actual_il]
-                            };
-
-                            let w_idx = oc * self.in_channels * self.kernel_size
-                                + ic * self.kernel_size
-                                + k;
-                            sum += val * weight_data[w_idx];
-                        }
-                    }
+                    let start = n * in_channels * in_length;
+                    let batch_input = &input_data[start..start + in_channels * in_length];
+                    let mut sum = self.kernel_sum(batch_input, weight_data, oc, ol);
 
                     if let Some(ref bias) = self.bias {
                         sum += bias.data()[oc];
