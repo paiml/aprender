@@ -454,6 +454,8 @@ mod tests_decoder_rope;
 mod tests_e2e_training_smoke;
 #[path = "tests_gqa_contract.rs"]
 mod tests_gqa_contract;
+#[path = "tests_matmul4d_backward.rs"]
+mod tests_matmul4d_backward;
 #[path = "tests_position_contract.rs"]
 mod tests_position_contract;
 #[path = "tests_rope_contract.rs"]
