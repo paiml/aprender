@@ -268,11 +268,10 @@ impl CrossEntropyLoss {
         let batch_size = logits.shape()[0];
         let num_classes = logits.shape()[1];
 
-        // Compute softmax for gradient computation
-        let softmax_output = softmax_2d(logits);
-
-        // Compute log_softmax for numerical stability in loss calculation
-        let log_probs = log_softmax(logits);
+        // Softmax for the gradient, log_softmax for a stable loss value. The loss
+        // records its own backward step, so record (and copy) nothing for these.
+        let (softmax_output, log_probs) =
+            crate::autograd::no_grad(|| (softmax_2d(logits), log_softmax(logits)));
 
         // Extract target indices for gradient computation
         let target_indices: Vec<usize> = targets

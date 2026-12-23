@@ -45,3 +45,27 @@ impl GradFn for SiluBackward {
         "SiluBackward"
     }
 }
+
+/// d/dx of `log_softmax` over the last dim: `g - exp(y) * sum(g)`, row by row.
+pub(super) struct LogSoftmaxBackward {
+    pub(super) output: Tensor,
+}
+
+impl GradFn for LogSoftmaxBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let features = self.output.shape().last().map_or(1, |&n| n.max(1));
+        let rows = grad_output.data().chunks(features);
+        let grad: Vec<f32> = rows
+            .zip(self.output.data().chunks(features))
+            .flat_map(|(g, y)| {
+                let total: f32 = g.iter().sum();
+                g.iter().zip(y).map(move |(&g, &y)| g - y.exp() * total)
+            })
+            .collect();
+        vec![Tensor::from_vec(grad, grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "LogSoftmaxBackward"
+    }
+}
