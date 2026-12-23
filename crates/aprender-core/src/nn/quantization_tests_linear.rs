@@ -226,3 +226,107 @@ fn test_mixed_precision_overflow_nan_only() {
     let mp = MixedPrecision::new();
     assert!(mp.check_overflow(&[f32::NAN]));
 }
+
+fn quant_config(bits: usize, symmetric: bool) -> FakeQuantConfig {
+    FakeQuantConfig {
+        bits,
+        symmetric,
+        ..FakeQuantConfig::int8()
+    }
+}
+
+#[test]
+fn test_quantized_linear_bias_set_input_scale_no_drift() {
+    // w=[3.96875,-1.0] so ws=1/32 and w_q=[127,-32]; b=[0.4]; x=[2,1] is x_q=[8,4] at is=0.25.
+    // set_input_scale(4.0): bias_q=round(3.2)=3. Then (0.25): os=1/128, bias_q=round(51.2)=51.
+    // Float: 3.96875*2 - 1.0*1 + 0.4 = 7.3375. Dequantized: (1016 - 128 + 51)/128 = 7.33594.
+    // Bias left at round(0.4*32)=13 gives 901/128 = 7.03906.
+    let cfg = FakeQuantConfig::int8();
+    let mut ql = QuantizedLinear::from_float(&[3.96875, -1.0], Some(&[0.4]), 2, 1, &cfg);
+    ql.set_input_scale(4.0);
+    ql.set_input_scale(0.25);
+    let deq = ql.forward_quantized(&[8, 4])[0] as f32 * ql.output_scale();
+    assert!((deq - 7.3375).abs() <= ql.output_scale(), "deq={deq}");
+}
+
+#[test]
+fn test_dynamic_quantizer_roundtrip_bits_2_to_8() {
+    // 8-bit asymmetric: s=4/255, zp=63.75-128=-64.25, q=[-128,-13,127],
+    // dequantized [-1.0, 0.80392, 3.0] for float [-1.0, 0.8, 3.0].
+    // With q cut at 127 and zp=63.75, 3.0 came back as 0.992.
+    let data = [-1.0_f32, 0.8, 3.0];
+    for bits in 2..=8 {
+        for symmetric in [true, false] {
+            let dq = DynamicQuantizer::new(quant_config(bits, symmetric));
+            let (q, scale, zp) = dq.quantize(&data);
+            for (&orig, &got) in data.iter().zip(&dq.dequantize(&q, scale, zp)) {
+                assert!(
+                    (orig - got).abs() <= scale,
+                    "bits={bits} sym={symmetric} got={got}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_quantized_linear_asymmetric_uses_symmetric_weight_range() {
+    // 8 bits: ws=3.96875/127=1/32, w_q=[127,-32], x=[2,1].
+    // Float: 3.96875*2 - 1.0 = 6.9375. Dequantized: (254 - 32)/32 = 6.9375.
+    // With ws=3.96875/255 and 255 cut to 127 it was 190*ws = 2.957.
+    let cfg8 = quant_config(8, false);
+    let ql8 = QuantizedLinear::from_float(&[3.96875, -1.0], None, 2, 1, &cfg8);
+    let deq8 = ql8.forward_quantized(&[2, 1])[0] as f32 * ql8.output_scale();
+    assert!((deq8 - 6.9375).abs() <= ql8.output_scale(), "deq={deq8}");
+    // 4 bits: ws=1.75/7=0.25, w_q=[7,-2]. Float 1.75*2 - 0.5 = 3.0 = (14 - 2)*0.25.
+    let cfg4 = quant_config(4, false);
+    let ql4 = QuantizedLinear::from_float(&[1.75, -0.5], None, 2, 1, &cfg4);
+    assert_eq!(ql4.weights_q, [7, -2]);
+}
+
+#[test]
+#[should_panic(expected = "QuantizedLinear requires bits in 2..=8")]
+fn test_quantized_linear_rejects_bits_over_8() {
+    let _ = QuantizedLinear::from_float(&[1.0], None, 1, 1, &quant_config(16, true));
+}
+
+#[test]
+#[should_panic(expected = "QuantizedLinear requires bits in 2..=8")]
+fn test_quantized_linear_rejects_bits_under_2() {
+    // One symmetric bit has qmax=0: no value can be stored.
+    let _ = QuantizedLinear::from_float(&[1.0], None, 1, 1, &quant_config(1, true));
+}
+
+#[test]
+#[should_panic(expected = "DynamicQuantizer requires bits in 2..=8")]
+fn test_dynamic_quantizer_rejects_bits_over_8() {
+    let _ = DynamicQuantizer::new(quant_config(16, true));
+}
+
+#[test]
+#[should_panic(expected = "DynamicQuantizer requires bits in 2..=8")]
+fn test_dynamic_quantizer_symmetric_rejects_bits_under_2() {
+    let _ = DynamicQuantizer::new(quant_config(1, true));
+}
+
+#[test]
+#[should_panic(expected = "DynamicQuantizer requires bits in 1..=8")]
+fn test_dynamic_quantizer_asymmetric_rejects_bits_under_1() {
+    let _ = DynamicQuantizer::new(quant_config(0, false));
+}
+
+#[test]
+#[should_panic(expected = "no data was observed")]
+fn test_fake_quantize_disable_calibration_without_data() {
+    FakeQuantize::new(FakeQuantConfig::int8()).disable_calibration();
+}
+
+#[test]
+fn test_dynamic_quantize_empty_has_finite_params() {
+    // Nothing to measure: scale 1.0, not inf or -inf.
+    for symmetric in [true, false] {
+        let dq = DynamicQuantizer::new(quant_config(8, symmetric));
+        let (q, scale, zp) = dq.quantize(&[]);
+        assert!(q.is_empty() && (scale - 1.0).abs() <= 1e-6 && zp.is_finite());
+    }
+}
