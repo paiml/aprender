@@ -130,6 +130,8 @@ pub trait Module: Send + Sync {
     ///
     /// This affects layers like Dropout (disabled during eval)
     /// and `BatchNorm` (uses running statistics during eval).
+    /// Calling `eval` does not stop recording operations on the autograd tape;
+    /// wrap inference forwards in [`crate::autograd::no_grad`].
     fn eval(&mut self) {
         // Default: no-op for stateless modules
     }

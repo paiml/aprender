@@ -10,7 +10,7 @@
 //!
 //! Run with: cargo run --example classification_training
 
-use aprender::autograd::Tensor;
+use aprender::autograd::{clear_graph, no_grad, Tensor};
 use aprender::nn::{
     loss::CrossEntropyLoss, optim::Adam, Linear, Module, Optimizer, ReLU, Sequential, Softmax,
 };
@@ -99,8 +99,9 @@ fn main() {
             optimizer.step_with_params(&mut params);
         }
 
-        // Zero gradients
+        // Zero gradients and free tape
         optimizer.zero_grad();
+        clear_graph();
 
         // Compute accuracy
         let accuracy = compute_accuracy(&logits, &y);
@@ -122,11 +123,12 @@ fn main() {
     println!("\n📈 Training Complete!");
 
     model.eval();
-    let final_logits = model.forward(&x);
-
-    // Apply softmax for probabilities
     let softmax = Softmax::new(-1);
-    let probs = softmax.forward(&final_logits);
+    let probs = no_grad(|| {
+        let final_logits = model.forward(&x);
+        // Apply softmax for probabilities
+        softmax.forward(&final_logits)
+    });
 
     println!("\n🔍 Predictions:");
     println!("   Point        Target  Predicted  Confidence");
@@ -195,8 +197,10 @@ fn main() {
     let test_x = Tensor::new(&test_points, &[4, 2]);
     let test_targets = [0, 1, 2, 3];
 
-    let test_logits = model.forward(&test_x);
-    let test_probs = softmax.forward(&test_logits);
+    let test_probs = no_grad(|| {
+        let test_logits = model.forward(&test_x);
+        softmax.forward(&test_logits)
+    });
 
     println!("   Point        Expected  Predicted  Confidence");
     println!("   ───────────────────────────────────────────────");

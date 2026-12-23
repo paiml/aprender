@@ -14,7 +14,7 @@
 //! cargo run --example shell_safety_inference -- /tmp/shell-safety-model/
 //! ```
 
-use aprender::autograd::Tensor;
+use aprender::autograd::{no_grad, Tensor};
 use aprender::nn::{serialize::load_model, Linear, Module, ReLU, Sequential};
 use aprender::text::shell_vocab::{SafetyClass, ShellVocabulary};
 
@@ -146,7 +146,7 @@ fn classify(
     let x = Tensor::new(&features, &[1, config.max_seq_len]);
 
     // Forward pass
-    let logits = model.forward(&x);
+    let logits = no_grad(|| model.forward(&x));
     let data = logits.data();
 
     // Softmax for confidence

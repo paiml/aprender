@@ -5,7 +5,7 @@
 //! cargo run --release --example conv_layout_dogfood
 //! ```
 
-use aprender::autograd::Tensor;
+use aprender::autograd::{no_grad, Tensor};
 use aprender::nn::{Conv1d, Conv2d, ConvDimensionNumbers, ConvLayout, KernelLayout, Module};
 
 #[allow(clippy::cognitive_complexity)]
@@ -16,7 +16,7 @@ fn main() {
     println!("Test 1: Conv2d im2col shape correctness");
     let conv2d = Conv2d::new(3, 16, 3);
     let x = Tensor::ones(&[4, 3, 32, 32]);
-    let y = conv2d.forward(&x);
+    let y = no_grad(|| conv2d.forward(&x));
     assert_eq!(y.shape(), &[4, 16, 30, 30]);
     println!("  PASS: [4,3,32,32] -> [4,16,30,30]");
 
@@ -24,7 +24,7 @@ fn main() {
     println!("Test 2: Conv2d NHWC layout");
     let conv2d_nhwc = Conv2d::with_layout(3, 16, (3, 3), (1, 1), (0, 0), true, ConvLayout::NHWC);
     let x_nhwc = Tensor::ones(&[4, 32, 32, 3]);
-    let y_nhwc = conv2d_nhwc.forward(&x_nhwc);
+    let y_nhwc = no_grad(|| conv2d_nhwc.forward(&x_nhwc));
     assert_eq!(y_nhwc.shape(), &[4, 30, 30, 16]);
     println!("  PASS: [4,32,32,3] NHWC -> [4,30,30,16] NHWC");
 
@@ -32,7 +32,7 @@ fn main() {
     println!("Test 3: Conv1d im2col shape correctness");
     let conv1d = Conv1d::new(16, 32, 5);
     let x1d = Tensor::ones(&[8, 16, 100]);
-    let y1d = conv1d.forward(&x1d);
+    let y1d = no_grad(|| conv1d.forward(&x1d));
     assert_eq!(y1d.shape(), &[8, 32, 96]);
     println!("  PASS: [8,16,100] -> [8,32,96]");
 
@@ -40,7 +40,7 @@ fn main() {
     println!("Test 4: Conv1d NLC layout");
     let conv1d_nlc = Conv1d::with_layout(16, 32, 5, 1, 0, true, ConvLayout::NLC);
     let x_nlc = Tensor::ones(&[8, 100, 16]);
-    let y_nlc = conv1d_nlc.forward(&x_nlc);
+    let y_nlc = no_grad(|| conv1d_nlc.forward(&x_nlc));
     assert_eq!(y_nlc.shape(), &[8, 96, 32]);
     println!("  PASS: [8,100,16] NLC -> [8,96,32] NLC");
 
@@ -53,7 +53,7 @@ fn main() {
     let input_data: Vec<f32> = (0..2 * 2 * 8 * 8).map(|i| (i as f32) * 0.01).collect();
     let input = Tensor::new(&input_data, &[2, 2, 8, 8]);
 
-    let out = conv_a.forward(&input);
+    let out = no_grad(|| conv_a.forward(&input));
     let out_data = out.data();
 
     let mut expected = bias[0];
@@ -84,7 +84,7 @@ fn main() {
     let conv_big = Conv2d::with_options(64, 128, (3, 3), (1, 1), (1, 1), true);
     let x_big = Tensor::ones(&[1, 64, 56, 56]);
     let start = std::time::Instant::now();
-    let y_big = conv_big.forward(&x_big);
+    let y_big = no_grad(|| conv_big.forward(&x_big));
     let elapsed = start.elapsed();
     assert_eq!(y_big.shape(), &[1, 128, 56, 56]);
     println!("  PASS: [1,64,56,56] -> [1,128,56,56] in {elapsed:?}");
