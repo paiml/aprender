@@ -260,3 +260,41 @@ mod tests {
         assert!((length - 1.0).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+mod refusals {
+    use crate::nn::self_supervised::{SimCSE, BYOL};
+
+    #[test]
+    #[should_panic(expected = "temperature must be positive, got 0")]
+    fn test_simcse_zero_temperature_is_refused() {
+        let _ = SimCSE::new(0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "embeddings must have the same length, got 2 and 3")]
+    fn test_byol_width_mismatch_is_refused() {
+        let _ = BYOL::new(0.99).loss(&[vec![1.0, 0.0]], &[vec![1.0, 0.0, 1.0]]);
+    }
+
+    #[test]
+    #[should_panic(expected = "parameters must have the same length, got 1 and 2")]
+    fn test_byol_momentum_update_length_mismatch_is_refused() {
+        BYOL::new(0.9).momentum_update(&[1.0], &mut [0.0, 0.0]);
+    }
+}
+
+// self_supervised_tests.rs has no top-level import; use the full path so these
+// tests compile whether appended at EOF or inside `mod refusals`.
+
+#[test]
+#[should_panic(expected = "temperature must be positive and finite with finite reciprocal")]
+fn simcse_temp_infinite_is_refused() {
+    let _ = crate::nn::self_supervised::SimCSE::new(f32::INFINITY);
+}
+
+#[test]
+#[should_panic(expected = "temperature must be positive and finite with finite reciprocal")]
+fn simcse_temp_tiny_reciprocal_overflow_is_refused() {
+    let _ = crate::nn::self_supervised::SimCSE::new(1e-40);
+}

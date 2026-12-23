@@ -45,7 +45,10 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
 ### Fixed
+- **BYOL and SimCSE refuse bad input**: `SimCSE::new` with a temperature of 0 or less and `BYOL` with embeddings or parameter lists of unequal length now panic with the values.
 
+- **Distillation with nothing to compare is refused**: `FeatureDistillation::compute_loss` on empty features (before: NaN, or 1.0 for `Cosine`) and `ProgressiveDistillation::compute_loss` on empty outputs (before: NaN) panic.
+- **LoRA and distillation refuse bad input**: a LoRA rank of 0, `SelfDistillation` with a temperature of 0 or less, unequal output or logit lengths in `SelfDistillation` and `KnowledgeDistillation`, and `AttentionTransfer` with 0 positions or a wrong activation count now panic with the values.
 - **`MarginSampling` on one class**: the score is `1 - p[0]` (before: 1.0, the highest uncertainty, also for a certain sample), and an empty prediction panics (before: 1.0).
 - **Explainers and active learning refuse bad input**: `IntegratedGradients::new(0)`, `LIME::new` with 0 samples or a kernel width of 0, `SaliencyMap` with an epsilon of 0 or `smooth_grad` with 0 samples, `LIMEExplanation::local_prediction` with another feature count and `ExpectedModelChange::score` with another number of gradient norms now panic with the values.
 - **Few-shot and mutual learning refuse bad input**: `MatchingNetwork` with a temperature of 0 or less or an empty support set, `PrototypicalNetwork` with unequal embedding lengths or no prototypes, and `OnlineDistillation` with unequal logit lengths now panic with the values.
@@ -62,6 +65,8 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Few-shot networks refuse more**: `PrototypicalNetwork` needs one embedding length across all classes and refuses NaN in `classify`, which now starts at the first prototype instead of a class 0 that may not exist; `MatchingNetwork` needs a finite temperature with a finite reciprocal.
 - **`SaliencyMap` refuses a huge epsilon**: when `2 * epsilon` overflows `f32`, every gradient came out as 0.
 - **Active learning queries refuse input they cannot score**: `UncertaintySampling`, `EntropySampling` and `ExpectedModelChange` (without gradient norms) panic on an empty prediction (they scored it 1.0, 0.0 and 0.0), and `QueryByCommittee::score_committee` checks the number of members first and refuses empty or uneven predictions and uneven sample counts.
+- **Attention transfer and self distillation refuse more**: `compute_attention_map` checks `channels * spatial` for overflow, and `SelfDistillation` needs a finite temperature with a finite reciprocal.
+- **`SimCSE` refuses a temperature without a use**: it needs a finite temperature with a finite reciprocal.
 
 ## [0.82.0] - 2026-12-19
 

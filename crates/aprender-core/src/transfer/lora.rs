@@ -51,6 +51,7 @@ impl LoRAConfig {
     /// * `alpha` - Scaling factor (often same as rank)
     #[must_use]
     pub fn new(rank: usize, alpha: f32) -> Self {
+        assert!(rank >= 1, "LoRA rank must be at least 1, got {rank}");
         Self {
             rank,
             alpha,
@@ -76,6 +77,11 @@ impl LoRAConfig {
     /// Compute the scaling factor.
     #[must_use]
     pub fn scaling(&self) -> f32 {
+        assert!(
+            self.rank >= 1,
+            "LoRA rank must be at least 1, got {}",
+            self.rank
+        );
         self.alpha / self.rank as f32
     }
 }
@@ -187,6 +193,12 @@ impl KnowledgeDistillation {
     /// Compute soft cross-entropy loss between teacher and student logits.
     #[must_use]
     pub fn distillation_loss(&self, student_logits: &[f32], teacher_logits: &[f32]) -> f32 {
+        assert!(
+            student_logits.len() == teacher_logits.len(),
+            "logits must have the same length, got {} and {}",
+            student_logits.len(),
+            teacher_logits.len()
+        );
         let student_soft = softmax_with_temp(student_logits, self.temperature);
         let teacher_soft = softmax_with_temp(teacher_logits, self.temperature);
 
@@ -252,6 +264,10 @@ impl FeatureDistillation {
     #[must_use]
     pub fn compute_loss(&self, student: &[f32], teacher: &[f32]) -> f32 {
         assert_eq!(student.len(), teacher.len());
+        assert!(
+            !student.is_empty(),
+            "features must hold at least 1 value, got 0"
+        );
 
         match self.loss_type {
             FeatureLossType::MSE => {
@@ -309,6 +325,16 @@ impl AttentionTransfer {
         channels: usize,
         spatial: usize,
     ) -> Vec<f32> {
+        let expected = channels.checked_mul(spatial);
+        assert!(
+            Some(activations.len()) == expected,
+            "activations must hold {} values, got {}",
+            match expected {
+                Some(n) => n.to_string(),
+                None => format!("{channels} * {spatial} (overflow)"),
+            },
+            activations.len()
+        );
         let mut attention = vec![0.0_f32; spatial];
 
         for c in 0..channels {
@@ -340,6 +366,7 @@ impl AttentionTransfer {
         channels: usize,
         spatial: usize,
     ) -> f32 {
+        assert!(spatial >= 1, "spatial must be at least 1, got {spatial}");
         let student_att = self.compute_attention_map(student_acts, channels, spatial);
         let teacher_att = self.compute_attention_map(teacher_acts, channels, spatial);
 
@@ -366,6 +393,14 @@ pub struct SelfDistillation {
 impl SelfDistillation {
     #[must_use]
     pub fn new(temperature: f32) -> Self {
+        assert!(
+            temperature > 0.0,
+            "Temperature must be positive, got {temperature}"
+        );
+        assert!(
+            temperature.is_finite() && (1.0 / temperature).is_finite(),
+            "Temperature must be positive and finite with finite reciprocal, got {temperature}"
+        );
         Self {
             temperature,
             layer_pairs: Vec::new(),
@@ -388,6 +423,12 @@ impl SelfDistillation {
     /// Compute self-distillation loss for a layer pair.
     #[must_use]
     pub fn layer_loss(&self, student_output: &[f32], teacher_output: &[f32]) -> f32 {
+        assert!(
+            student_output.len() == teacher_output.len(),
+            "outputs must have the same length, got {} and {}",
+            student_output.len(),
+            teacher_output.len()
+        );
         let student_soft = softmax_with_temp(student_output, self.temperature);
         let teacher_soft = softmax_with_temp(teacher_output, self.temperature);
 

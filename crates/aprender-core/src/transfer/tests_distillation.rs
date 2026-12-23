@@ -432,6 +432,68 @@ fn test_prototypes_of_nothing_are_empty() {
 }
 
 #[test]
+#[should_panic(expected = "LoRA rank must be at least 1, got 0")]
+fn test_lora_rank_zero_is_refused() {
+    let _ = LoRAConfig::new(0, 8.0);
+}
+
+#[test]
+fn test_lora_rank_one_scaling() {
+    assert_eq!(LoRAConfig::new(1, 8.0).scaling(), 8.0);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive, got 0")]
+fn test_self_distillation_zero_temperature_is_refused() {
+    let _ = SelfDistillation::new(0.0);
+}
+
+#[test]
+#[should_panic(expected = "outputs must have the same length, got 1 and 2")]
+fn test_self_distillation_length_mismatch_is_refused() {
+    let _ = SelfDistillation::new(1.0).layer_loss(&[0.0], &[0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "logits must have the same length, got 1 and 2")]
+fn test_distillation_loss_length_mismatch_is_refused() {
+    let _ = KnowledgeDistillation::new(1.0, 0.5).distillation_loss(&[0.0], &[0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "spatial must be at least 1, got 0")]
+fn test_attention_transfer_zero_spatial_is_refused() {
+    let _ = AttentionTransfer::new(2).compute_loss(&[], &[], 1, 0);
+}
+
+#[test]
+#[should_panic(expected = "activations must hold 2 values, got 4")]
+fn test_attention_transfer_wrong_length_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_loss(&[1.0, 0.0], &[1.0, 0.0, 0.0, 10.0], 1, 2);
+}
+
+#[test]
+#[should_panic(expected = "features must hold at least 1 value, got 0")]
+fn test_feature_distillation_empty_features_are_refused() {
+    let _ = FeatureDistillation::new(FeatureLossType::MSE).compute_loss(&[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "outputs must hold at least 1 value, got 0")]
+fn test_progressive_distillation_empty_outputs_are_refused() {
+    let _ = ProgressiveDistillation::new(8, 4, 1.0).compute_loss(&[], &[]);
+}
+
+#[test]
+fn test_distillation_of_one_value() {
+    let feature = FeatureDistillation::new(FeatureLossType::MAE);
+    assert_eq!(feature.compute_loss(&[2.0], &[1.0]), 1.0);
+    let progressive = ProgressiveDistillation::new(8, 4, 1.0);
+    assert_eq!(progressive.compute_loss(&[2.0], &[1.0]), 1.0);
+}
+
+#[test]
 #[should_panic(expected = "embeddings of class 1 must have length 2, got 1")]
 fn proto_input_compute_prototypes_cross_class_length_mismatch_is_refused() {
     let pn = PrototypicalNetwork::new(DistanceMetric::Euclidean);
@@ -470,4 +532,30 @@ fn proto_input_matching_network_infinite_temperature_is_refused() {
 #[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
 fn proto_input_matching_network_tiny_temperature_is_refused() {
     let _ = MatchingNetwork::new(1e-40);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 0")]
+fn lora_overflow_attention_map_dims_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_attention_map(&[], usize::MAX, 2);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 1")]
+fn lora_overflow_attention_map_wrap_to_zero_is_refused() {
+    let at = AttentionTransfer::new(2);
+    let _ = at.compute_attention_map(&[0.0], (usize::MAX / 2) + 1, 2);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn lora_overflow_self_distillation_infinite_temp_is_refused() {
+    let _ = SelfDistillation::new(f32::INFINITY);
+}
+
+#[test]
+#[should_panic(expected = "Temperature must be positive and finite with finite reciprocal")]
+fn lora_overflow_self_distillation_tiny_temp_is_refused() {
+    let _ = SelfDistillation::new(1e-40);
 }
