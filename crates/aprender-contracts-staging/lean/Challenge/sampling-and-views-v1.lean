@@ -53,7 +53,7 @@ end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.oldJigsaw_ambiguous : apPerm id (fy 2 fun _ => 1) = [0, 1] ∧ apPerm id (fy 2 fun _ => 0) = [1, 0] ∧ ¬ ∃ perm : ℕ → List ℕ, ∀ (label : ℕ) (pick : ℕ → ℕ), apPerm id (fy 2 pick) = perm label := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.oldJigsaw_ambiguous : apPerm id (fy 4 fun i => i) = [0, 1, 2, 3] ∧ apPerm id (fy 4 fun _ => 0) = [1, 2, 3, 0] ∧ (∀ (perm : ℕ → List ℕ) (label : ℕ), ∃ pick : ℕ → ℕ, (∀ i < 4, pick i ≤ i) ∧ apPerm id (fy 4 pick) ≠ perm label) ∧ ¬ ∃ perm : ℕ → List ℕ, ∀ (label : ℕ) (pick : ℕ → ℕ), (∀ i < 4, pick i ≤ i) → apPerm id (fy 4 pick) = perm label := sorry
 end ProvableContracts.Autograd
 end
 
@@ -71,6 +71,6 @@ end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.rotXY_quarter_turns {h w y x : ℕ} (hy : y < h) (hx : x < w) : rotXY h w 1 y x = ((rotTurn (Fin.mk y hy, Fin.mk x hx)).1.val, (rotTurn (Fin.mk y hy, Fin.mk x hx)).2.val) ∧ rotTurnN 4 h w y x = (y, x) ∧ rotXY h w 2 y x = rotTurnN 2 h w y x ∧ rotXY h w 3 y x = rotTurnN 3 h w y x := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.rotXY_quarter_turns (h w r y x : ℕ) (hy : y < h) (hx : x < w) : rotXY h w r y x = rotTurnN r h w y x ∧ rotXY h w 1 y x = ((rotTurn (Fin.mk y hy, Fin.mk x hx)).1.val, (rotTurn (Fin.mk y hy, Fin.mk x hx)).2.val) ∧ rotTurnN 4 h w y x = (y, x) := sorry
 end ProvableContracts.Autograd
 end

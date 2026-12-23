@@ -9,11 +9,11 @@ metadata:
   - "Sener and Savarese (2018) core-set selection; Salimans and Ho (2022) progressive distillation"
 equations:
   rotation_bijection: {formula: '∀ h, w, c, r: rotate is a bijection on the c·h·w places, odd r ⇒ shape w×h', lean_theorem: ProvableContracts.Autograd.rotFlat_spec}
-  rotation_turns: {formula: '∀ y < h, x < w: rot r = r quarter turns ∧ four turns = identity', lean_theorem: ProvableContracts.Autograd.rotXY_quarter_turns}
+  rotation_turns: {formula: '∀ r, y < h, x < w: rot r = r quarter turns ∧ four turns = identity', lean_theorem: ProvableContracts.Autograd.rotXY_quarter_turns}
   rotation_old_wrong: {formula: 'h = 2, w = 3, r = 1, stride w: two pixels ⇒ place 6', lean_theorem: ProvableContracts.Autograd.oldRotIdx_collision}
   jigsaw_list: {formula: '∀ n, picks: list has no duplicate ∧ every member permutes 0..n', lean_theorem: ProvableContracts.Autograd.buildPerms_spec}
-  jigsaw_label: {formula: '∀ label: shuffled_j = patches_(perm_label(j)) ⇒ label recovers the picture', lean_theorem: ProvableContracts.Autograd.jigsaw_label_spec}
-  jigsaw_old_wrong: {formula: '¬ ∃ perm: ∀ label, pick: shuffle(pick) = perm(label)', lean_theorem: ProvableContracts.Autograd.oldJigsaw_ambiguous}
+  jigsaw_label: {formula: '∀ label: shuffled_j = patches_(perm_label(j)) ⇒ label recovers the patches', lean_theorem: ProvableContracts.Autograd.jigsaw_label_spec}
+  jigsaw_old_wrong: {formula: '4 patches, pick_i ≤ i: ¬ ∃ perm: ∀ label, pick: shuffle(pick) = perm(label)', lean_theorem: ProvableContracts.Autograd.oldJigsaw_ambiguous}
   coreset_size: {formula: '|select(n, k)| = min(k, unlabeled) ∧ no duplicate', lean_theorem: ProvableContracts.Autograd.coresetSelect_spec}
   coreset_old_wrong: {formula: 'n = 5, k = 2, nothing labeled: old ⇒ 3 points', lean_theorem: ProvableContracts.Autograd.oldCoreset_extra}
   distill_round: {formula: 't < c ⇒ t ≤ max(c/2, t) < c ∧ (2·new = c ⇔ c even ∧ 2t ≤ c)', lean_theorem: ProvableContracts.Autograd.halveStep_spec}

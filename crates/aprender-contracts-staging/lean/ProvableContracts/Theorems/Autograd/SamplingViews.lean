@@ -30,21 +30,33 @@ theorem rotTurn_four {h w : ℕ} : ∀ p : Fin h × Fin w, rotTurn (rotTurn (rot
 def rotTurnN : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
   | 0, _, _, y, x => (y, x)
   | k + 1, h, w, y, x => let p := rotXY h w 1 y x; rotTurnN k w h p.1 p.2
-/-- `self_supervised.rs` (`RotationPrediction::rotate`): for in-bounds `(y, x)` (`hy : y < h`,
-`hx : x < w`; OOB saturates `ℕ` subtraction), `rotXY h w 1` matches `rotTurn`, four quarter turns
-(`rotTurnN 4`, swapping `(h,w)↔(w,h)` each time) return `(y, x)`, and `rot 2`/`rot 3` equal 2/3
-quarter turns. -/
-theorem rotXY_quarter_turns {h w y x : ℕ} (hy : y < h) (hx : x < w) :
+private lemma rotTurnN_eq_rotXY :
+    ∀ r h w y x, y < h → x < w → rotXY h w r y x = rotTurnN r h w y x
+  | 0, _, _, _, _, _, _ => rfl
+  | 1, _, _, _, _, _, _ => rfl
+  | 2, _, _, _, _, _, _ => rfl
+  | 3, _, _, _, _, hy, _ => by simp [rotTurnN, rotXY]; omega
+  | r + 4, h, w, y, x, hy, hx => by
+    have h4 : rotTurnN (r + 4) h w y x =
+        rotTurnN r h w (rotTurnN 4 h w y x).1 (rotTurnN 4 h w y x).2 := rfl
+    have h4id : rotTurnN 4 h w y x = (y, x) := by
+      simp [rotTurnN, rotXY]; exact ⟨by omega, by omega⟩
+    rw [h4, h4id]; dsimp only; rw [← rotTurnN_eq_rotXY r h w y x hy hx]
+    simp only [rotXY, show (r + 4) % 4 = r % 4 by omega]
+/-- `self_supervised.rs` (`RotationPrediction::rotate`): for all `h, w, r` and in-bounds `(y, x)`
+(`hy : y < h`, `hx : x < w`; OOB saturates `ℕ` subtraction), `rotXY h w r y x` equals `r` clockwise
+quarter turns (`rotTurnN r`, swapping `(h,w)↔(w,h)` each time, covering `r = 0` and `% 4` wrap),
+one quarter turn matches `rotTurn`, and four quarter turns return `(y, x)`. -/
+theorem rotXY_quarter_turns (h w r y x : ℕ) (hy : y < h) (hx : x < w) :
+    rotXY h w r y x = rotTurnN r h w y x ∧
     rotXY h w 1 y x =
       ((rotTurn (Fin.mk y hy, Fin.mk x hx)).1.val, (rotTurn (Fin.mk y hy, Fin.mk x hx)).2.val) ∧
-    rotTurnN 4 h w y x = (y, x) ∧
-    rotXY h w 2 y x = rotTurnN 2 h w y x ∧
-    rotXY h w 3 y x = rotTurnN 3 h w y x := by
-  refine ⟨rfl, ?_, rfl, ?_⟩
-  · simp [rotTurnN, rotXY]; exact ⟨by omega, by omega⟩
-  · simp [rotTurnN, rotXY]; omega
-example : rotXY 2 3 2 0 1 = rotTurnN 2 2 3 0 1 :=
-  (rotXY_quarter_turns (h := 2) (w := 3) (y := 0) (x := 1) (by decide) (by decide)).2.2.1
+    rotTurnN 4 h w y x = (y, x) := by
+  refine ⟨rotTurnN_eq_rotXY r h w y x hy hx, rfl, ?_⟩
+  simp [rotTurnN, rotXY]; exact ⟨by omega, by omega⟩
+example : rotXY 2 3 5 0 1 = rotTurnN 5 2 3 0 1 ∧ rotTurnN 4 2 3 0 1 = (0, 1) :=
+  let h := rotXY_quarter_turns 2 3 5 0 1 (by decide) (by decide)
+  ⟨h.1, h.2.2⟩
 /-- `self_supervised.rs` (`RotationPrediction::rotate`): for all `h, w, c, r` (`image.len() ==
 c*h*w`; shorter panics), odd turns swap to `w × h`, `(ny, nx)` stays in-bounds, `rotIdx < c*(h*w)`
 (`if dst_idx < len` always holds), and flat indexing is a bijection on `Fin (c * (h * w))`. -/
@@ -234,16 +246,27 @@ example : recPatch [[0, 1], [1, 0]][1] (apPerm (· + 10) [[0, 1], [1, 0]][1]) 0 
   ⟨h.1 1 (by decide) 0 (by decide), h.2 (fun _ _ _ _ => Nat.add_right_cancel) 0 1
     (by decide) (by decide) (by decide)⟩
 /-- Old `JigsawPuzzle::generate_task` (`self_supervised.rs`) drew `label` independently of the
-shuffle: `fy 2` gives `[0, 1]` and `[1, 0]`, so no `perm : ℕ → List ℕ` can satisfy
-`apPerm id (fy 2 pick) = perm label` for all `label` and `pick`. No hypotheses. -/
-theorem oldJigsaw_ambiguous : apPerm id (fy 2 fun _ => 1) = [0, 1] ∧
-    apPerm id (fy 2 fun _ => 0) = [1, 0] ∧
-    ¬ ∃ perm : ℕ → List ℕ, ∀ (label : ℕ) (pick : ℕ → ℕ), apPerm id (fy 2 pick) = perm label := by
-  have h1 : apPerm id (fy 2 fun _ => 1) = [0, 1] := by decide
-  have h2 : apPerm id (fy 2 fun _ => 0) = [1, 0] := by decide
-  refine ⟨h1, h2, fun ⟨_, hp⟩ => ?_⟩
-  have heq : ([0, 1] : List ℕ) = [1, 0] := by rw [← h1, hp 0 (fun _ => 1), ← hp 0 (fun _ => 0), h2]
-  exact (by decide : ([0, 1] : List ℕ) ≠ [1, 0]) heq
+shuffle: for `grid_size = 2` (`4 = 2 * 2` patches), valid draws (`∀ i < 4, pick i ≤ i`) yield
+distinct shuffles `[0, 1, 2, 3]` and `[1, 2, 3, 0]`, so for every `perm` and `label` some valid
+`pick` disagrees with `perm label` (and no `perm` matches all valid draws). No hypotheses. -/
+theorem oldJigsaw_ambiguous : apPerm id (fy 4 fun i => i) = [0, 1, 2, 3] ∧
+    apPerm id (fy 4 fun _ => 0) = [1, 2, 3, 0] ∧
+    (∀ (perm : ℕ → List ℕ) (label : ℕ),
+      ∃ pick : ℕ → ℕ, (∀ i < 4, pick i ≤ i) ∧ apPerm id (fy 4 pick) ≠ perm label) ∧
+    ¬ ∃ perm : ℕ → List ℕ, ∀ (label : ℕ) (pick : ℕ → ℕ),
+      (∀ i < 4, pick i ≤ i) → apPerm id (fy 4 pick) = perm label := by
+  have h1 : apPerm id (fy 4 fun i => i) = [0, 1, 2, 3] := by decide
+  have h2 : apPerm id (fy 4 fun _ => 0) = [1, 2, 3, 0] := by decide
+  have hne : ([0, 1, 2, 3] : List ℕ) ≠ [1, 2, 3, 0] := by decide
+  have hex : ∀ (perm : ℕ → List ℕ) (label : ℕ),
+      ∃ pick : ℕ → ℕ, (∀ i < 4, pick i ≤ i) ∧ apPerm id (fy 4 pick) ≠ perm label := by
+    intro perm label
+    by_cases he : perm label = [0, 1, 2, 3]
+    · exact ⟨fun _ => 0, fun _ _ => Nat.zero_le _, by rw [h2, he]; exact hne.symm⟩
+    · exact ⟨fun i => i, fun _ _ => le_rfl, by rw [h1]; exact Ne.symm he⟩
+  refine ⟨h1, h2, hex, fun ⟨perm, hp⟩ => ?_⟩
+  obtain ⟨pick, hbd, hdiff⟩ := hex perm 0
+  exact hdiff (hp 0 pick hbd)
 /-! ## 5. Coreset -/
 def rmAt : List ℕ → ℕ → Option (ℕ × List ℕ)
   | [], _ => none | x :: xs, 0 => some (x, xs)
