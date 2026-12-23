@@ -163,28 +163,41 @@ fn weight_sum_target(counts: &[usize]) -> usize {
     counts.iter().filter(|&&c| c > 0).count()
 }
 
-/// Select resampled indices using deterministic hashing for reproducibility.
+/// Fixed, portable 64-bit ARX hash of `(seed, key)`.
+fn stable_hash_u64(seed: u64, key: u64) -> u64 {
+    const C0: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut a = seed.wrapping_add(C0);
+    let mut b = key.wrapping_add(0x517c_c1b7_2722_0a95);
+    for _ in 0..3 {
+        a = a.rotate_right(8).wrapping_add(b) ^ C0;
+        b = b.rotate_left(12) ^ a;
+        a = a.rotate_left(32).wrapping_add(b);
+        b = b.rotate_right(1) ^ a;
+    }
+    a.wrapping_add(b)
+}
+
+/// Select resampled indices using a fixed 64-bit hash and sorted class order.
 fn select_resample_indices(
     label_indices: &std::collections::HashMap<String, Vec<usize>>,
     target_count: usize,
     seed: u64,
 ) -> Vec<usize> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+    let mut labels: Vec<&String> = label_indices.keys().collect();
+    labels.sort();
 
     let mut selected_indices: Vec<usize> = Vec::new();
-    for (_label, indices) in label_indices {
+    for label in labels {
+        let indices = &label_indices[label];
+        if indices.is_empty() {
+            continue;
+        }
         if indices.len() >= target_count {
             let mut shuffled = indices.clone();
-            let mut hasher = DefaultHasher::new();
-            seed.hash(&mut hasher);
-            let h = hasher.finish();
-            shuffled.sort_by(|a, b| {
-                let mut ha = DefaultHasher::new();
-                (*a as u64 ^ h).hash(&mut ha);
-                let mut hb = DefaultHasher::new();
-                (*b as u64 ^ h).hash(&mut hb);
-                ha.finish().cmp(&hb.finish())
+            shuffled.sort_by(|&a, &b| {
+                stable_hash_u64(seed, a as u64)
+                    .cmp(&stable_hash_u64(seed, b as u64))
+                    .then_with(|| a.cmp(&b))
             });
             selected_indices.extend_from_slice(&shuffled[..target_count]);
         } else {
@@ -201,26 +214,46 @@ fn select_resample_indices(
     selected_indices
 }
 
-/// Resample a JSONL file to balance classes — mirrors alimentar::resample (not yet published).
-///
-/// Operates on the JSONL file directly (read lines, resample, write to temp, reload)
-/// to avoid depending on arrow array types which are not a direct dependency of apr-cli.
-fn resample_jsonl(
+fn parse_jsonl_label(
+    obj: &serde_json::Value,
+    col: &str,
+    row: usize,
+    is_str_col: &mut Option<bool>,
+) -> std::result::Result<Option<String>, String> {
+    let map = obj
+        .as_object()
+        .ok_or_else(|| format!("Row {row} is not a JSON object"))?;
+    let (is_str, text) = match map.get(col) {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(s)) => (true, s.clone()),
+        Some(serde_json::Value::Number(n)) if n.is_i64() || n.is_u64() => (false, n.to_string()),
+        Some(v) => {
+            return Err(format!(
+                "Invalid label in '{col}' at 1-based row {row}: {v}"
+            ))
+        }
+    };
+    if is_str_col.is_some_and(|prev| prev != is_str) {
+        return Err(format!("Mixed label types in '{col}' at 1-based row {row}"));
+    }
+    *is_str_col = Some(is_str);
+    Ok(Some(text))
+}
+
+fn read_jsonl_label_groups(
     path: &Path,
     label_column: &str,
-    strategy: ResampleStrategy,
-    seed: u64,
-) -> std::result::Result<alimentar::ArrowDataset, String> {
+) -> std::result::Result<(Vec<String>, std::collections::HashMap<String, Vec<usize>>), String> {
     use std::collections::HashMap;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
 
-    // Read all JSONL lines and group by label
     let file =
         std::fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let reader = BufReader::new(file);
 
     let mut rows: Vec<String> = Vec::new();
     let mut label_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    let (mut missing_count, mut first_missing, mut is_str_col) = (0usize, Vec::new(), None);
 
     for line in reader.lines() {
         let line = line.map_err(|e| format!("Read error: {e}"))?;
@@ -228,49 +261,109 @@ fn resample_jsonl(
         if trimmed.is_empty() {
             continue;
         }
-        let obj: serde_json::Value =
-            serde_json::from_str(&trimmed).map_err(|e| format!("JSON parse error: {e}"))?;
-
-        let label = obj
-            .get(label_column)
-            .map(|v| match v {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default();
-
         let idx = rows.len();
-        label_indices.entry(label).or_default().push(idx);
+        let row_num = idx + 1;
+        let obj: serde_json::Value = serde_json::from_str(&trimmed)
+            .map_err(|e| format!("JSON parse error at row {row_num}: {e}"))?;
+        match parse_jsonl_label(&obj, label_column, row_num, &mut is_str_col)? {
+            Some(label) => label_indices.entry(label).or_default().push(idx),
+            None => {
+                missing_count += 1;
+                if first_missing.len() < 10 {
+                    first_missing.push(row_num);
+                }
+            }
+        }
         rows.push(trimmed);
     }
 
     if rows.is_empty() {
         return Err("Empty dataset".to_string());
     }
+    if missing_count > 0 {
+        let listed: Vec<_> = first_missing.iter().map(usize::to_string).collect();
+        let more = if missing_count > 10 {
+            " (showing first 10)"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "Column '{label_column}' has {missing_count} row(s) without a label at 1-based row(s): {}{more}",
+            listed.join(", ")
+        ));
+    }
+
+    Ok((rows, label_indices))
+}
+
+struct StageGuard(Vec<std::path::PathBuf>);
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn stage_and_commit(
+    targets: &[&Path],
+    mut write_one: impl FnMut(usize, &Path) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut guard = StageGuard(Vec::with_capacity(targets.len()));
+    for &dst in targets {
+        if dst.is_dir() {
+            return Err(format!("Output path {} is a directory", dst.display()));
+        }
+        let dir = dst
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        guard
+            .0
+            .push(dir.join(format!(".apr-stage-{}-{id}", std::process::id())));
+    }
+    for (i, tmp) in guard.0.iter().enumerate() {
+        write_one(i, tmp)?;
+    }
+    for (tmp, dst) in guard.0.iter().zip(targets) {
+        std::fs::rename(tmp, dst).map_err(|e| format!("Failed to write {}: {e}", dst.display()))?;
+    }
+    guard.0.clear();
+    Ok(())
+}
+
+fn resample_jsonl_to_output(
+    path: &Path,
+    label_column: &str,
+    strategy: ResampleStrategy,
+    seed: u64,
+    output_path: &Path,
+) -> std::result::Result<(usize, usize), String> {
+    use std::io::{BufWriter, Write};
+
+    let (rows, label_indices) = read_jsonl_label_groups(path, label_column)?;
 
     let target_count = match strategy {
-        ResampleStrategy::Oversample => label_indices.values().map(|v| v.len()).max().unwrap_or(0),
-        ResampleStrategy::Undersample => label_indices.values().map(|v| v.len()).min().unwrap_or(0),
+        ResampleStrategy::Oversample => label_indices.values().map(Vec::len).max().unwrap_or(0),
+        ResampleStrategy::Undersample => label_indices.values().map(Vec::len).min().unwrap_or(0),
     };
 
     let mut selected_indices = select_resample_indices(&label_indices, target_count, seed);
     selected_indices.sort_unstable();
 
-    let tmp_path = std::env::temp_dir().join("apr-resample-tmp.jsonl");
-    {
-        let mut out = std::fs::File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temp file: {e}"))?;
+    stage_and_commit(&[output_path], |_, tmp| {
+        let file = std::fs::File::create(tmp)
+            .map_err(|e| format!("Failed to create {}: {e}", output_path.display()))?;
+        let mut writer = BufWriter::new(file);
         for &idx in &selected_indices {
-            writeln!(out, "{}", rows[idx]).map_err(|e| format!("Write error: {e}"))?;
+            writeln!(writer, "{}", rows[idx]).map_err(|e| format!("Write error: {e}"))?;
         }
-    }
+        writer.flush().map_err(|e| format!("Flush error: {e}"))
+    })?;
 
-    let result = alimentar::ArrowDataset::from_json(&tmp_path)
-        .map_err(|e| format!("Failed to reload resampled dataset: {e}"));
-
-    let _ = std::fs::remove_file(&tmp_path);
-    result
+    Ok((rows.len(), selected_indices.len()))
 }
 
 // ── apr data audit ──────────────────────────────────────────────────────────
@@ -323,9 +416,9 @@ fn print_audit_report(r: &AuditResult) {
     println!();
     println!("{}", "Class Distribution:".white().bold());
 
-    // Sort classes by count descending
+    // Sort classes by count descending, breaking ties by label name ascending
     let mut classes: Vec<_> = r.imbalance_report.distribution.counts.iter().collect();
-    classes.sort_by(|a, b| b.1.cmp(a.1));
+    classes.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
 
     for (label, count) in &classes {
         let pct = **count as f64 / total as f64 * 100.0;
@@ -652,18 +745,18 @@ pub(crate) fn run_split(
     let val_path = output_dir.join("val.jsonl");
     let test_path = output_dir.join("test.jsonl");
 
-    split
-        .train()
-        .to_json(&train_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write train.jsonl: {e}")))?;
-    split
-        .test()
-        .to_json(&test_path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write test.jsonl: {e}")))?;
-    if let Some(val) = split.validation() {
-        val.to_json(&val_path)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to write val.jsonl: {e}")))?;
-    }
+    stage_and_commit(&[&train_path, &test_path, &val_path], |i, tmp| {
+        let ds = [Some(split.train()), Some(split.test()), split.validation()][i];
+        match ds {
+            Some(d) => d
+                .to_json(tmp)
+                .map_err(|e| format!("Failed to write split: {e}")),
+            None => std::fs::File::create(tmp)
+                .map(|_| ())
+                .map_err(|e| format!("Failed to write val.jsonl: {e}")),
+        }
+    })
+    .map_err(CliError::ValidationFailed)?;
 
     let train_len = split.train().len();
     let test_len = split.test().len();
@@ -727,30 +820,13 @@ pub(crate) fn run_balance(
     output_path: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
-    use alimentar::{imbalance::ImbalanceDetector, ArrowDataset, Dataset};
-
     if !path.exists() {
         return Err(CliError::FileNotFound(path.to_path_buf()));
     }
 
-    let dataset = ArrowDataset::from_json(path).map_err(|e| {
-        let raw = e.to_string();
-        let msg = if raw.contains("Json error") || raw.contains("ArrowError") {
-            format!(
-                "Failed to parse JSONL file '{}'. Ensure every line is valid JSON with consistent schema.",
-                path.display()
-            )
-        } else {
-            format!("Failed to load JSONL: {raw}")
-        };
-        CliError::ValidationFailed(msg)
-    })?;
-
-    let original_len = dataset.len();
-
-    // sqrt-inverse mode: just compute and print weights, no resampling
+    // sqrt-inverse mode: compute and print weights, no resampling
     if strategy == "sqrt-inverse" {
-        return run_balance_sqrt_inverse(&dataset, label_column, num_classes, json_output);
+        return run_balance_sqrt_inverse(path, label_column, num_classes, json_output);
     }
 
     let resample_strategy = match strategy {
@@ -763,47 +839,68 @@ pub(crate) fn run_balance(
         }
     };
 
-    let resampled = resample_jsonl(path, label_column, resample_strategy, seed)
-        .map_err(|e| CliError::ValidationFailed(format!("Resampling failed: {e}")))?;
-
-    let new_len = resampled.len();
-
     let out = output_path.ok_or_else(|| {
         CliError::ValidationFailed(
             "--output is required for oversample/undersample strategies".to_string(),
         )
     })?;
 
-    resampled
-        .to_json(out)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write output: {e}")))?;
+    let (original_len, new_len) =
+        resample_jsonl_to_output(path, label_column, resample_strategy, seed, out)
+            .map_err(|e| CliError::ValidationFailed(format!("Resampling failed: {e}")))?;
 
     print_balance_result(strategy, original_len, new_len, out, json_output);
     Ok(())
 }
 
+fn validate_sqrt_inverse_counts(
+    groups: &std::collections::HashMap<String, Vec<usize>>,
+    col: &str,
+    k: usize,
+) -> Result<Vec<usize>> {
+    if k == 0 {
+        return Err(CliError::ValidationFailed(
+            "--num-classes must be >= 1".into(),
+        ));
+    }
+    let mut entries: Vec<_> = groups.iter().map(|(l, v)| (l.as_str(), v.len())).collect();
+    entries.sort_by_key(|(l, _)| *l);
+    let (mut ordered, mut bad_int, mut oor) = (vec![0usize; k], Vec::new(), Vec::new());
+    for (label, count) in entries {
+        match label
+            .parse::<i128>()
+            .ok()
+            .filter(|v| v.to_string() == label)
+        {
+            Some(v) if (0..k as i128).contains(&v) => ordered[v as usize] += count,
+            Some(_) => oor.push(format!("{label} ({count})")),
+            None => bad_int.push(format!("'{label}' ({count})")),
+        }
+    }
+    let (what, items) = if !bad_int.is_empty() {
+        ("non-integer label(s)", bad_int)
+    } else if !oor.is_empty() {
+        ("label(s) outside range", oor)
+    } else {
+        return Ok(ordered);
+    };
+    Err(CliError::ValidationFailed(format!(
+        "sqrt-inverse requires integer labels in 0..{k}; column '{col}' has {what}: {}",
+        items.join(", ")
+    )))
+}
+
 /// Handle sqrt-inverse balance strategy: compute and display class weights.
 fn run_balance_sqrt_inverse(
-    dataset: &alimentar::ArrowDataset,
+    path: &Path,
     label_column: &str,
     num_classes: Option<usize>,
     json_output: bool,
 ) -> Result<()> {
-    use alimentar::imbalance::ImbalanceDetector;
-
-    let report = ImbalanceDetector::new(label_column)
-        .analyze(dataset)
+    let (_, label_indices) = read_jsonl_label_groups(path, label_column)
         .map_err(|e| CliError::ValidationFailed(format!("Imbalance analysis failed: {e}")))?;
-
-    let k = num_classes.unwrap_or(report.distribution.num_classes);
-    let mut ordered_counts = vec![0usize; k];
-    for (label, count) in &report.distribution.counts {
-        if let Ok(idx) = label.parse::<usize>() {
-            if idx < k {
-                ordered_counts[idx] = *count;
-            }
-        }
-    }
+    let k = num_classes.unwrap_or(label_indices.len());
+    let ordered_counts = validate_sqrt_inverse_counts(&label_indices, label_column, k)?;
 
     let weights = sqrt_inverse_weights(&ordered_counts);
     let sum: f32 = weights.iter().sum();
@@ -1832,7 +1929,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // resample_jsonl uses hardcoded /tmp/apr-resample-tmp.jsonl — not safe for parallel tests
     fn test_run_balance_oversample_valid() {
         let mut lines = Vec::new();
         for i in 0..20 {
@@ -1861,7 +1957,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore] // resample_jsonl uses hardcoded /tmp/apr-resample-tmp.jsonl — not safe for parallel tests
     fn test_run_balance_undersample_valid() {
         let mut lines = Vec::new();
         for i in 0..20 {
@@ -2301,3 +2396,7 @@ mod tests {
             .expect("`apr data dedup` must parse -- audit recommends it");
     }
 }
+
+#[cfg(test)]
+#[path = "data_repair_tests.rs"]
+mod data_repair_tests;
