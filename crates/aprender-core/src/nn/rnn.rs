@@ -177,10 +177,10 @@ fn slice_timestep(x: &Tensor, t: usize) -> Tensor {
     gather_rows(&[x], picks, input_size, &[batch, input_size])
 }
 
-/// The hidden states step by step, in the order `[step][sample]`.
+/// The hidden states in the order `[sample][step]`.
 fn stack_steps(steps: &[Tensor], batch: usize, hidden: usize) -> Tensor {
-    let picks = (0..steps.len())
-        .flat_map(|t| (0..batch).map(move |b| (t, b)))
+    let picks = (0..batch)
+        .flat_map(|b| (0..steps.len()).map(move |t| (t, b)))
         .collect();
     let sources: Vec<&Tensor> = steps.iter().collect();
     gather_rows(&sources, picks, hidden, &[batch, steps.len(), hidden])
