@@ -28,7 +28,6 @@ fn attention_with_causal_mask_ignores_later_tokens() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
 #[should_panic(expected = "Contract softmax")]
 fn softmax_still_refuses_a_row_with_every_position_masked() {
     let _ = softmax(&Tensor::from_slice(&[f32::NEG_INFINITY; 2]), -1);
@@ -51,8 +50,85 @@ fn softmax_1d_gives_exactly_zero_to_masked_positions_of_any_length() {
 /// f32::MIN stands in for -inf, so a row with nothing above it is fully
 /// masked too: refused, not split evenly with the masked positions.
 #[test]
-#[cfg(debug_assertions)]
 #[should_panic(expected = "Contract softmax")]
 fn softmax_refuses_a_row_with_nothing_above_f32_min() {
     let _ = softmax(&Tensor::from_slice(&[f32::MIN, f32::NEG_INFINITY]), -1);
+}
+
+fn assert_panics_with(expected: &str, f: impl FnOnce()) {
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .expect_err("expected a panic for a fully masked row");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .expect("panic payload must be a string");
+    assert!(
+        msg.contains(expected),
+        "expected panic containing {expected:?}, got: {msg}"
+    );
+}
+
+/// Fully masked rows must be refused in release builds too (never returning
+/// probability 1.0 at a masked position), while an unmasked `f32::MIN` row
+/// next to a valid masked row stays accepted.
+#[test]
+fn softmax_1d_refuses_fully_masked_rows_in_all_builds() {
+    assert_panics_with("Contract softmax", || {
+        let _ = super::softmax_1d(&[f32::NEG_INFINITY]);
+    });
+    assert_panics_with("Contract softmax", || {
+        let _ = super::softmax_1d(&[f32::NEG_INFINITY, f32::NEG_INFINITY]);
+    });
+    assert_panics_with("Contract softmax", || {
+        let _ = super::softmax_1d(&[f32::MIN, f32::NEG_INFINITY]);
+    });
+
+    // An unmasked row at f32::MIN alongside a valid masked row is not masked.
+    let mixed = Tensor::new(&[f32::MIN, f32::MIN, 1.0, f32::NEG_INFINITY], &[2, 2]);
+    let out = softmax(&mixed, -1);
+    assert_eq!(out.data(), &[0.5, 0.5, 1.0, 0.0]);
+}
+
+/// `log_softmax_1d` and `log_softmax` must accept `-inf` masked positions in
+/// debug and release builds, returning `-inf` at masked positions and
+/// `log(softmax)` at unmasked positions.
+#[test]
+fn log_softmax_1d_accepts_masked_positions_and_returns_neg_inf() {
+    let out = super::log_softmax_1d(&[2.0, f32::NEG_INFINITY, 2.0]);
+    let want = -(2.0_f32.ln());
+    assert!((out[0] - want).abs() < 1e-6, "got {}", out[0]);
+    assert_eq!(out[1], f32::NEG_INFINITY);
+    assert!((out[2] - want).abs() < 1e-6, "got {}", out[2]);
+
+    let single = super::log_softmax_1d(&[0.0, f32::NEG_INFINITY]);
+    assert_eq!(single, [0.0, f32::NEG_INFINITY]);
+
+    let scores = Tensor::new(&[0.0, f32::NEG_INFINITY, 2.0, 2.0], &[2, 2]);
+    let tensor_out = super::log_softmax(&scores, -1);
+    assert_eq!(tensor_out.data()[0], 0.0);
+    assert_eq!(tensor_out.data()[1], f32::NEG_INFINITY);
+    assert!((tensor_out.data()[2] - want).abs() < 1e-6);
+    assert!((tensor_out.data()[3] - want).abs() < 1e-6);
+}
+
+/// Fully masked rows in `log_softmax_1d` and `log_softmax` are refused in both
+/// debug and release builds.
+#[test]
+fn log_softmax_refuses_fully_masked_rows_in_all_builds() {
+    assert_panics_with("Contract log_softmax", || {
+        let _ = super::log_softmax_1d(&[f32::NEG_INFINITY]);
+    });
+    assert_panics_with("Contract log_softmax", || {
+        let _ = super::log_softmax_1d(&[f32::NEG_INFINITY, f32::NEG_INFINITY]);
+    });
+    assert_panics_with("Contract log_softmax", || {
+        let _ = super::log_softmax_1d(&[f32::MIN, f32::NEG_INFINITY]);
+    });
+    assert_panics_with("Contract log_softmax", || {
+        let _ = super::log_softmax(&Tensor::from_slice(&[f32::NEG_INFINITY; 2]), -1);
+    });
+    assert_panics_with("Contract log_softmax", || {
+        let _ = super::log_softmax(&Tensor::from_slice(&[f32::MIN, f32::NEG_INFINITY]), -1);
+    });
 }
