@@ -84,6 +84,10 @@ equations:
     - predicted.len() == target.len()
     - predicted.len() > 0
     lean_theorem: Theorems.Mse_Loss
+  train_mse_backward: {formula: '∂MSE/∂y_i = (y_i − t_i)·(2/n)', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.MseBackward}
+  train_l1_backward: {formula: '∂L1/∂y_i = signum(y_i − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.L1Backward}
+  train_huber_backward: {formula: '∂Huber_δ/∂y_i = (d if |d| ≤ δ else δ·signum(d))/n', preconditions: ['predictions.len() == targets.len()', 'delta > 0.0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.HuberBackward}
+  train_bce_backward: {formula: '∂BCE/∂y_i = (σ(y_i) − t_i)/n', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.BceBackward}
 proof_obligations:
 - id: LF-BND-001
   type: bound
@@ -130,6 +134,54 @@ proof_obligations:
     loss = (1-y)·x + log_weight·(log(1+exp(-|x|)) + max(-x,0)). The previous whole-loss scaling base·(y·(w-1)+1)
     coincides only for hard y ∈ {0,1}; it diverges for soft targets 0 < y < 1.'
   applies_to: bce
+- id: LF-GRAD-009
+  type: equivalence
+  property: aprender-train MSELoss backward equals true gradient
+  formal: '∀ y t: ∂mseValue(t,y)/∂y_i = (y_i − t_i)·(2/n)'
+  applies_to: mse_loss
+  lean:
+    theorem: ProvableContracts.Autograd.mse_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.hasFDerivAt_mean]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Mul]
+    notes: 'Real-number proof; f32 rounding and that MSELoss::forward follows the formula are tested, not proved; length 0 gives NaN in Rust, 0 in Lean; PredictionGrad ignores incoming upstream (valid for seed 1).'
+- id: LF-GRAD-010
+  type: equivalence
+  property: aprender-train L1Loss backward equals true gradient off zero differences
+  formal: '∀ y t: (∀ i: y_i ≠ t_i) ⇒ ∂l1Value(t,y)/∂y_i = signum(y_i − t_i)/n'
+  applies_to: l1_loss
+  lean:
+    theorem: ProvableContracts.Autograd.l1_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.hasFDerivAt_mean]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Add]
+    notes: 'Real-number proof; f32 rounding and code fidelity are tested, not proved; at y_i = t_i, f32::signum(0.0) gives +1/n (a valid subgradient, unlike sign(0)=0 elsewhere in this file), where mae_loss is not differentiable.'
+- id: LF-GRAD-011
+  type: equivalence
+  property: aprender-train HuberLoss backward equals true gradient everywhere
+  formal: '∀ δ > 0, y t: ∂huberValue(δ,t,y)/∂y_i = (d if abs(d) ≤ δ else δ·signum(d))/n'
+  applies_to: huber
+  lean:
+    theorem: ProvableContracts.Autograd.huber_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.hasFDerivAt_mean]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.Calculus.Deriv.Comp]
+    notes: 'Real-number proof at every point including |y_i - t_i| = δ (HuberLoss::new asserts δ > 0); f32 rounding and code fidelity are tested, not proved; length 0 gives NaN in Rust, 0 in Lean.'
+- id: LF-GRAD-012
+  type: equivalence
+  property: aprender-train BCEWithLogitsLoss backward equals true gradient everywhere
+  formal: '∀ y t: ∂bceValue(t,y)/∂y_i = (σ(y_i) − t_i)/n'
+  applies_to: bce
+  lean:
+    theorem: ProvableContracts.Autograd.bce_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLosses
+    status: proved
+    depends_on: [Autograd.hasFDerivAt_mean]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
+    notes: 'Real-number proof at every point (including 0) and any real targets; f32 rounding and that BCEWithLogitsLoss::forward follows the formula are tested, not proved; length 0 gives NaN in Rust, 0 in Lean.'
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -171,6 +223,26 @@ falsification_tests:
   prediction: 'BCEWithLogitsLoss::with_pos_weight(3.0).forward([0.5,-1.2,2.0,0.1], soft=[0.7,0.2,0.9,0.4]) mean == torch 1.0379231 within 1e-5'
   test: cargo test -p aprender-core --lib falsify_lf_007_bce_pos_weight_pytorch_parity
   if_fails: pos_weight scales the whole loss instead of only the positive log-sigmoid term, diverging from PyTorch for soft targets
+- id: FALSIFY-LF-TRAIN-001
+  rule: aprender-train MSELoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib mse_reaches_the_leaf
+  if_fails: MSELoss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-LF-TRAIN-002
+  rule: aprender-train L1Loss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib l1_reaches_the_leaf
+  if_fails: L1Loss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-LF-TRAIN-003
+  rule: aprender-train HuberLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib huber_reaches_the_leaf
+  if_fails: HuberLoss gradient formula or PredictionGrad chain broken
+- id: FALSIFY-LF-TRAIN-004
+  rule: aprender-train BCEWithLogitsLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib bce_reaches_the_leaf
+  if_fails: BCEWithLogitsLoss gradient formula or PredictionGrad chain broken
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
@@ -230,5 +302,5 @@ qa_gate:
   - huber_continuity
   - l1_symmetry
   - nll_lower_bound
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 12 falsification tests pass
   falsification: Remove log-sum-exp trick from BCE

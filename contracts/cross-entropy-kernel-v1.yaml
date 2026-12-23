@@ -37,6 +37,7 @@ equations:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
     lean_theorem: Theorems.Log_Softmax
+  train_cross_entropy_backward: {formula: '∂CE/∂z_i = softmax(z)_i − t_i when sum(t) = 1', preconditions: ['predictions.len() == targets.len()', 'predictions.len() > 0'], postconditions: ['grad.len() == predictions.len()'], lean_theorem: Theorems.CeBackward}
 proof_obligations:
 - id: CE-INV-001
   type: invariant
@@ -217,11 +218,23 @@ proof_obligations:
       Core-only definitional identity log_softmax(z)_i = z_i - lse; the companion
       core theorem log_softmax_nonpos re-proves CE-BND-001 (log_softmax <= 0) over
       Int from z_i <= lse, independent of the Mathlib proof of the same bound.
+- id: CE-GRAD-006
+  type: equivalence
+  property: aprender-train CrossEntropyLoss backward equals true gradient for probability targets
+  formal: '∀ t z: sum(t) = 1 ⇒ ∂cross_entropy(t,z)/∂z_i = softmax(z)_i − t_i'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Autograd.ce_backward
+    module: ProvableContracts.Theorems.Autograd.TrainLossesSoftmax
+    status: proved
+    depends_on: [CrossEntropy.cross_entropy_onehot_backward, Autograd.ce_hasFDerivAt]
+    mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Pi, Mathlib.Analysis.SpecialFunctions.Log.Deriv]
+    notes: 'Real-number proof; f32 rounding and that CrossEntropyLoss::forward follows the formula are tested, not proved; requires sum(t) = 1 (ce_needs_probability_targets), and the code adds 1e-10 inside log so its true one-hot gradient is smaller by p_k/(p_k+1e-10) (ce_eps_onehot_gradient).'
 verification_summary:
-  total_obligations: 12
-  l2_property_tested: 11
+  total_obligations: 13
+  l2_property_tested: 12
   l3_kani_proved: 3
-  l4_lean_proved: 9
+  l4_lean_proved: 10
   l4_sorry_count: 0
   l4_not_applicable: 1
   mathlib_imports: true
@@ -334,6 +347,11 @@ falsification_tests:
   prediction: '|log_softmax(z)_i - (z_i - logsumexp(z))| < 1e-6 for all i'
   test: proptest comparing log_softmax vs z_i minus log-sum-exp, dim 2..128
   if_fails: Log-softmax does not equal z minus the log-sum-exp normalizer
+- id: FALSIFY-CE-TRAIN-001
+  rule: aprender-train CrossEntropyLoss backward matches central difference through leaf
+  prediction: '|grad - central_diff| < 2e-3 on leaf weights through p = 2*w'
+  test: cargo test -p aprender-train --lib cross_entropy_reaches_the_leaf
+  if_fails: CrossEntropyLoss gradient formula or PredictionGrad chain broken
 kani_harnesses:
 - id: KANI-CE-001
   obligation: CE-INV-001
@@ -390,5 +408,5 @@ qa_gate:
   - log_softmax_bound
   - numerical_stability
   - simd_equivalence
-  pass_criteria: All 16 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 17 falsification tests pass + Kani harnesses verify
   falsification: Remove max subtraction from log-sum-exp

@@ -84,3 +84,19 @@ fn causal_lm_reaches_the_leaf() {
     let w = [0.1, 0.5, -0.2, 0.3, 0.0, 0.4];
     check("causal lm", &w, &|p| CausalLMLoss::new(3).forward(p, &targets));
 }
+
+#[test]
+fn weighted_reaches_the_leaf() {
+    let loss = WeightedLoss::new(Box::new(MSELoss), 2.5);
+    check("weighted", &W, &|p| loss.forward(p, &target()));
+}
+
+#[test]
+fn l1_gradient_at_zero_difference_is_one_over_n() {
+    let pred = Tensor::from_vec(vec![1.0, -2.5, 0.0, 4.0], true);
+    let tgt = Tensor::from_vec(vec![1.0, -2.5, 0.0, 4.0], false);
+    L1Loss.forward(&pred, &tgt).backward_op().expect("loss op").backward();
+    let grad = pred.grad().expect("grad");
+    let expected = 1.0 / pred.len() as f32;
+    assert_eq!(grad.to_vec(), vec![expected; pred.len()]);
+}
