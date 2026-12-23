@@ -217,8 +217,9 @@ impl DynamicQuantizer {
     ///
     /// # Panics
     ///
-    /// Panics under the same conditions as `QuantObserver::observe`: any
-    /// non-finite element in `data` or a non-finite observed range.
+    /// Panics under the same conditions as `QuantObserver::observe` and
+    /// `QuantObserver::compute_qparams`: any non-finite element in `data`,
+    /// a non-finite observed range, or a symmetric scale that underflows to `0.0`.
     #[must_use]
     pub fn quantize(&self, data: &[f32]) -> (Vec<i8>, f32, f32) {
         let mut observer = QuantObserver::new(self.config.observer);

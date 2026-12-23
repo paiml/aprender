@@ -114,6 +114,49 @@ fn quant_input_boundaries() {
     );
 }
 
+fn cfg(bits: usize, symmetric: bool) -> FakeQuantConfig {
+    let mut c = FakeQuantConfig::int8();
+    (c.bits, c.symmetric) = (bits, symmetric);
+    c
+}
+
+fn observed() -> QuantObserver {
+    let mut o = QuantObserver::new(ObserverMethod::MinMax);
+    o.observe(&[-1.0, 1.0]);
+    o
+}
+
+panics!(
+    quant_input_fq_sym_1,
+    "got 1",
+    FakeQuantize::new(cfg(1, true))
+);
+panics!(
+    quant_input_fq_asym_0,
+    "bits in 1..=30",
+    FakeQuantize::new(cfg(0, false))
+);
+panics!(
+    quant_input_fq_sym_31,
+    "got 31",
+    FakeQuantize::new(cfg(31, true))
+);
+panics!(
+    quant_input_observer_bits,
+    "bits in 1..=30, got 32",
+    observed().compute_qparams(&cfg(32, false))
+);
+
+#[test]
+fn quant_input_fake_quantize_bits_boundaries() {
+    for (bits, symmetric) in [(2, true), (30, true), (1, false), (30, false)] {
+        let (scale, zero_point) = observed().compute_qparams(&cfg(bits, symmetric));
+        assert!(scale.is_finite() && scale > 0.0 && zero_point.is_finite());
+        let out = FakeQuantize::new(cfg(bits, symmetric)).fake_quantize(&[-1.0, 1.0]);
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+}
+
 #[test]
 fn quant_input_weight_scale_underflow() {
     let sub = [f32::from_bits(63), f32::from_bits(1)];
@@ -124,4 +167,40 @@ fn quant_input_weight_scale_underflow() {
     assert_eq!(q.forward_quantized(&[1, 1]), [65]);
     q.set_input_scale(1.0);
     assert_eq!(q.output_scale().to_bits(), 1);
+}
+
+#[test]
+fn quant_input_scale_underflow_and_asym() {
+    let (tiny, sub) = ([0.0, f32::MIN_POSITIVE], [0.0, f32::from_bits(63)]);
+    let mut fq = FakeQuantize::new(cfg(30, true));
+    assert_panics(|| fq.fake_quantize(&tiny), "quantization scale");
+    assert_panics(|| fq.disable_calibration(), "no data was observed");
+    let dq = DynamicQuantizer::new(FakeQuantConfig::int8());
+    assert_panics(|| dq.quantize(&sub), "quantization scale");
+    for (bits, data) in [(30, tiny), (8, sub)] {
+        let mut a = FakeQuantize::new(cfg(bits, false));
+        let out = a.fake_quantize(&data);
+        assert!(a.scale() > 0.0 && out.iter().all(|v| v.is_finite()));
+    }
+    for (bits, hi) in [(30, 64.0 * f32::MIN_POSITIVE), (8, f32::from_bits(64))] {
+        let mut s = FakeQuantize::new(cfg(bits, true));
+        let out = s.fake_quantize(&[0.0, hi]);
+        assert_eq!(s.scale().to_bits(), 1);
+        assert_eq!(out[1].to_bits(), hi.to_bits());
+    }
+}
+
+#[test]
+fn quant_input_range_invalid_bits() {
+    for (bits, symmetric, expected) in [
+        (0, true, "bits in 2..=30, got 0"),
+        (0, false, "bits in 1..=30, got 0"),
+        (1, true, "bits in 2..=30, got 1"),
+        (31, true, "bits in 2..=30, got 31"),
+        (31, false, "bits in 1..=30, got 31"),
+        (32, true, "bits in 2..=30, got 32"),
+        (32, false, "bits in 1..=30, got 32"),
+    ] {
+        assert_panics(|| cfg(bits, symmetric).quant_range(), expected);
+    }
 }

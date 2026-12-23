@@ -114,8 +114,13 @@ impl FakeQuantConfig {
     }
 
     /// Compute quantization range for given bits.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.bits` is outside `2..=30` (symmetric) or `1..=30` (asymmetric).
     #[must_use]
     pub fn quant_range(&self) -> (f32, f32) {
+        self.assert_valid_bits();
         if self.symmetric {
             let max = (1 << (self.bits - 1)) - 1;
             (-(max as f32), max as f32)
@@ -128,6 +133,16 @@ impl FakeQuantConfig {
     /// Reject unsupported learnable scale quantization (LSQ).
     fn assert_not_learnable(&self) {
         assert!(!self.learnable, "learnable scale (LSQ) is not implemented");
+    }
+
+    /// Reject unsupported bit widths for fake quantization.
+    fn assert_valid_bits(&self) {
+        let min = if self.symmetric { 2 } else { 1 };
+        assert!(
+            (min..=30).contains(&self.bits),
+            "FakeQuantConfig requires bits in {min}..=30, got {}",
+            self.bits
+        );
     }
 }
 
@@ -272,13 +287,18 @@ impl QuantObserver {
 
     /// Compute scale and zero-point for asymmetric quantization.
     ///
+    /// The asymmetric zero point is a real number by choice, not a rounded one: every value in
+    /// the observed range comes back within half a step, but 0.0 need not come back exactly.
+    ///
     /// # Panics
     ///
     /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
-    /// implemented.
+    /// implemented, if `config.bits` is outside `2..=30` (symmetric) / `1..=30` (asymmetric),
+    /// or if the symmetric scale underflows to `0.0` for non-zero observed values.
     #[must_use]
     pub fn compute_qparams(&self, config: &FakeQuantConfig) -> (f32, f32) {
         config.assert_not_learnable();
+        config.assert_valid_bits();
         let (min_val, max_val) = self.range();
         if min_val > max_val {
             return (1.0, 0.0); // nothing observed
@@ -289,6 +309,10 @@ impl QuantObserver {
             // Symmetric: scale = max(|min|, |max|) / qmax
             let max_abs = min_val.abs().max(max_val.abs());
             let scale = if max_abs > 0.0 { max_abs / qmax } else { 1.0 };
+            assert!(
+                scale.is_finite() && scale > 0.0,
+                "quantization scale ({max_abs} / {qmax}) must be finite > 0, got {scale}"
+            );
             (scale, 0.0)
         } else {
             // Asymmetric: scale = (max - min) / (qmax - qmin)
@@ -329,10 +353,11 @@ impl FakeQuantize {
     /// # Panics
     ///
     /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
-    /// implemented.
+    /// implemented, or if `config.bits` is outside `2..=30` (symmetric) / `1..=30` (asymmetric).
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
         config.assert_not_learnable();
+        config.assert_valid_bits();
         let observer = QuantObserver::new(config.observer);
         Self {
             config,
@@ -369,12 +394,15 @@ impl FakeQuantize {
     /// # Panics
     ///
     /// While calibration is enabled, panics under the same conditions as
-    /// `QuantObserver::observe`: non-finite input values or a non-finite
-    /// resulting range.
+    /// `QuantObserver::observe` and `QuantObserver::compute_qparams`: non-finite
+    /// input values, a non-finite resulting range, or a symmetric scale that
+    /// underflows to `0.0`.
     pub fn fake_quantize(&mut self, data: &[f32]) -> Vec<f32> {
         if self.calibrating {
-            self.observer.observe(data);
-            let (scale, zp) = self.observer.compute_qparams(&self.config);
+            let mut next = self.observer.clone();
+            next.observe(data);
+            let (scale, zp) = next.compute_qparams(&self.config);
+            self.observer = next;
             self.scale = scale;
             self.zero_point = zp;
         }
