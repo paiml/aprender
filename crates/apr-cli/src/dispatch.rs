@@ -288,6 +288,7 @@ fn run_accelerator_forced(gpu: bool, no_gpu: bool, backend: Option<&str>) -> boo
 /// without the `cuda` feature (FALSIFY-BACKEND-CUDA-HONESTY-001). Extracted from
 /// `dispatch_runtime_commands` unchanged, to keep that function under the complexity
 /// ratchet.
+#[cfg(feature = "inference")]
 pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     check_run_backend_with_registry(
         backend,
@@ -296,6 +297,18 @@ pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
     )
 }
 
+/// The same check without `inference`: there is no registry crate and nothing but cpu is
+/// compiled (see `registry.rs`), so every other backend is refused by name.
+#[cfg(not(feature = "inference"))]
+pub(crate) fn check_run_backend(backend: Option<&str>) -> Result<(), CliError> {
+    refuse_cuda_not_compiled(backend)?;
+    match backend {
+        None | Some("cpu") => Ok(()),
+        Some(b) => Err(crate::registry::not_compiled(&format!("--backend {b}"), b)),
+    }
+}
+
+#[cfg(feature = "inference")]
 #[rustfmt::skip]
 pub(crate) fn check_run_backend_with_registry(backend: Option<&str>, reg: std::result::Result<&trueno::registry::BackendRegistry, String>, out: &mut impl std::io::Write) -> Result<(), CliError> {
     if let Some(b) = backend {
@@ -307,6 +320,11 @@ pub(crate) fn check_run_backend_with_registry(backend: Option<&str>, reg: std::r
             let _ = writeln!(out, "Backend override: {b}");
         }
     }
+    refuse_cuda_not_compiled(backend)
+}
+
+/// `--backend cuda` on a build without the `cuda` feature.
+fn refuse_cuda_not_compiled(backend: Option<&str>) -> Result<(), CliError> {
     // FALSIFY-BACKEND-CUDA-HONESTY-001: refuse `--backend cuda` on a build
     // that has no CUDA compiled in, instead of silently serving wgpu/CPU.
     //
