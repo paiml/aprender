@@ -6,7 +6,9 @@
 # ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
 #       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
 #       nextest --workspace --lib --bins (without aprender-gpu, aprender-cuda-edge; includes aprender-compute);
-#       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
+#       cargo test -p aprender --tests (root e2e). A push to main also runs the integration tests of the touched
+#       crates and their direct normal-dependency users (scripts/ci_test_tier.sh). A full-tier push (e.g. a
+#       Cargo.lock change) runs only the integration targets listed in ci/explicit-test-commands.d.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
 #       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
 #       (every target, examples and benches included); compile every test target (--tests --no-run); run the
