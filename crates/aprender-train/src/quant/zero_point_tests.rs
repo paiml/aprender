@@ -92,3 +92,46 @@ fn calibrator_asymmetric_zero_point() {
 fn per_channel_rejects_indivisible_length() {
     calibrate_per_channel(&[1.0, 2.0, 3.0, 4.0, 5.0], 2, 8, QuantMode::Asymmetric);
 }
+
+#[test]
+fn asymmetric_zero_point_high_bits_stays_in_range() {
+    for bits in 25..=30 {
+        let qmax = (1i32 << bits) - 1;
+        let expected_scale = (1.0 / f64::from(qmax)) as f32;
+
+        let r = calibrate_min_max(&[-1.0, 0.0], bits, false);
+        assert_eq!(r.zero_point, qmax, "bits={bits}");
+        assert_eq!(r.scale.to_bits(), expected_scale.to_bits(), "bits={bits}");
+
+        let mut fq = FakeQuantize::new(FakeQuantConfig::asymmetric(bits));
+        fq.calibrate(&[-1.0, 0.0]);
+        assert_eq!(fq.zero_point(), qmax, "bits={bits}");
+        assert_eq!(fq.scale().to_bits(), expected_scale.to_bits(), "bits={bits}");
+    }
+
+    let r = calibrate_min_max(&[-1.0, 2.0], 30, false);
+    assert_eq!(r.zero_point, 357_913_941);
+}
+
+#[test]
+fn asymmetric_params_exact_ordinary_bits() {
+    let lo = -(199.5_f32 + 1.0 / 65_536.0);
+    let hi = 55.5_f32 - 1.0 / 262_144.0;
+    let r = calibrate_min_max(&[lo, hi], 8, false);
+    assert_eq!(r.scale.to_bits(), 0x3f80_0000);
+    assert_eq!(r.zero_point, 200);
+}
+
+#[test]
+fn quantize_safetensors_help_documents_zero_point_and_f32() {
+    use clap::CommandFactory;
+    let cmd = crate::config::QuantizeArgs::command();
+    let arg = cmd
+        .get_arguments()
+        .find(|a| a.get_long() == Some("safetensors"))
+        .expect("--safetensors option");
+    let help = arg.get_help().expect("--safetensors help").to_string();
+    assert!(help.contains("name.__zero_point"), "missing name.__zero_point: {help}");
+    assert!(help.contains("asymmetric"), "missing asymmetric: {help}");
+    assert!(help.contains("non-F32"), "missing non-F32: {help}");
+}

@@ -422,3 +422,20 @@ fn test_forward_no_grad_records_no_backward_op() {
     assert!(!y.requires_grad());
     assert!(y.backward_op().is_none());
 }
+
+#[test]
+fn test_forward_ste_backward_diamond() {
+    let mut fq = FakeQuantize::q8();
+    fq.calibrate(&[-1.0, 1.0]);
+    let w = Tensor::from_vec(vec![-0.25, 0.125, 0.375], true);
+    let x = crate::autograd::scale(&w, 2.0);
+    let h = fq.forward(&x);
+    let a = crate::autograd::scale(&h, 3.0);
+    let b = fq.forward(&h);
+    let mut y = crate::autograd::add(&a, &b);
+    let grad = ndarray::arr1(&[0.5, -2.0, 1.5]);
+    crate::autograd::backward(&mut y, Some(grad.clone()));
+    assert_eq!(h.grad(), Some(&grad * 4.0));
+    assert_eq!(x.grad(), Some(&grad * 4.0));
+    assert_eq!(w.grad(), Some(&grad * 8.0));
+}

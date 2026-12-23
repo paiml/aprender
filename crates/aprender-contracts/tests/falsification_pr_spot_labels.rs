@@ -37,9 +37,10 @@ fn repo() -> PathBuf {
 const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
-// ORDER 146: a pull_request run without the spot opt-in lands on tier2; push and merge_group keep clean-room.
+// A pull_request run without the spot opt-in lands on tier2 (`workspace-test`) or on `ci` (`ci-gate` and `gate`, which
+// take seconds and must not wait for a build seat); push and merge_group keep clean-room.
 const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
-const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
+const X64_CI: &str = r#"["self-hosted","Linux","X64","ci"]"#;
 /// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
 /// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
 /// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
@@ -180,13 +181,13 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
 }
 
 fn canonical(job: &str) -> Option<String> {
-    let (clean, tier2) = match job {
+    let (clean, pr) = match job {
         "workspace-test" => (WT, WT_TIER2),
-        "ci-gate" | "gate" => (X64, X64_TIER2),
+        "ci-gate" | "gate" => (X64, X64_CI),
         _ => return None,
     };
     Some(format!(
-        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || github.event_name == 'pull_request' && fromJSON('{tier2}') || fromJSON('{clean}') }}}}"
+        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || github.event_name == 'pull_request' && fromJSON('{pr}') || fromJSON('{clean}') }}}}"
     ))
 }
 
@@ -1413,20 +1414,22 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
-// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test and
-// nightly-preflight's `preflight` also run on merge_group (and push), so each runs-on is an event split: pull_request goes to the
-// spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
-// SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
+// pr-x64 is for pull_request only, never merge_group, push or release. ci.yml's mg-reuse-self-test and nightly.yml's
+// nightly-preflight also run on other events, so each runs-on is an event split: pull_request goes to the pr-x64 seats,
+// every other event stays on OTHER_BRANCH. The pull_request list differs per job: mg-reuse-self-test is held to
+// SELF_TEST_BRANCH (short, so it does not wait for the build job's seats), nightly-preflight to PR_BRANCH. pr-x64 is NOT
+// added to SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (no label past pr-x64).
+const SELF_TEST_BRANCH: [&str; 4] = ["self-hosted", "Linux", "X64", "pr-x64"];
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
-/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly PR_BRANCH
-/// and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on
+/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly `pr_want`
+/// and every other event (listed or not) on exactly OTHER_BRANCH (so no extra label on the pr-x64 branch, no pr-x64 on
 /// any other event).
-fn event_split(ro: &Value) -> Result<(), String> {
+fn event_split(ro: &Value, pr_want: &[&str]) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
     let lower = |b: &[&str]| b.iter().map(|l| l.to_ascii_lowercase()).collect::<Vec<_>>();
-    let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
+    let (pr, other) = (lower(pr_want), lower(&OTHER_BRANCH));
     // the one event list the lib gives: the known events, the unlisted default, and every event the expression
     // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
     for ev in judged_for("", ro)? {
@@ -1453,17 +1456,17 @@ fn real_runs_on(file: &str, job: &str) -> Value {
 
 #[test]
 fn pr_x64_jobs_are_split_by_event() {
-    for (f, j) in [
-        ("ci.yml", "mg-reuse-self-test"),
-        ("nightly.yml", "nightly-preflight"),
+    for (f, j, want) in [
+        ("ci.yml", "mg-reuse-self-test", &SELF_TEST_BRANCH[..]),
+        ("nightly.yml", "nightly-preflight", &PR_BRANCH[..]),
     ] {
         let ro = real_runs_on(f, j);
-        assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
+        assert_eq!(event_split(&ro, want), Ok(()), "{f} job {j}: {ro:?}");
     }
 }
 
-// Each row turns the real guard red. Mutations: intel on the pr-x64 branch; pr-x64 on the merge_group branch; a plain label list
-// (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
+// Each row turns the real guard red. Mutations: the other branch's seat label on the pr-x64 branch; the build seats' label back on it; pr-x64 on the
+// merge_group branch; a plain label list (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
 #[test]
 fn event_split_must_fail_rows() {
     let good = real_runs_on("ci.yml", "mg-reuse-self-test");
@@ -1471,7 +1474,11 @@ fn event_split_must_fail_rows() {
     let rows = [
         (
             "intel-on-pr-branch",
-            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
+            g.replace("\"pr-x64\"", "\"pr-x64\",\"intel\""),
+        ),
+        (
+            "build-seat-label-back",
+            g.replace("\"pr-x64\"", "\"pr-x64\",\"aprender\""),
         ),
         (
             "pr-x64-on-merge-group",
@@ -1493,17 +1500,17 @@ fn event_split_must_fail_rows() {
     for (name, ro) in rows {
         assert_ne!(ro, g, "row {name} changed nothing");
         assert!(
-            event_split(&Value::String(ro)).is_err(),
+            event_split(&Value::String(ro), &SELF_TEST_BRANCH).is_err(),
             "row {name} stayed green"
         );
     }
     let swapped = format!(
         "${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}",
         serde_json_labels(&OTHER_BRANCH),
-        serde_json_labels(&PR_BRANCH)
+        serde_json_labels(&SELF_TEST_BRANCH)
     );
     assert!(
-        event_split(&Value::String(swapped)).is_err(),
+        event_split(&Value::String(swapped), &SELF_TEST_BRANCH).is_err(),
         "swapped branches stayed green"
     );
 }
@@ -1781,6 +1788,15 @@ fn only_the_three_aggregators_may_take_the_spot_expression() {
         &var,
         "not its one canonical value",
     );
+    // the closing jobs back on the tier2 seats on a pull_request
+    for job in ["ci-gate", "gate"] {
+        let back = job_mut(job, X64_CI, &X64_CI.replace("\"ci\"", "\"tier2\""));
+        red(
+            &format!("{job}-back-on-tier2"),
+            &back,
+            "not its one canonical value",
+        );
+    }
 }
 
 #[test]
@@ -2714,7 +2730,8 @@ fn agy9_event_split_judges_a_compared_event_that_no_known_event_names() {
         "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
             .to_string(),
     );
-    let err = event_split(&ro).expect_err("event_split stayed green on an unlisted compared arm");
+    let err = event_split(&ro, &PR_BRANCH)
+        .expect_err("event_split stayed green on an unlisted compared arm");
     assert!(err.contains("sponsorship"), "{err}");
 }
 
