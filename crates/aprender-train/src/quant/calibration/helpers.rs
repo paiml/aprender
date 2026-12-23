@@ -5,13 +5,12 @@
 use super::calibrator::Calibrator;
 use super::types::CalibrationResult;
 
-/// Simple deterministic pseudo-random for reservoir sampling
+/// Deterministic SplitMix64 finalizer hash for reservoir sampling
 pub(crate) fn rand_simple(seed: usize) -> usize {
-    // Simple LCG-based PRNG
-    let a: usize = 1103515245;
-    let c: usize = 12345;
-    let m: usize = 1 << 31;
-    (a.wrapping_mul(seed).wrapping_add(c)) % m
+    let mut z = (seed as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) as usize
 }
 
 /// Convenience function for min-max calibration

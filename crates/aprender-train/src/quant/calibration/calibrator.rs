@@ -28,6 +28,8 @@ pub struct Calibrator {
     max_samples: usize,
     /// Number of batches observed
     num_batches: usize,
+    /// Total values offered to percentile reservoir sampling
+    seen: usize,
 }
 
 impl Calibrator {
@@ -42,6 +44,7 @@ impl Calibrator {
             samples: Vec::new(),
             max_samples: 0,
             num_batches: 0,
+            seen: 0,
         }
     }
 
@@ -69,6 +72,7 @@ impl Calibrator {
             samples: Vec::with_capacity(max_samples.min(10000)),
             max_samples,
             num_batches: 0,
+            seen: 0,
         }
     }
 
@@ -83,6 +87,7 @@ impl Calibrator {
             samples: Vec::new(),
             max_samples: 0,
             num_batches: 0,
+            seen: 0,
         }
     }
 
@@ -165,6 +170,7 @@ impl Calibrator {
         self.running_max = None;
         self.samples.clear();
         self.num_batches = 0;
+        self.seen = 0;
     }
 
     // Internal methods
@@ -178,15 +184,13 @@ impl Calibrator {
     }
 
     fn observe_percentile(&mut self, data: &[f32]) {
-        // Collect samples (with reservoir sampling if needed)
-        if self.samples.len() < self.max_samples {
-            let remaining = self.max_samples - self.samples.len();
-            self.samples.extend(data.iter().take(remaining).copied());
-        } else {
-            // Reservoir sampling for samples beyond max_samples
-            let total_seen = self.num_batches * data.len() + data.len();
-            for (i, &val) in data.iter().enumerate() {
-                let j = rand_simple(total_seen + i);
+        // Algorithm R reservoir sampling
+        for &val in data {
+            self.seen += 1;
+            if self.samples.len() < self.max_samples {
+                self.samples.push(val);
+            } else {
+                let j = rand_simple(self.seen) % self.seen;
                 if j < self.max_samples {
                     self.samples[j] = val;
                 }
