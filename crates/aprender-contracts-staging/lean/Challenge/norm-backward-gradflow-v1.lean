@@ -8,7 +8,7 @@ import ProvableContracts.Theorems.Autograd.RmsNorm
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.batchNorm1dEval_rightBackward {F M : Type*} [Fintype F] [Fintype M] (runningMean runningStdInv : F → ℝ) (w : (M × F) ⊕ (F ⊕ F) → ℝ) : RightBackward (batchNorm1dEval runningMean runningStdInv) (batchNorm1dEvalBwd runningMean runningStdInv w) w := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.batchNorm1dEvalVar_rightBackward {F M : Type*} [Fintype F] [Fintype M] (runningMean runningVar : F → ℝ) (eps : ℝ) (w : (M × F) ⊕ (F ⊕ F) → ℝ) (h : ∀ f : F, 0 < runningVar f + eps) : (∀ f, 0 < Real.sqrt (runningVar f + eps)) ∧ RightBackward (batchNorm1dEvalVar runningMean runningVar eps) (batchNorm1dEvalVarBwd runningMean runningVar eps w) w := sorry
 end ProvableContracts.Autograd
 end
 
@@ -22,34 +22,34 @@ end
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (pi proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ) : RightBackward (coreLayerNorm eps) (coreLayerNormBwd eps w) w := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ] (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ) : RightBackward (coreLayerNorm eps) (coreLayerNormBwd eps w) w := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (pi proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.groupNorm_rightBackward_pos {N G K S : Type*} [Fintype N] [Fintype G] [Fintype K] [Fintype S] (eps : ℝ) (heps : 0 < eps) (w : ((N × G) × (K × S)) ⊕ ((G × K) ⊕ (G × K)) → ℝ) : RightBackward (groupNorm eps) (groupNormBwd eps w) w := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.groupNorm_rightBackward_pos {N G K S : Type*} [Fintype N] [Fintype G] [Fintype K] [Fintype S] [Nonempty G] [Nonempty K] [Nonempty S] (eps : ℝ) (heps : 0 < eps) (w : ((N × G) × (K × S)) ⊕ ((G × K) ⊕ (G × K)) → ℝ) : RightBackward (groupNorm eps) (groupNormBwd eps w) w := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (pi proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) : RightBackward (layerNormNoWeight eps) (layerNormNoWeightBwd eps x) x := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ] (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) : RightBackward (layerNormNoWeight eps) (layerNormNoWeightBwd eps x) x := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (pi proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) : RightBackward (rmsNormNoWeight eps) (rmsNormNoWeightBwd eps x) x := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ] (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) : RightBackward (rmsNormNoWeight eps) (rmsNormNoWeightBwd eps x) x := sorry
 end ProvableContracts.Autograd
 end
 
 section
 namespace ProvableContracts.Autograd
 open ContinuousLinearMap (pi proj)
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.rmsNormRows_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ κ → ℝ) : RightBackward (rmsNormRows eps) (rmsNormRowsBwd eps w) w := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.rmsNormRows_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ] (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ κ → ℝ) : RightBackward (rmsNormRows eps) (rmsNormRowsBwd eps w) w := sorry
 end ProvableContracts.Autograd
 end

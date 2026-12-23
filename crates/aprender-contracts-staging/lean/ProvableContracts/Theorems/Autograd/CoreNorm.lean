@@ -27,8 +27,8 @@ noncomputable def coreLayerNorm {ρ κ : Type*} [Fintype κ] (eps : ℝ)
   z * w (.inr (.inl p.2)) + w (.inr (.inr p.2))
 
 /-- Backward step matching `LayerNormBackward` in `aprender-core/src/autograd/grad_fn.rs`.
-`eps > 0` (or a non-constant row) is needed; with `eps = 0` on a constant row `std` is `0` so the
-f32 code computes `0 / 0 = NaN`. -/
+`eps > 0` (or a non-constant row) is needed; with `eps = 0` on a constant row `std_inv` is
+`1.0 / 0.0 = inf` and `0.0 * inf = NaN` in f32. -/
 noncomputable def coreLayerNormBwd {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ)
     (w : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ) (g : ρ × κ → ℝ) : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ
   | .inl (r, c) =>
@@ -43,8 +43,8 @@ noncomputable def coreLayerNormBwd {ρ κ : Type*} [Fintype ρ] [Fintype κ] (ep
   | .inr (.inr c) => ∑ r, g (r, c)
 
 /-- `coreLayerNormBwd` is the right backward step of `coreLayerNorm` whenever `0 < lnVar + eps`
-on every row (corollary of `layerNormRows_rightBackward`). -/
-theorem coreLayerNorm_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+on every row (`Nonempty κ` excludes `norm_dim = 0`, where Rust panics on `x.len() / 0`). -/
+theorem coreLayerNorm_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (w : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ)
     (h : ∀ r : ρ, 0 < lnVar (fun c => w (.inl (r, c))) + eps) :
     RightBackward (coreLayerNorm eps) (coreLayerNormBwd eps w) w := by
@@ -58,7 +58,7 @@ theorem coreLayerNorm_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
   rw [hf, hb]; exact layerNormRows_rightBackward eps w h
 
 /-- Corollary of `coreLayerNorm_rightBackward` when `0 < eps` (since `lnVar ≥ 0`). -/
-theorem coreLayerNorm_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+theorem coreLayerNorm_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ (κ ⊕ κ) → ℝ) :
     RightBackward (coreLayerNorm eps) (coreLayerNormBwd eps w) w :=
   coreLayerNorm_rightBackward eps w fun _ => add_pos_of_nonneg_of_pos (lnVar_nonneg _) heps
@@ -86,9 +86,10 @@ noncomputable def layerNormNoWeightBwd {ρ κ : Type*} [Fintype κ] (eps : ℝ)
   stdInv * (gr p.2 - lnMean gr - z p.2 * lnMean (fun k => gr k * z k))
 
 /-- `layerNormNoWeightBwd` is the right backward step of `layerNormNoWeight` whenever
-`0 < lnVar + eps` on every row (derived from `layerNormCells_rightBackward` at `γ = 1, β = 0`).
-Setting `ρ = N × G`, `κ = K × S` gives unweighted `GroupNorm`. -/
-theorem layerNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+`0 < lnVar + eps` on every row (`Nonempty κ` excludes `norm_dim = 0`, where `LayerNormBackward`
+panics on `x.len() / 0`). Setting `ρ = N × G`, `κ = K × S` (with `Nonempty G`) gives unweighted
+`GroupNorm`. -/
+theorem layerNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (x : ρ × κ → ℝ)
     (h : ∀ r : ρ, 0 < lnVar (fun c => x (r, c)) + eps) :
     RightBackward (layerNormNoWeight eps) (layerNormNoWeightBwd eps x) x := by
@@ -110,7 +111,7 @@ theorem layerNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ
   ring
 
 /-- Corollary of `layerNormNoWeight_rightBackward` when `0 < eps` (since `lnVar ≥ 0`). -/
-theorem layerNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+theorem layerNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) :
     RightBackward (layerNormNoWeight eps) (layerNormNoWeightBwd eps x) x :=
   layerNormNoWeight_rightBackward eps x fun _ => add_pos_of_nonneg_of_pos (lnVar_nonneg _) heps
@@ -155,10 +156,10 @@ noncomputable def groupNormBwd {N G K S : Type*} [Fintype N] [Fintype K] [Fintyp
   | .inr (.inr (grp, k)) => ∑ n : N, ∑ s : S, g ((n, grp), (k, s))
 
 /-- `groupNormBwd` is the right backward step of `groupNorm` whenever `0 < lnVar + eps` on every
-`(n, grp)` group (instance of `layerNormMapped_rightBackward` with `e ((n, g), (k, s)) = (g, k)`).
--/
+`(n, grp)` group (`Nonempty G`, `K`, `S` exclude `num_groups = 0`, which panics on `channels / 0`,
+and `group_size = 0`, where `sum / 0.0 = NaN`). -/
 theorem groupNorm_rightBackward {N G K S : Type*}
-    [Fintype N] [Fintype G] [Fintype K] [Fintype S]
+    [Fintype N] [Fintype G] [Fintype K] [Fintype S] [Nonempty G] [Nonempty K] [Nonempty S]
     (eps : ℝ) (w : ((N × G) × (K × S)) ⊕ ((G × K) ⊕ (G × K)) → ℝ)
     (h : ∀ ng : N × G, 0 < lnVar (fun ks => w (.inl (ng, ks))) + eps) :
     RightBackward (groupNorm eps) (groupNormBwd eps w) w := by
@@ -179,7 +180,7 @@ theorem groupNorm_rightBackward {N G K S : Type*}
 
 /-- Corollary of `groupNorm_rightBackward` when `0 < eps` (since `lnVar ≥ 0`). -/
 theorem groupNorm_rightBackward_pos {N G K S : Type*}
-    [Fintype N] [Fintype G] [Fintype K] [Fintype S]
+    [Fintype N] [Fintype G] [Fintype K] [Fintype S] [Nonempty G] [Nonempty K] [Nonempty S]
     (eps : ℝ) (heps : 0 < eps) (w : ((N × G) × (K × S)) ⊕ ((G × K) ⊕ (G × K)) → ℝ) :
     RightBackward (groupNorm eps) (groupNormBwd eps w) w :=
   groupNorm_rightBackward eps w fun _ => add_pos_of_nonneg_of_pos (lnVar_nonneg _) heps

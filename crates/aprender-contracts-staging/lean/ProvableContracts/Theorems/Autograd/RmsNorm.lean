@@ -16,8 +16,8 @@ Proves `RightBackward` for RMS normalization (`RmsNormBackward` in `aprender-cor
 - `rmsNormRows_zeroBwd_not_rightBackward` and `rmsNormNoWeight_zeroBwd_not_rightBackward`:
   recording no backward step (`0`) is wrong.
 
-`eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `rms` is `0` and the f32
-code computes `0 / 0 = NaN`.
+`eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `r_inv` is
+`1.0 / 0.0 = inf` and `0.0 * inf = NaN` in f32.
 -/
 
 namespace ProvableContracts.Autograd
@@ -101,8 +101,8 @@ noncomputable def rmsNormRows {ρ κ : Type*} [Fintype κ] (eps : ℝ)
   rmsHat eps (fun c => w (.inl (p.1, c))) p.2 * w (.inr p.2)
 
 /-- Backward step matching `RmsNormBackward` in `aprender-core/src/autograd/grad_fn.rs`.
-`eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `rms` is `0` so the f32
-code computes `0 / 0 = NaN`. -/
+`eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `r_inv` is
+`1.0 / 0.0 = inf` and `0.0 * inf = NaN` in f32. -/
 noncomputable def rmsNormRowsBwd {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps : ℝ)
     (w : (ρ × κ) ⊕ κ → ℝ) (g : ρ × κ → ℝ) : (ρ × κ) ⊕ κ → ℝ
   | .inl (r, c) =>
@@ -113,9 +113,10 @@ noncomputable def rmsNormRowsBwd {ρ κ : Type*} [Fintype ρ] [Fintype κ] (eps 
   | .inr c => ∑ r, g (r, c) * rmsHat eps (fun k => w (.inl (r, k))) c
 
 /-- `rmsNormRowsBwd` is the right backward step of `rmsNormRows` whenever `0 < rmsMeanSq + eps`
-on every row. `eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `rms` is `0`
-so the f32 code computes `0 / 0 = NaN`. -/
-theorem rmsNormRows_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+on every row (`Nonempty κ` excludes `norm_dim = 0`, where Rust panics on `x.len() / 0`).
+`eps > 0` (or a nonzero row) is needed; with `eps = 0` and a zero row `r_inv` is
+`1.0 / 0.0 = inf` and `0.0 * inf = NaN` in f32. -/
+theorem rmsNormRows_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (w : (ρ × κ) ⊕ κ → ℝ)
     (h : ∀ r : ρ, 0 < rmsMeanSq (fun c => w (.inl (r, c))) + eps) :
     RightBackward (rmsNormRows eps) (rmsNormRowsBwd eps w) w := by
@@ -136,9 +137,9 @@ theorem rmsNormRows_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
   · rw [Finset.sum_comm]; simp_rw [Finset.sum_mul, ← mul_assoc]
 
 /-- Corollary of `rmsNormRows_rightBackward` when `0 < eps` (since `rmsMeanSq ≥ 0`).
-`eps > 0` is needed on zero rows; with `eps = 0` and a zero row `rms` is `0` so the f32 code
-computes `0 / 0 = NaN`. -/
-theorem rmsNormRows_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+`eps > 0` is needed on zero rows; with `eps = 0` and a zero row `r_inv` is `1.0 / 0.0 = inf`
+and `0.0 * inf = NaN` in f32. -/
+theorem rmsNormRows_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (heps : 0 < eps) (w : (ρ × κ) ⊕ κ → ℝ) :
     RightBackward (rmsNormRows eps) (rmsNormRowsBwd eps w) w :=
   rmsNormRows_rightBackward eps w fun _ => add_pos_of_nonneg_of_pos (rmsMeanSq_nonneg _) heps
@@ -165,8 +166,9 @@ noncomputable def rmsNormNoWeightBwd {ρ κ : Type*} [Fintype κ] (eps : ℝ)
   (rmsDenom eps row)⁻¹ * (gr p.2 - z p.2 * ((∑ k, gr k * z k) / (Fintype.card κ : ℝ)))
 
 /-- `rmsNormNoWeightBwd` is the right backward step of `rmsNormNoWeight` whenever
-`0 < rmsMeanSq + eps` on every row. -/
-theorem rmsNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+`0 < rmsMeanSq + eps` on every row (`Nonempty κ` excludes `norm_dim = 0`, where
+`RmsNormBackward` panics on `x.len() / 0`). -/
+theorem rmsNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (x : ρ × κ → ℝ)
     (h : ∀ r : ρ, 0 < rmsMeanSq (fun c => x (r, c)) + eps) :
     RightBackward (rmsNormNoWeight eps) (rmsNormNoWeightBwd eps x) x := by
@@ -183,7 +185,7 @@ theorem rmsNormNoWeight_rightBackward {ρ κ : Type*} [Fintype ρ] [Fintype κ]
     simp_rw [← mul_assoc]; exact rms_row_grad_sum _ _ _ _
 
 /-- Corollary of `rmsNormNoWeight_rightBackward` when `0 < eps` (since `rmsMeanSq ≥ 0`). -/
-theorem rmsNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ]
+theorem rmsNormNoWeight_rightBackward_pos {ρ κ : Type*} [Fintype ρ] [Fintype κ] [Nonempty κ]
     (eps : ℝ) (heps : 0 < eps) (x : ρ × κ → ℝ) :
     RightBackward (rmsNormNoWeight eps) (rmsNormNoWeightBwd eps x) x :=
   rmsNormNoWeight_rightBackward eps x fun _ => add_pos_of_nonneg_of_pos (rmsMeanSq_nonneg _) heps

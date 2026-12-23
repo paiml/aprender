@@ -32,13 +32,17 @@ equations:
     formula: >-
       per row: dbeta = sum_rows g; dgamma = sum_rows g*z; dx = (gn - mean(gn) - z*mean(gn*z)) / std,
       z = (x - mu)/std, std = sqrt(var + eps), gn = g*gamma, g arriving on the output
-    domain: x in R^(rows x n), gamma and beta of length p >= n, var + eps > 0 on every row
-    codomain: gradients of x (same shape), gamma and beta (length p, zero past n)
+    domain: >-
+      x of length m >= rows * n, gamma and beta of length p >= n, var + eps > 0 on every row
+    codomain: >-
+      gradients of x (length m, zero past rows * n), gamma and beta (length p, zero past n)
     invariants:
     - the three results are the gradient of sum(g * y) by x, gamma and beta
     preconditions:
-    - eps > 0
-    - grad_output.len() == x.len()
+    - var + eps > 0 on every row (implied by eps > 0)
+    - x.len() >= rows * n
+    - gamma.len() == beta.len() && gamma.len() >= n
+    - grad_output.len() == rows * n
     lean_theorem: ProvableContracts.Autograd.layerNormRows_longer_rightBackward
   statistics:
     formula: mu = (1/d) * sum(x_i), sigma^2 = (1/d) * sum((x_i - mu)^2)
@@ -138,8 +142,8 @@ proof_obligations:
     notes: mean(x+c) = mean(x)+c, so centered values unchanged, variance unchanged
 - id: LN-BWD-011
   type: equivalence
-  property: The recorded backward step of layer norm is the gradient, one row or row by row
-  formal: dx, dgamma, dbeta as in equation layernorm_backward
+  property: LayerNormBackward formula is the gradient, one row or row by row, when var + eps > 0
+  formal: '∀ g: (∀ r: var(x_r) + eps > 0) ∧ len(x) ≥ rows × n ∧ len(gamma) = len(beta) ≥ n ⇒ (dx, dgamma, dbeta) = ∇(sum(g · y))'
   applies_to: all
   lean:
     theorem: ProvableContracts.Autograd.layerNormRows_longer_rightBackward
@@ -151,16 +155,18 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.Sqrt
     notes: >-
-      Covers aprender-train autograd::ops::layer_norm (one row) and
-      transformer::LayerNorm::forward_batched (rows with shared weight and bias), both
-      with LayerNormBackward. The reindexing covers a weight and bias longer than the
-      row (zeros past it) and an x longer than the rows. Not covered: a weight of
-      length 1 broadcast over one row, where the code keeps one gradient value per
-      element instead of their sum. The code does not check eps; with eps = 0 a
-      constant row gives std = 0 and NaN. layerNormRowsOldBwd_not_rightBackward shows
-      that summing past the row by the parameter length (the old code) is wrong. The
-      theorem is about real numbers; f32 rounding, and that the code follows the
-      formula, are tested, not proved.
+      Covers aprender-train transformer::LayerNorm::forward_batched (rows with shared
+      weight and bias of equal length p >= n, zeros past n, and x of length m >= rows * n,
+      zeros past rows * n) and autograd::ops::layer_norm (one row with x, gamma, and beta
+      of equal length n), both with LayerNormBackward. Not covered: a weight or bias of
+      length 1 broadcast over one row, where the code keeps one gradient value per element
+      instead of their sum; autograd::ops::layer_norm with p > n (for n = 1, ndarray
+      broadcasts x and LayerNormBackward folds modulo 1; for n >= 2, ndarray panics); and
+      unequal gamma/beta lengths. The code does not check eps; with eps = 0 a constant row
+      gives std = 0 and NaN. layerNormRowsOldBwd_not_rightBackward shows that summing past
+      the row by the parameter length (the old code) is wrong. The theorem is about real
+      numbers; f32 rounding, and that the code records and follows the formula, are tested,
+      not proved.
 verification_summary:
   total_obligations: 7
   l2_property_tested: 6
@@ -185,13 +191,16 @@ verification_summary:
   - obligation: Idempotent under identity affine
     theorem: LayerNorm.layernorm_idempotent
     file: ProvableContracts/Theorems/LayerNorm/Idempotency.lean
-  notes: 5 of 6 obligations proved sorry-free in Lean 4 (Mathlib-backed) — centering,
+  - obligation: LayerNormBackward formula is the gradient, one row or row by row, when var + eps > 0
+    theorem: ProvableContracts.Autograd.layerNormRows_longer_rightBackward
+    file: ProvableContracts/Theorems/Autograd/LayerNorm.lean
+  notes: 6 of 7 obligations proved sorry-free in Lean 4 (Mathlib-backed) — centering,
     standardization (var=variance/(variance+ε); =1 at ε=0), idempotency, shift
-    invariance, denominator positivity. The 1 remaining obligation (SIMD-matches-scalar
-    within 8 ULP) is a runtime floating-point equivalence with no algebraic statement
-    — genuinely not analytically provable (N/A). Analytic proofs use ε=0 for the
-    exact standardization/idempotency invariants (ε>0 gives the variance/(variance+ε)
-    ratio, also proved).
+    invariance, denominator positivity, backward gradient. The 1 remaining obligation
+    (SIMD-matches-scalar within 8 ULP) is a runtime floating-point equivalence with no
+    algebraic statement — genuinely not analytically provable (N/A). Analytic proofs
+    use ε=0 for the exact standardization/idempotency invariants (ε>0 gives the
+    variance/(variance+ε) ratio, also proved).
 kernel_structure:
   phases:
   - name: compute_mean
@@ -323,5 +332,5 @@ qa_gate:
   - denominator_safety
   - simd_equivalence
   - idempotency
-  pass_criteria: All 7 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
   falsification: Remove epsilon from denominator sqrt

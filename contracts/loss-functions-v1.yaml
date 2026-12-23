@@ -88,24 +88,27 @@ equations:
     formula: >-
       d = pred - target; dpred = g*d/beta if |d| < beta, else 0 if d = 0, else
       g*sign(d); dtarget = -dpred; g per element (none), g (sum), g/n (mean)
-    domain: pred, target in R^n; beta > 0, or no d equal to 0
+    domain: pred, target in R^n, n >= 1; beta > 0, or no d equal to 0
     codomain: dpred, dtarget in R^n
     invariants:
-    - dpred and dtarget are the gradient of the reduced loss
+    - dpred and dtarget are the gradient of the reduced loss (none, sum, or mean)
     preconditions:
     - pred.len() == target.len()
-    lean_theorem: ProvableContracts.Autograd.smoothL1Mean_bwd
+    - pred.len() > 0
+    - beta > 0 or pred[i] != target[i] for all i
+    lean_theorem: ProvableContracts.Autograd.smoothL1_bwd
   bce_with_logits_backward:
     formula: >-
       dx = g*((1-y) - (1+(w-1)y)*sigmoid(-x)); dy = g*((w-1)*log(1+exp(-x)) - x),
       w = pos_weight or 1; g per element (none), g (sum), g/n (mean)
-    domain: logits x, targets y in R^n, w in R
+    domain: logits x, targets y in R^n, n >= 1, w in R
     codomain: dx, dy in R^n
     invariants:
-    - dx and dy are the gradient of the reduced loss by logits and targets
+    - dx and dy are the gradient of the reduced loss (none, sum, or mean) by logits and targets
     preconditions:
     - logits.len() == targets.len()
-    lean_theorem: ProvableContracts.Autograd.bceMean_rightBackward
+    - logits.len() > 0
+    lean_theorem: ProvableContracts.Autograd.bce_rightBackward
 proof_obligations:
 - id: LF-BND-001
   type: bound
@@ -154,24 +157,24 @@ proof_obligations:
   applies_to: bce
 - id: LF-BWD-SMOOTH-L1
   type: equivalence
-  property: The recorded backward step of smooth L1 is the gradient
-  formal: see equation smooth_l1_backward
-  applies_to: all
+  property: SmoothL1Backward formula is the gradient for none/sum/mean when n >= 1 and (beta > 0 or no d = 0)
+  formal: '∀ g: len(pred) = len(target) ≥ 1 ∧ (∀ i: beta > 0 ∨ pred_i - target_i ≠ 0) ⇒ (dpred, dtarget) = ∇(sum(g · L)) for none, sum, mean'
+  applies_to: smooth_l1_backward
   lean:
-    theorem: ProvableContracts.Autograd.smoothL1Mean_bwd
+    theorem: ProvableContracts.Autograd.smoothL1_bwd
     module: ProvableContracts.Theorems.Autograd.SmoothL1
     status: proved
-    notes: "Covers SmoothL1Loss with SmoothL1Backward; smoothL1None_bwd and smoothL1Sum_bwd are the other reductions. For beta > 0 the loss is differentiable at |d| = beta and d = 0. For beta <= 0 the value 0 at d = 0 is a choice of the code, not a derivative (smoothL1_not_diff_zero). Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+    notes: "Covers SmoothL1Loss with SmoothL1Backward under Reduction::None, Sum, and Mean for n >= 1 (n = 0 is excluded because Rust's Tensor::mean computes 0.0 / 0.0 = NaN). For beta > 0 the loss is differentiable at |d| = beta and d = 0. For beta <= 0 the value 0 at d = 0 is a choice of the code, not a derivative (smoothL1_not_diff_zero). Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
 - id: LF-BWD-BCE-LOGITS
   type: equivalence
-  property: The recorded backward step of BCE with logits and pos_weight is the gradient
-  formal: see equation bce_with_logits_backward
-  applies_to: all
+  property: BceWithLogitsBackward formula with pos_weight is the gradient for none/sum/mean when n >= 1
+  formal: '∀ g, w: len(logits) = len(targets) ≥ 1 ⇒ (dx, dy) = ∇(sum(g · L)) for none, sum, mean ∧ (∀ x: log(1 + exp(-abs(x))) + max(-x, 0) = log(1 + exp(-x)))'
+  applies_to: bce_with_logits_backward
   lean:
-    theorem: ProvableContracts.Autograd.bceMean_rightBackward
+    theorem: ProvableContracts.Autograd.bce_rightBackward
     module: ProvableContracts.Theorems.Autograd.BceWithLogits
     status: proved
-    notes: "Covers BCEWithLogitsLoss with BceWithLogitsBackward for logits and targets; bceNone_rightBackward and bceSum_rightBackward are the other reductions; bceElem_eq_plain shows that the stable form equals the plain weighted BCE. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+    notes: "Covers BCEWithLogitsLoss with BceWithLogitsBackward for logits and targets under Reduction::None, Sum, and Mean for n >= 1 (n = 0 is excluded because Rust's Tensor::mean computes 0.0 / 0.0 = NaN), including bceLogTerm x = log(1 + exp(-x)); bceElem_eq_plain shows that the stable form equals the plain weighted BCE. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -287,5 +290,5 @@ qa_gate:
   - huber_continuity
   - l1_symmetry
   - nll_lower_bound
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 11 falsification tests pass
   falsification: Remove log-sum-exp trick from BCE

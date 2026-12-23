@@ -30,31 +30,40 @@ equations:
   layer_norm_backward:
     formula: >-
       dbeta = sum g; dgamma = sum g*z; dx = (g' - mean(g') - z*mean(g'*z)) / std, g' = g*gamma
+    domain: x in R^(rows x norm_dim), gamma and beta in R^norm_dim, norm_dim >= 1, eps > 0
     lean_theorem: ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos
   plain_layer_norm_backward:
     formula: >-
       dx = (g - mean(g) - z*mean(g*z)) / std
+    domain: x in R^(rows x norm_dim), norm_dim >= 1, eps > 0
     lean_theorem: ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos
   group_norm_backward:
     formula: >-
       layer norm step per (sample, group); weight and bias per channel
+    domain: >-
+      x in R^(N x G x K x S), gamma and beta in R^(G x K), G >= 1, K >= 1, S >= 1, eps > 0
     lean_theorem: ProvableContracts.Autograd.groupNorm_rightBackward_pos
   rms_norm_backward:
     formula: >-
       dgamma = sum g*z; dx = (g' - z*mean(g'*z)) / rms, z = x/rms
+    domain: x in R^(rows x norm_dim), gamma in R^norm_dim, norm_dim >= 1, eps > 0
     lean_theorem: ProvableContracts.Autograd.rmsNormRows_rightBackward_pos
   plain_rms_norm_backward:
     formula: >-
       dx = (g - z*mean(g*z)) / rms
+    domain: x in R^(rows x norm_dim), norm_dim >= 1, eps > 0
     lean_theorem: ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos
   batch_norm_train_backward:
     formula: >-
-      dx = gamma/(std*m) * (m*g - sum(g) - z*sum(g*z)) per feature
+      dbeta = sum g; dgamma = sum g*z; dx = gamma/(std*m) * (m*g - sum(g) - z*sum(g*z)) per feature
+    domain: x in R^(M x F), gamma and beta in R^F, eps > 0
     lean_theorem: ProvableContracts.Autograd.batchNorm1dTrain_rightBackward_pos
   batch_norm_eval_backward:
     formula: >-
-      dx = g*gamma/std; dgamma = sum g*(x - mean)/std; dbeta = sum g
-    lean_theorem: ProvableContracts.Autograd.batchNorm1dEval_rightBackward
+      dx = g*gamma/std; dgamma = sum g*(x - mean)/std; dbeta = sum g,
+      std = sqrt(running_var + eps)
+    domain: x in R^(M x F), gamma and beta in R^F, running_var + eps > 0 per feature
+    lean_theorem: ProvableContracts.Autograd.batchNorm1dEvalVar_rightBackward
 
 proof_obligations:
   - id: NBG-INV-001
@@ -108,60 +117,60 @@ proof_obligations:
       nonzero (a feature-constant coefficient gives sum_b x_hat == 0, vacuous).
   - id: NBG-LEAN-LN
     type: equivalence
-    property: "LayerNormBackward is the gradient for x, weight and bias, eps > 0"
+    property: "LayerNormBackward formula is the gradient for x, weight and bias, norm_dim >= 1, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.coreLayerNorm_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.CoreNorm
       status: proved
-      notes: "Covers nn::functional::layer_norm with rows of the length of the weight; x.len() is a multiple of it. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Covers nn::functional::layer_norm with rows of length norm_dim = weight.len() >= 1 and x.len() a multiple of it (norm_dim = 0 panics on integer division by 0). Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-LN-PLAIN
     type: equivalence
-    property: "LayerNorm without weights records the gradient by x, eps > 0"
+    property: "Unweighted LayerNormBackward (weight one) is the gradient by x, norm_dim >= 1, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.layerNormNoWeight_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.CoreNorm
       status: proved
-      notes: "LayerNorm::without_affine, LayerNormBackward with weight one. The same theorem over the rows (sample, group) covers GroupNorm::without_affine and InstanceNorm::without_affine. layerNormNoWeight_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Covers LayerNorm::without_affine (norm_dim >= 1; norm_dim = 0 panics in LayerNormBackward) and, over rows (sample, group) with num_groups >= 1 and group_size >= 1, GroupNorm::without_affine and InstanceNorm::without_affine (num_groups = 0 panics in forward). layerNormNoWeight_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-GN
     type: equivalence
-    property: "GroupNormBackward is the gradient for x and the per-channel weight and bias"
+    property: "GroupNormBackward formula is the gradient for x and per-channel weight and bias, G, K, S >= 1, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.groupNorm_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.CoreNorm
       status: proved
-      notes: "Covers GroupNorm and, with one channel per group, InstanceNorm; eps > 0. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Covers GroupNorm and, with K = 1 channel per group, InstanceNorm for num_groups >= 1, channels_per_group >= 1, spatial_size >= 1, eps > 0 (num_groups = 0 panics in forward). Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-RMS
     type: equivalence
-    property: "RmsNormBackward is the gradient for x and weight, eps > 0"
+    property: "RmsNormBackward formula is the gradient for x and weight, norm_dim >= 1, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.rmsNormRows_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.RmsNorm
       status: proved
-      notes: "Covers nn::functional::rms_norm. With eps = 0 a zero row gives NaN. rmsNormRows_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Covers nn::functional::rms_norm with rows of length norm_dim = weight.len() >= 1 and x.len() a multiple of it (norm_dim = 0 panics on integer division by 0; non-multiple x.len() either panics or leaves trailing elements unnormalized). With eps = 0 a zero row gives NaN. rmsNormRows_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-RMS-PLAIN
     type: equivalence
-    property: "RMSNorm without weights records the gradient by x, eps > 0"
+    property: "Unweighted RmsNormBackward (weight one) is the gradient by x, norm_dim >= 1, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.rmsNormNoWeight_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.RmsNorm
       status: proved
-      notes: "RMSNorm::without_affine, RmsNormBackward with weight one. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Covers RMSNorm::without_affine with RmsNormBackward and weight one for norm_dim >= 1 (norm_dim = 0 panics in RmsNormBackward). rmsNormNoWeight_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-BN
     type: equivalence
-    property: "BatchNorm1dBackward (train) is the gradient for x, weight and bias, eps > 0"
+    property: "BatchNorm1dBackward (train) formula is the gradient for x, weight and bias, eps > 0"
     lean:
       theorem: ProvableContracts.Autograd.batchNorm1dTrain_rightBackward_pos
       module: ProvableContracts.Theorems.Autograd.BatchNorm1d
       status: proved
-      notes: "Batch statistics per feature over [N, C] or [N, C, L], biased variance. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Batch statistics per feature over [N, C] or [N, C, L], biased variance, eps > 0. batchNorm1dTrain_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
   - id: NBG-LEAN-BN-EVAL
     type: equivalence
-    property: "BatchNorm1dEvalBackward is the gradient for x, weight and bias"
+    property: "BatchNorm1dEvalBackward formula is the gradient for x, weight and bias, running_var + eps > 0"
     lean:
-      theorem: ProvableContracts.Autograd.batchNorm1dEval_rightBackward
+      theorem: ProvableContracts.Autograd.batchNorm1dEvalVar_rightBackward
       module: ProvableContracts.Theorems.Autograd.BatchNorm1d
       status: proved
-      notes: "Running mean and variance are constants. batchNorm1dEval_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code follows the formula, are tested, not proved."
+      notes: "Running mean and variance are constants with running_var + eps > 0 per feature (otherwise std_inv = 1 / sqrt(running_var + eps) is inf or NaN in f32). batchNorm1dEval_zeroBwd_not_rightBackward shows that no step is wrong. Real numbers only; f32 rounding, and that the code records and follows the formula, are tested, not proved."
 
 falsification_tests:
   - id: FALSIFY-LAYERNORM-BACKWARD-GRAD-FLOW-001

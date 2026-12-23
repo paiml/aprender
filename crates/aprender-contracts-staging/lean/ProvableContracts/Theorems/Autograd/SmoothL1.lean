@@ -132,8 +132,9 @@ theorem smoothL1Sum_bwd {ι : Type*} [Fintype ι] (beta : ℝ) (x : ι ⊕ ι �
   simpa only [mul_one] using rightBackward_scaledSum 1 (smoothL1None_bwd beta x h)
 example : RightBackward (fun y (_ : Unit) => ∑ i : Unit, smoothL1None 1 y i)
     (fun g => smoothL1NoneBwd 1 0 fun _ => g ()) 0 := smoothL1Sum_bwd 1 0 fun _ => Or.inl one_pos
-/-- `RightBackward` for `Reduction::Mean` Smooth L1 loss. -/
-theorem smoothL1Mean_bwd {ι : Type*} [Fintype ι] (beta : ℝ) (x : ι ⊕ ι → ℝ)
+/-- `RightBackward` for `Reduction::Mean` Smooth L1 loss (`Nonempty ι` excludes empty inputs,
+where Rust's `Tensor::mean` computes `0.0 / 0.0 = NaN`). -/
+theorem smoothL1Mean_bwd {ι : Type*} [Fintype ι] [Nonempty ι] (beta : ℝ) (x : ι ⊕ ι → ℝ)
     (h : ∀ i, 0 < beta ∨ x (Sum.inl i) - x (Sum.inr i) ≠ 0) :
     RightBackward (fun y (_ : Unit) => (∑ i, smoothL1None beta y i) / Fintype.card ι)
       (fun g => smoothL1NoneBwd beta x (fun _ => g () / Fintype.card ι)) x := by
@@ -142,6 +143,16 @@ theorem smoothL1Mean_bwd {ι : Type*} [Fintype ι] (beta : ℝ) (x : ι ⊕ ι �
 example : RightBackward (fun y (_ : Unit) => (∑ i : Unit, smoothL1None 1 y i) / Fintype.card Unit)
     (fun g => smoothL1NoneBwd 1 0 fun _ => g () / Fintype.card Unit) 0 :=
   smoothL1Mean_bwd 1 0 fun _ => Or.inl one_pos
+/-- `RightBackward` for Smooth L1 loss under `Reduction::None`, `Sum`, and `Mean` (`Nonempty ι`
+excludes empty inputs, where `Reduction::Mean` computes `0.0 / 0.0 = NaN` in Rust). -/
+theorem smoothL1_bwd {ι : Type*} [Fintype ι] [Nonempty ι] (beta : ℝ) (x : ι ⊕ ι → ℝ)
+    (h : ∀ i, 0 < beta ∨ x (Sum.inl i) - x (Sum.inr i) ≠ 0) :
+    RightBackward (smoothL1None beta) (smoothL1NoneBwd beta x) x ∧
+    RightBackward (fun y (_ : Unit) => ∑ i, smoothL1None beta y i)
+      (fun g => smoothL1NoneBwd beta x (fun _ => g ())) x ∧
+    RightBackward (fun y (_ : Unit) => (∑ i, smoothL1None beta y i) / Fintype.card ι)
+      (fun g => smoothL1NoneBwd beta x (fun _ => g () / Fintype.card ι)) x :=
+  ⟨smoothL1None_bwd beta x h, smoothL1Sum_bwd beta x h, smoothL1Mean_bwd beta x h⟩
 /-- Recording no backward step (zero backward) fails `RightBackward` for Smooth L1. -/
 theorem smoothL1_zero_bwd_wrong : ¬ RightBackward (smoothL1None (ι := Unit) 1) (fun _ _ => 0)
     (Sum.elim (fun _ => (1 / 2 : ℝ)) (fun _ => 0)) := by

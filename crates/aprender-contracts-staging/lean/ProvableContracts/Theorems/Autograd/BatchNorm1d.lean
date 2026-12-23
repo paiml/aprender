@@ -10,6 +10,9 @@ Proves `RightBackward` for `BatchNorm1d` in `aprender-core`:
   `layerNormMapped_rightBackward` by reindexing with `Prod.swap` and `Prod.fst`.
 - `batchNorm1dEval_rightBackward`: evaluation mode with frozen `runningMean` and `runningStdInv`,
   jointly in `(x, gamma, beta)` with no hypotheses.
+- `batchNorm1dEvalVar_rightBackward`: evaluation mode with
+  `runningStdInv f = (√(runningVar f + eps))⁻¹` when `0 < runningVar f + eps` per feature
+  (matching `BatchNorm1d::forward` and `BatchNorm1d::backward_step`).
 - `batchNorm1dTrain_zeroBwd_not_rightBackward` and `batchNorm1dEval_zeroBwd_not_rightBackward`:
   recording no backward step (`0`) is wrong in both modes.
 -/
@@ -46,8 +49,8 @@ noncomputable def batchNorm1dTrain {F M : Type*} [Fintype M] (eps : ℝ)
   lnNorm eps (fun m => w (.inl (m, p.1))) p.2 * w (.inr (.inl p.1)) + w (.inr (.inr p.1))
 
 /-- Backward step matching `BatchNorm1dBackward` in `aprender-core/src/autograd/grad_fn.rs`.
-`eps > 0` (or a non-constant feature slice) is needed; with `eps = 0` on a constant slice `std`
-is `0` so the f32 code computes `0 / 0 = NaN`. -/
+`eps > 0` (or a non-constant feature slice) is needed; with `eps = 0` on a constant slice
+`std_inv` is `1.0 / 0.0 = inf` and `0.0 * inf = NaN` in f32. -/
 noncomputable def batchNorm1dTrainBwd {F M : Type*} [Fintype M] (eps : ℝ)
     (w : (M × F) ⊕ (F ⊕ F) → ℝ) (g : F × M → ℝ) : (M × F) ⊕ (F ⊕ F) → ℝ
   | .inl (m, f) =>
@@ -140,6 +143,32 @@ theorem batchNorm1dEval_rightBackward {F M : Type*} [Fintype F] [Fintype M]
   · exact Finset.sum_congr rfl fun _ _ => by
       rw [Finset.sum_mul]; exact Finset.sum_congr rfl fun _ _ => by ring
   · exact Finset.sum_congr rfl fun _ _ => by rw [Finset.sum_mul]
+
+/-- `BatchNorm1d` in evaluation mode with frozen `runningMean`, `runningVar`, and `eps`,
+using `std_inv f = (√(runningVar f + eps))⁻¹` as in `BatchNorm1d::forward`. -/
+noncomputable def batchNorm1dEvalVar {F M : Type*} (runningMean runningVar : F → ℝ)
+    (eps : ℝ) (w : (M × F) ⊕ (F ⊕ F) → ℝ) (p : F × M) : ℝ :=
+  batchNorm1dEval runningMean (fun f => (Real.sqrt (runningVar f + eps))⁻¹) w p
+
+/-- Backward step matching `BatchNorm1dEvalBackward` with
+`std_inv f = (√(runningVar f + eps))⁻¹`. Requires `0 < runningVar f + eps` per feature;
+otherwise f32 computes `std_inv = 1.0 / 0.0 = inf` (or `NaN` for negative arguments). -/
+noncomputable def batchNorm1dEvalVarBwd {F M : Type*} [Fintype M]
+    (runningMean runningVar : F → ℝ) (eps : ℝ)
+    (w : (M × F) ⊕ (F ⊕ F) → ℝ) (g : F × M → ℝ) : (M × F) ⊕ (F ⊕ F) → ℝ :=
+  batchNorm1dEvalBwd runningMean (fun f => (Real.sqrt (runningVar f + eps))⁻¹) w g
+
+/-- `batchNorm1dEvalVarBwd` is the right backward step of `batchNorm1dEvalVar` whenever
+`0 < runningVar f + eps` on every feature (so `√(runningVar f + eps) > 0`). -/
+theorem batchNorm1dEvalVar_rightBackward {F M : Type*} [Fintype F] [Fintype M]
+    (runningMean runningVar : F → ℝ) (eps : ℝ) (w : (M × F) ⊕ (F ⊕ F) → ℝ)
+    (h : ∀ f : F, 0 < runningVar f + eps) :
+    (∀ f, 0 < Real.sqrt (runningVar f + eps)) ∧
+    RightBackward (batchNorm1dEvalVar runningMean runningVar eps)
+      (batchNorm1dEvalVarBwd runningMean runningVar eps w) w :=
+  ⟨fun f => Real.sqrt_pos.mpr (h f),
+   batchNorm1dEval_rightBackward runningMean
+     (fun f => (Real.sqrt (runningVar f + eps))⁻¹) w⟩
 
 /-- Uniqueness of a right backward step at a point on every incoming gradient and coordinate. -/
 private lemma rightBackward_unique {ι κ : Type*} [Fintype ι] [Fintype κ]

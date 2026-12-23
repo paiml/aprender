@@ -18,7 +18,7 @@ end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.bceMean_rightBackward {ι : Type*} [Fintype ι] (w : ℝ) (z : ι ⊕ ι → ℝ) : RightBackward (fun y (_ : Unit) => (∑ i, bceNone w y i) / Fintype.card ι) (fun g => bceNoneBwd w z (fun _ => g () / Fintype.card ι)) z := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.bceMean_rightBackward {ι : Type*} [Fintype ι] [Nonempty ι] (w : ℝ) (z : ι ⊕ ι → ℝ) : RightBackward (fun y (_ : Unit) => (∑ i, bceNone w y i) / Fintype.card ι) (fun g => bceNoneBwd w z (fun _ => g () / Fintype.card ι)) z := sorry
 end ProvableContracts.Autograd
 end
 
@@ -42,6 +42,12 @@ end
 
 section
 namespace ProvableContracts.Autograd
-theorem _root_.PvlChallenge.ProvableContracts.Autograd.smoothL1Mean_bwd {ι : Type*} [Fintype ι] (beta : ℝ) (x : ι ⊕ ι → ℝ) (h : ∀ i, 0 < beta ∨ x (Sum.inl i) - x (Sum.inr i) ≠ 0) : RightBackward (fun y (_ : Unit) => (∑ i, smoothL1None beta y i) / Fintype.card ι) (fun g => smoothL1NoneBwd beta x (fun _ => g () / Fintype.card ι)) x := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.bce_rightBackward {ι : Type*} [Fintype ι] [Nonempty ι] (w : ℝ) (z : ι ⊕ ι → ℝ) : RightBackward (bceNone w) (bceNoneBwd w z) z ∧ RightBackward (fun y (_ : Unit) => ∑ i, bceNone w y i) (fun g => bceNoneBwd w z (fun _ => g ())) z ∧ RightBackward (fun y (_ : Unit) => (∑ i, bceNone w y i) / Fintype.card ι) (fun g => bceNoneBwd w z (fun _ => g () / Fintype.card ι)) z ∧ (∀ x : ℝ, bceLogTerm x = Real.log (1 + Real.exp (-x))) := sorry
+end ProvableContracts.Autograd
+end
+
+section
+namespace ProvableContracts.Autograd
+theorem _root_.PvlChallenge.ProvableContracts.Autograd.smoothL1_bwd {ι : Type*} [Fintype ι] [Nonempty ι] (beta : ℝ) (x : ι ⊕ ι → ℝ) (h : ∀ i, 0 < beta ∨ x (Sum.inl i) - x (Sum.inr i) ≠ 0) : RightBackward (smoothL1None beta) (smoothL1NoneBwd beta x) x ∧ RightBackward (fun y (_ : Unit) => ∑ i, smoothL1None beta y i) (fun g => smoothL1NoneBwd beta x (fun _ => g ())) x ∧ RightBackward (fun y (_ : Unit) => (∑ i, smoothL1None beta y i) / Fintype.card ι) (fun g => smoothL1NoneBwd beta x (fun _ => g () / Fintype.card ι)) x := sorry
 end ProvableContracts.Autograd
 end

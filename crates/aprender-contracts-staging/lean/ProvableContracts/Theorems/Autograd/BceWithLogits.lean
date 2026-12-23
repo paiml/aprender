@@ -50,7 +50,7 @@ noncomputable def bceNoneBwd {ι : Type*} (w : ℝ) (z : ι ⊕ ι → ℝ) (g :
   | Sum.inr i =>
     g i * ((w - 1) * bceLogTerm (z (Sum.inl i)) - z (Sum.inl i))
 
-/-- The stable log term equals `log(1 + exp(-x))` for every real `x` (smooth across `0`). -/
+/-- The stable log term equals `log(1 + exp(-x))` for every real `x`. -/
 theorem bceLogTerm_eq (x : ℝ) : bceLogTerm x = Real.log (1 + Real.exp (-x)) := by
   unfold bceLogTerm
   rcases le_total 0 x with hx | hx
@@ -114,12 +114,26 @@ theorem bceSum_rightBackward {ι : Type*} [Fintype ι] (w : ℝ) (z : ι ⊕ ι 
       (fun g => bceNoneBwd w z (fun _ => g ())) z := by
   simpa only [mul_one] using rightBackward_scaledSum 1 (bceNone_rightBackward w z)
 
-/-- `RightBackward` for `Reduction::Mean` BCE with logits loss. -/
-theorem bceMean_rightBackward {ι : Type*} [Fintype ι] (w : ℝ) (z : ι ⊕ ι → ℝ) :
+/-- `RightBackward` for `Reduction::Mean` BCE with logits loss (`Nonempty ι` excludes empty
+inputs, where Rust's `Tensor::mean` computes `0.0 / 0.0 = NaN`). -/
+theorem bceMean_rightBackward {ι : Type*} [Fintype ι] [Nonempty ι] (w : ℝ) (z : ι ⊕ ι → ℝ) :
     RightBackward (fun y (_ : Unit) => (∑ i, bceNone w y i) / Fintype.card ι)
       (fun g => bceNoneBwd w z (fun _ => g () / Fintype.card ι)) z := by
   simpa only [← div_eq_mul_inv] using
     rightBackward_scaledSum (Fintype.card ι : ℝ)⁻¹ (bceNone_rightBackward w z)
+
+/-- `RightBackward` for BCE with logits loss under `Reduction::None`, `Sum`, and `Mean`,
+together with `bceLogTerm x = log(1 + exp(-x))` (`Nonempty ι` excludes empty inputs, where
+Rust's `Tensor::mean` computes `0.0 / 0.0 = NaN`). -/
+theorem bce_rightBackward {ι : Type*} [Fintype ι] [Nonempty ι] (w : ℝ) (z : ι ⊕ ι → ℝ) :
+    RightBackward (bceNone w) (bceNoneBwd w z) z ∧
+    RightBackward (fun y (_ : Unit) => ∑ i, bceNone w y i)
+      (fun g => bceNoneBwd w z (fun _ => g ())) z ∧
+    RightBackward (fun y (_ : Unit) => (∑ i, bceNone w y i) / Fintype.card ι)
+      (fun g => bceNoneBwd w z (fun _ => g () / Fintype.card ι)) z ∧
+    (∀ x : ℝ, bceLogTerm x = Real.log (1 + Real.exp (-x))) :=
+  ⟨bceNone_rightBackward w z, bceSum_rightBackward w z,
+    bceMean_rightBackward w z, bceLogTerm_eq⟩
 
 example : RightBackward (bceNone (ι := Unit) 3)
     (bceNoneBwd 3 (Sum.elim (fun _ => 0.5) (fun _ => 2)))
