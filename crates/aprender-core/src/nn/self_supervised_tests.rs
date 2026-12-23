@@ -260,3 +260,26 @@ mod tests {
         assert!((length - 1.0).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+mod refusals {
+    use crate::nn::self_supervised::{SimCSE, BYOL};
+
+    #[test]
+    #[should_panic(expected = "temperature must be positive, got 0")]
+    fn test_simcse_zero_temperature_is_refused() {
+        let _ = SimCSE::new(0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "embeddings must have the same length, got 2 and 3")]
+    fn test_byol_width_mismatch_is_refused() {
+        let _ = BYOL::new(0.99).loss(&[vec![1.0, 0.0]], &[vec![1.0, 0.0, 1.0]]);
+    }
+
+    #[test]
+    #[should_panic(expected = "parameters must have the same length, got 1 and 2")]
+    fn test_byol_momentum_update_length_mismatch_is_refused() {
+        BYOL::new(0.9).momentum_update(&[1.0], &mut [0.0, 0.0]);
+    }
+}
