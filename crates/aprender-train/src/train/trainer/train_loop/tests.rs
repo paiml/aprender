@@ -602,53 +602,51 @@ mod tests {
         )];
         let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
 
-        let make_trainer = || {
+        for lr in [1.5_f32, 1.2, 1.05] {
             let w = Tensor::from_vec(vec![0.0], true);
             let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
-            let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+            let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(lr, 0.0)), config);
             trainer.set_loss(Box::new(MSELoss));
-            trainer
-        };
+            trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
 
-        let mut expected_trainer = make_trainer();
-        let expected_result = expected_trainer.train_with(1, || batches.clone(), fwd);
-        assert_eq!(
-            expected_result.final_epoch, 1,
-            "reference trainer should run 1 epoch, got final_epoch={}",
-            expected_result.final_epoch
-        );
-        let expected_weights = expected_trainer.params()[0].data().to_vec();
+            let result = trainer.train_with(20, || batches.clone(), fwd);
 
-        let mut trainer = make_trainer();
-        trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
-        let result = trainer.train_with(10, || batches.clone(), fwd);
-
-        assert!(
-            result.stopped_early,
-            "expected early stopping on diverging loss: stopped_early={}, final_epoch={}, losses={:?}",
-            result.stopped_early,
-            result.final_epoch,
-            trainer.metrics.losses
-        );
-        assert!(
-            trainer.metrics.losses.len() >= 2
-                && trainer.metrics.losses[1] > trainer.metrics.losses[0],
-            "expected loss to worsen after epoch 0: losses={:?}",
-            trainer.metrics.losses
-        );
-
-        let actual_weights = trainer.params()[0].data().to_vec();
-        assert_eq!(
-            actual_weights.len(),
-            expected_weights.len(),
-            "weight length mismatch: actual={actual_weights:?}, expected={expected_weights:?}"
-        );
-        for (idx, (&actual, &expected)) in
-            actual_weights.iter().zip(expected_weights.iter()).enumerate()
-        {
             assert!(
-                (actual - expected).abs() < 1e-5,
-                "weight[{idx}] was not restored to best (first) epoch: actual={actual_weights:?}, expected={expected_weights:?}, losses={:?}",
+                result.stopped_early,
+                "lr={lr}: expected early stopping on diverging loss: stopped_early={}, final_epoch={}, losses={:?}",
+                result.stopped_early,
+                result.final_epoch,
+                trainer.metrics.losses
+            );
+            assert!(
+                trainer.metrics.losses.len() >= 2
+                    && trainer.metrics.losses[1] > trainer.metrics.losses[0],
+                "lr={lr}: expected loss to worsen after epoch 0: losses={:?}",
+                trainer.metrics.losses
+            );
+            assert!(
+                (result.best_loss - 1.0).abs() < 1e-5,
+                "lr={lr}: expected result.best_loss == 1.0, got {}, losses={:?}",
+                result.best_loss,
+                trainer.metrics.losses
+            );
+
+            let restored_weights = trainer.params()[0].data().to_vec();
+            let restored_loss = trainer.validate_with(batches.clone(), fwd);
+            assert!(
+                (restored_loss - result.best_loss).abs() < 1e-5,
+                "lr={lr}: loss of restored weights ({restored_loss}) != result.best_loss ({}): restored_weights={restored_weights:?}, losses={:?}",
+                result.best_loss,
+                trainer.metrics.losses
+            );
+            assert_eq!(
+                restored_weights.len(),
+                1,
+                "lr={lr}: expected 1 weight, got {restored_weights:?}"
+            );
+            assert!(
+                restored_weights[0].abs() < 1e-5,
+                "lr={lr}: expected restored weight 0.0 matching best loss 1.0, got {restored_weights:?}, losses={:?}",
                 trainer.metrics.losses
             );
         }
@@ -814,5 +812,467 @@ mod tests {
             panic!("failed to load final checkpoint {final_path:?} with load_model: {err}")
         });
         assert_eq!(final_loaded.parameters.len(), trainer.params().len());
+    }
+
+    #[test]
+    fn checkpoint_best_holds_the_weights_with_the_best_loss() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+        use crate::train::{CheckpointCallback, LossFn};
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        trainer.add_callback(CheckpointCallback::new(dir.path()));
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        let result = trainer.train_with(3, || batches.clone(), fwd);
+        assert_eq!(
+            result.final_epoch, 3,
+            "expected 3 epochs to complete, got final_epoch={}",
+            result.final_epoch
+        );
+        assert!(
+            (result.best_loss - 1.0).abs() < 1e-5,
+            "expected result.best_loss == 1.0, got {}, losses={:?}",
+            result.best_loss,
+            trainer.metrics.losses
+        );
+
+        let best_path = dir.path().join("checkpoint_best.json");
+        let loaded =
+            crate::io::load_model(&best_path).expect("load checkpoint_best.json with load_model");
+
+        assert_eq!(
+            loaded.parameters.len(),
+            1,
+            "expected 1 parameter in checkpoint_best.json, got {}",
+            loaded.parameters.len()
+        );
+        let loaded_weights = loaded.parameters[0].1.data().to_vec();
+        assert_eq!(
+            loaded_weights.len(),
+            1,
+            "expected 1 weight element in checkpoint_best.json, got {loaded_weights:?}"
+        );
+
+        let loaded_params = vec![loaded.parameters[0].1.clone()];
+        let loaded_pred = fwd(&loaded_params, &batches[0].inputs);
+        let loaded_loss_tensor = MSELoss.forward(&loaded_pred, &batches[0].targets);
+        let loaded_loss = loaded_loss_tensor.data()[0];
+
+        assert!(
+            (loaded_loss - result.best_loss).abs() < 1e-5,
+            "loss of checkpoint_best weights ({loaded_loss}) != result.best_loss ({}): loaded_weights={loaded_weights:?}, losses={:?}",
+            result.best_loss,
+            trainer.metrics.losses
+        );
+        assert!(
+            loaded_weights[0].abs() < 1e-5,
+            "expected checkpoint_best.json to hold w=[0.0], got {loaded_weights:?}, losses={:?}",
+            trainer.metrics.losses
+        );
+    }
+
+    #[test]
+    fn early_stopping_restore_best_with_val_data_without_monitor_validation() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
+
+        let train_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        // Target -3.0 makes val_loss improve on epoch 1 (w=3 -> 36.0, then w=-3 -> 0.0),
+        // confirming EarlyStopping monitors training ctx.loss rather than ctx.val_loss.
+        let val_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![-3.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        let result =
+            trainer.train_with_val_with(20, || train_batches.clone(), || val_batches.clone(), fwd);
+
+        assert!(
+            result.stopped_early,
+            "expected early stopping on diverging train loss: final_epoch={}, losses={:?}, val_losses={:?}",
+            result.final_epoch,
+            trainer.metrics.losses,
+            trainer.metrics.val_losses
+        );
+        assert_eq!(
+            result.final_epoch, 3,
+            "expected stop after 3 epochs (ignoring epoch-1 val_loss improvement): losses={:?}, val_losses={:?}",
+            trainer.metrics.losses,
+            trainer.metrics.val_losses
+        );
+        assert!(
+            trainer.metrics.val_losses.len() == 3
+                && trainer.metrics.val_losses[1] < trainer.metrics.val_losses[0],
+            "expected validation to run and improve on epoch 1: val_losses={:?}",
+            trainer.metrics.val_losses
+        );
+
+        let best_train_loss =
+            trainer.metrics.best_loss().expect("at least one training epoch recorded");
+        assert!(
+            (best_train_loss - 1.0).abs() < 1e-5,
+            "expected best training loss == 1.0, got {best_train_loss}, losses={:?}",
+            trainer.metrics.losses
+        );
+
+        let restored_weights = trainer.params()[0].data().to_vec();
+        let restored_train_loss = trainer.validate_with(train_batches.clone(), fwd);
+        assert!(
+            (restored_train_loss - best_train_loss).abs() < 1e-5,
+            "train loss of restored weights ({restored_train_loss}) != best train loss ({best_train_loss}): restored_weights={restored_weights:?}, losses={:?}, val_losses={:?}",
+            trainer.metrics.losses,
+            trainer.metrics.val_losses
+        );
+        assert_eq!(restored_weights.len(), 1, "expected 1 weight, got {restored_weights:?}");
+        assert!(
+            restored_weights[0].abs() < 1e-5,
+            "expected restored weight 0.0 matching best train loss 1.0, got {restored_weights:?}, losses={:?}",
+            trainer.metrics.losses
+        );
+    }
+
+    #[test]
+    fn early_stopping_and_checkpoint_best_restore_non_initial_best_weights() {
+        use crate::autograd::matmul;
+        use crate::optim::{StepDecayLR, SGD};
+        use crate::train::{CheckpointCallback, LRSchedulerCallback, LossFn};
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(0.25, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        // Epoch 0 (lr=0.25): w=0.0 -> loss=1.0, steps to w=0.5
+        // Epoch 1 (lr=1.5):  w=0.5 -> loss=0.25 (best), steps to w=2.0
+        // Epoch 2 (lr=9.0):  w=2.0 -> loss=1.0, steps to w=-16.0
+        // Epoch 3 (lr=54.0): w=-16.0 -> loss=289.0, steps to w=1820.0 -> stops
+        trainer.add_callback(LRSchedulerCallback::per_epoch(StepDecayLR::new(0.25, 1, 6.0)));
+        trainer.add_callback(CheckpointCallback::new(dir.path()));
+        trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        let result = trainer.train_with(20, || batches.clone(), fwd);
+
+        assert!(
+            result.stopped_early,
+            "expected early stopping after loss worsened: final_epoch={}, losses={:?}",
+            result.final_epoch, trainer.metrics.losses
+        );
+        assert_eq!(
+            result.final_epoch, 4,
+            "expected stop after 4 epochs, got final_epoch={}, losses={:?}",
+            result.final_epoch, trainer.metrics.losses
+        );
+        assert!(
+            trainer.metrics.losses.len() == 4
+                && trainer.metrics.losses[1] < trainer.metrics.losses[0]
+                && trainer.metrics.losses[2] > trainer.metrics.losses[1],
+            "expected loss to improve on epoch 1 then worsen: losses={:?}",
+            trainer.metrics.losses
+        );
+        assert!(
+            (result.best_loss - 0.25).abs() < 1e-5,
+            "expected result.best_loss == 0.25 (epoch 1, w=0.5), got {}, losses={:?}",
+            result.best_loss,
+            trainer.metrics.losses
+        );
+
+        let restored_weights = trainer.params()[0].data().to_vec();
+        let restored_loss = trainer.validate_with(batches.clone(), fwd);
+        assert!(
+            (restored_loss - result.best_loss).abs() < 1e-5,
+            "loss of restored weights ({restored_loss}) != result.best_loss ({}): restored_weights={restored_weights:?}, losses={:?}",
+            result.best_loss,
+            trainer.metrics.losses
+        );
+        assert_eq!(restored_weights.len(), 1, "expected 1 weight, got {restored_weights:?}");
+        assert!(
+            (restored_weights[0] - 0.5).abs() < 1e-5,
+            "expected restored weight 0.5 (best epoch 1, not initial 0.0 or post-step 2.0), got {restored_weights:?}, losses={:?}",
+            trainer.metrics.losses
+        );
+
+        let best_path = dir.path().join("checkpoint_best.json");
+        let loaded =
+            crate::io::load_model(&best_path).expect("load checkpoint_best.json with load_model");
+        assert_eq!(
+            loaded.parameters.len(),
+            1,
+            "expected 1 parameter in checkpoint_best.json, got {}",
+            loaded.parameters.len()
+        );
+        let loaded_weights = loaded.parameters[0].1.data().to_vec();
+        assert_eq!(
+            loaded_weights.len(),
+            1,
+            "expected 1 weight element in checkpoint_best.json, got {loaded_weights:?}"
+        );
+        let loaded_params = vec![loaded.parameters[0].1.clone()];
+        let loaded_pred = fwd(&loaded_params, &batches[0].inputs);
+        let loaded_loss_tensor = MSELoss.forward(&loaded_pred, &batches[0].targets);
+        let loaded_loss = loaded_loss_tensor.data()[0];
+
+        assert!(
+            (loaded_loss - result.best_loss).abs() < 1e-5,
+            "loss of checkpoint_best weights ({loaded_loss}) != result.best_loss ({}): loaded_weights={loaded_weights:?}, losses={:?}",
+            result.best_loss,
+            trainer.metrics.losses
+        );
+        assert!(
+            (loaded_weights[0] - 0.5).abs() < 1e-5,
+            "expected checkpoint_best.json to hold w=[0.5], got {loaded_weights:?}, losses={:?}",
+            trainer.metrics.losses
+        );
+    }
+
+    #[test]
+    fn early_stopping_and_checkpoint_order_both_save_stopping_epoch_best() {
+        use crate::autograd::matmul;
+        use crate::optim::{StepDecayLR, SGD};
+        use crate::train::{CheckpointCallback, LRSchedulerCallback};
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        for es_first in [false, true] {
+            let dir = tempfile::tempdir().expect("create tempdir");
+            let w = Tensor::from_vec(vec![0.0], true);
+            let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+            let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(2.0, 0.0)), config);
+            trainer.set_loss(Box::new(MSELoss));
+            // Epoch 0 (lr=2.0): w=0 -> 4 (loss 1 -> 9); Epoch 1 (lr=0.5): w=4 -> 1 (loss 9 -> 0)
+            trainer.add_callback(LRSchedulerCallback::per_epoch(StepDecayLR::new(2.0, 1, 0.25)));
+            if es_first {
+                trainer.add_callback(EarlyStopping::new(1, 0.0).with_restore_best());
+                trainer.add_callback(CheckpointCallback::new(dir.path()).save_every(2));
+            } else {
+                trainer.add_callback(CheckpointCallback::new(dir.path()).save_every(2));
+                trainer.add_callback(EarlyStopping::new(1, 0.0).with_restore_best());
+            }
+
+            let result = trainer.train_with(5, || batches.clone(), fwd);
+            assert!(result.stopped_early, "es_first={es_first}: expected early stop");
+            assert_eq!(result.final_epoch, 2, "es_first={es_first}: expected stop at epoch 2");
+            let w_final = trainer.params()[0].data()[0];
+            assert!(
+                (w_final - 1.0).abs() < 1e-5,
+                "es_first={es_first}: expected w=1.0, got {w_final}"
+            );
+
+            for name in
+                ["checkpoint_best.json", "checkpoint_epoch_1.json", "checkpoint_epoch_2.json"]
+            {
+                let path = dir.path().join(name);
+                let loaded = crate::io::load_model(&path)
+                    .unwrap_or_else(|e| panic!("es_first={es_first}: load {name}: {e}"));
+                let w_saved = loaded.parameters[0].1.data()[0];
+                assert!(
+                    (w_saved - 1.0).abs() < 1e-5,
+                    "es_first={es_first}: {name} expected w=1.0, got {w_saved}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn on_weights_after_early_stopping_sees_matching_loss_and_params() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+        use crate::train::LossFn;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct CheckWeightLoss {
+            train_target: f32,
+            val_target: f32,
+            calls: Arc<AtomicUsize>,
+            mismatches: Arc<Mutex<Vec<String>>>,
+        }
+        impl TrainerCallback for CheckWeightLoss {
+            fn needs_weight_loss(&self) -> bool {
+                true
+            }
+            fn on_weights(&mut self, ctx: &CallbackContext, params: &mut [Tensor]) {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let x = Tensor::from_vec(vec![1.0], false);
+                let pred = matmul(&params[0], &x, 1, 1, 1);
+                if ctx.loss.is_finite() {
+                    let t = Tensor::from_vec(vec![self.train_target], false);
+                    let got = MSELoss.forward(&pred, &t).data()[0];
+                    if (got - ctx.loss).abs() >= 1e-5 {
+                        self.mismatches.lock().expect("lock mismatches").push(format!(
+                            "epoch {}: ctx.loss={} != {got} at w={:?}",
+                            ctx.epoch,
+                            ctx.loss,
+                            params[0].data().to_vec()
+                        ));
+                    }
+                }
+                if let Some(vl) = ctx.val_loss.filter(|v| v.is_finite()) {
+                    let vt = Tensor::from_vec(vec![self.val_target], false);
+                    let got = MSELoss.forward(&pred, &vt).data()[0];
+                    if (got - vl).abs() >= 1e-5 {
+                        self.mismatches.lock().expect("lock mismatches").push(format!(
+                            "epoch {}: ctx.val_loss={vl} != {got} at w={:?}",
+                            ctx.epoch,
+                            params[0].data().to_vec()
+                        ));
+                    }
+                }
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mismatches = Arc::new(Mutex::new(Vec::new()));
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        trainer.add_callback(EarlyStopping::new(1, 0.0).with_restore_best());
+        trainer.add_callback(CheckWeightLoss {
+            train_target: 1.0,
+            val_target: -3.0,
+            calls: calls.clone(),
+            mismatches: mismatches.clone(),
+        });
+
+        let train_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let val_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![-3.0], false),
+        )];
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        let result =
+            trainer.train_with_val_with(5, || train_batches.clone(), || val_batches.clone(), fwd);
+        assert!(result.stopped_early, "expected early stop");
+        assert!(calls.load(Ordering::SeqCst) >= 3, "expected multiple on_weights calls");
+        let errs = mismatches.lock().expect("lock mismatches");
+        assert!(errs.is_empty(), "on_weights saw mismatched (loss, params): {errs:?}");
+        assert!(
+            trainer.params()[0].data()[0].abs() < 1e-5,
+            "expected restored w=0.0, got {:?}",
+            trainer.params()[0].data().to_vec()
+        );
+    }
+
+    #[test]
+    fn empty_first_epoch_still_seeds_starting_weights() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+        use crate::train::CheckpointCallback;
+        use std::cell::Cell;
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        trainer.add_callback(CheckpointCallback::new(dir.path()));
+        trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
+
+        let batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let calls = Cell::new(0usize);
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+
+        let result = trainer.train_with(
+            10,
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n == 0 {
+                    Vec::new()
+                } else {
+                    batches.clone()
+                }
+            },
+            fwd,
+        );
+
+        assert!(result.stopped_early, "expected early stop on diverging epochs");
+        let restored_w = trainer.params()[0].data()[0];
+        assert!(
+            restored_w.abs() < 1e-5,
+            "expected starting w=0.0 to be restored after empty epoch 0, got {restored_w}"
+        );
+        let loaded = crate::io::load_model(dir.path().join("checkpoint_best.json"))
+            .expect("load checkpoint_best.json");
+        let saved_w = loaded.parameters[0].1.data()[0];
+        assert!(
+            saved_w.abs() < 1e-5,
+            "expected checkpoint_best.json to hold starting w=0.0, got {saved_w}"
+        );
+    }
+
+    #[test]
+    fn second_train_with_does_not_restore_first_run_snapshot() {
+        use crate::autograd::matmul;
+        use crate::optim::SGD;
+
+        let w = Tensor::from_vec(vec![0.0], true);
+        let config = TrainConfig::new().with_log_interval(1000).without_grad_clip();
+        let mut trainer = Trainer::new(vec![w], Box::new(SGD::new(1.5, 0.0)), config);
+        trainer.set_loss(Box::new(MSELoss));
+        trainer.add_callback(EarlyStopping::new(2, 0.0).with_restore_best());
+
+        let fwd = |params: &[Tensor], x: &Tensor| matmul(&params[0], x, 1, 1, 1);
+        let run1_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![1.0], false),
+        )];
+        let r1 = trainer.train_with(20, || run1_batches.clone(), fwd);
+        assert!(r1.stopped_early, "run 1 should stop early");
+        assert!(trainer.params()[0].data()[0].abs() < 1e-5, "run 1 should restore w=0.0");
+
+        // Second run on a new target starting from w=4.0 (loss 4.0 > run 1's best 1.0):
+        // one converging step moves w to 5.0 (loss 1.0); run 1's snapshot w=0.0 must not overwrite it.
+        trainer.params_mut()[0].data_mut()[0] = 4.0;
+        trainer.set_lr(0.25);
+        let run2_batches = vec![Batch::new(
+            Tensor::from_vec(vec![1.0], false),
+            Tensor::from_vec(vec![6.0], false),
+        )];
+        let _r2 = trainer.train_with(5, || run2_batches.clone(), fwd);
+
+        let w2 = trainer.params()[0].data()[0];
+        let loss2 = trainer.validate_with(run2_batches, fwd);
+        assert!(
+            w2 >= 5.0 - 1e-5 && loss2 <= 1.0 + 1e-5,
+            "run 2 weights overwritten by run 1 snapshot: w={w2}, loss={loss2}"
+        );
     }
 }

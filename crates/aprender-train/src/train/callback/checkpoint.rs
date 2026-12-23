@@ -21,7 +21,7 @@ pub struct CheckpointCallback {
     best_loss: f32,
     /// Last saved epoch
     pub(crate) last_saved_epoch: Option<usize>,
-    /// Pending checkpoint `(epoch, write_periodic, write_best)` to write in `on_weights`
+    /// Pending checkpoint `(epoch, write_periodic, judge_best)` to evaluate in `on_weights`
     pending: Option<(usize, bool, bool)>,
 }
 
@@ -96,12 +96,8 @@ impl CheckpointCallback {
 impl TrainerCallback for CheckpointCallback {
     fn on_epoch_end(&mut self, ctx: &CallbackContext) -> CallbackAction {
         let periodic = self.save_every.is_some_and(|n| (ctx.epoch + 1).is_multiple_of(n));
-        let loss = ctx.val_loss.unwrap_or(ctx.loss);
-        let is_best = self.save_best && loss < self.best_loss;
-        if is_best {
-            self.best_loss = loss;
-        }
-        self.pending = (periodic || is_best).then_some((ctx.epoch, periodic, is_best));
+        self.pending =
+            (periodic || self.save_best).then_some((ctx.epoch, periodic, self.save_best));
         CallbackAction::Continue
     }
 
@@ -109,10 +105,21 @@ impl TrainerCallback for CheckpointCallback {
         self.pending = Some((ctx.epoch, true, false));
     }
 
-    fn on_weights(&mut self, _ctx: &CallbackContext, params: &mut [Tensor]) {
-        if let Some((epoch, write_periodic, write_best)) = self.pending.take() {
+    fn on_weights(&mut self, ctx: &CallbackContext, params: &mut [Tensor]) {
+        let (epoch, write_periodic, judge_best) =
+            self.pending.take().unwrap_or((ctx.epoch, false, self.save_best));
+        let loss = ctx.val_loss.unwrap_or(ctx.loss);
+        let write_best = judge_best && loss < self.best_loss;
+        if write_best {
+            self.best_loss = loss;
+        }
+        if write_periodic || write_best {
             self.write_weights(epoch, write_periodic, write_best, params);
         }
+    }
+
+    fn needs_weight_loss(&self) -> bool {
+        self.save_best
     }
 
     fn name(&self) -> &'static str {
@@ -192,12 +199,30 @@ mod tests {
     fn test_checkpoint_callback_val_loss_for_best() {
         let temp_dir = tempfile::tempdir().expect("temp file creation should succeed");
         let mut cb = CheckpointCallback::new(temp_dir.path());
+        let mut params = vec![Tensor::from_vec(vec![1.0], true)];
 
         let mut ctx = CallbackContext::default();
         ctx.loss = 1.0;
         ctx.val_loss = Some(0.5);
         cb.on_epoch_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
         assert_eq!(cb.best_loss, 0.5);
+        assert!(cb.best_checkpoint_path().is_file());
+    }
+
+    #[test]
+    fn test_checkpoint_callback_non_improving_skips_dir_and_epoch() {
+        let temp_dir = tempfile::tempdir().expect("temp file creation should succeed");
+        let nested = temp_dir.path().join("not_created");
+        let mut cb = CheckpointCallback::new(&nested);
+        let mut params = vec![Tensor::from_vec(vec![1.0], true)];
+
+        let mut ctx = CallbackContext::default();
+        ctx.loss = f32::NAN;
+        cb.on_epoch_end(&ctx);
+        cb.on_weights(&ctx, &mut params);
+        assert!(!nested.exists());
+        assert!(cb.last_saved_epoch.is_none());
     }
 
     #[test]

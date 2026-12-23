@@ -48,6 +48,7 @@ impl Trainer {
         let mut stopped_early = false;
         let mut final_loss = 0.0;
         let mut best_val_loss: Option<f32> = None;
+        let mut seeded_initial = false;
 
         let ctx = self.build_context(0, max_epochs, 0, 0, 0.0, None);
         if self.callbacks.on_train_begin(&ctx) == CallbackAction::Stop {
@@ -67,16 +68,17 @@ impl Trainer {
 
             // Training phase
             let train_batches: Vec<Batch> = train_fn().into_iter().collect();
-            let steps_per_epoch = train_batches.len();
-
-            let step_result = self.run_epoch_steps(
-                train_batches,
-                steps_per_epoch,
+            let prefetched_val = self.seed_and_prefetch_val(
+                &mut seeded_initial,
+                &train_batches,
+                &val_fn,
                 epoch,
                 max_epochs,
-                final_loss,
                 &forward_fn,
             );
+
+            let step_result =
+                self.run_epoch_steps(&train_batches, epoch, max_epochs, final_loss, &forward_fn);
             stopped_early = step_result.stopped_early;
             if stopped_early {
                 break;
@@ -86,7 +88,7 @@ impl Trainer {
             final_loss = avg_train_loss;
 
             // Validation phase
-            let val_loss = self.compute_validation_loss(&val_fn, &forward_fn);
+            let val_loss = self.record_validation_loss(prefetched_val, &val_fn, &forward_fn);
 
             // Update best losses
             let monitored_loss = val_loss.unwrap_or(avg_train_loss);
@@ -95,7 +97,14 @@ impl Trainer {
 
             self.metrics.record_epoch(avg_train_loss, self.lr());
 
-            if self.fire_epoch_end(epoch, max_epochs, steps_per_epoch, avg_train_loss, val_loss) {
+            if self.fire_epoch_end(
+                epoch,
+                max_epochs,
+                &train_batches,
+                avg_train_loss,
+                val_loss,
+                &forward_fn,
+            ) {
                 stopped_early = true;
                 break;
             }
@@ -125,34 +134,54 @@ impl Trainer {
         self.train_with_val_with(max_epochs, train_fn, val_fn, |_, x| forward_fn(x))
     }
 
-    /// Run validation batches and return average validation loss
-    ///
-    /// Returns `None` if there are no validation batches or no loss function.
-    fn compute_validation_loss<F, BV, IV>(&mut self, val_fn: &BV, forward_fn: &F) -> Option<f32>
+    /// Seed initial weights once on the first non-empty epoch, prefetching validation batches
+    fn seed_and_prefetch_val<F, BV, IV>(
+        &mut self,
+        seeded: &mut bool,
+        train_batches: &[Batch],
+        val_fn: &BV,
+        epoch: usize,
+        max_epochs: usize,
+        forward_fn: &F,
+    ) -> Option<Vec<Batch>>
     where
         F: Fn(&[Tensor], &Tensor) -> Tensor,
         BV: Fn() -> IV,
         IV: IntoIterator<Item = Batch>,
     {
-        let val_batches: Vec<Batch> = val_fn().into_iter().collect();
-        if val_batches.is_empty() {
+        if *seeded || train_batches.is_empty() || !self.callbacks.needs_weight_loss() {
             return None;
         }
+        *seeded = true;
+        let val_batches: Vec<Batch> = val_fn().into_iter().collect();
+        self.seed_initial_weights(
+            train_batches,
+            Some(val_batches.as_slice()),
+            epoch,
+            max_epochs,
+            forward_fn,
+        );
+        Some(val_batches)
+    }
 
-        let mut val_total = 0.0;
-        let mut val_count = 0;
-        for batch in val_batches {
-            if let Some(loss_fn) = self.loss_fn.as_ref() {
-                let predictions = forward_fn(&self.params, &batch.inputs);
-                let loss = loss_fn.forward(&predictions, &batch.targets);
-                val_total += loss.data()[0];
-                val_count += 1;
-            }
+    /// Evaluate validation loss on `prefetched` or freshly generated batches and record it
+    fn record_validation_loss<F, BV, IV>(
+        &mut self,
+        prefetched: Option<Vec<Batch>>,
+        val_fn: &BV,
+        forward_fn: &F,
+    ) -> Option<f32>
+    where
+        F: Fn(&[Tensor], &Tensor) -> Tensor,
+        BV: Fn() -> IV,
+        IV: IntoIterator<Item = Batch>,
+    {
+        let val_batches = prefetched.unwrap_or_else(|| val_fn().into_iter().collect());
+        let val_loss = self.eval_loss_at_params(&val_batches, forward_fn);
+        if let Some(v) = val_loss {
+            self.metrics.record_val_loss(v);
         }
-
-        let val_avg = safe_avg(val_total, val_count);
-        self.metrics.record_val_loss(val_avg);
-        Some(val_avg)
+        val_loss
     }
 }
 

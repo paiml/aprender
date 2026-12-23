@@ -58,21 +58,30 @@ impl CallbackManager {
         CallbackAction::Continue
     }
 
-    /// Fire epoch end event
+    /// Fire epoch end event on every callback, returning `Stop` if any requested it
     pub fn on_epoch_end(&mut self, ctx: &CallbackContext) -> CallbackAction {
+        let mut action = CallbackAction::Continue;
         for cb in &mut self.callbacks {
             if cb.on_epoch_end(ctx) == CallbackAction::Stop {
-                return CallbackAction::Stop;
+                action = CallbackAction::Stop;
             }
         }
-        CallbackAction::Continue
+        action
     }
 
-    /// Fire weights hook on every callback (called after `on_epoch_end` and after `on_train_end`)
+    /// Fire `on_weights` on every callback, then `restore_weights` on every callback
     pub fn on_weights(&mut self, ctx: &CallbackContext, params: &mut [Tensor]) {
         for cb in &mut self.callbacks {
             cb.on_weights(ctx, params);
         }
+        for cb in &mut self.callbacks {
+            cb.restore_weights(params);
+        }
+    }
+
+    /// Whether any registered callback needs `on_weights` losses measured at `params`
+    pub fn needs_weight_loss(&self) -> bool {
+        self.callbacks.iter().any(|cb| cb.needs_weight_loss())
     }
 
     /// Return the last learning rate reported by any callback
@@ -473,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn test_callback_manager_stop_epoch_end_does_not_call_second() {
+    fn test_callback_manager_stop_epoch_end_calls_all_callbacks() {
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
             Arc,
@@ -512,7 +521,7 @@ mod tests {
 
         let action = manager.on_epoch_end(&CallbackContext::default());
         assert_eq!(action, CallbackAction::Stop);
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     #[test]

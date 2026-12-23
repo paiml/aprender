@@ -24,6 +24,8 @@ pub struct EarlyStopping {
     min_delta: f32,
     /// Best loss seen so far
     best_loss: f32,
+    /// Best loss measured at snapshotted weights
+    best_weights_loss: f32,
     /// Epochs without improvement
     pub(crate) epochs_without_improvement: usize,
     /// Whether to restore best weights when training stops early
@@ -41,6 +43,7 @@ impl EarlyStopping {
             patience,
             min_delta,
             best_loss: f32::INFINITY,
+            best_weights_loss: f32::INFINITY,
             epochs_without_improvement: 0,
             restore_best: false,
             monitor_val: false,
@@ -66,6 +69,7 @@ impl EarlyStopping {
     /// Reset internal state
     pub fn reset(&mut self) {
         self.best_loss = f32::INFINITY;
+        self.best_weights_loss = f32::INFINITY;
         self.epochs_without_improvement = 0;
         self.best_weights = None;
     }
@@ -84,6 +88,12 @@ impl EarlyStopping {
 }
 
 impl TrainerCallback for EarlyStopping {
+    fn on_train_begin(&mut self, _ctx: &CallbackContext) -> CallbackAction {
+        self.best_weights = None;
+        self.best_weights_loss = f32::INFINITY;
+        CallbackAction::Continue
+    }
+
     fn on_epoch_end(&mut self, ctx: &CallbackContext) -> CallbackAction {
         // Use val_loss if monitoring validation (with fallback), otherwise use training loss
         let loss = if self.monitor_val { ctx.val_loss.unwrap_or(ctx.loss) } else { ctx.loss };
@@ -100,18 +110,28 @@ impl TrainerCallback for EarlyStopping {
         }
     }
 
-    fn on_weights(&mut self, _ctx: &CallbackContext, params: &mut [Tensor]) {
+    fn on_weights(&mut self, ctx: &CallbackContext, params: &mut [Tensor]) {
         if !self.restore_best {
             return;
         }
-        if self.epochs_without_improvement == 0 {
+        let loss = if self.monitor_val { ctx.val_loss.unwrap_or(ctx.loss) } else { ctx.loss };
+        if loss < self.best_weights_loss {
+            self.best_weights_loss = loss;
             self.best_weights = Some(params.iter().map(|p| p.data().clone()).collect());
-        } else if self.epochs_without_improvement >= self.patience {
+        }
+    }
+
+    fn restore_weights(&mut self, params: &mut [Tensor]) {
+        if self.restore_best && self.epochs_without_improvement >= self.patience {
             let Some(best) = &self.best_weights else { return };
             for (p, saved) in params.iter_mut().zip(best).filter(|(p, s)| p.len() == s.len()) {
                 p.data_mut().assign(saved);
             }
         }
+    }
+
+    fn needs_weight_loss(&self) -> bool {
+        self.restore_best
     }
 
     fn name(&self) -> &'static str {
@@ -192,15 +212,20 @@ mod tests {
 
     #[test]
     fn test_early_stopping_reset() {
-        let mut es = EarlyStopping::new(3, 0.001);
+        let mut es = EarlyStopping::new(3, 0.001).with_restore_best();
+        let mut params = vec![Tensor::from_vec(vec![1.0], true)];
         let mut ctx = CallbackContext::default();
         ctx.loss = 0.5;
         es.on_epoch_end(&ctx);
+        es.on_weights(&ctx, &mut params);
         assert_eq!(es.best_loss, 0.5);
+        assert_eq!(es.best_weights_loss, 0.5);
 
         es.reset();
         assert_eq!(es.best_loss, f32::INFINITY);
+        assert_eq!(es.best_weights_loss, f32::INFINITY);
         assert_eq!(es.epochs_without_improvement, 0);
+        assert!(es.best_weights.is_none());
     }
 
     #[test]

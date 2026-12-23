@@ -84,8 +84,19 @@ pub trait TrainerCallback: Send {
         CallbackAction::Continue
     }
 
-    /// Called after `on_epoch_end` and after `on_train_end` with mutable access to model parameters
+    /// Called with mutable access to model parameters (before the first non-empty epoch's steps
+    /// when needed, after `on_epoch_end`, and after `on_train_end`). When a registered callback
+    /// returns `true` from `needs_weight_loss`, `ctx.loss` and `ctx.val_loss` are both measured AT
+    /// `params` (`ctx.loss` = mean training loss over that epoch's batches without any update;
+    /// `NaN` when not measured, e.g. at train end).
     fn on_weights(&mut self, _ctx: &CallbackContext, _params: &mut [Tensor]) {}
+    /// Called after every callback's `on_weights`, so none of them sees restored weights beside
+    /// another epoch's loss
+    fn restore_weights(&mut self, _params: &mut [Tensor]) {}
+    /// Whether `on_weights` needs `ctx.loss` and `ctx.val_loss` measured at `params`
+    fn needs_weight_loss(&self) -> bool {
+        false
+    }
     /// Return the next learning rate if this callback schedules the LR
     fn next_lr(&self) -> Option<f32> {
         None

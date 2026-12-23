@@ -45,6 +45,7 @@ impl Trainer {
         self.best_loss = None;
         let mut stopped_early = false;
         let mut final_loss = 0.0;
+        let mut seeded_initial = false;
 
         let ctx = self.build_context(0, max_epochs, 0, 0, 0.0, None);
         if self.callbacks.on_train_begin(&ctx) == CallbackAction::Stop {
@@ -63,16 +64,16 @@ impl Trainer {
             }
 
             let batches: Vec<Batch> = batch_fn().into_iter().collect();
-            let steps_per_epoch = batches.len();
-
-            let step_result = self.run_epoch_steps(
-                batches,
-                steps_per_epoch,
+            self.maybe_seed_initial_weights(
+                &mut seeded_initial,
+                &batches,
                 epoch,
                 max_epochs,
-                final_loss,
                 &forward_fn,
             );
+
+            let step_result =
+                self.run_epoch_steps(&batches, epoch, max_epochs, final_loss, &forward_fn);
             stopped_early = step_result.stopped_early;
             if stopped_early {
                 break;
@@ -83,7 +84,7 @@ impl Trainer {
             self.update_best_loss(avg_loss);
             self.metrics.record_epoch(avg_loss, self.lr());
 
-            if self.fire_epoch_end(epoch, max_epochs, steps_per_epoch, avg_loss, None) {
+            if self.fire_epoch_end(epoch, max_epochs, &batches, avg_loss, None, &forward_fn) {
                 stopped_early = true;
                 break;
             }
@@ -123,19 +124,72 @@ impl Trainer {
         self.callbacks.on_epoch_begin(&ctx)
     }
 
+    /// Mean loss over `batches` at current `self.params`, without backward or metrics updates
+    pub(super) fn eval_loss_at_params<F: Fn(&[Tensor], &Tensor) -> Tensor>(
+        &self,
+        batches: &[Batch],
+        forward_fn: &F,
+    ) -> Option<f32> {
+        let loss_fn = self.loss_fn.as_ref()?;
+        if batches.is_empty() {
+            return None;
+        }
+        let total: f32 = batches
+            .iter()
+            .map(|b| loss_fn.forward(&forward_fn(&self.params, &b.inputs), &b.targets).data()[0])
+            .sum();
+        Some(total / batches.len() as f32)
+    }
+
+    /// Seed initial weights once on the first non-empty epoch if any callback needs weight loss
+    fn maybe_seed_initial_weights<F: Fn(&[Tensor], &Tensor) -> Tensor>(
+        &mut self,
+        seeded: &mut bool,
+        batches: &[Batch],
+        epoch: usize,
+        max_epochs: usize,
+        forward_fn: &F,
+    ) {
+        if *seeded || batches.is_empty() || !self.callbacks.needs_weight_loss() {
+            return;
+        }
+        *seeded = true;
+        self.seed_initial_weights(batches, None, epoch, max_epochs, forward_fn);
+    }
+
+    /// Evaluate starting weights before the first non-empty epoch's steps and notify `on_weights`
+    pub(super) fn seed_initial_weights<F: Fn(&[Tensor], &Tensor) -> Tensor>(
+        &mut self,
+        train_batches: &[Batch],
+        val_batches: Option<&[Batch]>,
+        epoch: usize,
+        max_epochs: usize,
+        forward_fn: &F,
+    ) {
+        let loss = self.eval_loss_at_params(train_batches, forward_fn).unwrap_or(f32::NAN);
+        let val_loss = val_batches.and_then(|vb| self.eval_loss_at_params(vb, forward_fn));
+        let ctx = self.build_context(epoch, max_epochs, 0, train_batches.len(), loss, val_loss);
+        self.callbacks.on_weights(&ctx, &mut self.params);
+    }
+
     /// Fire the epoch_end callback; returns true if training should stop
-    pub(super) fn fire_epoch_end(
+    pub(super) fn fire_epoch_end<F: Fn(&[Tensor], &Tensor) -> Tensor>(
         &mut self,
         epoch: usize,
         max_epochs: usize,
-        steps_per_epoch: usize,
+        batches: &[Batch],
         loss: f32,
         val_loss: Option<f32>,
+        forward_fn: &F,
     ) -> bool {
-        let ctx =
+        let steps_per_epoch = batches.len();
+        let mut ctx =
             self.build_context(epoch, max_epochs, steps_per_epoch, steps_per_epoch, loss, val_loss);
         let should_stop = self.callbacks.on_epoch_end(&ctx) == CallbackAction::Stop;
         self.save_due_checkpoint();
+        if self.callbacks.needs_weight_loss() {
+            ctx.loss = self.eval_loss_at_params(batches, forward_fn).unwrap_or(f32::NAN);
+        }
         self.callbacks.on_weights(&ctx, &mut self.params);
         self.apply_callback_lr();
         should_stop
@@ -151,8 +205,7 @@ impl Trainer {
     /// Run the inner step loop for one epoch
     pub(super) fn run_epoch_steps<F>(
         &mut self,
-        batches: Vec<Batch>,
-        steps_per_epoch: usize,
+        batches: &[Batch],
         epoch: usize,
         max_epochs: usize,
         current_loss: f32,
@@ -161,11 +214,12 @@ impl Trainer {
     where
         F: Fn(&[Tensor], &Tensor) -> Tensor,
     {
+        let steps_per_epoch = batches.len();
         let mut total_loss = 0.0;
         let mut num_batches = 0;
         let accum_steps = self.config.gradient_accumulation_steps.max(1);
 
-        for (step, batch) in batches.into_iter().enumerate() {
+        for (step, batch) in batches.iter().enumerate() {
             let ctx =
                 self.build_context(epoch, max_epochs, step, steps_per_epoch, current_loss, None);
             if self.callbacks.on_step_begin(&ctx) == CallbackAction::Stop {
@@ -176,7 +230,7 @@ impl Trainer {
                 self.optimizer.zero_grad(&mut self.params);
             }
 
-            let loss = self.accumulate_gradients(&batch, forward_fn);
+            let loss = self.accumulate_gradients(batch, forward_fn);
             total_loss += loss;
             num_batches += 1;
 
@@ -250,8 +304,10 @@ impl Trainer {
         best_loss: f32,
         stopped_early: bool,
     ) -> TrainResult {
-        let ctx = self.build_context(self.metrics.epoch, max_epochs, 0, 0, final_loss, None);
+        let mut ctx = self.build_context(self.metrics.epoch, max_epochs, 0, 0, final_loss, None);
         self.callbacks.on_train_end(&ctx);
+        ctx.loss = f32::NAN;
+        ctx.val_loss = None;
         self.callbacks.on_weights(&ctx, &mut self.params);
 
         TrainResult {
