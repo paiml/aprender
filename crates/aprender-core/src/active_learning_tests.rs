@@ -257,3 +257,13 @@ fn test_emc_threshold_with_no_predictions_is_empty() {
     let emc = ExpectedModelChange::with_min_grad(1.0);
     assert!(emc.score(&[], None).is_empty());
 }
+
+#[test]
+#[should_panic(expected = "got 2 predictions and 1 gradient norms")]
+fn test_emc_norm_count_mismatch_is_refused() {
+    let preds = vec![
+        Vector::from_slice(&[0.5, 0.5]),
+        Vector::from_slice(&[0.9, 0.1]),
+    ];
+    let _ = ExpectedModelChange::new().score(&preds, Some(&[2.0]));
+}

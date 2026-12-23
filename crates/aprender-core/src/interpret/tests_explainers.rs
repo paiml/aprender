@@ -390,3 +390,52 @@ fn test_counterfactual_result_feature_changes_sign() {
     assert!((changes[1] - 3.0).abs() < 1e-6); // 5 - 2 = 3
     assert!((changes[2] - (-4.0)).abs() < 1e-6); // -3 - 1 = -4
 }
+
+#[test]
+#[should_panic(expected = "epsilon must be finite and not 0, got 0")]
+fn test_saliency_zero_epsilon_is_refused() {
+    let _ = SaliencyMap::with_epsilon(0.0);
+}
+
+#[test]
+#[should_panic(expected = "n_samples must be at least 1, got 0")]
+fn test_smooth_grad_zero_samples_is_refused() {
+    let sample = Vector::from_slice(&[1.0]);
+    let _ = SaliencyMap::new().smooth_grad(|x| x[0], &sample, 0, 0.1);
+}
+
+#[test]
+#[should_panic(expected = "n_samples must be at least 1, got 0")]
+fn test_lime_zero_samples_is_refused() {
+    let _ = LIME::new(0, 0.75);
+}
+
+#[test]
+#[should_panic(expected = "kernel_width must not be 0 or NaN, got 0")]
+fn test_lime_zero_width_is_refused() {
+    let _ = LIME::new(100, 0.0);
+}
+
+#[test]
+#[should_panic(expected = "n_steps must be at least 1, got 0")]
+fn test_integrated_gradients_zero_steps_is_refused() {
+    let _ = IntegratedGradients::new(0);
+}
+
+#[test]
+fn test_smallest_explainer_settings_are_accepted() {
+    let _ = LIME::new(1, -0.75);
+    let _ = IntegratedGradients::new(1);
+    let _ = SaliencyMap::with_epsilon(-1e-3);
+}
+
+#[test]
+#[should_panic(expected = "sample must have 2 features, got 1")]
+fn test_local_prediction_length_mismatch_is_refused() {
+    let explanation = LIMEExplanation {
+        coefficients: Vector::from_slice(&[2.0, 10.0]),
+        intercept: 1.0,
+        original_prediction: 13.0,
+    };
+    let _ = explanation.local_prediction(&Vector::from_slice(&[3.0]));
+}
