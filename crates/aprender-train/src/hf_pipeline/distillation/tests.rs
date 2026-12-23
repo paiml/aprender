@@ -458,3 +458,16 @@ fn falsify_apr_distill_train_003_log_softmax_consistency() {
         "l2_normalize should produce row of unit norm (got norm_sq={norm_sq})"
     );
 }
+
+#[test]
+#[should_panic(expected = "got 0 mapped layers, 1 student and 1 teacher")]
+fn test_progressive_without_mapped_layers_is_refused() {
+    let hidden = vec![Array2::<f32>::ones((1, 2))];
+    let _ = ProgressiveDistillation::new(vec![]).hidden_state_loss(&hidden, &hidden);
+}
+
+#[test]
+#[should_panic(expected = "got 1 mapped layers, 0 student and 0 teacher")]
+fn test_progressive_without_hidden_layers_is_refused() {
+    let _ = ProgressiveDistillation::new(vec![(0, 0)]).hidden_state_loss(&[], &[]);
+}
