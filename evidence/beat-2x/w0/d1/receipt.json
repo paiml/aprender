@@ -1,0 +1,121 @@
+{
+  "row": "2X-D1",
+  "issue": "paiml/aprender#9770",
+  "date": "2026-12-23",
+  "host": "RTX 4090 host",
+  "gpu": "NVIDIA GeForce RTX 4090, sm_89",
+  "driver": "580.119.02",
+  "apr": "apr 0.82.0 (fe07cacdf8), nightly release asset, contains 1454327949 (#9712)",
+  "verdict": "(b) the default misses a criterion (top-token flips) and the control passes",
+  "kernel_proof": {
+    "default": "hw_dp4a_q4k_gemv + fused_gate_up_swiglu_hw_dp4a_q4k_gemv; 49 modules preloaded",
+    "MWV_Q4K_1": "mwv_q4k_gemv + fused_swiglu; 44 modules preloaded",
+    "source": "trace/*.kernels.csv (nsys, short prompt, no rate taken)",
+    "note": "MWV_Q4K=1 switches Q4_K only; Q6_K stays on hw_dp4a_q6k_gemv in both modes"
+  },
+  "accuracy": [
+    {
+      "run": "parity-1.5b-default-a",
+      "positions": 766,
+      "min_cosine": 0.9985692501068115,
+      "min_at": 0,
+      "below_0_95": 0,
+      "flips": 5,
+      "exit_code": 0
+    },
+    {
+      "run": "parity-1.5b-default-b",
+      "positions": 563,
+      "min_cosine": 0.9980725646018982,
+      "min_at": 439,
+      "below_0_95": 0,
+      "flips": 5,
+      "exit_code": 0
+    },
+    {
+      "run": "parity-1.5b-mwv-a",
+      "positions": 766,
+      "min_cosine": 0.9993647336959839,
+      "min_at": 22,
+      "below_0_95": 0,
+      "flips": 2,
+      "exit_code": 0
+    },
+    {
+      "run": "parity-1.5b-mwv-b",
+      "positions": 563,
+      "min_cosine": 0.9993767142295837,
+      "min_at": 458,
+      "below_0_95": 0,
+      "flips": 3,
+      "exit_code": 0
+    },
+    {
+      "run": "parity-7b-default-a",
+      "positions": 766,
+      "min_cosine": 0.9965744018554688,
+      "min_at": 190,
+      "below_0_95": 0,
+      "flips": 6,
+      "exit_code": 0
+    }
+  ],
+  "control_7b_partial": {
+    "run": "parity-7b-mwv-a",
+    "positions": 651,
+    "of": 766,
+    "flips": 5,
+    "default_flips_on_same_positions": 6,
+    "min_cosine": 0.997954,
+    "below_0_95": 0,
+    "why": "killed at the 540 s time limit; counted from the printed table"
+  },
+  "flip_margins": "not in the program output",
+  "speed": {
+    "rate": "tok_per_sec of apr run --json (writing), 128 tokens, greedy",
+    "bootstrap": [
+      "1.5b aa pairs=4 ratio_mean=1.074 lcb95=0.891 ucb95=1.288 A_mean=118.7 A_cv=16.5% B_mean=111.7 B_cv=7.7%",
+      "7b ab pairs=1 ratio_mean=1.742 lcb95=1.742 ucb95=1.742 A_mean=34.5 A_cv=0.0% B_mean=19.8 B_cv=0.0%",
+      "1.5b ab pairs=10 ratio_mean=1.150 lcb95=1.105 ucb95=1.205 A_mean=109.9 A_cv=4.6% B_mean=96.0 B_cv=8.0%"
+    ],
+    "status": "not decided: host not quiet, CV above 5%, self-race interval wide",
+    "token_ids": "the two modes part at written token index 11 (1.5B)"
+  },
+  "load_note": "1-minute load 10 to 74 from other builds; desktop and one foreign compute process (about 500 MiB) kept their place",
+  "incidents": [
+    "7B control first run: out of GPU memory because two 7B runs of this row overlapped; thrown away",
+    "first text-b runs: panic on a text cut inside a UTF-8 character; thrown away",
+    "one 7B speed run hit the 200 s time limit under load; 7B speed has 1 pair and is not a result",
+    "the 1.5B self-race has 4 pairs, not 10"
+  ],
+  "hashes": [
+    {
+      "file": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+      "sha256": "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
+    },
+    {
+      "file": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+      "sha256": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+    },
+    {
+      "file": "release:apr",
+      "sha256": "bf491960d58dbbb3f50307b655b5f482379f14a9bea62bdf359d693e464c2f8d"
+    },
+    {
+      "file": "release:apr-x86_64-unknown-linux-gnu-cuda.tar.gz",
+      "sha256": "3c03fc53ebdc537e32591aced62b59b7e600fc8f34549c1079dede67c09b9334"
+    },
+    {
+      "file": "text-a.txt",
+      "sha256": "2eab6c0ae766c246efbf33ab9a89777cd54053b0d1ed29ba7cdc343311c689b2"
+    },
+    {
+      "file": "text-b.txt",
+      "sha256": "1f4d8c55f67efb7a44c5afe854c61ecbba3cf5f5cf2f8884e7d2a4bcc53414bd"
+    }
+  ],
+  "commands": [
+    "apr parity <model> --prompt \"$(cat text-X.txt)\" --json -v   (control: MWV_Q4K=1)",
+    "apr run <model> <prompt> -n 128 --json"
+  ]
+}
