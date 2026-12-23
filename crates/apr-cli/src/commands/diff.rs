@@ -350,6 +350,14 @@ fn run_tensor_value_diff(
         .collect();
 
     let common_names = select_common_tensors(&tensors1, &tensors2, filter, limit);
+    if common_names.is_empty() {
+        return Err(CliError::ValidationFailed(
+            "no tensor was compared: the models share none that the --filter and --limit select"
+                .to_string(),
+        ));
+    }
+    let matching = select_common_tensors(&tensors1, &tensors2, filter, usize::MAX).len();
+    let not_checked = matching - common_names.len();
 
     if !json_output {
         print_diff_header(path1, path2);
@@ -373,6 +381,18 @@ fn run_tensor_value_diff(
     }
 
     emit_diff_report(json_output, path1, path2, &results, &counts);
+    if not_checked > 0 {
+        let note = format!(
+            "not checked: {not_checked} of {matching} common tensors (raise --limit); \
+             the diagnosis covers only the compared ones"
+        );
+        // JSON goes to stdout and must stay one document.
+        if json_output {
+            eprintln!("{note}");
+        } else {
+            println!("{note}");
+        }
+    }
     Ok(())
 }
 

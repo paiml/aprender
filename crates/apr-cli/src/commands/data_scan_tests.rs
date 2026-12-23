@@ -168,6 +168,30 @@ fn canary_refuses_an_input_it_would_not_run() {
 }
 
 #[test]
+fn fingerprint_sees_a_wiped_tensor() {
+    let dir = tempfile::tempdir().expect("dir");
+    let good = model(dir.path(), "safetensors", "good");
+    let zeroed = model(dir.path(), "safetensors", "zeroed");
+    for strict in [false, true] {
+        super::rosetta::run_validate_stats(&good, Some(&good), None, 5.0, strict, true)
+            .expect("same model");
+        super::rosetta::run_validate_stats(&zeroed, Some(&good), None, 5.0, strict, true)
+            .expect_err("zeroed against good");
+    }
+    super::rosetta::run_fingerprint(&good, Some(&zeroed), None, None, false, true)
+        .expect_err("fingerprint diff");
+}
+
+#[test]
+fn diff_that_compares_nothing_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let good = model(dir.path(), "safetensors", "good");
+    let err = super::diff::run(&good, &good, false, true, Some("nomatch"), 10, false, true)
+        .expect_err("nothing compared");
+    assert!(err.to_string().contains("no tensor"), "{err}");
+}
+
+#[test]
 fn the_scan_keeps_a_zero_bias_and_names_the_broken_tensor() {
     let dir = tempfile::tempdir().expect("dir");
     for format in FORMATS {

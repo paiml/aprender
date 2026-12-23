@@ -158,9 +158,18 @@ fn fingerprint_anomaly(fp_a: &TensorFingerprint, fp_b: &TensorFingerprint) -> (f
     } else {
         (fp_a.mean - fp_b.mean).abs()
     };
-    let has_anomaly =
-        mean_diff > 3.0 || fp_a.nan_count != fp_b.nan_count || fp_a.inf_count != fp_b.inf_count;
+    let has_anomaly = mean_diff > 3.0
+        || fp_a.nan_count != fp_b.nan_count
+        || fp_a.inf_count != fp_b.inf_count
+        || wiped(fp_b, fp_a)
+        || wiped(fp_a, fp_b);
     (mean_diff, has_anomaly)
+}
+
+/// `now` lost what `before` held: its spread collapsed, or half of it became zero.
+/// The mean cannot show this, since wiping a centred matrix barely moves it.
+fn wiped(now: &TensorFingerprint, before: &TensorFingerprint) -> bool {
+    (before.std > 1e-10 && now.std <= 1e-10) || now.zero_fraction > before.zero_fraction + 0.5
 }
 
 /// Print a single tensor comparison row (text mode).
@@ -421,6 +430,16 @@ fn compare_tensor_fingerprint(
             expected: ref_fp.mean,
             actual: actual_fp.mean,
             deviation_sigma: mean_deviation,
+        });
+    }
+
+    if wiped(actual_fp, ref_fp) {
+        anomalies.push(StatisticalAnomaly {
+            tensor: actual_fp.name.clone(),
+            field: "std".to_string(),
+            expected: ref_fp.std,
+            actual: actual_fp.std,
+            deviation_sigma: f32::INFINITY,
         });
     }
 

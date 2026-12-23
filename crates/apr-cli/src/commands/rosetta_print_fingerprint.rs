@@ -309,20 +309,6 @@
     }
 
     // ====================================================================
-    // Coverage-boost: parse_tensor_stats_json
-    // ====================================================================
-
-    #[test]
-    fn test_parse_tensor_stats_json_with_valid_looking_json() {
-        let json_str = r#"{"tensors": {"layer.0.weight": [1.0, 2.0, 3.0]}}"#;
-        let result = parse_tensor_stats_json(json_str);
-        assert!(result.is_some());
-        let map = result.expect("parsed");
-        assert_eq!(map.len(), 1);
-        assert_eq!(map["layer.0.weight"], vec![1.0, 2.0, 3.0]);
-    }
-
-    // ====================================================================
     // Coverage-boost: InspectionReport creation and field access
     // ====================================================================
 

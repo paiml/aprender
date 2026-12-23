@@ -178,8 +178,8 @@ fn compute_fingerprints(model_path: &Path, filter: Option<&str>) -> Result<Vec<T
 
     let mut fingerprints = Vec::new();
 
-    // Try to load actual tensor data for statistics
-    let tensor_data = load_tensor_data(model_path);
+    // Statistics come from the data or not at all: a row of zeros is not a measurement.
+    let tensor_data = load_tensor_data_direct(model_path).unwrap_or_default();
 
     for tensor_info in &report.tensors {
         // Apply filter
@@ -189,7 +189,17 @@ fn compute_fingerprints(model_path: &Path, filter: Option<&str>) -> Result<Vec<T
             }
         }
 
-        // Compute statistics from actual data if available
+        let loaded = match tensor_data.get(&tensor_info.name) {
+            Some(values) => values.clone(),
+            None => rosetta
+                .load_tensor_f32(model_path, &tensor_info.name)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!(
+                        "tensor {} could not be read: {e}",
+                        tensor_info.name
+                    ))
+                })?,
+        };
         let (
             mean,
             std,
@@ -204,17 +214,7 @@ fn compute_fingerprints(model_path: &Path, filter: Option<&str>) -> Result<Vec<T
             inf_count,
             zero_fraction,
             checksum,
-        ) = if let Some(ref data_map) = tensor_data {
-            if let Some(values) = data_map.get(&tensor_info.name) {
-                compute_tensor_stats(values)
-            } else {
-                // No data available - use placeholder
-                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0)
-            }
-        } else {
-            // No data available - use placeholder
-            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0)
-        };
+        ) = compute_tensor_stats(&loaded);
 
         fingerprints.push(TensorFingerprint {
             name: tensor_info.name.clone(),
@@ -237,31 +237,6 @@ fn compute_fingerprints(model_path: &Path, filter: Option<&str>) -> Result<Vec<T
     }
 
     Ok(fingerprints)
-}
-
-/// Load tensor data from model file (for computing actual statistics)
-fn load_tensor_data(model_path: &Path) -> Option<std::collections::HashMap<String, Vec<f32>>> {
-    // Use realizar to load tensor data
-    let realizar_path = std::env::var("REALIZAR_PATH").unwrap_or_else(|_| "realizar".to_string());
-
-    // Try to get tensor statistics via realizar dump command
-    let output = std::process::Command::new(&realizar_path)
-        .arg("dump")
-        .arg("--stats")
-        .arg(model_path)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        // Fallback: try loading directly via aprender format module
-        return load_tensor_data_direct(model_path);
-    }
-
-    // Parse JSON output
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_tensor_stats_json(&stdout)
 }
 
 /// Direct tensor loading via aprender format module
@@ -500,26 +475,3 @@ fn f16_to_f32(bytes: &[u8]) -> f32 {
     half::f16::from_bits(bits).to_f32()
 }
 
-/// Parse tensor statistics from JSON
-///
-/// Expected format: `{"tensors": {"name": [values...], ...}}`
-fn parse_tensor_stats_json(json_str: &str) -> Option<std::collections::HashMap<String, Vec<f32>>> {
-    let parsed: serde_json::Value = serde_json::from_str(json_str).ok()?;
-    let tensors = parsed.get("tensors")?.as_object()?;
-    let mut result = std::collections::HashMap::new();
-    for (name, values) in tensors {
-        let arr = values.as_array()?;
-        let floats: Vec<f32> = arr
-            .iter()
-            .filter_map(|v| v.as_f64().map(|f| f as f32))
-            .collect();
-        if !floats.is_empty() {
-            result.insert(name.clone(), floats);
-        }
-    }
-    if result.is_empty() {
-        None
-    } else {
-        Some(result)
-    }
-}

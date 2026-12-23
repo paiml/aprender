@@ -1250,3 +1250,18 @@ fn large_sparse_gguf_takes_metadata_only_branch_with_null_passed_and_no_nan_inf_
 // Issue #2612: truncated `.apr` must not validate clean.
 #[path = "validate_tests_truncation_2612.rs"]
 mod validate_tests_truncation_2612;
+
+/// The printed verdict has to agree with the exit code (#6532).
+#[test]
+fn apr_json_does_not_say_valid_for_a_zeroed_tensor() {
+    let file = write_apr_fixture(&[("lm_head.weight", vec![8, 4], vec![0.0; 32])]);
+    let mut report = AprValidator::new()
+        .validate_bytes(&std::fs::read(file.path()).expect("read"))
+        .clone();
+    let content = RosettaStone::new().validate(file.path());
+    add_data_check(&mut report, &content);
+    let (json, passed) = apr_validation_json(file.path(), &report, &content, None);
+    assert!(!passed);
+    assert_eq!(json["verdict"], "INVALID", "{json}");
+    assert_eq!(json["grade"], "F", "{json}");
+}

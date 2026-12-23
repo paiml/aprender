@@ -284,6 +284,7 @@ fn run_local_mode(
                 family,
                 &tensor_names,
                 size_variant_info.as_ref().map(|s| s.name.as_str()),
+                config_ties_embeddings(path),
             )
         })
     } else {
@@ -448,4 +449,31 @@ fn resolve_family_and_size(
         _ => None,
     };
     (Some(fi), size_info)
+}
+
+#[cfg(test)]
+mod tied_embedding_tests {
+    use super::*;
+
+    #[test]
+    fn a_tied_model_needs_no_lm_head() {
+        let registry = load_registry().expect("registry");
+        let family = registry.detect_from_model_type("qwen2").expect("qwen2");
+        let config = family.config();
+        let size = config.size_variants.keys().next().expect("size").clone();
+        let names = expand_tensor_template(&config.tensor_template, config, &size);
+        let stored: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|n| *n != "lm_head.weight")
+            .collect();
+        let dir = tempfile::tempdir().expect("dir");
+        let model = dir.path().join("model.safetensors");
+        for (tied, missing) in [(true, 0), (false, 1)] {
+            let text = format!("{{\"tie_word_embeddings\": {tied}}}");
+            std::fs::write(dir.path().join("config.json"), text).expect("write");
+            let got = build_compliance(family, &stored, Some(&size), config_ties_embeddings(&model));
+            assert_eq!(got.missing_tensors.len(), missing, "tied={tied}");
+        }
+    }
 }

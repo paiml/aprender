@@ -279,12 +279,17 @@ fn build_compliance(
     family: &dyn ModelFamily,
     tensor_names: &[&str],
     size_name: Option<&str>,
+    tied: bool,
 ) -> ComplianceResult {
     let size = size_name.unwrap_or("unknown");
 
     // Get expected tensors from template
     let config = family.config();
-    let expected = expand_tensor_template(&config.tensor_template, config, size);
+    let mut expected = expand_tensor_template(&config.tensor_template, config, size);
+    // A tied model stores no output head of its own: the embedding serves as both.
+    let head = config.tensor_template.lm_head.as_deref();
+    let absent_head = head.filter(|h| tied && !tensor_names.contains(h));
+    expected.retain(|name| Some(name.as_str()) != absent_head);
 
     let actual_set: std::collections::HashSet<&str> = tensor_names.iter().copied().collect();
     let expected_set: std::collections::HashSet<&str> =
@@ -300,7 +305,9 @@ fn build_compliance(
         .map(|s| (*s).to_string())
         .collect();
 
-    let expected_count = family.expected_tensor_count(size).unwrap_or(expected.len());
+    let expected_count = family.expected_tensor_count(size).map_or(expected.len(), |n| {
+        n.saturating_sub(usize::from(absent_head.is_some()))
+    });
     let tensor_count_match = tensor_names.len() == expected_count;
 
     ComplianceResult {
@@ -309,6 +316,15 @@ fn build_compliance(
         missing_tensors: missing,
         unexpected_tensors: unexpected,
     }
+}
+
+/// `tie_word_embeddings` of the `config.json` beside the model file.
+fn config_ties_embeddings(model: &Path) -> bool {
+    std::fs::read_to_string(model.with_file_name("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| config["tie_word_embeddings"].as_bool())
+        .unwrap_or(false)
 }
 
 fn expand_tensor_template(

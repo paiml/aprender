@@ -9,7 +9,9 @@ use aprender::error::AprenderError;
 use aprender::format::rosetta::{
     FormatType, RosettaStone, ValidationReport as RosettaValidationReport,
 };
-use aprender::format::validation::{AprValidator, Category, CheckStatus, ValidationReport};
+use aprender::format::validation::{
+    AprValidator, Category, CheckStatus, ValidationCheck, ValidationReport,
+};
 use colored::Colorize;
 use std::fs;
 use std::path::Path;
@@ -142,13 +144,18 @@ fn run_apr_validation(
 ) -> Result<(), CliError> {
     let data = fs::read(path)?;
     let mut validator = AprValidator::new();
-    let report = validator.validate_bytes(&data);
+    let mut report = validator.validate_bytes(&data).clone();
 
     // PMAT-926: run the real fail-closed content gates on the .apr tensors.
     // If the structural parse fails (bad magic / truncated / checksum
     // mismatch), `content` is the parse error — surfaced below so the
     // existing "invalid file" behavior is preserved.
     let content = RosettaStone::new().validate(path);
+    // The verdict, score and grade are printed from `report`, so the data goes in first.
+    if !skip_contract {
+        add_data_check(&mut report, &content);
+    }
+    let report = &report;
 
     if json {
         return print_apr_validation_json(path, report, &content, strict, min_score, skip_contract);
@@ -187,6 +194,28 @@ fn run_apr_validation(
     // PMAT-926: fail-closed content gate (F-DATA-QUALITY-001..007) +
     // --strict wiring, applied identically to the Rosetta GGUF/ST path.
     gate_apr_content(&content, strict, skip_contract)
+}
+
+/// A failed tensor scan is a failed check, so no verdict can say VALID over it.
+fn add_data_check(
+    report: &mut ValidationReport,
+    content: &Result<RosettaValidationReport, AprenderError>,
+) {
+    let reason = match content {
+        Ok(r) if r.is_valid => return,
+        Ok(r) => format!(
+            "{} tensors failed data-quality validation (F-DATA-QUALITY)",
+            r.failed_tensor_count
+        ),
+        Err(e) => e.to_string(),
+    };
+    report.add_check(ValidationCheck {
+        id: 27,
+        name: "Tensor data quality",
+        category: Category::Physics,
+        status: CheckStatus::Fail(reason),
+        points: 0,
+    });
 }
 
 /// `--min-score N` against the checks that RAN, never against the aspirational

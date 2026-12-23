@@ -320,20 +320,6 @@
     }
 
     // ========================================================================
-    // parse_tensor_stats_json
-    // ========================================================================
-
-    #[test]
-    fn test_parse_tensor_stats_json_edge_cases() {
-        // Empty JSON object has no "tensors" key
-        assert!(parse_tensor_stats_json("{}").is_none());
-        // Empty tensors map
-        assert!(parse_tensor_stats_json("{\"tensors\": {}}").is_none());
-        // Empty string is invalid JSON
-        assert!(parse_tensor_stats_json("").is_none());
-    }
-
-    // ========================================================================
     // NEW: normalize_tensor_name edge cases
     // ========================================================================
 

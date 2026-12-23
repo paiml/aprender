@@ -232,7 +232,9 @@ impl DiffAccumulator {
     /// Accumulate a pair of finite values. Returns false if NaN/Inf (counted as large diff).
     fn accumulate(&mut self, a: f32, b: f32) {
         if a.is_nan() || b.is_nan() || a.is_infinite() || b.is_infinite() {
+            // Not a number is never "identical": it is the largest difference there is.
             self.large_diff_count += 1;
+            self.max_diff = f32::INFINITY;
             return;
         }
         let diff = (a - b).abs();
