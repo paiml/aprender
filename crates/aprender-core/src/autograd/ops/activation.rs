@@ -9,7 +9,11 @@ impl Tensor {
     pub fn relu(&self) -> Tensor {
         // Delegate to trueno's AVX2 SIMD relu with zero-copy allocation.
         // Contract: provable-contracts/contracts/activation-kernel-v1.yaml
-        let data = trueno::blis::elementwise::relu_alloc(self.data());
+        let data = if self.data().is_empty() {
+            Vec::new()
+        } else {
+            trueno::blis::elementwise::relu_alloc(self.data())
+        };
         let mut result = Tensor::from_vec(data, self.shape());
 
         if is_grad_enabled() && self.requires_grad_enabled() {

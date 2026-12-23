@@ -119,6 +119,7 @@ impl ConditionalVAE {
     /// Sample with class label.
     #[must_use]
     pub fn sample(&self, num_samples: usize, class_label: usize) -> Tensor {
+        check_class_label(class_label, self.num_classes);
         let z = sample_standard_normal(&[num_samples, self.latent_dim]);
         self.decode(&z, class_label)
     }
@@ -139,6 +140,67 @@ impl ConditionalVAE {
     #[must_use]
     pub fn input_dim(&self) -> usize {
         self.input_dim
+    }
+}
+
+impl Module for ConditionalVAE {
+    /// Always panics because a conditional VAE requires a class label.
+    ///
+    /// Call [`ConditionalVAE::forward_cvae`] (or [`ConditionalVAE::encode`] and
+    /// [`ConditionalVAE::decode`]) with an explicit `class_label` instead. This
+    /// implementation exists so callers can access parameters, zero gradients,
+    /// and switch `train()` / `eval()` mode through [`Module`].
+    fn forward(&self, _input: &Tensor) -> Tensor {
+        panic!(
+            "ConditionalVAE::forward requires a class label; \
+             use ConditionalVAE::forward_cvae(input, class_label) instead"
+        );
+    }
+
+    fn parameters(&self) -> Vec<&Tensor> {
+        let mut params = Vec::new();
+
+        for layer in &self.encoder_layers {
+            params.extend(layer.parameters());
+        }
+        params.extend(self.fc_mu.parameters());
+        params.extend(self.fc_log_var.parameters());
+
+        for layer in &self.decoder_layers {
+            params.extend(layer.parameters());
+        }
+        params.extend(self.output_layer.parameters());
+
+        params
+    }
+
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params = Vec::new();
+
+        for layer in &mut self.encoder_layers {
+            params.extend(layer.parameters_mut());
+        }
+        params.extend(self.fc_mu.parameters_mut());
+        params.extend(self.fc_log_var.parameters_mut());
+
+        for layer in &mut self.decoder_layers {
+            params.extend(layer.parameters_mut());
+        }
+        params.extend(self.output_layer.parameters_mut());
+
+        params
+    }
+
+    fn train(&mut self) {
+        self.training = true;
+    }
+
+    fn eval(&mut self) {
+        self.training = false;
+    }
+
+    fn training(&self) -> bool {
+        self.training
     }
 }
 
@@ -246,8 +308,16 @@ impl GradFn for ConcatOneHotBackward {
     }
 }
 
+fn check_class_label(class_label: usize, num_classes: usize) {
+    assert!(
+        class_label < num_classes,
+        "class_label {class_label} out of range for num_classes {num_classes}"
+    );
+}
+
 /// Concatenate one-hot encoding of class label to tensor.
 pub(super) fn concat_one_hot(x: &Tensor, class_label: usize, num_classes: usize) -> Tensor {
+    check_class_label(class_label, num_classes);
     let batch_size = x.shape()[0];
     let input_dim = x.shape()[1];
 
