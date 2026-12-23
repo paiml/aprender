@@ -228,7 +228,7 @@
         let f = File::open(file.path()).expect("open");
         let mut reader = BufReader::new(f);
         let header = read_and_parse_header(&mut reader).expect("parse header");
-        let meta = read_metadata(&mut reader, &header);
+        let meta = read_metadata(&mut reader, &header).expect("read metadata");
 
         assert_eq!(meta.model_type.as_deref(), Some("Qwen2"));
         assert_eq!(meta.name.as_deref(), Some("round-trip-test"));
@@ -262,7 +262,7 @@
         let f = File::open(file.path()).expect("open");
         let mut reader = BufReader::new(f);
         let header = read_and_parse_header(&mut reader).expect("parse header");
-        let meta = read_metadata(&mut reader, &header);
+        let meta = read_metadata(&mut reader, &header).expect("read metadata");
 
         assert!(meta.source_metadata.is_some());
         let sm = meta.source_metadata.as_ref().expect("source_metadata");

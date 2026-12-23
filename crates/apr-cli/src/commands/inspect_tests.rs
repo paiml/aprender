@@ -435,4 +435,75 @@ mod inspect_tests {
             );
         }
     }
+
+    #[test]
+    fn inspect_refuses_invalid_and_non_u32_rope_type() {
+        use aprender::format::v2::AprV2Writer;
+        use std::collections::HashMap;
+
+        let write_apr = |meta: AprV2Metadata| {
+            let mut writer = AprV2Writer::new(meta);
+            writer.add_f32_tensor("w", vec![2], &[1.0, 2.0]);
+            let bytes = writer.write().expect("write test apr");
+            let file = tempfile::NamedTempFile::with_suffix(".apr").expect("temp apr");
+            std::fs::write(file.path(), bytes).expect("write file");
+            file
+        };
+
+        for bad in [1u32, 7] {
+            let meta = AprV2Metadata {
+                model_type: "llama".to_string(),
+                architecture: Some("llama".to_string()),
+                rope_type: Some(bad),
+                ..Default::default()
+            };
+            let file = write_apr(meta);
+            let f = File::open(file.path()).expect("open");
+            let mut reader = BufReader::new(f);
+            let header = read_and_parse_header(&mut reader).expect("header");
+            let err = read_metadata(&mut reader, &header)
+                .expect_err("read_metadata must refuse invalid u32 rope_type");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("rope_type") && msg.contains(&bad.to_string()),
+                "read_metadata must name rope_type and {bad}, got: {msg}"
+            );
+            assert!(
+                run(file.path(), false, false, false, true, false).is_err(),
+                "apr inspect must refuse rope_type={bad}"
+            );
+        }
+
+        for (label, custom_key, bad_val) in [
+            ("neg1", "rope_type", serde_json::json!(-1)),
+            ("str_neox", "rope_type", serde_json::json!("neox")),
+            ("float", "rope_type", serde_json::json!(2.5)),
+            ("overflow_u32", "rope_type", serde_json::json!(4_294_967_296u64)),
+            ("nested_7", "text_config", serde_json::json!({"rope_type": 7})),
+        ] {
+            let mut custom = HashMap::new();
+            custom.insert(custom_key.to_string(), bad_val);
+            let meta = AprV2Metadata {
+                model_type: "llama".to_string(),
+                architecture: Some("llama".to_string()),
+                rope_type: None,
+                custom,
+                ..Default::default()
+            };
+            let file = write_apr(meta);
+            let f = File::open(file.path()).expect("open");
+            let mut reader = BufReader::new(f);
+            let header = read_and_parse_header(&mut reader).expect("header");
+            let err = read_metadata(&mut reader, &header)
+                .expect_err("read_metadata must refuse malformed/nested rope_type");
+            assert!(
+                err.to_string().contains("rope_type"),
+                "{label}: read_metadata error must name rope_type, got: {err}"
+            );
+            assert!(
+                run(file.path(), false, false, false, true, false).is_err(),
+                "{label}: apr inspect must refuse invalid rope_type"
+            );
+        }
+    }
 }

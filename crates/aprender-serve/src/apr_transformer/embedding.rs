@@ -68,19 +68,14 @@ impl AprTransformer {
         // PMAT-125: Extract architecture from metadata (was missing, defaulted to "unknown")
         // Check "architecture" first (APR v2 standard), then "model_type" (fallback)
         // Moved before rope_theta so architecture-specific default can be used (R-02).
-        let architecture = metadata
-            .get("architecture")
-            .or_else(|| metadata.get("model_type"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_lowercase)
-            .filter(|s| s != "auto" && !s.is_empty())
-            .or_else(|| {
-                fallback("hf_architecture")
-                    .or_else(|| fallback("architecture"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_lowercase)
-                    .filter(|s| s != "auto" && !s.is_empty())
-            })
+        let non_empty = |v: Option<&serde_json::Value>| {
+            v.and_then(serde_json::Value::as_str)
+                .map(str::to_lowercase)
+                .filter(|s| s != "auto" && !s.is_empty())
+        };
+        let architecture = non_empty(metadata.get("architecture"))
+            .or_else(|| non_empty(metadata.get("model_type")))
+            .or_else(|| non_empty(fallback("hf_architecture").or_else(|| fallback("architecture"))))
             .unwrap_or_else(|| "unknown".to_string());
 
         // R-02 (Meyer DbC): rope_theta from metadata, or architecture-specific default.
@@ -608,7 +603,10 @@ impl AprTransformer {
         let metadata: serde_json::Value = serde_json::from_slice(metadata_json).unwrap_or_default();
 
         // Extract architecture info from metadata
-        let config = Self::parse_apr_metadata_config(&metadata);
+        let mut config = Self::parse_apr_metadata_config(&metadata);
+        config.rope_type = apr_format::rope::parse_json_rope_type(&metadata)
+            .map_err(RealizarError::InvalidConfiguration)?;
+        config.rope_type = Some(config.resolved_rope_type()?);
         Self::validate_metadata_tok_vocab(&metadata, config.vocab_size)?;
 
         let debug_enabled = std::env::var("REALIZE_DEBUG").is_ok();

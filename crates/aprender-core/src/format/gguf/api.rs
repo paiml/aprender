@@ -196,12 +196,10 @@ pub struct GgufLoadResult {
     pub model_config: GgufModelConfig,
 }
 
-/// PMAT-114: Infer RoPE type from GGUF architecture (2=NEOX for Qwen family, 0=NORM default).
+/// PMAT-114: Infer RoPE type from GGUF architecture via shared `apr_format::rope`.
+/// Unknown architectures return `None` so the loader decides.
 pub(crate) fn infer_rope_type_from_arch(arch: Option<&str>) -> Option<u32> {
-    Some(match arch {
-        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen4exp") => 2,
-        _ => 0,
-    })
+    arch.and_then(apr_format::rope::known_rope_type)
 }
 
 /// Load GGUF file and extract tensors, tokenizer, AND model config

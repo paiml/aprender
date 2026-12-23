@@ -15,6 +15,13 @@ impl ValidatedAprTransformer {
         transformer: AprTransformer,
     ) -> std::result::Result<Self, ContractValidationError> {
         let config = &transformer.config;
+        config
+            .resolved_rope_type()
+            .map_err(|e| ContractValidationError {
+                tensor_name: "config.rope_type".to_string(),
+                rule_id: "FALSIFY-ROPE-TYPE".to_string(),
+                message: e.to_string(),
+            })?;
         let hidden_dim = config.hidden_dim;
         let vocab_size = config.vocab_size;
         let intermediate_dim = config.intermediate_dim;

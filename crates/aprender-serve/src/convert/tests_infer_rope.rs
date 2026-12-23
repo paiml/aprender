@@ -163,7 +163,7 @@
         );
         assert_eq!(
             GgufToAprQ4KConverter::infer_rope_type("llama", &metadata),
-            2
+            0
         );
     }
 

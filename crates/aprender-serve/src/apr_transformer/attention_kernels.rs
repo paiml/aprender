@@ -211,13 +211,13 @@ impl QuantizedAprTransformerQ4 {
     /// (`rope_type == 0`, LLaMA-family) rotates adjacent pairs `(x[2i], x[2i+1])`;
     /// NEOX (`rope_type == 2`, Qwen/NeoX/Phi/Gemma) rotates split halves
     /// `(x[i], x[i+head_dim/2])`. Matches llama.cpp `ggml_rope`.
-    fn apply_rope(&self, x: &mut [f32], position: usize, num_heads_in_x: usize) {
+    fn apply_rope(&self, x: &mut [f32], position: usize, num_heads_in_x: usize) -> Result<()> {
         let head_dim = self.config.hidden_dim / self.config.num_heads;
         let half_dim = head_dim / 2;
         let theta = self.config.rope_theta;
         let pos_f32 = position as f32;
         let head_dim_f32 = head_dim as f32;
-        let rope_type = crate::gguf::infer_rope_type(&self.config.architecture);
+        let rope_type = self.config.resolved_rope_type()?;
 
         for h in 0..num_heads_in_x {
             let head_start = h * head_dim;
@@ -236,6 +236,7 @@ impl QuantizedAprTransformerQ4 {
                 rope_type,
             );
         }
+        Ok(())
     }
 
     /// Compute scaled dot-product attention with causal mask and GQA support

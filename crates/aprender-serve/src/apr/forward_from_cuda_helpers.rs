@@ -93,10 +93,7 @@ impl AprV2ModelCuda {
             crate::gguf::default_rope_theta_for_architecture(arch)
         });
         // GH-329: Use shared infer_rope_type() as single source of truth
-        let rope_type = self.model.metadata.rope_type.unwrap_or_else(|| {
-            let arch = self.model.metadata.architecture.as_deref().unwrap_or("");
-            crate::gguf::infer_rope_type(arch)
-        });
+        let rope_type = self.model.metadata.resolved_rope_type()?;
         let mut attn_out = vec![0.0f32; seq_len * hidden_dim];
 
         for pos in 0..seq_len {

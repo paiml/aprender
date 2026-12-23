@@ -309,6 +309,17 @@ pub struct AprTransformerConfig {
     /// ALB-010: MoE expert intermediate/FFN dimension (Qwen3.5-35B-A3B: 512)
     #[serde(default)]
     pub expert_intermediate_size: Option<usize>,
+    /// RoPE style (0=NORM, 2=NEOX); `None` defers to architecture inference.
+    #[serde(default)]
+    pub rope_type: Option<u32>,
+}
+
+impl AprTransformerConfig {
+    /// Validate and resolve effective RoPE style (0=NORM, 2=NEOX).
+    pub(crate) fn resolved_rope_type(&self) -> crate::error::Result<u32> {
+        apr_format::rope::resolve_apr_rope_type(self.rope_type, Some(&self.architecture))
+            .map_err(crate::error::RealizarError::InvalidConfiguration)
+    }
 }
 
 impl Default for AprTransformerConfig {
@@ -335,6 +346,7 @@ impl Default for AprTransformerConfig {
             num_experts: None,
             num_experts_per_tok: None,
             expert_intermediate_size: None,
+            rope_type: None,
         }
     }
 }

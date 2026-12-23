@@ -61,6 +61,7 @@ impl AprTransformer {
                 reason: "Token sequence cannot be empty".to_string(),
             });
         }
+        self.config.resolved_rope_type()?;
 
         let hidden_dim = self.config.hidden_dim;
         let intermediate_dim = self.config.intermediate_dim;
@@ -142,8 +143,8 @@ impl AprTransformer {
                 let v_pos =
                     &qkv[qkv_start + hidden_dim + kv_dim..qkv_start + hidden_dim + 2 * kv_dim];
 
-                self.apply_rope_f32(&mut q_pos, s, self.config.num_heads, head_dim);
-                self.apply_rope_f32(&mut k_pos, s, num_kv_heads, head_dim);
+                self.apply_rope_f32(&mut q_pos, s, self.config.num_heads, head_dim)?;
+                self.apply_rope_f32(&mut k_pos, s, num_kv_heads, head_dim)?;
 
                 q_all.extend_from_slice(&q_pos);
                 k_all.extend_from_slice(&k_pos);

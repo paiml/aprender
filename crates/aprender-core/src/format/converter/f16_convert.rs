@@ -382,7 +382,7 @@ fn save_model_tensors_with_config(
     metadata.original_format = Some("safetensors".to_string());
 
     if let Some(cfg) = config {
-        metadata.model_type = "qwen2".to_string(); // Detected transformer model
+        metadata.model_type = "transformer".to_string(); // Detected transformer model
         metadata.hidden_size = cfg.hidden_size;
         metadata.num_layers = cfg.num_layers;
         metadata.vocab_size = cfg.vocab_size;
@@ -402,6 +402,7 @@ fn save_model_tensors_with_config(
         if let Some(arch) = import::infer_architecture_from_names(tensors) {
             if arch != "unknown" {
                 metadata.model_type.clone_from(&arch);
+                metadata.rope_type = apr_format::rope::known_rope_type(&arch);
                 metadata.architecture = Some(arch);
             }
         }

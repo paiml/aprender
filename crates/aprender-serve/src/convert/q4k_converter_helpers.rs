@@ -153,24 +153,17 @@ impl GgufToAprQ4KConverter {
         }
     }
 
-    /// GH-329: Infer rope_type from architecture, checking metadata first.
-    ///
-    /// Delegates to shared `crate::gguf::infer_rope_type()` for architecture inference.
-    fn infer_rope_type(
-        architecture: &str,
-        metadata: &std::collections::HashMap<String, crate::gguf::GGUFValue>,
-    ) -> u32 {
-        // First check for explicit rope.scaling.type in metadata
-        let scaling_key = crate::gguf::keys::arch_key(architecture, crate::gguf::keys::ROPE_SCALING_TYPE);
-        if let Some(crate::gguf::GGUFValue::String(s)) = metadata.get(&scaling_key) {
-            match s.as_str() {
-                "none" | "linear" => return 0, // NORM style
-                "yarn" | "neox" => return 2,   // NEOX style
-                _ => {},
-            }
+    /// Resolve known `rope_type` for `.apr` metadata (`None` if unknown).
+    fn known_rope_type_for_apr(architecture: &str, metadata: &std::collections::HashMap<String, crate::gguf::GGUFValue>) -> Option<u32> {
+        let key = crate::gguf::keys::arch_key(architecture, crate::gguf::keys::ROPE_SCALING_TYPE);
+        if matches!(metadata.get(&key), Some(crate::gguf::GGUFValue::String(s)) if s == "neox") {
+            return Some(apr_format::rope::ROPE_TYPE_NEOX);
         }
-        // GH-329: Use shared inference function (single source of truth)
-        crate::gguf::infer_rope_type(architecture)
+        apr_format::rope::known_rope_type(architecture)
+    }
+    /// GH-329: Infer rope_type from architecture, checking metadata first.
+    fn infer_rope_type(architecture: &str, metadata: &std::collections::HashMap<String, crate::gguf::GGUFValue>) -> u32 {
+        Self::known_rope_type_for_apr(architecture, metadata).unwrap_or(apr_format::rope::ROPE_TYPE_NORM)
     }
 
     /// Resolve the RMSNorm epsilon to stamp into the `.apr` metadata.
@@ -282,9 +275,8 @@ impl GgufToAprQ4KConverter {
         // OBLIG-APR-IMPORT-CONFIG-FIDELITY: stamp the eps the `.gguf` path would use.
         let eps = Self::resolve_rms_eps(&architecture, &gguf_model.metadata);
 
-        // PMAT-107: Infer rope_type from architecture (matches llama.cpp llama-model.cpp:7763-7811)
-        // NEOX style (type 2) uses split-halves, NORM style (type 0) uses adjacent pairs
-        let rope_type = Self::infer_rope_type(&architecture, &gguf_model.metadata);
+        // Known RoPE style for metadata; unknown architectures store nothing so the loader decides.
+        let rope_type = Self::known_rope_type_for_apr(&architecture, &gguf_model.metadata);
 
         // Build metadata JSON
         // F-REGR-231 FIX: Use field names consistent with AprTransformer::from_apr_bytes
@@ -300,7 +292,6 @@ impl GgufToAprQ4KConverter {
             "intermediate_size": intermediate_size, // Loader checks intermediate_size first
             "max_position_embeddings": context_length, // Loader checks max_position_embeddings
             "rope_theta": rope_theta,
-            "rope_type": rope_type,
             "rms_norm_eps": eps,  // F-REGR-231: Was "eps", loader reads "rms_norm_eps"
             "quantization": {
                 "quant_type": "Q4_K",
@@ -309,6 +300,9 @@ impl GgufToAprQ4KConverter {
                 "symmetric": true
             },
         });
+        if let (Some(rt), Some(obj)) = (rope_type, metadata.as_object_mut()) {
+            obj.insert("rope_type".to_string(), serde_json::json!(rt));
+        }
 
         // GH-86 / F-APR-SELF-CONTAINED-001: Embed tokenizer for standalone inference
         Self::embed_tokenizer_metadata(&mut metadata, &gguf_model.metadata);

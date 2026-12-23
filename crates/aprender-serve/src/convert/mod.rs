@@ -118,6 +118,7 @@ impl GgufToAprConverter {
             rope_theta: gguf.config.rope_theta,
             eps: gguf.config.eps,
             eos_token_id: gguf.config.eos_token_id,
+            rope_type: Some(gguf.config.rope_type),
             ..Default::default()
         };
 
@@ -198,7 +199,7 @@ impl GgufToAprConverter {
     #[allow(clippy::cast_possible_truncation)]
     pub fn to_apr_bytes(transformer: &AprTransformer) -> Result<Vec<u8>> {
         // Serialize metadata
-        let metadata = serde_json::json!({
+        let mut metadata = serde_json::json!({
             "model_type": "transformer_lm",
             "architecture": transformer.config.architecture,
             "hidden_size": transformer.config.hidden_dim,
@@ -211,6 +212,15 @@ impl GgufToAprConverter {
             "rope_theta": transformer.config.rope_theta,
             "eps": transformer.config.eps,
         });
+        if let (Some(rt), Some(obj)) = (
+            transformer
+                .config
+                .rope_type
+                .or_else(|| apr_format::rope::known_rope_type(&transformer.config.architecture)),
+            metadata.as_object_mut(),
+        ) {
+            obj.insert("rope_type".to_string(), serde_json::json!(rt));
+        }
         let metadata_bytes =
             serde_json::to_vec(&metadata).map_err(|e| RealizarError::FormatError {
                 reason: format!("Failed to serialize metadata: {e}"),
@@ -335,10 +345,29 @@ impl GgufToAprConverter {
         let payload_bytes = &data[data_start..data_end];
 
         // Deserialize transformer
-        let transformer: AprTransformer =
+        let mut transformer: AprTransformer =
             serde_json::from_slice(payload_bytes).map_err(|e| RealizarError::FormatError {
                 reason: format!("Failed to deserialize transformer: {e}"),
             })?;
+        if header.metadata_size > 0 {
+            let start = header.metadata_offset as usize;
+            let meta_bytes = start
+                .checked_add(header.metadata_size as usize)
+                .and_then(|end| data.get(start..end))
+                .ok_or_else(|| RealizarError::FormatError {
+                    reason: "APR metadata extends past EOF".to_string(),
+                })?;
+            let meta: serde_json::Value =
+                serde_json::from_slice(meta_bytes).map_err(|e| RealizarError::FormatError {
+                    reason: format!("Invalid APR metadata JSON: {e}"),
+                })?;
+            if let Some(hdr_rt) = apr_format::rope::parse_json_rope_type(&meta)
+                .map_err(RealizarError::InvalidConfiguration)?
+            {
+                transformer.config.rope_type = Some(hdr_rt);
+            }
+        }
+        transformer.config.rope_type = Some(transformer.config.resolved_rope_type()?);
 
         Ok(transformer)
     }

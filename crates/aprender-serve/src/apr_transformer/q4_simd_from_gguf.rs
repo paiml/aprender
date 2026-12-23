@@ -23,6 +23,7 @@ impl QuantizedAprTransformerQ4 {
             rope_theta: gguf.config.rope_theta,
             eps: gguf.config.eps,
             eos_token_id: gguf.config.eos_token_id,
+            rope_type: Some(gguf.config.rope_type),
         ..Default::default()
         };
 
@@ -132,6 +133,7 @@ impl QuantizedAprTransformerQ4 {
                 reason: "Token sequence cannot be empty".to_string(),
             });
         }
+        self.config.resolved_rope_type()?;
 
         let hidden_dim = self.config.hidden_dim;
         let num_heads = self.config.num_heads;
@@ -197,8 +199,8 @@ impl QuantizedAprTransformerQ4 {
                 let v = &qkv_out[qkv_start + q_dim + kv_dim..qkv_start + q_dim + 2 * kv_dim];
 
                 // Apply RoPE to Q and K (position-dependent rotation)
-                self.apply_rope(&mut q, s, num_heads);
-                self.apply_rope(&mut k, s, num_kv_heads);
+                self.apply_rope(&mut q, s, num_heads)?;
+                self.apply_rope(&mut k, s, num_kv_heads)?;
 
                 q_all.extend_from_slice(&q);
                 k_all.extend_from_slice(&k);

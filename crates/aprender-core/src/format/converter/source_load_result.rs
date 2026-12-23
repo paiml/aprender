@@ -322,7 +322,7 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
         json_usize_with_aliases(&json, &["num_experts_per_tok", "num_experts_per_token"]);
     let moe_intermediate_size = json_usize_with_aliases(&json, &["moe_intermediate_size"]);
 
-    let architecture = json
+    let hf_model_type = json
         .get("model_type")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
@@ -339,17 +339,10 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
         .and_then(|arr| arr.first())
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
-    let hf_model_type = architecture.clone();
-
-    // PMAT-114: Infer rope_type from architecture
-    // Qwen2/Qwen2.5/Qwen3, Phi, and GPT-NeoX models use NEOX-style RoPE (type 2)
-    // GH-311: Added GPT-NeoX family (Pythia)
-    let rope_type = match architecture.as_deref() {
-        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen3_5" | "qwen3.5") => Some(2),
-        Some("phi" | "phi3" | "phi4") => Some(2),
-        Some("gpt-neox" | "gpt_neox" | "gptneox" | "pythia") => Some(2),
-        _ => Some(0),
-    };
+    let architecture = hf_model_type.clone().or_else(|| hf_architecture.clone());
+    let rope_type = architecture
+        .as_deref()
+        .and_then(apr_format::rope::known_rope_type);
 
     Some(GgufModelConfig {
         architecture,

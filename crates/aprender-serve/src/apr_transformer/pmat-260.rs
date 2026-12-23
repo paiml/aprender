@@ -302,6 +302,7 @@ impl AprTransformer {
                 reason: "Token sequence cannot be empty".to_string(),
             });
         }
+        self.config.resolved_rope_type()?;
 
         // NOISY-GUARD: Only print trace messages when REALIZE_TRACE is set
         let trace_enabled = std::env::var("REALIZE_TRACE").is_ok();
@@ -389,8 +390,8 @@ impl AprTransformer {
                 }
 
                 // Apply RoPE to Q and K
-                self.apply_rope_f32(&mut q_pos, s, self.config.num_heads, head_dim);
-                self.apply_rope_f32(&mut k_pos, s, num_kv_heads, head_dim);
+                self.apply_rope_f32(&mut q_pos, s, self.config.num_heads, head_dim)?;
+                self.apply_rope_f32(&mut k_pos, s, num_kv_heads, head_dim)?;
 
                 q_all.extend_from_slice(&q_pos);
                 k_all.extend_from_slice(&k_pos);

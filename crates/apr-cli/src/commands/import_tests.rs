@@ -866,4 +866,15 @@ fn import_json_3_of_4_includes_failing_check_warnings_with_observed_expected_and
     assert_eq!(ok_json["warnings"], serde_json::json!([]));
 }
 
+#[test]
+fn test_parse_architecture_gemma_returns_gemma() {
+    for name in ["gemma", "gemma2", "gemma3"] {
+        assert_eq!(
+            parse_architecture(Some(name)).expect("parse gemma arch"),
+            Architecture::Gemma,
+            "parse_architecture({name:?}) must return Architecture::Gemma, not Llama"
+        );
+    }
+}
+
 include!("import_tests_include_01.rs");

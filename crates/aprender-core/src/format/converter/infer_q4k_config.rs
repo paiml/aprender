@@ -43,9 +43,14 @@ fn infer_q4k_single_tensor(cfg: &mut InferredQ4kConfig, name: &str, shape: &[usi
 ///
 /// Populates architecture fields from the inferred config and sets Qwen2-specific
 /// defaults for RoPE, norm epsilon, and position embeddings.
-fn build_q4k_metadata(cfg: &InferredQ4kConfig, param_count: u64) -> AprV2Metadata {
+fn build_q4k_metadata(
+    cfg: &InferredQ4kConfig,
+    src: Option<&GgufModelConfig>,
+    param_count: u64,
+) -> AprV2Metadata {
+    let arch = src.and_then(|s| s.architecture.as_deref());
     AprV2Metadata {
-        model_type: "qwen2".to_string(),
+        model_type: src.map_or("qwen2", |_| arch.unwrap_or("transformer")).to_string(),
         name: Some("Quantized Model".to_string()),
         description: Some("Q4K quantized from SafeTensors".to_string()),
         author: None,
@@ -68,24 +73,24 @@ fn build_q4k_metadata(cfg: &InferredQ4kConfig, param_count: u64) -> AprV2Metadat
         chat_template: None,
         chat_format: None,
         special_tokens: None,
-        architecture: Some("qwen2".to_string()),
+        architecture: src.map_or_else(|| Some("qwen2".to_string()), |s| s.architecture.clone()),
         // PMAT-690 P0-K: Q4K-quantize-from-SafeTensors path. The caller-side
         // load_model_config_from_json populates these in the standard import
         // flow; this builder is the bespoke Q4K Qwen2 path so default to the
         // canonical Qwen2 class name and family slug rather than None.
-        hf_architecture: Some("Qwen2ForCausalLM".to_string()),
-        hf_model_type: Some("qwen2".to_string()),
-        hidden_size: cfg.hidden_size,
-        num_layers: cfg.num_layers,
-        num_heads: cfg.num_heads,
-        num_kv_heads: cfg.num_kv_heads,
-        vocab_size: cfg.vocab_size,
-        intermediate_size: cfg.intermediate_size,
-        max_position_embeddings: Some(32768), // Default for Qwen2
-        rope_theta: Some(1000000.0),          // Default for Qwen2
-        rope_type: Some(2),                   // NEOX style for Qwen2 (PMAT-114)
-        rms_norm_eps: Some(1e-6),             // Default for Qwen2
-        head_dim: None,
+        hf_architecture: src.map_or_else(|| Some("Qwen2ForCausalLM".to_string()), |s| s.hf_architecture.clone()),
+        hf_model_type: src.map_or_else(|| Some("qwen2".to_string()), |s| s.hf_model_type.clone()),
+        hidden_size: src.and_then(|s| s.hidden_size).or(cfg.hidden_size),
+        num_layers: src.and_then(|s| s.num_layers).or(cfg.num_layers),
+        num_heads: src.and_then(|s| s.num_heads).or(cfg.num_heads),
+        num_kv_heads: src.and_then(|s| s.num_kv_heads).or(cfg.num_kv_heads),
+        vocab_size: src.and_then(|s| s.vocab_size).or(cfg.vocab_size),
+        intermediate_size: src.and_then(|s| s.intermediate_size).or(cfg.intermediate_size),
+        max_position_embeddings: src.map_or(Some(32768), |s| s.max_position_embeddings.or(Some(4096))),
+        rope_theta: src.map_or(Some(1000000.0), |s| s.rope_theta.or(Some(10_000.0))),
+        rope_type: src.map_or_else(|| apr_format::rope::known_rope_type("qwen2"), |s| s.rope_type.or_else(|| arch.and_then(apr_format::rope::known_rope_type))),
+        rms_norm_eps: src.map_or(Some(1e-6), |s| s.rms_norm_eps.or(Some(1e-6))),
+        head_dim: src.and_then(|s| s.head_dim),
         num_experts: None,
         num_experts_per_tok: None,
         moe_intermediate_size: None,
@@ -137,13 +142,15 @@ fn write_q4k_apr_file(mut writer: AprV2Writer, output: &Path) -> Result<()> {
 /// into APR metadata via `insert_f32_tokenizer_metadata()`. Previously omitted,
 /// producing APR files that failed inference with "Tokenizer encode failed".
 fn save_model_tensors_q4k(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    output: &Path,
-    gguf_tokenizer: Option<&GgufTokenizer>,
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>, output: &Path, gguf_tokenizer: Option<&GgufTokenizer>,
+) -> Result<()> { save_q4k_with_config(tensors, output, None, gguf_tokenizer) }
+
+fn save_q4k_with_config(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>, output: &Path, src_config: Option<&GgufModelConfig>, gguf_tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
     let cfg = infer_q4k_config(tensors);
     let param_count: u64 = tensors.values().map(|(data, _)| data.len() as u64).sum();
-    let mut metadata = build_q4k_metadata(&cfg, param_count);
+    let mut metadata = build_q4k_metadata(&cfg, src_config, param_count);
 
     // PMAT-154: Embed tokenizer into APR metadata (Jidoka: APR files MUST be self-contained)
     if let Some(tok) = gguf_tokenizer {

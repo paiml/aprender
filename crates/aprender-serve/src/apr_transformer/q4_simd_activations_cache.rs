@@ -70,6 +70,7 @@ impl QuantizedAprTransformerQ4 {
         scratch: &mut AprInferenceScratch,
     ) -> Result<Vec<f32>> {
         use crate::quantize::fused_q4_0_q8_0_parallel_matvec_into;
+        self.config.resolved_rope_type()?;
 
         let hidden_dim = self.config.hidden_dim;
         let num_heads = self.config.num_heads;
@@ -103,8 +104,8 @@ impl QuantizedAprTransformerQ4 {
             scratch.v[..kv_dim]
                 .copy_from_slice(&scratch.qkv_out[q_dim + kv_dim..q_dim + 2 * kv_dim]);
 
-            self.apply_rope(&mut scratch.q[..q_dim], 0, num_heads);
-            self.apply_rope(&mut scratch.k[..kv_dim], 0, num_kv_heads);
+            self.apply_rope(&mut scratch.q[..q_dim], 0, num_heads)?;
+            self.apply_rope(&mut scratch.k[..kv_dim], 0, num_kv_heads)?;
 
             // Single token: attention output = V (softmax of 1 element = 1.0)
             let group_size = num_heads / num_kv_heads;
@@ -176,6 +177,7 @@ impl QuantizedAprTransformerQ4 {
                 reason: "Token sequence cannot be empty".to_string(),
             });
         }
+        self.config.resolved_rope_type()?;
 
         let hidden_dim = self.config.hidden_dim;
         let eps = self.config.eps;
@@ -251,8 +253,8 @@ impl QuantizedAprTransformerQ4 {
             let mut q = qkv_out[base..base + q_dim].to_vec();
             let mut k = qkv_out[base + q_dim..base + q_dim + kv_dim].to_vec();
             let v = qkv_out[base + q_dim + kv_dim..base + q_dim + 2 * kv_dim].to_vec();
-            self.apply_rope(&mut q, position, num_heads);
-            self.apply_rope(&mut k, position, num_kv_heads);
+            self.apply_rope(&mut q, position, num_heads)?;
+            self.apply_rope(&mut k, position, num_kv_heads)?;
             new_q.extend_from_slice(&q);
             cache.append(layer_idx, &k, &v);
         }

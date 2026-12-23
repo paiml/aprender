@@ -12,11 +12,7 @@ fn format_passthrough_savings<'a>(shapes: impl Iterator<Item = &'a Vec<usize>>) 
 
 /// Architecture-specific defaults for rope_type, rope_theta, max_position_embeddings.
 fn arch_specific_defaults(arch: Option<&str>) -> (Option<u32>, Option<f32>, Option<usize>) {
-    let rope_type = match arch {
-        Some("qwen2" | "qwen2.5" | "qwen" | "qwen3") => Some(2),
-        Some("phi" | "phi3" | "phi4") => Some(2),
-        _ => Some(0),
-    };
+    let rope_type = arch.and_then(apr_format::rope::known_rope_type);
     let rope_theta = match arch {
         Some("qwen2" | "qwen2.5" | "qwen" | "qwen3") => Some(1_000_000.0f32),
         Some("llama") => Some(500_000.0),

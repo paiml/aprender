@@ -285,8 +285,14 @@ impl AprTransformer {
     ///
     /// PMAT-797: pass the architecture-correct pairing convention. LLaMA-family
     /// uses NORM (adjacent pairs), Qwen/NeoX/Phi/Gemma use NEOX (split halves).
-    fn apply_rope_f32(&self, x: &mut [f32], position: usize, num_heads: usize, head_dim: usize) {
-        let rope_type = crate::gguf::infer_rope_type(&self.config.architecture);
+    fn apply_rope_f32(
+        &self,
+        x: &mut [f32],
+        position: usize,
+        num_heads: usize,
+        head_dim: usize,
+    ) -> Result<()> {
+        let rope_type = self.config.resolved_rope_type()?;
         helpers::apply_rope_f32(
             x,
             position,
@@ -295,5 +301,6 @@ impl AprTransformer {
             self.config.rope_theta,
             rope_type,
         );
+        Ok(())
     }
 }

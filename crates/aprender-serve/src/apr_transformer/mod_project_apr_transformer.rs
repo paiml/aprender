@@ -134,8 +134,8 @@ impl AprTransformer {
         }
 
         // Apply RoPE to Q and K
-        self.apply_rope_f32(&mut q, position, num_heads, head_dim);
-        self.apply_rope_f32(&mut k, position, num_kv_heads, head_dim);
+        self.apply_rope_f32(&mut q, position, num_heads, head_dim)?;
+        self.apply_rope_f32(&mut k, position, num_kv_heads, head_dim)?;
 
         Ok((q, k, v))
     }

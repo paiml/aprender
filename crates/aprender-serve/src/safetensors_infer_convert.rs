@@ -147,6 +147,8 @@ impl SafetensorsToAprConverter {
             .rope_theta
             .unwrap_or_else(|| crate::gguf::default_rope_theta_for_architecture(&architecture));
 
+        let rope_type = apr_format::rope::known_rope_type(&architecture);
+
         Ok(AprTransformerConfig {
             architecture,
             hidden_dim,
@@ -169,6 +171,7 @@ impl SafetensorsToAprConverter {
             num_experts: config.num_experts,
             num_experts_per_tok: config.num_experts_per_tok,
             expert_intermediate_size: config.moe_intermediate_size,
+            rope_type,
         })
     }
 

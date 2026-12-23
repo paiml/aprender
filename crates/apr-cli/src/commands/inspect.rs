@@ -191,7 +191,7 @@ pub(crate) fn run(
             // one file is bad; the one that says VALID being the documented
             // first-line diagnostic, and the JSON a CI gate consumes, is the defect.
             check_header_fits_file(&header, file_size)?;
-            let metadata_info = read_metadata(&mut reader, &header);
+            let metadata_info = read_metadata(&mut reader, &header)?;
 
             if json_output {
                 output_json_with_quality(path, file_size, &header, metadata_info, show_quality);
@@ -551,9 +551,12 @@ fn check_header_fits_file(header: &HeaderData, file_size: u64) -> Result<(), Cli
     Ok(())
 }
 
-fn read_metadata(reader: &mut BufReader<File>, header: &HeaderData) -> MetadataInfo {
+fn read_metadata(
+    reader: &mut BufReader<File>,
+    header: &HeaderData,
+) -> Result<MetadataInfo, CliError> {
     if header.metadata_size == 0 {
-        return MetadataInfo::default();
+        return Ok(MetadataInfo::default());
     }
 
     // Seek to metadata offset
@@ -561,12 +564,12 @@ fn read_metadata(reader: &mut BufReader<File>, header: &HeaderData) -> MetadataI
         .seek(SeekFrom::Start(header.metadata_offset))
         .is_err()
     {
-        return MetadataInfo::default();
+        return Ok(MetadataInfo::default());
     }
 
     let mut metadata_bytes = vec![0u8; header.metadata_size as usize];
     if reader.read_exact(&mut metadata_bytes).is_err() {
-        return MetadataInfo::default();
+        return Ok(MetadataInfo::default());
     }
 
     // Parse JSON metadata (v2 uses JSON, not msgpack)
@@ -574,7 +577,7 @@ fn read_metadata(reader: &mut BufReader<File>, header: &HeaderData) -> MetadataI
         Ok(meta) => {
             let source_metadata = meta.custom.get("source_metadata").cloned();
 
-            MetadataInfo {
+            Ok(MetadataInfo {
                 model_type: if meta.model_type.is_empty() {
                     None
                 } else {
@@ -621,9 +624,12 @@ fn read_metadata(reader: &mut BufReader<File>, header: &HeaderData) -> MetadataI
                     .special_tokens
                     .and_then(|st| serde_json::to_value(st).ok()),
                 source_metadata,
-            }
+            })
         }
-        Err(_) => MetadataInfo::default(),
+        Err(e) if e.to_string().contains("rope_type") => {
+            Err(CliError::InvalidFormat(e.to_string()))
+        }
+        Err(_) => Ok(MetadataInfo::default()),
     }
 }
 

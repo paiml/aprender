@@ -11,6 +11,7 @@ impl GpuModelQ4 {
     /// Logits for next token prediction
     #[cfg(feature = "cuda")]
     pub fn forward(&self, executor: &mut CudaExecutor, token_ids: &[usize]) -> Result<Vec<f32>> {
+        self.config.resolved_rope_type()?;
         let hidden_dim = self.config.hidden_dim;
         let vocab_size = self.config.vocab_size;
 
@@ -174,7 +175,7 @@ impl GpuModelQ4 {
             hidden_dim,
             num_heads,
             num_kv_heads,
-        );
+        )?;
 
         let attn_out =
             self.attention_cpu(&qkv_with_rope, seq_len, hidden_dim, num_heads, num_kv_heads);

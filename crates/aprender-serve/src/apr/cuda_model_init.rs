@@ -131,12 +131,7 @@ impl AprV2ModelCuda {
 
         // CORRECTNESS-011: Set RoPE type (0=NORM adjacent pairs, 2=NEOX split halves)
         // GH-329: Use shared infer_rope_type() as single source of truth
-        let rope_type = model.metadata.rope_type.unwrap_or_else(|| {
-            let arch = model.metadata.architecture.as_deref()
-                .or(model.metadata.model_type.as_deref())
-                .unwrap_or("");
-            crate::gguf::infer_rope_type(arch)
-        });
+        let rope_type = model.metadata.resolved_rope_type()?;
         let rms_norm_eps = model.metadata.rms_norm_eps.unwrap_or(1e-6);
 
         // PMAT-114: Trace model configuration for precision debugging

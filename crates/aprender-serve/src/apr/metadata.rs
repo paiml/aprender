@@ -205,6 +205,30 @@ impl AprMetadata {
             .and_then(serde_json::Value::as_str)
             .map(String::from)
     }
+
+    /// Parse APR JSON metadata, validating `rope_type` before typed deserialization.
+    pub(crate) fn from_apr_json(bytes: &[u8]) -> Result<Self> {
+        let Some(end) = bytes.iter().rposition(|&b| b != 0 && !b.is_ascii_whitespace()) else {
+            return Ok(Self::default());
+        };
+        let trimmed = &bytes[..=end];
+        let raw: serde_json::Value = serde_json::from_slice(trimmed).map_err(|e| {
+            RealizarError::FormatError { reason: format!("Invalid APR metadata JSON: {e}") }
+        })?;
+        let raw_rt = apr_format::rope::parse_json_rope_type(&raw).map_err(RealizarError::InvalidConfiguration)?;
+        let mut meta: Self = serde_json::from_slice(trimmed).unwrap_or_default();
+        meta.rope_type = meta.rope_type.or(raw_rt);
+        meta.resolved_rope_type()?;
+        Ok(meta)
+    }
+
+    /// Validate and resolve effective RoPE style (0=NORM, 2=NEOX).
+    pub(crate) fn resolved_rope_type(&self) -> Result<u32> {
+        let nested = self.extra.get("text_config").map(apr_format::rope::parse_json_rope_type)
+            .transpose().map_err(RealizarError::InvalidConfiguration)?.flatten();
+        let arch = self.architecture.as_deref().filter(|s| !s.is_empty() && *s != "auto").or(self.model_type.as_deref());
+        apr_format::rope::resolve_apr_rope_type(self.rope_type.or(nested), arch).map_err(RealizarError::InvalidConfiguration)
+    }
 }
 
 /// APR v2 model for realizar inference

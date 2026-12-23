@@ -62,6 +62,7 @@ impl AprQ4ToGpuAdapter {
         apr: &QuantizedAprTransformerQ4,
         executor: &mut CudaExecutor,
     ) -> Result<usize> {
+        apr.config.resolved_rope_type()?;
         let mut total_bytes = 0;
 
         // Upload layer weights (Q4_0 only - norms are kept on CPU)

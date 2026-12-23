@@ -1,13 +1,13 @@
 impl AprV2Model {
 
     /// Resolve RoPE parameters from metadata with architecture-specific fallback.
-    fn resolve_rope_params(&self) -> (f32, u32) {
+    fn resolve_rope_params(&self) -> Result<(f32, u32)> {
         let arch = self.metadata.architecture.as_deref().unwrap_or("unknown");
-        let rope_theta = self.metadata.rope_theta.unwrap_or_else(||
-            crate::gguf::default_rope_theta_for_architecture(arch));
-        let rope_type = self.metadata.rope_type.unwrap_or_else(||
-            crate::gguf::infer_rope_type(arch));
-        (rope_theta, rope_type)
+        let rope_theta = self.metadata.rope_theta.unwrap_or_else(|| {
+            crate::gguf::default_rope_theta_for_architecture(arch)
+        });
+        let rope_type = self.metadata.resolved_rope_type()?;
+        Ok((rope_theta, rope_type))
     }
 
     /// Look up token embeddings for a sequence of token IDs.
@@ -136,6 +136,7 @@ impl AprV2Model {
                 reason: "Model is not a transformer (missing config)".to_string(),
             });
         }
+        self.metadata.resolved_rope_type()?;
 
         let (hidden_dim, num_layers, num_heads, num_kv_heads, vocab_size, intermediate_dim, eps) =
             self.resolve_model_dims();
@@ -217,7 +218,7 @@ impl AprV2Model {
             );
 
             // BUG-2 FIX: Apply RoPE (Rotary Position Embedding) to Q and K
-            let (rope_theta, rope_type) = self.resolve_rope_params();
+            let (rope_theta, rope_type) = self.resolve_rope_params()?;
             Self::apply_rope_to_qk(
                 &mut q, &mut k, seq_len, num_heads, num_kv_heads, head_dim,
                 hidden_dim, rope_theta, rope_type,

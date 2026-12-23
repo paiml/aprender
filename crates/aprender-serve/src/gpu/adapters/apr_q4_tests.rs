@@ -189,7 +189,9 @@ fn test_rope_position_zero() {
     // QKV for single token at position 0
     let mut qkv = vec![1.0_f32; qkv_dim];
 
-    model.apply_rope_to_qkv(&mut qkv, 1, 16, 2, 2);
+    model
+        .apply_rope_to_qkv(&mut qkv, 1, 16, 2, 2)
+        .expect("apply_rope_to_qkv");
 
     // At position 0, angle = 0, cos=1, sin=0
     // x1' = x1 * 1 - x2 * 0 = x1
@@ -215,7 +217,9 @@ fn test_rope_position_one() {
     // apply_rope_to_qkv iterates over positions 0..seq_len
     let mut qkv = vec![1.0_f32; qkv_dim * 2]; // 2 tokens
 
-    model.apply_rope_to_qkv(&mut qkv, 2, 8, 2, 2); // seq_len=2 to process positions 0 and 1
+    model
+        .apply_rope_to_qkv(&mut qkv, 2, 8, 2, 2)
+        .expect("apply_rope_to_qkv"); // seq_len=2 to process positions 0 and 1
 
     // Position 0: cos(0)=1, sin(0)=0 -> identity (no change)
     // Position 1: cos(1)~=0.54, sin(1)~=0.84 -> values should change
@@ -238,7 +242,9 @@ fn test_rope_qk_structure() {
     let mut qkv: Vec<f32> = (0..qkv_dim).map(|i| i as f32).collect();
     let original_v = qkv[16..24].to_vec(); // V portion
 
-    model.apply_rope_to_qkv(&mut qkv, 1, 8, 2, 2);
+    model
+        .apply_rope_to_qkv(&mut qkv, 1, 8, 2, 2)
+        .expect("apply_rope_to_qkv");
 
     // V (last kv_dim elements) should be unchanged
     for (i, (&orig, &new)) in original_v.iter().zip(qkv[16..24].iter()).enumerate() {
@@ -257,7 +263,9 @@ fn test_apply_rope_inplace_single_head() {
     // Single head, head_dim=4, half_dim=2
     let mut x = vec![1.0, 2.0, 3.0, 4.0];
 
-    model.apply_rope_inplace(&mut x, 0, 1, 4, 10000.0);
+    model
+        .apply_rope_inplace(&mut x, 0, 1, 4, 10000.0)
+        .expect("apply_rope_inplace");
 
     // Position 0: angle=0 for all freqs, cos=1, sin=0
     // x stays the same
@@ -274,11 +282,71 @@ fn test_apply_rope_bounds_check() {
     let mut x = vec![1.0, 2.0]; // Only 2 elements
 
     // This should not panic - bounds check in apply_rope_inplace
-    model.apply_rope_inplace(&mut x, 1, 1, 4, 10000.0);
+    model
+        .apply_rope_inplace(&mut x, 1, 1, 4, 10000.0)
+        .expect("apply_rope_inplace");
 
     // Values should be partially modified (or unchanged due to bounds)
     assert!(x[0].is_finite());
     assert!(x[1].is_finite());
+}
+
+/// Hand-built GpuModelQ4 with invalid rope_type must be refused, never fall back.
+#[test]
+fn test_rope_refuses_invalid_rope_type() {
+    for bad in [1u32, 7] {
+        let mut model = create_model_for_rope(8, 2, 2);
+        model.config.rope_type = Some(bad);
+        let mut qkv = vec![1.0_f32; 24];
+        let err = model
+            .apply_rope_to_qkv(&mut qkv, 1, 8, 2, 2)
+            .expect_err("apply_rope_to_qkv must refuse invalid rope_type");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("rope_type") && msg.contains(&bad.to_string()),
+            "apply_rope_to_qkv error must name rope_type and {bad}, got: {msg}"
+        );
+        let mut x = vec![1.0_f32; 4];
+        let err = model
+            .apply_rope_inplace(&mut x, 1, 1, 4, 10000.0)
+            .expect_err("apply_rope_inplace must refuse invalid rope_type");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("rope_type") && msg.contains(&bad.to_string()),
+            "apply_rope_inplace error must name rope_type and {bad}, got: {msg}"
+        );
+    }
+}
+
+#[test]
+fn test_gpu_model_q4_rope_norm_differs_from_neox_at_pos1() {
+    let mut norm_model = create_model_for_rope(8, 2, 2);
+    norm_model.config.architecture = "llama".to_string();
+    norm_model.config.rope_type = Some(0);
+
+    let mut neox_model = create_model_for_rope(8, 2, 2);
+    neox_model.config.architecture = "qwen2".to_string();
+    neox_model.config.rope_type = Some(2);
+
+    let init = vec![1.0_f32, 2.0, 3.0, 4.0];
+    let mut x_norm = init.clone();
+    let mut x_neox = init;
+    norm_model
+        .apply_rope_inplace(&mut x_norm, 1, 1, 4, 10_000.0)
+        .expect("norm rope");
+    neox_model
+        .apply_rope_inplace(&mut x_neox, 1, 1, 4, 10_000.0)
+        .expect("neox rope");
+
+    let diff = x_norm
+        .iter()
+        .zip(x_neox.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        diff > 0.1,
+        "NORM and NEOX RoPE must produce distinct vectors at pos=1, head_dim=4 (diff={diff})"
+    );
 }
 
 // ============================================================================

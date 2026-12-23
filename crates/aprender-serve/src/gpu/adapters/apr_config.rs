@@ -213,6 +213,7 @@ mod tests {
             num_experts: None,
             num_experts_per_tok: None,
             expert_intermediate_size: None,
+            rope_type: None,
         };
 
         let gpu_config = AprToGpuAdapter::config_to_gpu(&apr_config);

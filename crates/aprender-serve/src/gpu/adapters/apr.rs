@@ -75,6 +75,7 @@ impl AprF32ToGpuAdapter {
     /// let gpu_model = AprF32ToGpuAdapter::to_gpu_model(&apr)?;
     /// ```
     pub fn to_gpu_model(apr: &AprTransformer) -> Result<GpuModel> {
+        apr.config.resolved_rope_type()?;
         let config = AprToGpuAdapter::config_to_gpu(&apr.config);
         let hidden_dim = config.hidden_dim;
         let intermediate_dim = config.intermediate_dim;
@@ -414,6 +415,7 @@ impl AprToGpuAdapter {
     /// let gpu_model = AprToGpuAdapter::to_gpu_model(&apr)?;
     /// ```
     pub fn to_gpu_model(apr: &QuantizedAprTransformerQ4) -> Result<GpuModel> {
+        apr.config.resolved_rope_type()?;
         let config = Self::config_to_gpu(&apr.config);
         let hidden_dim = config.hidden_dim;
         let intermediate_dim = config.intermediate_dim;

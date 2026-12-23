@@ -208,52 +208,7 @@ impl ArchConstraints {
 /// GH-329: Single source of truth — all rope_type inference MUST go through here.
 #[must_use]
 pub fn infer_rope_type(arch: &str) -> u32 {
-    let arch_lower = arch.to_lowercase();
-    // NEOX style (type 2): pairs offset by n_rot/2
-    // This list matches llama.cpp's llama-model.cpp:7763-7811
-    const NEOX_ARCHITECTURES: &[&str] = &[
-        "qwen",
-        "qwen2",
-        "qwen3",
-        "qwen3_5",
-        "qwen3.5",
-        "qwen35",
-        "stablelm",
-        "phi2",
-        "phi3",
-        "phi",
-        "gemma",
-        "gemma2",
-        "gemma3",
-        "starcoder2",
-        "gptneox",
-        "gpt_neox",
-        "falcon",
-        "falcon_h1",
-        "codeshell",
-        "orion",
-        "bert",
-        "nomic-bert",
-        "dbrx",
-        "olmo2",
-        "olmoe",
-        "plamo",
-        "plamo2",
-        "openelm",
-        "exaone",
-        "minicpm3",
-        "nemotron",
-        "internlm2",
-        "deepseek",
-        "deepseek2",
-    ];
-    for &neox_arch in NEOX_ARCHITECTURES {
-        if arch_lower.contains(neox_arch) {
-            return 2; // NEOX style
-        }
-    }
-    // NORM style (type 0): adjacent pairs - default for LLaMA, TinyLlama
-    0
+    apr_format::rope::infer_rope_type(arch)
 }
 
 /// Configuration for GGUF transformer inference
@@ -546,11 +501,7 @@ impl GGUFConfig {
             .metadata
             .rope_theta
             .unwrap_or_else(|| default_rope_theta_for_architecture(&architecture));
-        // GH-329: Read from APR metadata, infer from architecture when absent
-        let rope_type = apr
-            .metadata
-            .rope_type
-            .unwrap_or_else(|| infer_rope_type(&architecture));
+        let rope_type = apr.metadata.resolved_rope_type()?;
         let context_length = apr.metadata.max_position_embeddings.unwrap_or(0);
         // GH-330: EOS from APR metadata, with architecture contract fallback.
         // OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB (PMAT-908): only fall back to the
@@ -788,8 +739,9 @@ impl GGUFConfig {
         let query_pre_attn_scalar = model.query_pre_attn_scalar();
 
         // Read rope_type: 0 = NORM (adjacent pairs, default for LLaMA), 2 = NEOX (split halves)
-        // LLaMA models use type 0 (adjacent pairs) per llama.cpp's LLAMA_ROPE_TYPE_NORM
-        let rope_type = model.rope_type().unwrap_or(0);
+        let rope_type = model
+            .rope_type()
+            .unwrap_or_else(|| infer_rope_type(&architecture));
 
         // BOS token ID from GGUF metadata, with architecture-based fallback.
         // Weights-only GGUFs (e.g., from pacha) lack tokenizer.ggml.bos_token_id.
@@ -892,6 +844,8 @@ impl ValidatedModelConfig {
 
         // Upper-bound + range checks from model-metadata-bounds-v1.yaml
         validate_metadata_bounds(&config)?;
+        apr_format::rope::validate_rope_type(config.rope_type)
+            .map_err(RealizarError::InvalidConfiguration)?;
 
         // OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB (PMAT-908): every PRESENT special-token
         // id must be a reachable logit, i.e. < vocab_size. A stop-token id >=

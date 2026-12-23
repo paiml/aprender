@@ -275,6 +275,33 @@ fn apply_gguf_name_mapping(
 // add_tensor_with_quantization() for real packing. Export path uses
 // quantize_tensors() directly in apply_export_quantization (export.rs).
 
+/// Read model config from a source `.apr` v2 file so `apr_convert` preserves arch + `rope_type`.
+fn extract_apr_config(input_path: &Path) -> Option<GgufModelConfig> {
+    let bytes = fs::read(input_path).ok()?;
+    let reader = crate::format::v2::AprV2ReaderRef::from_bytes(&bytes).ok()?;
+    let m = reader.metadata();
+    m.architecture
+        .as_deref()
+        .and_then(GgufReader::valid_architecture)?;
+    Some(GgufModelConfig {
+        architecture: m.architecture.clone(),
+        hf_architecture: m.hf_architecture.clone(),
+        hf_model_type: m.hf_model_type.clone(),
+        hidden_size: m.hidden_size,
+        num_layers: m.num_layers,
+        num_heads: m.num_heads,
+        num_kv_heads: m.num_kv_heads,
+        vocab_size: m.vocab_size,
+        intermediate_size: m.intermediate_size,
+        max_position_embeddings: m.max_position_embeddings,
+        rope_theta: m.rope_theta,
+        rms_norm_eps: m.rms_norm_eps,
+        rope_type: m.rope_type,
+        head_dim: m.head_dim,
+        ..Default::default()
+    })
+}
+
 /// Save tensors to output, using GGUF config if available for metadata fidelity.
 ///
 /// F-REGR-231: Preserves rope_type and other GGUF metadata.
@@ -395,6 +422,7 @@ pub fn apr_convert<P: AsRef<Path>>(
     }
 
     // Step 1: Load tensors
+    let gguf_config = gguf_config.or_else(|| extract_apr_config(input_path));
     let tensors = load_model_tensors(input_path)?;
     // PMAT-274 FIX: Use input FILE size (not raw F32 tensor bytes) for fair comparison.
     // calculate_tensor_size() counts decompressed F32 bytes (no headers/metadata), but
@@ -433,7 +461,8 @@ pub fn apr_convert<P: AsRef<Path>>(
     // Step 2: Handle Q4K specially - store raw Q4K bytes in APR format
     // PMAT-154: Pass tokenizer so APR files are self-contained (Jidoka)
     if options.quantize == Some(QuantizationType::Q4K) {
-        save_model_tensors_q4k(&tensors, output_path, gguf_tokenizer.as_ref())?;
+        let cfg = gguf_config.as_ref();
+        save_q4k_with_config(&tensors, output_path, cfg, gguf_tokenizer.as_ref())?;
         return Ok(ConvertReport::build(
             original_size,
             output_path,

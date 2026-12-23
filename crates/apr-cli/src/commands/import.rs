@@ -177,7 +177,7 @@ fn parse_architecture(arch: Option<&str>) -> Result<Architecture> {
         Some("gpt-neox" | "gpt_neox" | "pythia") => Ok(Architecture::GptNeoX),
         Some("opt" | "galactica") => Ok(Architecture::Opt),
         Some("phi" | "phi3" | "phi4") => Ok(Architecture::Phi),
-        Some("gemma" | "gemma2" | "gemma3") => Ok(Architecture::Llama),
+        Some("gemma" | "gemma2" | "gemma3") => Ok(Architecture::Gemma),
         Some("gemma-embedding2") => Ok(Architecture::EmbeddingGemma2),
         Some(unsupported @ ("falcon" | "mamba" | "t5")) => Err(CliError::ValidationFailed(format!(
             "Architecture '{unsupported}' is not yet supported. Tracking: https://github.com/anthropics/aprender/issues"

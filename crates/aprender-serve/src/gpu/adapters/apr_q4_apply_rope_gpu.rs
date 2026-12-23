@@ -17,7 +17,8 @@ impl GpuModelQ4 {
         hidden_dim: usize,
         num_heads: usize,
         num_kv_heads: usize,
-    ) {
+    ) -> Result<()> {
+        let _ = self.config.resolved_rope_type()?;
         let head_dim = hidden_dim / num_heads;
         let kv_dim = num_kv_heads * head_dim;
         let qkv_dim = hidden_dim + 2 * kv_dim;
@@ -34,7 +35,7 @@ impl GpuModelQ4 {
                 num_heads,
                 head_dim,
                 theta,
-            );
+            )?;
 
             // Apply RoPE to K
             let k_start = qkv_start + hidden_dim;
@@ -44,8 +45,9 @@ impl GpuModelQ4 {
                 num_kv_heads,
                 head_dim,
                 theta,
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Apply RoPE to a single Q or K tensor at given position
@@ -56,10 +58,11 @@ impl GpuModelQ4 {
         num_heads: usize,
         head_dim: usize,
         theta: f32,
-    ) {
+    ) -> Result<()> {
         let half_dim = head_dim / 2;
         let pos_f32 = position as f32;
         let head_dim_f32 = head_dim as f32;
+        let rope_type = self.config.resolved_rope_type()?;
 
         for h in 0..num_heads {
             let head_start = h * head_dim;
@@ -69,8 +72,11 @@ impl GpuModelQ4 {
                 let angle = pos_f32 * freq;
                 let (sin_val, cos_val) = angle.sin_cos();
 
-                let idx1 = head_start + i;
-                let idx2 = head_start + half_dim + i;
+                let (idx1, idx2) = if rope_type == 2 {
+                    (head_start + i, head_start + half_dim + i)
+                } else {
+                    (head_start + 2 * i, head_start + 2 * i + 1)
+                };
 
                 if idx2 < x.len() {
                     let x1 = x[idx1];
@@ -81,6 +87,7 @@ impl GpuModelQ4 {
                 }
             }
         }
+        Ok(())
     }
 
     /// Simple attention (CPU, single-token)

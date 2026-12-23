@@ -38,6 +38,7 @@ fn tiny_transformer() -> AprTransformer {
         num_experts: None,
         num_experts_per_tok: None,
         expert_intermediate_size: None,
+        rope_type: None,
     };
     AprTransformer {
         token_embedding: vec![0.01; vocab_size * hidden_dim],

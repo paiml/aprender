@@ -119,8 +119,8 @@ impl AprV2Model {
             });
         }
 
-        let metadata: AprMetadata = if header.metadata_size > 0 {
-            serde_json::from_slice(&data_slice[metadata_start..metadata_end]).unwrap_or_default()
+        let metadata = if header.metadata_size > 0 {
+            AprMetadata::from_apr_json(&data_slice[metadata_start..metadata_end])?
         } else {
             AprMetadata::default()
         };

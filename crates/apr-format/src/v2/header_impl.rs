@@ -442,7 +442,14 @@ impl AprV2Metadata {
         // map entry. Value::Object deduplicates (last value wins).
         let value: serde_json::Value = serde_json::from_slice(data)
             .map_err(|e| V2FormatError::MetadataError(e.to_string()))?;
-        serde_json::from_value(value).map_err(|e| V2FormatError::MetadataError(e.to_string()))
+        let parsed_rt =
+            crate::rope::parse_json_rope_type(&value).map_err(V2FormatError::MetadataError)?;
+        let mut meta: Self = serde_json::from_value(value)
+            .map_err(|e| V2FormatError::MetadataError(e.to_string()))?;
+        if meta.rope_type.is_none() {
+            meta.rope_type = parsed_rt;
+        }
+        Ok(meta)
     }
 }
 

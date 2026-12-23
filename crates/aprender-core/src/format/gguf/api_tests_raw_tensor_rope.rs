@@ -55,8 +55,14 @@ fn test_rope_type_inference_qwen_variants() {
 
 #[test]
 fn test_rope_type_inference_other_architectures() {
-    // Test non-qwen architectures get NORM style
-    for arch in ["llama", "mistral", "phi", "falcon", "gpt2"] {
+    // NORM architectures get rope_type=0; NEOX architectures (phi, falcon) get rope_type=2
+    for (arch, expected) in [
+        ("llama", 0),
+        ("mistral", 0),
+        ("gpt2", 0),
+        ("phi", 2),
+        ("falcon", 2),
+    ] {
         let file = NamedTempFile::with_suffix(".gguf").expect("create temp file");
 
         let tensors = vec![GgufTensor {
@@ -78,8 +84,8 @@ fn test_rope_type_inference_other_architectures() {
         let result = load_gguf_with_tokenizer(file.path()).expect("load");
         assert_eq!(
             result.model_config.rope_type,
-            Some(0),
-            "Architecture '{arch}' should use NORM rope_type=0"
+            Some(expected),
+            "Architecture '{arch}' should use rope_type={expected}"
         );
     }
 }

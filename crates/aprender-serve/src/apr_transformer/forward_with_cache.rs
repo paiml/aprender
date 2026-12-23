@@ -50,6 +50,7 @@ impl AprTransformer {
         cache: &mut AprKVCache,
         position: usize,
     ) -> Result<Vec<f32>> {
+        self.config.resolved_rope_type()?;
         let force_f32 = std::env::var("APR_FORCE_F32").is_ok();
         let trace_enabled = std::env::var("REALIZE_TRACE").is_ok();
 

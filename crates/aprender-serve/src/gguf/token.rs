@@ -25,13 +25,8 @@ impl GGUFModel {
     pub fn rope_type(&self) -> Option<u32> {
         let arch = self.architecture()?;
         let key = crate::gguf::keys::arch_key(arch, crate::gguf::keys::ROPE_SCALING_TYPE);
-        // Try rope type from scaling type first
-        if let Some(GGUFValue::String(s)) = self.metadata.get(&key) {
-            match s.as_str() {
-                "none" | "linear" => return Some(0), // NORM style
-                "yarn" | "neox" => return Some(2),   // NEOX style
-                _ => {},
-            }
+        if matches!(self.metadata.get(&key), Some(GGUFValue::String(s)) if s == "neox") {
+            return Some(apr_format::rope::ROPE_TYPE_NEOX);
         }
         // GH-329: Use shared inference function (single source of truth)
         Some(crate::gguf::infer_rope_type(arch))

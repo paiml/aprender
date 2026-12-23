@@ -128,6 +128,12 @@ fn v2_metadata_to_flat(meta: &crate::format::v2::AprV2Metadata) -> AprMetadata {
             metadata.insert("rope_theta".into(), JsonValue::Number(n));
         }
     }
+    if let Some(v) = meta.rope_type {
+        metadata.insert(
+            "rope_type".into(),
+            JsonValue::Number(serde_json::Number::from(v)),
+        );
+    }
     if let Some(v) = meta.rms_norm_eps {
         if let Some(n) = serde_json::Number::from_f64(v as f64) {
             metadata.insert("rms_norm_eps".into(), JsonValue::Number(n));
@@ -506,6 +512,9 @@ impl AprWriter {
                     v2_meta.max_position_embeddings = value.as_u64().map(|v| v as usize);
                 }
                 "rope_theta" => v2_meta.rope_theta = value.as_f64().map(|v| v as f32),
+                "rope_type" => {
+                    v2_meta.rope_type = value.as_u64().and_then(|v| u32::try_from(v).ok())
+                }
                 "rms_norm_eps" => v2_meta.rms_norm_eps = value.as_f64().map(|v| v as f32),
                 "head_dim" => v2_meta.head_dim = value.as_u64().map(|v| v as usize),
                 "num_experts" => v2_meta.num_experts = value.as_u64().map(|v| v as usize),
