@@ -1,0 +1,82 @@
+metadata:
+  version: '1.0.0'
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: >-
+    aprender-core gradients and late state: accumulation in the graph, masked softmax, VAE sampling,
+    one-hot, lazily created optimizer state. Masked scores are -inf, so this is not softmax-kernel-v1,
+    whose inputs are finite. Theorems are about real numbers; f32 rounding and that the Rust code
+    follows the formulas are tested, not proved.
+  references: ['Goodfellow, Bengio & Courville (2016) Deep Learning', 'Kingma & Ba (2015) Adam', 'Kingma & Welling (2014) Auto-Encoding Variational Bayes']
+  depends_on: [softmax-kernel-v1]
+  valid_under: {world: committed}
+equations:
+  graph_accumulate: {formula: 'grad(w) after backward g_1..g_n = Σ g_k', preconditions: ['no zero_grad or clear_graph in between'], lean_theorem: ProvableContracts.Autograd.graphAccum_from_none}
+  graph_reset: {formula: 'grad(w) = none after zero_grad or clear_graph', lean_theorem: ProvableContracts.Autograd.graphClear_clears}
+  graph_after_reset: {formula: 'grad(w) after zero_grad = Σ of the later g only', lean_theorem: ProvableContracts.Autograd.graphZeroGrad_resets}
+  graph_old_rule: {formula: 'old: 2 then 5 reads 5; new reads 7', lean_theorem: ProvableContracts.Autograd.graphOld_vs_new}
+  masked_softmax: {formula: 'σ_i = 0 if masked else exp(x_i) / Σ_free exp(x_j)', preconditions: ['at least one free position'], lean_theorem: ProvableContracts.Autograd.maskedSoftmax_spec}
+  masked_softmax_slice: {formula: 'free: exp(x_i − m) / (Σ_free exp(x_j − m) + k·δ); masked: 0', preconditions: ['δ >= 0'], lean_theorem: ProvableContracts.Autograd.maskedSoftmax1d_spec}
+  masked_stand_in: {formula: 'σ(x with s at masked) → masked σ(x) as s → −∞', lean_theorem: ProvableContracts.Autograd.maskedStandIn_tendsto}
+  sample_backward: {formula: '∂/∂μ = g; ∂/∂logvar = g·ε·exp(logvar/2)/2', preconditions: ['ε held fixed'], lean_theorem: ProvableContracts.Autograd.sample_rightBackward}
+  sample_old_backward: {formula: 'zero gradient is not the backward step of μ + exp(logvar/2)·ε', lean_theorem: ProvableContracts.Autograd.sample_old_zero_wrong}
+  one_hot_backward: {formula: '∂/∂x_(b,i) = g_(b,i); class columns dropped', preconditions: ['class_label < num_classes'], lean_theorem: ProvableContracts.Autograd.oneHot_rightBackward}
+  sgd_late_state: {formula: 'velocity made as 0 at the first gradient = velocity 0 from the start', lean_theorem: ProvableContracts.Autograd.sgd_lazy_eq_eager}
+  adam_late_state: {formula: '(m, v) made as 0 at the first gradient = 0 from the start, shared t', lean_theorem: ProvableContracts.Autograd.adam_lazy_eq_eager}
+  adam_shared_step: {formula: 'first update at shared t = 2 ≠ first update at own t = 1 (example: β1 = 0, β2 = 1/2, ε = 0)', lean_theorem: ProvableContracts.Autograd.adam_shared_t_differs}
+proof_obligations:
+- id: CG-001
+  type: invariant
+  property: Gradients add up over backward calls, with any forwards between
+  formal: '∀ g_1..g_n: grad = Σ g_k'
+  lean: {theorem: ProvableContracts.Autograd.graphAccum_from_none, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'State machine of one weight; g_k is what one walk hands the leaf, the walk itself is not modelled.'}
+- id: CG-002
+  type: invariant
+  property: zero_grad starts the sum again; clear_graph removes it (graphClear_clears)
+  formal: '∀ history: zero_grad ⇒ grad = Σ later g'
+  lean: {theorem: ProvableContracts.Autograd.graphZeroGrad_resets, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'The old rule is in graphOld_vs_new and graphOld_overwrites.'}
+- id: CG-003
+  type: invariant
+  property: Masked positions get 0, free ones the softmax over the free, sum 1
+  formal: '(∃ i free) ⇒ Σ σ_i = 1 ∧ (i masked ⇒ σ_i = 0)'
+  lean: {theorem: ProvableContracts.Autograd.maskedSoftmax_spec, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'Exact 0 rests on exp(f32::MIN - max) underflowing to 0; with a finite stand-in in exact reals it is positive (maskedStandIn_pos).'}
+- id: CG-004
+  type: equivalence
+  property: Sampling step backward formula for mean and log variance
+  formal: '∀ ε x: backward = derivative of μ + exp(logvar/2)·ε'
+  lean: {theorem: ProvableContracts.Autograd.sample_rightBackward, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'ε is a constant; shapes are equal, no broadcasting.'}
+- id: CG-005
+  type: equivalence
+  property: concat_one_hot backward drops the class columns
+  formal: '∀ x g: ∂/∂x_(b,i) = g_(b,i)'
+  lean: {theorem: ProvableContracts.Autograd.oneHot_rightBackward, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'Flat row-major layout is modelled as pairs. The code does not check class_label < num_classes.'}
+- id: CG-006
+  type: equivalence
+  property: Late momentum state equals zero state from the start
+  formal: '∀ history: lazy parameters = eager parameters'
+  lean: {theorem: ProvableContracts.Autograd.sgd_lazy_eq_eager, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'Fixed lr, momentum and weight decay. RMSprop and AdamW have no instance of their own.'}
+- id: CG-007
+  type: equivalence
+  property: Late Adam state equals zero state from the start under the shared step count
+  formal: '∀ history: lazy = eager ∧ shared t'
+  lean: {theorem: ProvableContracts.Autograd.adam_lazy_eq_eager, module: ProvableContracts.Theorems.Autograd.CoreGradients, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.Calculus.FDeriv.Mul], notes: 'Not equal to a per-weight step count (adam_shared_t_differs): the bias correction of a late weight uses the shared t.'}
+falsification_tests:
+- {id: FALSIFY-CG-001, rule: Gradients add up, prediction: 'two backward calls give the sum', test: cargo test -p aprender-core --lib gradients_add_up_over_two_backward_calls_and_survive_a_forward, if_fails: register_tensor drops the stored gradient}
+- {id: FALSIFY-CG-002, rule: zero_grad resets the graph copy, prediction: 'after zero_grad only the new gradient', test: cargo test -p aprender-core --lib module_zero_grad_resets_the_gradient_the_optimizer_reads, if_fails: zero_grad leaves the graph gradient}
+- {id: FALSIFY-CG-003, rule: Masked positions get 0, prediction: '-inf scores give probability 0', test: cargo test -p aprender-core --lib softmax_accepts_masked_positions_and_gives_them_zero, if_fails: finite_masks broken}
+- {id: FALSIFY-CG-004, rule: Masked positions get exactly 0 at any length, prediction: 'n from 3 to 1000', test: cargo test -p aprender-core --lib softmax_1d_gives_exactly_zero_to_masked_positions_of_any_length, if_fails: SIMD remainder not zeroed}
+- {id: FALSIFY-CG-005, rule: Sampling gradient matches central difference, prediction: 'encoder gets the gradient', test: cargo test -p aprender-core --lib reparameterize_gradient_matches_central_difference_and_reaches_encoder, if_fails: sampling not recorded}
+- {id: FALSIFY-CG-006, rule: One-hot gradient matches central difference, prediction: 'conditional VAE encoder gets the gradient', test: cargo test -p aprender-core --lib cvae_decoder_gradient_matches_central_difference_and_reaches_encoder, if_fails: concat_one_hot not recorded}
+- {id: FALSIFY-CG-007, rule: Late first gradient updates the parameter, prediction: 'SGD momentum, Adam, AdamW and RMSprop do not panic', test: cargo test -p aprender-core --lib late_first_gradient_updates_the_parameter_in_every_optimizer, if_fails: state slot not created}
+kani_harnesses:
+- {id: KANI-CG-001, obligation: CG-001, bound: 4, strategy: stub_float}
+- {id: KANI-CG-002, obligation: CG-002, bound: 4, strategy: stub_float}
+- {id: KANI-CG-003, obligation: CG-003, bound: 4, strategy: stub_float}
+- {id: KANI-CG-004, obligation: CG-004, bound: 4, strategy: stub_float}
+- {id: KANI-CG-005, obligation: CG-005, bound: 4, strategy: stub_float}
+- {id: KANI-CG-006, obligation: CG-006, bound: 4, strategy: stub_float}
+- {id: KANI-CG-007, obligation: CG-007, bound: 4, strategy: stub_float}
+qa_gate:
+  id: F-CG-001
+  name: Core Gradients Contract
+  pass_criteria: All 7 falsification tests pass
