@@ -240,3 +240,33 @@ fn test_randaugment_translate_empty_image_gives_empty() {
     let result = ra.apply_single(&[], AugmentationType::TranslateY, 4, 4);
     assert!(result.is_empty());
 }
+
+#[test]
+fn augment_empty_translate_x_zero_height_returns_empty() {
+    let ra = RandAugment::new(1, 30);
+    let out = ra.apply_single(&[], AugmentationType::TranslateX, 0, 10);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn augment_empty_translate_y_zero_width_returns_empty() {
+    let ra = RandAugment::new(1, 30);
+    let out = ra.apply_single(&[], AugmentationType::TranslateY, 10, 0);
+    assert!(out.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "image of 1 values does not hold whole")]
+fn augment_empty_translate_x_overflow_dims_is_refused() {
+    let ra = RandAugment::new(1, 15);
+    let k = (usize::MAX / 2) + 2;
+    let _ = ra.apply_single(&[0.5], AugmentationType::TranslateX, k, k);
+}
+
+#[test]
+#[should_panic(expected = "image of 1 values does not hold whole")]
+fn augment_empty_translate_y_overflow_dims_is_refused() {
+    let ra = RandAugment::new(1, 15);
+    let k = (usize::MAX / 2) + 2;
+    let _ = ra.apply_single(&[0.5], AugmentationType::TranslateY, k, k);
+}
