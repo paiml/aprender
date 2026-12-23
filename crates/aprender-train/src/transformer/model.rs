@@ -727,6 +727,7 @@ impl Transformer {
 mod tests {
     use super::*;
 
+    #[test]
     fn test_transformer_tiny_forward() {
         let config = TransformerConfig::tiny();
         let transformer = Transformer::new(&config);
