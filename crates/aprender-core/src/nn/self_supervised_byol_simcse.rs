@@ -122,6 +122,10 @@ impl SimCSE {
             temperature > 0.0,
             "temperature must be positive, got {temperature}"
         );
+        assert!(
+            temperature.is_finite() && (1.0 / temperature).is_finite(),
+            "temperature must be positive and finite with finite reciprocal, got {temperature}"
+        );
         Self { temperature }
     }
 

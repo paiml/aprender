@@ -65,6 +65,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Few-shot networks refuse more**: `PrototypicalNetwork` needs one embedding length across all classes and refuses NaN in `classify`, which now starts at the first prototype instead of a class 0 that may not exist; `MatchingNetwork` needs a finite temperature with a finite reciprocal.
 - **`SaliencyMap` refuses a huge epsilon**: when `2 * epsilon` overflows `f32`, every gradient came out as 0.
 - **Attention transfer and self distillation refuse more**: `compute_attention_map` checks `channels * spatial` for overflow, and `SelfDistillation` needs a finite temperature with a finite reciprocal.
+- **`SimCSE` refuses a temperature without a use**: it needs a finite temperature with a finite reciprocal.
 
 ## [0.82.0] - 2026-12-19
 
