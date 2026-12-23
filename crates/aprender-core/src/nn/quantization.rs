@@ -514,5 +514,8 @@ pub use quantization_linear::*;
 #[path = "quantization_tests.rs"]
 mod quantization_tests;
 
+#[path = "quantization_input_tests.rs"]
+mod quantization_input_tests;
+
 #[path = "quantization_observer_tests.rs"]
 mod quantization_observer_tests;
