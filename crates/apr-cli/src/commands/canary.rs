@@ -9,7 +9,7 @@
 //!
 //! ```bash
 //! # Create canary test suite from original model
-//! apr canary create model.apr --input reference.wav --output canary.json
+//! apr canary create model.apr --output canary.json
 //!
 //! # Check optimized model against canary
 //! apr canary check model-optimized.apr --canary canary.json
@@ -33,9 +33,9 @@ pub enum CanaryCommands {
         #[arg(value_name = "FILE")]
         file: ModelPath,
 
-        /// Input file (e.g. wav)
-        #[arg(long)]
-        input: InputFile,
+        /// Refused: a canary records weight statistics and runs no input
+        #[arg(long, hide = true)]
+        input: Option<InputFile>,
 
         /// Output json file
         #[arg(long)]
@@ -106,7 +106,14 @@ pub(crate) fn run(command: CanaryCommands) -> Result<()> {
             file,
             input,
             output,
-        } => create_canary(&file, &input, &output),
+        } => match input {
+            Some(_) => Err(CliError::ValidationFailed(
+                "--input is not supported: a canary records weight statistics and never runs \
+                 the model. Leave --input out."
+                    .to_string(),
+            )),
+            None => create_canary(&file, &output),
+        },
         CanaryCommands::Check { file, canary } => check_canary(&file, &canary),
     };
     if let Ok(ref r) = result {
@@ -126,6 +133,15 @@ fn load_tensor_data(model_path: &Path) -> Result<TensorDataMap> {
     let format = FormatType::from_magic(model_path)
         .or_else(|_| FormatType::from_extension(model_path))
         .map_err(|e| CliError::InvalidFormat(format!("Cannot detect format: {e}")))?;
+
+    // Mean and std skip NaN, and the loaders below skip what they cannot read.
+    let bad = aprender::format::rosetta::RosettaStone::new().data_errors(model_path);
+    if let Some(first) = bad.first() {
+        return Err(CliError::ValidationFailed(format!(
+            "{} tensor data violations, first: {first}",
+            bad.len()
+        )));
+    }
 
     match format {
         FormatType::SafeTensors => load_tensor_data_safetensors(model_path),
@@ -203,20 +219,12 @@ fn load_tensor_data_apr(path: &Path) -> Result<TensorDataMap> {
 }
 
 /// Create a canary test from a model
-fn create_canary(model_path: &Path, input_path: &Path, output_path: &Path) -> Result<()> {
+fn create_canary(model_path: &Path, output_path: &Path) -> Result<()> {
     use aprender::format::TensorStats;
-
-    // GH-515: Validate --input file exists (was silently ignored before)
-    if !input_path.as_os_str().is_empty() && input_path != Path::new("") {
-        if !input_path.exists() {
-            return Err(CliError::FileNotFound(input_path.to_path_buf()));
-        }
-    }
 
     println!("{}", "=== APR Canary Create ===".cyan().bold());
     println!();
     println!("Model: {}", model_path.display());
-    println!("Input: {}", input_path.display());
     println!("Output: {}", output_path.display());
     println!();
 

@@ -184,7 +184,7 @@ Imports from SafeTensors, HuggingFace Hub, and other formats.
 
 ```bash
 # Create canary from original model
-apr canary create model.apr --input ref.wav --output canary.json
+apr canary create model.apr --output canary.json
 
 # Check optimized model against canary
 apr canary check model-optimized.apr --canary canary.json
@@ -439,7 +439,7 @@ fi
 apr convert model.apr --quantize int8 -o model-int8.apr
 
 # Verify no regression
-apr canary create model.apr --input test.wav --output canary.json
+apr canary create model.apr --output canary.json
 apr canary check model-int8.apr --canary canary.json
 
 # Export for deployment

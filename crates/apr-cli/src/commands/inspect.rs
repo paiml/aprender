@@ -206,7 +206,7 @@ pub(crate) fn run(
                     show_weights,
                 );
                 if show_quality {
-                    output_quality_text(&metadata_info, &header);
+                    output_quality_text(path, &metadata_info, &header);
                 }
             }
             Ok(())

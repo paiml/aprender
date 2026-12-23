@@ -94,12 +94,9 @@ pub(crate) fn run(path: &Path, no_gpu: bool, json: bool, verbose: bool) -> Resul
     if passed_count == total_count {
         println!(
             "\n{}",
-            format!(
-                "✅ {}/{} STAGES PASSED. MODEL PROVEN CORRECT.",
-                passed_count, total_count
-            )
-            .green()
-            .bold()
+            format!("✅ {}/{} STAGES PASSED.", passed_count, total_count)
+                .green()
+                .bold()
         );
         contract_post_apr_model_validity!(&());
         contract_post_model_integrity_check!(&());
@@ -174,15 +171,30 @@ fn detect_architecture(path: &Path) -> Option<String> {
 fn run_real_checks(path: &Path, no_gpu: bool) -> Result<Vec<StageResult>, CliError> {
     // Dispatch based on file extension
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    match ext.to_lowercase().as_str() {
+    let ext = ext.to_lowercase();
+    if !["apr", "gguf", "safetensors"].contains(&ext.as_str()) {
+        return Err(CliError::InvalidFormat(format!(
+            "Unsupported format: {ext}. Use .apr, .gguf, or .safetensors"
+        )));
+    }
+    // The data comes first: a forward pass over a broken file can panic.
+    let data = check_data_quality(path);
+    if !data.passed {
+        // A file that cannot even be listed is an error, in JSON mode too.
+        aprender::format::rosetta::RosettaStone::new()
+            .inspect(path)
+            .map_err(|e| {
+                CliError::ValidationFailed(format!("the file cannot be read whole: {e}"))
+            })?;
+        return Ok(vec![data]);
+    }
+    let mut stages = match ext.as_str() {
         "apr" => run_real_checks_apr(path),
         "gguf" => run_real_checks_gguf(path, no_gpu),
-        "safetensors" => run_real_checks_safetensors(path),
-        _ => Err(CliError::InvalidFormat(format!(
-            "Unsupported format: {}. Use .apr, .gguf, or .safetensors",
-            ext
-        ))),
-    }
+        _ => run_real_checks_safetensors(path),
+    }?;
+    stages.push(data);
+    Ok(stages)
 }
 
 /// Build a stage result from a boolean tensor-existence check.
@@ -290,10 +302,10 @@ fn run_real_checks_apr(path: &Path) -> Result<Vec<StageResult>, CliError> {
 
     Ok(vec![
         StageResult {
-            name: "Tokenizer",
-            eli5: "Words → numbers",
+            name: "Token Forward",
+            eli5: "Numbers in, scores out",
             passed: forward_ok,
-            details: Some(format!("tokens={test_tokens:?}")),
+            details: Some(format!("ids {test_tokens:?} ran; tokenizer not checked")),
         },
         tensor_check_stage(
             "Embedding",
@@ -499,49 +511,21 @@ fn run_real_checks_gguf(path: &Path, no_gpu: bool) -> Result<Vec<StageResult>, C
         check_gguf_lm_head(&mapped, model.config().vocab_size),
         check_logits_real(&model),
         check_sampler_real(&model),
-        // GH-648: Add data quality stage so check and validate agree.
-        // Previously check only tested structure (tensor names) while validate tested data.
-        check_gguf_data_quality(path),
     ])
 }
 
-/// GH-648: Run RosettaStone data-quality check so `check` and `validate` agree.
-/// Previously `check` tested only structure (tensor names), not data (NaN/zeros).
+/// GH-648: `check` and `validate` judge the data with the same scan, for every format.
 #[cfg(feature = "inference")]
-fn check_gguf_data_quality(path: &Path) -> StageResult {
-    use aprender::format::rosetta::RosettaStone;
-    let rosetta = RosettaStone::new();
-    match rosetta.validate(path) {
-        Ok(report) => {
-            let issues = report.failed_tensor_count;
-            let all_zeros = report.all_zero_tensors.len();
-            if report.is_valid && all_zeros == 0 {
-                StageResult {
-                    name: "Data Quality",
-                    eli5: "No corrupt tensors",
-                    passed: true,
-                    details: Some(format!(
-                        "{} tensors checked, 0 violations",
-                        report.tensors.len()
-                    )),
-                }
-            } else {
-                StageResult {
-                    name: "Data Quality",
-                    eli5: "No corrupt tensors",
-                    passed: false,
-                    details: Some(format!(
-                        "{issues} failed, {all_zeros} all-zeros (run `apr validate` for details)"
-                    )),
-                }
-            }
-        }
-        Err(e) => StageResult {
-            name: "Data Quality",
-            eli5: "No corrupt tensors",
-            passed: false,
-            details: Some(format!("Validation failed: {e}")),
-        },
+fn check_data_quality(path: &Path) -> StageResult {
+    let bad = aprender::format::rosetta::RosettaStone::new().data_errors(path);
+    StageResult {
+        name: "Data Quality",
+        eli5: "No corrupt tensors",
+        passed: bad.is_empty(),
+        details: Some(bad.first().map_or_else(
+            || "every tensor read, no violation".to_string(),
+            |e| format!("{} violations, first: {e}; other stages not run", bad.len()),
+        )),
     }
 }
 
@@ -584,10 +568,10 @@ fn run_real_checks_safetensors(path: &Path) -> Result<Vec<StageResult>, CliError
 
     Ok(vec![
         StageResult {
-            name: "Tokenizer",
-            eli5: "Words → numbers",
+            name: "Token Forward",
+            eli5: "Numbers in, scores out",
             passed: forward_ok,
-            details: Some(format!("tokens={test_tokens:?}")),
+            details: Some(format!("ids {test_tokens:?} ran; tokenizer not checked")),
         },
         tensor_check_stage(
             "Embedding",

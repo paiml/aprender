@@ -605,7 +605,7 @@ Define reference inputs with expected outputs for regression testing:
 
 ```bash
 # Create canary test suite
-apr canary create model.apr --input test.wav --output canary.json
+apr canary create model.apr --output canary.json
 
 # Validate optimized model against canary
 apr canary check model-optimized.apr --canary canary.json

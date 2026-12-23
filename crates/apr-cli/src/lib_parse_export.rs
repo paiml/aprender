@@ -200,7 +200,7 @@
                     output,
                 } => {
                     assert_eq!(file, PathBuf::from("model.apr"));
-                    assert_eq!(input, PathBuf::from("audio.wav"));
+                    assert_eq!(*input.expect("parsed"), PathBuf::from("audio.wav"));
                     assert_eq!(output, PathBuf::from("canary.json"));
                 }
                 _ => panic!("Expected Create subcommand"),

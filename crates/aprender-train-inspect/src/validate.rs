@@ -166,11 +166,22 @@ impl IntegrityChecker {
             warnings.push("File size is unusually small - may be corrupted".to_string());
         }
 
-        // In real implementation, would also check:
-        // - Tensor shapes consistency
-        // - NaN/Inf values
-        // - Data type consistency
-        // - Architecture constraints
+        // The tensor data itself, with the scan `apr validate` uses. A file it cannot
+        // read is not a file it can pass.
+        let start = std::time::Instant::now();
+        let bad = aprender::format::rosetta::RosettaStone::new().data_errors(path);
+        checks.push(ValidationCheck {
+            name: "Tensor data".to_string(),
+            passed: bad.is_empty(),
+            duration_ms: start.elapsed().as_millis() as u64,
+        });
+        issues.extend(bad.into_iter().map(|message| ValidationIssue {
+            code: "V003".to_string(),
+            message,
+            severity: Severity::Error,
+            suggestion: None,
+            tensor: None,
+        }));
 
         let valid = !issues.iter().any(|i| i.severity == Severity::Error);
 
@@ -228,6 +239,21 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    /// A model passes on its tensor data, not on its name and size (#6532).
+    #[test]
+    fn test_validation_reads_the_tensor_data() {
+        let dir = tempfile::tempdir().expect("dir");
+        for (bad, valid) in [(1.0_f32, true), (f32::NAN, false)] {
+            let path = dir.path().join("m.safetensors");
+            let data: Vec<f32> = (0..400).map(|i| i as f32 * 0.01).chain([bad]).collect();
+            let tensor = ("w".to_string(), (data, vec![401]));
+            aprender::serialization::safetensors::save_safetensors(&path, &[tensor].into())
+                .expect("write");
+            let result = validate_model(&path).expect("validate");
+            assert_eq!(result.valid, valid, "{:?}", result.issues);
+        }
+    }
 
     #[test]
     fn test_validation_missing_file() {
@@ -388,8 +414,13 @@ mod tests {
         let result = checker
             .validate(file.path())
             .expect("operation should succeed");
-        // Non-strict mode: unsafe format is warning, not error
-        assert!(result.valid);
+        // Non-strict mode: the unsafe format is a warning, but 2000 zero bytes hold no
+        // tensor that could be read, and that is an error.
+        assert!(result
+            .issues
+            .iter()
+            .any(|i| i.code == "V002" && i.severity == Severity::Warning));
+        assert!(!result.valid);
     }
 
     #[test]

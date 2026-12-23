@@ -1857,6 +1857,7 @@ name = "aprender-train-inspect"
 version = "0.83.0"
 dependencies = [
  "aprender-build-sha",
+ "aprender-core",
  "aprender-train",
  "aprender-train-common",
  "assert_cmd",

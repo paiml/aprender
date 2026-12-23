@@ -128,9 +128,9 @@
         assert!(result.is_err(), "compare-hf requires --hf");
     }
 
-    /// Test that 'apr canary create' without --input fails
+    /// A canary runs no input, so 'apr canary create' does not ask for one
     #[test]
-    fn test_missing_canary_create_input() {
+    fn test_canary_create_needs_no_input() {
         let args = vec![
             "apr",
             "canary",
@@ -140,7 +140,7 @@
             "canary.json",
         ];
         let result = parse_cli(args);
-        assert!(result.is_err(), "canary create requires --input");
+        assert!(result.is_ok(), "canary create takes no --input");
     }
 
     /// Test that 'apr canary check' without --canary fails

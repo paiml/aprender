@@ -337,7 +337,7 @@ mod inspect_tests {
         };
         let mut header = mk_header(true);
         header.flags = header.flags.with(AprV2Flags::HAS_VOCAB);
-        let q = compute_quality_score(&meta, &header);
+        let q = compute_quality_score(&meta, &header, true);
         assert!(
             q.ship_ready,
             "ship-ready model must score ≥ 90 per AC-SHIP2-007 (got {})",
@@ -360,7 +360,7 @@ mod inspect_tests {
         };
         let mut header = mk_header(true);
         header.flags = header.flags.with(AprV2Flags::HAS_VOCAB);
-        let q = compute_quality_score(&meta, &header);
+        let q = compute_quality_score(&meta, &header, true);
         assert!(
             !q.ship_ready,
             "pre-§84 cascade model must NOT be ship-ready (got {})",
@@ -393,7 +393,7 @@ mod inspect_tests {
         };
         let mut header = mk_header(false); // ← invalid
         header.flags = header.flags.with(AprV2Flags::HAS_VOCAB);
-        let q = compute_quality_score(&meta, &header);
+        let q = compute_quality_score(&meta, &header, true);
         assert_eq!(
             q.physics, 0,
             "invalid checksum must zero physics sub-score"
@@ -411,7 +411,7 @@ mod inspect_tests {
     fn pmat_690_p3a_quality_json_emits_breakdown() {
         let meta = MetadataInfo::default();
         let header = mk_header(true);
-        let q = compute_quality_score(&meta, &header);
+        let q = compute_quality_score(&meta, &header, true);
         let json = q.to_json();
         let obj = json.as_object().expect("JSON object");
         assert!(obj.contains_key("score"));
@@ -433,6 +433,27 @@ mod inspect_tests {
                 breakdown.contains_key(key),
                 "breakdown MUST include `{key}` so operators can debug a sub-90 score"
             );
+        }
+    }
+}
+#[cfg(test)]
+mod quality_data_tests {
+    use super::*;
+
+    /// Physics points come from the tensors, not from the header checksum (#6532).
+    #[test]
+    fn a_zeroed_tensor_earns_no_physics_points() {
+        use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+        let dir = tempfile::tempdir().expect("dir");
+        for (value, sound) in [(0.5_f32, true), (0.0, false)] {
+            let mut writer = AprV2Writer::new(AprV2Metadata::new("t"));
+            let data = (0..32).map(|i| value * i as f32).collect();
+            writer.add_tensor_f32_owned("lm_head.weight", vec![8, 4], data);
+            let mut out = Vec::new();
+            writer.write_to(&mut out).expect("write");
+            let path = dir.path().join("m.apr");
+            std::fs::write(&path, out).expect("write");
+            assert_eq!(data_sound(&path), sound);
         }
     }
 }

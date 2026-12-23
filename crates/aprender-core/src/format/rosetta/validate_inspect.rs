@@ -86,6 +86,25 @@ impl RosettaStone {
         })
     }
 
+    /// The one answer to "is the tensor data of this file sound?", for every command that
+    /// reports health (#6532): one line for each NaN, Inf, all-zero, constant, unreadable or
+    /// missing tensor, or the reason the file could not be read whole. Empty means sound.
+    /// One difference to [`Self::validate`]: a bias of zeros is what a fresh or a bias-free
+    /// trained layer holds, so it is not an error here.
+    #[must_use]
+    pub fn data_errors(&self, path: impl AsRef<Path>) -> Vec<String> {
+        match self.validate(path) {
+            Err(e) => vec![e.to_string()],
+            Ok(r) if r.tensors.is_empty() => vec!["no tensor data could be read".to_string()],
+            Ok(r) => r
+                .tensors
+                .iter()
+                .filter(|t| !(t.is_all_zeros() && t.name.to_lowercase().ends_with("bias")))
+                .flat_map(|t| t.failures.iter().map(move |f| format!("{}: {f}", t.name)))
+                .collect(),
+        }
+    }
+
     /// Build a FAILING `TensorValidation` for a tensor the reader could not decode.
     ///
     /// A tensor that cannot be read is the strongest possible signal that a file is

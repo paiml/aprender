@@ -47,6 +47,8 @@ pub(crate) mod compile;
 pub(crate) mod constrained_run;
 pub(crate) mod convert;
 pub(crate) mod copy_tag;
+#[cfg(test)]
+mod data_scan_tests;
 pub(crate) mod ddp_metrics_classifier;
 pub(crate) mod ddp_metrics_lint;
 pub(crate) mod debug;

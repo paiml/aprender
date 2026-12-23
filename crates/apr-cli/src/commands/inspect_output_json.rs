@@ -51,7 +51,7 @@ fn output_json_with_quality(
         return output_json(path, file_size, header, metadata);
     }
 
-    let quality = compute_quality_score(&metadata, header);
+    let quality = compute_quality_score(&metadata, header, data_sound(path));
     let (v_maj, v_min) = header.version;
     let architecture = metadata.architecture.clone();
     let num_layers = metadata.num_layers;
@@ -84,6 +84,13 @@ fn output_json_with_quality(
     }
 }
 
+/// No NaN, Inf, all-zero or cut-off tensor: the scan `apr validate` uses.
+fn data_sound(path: &Path) -> bool {
+    aprender::format::rosetta::RosettaStone::new()
+        .data_errors(path)
+        .is_empty()
+}
+
 /// PMAT-690 P3-A: model quality score (0-100).
 ///
 /// Weighted sum of five sub-scores. The weights reflect SPEC §84 P3-A
@@ -93,7 +100,7 @@ fn output_json_with_quality(
 ///
 /// | Sub-score    | Weight | What it checks                                |
 /// |--------------|--------|-----------------------------------------------|
-/// | physics      | 20     | header.checksum_valid                         |
+/// | physics      | 20     | header checksum, and the tensor data scan     |
 /// | structural   | 20     | arch + hidden_size + num_layers + num_heads   |
 /// | provenance   | 25     | license + data_source + data_license non-null |
 /// | hf_identity  | 20     | hf_architecture + hf_model_type non-null      |
@@ -104,8 +111,16 @@ fn output_json_with_quality(
 /// recoverable one for distilled / from-scratch models without an
 /// embedded tokenizer. A model missing both HF identity AND
 /// provenance scores ≤ 55, well below the ship threshold.
-fn compute_quality_score(meta: &MetadataInfo, header: &HeaderData) -> QualityReport {
-    let physics = if header.checksum_valid { 20 } else { 0 };
+fn compute_quality_score(
+    meta: &MetadataInfo,
+    header: &HeaderData,
+    data_sound: bool,
+) -> QualityReport {
+    let physics = if header.checksum_valid && data_sound {
+        20
+    } else {
+        0
+    };
     let structural = {
         let mut score = 0;
         if meta
@@ -175,8 +190,8 @@ impl QualityReport {
 }
 
 /// PMAT-690 P3-A: text rendering of the quality block.
-fn output_quality_text(meta: &MetadataInfo, header: &HeaderData) {
-    let q = compute_quality_score(meta, header);
+fn output_quality_text(path: &Path, meta: &MetadataInfo, header: &HeaderData) {
+    let q = compute_quality_score(meta, header, data_sound(path));
     println!("\n  Quality (0-100):");
     println!("    Score: {} / 100", q.score);
     println!(

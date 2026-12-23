@@ -117,8 +117,8 @@ fn unusable_input_is_rejected() {
         assert_rejected(&["layers", b]);
         assert_rejected(&["memory", b]);
     }
-    // `validate` rejects only the missing path. On an empty or garbage file it prints
-    // "Validation Result: PASS" and exits 0: finding a01-ont10-inspect-validate-passes-garbage,
-    // NOT asserted here until the validator reads content.
-    assert_rejected(&["validate", &bad[0]]);
+    // `validate` reads the tensor data, so empty and garbage files fail it too (#6532).
+    for b in &bad {
+        assert_rejected(&["validate", b]);
+    }
 }

@@ -119,11 +119,30 @@ pub fn lint_model_file(path: impl AsRef<Path>) -> Result<LintReport> {
     let path = path.as_ref();
     let format = FormatType::from_magic(path).or_else(|_| FormatType::from_extension(path))?;
 
-    match format {
+    let mut report = match format {
         FormatType::Apr => lint_apr_file(path),
         FormatType::Gguf => lint_gguf_file(path),
         FormatType::SafeTensors => lint_safetensors_file(path),
+    }?;
+    add_data_issues(path, &mut report)?;
+    Ok(report)
+}
+
+/// NaN, Inf, all-zero and cut-off tensors are errors, not advice.
+fn add_data_issues(path: &Path, report: &mut LintReport) -> Result<()> {
+    let mut magic = [0u8; 4];
+    std::io::Read::read_exact(&mut std::fs::File::open(path)?, &mut magic)?;
+    // The scan reads `APR\0` only; a legacy file is reported as not checked.
+    if magic.starts_with(b"APR") && magic[3] != 0 {
+        report.add_issue(LintIssue::naming_info(
+            "tensor data not checked: legacy APR format",
+        ));
+        return Ok(());
     }
+    for error in crate::format::rosetta::RosettaStone::new().data_errors(path) {
+        report.add_issue(LintIssue::layout_error(format!("tensor data: {error}")));
+    }
+    Ok(())
 }
 
 /// Lint a GGUF file for best practices
@@ -166,7 +185,8 @@ fn lint_gguf_file(path: &Path) -> Result<LintReport> {
             size_bytes: num_elements * 4, // approximate
             alignment: 32,                // GGUF uses 32-byte alignment
             is_compressed: false,
-            shape: shape.clone(),
+            // The layout contract speaks of [vocab, hidden]; GGUF writes it reversed.
+            shape: shape.iter().rev().copied().collect(),
         });
     }
 

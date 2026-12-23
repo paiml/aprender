@@ -863,7 +863,7 @@ fn print_comparison_table(
 
 // --- Checkpoint integrity verification (survey #86) ---
 
-/// Verify checkpoint file integrity via size, format, and hash checks.
+/// Verify that a checkpoint is readable and its tensor data is whole and finite.
 pub(crate) fn run_verify(model_path: &Path, json_output: bool) -> Result<()> {
     if !model_path.exists() {
         return Err(CliError::FileNotFound(model_path.to_path_buf()));
@@ -966,6 +966,15 @@ fn verify_single_file(path: &Path, checks: &mut Vec<(String, bool)>) -> Result<(
     // Non-empty file
     checks.push(("file non-empty".to_string(), metadata.len() > 0));
 
+    let bad = aprender::format::rosetta::RosettaStone::new().data_errors(path);
+    let found = bad.first().map_or_else(String::new, |e| {
+        format!(" ({} found, first: {e})", bad.len())
+    });
+    checks.push((
+        format!("tensor data whole, finite and not all zero{found}"),
+        bad.is_empty(),
+    ));
+
     // safetensors format check
     if path.extension().is_some_and(|e| e == "safetensors") {
         let data = std::fs::read(path).map_err(|e| {
@@ -978,7 +987,7 @@ fn verify_single_file(path: &Path, checks: &mut Vec<(String, bool)>) -> Result<(
 
         if header_ok {
             let header_size = u64::from_le_bytes(data[..8].try_into().unwrap_or_default()) as usize;
-            let header_valid = data.len() >= 8 + header_size && header_size < 100_000_000;
+            let header_valid = header_size < 100_000_000 && data.len() >= 8 + header_size;
             checks.push(("safetensors header valid size".to_string(), header_valid));
 
             if header_valid {
@@ -997,7 +1006,7 @@ fn verify_single_file(path: &Path, checks: &mut Vec<(String, bool)>) -> Result<(
 
             // Hash check: compute simple checksum of entire file
             let hash = compute_file_hash(&data);
-            checks.push((format!("BLAKE3 hash: {}", &hash[..16]), true));
+            checks.push((format!("FNV-1a 64 hash: {}", &hash[..16]), true));
         }
     }
 

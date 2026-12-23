@@ -111,6 +111,8 @@ fn log_verbose_metadata(path: &Path) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
     Ok,
+    /// The header reads; nothing has looked at the tensor data.
+    NotChecked,
     Corrupt(String),
 }
 
@@ -119,6 +121,7 @@ impl Health {
     fn badge(&self) -> String {
         match self {
             Self::Ok => output::badge_pass("OK"),
+            Self::NotChecked => "tensor data not checked".to_string(),
             Self::Corrupt(_) => output::badge_fail("CORRUPTED"),
         }
     }
@@ -126,7 +129,7 @@ impl Health {
     /// The exit status this verdict implies.
     fn into_result(self) -> Result<(), CliError> {
         match self {
-            Self::Ok => Ok(()),
+            Self::Ok | Self::NotChecked => Ok(()),
             Self::Corrupt(reason) => Err(CliError::InvalidFormat(reason)),
         }
     }
@@ -135,7 +138,13 @@ impl Health {
 fn run_apr_mode(path: &Path, drama: bool) -> Result<(), CliError> {
     let (header_bytes, file_size) = read_header(path)?;
     let info = parse_header(&header_bytes);
-    let health = header_health(&info);
+    // A good magic says nothing about the tensors behind it.
+    let health = match header_health(&info) {
+        // The scan reads `APR\0` only; a legacy header is not a checked model.
+        Health::Ok if info.magic_str != "APR\0" => Health::NotChecked,
+        Health::Ok => data_health(path),
+        other => other,
+    };
 
     if drama {
         run_drama_mode(path, &header_bytes, file_size, info.magic_valid);
@@ -143,6 +152,17 @@ fn run_apr_mode(path: &Path, drama: bool) -> Result<(), CliError> {
         run_basic_mode(path, file_size, &info, &health);
     }
     health.into_result()
+}
+
+/// The verdict on the tensor data, from the scan `apr validate` uses.
+fn data_health(path: &Path) -> Health {
+    let bad = RosettaStone::new().data_errors(path);
+    bad.first().map_or(Health::Ok, |first| {
+        Health::Corrupt(format!(
+            "{} tensor data violations, first: {first}",
+            bad.len()
+        ))
+    })
 }
 
 /// The verdict the printed report is rendered from.
@@ -167,6 +187,7 @@ fn run_json_mode(path: &Path) -> Result<(), CliError> {
         .map_err(|e| CliError::InvalidFormat(format!("Failed to inspect: {e}")))?;
 
     let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
+    let health = data_health(path);
     let output = serde_json::json!({
         "model": path.display().to_string(),
         "format": format!("{}", report.format),
@@ -174,13 +195,13 @@ fn run_json_mode(path: &Path) -> Result<(), CliError> {
         "tensors": report.tensors.len(),
         "parameters": report.total_params,
         "size_bytes": file_size,
-        "health": "OK",
+        "health": if matches!(health, Health::Ok) { "OK" } else { "CORRUPTED" },
     });
     println!(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()
     );
-    Ok(())
+    health.into_result()
 }
 
 /// Debug output for GGUF/SafeTensors via Rosetta Stone
@@ -190,6 +211,7 @@ fn run_rosetta_debug(path: &Path, drama: bool) -> Result<(), CliError> {
         .inspect(path)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to inspect: {e}")))?;
 
+    let health = data_health(path);
     let filename = path
         .file_name()
         .unwrap_or(OsStr::new("unknown"))
@@ -246,12 +268,12 @@ fn run_rosetta_debug(path: &Path, drama: bool) -> Result<(), CliError> {
                 ),
                 ("Tensors", tensor_count.to_string()),
                 ("Parameters", report.total_params.to_string()),
-                ("Health", output::badge_pass("OK")),
+                ("Health", health.badge()),
             ])
         );
     }
 
-    Ok(())
+    health.into_result()
 }
 
 /// Validate the input path.

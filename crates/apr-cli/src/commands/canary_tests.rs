@@ -256,7 +256,7 @@ fn test_build_failure_message_std_drift() {
 fn test_canary_commands_create() {
     let cmd = CanaryCommands::Create {
         file: PathBuf::from("model.safetensors").into(),
-        input: PathBuf::from("input.wav").into(),
+        input: None,
         output: PathBuf::from("canary.json").into(),
     };
     match cmd {
@@ -266,7 +266,7 @@ fn test_canary_commands_create() {
             output,
         } => {
             assert_eq!(file.to_string_lossy(), "model.safetensors");
-            assert_eq!(input.to_string_lossy(), "input.wav");
+            assert!(input.is_none());
             assert_eq!(output.to_string_lossy(), "canary.json");
         }
         _ => panic!("Wrong command variant"),
@@ -292,7 +292,7 @@ fn test_canary_commands_check() {
 fn test_canary_commands_clone() {
     let cmd = CanaryCommands::Create {
         file: PathBuf::from("model.safetensors").into(),
-        input: PathBuf::from("input.wav").into(),
+        input: None,
         output: PathBuf::from("canary.json").into(),
     };
     let cloned = cmd.clone();
@@ -321,10 +321,9 @@ fn test_canary_commands_debug() {
 #[test]
 fn test_run_create_model_not_found() {
     let output = NamedTempFile::with_suffix(".json").expect("create output");
-    let input = NamedTempFile::with_suffix(".wav").expect("create input");
     let cmd = CanaryCommands::Create {
         file: PathBuf::from("/nonexistent/model.safetensors").into(),
-        input: input.path().to_path_buf().into(),
+        input: None,
         output: output.path().to_path_buf().into(),
     };
     let result = run(cmd);
@@ -338,11 +337,10 @@ fn test_run_create_invalid_model() {
         .write_all(b"not a valid safetensors file")
         .expect("write");
     let output = NamedTempFile::with_suffix(".json").expect("create output");
-    let input = NamedTempFile::with_suffix(".wav").expect("create input");
 
     let cmd = CanaryCommands::Create {
         file: model.path().to_path_buf().into(),
-        input: input.path().to_path_buf().into(),
+        input: None,
         output: output.path().to_path_buf().into(),
     };
     let result = run(cmd);
@@ -1170,7 +1168,7 @@ fn test_run_create_input_not_found() {
 
     let cmd = CanaryCommands::Create {
         file: model.path().to_path_buf().into(),
-        input: PathBuf::from("/nonexistent/input.wav").into(),
+        input: Some(PathBuf::from("/nonexistent/input.wav").into()),
         output: output.path().to_path_buf().into(),
     };
     let result = run(cmd);
@@ -1186,7 +1184,7 @@ fn test_run_create_empty_input_path() {
 
     let cmd = CanaryCommands::Create {
         file: model.path().to_path_buf().into(),
-        input: PathBuf::from("").into(),
+        input: None,
         output: output.path().to_path_buf().into(),
     };
     // Will fail on format detection, not input validation
@@ -1229,10 +1227,9 @@ fn test_create_canary_success_gguf() {
     let mut model_file = NamedTempFile::with_suffix(".gguf").expect("create model");
     model_file.write_all(&gguf_bytes).expect("write");
 
-    let input_file = NamedTempFile::with_suffix(".wav").expect("create input");
     let output_file = NamedTempFile::with_suffix(".json").expect("create output");
 
-    let result = create_canary(model_file.path(), input_file.path(), output_file.path());
+    let result = create_canary(model_file.path(), output_file.path());
     assert!(result.is_ok(), "create_canary should succeed: {result:?}");
 
     // Verify the output JSON was written and is valid
@@ -1271,10 +1268,9 @@ fn test_create_canary_success_safetensors() {
     let mut model_file = NamedTempFile::with_suffix(".safetensors").expect("create model");
     model_file.write_all(&st_bytes).expect("write");
 
-    let input_file = NamedTempFile::with_suffix(".wav").expect("create input");
     let output_file = NamedTempFile::with_suffix(".json").expect("create output");
 
-    let result = create_canary(model_file.path(), input_file.path(), output_file.path());
+    let result = create_canary(model_file.path(), output_file.path());
     assert!(result.is_ok(), "create_canary should succeed: {result:?}");
 
     let json_content = fs::read_to_string(output_file.path()).expect("read output");
@@ -1465,11 +1461,10 @@ fn test_create_then_check_canary_round_trip() {
     let mut model_file = NamedTempFile::with_suffix(".gguf").expect("create model");
     model_file.write_all(&gguf_bytes).expect("write");
 
-    let input_file = NamedTempFile::with_suffix(".wav").expect("create input");
     let canary_file = NamedTempFile::with_suffix(".json").expect("create canary output");
 
     // Step 1: create canary
-    let create_result = create_canary(model_file.path(), input_file.path(), canary_file.path());
+    let create_result = create_canary(model_file.path(), canary_file.path());
     assert!(
         create_result.is_ok(),
         "create should succeed: {create_result:?}"

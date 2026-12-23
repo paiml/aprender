@@ -414,8 +414,6 @@ fn test_f_canary_002_create_missing_model() {
         .args([
             "canary",
             "create",
-            "--input",
-            "/tmp/test.wav",
             "--output",
             "/tmp/canary.json",
             "/nonexistent/model.gguf",
