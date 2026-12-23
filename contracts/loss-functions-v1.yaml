@@ -84,6 +84,12 @@ equations:
     - predicted.len() == target.len()
     - predicted.len() > 0
     lean_theorem: Theorems.Mse_Loss
+  nll_backward:
+    formula: 'd/dx[b,c] = -g[b] if c = t[b] else 0; g[b] = the arriving number (sum) or that number / B (mean)'
+    domain: x in R^{B x C} log-probabilities, t[b] < C, g the gradient of the loss
+    codomain: R^{B x C}
+    invariants:
+    - NLLLoss is linear in x; the backward step is its transpose
 proof_obligations:
 - id: LF-BND-001
   type: bound
@@ -130,6 +136,54 @@ proof_obligations:
     loss = (1-y)·x + log_weight·(log(1+exp(-|x|)) + max(-x,0)). The previous whole-loss scaling base·(y·(w-1)+1)
     coincides only for hard y ∈ {0,1}; it diverges for soft targets 0 < y < 1.'
   applies_to: bce
+- id: LF-GRAD-009
+  type: equivalence
+  property: NLL backward step, reduction none
+  formal: 'bwd(g)[b,c] = -g[b] if c = t[b] else 0 is the transpose of x -> -x[b, t[b]]'
+  applies_to: nll_backward
+  lean:
+    theorem: ProvableContracts.Autograd.nllNone_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Nll
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_of_eq
+    - ProvableContracts.Autograd.nllNone_zero_backward_false
+    mathlib_imports:
+    - Mathlib.Analysis.Calculus.FDeriv.Linear
+    notes: >-
+      Over real numbers, for all B and C. Rounding, and that the Rust code follows the formula,
+      are tested (FALSIFY-LF-009), not proved. nllNone_zero_backward_false: the zero gradient of
+      the code without a backward step is wrong.
+- id: LF-GRAD-010
+  type: equivalence
+  property: NLL backward step, reduction sum
+  formal: 'bwd(g)[b,c] = -g if c = t[b] else 0'
+  applies_to: nll_backward
+  lean:
+    theorem: ProvableContracts.Autograd.nllSum_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Nll
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_of_eq
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Ring.Finset
+    notes: Real numbers; SumBackward then NllBackward.
+- id: LF-GRAD-011
+  type: equivalence
+  property: NLL backward step, reduction mean
+  formal: 'bwd(g)[b,c] = -g / B if c = t[b] else 0'
+  applies_to: nll_backward
+  lean:
+    theorem: ProvableContracts.Autograd.nllMean_rightBackward
+    module: ProvableContracts.Theorems.Autograd.Nll
+    status: proved
+    depends_on:
+    - ProvableContracts.Autograd.rightBackward_of_eq
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Field
+    notes: >-
+      Real numbers; MeanBackward then NllBackward. At B = 0 real x / 0 = 0 while the code divides
+      by 0.0, so the theorem says nothing about an empty batch.
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity
@@ -171,6 +225,21 @@ falsification_tests:
   prediction: 'BCEWithLogitsLoss::with_pos_weight(3.0).forward([0.5,-1.2,2.0,0.1], soft=[0.7,0.2,0.9,0.4]) mean == torch 1.0379231 within 1e-5'
   test: cargo test -p aprender-core --lib falsify_lf_007_bce_pos_weight_pytorch_parity
   if_fails: pos_weight scales the whole loss instead of only the positive log-sigmoid term, diverging from PyTorch for soft targets
+- id: FALSIFY-LF-009
+  rule: NLL backward step
+  prediction: the gradient of NLLLoss by the log-probabilities equals a central difference
+  test: cargo test -p aprender-core --lib falsify_lg_nll_backward
+  if_fails: NLLLoss records no backward step, or sends the gradient to the wrong class
+- id: FALSIFY-LF-010
+  rule: NLL backward step, reduction sum
+  prediction: the same central difference with Reduction::Sum (the test runs all reductions)
+  test: cargo test -p aprender-core --lib falsify_lg_nll_backward
+  if_fails: the sum does not hand its gradient to every row
+- id: FALSIFY-LF-011
+  rule: NLL backward step, reduction mean
+  prediction: the same central difference with Reduction::Mean (the test runs all reductions)
+  test: cargo test -p aprender-core --lib falsify_lg_nll_backward
+  if_fails: the mean does not divide the gradient by the batch size
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
