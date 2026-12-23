@@ -1049,63 +1049,8 @@ fn compute_probes(view: &SetFitArtifactView) -> Result<Vec<Value>, SetFitArtifac
         }
         let embedding: Vec<f32> = pooled.data().to_vec();
         check_probe_floats_finite(index, "embedding_hex", &embedding)?;
-        // The recorded logits come from `predict_logits` — THE single logit
-        // implementation — rather than a second accumulation written here, so the
-        // recorded logits and the recorded probabilities below cannot describe two
-        // different computations. `predict_proba` is literally `predict_logits` +
-        // softmax, so they now share the accumulation rather than agreeing by hand.
-        // Only the narrowing to `f32` for storage happens here; it is deterministic,
-        // and the contract's replay tolerance (1.0e-5 absolute) is orders above
-        // `f32` epsilon at these magnitudes.
-        let logits: Vec<f32> = head
-            .predict_logits(&[embedding.clone()])
-            .map_err(|e| fail(e.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fail("predict_logits returned no rows".to_string()))?
-            .into_iter()
-            .map(|z| z as f32)
-            .collect();
-
-        let probabilities: Vec<f32> = head
-            .predict_proba(&[embedding.clone()])
-            .map_err(|e| fail(e.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fail("predict_proba returned no rows".to_string()))?
-            .into_iter()
-            .map(|p| p as f32)
-            .collect();
-
-        check_probe_floats_finite(index, "logits_hex", &logits)?;
-        check_probe_floats_finite(index, "probabilities_hex", &probabilities)?;
-
-        // The label goes through the head's own `predict`, so the tie-break
-        // (lowest index on an exact tie) is the house rule and not a second one
-        // written here.
-        let label = head
-            .predict(&[embedding.clone()])
-            .map_err(|e| fail(e.to_string()))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fail("predict returned no rows".to_string()))?;
-
-        let mut record = JsonMap::new();
-        record.insert("input".to_string(), Value::String(input));
-        record.insert(
-            "embedding_hex".to_string(),
-            Value::Array(f32_slice_hex(&embedding)),
-        );
-        record.insert(
-            "logits_hex".to_string(),
-            Value::Array(f32_slice_hex(&logits)),
-        );
-        record.insert(
-            "probabilities_hex".to_string(),
-            Value::Array(f32_slice_hex(&probabilities)),
-        );
-        record.insert("label".to_string(), Value::String(label));
-        records.push(Value::Object(record));
+        let record = compute_probe_head_record(&head, index, id, input, &embedding)?;
+        records.push(record);
     }
     Ok(records)
 }
@@ -1124,6 +1069,78 @@ fn check_probe_floats_finite(
         }
     }
     Ok(())
+}
+
+/// Score one probe embedding through the rebuilt head and assemble its JSON record.
+fn compute_probe_head_record(
+    head: &MultinomialLogisticRegression,
+    index: usize,
+    id: &str,
+    input: String,
+    embedding: &[f32],
+) -> Result<Value, SetFitArtifactError> {
+    let fail = |reason: String| SetFitArtifactError::ProbeComputation {
+        probe: id.to_string(),
+        reason,
+    };
+
+    // The recorded logits come from `predict_logits` — THE single logit
+    // implementation — rather than a second accumulation written here, so the
+    // recorded logits and the recorded probabilities below cannot describe two
+    // different computations. `predict_proba` is literally `predict_logits` +
+    // softmax, so they now share the accumulation rather than agreeing by hand.
+    // Only the narrowing to `f32` for storage happens here; it is deterministic,
+    // and the contract's replay tolerance (1.0e-5 absolute) is orders above
+    // `f32` epsilon at these magnitudes.
+    let logits: Vec<f32> = head
+        .predict_logits(&[embedding.to_vec()])
+        .map_err(|e| fail(e.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("predict_logits returned no rows".to_string()))?
+        .into_iter()
+        .map(|z| z as f32)
+        .collect();
+
+    let probabilities: Vec<f32> = head
+        .predict_proba(&[embedding.to_vec()])
+        .map_err(|e| fail(e.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("predict_proba returned no rows".to_string()))?
+        .into_iter()
+        .map(|p| p as f32)
+        .collect();
+
+    check_probe_floats_finite(index, "logits_hex", &logits)?;
+    check_probe_floats_finite(index, "probabilities_hex", &probabilities)?;
+
+    // The label goes through the head's own `predict`, so the tie-break
+    // (lowest index on an exact tie) is the house rule and not a second one
+    // written here.
+    let label = head
+        .predict(&[embedding.to_vec()])
+        .map_err(|e| fail(e.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("predict returned no rows".to_string()))?;
+
+    let mut record = JsonMap::new();
+    record.insert("input".to_string(), Value::String(input));
+    record.insert(
+        "embedding_hex".to_string(),
+        Value::Array(f32_slice_hex(embedding)),
+    );
+    record.insert(
+        "logits_hex".to_string(),
+        Value::Array(f32_slice_hex(&logits)),
+    );
+    record.insert(
+        "probabilities_hex".to_string(),
+        Value::Array(f32_slice_hex(&probabilities)),
+    );
+    record.insert("label".to_string(), Value::String(label));
+    Ok(Value::Object(record))
 }
 
 /// Step 7 of [`write_setfit_apr`]: hand the tensors and the ONE document to the
