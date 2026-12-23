@@ -45,6 +45,7 @@ import ProvableContracts.Theorems.Attention.ScaledDotProduct
 import ProvableContracts.Theorems.Attention.Scaling
 import ProvableContracts.Theorems.Autograd.ConvWindow
 import ProvableContracts.Theorems.Autograd.LayerNormBroadcast
+import ProvableContracts.Theorems.Autograd.SamplingMargin
 import ProvableContracts.Theorems.BLAS.SyrkSymmetric
 import ProvableContracts.Theorems.BatchNorm.Centering
 import ProvableContracts.Theorems.BatchNorm.DenominatorPositive
