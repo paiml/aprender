@@ -99,7 +99,7 @@ fn render_progress(
         0.0
     };
 
-    let step = snapshot.step.min(snapshot.steps_per_epoch);
+    let step = snapshot.step_in_epoch().min(snapshot.steps_per_epoch);
     let step_pct = if snapshot.steps_per_epoch > 0 {
         let pct = (step as f64 / snapshot.steps_per_epoch as f64 * 100.0).clamp(0.0, 100.0);
         pct as f32

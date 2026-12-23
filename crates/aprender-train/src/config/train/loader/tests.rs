@@ -1289,17 +1289,43 @@ fn test_verify_checkpoint_missing_file() {
 #[test]
 fn test_save_training_state_creates_file() {
     let dir = std::env::temp_dir().join("entrenar_save_state_test");
+    std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir creation should succeed");
+
+    // Pre-existing training_state.json written by the monitor IPC must survive checkpoint saves.
+    let ipc = TrainingState::new(&dir);
+    let snap = TrainingSnapshot {
+        epoch: 2,
+        total_epochs: 5,
+        step: 100,
+        steps_per_epoch: 50,
+        loss: 1.5,
+        learning_rate: 1e-4,
+        status: TrainingStatus::Running,
+        ..Default::default()
+    };
+    ipc.write(&snap).expect("training_state.json write should succeed");
+
     save_training_state(&dir, 100, 2, 50, 42, 1.5);
-    let state_path = dir.join("training_state.json");
-    assert!(state_path.exists(), "training_state.json should be created");
-    let content = std::fs::read_to_string(&state_path).expect("should read training_state.json");
+    let resume_path = dir.join("resume_state.json");
+    assert!(resume_path.exists(), "resume_state.json should be created");
+    let content = std::fs::read_to_string(&resume_path).expect("should read resume_state.json");
     let parsed: serde_json::Value = serde_json::from_str(&content).expect("should be valid JSON");
     assert_eq!(parsed["step"], 100);
     assert_eq!(parsed["epoch"], 2);
     assert_eq!(parsed["batch_index"], 50);
     assert_eq!(parsed["seed"], 42);
     assert!((parsed["loss_ema"].as_f64().expect("loss_ema") - 1.5).abs() < 1e-10);
+
+    // training_state.json written before must still parse cleanly as a TrainingSnapshot.
+    let mut reader = TrainingState::new(&dir);
+    let restored = reader
+        .read()
+        .expect("training_state.json read should succeed")
+        .expect("training_state.json should still exist");
+    assert_eq!(restored.step, 100);
+    assert_eq!(restored.epoch, 2);
+    assert!((restored.loss - 1.5).abs() < 1e-5);
     std::fs::remove_dir_all(&dir).ok();
 }
 

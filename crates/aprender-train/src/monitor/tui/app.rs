@@ -251,8 +251,13 @@ impl TrainingStateWriter {
     pub fn set_gpu(&mut self, device_name: &str, vram_total_gb: f32) {
         self.snapshot.gpu = Some(super::state::GpuTelemetry {
             device_name: device_name.to_string(),
+            utilization_percent: f32::NAN,
+            vram_used_gb: f32::NAN,
             vram_total_gb,
-            ..Default::default()
+            temperature_celsius: f32::NAN,
+            power_watts: f32::NAN,
+            power_limit_watts: f32::NAN,
+            processes: Vec::new(),
         });
     }
 
@@ -300,7 +305,8 @@ impl TrainingStateWriter {
         }
 
         self.snapshot.epoch = epoch;
-        self.snapshot.step = step;
+        self.snapshot.step =
+            epoch.saturating_sub(1).saturating_mul(self.snapshot.steps_per_epoch) + step;
         self.snapshot.loss = loss;
         self.snapshot.learning_rate = learning_rate;
         self.snapshot.gradient_norm = gradient_norm;
@@ -373,14 +379,15 @@ impl TrainingStateWriter {
             return;
         }
 
+        let p = |i: usize| fields[i].parse::<f32>().unwrap_or(f32::NAN);
         self.snapshot.gpu = Some(super::state::GpuTelemetry {
             device_name,
-            utilization_percent: fields[0].parse().unwrap_or(0.0),
-            vram_used_gb: fields[1].parse::<f32>().unwrap_or(0.0) / 1024.0,
-            vram_total_gb: fields[2].parse::<f32>().unwrap_or(0.0) / 1024.0,
-            temperature_celsius: fields[3].parse().unwrap_or(0.0),
-            power_watts: fields[4].parse().unwrap_or(0.0),
-            power_limit_watts: fields[5].parse().unwrap_or(0.0),
+            utilization_percent: p(0),
+            vram_used_gb: p(1) / 1024.0,
+            vram_total_gb: p(2) / 1024.0,
+            temperature_celsius: p(3),
+            power_watts: p(4),
+            power_limit_watts: p(5),
             processes: Vec::new(),
         });
     }

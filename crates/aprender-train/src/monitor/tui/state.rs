@@ -8,6 +8,31 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+fn nan_f32() -> f32 {
+    f32::NAN
+}
+fn de_f32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(Option::<f32>::deserialize(d)?.unwrap_or(f32::NAN))
+}
+fn de_vec_f32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+    Ok(Option::<Vec<Option<f32>>>::deserialize(d)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.unwrap_or(f32::NAN))
+        .collect())
+}
+pub(crate) fn shown(v: f32, f: impl FnOnce(f32) -> String) -> String {
+    if v.is_nan() {
+        "-".into()
+    } else if v.is_infinite() {
+        format!("{v}")
+    } else {
+        f(v)
+    }
+}
 
 /// Process using GPU resources
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -30,16 +55,22 @@ pub struct GpuTelemetry {
     /// GPU device name (e.g., "RTX 4090")
     pub device_name: String,
     /// GPU utilization percentage (0-100)
+    #[serde(deserialize_with = "de_f32")]
     pub utilization_percent: f32,
     /// VRAM used in GB
+    #[serde(deserialize_with = "de_f32")]
     pub vram_used_gb: f32,
     /// VRAM total in GB
+    #[serde(deserialize_with = "de_f32")]
     pub vram_total_gb: f32,
     /// Temperature in Celsius
+    #[serde(deserialize_with = "de_f32")]
     pub temperature_celsius: f32,
     /// Power draw in watts
+    #[serde(deserialize_with = "de_f32")]
     pub power_watts: f32,
     /// Power limit in watts
+    #[serde(deserialize_with = "de_f32")]
     pub power_limit_watts: f32,
     /// Processes using GPU
     #[serde(default)]
@@ -94,23 +125,28 @@ pub struct TrainingSnapshot {
     /// Total steps per epoch
     pub steps_per_epoch: usize,
     /// Current loss value
+    #[serde(deserialize_with = "de_f32")]
     pub loss: f32,
     /// Loss history (last N values for sparkline)
+    #[serde(deserialize_with = "de_vec_f32")]
     pub loss_history: Vec<f32>,
     /// Current learning rate
+    #[serde(deserialize_with = "de_f32")]
     pub learning_rate: f32,
     /// Learning rate history (per-step, for epoch summaries)
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_f32")]
     pub lr_history: Vec<f32>,
     /// Gradient norm
+    #[serde(deserialize_with = "de_f32")]
     pub gradient_norm: f32,
     /// Training accuracy (0.0 to 1.0)
-    #[serde(default)]
+    #[serde(default = "nan_f32", deserialize_with = "de_f32")]
     pub accuracy: f32,
     /// Throughput in tokens per second
+    #[serde(deserialize_with = "de_f32")]
     pub tokens_per_second: f32,
     /// Throughput in samples per second
-    #[serde(default)]
+    #[serde(default = "nan_f32", deserialize_with = "de_f32")]
     pub samples_per_second: f32,
     /// Training start timestamp (ms)
     pub start_timestamp_ms: u64,
@@ -158,8 +194,7 @@ pub enum TrainingStatus {
 
 impl Default for TrainingSnapshot {
     fn default() -> Self {
-        let now =
-            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let now = now_ms();
 
         Self {
             timestamp_ms: now,
@@ -167,14 +202,14 @@ impl Default for TrainingSnapshot {
             total_epochs: 0,
             step: 0,
             steps_per_epoch: 0,
-            loss: 0.0,
+            loss: f32::NAN,
             loss_history: Vec::new(),
-            learning_rate: 0.0,
+            learning_rate: f32::NAN,
             lr_history: Vec::new(),
-            gradient_norm: 0.0,
-            accuracy: 0.0,
-            tokens_per_second: 0.0,
-            samples_per_second: 0.0,
+            gradient_norm: f32::NAN,
+            accuracy: f32::NAN,
+            tokens_per_second: f32::NAN,
+            samples_per_second: f32::NAN,
             start_timestamp_ms: now,
             gpu: None,
             sample: None,
@@ -199,12 +234,11 @@ impl TrainingSnapshot {
 
     /// Calculate estimated remaining time
     pub fn estimated_remaining(&self) -> Option<Duration> {
-        if self.tokens_per_second <= 0.0 {
+        if !self.tokens_per_second.is_finite() || self.tokens_per_second <= 0.0 {
             return None;
         }
 
-        let total_steps = self.total_epochs * self.steps_per_epoch;
-        let completed_steps = (self.epoch.saturating_sub(1)) * self.steps_per_epoch + self.step;
+        let (total_steps, completed_steps) = (self.total_steps(), self.step);
 
         if completed_steps == 0 || total_steps == 0 {
             return None;
@@ -224,16 +258,24 @@ impl TrainingSnapshot {
 
     /// Global step (epoch * steps_per_epoch + step)
     pub fn global_step(&self) -> usize {
-        (self.epoch.saturating_sub(1)) * self.steps_per_epoch + self.step
+        self.step
+    }
+    /// Optimizer steps the whole run has
+    pub fn total_steps(&self) -> usize {
+        self.total_epochs.saturating_mul(self.steps_per_epoch)
+    }
+    /// Optimizer step within the current epoch
+    pub fn step_in_epoch(&self) -> usize {
+        self.step.saturating_sub(self.epoch.saturating_sub(1).saturating_mul(self.steps_per_epoch))
     }
 
     /// Progress percentage (0-100)
     pub fn progress_percent(&self) -> f32 {
-        let total = self.total_epochs * self.steps_per_epoch;
+        let total = self.total_steps();
         if total == 0 {
             return 0.0;
         }
-        (self.global_step() as f32 / total as f32) * 100.0
+        (self.step as f32 / total as f32) * 100.0
     }
 
     /// Compute loss trend from recent history
@@ -244,14 +286,16 @@ impl TrainingSnapshot {
     /// - `LossTrend::Increasing` if loss is going up (bad)
     /// - `LossTrend::Unknown` if not enough data
     pub fn loss_trend(&self) -> LossTrend {
+        let finite: Vec<f32> =
+            self.loss_history.iter().copied().filter(|v| v.is_finite()).collect();
         // Need at least 5 samples to compute trend
-        if self.loss_history.len() < 5 {
+        if finite.len() < 5 {
             return LossTrend::Unknown;
         }
 
         // Use last 10 samples (or all if less)
-        let window = self.loss_history.len().min(10);
-        let recent = &self.loss_history[self.loss_history.len() - window..];
+        let window = finite.len().min(10);
+        let recent = &finite[finite.len() - window..];
 
         // Compare first half vs second half
         let mid = window / 2;
@@ -309,6 +353,33 @@ impl LossTrend {
     }
 }
 
+#[derive(Serialize)]
+struct WireSnapshot<'a> {
+    #[serde(flatten)]
+    snapshot: &'a TrainingSnapshot,
+    steps: usize,
+}
+fn cleaned_snapshot(snapshot: &TrainingSnapshot) -> TrainingSnapshot {
+    let mut s = snapshot.clone();
+    for v in [&mut s.gradient_norm, &mut s.samples_per_second, &mut s.tokens_per_second] {
+        if *v == 0.0 {
+            *v = f32::NAN;
+        }
+    }
+    if s.accuracy == 0.0 && s.samples_per_second.is_nan() {
+        s.accuracy = f32::NAN;
+    }
+    if s.step == 0 && s.status == TrainingStatus::Initializing {
+        s.loss = f32::NAN;
+        s.learning_rate = f32::NAN;
+    }
+    if s.gpu.as_ref().is_some_and(|g| {
+        g.device_name == "CPU" || g.vram_total_gb.is_nan() || g.vram_total_gb <= 0.0
+    }) {
+        s.gpu = None;
+    }
+    s
+}
 /// Training state manager for IPC
 ///
 /// Handles atomic read/write of training snapshots via JSON file.
@@ -345,8 +416,12 @@ impl TrainingState {
         let temp_path = self.state_path.with_extension("json.tmp");
         let file = File::create(&temp_path)?;
         let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, snapshot)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let clean = cleaned_snapshot(snapshot);
+        serde_json::to_writer_pretty(
+            writer,
+            &WireSnapshot { snapshot: &clean, steps: clean.total_steps() },
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         // Atomic rename
         fs::rename(&temp_path, &self.state_path)?;
@@ -425,11 +500,12 @@ mod tests {
         let mut snapshot = TrainingSnapshot::default();
         snapshot.epoch = 2;
         snapshot.total_epochs = 10;
-        snapshot.step = 50;
+        snapshot.step = 150;
         snapshot.steps_per_epoch = 100;
 
-        // Global step = (2-1) * 100 + 50 = 150
         assert_eq!(snapshot.global_step(), 150);
+        assert_eq!(snapshot.step_in_epoch(), 50);
+        assert_eq!(snapshot.total_steps(), 1000);
 
         // Progress = 150 / 1000 = 15%
         assert!((snapshot.progress_percent() - 15.0).abs() < 0.01);
@@ -709,7 +785,7 @@ mod tests {
             tokens_per_second: 100.0,
             epoch: 10,
             total_epochs: 10,
-            step: 100,
+            step: 1000,
             steps_per_epoch: 100,
             start_timestamp_ms: 1000,
             timestamp_ms: 11000,
@@ -717,7 +793,7 @@ mod tests {
         };
         let remaining = snapshot.estimated_remaining();
         assert!(remaining.is_some());
-        assert_eq!(remaining.unwrap(), Duration::ZERO);
+        assert_eq!(remaining.expect("remaining should be Some"), Duration::ZERO);
     }
 
     #[test]
@@ -726,7 +802,7 @@ mod tests {
             tokens_per_second: 100.0,
             epoch: 5,
             total_epochs: 10,
-            step: 50,
+            step: 500,
             steps_per_epoch: 100,
             start_timestamp_ms: 0,
             timestamp_ms: 10000,
@@ -735,16 +811,16 @@ mod tests {
         let remaining = snapshot.estimated_remaining();
         assert!(remaining.is_some());
         // 50% complete at 10s elapsed -> ~10s remaining
-        let rem_ms = remaining.unwrap().as_millis();
+        let rem_ms = remaining.expect("remaining should be Some").as_millis();
         assert!(rem_ms > 5000 && rem_ms < 30000);
     }
 
     #[test]
     fn test_training_snapshot_global_step() {
         let snapshot =
-            TrainingSnapshot { epoch: 3, steps_per_epoch: 100, step: 42, ..Default::default() };
-        // global_step = (3-1)*100 + 42 = 242
+            TrainingSnapshot { epoch: 3, steps_per_epoch: 100, step: 242, ..Default::default() };
         assert_eq!(snapshot.global_step(), 242);
+        assert_eq!(snapshot.step_in_epoch(), 42);
     }
 
     #[test]
@@ -908,3 +984,7 @@ mod tests {
         assert_eq!(restored.processes[0].pid, 1234);
     }
 }
+
+#[cfg(test)]
+#[path = "state_truth_tests.rs"]
+mod truth_tests;

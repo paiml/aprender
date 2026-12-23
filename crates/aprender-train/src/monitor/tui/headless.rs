@@ -13,7 +13,7 @@
 //! cargo run --example finetune_real -- --headless --format text
 //! ```
 
-use super::state::{TrainingSnapshot, TrainingStatus};
+use super::state::{shown, TrainingSnapshot, TrainingStatus};
 use serde::Serialize;
 use std::io::{self, Write};
 use std::time::Duration;
@@ -51,6 +51,7 @@ pub struct HeadlessOutput {
     pub epoch: usize,
     pub total_epochs: usize,
     pub step: usize,
+    pub steps: usize,
     pub steps_per_epoch: usize,
     pub global_step: usize,
     pub progress_percent: f32,
@@ -137,6 +138,7 @@ impl From<&TrainingSnapshot> for HeadlessOutput {
             epoch: snapshot.epoch,
             total_epochs: snapshot.total_epochs,
             step: snapshot.step,
+            steps: snapshot.total_steps(),
             steps_per_epoch: snapshot.steps_per_epoch,
             global_step: snapshot.global_step(),
             progress_percent: snapshot.progress_percent(),
@@ -205,21 +207,25 @@ impl<W: Write> HeadlessWriter<W> {
         // First line: training metrics
         write!(
             self.writer,
-            "[{}] Epoch {}/{} | Step {}/{} | Loss: {:.3} {} | Acc: {:.1}% | LR: {:.2e} | Grad: {:.1}",
+            "[{}] Epoch {}/{} | Step {}/{} | Loss: {} {} | Acc: {} | LR: {} | Grad: {}",
             elapsed_str,
             snapshot.epoch,
             snapshot.total_epochs,
             snapshot.step,
-            snapshot.steps_per_epoch,
-            snapshot.loss,
+            snapshot.total_steps(),
+            shown(snapshot.loss, |v| format!("{v:.3}")),
             trend_arrow,
-            snapshot.accuracy * 100.0,
-            snapshot.learning_rate,
-            snapshot.gradient_norm,
+            shown(snapshot.accuracy, |v| format!("{:.1}%", v * 100.0)),
+            shown(snapshot.learning_rate, |v| format!("{v:.2e}")),
+            shown(snapshot.gradient_norm, |v| format!("{v:.1}")),
         )?;
 
         if snapshot.samples_per_second > 0.0 {
-            write!(self.writer, " | {:.1} sam/s", snapshot.samples_per_second)?;
+            write!(
+                self.writer,
+                " | {} sam/s",
+                shown(snapshot.samples_per_second, |v| format!("{v:.1}"))
+            )?;
         }
 
         if let Some(eta) = snapshot.estimated_remaining() {
@@ -241,15 +247,15 @@ impl<W: Write> HeadlessWriter<W> {
 
             writeln!(
                 self.writer,
-                "           GPU: {} | Util: {:.0}% | VRAM: {:.1}/{:.0}GB ({:.0}%) | Temp: {:.0}°C | Power: {:.0}W/{:.0}W",
+                "           GPU: {} | Util: {} | VRAM: {}/{} ({}) | Temp: {} | Power: {}/{}",
                 device_name,
-                gpu.utilization_percent,
-                gpu.vram_used_gb,
-                gpu.vram_total_gb,
-                vram_pct,
-                gpu.temperature_celsius,
-                gpu.power_watts,
-                gpu.power_limit_watts,
+                shown(gpu.utilization_percent, |v| format!("{v:.0}%")),
+                shown(gpu.vram_used_gb, |v| format!("{v:.1}")),
+                shown(gpu.vram_total_gb, |v| format!("{v:.0}GB")),
+                shown(vram_pct, |v| format!("{v:.0}%")),
+                shown(gpu.temperature_celsius, |v| format!("{v:.0}°C")),
+                shown(gpu.power_watts, |v| format!("{v:.0}W")),
+                shown(gpu.power_limit_watts, |v| format!("{v:.0}W")),
             )?;
         }
 
@@ -450,8 +456,9 @@ mod tests {
 
         let output = String::from_utf8(buffer).expect("operation should succeed");
         assert!(output.contains("Epoch 2/10"));
+        assert!(output.contains("Step 20/1000"));
         assert!(output.contains("Loss: 2.500"));
-        assert!(output.contains("Acc: 0.0%"));
+        assert!(output.contains("Acc: -"));
     }
 
     #[test]

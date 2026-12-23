@@ -374,16 +374,13 @@ impl Panel for MetricsPanel<'_> {
         }
 
         // Step valid
-        if self.snapshot.step <= self.snapshot.steps_per_epoch || self.snapshot.steps_per_epoch == 0
-        {
+        let total_steps = self.snapshot.total_steps();
+        if self.snapshot.step <= total_steps || total_steps == 0 {
             v.pass("step_valid");
         } else {
             v.fail(
                 "step_valid",
-                format!(
-                    "step {} > steps_per_epoch {}",
-                    self.snapshot.step, self.snapshot.steps_per_epoch
-                ),
+                format!("step {} > total_steps {}", self.snapshot.step, total_steps),
             );
         }
 
@@ -574,7 +571,7 @@ mod tests {
     #[test]
     fn test_metrics_panel_overflow_step() {
         let mut snapshot = make_snapshot();
-        snapshot.step = 100;
+        snapshot.step = 200;
         snapshot.steps_per_epoch = 16;
         let panel = MetricsPanel { snapshot: &snapshot };
         let v = panel.verify();

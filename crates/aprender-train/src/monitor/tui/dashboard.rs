@@ -11,7 +11,7 @@
 //! ALB-057: Replaces monolithic draw_text() rendering with composable widget tree.
 //! Each dashboard section is a standalone widget composed via Layout::rows().
 
-use super::state::{TrainingSnapshot, TrainingState, TrainingStatus};
+use super::state::{shown, TrainingSnapshot, TrainingState, TrainingStatus};
 use presentar_core::{
     Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, Constraints, Event,
     LayoutResult, Point, Rect, Size, TextStyle, TypeId, Widget,
@@ -98,7 +98,7 @@ impl TrainingDashboard {
         }
 
         // Loss history sparkline (2 content + 2 border)
-        if !snap.loss_history.is_empty() {
+        if snap.loss_history.iter().any(|v| v.is_finite()) {
             items.push(LayoutItem::new(build_loss_panel(snap)).fixed(4.0));
         }
 
@@ -147,7 +147,10 @@ fn build_metrics_panel(snap: &TrainingSnapshot) -> Border {
 
     let progress_text = Text::new(format!(
         "Epoch {}/{}  Step {}/{}",
-        snap.epoch, snap.total_epochs, snap.step, snap.steps_per_epoch
+        snap.epoch,
+        snap.total_epochs,
+        snap.step,
+        snap.total_steps()
     ))
     .with_color(Color::WHITE);
 
@@ -156,12 +159,12 @@ fn build_metrics_panel(snap: &TrainingSnapshot) -> Border {
         .with_color(Color::new(0.3, 0.9, 0.3, 1.0));
 
     let loss_text = Text::new(format!(
-        "Loss: {:.6} {}  LR: {:.2e}  Tok/s: {:.0}  Grad: {:.2}",
-        snap.loss,
+        "Loss: {} {}  LR: {}  Tok/s: {}  Grad: {}",
+        shown(snap.loss, |v| format!("{v:.6}")),
         trend.arrow(),
-        snap.learning_rate,
-        snap.tokens_per_second,
-        snap.gradient_norm
+        shown(snap.learning_rate, |v| format!("{v:.2e}")),
+        shown(snap.tokens_per_second, |v| format!("{v:.0}")),
+        shown(snap.gradient_norm, |v| format!("{v:.2}")),
     ))
     .with_color(Color::WHITE);
 
@@ -190,6 +193,21 @@ fn build_gpu_panel(snap: &TrainingSnapshot) -> Border {
             .child(Text::new("N/A (CPU training)").with_color(Color::new(0.5, 0.5, 0.5, 1.0)));
     };
 
+    // The widget below would draw an unread value as 0; say what was not measured instead.
+    if [gpu.utilization_percent, gpu.vram_used_gb, gpu.temperature_celsius]
+        .iter()
+        .any(|v| !v.is_finite())
+    {
+        let line = format!(
+            "Util: {}  VRAM: {}  Temp: {}",
+            shown(gpu.utilization_percent, |v| format!("{v:.0}%")),
+            shown(gpu.vram_used_gb, |v| format!("{v:.1}GB")),
+            shown(gpu.temperature_celsius, |v| format!("{v:.0}C")),
+        );
+        return Border::rounded(format!("GPU: {}", truncate_str(&gpu.device_name, 20)))
+            .child(Text::new(line).with_color(Color::WHITE));
+    }
+
     let device = convert_gpu_device(gpu);
     let processes = convert_gpu_processes(&gpu.processes);
 
@@ -203,15 +221,22 @@ fn build_gpu_panel(snap: &TrainingSnapshot) -> Border {
 
 /// Build loss history panel: sparkline + range — inside a rounded border.
 fn build_loss_panel(snap: &TrainingSnapshot) -> Border {
-    let values: Vec<f64> = snap.loss_history.iter().map(|v| f64::from(*v)).collect();
-    let first = snap.loss_history.first().copied().unwrap_or(0.0);
-    let last = snap.loss_history.last().copied().unwrap_or(0.0);
+    let values: Vec<f64> =
+        snap.loss_history.iter().copied().filter(|v| v.is_finite()).map(f64::from).collect();
+    let (first, last) = (
+        values.first().copied().map_or(f32::NAN, |v| v as f32),
+        values.last().copied().map_or(f32::NAN, |v| v as f32),
+    );
 
     let sparkline =
         Sparkline::new(values).with_color(Color::new(0.3, 0.7, 1.0, 1.0)).with_trend(true);
 
-    let range =
-        Text::new(format!("{first:.4} → {last:.4}")).with_color(Color::new(0.5, 0.5, 0.5, 1.0));
+    let range = Text::new(format!(
+        "{} → {}",
+        shown(first, |v| format!("{v:.4}")),
+        shown(last, |v| format!("{v:.4}"))
+    ))
+    .with_color(Color::new(0.5, 0.5, 0.5, 1.0));
 
     let content =
         Layout::rows([LayoutItem::new(sparkline).fixed(1.0), LayoutItem::new(range).fixed(1.0)]);
@@ -878,5 +903,21 @@ mod tests {
     fn test_widget_children_mut_empty() {
         let mut dash = TrainingDashboard::new(PathBuf::from("/tmp/exp"));
         assert!(dash.children_mut().is_empty());
+    }
+
+    #[test]
+    fn test_dashboard_non_finite_metrics() {
+        let mut snap = TrainingSnapshot::default();
+        snap.loss_history = vec![f32::NAN, 1.5, f32::INFINITY, 1.0];
+        let _metrics = build_metrics_panel(&snap);
+        let _loss = build_loss_panel(&snap);
+
+        let mut dash = TrainingDashboard::new(PathBuf::from("/tmp/exp"));
+        snap.loss_history = vec![f32::NAN, f32::INFINITY];
+        snap.status = TrainingStatus::Completed;
+        dash.snapshot = Some(snap.clone());
+        dash.rebuild_widgets();
+        assert!(dash.widget_tree.is_some());
+        assert!(dash.is_finished());
     }
 }

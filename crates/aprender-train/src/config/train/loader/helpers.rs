@@ -502,7 +502,7 @@ fn handle_graceful_shutdown(
             loss_ema,
         );
     }
-    let final_loss = trainer.metrics.losses.last().copied().unwrap_or(0.0);
+    let final_loss = trainer.metrics.losses.last().copied().unwrap_or(f32::NAN);
     write_training_snapshot(
         state,
         start_ms,
@@ -758,7 +758,7 @@ fn save_training_state(
         "loss_ema": loss_ema,
         "timestamp": now_ms(),
     });
-    let path = output_dir.join("training_state.json");
+    let path = output_dir.join("resume_state.json");
     if let Ok(json) = serde_json::to_string_pretty(&state) {
         let _ = std::fs::write(path, json);
     }
