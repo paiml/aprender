@@ -12,7 +12,7 @@
 //!
 //! Run with: cargo run --example neural_network_training
 
-use aprender::autograd::Tensor;
+use aprender::autograd::{clear_graph, no_grad, Tensor};
 use aprender::nn::{
     loss::MSELoss,
     optim::{Adam, Optimizer},
@@ -76,8 +76,9 @@ fn train_model(model: &mut Sequential, x: &Tensor, y: &Tensor, epochs: usize) ->
             optimizer.step_with_params(&mut params);
         }
 
-        // Zero gradients
+        // Zero gradients and free tape
         optimizer.zero_grad();
+        clear_graph();
 
         // Update learning rate
         scheduler.step(&mut optimizer);
@@ -98,7 +99,7 @@ fn evaluate_model(model: &mut Sequential, x: &Tensor) {
     println!("   ──────────────────────────────────────────");
 
     model.eval();
-    let final_predictions = model.forward(x);
+    let final_predictions = no_grad(|| model.forward(x));
 
     let inputs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
     let targets = [0.0, 1.0, 1.0, 0.0];
@@ -148,9 +149,9 @@ fn test_serialization(model: &Sequential, x: &Tensor) {
 
     // Verify loaded model produces same results
     loaded_model.eval();
-    let loaded_predictions = loaded_model.forward(x);
+    let loaded_predictions = no_grad(|| loaded_model.forward(x));
 
-    let original_predictions = model.forward(x);
+    let original_predictions = no_grad(|| model.forward(x));
     let match_check = original_predictions.data() == loaded_predictions.data();
     println!(
         "   Verification: {}",

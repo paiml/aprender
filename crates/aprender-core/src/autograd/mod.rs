@@ -68,9 +68,23 @@ thread_local! {
     static GRAD_ENABLED: RefCell<bool> = const { RefCell::new(true) };
 }
 
+struct GradGuard(bool);
+
+impl Drop for GradGuard {
+    fn drop(&mut self) {
+        GRAD_ENABLED.with(|enabled| {
+            *enabled.borrow_mut() = self.0;
+        });
+    }
+}
+
 /// Execute a closure without gradient tracking.
 ///
-/// Useful for inference or when gradients are not needed.
+/// Useful for inference or when gradients are not needed. The earlier
+/// gradient-tracking state is restored on return and when the closure
+/// panics, including across nested `no_grad` calls. Note that
+/// [`crate::nn::Module::eval`] does not stop recording operations on the
+/// tape; wrap inference forwards in `no_grad`.
 ///
 /// # Example
 ///
@@ -90,13 +104,9 @@ pub fn no_grad<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    GRAD_ENABLED.with(|enabled| {
-        let prev = *enabled.borrow();
-        *enabled.borrow_mut() = false;
-        let result = f();
-        *enabled.borrow_mut() = prev;
-        result
-    })
+    let prev = GRAD_ENABLED.with(|enabled| enabled.replace(false));
+    let _guard = GradGuard(prev);
+    f()
 }
 
 /// Check if gradient tracking is currently enabled.

@@ -34,7 +34,7 @@
 //! - CrossEntropyLoss with inverse-frequency class weighting
 //! - AdamW optimizer with stratified train/val split
 
-use aprender::autograd::Tensor;
+use aprender::autograd::{clear_graph, no_grad, Tensor};
 use aprender::model_selection::StratifiedKFold;
 use aprender::nn::{
     loss::CrossEntropyLoss,
@@ -410,6 +410,7 @@ fn run_epoch_batches(
             optimizer.step_with_params(&mut params);
         }
         optimizer.zero_grad();
+        clear_graph();
 
         offset = end;
     }
@@ -494,7 +495,7 @@ fn prepare_labels_from_vec(labels: &[usize]) -> Tensor {
 
 /// Compute classification accuracy from label indices.
 fn compute_accuracy_from_labels(model: &Sequential, x: &Tensor, labels: &[usize]) -> f32 {
-    let logits = model.forward(x);
+    let logits = no_grad(|| model.forward(x));
     let batch_size = logits.shape()[0];
     let num_classes = logits.shape()[1];
     let data = logits.data();
@@ -523,7 +524,7 @@ fn compute_accuracy_from_labels(model: &Sequential, x: &Tensor, labels: &[usize]
 
 /// Print per-class accuracy on the given dataset.
 fn print_per_class_accuracy(model: &Sequential, x: &Tensor, labels: &[usize]) {
-    let logits = model.forward(x);
+    let logits = no_grad(|| model.forward(x));
     let batch_size = logits.shape()[0];
     let num_classes = logits.shape()[1];
     let data = logits.data();
