@@ -111,7 +111,7 @@ impl LIME {
     ///
     /// # Arguments
     ///
-    /// * `n_samples` - Number of perturbations to generate (default: 1000)
+    /// * `n_samples` - Number of perturbations to generate (default: 500)
     /// * `kernel_width` - Width of exponential kernel (default: 0.75)
     #[must_use]
     pub fn new(n_samples: usize, kernel_width: f32) -> Self {

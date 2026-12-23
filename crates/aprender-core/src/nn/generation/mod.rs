@@ -204,6 +204,8 @@ impl BeamSearch {
     }
 
     /// Enable early stopping when all beams reach EOS.
+    ///
+    /// The flag has no effect today: `step` never reads it.
     #[must_use]
     pub fn with_early_stopping(mut self) -> Self {
         self.early_stopping = true;

@@ -53,6 +53,8 @@ impl TeacherForcing {
     }
 
     /// Create inverse square root decay schedule.
+    ///
+    /// `num_steps` has no effect today: the ratio is `initial / sqrt(1 + step)`.
     #[must_use]
     pub fn inverse_sqrt(initial: f32, num_steps: usize) -> Self {
         assert!(

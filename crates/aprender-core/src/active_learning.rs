@@ -121,12 +121,24 @@ impl QueryByCommittee {
     }
 
     /// Score based on vote entropy across committee members.
+    ///
+    /// # Panics
+    ///
+    /// If there are predictions from other than `n_members` members.
     // Contract: active-learning-v1, equation = "qbc_score"
     #[must_use]
     pub fn score_committee(&self, committee_preds: &[Vec<Vector<f32>>]) -> Vec<f32> {
         if committee_preds.is_empty() || committee_preds[0].is_empty() {
             return vec![];
         }
+
+        assert_eq!(
+            committee_preds.len(),
+            self.n_members,
+            "score_committee needs {} members, got {}",
+            self.n_members,
+            committee_preds.len()
+        );
 
         let n_samples = committee_preds[0].len();
         let n_classes = committee_preds[0][0].len();
@@ -364,6 +376,12 @@ impl ExpectedModelChange {
                 .map(|&n| if n >= self.min_grad_norm { n } else { 0.0 })
                 .collect()
         } else {
+            assert!(
+                predictions.is_empty() || self.min_grad_norm <= 0.0,
+                "min_grad_norm {} is not supported yet without gradient norms; \
+                 use 0.0 or pass gradient norms to score",
+                self.min_grad_norm
+            );
             // Approximate using prediction entropy
             predictions
                 .iter()
