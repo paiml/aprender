@@ -245,3 +245,67 @@ fn test_find_label_issues_length_mismatch_is_refused() {
     ];
     let _ = ConfidentLearning::new(2).find_label_issues(&[0], &preds);
 }
+
+#[test]
+#[should_panic(expected = "each row must hold 2 outputs, got 1")]
+fn test_get_lf_coverage_short_row_is_refused() {
+    let _ = LabelModel::new(2, 2).get_lf_coverage(&[vec![LFOutput::Label(0)]]);
+}
+
+#[test]
+#[should_panic(expected = "label must be below 2, got 2")]
+fn test_get_lf_coverage_label_out_of_range_is_refused() {
+    let _ = LabelModel::new(2, 1).get_lf_coverage(&[vec![LFOutput::Label(2)]]);
+}
+
+#[test]
+#[should_panic(expected = "each row must hold 1 outputs, got 2")]
+fn test_get_lf_coverage_long_row_trailing_abstain_is_refused() {
+    let row = vec![LFOutput::Label(0), LFOutput::Abstain];
+    let _ = LabelModel::new(2, 1).get_lf_coverage(&[row]);
+}
+
+#[test]
+#[should_panic(expected = "each row must hold 1 outputs, got 2")]
+fn test_get_lf_coverage_long_row_trailing_label_is_refused() {
+    let row = vec![LFOutput::Label(0), LFOutput::Label(0)];
+    let _ = LabelModel::new(2, 1).get_lf_coverage(&[row]);
+}
+
+#[test]
+#[should_panic(expected = "each row must hold 2 outputs, got 1")]
+fn test_label_model_fit_zero_epochs_short_row_is_refused() {
+    let mut model = LabelModel::new(2, 2);
+    let rows = [
+        vec![LFOutput::Label(0), LFOutput::Abstain],
+        vec![LFOutput::Label(0)],
+    ];
+    model.fit(&rows, 0, 0.1);
+}
+
+#[test]
+#[should_panic(expected = "label must be below 2, got 2")]
+fn test_label_model_fit_zero_epochs_label_out_of_range_is_refused() {
+    let mut model = LabelModel::new(2, 1);
+    model.fit(&[vec![LFOutput::Label(2)]], 0, 0.1);
+}
+
+#[test]
+fn test_label_model_fit_zero_epochs_valid_rows_unchanged() {
+    let initial = LabelModel::new(2, 2);
+    let mut model = initial.clone();
+    model.fit(&[vec![LFOutput::Label(0), LFOutput::Abstain]], 0, 0.5);
+    let priors = model.get_class_priors();
+    assert_eq!(priors.len(), initial.get_class_priors().len());
+    for (a, b) in priors.iter().zip(initial.get_class_priors()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    let accs = model.get_accuracies();
+    assert_eq!(accs.len(), initial.get_accuracies().len());
+    for (row_a, row_b) in accs.iter().zip(initial.get_accuracies()) {
+        assert_eq!(row_a.len(), row_b.len());
+        for (a, b) in row_a.iter().zip(row_b) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
+}
