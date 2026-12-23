@@ -7,14 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.83.0] - 2026-12-22
+## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
 Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
 
 ### Breaking changes
 
-Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733`, `#9742` and `#9763` (which reverts `#9742`) were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733`, `#9742`, `#9764` and `#9766` were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
 
 - **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
 - **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
