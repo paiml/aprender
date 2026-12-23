@@ -30,7 +30,8 @@ pub struct QuantizeArgs {
     #[arg(long)]
     pub calibration_data: Option<PathBuf>,
 
-    /// Output as SafeTensors with I8 dtype + scale tensors (for WASM deployment)
+    /// Output as SafeTensors with I8 dtype, scale tensors, and I32 name.__zero_point
+    /// for asymmetric; non-F32 tensors are left out (for WASM deployment)
     #[arg(long)]
     pub safetensors: bool,
 }
