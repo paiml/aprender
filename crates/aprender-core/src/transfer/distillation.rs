@@ -231,6 +231,10 @@ impl PrototypicalNetwork {
     }
 
     /// Classify query embedding against prototypes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `prototypes` is empty, lengths differ, or any coordinate or distance is NaN.
     #[must_use]
     pub fn classify(&self, query: &[f32], prototypes: &[(usize, Vec<f32>)]) -> usize {
         assert!(
@@ -241,16 +245,10 @@ impl PrototypicalNetwork {
             assert!(!v.is_nan(), "query must not contain NaN, got {v} at {i}");
         }
         let mut best_class = prototypes[0].0;
-        let mut best_dist = f32::INFINITY;
+        let mut best_dist = f64::INFINITY;
 
         for (class, proto) in prototypes {
-            for (i, &v) in proto.iter().enumerate() {
-                assert!(
-                    !v.is_nan(),
-                    "prototype of class {class} must not contain NaN, got {v} at {i}"
-                );
-            }
-            let dist = self.distance(query, proto);
+            let dist = self.distance(query, *class, proto);
             if dist < best_dist {
                 best_dist = dist;
                 best_class = *class;
@@ -260,49 +258,71 @@ impl PrototypicalNetwork {
     }
 
     /// Compute class probabilities (softmax of negative distances).
+    ///
+    /// # Panics
+    ///
+    /// Panics if lengths differ, any coordinate or distance is NaN, or all distances are infinite.
     pub fn predict_proba(
         &self,
         query: &[f32],
         prototypes: &[(usize, Vec<f32>)],
     ) -> Vec<(usize, f32)> {
-        let neg_dists: Vec<(usize, f32)> = prototypes
+        for (i, &v) in query.iter().enumerate() {
+            assert!(!v.is_nan(), "query must not contain NaN, got {v} at {i}");
+        }
+        let neg_dists: Vec<(usize, f64)> = prototypes
             .iter()
-            .map(|(c, p)| (*c, -self.distance(query, p)))
+            .map(|(c, p)| (*c, -self.distance(query, *c, p)))
             .collect();
 
         let max_d = neg_dists
             .iter()
             .map(|(_, d)| *d)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let exp_sum: f32 = neg_dists.iter().map(|(_, d)| (d - max_d).exp()).sum();
+            .fold(f64::NEG_INFINITY, f64::max);
+        let n = prototypes.len();
+        assert!(n == 0 || max_d.is_finite(), "all {n} distances are inf");
+        let exp_sum: f64 = neg_dists.iter().map(|(_, d)| (d - max_d).exp()).sum();
 
         neg_dists
             .iter()
-            .map(|(c, d)| (*c, (d - max_d).exp() / exp_sum))
+            .map(|(c, d)| (*c, ((d - max_d).exp() / exp_sum) as f32))
             .collect()
     }
 
-    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+    fn distance(&self, a: &[f32], class: usize, b: &[f32]) -> f64 {
+        for (i, &v) in b.iter().enumerate() {
+            assert!(
+                !v.is_nan(),
+                "prototype of class {class} must not contain NaN, got {v} at {i}"
+            );
+        }
         assert!(
             a.len() == b.len(),
             "query and prototype must have the same length, got {} and {}",
             a.len(),
             b.len()
         );
-        match self.distance {
+        let dist = match self.distance {
             DistanceMetric::Euclidean => a
                 .iter()
                 .zip(b)
-                .map(|(&x, &y)| (x - y).powi(2))
-                .sum::<f32>()
+                .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+                .sum::<f64>()
                 .sqrt(),
             DistanceMetric::Cosine => {
-                let dot: f32 = a.iter().zip(b).map(|(&x, &y)| x * y).sum();
-                let na: f32 = a.iter().map(|&x| x * x).sum::<f32>().sqrt();
-                let nb: f32 = b.iter().map(|&x| x * x).sum::<f32>().sqrt();
-                1.0 - dot / (na * nb + 1e-10)
+                let f = <f64 as From<f32>>::from;
+                let dot: f64 = a.iter().zip(b).map(|(&x, &y)| f(x) * f(y)).sum();
+                let na: f64 = a.iter().map(|&x| f(x) * f(x)).sum::<f64>().sqrt();
+                let nb: f64 = b.iter().map(|&x| f(x) * f(x)).sum::<f64>().sqrt();
+                let denom = na * nb;
+                if denom == 0.0 {
+                    return 1.0;
+                }
+                1.0 - (dot / denom).clamp(-1.0, 1.0)
             }
-        }
+        };
+        assert!(!dist.is_nan(), "distance to class {class} is {dist}");
+        dist
     }
 }
 

@@ -89,12 +89,13 @@ impl TeacherForcing {
             }
 
             TeacherForcingSchedule::Exponential => {
-                if step >= self.num_steps {
+                if step >= self.num_steps || self.initial_ratio == 0.0 {
                     self.final_ratio
                 } else {
-                    let decay = (self.final_ratio / self.initial_ratio.max(1e-10))
-                        .powf(step as f32 / self.num_steps as f32);
-                    self.initial_ratio * decay
+                    let init = f64::from(self.initial_ratio);
+                    let decay = (f64::from(self.final_ratio) / init)
+                        .powf(step as f64 / self.num_steps as f64);
+                    (init * decay) as f32
                 }
             }
 

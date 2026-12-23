@@ -114,11 +114,15 @@ impl LIME {
     ///
     /// * `n_samples` - Number of perturbations to generate (default: 500)
     /// * `kernel_width` - Width of exponential kernel (default: 0.75)
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n_samples < 2` or `kernel_width * kernel_width` is not positive.
     #[must_use]
     pub fn new(n_samples: usize, kernel_width: f32) -> Self {
         assert!(
-            n_samples >= 1,
-            "n_samples must be at least 1, got {n_samples}"
+            n_samples >= 2,
+            "n_samples must be at least 2, got {n_samples}"
         );
         assert!(
             kernel_width * kernel_width > 0.0,
