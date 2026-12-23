@@ -135,12 +135,13 @@ for l in open(sys.argv[1]):
 # No name, no sweep: the reason goes to the why file and into every row. Never the driver's `default`.
 # shellcheck disable=SC2016 # expands in the cell, not here
 CRUX_WITH_SERVED_MODEL='url=$1 why=$2; shift 2
-m=$(curl -sf --max-time 30 "$url/v1/models" | jq -r ".data[0].id // empty")
+rm -f "$why"
+m=$(curl -sf --max-time 30 "$url/v1/models" | jq -ser '\''select(length == 1) | .[0] | (.data[0].id | strings | select(test("\\S")))'\'' 2>/dev/null) || m=""
 if [ -z "$m" ]; then
   printf "apr serve did not name the model it serves (GET %s/v1/models): the sweep was not run" "$url" | tee "$why" >&2
   exit 2
 fi
-exec "$@" --model "$m"'
+exec "$@" --model="$m"'
 
 serve_routes_cell() {
   local d="$WORK/$SHA12/serve" cell pa pids=() spids=() eng pid

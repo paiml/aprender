@@ -32,6 +32,7 @@ WHAT A ROW CLAIMS IS WHAT WAS MEASURED, and an unmeasured field is null, never a
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -379,8 +380,9 @@ class Serve:
         """The name this serve answers to: any other is a 404 (#8766), so there is no default."""
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=30) as r:
-                return json.loads(r.read())["data"][0]["id"] or None
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
+                mid = json.loads(r.read())["data"][0]["id"]
+                return mid if isinstance(mid, str) and mid.strip() else None
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
             return None
 
     def _wait(self, ceiling_s):

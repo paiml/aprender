@@ -570,7 +570,7 @@ m_o3() { oracle_assert "$1" "$O3"; }
 mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"]) if spec else None' 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"], "POST /v1/chat/completions") if spec else None' m_o3
 m_s7c() { start normal ok; drive_case x "$1" "POST /api/generate" nonstream p2 4 -; }
 mutant "M16 S7c vs a multi-turn prompt sent last-turn-only" "$ROUTES_PY" '    if spec and spec["kind"] in SINGLE_PROMPT_KINDS and turns > 1:' '    if False:' m_s7c
-mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model "$m"' 'exec "$@"' m_n1
+mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model="$m"' 'exec "$@"' m_n1
 m_x1() { pty_case "$1" "$PX1"; }
 mutant "M13 X1 vs no backspace processing" "$PTY_PY" '        prev, t = t, BACKSPACE.sub("", t)' '        prev = t' m_x1
 m_x2() { pty_case "$1" "$PX2"; }

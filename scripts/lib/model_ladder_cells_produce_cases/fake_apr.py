@@ -76,12 +76,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/":  # the route index apr serve answers with
             return self._send(200, {"service": "apr serve", "routes": ["POST /v1/chat/completions"]})
-        self._send(200, {"data": [] if MODE == "unnamed" else [{"id": "fake-served-q4"}]} if self.path == "/v1/models" else {"status": "ok"})
+        if self.path == "/v1/models":
+            data = [] if MODE == "unnamed" else ([{"id": None}] if MODE == "null-id" else [{"id": 'fake-"served"\\q4' if MODE == "quote-id" else "fake-served-q4"}])
+            return self._send(200, {"data": data})
+        self._send(200, {"status": "ok"})
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if req.get("model") != "fake-served-q4":  # as apr serve: 404 for a name it does not serve (#7073)
-            return self._send(404, {"error": "Model '%s' not found (this server is serving 'fake-served-q4')" % req.get("model")})
+        want = 'fake-"served"\\q4' if MODE == "quote-id" else "fake-served-q4"
+        if req.get("model") != want:  # as apr serve: 404 for a name it does not serve (#7073)
+            return self._send(404, {"error": "Model '%s' not found (this server is serving '%s')" % (req.get("model"), want)})
         on = (req.get("chat_template_kwargs") or {}).get("enable_thinking")
         try:
             tok, text = answer((req.get("messages") or [{"content": req.get("prompt", "")}])[0]["content"], "on" if on else "off")
