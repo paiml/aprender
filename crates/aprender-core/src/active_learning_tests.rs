@@ -244,3 +244,16 @@ fn test_emc_zero_threshold_without_gradient_norms() {
     let selected = emc.select(&[Vector::from_slice(&[0.5, 0.5])], 1);
     assert_eq!(selected, vec![0]);
 }
+
+#[test]
+#[should_panic(expected = "score_committee needs 3 members, got 2")]
+fn test_qbc_refuses_wrong_member_count() {
+    let member = vec![Vector::from_slice(&[0.9, 0.1])];
+    let _ = QueryByCommittee::new(3).score_committee(&[member.clone(), member]);
+}
+
+#[test]
+fn test_emc_threshold_with_no_predictions_is_empty() {
+    let emc = ExpectedModelChange::with_min_grad(1.0);
+    assert!(emc.score(&[], None).is_empty());
+}

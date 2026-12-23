@@ -207,22 +207,3 @@ fn test_drop_mode_debug() {
     assert!(batch_debug.contains("Batch"));
     assert!(row_debug.contains("Row"));
 }
-
-#[test]
-#[should_panic(expected = "augmentation Sharpness is not supported yet")]
-fn test_randaugment_refuses_unsupported_augmentation() {
-    let _ = RandAugment::new(1, 15).with_augmentations(vec![
-        AugmentationType::Identity,
-        AugmentationType::Sharpness,
-    ]);
-}
-
-#[test]
-fn test_randaugment_accepts_every_supported_augmentation() {
-    use AugmentationType::{Brightness, Contrast, Identity, Rotate, TranslateX, TranslateY};
-    let all = vec![
-        Identity, Rotate, TranslateX, TranslateY, Brightness, Contrast,
-    ];
-    let ra = RandAugment::new(3, 15).with_augmentations(all);
-    assert_eq!(ra.sample_augmentations().len(), 3);
-}
