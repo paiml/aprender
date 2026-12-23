@@ -45,7 +45,9 @@ fn node([bs, h, m, k, n]: Dims) -> (BatchedMatmul4dBackward, Tensor) {
 
 #[test]
 fn backward_matches_the_reference_loops() {
-    let shapes: [Dims; 7] = [
+    let shapes: [Dims; 9] = [
+        [1, 1, 1, 64, 200],
+        [1, 1, 200, 64, 1],
         [1, 1, 3, 4, 5],
         [2, 3, 5, 2, 7],
         [1, 4, 1, 8, 6],

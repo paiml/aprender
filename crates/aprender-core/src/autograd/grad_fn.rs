@@ -1559,9 +1559,28 @@ impl GradFn for TransposeLastTwoBackward {
 /// Backward for 4D batched matmul C = A @ B where
 /// A:[B,H,M,K], B:[B,H,K,N], C:[B,H,M,N].
 /// dA = grad @ B^T  (per batch,head);  dB = A^T @ grad  (per batch,head).
+///
+/// Both use the forward's GEMM. With the `parallel` feature the (batch,head)
+/// slices are spread over the rayon pool; each GEMM inside stays serial.
 pub(crate) struct BatchedMatmul4dBackward {
     pub(crate) a: Tensor,
     pub(crate) b: Tensor,
+}
+
+/// The forward's matmul on one slice: `x[rows, inner] @ y[inner, cols]`.
+#[allow(clippy::expect_used)]
+fn slice_matmul(x: &[f32], y: &[f32], rows: usize, inner: usize, cols: usize) -> Vec<f32> {
+    trueno::Matrix::<f32>::batched_matmul_4d(x, y, 1, 1, rows, inner, cols)
+        .expect("slice_matmul: slice lengths match the dimensions")
+}
+
+/// Row-major `[rows, cols]` to `[cols, rows]`.
+#[allow(clippy::expect_used)]
+fn transposed_slice(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows * cols];
+    trueno::blis::transpose::transpose(rows, cols, x, &mut out)
+        .expect("transposed_slice: slice length matches the dimensions");
+    out
 }
 
 impl GradFn for BatchedMatmul4dBackward {
@@ -1578,33 +1597,29 @@ impl GradFn for BatchedMatmul4dBackward {
         let mut grad_a = vec![0.0f32; batch * heads * m * k];
         let mut grad_b = vec![0.0f32; batch * heads * k * n];
 
-        for bh in 0..(batch * heads) {
-            let a_off = bh * m * k;
-            let b_off = bh * k * n;
-            let g_off = bh * m * n;
+        let one = |(bh, (da, db)): (usize, (&mut [f32], &mut [f32]))| {
+            let g = &g[bh * m * n..][..m * n];
+            let bt = transposed_slice(&b[bh * k * n..][..k * n], k, n);
+            da.copy_from_slice(&slice_matmul(g, &bt, m, n, k));
+            let at = transposed_slice(&a[bh * m * k..][..m * k], m, k);
+            db.copy_from_slice(&slice_matmul(&at, g, k, m, n));
+        };
+        // A zero-sized gradient has no slices; chunk size 0 would panic.
+        let (a_len, b_len) = ((m * k).max(1), (k * n).max(1));
 
-            // dA[m,k] = sum_n grad[m,n] * B[k,n]
-            for i in 0..m {
-                for kk in 0..k {
-                    let mut acc = 0.0;
-                    for j in 0..n {
-                        acc += g[g_off + i * n + j] * b[b_off + kk * n + j];
-                    }
-                    grad_a[a_off + i * k + kk] = acc;
-                }
-            }
-
-            // dB[k,n] = sum_m A[m,k] * grad[m,n]
-            for kk in 0..k {
-                for j in 0..n {
-                    let mut acc = 0.0;
-                    for i in 0..m {
-                        acc += a[a_off + i * k + kk] * g[g_off + i * n + j];
-                    }
-                    grad_b[b_off + kk * n + j] = acc;
-                }
-            }
+        // Below 8M multiply-adds rayon dispatch is not worth it (the same
+        // floor trueno uses for its own parallel GEMM).
+        #[cfg(feature = "parallel")]
+        if batch * heads > 1 && batch * heads * m * k * n >= 8_000_000 {
+            use rayon::prelude::*;
+            let pairs = grad_a
+                .par_chunks_mut(a_len)
+                .zip(grad_b.par_chunks_mut(b_len));
+            pairs.enumerate().for_each(one);
+            return vec![Tensor::new(&grad_a, a_shape), Tensor::new(&grad_b, b_shape)];
         }
+        let pairs = grad_a.chunks_mut(a_len).zip(grad_b.chunks_mut(b_len));
+        pairs.enumerate().for_each(one);
 
         vec![Tensor::new(&grad_a, a_shape), Tensor::new(&grad_b, b_shape)]
     }
