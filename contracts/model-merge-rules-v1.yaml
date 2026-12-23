@@ -1,0 +1,51 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  author: PAIML Engineering
+  description: 'What `apr merge` promises: a weighted mean, SLERP with the first weight on the first model, and every tensor once. Lean: ProvableContracts/Theorems/Models/PruneMerge.lean and PruneMergeSlerp.lean. The theorems are about real numbers; f32 and f64 rounding, and that the code follows the formulas, are tested, not proved.'
+  references: [crates/aprender-core/src/format/converter/merge.rs, crates/aprender-core/src/format/converter/ties_merge.rs, crates/aprender-core/src/format/converter/advanced_merge.rs, crates/apr-cli/src/commands/merge.rs]
+equations:
+  weighted_mean: {formula: 'sum w > 0 -> merged = (sum_m x_m*w_m) / (sum_m w_m), refused otherwise', domain: 'one place of one tensor, x_m and w_m in R', lean_theorem: ProvableContracts.Models.mergeAt_eq}
+  weights_sum_one: {formula: 'sum w = 1 -> merged = sum_m x_m*w_m', domain: 'as weighted_mean', lean_theorem: ProvableContracts.Models.merge_sum_one}
+  weighted_between: {formula: 'w_m >= 0 and lo <= x_m <= hi for all m -> lo <= merged <= hi', domain: 'as weighted_mean, sum w > 0', invariants: ['apr merge refuses a negative weight; the library call apr_merge takes it: 0 and 1 with weights 2, -1 give -1'], lean_theorem: ProvableContracts.Models.merge_between}
+  equal_models: {formula: '(forall m, x_m = c) -> merged = c', domain: 'sum w > 0', lean_theorem: ProvableContracts.Models.merge_equal_models}
+  model_order: {formula: 'exchanging the models together with their weights changes nothing', domain: 'any list of (x, w)', lean_theorem: ProvableContracts.Models.merge_order}
+  weight_on_one: {formula: 'w_j > 0 and w_m = 0 for m != j -> merged = x_j', domain: 'any place j in the list', lean_theorem: ProvableContracts.Models.merge_weight_on_one}
+  every_tensor_once: {formula: 'merged(name) = f(name, tensor) for each tensor of the first model, and nothing else', domain: 'distinct names; all strategies but passthrough', lean_theorem: ProvableContracts.Models.merged_keeps_every_tensor}
+  same_names: {formula: 'same count and every tensor of the first model in the other -> the same set of names', domain: 'verify_tensor_compatibility', invariants: ['entrenar::merge::validate_models checks no count: there an extra tensor of a later model is lost'], lean_theorem: ProvableContracts.Models.compatible_same_names}
+  slerp_first_weight: {formula: 'weights (w, 0) or (1) -> the first model; weights (0, w) -> the second', domain: 'w > 0, not exactly opposite', lean_theorem: ProvableContracts.Models.slerpMerge_first_weight}
+  slerp_order: {formula: 'slerpMerge (u, v) a b = slerpMerge (v, u) b a', domain: 'all weights, also refused ones', lean_theorem: ProvableContracts.Models.slerpMerge_order}
+  slerp_share: {formula: 'an accepted share t lies in [0, 1]', domain: 'slerp_t: none, one or two weights', lean_theorem: ProvableContracts.Models.slerpShare_mem}
+  slerp_unit_length: {formula: '|a| = |b| = 1 -> |slerp a b t| = 1', domain: '1e-6 <= angle < pi', lean_theorem: ProvableContracts.Models.slerp_unit}
+  slerp_parallel: {formula: '|a| = |b| = 1 -> 1 - 1e-12 <= |slerp a b t|^2 <= 1', domain: 'angle < 1e-6, 0 <= t <= 1 (straight blend)', lean_theorem: ProvableContracts.Models.slerp_parallel}
+  nuslerp_length: {formula: '|nlerp a b t| = (1-t)|a| + t|b|', domain: '0 <= t <= 1, |blend| >= 1e-12', lean_theorem: ProvableContracts.Models.nlerp_length}
+  nuslerp_opposite_defect: {formula: 'nlerp a (-a) (1/2) = 0', domain: 'every a', invariants: ['OPEN DEFECT: an all-zero tensor is written without a word'], lean_theorem: ProvableContracts.Models.nlerp_opposite_half}
+  slerp_opposite_defect: {formula: 's = sin(pi) as f64 -> slerp [1] [-2] (1/2) = -1/s < -7e15', domain: '0 < s <= 1.3e-16', invariants: ['OPEN DEFECT: any tensor of one number whose sign differs in the two models becomes about 1e16'], lean_theorem: ProvableContracts.Models.slerp_opposite_blows_up}
+  slerp_swapped_old: {formula: 'the old share (the first weight) with weights (1, 0) gives the second model', domain: 'a = [1,0], b = [0,1]', lean_theorem: ProvableContracts.Models.old_slerp_swapped}
+proof_obligations:
+- {id: MERGE-PO-001, type: equivalence, property: 'A weighted merge is the weighted mean', formal: '∀ x w, 0 < Σ w ⇒ merged = (Σ x·w) / Σ w', applies_to: all, lean: {theorem: ProvableContracts.Models.mergeAt_eq, module: ProvableContracts.Theorems.Models.PruneMerge, status: proved, depends_on: [], mathlib_imports: [], notes: 'Real numbers. The code adds up in f32 in the order of the models, so exchanging models can change the last bits.'}}
+- {id: MERGE-PO-002, type: symmetry, property: 'The order of the models with their weights does not matter', formal: '∀ ms ms′, Perm ms ms′ ⇒ merge ms = merge ms′', applies_to: all, lean: {theorem: ProvableContracts.Models.merge_order, module: ProvableContracts.Theorems.Models.PruneMerge, status: proved, depends_on: [ProvableContracts.Models.mergeAt_eq], mathlib_imports: [], notes: 'Real numbers, as MERGE-PO-001.'}}
+- {id: MERGE-PO-003, type: completeness, property: 'Every tensor of the first model is written exactly once and none is added', formal: '∀ name, name ∈ merged ⇒ name ∈ first ∧ conversely', applies_to: all, lean: {theorem: ProvableContracts.Models.merged_keeps_every_tensor, module: ProvableContracts.Theorems.Models.PruneMerge, status: proved, depends_on: [ProvableContracts.Models.insertAll_once], mathlib_imports: [], notes: 'Exact. About the loop over the tensors; that the APR and SafeTensors writers store each entry is tested. passthrough repeats layers on purpose and is not covered.'}}
+- {id: MERGE-PO-004, type: equivalence, property: 'SLERP gives the first weight to the first model', formal: '∀ a b w, 0 < w ⇒ slerpMerge (w, 0) a b = a ∧ slerpMerge (0, w) a b = b', applies_to: all, lean: {theorem: ProvableContracts.Models.slerpMerge_first_weight, module: ProvableContracts.Theorems.Models.PruneMergeSlerp, status: proved, depends_on: [ProvableContracts.Models.slerp_swap], mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Inverse], notes: 'About the repaired slerp_t; before the repair the two models were exchanged (slerp_swapped_old). Real numbers.'}}
+- {id: MERGE-PO-005, type: conservation, property: 'SLERP of two vectors of length 1 has length 1', formal: '∀ a b t, |a| = 1 ∧ |b| = 1 ∧ angle < π ⇒ |slerp a b t| = 1', applies_to: all, lean: {theorem: ProvableContracts.Models.slerp_unit, module: ProvableContracts.Theorems.Models.PruneMergeSlerp, status: proved, depends_on: [], mathlib_imports: [Mathlib.Analysis.SpecialFunctions.Trigonometric.Inverse], notes: 'Real numbers. Not for exactly opposite vectors: there the code divides by the f64 sine of pi, see slerp_opposite_defect.'}}
+falsification_tests:
+- id: FALSIFY-MERGE-RULES-001
+  rule: The weighted merge is a mean, the order does not matter, a weight on one model gives that model
+  prediction: '2 and 6 with weights 3, 1 give 3, in both orders; weights 0,1,0 give the second model to the bit'
+  test: cargo test -p aprender-core --lib weighted_merge_is_a_mean_and_ignores_the_order
+  if_fails: calculate_merge_weights or merge_tensors lost the division by the sum or mixed up models and weights
+- id: FALSIFY-MERGE-RULES-002
+  rule: Every tensor once, none dropped in silence
+  prediction: three tensors in, the same three names out; a model with a fourth tensor is refused in both orders
+  test: cargo test -p aprender-core --lib merged_model_has_every_tensor_once_and_drops_none
+  if_fails: merge_tensors skips a name or verify_tensor_compatibility no longer compares the counts
+- id: FALSIFY-MERGE-RULES-003
+  rule: The first SLERP weight belongs to the first model
+  prediction: 'weights 1,0 and the single weight 1 give the first model, 0,1 the second; 1.5 and 0,0 are refused'
+  test: cargo test -p aprender-core --lib slerp_gives_the_first_weight_to_the_first_model
+  if_fails: slerp_t takes the first weight as the share of the second model (red without the repair)
+- id: FALSIFY-MERGE-RULES-004
+  rule: SLERP and NuSLERP keep length 1 and do not care about the order
+  prediction: length 1 within 1e-5 for angles 0 to 170 degrees and five shares
+  test: cargo test -p aprender-core --lib slerp_keeps_length_one_and_ignores_the_order
+  if_fails: the coefficients of slerp_vectors or nuslerp_vectors are wrong

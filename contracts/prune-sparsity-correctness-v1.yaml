@@ -28,13 +28,41 @@ description: |
 equations:
   C-PRUNE-001:
     description: "Magnitude pruning zeros the user-requested fraction when --sparsity is given"
-    formula: "zeroed_count ≈ round(num_elems × sparsity) when sparsity > 0; e.g. 64 distinct magnitudes, sparsity 0.25 → 16 zeros (NOT 32)"
+    formula: "zeroed_count = floor(num_elems × sparsity) when sparsity > 0 and no two magnitudes are equal; e.g. 64 distinct magnitudes, sparsity 0.25 → 16 zeros (NOT 32)"
     note: "prune_magnitude zeros below the value at cutoff_idx = floor(len × fraction); the fraction must be the user's sparsity, not max(sparsity, target_ratio)."
 
   C-PRUNE-002:
     description: "An explicit --sparsity is never silently raised toward the --target-ratio default"
     formula: "effective_prune_fraction(target_ratio, sparsity) = sparsity if sparsity > 0 else target_ratio; never max(·)"
     note: "Regression guard against the sparsity.max(target_ratio) override. Keeps the applied fraction consistent with the stamped pruning_sparsity metadata."
+
+  # Lean: ProvableContracts/Theorems/Models/PruneMerge.lean, PruneMergeLayers.lean, PruneMergeScores.lean
+  magnitude_zero_count: {formula: 'distinct |w_i| and k >= 1 -> zeros(prune(w, s)) = k, k = min(floor(n*s), n-1)', domain: 'w in Q^n (every finite f32), s = the f32 the option was read into', invariants: ['s = 1 leaves the largest weight; 0.7 as f32 is just below 0.7, so 6 of 10 weights go'], lean_theorem: ProvableContracts.Models.prune_zero_count}
+  magnitude_at_most: {formula: '#{i : |w_i| < limit} <= min(floor(n*s), n-1), equal magnitudes or not', domain: 'w in Q^n', lean_theorem: ProvableContracts.Models.prune_at_most}
+  magnitude_order: {formula: 'w_i goes and w_j stays -> prune(w,s)_j = w_j and |w_i| < |w_j|', domain: 'w in Q^n, w_i != 0', lean_theorem: ProvableContracts.Models.prune_order}
+  magnitude_equal_weights_defect: {formula: '(forall i, |w_i| = c) -> prune(w, s) = w', domain: 'w in Q^n, every s', invariants: ['OPEN DEFECT: [5,5,-5,5] with s = 1/2 keeps all four; two zeros were promised'], lean_theorem: ProvableContracts.Models.prune_all_equal}
+  lowest_places_rule: {formula: 'zero the k lowest places of a stable sort by |w_i| -> exactly k go, the rest is untouched, no survivor is smaller', domain: 'w in Q^n, k <= n, ties allowed', invariants: ['The rule a repair of magnitude_equal_weights_defect has to follow; not yet in the code'], lean_theorem: ProvableContracts.Models.prune_lowest_spec}
+  library_mask_equal_scores_defect: {formula: '(forall i, score_i = c) and k >= 1 -> mask = 0 everywhere', domain: 'generate_unstructured_mask, k = num_prune', invariants: ['OPEN DEFECT: 1 of 4 equal scores was to go, all four go'], lean_theorem: ProvableContracts.Models.mask_all_equal}
+  depth_exact: {formula: 'layer l is in the output, renumbered l - #{g in gone : g < l}, with its old value <-> l not in gone; tensors outside the layers are unchanged', domain: 'prune_depth ran (not refused)', lean_theorem: ProvableContracts.Models.prune_depth_exact}
+  depth_layers: {formula: 'layers(model) = {0..N-1} and prune_depth ran -> layers(output) = {0..N-|gone|-1}, 0 < |gone| < N', domain: 'names split as prefix, number, suffix', invariants: ['num_layers in the metadata (largest number + 1) is therefore right'], lean_theorem: ProvableContracts.Models.prune_depth_layers}
+  depth_names_distinct: {formula: 'distinct names in -> distinct names out (no tensor replaces another)', domain: 'as depth_layers', lean_theorem: ProvableContracts.Models.prune_depth_names_distinct}
+  depth_absent_layers_old: {formula: 'gone and layers(model) disjoint -> old_prune_depth(model) = model', domain: 'the code before the repair', invariants: ['It reported success and changed nothing; the repaired code refuses'], lean_theorem: ProvableContracts.Models.old_prune_depth_absent}
+  row_mask: {formula: 'exactly k = floor(rows*s) rows become 0 from end to end, the others are untouched, no row that stays scores below one that went', domain: 'library only (generate_row_mask); apr prune refuses --method structured', lean_theorem: ProvableContracts.Models.row_mask_whole_rows}
+  column_mask: {formula: 'the same for columns, k = floor(cols*s)', domain: 'library only (generate_column_mask)', lean_theorem: ProvableContracts.Models.col_mask_whole_columns}
+  width_channels: {formula: 'exactly k channels stay, in their old order, none that went scores above one that stayed', domain: 'library only (top_k_indices); apr prune refuses --method width', lean_theorem: ProvableContracts.Models.top_places_spec}
+  wanda_score: {formula: 'score(w, mean_s x_s^2) * sqrt(S) = sqrt(sum_s (w*x_s)^2)', domain: 'library only (compute_from_tensors) with the MEAN SQUARE of the input; apr prune refuses --method wanda', lean_theorem: ProvableContracts.Models.wanda_mean_square_right}
+  wanda_extra_root_defect: {formula: 'score(1, 9) = 3 < 4 = score(4, 1), but the output moves by 9 and by 4', domain: 'WandaImportance::compute, which passes input_norms (a root already)', invariants: ['OPEN DEFECT: the root is taken twice and the order of the weights turns round'], lean_theorem: ProvableContracts.Models.wanda_extra_root_reverses}
+  sparsegpt_score: {formula: 'd_j = -w -> w^2 / G_jj <= d^T H d, with H G = 1', domain: 'library only (compute_saliency); apr prune refuses --method sparsegpt', lean_theorem: ProvableContracts.Models.sparsegpt_score_least}
+  sparsegpt_score_reached: {formula: 'd = -(w/G_jj) G_col_j -> d_j = -w and d^T H d = w^2 / G_jj', domain: 'the other weights must change too', invariants: ['OPEN DEFECT: the library never applies this change, although its first line promises weight compensation'], lean_theorem: ProvableContracts.Models.sparsegpt_score_reached}
+  sparsegpt_one_sample: {formula: 'H = v v^T + damp I -> w^2 / G_jj = damp w^2 / (1 - v_j^2 / (damp + sum v^2))', domain: 'SparseGPTImportance::compute, which makes up one sample v', invariants: ['OPEN DEFECT: with many inputs the score is damp*w^2, the activations no longer count'], lean_theorem: ProvableContracts.Models.one_sample_score}
+
+proof_obligations:
+  - {id: PRUNE-PO-001, type: equivalence, property: 'Magnitude pruning writes exactly the promised number of zeros when no two magnitudes are equal', formal: '∀ w s, distinct |w| ∧ 1 ≤ k ⇒ zeros (prune w s) = k', applies_to: all, lean: {theorem: ProvableContracts.Models.prune_zero_count, module: ProvableContracts.Theorems.Models.PruneMerge, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.List.Sort], notes: 'Exact: finite f32 values are rationals and abs and < are exact on them; n*s is exact in f64 below 2^29 values. NaN is not covered. False with equal magnitudes: magnitude_equal_weights_defect.'}}
+  - {id: PRUNE-PO-002, type: ordering, property: 'A weight that stays is unchanged and larger than every weight that went', formal: '∀ i j, goes i ∧ stays j ⇒ |w i| < |w j|', applies_to: all, lean: {theorem: ProvableContracts.Models.prune_order, module: ProvableContracts.Theorems.Models.PruneMerge, status: proved, depends_on: [], mathlib_imports: [Mathlib.Data.List.Sort], notes: 'Exact, as PRUNE-PO-001.'}}
+  - {id: PRUNE-PO-003, type: equivalence, property: 'Depth pruning removes exactly the named layers', formal: '∀ l, l ∈ output ⇒ l ∉ gone ∧ value unchanged, and conversely', applies_to: all, lean: {theorem: ProvableContracts.Models.prune_depth_exact, module: ProvableContracts.Theorems.Models.PruneMergeLayers, status: proved, depends_on: [], mathlib_imports: [], notes: 'Whole numbers, exact. Reading the number out of a name (layer_index) and reading 20-24 or 5,10 (parse_layer_spec) are tested, not proved.'}}
+  - {id: PRUNE-PO-004, type: invariant, property: 'After depth pruning the layers are numbered without a gap, and the count is right', formal: '∀ gone, layers m = {0..N-1} ⇒ layers (prune m) = {0..N-|gone|-1}', applies_to: all, lean: {theorem: ProvableContracts.Models.prune_depth_layers, module: ProvableContracts.Theorems.Models.PruneMergeLayers, status: proved, depends_on: [ProvableContracts.Models.newNumber_no_gap], mathlib_imports: [], notes: 'About the repaired prune_depth. The code before the repair kept the old numbers: layers 0 and 2 after removing 1.'}}
+  - {id: PRUNE-PO-005, type: invariant, property: 'Row and column masks take whole lines, exactly as many as promised', formal: '∀ k ≤ rows, |gone| = k ∧ masked row = 0 ∨ unchanged', applies_to: all, lean: {theorem: ProvableContracts.Models.row_mask_whole_rows, module: ProvableContracts.Theorems.Models.PruneMergeScores, status: proved, depends_on: [ProvableContracts.Models.lowestPlaces_spec], mathlib_imports: [Mathlib.Data.List.Sort], notes: 'Real numbers; the f32 row sums are tested, not proved.'}}
+  - {id: PRUNE-PO-006, type: bound, property: 'The SparseGPT score is the least damage any change of the other weights can reach', formal: '∀ d, d j = -w ⇒ w² / G j j ≤ dᵀ H d', applies_to: all, lean: {theorem: ProvableContracts.Models.sparsegpt_score_least, module: ProvableContracts.Theorems.Models.PruneMergeScores, status: proved, depends_on: [ProvableContracts.Models.hessian_measures], mathlib_imports: [Mathlib.LinearAlgebra.Matrix.DotProduct], notes: 'Real numbers; the f32 Cholesky inverse is tested, not proved.'}}
 
 falsification:
   - id: FALSIFY-PRUNE-SPARSITY-001
@@ -48,3 +76,38 @@ falsification_tests:
     test: "cargo test -p apr-cli --lib test_magnitude_sparsity_below_target_ratio_not_overridden"
     prediction: "16 of 64 weights are zero in the output tensor"
     if_fails: "sparsity.max(target_ratio) silently raises the request to 50% (32 zeros)"
+  - id: FALSIFY-PRUNE-RULES-001
+    description: "magnitude_zero_count, magnitude_order: 40 different weights at four shares; the count, the survivors unchanged, none smaller than one that went"
+    test: "cargo test -p apr-cli --lib magnitude_pruning_zeroes_the_promised_number_and_keeps_the_largest"
+    prediction: "10, 20, 25 and 39 zeros"
+    if_fails: "prune_magnitude cuts at the wrong place or changes a weight that stays"
+  - id: FALSIFY-PRUNE-RULES-002
+    description: "depth_exact, depth_layers: 12 layers without 1, 4 and 10; a layer that is not there, an empty list and all layers are refused"
+    test: "cargo test -p apr-cli --lib depth_pruning_removes_the_named_layers_and_leaves_no_gap"
+    prediction: "layers 0 to 8 hold the old layers 0,2,3,5,6,7,8,9,11"
+    if_fails: "prune_depth leaves a gap, takes the wrong layer or accepts a layer that is not there (red without the repair)"
+  - id: FALSIFY-PRUNE-RULES-003
+    description: "structured, width, wanda and sparsegpt are refused by name"
+    test: "cargo test -p apr-cli --lib prune_methods_without_an_implementation_are_refused"
+    prediction: "four refusals that name the method"
+    if_fails: "a method runs as plain magnitude pruning (red without the repair)"
+  - id: FALSIFY-PRUNE-RULES-004
+    description: "row_mask, column_mask: whole lines, the lowest ones, one of two equal rows"
+    test: "cargo test -p aprender-core --lib row_and_column_masks_take_the_lowest_whole_lines"
+    prediction: "rows 1, 3, 4 and columns 0, 2 are zero, the rest is unchanged"
+    if_fails: "generate_row_mask or generate_column_mask picks the wrong lines"
+  - id: FALSIFY-PRUNE-RULES-005
+    description: "width_channels: the strongest channels in their old order"
+    test: "cargo test -p aprender-core --lib width_pruning_keeps_the_strongest_channels_in_their_order"
+    prediction: "channels 1, 3 of the hidden and 0, 1, 3 of the inner dimension"
+    if_fails: "top_k_indices picks weaker channels or loses the order"
+  - id: FALSIFY-PRUNE-RULES-006
+    description: "wanda_score: with the mean square of the input the score is the change of the output"
+    test: "cargo test -p aprender-core --lib wanda_score_of_a_mean_square_is_the_change_of_the_output"
+    prediction: "score = root mean square of w*x over the samples"
+    if_fails: "compute_from_tensors no longer multiplies |w| by the root of its argument"
+  - id: FALSIFY-PRUNE-RULES-007
+    description: "sparsegpt_score, sparsegpt_score_reached: no other change does less damage, one reaches the score"
+    test: "cargo test -p aprender-core --lib sparsegpt_score_is_the_least_damage"
+    prediction: "damage(best change) = score, damage(any other) >= score"
+    if_fails: "Hessian, inverse or saliency do not fit together"

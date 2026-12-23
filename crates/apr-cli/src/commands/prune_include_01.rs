@@ -772,3 +772,7 @@ mod tests {
         assert_eq!(zeros, 16, "expected 25% pruned (16/64), got {zeros}/64");
     }
 }
+
+#[cfg(test)]
+#[path = "prune_rules_tests.rs"]
+mod prune_rules_tests;
