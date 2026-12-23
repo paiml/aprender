@@ -6,7 +6,7 @@ use crate::autograd::{is_grad_enabled, with_graph, GradFn, Tensor};
 
 /// Records `make(result)` as the backward step of `result`, when `x` needs a
 /// gradient. A constant input leaves the result constant.
-pub(super) fn record<G: GradFn + 'static>(
+pub(in crate::nn) fn record<G: GradFn + 'static>(
     x: &Tensor,
     result: &mut Tensor,
     make: impl FnOnce(&Tensor) -> G,
