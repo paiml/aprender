@@ -303,10 +303,16 @@ impl StochasticDepth {
     /// Compute survival probability for linear decay schedule.
     #[must_use]
     pub fn linear_decay(depth: usize, total_depth: usize, max_drop: f32) -> f32 {
+        assert!(total_depth >= 1, "total_depth must be at least 1, got 0");
         assert!(
-            total_depth >= 1 || depth == 0,
-            "total_depth must be at least 1 for depth {depth}, got 0"
+            depth <= total_depth,
+            "depth must be at most total_depth {total_depth}, got {depth}"
         );
+        assert!(
+            (0.0..=1.0).contains(&max_drop),
+            "max_drop must be in [0, 1], got {max_drop}"
+        );
+
         1.0 - (depth as f32 / total_depth as f32) * max_drop
     }
 
