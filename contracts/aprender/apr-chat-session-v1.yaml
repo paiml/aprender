@@ -35,7 +35,6 @@ equations:
     - model is loaded and ready for inference
     postconditions:
     - "on Exit: KV-cache freed, session optionally saved to disk"
-    lean_theorem: Theorems.SessionStateMachine
 
   chat_template_application:
     formula: |
@@ -99,7 +98,6 @@ equations:
     postconditions:
     - "save: file exists and is valid JSON"
     - "load: session.history == saved session.history"
-    lean_theorem: Theorems.SessionPersistence
 
 kernel_structure:
   phases:
@@ -116,9 +114,6 @@ proof_obligations:
   property: Chat session follows valid transitions
   formal: "Init->WaitInput->Generating->WaitInput->...->Exit, Ctrl-C returns to WaitInput"
   applies_to: session_state_machine
-  lean:
-    theorem: Theorems.SessionStateMachine
-    status: sorry
 - id: ACSDD39-IDEM-002
   type: idempotency
   property: Template application is idempotent
@@ -142,17 +137,11 @@ proof_obligations:
   formal: load(save(session)).history == session.history
   tolerance: 0.0
   applies_to: session_persistence
-  lean:
-    theorem: Theorems.SessionPersistence
-    status: sorry
 - id: ACSDD39-INV-005
   type: invariant
   property: History is append-only
   formal: history[0..n] unchanged after appending turn n+1
   applies_to: session_state_machine
-  lean:
-    theorem: Theorems.SessionHistoryAppendOnly
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-CHAT-001

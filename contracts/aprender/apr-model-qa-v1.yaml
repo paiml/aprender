@@ -36,7 +36,6 @@ equations:
     postconditions:
     - report.stages.len() >= 8
     - report.pass == report.stages.iter().all(|s| s.passed)
-    lean_theorem: Theorems.ModelIntegrityCheck
 
   qa_gate_composition:
     formula: |
@@ -57,7 +56,6 @@ equations:
     postconditions:
     - report.score == passed_count / enabled_count
     - report.pass == (report.score == 1.0)
-    lean_theorem: Theorems.QaGateComposition
 
   canary_regression_detection:
     formula: |
@@ -77,7 +75,6 @@ equations:
     postconditions:
     - report.regressions.len() == count of diverged prompts
     - report.pass == (report.regressions.is_empty())
-    lean_theorem: Theorems.CanaryRegressionDetection
 
   lint_model_conventions:
     formula: |
@@ -97,7 +94,6 @@ equations:
     postconditions:
     - report.findings sorted by severity desc
     - no duplicate findings (same rule + same location)
-    lean_theorem: Theorems.LintModelConventions
 
   probar_property_tests:
     formula: |
@@ -119,7 +115,6 @@ equations:
     postconditions:
     - report.tested == properties.len()
     - report.pass == report.failures.is_empty()
-    lean_theorem: Theorems.ProbarPropertyTests
 
 kernel_structure:
   phases:
@@ -136,50 +131,32 @@ proof_obligations:
   property: Check is read-only
   formal: hash(file_before) == hash(file_after) for check(file)
   applies_to: model_integrity_check
-  lean:
-    theorem: Theorems.ModelIntegrityCheck
-    status: sorry
 - id: AMQBBCD-POST-002
   type: postcondition
-  property: QA gate composition is correct
-  formal: report.score == passed_count / enabled_count
+  property: The QA run passes exactly when no executed gate failed and any --min-executed floor is met; a skipped gate does not fail the run
+  formal: "report.passed == true ↔ (∀ g ∈ report.gates: g.passed ∨ g.skipped) ∧ (min_executed = none ∨ report.gates_executed >= min_executed)"
   tolerance: 1e-6
   applies_to: qa_gate_composition
-  lean:
-    theorem: Theorems.QaGateComposition
-    status: sorry
 - id: AMQBBCD-DET-003
   type: determinism
-  property: Check is deterministic
-  formal: check(path) == check(path) for all valid paths
+  property: Two checks of the same unchanged file give the same stage verdicts
+  formal: "∀ path: unchanged(path) ⇒ two separate runs of check(path) give equal stage verdicts"
   applies_to: model_integrity_check
-  lean:
-    theorem: Theorems.ModelIntegrityCheckDeterminism
-    status: sorry
 - id: AMQBBCD-INV-004
   type: invariant
   property: Canary baseline is immutable
   formal: baseline_after == baseline_before for canary(model, baseline)
   applies_to: canary_regression_detection
-  lean:
-    theorem: Theorems.CanaryRegressionDetection
-    status: sorry
 - id: AMQBBCD-POST-005
   type: postcondition
   property: Lint findings are deduplicated
   formal: no two findings have same (rule, location) pair
   applies_to: lint_model_conventions
-  lean:
-    theorem: Theorems.LintModelConventions
-    status: sorry
 - id: AMQBBCD-CMP-006
   type: completeness
   property: Probar tests all requested properties
   formal: report.tested == properties.len()
   applies_to: probar_property_tests
-  lean:
-    theorem: Theorems.ProbarPropertyTests
-    status: sorry
 
 falsification_tests:
 - id: FALSIFY-QA-001

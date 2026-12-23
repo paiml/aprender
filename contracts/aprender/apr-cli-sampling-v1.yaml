@@ -38,7 +38,6 @@ equations:
     - temperature.is_finite()
     postconditions:
     - output tokens are non-empty for valid prompt
-    lean_theorem: Theorems.TemperatureScaling
 
   top_k_top_p_interaction:
     formula: |
@@ -62,7 +61,6 @@ equations:
     - 0.0 < top_p <= 1.0
     postconditions:
     - sampled token_id < vocab_size
-    lean_theorem: Theorems.TopK
 
   seed_determinism:
     formula: |
@@ -140,33 +138,11 @@ proof_obligations:
   property: Temperature must be non-negative
   formal: 'temperature >= 0.0'
   applies_to: temperature_bounds
-  lean:
-    theorem: Theorems.TemperatureScaling
-    module: ProvableContracts.Theorems.Sampling.TemperatureScaling
-    status: proved
-    notes: >
-      ANALYTIC-PROVED. tempScale_monotone / tempScale_mono_le / tempScale_preserves_argmax /
-      valid_temperature_nonneg: for a valid temperature t > 0, dividing logits by t is an
-      order-preserving rescaling, so it preserves the pairwise ordering and the argmax —
-      exactly why t -> 0+ recovers greedy decoding and why any t > 0 leaves the sampled-from
-      set intact. `valid_temperature_nonneg` records the guard `temperature >= 0.0`. Verified:
-      lake env lean ProvableContracts/Theorems/Sampling/TemperatureScaling.lean (exit 0, 0 sorry).
 - id: ACS6EC2-INV-002
   type: invariant
   property: Top-K 0 disables filtering
   formal: 'top_k == 0 => all tokens considered'
   applies_to: top_k_top_p_interaction
-  lean:
-    theorem: Theorems.TopK
-    module: ProvableContracts.Theorems.Sampling.TopK
-    status: proved
-    notes: >
-      ANALYTIC-PROVED (structural). topk_separates: every kept token strictly dominates every
-      dropped token (top-k keeps the k largest logits, modelled by its cutoff threshold).
-      topk_zero_keeps_all: a cutoff at/below the minimum (the top_k=0 sentinel) keeps every
-      token — filtering disabled. topk_one_is_argmax: cutoff at the max keeps exactly the
-      argmax, so top_k=1 == greedy. Verified: lake env lean
-      ProvableContracts/Theorems/Sampling/TopK.lean (exit 0, 0 sorry).
 - id: ACS6EC2-INV-003
   type: invariant
   property: Same seed produces identical output
@@ -331,20 +307,21 @@ qa_gate:
   pass_criteria: All 6 falsification tests pass
 
 # Level 4 (Lean-proved) climb — HONEST classification.
-#   3 ANALYTIC obligations proved in verified Lean (0 sorry):
-#     - Temperature non-negative / scaling preserves argmax (Theorems.Sampling.TemperatureScaling)
-#     - Top-K structural: keeps k largest, top_k=0 no-filter, top_k=1 = argmax (Theorems.Sampling.TopK)
+#   1 ANALYTIC obligation proved in verified Lean (0 sorry):
 #     - Repeat-penalty 1.0 identity (Theorems.Sampling.RepeatPenalty)
+#   2 obligations carry no proof label:
+#     - Temperature non-negative
+#     - Top-K 0 disables filtering
 #   4 GENUINELY-NOT-APPLICABLE obligations (runtime / IEEE-754, no real-number core):
 #     - Seed bit-determinism across process runs (runtime/empirical)
 #     - Finite-temperature (NaN/inf) rejection (IEEE-754; ℝ has no NaN/inf)
 #     - RNG unit draw in [0,1) (IEEE-754 f32 rounding exactness)
 #     - Error paths exit non-zero (runtime CLI process behaviour)
-# proved (3) + not_applicable (4) == total_obligations (7); proved > 0 => L4.
+# proved (1) + not_applicable (4) + unlabelled (2) == total_obligations (7).
 verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 5
-  l4_lean_proved: 3
+  l4_lean_proved: 1
   l4_sorry_count: 0
   l4_not_applicable: 4
