@@ -25,7 +25,7 @@ fn or_not<T>(v: Option<T>, show: impl FnOnce(T) -> String) -> String {
 }
 
 /// Unrounded, so that a small learning rate never reads as 0.
-fn number(v: Option<f64>) -> String {
+pub(super) fn number(v: Option<f64>) -> String {
     or_not(finite(v), |x| x.to_string())
 }
 
