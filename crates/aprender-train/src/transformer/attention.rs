@@ -439,6 +439,17 @@ impl MultiHeadAttention {
         let q_dim = config.q_dim();
         let kv_hidden = config.num_kv_heads * config.head_dim();
 
+        // Optional attention biases (Qwen2 uses Q/K/V biases)
+        let b_q = params.get(&format!("{prefix}.q_proj.bias")).cloned();
+        let b_k = params.get(&format!("{prefix}.k_proj.bias")).cloned();
+        let b_v = params.get(&format!("{prefix}.v_proj.bias")).cloned();
+        let biases = [
+            ("q_proj.bias", &b_q, q_dim),
+            ("k_proj.bias", &b_k, kv_hidden),
+            ("v_proj.bias", &b_v, kv_hidden),
+        ];
+        let biases = biases.into_iter().filter_map(|(n, b, len)| Some((n, b.as_ref()?, len)));
+
         // PMAT-331: Shape validation for attention projections
         // Q: [q_dim, hidden], K: [kv_hidden, hidden], V: [kv_hidden, hidden], O: [hidden, q_dim]
         let checks: &[(&str, &Tensor, usize)] = &[
@@ -447,7 +458,7 @@ impl MultiHeadAttention {
             ("v_proj", &w_v, kv_hidden * hidden),
             ("o_proj", &w_o, hidden * q_dim),
         ];
-        for &(name, tensor, expected) in checks {
+        for (name, tensor, expected) in checks.iter().copied().chain(biases) {
             if tensor.len() != expected {
                 eprintln!(
                     "[PMAT-331] {prefix}.{name}: shape mismatch — got {} elements, expected {expected}",
@@ -456,11 +467,6 @@ impl MultiHeadAttention {
                 return None;
             }
         }
-
-        // Optional attention biases (Qwen2 uses Q/K/V biases)
-        let b_q = params.get(&format!("{prefix}.q_proj.bias")).cloned();
-        let b_k = params.get(&format!("{prefix}.k_proj.bias")).cloned();
-        let b_v = params.get(&format!("{prefix}.v_proj.bias")).cloned();
 
         // Optional Q/K RMSNorm (Qwen3 uses QK-norm, ENT-269)
         let q_norm = params.get(&format!("{prefix}.q_norm.weight")).cloned();
@@ -2243,6 +2249,29 @@ mod tests {
                 let tol = 5e-3 + 0.02 * fd.abs();
                 assert!((grad[i] - fd).abs() < tol, "{name}[{i}] analytic={} fd={fd}", grad[i]);
             }
+        }
+    }
+
+    #[test]
+    fn attention_from_params_rejects_wrong_bias_length() {
+        let config = TransformerConfig::tiny();
+        let (h, q, kv) =
+            (config.hidden_size, config.q_dim(), config.num_kv_heads * config.head_dim());
+        let lens = [
+            ("attn.q_proj.weight", q * h),
+            ("attn.k_proj.weight", kv * h),
+            ("attn.v_proj.weight", kv * h),
+            ("attn.o_proj.weight", h * q),
+            ("attn.q_proj.bias", q),
+            ("attn.k_proj.bias", kv),
+            ("attn.v_proj.bias", kv),
+        ];
+        for bad in [lens[4].0, lens[5].0, lens[6].0] {
+            let params: HashMap<String, Tensor> = lens
+                .iter()
+                .map(|&(n, len)| (n.to_string(), Tensor::zeros(len + usize::from(n == bad), true)))
+                .collect();
+            assert!(MultiHeadAttention::from_params(&config, &params, "attn").is_none(), "{bad}");
         }
     }
 

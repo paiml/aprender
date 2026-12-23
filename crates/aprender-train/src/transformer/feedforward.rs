@@ -276,24 +276,20 @@ impl EncoderFeedForward {
         let w_down = params.get(&format!("{prefix}.output.dense.weight"))?.clone();
         let b_down = params.get(&format!("{prefix}.output.dense.bias"))?.clone();
 
-        let expected_up = config.hidden_size * config.intermediate_size;
-        let expected_down = config.intermediate_size * config.hidden_size;
-
-        if w_up.len() != expected_up {
-            eprintln!(
-                "[ENC-004] {prefix}.intermediate.dense.weight: shape mismatch — \
-                 got {} elements, expected {expected_up}",
-                w_up.len()
-            );
-            return None;
-        }
-        if w_down.len() != expected_down {
-            eprintln!(
-                "[ENC-004] {prefix}.output.dense.weight: shape mismatch — \
-                 got {} elements, expected {expected_down}",
-                w_down.len()
-            );
-            return None;
+        let (h, inter) = (config.hidden_size, config.intermediate_size);
+        for (name, tensor, expected) in [
+            ("intermediate.dense.weight", &w_up, h * inter),
+            ("intermediate.dense.bias", &b_up, inter),
+            ("output.dense.weight", &w_down, inter * h),
+            ("output.dense.bias", &b_down, h),
+        ] {
+            if tensor.len() != expected {
+                eprintln!(
+                    "[ENC-004] {prefix}.{name}: shape mismatch — got {} elements, expected {expected}",
+                    tensor.len()
+                );
+                return None;
+            }
         }
 
         Some(Self { config: config.clone(), w_up, b_up, w_down, b_down })
@@ -503,6 +499,25 @@ mod tests {
 
         let ffn = EncoderFeedForward::from_params(&config, &params, "layer");
         assert!(ffn.is_some());
+    }
+
+    #[test]
+    fn enc_004_encoder_ffn_from_params_rejects_wrong_bias_length() {
+        let config = TransformerConfig::tiny();
+        let (h, inter) = (config.hidden_size, config.intermediate_size);
+        let lens = [
+            ("layer.intermediate.dense.weight", h * inter),
+            ("layer.intermediate.dense.bias", inter),
+            ("layer.output.dense.weight", inter * h),
+            ("layer.output.dense.bias", h),
+        ];
+        for bad in [lens[1].0, lens[3].0] {
+            let params: HashMap<String, Tensor> = lens
+                .iter()
+                .map(|&(n, len)| (n.to_string(), Tensor::zeros(len + usize::from(n == bad), true)))
+                .collect();
+            assert!(EncoderFeedForward::from_params(&config, &params, "layer").is_none(), "{bad}");
+        }
     }
 
     #[test]
