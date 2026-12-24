@@ -760,6 +760,7 @@ fn check_bound_derived(rc: &serde_json::Value) -> std::result::Result<(), String
 #[test]
 fn committed_parity_receipts_hold_on_this_host() {
     let r = registry().expect("registry");
+    let mut measured = 0usize;
     for (entry, rc) in committed() {
         let id = rc["kernel_id"].as_str().expect("kernel_id");
         let path = entry["receipt"].as_str().expect("receipt path");
@@ -810,11 +811,23 @@ fn committed_parity_receipts_hold_on_this_host() {
         if let Err(e) = check_bound_derived(&rc) {
             panic!("{id}: {e} ({path})");
         }
-        let now = measure(kernel(id), w, false);
         assert_eq!(
             rc["margin"]["verdict"], "pass",
             "{path}: KTEST-02 margin verdict (max ≤ 1 under EM-DOT)"
         );
+        if !r
+            .admit_for(
+                Backend::Cpu,
+                Target::host(),
+                row.ggml_type,
+                Layout::RowMajor,
+            )
+            .is_ok_and(|admitted| admitted.kernel_id == id)
+        {
+            continue;
+        }
+        measured += 1;
+        let now = measure(kernel(id), w, false);
         let now_margin = now.margin.expect("measured margin");
         assert!(
             now_margin.pass,
@@ -862,6 +875,10 @@ fn committed_parity_receipts_hold_on_this_host() {
             p => panic!("{id}: no precision check for {p}"),
         }
     }
+    assert!(
+        measured > 0,
+        "no committed CPU parity receipts were measured on this host"
+    );
 }
 
 /// `KREG_INPUT_SETS_OUT`: the input-set hashes recomputed from the tree at `KREG_GIT_SHA`, one
