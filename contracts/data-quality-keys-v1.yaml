@@ -1,0 +1,27 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Apache Arrow for Rust, module arrow::util::display: https://docs.rs/arrow-cast/latest/arrow_cast/display/']
+  created: '2026-12-24'
+  author: PAIML Engineering
+  description: How the data quality check of aprender-data tells two values and two rows apart. Tested, not proved
+equations:
+  value_key:
+    formula: 'key(value) = missing for a missing value, else the Arrow display text of the value, with texts inside a list or record quoted'
+    domain: a column of a type that Arrow can show; every time zone is written as UTC and a duration as its number
+    codomain: one key for each row, or an error that names the column and its type
+    note: all NaN values have one key. A row is the list of the keys of its cells, not their texts joined into one
+    invariants:
+    - 'unique_count = number of different values that are not missing'
+proof_obligations:
+- id: DATA-QUALITY-INV-001
+  type: invariant
+  property: Two different values of a column, and two different rows, never have the same key
+  formal: '∀ a ∀ b of one column: key(a) = key(b) ⇒ a = b'
+  applies_to: value_key
+falsification_tests:
+- id: FALSIFY-DATA-QUALITY-KEYS-001
+  description: 'DATA-QUALITY-INV-001: every type is read'
+  test: cargo test -p aprender-data --lib falsify_data_quality_keys_001
+  prediction: 'dates, times with a zone, records, decimals, LargeUtf8 and text lists of 4 different values have 4 unique values; a missing value and the text NULL give two rows; a date outside the calendar refuses the check with the column and its type'
+  if_fails: 'values of a type that is not read all count as equal, so a column with different values is reported as constant'
