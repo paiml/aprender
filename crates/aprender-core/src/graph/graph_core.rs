@@ -322,28 +322,42 @@ impl Graph {
             .map(|i| self.neighbors(i).len() as f64)
             .collect();
 
+        // Members of each community, ascending. Built from `community_map`, so
+        // a node listed more than once counts once, in the last community.
+        let mut members: Vec<Vec<NodeId>> = vec![Vec::new(); communities.len()];
+        for (node, comm) in community_map.iter().enumerate() {
+            if let Some(comm) = *comm {
+                members[comm].push(node);
+            }
+        }
+
         // Compute modularity: Q = (1/2m) Σ[A_ij - k_i*k_j/2m] δ(c_i, c_j)
+        // Only pairs in the same community contribute. They are added in
+        // ascending (i, j) order: f64 addition is order-sensitive.
         let mut q = 0.0;
 
         for i in 0..self.n_nodes {
-            for j in 0..self.n_nodes {
-                // Skip if nodes not in same community
-                match (community_map[i], community_map[j]) {
-                    (Some(ci), Some(cj)) if ci == cj => {
-                        // Check if edge exists
-                        let a_ij = if self.neighbors(i).contains(&j) {
-                            1.0
-                        } else {
-                            0.0
-                        };
+            let Some(comm) = community_map[i] else {
+                continue;
+            };
 
-                        // Expected edges in random graph
-                        let expected = (degrees[i] * degrees[j]) / two_m;
-
-                        q += a_ij - expected;
-                    }
-                    _ => {}
+            // Both lists are sorted, so the edge test is a merge.
+            let neighbors = self.neighbors(i);
+            let mut next = 0;
+            for &j in &members[comm] {
+                while next < neighbors.len() && neighbors[next] < j {
+                    next += 1;
                 }
+                let a_ij = if neighbors.get(next) == Some(&j) {
+                    1.0
+                } else {
+                    0.0
+                };
+
+                // Expected edges in random graph
+                let expected = (degrees[i] * degrees[j]) / two_m;
+
+                q += a_ij - expected;
             }
         }
 
@@ -387,6 +401,12 @@ impl Graph {
 
         // Initialize: each node in its own community
         let mut node_to_comm: Vec<usize> = (0..self.n_nodes).collect();
+        // Total degree of each community, kept current on every move. Degrees
+        // are integers far below 2^53, so the running totals are exact.
+        let mut comm_degree: Vec<f64> = (0..self.n_nodes)
+            .map(|v| self.neighbors(v).len() as f64)
+            .collect();
+        let mut links = CommunityLinks::new(self.n_nodes);
         let mut improved = true;
         let mut iteration = 0;
         let max_iterations = 100;
@@ -398,38 +418,16 @@ impl Graph {
 
             for node in 0..self.n_nodes {
                 let current_comm = node_to_comm[node];
-                let neighbors = self.neighbors(node);
-
-                if neighbors.is_empty() {
-                    continue;
-                }
-
-                // Find best community to move to
-                let mut best_comm = current_comm;
-                let mut best_gain = 0.0;
-
-                // Try moving to each neighbor's community
-                let mut tried_comms = std::collections::HashSet::new();
-                for &neighbor in neighbors {
-                    let neighbor_comm = node_to_comm[neighbor];
-
-                    if tried_comms.contains(&neighbor_comm) {
-                        continue;
-                    }
-                    tried_comms.insert(neighbor_comm);
-
-                    // Calculate modularity gain
-                    let gain =
-                        self.modularity_gain(node, current_comm, neighbor_comm, &node_to_comm);
-
-                    if gain > best_gain {
-                        best_gain = gain;
-                        best_comm = neighbor_comm;
-                    }
-                }
+                links.count(node, self.neighbors(node), &node_to_comm);
+                let (best_comm, best_gain) =
+                    self.best_community(node, current_comm, &links, &comm_degree);
+                links.clear();
 
                 // Move node if improves modularity
                 if best_comm != current_comm && best_gain > 1e-10 {
+                    let degree = self.neighbors(node).len() as f64;
+                    comm_degree[current_comm] -= degree;
+                    comm_degree[best_comm] += degree;
                     node_to_comm[node] = best_comm;
                     improved = true;
                 }
