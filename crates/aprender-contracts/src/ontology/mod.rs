@@ -11,6 +11,7 @@
 //! - [`sparql`] — the closed-subset SPARQL 1.1 lexer/engine for SHACL-SPARQL (PVSHACL-001, #8039).
 //! - [`iri_resolve`] — relative IRI references against a base, RFC 3986 §5.2 (PVSHACL-001, #8039).
 //! - [`turtle`] — the in-house W3C Turtle 1.1 lexer/reader (PVSHACL-001, #8039).
+//! - [`turtle_parse`] — the Turtle 1.1 parser on those tokens: a document to a graph (PVSHACL-001, #8039).
 //! - [`verdict`] — the one verdict lattice every `pv lint` gate reports into (§3.4).
 //! - [`witness`] — ONT-5: the Horn graph pv-sat reasons over, the witness it writes, and the checker (F-7: no reasoner).
 
@@ -30,6 +31,7 @@ pub mod shapes;
 pub mod sigma;
 pub mod sparql;
 pub mod turtle;
+pub mod turtle_parse;
 pub mod verdict;
 pub mod w3c;
 pub mod witness;
