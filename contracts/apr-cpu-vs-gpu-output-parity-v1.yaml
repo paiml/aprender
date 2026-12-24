@@ -115,16 +115,17 @@ equations:
 
   cuda_weight_cache_key_injectivity:
     formula: |
-      cache_key(layer_idx, role, ptr) = "layer_{layer_idx}_{role}_{ptr:016x}"
+      cache_key(layer_idx, role, ptr) = "l{layer_idx}_{role}_{ptr:016x}"
+        with role in {qkv, q, k, v, attn_out, ffn_up, ffn_down, gate}
       cache_key_lm_head(ptr)          = "lm_head_{ptr:016x}"
       For all distinct slots s1 != s2 with valid 64-bit pointers:
         cache_key(s1) != cache_key(s2)  AND  cache_key(layer_idx, role, ptr) != cache_key_lm_head(ptr2)
     domain: |
-      CUDA weight cache keys in `crates/aprender-serve/src/gguf/cuda/matmul.rs` and
-      `clone_layer_weights.rs` (#9793 / PR #9816).
+      CUDA weight cache keys constructed in `crates/aprender-serve/src/gguf/cuda/clone_layer_weights.rs`
+      and consumed in `crates/aprender-serve/src/gguf/cuda/matmul.rs` (#9793 / PR #9816).
     codomain: String cache key uniquely identifying `(layer_idx, role, ptr)` or `lm_head`
     invariants:
-    - "Layer weight cache keys include layer index, role tag, and 16-hex-digit pointer"
+    - "Layer weight cache keys include `l{layer_idx}`, role tag, and 16-hex-digit pointer"
     - "No two distinct weight slots collide or overwrite each other in the GPU weight cache"
     - "Layer keys are always disjoint from `lm_head` keys"
     lean_theorem: ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective
@@ -596,7 +597,7 @@ falsification_tests:
 
 - id: FALSIFY-CPU-GPU-017
   rule: "CUDA weight cache keys are injective over (layer_idx, role, ptr) and disjoint from lm_head so layers never alias or overwrite each other's GPU weights (#9793, PR #9816)"
-  prediction: "qkv_parity CPU vs GPU forward and layer traces match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity proves renderKey_injective, layerKey_ne_lmHeadKey, cache_insert_hit, and cache_insert_non_interference"
+  prediction: "qkv_parity CPU vs GPU forward and layer traces match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective, ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey, ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit, and ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference prove discrete injectivity and non-interference"
   test: "cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity test_single_token_parity test_phase16b_direct_qkv_gemv test_phase16c_layer_trace"
   if_fails: "distinct layer/role weights collide in the CUDA weight cache and corrupt QKV/FFN parity (#9793)"
 
@@ -636,7 +637,7 @@ proof_obligations:
 - id: ACVGOP-INV-011
   type: invariant
   level: L3
-  property: "CUDA weight cache keys uniquely encode (layer_idx, role, ptr) and are disjoint from lm_head_ptr; discrete injectivity and non-interference proved in ProvableContracts.Theorems.GPU.CacheKeyParity (renderKey_injective, layerKey_ne_lmHeadKey, cache_insert_hit, cache_insert_non_interference) and runtime GPU parity verified by crates/aprender-serve/tests/qkv_parity.rs (#9793, PR #9816)"
+  property: "CUDA weight cache keys uniquely encode l{layer_idx}_{role}_{ptr:016x} and are disjoint from lm_head_{ptr:016x}; discrete injectivity and non-interference proved by ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective, ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey, ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit, and ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference, with runtime GPU parity verified by crates/aprender-serve/tests/qkv_parity.rs (#9793, PR #9816)"
 
 verification_summary:
   total_obligations: 11
