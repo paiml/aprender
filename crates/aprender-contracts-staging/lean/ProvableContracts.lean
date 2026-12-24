@@ -73,6 +73,7 @@ import ProvableContracts.Theorems.Embedding.Shape
 import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
 import ProvableContracts.Theorems.GEMV.Correctness
+import ProvableContracts.Theorems.GPU.CacheKeyParity
 import ProvableContracts.Theorems.Gelu.GeluBounds
 import ProvableContracts.Theorems.Gelu.GeluMono
 import ProvableContracts.Theorems.Gelu.GeluSign
