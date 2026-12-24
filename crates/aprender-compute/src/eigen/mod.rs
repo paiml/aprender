@@ -205,12 +205,14 @@ impl Rotation {
 fn jacobi_sweep(a: &mut [f32], v: &mut [f32], n: usize, tolerance: f32) -> bool {
     let mut converged = true;
 
-    // A rotation leaves rows and columns p and q equal, so an input that is not
-    // exactly symmetric normally passes this test from the second sweep on. Rows
-    // shorter than a vector gain nothing.
-    let by_rows = n >= 8 && is_exactly_symmetric(a, n);
+    // Tested at the first rotation of the sweep, so that a matrix without any does not
+    // pay for it. A rotation leaves rows and columns p and q equal, so an input that is
+    // not exactly symmetric normally passes from the second sweep on. Rows shorter than
+    // a vector gain nothing.
+    let mut by_rows = None;
 
     for i in 0..n {
+        let mut column_i_is_stale = false;
         for j in (i + 1)..n {
             // Skip if already small enough
             if a[i * n + j].abs() < tolerance {
@@ -221,14 +223,15 @@ fn jacobi_sweep(a: &mut [f32], v: &mut [f32], n: usize, tolerance: f32) -> bool 
             let Some(rotation) = Rotation::annihilating(a, n, i, j) else {
                 continue;
             };
-            if by_rows {
+            if *by_rows.get_or_insert_with(|| n >= 8 && is_exactly_symmetric(a, n)) {
                 rotation.apply_by_rows(a, n, i, j);
+                column_i_is_stale = true;
             } else {
                 rotation.apply_by_columns(a, n, i, j);
             }
             rotation.apply_to_eigenvectors(v, n, i, j);
         }
-        if by_rows {
+        if column_i_is_stale {
             copy_row_to_column(a, n, i);
         }
     }

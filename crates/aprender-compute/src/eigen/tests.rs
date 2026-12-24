@@ -623,6 +623,19 @@ fn test_jacobi_rows_match_columns_bit_for_bit() {
         let sparse = symmetric.iter().map(|x| if *x > 2.0 { *x } else { -0.0 }).collect();
         let graph = symmetric.iter().map(|x| if *x > 0.0 { 1.0 } else { 0.0 }).collect();
 
+        // No rotation at all, and a single one late in the sweep.
+        let mut diagonal = vec![0.0; n * n];
+        for i in 0..n {
+            diagonal[i * n + i] = random[i];
+        }
+        let mut one_pair = diagonal.clone();
+        if n > 1 {
+            one_pair[(n - 1) * n - 1] = 0.5;
+            one_pair[n * n - 2] = 0.5;
+        }
+
+        assert_same_as_columns_reference(diagonal, n, "diagonal");
+        assert_same_as_columns_reference(one_pair, n, "one pair");
         assert_same_as_columns_reference(random, n, "not symmetric");
         assert_same_as_columns_reference(symmetric, n, "symmetric");
         assert_same_as_columns_reference(nearly, n, "one bit off");
