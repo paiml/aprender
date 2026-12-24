@@ -128,7 +128,7 @@ fn test_color_constants_wasm() {
 
 #[wasm_bindgen_test]
 fn test_widget_measure_in_wasm() {
-    use presentar::widgets::Text;
+    use aprender_present_lib::widgets::Text;
     use presentar_core::{Constraints, Widget};
 
     let text = Text::new("Test");
@@ -141,7 +141,7 @@ fn test_widget_measure_in_wasm() {
 
 #[wasm_bindgen_test]
 fn test_column_layout_in_wasm() {
-    use presentar::widgets::{Column, Text};
+    use aprender_present_lib::widgets::{Column, Text};
     use presentar_core::{Constraints, Widget};
 
     let col = Column::new()
@@ -153,4 +153,61 @@ fn test_column_layout_in_wasm() {
     let size = col.measure(constraints);
 
     assert!(size.height > 20.0); // Two lines + gap
+}
+
+// ============================================================================
+// Browser clock tests: `std::time::Instant::now()` panics on wasm32-unknown-unknown
+// ============================================================================
+
+#[wasm_bindgen_test]
+fn test_stat_tile_verifies_in_browser() {
+    use aprender_present_lib::widgets::StatTile;
+    use presentar_core::Brick;
+
+    let verification = StatTile::new("Merged", 7.0).verify();
+    assert_eq!(verification.passed.len() + verification.failed.len(), 1);
+}
+
+#[wasm_bindgen_test]
+fn test_histogram_verifies_in_browser() {
+    use aprender_present_lib::widgets::histogram::{Histogram, Scale};
+    use presentar_core::Brick;
+
+    let histogram = Histogram::from_values(&[1.0, 2.0, 3.0], 3, Scale::Linear).expect("histogram");
+    let verification = histogram.verify();
+    assert_eq!(verification.passed.len() + verification.failed.len(), 1);
+}
+
+#[wasm_bindgen_test]
+fn test_double_tap_counts_in_browser() {
+    use presentar_core::{Event, GestureRecognizer, TouchId};
+
+    let mut recognizer = GestureRecognizer::new();
+    let (id, position) = (TouchId::new(1), Point::new(5.0, 5.0));
+    let mut tap = || {
+        recognizer.process(&Event::TouchStart {
+            id,
+            position,
+            pressure: 1.0,
+        });
+        recognizer.process(&Event::TouchEnd { id, position })
+    };
+    assert!(matches!(tap(), Some(Event::GestureTap { count: 1, .. })));
+    assert!(matches!(tap(), Some(Event::GestureTap { count: 2, .. })));
+}
+
+#[wasm_bindgen_test]
+fn test_pointer_down_starts_in_browser() {
+    use presentar_core::{Event, PointerGestureRecognizer, PointerId, PointerType};
+
+    let mut recognizer = PointerGestureRecognizer::new();
+    recognizer.process(&Event::PointerDown {
+        pointer_id: PointerId::new(1),
+        pointer_type: PointerType::Mouse,
+        position: Point::new(5.0, 5.0),
+        pressure: 0.5,
+        is_primary: true,
+        button: None,
+    });
+    assert_eq!(recognizer.pointer_count(), 1);
 }

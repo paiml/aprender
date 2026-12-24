@@ -9,8 +9,8 @@ fn bridge(x: &Tensor, xin: &Tensor, out: Tensor, extra: impl Fn() + 'static) -> 
     if let (true, xc, xi, rg) = (r.requires_grad(), x.clone(), xin.clone(), r.grad_cell()) {
         r.set_backward_op(std::rc::Rc::new(FnBwd(move || {
             let Some(go) = rg.borrow().as_ref().cloned() else { return };
-            prop(&out, go.to_vec());
-            extra();
+            finish(&xi, || prop(&out, go.to_vec()));
+            finish(&xi, &extra);
             xi.grad_cell().borrow_mut().take().into_iter().for_each(|g| prop(&xc, g.to_vec()));
         })));
     }

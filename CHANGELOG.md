@@ -7,43 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.83.0] - 2026-12-22
+## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
 Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
 
 ### Breaking changes
 
-Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`; the later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756` and `#9751` were not in that run.
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733`, `#9742`, `#9764` and `#9766` were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
 
 - **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
 - **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
 - **aprender-contracts** (2 major, 2 minor): `LintReport` (`cache_trust`, `verdict_certificate`) and `CacheEntry` (`payload_sha256`) gained fields, so literals must set them. `EntityStyle` gained six variants and `verdict::Reason` gained `UnapprovedAxiom` and `UncleanCache`, so exhaustive matches need arms. `lint::cache::{content_hash, cache_get, cache_dir}` and `CacheStats::hit_rate` are now `#[must_use]`.
-- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms` and `PtxAudit`; `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
+- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms`, `PtxAudit` and, read by hand, `HwMatrixVerify` (`#9737`); `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
 - **apr-cli** (2 major): `ServeCommands::Run` gained `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Matches and literals must handle them.
 - **aprender-test-cli** (1 major): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`; literals must set them.
+- **aprender-profile** (1 major, read by hand): `tracer::VisualizerEvent` gained public field `syscall_nr` (`#9750`); struct literals must set it.
 
 Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc failed to build for the baseline); `aprender-contracts-macros` and `aprender-present-cli` (no library target).
 
 ### Added
 
-- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`); decode graph on by default (`#9709`); DP4A auto-detection (`#9712`).
+- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`).
 - **Multi-hardware**: Metal MSL kernels (`#9213`), ROCm HSACO cache and HIP kernels (`#9223`, `#9220`), TCP pipeline stages and hybrid MoE routing (`#9226`, `#9221`), `--tp` planner (`#9291`), parity contract (`#9175`).
 - **WASM SIMD128**: batched prefill and fused decode GEMVs for every quant format (`#9174`, `#9238`–`#9361`).
 - **Native SIMD**: AVX2 dequant and math kernels (`#9635`, `#9582`), SSE2 math (`#9572`, `#9584`), NEON 4-row GEMVs (`#9437`, `#9452`, `#9524`).
 - **Presentation**: MVU controller (`#9599`), SvgCanvas and PPM output (`#9454`, `#9477`), 3D scene engine (`#9400`).
-- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`).
-- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`).
+- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`), `apr learn --verify-timing` (`#9733`).
+- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`); `pv hw-matrix-verify` (`#9737`).
 - **Serve and CLI**: Qwen4 `max_ctx` above 2048 (`#9234`), Prometheus SLOs (`#9243`), streaming telemetry (`#9284`), fail-closed unknown `general.architecture` (`#9331`, `#9332`).
 - **Tooling**: nightly verb canary (`#9371`); `release_train_check.sh` (`#9486`).
 
 ### Changed
 
+- **`FakeQuantize::forward` needs calibration (`aprender-core`)**: a layer that never saw data now panics instead of rounding every value to a whole number. Call `fake_quantize` with sample data first.
+- **New CUDA default**: The Qwen3.5 decode graph is on (`#9709`); `QWEN35_CUDA_GRAPH=0` turns it off. The Q4_K default stays the fp32 kernel: `#9712` made the DP4A integer kernel the default and was taken back before this release, because it changed the most likely next token more often than the fp32 kernel in every text measured on an RTX 4090. `HW_DP4A_Q4K=1` still selects it.
 - **Qwen4 performance (CCG-1.6 and CCG-3.1)**: scratch reuse, caches and vectorized norms and RoPE (`#9527`, `#9525`, `#9534`, `#9573`); the commit reports "+201% gx10 tok/s" for PLE preload (`#9631`).
 - **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
 
 ### Fixed
 
+- **`LinearAttention` divided by the wrong normaliser (#6532)**: the sum over the keys ran over the head dimension instead of the sequence, so the output was wrong in training and inference, and sequences shorter than the head dimension panicked. Since aprender 0.12.0. Models trained with this layer should be trained again.
+- **Quantization in `aprender-core` returned wrong numbers (since 0.12.0)**: `QuantizedLinear` added `bias * input_scale` instead of the bias after `set_input_scale`; `DynamicQuantizer` with `symmetric: false` and 8 bits or more cut every stored value above 127; `QuantizedLinear` with that setting, or with more than 8 bits, cut large weights (its weights now use the symmetric range). Bit widths that do not fit `i8` now panic, as does `FakeQuantize::disable_calibration` before any data (its outputs were NaN). The asymmetric zero point that `quantize` returns is now shifted by `2^(bits-1)`.
+- **Mixing and smoothing refuse bad input**: `Mixup::new` and `CutMix::new` panic on an alpha that is not finite (NaN looped forever), `cross_entropy_with_smoothing` on an epsilon outside 0 to 1, `Mixup::mix_samples`, `mix_labels` and `CutMixParams::apply` on lengths that do not match, and `StochasticDepth::linear_decay` on a total depth of 0, a depth above the total or a `max_drop` outside 0 to 1.
+- **Mixup and CutMix with a small alpha often returned 0.5 (#6532)**: both gamma draws behind the Beta sample underflowed `f32` to zero, and the fallback value was 0.5, about one draw in eight at alpha 0.01; the draws are combined in log space now. In 0.12.0 the same underflow gave NaN.
+- **Augmentations that did nothing are refused**: `RandAugment::with_augmentations` panics on `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and `Equalize`, and `apply_single` panics when a translation gets an image that does not hold whole channels.
+- **SpecAugment never masked the last bin with a partial mask (#6532)**: the start of a frequency or time mask was drawn from `0..n - width`; it is uniform in `0..=n - width` now. Since aprender 0.12.0.
+- **Softmax, `log_softmax` and GELU trained nothing below them (#6532)**: the functional `softmax`, `log_softmax` and `gelu` recorded no backward step. Gradients now pass them.
+- **Smooth L1, BCE-with-logits, NLL and smoothed cross-entropy gave no gradient (#6532)**: a model trained with one of these losses did not change. It trains now, and the NLL loss refuses a target that is no class.
+- **Norms without weights and `BatchNorm1d` in eval mode passed no gradient (#6532)**: the layers below them now train, and a frozen-statistics `BatchNorm1d` learns its scale and shift.
+- **Convolutions did not train (#6532)**: `Conv1d` and `Conv2d`, also in the channels-last layouts, recorded no backward step, so their weights and everything below stayed as they were.
+- **`GRU`, `LSTM` and `Bidirectional` did not train (#6532)**: their weights and the layers below them got no gradient.
+- **Dropout variants passed no gradient (#6532)**: with `Dropout2d`, `AlphaDropout`, `DropBlock` or `DropConnect` in training mode, the layers below did not train.
+- **Grouped-query and multi-query attention did not train the key and value projections (#6532)**: with fewer key/value heads than query heads they got no gradient.
+- **Position encodings passed no gradient (#6532)**: below `PositionalEncoding`, `RotaryPositionEmbedding` or `ALiBi`, for example at the token embedding, nothing trained.
+- **`LinearAttention` trained only its output projection (#6532)**: the query, key and value projections now get a gradient.
+- **`FakeQuantize` passed no gradient (#6532)**: quantization-aware training did not update the parameters below it. The gradient now passes straight through inside the quantization range.
+- **`GRU`, `LSTM` and `Bidirectional` returned mixed-up rows for a batch (#6532)**: with two or more samples and two or more steps, the sequence output was stored step by step but shaped `[batch, seq_len, hidden]`, so rows belonged to another sample or step, in training and in inference. One sample alone and the returned last states (`h`, `c`) were right. The rows are mixed since aprender 0.12.0 (published 27 Nov 2025, the first version with these layers). Train again, or check, any model trained on these outputs from batches.
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
 - **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
@@ -51,6 +71,11 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **`QuantizedLinear` in `aprender-core` refuses input it cannot handle**: `from_float` checks the weight and bias lengths and refuses NaN, infinite values or subnormal weights whose scale underflows to `0`, `set_input_scale` needs a finite positive scale (zero, negative and NaN were accepted), a bias that does not fit `i32` at the output scale is refused by `set_input_scale` or `forward_quantized` instead of being cut off, a layer of more than 132,104 inputs is refused because its sum may overflow `i32`, and `forward_quantized` refuses an input length that is no multiple of `in_features` (the rest was dropped). Accepted input gives the same results as before.
+- **The quantization observer refuses values that are not finite (#6532)**: `QuantObserver::observe`, `FakeQuantize::fake_quantize` while calibrating and `DynamicQuantizer::quantize` panic on NaN or infinity, naming index and value, and on a range that overflows. Before, such a call returned a result: a NaN among finite values was skipped and became some number in the output. Frozen layers take what they took.
+- **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
+- **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
+- **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
 
 ## [0.82.0] - 2026-12-19
 

@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-cupti = "0.29"
+aprender-cupti = "0.83"
 ```
 
 ## Links

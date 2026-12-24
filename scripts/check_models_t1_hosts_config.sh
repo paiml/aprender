@@ -7,6 +7,7 @@
 # plain run) feeds it a bad conf per defect class and a padded one, each of which must FAIL, and good ones,
 # which must PASS. The behaviour rows (conf line not run, refusals, identity, no exit 0) are in
 # scripts/check_release_models_t1.sh. Exit 0 all pass, 1 any fail, 2 the self-test could not run.
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 T1="$root/scripts/release/models_t1.sh"

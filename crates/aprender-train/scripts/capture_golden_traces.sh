@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for entrenar
 #
-# Captures syscall traces for entrenar (training & optimization library) examples using Renacer.
+# Captures syscall traces for entrenar (training & optimization library) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -23,10 +23,10 @@ if [[ "$TRACES_DIR" == *..* ]] || [[ "$TRACES_DIR" == /* ]]; then
     exit 1
 fi
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.2
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -47,15 +47,15 @@ echo ""
 echo -e "${GREEN}[1/3]${NC} Capturing: training_loop"
 BINARY_PATH="./target/release/examples/training_loop"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^📊\|^Epoch\|^  \|^Training\|^Loss\|^✅\|^━\|^Final" | \
     head -1 > "$TRACES_DIR/training_loop.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/training_loop.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/training_loop_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^📊\|^Epoch\|^  \|^Training\|^Loss\|^✅\|^━\|^Final" | \
     head -1 > "$TRACES_DIR/training_loop_source.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/training_loop_source.json"
@@ -66,12 +66,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/3]${NC} Capturing: model_io"
 BINARY_PATH="./target/release/examples/model_io"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^💾\|^Creating\|^Saving\|^Loading\|^  \|^✅\|^━\|^Model" | \
     head -1 > "$TRACES_DIR/model_io.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/model_io.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/model_io_summary.txt"
 
 # ==============================================================================
@@ -80,12 +80,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/3]${NC} Capturing: llama2-finetune-lora"
 BINARY_PATH="./target/release/examples/llama2-finetune-lora"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🦙\|^🎯\|^LoRA\|^Parameters\|^Memory\|^Training\|^Epoch\|^  \|^✅\|^━" | \
     head -1 > "$TRACES_DIR/llama2_finetune_lora.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/llama2_finetune_lora.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/llama2_finetune_lora_summary.txt"
 
 # ==============================================================================
@@ -121,7 +121,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/training_loop > new_trace.json
+aprender-profile --format json -- ./target/release/examples/training_loop > new_trace.json
 
 # Compare with golden
 diff golden_traces/training_loop.json new_trace.json
@@ -149,7 +149,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate Training Performance
   run: |
-    renacer --format json -- ./target/release/examples/training_loop > trace.json
+    aprender-profile --format json -- ./target/release/examples/training_loop > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -240,9 +240,9 @@ Renacer can detect:
 4. **Compare autograd** performance across different optimizers
 5. **Monitor memory** allocation patterns for large models
 
-Renacer Version: 0.6.2
 entrenar Version: 0.1.0
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 
 # ==============================================================================
 # Summary

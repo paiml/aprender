@@ -45,6 +45,7 @@
 #
 # EXIT: 0 additive; 1 a rule was violated; 2 the box cannot answer (no
 # origin/main, PyYAML missing, an unreadable ref/file).
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -uo pipefail
 

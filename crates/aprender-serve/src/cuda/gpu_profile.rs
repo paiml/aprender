@@ -212,21 +212,41 @@ impl GpuProfile {
         Self::auto_q4k(has_dp4a, cc)
     }
 
-    /// PMAT-806 / P1b (`#8079`): Pure auto-detection mapping (no env vars) for the Q4K variant.
+    /// PMAT-806: Pure auto-detection mapping (no env vars) for the Q4K variant.
     ///
-    /// Discrete DP4A GPUs (`75 <= cc <= 99`, `cc != 87`, e.g. RTX 4090 `sm_89`, A100 `sm_80`)
-    /// select `HwDp4a` after `#9699` fixed fused `dmin_hi` + `Q8_1` warp-shuffle UB; integrated
-    /// Jetson Orin (`sm_87`), Blackwell (`cc >= 100`, e.g. B100/B200 `sm_100`, GB10 `sm_121`),
-    /// and pre-Turing (`cc < 75` or `!has_dp4a`) stay on fp32 `Mwv` (preserves
-    /// `FALSIFY-CPU-GPU-008`). Delegates to always-compiled
-    /// `crate::q4k_policy::auto_q4k_uses_hw_dp4a`.
+    /// ALL GPUs → fp32 MWV. HwDp4a is opt-in only (`HW_DP4A_Q4K=1`).
+    ///
+    /// FALSIFY-Q4K-ADA-PARITY-001. PMAT-806 defaulted Blackwell (cc≥120) to MWV
+    /// because HwDp4a's INT8 Q8_1 *activation* quantization mis-estimates
+    /// massive-activation channels. It left discrete GPUs on HwDp4a, asserting
+    /// "their DP4A activation quant is reliable for these models".
+    ///
+    /// MEASURED FALSE on 2026-07-27, RTX 4090 (sm_89, cc=89, driver 570.207),
+    /// on qwen2.5-coder-1.5B Q4_K_M — the very model that claim named:
+    ///
+    ///   HwDp4a (old default): [F2-VALIDATION] GPU diverges from CPU at real
+    ///       position 1 (argmax 198 != 40, cosine 0.9186) — REJECTED
+    ///   MWV (this change):    all 42 real positions match, min cosine 0.9937
+    ///       — ACCEPTED
+    ///
+    /// 0.9186 is below the F2 floor (0.95) and below even the 0.9817 that
+    /// PMAT-806 recorded as failing on Blackwell. So the degradation is not
+    /// Blackwell-specific; cc≥120 was never the discriminator, the DP4A
+    /// activation quant itself is.
+    ///
+    /// The cost of getting this wrong is NOT "slightly worse tokens" — the F2
+    /// gate is fail-closed, so a rejected CUDA path falls to wgpu, which fails
+    /// its own parity gate (cosine 0.884 < 0.99), and then to CPU: ~20 tok/s
+    /// instead of ~400 on the most common discrete GPU there is. HwDp4a's speed
+    /// advantage is worth nothing when the gate refuses to let it serve a token.
+    ///
+    /// Kept as a pure fn so the policy is unit-testable without a device.
     #[must_use]
     pub(crate) fn auto_q4k(has_dp4a: bool, cc: u32) -> Q4kVariant {
-        if crate::q4k_policy::auto_q4k_uses_hw_dp4a(has_dp4a, cc) {
-            Q4kVariant::HwDp4a
-        } else {
-            Q4kVariant::Mwv
-        }
+        // `has_dp4a`/`cc` retained: the signature is the policy's seam, and a
+        // future per-arch carve-out belongs here rather than at the call site.
+        let _ = (has_dp4a, cc);
+        Q4kVariant::Mwv
     }
 
     /// Q6K variant: env var override, else HwDp4a on sm_75+, else Mwv.
@@ -367,36 +387,65 @@ mod pmat806_q4k_variant_tests {
         );
     }
 
-    /// P1b (`#8079`, after `#9699` fixed fused `dmin_hi` + `Q8_1` warp-shuffle UB):
-    /// discrete DP4A GPUs (`75 <= cc <= 99`, `cc != 87`) select `HwDp4a` by default.
+    /// FALSIFY-Q4K-ADA-PARITY-001 — SUPERSEDES the previous
+    /// `discrete_dp4a_gpus_keep_hwdp4a` assertion.
+    ///
+    /// That test encoded PMAT-806's claim that discrete DP4A GPUs "keep the fast
+    /// HwDp4a path — their DP4A activation quant is reliable for these models".
+    /// That claim was MEASURED FALSE on 2026-07-27, on an RTX 4090 (sm_89,
+    /// driver 570.207), running qwen2.5-coder-1.5B Q4_K_M — the exact model it
+    /// named:
+    ///
+    ///   HwDp4a: GPU diverges from CPU at real position 1
+    ///           (argmax 198 != 40, cosine 0.9186) -> F2 REJECTS
+    ///   MWV:    all 42 real positions match, min cosine 0.9937 -> ACCEPTED
+    ///
+    /// 0.9186 is under the F2 floor (0.95) and under the 0.9817 PMAT-806 itself
+    /// recorded as failing on Blackwell — so compute capability was never the
+    /// real discriminator; the INT8 Q8_1 activation quant is.
+    ///
+    /// Consequence of the old default: the fail-closed F2 gate rejects CUDA, the
+    /// run falls to wgpu (which fails its own 0.99 parity gate), then to CPU —
+    // ~20 tok/s instead of ~400 on the most common discrete GPU there is.
     #[test]
-    fn discrete_dp4a_gpus_default_to_hwdp4a() {
+    fn discrete_dp4a_gpus_default_to_mwv_not_hwdp4a() {
         for (cc, name) in [
-            (75u32, "Turing sm_75"),
+            (89u32, "RTX 4090 sm_89"),
             (80, "A100 sm_80"),
-            (86, "Ampere sm_86"),
-            (89, "RTX 4090 sm_89"),
-            (90, "Hopper sm_90"),
-            (99, "upper discrete boundary"),
+            (75, "Turing sm_75"),
         ] {
             assert_eq!(
                 GpuProfile::auto_q4k(true, cc),
-                Q4kVariant::HwDp4a,
-                "P1b: {name} must default to HwDp4a"
+                Q4kVariant::Mwv,
+                "FALSIFY-Q4K-ADA-PARITY-001: {name} must default to fp32 MWV. HwDp4a \
+                 measured cosine 0.9186 vs CPU on sm_89 (F2 floor 0.95), so the gate \
+                 rejects it and decode silently degrades to CPU."
             );
         }
     }
 
-    /// Pre-Turing (`cc < 75`), integrated Orin (`sm_87`), non-DP4A (`has_dp4a == false`),
-    /// and Blackwell (`cc >= 100`) stay on fp32 `Mwv`.
+    /// No GPU may default to the degraded path, at any compute capability.
+    /// Guards against a future carve-out reintroducing HwDp4a as a default;
+    /// it stays reachable only via explicit `HW_DP4A_Q4K=1` opt-in.
     #[test]
-    fn non_discrete_or_non_dp4a_gpus_use_mwv() {
-        for cc in [0u32, 60, 70, 74, 87, 100, 120, 121, 130] {
-            assert_eq!(GpuProfile::auto_q4k(true, cc), Q4kVariant::Mwv);
+    fn no_compute_capability_defaults_to_hwdp4a() {
+        for cc in [0u32, 60, 70, 75, 80, 86, 89, 90, 100, 119, 120, 121, 130] {
+            for has_dp4a in [false, true] {
+                assert_ne!(
+                    GpuProfile::auto_q4k(has_dp4a, cc),
+                    Q4kVariant::HwDp4a,
+                    "cc={cc} has_dp4a={has_dp4a} must not DEFAULT to the degraded \
+                     HwDp4a path (opt-in via HW_DP4A_Q4K only)"
+                );
+            }
         }
-        for cc in [60u32, 70, 75, 89, 121] {
-            assert_eq!(GpuProfile::auto_q4k(false, cc), Q4kVariant::Mwv);
-        }
+    }
+
+    /// Non-DP4A GPUs (sm<7.5) keep MWV (pre-existing behavior, unchanged).
+    #[test]
+    fn non_dp4a_gpus_use_mwv() {
+        assert_eq!(GpuProfile::auto_q4k(false, 70), Q4kVariant::Mwv);
+        assert_eq!(GpuProfile::auto_q4k(false, 60), Q4kVariant::Mwv);
     }
 }
 
