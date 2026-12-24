@@ -77,3 +77,7 @@ include!("kmeans_impl.rs");
 #[cfg(test)]
 #[path = "tests_kmeans_contract.rs"]
 mod tests_kmeans_contract;
+
+#[cfg(test)]
+#[path = "tests_kmeans_reference.rs"]
+mod tests_kmeans_reference;
