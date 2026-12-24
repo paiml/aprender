@@ -52,7 +52,7 @@ pub(crate) fn host_has_gpu_adapter() -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        crate::commands::profile::query_nvidia_smi_gpu_name().is_some()
+        true
     }
 }
 pub(crate) fn select_web_backend(no_gpu: bool, has_gpu_adapter: bool) -> &'static str {

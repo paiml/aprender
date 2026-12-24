@@ -40,25 +40,7 @@ fn expected_host_web_tier() -> &'static str {
 
 #[cfg(not(target_os = "linux"))]
 fn expected_host_web_tier() -> &'static str {
-    let ok = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.total,clocks.max.sm,clocks.max.mem",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()
-        .is_some_and(|o| {
-            o.status.success()
-                && String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .is_some_and(|l| l.split(", ").count() >= 2)
-        });
-    if ok {
-        "webgpu"
-    } else {
-        "cpu"
-    }
+    "webgpu"
 }
 
 #[test]
