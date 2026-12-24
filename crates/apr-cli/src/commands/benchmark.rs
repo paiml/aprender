@@ -112,7 +112,7 @@ fn run_realizar_benchmark_with_split(
     use realizar::format::{detect_format, ModelFormat};
 
     // Read first 8 bytes for format detection
-    let header_bytes = std::fs::read(path)
+    let header_bytes = crate::commands::model_header::read_prefix(path, 8)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
 
     // Detect format
@@ -223,16 +223,20 @@ fn run_gguf_benchmark(
     }
     let start = Instant::now();
 
-    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before std::fs::read.
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before the parse below.
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
         return Ok(run_qwen4_benchmark(path, config, start, tracer)?.0);
     }
 
-    // Load model for tokenization
-    let model_bytes = std::fs::read(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
-    let gguf = GGUFModel::from_bytes(&model_bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?;
+    // Parse the header for tokenization. The runs below load the weights themselves, so the
+    // file is mapped here only for the parse: a copy of it on the heap would sit beside the
+    // model for the whole timed run.
+    let gguf = {
+        let map = aprender::bundle::MappedFile::open(path)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
+        GGUFModel::from_bytes(map.as_slice())
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?
+    };
 
     // Tokenize prompt
     let bos = aprender::demo::SpecialTokens::qwen2().bos_id;
@@ -291,7 +295,6 @@ fn run_gguf_benchmark(
     if use_cuda {
         match run_cuda_benchmark(
             &gguf,
-            &model_bytes,
             &prompt_tokens,
             &gen_config,
             config,
