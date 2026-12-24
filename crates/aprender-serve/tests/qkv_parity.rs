@@ -4,11 +4,77 @@
 
 #[cfg(all(test, feature = "cuda"))]
 mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
     use realizar::gguf::{
         MappedGGUFModel, OwnedQKVWeights, OwnedQuantizedModel, OwnedQuantizedModelCuda,
         QuantizedGenerateConfig,
     };
     use realizar::quantize::{fused_q4k_parallel_matvec, fused_q6k_parallel_matvec};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvVarGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl EnvVarGuard {
+        fn set(vars: &[(&'static str, &str)]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut saved = Vec::with_capacity(vars.len());
+            for &(key, val) in vars {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, val);
+            }
+            Self { _lock: lock, saved }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            for (key, prev) in self.saved.iter().rev() {
+                match prev {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    fn resolve_tinyllama_path() -> PathBuf {
+        if let Some(explicit) = std::env::var_os("QKV_PARITY_MODEL") {
+            let path = PathBuf::from(explicit);
+            assert!(
+                path.exists(),
+                "QKV_PARITY_MODEL does not exist: {}",
+                path.display()
+            );
+            return path;
+        }
+
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .expect("HOME environment variable must be set or QKV_PARITY_MODEL specified");
+        let candidates = [
+            home.join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf"),
+            home.join("models/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"),
+            home.join(".apr/models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf"),
+            home.join(".apr/models/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"),
+        ];
+        for candidate in &candidates {
+            if candidate.exists() {
+                return candidate.clone();
+            }
+        }
+        let checked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+        panic!(
+            "TinyLlama Q4_K_M model not found; set QKV_PARITY_MODEL or place model at one of: {}",
+            checked.join(", ")
+        );
+    }
 
     /// Test full forward pass comparison
     #[test]
@@ -17,13 +83,7 @@ mod tests {
         eprintln!("║  PHASE 15b: CPU vs GPU FORWARD PARITY                                ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
 
-        let model_path =
-            std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
-
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        let model_path = resolve_tinyllama_path();
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -73,32 +133,57 @@ mod tests {
         eprintln!("GPU FORWARD PASS (generate_full_cuda_with_cache)");
         eprintln!("═══════════════════════════════════════════════════════════════════════");
 
-        std::env::set_var("SKIP_CUDA_GRAPH", "1");
+        let (gpu_result, gpu_result_2, gpu_result_fresh) = {
+            let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
 
-        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-            0,
-            20,
-        )
-        .expect("Failed to create CUDA model");
+            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+                0,
+                20,
+            )
+            .expect("Failed to create CUDA model");
 
-        let gen_config = QuantizedGenerateConfig {
-            max_tokens: 1,
-            temperature: 0.0,
-            top_k: 1,
-            stop_tokens: vec![],
-            trace: false,
-            ..Default::default()
+            let gen_config = QuantizedGenerateConfig {
+                max_tokens: 1,
+                temperature: 0.0,
+                top_k: 1,
+                stop_tokens: vec![],
+                trace: false,
+                ..Default::default()
+            };
+
+            let r1 = cuda_model
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward failed");
+            let r2 = cuda_model
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward repeat failed");
+
+            let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
+                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+                0,
+                20,
+            )
+            .expect("Failed to create fresh CUDA model");
+            let r3 = cuda_model_fresh
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward fresh instance failed");
+
+            (r1, r2, r3)
         };
-
-        let gpu_result = cuda_model
-            .generate_full_cuda_with_cache(&tokens, &gen_config)
-            .expect("GPU forward failed");
-
-        std::env::remove_var("SKIP_CUDA_GRAPH");
 
         let gpu_next_token = if gpu_result.len() > tokens.len() {
             gpu_result[tokens.len()]
+        } else {
+            0
+        };
+        let gpu_next_token_2 = if gpu_result_2.len() > tokens.len() {
+            gpu_result_2[tokens.len()]
+        } else {
+            0
+        };
+        let gpu_next_token_fresh = if gpu_result_fresh.len() > tokens.len() {
+            gpu_result_fresh[tokens.len()]
         } else {
             0
         };
@@ -123,20 +208,18 @@ mod tests {
         eprintln!("CPU next token: {} ({:?})", cpu_top1, cpu_decoded);
         eprintln!("GPU next token: {} ({:?})", gpu_next_token, gpu_decoded);
 
-        if cpu_top1 == gpu_next_token {
-            eprintln!("\n✅ MATCH: CPU and GPU agree!");
-        } else {
-            eprintln!("\n❌ DIVERGENCE DETECTED!");
-            eprintln!("\nAnalysis:");
-            eprintln!("  The generate_full_cuda_with_cache path uses:");
-            eprintln!("  - CPU embedding lookup");
-            eprintln!("  - GPU QKV projection (matmul)");
-            eprintln!("  - CPU RoPE");
-            eprintln!("  - CPU attention");
-            eprintln!("  - GPU output/FFN projections (matmul)");
-            eprintln!("  - GPU LM head projection (matmul)");
-            eprintln!("\n  Since CPU RoPE and attention are shared, the bug is in GPU matmul.");
-        }
+        assert_eq!(
+            gpu_next_token, gpu_next_token_2,
+            "GPU generate_full_cuda_with_cache must be deterministic across repeat runs"
+        );
+        assert_eq!(
+            gpu_next_token, gpu_next_token_fresh,
+            "GPU generate_full_cuda_with_cache must be deterministic across fresh model instances"
+        );
+        assert_eq!(
+            gpu_next_token, cpu_top1,
+            "CPU/GPU forward parity mismatch: cpu={cpu_top1} ({cpu_decoded:?}) vs gpu={gpu_next_token} ({gpu_decoded:?})"
+        );
     }
 
     /// Single token test - should match since no KV cache involved
@@ -146,13 +229,7 @@ mod tests {
         eprintln!("SINGLE TOKEN PARITY TEST");
         eprintln!("═══════════════════════════════════════════════════════════════════════\n");
 
-        let model_path =
-            std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
-
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        let model_path = resolve_tinyllama_path();
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -177,30 +254,56 @@ mod tests {
             .unwrap_or(0);
 
         // GPU
-        std::env::set_var("SKIP_CUDA_GRAPH", "1");
-        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-            0,
-            10,
-        )
-        .expect("Failed to create CUDA model");
+        let (gpu_result, gpu_result_2, gpu_result_fresh) = {
+            let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
+            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+                0,
+                10,
+            )
+            .expect("Failed to create CUDA model");
 
-        let gen_config = QuantizedGenerateConfig {
-            max_tokens: 1,
-            temperature: 0.0,
-            top_k: 1,
-            stop_tokens: vec![],
-            trace: false,
-            ..Default::default()
+            let gen_config = QuantizedGenerateConfig {
+                max_tokens: 1,
+                temperature: 0.0,
+                top_k: 1,
+                stop_tokens: vec![],
+                trace: false,
+                ..Default::default()
+            };
+
+            let r1 = cuda_model
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward failed");
+            let r2 = cuda_model
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward repeat failed");
+
+            let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
+                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+                0,
+                10,
+            )
+            .expect("Failed to create fresh CUDA model");
+            let r3 = cuda_model_fresh
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward fresh instance failed");
+
+            (r1, r2, r3)
         };
-
-        let gpu_result = cuda_model
-            .generate_full_cuda_with_cache(&tokens, &gen_config)
-            .expect("GPU forward failed");
-        std::env::remove_var("SKIP_CUDA_GRAPH");
 
         let gpu_top1 = if gpu_result.len() > 1 {
             gpu_result[1]
+        } else {
+            0
+        };
+        let gpu_top1_2 = if gpu_result_2.len() > 1 {
+            gpu_result_2[1]
+        } else {
+            0
+        };
+        let gpu_top1_fresh = if gpu_result_fresh.len() > 1 {
+            gpu_result_fresh[1]
         } else {
             0
         };
@@ -211,11 +314,18 @@ mod tests {
         eprintln!("CPU: {} ({:?})", cpu_top1, cpu_decoded);
         eprintln!("GPU: {} ({:?})", gpu_top1, gpu_decoded);
 
-        if cpu_top1 == gpu_top1 {
-            eprintln!("✅ Single token: MATCH");
-        } else {
-            eprintln!("❌ Single token: DIVERGE (unexpected for position 0!)");
-        }
+        assert_eq!(
+            gpu_top1, gpu_top1_2,
+            "GPU single-token forward must be deterministic across repeat runs"
+        );
+        assert_eq!(
+            gpu_top1, gpu_top1_fresh,
+            "GPU single-token forward must be deterministic across fresh model instances"
+        );
+        assert_eq!(
+            gpu_top1, cpu_top1,
+            "CPU/GPU single-token parity mismatch: cpu={cpu_top1} ({cpu_decoded:?}) vs gpu={gpu_top1} ({gpu_decoded:?})"
+        );
     }
 
     /// Phase 16: Trace RMSNorm and QKV intermediate values
@@ -228,13 +338,7 @@ mod tests {
         eprintln!("║  PHASE 16: RMSNORM INPUT TRACE                                       ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
 
-        let model_path =
-            std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
-
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        let model_path = resolve_tinyllama_path();
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -338,30 +442,44 @@ mod tests {
         eprintln!("GPU PATH COMPARISON");
         eprintln!("═══════════════════════════════════════════════════════════════════════\n");
 
-        std::env::set_var("SKIP_CUDA_GRAPH", "1");
-        std::env::set_var("REALIZAR_DEBUG_FORWARD", "1");
+        let gpu_result = {
+            let _env =
+                EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1"), ("REALIZAR_DEBUG_FORWARD", "1")]);
 
-        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-            0,
-            10,
-        )
-        .expect("Failed to create CUDA model");
+            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+                0,
+                10,
+            )
+            .expect("Failed to create CUDA model");
 
-        let gen_config = QuantizedGenerateConfig {
-            max_tokens: 1,
-            temperature: 0.0,
-            top_k: 1,
-            stop_tokens: vec![],
-            trace: false,
-            ..Default::default()
+            let gen_config = QuantizedGenerateConfig {
+                max_tokens: 1,
+                temperature: 0.0,
+                top_k: 1,
+                stop_tokens: vec![],
+                trace: false,
+                ..Default::default()
+            };
+
+            let tokens = vec![bos_token];
+            cuda_model
+                .generate_full_cuda_with_cache(&tokens, &gen_config)
+                .expect("GPU forward failed")
         };
 
-        let tokens = vec![bos_token];
-        let _gpu_result = cuda_model.generate_full_cuda_with_cache(&tokens, &gen_config);
-
-        std::env::remove_var("SKIP_CUDA_GRAPH");
-        std::env::remove_var("REALIZAR_DEBUG_FORWARD");
+        assert!(
+            normed_l2.is_finite() && normed_l2 > 0.0,
+            "RMSNorm L2 must be finite and positive, got {normed_l2}"
+        );
+        assert!(
+            qkv_l2.is_finite() && qkv_l2 > 0.0,
+            "QKV L2 must be finite and positive, got {qkv_l2}"
+        );
+        assert!(
+            gpu_result.len() > 1,
+            "GPU forward must generate at least one token, got {gpu_result:?}"
+        );
 
         eprintln!("\n═══════════════════════════════════════════════════════════════════════");
         eprintln!("SUMMARY");
@@ -382,13 +500,7 @@ mod tests {
         eprintln!("║  PHASE 16b: DIRECT CPU vs GPU Q4K GEMV COMPARISON                    ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
 
-        let model_path =
-            std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
-
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        let model_path = resolve_tinyllama_path();
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -424,8 +536,7 @@ mod tests {
         let (q_data, q_in_dim, q_out_dim) = match &layer.qkv_weight {
             OwnedQKVWeights::Separate { q, .. } => (&q.data, q.in_dim, q.out_dim),
             OwnedQKVWeights::Fused(_) => {
-                eprintln!("⚠️  Skipping: model uses fused QKV");
-                return;
+                panic!("Expected separate Q/K/V weights in TinyLlama GGUF");
             },
         };
 
@@ -440,74 +551,48 @@ mod tests {
 
         // GPU Q projection
         eprintln!("\nAttempting GPU Q projection...");
-        match CudaExecutor::new(0) {
-            Ok(mut executor) => {
-                // Upload Q weight to GPU cache
-                let cache_key = "test_q_weight".to_string();
-                executor
-                    .load_quantized_weights_with_type(&cache_key, q_data, 12)
-                    .expect("Failed to upload Q weight");
+        let mut executor = CudaExecutor::new(0).expect("CUDA executor initialization failed");
+        // Upload Q weight to GPU cache
+        let cache_key = "test_q_weight".to_string();
+        executor
+            .load_quantized_weights_with_type(&cache_key, q_data, 12)
+            .expect("Failed to upload Q weight");
 
-                // Allocate output buffer
-                let mut gpu_q = vec![0.0f32; q_out_dim];
+        // Allocate output buffer
+        let mut gpu_q = vec![0.0f32; q_out_dim];
 
-                // Run GPU GEMV
-                match executor.q4k_gemv_cached(
-                    &cache_key,
-                    &normed,
-                    &mut gpu_q,
-                    q_out_dim as u32,
-                    q_in_dim as u32,
-                ) {
-                    Ok(()) => {
-                        let gpu_q_l2 = gpu_q.iter().map(|x| x * x).sum::<f32>().sqrt();
-                        eprintln!("GPU Q output L2: {:.6}", gpu_q_l2);
-                        eprintln!("GPU Q first 8: {:?}", &gpu_q[..8.min(gpu_q.len())]);
+        // Run GPU GEMV
+        executor
+            .q4k_gemv_cached(
+                &cache_key,
+                &normed,
+                &mut gpu_q,
+                q_out_dim as u32,
+                q_in_dim as u32,
+            )
+            .expect("GPU Q4K GEMV failed");
 
-                        // Compare
-                        let diff_l2: f32 = cpu_q
-                            .iter()
-                            .zip(gpu_q.iter())
-                            .map(|(a, b)| (a - b).powi(2))
-                            .sum::<f32>()
-                            .sqrt();
+        let gpu_q_l2 = gpu_q.iter().map(|x| x * x).sum::<f32>().sqrt();
+        eprintln!("GPU Q output L2: {:.6}", gpu_q_l2);
+        eprintln!("GPU Q first 8: {:?}", &gpu_q[..8.min(gpu_q.len())]);
 
-                        let relative_diff = diff_l2 / cpu_q_l2 * 100.0;
-                        eprintln!("\n--- COMPARISON ---");
-                        eprintln!("Diff L2: {:.6}", diff_l2);
-                        eprintln!("Relative diff: {:.4}%", relative_diff);
+        // Compare
+        let diff_l2: f32 = cpu_q
+            .iter()
+            .zip(gpu_q.iter())
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f32>()
+            .sqrt();
 
-                        if relative_diff < 1.0 {
-                            eprintln!("✅ Q projection MATCHES within 1%");
-                            eprintln!("   The matmul kernel is correct.");
-                            eprintln!("   The bug must be ELSEWHERE in the forward pass.");
-                        } else {
-                            eprintln!("❌ Q projection DIVERGES!");
-                            eprintln!("   Investigating further...");
+        let relative_diff = diff_l2 / cpu_q_l2 * 100.0;
+        eprintln!("\n--- COMPARISON ---");
+        eprintln!("Diff L2: {:.6}", diff_l2);
+        eprintln!("Relative diff: {:.4}%", relative_diff);
 
-                            // Check for systematic offset
-                            let avg_diff: f32 = cpu_q
-                                .iter()
-                                .zip(gpu_q.iter())
-                                .map(|(a, b)| a - b)
-                                .sum::<f32>()
-                                / cpu_q.len() as f32;
-                            eprintln!("   Average element difference: {:.6}", avg_diff);
-
-                            // Check ratio
-                            let ratio: f32 = gpu_q_l2 / cpu_q_l2;
-                            eprintln!("   GPU/CPU L2 ratio: {:.4}", ratio);
-                        }
-                    },
-                    Err(e) => {
-                        eprintln!("❌ GPU GEMV failed: {:?}", e);
-                    },
-                }
-            },
-            Err(e) => {
-                eprintln!("⚠️ CUDA not available: {:?}", e);
-            },
-        }
+        assert!(
+            relative_diff < 1.0,
+            "Q projection diverged: relative_diff={relative_diff:.4}% >= 1.0%"
+        );
     }
 
     /// Phase 16c: Trace entire first layer CPU vs GPU
@@ -521,13 +606,7 @@ mod tests {
         eprintln!("║  PHASE 16c: FIRST LAYER TRACE - FINDING DIVERGENCE POINT             ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
 
-        let model_path =
-            std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
-
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        let model_path = resolve_tinyllama_path();
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -566,129 +645,99 @@ mod tests {
                     &q.data, q.in_dim, q.out_dim, &k.data, k.in_dim, k.out_dim, &v.data, v.in_dim,
                     v.out_dim, v.qtype,
                 ),
-                _ => {
-                    eprintln!("⚠️  Model uses fused QKV, skipping");
-                    return;
+                OwnedQKVWeights::Fused(_) => {
+                    panic!("Expected separate Q/K/V weights in TinyLlama GGUF");
                 },
             };
 
-        match CudaExecutor::new(0) {
-            Ok(mut executor) => {
-                // Upload Q, K, V weights
-                let q_key = "test_layer0_q".to_string();
-                let k_key = "test_layer0_k".to_string();
-                let v_key = "test_layer0_v".to_string();
+        let mut executor = CudaExecutor::new(0).expect("CUDA executor initialization failed");
+        // Upload Q, K, V weights
+        let q_key = "test_layer0_q".to_string();
+        let k_key = "test_layer0_k".to_string();
+        let v_key = "test_layer0_v".to_string();
 
-                executor
-                    .load_quantized_weights_with_type(&q_key, q_data, 12)
-                    .expect("Q upload");
-                executor
-                    .load_quantized_weights_with_type(&k_key, k_data, 12)
-                    .expect("K upload");
-                executor
-                    .load_quantized_weights_with_type(&v_key, v_data, v_qtype)
-                    .expect("V upload");
+        executor
+            .load_quantized_weights_with_type(&q_key, q_data, 12)
+            .expect("Q upload");
+        executor
+            .load_quantized_weights_with_type(&k_key, k_data, 12)
+            .expect("K upload");
+        executor
+            .load_quantized_weights_with_type(&v_key, v_data, v_qtype)
+            .expect("V upload");
 
-                // === Q Projection ===
-                let cpu_q = fused_q4k_parallel_matvec(q_data, &normed, q_in, q_out).expect("CPU Q");
-                let mut gpu_q = vec![0.0f32; q_out];
-                executor
-                    .q4k_gemv_cached(&q_key, &normed, &mut gpu_q, q_out as u32, q_in as u32)
-                    .expect("GPU Q");
+        // === Q Projection ===
+        let cpu_q = fused_q4k_parallel_matvec(q_data, &normed, q_in, q_out).expect("CPU Q");
+        let mut gpu_q = vec![0.0f32; q_out];
+        executor
+            .q4k_gemv_cached(&q_key, &normed, &mut gpu_q, q_out as u32, q_in as u32)
+            .expect("GPU Q");
 
-                let q_diff = cpu_q
-                    .iter()
-                    .zip(gpu_q.iter())
-                    .map(|(a, b)| (a - b).powi(2))
-                    .sum::<f32>()
-                    .sqrt();
-                let q_rel = q_diff / cpu_q.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
-                eprintln!(
-                    "Q: CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
-                    cpu_q.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                    gpu_q.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                    q_diff,
-                    q_rel,
-                    if q_rel < 1.0 { "✅" } else { "❌" }
-                );
+        let q_diff = cpu_q
+            .iter()
+            .zip(gpu_q.iter())
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        let q_rel = q_diff / cpu_q.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
+        eprintln!(
+            "Q: CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
+            cpu_q.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            gpu_q.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            q_diff,
+            q_rel,
+            if q_rel < 1.0 { "✅" } else { "❌" }
+        );
 
-                // === K Projection ===
-                let cpu_k = fused_q4k_parallel_matvec(k_data, &normed, k_in, k_out).expect("CPU K");
-                let mut gpu_k = vec![0.0f32; k_out];
-                executor
-                    .q4k_gemv_cached(&k_key, &normed, &mut gpu_k, k_out as u32, k_in as u32)
-                    .expect("GPU K");
+        // === K Projection ===
+        let cpu_k = fused_q4k_parallel_matvec(k_data, &normed, k_in, k_out).expect("CPU K");
+        let mut gpu_k = vec![0.0f32; k_out];
+        executor
+            .q4k_gemv_cached(&k_key, &normed, &mut gpu_k, k_out as u32, k_in as u32)
+            .expect("GPU K");
 
-                let k_diff = cpu_k
-                    .iter()
-                    .zip(gpu_k.iter())
-                    .map(|(a, b)| (a - b).powi(2))
-                    .sum::<f32>()
-                    .sqrt();
-                let k_rel = k_diff / cpu_k.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
-                eprintln!(
-                    "K: CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
-                    cpu_k.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                    gpu_k.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                    k_diff,
-                    k_rel,
-                    if k_rel < 1.0 { "✅" } else { "❌" }
-                );
+        let k_diff = cpu_k
+            .iter()
+            .zip(gpu_k.iter())
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        let k_rel = k_diff / cpu_k.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
+        eprintln!(
+            "K: CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
+            cpu_k.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            gpu_k.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            k_diff,
+            k_rel,
+            if k_rel < 1.0 { "✅" } else { "❌" }
+        );
 
-                // === V Projection (Q6_K, qtype=14) ===
-                let cpu_v = fused_q6k_parallel_matvec(v_data, &normed, v_in, v_out).expect("CPU V");
-                let mut gpu_v = vec![0.0f32; v_out];
+        // === V Projection (Q6_K, qtype=14) ===
+        let cpu_v = fused_q6k_parallel_matvec(v_data, &normed, v_in, v_out).expect("CPU V");
+        let mut gpu_v = vec![0.0f32; v_out];
 
-                // V uses Q6_K - need q6k_gemv_cached
-                let v_result = executor.q6k_gemv_cached(
-                    &v_key,
-                    &normed,
-                    &mut gpu_v,
-                    v_out as u32,
-                    v_in as u32,
-                );
-                match v_result {
-                    Ok(()) => {
-                        let v_diff = cpu_v
-                            .iter()
-                            .zip(gpu_v.iter())
-                            .map(|(a, b)| (a - b).powi(2))
-                            .sum::<f32>()
-                            .sqrt();
-                        let v_rel =
-                            v_diff / cpu_v.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
-                        eprintln!(
-                            "V (Q6_K): CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
-                            cpu_v.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                            gpu_v.iter().map(|x| x * x).sum::<f32>().sqrt(),
-                            v_diff,
-                            v_rel,
-                            if v_rel < 1.0 { "✅" } else { "❌" }
-                        );
-                    },
-                    Err(e) => {
-                        eprintln!("V (Q6_K): GPU GEMV failed: {:?}", e);
-                        eprintln!(
-                            "  CPU V L2={:.4}",
-                            cpu_v.iter().map(|x| x * x).sum::<f32>().sqrt()
-                        );
-                    },
-                }
+        // V uses Q6_K - need q6k_gemv_cached
+        executor
+            .q6k_gemv_cached(&v_key, &normed, &mut gpu_v, v_out as u32, v_in as u32)
+            .expect("V (Q6_K) GPU GEMV failed");
+        let v_diff = cpu_v
+            .iter()
+            .zip(gpu_v.iter())
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        let v_rel = v_diff / cpu_v.iter().map(|x| x * x).sum::<f32>().sqrt() * 100.0;
+        eprintln!(
+            "V (Q6_K): CPU L2={:.4}, GPU L2={:.4}, diff={:.6} ({:.4}%) {}",
+            cpu_v.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            gpu_v.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            v_diff,
+            v_rel,
+            if v_rel < 1.0 { "✅" } else { "❌" }
+        );
 
-                eprintln!("\n--- Summary ---");
-                if q_rel < 1.0 && k_rel < 1.0 {
-                    eprintln!("✅ Q and K match. Bug might be in:");
-                    eprintln!("   - V projection (Q6_K path)");
-                    eprintln!("   - Attention computation");
-                    eprintln!("   - FFN projections");
-                    eprintln!("   - Layer accumulation");
-                } else {
-                    eprintln!("❌ Q or K diverges - this is unexpected!");
-                }
-            },
-            Err(e) => {
-                eprintln!("⚠️ CUDA not available: {:?}", e);
-            },
-        }
+        assert!(q_rel < 1.0, "Q projection diverged: {q_rel:.4}%");
+        assert!(k_rel < 1.0, "K projection diverged: {k_rel:.4}%");
+        assert!(v_rel < 1.0, "V projection diverged: {v_rel:.4}%");
     }
 }
