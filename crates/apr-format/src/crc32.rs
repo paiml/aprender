@@ -11,9 +11,16 @@
 //! function is byte-for-byte identical to both. The known-answer test below
 //! mirrors `format/test_model.rs::test_crc32_known_values`.
 
-/// IEEE CRC32 lookup table (polynomial `0xEDB88320`), built at compile time.
-const TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
+/// Bytes folded per step.
+const STEP: usize = 16;
+
+/// IEEE CRC32 lookup tables (polynomial `0xEDB88320`), built at compile time.
+///
+/// `TABLES[0]` is the usual byte table. `TABLES[k][b]` is the CRC of byte `b` followed by
+/// `k` zero bytes, which lets [`Crc32::update`] look up 16 bytes independently of each other
+/// instead of waiting for the previous byte's result ("slicing-by-16").
+static TABLES: [[u32; 256]; STEP] = {
+    let mut tables = [[0u32; 256]; STEP];
     let mut i = 0;
     while i < 256 {
         let mut crc = i as u32;
@@ -26,28 +33,122 @@ const TABLE: [u32; 256] = {
             }
             j += 1;
         }
-        table[i] = crc;
+        tables[0][i] = crc;
         i += 1;
     }
-    table
+    let mut k = 1;
+    while k < STEP {
+        let mut i = 0;
+        while i < 256 {
+            let prev = tables[k - 1][i];
+            tables[k][i] = (prev >> 8) ^ tables[0][(prev & 0xFF) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    tables
 };
+
+/// A CRC32 computed piece by piece: the result does not depend on how the data is split.
+pub(crate) struct Crc32(u32);
+
+impl Crc32 {
+    pub(crate) const fn new() -> Self {
+        Self(0xFFFF_FFFF)
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        let mut crc = self.0;
+        let (steps, tail) = data.as_chunks::<STEP>();
+        for step in steps {
+            let mut bytes = *step;
+            for (byte, prev) in bytes.iter_mut().zip(crc.to_le_bytes()) {
+                *byte ^= prev;
+            }
+            crc = 0;
+            for (table, &byte) in TABLES.iter().rev().zip(&bytes) {
+                crc ^= table[usize::from(byte)];
+            }
+        }
+        for &byte in tail {
+            let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+            crc = (crc >> 8) ^ TABLES[0][idx];
+        }
+        self.0 = crc;
+    }
+
+    pub(crate) const fn finalize(&self) -> u32 {
+        !self.0
+    }
+}
 
 /// Compute the IEEE CRC32 checksum of `data`.
 ///
 /// Byte-identical to the legacy `aprender-core` v1 and v2 implementations.
 #[must_use]
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFF_u32;
-    for &byte in data {
-        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ TABLE[idx];
-    }
-    !crc
+    let mut crc = Crc32::new();
+    crc.update(data);
+    crc.finalize()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crc32;
+    use super::{crc32, Crc32};
+
+    /// One byte at a time, one bit at a time: the definition, sharing no table with `crc32`.
+    fn crc32_bitwise(data: &[u8]) -> u32 {
+        !data.iter().fold(0xFFFF_FFFF_u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))
+            })
+        })
+    }
+
+    fn pseudo_random(n: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_crc32_matches_bitwise_at_every_length_and_offset() {
+        let data = pseudo_random(400);
+        for offset in 0..17 {
+            for len in 0..=(data.len() - offset) {
+                let piece = &data[offset..offset + len];
+                assert_eq!(
+                    crc32(piece),
+                    crc32_bitwise(piece),
+                    "offset {offset} len {len}"
+                );
+            }
+        }
+        for constant in [vec![0u8; 1000], vec![0xFF; 1000]] {
+            assert_eq!(crc32(&constant), crc32_bitwise(&constant));
+        }
+    }
+
+    #[test]
+    fn test_crc32_does_not_depend_on_how_the_data_is_split() {
+        let data = pseudo_random(200);
+        let whole = crc32_bitwise(&data);
+        for first in 0..=data.len() {
+            for second in [first, (first + 1).min(200), (first + 37).min(200), 200] {
+                let mut crc = Crc32::new();
+                crc.update(&data[..first]);
+                crc.update(&data[first..second]);
+                crc.update(&data[second..]);
+                assert_eq!(crc.finalize(), whole, "split at {first} and {second}");
+            }
+        }
+    }
 
     #[test]
     fn test_crc32_empty() {
