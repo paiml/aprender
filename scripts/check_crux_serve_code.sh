@@ -250,7 +250,7 @@ served_cell() { # <fake_apr mode> <cells lib>: leaves $TMP/cell/manifest.jsonl
   cp "$TMP/prompt-p1.json" "$TMP/maxtok-p1.txt" "$TMP/cell/"
   printf '%s\n' '["p1", ["serve run"]]' > "$TMP/cell/serve-prompts.jsonl"  # that fake has no stream wire
   WORK="$TMP/cell" PORT="${URL##*:}" CRUX_NVIDIA_SMI=true bash -c 'cd "$1" || exit 2
-    eval "$(sed -n "/^cell_add() {/,/^}/p;/^serve_wait_line() {/,/^}/p" scripts/crux_inference_dogfood.sh)"
+    . <(sed -n "/^cell_add() {/,/^}/p;/^serve_wait_line() {/,/^}/p" scripts/crux_inference_dogfood.sh); declare -F cell_add serve_wait_line > /dev/null || exit 3
     . "$2" || exit 2
     free_port() { printf %s "$PORT"; }; want() { return 1; }; run_cell() { CELL_WHY=""; bash "$1"; }
     rows_for() { echo 0; }

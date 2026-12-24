@@ -62,7 +62,8 @@ pub fn is_contract_yaml(path: &Path) -> bool {
 
 /// Parse a YAML contract from a string.
 ///
-/// Two passes on purpose. `Contract` is intentionally NOT
+/// Two passes on purpose (a third for the few documents [`facts_in`] declines).
+/// `Contract` is intentionally NOT
 /// `#[serde(deny_unknown_fields)]` — 1224 of the 1726 contracts `pv lint`
 /// walks carry a downstream-owned top-level block (`family:`, `sections:`,
 /// `surface:`, …) and denying them would stop ~71% of the corpus from parsing
@@ -79,15 +80,90 @@ pub fn is_contract_yaml(path: &Path) -> bool {
 /// the contract schema.
 pub fn parse_contract_str(yaml: &str) -> Result<Contract, ContractError> {
     let mut contract: Contract = serde_yaml::from_str(yaml)?;
-    contract.unknown_top_level_keys = unknown_top_level_keys(yaml);
+    let written = written_facts(yaml);
+    contract.unknown_top_level_keys = written.unknown_top_level_keys;
     if contract.kind() == ContractKind::Simulation {
         drop_vacuous_shape_keys(yaml, &mut contract.unknown_top_level_keys);
     }
-    contract.kind_declared = kind_is_declared(yaml);
-    contract.strict_yaml_error = strict_yaml_error(yaml);
-    contract.falsification_tests_declared = top_level_key_written(yaml, "falsification_tests");
+    contract.kind_declared = written.kind_declared;
+    contract.strict_yaml_error = written.strict_yaml_error;
+    contract.falsification_tests_declared = written.falsification_tests_declared;
     contract.kaizen_record = kaizen_record(yaml, contract.kind())?;
     Ok(contract)
+}
+
+/// What the document wrote, as opposed to what serde filled in. The four facts
+/// come from ONE strict parse whenever that parse can answer all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrittenFacts {
+    unknown_top_level_keys: Vec<String>,
+    kind_declared: bool,
+    /// The error a STRICT reader gets on YAML the contract schema accepted.
+    ///
+    /// `Contract`'s derived deserializer walks only the fields it knows and skips
+    /// the rest, so a document can be well-formed to it and malformed to anyone
+    /// else. The one shape this catches today is a duplicate mapping key: YAML
+    /// requires keys to be unique, and every consumer that builds a real map (a
+    /// `serde_yaml::Value`, `yq`, a Python `dict`) keeps exactly one of them and
+    /// throws the other away without a word.
+    ///
+    /// `None` means the document round-trips through a strict reader.
+    strict_yaml_error: Option<String>,
+    falsification_tests_declared: bool,
+}
+
+/// Read [`WrittenFacts`] from `yaml`.
+///
+/// The strict parse runs anyway, for `strict_yaml_error`, and a document it
+/// accepts already holds the key names the three probes below look for, so they
+/// are not run. They stay the answer for every document [`facts_in`] declines:
+/// one the strict parse refuses (a duplicate nested key), or one whose keys a
+/// `Value` spells differently from a `String` read of the same text.
+fn written_facts(yaml: &str) -> WrittenFacts {
+    let strict = serde_yaml::from_str::<serde_yaml::Value>(yaml);
+    if let Some(facts) = strict.as_ref().ok().and_then(facts_in) {
+        return facts;
+    }
+    WrittenFacts {
+        unknown_top_level_keys: unknown_top_level_keys(yaml),
+        kind_declared: kind_is_declared(yaml),
+        strict_yaml_error: strict.err().map(|e| e.to_string()),
+        falsification_tests_declared: top_level_key_written(yaml, "falsification_tests"),
+    }
+}
+
+/// The facts, read off an already-built document, or `None` when it could answer
+/// differently from the text probes.
+///
+/// Those read each key as a `String`, whatever YAML type the key has: `1:` is
+/// `"1"` to them and a number here. So this answers only when `metadata` is a
+/// plain mapping and every key of it and of the root is a string.
+fn facts_in(doc: &serde_yaml::Value) -> Option<WrittenFacts> {
+    let serde_yaml::Value::Mapping(root) = doc else {
+        return None;
+    };
+    let Some(serde_yaml::Value::Mapping(metadata)) = root.get("metadata") else {
+        return None;
+    };
+    // Not `is_string()`, which looks through a `!tag`.
+    let plain = |k: &serde_yaml::Value| matches!(k, serde_yaml::Value::String(_));
+    if !root.keys().chain(metadata.keys()).all(plain) {
+        return None;
+    }
+    let mut unknown: Vec<String> = root
+        .keys()
+        .filter_map(serde_yaml::Value::as_str)
+        .filter(|k| !CONTRACT_TOP_LEVEL_FIELDS.contains(k))
+        .map(str::to_string)
+        .collect();
+    // Byte order, as the `BTreeMap` in `unknown_top_level_keys` gives.
+    unknown.sort_unstable();
+    Some(WrittenFacts {
+        unknown_top_level_keys: unknown,
+        kind_declared: metadata.contains_key("kind"),
+        strict_yaml_error: None,
+        falsification_tests_declared: root.contains_key("falsification_tests"),
+    })
 }
 
 /// Third pass, run ONLY for `metadata.kind: kaizen`: read the top-level blocks
@@ -213,22 +289,6 @@ fn top_level_key_written(yaml: &str, key: &str) -> bool {
         .is_ok_and(|map| map.contains_key(key))
 }
 
-/// The error a STRICT reader gets on YAML the contract schema accepted.
-///
-/// `Contract`'s derived deserializer walks only the fields it knows and skips
-/// the rest, so a document can be well-formed to it and malformed to anyone
-/// else. The one shape this catches today is a duplicate mapping key: YAML
-/// requires keys to be unique, and every consumer that builds a real map (a
-/// `serde_yaml::Value`, `yq`, a Python `dict`) keeps exactly one of them and
-/// throws the other away without a word.
-///
-/// `None` means the document round-trips through a strict reader.
-fn strict_yaml_error(yaml: &str) -> Option<String> {
-    serde_yaml::from_str::<serde_yaml::Value>(yaml)
-        .err()
-        .map(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +351,90 @@ falsification_tests: []
             !kind_is_declared("not: a contract\n"),
             "a document with no metadata declared no kind"
         );
+    }
+
+    /// The facts must be what four separate parses of the text gave.
+    fn facts_by_separate_parses(yaml: &str) -> WrittenFacts {
+        WrittenFacts {
+            unknown_top_level_keys: unknown_top_level_keys(yaml),
+            kind_declared: kind_is_declared(yaml),
+            strict_yaml_error: serde_yaml::from_str::<serde_yaml::Value>(yaml)
+                .err()
+                .map(|e| e.to_string()),
+            falsification_tests_declared: top_level_key_written(yaml, "falsification_tests"),
+        }
+    }
+
+    #[test]
+    fn written_facts_equal_the_separate_parses_on_edge_documents() {
+        let edges = [
+            "",
+            "~",
+            "just a scalar",
+            "- a\n- b\n",
+            "metadata: {kind: kernel}\n",
+            "metadata: {}\n",
+            "metadata:\n",
+            "metadata: [kind]\n",
+            "metadata: kind\n",
+            "metadata: !t {kind: kernel}\n",
+            "metadata: {!t kind: kernel}\n",
+            "metadata: {1: a, kind: b}\n",
+            "metadata: {kind: a, kind: b}\n",
+            "metadata: {kind: a}\nmetadata: {kind: b}\n",
+            "metadata: {a: b}\nz: 1\nkind: x\nb: 2\nZ: 3\n",
+            "metadata: {a: b}\n1: x\ntrue: y\n~: z\n1.0: w\n",
+            "metadata: {a: b}\n\"1\": x\n'true': y\n",
+            "metadata: {a: b}\n!t falsification_tests: []\n",
+            "metadata: {a: b}\n!t x: 1\nx: 2\n",
+            "metadata: {a: b}\n!!str x: 1\n!!binary y: 2\n",
+            "metadata: {a: b}\nfalsification_tests:\n",
+            "metadata: {a: b}\n<<: {kind: x, falsification_tests: []}\n",
+            "base: &b {kind: x}\nmetadata: *b\n",
+            "k: &k kind\nmetadata: {*k : kernel}\n",
+            "k: &k falsification_tests\nmetadata: {a: b}\n*k : []\n",
+            "metadata: {a: b}\n? [x, y]\n: 1\n",
+            "metadata: {a: b}\ncommands:\n  r: {s: 1, s: 2}\n",
+            "metadata: {kind: a}\ncommands:\n  r: {s: 1, s: 2}\nfalsification_tests: []\n",
+            "metadata: {a: b}\n---\nmetadata: {kind: c}\n",
+            "metadata: {a: b\n",
+            "\u{feff}metadata: {kind: a}\n",
+            "%YAML 1.2\n---\nmetadata: {kind: a}\nx: \"\\u00e9\"\n\u{e9}: 1\n",
+        ];
+        let mut answered = 0;
+        for yaml in edges {
+            assert_eq!(
+                written_facts(yaml),
+                facts_by_separate_parses(yaml),
+                "{yaml:?}"
+            );
+            let doc = serde_yaml::from_str::<serde_yaml::Value>(yaml).ok();
+            answered += usize::from(doc.as_ref().and_then(facts_in).is_some());
+        }
+        assert!(
+            answered > 5 && answered < edges.len() - 5,
+            "both routes must be exercised, {answered} of {} took the one-parse route",
+            edges.len()
+        );
+    }
+
+    /// The same, over every document the corpus holds. The corpus carries both
+    /// shapes: thousands the strict parse accepts and a few it refuses.
+    #[test]
+    fn written_facts_equal_the_separate_parses_on_the_corpus() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+        let mut files = Vec::new();
+        crate::lint::collect_yaml_files(&dir, &mut files);
+        assert!(files.len() > 1000, "{} files", files.len());
+        for file in &files {
+            let yaml = std::fs::read_to_string(file).unwrap();
+            assert_eq!(
+                written_facts(&yaml),
+                facts_by_separate_parses(&yaml),
+                "{}",
+                file.display()
+            );
+        }
     }
 
     #[test]

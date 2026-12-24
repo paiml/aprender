@@ -320,13 +320,28 @@ fn run_pmat_satd_phase(
     }
 }
 
+/// Git blame for every line that has a finding, one git process per file.
+fn prefetch_blame<'a>(
+    project_path: &Path,
+    findings: impl Iterator<Item = &'a Finding>,
+) -> super::blame::BlameCache {
+    let mut lines_of: std::collections::BTreeMap<&Path, Vec<usize>> = Default::default();
+    for finding in findings {
+        lines_of.entry(finding.file.as_path()).or_default().push(finding.line);
+    }
+    let mut cache = super::blame::BlameCache::new();
+    for (file, lines) in lines_of {
+        cache.prefetch_file(project_path, file, &lines);
+    }
+    cache
+}
+
 /// Analyze common bug patterns across source files.
 pub(super) fn analyze_common_patterns(
     project_path: &Path,
     config_val: &HuntConfig,
     result: &mut HuntResult,
 ) {
-    use super::blame;
     use super::languages;
 
     // Load bug-hunter config for allowlist and custom patterns
@@ -398,7 +413,7 @@ pub(super) fn analyze_common_patterns(
 
     // Merge all findings and assign globally unique IDs
     // Also fetch git blame info for each finding
-    let mut blame_cache = blame::BlameCache::new();
+    let mut blame_cache = prefetch_blame(project_path, all_chunk_findings.iter().flatten());
     let mut finding_id = 0u32;
     for chunk_findings in all_chunk_findings {
         for mut finding in chunk_findings {

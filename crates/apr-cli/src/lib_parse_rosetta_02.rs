@@ -308,6 +308,12 @@
             ollama: false,
             no_gpu: false,
             compare: None,
+            #[cfg(feature = "inference")]
+            web: false,
+            #[cfg(feature = "inference")]
+            port: 8787,
+            #[cfg(feature = "inference")]
+            compare_llamacpp: false,
         });
         let paths = extract_model_paths(&cmd);
         assert_eq!(paths, vec![PathBuf::from("model.apr")]);

@@ -1223,3 +1223,93 @@ fn test_generate_report_with_dependencies_and_patterns() {
     assert!(report.contains("Patterns detected:"));
     assert!(report.contains("Potentially dead code:"));
 }
+
+// ============================================================================
+// find_dead_code against the search it replaces
+// ============================================================================
+
+/// `find_dead_code` as it was: every line against every symbol.
+fn dead_code_by_full_search(analyzer: &ParfAnalyzer) -> Vec<String> {
+    let referenced: HashSet<&String> = analyzer
+        .file_cache
+        .values()
+        .flatten()
+        .flat_map(|line| analyzer.symbol_definitions.keys().filter(|s| line.contains(*s)))
+        .collect();
+    let mut dead = Vec::new();
+    for (symbol, defs) in &analyzer.symbol_definitions {
+        for def in defs {
+            let test = def.context.contains("#[test]") || def.context.contains("test_");
+            if !referenced.contains(symbol) && !test && symbol != "main" {
+                dead.push(format!("{symbol} {:?} {}:{}", def.kind, def.file.display(), def.line));
+            }
+        }
+    }
+    dead
+}
+
+#[test]
+fn test_find_dead_code_equals_full_search() {
+    const NAMES: [&str; 12] = [
+        "a",
+        "ab",
+        "abc",
+        "",
+        "main",
+        "test_x",
+        "Q",
+        "run",
+        "runner",
+        "zz",
+        "\u{e9}t\u{e9}",
+        "x y",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut dead_seen = 0;
+    for _ in 0..400 {
+        let mut analyzer = ParfAnalyzer::new();
+        for file in 0..next(4) {
+            let lines = (0..next(5))
+                .map(|_| format!("{} = {};", NAMES[next(NAMES.len())], NAMES[next(NAMES.len())]))
+                .collect();
+            analyzer.file_cache.insert(PathBuf::from(format!("f{file}.rs")), lines);
+        }
+        // Definitions point anywhere: at a line with the name, at one without it,
+        // past the end, at line 0, into a file that is not cached.
+        for _ in 0..next(9) {
+            let name = NAMES[next(NAMES.len())];
+            let file = PathBuf::from(format!("f{}.rs", next(5)));
+            let context = ["fn f()", "#[test] fn f()", "fn test_f()"][next(3)];
+            let line = next(7);
+            analyzer.add_definition(name.to_string(), SymbolKind::Function, &file, line, context);
+        }
+        let got: Vec<String> = analyzer
+            .find_dead_code()
+            .iter()
+            .map(|d| format!("{} {:?} {}:{}", d.symbol, d.kind, d.file.display(), d.line))
+            .collect();
+        assert_eq!(got, dead_code_by_full_search(&analyzer));
+        dead_seen += got.len();
+    }
+    assert!(dead_seen > 100, "only {dead_seen} dead symbols were compared");
+}
+
+#[test]
+fn test_find_dead_code_reads_the_current_text_of_a_reindexed_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.rs");
+    let mut analyzer = ParfAnalyzer::new();
+    std::fs::write(&file, "fn gone() {}\n")?;
+    analyzer.index_file(&file)?;
+    std::fs::write(&file, "fn kept() {}\n")?;
+    analyzer.index_file(&file)?;
+    let dead: Vec<String> = analyzer.find_dead_code().into_iter().map(|d| d.symbol).collect();
+    assert_eq!(dead, ["gone"]);
+    Ok(())
+}
