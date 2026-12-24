@@ -1,5 +1,5 @@
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   created: "2026-12-23"
   author: PAIML Engineering
   kind: pattern
@@ -7,16 +7,17 @@ metadata:
   references:
     - "aprender#9784"
 name: world-lander-v1
-version: "1.0.0"
-scope: "The aprender-world crate: the 64 starts, and one tick of gravity and motion."
+version: "1.1.0"
+scope: "The aprender-world crate: the 64 starts, and one tick of engine, gravity and motion."
 status: active
 equations:
   step:
-    formula: "t' = t + 1, vy' = vy - 7, x' = x + vx, y' = y + vy'"
-    domain: "a state of whole numbers"
+    formula: "t' = t + 1, vy' = vy + up - 7, vx' = vx + side, x' = x + vx', y' = y + vy'"
+    domain: "a state of whole numbers and one of six presses"
     codomain: "the next state"
     invariants:
       - "no float, no clock, no random call"
+      - "a burn needs a unit of fuel; (side, up) is read from the push table by tank and tilt, else zero"
     preconditions:
       - "the state came from start by steps"
     postconditions:
@@ -32,3 +33,8 @@ falsification_tests:
     prediction: "the exact numbers hold on the real rules and fail on a step that changes nothing"
     test: "cargo test -p aprender-world --lib"
     if_fails: "the rules changed"
+  - id: FALSIFY-WORLD-LANDER-002
+    rule: "the engine, the dry tank, the account and the size of the numbers"
+    prediction: "no number leaves 32 bits from any start, and the account equals the fall speed"
+    test: "cargo test -p aprender-world --lib -- no_number_leaves_32_bits the_account_adds_up"
+    if_fails: "the engine is wrong or a number can overflow"
