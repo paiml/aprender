@@ -214,7 +214,7 @@ fn apr_q8_matmul(input: &[f32], data: &[u8], shape: MatmulShape) -> Result<Vec<f
     let scale = f32::from_le_bytes(*scale);
     rowwise_dequant_matmul(input, shape, "APR-Q8", |rows, out| {
         let quants = &quants[rows.start * in_dim..rows.end * in_dim];
-        out.extend(quants.iter().map(|&q| f32::from(q as i8) * scale));
+        crate::apr::dequant::apr_q8_values(quants, scale, out);
     })
 }
 
