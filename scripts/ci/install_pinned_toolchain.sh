@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # install_pinned_toolchain.sh - install the toolchain rust-toolchain.toml pins (#5403).
 #
-# The job's toolchain step installs `stable`. A cargo run that does not set
-# RUSTUP_TOOLCHAIN (the guard-cargo#m60 fixture) reads rust-toolchain.toml, finds the
-# pinned release absent and downloads it at test time: one network blip then failed a
-# merge group. Installing the pin up front takes that download out of the test.
+# A cargo run that does not set RUSTUP_TOOLCHAIN (the guard-cargo#m60 fixture) reads
+# rust-toolchain.toml and, when the pinned release is absent, downloads it at test time:
+# one network blip then failed a merge group. Installing the pin up front takes that
+# download out of the test.
 #
-# Only an exact release (1.93.0) is installed; a floating channel is what the toolchain
-# step already installs. A failed install FAILS the step (C324: no fail-open state):
+# Only an exact release (1.93.0) is installed; a floating channel is left alone.
+# A failed install FAILS the step (C324: no fail-open state):
 # the job would otherwise download the same release at test time and fail there.
 #
 # Several runners share one ~/.rustup. When the release and its components are there,
