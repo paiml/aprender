@@ -659,8 +659,9 @@ pub fn gguf_chat_text(
     if !gguf_has_built_in_format(gguf) {
         let Some(render) = &own else {
             return Err(RealizarError::InferenceError(
-                "--chat: this qwen4exp GGUF has no tokenizer.chat_template and apr has no \
-                 built-in Qwen4 chat format. Refused, not ignored: run without --chat (#8079)."
+                "this qwen4exp GGUF has no tokenizer.chat_template and apr has no built-in Qwen4 \
+                 chat format: --chat and chat requests are refused, not ignored. Send the text \
+                 as a plain prompt (#8079)."
                     .to_string(),
             ));
         };
