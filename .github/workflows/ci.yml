@@ -54,12 +54,11 @@ on:
 # refs and never meet. `push` and `workflow_dispatch` are never cancelled. The case table
 # is scripts/check_ci_concurrency_cancel.sh.
 #
-# The runs of main after a merge share ONE group, `ci-main`. GitHub keeps one started and one waiting run per group:
-# a started run is never cut, a waiting one gives way to the next push. The run that follows judges both changes,
-# from the last commit whose run finished (scripts/ci/pin_build_base.sh --push-base). Each commit had a group of its
-# own before, so that every commit of main got a run. A release no longer needs that: it asks for a full run on
-# exactly its commit. A run started by hand or by the clock has a group of its own: it waits for no push and for no
-# other such run.
+# The runs of main after a merge share ONE group, `ci-main`: one started and one waiting run. A started run is never
+# cut, a waiting one gives way to the next push, and the run that follows judges both changes, from the last commit
+# whose run finished (scripts/ci/pin_build_base.sh --push-base). Each commit had a group of its own before, so that
+# every commit of main got a run. A release no longer needs that: it asks for a full run on exactly its commit.
+# A run started by hand or by the clock has a group of its own: it waits for no push and for no other such run.
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}

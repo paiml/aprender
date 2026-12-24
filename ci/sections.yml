@@ -407,8 +407,7 @@ jobs:
                 || printf '::warning::merge_group base sha unavailable -- the tier falls closed to full\n'
               ;;
             push)
-              # a run of main that waits gives way to the next push: the base is the last commit whose run
-              # FINISHED (pin_build_base.sh --push-base). Not proven: empty, and the tier is full.
+              # the base is the last commit whose run FINISHED (--push-base); not proven: empty, the tier is full
               ev_before=${PUSH_BEFORE:-}
               [ "${GITHUB_REF:-}" != refs/heads/main ] || PUSH_BEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PUSH_BEFORE=""
               bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}" 2>/dev/null \
@@ -446,8 +445,7 @@ jobs:
               # workspace-test result to the tier script, which reuses it only
               # on a success for HEAD itself. A failed lookup is the push's own
               # tier, as before -- never a reuse, never a red step.
-              # and no reuse when a run gave way (the base is not event.before): that runs more, not less
-              mg=""
+              mg=""  # no reuse when a run gave way (the base is not event.before): that runs more, not less
               [ "${PUSH_BEFORE:-}" != "$ev_before" ] || mg=$(bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}") || mg=""
               if [ -n "$mg" ]; then
                 mapfile -t mgargs <<<"$mg"
@@ -489,7 +487,6 @@ jobs:
             merge_group) base="${MG_BASE_SHA:-}" ;;
             push)
               base="${PUSH_BEFORE:-}"
-              # main: the last finished push run (a run that gave way judged nothing). Not proven: `before` stays.
               [ "${GITHUB_REF:-}" != refs/heads/main ] || base=$(bash scripts/ci/pin_build_base.sh --push-base) || base="${PUSH_BEFORE:-}"
               # #5172: a push that CREATES a ref carries before=0000..., and a release tag
               # push always does, so v0.71.0's tag run failed here. A tag push's base is
