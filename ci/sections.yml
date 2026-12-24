@@ -557,7 +557,7 @@ jobs:
         # comes from root Cargo.toml [profile.test]; the CARGO_PROFILE_*_DEBUG
         # env vars are kept as belt-and-suspenders.
         # `--tests`: every test target. -E: two that start Chromium (#5188). The GPU step and
-        # both list steps select the same; scripts/ci/dark_targets_audit.sh reads this line.
+        # both list steps select the same.
         timeout-minutes: 110
         # safe.directory: the container runs as root over a host-owned /workspace, so
         # git refuses it ("dubious ownership") and the pinned origin/main above never
