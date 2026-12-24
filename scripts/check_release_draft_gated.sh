@@ -198,7 +198,7 @@ run() {
   mkdir -p "$W/state" "$W/ap" "$W/scripts/release"
   : > "$W/calls"
   printf 'notes\n' > "$W/ap/release_notes.md"
-  local FX_ASSETS=0 FX_CLEANROOM=success FX_PREFLIGHT=0 FX_EDIT=ok FX_PRE=none FX_CRUN=1 FX_PASS=ok FX_POLICY=0 kv
+  local FX_ASSETS=0 FX_CLEANROOM=success FX_PREFLIGHT=0 FX_EDIT=ok FX_PRE=none FX_CRUN=1 FX_PASS=ok FX_POLICY=0 FX_FULL=0 kv
   shift 2; for kv in "$@"; do local "${kv?}"; done
   case "$FX_PRE" in
     draft-built)  echo draft > "$W/state/release"; echo 1 > "$W/state/built"; echo 1 > "$W/state/dispatched" ;;
@@ -218,6 +218,8 @@ run() {
   # exactly when the standing release policy covers the release (FX_POLICY), and nothing otherwise
   printf '#!/usr/bin/env bash\nrc=%s\nif [ %q = 1 ]; then [ "${MODEL_LADDER_CRUX_DIR:-}" = %q ] && [ "${CRUX_CERT:-}" = %q ] || rc=1\nelse [ -z "${MODEL_LADDER_CRUX_DIR:-}${CRUX_CERT:-}" ] || rc=1; fi\necho "PREFLIGHT rc=$rc" >> %q\nexit $rc\n' \
     "$FX_PREFLIGHT" "$FX_POLICY" "$W/ap/models-t1" "$W/evidence/crux/0.0.0/prompt-certification.json" "$W/calls" > "$W/scripts/check_publish_preflight.sh"
+  # the full-run question (cascade-publish.sh): answers FX_FULL, and only when asked about the tag's commit
+  printf '#!/usr/bin/env bash\n[ "$1 $2" = "--full deadbeef" ] || exit 9\nexit %s\n' "$FX_FULL" > "$W/scripts/release/sha_checks.sh"
   # the drain: the real drain's pass line, so whatever it strips from the environment is stripped here
   { printf '#!/usr/bin/env bash\nTARGET=0.0.0\ncd %q || exit 2\necho DRAIN >> %q\n' "$W" "$W/calls"
     drain_pass "$DRAIN"; } > "$W/scripts/cascade-drain.sh"
@@ -226,6 +228,7 @@ run() {
   { printf '#!/usr/bin/env bash\nMODE="${1:-publish}" REPO_ROOT=%q TARGET_VERSION=0.0.0\n' "$W"
     cat <<'STUB'
 clean_room_gate() { return 0; }
+git() { case "$*" in *"rev-parse --verify --quiet refs/tags/v0.0.0^{commit}") echo deadbeef ;; *) command git "$@" ;; esac; }
 STUB
     gate_block "$CASCADE"
     printf 'case "$MODE" in --check|--order-check) grep -qx "CRATES published" %q || echo "aprender-core 0.0.0-rc (want 0.0.0)"; exit 0 ;; esac\n' "$W/calls"
@@ -289,7 +292,9 @@ policy_preflight_judges_the_t1_crux_receipts|preflight|FX_POLICY=1|draft ran
 policy_cascade_preflight_reads_the_t1_crux_receipts|tag cleanroom assets preflight publish cascade|FX_POLICY=1|public-gated ran crates-published
 policy_cascade_resumed_alone_reads_the_t1_crux_receipts|cascade|FX_PRE=public-built FX_POLICY=1|draft ran crates-published
 no_policy_cascade_preflight_gets_no_crux_env|tag cleanroom assets preflight publish cascade||public-gated ran crates-published
-a_red_cascade_preflight_publishes_no_crate|cascade|FX_PRE=public-built FX_PREFLIGHT=1|draft stop crates-refused"
+a_red_cascade_preflight_publishes_no_crate|cascade|FX_PRE=public-built FX_PREFLIGHT=1|draft stop crates-refused
+no_full_run_on_the_tag_commit_publishes_no_crate|cascade|FX_PRE=public-built FX_FULL=3|draft stop crates-refused
+a_red_full_run_publishes_no_crate|cascade|FX_PRE=public-built FX_FULL=1|draft stop crates-refused"
 
 table() { # table <autopilot> -> number of WRONG rows; prints each row
   local ap=$1 wrong=0 name on fx want got
@@ -391,6 +396,7 @@ mutant drain drain-strips-the-receipts 's/( unset CARGO_REGISTRY_TOKEN; bash scr
 mutant drain drain-clean-env 's/( unset CARGO_REGISTRY_TOKEN; bash scripts\/cascade-publish.sh )/( unset CARGO_REGISTRY_TOKEN; env -i PATH="$PATH" bash scripts\/cascade-publish.sh )/'
 mutant cascade cascade-preflight-env-dropped 's/^    if ! bash "\$REPO_ROOT\/scripts\/check_publish_preflight.sh"; then$/    if ! env -u MODEL_LADDER_CRUX_DIR -u CRUX_CERT bash "$REPO_ROOT\/scripts\/check_publish_preflight.sh"; then/'
 mutant cascade cascade-preflight-skipped 's/^    if ! bash "\$REPO_ROOT\/scripts\/check_publish_preflight.sh"; then$/    if false; then/'
+mutant cascade cascade-full-run-skipped 's/^    if ! bash "\$REPO_ROOT\/scripts\/release\/sha_checks.sh" --full .*; then$/    if false; then/'
 # a reset anywhere in either file, not only on the two lines the cascade rows run
 mutant drain drain-exports-empty-crux-dir '1a\export MODEL_LADDER_CRUX_DIR=""'
 mutant drain drain-unsets-the-cert '1a\unset CRUX_CERT'

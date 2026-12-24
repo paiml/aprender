@@ -1395,7 +1395,12 @@ dev-setup: ## Set up the dev environment with sibling repo overrides
 	@echo ""
 	@$(MAKE) --no-print-directory check-siblings
 
+# An upload (not PUBLISH_DRY_RUN) asks first: the tree is its commit, and ci.yml ran in FULL, green, on that commit.
 publish: ## Publish crate(s) to crates.io — strips [patch], publishes, then verifies cargo install
+	@if [ -z "$$PUBLISH_DRY_RUN" ]; then \
+		st=$$(git status --porcelain) && [ -z "$$st" ] || { echo "FAIL: the tree is not clean, so it is not the tested commit; nothing published"; exit 1; }; \
+		bash scripts/release/sha_checks.sh --full "$$(git rev-parse HEAD)" || { echo "FAIL: no green full CI run on HEAD; nothing published"; exit 1; }; \
+	fi
 	@echo "Publishing to crates.io (removing [patch.crates-io] temporarily)..."
 	@if [ -f .cargo/config.toml ]; then \
 		cp .cargo/config.toml .cargo/config.toml.publish-backup || exit 1; \
