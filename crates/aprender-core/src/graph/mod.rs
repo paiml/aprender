@@ -80,3 +80,7 @@ mod tests_community_contract;
 #[cfg(test)]
 #[path = "tests_incoming_csr.rs"]
 mod tests_incoming_csr;
+
+#[cfg(test)]
+#[path = "tests_louvain_reference.rs"]
+mod tests_louvain_reference;
