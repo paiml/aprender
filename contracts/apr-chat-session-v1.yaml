@@ -202,6 +202,11 @@ falsification_tests:
   prediction: ChatMLTemplate::format_conversation renders system/user/assistant turns in chronological order, and rendering a SWAPPED message list demonstrably changes that order
   test: cargo test -p apr-cli --test falsification_chat_http_cli -- falsify_chat_008_chatml_multiturn_ordering
   if_fails: Turn order is not preserved by the template engine, or the assertion has gone order-insensitive and is vacuous
+- id: FALSIFY-CHAT-009
+  rule: A Qwen4 chat sends every message in the file's own format and drops no option
+  prediction: The second turn counts the first one again, the answer ends at the end mark, the system prompt and --thinking reach the template, a reply that ended while thinking is not sent back, and a flag that is not built is refused by name before the first turn
+  test: cargo test -p apr-cli --test qwen4_chat_format -- apr_chat_
+  if_fails: An earlier turn, the system prompt or an option is dropped in silence
 
 kani_harnesses:
 - id: KANI-CHAT-001
@@ -242,4 +247,4 @@ qa_gate:
   checks:
   - validation
   - falsification
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 9 falsification tests pass

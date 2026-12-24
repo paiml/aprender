@@ -9,9 +9,10 @@
 #[path = "support/tiny_qwen4.rs"]
 mod tiny_qwen4;
 
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
-use tiny_qwen4::{tokens_of, write_model, Ends};
+use std::process::{Command, Output, Stdio};
+use tiny_qwen4::{byte_vocab, tokens_of, write_model, Ends, TinyQwen4};
 
 /// The published template, the one the golden renderings were made from.
 const TEMPLATE: &str =
@@ -281,5 +282,162 @@ fn a_sampling_value_out_of_range_is_refused_by_name() {
         assert!(said.contains(why), "{flag}: {said}");
         let answered = String::from_utf8_lossy(&out.stdout);
         assert!(!answered.contains("\"text\""), "{flag}: {answered}");
+    }
+}
+
+/// `apr chat` on `model`, with `lines` typed into it.
+fn apr_chat(model: &Path, args: &[&str], lines: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .arg("chat")
+        .arg(model)
+        .args(args)
+        .args(["--max-tokens", "4"])
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start apr chat");
+    // A refused run ends without reading, so a broken pipe is not the test's failure.
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let _ = stdin.write_all(lines.as_bytes());
+    drop(stdin);
+    child.wait_with_output().expect("apr chat ends")
+}
+
+/// Turn two sends turn one back: the 27 tokens of turn one, then "Z", its end mark and a newline
+/// (3), then the new question in the same form (27).
+#[test]
+fn apr_chat_sends_the_whole_conversation_and_stops_at_the_end_mark() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let user_only = NO_THINKING
+        .strip_prefix("<|im_start|>system\nBe brief.<|im_end|>\n")
+        .expect("the golden starts with its system turn");
+    let turn_two = format!("{user_only}Z<|im_end|>\n{user_only}");
+    assert_eq!(tokens_of(&turn_two), 57);
+    let flags = ["--temperature", "0", "--no-gpu", "--json"];
+    let out = apr_chat(&model, &flags, "Hi\nHi\n/quit\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}{errors}");
+    let first = "Assistant: Z\n[27 prompt tokens, 1 generated, stop]";
+    assert!(said.contains(first), "{said}");
+    assert!(said.contains("[57 prompt tokens, "), "{said}");
+    let report = r#"{"backend":{"requested":"cpu","ran":"cpu","fell_back":false}}"#;
+    assert!(said.contains(report), "{said}");
+}
+
+/// The system prompt is the first message of every turn, however it was given: 46 is all of
+/// `no_thinking.txt`. `/clear` drops the earlier turns, and `--thinking on` is 240 as in `run`.
+#[test]
+fn apr_chat_obeys_the_system_prompt_thinking_and_clear() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    assert_eq!(tokens_of(NO_THINKING), 46);
+    let cases: [(&[&str], &str, &str, usize); 4] = [
+        (&["--system", "Be brief."], "Hi\n", "[46 prompt tokens, ", 1),
+        (&[], "/system Be brief.\nHi\n", "[46 prompt tokens, ", 1),
+        (&["--thinking", "on"], "Hi\n", "[240 prompt tokens, ", 1),
+        (&[], "Hi\n/clear\nHi\n", "[27 prompt tokens, ", 2),
+    ];
+    for (flags, lines, counted, times) in cases {
+        let out = apr_chat(&model, flags, lines);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{flags:?} {lines:?}: {said}");
+        assert_eq!(said.matches(counted).count(), times, "{lines:?}: {said}");
+    }
+}
+
+/// Refused before any turn: a flag this session has not built, a sampling value out of range,
+/// and a file that carries no chat format.
+#[test]
+fn apr_chat_refuses_by_name_before_the_first_turn() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let other = tempfile::tempdir().expect("temp dir");
+    let bare = write_model(other.path(), None, Ends::Never);
+    let cases: [(&Path, &[&str], &str); 10] = [
+        (&model, &["--inspect"], "--inspect is not built"),
+        (&model, &["--trace"], "--trace is not built"),
+        (
+            &model,
+            &["--trace-steps", "tokenize"],
+            "--trace-steps is not",
+        ),
+        (&model, &["--trace-verbose"], "--trace-verbose is not built"),
+        (
+            &model,
+            &["--trace-output", "never.json"],
+            "--trace-output is",
+        ),
+        (
+            &model,
+            &["--trace-level", "payload"],
+            "--trace-level is not",
+        ),
+        (&model, &["--profile"], "--profile is not built"),
+        (&model, &["--temperature=-1"], "--temperature must be 0 or"),
+        (&model, &["--top-p=5"], "--top-p must be between 0 and 1"),
+        (&bare, &[], "tokenizer.chat_template"),
+    ];
+    for (file, flags, why) in cases {
+        let out = apr_chat(file, flags, "Hi\n");
+        assert!(!out.status.success(), "{why}: must not be dropped");
+        let answered = String::from_utf8_lossy(&out.stdout);
+        assert!(!answered.contains("Assistant:"), "{why}: {answered}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{why}: {said}");
+    }
+}
+
+/// With thinking off the whole reply is the answer, also one that mentions the end of thinking.
+/// The file with no end mark answers with ids 0, 11, 9 and 7 whatever they spell: here 11 spells
+/// "</think>ok", so the reply is 6 tokens (1 + 3 + 2). Turn two is turn one (36: the end mark of
+/// a turn is 10 bytes in this file), the 6, that end mark and a newline (11), and 36 again.
+#[test]
+fn apr_chat_keeps_a_whole_answer_when_thinking_is_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut vocab = byte_vocab();
+    vocab[0] = "<pad0>".to_string();
+    vocab[2] = "<pad2>".to_string();
+    vocab[11] = "</think>ok".to_string();
+    let vocab: Vec<&str> = vocab.iter().map(String::as_str).collect();
+    let file = TinyQwen4 {
+        vocab: &vocab,
+        eos_id: None,
+        byte_bpe: true,
+        chat_template: Some(TEMPLATE),
+    };
+    let model = dir.path().join("q4.gguf");
+    std::fs::write(&model, file.bytes()).expect("write the model");
+    let out = apr_chat(&model, &["--temperature", "0"], "Hi\nHi\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let first = "[36 prompt tokens, 4 generated, length]";
+    assert!(
+        said.contains("</think>ok") && said.contains(first),
+        "{said}"
+    );
+    assert!(said.contains("[89 prompt tokens, "), "{said}");
+}
+
+/// With `--thinking on` the small file answers "Z" and stops without closing its thinking. That
+/// is not an answer: neither it nor its question is sent again, so turn two is 240 like turn one.
+#[test]
+fn apr_chat_does_not_keep_a_reply_that_ended_while_thinking() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let flags = ["--temperature", "0", "--thinking", "on"];
+    let out = apr_chat(&model, &flags, "Hi\nHi\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    for (line, times) in [
+        ("[240 prompt tokens, ", 2),
+        ("this turn is not kept", 2),
+        ("Earlier thinking is not sent back", 1),
+        ("(window: 4096 tokens)", 1),
+    ] {
+        assert_eq!(said.matches(line).count(), times, "{line}: {said}");
     }
 }
