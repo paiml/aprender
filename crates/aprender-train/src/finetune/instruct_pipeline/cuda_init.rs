@@ -527,3 +527,46 @@ fn upload_extra_lora_weights(
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "cuda"))]
+mod untied_lm_head_tests {
+    use super::*;
+
+    #[test]
+    fn falsify_cuda_gpu_training_uses_untied_lm_head() {
+        if !trueno_gpu::driver::cuda_available() {
+            return;
+        }
+        let cfg = TransformerConfig {
+            hidden_size: 64,
+            num_attention_heads: 4,
+            num_kv_heads: 2,
+            intermediate_size: 128,
+            num_hidden_layers: 1,
+            vocab_size: 32,
+            max_position_embeddings: 16,
+            ..TransformerConfig::qwen2_0_5b()
+        };
+        let n = cfg.vocab_size * cfg.hidden_size;
+        let want: Vec<f32> = (0..n).map(|i| 0.5 + (i % 7) as f32 * 0.1).collect();
+        let mut model = Transformer::new(&cfg);
+        model.embed_tokens.weight = crate::Tensor::from_vec(vec![0.01f32; n], false);
+        model.lm_head = Some(crate::Tensor::from_vec(want.clone(), false));
+
+        let trainer = CudaTrainer::new().expect("cuda trainer");
+        let blocks: Vec<CudaBlock> = Vec::new();
+        let state =
+            InstructPipeline::try_init_gpu_training(&model, &cfg, 4, Some(&trainer), Some(&blocks))
+                .expect("gpu training state");
+
+        let got = trainer.download(&state.embed_original).expect("download embed_original");
+        assert_eq!(got.len(), want.len(), "embed_original length mismatch");
+        let max_err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-6,
+            "try_init_gpu_training uploaded embed_tokens instead of untied lm_head: got[0]={} want[0]={} max_err={max_err}",
+            got[0],
+            want[0]
+        );
+    }
+}
