@@ -111,6 +111,31 @@ pub mod model_pull {
 // HELIX-IDEA-009: API key auth re-exported so integration tests in
 // `tests/falsify_auth_*.rs` can construct gates and middleware without
 // reaching into the private `commands` tree.
+/// The key check of `apr serve`, and the one way to start a server with it.
+///
+/// A router without the check does not compile:
+///
+/// ```compile_fail
+/// # async fn start(listener: tokio::net::TcpListener) {
+/// apr_cli::serve_auth::serve(listener, axum::Router::new(), async {}).await.ok();
+/// # }
+/// ```
+///
+/// Nor can a router without the check be passed off as a checked one:
+///
+/// ```compile_fail
+/// let app = apr_cli::serve_auth::Gated(axum::Router::new());
+/// ```
+///
+/// With the check the same start compiles, so the two blocks above fail for that alone:
+///
+/// ```no_run
+/// # async fn start(listener: tokio::net::TcpListener) {
+/// use apr_cli::serve_auth::{gated, serve, AuthGate};
+/// let app = gated(AuthGate::disabled(), axum::Router::new());
+/// serve(listener, app, async {}).await.ok();
+/// # }
+/// ```
 pub mod serve_auth {
     #[cfg(feature = "inference")]
     pub use crate::commands::serve::auth::apply;
