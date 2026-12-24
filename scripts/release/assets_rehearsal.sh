@@ -480,7 +480,7 @@ self_test() {
     night "a rehearsal job gone -> named" 1 'job assets-build-apr-cpu is missing' 'del(.jobs["assets-build-apr-cpu"])'
     night "an assets- job the release build has not -> named" 1 'job assets-up is not' '.jobs.assets-up = .jobs["assets-build"]'
     night "a job if wider than the schedule -> drift" 1 'job assets-build differs' '.jobs["assets-build"].if = "always()"'
-    night "the rehearsal's cron gone -> it never runs" 1 'has no .37 0' 'del(.on.schedule[] | select(.cron == "37 0 * * *"))'
+    night "the rehearsal's cron gone -> it never runs" 1 'has no .37 0' 'del(.on.schedule[] | select(.cron == "'"$CRON"'"))'
     night "an upload in another lane's job -> not the rehearsal's" 0 'cannot upload' '.jobs.train.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
     night "an upload step in a rehearsal job -> red" 1 'lint: an upload' '.jobs["assets-build"].steps += [{"name": "up", "run": "gh release upload v1 a"}]'
     night "another job on the rehearsal's cron that uploads -> red" 1 'lint: an upload' '.jobs.build.if = .jobs["assets-build"].if | .jobs.build.steps += [{"name": "up", "run": "gh release upload v1 a"}]'
