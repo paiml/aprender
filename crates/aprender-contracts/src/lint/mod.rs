@@ -34,7 +34,7 @@ pub mod shapes_gate;
 pub mod sigma_gate;
 pub mod sigma_symbols;
 pub mod spec_isolation_gate;
-mod strict_test_binding;
+pub(crate) mod strict_test_binding;
 pub mod subsumption;
 pub mod tbox_gate;
 pub mod trend;

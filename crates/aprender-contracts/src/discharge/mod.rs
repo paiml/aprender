@@ -20,6 +20,7 @@ pub mod formalization;
 pub mod lex;
 pub mod refinement;
 pub mod summary;
+pub mod tested;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
