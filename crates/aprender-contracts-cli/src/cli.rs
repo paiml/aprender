@@ -590,6 +590,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: RdfCommand,
     },
+    /// SHACL over RDF files (aprender#8039)
+    Shacl {
+        #[command(subcommand)]
+        command: ShaclCommand,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
@@ -857,5 +862,19 @@ pub enum RdfCommand {
         /// The Turtle files
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+}
+
+/// `pv shacl …` (aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum ShaclCommand {
+    /// Judge RDF data by SHACL shapes, both Turtle or N-Triples. Exit 0 conforms, 1 does not, 2 unreadable input, 3 nothing judged
+    Validate {
+        /// A shapes graph, `.ttl` or `.nt` (repeatable)
+        #[arg(long, required = true)]
+        shapes: Vec<PathBuf>,
+        /// A data graph, `.ttl` or `.nt` (repeatable)
+        #[arg(long, required = true)]
+        data: Vec<PathBuf>,
     },
 }
