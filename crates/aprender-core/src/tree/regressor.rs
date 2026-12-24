@@ -131,7 +131,7 @@ impl DecisionTreeRegressor {
     }
 
     /// Predicts the value for a single sample.
-    fn predict_one(&self, x: &[f32]) -> f32 {
+    pub(super) fn predict_one(&self, x: &[f32]) -> f32 {
         let tree = self.tree.as_ref().expect("Model not fitted");
 
         let mut node = tree;
