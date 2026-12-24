@@ -30,10 +30,11 @@ fn qwen4_refusal(
         .into_response()
 }
 
-/// Whether `v` asks nothing of this server that it does not do (#8079). The decode is greedy, so
-/// a field it does not act on is accepted only at the value that changes nothing.
+/// Whether this server does what `v` asks (#8079): a value its sampler can draw with, or, for a
+/// field it does not act on, the value that changes nothing.
 #[cfg(feature = "inference")]
-fn qwen4_changes_nothing(field: &str, v: &serde_json::Value) -> bool {
+fn qwen4_obeys(field: &str, v: &serde_json::Value) -> bool {
+    let within = |top: f64| v.as_f64().is_some_and(|n| (0.0..=top).contains(&n));
     match field {
         // A caller's label; settings of things that are refused unless off; and `stream`,
         // which has its own refusal.
@@ -45,15 +46,14 @@ fn qwen4_changes_nothing(field: &str, v: &serde_json::Value) -> bool {
         "modalities" => matches!(v.as_array().map(Vec::as_slice), Some([m]) if *m == "text"),
         "parallel_tool_calls" => v.is_boolean(),
         "model" => v.is_string(),
+        "temperature" => within(f64::from(f32::MAX)),
+        "top_p" => within(1.0),
         // Clients send -1 for "not set".
-        "max_tokens" => v.is_u64() || *v == -1,
-        "seed" => *v == -1,
+        "max_tokens" | "seed" => v.is_u64() || *v == -1,
+        "top_k" => v.is_u64(),
         "logprobs" | "ignore_eos" | "echo" | "store" => *v == false,
-        "temperature" | "presence_penalty" | "frequency_penalty" | "min_p" => {
-            v.as_f64() == Some(0.0)
-        }
-        "top_p" | "repeat_penalty" | "repetition_penalty" => v.as_f64() == Some(1.0),
-        "top_k" => matches!(v.as_u64(), Some(0 | 1)),
+        "presence_penalty" | "frequency_penalty" | "min_p" => v.as_f64() == Some(0.0),
+        "repeat_penalty" | "repetition_penalty" => v.as_f64() == Some(1.0),
         "top_logprobs" => v.as_u64() == Some(0),
         "n" | "best_of" => v.as_u64() == Some(1),
         "stop" | "tools" | "functions" => v.as_array().is_some_and(Vec::is_empty),
@@ -76,11 +76,14 @@ fn qwen4_refused_field(
         return Some(refusal);
     }
     let (name, _) = body.as_object()?.iter().find(|(name, v)| {
-        !v.is_null() && !read.contains(&name.as_str()) && !qwen4_changes_nothing(name, v)
+        !v.is_null() && !read.contains(&name.as_str()) && !qwen4_obeys(name, v)
     })?;
-    // These are built: what is refused is the type.
+    // These are built: what is refused is a value or a type that cannot be used.
     let kind = match name.as_str() {
-        "max_tokens" => Some("a whole number of 0 or more, or -1 for the default"),
+        "max_tokens" | "seed" => Some("a whole number of 0 or more, or -1 for the default"),
+        "top_k" => Some("a whole number of 0 or more; 0 cuts nothing off"),
+        "temperature" => Some("a number of 0 or more"),
+        "top_p" => Some("a number from 0 to 1"),
         "model" => Some("a string"),
         _ => None,
     };
@@ -93,17 +96,47 @@ fn qwen4_refused_field(
     Some(qwen4_refusal(axum::http::StatusCode::NOT_IMPLEMENTED, why))
 }
 
-/// Decodes `prompt` and answers; `finish_reason` says whether an end mark or the budget ended it.
+/// What the request asks of the sampler. Without a temperature the decode is greedy, as before.
 #[cfg(feature = "inference")]
-fn qwen4_answer(served: &Qwen4Served, prompt: &str, max_tokens: usize) -> axum::response::Response {
+fn qwen4_sampling(body: &serde_json::Value) -> crate::commands::qwen4_run::Qwen4Sampling {
+    let number = |field: &str| body[field].as_f64().map(|n| n as f32);
+    crate::commands::qwen4_run::Qwen4Sampling {
+        temperature: number("temperature").unwrap_or(0.0),
+        top_k: body["top_k"]
+            .as_u64()
+            .map_or(realizar::infer::DEFAULT_TOP_K, |k| k as usize),
+        top_p: number("top_p"),
+        seed: body["seed"]
+            .as_u64()
+            .unwrap_or(realizar::sampling::DEFAULT_SEED),
+    }
+}
+
+/// Decodes `prompt` and answers; `finish_reason` says whether an end mark or the budget ended it.
+/// `kind` is the start of the answer's `id`, and its `object`.
+#[cfg(feature = "inference")]
+fn qwen4_answer(
+    served: &Qwen4Served,
+    prompt: &str,
+    max_tokens: usize,
+    sampling: crate::commands::qwen4_run::Qwen4Sampling,
+    [id, object]: [&str; 2],
+) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse, Json};
     let Ok(mut session) = served.session.lock() else {
         return qwen4_refusal(StatusCode::INTERNAL_SERVER_ERROR, "lock poisoned");
     };
+    session.sampling = sampling;
     match session.generate(prompt, max_tokens) {
         Ok((toks, text, prompt_n, _)) => {
             let why = session.finish_reason(toks.len(), max_tokens, prompt_n);
+            let now = std::time::SystemTime::now();
+            let now = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
             Json(serde_json::json!({
+                "id": format!("{id}-{:x}", now.as_nanos()), "object": object,
+                "created": now.as_secs(), "model": served.model,
                 "choices": [{"index": 0, "text": text, "message": {"role": "assistant", "content": text}, "finish_reason": why}],
                 "usage": {"prompt_tokens": prompt_n, "completion_tokens": toks.len(), "total_tokens": prompt_n + toks.len()}
             }))
@@ -151,7 +184,9 @@ async fn qwen4_completions_handler(
         return refusal;
     }
     let max_tokens = req.get("max_tokens").and_then(serde_json::Value::as_u64);
-    qwen4_answer(&s, prompt, max_tokens.unwrap_or(32) as usize)
+    let max_tokens = max_tokens.unwrap_or(32) as usize;
+    let kind = ["cmpl", "text_completion"];
+    qwen4_answer(&s, prompt, max_tokens, qwen4_sampling(&req), kind)
 }
 
 /// A field of a message that carries something and does not reach the chat template: only
@@ -265,7 +300,10 @@ async fn qwen4_chat_handler(
         }
     };
     match asked {
-        Ok((prompt, max_tokens)) => qwen4_answer(&s, &prompt, max_tokens),
+        Ok((prompt, max_tokens)) => {
+            let (sampling, kind) = (qwen4_sampling(&body), ["chatcmpl", "chat.completion"]);
+            qwen4_answer(&s, &prompt, max_tokens, sampling, kind)
+        }
         Err((status, why)) => qwen4_refusal(status, why),
     }
 }
