@@ -31,6 +31,11 @@ pub const M: i64 = 4096;
 pub const G: i64 = 7;
 /// Fuel at the start, in ticks of burn.
 pub const FUEL: i64 = 420;
+/// The fastest safe touch-down, sideways and downward, per tick.
+pub const SAFE_VX: i64 = 120;
+pub const SAFE_VY: i64 = 240;
+/// The pad, left and right edge.
+pub const PAD: (i64, i64) = (112 * M, 136 * M);
 
 /// (sideways, up) by tilt, -6..=6 in steps of 15 degrees. A lighter craft reads a later row,
 /// so the push grows from 14 to 26 as the tank empties.
@@ -60,6 +65,13 @@ pub struct Press {
     pub turn: Turn,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Flying,
+    Landed,
+    Crashed,
+}
+
 /// The whole state. Nothing else is remembered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct State<N> {
@@ -70,6 +82,7 @@ pub struct State<N> {
     pub vy: N,
     pub fuel: N,
     pub tilt: i64,
+    pub phase: Phase,
 }
 
 /// The only way a play begins. There are 64 starts, 0 to 63.
@@ -82,6 +95,7 @@ pub fn start<N: Num>(k: i64) -> State<N> {
         vy: N::n(0),
         fuel: N::n(FUEL),
         tilt: 0,
+        phase: Phase::Flying,
     }
 }
 
@@ -93,6 +107,9 @@ pub fn step<N: Num>(
     yes: &mut impl FnMut(N) -> bool,
     tell: &mut impl FnMut(i64, i64),
 ) -> State<N> {
+    if s.phase != Phase::Flying {
+        return s;
+    }
     let one = N::n(1);
     let tilt = (s.tilt + i.turn as i64).clamp(-6, 6);
     let burns = i.burn && yes(s.fuel.minus(one));
@@ -104,7 +121,7 @@ pub fn step<N: Num>(
     tell(up, G);
     let fuel = if burns { s.fuel.minus(one) } else { s.fuel };
     let (vx, vy) = (s.vx.plus(N::n(side)), s.vy.plus(N::n(up)).minus(N::n(G)));
-    State {
+    let mut next = State {
         t: s.t.plus(one),
         x: s.x.plus(vx),
         y: s.y.plus(vy),
@@ -112,7 +129,16 @@ pub fn step<N: Num>(
         vy,
         fuel,
         tilt,
+        phase: Phase::Flying,
+    };
+    if !yes(next.y.minus(one)) {
+        next.phase = match touch_down(&next, yes) {
+            Because::AllSafe => Phase::Landed,
+            _ => Phase::Crashed,
+        };
+        next.y = N::n(0);
     }
+    next
 }
 
 /// Which row of the push table: the first with enough fuel left.
@@ -123,4 +149,53 @@ fn row<N: Num>(fuel: N, yes: &mut impl FnMut(N) -> bool) -> usize {
         r += 1;
     }
     r as usize
+}
+
+/// Why a play ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Because {
+    StillFlying,
+    TooFastDown,
+    TooFastSideways,
+    Tilted,
+    OffPad,
+    AllSafe,
+}
+
+/// The questions of a touch-down, for `step` and `why` alike: all three tests are asked, and the
+/// first that failed gives the reason.
+fn touch_down<N: Num>(s: &State<N>, yes: &mut impl FnMut(N) -> bool) -> Because {
+    let slow = yes(s.vy.plus(N::n(SAFE_VY)));
+    let straight = yes(N::n(SAFE_VX).minus(s.vx)) && yes(s.vx.plus(N::n(SAFE_VX)));
+    let on_pad = yes(s.x.minus(N::n(PAD.0))) && yes(N::n(PAD.1).minus(s.x));
+    if !slow {
+        Because::TooFastDown
+    } else if !straight {
+        Because::TooFastSideways
+    } else if s.tilt != 0 {
+        Because::Tilted
+    } else if !on_pad {
+        Because::OffPad
+    } else {
+        Because::AllSafe
+    }
+}
+
+/// The reason for an ending, read from the state the rules left behind.
+pub fn why(s: &State<i64>) -> Because {
+    match s.phase {
+        Phase::Flying => Because::StillFlying,
+        _ => touch_down(s, &mut |v| v >= 0),
+    }
+}
+
+/// The fingerprint of a play: begin with 0 and pass in the state after every tick.
+/// FNV-1a over the eight whole numbers of the state, low byte first, chained by a turn of 5 bits.
+pub fn fingerprint(so_far: u64, s: &State<i64>) -> u64 {
+    let words = [s.t, s.x, s.y, s.vx, s.vy, s.tilt, s.fuel, s.phase as i64];
+    let bytes = words.iter().flat_map(|w| w.to_le_bytes());
+    so_far.rotate_left(5)
+        ^ bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
