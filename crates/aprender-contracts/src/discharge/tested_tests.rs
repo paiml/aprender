@@ -19,7 +19,7 @@ fn repo(src: &str) -> tempfile::TempDir {
 }
 
 fn runs(root: &std::path::Path, test: &str) -> Result<(String, String), String> {
-    super::runs(root, test, &mut Crates::default())
+    super::runs(root, test, false, &mut Crates::default())
 }
 
 fn why(src: &str, test: &str) -> String {
@@ -95,6 +95,20 @@ fn a_test_that_is_switched_off_or_is_no_test_says_why() {
 }
 
 #[test]
+fn a_test_behind_a_default_feature_runs_unless_the_run_is_bare() {
+    let d = repo(&format!(
+        "#[cfg(feature = \"x\")]\nmod m {{ #[test] {F} }}\n"
+    ));
+    let manifest = "[package]\nname = \"k\"\n[features]\ndefault = [\"x\"]\nx = []\n";
+    std::fs::write(d.path().join("crates/k/Cargo.toml"), manifest).expect("write");
+    let mut crates = Crates::default();
+    let got = super::runs(d.path(), TEST, false, &mut crates);
+    assert_eq!(got, Ok(("f".to_string(), "k".to_string())));
+    let why = super::runs(d.path(), TEST, true, &mut crates).expect_err("bare");
+    assert!(why.contains("cfg other than cfg(test)"), "{why}");
+}
+
+#[test]
 fn a_missing_file_or_fn_and_a_path_that_is_no_lib_test_are_refused() {
     let src = format!("#[test]\n{F}\n");
     for test in ["crates/k/src/gone.rs::f", "crates/k/src/t.rs::nope"] {
@@ -122,6 +136,7 @@ fn cite(name: &str, whole: bool, of: &[&str], skips: &[&str]) -> Cited {
         of: own(of),
         skips: own(skips),
         not_in: Vec::new(),
+        bare: false,
     }
 }
 
@@ -178,6 +193,13 @@ fn a_cargo_line_names_its_filter_its_packages_and_its_skips() {
         (
             "cargo test --lib falsify -- --skip a --skip=b --exact",
             cite("falsify", true, &[], &["a", "b"]),
+        ),
+        (
+            "cargo test --no-default-features --lib falsify",
+            Cited {
+                bare: true,
+                ..plain.clone()
+            },
         ),
     ] {
         assert_eq!(named_by(text), vec![want], "{text}");

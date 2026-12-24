@@ -193,13 +193,24 @@ fn good_test(
     if let Some(why) = escaped.get(module) {
         return Err(why.clone());
     }
-    let (name, package) = tested::runs(root, test, crates)?;
+    let (name, package) = tested::runs(root, test, false, crates)?;
     let dotted = module.trim_end_matches(".lean").replace('/', ".");
-    let tied = cited
-        .get(&dotted)
-        .is_some_and(|names| names.iter().any(|c| c.selects(&name, &package)));
-    tied.then_some(())
-        .ok_or_else(|| format!("no contract that binds this module names the test `{test}`"))
+    let cites = cited.get(&dotted).into_iter().flatten();
+    let bare: Vec<bool> = cites
+        .filter(|c| c.selects(&name, &package))
+        .map(|c| c.bare)
+        .collect();
+    if bare.is_empty() {
+        return Err(format!(
+            "no contract that binds this module names the test `{test}`"
+        ));
+    }
+    if bare.iter().all(|b| *b) {
+        // Every command that names it has the flag: it must run without the default features.
+        tested::runs(root, test, true, crates)
+            .map_err(|why| format!("with --no-default-features {why}"))?;
+    }
+    Ok(())
 }
 
 /// What the contracts that bind a theorem of each module cite. A stem two files share ties nothing:
