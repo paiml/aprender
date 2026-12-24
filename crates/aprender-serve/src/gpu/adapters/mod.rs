@@ -23,6 +23,7 @@ mod apr_q4;
 mod apr_q4_tests;
 #[cfg(feature = "cuda")]
 pub mod apr_q4k;
+pub mod apr_q4k_lmhead;
 #[cfg(test)]
 mod tests;
 /// PMAT-333: WGPU adapter — dequantize quantized model for WGPU inference
@@ -35,3 +36,4 @@ pub use apr_q4::{AprQ4ToGpuAdapter, GpuModelQ4, LayerNorms};
 pub use apr_q4k::{
     forward_token_apr_q4k, parse_apr_q4k_config, upload_apr_q4k_weights, AprQ4KConfig,
 };
+pub use apr_q4k_lmhead::{validate_apr_q4k_lm_head, AprQ4kLmHeadPolicy};
