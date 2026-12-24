@@ -147,7 +147,9 @@ GH
   "907": {"total_count": 44, "jobs": [{"name": "deep-doctests", "status": "completed", "conclusion": "success"}]},
   "908": {"total_count": 4, "jobs": [{"name": "pick C", "status": "completed", "conclusion": "success"}, {"name": "cleanroom-gpu", "status": "completed", "conclusion": "success"}, {"name": "cleanroom-cpu", "status": "completed", "conclusion": "success"}, {"name": "publish-dryrun", "status": "completed", "conclusion": "success"}]},
   "909": {"total_count": 3, "jobs": [{"name": "models-evidence", "status": "in_progress", "conclusion": null}, {"name": "models", "status": "queued", "conclusion": null}, {"name": "readiness", "status": "queued", "conclusion": null}]},
-  "910": {"total_count": 0, "jobs": []}
+  "910": {"total_count": 0, "jobs": []},
+  "911": {"total_count": 1, "jobs": [{"name": "gate", "status": "completed", "conclusion": "success", "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}]}]},
+  "912": {"total_count": 1, "jobs": [{"name": "gate", "status": "completed", "conclusion": "success", "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "skipped"}]}]}
 }
 JOBS
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_preflight_only_run_and_picks_lane_run 0 "$night" "" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 7200)))")" "" "" schedule "$head"
@@ -163,6 +165,11 @@ JOBS
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_fails_closed_when_jobs_truncated 2 "" "could not be read" "$night $(at $((now - 600))) 907" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_does_not_pick_past_max_age_after_preflight 2 "" "is not tonight's" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$old" "$(at $((now - 24 * 3600)))")" "" "" schedule "$head"
     FX_SELF_ID=906 FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_excludes_self_run_id 0 "$night" "" "$(printf '%s %s 906\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    # the night commit (#7073): a run that names it in a succeeded step gives it in place of its head
+    FX_JOBS_MAP="$tmp/jobs.json" case_ the_night_commit_is_read_from_its_step 0 "$old" "" "$night $(at $((now - 600))) 911" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ a_skipped_night_commit_step_is_not_read 0 "$night" "" "$night $(at $((now - 600))) 912" "" "" schedule "$head"
+    LANES_NIGHT_ONLY=1 case_ night_only_without_the_step_is_not_measured 2 "" "names no night commit" "$night $(at $((now - 600))) 101" "" "" schedule "$head"
+    LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ night_only_looks_past_a_run_that_names_none 0 "$old" "" "$(printf '%s %s 900\n%s %s 911' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
     # NIGHT_JQ over a run list (newest first): jcase NAME WANT RUN... with RUN = "event branch sha id"
     jcase() {
         local name=$1 want=$2 o r ev br sh id js="" ; shift 2

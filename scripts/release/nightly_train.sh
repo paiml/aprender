@@ -945,6 +945,13 @@ self_test() {
     row unread_attempt_is_not_measured 0 "attempt not read" "RELEASABLE H=" -- st_decide "$d"
     d="$tmp/info"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
     row info_lane_red_leaves_the_verdict 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_decide "$d"
+    # ci-main reads the full run of C; its push run alone is a quick run and is not a verdict (#7073)
+    st_cimain() { decide "$(grep '^ci-main;' <<<"$LANES")" "$1" 2026-10-04T06:00:00Z; cat "$1/line" "$1/lanes.tsv"; }
+    ci_rows() { printf 'rollup\t.github/workflows/ci.yml\t%s\t%s\tmain\t%s\t2026-10-04T01:00:00Z\tCOMPLETED\tSUCCESS\t%s\tCOMPLETED\tSUCCESS\t2026-10-04T01:01:00Z\t2026-10-04T02:00:00Z\t1\n' "$1" "$2" "$ST_C" 'ci / gate' "$1" "$2" "$ST_C" workspace-test; }
+    d="$tmp/quick"; fixture "$d"; ci_rows 501 push > "$d/runs.tsv"; printf '501\t1\n' > "$d/attempts.tsv"
+    row ci_main_push_run_alone_is_quick_only 0 "quick run only: run 501" "RELEASABLE H=" -- st_cimain "$d"
+    d="$tmp/fullrun"; fixture "$d"; ci_rows 502 schedule > "$d/runs.tsv"; printf '502\t1\n' > "$d/attempts.tsv"
+    row ci_main_reads_the_full_run 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_cimain "$d"
     # LAB (#5147): a lane moved off the verdict votes like info -- its red is a ticket, never NOT RELEASABLE
     st_lab() { decide "${ST_LANES/i-d;info;/i-d;lab;}" "$1" 2026-10-04T06:00:00Z; cat "$1/line"; grep "^i-d" "$1/lanes.tsv" | cut -f1-3; }
     d="$tmp/lab"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
@@ -1157,6 +1164,9 @@ GH
     row night_pick_keeps_in_progress_upstream_run 0 "none	the night nightly.yml run 901 is in_progress" "$ST_C" -- st_pick running "" "$tmp/night-jobs-upstream.json"
     row night_pick_refuses_cut_jobs_list 0 "none	the jobs of nightly.yml run 901 are cut short" "$ST_X" -- st_pick cutjobs "" "$tmp/night-jobs-cut.json"
     row night_pick_keeps_zero_job_run 0 "$(printf '901\t2026-10-04T05:00:00Z\t%s' "$ST_C")" "none" -- st_pick zero "" "$tmp/night-jobs-zero.json"
+    # the night commit (#7073): a run names it in a succeeded step `night commit <sha>`, and that is C, not the run's head
+    printf '{"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success","night":"%s"}]}}\n' "$ST_X" > "$tmp/night-jobs-night.json"
+    row night_pick_takes_the_night_commit_over_the_run_head 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_X")" "" -- st_pick ok "" "$tmp/night-jobs-night.json"
     st_fetch_night() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" st_fetch "n$1"; }
     st_fetch_pick() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" STUB_NJOBS="${2:-}" st_fetch "p$1" > /dev/null; cat "$tmp/fp$1/night"; }
     row a_push_only_night_fails_the_read 0 "failed: no scheduled or dispatched nightly.yml run on main" "GraphQL" -- st_fetch_night push
@@ -1168,6 +1178,11 @@ GH
     row night_head_skips_assets_rehearsal_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick_assets
     st_fetch_njfail() { CALLS=0; STUB_NJOBS_FAIL=901 STUB_NIGHT="$tmp/night-preflight.json" st_fetch "njfail"; }
     row night_head_fails_closed_when_jobs_unread 0 "failed: the nightly.yml run 901 jobs" "$ST_C" -- st_fetch_njfail
+    cp "$tmp/night-ok.json" "$tmp/night-nstep.json"; cp "$tmp/night-ok.json" "$tmp/night-nskip.json"
+    st_step() { printf '{"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success","steps":[{"name":"night commit %s","conclusion":"%s"}]}]}}\n' "$ST_X" "$1"; }
+    st_step success > "$tmp/night-jobs-step.json"; st_step skipped > "$tmp/night-jobs-skip.json"
+    row night_head_reads_the_night_commit_from_its_step 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_X")" "" -- st_fetch_pick nstep "$tmp/night-jobs-step.json"
+    row night_head_ignores_a_skipped_night_commit_step 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick nskip "$tmp/night-jobs-skip.json"
     # the late-start night: the producers ran on C1, main moved on to C2 before the read. The line judges C1, and a lane whose
     #   only run is on C2 is a setup fault, not_measured, with C2 in its row
     mkdir -p "$tmp/ls/bin"
@@ -1314,6 +1329,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         '  *graphql*) cat "$STUB_GQL" ;;' \
         '  *actions/runs/7001/attempts/*) jq -r "$q" "$STUB_JOBS" ;;' \
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
+        '  *actions/runs/950/jobs*) [ -n "${STUB_MJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_MJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
     if [ "$INRUN_WF" = "$INRUN_MODELS_WF" ]; then
@@ -1478,6 +1494,17 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     row lanes_an_unread_job_list_leaves_the_run_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr noread
     row lanes_a_run_where_no_job_asserted_c_stays_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
+    # every lane runs on its own cron, so two runs of the night are off C and each asserted it (runs 900 and 950)
+    st_lr2() {
+        local f="$tmp/lr/two"; mkdir -p "$f"
+        jq -c --arg x "$ST_X" '(.. | objects | select(.databaseId? == 900 or .databaseId? == 950) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" > "$f/jobs.json"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    row lanes_every_night_run_off_c_is_re_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr2
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
         PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$tmp/ir/gql.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
