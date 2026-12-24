@@ -91,18 +91,18 @@ main() {
 
 # full_fetch SHA -> TSV rows of one paginated query: OID <commit answered for>, PAGE <more pages left>,
 # PIN <line of ci/sections.yml at that commit>, RUN <id attempt event status conclusion created updated
-# jobs-not-returned> and JOB <run id, name, status, conclusion> for the runs of ci.yml. LATEST = newest attempt.
+# jobs-not-returned branch, "-" for none> and JOB <run id, name, status, conclusion> for ci.yml's runs. LATEST = newest attempt.
 full_fetch() {
-    local q='query($o:String!,$n:String!,$s:GitObjectID!,$endCursor:String){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid file(path:"ci/sections.yml"){object{... on Blob{text isTruncated}}} checkSuites(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{status conclusion workflowRun{databaseId runAttempt event createdAt updatedAt file{path}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{name status conclusion}}}}}}}}'
+    local q='query($o:String!,$n:String!,$s:GitObjectID!,$endCursor:String){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid file(path:"ci/sections.yml"){object{... on Blob{text isTruncated}}} checkSuites(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{status conclusion branch{name} workflowRun{databaseId runAttempt event createdAt updatedAt file{path}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{name status conclusion}}}}}}}}'
     "$GH" api graphql --paginate -f query="$q" -f o="${REPO%%/*}" -f n="${REPO#*/}" -f s="$1" --jq '
         .data.repository.object as $c
         | ["OID", $c.oid], ["PAGE", ($c.checkSuites.pageInfo.hasNextPage | tostring)],
           ($c.file.object // {} | select(.isTruncated == false) | .text | split("\n")[]
            | select(test("^([A-Za-z]|  [A-Za-z]|    - [{]shard)")) | ["PIN", .]),
           ($c.checkSuites.nodes[] | select(.workflowRun.file.path == ".github/workflows/ci.yml")
-           | .workflowRun as $r
+           | (.branch.name // "-") as $b | .workflowRun as $r
            | ["RUN", $r.databaseId, $r.runAttempt, $r.event, .status, (.conclusion // "-"), $r.createdAt,
-              $r.updatedAt, (.checkRuns.totalCount - (.checkRuns.nodes | length))],
+              $r.updatedAt, (.checkRuns.totalCount - (.checkRuns.nodes | length)), $b],
              (.checkRuns.nodes[] | ["JOB", $r.databaseId, .name, .status, (.conclusion // "-")]))
         | @tsv'
 }
@@ -233,6 +233,9 @@ full_self_test() {
     u no_run_at_all                         3 'no run of ci.yml on this commit' "@none"
     u green_run_of_another_workflow         3 'no run of ci.yml on this commit' "$f path=.github/workflows/nightly.yml"
     u runs_are_on_another_commit            3 'no run of ci.yml on this commit' "@sha=$B;$f"
+    u newer_hand_run_off_main_beside_a_green 0 'run 1000' "$f;workflow_dispatch branch=fix/x x86-main=SKIPPED"
+    u only_a_hand_run_off_main              3 '1000 from fix/x' "workflow_dispatch branch=fix/x"
+    u full_run_of_an_unreadable_branch      3 '1000 from an unknown branch' "$f branch=-"
     u answer_about_another_commit           4 'did not answer about commit' "@oid=$B;$f"
     u answer_cut_off                        4 'the list of runs was cut off' "@more;$f"
     u job_list_cut_off                      4 'the job list of run 1000 was cut off' "@cut;$f"

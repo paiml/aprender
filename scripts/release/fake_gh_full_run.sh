@@ -5,7 +5,7 @@
 # an unset or empty FAKE_FULL_RUN, or any other call, is a failed read.
 #
 # FAKE_FULL_RUN: ';'-separated items. A run is "<event> [k=v ...]" (ids 1000, 1001, ... in order, later = newer):
-#   id= attempt= status= concl= made=HH ended=HH path=, and <job>=<conclusion|RUNNING|-> for x86-main,
+#   id= attempt= status= concl= made=HH ended=HH path= branch= (main; '-' = none), <job>=<conclusion|RUNNING|-> for x86-main,
 #   determinism, shard1..shard4, workspace-test, gate (all SUCCESS unless said; '-' = no such job; "gate+" = a
 #   second job of that name; any other key is a job name as it stands).
 # Whole-answer items: @sha=<commit that has the runs; any other has none> @oid=<commit answered for> @pins=N
@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[[ $query == *'filterBy:{checkType:LATEST}'* ]] || { echo "fake gh: not the full-run query" >&2; exit 1; }
+[[ $query == *'branch{name}'*'filterBy:{checkType:LATEST}'* ]] || { echo "fake gh: not the full-run query" >&2; exit 1; }
 [ -z "${FAKE_GH_LOG:-}" ] || printf 'full-run %s\n' "$sha" >> "$FAKE_GH_LOG"
 
 oid=$sha only="" pins=4 truncated=false more=false cut=0 page2=0
@@ -49,7 +49,7 @@ if [ -n "$only" ] && [ "$only" != "$sha" ]; then runs=(); fi
 # suite INDEX "EVENT k=v ..." -> one checkSuite node
 suite() {
     local ev rest kv k v name jobs=""
-    local id=$((1000 + $1)) attempt=1 status=COMPLETED concl=SUCCESS made="0$1" ended="" path=.github/workflows/ci.yml
+    local id=$((1000 + $1)) attempt=1 status=COMPLETED concl=SUCCESS made="0$1" ended="" path=.github/workflows/ci.yml branch=main
     local -A job=([x86-main]=SUCCESS [determinism]=SUCCESS [shard1]=SUCCESS [shard2]=SUCCESS [shard3]=SUCCESS
         [shard4]=SUCCESS [workspace-test]=SUCCESS [gate]=SUCCESS)
     read -r ev rest <<< "$2"
@@ -57,7 +57,7 @@ suite() {
         k=${kv%%=*} v=${kv#*=}
         case "$k" in
             id) id=$v ;; attempt) attempt=$v ;; status) status=$v ;; concl) concl=$v ;;
-            made) made=$v ;; ended) ended=$v ;; path) path=$v ;;
+            made) made=$v ;; ended) ended=$v ;; path) path=$v ;; branch) branch=$v ;;
             *) job["$k"]=$v ;;
         esac
     done
@@ -68,10 +68,10 @@ suite() {
         if [ "$v" = RUNNING ]; then jobs+="$name"$'\t'IN_PROGRESS$'\t'-$'\n'; else jobs+="$name"$'\t'COMPLETED$'\t'"$v"$'\n'; fi
     done
     printf '%s' "$jobs" | jq -R -s -c --argjson id "$id" --argjson attempt "$attempt" --argjson cut "$cut" --arg ev "$ev" \
-        --arg status "$status" --arg concl "$concl" --arg made "$made" --arg ended "${ended:-$made}" --arg path "$path" '
+        --arg status "$status" --arg concl "$concl" --arg made "$made" --arg ended "${ended:-$made}" --arg path "$path" --arg branch "$branch" '
         def n: if . == "-" then null else . end;
         (split("\n") | map(select(length > 0) | split("\t") | {name: .[0], status: .[1], conclusion: (.[2] | n)})) as $j
-        | {status: $status, conclusion: ($concl | n),
+        | {status: $status, conclusion: ($concl | n), branch: (if $branch == "-" then null else {name: $branch} end),
            workflowRun: {databaseId: $id, runAttempt: $attempt, event: $ev, createdAt: "2026-01-01T\($made):00:00Z",
                          updatedAt: "2026-01-01T\($ended):00:00Z", file: {path: $path}},
            checkRuns: {totalCount: (($j | length) + $cut), nodes: $j}}'
