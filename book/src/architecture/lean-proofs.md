@@ -41,9 +41,9 @@ the recorded number with `make lint-ratchet`. The number never goes up.
 ## Sampling
 
 **`ProvableContracts.Theorems.Sampling.Nucleus`**
-- Proved: top-p sampling keeps the fewest tokens whose probabilities together reach `p`. If all
-  tokens together stay below `p`, it keeps all of them.
-- Code: `draw` in `crates/aprender-serve/src/sampling.rs`.
+- Proved: for `p` above 0, top-p sampling keeps the fewest tokens whose probabilities together reach
+  `p`. If all tokens together stay below `p`, it keeps all of them.
+- Code: `draw` in `crates/aprender-serve/src/sampling.rs`. At 0 and from 1 on, the filter is off.
 - Test: `falsify_sa_003_top_p_keeps_the_smallest_leading_set`.
 - Not proved: anything about a list that holds a NaN.
 
@@ -63,19 +63,19 @@ the recorded number with `make lint-ratchet`. The number never goes up.
 - Not proved: logits that are not finite, and the filters top-k and top-p.
 
 The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPenalty.lean`.
-- Proved: a penalty of 1 changes nothing, and a larger one never raises a logit. For every penalty
-  `p` above 0 the new logit is at most `max(p, 1/p)` times as large as the old one.
-- Test: `falsify_sa_009_penalty_is_bounded_and_never_raises`.
+- Proved: a penalty of 1 changes nothing, and a larger one never raises a logit.
+- From a later change on, with `falsify_sa_009_penalty_is_bounded_and_never_raises` as its test: for
+  every penalty `p` above 0 the new logit is at most `max(p, 1/p)` times as large as the old one.
 - Not proved: a penalty of 0, where the program divides by 0.
 
 ## 8-Bit Storage
 
 **`ProvableContracts.Theorems.Quantization.Q8BlockBound`**
 - Proved: a value written in the `Q8_0` format and read back is off by at most `max / 254` for the
-  8-bit rounding plus `max / 2048` for the 16-bit scale, where `max` is the largest value of its
-  block. For very small blocks the second part is `127 / 2^25` instead.
-- Proved as well, where the format fails: a block whose largest value is at most `127 / 2^25`,
-  about 0.0000038, comes back as zeros. From 8,321,040 on, a block cannot be read back at all.
+  8-bit rounding plus `max / 2048` for the 16-bit scale, where `max` is the largest absolute value
+  of its block. For very small blocks the second part is `127 / 2^25` instead.
+- Proved as well, where the format fails: a block with `max` of at most `127 / 2^25`, about
+  0.0000038, comes back as zeros. From a `max` of 8,321,040 on, a block cannot be read back at all.
 - Code: `Q8_0Quantizer` in `crates/aprender-core/src/format/quantize.rs`.
 - Test: `falsify_q8_0_block_error_within_proved_bound`.
 - Not proved: the 32-bit rounding on the way, and values that are not finite.
@@ -144,7 +144,9 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 **`ProvableContracts.Theorems.Metrics.TreeScores`**
 - Proved: on its training rows the R² of a regression tree is never below 0. The out-of-bag score
   of a forest does not depend on rows without a vote.
-- Code: `score` of the tree, `oob_score` of forests. Test: `falsify_dt_012_tree_r2_is_nist_smls01`.
+- Code: `score` in `regressor.rs`, `score` and `oob_score` in `random_forest.rs`, `oob_score` in
+  `random_forest_classifier.rs`, all in the folder `crates/aprender-core/src/tree`.
+- Test: `falsify_dt_012_tree_r2_is_nist_smls01`.
 - Not proved: targets that are all equal. The program returns 0 there.
 
 **`ProvableContracts.Theorems.LinearModels.LeastSquares`**
