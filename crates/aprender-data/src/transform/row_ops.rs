@@ -1552,10 +1552,10 @@ mod tests {
         assert_eq!(result.num_rows(), 0);
     }
 
-    /// FALSIFY-TABLE-004. Closed value: a common year has 365 different days, whatever type
+    /// FALSIFY-TABLE-UNIQUE-001. Closed value: a common year has 365 different days, whatever type
     /// holds them. The old key knew six types and took all rows of any other type as equal.
     #[test]
-    fn falsify_table_004_unique_on_dates() {
+    fn falsify_table_unique_001_on_dates() {
         // The days of 2023, counted from 1970-01-01, and then the same days again
         let days = Int32Array::from_iter_values((19_358..19_723).chain(19_358..19_723));
         for data_type in [

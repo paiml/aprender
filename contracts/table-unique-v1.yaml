@@ -20,8 +20,8 @@ proof_obligations:
   formal: '∀ a ∀ b: key(a) ≠ key(b) ⇒ both keys are in the result'
   applies_to: unique_rows
 falsification_tests:
-- id: FALSIFY-TABLE-004
+- id: FALSIFY-TABLE-UNIQUE-001
   description: 'TABLE-INV-004: dates and other types are told apart'
-  test: cargo test -p aprender-data --lib falsify_table_004_unique_on_dates
+  test: cargo test -p aprender-data --lib falsify_table_unique_001_on_dates
   prediction: 'the 365 days of 2023, each given twice, leave 365 rows as date, whole number, text and decimal; keep_last leaves the second set'
   if_fails: 'a column type is not read, so all its values count as equal and 1 row is left'
