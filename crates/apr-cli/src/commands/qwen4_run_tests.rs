@@ -1,9 +1,12 @@
 use super::*;
 
 #[cfg(feature = "inference")]
-#[allow(dead_code)] // the byte vocabulary is for the tests that run the binary
 #[path = "../../tests/support/tiny_qwen4.rs"]
 mod tiny_qwen4;
+
+#[cfg(feature = "inference")]
+#[path = "qwen4_serve_tests.rs"]
+mod serve;
 
 #[cfg(feature = "inference")]
 #[test]
@@ -1239,7 +1242,8 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
         vocab: &vocab,
         eos_id: None,
         byte_bpe: false,
-        chat_template: None,
+        // A chat request needs a template in the file.
+        chat_template: Some("{% for m in messages %}{{ m.content }}{% endfor %}"),
     };
     let path = dir.join("tiny-qwen4.gguf");
     std::fs::write(&path, file.bytes()).expect("write tiny qwen4 gguf");
@@ -1257,7 +1261,8 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
 async fn qwen4_answers(app: &axum::Router, path: &str, header: Option<(&str, &str)>, want: u16) {
     use tower::ServiceExt as _;
     let body = r#"{"prompt":"2+2","messages":[{"role":"user","content":"2+2"}],"max_tokens":2}"#;
-    let method = if path == "/health" { "GET" } else { "POST" };
+    let get = ["/health", "/v1/models"].contains(&path);
+    let method = if get { "GET" } else { "POST" };
     let mut request = axum::http::Request::builder()
         .method(method)
         .uri(path)
@@ -1283,7 +1288,12 @@ async fn qwen4_answers(app: &axum::Router, path: &str, header: Option<(&str, &st
 }
 
 #[cfg(feature = "inference")]
-const QWEN4_ROUTES: [&str; 3] = ["/health", "/v1/completions", "/v1/chat/completions"];
+const QWEN4_ROUTES: [&str; 4] = [
+    "/health",
+    "/v1/models",
+    "/v1/completions",
+    "/v1/chat/completions",
+];
 
 /// `--api-key`: no key and a wrong key get 401 on every route, the right one gets 200.
 #[cfg(feature = "inference")]

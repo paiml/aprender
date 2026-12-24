@@ -829,6 +829,12 @@ falsification_tests:
     test_harness: 'cargo test -p aprender-serve --lib max_completion_tokens'
     expected_output: "test result: ok"
     if_fails: 'OpenAI SDK >= 1.40 clients lose their generation cap (the unknown key is ignored) and generation runs to the server default.'
+  - id: FALSIFY-QWEN4-CHAT-8079
+    name: every_message_is_sent_and_the_reason_for_the_end_is_true
+    prediction: 'On the router `apr serve run` builds for a small qwen4exp GGUF: /v1/chat/completions sends every message through the chat template in the file (46, 143 and 96 prompt tokens, read off the golden renderings) and obeys the thinking switch; finish_reason is "length" when the budget cut the answer and "stop" at an end mark; /v1/models lists the model; "stream": true, tool calls and reasoning in earlier messages are refused by name with 501; a file without a chat template refuses a chat request and still completes a prompt.'
+    test_harness: 'cargo test -p apr-cli --lib qwen4_run::tests::serve'
+    expected_output: "test result: ok"
+    if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or ignores "stream" or an earlier tool call.'
   - id: FALSIFY-TEMPLATE-GET-8079
     name: dict_get_is_that_of_the_lean_model
     prediction: 'For the 64 dicts with up to three keys that hold none, an empty text or a text, every key, one missing key, and no default, none or a text as default, dict_get gives the value of the Lean model (Inference/DictGet.lean) and never undefined.'

@@ -139,6 +139,27 @@ impl Qwen4CpuSession {
         realizar::infer::gguf_prompt_text(&self.gguf, name, prompt, chat, thinking).map_err(crate::commands::run::inference_error)
     }
 
+    /// The text this file is sent for a conversation (#8079): every message, through its template.
+    /// No file name: it only chooses a built-in format, and Qwen4 has none.
+    #[rustfmt::skip]
+    pub(crate) fn chat_text(&self, messages: &[realizar::chat_template::ChatMessage], thinking: Option<bool>) -> Result<String> {
+        realizar::infer::gguf_chat_text(&self.gguf, "", messages, thinking).map_err(crate::commands::run::inference_error)
+    }
+
+    /// Why a decode ended. The loop stops short of its budget only at an end mark.
+    pub(crate) fn finish_reason(
+        &self,
+        generated: usize,
+        max_tokens: usize,
+        prompt_n: usize,
+    ) -> &'static str {
+        if generated < max_tokens.min(self.max_ctx.saturating_sub(prompt_n)) {
+            "stop"
+        } else {
+            "length"
+        }
+    }
+
     pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
         self.gguf
             .encode(text)
@@ -307,9 +328,7 @@ pub(crate) fn run_qwen4_gguf_chat(path: &Path, prompt: &str, max_tokens: usize, 
     let mut sess = open_for_run(path, use_gpu)?;
     let text = sess.prompt_text(path, prompt, chat, thinking)?;
     let run = decode_for_run(&mut sess, &text, max_tokens, stream, use_gpu)?;
-    // The decode loop ends below its budget only at a stop token.
-    let budget = max_tokens.min(sess.max_ctx() - run.2);
-    let why = if run.0.len() < budget { "stop" } else { "length" };
+    let why = sess.finish_reason(run.0.len(), max_tokens, run.2);
     Ok((run, why))
 }
 
