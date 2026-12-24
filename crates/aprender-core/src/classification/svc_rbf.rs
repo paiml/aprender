@@ -248,27 +248,29 @@ impl SVCRbf {
         let mut bias = 0.0_f32;
 
         // Decision-function value f(xᵢ) = Σⱼ αⱼ yⱼ K(j,i) + b.
+        // K is stored symmetrically, so row i holds the same values as column i.
         let decision = |alpha: &[f32], bias: f32, i: usize| -> f32 {
+            let k_i = &kernel[i * n_samples..(i + 1) * n_samples];
             let mut s = bias;
             for j in 0..n_samples {
                 if alpha[j] != 0.0 {
-                    s += alpha[j] * signs[j] * kernel[j * n_samples + i];
+                    s += alpha[j] * signs[j] * k_i[j];
                 }
             }
             s
         };
 
         // Simplified SMO (Platt 1998 / Andrew Ng's CS229 variant): iterate until
-        // no αᵢ violates the KKT conditions for `max_iter` passes.
+        // a pass changes no αᵢ. CS229 repeats such passes because it picks j at
+        // random; here every choice is deterministic, so after a pass without a
+        // change (which leaves α and b as they were) all later passes are equal.
         let c = self.c;
         let tol = self.tol;
-        let mut passes = 0;
-        let max_passes = self.max_iter;
         // Deterministic second-index choice keeps fit reproducible.
         let mut iter_count = 0usize;
         let hard_cap = self.max_iter.saturating_mul(n_samples).max(n_samples);
 
-        while passes < max_passes && iter_count < hard_cap {
+        while self.max_iter > 0 && iter_count < hard_cap {
             let mut num_changed = 0;
             for i in 0..n_samples {
                 iter_count += 1;
@@ -361,9 +363,7 @@ impl SVCRbf {
                 }
             }
             if num_changed == 0 {
-                passes += 1;
-            } else {
-                passes = 0;
+                break;
             }
         }
 
@@ -753,3 +753,7 @@ impl crate::traits::Estimator for SVCRbf {
 #[cfg(test)]
 #[path = "tests_svc_rbf.rs"]
 mod tests_svc_rbf;
+
+#[cfg(test)]
+#[path = "tests_svc_smo_reference.rs"]
+mod tests_svc_smo_reference;
