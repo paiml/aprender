@@ -216,7 +216,7 @@ impl Graph {
     /// # Returns
     /// * `Some(weight)` if edge exists
     /// * `None` if no edge exists
-    
+
     #[allow(dead_code)]
     fn edge_weight(&self, source: NodeId, target: NodeId) -> Option<f64> {
         if source >= self.n_nodes {
@@ -301,12 +301,7 @@ impl Graph {
         }
 
         // Build community membership map
-        let mut community_map = vec![None; self.n_nodes];
-        for (comm_id, community) in communities.iter().enumerate() {
-            for &node in community {
-                community_map[node] = Some(comm_id);
-            }
-        }
+        let community_map = community_of_nodes(self.n_nodes, communities);
 
         // Total edges
         let m = self.n_edges as f64;
@@ -324,12 +319,7 @@ impl Graph {
 
         // Members of each community, ascending. Built from `community_map`, so
         // a node listed more than once counts once, in the last community.
-        let mut members: Vec<Vec<NodeId>> = vec![Vec::new(); communities.len()];
-        for (node, comm) in community_map.iter().enumerate() {
-            if let Some(comm) = *comm {
-                members[comm].push(node);
-            }
-        }
+        let members = members_by_community(&community_map, communities.len());
 
         // Compute modularity: Q = (1/2m) Σ[A_ij - k_i*k_j/2m] δ(c_i, c_j)
         // Only pairs in the same community contribute. They are added in
@@ -340,25 +330,7 @@ impl Graph {
             let Some(comm) = community_map[i] else {
                 continue;
             };
-
-            // Both lists are sorted, so the edge test is a merge.
-            let neighbors = self.neighbors(i);
-            let mut next = 0;
-            for &j in &members[comm] {
-                while next < neighbors.len() && neighbors[next] < j {
-                    next += 1;
-                }
-                let a_ij = if neighbors.get(next) == Some(&j) {
-                    1.0
-                } else {
-                    0.0
-                };
-
-                // Expected edges in random graph
-                let expected = (degrees[i] * degrees[j]) / two_m;
-
-                q += a_ij - expected;
-            }
+            q = add_node_terms(q, i, self.neighbors(i), &members[comm], &degrees, two_m);
         }
 
         q / two_m
@@ -443,4 +415,56 @@ impl Graph {
 
         communities.into_values().collect()
     }
+}
+
+/// The community of every node; the last community that lists a node wins.
+fn community_of_nodes(n_nodes: usize, communities: &[Vec<NodeId>]) -> Vec<Option<usize>> {
+    let mut community_map = vec![None; n_nodes];
+    for (comm_id, community) in communities.iter().enumerate() {
+        for &node in community {
+            community_map[node] = Some(comm_id);
+        }
+    }
+    community_map
+}
+
+/// The nodes of each of the `n_communities` communities, ascending.
+fn members_by_community(community_map: &[Option<usize>], n_communities: usize) -> Vec<Vec<NodeId>> {
+    let mut members: Vec<Vec<NodeId>> = vec![Vec::new(); n_communities];
+    for (node, comm) in community_map.iter().enumerate() {
+        if let Some(comm) = *comm {
+            members[comm].push(node);
+        }
+    }
+    members
+}
+
+/// Adds the modularity terms `A_ij - k_i*k_j/2m` of node `i` and every `j` of
+/// its community to `q`, one by one in the order of `members`, and returns it.
+fn add_node_terms(
+    mut q: f64,
+    i: NodeId,
+    neighbors: &[NodeId],
+    members: &[NodeId],
+    degrees: &[f64],
+    two_m: f64,
+) -> f64 {
+    // Both lists are sorted, so the edge test is a merge.
+    let mut next = 0;
+    for &j in members {
+        while next < neighbors.len() && neighbors[next] < j {
+            next += 1;
+        }
+        let a_ij = if neighbors.get(next) == Some(&j) {
+            1.0
+        } else {
+            0.0
+        };
+
+        // Expected edges in random graph
+        let expected = (degrees[i] * degrees[j]) / two_m;
+
+        q += a_ij - expected;
+    }
+    q
 }
