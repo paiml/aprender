@@ -55,8 +55,10 @@ fn validate_block_scales(amax: &[f32], expected: usize) -> Result<Vec<f32>, Stri
                 return Err(format!("fp8_block128: invalid amax at {bi}"));
             }
             let scale = a / FP8_E4M3_MAX;
-            if a > 0.0 && scale == 0.0 {
-                return Err(format!("fp8_block128: amax underflows scale at {bi}"));
+            if a > 0.0 && !scale.is_normal() {
+                return Err(format!(
+                    "fp8_block128: amax yields non-normal scale at {bi}"
+                ));
             }
             Ok(scale)
         })
@@ -66,8 +68,9 @@ fn validate_block_scales(amax: &[f32], expected: usize) -> Result<Vec<f32>, Stri
 /// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks using precomputed block
 /// absmax values (e.g. from GPU group-absmax). Fails closed on non-finite, negative, or
 /// under-reported block absmax values, and on a positive block absmax whose scale
-/// `amax / 448` underflows to `0.0` (such a block would otherwise encode nonzero elements as
-/// 0x00). An `amax` of exactly `0.0` keeps scale `0.0` and zero bytes.
+/// `amax / 448` is zero or subnormal (`!scale.is_normal()`, preventing both zero-encoding
+/// underflow and subnormal-scale precision loss / saturation clipping near `1e-42`).
+/// An `amax` of exactly `0.0` keeps scale `0.0` and zero bytes.
 pub fn quantize_with_absmax(
     src: &[f32],
     amax: &[f32],

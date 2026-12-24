@@ -351,13 +351,22 @@ fn underflowing_scale_with_nonzero_element_fails_closed() {
 }
 
 #[test]
-fn underflow_boundary_is_exact_at_subnormal_tie() {
-    // 224 * 2^-149 / 448 == 2^-150 exactly: a tie that rounds to even (0), so Err.
+fn non_normal_scale_boundary_is_exact_at_min_positive() {
+    // 224 * 2^-149 / 448 underflows to 0.0 -> Err.
     let tie = f32::from_bits(224);
     assert!(quantize_with_absmax(&[tie], &[tie], [1, 1], [1, 1]).is_err());
-    // 225 * 2^-149 / 448 rounds up to 2^-149 (from_bits(1)), so Ok with a nonzero byte.
-    let just_above = f32::from_bits(225);
-    let (q, sc) = quantize_with_absmax(&[just_above], &[just_above], [1, 1], [1, 1]).unwrap();
-    assert_eq!(sc, vec![f32::from_bits(1)]);
-    assert_eq!(q, vec![0x76]);
+    // 225 * 2^-149 / 448 yields subnormal scale from_bits(1) -> Err.
+    let sub_lo = f32::from_bits(225);
+    assert!(quantize_with_absmax(&[sub_lo], &[sub_lo], [1, 1], [1, 1]).is_err());
+    // 671 * 2^-149 / 448 also rounds to subnormal scale from_bits(1) (previously ~33% low) -> Err.
+    let sub_clip = f32::from_bits(671);
+    assert!(quantize_with_absmax(&[sub_clip], &[sub_clip], [1, 1], [1, 1]).is_err());
+    // Exact smallest amax whose scale is normal: f32::MIN_POSITIVE * 448.0.
+    let min_normal_amax = f32::MIN_POSITIVE * FP8_E4M3_MAX;
+    let one_ulp_below = f32::from_bits(min_normal_amax.to_bits() - 1);
+    assert!(quantize_with_absmax(&[one_ulp_below], &[one_ulp_below], [1, 1], [1, 1]).is_err());
+    let (q, sc) =
+        quantize_with_absmax(&[min_normal_amax], &[min_normal_amax], [1, 1], [1, 1]).unwrap();
+    assert_eq!(sc, vec![f32::MIN_POSITIVE]);
+    assert_eq!(q, vec![0x7E]);
 }
