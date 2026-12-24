@@ -21,6 +21,7 @@ impl SentencePieceTokenizer {
         let mut token_to_id = HashMap::new();
         let mut id_to_token = HashMap::new();
         let mut scores = HashMap::new();
+        let mut max_piece_chars = 0;
 
         for (id, (token, score)) in vocab.into_iter().enumerate() {
             let id = u32::try_from(id).map_err(|_| RealizarError::UnsupportedOperation {
@@ -29,6 +30,7 @@ impl SentencePieceTokenizer {
             })?;
             token_to_id.insert(token.clone(), id);
             id_to_token.insert(id, token.clone());
+            max_piece_chars = max_piece_chars.max(token.chars().count());
             scores.insert(token, score);
         }
 
@@ -44,6 +46,7 @@ impl SentencePieceTokenizer {
             token_to_id,
             id_to_token,
             scores,
+            max_piece_chars,
             unk_token_id,
         })
     }
@@ -66,7 +69,7 @@ impl SentencePieceTokenizer {
         }
 
         let chars: Vec<char> = text.chars().collect();
-        let (_best_score, best_token) = self.viterbi_forward(&chars);
+        let (_best_score, best_token) = self.viterbi_forward(text, &chars);
         let tokens = Self::viterbi_backtrack(&chars, &best_token);
 
         // Convert tokens to IDs
@@ -85,26 +88,34 @@ impl SentencePieceTokenizer {
     ///
     /// # Arguments
     ///
-    /// * `chars` - Character array of input text
+    /// * `text` - Input text
+    /// * `chars` - Character array of `text`
     ///
     /// # Returns
     ///
     /// Tuple of `(best_score, best_token)` vectors
-    fn viterbi_forward(&self, chars: &[char]) -> ViterbiState {
+    fn viterbi_forward(&self, text: &str, chars: &[char]) -> ViterbiState {
         let n = chars.len();
+        // Where each character starts in `text`, so a candidate is a slice, not a new String.
+        let offsets: Vec<usize> = text
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain(std::iter::once(text.len()))
+            .collect();
         let mut best_score = vec![f32::NEG_INFINITY; n + 1];
         let mut best_token: Vec<Option<String>> = vec![None; n + 1];
         best_score[0] = 0.0;
 
         for end in 1..=n {
-            // Try all possible start positions for token ending at `end`
-            for start in 0..end {
-                let substr: String = chars[start..end].iter().collect();
-                if let Some(&score) = self.scores.get(&substr) {
+            // Try the start positions of a token ending at `end`; an earlier start would give a
+            // string longer than every piece in the vocabulary.
+            for start in end.saturating_sub(self.max_piece_chars)..end {
+                let substr = &text[offsets[start]..offsets[end]];
+                if let Some(&score) = self.scores.get(substr) {
                     let new_score = best_score[start] + score;
                     if new_score > best_score[end] {
                         best_score[end] = new_score;
-                        best_token[end] = Some(substr);
+                        best_token[end] = Some(substr.to_string());
                     }
                 }
             }
