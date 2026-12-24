@@ -205,7 +205,7 @@ pub fn matmul_compute(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec
 /// Realizador JIT-compiles `gemm_tiled` per unique (M,K,N) shape. If compilation
 /// happens after transformer block upload fills VRAM, JIT fails with
 /// CUDA_ERROR_ILLEGAL_ADDRESS and `CUDA_MATMUL_DISABLED` gets set, forcing ALL
-/// matmul to CPU SIMD (~100x slower).
+/// matmul to CPU SIMD.
 ///
 /// This function pre-warms with every (M,K,N) triplet used during training:
 /// - Forward: linear projections (Q,K,V,O), FFN (gate,up,down)
