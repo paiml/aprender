@@ -1529,7 +1529,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1568,7 +1570,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1615,7 +1619,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
