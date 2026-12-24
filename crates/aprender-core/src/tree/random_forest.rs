@@ -27,6 +27,12 @@ const FIT_PARALLEL_MIN_VALUES: usize = 1024;
 #[cfg(feature = "parallel")]
 const PREDICT_CHUNK_SAMPLES: usize = 256;
 
+/// Tree walks (samples times trees) below which `predict` stays on the calling
+/// thread. A walk takes a few nanoseconds in a shallow tree, and waking the
+/// workers takes tens of microseconds.
+#[cfg(feature = "parallel")]
+const PREDICT_PARALLEL_MIN_WALKS: usize = 4096;
+
 /// Random Forest Regressor.
 ///
 /// Ensemble of decision tree regressors trained on bootstrap samples.
@@ -162,23 +168,19 @@ impl RandomForestRegressor {
         // `collect` keeps index order, so a fixed `random_state` gives the same
         // forest however rayon schedules the work (as in the classifier, #3816).
         #[cfg(feature = "parallel")]
-        let built = if x.as_slice().len() * self.n_estimators >= FIT_PARALLEL_MIN_VALUES {
-            (0..self.n_estimators)
+        if x.as_slice().len() * self.n_estimators >= FIT_PARALLEL_MIN_VALUES
+            && rayon::current_num_threads() > 1
+        {
+            let built = (0..self.n_estimators)
                 .into_par_iter()
                 .map(build)
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            (0..self.n_estimators)
-                .map(build)
-                .collect::<Result<Vec<_>>>()?
-        };
+                .collect::<Result<Vec<_>>>()?;
+            (self.oob_indices, self.trees) = built.into_iter().unzip();
+            return Ok(());
+        }
 
-        #[cfg(not(feature = "parallel"))]
-        let built = (0..self.n_estimators)
-            .map(build)
-            .collect::<Result<Vec<_>>>()?;
-
-        for (oob_for_tree, tree) in built {
+        for i in 0..self.n_estimators {
+            let (oob_for_tree, tree) = build(i)?;
             self.oob_indices.push(oob_for_tree);
             self.trees.push(tree);
         }
@@ -202,7 +204,10 @@ impl RandomForestRegressor {
         let mut predictions = vec![0.0; x.shape().0];
 
         #[cfg(feature = "parallel")]
-        if predictions.len() > PREDICT_CHUNK_SAMPLES {
+        if predictions.len() > PREDICT_CHUNK_SAMPLES
+            && predictions.len() * self.trees.len() >= PREDICT_PARALLEL_MIN_WALKS
+            && rayon::current_num_threads() > 1
+        {
             predictions
                 .par_chunks_mut(PREDICT_CHUNK_SAMPLES)
                 .enumerate()

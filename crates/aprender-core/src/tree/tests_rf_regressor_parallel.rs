@@ -69,6 +69,7 @@ fn forest_matches_the_sequential_reference() {
         (1, 1, 3, None, 1),
         (12, 2, 5, Some(2), 0),
         (40, 3, 1, None, 255),
+        (30, 2, 3, None, 700),
         (60, 4, 40, Some(4), 256),
         (120, 5, 30, None, 1031),
     ] {
