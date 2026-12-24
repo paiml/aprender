@@ -183,12 +183,10 @@ pub(crate) fn run(
     // name, never warned about and dropped.
     #[cfg(feature = "inference")]
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+        // The options with no field in `ChatConfig`; `chat_qwen4` decides on every field.
         chat_qwen4::refuse_unbuilt_flags(&[
-            (inspect, "--inspect"),
-            (trace, "--trace"),
             (trace_steps.is_some(), "--trace-steps"),
             (trace_verbose, "--trace-verbose"),
-            (trace_output.is_some(), "--trace-output"),
             (!matches!(trace_level, "basic" | "none"), "--trace-level"),
             (profile, "--profile"),
         ])?;
@@ -197,11 +195,13 @@ pub(crate) fn run(
             top_p,
             max_tokens,
             system: system.map(String::from),
+            inspect,
             force_cpu,
             accel_forced,
             json,
+            trace,
+            trace_output,
             thinking,
-            ..ChatConfig::default()
         };
         return chat_qwen4::run(path, format, &config);
     }

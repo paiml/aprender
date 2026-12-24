@@ -9,9 +9,10 @@
 #[path = "support/tiny_qwen4.rs"]
 mod tiny_qwen4;
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use tiny_qwen4::{byte_vocab, tokens_of, write_model, Ends, TinyQwen4};
 
 /// The published template, the one the golden renderings were made from.
@@ -153,7 +154,7 @@ fn gpu_on_a_build_without_a_backend_is_refused_by_name() {
 fn each_option_the_decoder_has_not_built_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), None, Ends::Never);
-    let cases: [(&[&str], &str); 8] = [
+    let cases: [(&[&str], &str); 12] = [
         (&["--repeat-penalty", "1.3"], "--repeat-penalty"),
         (&["--logprobs", "3"], "--logprobs"),
         (&["--json-schema", r#"{"type":"object"}"#], "--json-schema"),
@@ -162,6 +163,13 @@ fn each_option_the_decoder_has_not_built_is_refused_by_name() {
         (&["--trace-steps", "tokenize"], "--trace-steps"),
         (&["--trace-verbose"], "--trace-verbose"),
         (&["--trace-output", "never-written.json"], "--trace-output"),
+        (&["--split-prompt"], "--split-prompt"),
+        (&["--language", "en"], "--language"),
+        (&["--task", "translate"], "--task"),
+        (
+            &["--trace-level", "payload"],
+            "--trace-level without --trace",
+        ),
     ];
     for (flags, named) in cases {
         let mut args = vec!["--prompt", "Hi"];
@@ -173,6 +181,7 @@ fn each_option_the_decoder_has_not_built_is_refused_by_name() {
         let said = String::from_utf8_lossy(&out.stderr);
         let why = format!("{named} is not built for qwen4exp");
         assert!(said.contains(&why), "{named}: {said}");
+        assert!(!said.contains("Flag ignored"), "{named}: {said}");
     }
 }
 
@@ -440,4 +449,137 @@ fn apr_chat_does_not_keep_a_reply_that_ended_while_thinking() {
     ] {
         assert_eq!(said.matches(line).count(), times, "{line}: {said}");
     }
+}
+
+/// `-f srt` and `-f vtt` are subtitle formats; text was printed for them. (No `--json` here.)
+#[test]
+fn a_subtitle_format_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    for format in ["srt", "vtt"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_apr"))
+            .arg("run")
+            .arg(&model)
+            .args(["--prompt", "Hi", "--max-tokens", "4", "--format", format])
+            .output()
+            .expect("start apr");
+        assert!(
+            !out.status.success(),
+            "--format {format} must not be dropped"
+        );
+        let said = String::from_utf8_lossy(&out.stderr);
+        let why = format!("--format {format} is not built for qwen4exp");
+        assert!(said.contains(&why), "{said}");
+    }
+}
+
+/// Starts `apr serve run` and returns what it said when it refused. A server that starts
+/// instead is stopped, and the row fails.
+fn serve_refusal(model: &Path, args: &[&str]) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["serve", "run"])
+        .arg(model)
+        .args(["--port", "0", "--no-gpu"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start apr");
+    let until = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("poll apr").is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let started = child.try_wait().expect("poll apr").is_none();
+    if started {
+        child.kill().expect("stop the server");
+    }
+    let out = child.wait_with_output().expect("apr output");
+    assert!(!started && !out.status.success(), "{args:?} was dropped");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// One row for each startup option the Qwen4 server has not built, and one for the context
+/// length, which it now takes: 40000 is out of its range, so it was read.
+#[test]
+fn apr_serve_refuses_by_name_the_options_it_has_not_built() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let cases: [&[&str]; 6] = [
+        &["--batch"],
+        &["--trace"],
+        &["--trace-level", "layer"],
+        &["--profile"],
+        &["--ollama-compat"],
+        &["--otlp-endpoint", "http://127.0.0.1:9"],
+    ];
+    for args in cases {
+        let said = serve_refusal(&model, args);
+        let why = format!("{} is not built for the qwen4exp server", args[0]);
+        assert!(said.contains(&why), "{args:?}: {said}");
+    }
+    let said = serve_refusal(&model, &["--context-length", "40000"]);
+    assert!(said.contains("Qwen4 max_ctx 40000 out of range"), "{said}");
+}
+
+/// Starts `apr serve run`, reads what it prints as far as its last route, stops it, and returns
+/// that and what it said on stderr. A "Press Ctrl+C" line also comes before any route.
+fn serve_started(model: &Path, args: &[&str]) -> (String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_apr"))
+        .args(["serve", "run"])
+        .arg(model)
+        .args(["--port", "0", "--no-gpu"])
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start apr");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = send.send(line);
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut banner = String::new();
+    while !banner.contains("/v1/chat/completions") {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(line) = lines.recv_timeout(left) else {
+            break;
+        };
+        banner.push_str(&line);
+        banner.push('\n');
+    }
+    child.kill().expect("stop the server");
+    let out = child.wait_with_output().expect("apr output");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        banner.contains("/v1/chat/completions"),
+        "{args:?} did not start: {said}"
+    );
+    (banner, said)
+}
+
+/// `--verbose` asks for more talk, not for another result: the server starts and says that it
+/// has no effect. Its banner names no route that this server does not have.
+#[test]
+fn apr_serve_starts_with_verbose_and_says_it_has_no_effect() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let (banner, said) = serve_started(&model, &["--verbose"]);
+    let why = "--verbose has no effect on the qwen4exp server";
+    assert!(said.contains(why), "{said}");
+    assert!(
+        !banner.contains("/metrics") && !banner.contains("/generate"),
+        "{banner}"
+    );
+}
+
+/// `--trace-level none` changes nothing, as for `apr run` and `apr chat`.
+#[test]
+fn apr_serve_starts_with_the_trace_level_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let (_, said) = serve_started(&model, &["--trace-level", "none"]);
+    assert!(!said.contains("is not built"), "{said}");
 }

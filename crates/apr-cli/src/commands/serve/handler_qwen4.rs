@@ -2,6 +2,69 @@
 // name: every field this server does not act on, unless its value changes nothing, and a `model`
 // it does not serve.
 
+/// Every startup option is named: a new field of [`ServerConfig`] does not compile until
+/// somebody decides here that this server obeys it, refuses it by name or says on stderr that it
+/// has no effect (#8079). Never add `..`.
+#[cfg(feature = "inference")]
+fn refuse_unbuilt_serve_options(config: &ServerConfig) -> Result<()> {
+    let ServerConfig {
+        // Obeyed: where it listens, who it answers, under which name and how long a context.
+        port: _,
+        host: _,
+        api_key: _,
+        model_path: _,
+        model_name: _,
+        context_length: _,
+        // Nothing to do: this server sends no CORS header and has no `/metrics` or FP8 cache.
+        cors: _,
+        metrics: _,
+        no_fp8_cache: _,
+        // No flag sets these two.
+        timeout_secs: _,
+        max_concurrent: _,
+        // Obeyed, or refused before this by `refuse_unengaged_accelerator`.
+        no_gpu: _,
+        gpu: _,
+        gpu_layers: _,
+        gpu_layers_defaulted: _,
+        // `serve::run` refuses it before the format is chosen.
+        cluster: _,
+        // Asks for more talk, not for another result: named on stderr, and the server starts.
+        verbose,
+        // Refused below, at a value that asks for something this server does not do.
+        backend,
+        batch,
+        trace,
+        trace_level,
+        profile,
+        ollama_compat,
+        otlp_endpoint,
+        tensor_parallel,
+    } = config;
+    if *verbose {
+        eprintln!("Warning: --verbose has no effect on the qwen4exp server yet (#8079).");
+    }
+    let other_backend =
+        backend.as_deref().is_some_and(|b| b != "cpu") && !config.wants_accelerator();
+    let split = |tp: &str| tp.trim() != "1" && !tp.trim().eq_ignore_ascii_case("auto");
+    let unbuilt = [
+        (other_backend, "--backend"),
+        (*batch, "--batch"),
+        (*trace, "--trace"),
+        (!matches!(trace_level.as_str(), "basic" | "none"), "--trace-level"),
+        (*profile, "--profile"),
+        (*ollama_compat, "--ollama-compat"),
+        (otlp_endpoint.is_some(), "--otlp-endpoint"),
+        (tensor_parallel.as_deref().is_some_and(split), "--tp"),
+    ];
+    match unbuilt.iter().find(|(asked, _)| *asked) {
+        Some((_, flag)) => Err(CliError::InvalidInput(format!(
+            "{flag} is not built for the qwen4exp server yet (#8079): refused, not ignored"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// What the routes share: the one session, and the name and load time `/v1/models` lists.
 #[cfg(feature = "inference")]
 struct Qwen4Served {
