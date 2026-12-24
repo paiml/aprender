@@ -103,6 +103,7 @@ fn run_case(body: &str, expect_stdout: &str) {
         .arg("-c")
         .arg(&full)
         .env("CANARY", &canary)
+        .env("TMPDIR", std::env::temp_dir())
         .output()
         .expect("spawn bash");
     assert!(
@@ -280,16 +281,24 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     let _ = std::fs::remove_dir_all(&stub_dir.0);
     std::fs::create_dir_all(&stub_dir.0).expect("create stub dir");
     let stub_install = stub_dir.0.join("install");
+    let stub_systemd = stub_dir.0.join("systemd-run");
     std::fs::write(
         &stub_install,
         "#!/usr/bin/env bash\necho 'install must not run on existing dir' >&2\nexit 99\n",
     )
     .expect("write stub install");
+    std::fs::write(
+        &stub_systemd,
+        "#!/usr/bin/env bash\necho 'systemd-run must not run in test' >&2\nexit 98\n",
+    )
+    .expect("write stub systemd-run");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stub_install, std::fs::Permissions::from_mode(0o755))
             .expect("chmod stub install");
+        std::fs::set_permissions(&stub_systemd, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub systemd-run");
     }
     let path_env = format!(
         "{}:{}",
@@ -314,7 +323,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     );
 
     // 2. Script itself must skip `install -d` when OUT_DIR and TMPDIR already exist,
-    //    and progress past line 36 (`mktemp -d`) to `SERVE_READY_TIMEOUT`.
+    //    never invoke systemd-run, and progress past `mktemp -d` to `SERVE_READY_TIMEOUT`.
     let existing_out_dir = TempGuard(base_tmp.join(format!("serve-canary-existing-out-{pid}")));
     let _ = std::fs::remove_dir_all(&existing_out_dir.0);
     std::fs::create_dir_all(&existing_out_dir.0).expect("create existing out dir");
@@ -326,11 +335,12 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
         .arg("--out")
         .arg(&existing_out_dir.0)
         .env_remove("HF_ENDPOINT")
-        .env_remove("UNSHARE_MODE")
+        .env_remove("HUB_UNSHARE_MODE")
         .env("TMPDIR", &base_tmp)
         .env("APR_BIN", "/bin/false")
-        .env("SCOPE_MODE", "direct")
-        .env("READY_POLLS", "1")
+        .env("SERVE_SCOPE_MODE", "direct")
+        .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SERVE_READY_POLLS", "1")
         .env("PATH", &path_env)
         .output()
         .expect("spawn canary script with stub install");
@@ -338,10 +348,12 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     let script_stdout = String::from_utf8_lossy(&script_out.stdout);
     assert!(
         script_out.status.code() != Some(99)
+            && script_out.status.code() != Some(98)
             && !script_err.contains("install must not run on existing dir")
+            && !script_err.contains("systemd-run must not run in test")
             && (script_err.contains("SERVE_READY_TIMEOUT")
                 || script_stdout.contains("SERVE_READY_TIMEOUT")),
-        "script must skip install -d and reach SERVE_READY_TIMEOUT: rc={:?} stdout={script_stdout} stderr={script_err}",
+        "script must skip install -d and systemd-run and reach SERVE_READY_TIMEOUT: rc={:?} stdout={script_stdout} stderr={script_err}",
         script_out.status.code()
     );
 
@@ -356,11 +368,12 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
         .arg("--out")
         .arg(&missing_out_dir.0)
         .env_remove("HF_ENDPOINT")
-        .env_remove("UNSHARE_MODE")
+        .env_remove("HUB_UNSHARE_MODE")
         .env("TMPDIR", &base_tmp)
         .env("APR_BIN", "/bin/false")
-        .env("SCOPE_MODE", "direct")
-        .env("READY_POLLS", "1")
+        .env("SERVE_SCOPE_MODE", "direct")
+        .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SERVE_READY_POLLS", "1")
         .env("PATH", &path_env)
         .output()
         .expect("spawn positive control");
@@ -370,6 +383,34 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
             && ctrl_err.contains("install must not run on existing dir"),
         "positive control must invoke stub install on missing OUT_DIR: rc={:?} stderr={ctrl_err}",
         ctrl_out.status.code()
+    );
+
+    // 2c. Missing TMPDIR at the script itself (with existing OUT_DIR): must invoke `install -d`
+    //     for RUN_ROOT (and create nested missing TMPDIR with real install).
+    let missing_script_tmp = TempGuard(base_tmp.join(format!("serve-canary-missing-tmp-{pid}")));
+    let _ = std::fs::remove_dir_all(&missing_script_tmp.0);
+    let nested_script_tmp = missing_script_tmp.0.join("nested");
+    let tmp_ctrl = Command::new("bash")
+        .arg(&canary)
+        .arg("--model")
+        .arg("/nonexistent-model.gguf")
+        .arg("--out")
+        .arg(&existing_out_dir.0)
+        .env_remove("HF_ENDPOINT")
+        .env_remove("HUB_UNSHARE_MODE")
+        .env("TMPDIR", &nested_script_tmp)
+        .env("APR_BIN", "/bin/false")
+        .env("SERVE_SCOPE_MODE", "direct")
+        .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SERVE_READY_POLLS", "1")
+        .output()
+        .expect("spawn script with missing TMPDIR");
+    let tmp_err = String::from_utf8_lossy(&tmp_ctrl.stderr);
+    assert!(
+        nested_script_tmp.is_dir() && tmp_err.contains("SERVE_READY_TIMEOUT"),
+        "script must create missing TMPDIR via install -d and reach SERVE_READY_TIMEOUT: dir={} rc={:?} stderr={tmp_err}",
+        nested_script_tmp.is_dir(),
+        tmp_ctrl.status.code()
     );
 
     // 3. Nested nonexistent TMPDIR (<root>/a/b): created via `install -d`.
