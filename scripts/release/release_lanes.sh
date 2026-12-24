@@ -78,7 +78,7 @@ INDEX_URL="${RELEASE_LANES_INDEX_URL:-https://index.crates.io/ap/re/aprender}"
 # the lanes release-lanes-nightly.yml wires (the self-test checks each one's two jobs)
 WIRED_LANES='cleanroom-gpu cleanroom-cpu publish-dryrun'
 # the caller job whose called jobs a lane judges, and the steps whose failure means "could not run here"
-GPU_PREFIX='b2-gpu at C'
+GPU_PREFIX='b2-gpu at C / b2-gpu (aprender-gpu, yoga sm_89)'  # one job: a called run lists the file's other jobs as skipped  # MUTANT-ANCHOR: m59
 GPU_ENV='^(Set up job|Complete job|Set up runner|Run actions/checkout@.*|Assert the commit under test|A CUDA device is visible|Post .*)$'
 ASSETS_PREFIX='binary-release dry at C'
 ASSETS_ENV='^(Set up job|Complete job|Set up runner|Run actions/checkout@.*|Checkout.*|Resolve release tag|Preflight .*|Post .*)$'
@@ -89,7 +89,7 @@ tsv() { local IFS="$TAB"; printf '%s\n' "$*"; }
 called() { printf '%s%s\n' "${LANES_CALLER:+$LANES_CALLER / }" "$1"; }  # MUTANT-ANCHOR: m34
 
 # ---------------------------------------------------------------- pure judges: print VERDICT, TAB, REASON --------
-# judge_jobs PREFIX ENV_RE (a run's jobs JSON on stdin). The jobs a lane judges are the ones named `PREFIX / ...`
+# judge_jobs PREFIX ENV_RE (a run's jobs JSON on stdin). A lane judges the job `PREFIX` and those named `PREFIX / ...`
 # (a called workflow's jobs carry the caller job's name). A failed job is red unless the step that failed is a
 # precondition (ENV_RE); a job that failed with no failed step recorded is not_measured. One red outranks any
 # number of preconditions that could not run. A step cancelled inside a failed job is a timeout: it failed.
@@ -97,8 +97,8 @@ judge_jobs() {
     jq -r --arg p "$1" --arg env "$2" '
         def cut: (.conclusion == "failure" or .conclusion == "timed_out");
         def failed_step: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name][0] // "";  # MUTANT-ANCHOR: m10
-        [.jobs[]? | select(.name | startswith($p + " / "))] as $js  # MUTANT-ANCHOR: m18
-        | if ($js | length) == 0 then "not_measured\tno job named \($p) / ... in this run"
+        [.jobs[]? | select(.name == $p or (.name | startswith($p + " / ")))] as $js  # MUTANT-ANCHOR: m18
+        | if ($js | length) == 0 then "not_measured\tno job named \($p) in this run"
           elif any($js[]; .status != "completed") then  # MUTANT-ANCHOR: m03
             ($js | map(select(.status != "completed"))[0]) as $j | "not_measured\t\($j.name) is still \($j.status)"
           else
@@ -704,7 +704,7 @@ FAKE
     gpu() { env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY -u LANES_CALLER PATH="$tmp/jobsbin:$PATH" FCURL="$tmp/called.json" GH_TOKEN=fixture \
                 GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=1 "$@" bash "$SCRIPT_PATH" measure cleanroom-gpu; }
     says measure_judges_the_callers_called_jobs "cleanroom-gpu: green" -- gpu LANES_CALLER=lanes
-    says measure_without_its_caller_reads_no_called_job "no job named $GPU_PREFIX / ..." -- gpu
+    says measure_without_its_caller_reads_no_called_job "no job named $GPU_PREFIX in this run" -- gpu
     says measure_refuses_a_caller_that_is_not_a_job_name "caller error" -- gpu "LANES_CALLER=lanes / x"
     says measure_cpu_reads_c_from_lanes_ref "cleanroom-cpu: not_measured — no infra read token" -- \
         env -u INFRA_TOKEN -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY LANES_REF="$c" bash "$SCRIPT_PATH" measure cleanroom-cpu
@@ -768,6 +768,14 @@ self_test() {
     d="$( { fx_job "$g" completed success "$gt:success"
             fx_job "b2-gpu at Cx / b2-gpu (aprender-gpu, yoga sm_89)" completed failure "$gt:failure"; } | fx_run)"
     row gpu_judges_only_its_own_caller_job green "all 1 job(s)" -- on "$d" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    # a called run lists every other job of nightly-gpu.yml as skipped: only b2-gpu is judged, by its full name
+    nb() { local j; for j in falsifiers ada-yoga gx10 yoga coverage x86_64-cpu aarch64-cuda-sm121 summary edge story; do fx_job "b2-gpu at C / $j" completed skipped; done; }
+    row gpu_skipped_neighbours_do_not_count green "all 1 job(s)" -- on "$( { nb; fx_job "$g" completed success; fx_job "${g}x" completed failure "$gt:failure"; } | fx_run)" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    row gpu_red_beside_skipped_neighbours_is_red red "$gt" -- on "$( { nb; fx_job "$g" completed failure "$gt:failure"; } | fx_run)" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    row gpu_only_skipped_neighbours_is_not_measured not_measured "no job named" -- on "$(nb | fx_run)" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    row gpu_skipped_beside_neighbours_is_not_measured not_measured "$g ended skipped" -- on "$( { nb; fx_job "$g" completed skipped; } | fx_run)" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    row gpu_listed_twice_counts_the_worst red "$gt" -- on "$( { nb; fx_job "$g" completed success; fx_job "$g" completed failure "$gt:failure"; } | fx_run)" judge_jobs "$GPU_PREFIX" "$GPU_ENV"
+    if grep -qxF "    name: ${GPU_PREFIX#* / }" <<< "$(job_block "${WORKFLOW%.yml}-gpu.yml" b2-gpu)"; then ok gpu_job_name_is_the_workflows "${GPU_PREFIX#* / }"; else broke gpu_job_name_is_the_workflows "nightly-gpu.yml job b2-gpu has another name"; fi
     # several called jobs (the assets shape): one red outranks a precondition, and the rest are counted
     d="$( { fx_job "$a / pv x86_64-unknown-linux-gnu on yoga" completed success 'Package archive:success'
             fx_job "$a / smoke apr (cpu) on yoga" completed success 'Download, verify checksum, run:success'; } | fx_run)"
@@ -955,6 +963,7 @@ m55_unreadable_gh_config_dir_kept s#GH_CONFIG_DIR="\$INFRA_CACHE/gh-config"#GH_C
 m54_rate_limit_refusal_thrown_away s#gh api -i rate_limit 2> "\$rl_err"#gh api -i rate_limit 2>/dev/null#
 m56_measured_cpu_drops_run_reason s# (%s)\\n", \$1, \$2, \$3, \$4, substr(\$5, 1, 12), \$6#\\n", $1, $2, $3, $4, substr($5, 1, 12)#
 m57_schedule_runs_dropped s#^    sruns=.*#    sruns='{"workflow_runs":[]}'#
+m59_gpu_lane_takes_every_job_of_the_call s# / b2-gpu (aprender-gpu, yoga sm_89)##
 m58_log_cap_too_small s#^INFRA_MAX_LOGS=16 #INFRA_MAX_LOGS=3 #'
 
 # Every mutant above is keyed to a stable marker, not to the text around it (N47: a text-matched mutant broke on the
@@ -1059,7 +1068,7 @@ mutants() {
     local tmp pass=0 fail=0 name expr o rc m v
     tmp="$(mktemp -d)" || return 1
     mkdir -p "$tmp/scripts/release" "$tmp/.github/workflows"
-    cp "$WORKFLOW" "$tmp/.github/workflows/" 2>/dev/null
+    cp "$WORKFLOW" "${WORKFLOW%.yml}-gpu.yml" "$tmp/.github/workflows/" 2>/dev/null
     m="$tmp/scripts/release/release_lanes.sh"
     cp "$SCRIPT_PATH" "$m"
     if ! o="$(anchors_check "$SCRIPT_PATH")"; then printf '  BROKE %-46s %s\n' anchors "$o"; rm -rf -- "${tmp:?}"; return 1; fi
