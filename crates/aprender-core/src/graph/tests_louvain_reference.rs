@@ -41,6 +41,25 @@ fn modularity_gain_reference(
         - k_i * (total(to_comm) - total(from_comm)) / (two_m * m)
 }
 
+/// The neighbouring community that gains most, or the node's own with gain 0.
+fn best_move_reference(g: &Graph, node: NodeId, node_to_comm: &[usize]) -> (usize, f64) {
+    let current = node_to_comm[node];
+    let (mut best_comm, mut best_gain) = (current, 0.0);
+    let mut tried = std::collections::HashSet::new();
+    for &neighbor in g.neighbors(node) {
+        let comm = node_to_comm[neighbor];
+        if !tried.insert(comm) {
+            continue;
+        }
+        let gain = modularity_gain_reference(g, node, current, comm, node_to_comm);
+        if gain > best_gain {
+            best_gain = gain;
+            best_comm = comm;
+        }
+    }
+    (best_comm, best_gain)
+}
+
 fn louvain_reference(g: &Graph) -> Vec<Vec<NodeId>> {
     let mut node_to_comm: Vec<usize> = (0..g.n_nodes).collect();
     let mut improved = true;
@@ -49,21 +68,8 @@ fn louvain_reference(g: &Graph) -> Vec<Vec<NodeId>> {
         improved = false;
         iteration += 1;
         for node in 0..g.n_nodes {
-            let current = node_to_comm[node];
-            let (mut best_comm, mut best_gain) = (current, 0.0);
-            let mut tried = std::collections::HashSet::new();
-            for &neighbor in g.neighbors(node) {
-                let comm = node_to_comm[neighbor];
-                if !tried.insert(comm) {
-                    continue;
-                }
-                let gain = modularity_gain_reference(g, node, current, comm, &node_to_comm);
-                if gain > best_gain {
-                    best_gain = gain;
-                    best_comm = comm;
-                }
-            }
-            if best_comm != current && best_gain > 1e-10 {
+            let (best_comm, best_gain) = best_move_reference(g, node, &node_to_comm);
+            if best_comm != node_to_comm[node] && best_gain > 1e-10 {
                 node_to_comm[node] = best_comm;
                 improved = true;
             }
