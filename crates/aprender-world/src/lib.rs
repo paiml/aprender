@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod tests;
 
+pub mod pilot;
+
 /// A whole number the rules add and subtract without knowing which kind they hold.
 pub trait Num: Copy {
     fn n(k: i64) -> Self;
@@ -39,6 +41,9 @@ pub const PAD: (i64, i64) = (112 * M, 136 * M);
 
 /// (sideways, up) by tilt, -6..=6 in steps of 15 degrees. A lighter craft reads a later row,
 /// so the push grows from 14 to 26 as the tank empties.
+/// The rule, which a test repeats in whole numbers: for a row's force F and a tilt of t steps,
+/// (side, up) = (F sin 15t, F cos 15t), each rounded to the nearest whole number.
+/// F by row: 14.45, 15.25, 16.6, 18, 19.3, 21.3, 23.6, 26.3.
 #[rustfmt::skip]
 pub const PUSH: [[(i64, i64); 13]; 8] = [
     [(-14, 0), (-14, 4), (-13, 7), (-10, 10), (-7, 13), (-4, 14), (0, 14), (4, 14), (7, 13), (10, 10), (13, 7), (14, 4), (14, 0)],
@@ -85,9 +90,9 @@ pub struct State<N> {
     pub phase: Phase,
 }
 
-/// The only way a play begins. There are 64 starts, 0 to 63.
-pub fn start<N: Num>(k: i64) -> State<N> {
-    State {
+/// The only way a play begins. There are 64 starts, 0 to 63; any other number gives none.
+pub fn start<N: Num>(k: i64) -> Option<State<N>> {
+    (0..=63).contains(&k).then(|| State {
         t: N::n(0),
         x: N::n((20 + k) * M),
         y: N::n(150 * M),
@@ -96,7 +101,7 @@ pub fn start<N: Num>(k: i64) -> State<N> {
         fuel: N::n(FUEL),
         tilt: 0,
         phase: Phase::Flying,
-    }
+    })
 }
 
 /// The only way the world changes: one tick.
@@ -191,6 +196,8 @@ pub fn why(s: &State<i64>) -> Because {
 
 /// The fingerprint of a play: begin with 0 and pass in the state after every tick.
 /// FNV-1a over the eight whole numbers of the state, low byte first, chained by a turn of 5 bits.
+/// It compares machines and is no seal: the turn comes round after 64 states, so two states
+/// 64 places apart can change places unseen.
 pub fn fingerprint(so_far: u64, s: &State<i64>) -> u64 {
     let words = [s.t, s.x, s.y, s.vx, s.vy, s.tilt, s.fuel, s.phase as i64];
     let bytes = words.iter().flat_map(|w| w.to_le_bytes());
