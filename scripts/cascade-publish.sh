@@ -646,6 +646,11 @@ case "$MODE" in
       echo "⛔ check_publish_preflight.sh refused; nothing was published." >&2
       exit 1
     fi
+    # Neither is the full test run: ask for a green FULL run of ci.yml on exactly the tag's commit.
+    if ! bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/tags/v$TARGET_VERSION^{commit}")"; then
+      echo "⛔ no green full CI run on the v$TARGET_VERSION commit; nothing was published." >&2
+      exit 1
+    fi
     ;;
 esac
 
