@@ -31,3 +31,4 @@ mod coverage_gap_quantized_save;
 mod dogfood_2392;
 mod streaming_gguf_quantize_tests;
 mod arch_fail_fast_tests;
+mod quantize_keeps_settings;

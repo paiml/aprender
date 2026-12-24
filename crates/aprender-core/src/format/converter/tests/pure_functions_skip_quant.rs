@@ -271,21 +271,20 @@ fn test_infer_q4k_single_tensor_kv_and_q_heads_gh219() {
         intermediate_size: None,
     };
 
-    // k_proj: kv_dim=512, hidden=4096 → num_kv_heads = 512/64 = 8
+    // Head counts are never guessed from shape / 64 (must come from explicit config)
     infer_q4k_single_tensor(
         &mut cfg,
         "model.layers.0.self_attn.k_proj.weight",
         &[512, 4096],
     );
-    assert_eq!(cfg.num_kv_heads, Some(8));
+    assert_eq!(cfg.num_kv_heads, None);
 
-    // q_proj: q_dim=4096 → num_heads = 4096/64 = 64
     infer_q4k_single_tensor(
         &mut cfg,
         "model.layers.0.self_attn.q_proj.weight",
         &[4096, 4096],
     );
-    assert_eq!(cfg.num_heads, Some(64));
+    assert_eq!(cfg.num_heads, None);
 }
 
 #[test]
@@ -340,8 +339,8 @@ fn test_build_q4k_metadata_basic_gh219() {
         intermediate_size: Some(11008),
     };
 
-    let metadata = build_q4k_metadata(&cfg, 7_000_000_000);
-    assert_eq!(metadata.model_type, "qwen2");
+    let metadata = build_q4k_metadata(&cfg, None, 7_000_000_000);
+    assert_eq!(metadata.model_type, "unknown");
     assert_eq!(metadata.hidden_size, Some(4096));
     assert_eq!(metadata.vocab_size, Some(32000));
     assert_eq!(metadata.num_layers, Some(32));
@@ -349,10 +348,10 @@ fn test_build_q4k_metadata_basic_gh219() {
     assert_eq!(metadata.num_kv_heads, Some(8));
     assert_eq!(metadata.intermediate_size, Some(11008));
     assert_eq!(metadata.param_count, 7_000_000_000);
-    assert_eq!(metadata.max_position_embeddings, Some(32768));
-    assert_eq!(metadata.rope_theta, Some(1000000.0));
-    assert_eq!(metadata.rope_type, Some(2)); // NEOX style
-    assert_eq!(metadata.rms_norm_eps, Some(1e-6));
+    assert_eq!(metadata.max_position_embeddings, None);
+    assert_eq!(metadata.rope_theta, None);
+    assert_eq!(metadata.rope_type, None);
+    assert_eq!(metadata.rms_norm_eps, None);
     assert!(metadata.quantization.is_some());
     let quant = metadata.quantization.unwrap();
     assert_eq!(quant.quant_type, "q4_k");
@@ -371,11 +370,11 @@ fn test_build_q4k_metadata_empty_config_gh219() {
         intermediate_size: None,
     };
 
-    let metadata = build_q4k_metadata(&cfg, 0);
+    let metadata = build_q4k_metadata(&cfg, None, 0);
     assert!(metadata.hidden_size.is_none());
     assert!(metadata.vocab_size.is_none());
     assert_eq!(metadata.param_count, 0);
-    assert_eq!(metadata.architecture, Some("qwen2".to_string()));
+    assert_eq!(metadata.architecture, None);
 }
 
 // ============================================================================

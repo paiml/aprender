@@ -263,7 +263,11 @@ mod finding_3_q4k_plan_is_shape_aware {
             .expect("estimator must read an APR tensor index");
 
         // Now actually quantize and measure the tensor payload that resulted.
-        save_model_tensors_q4k(&tensors, &dst, None).expect("q4k quantize");
+        let cfg = crate::format::gguf::GgufModelConfig {
+            num_heads: Some(6),
+            ..Default::default()
+        };
+        save_model_tensors_q4k(&tensors, &dst, Some(&cfg), None).expect("q4k quantize");
         let actual_payload: u64 = {
             let data = std::fs::read(&dst).expect("read q4k APR");
             let reader = crate::format::v2::AprV2Reader::from_bytes(&data).expect("parse q4k APR");

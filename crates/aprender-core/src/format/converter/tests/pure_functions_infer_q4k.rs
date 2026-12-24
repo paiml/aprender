@@ -47,8 +47,8 @@ fn test_infer_q4k_config_from_tensors() {
     assert_eq!(cfg.hidden_size, Some(128));
     assert_eq!(cfg.vocab_size, Some(256));
     assert_eq!(cfg.num_layers, Some(2)); // layers 0 and 1
-    assert_eq!(cfg.num_kv_heads, Some(1)); // kv_dim=64, head_dim assumed 64 -> 1 kv_head
-    assert_eq!(cfg.num_heads, Some(2)); // q_dim=128, head_dim assumed 64 -> 2 heads
+    assert_eq!(cfg.num_kv_heads, None); // head counts are never guessed from shape / 64
+    assert_eq!(cfg.num_heads, None);
     assert_eq!(cfg.intermediate_size, Some(512));
 }
 
