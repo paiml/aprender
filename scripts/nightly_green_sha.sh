@@ -1,168 +1,109 @@
 #!/usr/bin/env bash
-# nightly_green_sha.sh — the commit the nightly builds: HEAD when its checks are green, else the newest green
-# first-parent main commit within a bounded window (aprender #7462, child 2 of #7017).
-#
-# Usage:
-#   nightly_green_sha.sh <head-sha> [--repo O/R] [--window N]   prints one verdict on stdout:
-#                                                                  <sha>        the commit to build
-#                                                                  ci-pending   HEAD is still running or undecided: retry later
-#                                                                  red-ci       no green commit in the window
-#                                                                  (exit 3, no stdout) a state read failed: no verdict
-#   nightly_green_sha.sh --self-test                            nine falsifier cases, offline
-#
-# Rules (design receipt handoff/release-cop/quorum-7017-c2-1659, GO):
-#   - HEAD pending or unknown -> ci-pending (nightly_gate_retry.sh retries; no fallback to an older commit).
-#   - Walk main's first-parent history, newest first, at most WINDOW commits (default 20).
-#   - The decider is the check named "ci / gate" (#7462); other checks do not decide.
-#   - A green commit is selected. A failed commit is skipped. A pending or unknown older commit is skipped too:
-#     an older commit is shipped only when it is verified green.
-#   - No green commit in the window -> red-ci.
-# State: GitHub GraphQL statusCheckRollup contexts, one read per commit. The self-test reads a stubbed gh instead.
+# nightly_green_sha.sh -- the commit the nightly builds: the newest commit of main with a green FULL run of ci.yml.
+# It replaces the rule of #7462 (green "ci / gate"), which no workflow called.
+# A push to main runs only the quick checks (#7073), so main's head is not that commit. The judge of "green full run"
+# is scripts/release/sha_checks.sh --full; this file only chooses which commits to ask it about.
+#   pick PREV-MANIFEST   in a full clone of main. Prints "<what> <sha>":
+#       gate <sha>    <sha> is a green full run: ask nightly_manifest.py gate about it. It is never older than the last
+#                     build, and the last build's commit again is "reused" there: nothing new, not a rebuild
+#       reused <sha>  main has not moved since the last build
+#       red-ci <sha>  no commit from main's head down to the last build has a green full run: nothing is built
+#   --self-test
+# EXIT 0 · 1 not measured (GitHub did not answer, or the manifest or the history cannot be read) · 2 usage
 set -euo pipefail
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+GH="${GH:-gh}"
+JUDGE="${NIGHTLY_JUDGE:-${SELF%/*}/release/sha_checks.sh}"
+REPO="${GITHUB_REPOSITORY:-paiml/aprender}"
+MAX_ASKED=20
 
-WINDOW=20
+say() { echo "$1" >&2; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
+die() { echo "::error::nightly_green_sha: not measured: $*" >&2; exit 1; }
 
-usage() { echo "usage: nightly_green_sha.sh <head-sha> [--repo O/R] [--window N] | --self-test" >&2; exit 2; }
-
-# pick <state-fn> <sha>... (newest first, already windowed). Prints the verdict.
-# HEAD that is not yet decided (pending or unknown) waits: no fallback to an older commit.
-# A state read that fails returns 3 with no verdict on stdout.
-pick() {
-  local state_fn="$1"; shift
-  local i=0 sha st
-  for sha in "$@"; do
-    st="$("$state_fn" "$sha")" || { echo "::error::state read failed for $sha" >&2; return 3; }
-    if [ "$i" -eq 0 ] && { [ "$st" = pending ] || [ "$st" = unknown ]; }; then echo ci-pending; return 0; fi
-    if [ "$st" = success ]; then echo "$sha"; return 0; fi
-    i=$((i + 1))
-  done
-  echo red-ci
-}
-
-# GraphQL statusCheckRollup reply on stdin -> the state of the check named "ci / gate" (#7462):
-# success | failure | pending | unknown. Other checks do not decide; a missing gate is unknown.
-gate_state_from_json() {
-  jq -r '
-    [ (.data.repository.object.statusCheckRollup.contexts.nodes // [])[]
-      | if .__typename == "CheckRun"
-        then {n: .name, s: (if .status == "COMPLETED" then .conclusion else "PENDING" end)}
-        else {n: .context, s: .state} end ]
-    | map(select(.n == "ci / gate")) | first as $g
-    | if $g == null then "unknown"
-      elif $g.s == "SUCCESS" then "success"
-      elif ($g.s | IN("FAILURE","ERROR","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE","STALE")) then "failure"
-      elif ($g.s | IN("PENDING","EXPECTED","QUEUED","IN_PROGRESS","WAITING","REQUESTED")) then "pending"
-      else "unknown" end'
-}
-
-# real state: one GraphQL read per commit; a failed read returns non-zero (no verdict)
-live_state() {
-  local sha="$1" raw
-  raw="$(gh api graphql -F owner="${REPO%%/*}" -F name="${REPO#*/}" -F oid="$sha" -f query='
-    query($owner:String!,$name:String!,$oid:GitObjectID!){
-      repository(owner:$owner,name:$name){ object(oid:$oid){ ... on Commit {
-        statusCheckRollup { contexts(first:100) { nodes {
-          __typename
-          ... on CheckRun { name status conclusion }
-          ... on StatusContext { context state }
-        } } } } } } }')" || return 1
-  printf '%s' "$raw" | gate_state_from_json
-}
-
-# fixture state: the self-test writes "<sha> <state>" lines; a missing sha is unknown
-fixture_state() {
-  local s
-  s="$(awk -v k="$1" '$1==k {print $2; exit}' "$NIGHTLY_FIXTURE")"
-  echo "${s:-unknown}"
+pick() { # pick <previous manifest, empty on the first night>
+    local head hist last="" ran="" ev out rc c found="" asked="" n=0
+    head=$(git rev-parse HEAD) || die "no HEAD"
+    [ "$(git rev-parse --is-shallow-repository)" = false ] || die "the clone is shallow"
+    hist=$(git rev-list --first-parent HEAD) || die "cannot read the history"
+    if [ -s "$1" ]; then
+        last=$(jq -r '.targets[] | (.green_sha // empty), (.red // empty | select(.reason != "red-ci") | .sha)' "$1") || die "cannot read $1"
+    fi
+    [ -z "$last" ] || grep -qxF -- "$last" <<<"$hist" || die "no commit of the last build is in main's history"
+    for ev in schedule workflow_dispatch; do
+        out=$("$GH" api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=$ev&status=completed&per_page=100" \
+            --jq '.workflow_runs[].head_sha') || die "cannot list the $ev runs of ci.yml"
+        ran+="$out"$'\n'
+    done
+    while read -r c; do
+        if grep -qxF -- "$c" <<<"$ran"; then
+            rc=0; out=$(bash "$JUDGE" --full "$c" </dev/null) || rc=$?
+            case "$rc" in
+                0) found=$c; say "night commit $c: $out"; break ;;
+                1) say "::error::the full run of ${c:0:9} is RED: $out"; asked+=" ${c:0:9}=red" ;;
+                3) asked+=" ${c:0:9}=unfinished" ;;
+                *) die "$out" ;;
+            esac
+            n=$((n + 1)); [ "$n" -lt "$MAX_ASKED" ] || break
+        fi
+        ! grep -qxF -- "$c" <<<"$last" || break # never older than the last build
+    done <<<"$hist"
+    if [ -n "$found" ]; then
+        say "main is $(git rev-list --count "$found..HEAD") commit(s) ahead of the night commit ${found:0:9}"
+        echo "gate $found"
+    elif grep -qxF -- "$head" <<<"$last"; then
+        say "main has not moved since the last build (${head:0:9}): nothing new"
+        echo "reused $head"
+    else
+        say "::error::no commit of main since the last build has a green full run; looked at:${asked:- no commit with a finished full run}"
+        echo "red-ci $head"
+    fi
 }
 
 self_test() {
-  local dir cases=0 fails=0 got
-  dir="$(mktemp -d)"
-  trap 'rm -rf -- "${dir:?}"' RETURN
-  NIGHTLY_FIXTURE="$dir/fix"; export NIGHTLY_FIXTURE
-
-  # run <name> <want> <fixture lines, newest first>; the window is applied as in the real path
-  run() {
-    local name="$1" want="$2" line
-    shift 2
-    : > "$NIGHTLY_FIXTURE"
-    local commits=()
-    for line in "$@"; do printf '%s\n' "$line" >> "$NIGHTLY_FIXTURE"; commits+=("${line%% *}"); done
-    commits=("${commits[@]:0:$WINDOW}")
-    got="$(pick fixture_state "${commits[@]}")"
-    cases=$((cases + 1))
-    if [ "$got" = "$want" ]; then echo "PASS $name -> $got"; else echo "FAIL $name: want $want got $got"; fails=$((fails + 1)); fi
-  }
-
-  run "1 HEAD green builds HEAD"               "h1"      "h1 success" "p2 success"
-  run "2 HEAD pending is ci-pending"           "ci-pending" "h1 pending" "p2 success"
-  run "3 red HEAD falls back to newest green"  "p2"      "h1 failure" "p2 success" "p3 success"
-  run "4 all red in window is red-ci"          "red-ci"  "h1 failure" "p2 failure" "p3 failure"
-  local old=() i
-  for i in $(seq 1 20); do old+=("c$i failure"); done
-  run "5 green only past the window is red-ci" "red-ci"  "${old[@]}" "old success"
-
-  # live path: gh is stubbed. <sha>.json holds that commit's statusCheckRollup reply; GH_FAIL_SHA makes its read fail.
-  NIGHTLY_JSON_DIR="$dir"; export NIGHTLY_JSON_DIR
-  REPO="paiml/aprender"; export REPO
-  gh() {
-    local a sha=""
-    for a in "$@"; do case "$a" in oid=*) sha="${a#oid=}" ;; esac; done
-    if [ -n "${GH_FAIL_SHA:-}" ] && [ "$sha" = "$GH_FAIL_SHA" ]; then return 1; fi
-    cat "$NIGHTLY_JSON_DIR/$sha.json" 2>/dev/null
-  }
-  # put <sha> <check-node>...: one statusCheckRollup reply with those check nodes
-  put() {
-    local sha="$1"; shift
-    printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[%s]}}}}}}' "$(IFS=,; echo "$*")" > "$NIGHTLY_JSON_DIR/$sha.json"
-  }
-  # chk <name> <status> <conclusion-json>
-  chk() { printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
-  # live <name> <want> <sha>...: want is a verdict, or no-verdict (exit 3, empty stdout)
-  live() {
-    local name="$1" want="$2" got rc=0
-    shift 2
-    cases=$((cases + 1))
-    got="$(pick live_state "$@")" || rc=$?
-    if [ "$want" = no-verdict ]; then
-      if [ "$rc" -eq 3 ] && [ -z "$got" ]; then echo "PASS $name -> no verdict (rc 3)"; else echo "FAIL $name: want no verdict, got '$got' rc $rc"; fails=$((fails + 1)); fi
-    elif [ "$rc" -eq 0 ] && [ "$got" = "$want" ]; then echo "PASS $name -> $got"
-    else echo "FAIL $name: want $want got '$got' rc $rc"; fails=$((fails + 1)); fi
-  }
-
-  put h6 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')" "$(chk other COMPLETED '"FAILURE"')"
-  put p6 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')"
-  live "6 HEAD gate green beside a failed sibling builds HEAD" h6 h6 p6
-  put h7 "$(chk 'ci / gate' IN_PROGRESS null)"
-  put p7 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')"
-  live "7 HEAD gate still running is ci-pending" ci-pending h7 p7
-  put h8 "$(chk 'ci / gate' COMPLETED '"FAILURE"')"
-  put p8 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')"
-  live "8 red gate falls back to newest verified green" p8 h8 p8
-  put h9 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')"
-  put p9 "$(chk 'ci / gate' COMPLETED '"SUCCESS"')"
-  GH_FAIL_SHA=h9 live "9 failed HEAD read is no verdict, not the parent" no-verdict h9 p9
-
-  unset -f gh
-  echo "nightly_green_sha self-test: $cases case(s), $fails failure(s)"
-  [ "$fails" -eq 0 ]
+    local pass=0 fail=0 c1 c2 c3 t # d is global: the EXIT trap runs after this function
+    d=$(mktemp -d); trap 'rm -rf -- "${d:?}"' EXIT
+    git init -q "$d/r"
+    t=$(git -C "$d/r" mktree </dev/null)
+    mk() { GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git -C "$d/r" commit-tree "$t" -m "$@"; }
+    c1=$(mk 1); c2=$(mk 2 -p "$c1"); c3=$(mk 3 -p "$c2")
+    git -C "$d/r" update-ref HEAD "$c3"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/usr/bin/env bash' '[ -z "${GH_FAIL:-}" ] || exit 1' 'case "$*" in *event=schedule*) tr " " "\n" <"$D/ran" ;; esac' >"$d/gh"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/usr/bin/env bash' 'rc=$(sed -n "s/^$2 //p" "$D/verdicts"); echo "verdict ${rc:-3}"; exit "${rc:-3}"' >"$d/judge"
+    chmod +x "$d/gh" "$d/judge"
+    run() { # run <script>: "<rc> <stdout>"; stderr in $d/err
+        local out rc=0
+        out=$(cd "$d/r" && env D="$d" GH="$d/gh" NIGHTLY_JUDGE="$d/judge" GITHUB_STEP_SUMMARY= bash "$1" pick "$d/m.json" 2>"$d/err") || rc=$?
+        echo "$rc $out"
+    }
+    row() { # row NAME "<rc> <stdout>" STDERR-NEEDLE "RAN" "SHA RC,SHA RC" LAST PLANTED-FAULT(sed; "" = none)
+        local got
+        printf '%s\n' "$4" >"$d/ran"; tr ',' '\n' <<<"$5" >"$d/verdicts"
+        : >"$d/m.json"; [ -z "$6" ] || printf '{"targets":{"a":{"green_sha":"%s"}}}\n' "$6" >"$d/m.json"
+        got=$(run "$SELF")
+        if [ "$got" = "$2" ] && grep -qF -- "$3" "$d/err"; then pass=$((pass + 1)); echo "ok    $1"
+        else fail=$((fail + 1)); echo "FAIL  $1: got '$got' want '$2' with '$3'"; fi
+        [ -n "$7" ] || return 0
+        sed "$7" "$SELF" >"$d/mutant.sh"
+        if cmp -s "$SELF" "$d/mutant.sh"; then fail=$((fail + 1)); echo "FAIL  $1: the planted fault did not apply"
+        elif [ "$(run "$d/mutant.sh")" = "$2" ]; then fail=$((fail + 1)); echo "FAIL  $1: the planted fault is not seen"
+        else pass=$((pass + 1)); echo "ok    $1, red with its planted fault"; fi
+    }
+    row older_green_than_head_is_taken "0 gate $c2" "1 commit(s) ahead" "$c2" "$c2 0" "$c1" 's/echo "gate \$found"$/echo "gate $head"/'
+    row head_green_is_head "0 gate $c3" "0 commit(s) ahead" "$c3 $c2" "$c3 0,$c2 0" "$c1" 's/done <<<"\$hist"$/done <<<"$(tac <<<"$hist")"/'
+    row push_green_and_no_full_run_is_refused "0 red-ci $c3" "no commit with a finished full run" "" "" "$c1" 's/echo "red-ci \$head"$/echo "gate $head"/'
+    row newest_red_older_green_takes_the_older "0 gate $c2" "of ${c3:0:9} is RED" "$c3 $c2" "$c3 1,$c2 0" "$c1" 's/^                0) found=/                0|1) found=/'
+    row never_older_than_the_last_build "0 red-ci $c3" "looked at:" "$c1" "$c1 0" "$c2" '/# never older than the last build$/d'
+    row main_not_moved_is_nothing_new "0 reused $c3" "nothing new" "" "" "$c3" 's/echo "reused \$head"$/echo "red-ci $head"/'
+    row an_unanswered_commit_is_not_measured "1 " "not measured" "$c3" "$c3 4" "$c3" 's/^                \*) die "\$out" ;;/                *) ;;/'
+    GH_FAIL=1 row an_unread_run_list_is_not_measured "1 " "cannot list" "$c3" "$c3 0" "$c3" ""
+    echo "nightly_green_sha self-test: $pass ok, $fail failed"
+    [ "$fail" = 0 ]
 }
 
-[ "$#" -ge 1 ] || usage
-if [ "$1" = "--self-test" ]; then self_test; exit $?; fi
-
-HEAD_SHA="$1"; shift
-REPO="${GITHUB_REPOSITORY:-paiml/aprender}"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --repo) REPO="${2:?--repo needs O/R}"; shift 2 ;;
-    --window) WINDOW="${2:?--window needs N}"; shift 2 ;;
-    *) usage ;;
-  esac
-done
-
-case "$WINDOW" in ''|*[!0-9]*|0) echo "::error::--window must be a positive integer" >&2; exit 2 ;; esac
-mapfile -t COMMITS < <(git rev-list --first-parent -n "$WINDOW" "$HEAD_SHA")
-[ "${#COMMITS[@]}" -gt 0 ] || { echo "::error::no commits reachable from $HEAD_SHA" >&2; exit 2; }
-pick live_state "${COMMITS[@]}"
+case "${1:-}" in
+    pick) [ $# -eq 2 ] || { echo "usage: nightly_green_sha.sh pick PREV-MANIFEST | --self-test" >&2; exit 2; }; pick "$2" ;;
+    --self-test) self_test ;;
+    *) echo "usage: nightly_green_sha.sh pick PREV-MANIFEST | --self-test" >&2; exit 2 ;;
+esac

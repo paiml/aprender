@@ -71,11 +71,18 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: main
+          fetch-depth: 0 # nightly_green_sha.sh walks main's history
+          filter: blob:none
+      - name: A gh config dir this user can write (the runner's /opt/ci-gh is unreadable)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh-config" >> "$GITHUB_ENV"
       - name: Case table
         run: |
           python3 scripts/nightly_manifest.py --self-test
           bash scripts/nightly_prune_release.sh --self-test
           bash scripts/nightly_gate_retry.sh --self-test
+          bash scripts/nightly_green_sha.sh --self-test
       - name: Decide (reused | build | red-ci | ci-pending)
         id: gate
         timeout-minutes: 150
@@ -83,12 +90,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          NIGHTLY_SHA=$(git rev-parse HEAD)
-          echo "sha=$NIGHTLY_SHA" >> "$GITHUB_OUTPUT"
           # A missing manifest (first run) is "no previous verdict", not an error.
           bash scripts/nightly_fetch_manifest.sh prev-manifest.json
-          d=$(bash scripts/nightly_gate_retry.sh decide 7 1200 -- \
-                python3 scripts/nightly_manifest.py gate --sha "$NIGHTLY_SHA" --prev prev-manifest.json)
+          # The night builds the newest commit of main with a green FULL run, not main's head (#7073): a push to main
+          # runs the quick checks only. "not measured" fails this step.
+          picked=$(bash scripts/nightly_green_sha.sh pick prev-manifest.json)
+          read -r d NIGHTLY_SHA <<< "$picked"
+          echo "sha=$NIGHTLY_SHA" >> "$GITHUB_OUTPUT"
+          if [ "$d" = gate ]; then
+            d=$(bash scripts/nightly_gate_retry.sh decide 7 1200 -- \
+                  python3 scripts/nightly_manifest.py gate --sha "$NIGHTLY_SHA" --prev prev-manifest.json)
+          fi
           echo "decision=$d" >> "$GITHUB_OUTPUT"
           echo "### nightly gate for \`${NIGHTLY_SHA:0:9}\`: **$d**" >> "$GITHUB_STEP_SUMMARY"
       - name: night commit ${{ steps.gate.outputs.sha }}
@@ -97,6 +109,8 @@ jobs:
     if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly'))
     permissions:
       contents: read
+      actions: read # the runs of ci.yml (nightly_green_sha.sh)
+      checks: read # the full run of a commit (sha_checks.sh --full)
   build:
     needs: gate
     if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.outputs.decision == 'build'
