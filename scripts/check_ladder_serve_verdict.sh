@@ -195,6 +195,41 @@ run_table() { # run_table <src> -> 0 all as expected, 1 otherwise
   return $rc
 }
 
+# #7073: the shipped probe against a serve that 404s a model name it does not serve, as apr serve does.
+probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
+  SRC="$1" MODE="$2" bash -c '
+    eval "$(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC")"
+    apr_locked() { FAKE_APR_MODE=$MODE exec python3 scripts/lib/model_ladder_cells_produce_cases/fake_apr.py "$@"; }
+    ladder_serve_wait_health() {
+      for _ in $(seq 50); do curl -sf "http://127.0.0.1:$2/health" > /dev/null && { echo "ready 0"; return; }; sleep 0.2; done
+      echo "died 10"
+    }
+    ladder_serve_teardown() { kill "$1"; wait "$1" 2>/dev/null; echo clean; }
+    serve_route_bad() { :; }; json_str_or_null() { cat > /dev/null; echo null; }; serve_log_tail() { :; }
+    SERVE_STALL_S=1 SERVE_CEILING_S=1 WORK=$(mktemp -d) || exit 2
+    trap '\''rm -rf "${WORK:?}"'\'' EXIT
+    ladder_serve_probe m.gguf --gpu rid cuda' 2> /dev/null
+}
+
+check_served_name() {
+  local src="$1" good good_rc=0 quoted quoted_rc=0 unnamed unnamed_rc=0 null_out null_rc=0
+  good=$(probe_run "$src" good) || good_rc=$?
+  quoted=$(probe_run "$src" quote-id) || quoted_rc=$?
+  unnamed=$(probe_run "$src" unnamed) || unnamed_rc=$?
+  null_out=$(probe_run "$src" null-id) || null_rc=$?
+  if [ "$good_rc" -eq 0 ] && grep -q '"ok":true' <<< "$good" && ! grep -q '"ok":false' <<< "$good" \
+    && [ "$quoted_rc" -eq 0 ] && grep -q '"ok":true' <<< "$quoted" && ! grep -q '"ok":false' <<< "$quoted"; then
+    printf '  ok    %-16s every route answers 200 (incl. quoted/escaped id)\n' "served-name"
+  else
+    printf '  FAIL  %-16s good(%d)=%s quoted(%d)=%s\n' "served-name" "$good_rc" "$good" "$quoted_rc" "$quoted"; return 1
+  fi
+  case "$unnamed|$null_out" in
+    *'"probed":false'*'did not name the model it serves'*'|'*'"probed":false'*'did not name the model it serves'*)
+      [ "$unnamed_rc" -ne 0 ] && [ "$null_rc" -ne 0 ] && { printf '  ok    %-16s probed=false on empty and null id\n' "no-served-name"; return 0; } ;;
+  esac
+  printf '  FAIL  %-16s unnamed(%d)=%s null(%d)=%s\n' "no-served-name" "$unnamed_rc" "$unnamed" "$null_rc" "$null_out"; return 1
+}
+
 if [ "$SELF_TEST" = 1 ]; then
   [ -f "$SCRIPT" ] || { echo "cannot read $SCRIPT" >&2; exit 2; }
   mutant=$(mktemp); trap 'rm -f "$mutant"' EXIT
@@ -258,12 +293,27 @@ if [ "$SELF_TEST" = 1 ]; then
     echo "  RED (expected)"
   fi
 
-  echo "self-test: PASS — red on all four plantings: verdict/explanation x serve/verbs"
+  # Mutant F & G (#7073): served-model discovery hardcoded or fail-closed guard dropped.
+  mutant_f=$(mktemp); mutant_g=$(mktemp); trap 'rm -f "$mutant" "$mutant_c" "$mutant_d" "$mutant_e" "$mutant_f" "$mutant_g"' EXIT
+  sed "s|jq -ser '.*tojson'|printf '\"q\"'|" "$SCRIPT" > "$mutant_f"
+  sed 's/if \[ -z "\$served_json" \]; then/if false; then/' "$SCRIPT" > "$mutant_g"
+  cmp -s "$SCRIPT" "$mutant_f" && { echo "SELF-TEST INCONCLUSIVE: mutant F changed nothing" >&2; exit 1; }
+  cmp -s "$SCRIPT" "$mutant_g" && { echo "SELF-TEST INCONCLUSIVE: mutant G changed nothing" >&2; exit 1; }
+  bash -n "$mutant_f" && bash -n "$mutant_g" || { echo "SELF-TEST INCONCLUSIVE: mutant is invalid bash" >&2; exit 1; }
+  check_served_name "$SCRIPT" > /dev/null || { echo "SELF-TEST FAILED: shipped script failed check_served_name" >&2; exit 1; }
+  if check_served_name "$mutant_f" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: mutant F (hardcoded model name) passed check_served_name" >&2; exit 1
+  fi
+  if check_served_name "$mutant_g" > /dev/null 2>&1; then
+    echo "SELF-TEST FAILED: mutant G (no empty-model guard) passed check_served_name" >&2; exit 1
+  fi
+
+  echo "self-test: PASS — red on all six plantings: verdict/explanation x serve/verbs + served-name/fail-closed"
   exit 0
 fi
 
 echo "ladder serve verdict: a row's green must account for the serve probe ($SCRIPT)"
-if run_table "$SCRIPT" && check_reason "$SCRIPT" && golden_skip_case "$SCRIPT"; then
+if run_table "$SCRIPT" && check_reason "$SCRIPT" && golden_skip_case "$SCRIPT" && check_served_name "$SCRIPT"; then
   echo "OK: a healthy serve keeps a row green; a non-200, an unprobed serve and a failed teardown each redden it AND say why"
   exit 0
 else

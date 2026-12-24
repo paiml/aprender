@@ -1,0 +1,13 @@
+# This file replaces the root .clippy.toml for this crate, so the root's bans are repeated.
+cognitive-complexity-threshold = 15
+type-complexity-threshold = 250
+min-ident-chars-threshold = 1
+disallowed-types = ["f32", "f64"]
+disallowed-methods = [
+    "core::option::Option::unwrap",
+    "core::result::Result::unwrap",
+    "trueno::backends::q4k::colmajor::matmul_q4k_f32_colmajor",
+    "trueno::backends::q4k::colmajor::matmul_q4k_f32_colmajor_dispatch",
+    "trueno::backends::q6k::colmajor::matmul_q6k_f32_colmajor",
+    "trueno::backends::q6k::colmajor::matmul_q6k_f32_colmajor_dispatch",
+]

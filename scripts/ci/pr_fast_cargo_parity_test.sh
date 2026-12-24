@@ -255,5 +255,15 @@ if PATH="$t/redbin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-apr-direct" > "
   no "a failing root e2e run exited 0"
 else ok; fi
 
+# cases 40-41: the tests pr-fast starts call jq (apr-cli's canaries), so the pr-fast image must carry it. Planted: a jq that
+# does not run. The script refuses by name, before any cargo call.
+mkdir -p "$t/nojq"; printf '#!/bin/sh\nexit 127\n' > "$t/nojq/jq"; chmod +x "$t/nojq/jq"
+: > "$t/calls-nojq.txt"
+if CALLS="$t/calls-nojq.txt" PATH="$t/nojq:$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P" > "$t/run-nojq.log" 2>&1; then
+  no "a container without jq exited 0"
+elif grep -qF 'no jq in this container' "$t/run-nojq.log"; then ok
+else no "a container without jq failed for another reason: $(cat "$t/run-nojq.log")"; fi
+if [ -s "$t/calls-nojq.txt" ]; then no "a container without jq still ran cargo: $(cat "$t/calls-nojq.txt")"; else ok; fi
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

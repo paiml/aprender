@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # chaos-baseline.sh - Chaos engineering baseline for aprender-shell
-# Issue #99: renacer chaos testing integration
+# Issue #99: aprender-profile chaos testing integration
 #
 # Toyota Way Principles:
 # - Jidoka: Build quality in through stress testing
@@ -27,19 +27,14 @@ log_info() { echo -e "${GREEN}[INFO]${NC} $*"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
-# Ensure renacer is available
-check_renacer() {
-    if ! command -v renacer &> /dev/null; then
-        log_warn "renacer not found in PATH, attempting to build..."
-        if [[ -d "$PROJECT_ROOT/../renacer" ]]; then
-            cargo build --release --manifest-path "$PROJECT_ROOT/../renacer/Cargo.toml"
-            export PATH="$PROJECT_ROOT/../renacer/target/release:$PATH"
-        else
-            log_error "renacer not found. Install from: cargo install --path ../renacer"
-            exit 1
-        fi
+# Ensure aprender-profile is available. It lives in this repository, so build it if it is missing.
+check_profiler() {
+    if ! command -v aprender-profile &> /dev/null; then
+        log_warn "aprender-profile not found in PATH, building it..."
+        cargo build --release -p aprender-profile --manifest-path "$PROJECT_ROOT/Cargo.toml"
+        export PATH="$PROJECT_ROOT/target/release:$PATH"
     fi
-    log_info "Using renacer: $(which renacer)"
+    log_info "Using aprender-profile: $(command -v aprender-profile)"
 }
 
 # Build aprender-shell in release mode
@@ -83,7 +78,7 @@ test_gentle_chaos() {
     log_info "Running gentle chaos test (CI-safe)..."
 
     local output
-    output=$(renacer --chaos gentle -c -- "$BINARY" suggest "git " --model "$MODEL" 2>&1)
+    output=$(aprender-profile --chaos gentle -c -- "$BINARY" suggest "git " --model "$MODEL" 2>&1)
 
     # Check for anomalies
     if grep -q "ANOMALY" <<< "$output" ; then
@@ -101,7 +96,7 @@ test_memory_pressure() {
     log_info "Running memory pressure test (64MB limit)..."
 
     local output
-    output=$(renacer --chaos-memory-limit 64M -c -- "$BINARY" suggest "cargo " --model "$MODEL" 2>&1)
+    output=$(aprender-profile --chaos-memory-limit 64M -c -- "$BINARY" suggest "cargo " --model "$MODEL" 2>&1)
 
     # Check process completed without OOM
     if grep -q "killed\|OOM\|Cannot allocate" <<< "$output" ; then
@@ -119,7 +114,7 @@ test_cpu_throttle() {
     log_info "Running CPU throttle test (25% CPU)..."
 
     local output
-    output=$(renacer --chaos-cpu-limit 0.25 -c -- "$BINARY" suggest "docker " --model "$MODEL" 2>&1)
+    output=$(aprender-profile --chaos-cpu-limit 0.25 -c -- "$BINARY" suggest "docker " --model "$MODEL" 2>&1)
 
     log_info "CPU throttle: PASS"
     echo "$output" > "$RESULTS_DIR/cpu-throttle.txt"
@@ -130,7 +125,7 @@ test_aggressive_chaos() {
     log_info "Running aggressive chaos test..."
 
     local output
-    output=$(renacer --chaos aggressive -c -- "$BINARY" suggest "kubectl " --model "$MODEL" 2>&1)
+    output=$(aprender-profile --chaos aggressive -c -- "$BINARY" suggest "kubectl " --model "$MODEL" 2>&1)
 
     log_info "Aggressive chaos: PASS"
     echo "$output" > "$RESULTS_DIR/aggressive-chaos.txt"
@@ -138,10 +133,10 @@ test_aggressive_chaos() {
 
 # Signal injection - SIGUSR1/SIGUSR2 handling
 test_signal_injection() {
-    log_info "Running signal injection test (SIGUSR1)..."
+    log_info "Running signal injection test (--chaos-signals)..."
 
     local output
-    output=$(renacer --chaos-signal SIGUSR1 -c -- "$BINARY" suggest "aws " --model "$MODEL" 2>&1)
+    output=$(aprender-profile --chaos-signals -c -- "$BINARY" suggest "aws " --model "$MODEL" 2>&1)
 
     log_info "Signal injection: PASS"
     echo "$output" > "$RESULTS_DIR/signal-injection.txt"
@@ -152,7 +147,7 @@ test_baseline() {
     log_info "Running performance baseline (no chaos)..."
 
     local output
-    output=$(renacer -c --stats-extended -- "$BINARY" suggest "git " --model "$MODEL" 2>&1)
+    output=$(aprender-profile -c --stats-extended -- "$BINARY" suggest "git " --model "$MODEL" 2>&1)
 
     log_info "Baseline complete"
     echo "$output" > "$RESULTS_DIR/baseline.txt"
@@ -203,7 +198,7 @@ main() {
 
     mkdir -p "$RESULTS_DIR"
 
-    check_renacer
+    check_profiler
     build_binary
     create_model
 

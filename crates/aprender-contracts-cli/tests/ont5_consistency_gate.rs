@@ -188,16 +188,101 @@ fn nothing_to_check_declines_and_a_broken_sigma_is_exit_3() {
     assert_eq!(r.code, 3, "{}", show(&r));
 }
 
+const FULL_CONSISTENCY_BASE: &str = r#"metadata:
+  version: "1.0.0"
+  kind: kernel
+  author: PAIML Engineering
+  description: ONT-5 full-run base fixture
+  references:
+    - "ONT-5 fixture"
+equations:
+  identity:
+    formula: "out = x"
+    domain: "x in R^n"
+    codomain: "out in R^n"
+    invariants: ["len(out) = len(x)"]
+    preconditions: ["len(x) > 0"]
+    postconditions: ["len(out) = len(x)"]
+proof_obligations:
+  - type: invariant
+    property: "length preserved"
+    formal: "len(out) = len(x)"
+falsification_tests:
+  - id: FALSIFY-ONT5-B-001
+    rule: "length preserved"
+    prediction: "output length equals input length"
+    if_fails: "length mismatch"
+kani_harnesses:
+  - id: KANI-ONT5-B-001
+    obligation: "length preserved"
+    property: "len(out) = len(x)"
+"#;
+
+const FULL_CONSISTENCY_CHILD: &str = r#"metadata:
+  version: "1.0.0"
+  kind: kernel
+  author: PAIML Engineering
+  description: ONT-5 full-run child fixture
+  references:
+    - "ONT-5 fixture"
+relations:
+  refines: [fixture-base-v1]
+equations:
+  identity:
+    formula: "out = x"
+    domain: "x in R^n"
+    codomain: "out in R^n"
+    invariants: ["len(out) = len(x)"]
+    preconditions: ["len(x) > 0"]
+    postconditions: ["len(out) = len(x)"]
+proof_obligations:
+  - type: invariant
+    property: "length preserved"
+    formal: "len(out) = len(x)"
+falsification_tests:
+  - id: FALSIFY-ONT5-A-001
+    rule: "length preserved"
+    prediction: "output length equals input length"
+    if_fails: "length mismatch"
+kani_harnesses:
+  - id: KANI-ONT5-A-001
+    obligation: "length preserved"
+    property: "len(out) = len(x)"
+"#;
+
 /// R-8: computed in every `pv lint` run, and not armed until the cop arms it.
+/// The repo-corpus check runs via the shared `OnceLock` in `repo_tree_pv`; here we exercise the
+/// same full `pv lint --format json` path on a minimal isolated `<tmp>/contracts` schema-valid
+/// kernel fixture so this binary never repeats the full-repo debug pass.
 #[test]
 fn the_full_run_computes_the_gate_unarmed() {
-    let r = pv(&["lint", s(&repo().join("contracts")), "--format", "json"]);
+    let root = tempfile::tempdir().expect("tempdir");
+    let contracts = root.path().join("contracts");
+    std::fs::create_dir_all(&contracts).expect("mkdir contracts");
+    let sigma = repo().join("tests/fixtures/ont/relations-ok/ontology.yaml");
+    std::fs::copy(&sigma, contracts.join("ontology.yaml")).expect("copy Σ");
+    std::fs::write(
+        contracts.join("fixture-base-v1.yaml"),
+        FULL_CONSISTENCY_BASE,
+    )
+    .expect("write base");
+    std::fs::write(
+        contracts.join("fixture-child-v1.yaml"),
+        FULL_CONSISTENCY_CHILD,
+    )
+    .expect("write child");
+    assert_eq!(pv_sat(&contracts).code, 0);
+
+    let r = pv(&["lint", s(&contracts), "--format", "json"]);
+    assert_eq!(r.code, 0, "{}", show(&r));
     let v = json_of(&r);
     let gate = v["gates"]
         .as_array()
         .and_then(|g| g.iter().find(|x| x["name"] == "ont-consistency"))
         .unwrap_or_else(|| panic!("ont-consistency not computed\n{}", show(&r)));
+    assert_eq!(gate["passed"], true, "{gate}");
     assert_eq!(gate["verdict"], "Pass", "{gate}");
+    assert_eq!(gate["extra"]["checkable_n"], 1, "{gate}");
     let not_armed: Vec<&str> = v["not_armed"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect())

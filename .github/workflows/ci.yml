@@ -281,16 +281,18 @@ jobs:
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
           trap reap EXIT INT TERM
           jobs="${RUNNER_THREAD_CAP:-8}"
+          # Image 66f37b02 carries jq, which the apr-cli canary tests call (pr_fast_cargo.sh refuses without it). It is amd64
+          # only; this job is X64. It also sets RAYON_NUM_THREADS=4: passed empty, so pr_fast_cargo.sh keeps its own default.
           timeout --foreground -k 30 10200 docker run --rm --init --name "$cname" --cpus "$jobs" --memory 32g --memory-swap 32g --pids-limit 8192 \
             --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e USER=runner -e CARGO_HOME=/tmp/cargo \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/tmp/workspace \
             -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
-            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
+            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" -e RAYON_NUM_THREADS= \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
             -e BUILD_PERF_MARKS_FILE=/bp/marks.txt -e BUILD_PERF_REPORTED_FLAG=/bp/reported \
             -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$cargo_home:/tmp/cargo" -v "$reg:/tmp/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" -v "$bp_dir:/bp" \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             bash -c 'set -euo pipefail; mkdir -p /tmp/workspace; cp -a /w/. /tmp/workspace/; cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
       - name: Restore and verify sccache mount ownership inside container (runs on cancel too, BP-28)
         if: always() && steps.build.outcome != 'skipped'
@@ -305,7 +307,7 @@ jobs:
             exit 0
           fi
           docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$SCCACHE_HOST_DIR:/sccache" \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             bash -c 'set -euo pipefail; case "${OWNER:-}" in *[!0-9:]*|*:*:*) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; [0-9]*:[0-9]*) ;; *) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; esac; find /sccache -ignore_readdir_race -user 0 -print0 | xargs -0 -r chown -h "$OWNER"; find /sccache -maxdepth 2 -ignore_readdir_race -ls; bad="$(find /sccache -ignore_readdir_race -user 0)"; if [ -n "$bad" ]; then printf "::error::root-owned entries remain in /sccache:\n%s\n" "$bad"; exit 1; fi; echo "sccache mount ownership verified: 0 root-owned entries in /sccache"'
       - name: Print build performance stats if container did not report (BUILD-PERF-002, runs on green and red)
         if: always()
@@ -499,9 +501,9 @@ jobs:
 
   x86-main:
     needs: [mg-reuse]
-    # GATE-CUT (ORDER 222, #7810): x86-main runs on push and schedule only (never on pull_request).
+    # GATE-CUT (ORDER 222, #7810): x86-main runs on push, schedule and a hand start on main (never on pull_request).
     # The draft guard stays in the `if:` expression per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
@@ -913,9 +915,9 @@ jobs:
 
   determinism:
     needs: [mg-reuse, x86-main]
-    # GATE-CUT (ORDER 222, #7810): determinism runs on push and schedule only (never on pull_request),
+    # GATE-CUT (ORDER 222, #7810): determinism runs on push, schedule and a hand start on main (never on pull_request),
     # with the draft guard kept in `if:` per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 determinism to gx10 build/docker/ephemeral pool.
     runs-on: [self-hosted, Linux, ARM64, gx10, build, docker, ephemeral]
     # PP-19 (guard-cargo#m51): serialize gx10 consumers across workflows.
@@ -1013,7 +1015,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -1102,7 +1104,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always() && (github.event_name == 'push' || github.event_name == 'schedule')
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:

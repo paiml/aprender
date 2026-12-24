@@ -150,7 +150,8 @@ jobs:
           echo "b2-gpu: exit=$rc passed=$passed floor=$MIN_TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$rc" -eq 0 ] || { echo "::error::aprender-gpu lib tests failed on hardware (exit $rc)"; exit 1; }
           [ "$passed" -ge "$MIN_TESTS" ] || { echo "::error::VACUOUS: $passed passed < floor $MIN_TESTS — wrong features?"; exit 1; }
-    if: github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'b2-gpu')
+    # a called run sees its caller's event, so no event name marks a call: a commit without a lane does
+    if: (inputs.ref != '' && inputs.lane == '') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'b2-gpu')
     permissions:
       contents: read
   falsifiers:

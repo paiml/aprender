@@ -941,7 +941,7 @@ jobs:
       - run: bash scripts/release/release_lanes.sh --mutants
       - run: bash scripts/release/falsify_worktree_prune.sh --self-test
       - run: bash scripts/release/falsify_worktree_prune.sh --mutants
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -951,7 +951,7 @@ jobs:
     uses: ./.github/workflows/nightly-gpu.yml
     with:
       ref: ${{ needs.pick.outputs.c }}
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: write
@@ -1020,7 +1020,7 @@ jobs:
           INFRA_TOKEN: ${{ secrets.INFRA_ACTIONS_READ }}
           LANES_REF: ${{ needs.pick.outputs.c }}
         run: bash scripts/release/release_lanes.sh measure cleanroom-cpu
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1066,7 +1066,7 @@ jobs:
         run: git worktree prune && git worktree add --detach "$RUNNER_TEMP/lanes-c" "$REF"
       - id: m
         run: bash scripts/release/release_lanes.sh measure publish-dryrun "$RUNNER_TEMP/lanes-c"
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1160,6 +1160,46 @@ jobs:
       checks: read
       issues: read
       pull-requests: read
+  lanes-ran:
+    name: every release lane job ran
+    # A skipped job is not red, so a night could end green with its lanes never run. On the two release
+    # schedules this job is red, naming each lane job that neither succeeded nor failed. readiness is NOT
+    # listed: it waits for the dogfood-receipt artifact, which no workflow uploads today.
+    needs: [pick, case-table, b2-gpu-at-c, measure-cleanroom-gpu, cleanroom-gpu, measure-cleanroom-cpu, cleanroom-cpu, measure-publish-dryrun, publish-dryrun, rehearsal-pick, rehearsal-models, rehearse]
+    if: always() && github.event_name == 'schedule' && (github.event.schedule == '17 23 * * *' || github.event.schedule == '20 5 * * *')
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: A lane job that was skipped or cancelled is not a pass
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          LANES: >-
+            pick=${{ needs.pick.result }}
+            case-table=${{ needs.case-table.result }}
+            b2-gpu-at-c=${{ needs.b2-gpu-at-c.result }}
+            measure-cleanroom-gpu=${{ needs.measure-cleanroom-gpu.result }}
+            cleanroom-gpu=${{ needs.cleanroom-gpu.result }}
+            measure-cleanroom-cpu=${{ needs.measure-cleanroom-cpu.result }}
+            cleanroom-cpu=${{ needs.cleanroom-cpu.result }}
+            measure-publish-dryrun=${{ needs.measure-publish-dryrun.result }}
+            publish-dryrun=${{ needs.publish-dryrun.result }}
+          REHEARSAL: >-
+            rehearsal-pick=${{ needs.rehearsal-pick.result }}
+            rehearsal-models=${{ needs.rehearsal-models.result }}
+            rehearse=${{ needs.rehearse.result }}
+        run: |
+          rows=$LANES
+          [ "$SCHEDULE" != '20 5 * * *' ] || rows="$rows $REHEARSAL"
+          bad=0
+          for row in $rows; do
+            case "$row" in
+              *=success | *=failure) ;;
+              *) echo "::error::lane job ${row%=*} did not finish (result '${row#*=}'): not a pass"; bad=1 ;;
+            esac
+          done
+          exit "$bad"
   assets-check:
     name: Rehearsal tag, and the rehearsal is still the release's build
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -1193,7 +1233,7 @@ jobs:
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: The workflow is binary-release.yml's build, regenerated, and cannot upload
+      - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
         run: |
           set -euo pipefail
           curl -sSfL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.52.2/yq_linux_amd64
@@ -1220,12 +1260,12 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             image: rust:1.93.0-bookworm
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: x86_64-unknown-linux-gnu
             image: rust:1.93.0-bullseye
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: gx10
@@ -1395,8 +1435,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1564,8 +1604,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -1618,7 +1658,12 @@ jobs:
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
       - name: Preflight — this box has the tools this job assumes
-        run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+        run: |
+          if [ "${{ matrix.host }}" = "gx10" ]; then
+            bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+          else
+            bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+          fi
       - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -1654,12 +1699,13 @@ jobs:
           cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
           grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
           GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
-          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; nvidia-smi -L | head -1
+          GPU_LINE=$(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L | head -1 || echo "none (PTX/dlopen build on ${{ matrix.host }})")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; echo "$GPU_LINE"
           {
             echo "### apr (cuda) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
             echo "- toolchain: $RUSTC"
             echo "- glibc floor of this asset (the container's): $GLIBC"
-            echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
+            echo "- device present on the builder host: $GPU_LINE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the cuda feature is in the artifact
         run: |
@@ -1720,8 +1766,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1912,6 +1958,12 @@ jobs:
           done
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1922,12 +1974,6 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Resolve release tag
-        id: tag
-        run: |
-          TAG="${{ needs.assets-check.outputs.tag }}"
-          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
@@ -2223,7 +2269,7 @@ jobs:
       actions: read
   readiness:
     needs: readiness-inputs
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
+    if: ${{ !cancelled() && !failure() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.result == 'success' && needs.readiness-inputs.outputs.ok == 'yes' }}
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 120
     env:

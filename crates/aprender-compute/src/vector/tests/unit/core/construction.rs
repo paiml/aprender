@@ -196,3 +196,14 @@ fn test_with_alignment_auto_backend_resolution() {
     // Backend::Auto should be resolved to best available backend
     assert_ne!(v.backend(), Backend::Auto);
 }
+
+#[test]
+fn test_as_mut_slice_in_place_reuse() {
+    let mut v = Vector::from_vec(vec![0.0f32; 4]);
+    let ptr = v.as_slice().as_ptr();
+    v.as_mut_slice().copy_from_slice(&[1.5, -2.25, 3.0, 0.5]);
+    assert_eq!(v.as_slice().as_ptr(), ptr);
+    assert_eq!(v.as_slice(), &[1.5, -2.25, 3.0, 0.5]);
+    let other = Vector::from_slice(&[2.0, 4.0, -1.0, 6.0]);
+    assert_eq!(v.dot(&other).unwrap(), -6.0);
+}
