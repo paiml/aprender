@@ -314,6 +314,7 @@ impl ArrayFormatterFactory for MarkedBytes {
         options: &FormatOptions<'a>,
         _field: Option<&'a Field>,
     ) -> std::result::Result<Option<ArrayFormatter<'a>>, ArrowError> {
+        refuse_unread(array.data_type())?;
         if !matches!(
             array.data_type(),
             DataType::Binary
@@ -329,6 +330,17 @@ impl ArrayFormatterFactory for MarkedBytes {
     }
 }
 
+/// `shown_type` does not look inside a union or a run-length array, so two
+/// different values of one can read the same.
+fn refuse_unread(data_type: &DataType) -> std::result::Result<(), ArrowError> {
+    match data_type {
+        DataType::Union(..) | DataType::RunEndEncoded(..) => Err(ArrowError::NotYetImplemented(
+            "different values can read the same".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The values of one column as Arrow shows them, `None` for a missing value.
 /// Two different values have two different texts.
 ///
@@ -336,6 +348,7 @@ impl ArrayFormatterFactory for MarkedBytes {
 /// Returns an error when Arrow cannot show the type or one of the values.
 fn column_values(array: &dyn Array) -> std::result::Result<Vec<Option<String>>, ArrowError> {
     let array = cast(array, &shown_type(array.data_type()))?;
+    refuse_unread(array.data_type())?;
     // Texts inside a list or a record are quoted, so that the text "null" is
     // not a missing value and the text "a, b" is not two texts.
     let quoted = !matches!(
@@ -558,7 +571,11 @@ impl QualityChecker {
         let mut row_count = 0;
 
         for field in schema.fields() {
-            data.insert(field.name().clone(), Vec::new());
+            let name = field.name();
+            if data.insert(name.clone(), Vec::new()).is_some() {
+                let why = format!("column '{name}' occurs twice: results are kept by name");
+                return Err(crate::Error::data(why));
+            }
         }
 
         for batch in dataset.iter() {
