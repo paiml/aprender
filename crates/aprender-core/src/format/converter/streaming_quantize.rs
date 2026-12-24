@@ -166,15 +166,16 @@ pub(crate) fn quantize_q6_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -
 /// Tensors smaller than this are quantized on the calling thread.
 #[cfg(feature = "parallel")]
 const PARALLEL_QUANTIZE_MIN_ELEMENTS: usize = 65_536;
-/// Elements handed to one task, rounded down to whole rows (at least one row).
+/// Elements handed to one task, rounded down to whole rows where rows are padded (at least
+/// one row).
 #[cfg(feature = "parallel")]
 const PARALLEL_QUANTIZE_TASK_ELEMENTS: usize = 16_384;
 
 /// Run `quantize`, a `quantize_q*_k_matrix` that emits `block_bytes` per 256 elements, on
 /// groups of rows in parallel.
 ///
-/// A 2D tensor is padded per row, so its rows are independent. Any other shape is packed as
-/// one flat run of 256-element blocks, so those blocks are the rows.
+/// A 2D tensor is padded per row, so its rows are independent. Without padding, and for any
+/// other shape, the data is one flat run of 256-element blocks, so those blocks are the rows.
 fn quantize_k_matrix_parallel(
     f32_data: &[f32],
     shape: &[usize],
@@ -184,18 +185,18 @@ fn quantize_k_matrix_parallel(
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        let is_matrix = shape.len() == 2;
-        let row = if is_matrix { shape[1] } else { 256 };
         // A matrix whose shape disagrees with its data keeps the serial zero-row handling.
-        let consistent = !is_matrix || shape[0].checked_mul(row) == Some(f32_data.len());
-        if f32_data.len() >= PARALLEL_QUANTIZE_MIN_ELEMENTS && row > 0 && consistent {
+        let consistent = shape.len() != 2 || shape[0].checked_mul(shape[1]) == Some(f32_data.len());
+        if f32_data.len() >= PARALLEL_QUANTIZE_MIN_ELEMENTS && consistent {
+            let pads_rows = shape.len() == 2 && shape[1] % 256 != 0;
+            let row = if pads_rows { shape[1] } else { 256 };
             let row_bytes = row.div_ceil(256) * block_bytes;
             let rows_per_task = (PARALLEL_QUANTIZE_TASK_ELEMENTS / row).max(1);
             let mut out = vec![0u8; f32_data.len().div_ceil(row) * row_bytes];
             out.par_chunks_mut(rows_per_task * row_bytes)
                 .zip(f32_data.par_chunks(rows_per_task * row))
                 .for_each(|(dst, src)| {
-                    let bytes = if is_matrix {
+                    let bytes = if pads_rows {
                         quantize(src, &[src.len() / row, row])
                     } else {
                         quantize(src, &[src.len()])
