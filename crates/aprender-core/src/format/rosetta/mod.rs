@@ -60,6 +60,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod tensor_loader;
+use tensor_loader::OpenModel;
+pub use tensor_loader::TensorLoader;
+
 /// GH-187: Bug classification for common format conversion failures.
 ///
 /// Used in validation and differential tracing to quickly identify the

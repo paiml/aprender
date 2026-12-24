@@ -224,7 +224,7 @@ impl CliError {
     /// A parse failure in model-file bytes already in memory (#3691).
     ///
     /// Same rule as [`CliError::invalid_model_file`]: the format is read from
-    /// the bytes' magic, never assumed. `apr hex` reads the whole file before
+    /// the bytes' magic, never assumed. `apr hex` maps the whole file before
     /// dispatching, so its SafeTensors header reader passes what it holds.
     pub(crate) fn invalid_model_bytes(bytes: &[u8], message: impl Into<String>) -> Self {
         Self::InvalidModelFile {
