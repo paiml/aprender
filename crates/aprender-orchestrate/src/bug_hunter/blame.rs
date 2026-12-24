@@ -51,33 +51,38 @@ impl BlameCache {
         Some(blame)
     }
 
-    /// Prefetch blame info for multiple lines in a file (batch optimization).
+    /// Prefetch blame info for multiple lines of one file, so that the
+    /// [`Self::get_blame`] calls for them do not each start a git process.
+    ///
+    /// Only an answer is cached. When git refuses the batch (an untracked file,
+    /// one line past the end) nothing is, and `get_blame` asks line by line.
     pub fn prefetch_file(&mut self, project_path: &Path, file: &Path, lines: &[usize]) {
-        if lines.is_empty() {
-            return;
-        }
-
         let file_str = file.to_string_lossy().to_string();
 
         // Check which lines we don't have cached
-        let uncached: Vec<usize> = lines
+        let mut uncached: Vec<usize> = lines
             .iter()
             .filter(|&&l| !self.cache.contains_key(&(file_str.clone(), l)))
             .copied()
             .collect();
-
-        if uncached.is_empty() {
-            return;
+        uncached.sort_unstable();
+        uncached.dedup();
+        if uncached.len() < 2 {
+            return; // one line is one process either way
         }
 
-        // Batch fetch all blame info for the file
-        if let Some(all_blames) = get_blame_for_file(project_path, file) {
-            for (line, blame) in all_blames {
+        for batch in uncached.chunks(MAX_LINES_PER_BLAME) {
+            for (line, blame) in get_blame_for_lines(project_path, file, batch).unwrap_or_default()
+            {
                 self.cache.insert((file_str.clone(), line), blame);
             }
         }
     }
 }
+
+/// Line ranges passed to one git process; keeps the command line far below the
+/// operating system's limit on argument bytes.
+const MAX_LINES_PER_BLAME: usize = 1000;
 
 /// Get blame info for a specific line using git blame.
 fn get_blame_for_line(project_path: &Path, file: &Path, line: usize) -> Option<BlameInfo> {
@@ -100,11 +105,22 @@ fn get_blame_for_line(project_path: &Path, file: &Path, line: usize) -> Option<B
     parse_porcelain_blame(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Get blame info for an entire file (more efficient for multiple lines).
-fn get_blame_for_file(project_path: &Path, file: &Path) -> Option<HashMap<usize, BlameInfo>> {
+/// Get blame info for some lines of a file with a single git process.
+///
+/// `--line-porcelain`, not `--porcelain`: the latter prints a commit's author and
+/// date only at its first line, and [`parse_porcelain_blame_full`] does not carry
+/// them over to the next.
+fn get_blame_for_lines(
+    project_path: &Path,
+    file: &Path,
+    lines: &[usize],
+) -> Option<HashMap<usize, BlameInfo>> {
     let output = Command::new("git")
         .current_dir(project_path)
-        .args(["blame", "--porcelain", &file.to_string_lossy()])
+        .arg("blame")
+        .args(lines.iter().map(|line| format!("-L{line},{line}")))
+        .arg("--line-porcelain")
+        .arg(&*file.to_string_lossy())
         .output()
         .ok()?;
 
@@ -644,7 +660,95 @@ filename test.rs
         let file = Path::new("src/main.rs");
         // Lines not in cache, but git blame will fail for nonexistent path
         cache.prefetch_file(path, file, &[1, 2, 3]);
-        // No entries should be added since get_blame_for_file returns None
+        // No entries should be added since get_blame_for_lines returns None
         assert!(cache.cache.is_empty());
+    }
+
+    /// A repository whose `f.rs` has lines from three authors, interleaved, and
+    /// lines not committed yet; plus an untracked file.
+    fn repo_with_history() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            // Set when the tests run inside a git hook; they would point at that repository.
+            for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+                git.env_remove(var);
+            }
+            let status = git.current_dir(dir.path()).args(args).status();
+            assert!(status.expect("git runs").success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+        for (i, author) in ["Ann B", "\u{c9}va", "author X"].iter().enumerate() {
+            for line in lines.iter_mut().skip(i).step_by(i * 2 + 1) {
+                line.push_str(" author Nobody");
+            }
+            std::fs::write(dir.path().join("f.rs"), lines.join("\n")).expect("write");
+            git(&["add", "f.rs"]);
+            let name = format!("user.name={author}");
+            let date = format!("{} +0000", 1_704_067_200 + 86_400 * 40 * i);
+            git(&[
+                "-c",
+                &name,
+                "-c",
+                "user.email=a@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--no-verify",
+                "-m",
+                "abcdef0123456789abcdef0123456789abcdef01 1 1 1",
+                "--date",
+                &date,
+            ]);
+        }
+        lines[9] = "not committed".to_string();
+        std::fs::write(dir.path().join("f.rs"), lines.join("\n")).expect("write");
+        std::fs::write(dir.path().join("untracked.rs"), "a\nb\n").expect("write");
+        dir
+    }
+
+    /// A prefetched line must read as the same line asked for on its own.
+    #[test]
+    fn test_prefetch_equals_one_blame_per_line() {
+        let dir = repo_with_history();
+        let show = |b: Option<BlameInfo>| b.map(|b| (b.author, b.commit, b.date));
+        let all: Vec<usize> = (1..=30).collect();
+        let cases: [(&str, &[usize]); 7] = [
+            ("f.rs", &all),
+            ("f.rs", &[7, 3, 3, 30, 10, 7]),
+            ("f.rs", &[5]),
+            ("f.rs", &[2, 31]), // past the end: git refuses the batch
+            ("f.rs", &[0, 4]),
+            ("untracked.rs", &[1, 2]),
+            ("missing.rs", &[1, 2]),
+        ];
+        let mut authors = std::collections::BTreeSet::new();
+        for (file, lines) in cases {
+            let file = Path::new(file);
+            let mut cache = BlameCache::new();
+            cache.prefetch_file(dir.path(), file, lines);
+            for &line in lines {
+                let got = show(cache.get_blame(dir.path(), file, line));
+                assert_eq!(
+                    got,
+                    show(get_blame_for_line(dir.path(), file, line)),
+                    "{file:?}:{line}"
+                );
+                authors.extend(got.map(|b| b.0));
+            }
+        }
+        assert_eq!(authors.len(), 4, "three authors and the uncommitted line: {authors:?}");
+    }
+
+    #[test]
+    fn test_prefetch_fills_the_cache_in_one_go() {
+        let dir = repo_with_history();
+        let mut cache = BlameCache::new();
+        cache.prefetch_file(dir.path(), Path::new("f.rs"), &[1, 2, 9]);
+        let mut lines: Vec<usize> = cache.cache.keys().map(|(_, line)| *line).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [1, 2, 9]);
     }
 }
