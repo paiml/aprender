@@ -80,6 +80,161 @@ pub struct SymmetricEigen {
     pub(crate) backend: Backend,
 }
 
+/// True if every `a[i][j]` has the same bits as `a[j][i]`.
+fn is_exactly_symmetric(a: &[f32], n: usize) -> bool {
+    (0..n).all(|i| (0..i).all(|j| a[i * n + j].to_bits() == a[j * n + i].to_bits()))
+}
+
+/// Rows `p` and `q` of a row-major `n x n` matrix, `p < q`.
+fn two_rows(m: &mut [f32], n: usize, p: usize, q: usize) -> (&mut [f32], &mut [f32]) {
+    let (head, tail) = m.split_at_mut(q * n);
+    (&mut head[p * n..(p + 1) * n], &mut tail[..n])
+}
+
+/// Make column `i` equal to row `i`.
+fn copy_row_to_column(a: &mut [f32], n: usize, i: usize) {
+    for k in 0..n {
+        a[k * n + i] = a[i * n + k];
+    }
+}
+
+/// One Jacobi rotation, chosen to zero out `a[p][q]` and `a[q][p]`.
+///
+/// Uses the numerically stable formula from:
+/// Golub & Van Loan, "Matrix Computations", 4th Edition
+#[derive(Clone, Copy)]
+struct Rotation {
+    c: f32,
+    s: f32,
+    /// New `a[p][p]`.
+    app: f32,
+    /// New `a[q][q]`.
+    aqq: f32,
+}
+
+impl Rotation {
+    /// `None` if `a[p][q]` is already zero.
+    #[inline]
+    fn annihilating(a: &[f32], n: usize, p: usize, q: usize) -> Option<Self> {
+        let app = a[p * n + p];
+        let aqq = a[q * n + q];
+        let apq = a[p * n + q];
+
+        // Skip if already zero
+        if apq.abs() < 1e-15 {
+            return None;
+        }
+
+        // Compute rotation parameters using numerically stable formula
+        // tau = (aqq - app) / (2 * apq)
+        // t = sign(tau) / (|tau| + sqrt(1 + tau^2))  (avoiding catastrophic cancellation)
+        // c = 1 / sqrt(1 + t^2)
+        // s = t * c
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        Some(Self { c, s: t * c, app: app - t * apq, aqq: aqq + t * apq })
+    }
+
+    /// Replace each pair `(x[k], y[k])` with its rotated values.
+    #[inline]
+    fn apply_to_rows(&self, x: &mut [f32], y: &mut [f32]) {
+        let (c, s) = (self.c, self.s);
+        for (xk, yk) in x.iter_mut().zip(y) {
+            let (x0, y0) = (*xk, *yk);
+            *xk = c * x0 - s * y0;
+            *yk = s * x0 + c * y0;
+        }
+    }
+
+    /// Set the four elements where rows and columns `p` and `q` cross.
+    #[inline]
+    fn set_crossings(&self, a: &mut [f32], n: usize, p: usize, q: usize) {
+        a[p * n + p] = self.app;
+        a[q * n + q] = self.aqq;
+        a[p * n + q] = 0.0;
+        a[q * n + p] = 0.0;
+    }
+
+    /// Rotate a matrix that is symmetric bit for bit: rows `p` and `q` hold the same
+    /// values as the columns but are contiguous. Column `q` is then copied from row `q`.
+    ///
+    /// Column `p` is left stale. No other rotation with the same `p` reads it, so the
+    /// caller copies it once, after the last of them.
+    #[inline]
+    fn apply_by_rows(&self, a: &mut [f32], n: usize, p: usize, q: usize) {
+        let (row_p, row_q) = two_rows(a, n, p, q);
+        self.apply_to_rows(row_p, row_q);
+        self.set_crossings(a, n, p, q);
+        copy_row_to_column(a, n, q);
+    }
+
+    /// Rotate any matrix. The new values come from columns `p` and `q`, so this is the
+    /// one to use while rows and columns can still differ.
+    #[inline]
+    fn apply_by_columns(&self, a: &mut [f32], n: usize, p: usize, q: usize) {
+        let (c, s) = (self.c, self.s);
+        self.set_crossings(a, n, p, q);
+        for k in 0..n {
+            if k != p && k != q {
+                let akp = a[k * n + p];
+                let akq = a[k * n + q];
+                a[k * n + p] = c * akp - s * akq;
+                a[p * n + k] = a[k * n + p];
+                a[k * n + q] = s * akp + c * akq;
+                a[q * n + k] = a[k * n + q];
+            }
+        }
+    }
+
+    /// `v` holds one eigenvector per row.
+    #[inline]
+    fn apply_to_eigenvectors(&self, v: &mut [f32], n: usize, p: usize, q: usize) {
+        let (vp, vq) = two_rows(v, n, p, q);
+        self.apply_to_rows(vp, vq);
+    }
+}
+
+/// One sweep of cyclic Jacobi: rotate every pair `(i, j)`, `i < j`, whose element is not
+/// yet below `tolerance`. Returns true if there was none.
+fn jacobi_sweep(a: &mut [f32], v: &mut [f32], n: usize, tolerance: f32) -> bool {
+    let mut converged = true;
+
+    // A rotation leaves rows and columns p and q equal, so an input that is not
+    // exactly symmetric normally passes this test from the second sweep on. Rows
+    // shorter than a vector gain nothing.
+    let by_rows = n >= 8 && is_exactly_symmetric(a, n);
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            // Skip if already small enough
+            if a[i * n + j].abs() < tolerance {
+                continue;
+            }
+
+            converged = false;
+            let Some(rotation) = Rotation::annihilating(a, n, i, j) else {
+                continue;
+            };
+            if by_rows {
+                rotation.apply_by_rows(a, n, i, j);
+            } else {
+                rotation.apply_by_columns(a, n, i, j);
+            }
+            rotation.apply_to_eigenvectors(v, n, i, j);
+        }
+        if by_rows {
+            copy_row_to_column(a, n, i);
+        }
+    }
+    converged
+}
+
 impl SymmetricEigen {
     /// Computes eigendecomposition of a symmetric matrix
     ///
@@ -157,7 +312,8 @@ impl SymmetricEigen {
         let frobenius_sq: f32 = a.iter().map(|x| x * x).sum();
         let tolerance = CONVERGENCE_THRESHOLD * frobenius_sq.sqrt().max(1.0);
 
-        // Initialize eigenvectors to identity matrix
+        // Initialize eigenvectors to identity matrix. They are kept as rows until the
+        // end, so that a rotation runs over two contiguous slices.
         let mut v = vec![0.0f32; n * n];
         for i in 0..n {
             v[i * n + i] = 1.0;
@@ -166,22 +322,7 @@ impl SymmetricEigen {
         // Jacobi iteration with sweep strategy
         // Each sweep processes all off-diagonal elements once
         for _sweep in 0..MAX_JACOBI_SWEEPS {
-            // Cyclic Jacobi: process all pairs (i, j) where i < j
-            let mut converged = true;
-
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let aij = a[i * n + j];
-
-                    // Skip if already small enough
-                    if aij.abs() < tolerance {
-                        continue;
-                    }
-
-                    converged = false;
-                    Self::jacobi_rotate(&mut a, &mut v, n, i, j, backend);
-                }
-            }
+            let converged = jacobi_sweep(&mut a, &mut v, n, tolerance);
 
             if converged {
                 // Extract eigenvalues from diagonal
@@ -201,7 +342,7 @@ impl SymmetricEigen {
                 let mut eigenvector_data = vec![0.0f32; n * n];
                 for (new_col, &old_col) in indices.iter().enumerate() {
                     for row in 0..n {
-                        eigenvector_data[row * n + new_col] = v[row * n + old_col];
+                        eigenvector_data[row * n + new_col] = v[old_col * n + row];
                     }
                 }
 
@@ -242,70 +383,6 @@ impl SymmetricEigen {
         }
 
         (p, q, max_val)
-    }
-
-    /// Apply Jacobi rotation to zero out a[p][q] and a[q][p]
-    ///
-    /// Uses the numerically stable formula from:
-    /// Golub & Van Loan, "Matrix Computations", 4th Edition
-    #[inline]
-    fn jacobi_rotate(
-        a: &mut [f32],
-        v: &mut [f32],
-        n: usize,
-        p: usize,
-        q: usize,
-        _backend: Backend,
-    ) {
-        let app = a[p * n + p];
-        let aqq = a[q * n + q];
-        let apq = a[p * n + q];
-
-        // Skip if already zero
-        if apq.abs() < 1e-15 {
-            return;
-        }
-
-        // Compute rotation parameters using numerically stable formula
-        // tau = (aqq - app) / (2 * apq)
-        // t = sign(tau) / (|tau| + sqrt(1 + tau^2))  (avoiding catastrophic cancellation)
-        // c = 1 / sqrt(1 + t^2)
-        // s = t * c
-        let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
-            1.0 / (tau + (1.0 + tau * tau).sqrt())
-        } else {
-            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-        };
-
-        let c = 1.0 / (1.0 + t * t).sqrt();
-        let s = t * c;
-
-        // Update diagonal elements
-        a[p * n + p] = app - t * apq;
-        a[q * n + q] = aqq + t * apq;
-        a[p * n + q] = 0.0;
-        a[q * n + p] = 0.0;
-
-        // Update off-diagonal elements in rows/columns p and q
-        for k in 0..n {
-            if k != p && k != q {
-                let akp = a[k * n + p];
-                let akq = a[k * n + q];
-                a[k * n + p] = c * akp - s * akq;
-                a[p * n + k] = a[k * n + p];
-                a[k * n + q] = s * akp + c * akq;
-                a[q * n + k] = a[k * n + q];
-            }
-        }
-
-        // Update eigenvector matrix
-        for k in 0..n {
-            let vkp = v[k * n + p];
-            let vkq = v[k * n + q];
-            v[k * n + p] = c * vkp - s * vkq;
-            v[k * n + q] = s * vkp + c * vkq;
-        }
     }
 
     /// GPU implementation for large matrices
