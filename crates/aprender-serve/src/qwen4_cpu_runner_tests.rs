@@ -3909,3 +3909,117 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         "restore_state_for_step(Lite) Err must leave self.ple unchanged"
     );
 }
+
+/// Routed experts read one at a time give the MoE output of the whole stacked tensors, bit for
+/// bit, and refuse the same inputs with the same text.
+#[test]
+fn on_demand_experts_match_the_whole_expert_tensors() {
+    const KEYS: [&str; 3] = [
+        "ffn_gate_exps.weight",
+        "ffn_up_exps.weight",
+        "ffn_down_exps.weight",
+    ];
+    let p = fixture_path("ondemand-experts");
+    // 9 experts of 4 rows x 16_384 columns of f32 is over the 2 MiB cache limit.
+    let big_len = 9 * 4 * 16_384;
+    let extra = [
+        (
+            "blk.0.big_exps.weight",
+            vec![16_384, 4, 9],
+            f32_bytes(big_len, 77, 0.03, 0.0),
+        ),
+        (
+            "blk.0.flat_exps.weight",
+            vec![8, 8],
+            f32_bytes(64, 78, 0.03, 0.0),
+        ),
+    ];
+    write_tiny_qwen4_gguf_extra(&p, false, &extra);
+    let mut r = Qwen4CpuRunner::open(&p, 8).expect("open");
+
+    // The step, against the one that held all three stacked tensors.
+    let whole_moe = |r: &Qwen4CpuRunner, il: usize, x: &[f32]| -> OpResult<Vec<f32>> {
+        let m = r.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
+        let w = MoeQWeights {
+            router: qm(&m[0])?,
+            experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?],
+            shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?],
+            shared_gate: qm(&m[7])?,
+        };
+        qmat_moe(&r.cfg.layer, &w, x)
+    };
+    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+    for top_k in [1, 2] {
+        r.cfg.layer.top_k = top_k;
+        for il in 0..2 {
+            for seed in 0..40usize {
+                let x: Vec<f32> = (0..8)
+                    .map(|i| ((i * 7 + seed * 5) % 19) as f32 * 0.11 - 1.0)
+                    .collect();
+                let want = bits(whole_moe(&r, il, &x).expect("whole"));
+                for whole_max in [0, 128, RAW_CACHE_MAX_BYTES] {
+                    let (out, qtype) = r.moe_cpu(il, &x, whole_max).expect("on demand");
+                    assert_eq!(bits(out), want, "layer {il}, limit {whole_max}");
+                    assert_eq!(qtype, GGUF_TYPE_F32);
+                }
+            }
+            for bad in [vec![0.0f32; 7], vec![f32::NAN; 8]] {
+                assert_eq!(
+                    r.moe_cpu(il, &bad, 0).map(|o| bits(o.0)),
+                    whole_moe(&r, il, &bad).map(bits),
+                    "a refused input is refused with the same text"
+                );
+            }
+        }
+    }
+    for il in [0, 2] {
+        // Layer 2 does not exist: the first missing tensor is named, as before.
+        r.cfg.layer.top_k = 0;
+        let x = [0.0f32; 8];
+        assert_eq!(
+            r.moe_cpu(il, &x, 0).expect_err("refused"),
+            whole_moe(&r, il, &x).expect_err("refused")
+        );
+    }
+
+    // Each expert's matrix, and which tensors are held whole.
+    for key in KEYS {
+        assert!(matches!(
+            r.expert_stack(0, key, RAW_CACHE_MAX_BYTES),
+            Ok(ExpertStack::Whole(_))
+        ));
+    }
+    let big = r.raw("blk.0.big_exps.weight").expect("whole big tensor");
+    let mut lazy = r
+        .expert_stack(0, "big_exps.weight", RAW_CACHE_MAX_BYTES)
+        .expect("big stack");
+    assert!(matches!(lazy, ExpertStack::OnDemand { .. }));
+    assert_eq!(lazy.shape(), qe(&big).map(|e| e.shape()));
+    assert_eq!(lazy.shape(), Ok([9, 4, 16_384]));
+    for id in [8, 0, 3, 3] {
+        let whole = qe(&big).expect("experts").expert(id).expect("expert");
+        let one = lazy.expert(&r.reader, id).expect("one expert");
+        assert_eq!((one.rows(), one.cols()), (whole.rows(), whole.cols()));
+        for row in 0..4 {
+            assert_eq!(
+                bits(one.row(row).expect("row")),
+                bits(whole.row(row).expect("row"))
+            );
+        }
+    }
+    assert!(
+        lazy.expert(&r.reader, 9).is_err(),
+        "expert 9 is past the end"
+    );
+
+    // Dims that are not a stack are refused with `QExperts::new`'s text, and so is a dtype.
+    let flat = r.raw("blk.0.flat_exps.weight").expect("flat");
+    let flat_lazy = r.expert_stack(0, "flat_exps.weight", 0).expect("stack");
+    assert_eq!(flat_lazy.shape(), qe(&flat).map(|e| e.shape()));
+    assert!(flat_lazy.shape().is_err());
+    assert_eq!(
+        QExperts::shape_of("t", 24, &[2, 2, 2]),
+        QExperts::new("t", 24, &[2, 2, 2], &[0; 8]).map(|e| e.shape())
+    );
+    let _ = std::fs::remove_dir_all(p.parent().expect("fixture dir"));
+}
