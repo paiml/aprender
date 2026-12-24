@@ -200,9 +200,9 @@ const PROPERTY_CASES: &[(&str, &str, &str, &str)] = &[
         "pattern",
     ),
     (
-        "sh:pattern \"^ab$\" , sh:flags \"i\"",
-        "ex:i ex:p \"AB\" .",
-        "ex:i ex:p \"ABC\" .",
+        "sh:pattern \"^a.b$\" , sh:flags \"s\"",
+        "ex:i ex:p \"axb\" .",
+        "ex:i ex:p \"axc\" .",
         "pattern",
     ),
     (
@@ -451,6 +451,39 @@ fn severity_message_and_deactivated() {
     assert!(components(words, "", "").is_empty());
 }
 
+/// SHACL §2.1.5 deactivates for the value `true`: the term `"1"^^xsd:boolean` is another one.
+#[test]
+fn only_true_itself_deactivates() {
+    let body = "sh:property [ sh:path ex:p , sh:minCount 1 , sh:deactivated \"1\"^^xsd:boolean ]";
+    assert_eq!(components(body, "", ""), ["minCount"]);
+    let root = "sh:deactivated \"1\"^^xsd:boolean ; sh:property [ sh:path ex:p , sh:minCount 1 ]";
+    assert_eq!(components(root, "", ""), ["minCount"]);
+}
+
+#[test]
+fn a_literal_that_is_not_judged_is_named() {
+    for text in [
+        "ex:i ex:p \"NaN\"^^xsd:float .",
+        "ex:i ex:p \"-0.000000000000000000000000000000000000000000000000001\"^^xsd:decimal .",
+        "ex:i ex:p \"-0\"^^xsd:double .",
+        "ex:i ex:p \"1000000000-01-01\"^^xsd:date .",
+        "ex:i ex:p \"-1000000000-01-01T00:00:00\"^^xsd:dateTime .",
+    ] {
+        assert!(unjudged_literal(&graph(text)).is_some(), "{text}");
+    }
+    for text in [
+        "ex:i ex:p \"0\"^^xsd:double .",
+        "ex:i ex:p \"-1\"^^xsd:float .",
+        "ex:i ex:p \"-0\"^^xsd:integer .",
+        "ex:i ex:p \"999999999-01-01\"^^xsd:date .",
+        "ex:i ex:p \"notadate-of-any-year\"^^xsd:date .",
+        "ex:i ex:p \"NaN\" .",
+        "ex:i ex:p ex:NaN .",
+    ] {
+        assert_eq!(unjudged_literal(&graph(text)), None, "{text}");
+    }
+}
+
 #[test]
 fn every_refusal_names_what_it_refuses() {
     let p = |c: &str| format!("sh:property [ sh:path ex:p , {c} ]");
@@ -474,6 +507,7 @@ fn every_refusal_names_what_it_refuses() {
             "sh:datatype on a node shape",
         ),
         (p("sh:closed true"), "", "sh:closed on a property shape"),
+        (p("sh:maxCount 2147483648"), "", "is not a count"),
         (
             p("sh:property [ sh:path ex:q ]"),
             "",
@@ -543,6 +577,14 @@ fn every_refusal_names_what_it_refuses() {
         (p("sh:pattern 1"), "", "is not a string"),
         (p("sh:flags \"i\""), "", "sh:flags"),
         (p("sh:pattern \"a\" , sh:flags \"m\""), "", "sh:flags"),
+        (p("sh:pattern \"a\" , sh:flags \"i\""), "", "sh:flags"),
+        (p("sh:pattern \"a{2,x}\""), "", "`{` that opens no count"),
+        (
+            "sh:property [ sh:path rdf:nil ]".into(),
+            "",
+            "not a predicate",
+        ),
+        (p("sh:hasValue \"NaN\"^^xsd:double"), "", "the literal"),
         (p("sh:pattern \"a$b\""), "", "`$` before the end"),
         (p("sh:pattern \"a\" , sh:flags \"x\""), "", "sh:flags"),
         (p("sh:qualifiedMinCount 1"), "", "go together"),

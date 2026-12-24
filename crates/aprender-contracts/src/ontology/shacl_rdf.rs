@@ -15,12 +15,44 @@ use crate::ontology::shacl_scope::{
 };
 use crate::ontology::shacl_terms::{malformed, name, unsupported, Terms};
 use crate::ontology::shacl_values::VALUE_COMPONENTS;
-use crate::ontology::shapes::{NodeShape, PropertyShape, Qualified, ShapeError};
+use crate::ontology::shapes::{NodeShape, PropertyShape, Qualified, ShapeError, XSD_NS};
 use crate::ontology::shapes_logic::Logic;
 
 /// How deep shapes may refer to shapes, and how many a file may unfold to.
 const MAX_DEPTH: usize = 64;
 const MAX_SHAPES: usize = 100_000;
+
+/// The first literal of `graph` that no verdict is given about: white space round a value that is no string,
+/// which Apache Jena reads and this engine does not, and an `xsd:float` or `xsd:double` that is `NaN` or a
+/// negative zero, which Jena orders as Java does and SPARQL does not; and an `xsd:date` or `xsd:dateTime` whose
+/// year has more than 9 digits, which Jena reads and this engine does not.
+#[must_use]
+pub fn unjudged_literal(graph: &Graph) -> Option<String> {
+    let unjudged = |(value, datatype): (&str, &str)| {
+        let Some(local) = datatype.strip_prefix(XSD_NS).filter(|l| *l != "string") else {
+            return false;
+        };
+        let number = match local {
+            "double" => value.parse::<f64>().ok(),
+            "float" => value.parse::<f32>().ok().map(f64::from),
+            _ => None,
+        };
+        let year = value.strip_prefix('-').unwrap_or(value).split('-').next();
+        let far = matches!(local, "date" | "dateTime")
+            && year.is_some_and(|y| y.len() > 9 && y.bytes().all(|b| b.is_ascii_digit()));
+        // a negative number too small for a float is -0.0 beside one, which Java orders below 0
+        let under = value.starts_with('-')
+            && value.bytes().any(|b| matches!(b, b'1'..=b'9'))
+            && value.parse::<f32>().is_ok_and(|x| x == 0.0);
+        far || under
+            || value.trim() != value
+            || number.is_some_and(|x| x.is_nan() || (x == 0.0 && x.is_sign_negative()))
+    };
+    let mut objects = graph.iter().map(|t| &t.object);
+    objects
+        .find(|o| o.as_literal().is_some_and(unjudged))
+        .map(ToString::to_string)
+}
 
 /// The shapes of `graph` that have a target, one per target.
 ///
@@ -28,6 +60,10 @@ const MAX_SHAPES: usize = 100_000;
 /// [`ShapeError`] for anything that is not judged exactly, and for a graph with no shape to judge.
 pub fn shapes_from_graph(graph: &Graph) -> Result<Vec<NodeShape>, ShapeError> {
     refuse_unknown(graph)?;
+    if let Some(literal) = unjudged_literal(graph) {
+        let what = format!("the literal {literal}");
+        return Err(unsupported("shapes", what));
+    }
     let mut reader = Reader {
         terms: Terms { graph },
         stack: Vec::new(),

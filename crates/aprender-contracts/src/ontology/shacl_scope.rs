@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::ontology::rdf::{Graph, Term, RDF_TYPE};
 use crate::ontology::shacl_terms::{name, sh, unsupported, Terms, SH_NS};
 use crate::ontology::shacl_values::VALUE_COMPONENTS;
-use crate::ontology::shapes::{is_instance_term, PropertyShape, Severity, ShapeError};
+use crate::ontology::shapes::{is_instance_term, PropertyShape, Severity, ShapeError, RDF_NS};
 use crate::ontology::shapes_logic::Logic;
 
 const RDFS_CLASS: &str = "http://www.w3.org/2000/01/rdf-schema#Class";
@@ -146,9 +146,11 @@ pub fn path(terms: Terms<'_>, node: &Term) -> Result<String, ShapeError> {
     if value.is_blank() && steps.len() < 2 {
         return Err(bad("that is neither a predicate nor a sequence"));
     }
+    let nil = format!("{RDF_NS}nil");
     let steps: Vec<&str> = steps
         .iter()
-        .map(|s| s.as_iri().filter(|i| !i.contains(' ')))
+        // `()` is the empty sequence, not a predicate named rdf:nil
+        .map(|s| s.as_iri().filter(|i| !i.contains(' ') && *i != nil))
         .collect::<Option<_>>()
         .ok_or_else(|| bad("with a step that is not a predicate"))?;
     Ok(steps.join(" "))

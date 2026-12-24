@@ -102,13 +102,15 @@ impl<'g> Terms<'g> {
         }
     }
 
-    /// A boolean that is `false` when absent.
+    /// A boolean that is `false` when absent. `sh:deactivated` is read as a term: only `true` itself deactivates
+    /// (SHACL §2.1.5), so `"1"^^xsd:boolean` does not.
     ///
     /// # Errors
     /// A second value, or one that is no boolean.
     pub fn flag(&self, node: &Term, local: &str) -> Result<bool, ShapeError> {
         match self.one(node, local)?.map(|v| (v, v.as_literal())) {
             None => Ok(false),
+            Some((_, Some(("1", XSD_BOOLEAN)))) if local == "deactivated" => Ok(false),
             Some((_, Some(("true" | "1", XSD_BOOLEAN)))) => Ok(true),
             Some((_, Some(("false" | "0", XSD_BOOLEAN)))) => Ok(false),
             Some((v, _)) => Err(malformed(
@@ -126,9 +128,11 @@ impl<'g> Terms<'g> {
         let Some(v) = self.one(node, local)? else {
             return Ok(None);
         };
+        // Jena holds no count over `i32::MAX`
         v.as_literal()
             .filter(|(_, datatype)| *datatype == XSD_INTEGER)
-            .and_then(|(value, _)| value.parse().ok())
+            .and_then(|(value, _)| value.parse::<i32>().ok())
+            .and_then(|n| usize::try_from(n).ok())
             .map(Some)
             .ok_or_else(|| malformed(&name(node), format!("sh:{local} {v} is not a count")))
     }
