@@ -1,5 +1,5 @@
 metadata:
-  version: "1.3.1"
+  version: "1.4.0"
   created: "2026-12-23"
   author: PAIML Engineering
   kind: pattern
@@ -7,8 +7,8 @@ metadata:
   references:
     - "aprender#9784"
 name: world-lander-v1
-version: "1.3.1"
-scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot."
+version: "1.4.0"
+scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot, a judge."
 status: active
 equations:
   step:
@@ -36,6 +36,15 @@ equations:
     postconditions:
       - "the tests pin the numbers of named plays; a comparison of machines, no seal against a builder of plays"
       - "not every change shows: two states 64 places apart can change places and keep the number"
+    lean_theorem: none — L4 not declared
+  judge:
+    formula: "every tilt, press and path of answers of step, with numbers nobody has fixed"
+    domain: "the rules of step"
+    codomain: "the number of cases walked, or why not"
+    invariants:
+      - "it calls step, holds no copy of a rule, and takes no number that overflowed for another"
+    postconditions:
+      - "accepted: one tick of the clock. Past 31 questions a world asking only its wait is refused; with a second ask in the wait it never returns"
     lean_theorem: none — L4 not declared
 proof_obligations:
   - type: invariant
@@ -67,3 +76,8 @@ falsification_tests:
     prediction: "other numbers are refused, and all 104 table entries follow the rule"
     test: "cargo test -p aprender-world --lib -- only_the_64_starts the_push_table"
     if_fails: "a start outside the 64 exists, or a table entry changed"
+  - id: FALSIFY-WORLD-LANDER-006
+    rule: "the judge"
+    prediction: "7410 cases, at most 14 questions a tick; two broken rules and a clock asking 32 questions are refused"
+    test: "cargo test -p aprender-world --lib -- judge::"
+    if_fails: "a rule changed, or the judge walks or checks less than it says"
