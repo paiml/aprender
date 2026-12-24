@@ -960,7 +960,6 @@ debug = 0
 # workspace root so dev-only profiles stop being published. Tracked in #2571.
 [profile.dev.package.proptest]
 debug-assertions = false
-opt-level = 3 # its value trees are non-generic code: any::<f32>() costs 30-50 us per element at 0
 
 # ----------------------------------------------------------------------------
 # x86-main SLOW tests: debug builds do not inline trueno's SIMD intrinsics
@@ -1001,7 +1000,6 @@ opt-level = 3
 #   memchr            the falsification checks search every source file for every pattern
 #   rand_chacha,      the seeded RNG under every proptest case and Monte Carlo path
 #   ppv-lite86
-#   apr-format        writes, reads and checksums every .apr file the format tests round-trip
 # No parameter, input or assertion changes: only opt-level is set, so debug-assertions and
 # overflow-checks keep their dev values. All of them are in the facade's normal dependency
 # graph, so `cargo install` prints no unmatched-profile warning (#2571).
@@ -1024,9 +1022,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ppv-lite86]
-opt-level = 3
-
-[profile.dev.package.apr-format]
 opt-level = 3
 
 # Explicit panic = "unwind" preserves catch_unwind safety across serve, mcp, and qualify.
