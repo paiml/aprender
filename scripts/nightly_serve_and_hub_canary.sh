@@ -30,7 +30,9 @@ case "$UNSHARE_MODE" in unshare|direct) ;; *) fail "INVALID_HUB_UNSHARE_MODE: $U
 [[ "$HF_ENDPOINT" =~ ^http://(127\.0\.0\.1|localhost):[0-9]{1,5}(/.*)?$ ]] || fail "NON_LOOPBACK_HF_ENDPOINT: $HF_ENDPOINT"
 [ -n "$MODEL" ] || fail "MISSING_MODEL"
 
-RUN_ROOT="${TMPDIR:-/var/tmp}"; install -d "$OUT_DIR" "$RUN_ROOT"
+RUN_ROOT="${TMPDIR:-/var/tmp}"
+[ -d "$OUT_DIR" ] || install -d "$OUT_DIR"
+[ -d "$RUN_ROOT" ] || install -d "$RUN_ROOT"
 RUN_DIR="$(mktemp -d "$RUN_ROOT/serve-canary-XXXXXX")"; SRV_PID=""
 cleanup() { [ -n "${SRV_PID:-}" ] && { kill "$SRV_PID" 2>/dev/null || true; wait "$SRV_PID" 2>/dev/null || true; }; safe_rmdir "${RUN_DIR:-}"; }
 trap cleanup EXIT

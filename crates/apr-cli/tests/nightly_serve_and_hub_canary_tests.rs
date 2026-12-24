@@ -3,7 +3,7 @@ use std::process::Command;
 
 const SETUP: &str = r#"
 set -euo pipefail
-WR="${TMPDIR:-/var/tmp}"; install -d "$WR"
+WR="${TMPDIR:-/var/tmp}"; [ -d "$WR" ] || install -d "$WR"
 W="$(mktemp -d "$WR/serve-test-XXXXXX")"
 cleanup() { [ -n "${W:-}" ] && [ "$W" != "/" ] && [ -d "$W" ] && { find "$W" -mindepth 1 -delete 2>/dev/null || true; rmdir "$W" 2>/dev/null || true; }; }
 trap cleanup EXIT
@@ -261,5 +261,151 @@ fn nightly_serve_and_hub_canary_workflow_wiring() {
         job.trim_end(),
         want_job,
         "serve-hub-canary job block drifted from exact pinned contract"
+    );
+}
+
+#[test]
+fn setup_and_script_skip_install_d_when_dir_exists() {
+    struct TempGuard(PathBuf);
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let base_tmp = std::env::temp_dir();
+    let pid = std::process::id();
+    let stub_dir = TempGuard(base_tmp.join(format!("serve-canary-stub-install-{pid}")));
+    let _ = std::fs::remove_dir_all(&stub_dir.0);
+    std::fs::create_dir_all(&stub_dir.0).expect("create stub dir");
+    let stub_install = stub_dir.0.join("install");
+    std::fs::write(
+        &stub_install,
+        "#!/usr/bin/env bash\necho 'install must not run on existing dir' >&2\nexit 99\n",
+    )
+    .expect("write stub install");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub_install, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub install");
+    }
+    let path_env = format!(
+        "{}:{}",
+        stub_dir.0.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // 1. Existing TMPDIR: SETUP must skip `install -d` (non-root container safe).
+    let existing_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SKIPPED_INSTALL_OK"))
+        .env("TMPDIR", &base_tmp)
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn bash with stub install");
+    assert!(
+        existing_out.status.success()
+            && String::from_utf8_lossy(&existing_out.stdout).contains("SKIPPED_INSTALL_OK"),
+        "SETUP must skip install -d when $WR already exists: rc={:?} stderr={}",
+        existing_out.status.code(),
+        String::from_utf8_lossy(&existing_out.stderr)
+    );
+
+    // 2. Script itself must skip `install -d` when OUT_DIR and TMPDIR already exist,
+    //    and progress past line 36 (`mktemp -d`) to `SERVE_READY_TIMEOUT`.
+    let existing_out_dir = TempGuard(base_tmp.join(format!("serve-canary-existing-out-{pid}")));
+    let _ = std::fs::remove_dir_all(&existing_out_dir.0);
+    std::fs::create_dir_all(&existing_out_dir.0).expect("create existing out dir");
+    let canary = repo_root().join("scripts/nightly_serve_and_hub_canary.sh");
+    let script_out = Command::new("bash")
+        .arg(&canary)
+        .arg("--model")
+        .arg("/nonexistent-model.gguf")
+        .arg("--out")
+        .arg(&existing_out_dir.0)
+        .env_remove("HF_ENDPOINT")
+        .env_remove("UNSHARE_MODE")
+        .env("TMPDIR", &base_tmp)
+        .env("APR_BIN", "/bin/false")
+        .env("SCOPE_MODE", "direct")
+        .env("READY_POLLS", "1")
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn canary script with stub install");
+    let script_err = String::from_utf8_lossy(&script_out.stderr);
+    let script_stdout = String::from_utf8_lossy(&script_out.stdout);
+    assert!(
+        script_out.status.code() != Some(99)
+            && !script_err.contains("install must not run on existing dir")
+            && (script_err.contains("SERVE_READY_TIMEOUT")
+                || script_stdout.contains("SERVE_READY_TIMEOUT")),
+        "script must skip install -d and reach SERVE_READY_TIMEOUT: rc={:?} stdout={script_stdout} stderr={script_err}",
+        script_out.status.code()
+    );
+
+    // 2b. Positive control: nonexistent OUT_DIR DOES trigger stub `install` (exit 99),
+    //     proving PATH interception is active.
+    let missing_out_dir = TempGuard(base_tmp.join(format!("serve-canary-missing-out-{pid}")));
+    let _ = std::fs::remove_dir_all(&missing_out_dir.0);
+    let ctrl_out = Command::new("bash")
+        .arg(&canary)
+        .arg("--model")
+        .arg("/nonexistent-model.gguf")
+        .arg("--out")
+        .arg(&missing_out_dir.0)
+        .env_remove("HF_ENDPOINT")
+        .env_remove("UNSHARE_MODE")
+        .env("TMPDIR", &base_tmp)
+        .env("APR_BIN", "/bin/false")
+        .env("SCOPE_MODE", "direct")
+        .env("READY_POLLS", "1")
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn positive control");
+    let ctrl_err = String::from_utf8_lossy(&ctrl_out.stderr);
+    assert!(
+        ctrl_out.status.code() == Some(99)
+            && ctrl_err.contains("install must not run on existing dir"),
+        "positive control must invoke stub install on missing OUT_DIR: rc={:?} stderr={ctrl_err}",
+        ctrl_out.status.code()
+    );
+
+    // 3. Nested nonexistent TMPDIR (<root>/a/b): created via `install -d`.
+    let missing_root = TempGuard(base_tmp.join(format!("serve-canary-missing-wr-{pid}")));
+    let _ = std::fs::remove_dir_all(&missing_root.0);
+    let missing = missing_root.0.join("a").join("b");
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\n[ -d \"$WR\" ] && echo CREATED_OK"))
+        .env("TMPDIR", &missing)
+        .output()
+        .expect("spawn bash");
+    let created = missing.is_dir();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && created && stdout.contains("CREATED_OK"),
+        "SETUP must create nested nonexistent TMPDIR via install -d: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 4. Regular-file TMPDIR fails inside `install -d` before `mktemp`.
+    let file_wr = TempGuard(base_tmp.join(format!("serve-canary-file-wr-{pid}")));
+    std::fs::write(&file_wr.0, b"not a dir").expect("create regular file");
+    let file_out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{SETUP}\necho SHOULD_NOT_REACH"))
+        .env("TMPDIR", &file_wr.0)
+        .output()
+        .expect("spawn bash");
+    let file_err = String::from_utf8_lossy(&file_out.stderr);
+    let file_stdout = String::from_utf8_lossy(&file_out.stdout);
+    assert!(
+        !file_out.status.success()
+            && !file_stdout.contains("SHOULD_NOT_REACH")
+            && file_err.contains("install")
+            && !file_err.contains("mktemp"),
+        "regular-file TMPDIR must fail inside install -d: stdout={file_stdout} stderr={file_err}"
     );
 }
