@@ -79,7 +79,7 @@ fn walk(ts: TokenStream, name: &str, mut gated: bool, hits: &mut Vec<Hit>) {
 }
 
 /// What follows a `#`: an outer attribute waits for its item; an inner `#![cfg(..)]` gates the whole module.
-fn attribute(rest: &[Tt], attrs: &mut Vec<TokenStream>, gated: &mut bool) {
+pub(super) fn attribute(rest: &[Tt], attrs: &mut Vec<TokenStream>, gated: &mut bool) {
     match rest {
         [Tt::Group(g), ..] => attrs.push(g.stream()),
         [Tt::Punct(p), Tt::Group(g), ..] if p.as_char() == '!' => *gated |= cfg_gated(&g.stream()),
@@ -123,11 +123,12 @@ fn ignores(attr: &TokenStream) -> bool {
         || (text.starts_with("cfg_attr") && has_ident(attr.clone(), "ignore"))
 }
 
-/// `#[cfg(..)]` other than `cfg(test)`, or a `cfg_attr` that adds a `cfg`.
-fn cfg_gated(attr: &TokenStream) -> bool {
+/// `#[cfg(..)]` other than `cfg(test)`, or a `cfg_attr` that adds a `cfg` or a `path` (which file, then, hangs on it).
+pub(super) fn cfg_gated(attr: &TokenStream) -> bool {
     let text = attr.to_string().replace(' ', "");
+    let adds = |key| has_ident(attr.clone(), key);
     (text.starts_with("cfg(") && text != "cfg(test)")
-        || (text.starts_with("cfg_attr") && has_ident(attr.clone(), "cfg"))
+        || (text.starts_with("cfg_attr") && (adds("cfg") || adds("path")))
 }
 
 fn has_ident(ts: TokenStream, name: &str) -> bool {
