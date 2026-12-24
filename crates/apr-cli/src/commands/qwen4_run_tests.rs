@@ -266,7 +266,12 @@ fn qwen4_gguf_cpu_runner_end_to_end_via_apr_cli_helper() {
         qa_assert_gpu.is_err(),
         "apr qa --assert-gpu-speedup on qwen4exp must fail closed via force_gpu=true"
     );
-    assert_split_eval_bench(&dir, &tensors, u32_kvs, kv_count);
+    // The two shards are written from the same tensors and numbers as the whole file.
+    let (tensors, u32_kvs) = tiny_qwen4::parts(default_vocab.len());
+    // Metadata of the first shard: three split.* entries, the architecture, two floats, the
+    // compress ratios and the tokens, then the numbers.
+    let kv_count = 8 + u32_kvs.len();
+    assert_split_eval_bench(&dir, &tensors, &u32_kvs, kv_count);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
