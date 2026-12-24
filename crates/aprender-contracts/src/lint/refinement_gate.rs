@@ -17,7 +17,8 @@
 //! - PV-ONT-033 (the owner's decision of 2026-12-23) — each theorem module has a level, 0, 3 or 4. Raised, naming
 //!   the module and why, when HEAD's level is below BASE's (4 to 3 too); when a proof BASE did not have is below 3
 //!   (3 is `test_witnessed` with a good `test:`, see [`crate::discharge::refinement`]); or when HEAD names a test
-//!   that is not good. BASE is worth what its record claims: its Rust sources are not read;
+//!   that is not good; or when a proof BASE did not have holds a `sorry` or other escape, at any level. BASE is
+//!   worth what its record claims: its Rust sources are not read;
 //! - PV-ONT-034 — a contract-bound theorem is outside the cone at HEAD and was not at BASE (ORPHANED-ROOT), named.
 //!
 //! Declines (exit 2): no Lean tree or `formalization.yaml` beside the corpus (the fixture corpora), no BASE to
@@ -30,7 +31,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::discharge::{self, refinement, summary, tested, Tree};
+use crate::discharge::{self, reach, refinement, summary, tested, Tree};
 use crate::ontology::extract::code::positive_control;
 use crate::ontology::verdict::Verdict;
 
@@ -92,6 +93,8 @@ pub struct Side {
     pub theorem_modules: BTreeMap<String, Vec<String>>,
     /// Modules in the cone that state a theorem, escaped (`sorry`) or not: what PV-ONT-033 judges.
     pub proof_modules: BTreeSet<String>,
+    /// The first `sorry` or other escape of each file that has one.
+    pub escaped: BTreeMap<String, String>,
     /// Theorem-bearing modules no L4 model covers.
     pub unrefined: BTreeSet<String>,
     /// Contract-bound theorems (fully qualified) whose module is outside the cone.
@@ -131,8 +134,13 @@ pub fn measure(
         .map(|f| f.rel.clone())
         .collect();
     let binding = discharge::bind(&tree, contract_dir);
+    let mut escaped = BTreeMap::new();
+    for e in discharge::escapes(&tree) {
+        let why = format!("{} in line {}", e.kind, e.line);
+        escaped.entry(e.file).or_insert(why);
+    }
     if let Some(root) = root {
-        check_tests(&mut judged, root, contract_dir, &tree, &binding);
+        check_tests(&mut judged, root, contract_dir, &escaped, &binding);
     }
     let orphaned = binding
         .roots
@@ -144,6 +152,7 @@ pub fn measure(
         cone,
         theorem_modules,
         proof_modules,
+        escaped,
         unrefined,
         orphaned,
         judged,
@@ -159,14 +168,15 @@ fn check_tests(
     judged: &mut [refinement::Judged],
     root: &Path,
     contract_dir: &Path,
-    tree: &Tree,
+    escaped: &BTreeMap<String, String>,
     binding: &discharge::Binding,
 ) {
-    let escapes = discharge::escapes(tree);
     let cited = cited_by_module(binding, contract_dir);
+    let mut crates = reach::Crates::default();
     for j in judged {
         if let Some(test) = j.model.test.as_deref() {
-            j.tested = good_test(root, test, &j.model.module, &escapes, &cited);
+            let module = &j.model.module;
+            j.tested = good_test(root, test, module, escaped, &cited, &mut crates);
         }
     }
 }
@@ -176,17 +186,18 @@ fn good_test(
     root: &Path,
     test: &str,
     module: &str,
-    escapes: &[discharge::Escape],
+    escaped: &BTreeMap<String, String>,
     cited: &CitedBy,
+    crates: &mut reach::Crates,
 ) -> Result<(), String> {
-    if let Some(e) = escapes.iter().find(|e| e.file == module) {
-        return Err(format!("{} in line {}", e.kind, e.line));
+    if let Some(why) = escaped.get(module) {
+        return Err(why.clone());
     }
-    let name = tested::runs(root, test)?;
+    let (name, package) = tested::runs(root, test, crates)?;
     let dotted = module.trim_end_matches(".lean").replace('/', ".");
     let tied = cited
         .get(&dotted)
-        .is_some_and(|names| names.iter().any(|c| c.selects(&name)));
+        .is_some_and(|names| names.iter().any(|c| c.selects(&name, &package)));
     tied.then_some(())
         .ok_or_else(|| format!("no contract that binds this module names the test `{test}`"))
 }
@@ -379,7 +390,11 @@ fn below(head: &Side, base: &Side) -> Vec<String> {
             let level = j.and_then(refinement::Judged::level).unwrap_or(0);
             let floor = floor(head, base, m);
             let bad = j.is_some_and(|j| j.model.test.is_some() && j.tested.is_err());
-            (level < floor || bad).then(|| format!("{m} ({})", why(j, level, floor)))
+            // An escape in a proof BASE did not have is red at every level.
+            let new = !base.proof_modules.contains(m);
+            let escape = head.escaped.get(m).filter(|_| new).cloned();
+            let reason = escape.or_else(|| (level < floor || bad).then(|| why(j, level, floor)));
+            reason.map(|reason| format!("{m} ({reason})"))
         })
         .collect()
 }

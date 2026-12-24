@@ -5,14 +5,21 @@ use super::*;
 const TEST: &str = "crates/k/src/t.rs::f";
 const F: &str = "fn f() {}";
 
-/// A repo with one crate `k` whose `src/t.rs` is `src`.
+/// A workspace with one crate `k` whose lib holds the module `src/t.rs`, which is `src`.
 fn repo(src: &str) -> tempfile::TempDir {
     let d = tempfile::tempdir().expect("tempdir");
     let krate = d.path().join("crates/k");
     std::fs::create_dir_all(krate.join("src")).expect("mkdir");
+    let workspace = "[workspace]\nmembers = [\"crates/k\"]\n";
+    std::fs::write(d.path().join("Cargo.toml"), workspace).expect("write");
     std::fs::write(krate.join("Cargo.toml"), "[package]\nname = \"k\"\n").expect("write");
+    std::fs::write(krate.join("src/lib.rs"), "mod t;\n").expect("write");
     std::fs::write(krate.join("src/t.rs"), src).expect("write");
     d
+}
+
+fn runs(root: &std::path::Path, test: &str) -> Result<(String, String), String> {
+    super::runs(root, test, &mut Crates::default())
 }
 
 fn why(src: &str, test: &str) -> String {
@@ -29,7 +36,8 @@ fn a_plain_tokio_proptest_or_cfg_test_test_runs() {
         // A cfg on the item before does not reach the test.
         format!("#[cfg(feature = \"x\")]\nuse a::b;\n#[test]\n{F}\n"),
     ] {
-        assert_eq!(runs(repo(&src).path(), TEST), Ok("f".to_string()), "{src}");
+        let got = runs(repo(&src).path(), TEST);
+        assert_eq!(got, Ok(("f".to_string(), "k".to_string())), "{src}");
     }
 }
 
@@ -38,6 +46,8 @@ fn a_test_that_is_switched_off_or_is_no_test_says_why() {
     let cfg = "is behind a cfg other than cfg(test)";
     let cases = [
         (format!("#[test]\n#[ignore]\n{F}"), "is ignored"),
+        (format!("#[test]\n#[r#ignore]\n{F}"), "is ignored"),
+        (format!("#[r#cfg(any())]\n#[test]\n{F}"), cfg),
         (format!("#[test]\n#[ignore = \"slow\"]\n{F}"), "is ignored"),
         (
             format!("#[test]\n#[cfg_attr(miri, ignore)]\n{F}"),
@@ -104,6 +114,17 @@ fn a_missing_file_or_fn_and_a_path_that_is_no_lib_test_are_refused() {
     }
 }
 
+fn cite(name: &str, whole: bool, of: &[&str], skips: &[&str]) -> Cited {
+    let own = |v: &[&str]| -> Vec<String> { v.iter().map(|s| (*s).to_string()).collect() };
+    Cited {
+        name: name.to_string(),
+        whole,
+        of: own(of),
+        skips: own(skips),
+        not_in: Vec::new(),
+    }
+}
+
 #[test]
 fn a_contract_names_its_cargo_filters_and_bare_names() {
     let doc: serde_yaml::Value = serde_yaml::from_str(
@@ -114,31 +135,94 @@ fn a_contract_names_its_cargo_filters_and_bare_names() {
     assert_eq!(
         cited,
         vec![
-            Cited::Filter("falsify".to_string()),
-            Cited::Name("exact_one".to_string())
+            cite("falsify", false, &["k"], &[]),
+            cite("exact_one", true, &[], &[])
         ]
     );
-    assert!(cited[0].selects("falsify_001") && !cited[0].selects("other"));
-    assert!(cited[1].selects("exact_one") && !cited[1].selects("exact_one_more"));
-    assert!(!Cited::Filter(String::new()).selects("any"));
+    assert!(cited[0].selects("falsify_001", "k") && !cited[0].selects("other", "k"));
+    assert!(!cited[0].selects("falsify_001", "j"));
+    assert!(cited[1].selects("exact_one", "k") && !cited[1].selects("exact_one_more", "k"));
+    assert!(!Cited::default().selects("any", "k"));
 }
 
 fn named_by(test: &str) -> Vec<Cited> {
-    let yaml = format!("falsification_tests:\n  - id: a\n    test: {test}\n");
+    let block = test.replace('\n', "\n      ");
+    let yaml = format!("falsification_tests:\n  - id: a\n    test: |-\n      {block}\n");
     cited_in(&serde_yaml::from_str(&yaml).expect("yaml"))
+}
+
+#[test]
+fn a_cargo_line_names_its_filter_its_packages_and_its_skips() {
+    let plain = cite("falsify", false, &[], &[]);
+    let in_k = cite("falsify", false, &["k"], &[]);
+    for (text, want) in [
+        ("cargo test --lib falsify", plain.clone()),
+        ("cargo test -p k --lib m::falsify", in_k.clone()),
+        ("`cargo test -p k falsify`", in_k.clone()),
+        (
+            "set -euo pipefail\ncargo test -p k \\\n  falsify",
+            in_k.clone(),
+        ),
+        (
+            "cargo test --package=k -pj falsify",
+            cite("falsify", false, &["k", "j"], &[]),
+        ),
+        (
+            "RUSTFLAGS=-Dwarnings cargo test --test other --lib falsify",
+            plain.clone(),
+        ),
+        (
+            "cargo test --lib -- --test-threads 1 falsify",
+            plain.clone(),
+        ),
+        (
+            "cargo test --lib falsify -- --skip a --skip=b --exact",
+            cite("falsify", true, &[], &["a", "b"]),
+        ),
+    ] {
+        assert_eq!(named_by(text), vec![want], "{text}");
+    }
+    let skipping = named_by("cargo test --lib falsify -- --skip falsify_001");
+    assert!(!skipping[0].selects("falsify_001", "k") && skipping[0].selects("falsify_002", "k"));
+    let without = named_by("cargo test --workspace --exclude k falsify");
+    assert!(!without[0].selects("falsify_001", "k") && without[0].selects("falsify_001", "j"));
+}
+
+#[test]
+fn a_command_that_runs_no_lib_test_or_does_not_start_its_line_names_nothing() {
+    for text in [
+        "cargo test --test other falsify",
+        "cargo test --test=other falsify",
+        "cargo test --bin b falsify",
+        "cargo test --bins falsify",
+        "cargo test --example e falsify",
+        "cargo test --examples falsify",
+        "cargo test --bench b falsify",
+        "cargo test --benches falsify",
+        "cargo test --doc falsify",
+        "cargo test --no-run falsify",
+        "cargo test falsify -- --ignored",
+        "cargo test --lib -- --skip falsify",
+        "cargo test --lib -- --exact --skip falsify",
+        "cargo test --lib # falsify",
+        "never run: cargo test --lib falsify",
+        "echo cargo test --lib falsify",
+    ] {
+        assert_eq!(named_by(text), Vec::new(), "{text}");
+    }
 }
 
 #[test]
 fn a_bare_module_path_names_its_last_part_whole() {
     let cited = named_by("tree::classifier::tests_dt_contract::falsify_dt_012");
-    assert_eq!(cited, vec![Cited::Name("falsify_dt_012".to_string())]);
-    assert!(cited[0].selects("falsify_dt_012") && !cited[0].selects("falsify_dt_012_more"));
+    assert_eq!(cited, vec![cite("falsify_dt_012", true, &[], &[])]);
+    assert!(!cited[0].selects("falsify_dt_012_more", "k"));
 }
 
 #[test]
 fn another_path_and_what_is_no_path_do_not_tie() {
     let other = named_by("a::b::other_name");
-    assert!(!other.iter().any(|c| c.selects("falsify_dt_012")));
+    assert!(!other.iter().any(|c| c.selects("falsify_dt_012", "k")));
     for text in ["see a::b", "a::b and more", "a::::b", "a::1b", "a::b*"] {
         assert_eq!(named_by(text), Vec::new(), "{text}");
     }
