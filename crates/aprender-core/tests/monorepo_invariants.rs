@@ -1135,7 +1135,7 @@ fn falsify_mono_014_path_pins_name_their_target_version() {
 // equality: each job's `if:` scalar equals ONE canonical string, the job set equals JOBS, and
 // `on.pull_request.types` equals the canonical list. A new job is RED until added here on purpose.
 // `ci-gate` and `gate` stay `always()` so the required check names exist and FAIL on a draft
-// (a skipped required check counts as passing on GitHub); `workspace-test` is `always() && (push || schedule)` (ORDER 222, #7810).
+// (a skipped required check counts as passing on GitHub); `workspace-test` is `always() && (push || schedule || hand-start-on-main)` (ORDER 222, #7810, #7073).
 // ---------------------------------------------------------------------------
 
 /// The one draft form the PR-only jobs use (main already has it on `x86-main` and the shard).
@@ -1143,8 +1143,8 @@ const DF: &str = "github.event.pull_request.draft != true";
 const G_ALL: &str =
     "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}";
 const CI_TYPES: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_review"];
-/// #7810 (ORDER 222): the heavy rows run on push and schedule only, never on a pull_request.
-const PS: &str = "(github.event_name == 'push' || github.event_name == 'schedule')";
+/// #7810 (ORDER 222), #7073: the heavy rows run on push, schedule and a hand start on main, never on a pull_request.
+const PS: &str = "(github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))";
 
 /// (job, canonical `if:` scalar)
 fn draft_gate_canon() -> Vec<(&'static str, String)> {
@@ -1157,7 +1157,7 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("runner-smells", format!("{DF} && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)")),
         ("x86-main", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {PS} && {DF} }}}}")),
         ("x86-main-advisories", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && {DF} }}}}")),
-        // determinism: push/schedule only (#7810), and a draft is skipped.
+        // determinism: push/schedule/hand-start-on-main (#7810, #7073), and a draft is skipped.
         ("determinism", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.det != '1' && {PS} && {DF} }}}}")),
         // merge_group-only: a draft never reaches the queue, so there is nothing to skip.
         ("mg-reuse-wt", "github.event_name == 'merge_group'".into()),

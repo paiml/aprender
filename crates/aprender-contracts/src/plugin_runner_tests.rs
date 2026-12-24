@@ -163,11 +163,12 @@ fn alive(pid: &str) -> bool {
         .args(["-o", "stat=", "-p", pid])
         .output()
         .expect("run ps");
-    // For a process that is gone, `ps` prints nothing at all. A complaint means
-    // `ps` itself failed, which says nothing about the process.
+    // For a process that is gone, `ps` exits with 1 and no complaint. Any other
+    // failure is of `ps` itself, which says nothing about the process.
     assert!(
-        out.status.success() || out.stderr.is_empty(),
-        "ps failed: {}",
+        out.status.success() || (out.status.code() == Some(1) && out.stderr.is_empty()),
+        "ps failed: {}: {}",
+        out.status,
         String::from_utf8_lossy(&out.stderr)
     );
     let state = String::from_utf8_lossy(&out.stdout);

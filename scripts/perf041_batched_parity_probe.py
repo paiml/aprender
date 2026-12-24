@@ -61,13 +61,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 EXIT_PASS = 0
@@ -242,10 +245,26 @@ def resolve_policy(matrix: dict, notes: list[str], path: str) -> dict:
 # --------------------------------------------------------------------------
 # HTTP / SSE
 # --------------------------------------------------------------------------
-def request_body(prompt: str, sampler: dict) -> bytes:
+def discover_served_model(url: str) -> tuple[str | None, str | None]:
+    """Ask the server's GET /v1/models for its served model id. Fails closed."""
+    req = urllib.request.Request(urllib.parse.urljoin(url, "/v1/models"), headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
+            doc = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    data = doc.get("data") if isinstance(doc, dict) else None
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        mid = data[0].get("id")
+        if isinstance(mid, str) and mid.strip():
+            return mid, None
+    return None, "server did not name a served model (GET /v1/models)"
+
+
+def request_body(prompt: str, sampler: dict, model: str) -> bytes:
     return json.dumps(
         {
-            "model": "q",
+            "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": sampler["n_predict"],
             "temperature": sampler["temperature"],
@@ -254,6 +273,21 @@ def request_body(prompt: str, sampler: dict) -> bytes:
             "stream": True,
         }
     ).encode()
+
+
+def _parse_sse_event(event: dict, chunks: list[str]) -> tuple[str | None, int | None]:
+    finish: str | None = None
+    usage_tokens: int | None = None
+    usage = event.get("usage")
+    if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
+        usage_tokens = usage["completion_tokens"]
+    for choice in event.get("choices") or []:
+        delta = choice.get("delta") or {}
+        if delta.get("content"):
+            chunks.append(delta["content"])
+        if choice.get("finish_reason"):
+            finish = choice["finish_reason"]
+    return finish, usage_tokens
 
 
 def parse_sse(reader) -> tuple[list[str], str | None, int | None]:
@@ -277,31 +311,26 @@ def parse_sse(reader) -> tuple[list[str], str | None, int | None]:
             event = json.loads(payload)
         except json.JSONDecodeError:
             continue
-        usage = event.get("usage")
-        if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
-            usage_tokens = usage["completion_tokens"]
-        for choice in event.get("choices") or []:
-            delta = choice.get("delta") or {}
-            content = delta.get("content")
-            if content:
-                chunks.append(content)
-            if choice.get("finish_reason"):
-                finish = choice["finish_reason"]
+        ev_finish, ev_usage = _parse_sse_event(event, chunks)
+        if ev_finish is not None:
+            finish = ev_finish
+        if ev_usage is not None:
+            usage_tokens = ev_usage
     return chunks, finish, usage_tokens
 
 
-def stream_completion(url: str, prompt: str, sampler: dict) -> dict:
+def stream_completion(url: str, prompt: str, sampler: dict, model: str) -> dict:
     """One streaming completion, as chunks. Never raises; errors are data."""
     req = urllib.request.Request(
         url,
-        data=request_body(prompt, sampler),
+        data=request_body(prompt, sampler, model),
         headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
             chunks, finish, usage_tokens = parse_sse(resp)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}", "chunks": [],
                 "finish_reason": None, "completion_tokens": None,
                 "token_count_source": None}
@@ -316,13 +345,13 @@ def stream_completion(url: str, prompt: str, sampler: dict) -> dict:
             "completion_tokens": len(chunks), "token_count_source": "sse_chunks"}
 
 
-def fire_band(url: str, prompt: str, sampler: dict, c: int) -> list[dict]:
+def fire_band(url: str, prompt: str, sampler: dict, c: int, model: str) -> list[dict]:
     """c simultaneous streaming requests; results in slot order."""
     out: dict[int, dict] = {}
     lock = threading.Lock()
 
     def go(i: int) -> None:
-        result = stream_completion(url, prompt, sampler)
+        result = stream_completion(url, prompt, sampler, model)
         with lock:
             out[i] = result
 
@@ -522,6 +551,51 @@ def print_marker(host: str, band: dict) -> None:
           f"m1_agree_to={'none' if divergence is None else divergence}")
 
 
+def _run_band(url: str, server_log: str, prompt: str, sampler: dict, c: int, model: str, ref_chunks: list[str], declared_min: int, n_predict: int, max_run: int, host: str) -> dict:
+    print(f"== concurrency {c} ==")
+    offset = log_offset(server_log)
+    samples = fire_band(url, prompt, sampler, c, model)
+    m_formed = max_batch_formed(server_log, offset)
+    band = evaluate_band(c, m_formed, samples, ref_chunks, declared_min, n_predict, max_run)
+    for slot in band["slots"]:
+        print(f"  [{slot['i']}] tokens={slot['completion_tokens']} finish={slot['finish_reason']} "
+              f"intra_agree_to={slot['intra_agree_to']} constant_run={slot['constant_run']} "
+              f"m1_agree_to={slot['agree_to']} refused={slot['refused']}")
+    if band["reason"]:
+        print(f"  {band['result']}: {band['reason']}")
+    print_marker(host, band)
+    return band
+
+
+def _take_reference(url: str, prompt: str, sampler: dict, model: str, declared_min: int, n_predict: int, witness: dict) -> list[str] | None:
+    print("== m=1 reference (positive control) ==")
+    first = stream_completion(url, prompt, sampler, model)
+    second = stream_completion(url, prompt, sampler, model)
+    for label, sample in (("ref#1", first), ("ref#2", second)):
+        print(f"  {label} error={sample['error']} finish={sample['finish_reason']} "
+              f"tokens={sample['completion_tokens']} source={sample['token_count_source']}")
+    witness["reference"]["tokens"] = first["completion_tokens"]
+    witness["reference"]["token_count_source"] = first["token_count_source"]
+    for label, sample in (("ref#1", first), ("ref#2", second)):
+        if sample["error"]:
+            witness["reference"]["reason"] = f"{label}: {sample['error']}"
+            print(f"UNMEASURABLE: the m=1 reference could not be taken ({label}: {sample['error']}). Not a code verdict.")
+            return None
+        if sample["completion_tokens"] != n_predict:
+            witness["reference"]["reason"] = f"{label}: completion_tokens={sample['completion_tokens']} != n_predict={n_predict}"
+            print(f"UNMEASURABLE: {label} returned {sample['completion_tokens']} tokens against a pinned n_predict={n_predict}; with ignore_eos on the wire this is a harness/server disagreement (PP-28), not a batching verdict.")
+            return None
+    ref_agreement = divergence_index(second["chunks"], first["chunks"])
+    witness["reference"]["self_divergence_at"] = ref_agreement
+    if ref_agreement < declared_min:
+        witness["reference"]["reason"] = f"the two m=1 references diverge at chunk {ref_agreement} < declared_min {declared_min}"
+        print(f"UNMEASURABLE: the m=1 reference is not reproducible on this box/model — two solo calls diverge at token {ref_agreement}, below the declared point {declared_min}. A batched difference could not be attributed to batching. Not a code verdict.")
+        return None
+    witness["reference"]["stable"] = True
+    print(f"  reference stable to chunk {ref_agreement} (declared_min={declared_min})")
+    return first["chunks"]
+
+
 def run_probe(url: str, server_log: str, prompt: str, ladder: list[int],
               policy: dict, host: str, provenance: dict,
               notes: list[str]) -> tuple[int, dict]:
@@ -543,6 +617,7 @@ def run_probe(url: str, server_log: str, prompt: str, ladder: list[int],
                            if provenance.get("model_path") else None),
                   "dir": "APR_MODELS (default $HOME/models)",
                   "sha256": provenance.get("model_sha256")},
+        "served_model": None,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "sampler": dict(sampler),
         "declared_min": declared_min,
@@ -555,68 +630,22 @@ def run_probe(url: str, server_log: str, prompt: str, ladder: list[int],
     for note in notes:
         print(f"perf041: {note}")
 
-    print("== m=1 reference (positive control) ==")
-    first = stream_completion(url, prompt, sampler)
-    second = stream_completion(url, prompt, sampler)
-    for label, sample in (("ref#1", first), ("ref#2", second)):
-        print(f"  {label} error={sample['error']} "
-              f"finish={sample['finish_reason']} "
-              f"tokens={sample['completion_tokens']} "
-              f"source={sample['token_count_source']}")
-    witness["reference"]["tokens"] = first["completion_tokens"]
-    witness["reference"]["token_count_source"] = first["token_count_source"]
-
-    for label, sample in (("ref#1", first), ("ref#2", second)):
-        if sample["error"]:
-            witness["reference"]["reason"] = f"{label}: {sample['error']}"
-            print(f"UNMEASURABLE: the m=1 reference could not be taken "
-                  f"({label}: {sample['error']}). Not a code verdict.")
-            return EXIT_UNMEASURABLE, witness
-        if sample["completion_tokens"] != n_predict:
-            witness["reference"]["reason"] = (
-                f"{label}: completion_tokens={sample['completion_tokens']} "
-                f"!= n_predict={n_predict}")
-            print(f"UNMEASURABLE: {label} returned "
-                  f"{sample['completion_tokens']} tokens against a pinned "
-                  f"n_predict={n_predict}; with ignore_eos on the wire this is "
-                  f"a harness/server disagreement (PP-28), not a batching "
-                  f"verdict.")
-            return EXIT_UNMEASURABLE, witness
-
-    ref_agreement = divergence_index(second["chunks"], first["chunks"])
-    witness["reference"]["self_divergence_at"] = ref_agreement
-    if ref_agreement < declared_min:
-        witness["reference"]["reason"] = (
-            f"the two m=1 references diverge at chunk {ref_agreement} "
-            f"< declared_min {declared_min}")
-        print(f"UNMEASURABLE: the m=1 reference is not reproducible on this "
-              f"box/model — two solo calls diverge at token {ref_agreement}, "
-              f"below the declared point {declared_min}. A batched difference "
-              f"could not be attributed to batching. Not a code verdict.")
+    served_model, model_err = discover_served_model(url)
+    witness["served_model"] = served_model
+    if model_err or not served_model:
+        why = model_err or "server did not name a served model (GET /v1/models)"
+        witness["reference"]["reason"] = f"models: {why}"
+        print(f"UNMEASURABLE: server did not name the model it serves ({why}). Not a code verdict.")
         return EXIT_UNMEASURABLE, witness
-    witness["reference"]["stable"] = True
-    ref_chunks = first["chunks"]
-    print(f"  reference stable to chunk {ref_agreement} "
-          f"(declared_min={declared_min})")
 
+    ref_chunks = _take_reference(url, prompt, sampler, served_model, declared_min, n_predict, witness)
+    if ref_chunks is None:
+        return EXIT_UNMEASURABLE, witness
+
+    max_run = policy.get("max_constant_run", FALLBACK_MAX_CONSTANT_RUN)
     for c in ladder:
-        print(f"== concurrency {c} ==")
-        offset = log_offset(server_log)
-        samples = fire_band(url, prompt, sampler, c)
-        m_formed = max_batch_formed(server_log, offset)
-        band = evaluate_band(c, m_formed, samples, ref_chunks, declared_min,
-                             n_predict,
-                             policy.get("max_constant_run", FALLBACK_MAX_CONSTANT_RUN))
+        band = _run_band(url, server_log, prompt, sampler, c, served_model, ref_chunks, declared_min, n_predict, max_run, host)
         witness["bands"].append(band)
-        for slot in band["slots"]:
-            print(f"  [{slot['i']}] tokens={slot['completion_tokens']} "
-                  f"finish={slot['finish_reason']} "
-                  f"intra_agree_to={slot['intra_agree_to']} "
-                  f"constant_run={slot['constant_run']} "
-                  f"m1_agree_to={slot['agree_to']} refused={slot['refused']}")
-        if band["reason"]:
-            print(f"  {band['result']}: {band['reason']}")
-        print_marker(host, band)
 
     rc = exit_code(witness["bands"])
     print()
@@ -664,10 +693,13 @@ SELFTEST_NAMES = (
     # PP-26 v3.1: the two rules that replaced "equals the m=1 stream".
     "witness_intra_batch_disagree_m4",
     "witness_kernel_family_flip_recorded_ok",
+    # Served-model discovery (#8766): ask GET /v1/models, never hardcode "q".
+    "witness_uses_served_model_id",
+    "witness_unnamed_model_is_unmeasurable",
 )
 
 
-def _replay_server(plan, log_path: str):
+def _replay_server(plan, log_path: str, served_model: str | None = "qwen2.5-coder-1.5b-instruct-q4_k_m", models_status: int = 200, models_body: bytes | None = None):
     """A threading HTTP server replaying canned SSE, appending to a fake log.
 
     `plan(n)` is called with the 0-based global request index and returns
@@ -679,6 +711,7 @@ def _replay_server(plan, log_path: str):
 
     counter = {"n": 0}
     lock = threading.Lock()
+    default_models = json.dumps({"object": "list", "data": [{"id": served_model}]}).encode()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -686,12 +719,31 @@ def _replay_server(plan, log_path: str):
         def log_message(self, *_args):  # noqa: D102 - silence the access log
             return
 
+        def _send(self, code: int, ctype: str, payload: bytes) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's name
+            if self.path == "/v1/models":
+                self._send(models_status, "application/json", models_body if models_body is not None else default_models)
+                return
+            self._send(404, "application/json", b"")
+
         def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's name
-            length = int(self.headers.get("Content-Length", "0"))
-            self.rfile.read(length)
+            raw_req = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             with lock:
                 index = counter["n"]
                 counter["n"] += 1
+            try:
+                req_obj = json.loads(raw_req.decode("utf-8"))
+            except ValueError:
+                req_obj = None
+            if not isinstance(req_obj, dict) or req_obj.get("model") != served_model:
+                self._send(404, "application/json", b'{"error":"model not found"}')
+                return
             chunks, log_line = plan(index)
             if log_line:
                 with lock, open(log_path, "a", encoding="utf-8") as handle:
@@ -714,7 +766,7 @@ def _replay_server(plan, log_path: str):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    return server, thread
+    return server, thread, counter
 
 
 def _canned(n: int, seed: str) -> list[str]:
@@ -722,15 +774,14 @@ def _canned(n: int, seed: str) -> list[str]:
     return [f"{seed}{i} " for i in range(n)]
 
 
-def _selftest_case(name: str, plan, ladder: list[int], declared_min: int,
-                   n_predict: int) -> tuple[int, dict]:
+def _selftest_case(name: str, plan, ladder: list[int], declared_min: int, n_predict: int, served_model: str | None = "qwen2.5-coder-1.5b-instruct-q4_k_m", models_status: int = 200, models_body: bytes | None = None, post_counts: list[int] | None = None) -> tuple[int, dict]:
     import tempfile
 
     tmp = tempfile.mkdtemp(prefix="perf041-selftest-")
     log_path = os.path.join(tmp, "server.log")
     with open(log_path, "w", encoding="utf-8") as handle:
         handle.write("server starting\n")
-    server, _thread = _replay_server(plan, log_path)
+    server, _thread, counter = _replay_server(plan, log_path, served_model=served_model, models_status=models_status, models_body=models_body)
     host, port = server.server_address[0], server.server_address[1]
     url = f"http://{host}:{port}/v1/chat/completions"
     policy = {
@@ -750,7 +801,54 @@ def _selftest_case(name: str, plan, ladder: list[int], declared_min: int,
     finally:
         server.shutdown()
         server.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    if post_counts is not None:
+        post_counts.append(counter["n"])
     return rc, witness
+
+
+def _selftest_extra_cases(row, good: list[str], declared_min: int, n_predict: int) -> None:
+    rc, witness = _selftest_case("witness_cross_band_log_not_credited", lambda i: (good, "[PMAT-044] Batch m=2 done" if i == 2 else None), [2, 4], declared_min, n_predict)
+    by_c = {band["c"]: band for band in witness["bands"]}
+    credited_ok = by_c.get(2, {}).get("m_formed") == 2 and by_c.get(4, {}).get("m_formed") == 0 and by_c.get(4, {}).get("result") == "UNMEASURABLE"
+    row("witness_cross_band_log_not_credited", EXIT_UNMEASURABLE, rc, credited_ok)
+    rc, _ = _selftest_case("witness_short_reference_is_unmeasurable", lambda i: (good[:-1], None) if i < 2 else (good, "[PMAT-044] Batch m=4 done" if i == 2 else None), [4], declared_min, n_predict)
+    row("witness_short_reference_is_unmeasurable", EXIT_UNMEASURABLE, rc)
+    rc, _ = _selftest_case("witness_short_slot_is_unmeasurable", lambda i: (good, None) if i < 2 else (good[:-1], "[PMAT-044] Batch m=4 done" if i == 2 else None), [4], declared_min, n_predict)
+    row("witness_short_slot_is_unmeasurable", EXIT_UNMEASURABLE, rc)
+    rc, witness_c1 = _selftest_case("witness_c1_only_is_not_a_pass", lambda _i: (good, None), [1], declared_min, n_predict)
+    row("witness_c1_only_is_not_a_pass", EXIT_UNMEASURABLE, rc, any(b["c"] == 1 and b["result"] == "PASS" for b in witness_c1["bands"]))
+
+
+def _selftest_model_cases(row, plan_ok, declared_min: int, n_predict: int) -> None:
+    rc, wit_named = _selftest_case("witness_uses_served_model_id", plan_ok, [4], declared_min, n_predict, served_model="served-model-9798")
+    row("witness_uses_served_model_id", EXIT_PASS, rc, wit_named.get("served_model") == "served-model-9798", extra=f"served_model={wit_named.get('served_model')!r}")
+    posts_null: list[int] = []
+    rc_null, wit_null = _selftest_case("witness_unnamed_model_null", plan_ok, [4], declared_min, n_predict, models_body=b'{"object":"list","data":[{"id":null}]}', post_counts=posts_null)
+    posts_404: list[int] = []
+    rc_404, wit_404 = _selftest_case("witness_unnamed_model_404", plan_ok, [4], declared_min, n_predict, models_status=404, models_body=b"", post_counts=posts_404)
+    unnamed_ok = rc_null == EXIT_UNMEASURABLE and rc_404 == EXIT_UNMEASURABLE and wit_null.get("served_model") is None and wit_404.get("served_model") is None and posts_null == [0] and posts_404 == [0]
+    row("witness_unnamed_model_is_unmeasurable", EXIT_UNMEASURABLE, rc_null if rc_null != EXIT_UNMEASURABLE else rc_404, unnamed_ok, extra=f"null=({rc_null},{posts_null}) 404=({rc_404},{posts_404})")
+
+
+def _selftest_v31_cases(row, good: list[str], declared_min: int, n_predict: int) -> None:
+    garbage = ["!"] * n_predict
+    rc, _ = _selftest_case("witness_constant_token_m3", lambda i: (good, None) if i < 2 else (garbage, "[PMAT-044] Batch m=3 done" if i == 2 else None), [3], declared_min, n_predict)
+    row("witness_constant_token_m3", EXIT_FAIL, rc)
+    odd = [good[0]] + _canned(n_predict - 1, "odd")
+    flip = good[:2] + _canned(n_predict - 2, "flip")
+
+    def plan_intra(index: int):
+        if index < 2:
+            return good, None
+        return (good, "[PMAT-044] Batch m=4 done") if index == 2 else (odd if index == 3 else good, None)
+
+    rc, wit = _selftest_case("witness_intra_batch_disagree_m4", plan_intra, [4], declared_min, n_predict)
+    band0 = (wit.get("bands") or [{}])[0]
+    row("witness_intra_batch_disagree_m4", EXIT_FAIL, rc, band0.get("intra_agree_to") == 1, f"intra_agree_to={band0.get('intra_agree_to')}")
+    rc, wit = _selftest_case("witness_kernel_family_flip_recorded_ok", lambda i: (good, None) if i < 2 else (flip, "[PMAT-044] Batch m=4 done" if i == 2 else None), [4], declared_min, n_predict)
+    band0 = (wit.get("bands") or [{}])[0]
+    row("witness_kernel_family_flip_recorded_ok", EXIT_PASS, rc, band0.get("divergence_at") == 2 and band0.get("result") == "PASS", f"divergence_at={band0.get('divergence_at')} result={band0.get('result')}")
 
 
 def selftest() -> int:
@@ -772,18 +870,6 @@ def selftest() -> int:
             broken += 1
 
     good = _canned(n_predict, "tok")
-    garbage = ["!"] * n_predict
-
-    # 1. #2753's signature: `[PMAT-044] Batch m=3 done` in the log and every
-    #    slot returning the same constant token. MUST be exit 1.
-    def plan_constant(index: int):
-        if index < 2:
-            return good, None
-        return garbage, ("[PMAT-044] Batch m=3 done" if index == 2 else None)
-
-    rc, _ = _selftest_case("witness_constant_token_m3", plan_constant, [3],
-                           declared_min, n_predict)
-    row("witness_constant_token_m3", EXIT_FAIL, rc)
 
     # 2. THE ANTI-FAIL-OPEN CASE. Slots are byte-identical to the reference, so
     #    the comparison would pass -- but no m>1 batch ever formed, so the
@@ -805,100 +891,9 @@ def selftest() -> int:
                            declared_min, n_predict)
     row("witness_identical_128_ok", EXIT_PASS, rc)
 
-    # 3b. PP-26 v3.1 (a): one slot of the m=4 batch parts from the others at
-    #     chunk 1 while the other three equal the reference. MUST be exit 1 --
-    #     the batch is not invariant across its own slots.
-    odd = [good[0]] + _canned(n_predict - 1, "odd")
-
-    def plan_intra(index: int):
-        if index < 2:
-            return good, None
-        if index == 2:
-            return good, "[PMAT-044] Batch m=4 done"
-        return (odd if index == 3 else good), None
-
-    rc, wit = _selftest_case("witness_intra_batch_disagree_m4", plan_intra, [4],
-                             declared_min, n_predict)
-    band0 = (wit.get("bands") or [{}])[0]
-    row("witness_intra_batch_disagree_m4", EXIT_FAIL, rc,
-        band0.get("intra_agree_to") == 1,
-        f"intra_agree_to={band0.get('intra_agree_to')}")
-
-    # 3c. PP-26 v3.1 (c): all four slots agree with each other to the end and
-    #     part from the m=1 reference at chunk 2 -- the kernel-family flip
-    #     lambda measures. MUST be exit 0, and the band MUST record the m=1
-    #     agreement (divergence_at=2) rather than lose it.
-    flip = good[:2] + _canned(n_predict - 2, "flip")
-
-    def plan_flip(index: int):
-        if index < 2:
-            return good, None
-        return flip, ("[PMAT-044] Batch m=4 done" if index == 2 else None)
-
-    rc, wit = _selftest_case("witness_kernel_family_flip_recorded_ok", plan_flip,
-                             [4], declared_min, n_predict)
-    band0 = (wit.get("bands") or [{}])[0]
-    row("witness_kernel_family_flip_recorded_ok", EXIT_PASS, rc,
-        band0.get("divergence_at") == 2 and band0.get("result") == "PASS",
-        f"divergence_at={band0.get('divergence_at')} result={band0.get('result')}")
-
-    # 4. A batch formed during the c=2 window must NOT credit the c=4 window.
-    #    Two refs, then 2 slots at c=2, then 4 slots at c=4.
-    def plan_cross(index: int):
-        return good, ("[PMAT-044] Batch m=2 done" if index == 2 else None)
-
-    rc, witness = _selftest_case("witness_cross_band_log_not_credited",
-                                 plan_cross, [2, 4], declared_min, n_predict)
-    by_c = {band["c"]: band for band in witness["bands"]}
-    credited_ok = (by_c.get(2, {}).get("m_formed") == 2
-                   and by_c.get(4, {}).get("m_formed") == 0
-                   and by_c.get(4, {}).get("result") == "UNMEASURABLE")
-    row("witness_cross_band_log_not_credited", EXIT_UNMEASURABLE, rc,
-        credited_ok,
-        extra=f"(c=2 m_formed={by_c.get(2, {}).get('m_formed')}, "
-              f"c=4 m_formed={by_c.get(4, {}).get('m_formed')} "
-              f"result={by_c.get(4, {}).get('result')})")
-
-    # 5. A reference that did not reach n_predict is refused (PP-28), not
-    #    compared against.
-    def plan_short(index: int):
-        if index < 2:
-            return good[:-1], None
-        return good, ("[PMAT-044] Batch m=4 done" if index == 2 else None)
-
-    rc, _ = _selftest_case("witness_short_reference_is_unmeasurable",
-                           plan_short, [4], declared_min, n_predict)
-    row("witness_short_reference_is_unmeasurable", EXIT_UNMEASURABLE, rc)
-
-    # 6. The reference is fine and an m=4 batch DID form, but the batched
-    #    slots stopped short of n_predict. Comparing a 7-chunk answer against
-    #    an 8-chunk reference and calling the shared prefix "agreement" is the
-    #    length confound PP-28 exists to refuse. Without this row, deleting the
-    #    per-slot refusal in evaluate_band leaves the table 5/5 GREEN.
-    def plan_short_slot(index: int):
-        if index < 2:
-            return good, None
-        return good[:-1], ("[PMAT-044] Batch m=4 done" if index == 2 else None)
-
-    rc, _ = _selftest_case("witness_short_slot_is_unmeasurable",
-                           plan_short_slot, [4], declared_min, n_predict)
-    row("witness_short_slot_is_unmeasurable", EXIT_UNMEASURABLE, rc)
-
-    # 7. A ladder with no c>1 band witnesses nothing about batching, however
-    #    green each of its bands is. Without this row, deleting the vacuity
-    #    rule in exit_code leaves the table 5/5 GREEN -- the exact defect
-    #    (`return 0` on a run that formed no batch) this rewrite removes.
-    def plan_c1_only(_index: int):
-        return good, None
-
-    rc, witness_c1 = _selftest_case("witness_c1_only_is_not_a_pass",
-                                    plan_c1_only, [1], declared_min, n_predict)
-    c1_passed = any(band["c"] == 1 and band["result"] == "PASS"
-                    for band in witness_c1["bands"])
-    row("witness_c1_only_is_not_a_pass", EXIT_UNMEASURABLE, rc, c1_passed,
-        extra="(the c=1 band itself must still be PASS, so the exit code is "
-              "carried by the vacuity rule and not by a band verdict)")
-
+    _selftest_v31_cases(row, good, declared_min, n_predict)
+    _selftest_extra_cases(row, good, declared_min, n_predict)
+    _selftest_model_cases(row, plan_ok, declared_min, n_predict)
     print(f"  {passed} passed, {broken} broken")
     return 0 if broken == 0 else 1
 
