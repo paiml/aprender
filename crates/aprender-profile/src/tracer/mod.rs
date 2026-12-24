@@ -8,6 +8,7 @@ mod syscall_handling;
 
 use anyhow::{Context, Result};
 use nix::sys::ptrace;
+use nix::sys::signal::Signal;
 use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{fork, ForkResult, Pid};
 use std::os::unix::process::CommandExt;
@@ -336,8 +337,11 @@ fn setup_ptrace_options(child: Pid, follow_forks: bool) -> Result<()> {
     let status = waitpid(child, None).context("Failed to wait for child")?;
     trace!(pid = %child, status = ?status, "initial wait completed");
 
-    // Set ptrace options to trace syscalls
-    let mut options = ptrace::Options::PTRACE_O_TRACESYSGOOD | ptrace::Options::PTRACE_O_EXITKILL;
+    // Set ptrace options to trace syscalls. TRACEEXEC turns an exec into an event
+    // stop, so no SIGTRAP of the tracer's own making is left among the signals
+    let mut options = ptrace::Options::PTRACE_O_TRACESYSGOOD
+        | ptrace::Options::PTRACE_O_EXITKILL
+        | ptrace::Options::PTRACE_O_TRACEEXEC;
 
     // Add fork following options if enabled
     if follow_forks {
@@ -398,7 +402,7 @@ fn handle_ptrace_event(
         let new_pid = Pid::from_raw(new_pid_raw as i32);
 
         // Tracked from here on, so the loop goes on if the parent ends first
-        processes.entry(new_pid).or_insert_with(ProcessState::new);
+        processes.entry(new_pid).or_insert_with(ProcessState::new_child);
         eprintln!("[renacer: Process {pid} forked child {new_pid}]");
     }
 
@@ -561,6 +565,8 @@ struct ProcessState {
     syscall_entry_time: Option<std::time::Instant>,
     dwarf_ctx: Option<crate::dwarf::DwarfContext>,
     dwarf_loaded: bool,
+    /// A new child has not yet taken the SIGSTOP the kernel starts it with
+    first_stop_due: bool,
 }
 
 impl ProcessState {
@@ -571,8 +577,41 @@ impl ProcessState {
             syscall_entry_time: None,
             dwarf_ctx: None,
             dwarf_loaded: false,
+            first_stop_due: false,
         }
     }
+
+    fn new_child() -> Self {
+        Self { first_stop_due: true, ..Self::new() }
+    }
+}
+
+/// The signal to resume a tracee with after it stopped with `sig`. ptrace(2): "If
+/// sig is 0, then a signal is not delivered. Otherwise, the signal sig is delivered."
+fn signal_to_deliver(
+    pid: Pid,
+    sig: Signal,
+    processes: &mut std::collections::HashMap<Pid, ProcessState>,
+) -> Option<Signal> {
+    // A new child's first SIGSTOP is the kernel's, before or after the fork event
+    if sig == Signal::SIGSTOP {
+        let state = processes.entry(pid).or_insert_with(ProcessState::new_child);
+        if std::mem::take(&mut state.first_stop_due) {
+            return None;
+        }
+    }
+
+    // A group stop looks like the signal's delivery. ptrace(2): "If
+    // PTRACE_GETSIGINFO fails with EINVAL, then it is definitely a group-stop."
+    // The signal was delivered before it, so the tracee is resumed with none. It
+    // does not stay stopped: that needs PTRACE_SEIZE and PTRACE_LISTEN.
+    let stops =
+        matches!(sig, Signal::SIGSTOP | Signal::SIGTSTP | Signal::SIGTTIN | Signal::SIGTTOU);
+    if stops && matches!(ptrace::getsiginfo(pid), Err(nix::errno::Errno::EINVAL)) {
+        return None;
+    }
+
+    Some(sig)
 }
 
 /// Handle wait status and update process tracking
@@ -605,10 +644,12 @@ fn handle_traced_process_status(
             }))?;
             Ok(None)
         }
-        // A new child's first stop. It may come before its parent's fork event
-        WaitStatus::Stopped(p, nix::sys::signal::Signal::SIGSTOP) => {
-            processes.entry(p).or_insert_with(ProcessState::new);
-            ptrace::syscall(p, None).ok();
+        // A signal on its way to the tracee: it goes on to the tracee
+        WaitStatus::Stopped(p, sig) => {
+            let sig = signal_to_deliver(p, sig, processes);
+            ignore_gone(
+                ptrace::syscall(p, sig).context("Failed to PTRACE_SYSCALL with the signal"),
+            )?;
             Ok(None)
         }
         _ => {

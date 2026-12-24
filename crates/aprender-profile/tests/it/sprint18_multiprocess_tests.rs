@@ -62,6 +62,60 @@ fn test_no_child_is_traced_without_follow_forks() {
 }
 
 // ============================================================================
+// Signals reach the program (#7073)
+// ============================================================================
+
+/// Trace `sh -c script`, without -f and with it. With -c, stdout holds only what
+/// the script prints. A trace that hangs is killed after 20 s and fails.
+fn traced_script(script: &str) -> impl Iterator<Item = assert_cmd::assert::Assert> + '_ {
+    let flags: [&[&str]; 2] = [&["-c"], &["-c", "-f"]];
+    flags.into_iter().map(move |flags| {
+        let mut cmd = assert_cmd::cargo::cargo_bin_cmd!("aprender-profile");
+        cmd.args(flags).args(["--", "/bin/sh", "-c", script]);
+        cmd.timeout(Duration::from_secs(20)).assert()
+    })
+}
+
+#[test]
+fn test_wait_for_a_background_child_ends() {
+    // dash sleeps in `wait` until its SIGCHLD arrives
+    for done in traced_script("sleep 0.2 & wait") {
+        done.success();
+    }
+}
+
+#[test]
+fn test_trap_runs_on_a_signal_the_program_sends_itself() {
+    for done in traced_script("trap 'echo caught' USR1; kill -USR1 $$") {
+        done.success().stdout("caught\n");
+    }
+}
+
+#[test]
+fn test_signal_that_ends_the_program_gives_the_exit_code_of_a_shell() {
+    // 128 + SIGTERM
+    for done in traced_script("kill -TERM $$; echo alive") {
+        done.code(143).stdout("");
+    }
+}
+
+#[test]
+fn test_sigchld_of_three_children_is_received() {
+    let script = "trap 'echo chld' CHLD; /bin/true; /bin/true; /bin/true; :";
+    for done in traced_script(script) {
+        done.success().stdout("chld\nchld\nchld\n");
+    }
+}
+
+#[test]
+fn test_program_that_stops_itself_does_not_hang_the_trace() {
+    let script = "(sleep 0.2; kill -CONT $$) & kill -STOP $$; echo resumed; wait";
+    for done in traced_script(script) {
+        done.success().stdout("resumed\n");
+    }
+}
+
+// ============================================================================
 // Basic Fork Following Tests
 // ============================================================================
 
