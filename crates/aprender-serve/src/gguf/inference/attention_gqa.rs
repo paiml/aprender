@@ -1,3 +1,85 @@
+/// Cached `positions x query width` below which one thread computes the attention: a rayon
+/// dispatch costs more than it saves there.
+pub(super) const GQA_PARALLEL_MIN_ELEMS: usize = 1024 * 1024;
+
+/// What every query head of one cached-attention step reads.
+struct GqaStep<'a> {
+    q: &'a [f32],
+    k_cache: &'a [f32],
+    v_cache: &'a [f32],
+    current_k: &'a [f32],
+    current_v: &'a [f32],
+    head_dim: usize,
+    kv_dim: usize,
+    q_per_kv: usize,
+    /// PMAT-810: Gemma2 scales by 1/sqrt(query_pre_attn_scalar); every other
+    /// arch (and gemma-2-2b, key absent) → 1/sqrt(head_dim), byte-identical.
+    scale: f32,
+    /// PMAT-810: Gemma2 caps attention logits with `cap*tanh(scores/cap)`
+    /// (cap=50) BEFORE softmax. `None` for every other arch → no-op.
+    softcap: Option<f32>,
+}
+
+impl GqaStep<'_> {
+    /// Attention of the query heads `first_head..` of KV head `kv_head`'s group, as many as
+    /// `out` (zeroed, `head_dim` per head) holds. `scores` is scratch for as many rows of
+    /// `cached + 1` positions. The KV cache is scanned once for all of these heads.
+    fn attend(&self, kv_head: usize, first_head: usize, out: &mut [f32], scores: &mut [f32]) {
+        let head_dim = self.head_dim;
+        let kv_head_offset = kv_head * head_dim;
+        let cache_len = self.k_cache.len().checked_div(self.kv_dim).unwrap_or(0);
+        let total_len = cache_len + 1;
+        let heads = out.len() / head_dim;
+        let q_offset = (kv_head * self.q_per_kv + first_head) * head_dim;
+        let q_heads = &self.q[q_offset..q_offset + heads * head_dim];
+
+        // 1. Compute Scores (Scan K Cache Once), the current position's K last
+        for pos in 0..total_len {
+            let key = self.at(self.k_cache, self.current_k, pos, cache_len, kv_head_offset);
+            for i in 0..heads {
+                let q_head = &q_heads[i * head_dim..(i + 1) * head_dim];
+                scores[i * total_len + pos] =
+                    OwnedQuantizedModel::simd_dot_f32(q_head, key) * self.scale;
+            }
+        }
+
+        // 2. Softmax (Per Q Head). PMAT-810: Gemma2 softcaps the scores first.
+        for row in scores.chunks_exact_mut(total_len).take(heads) {
+            if let Some(cap) = self.softcap {
+                crate::gguf::ops::softcap(row, cap);
+            }
+            crate::quantize::softmax_simd(row);
+        }
+
+        // 3. Accumulate Values (Scan V Cache Once), the current position's V last
+        for pos in 0..total_len {
+            let val = self.at(self.v_cache, self.current_v, pos, cache_len, kv_head_offset);
+            for i in 0..heads {
+                let out_head = &mut out[i * head_dim..(i + 1) * head_dim];
+                OwnedQuantizedModel::simd_axpy_f32(out_head, scores[i * total_len + pos], val);
+            }
+        }
+    }
+
+    /// One KV head's vector at `pos`: from `cache`, or from `current` past its end.
+    #[inline]
+    fn at<'b>(
+        &self,
+        cache: &'b [f32],
+        current: &'b [f32],
+        pos: usize,
+        cache_len: usize,
+        kv_head_offset: usize,
+    ) -> &'b [f32] {
+        if pos < cache_len {
+            let start = pos * self.kv_dim + kv_head_offset;
+            &cache[start..start + self.head_dim]
+        } else {
+            &current[kv_head_offset..kv_head_offset + self.head_dim]
+        }
+    }
+}
+
 impl OwnedQuantizedModel {
 
     /// PMAT-880: Fail-closed guard for GQA KV-cache dimension consistency.
@@ -144,101 +226,8 @@ impl OwnedQuantizedModel {
         current_k: &[f32],
         current_v: &[f32],
     ) -> Vec<f32> {
-        let num_heads = self.config.num_heads;
-        let num_kv_heads = self.config.num_kv_heads;
-        // GH-479: Use config methods (Qwen3 head_dim != hidden/heads)
-        let head_dim = self.config.head_dim();
-        let q_dim = self.config.q_dim();
-        let kv_dim = self.config.kv_dim();
-        // PMAT-810: Gemma2 scales by 1/sqrt(query_pre_attn_scalar); every other
-        // arch (and gemma-2-2b, key absent) → 1/sqrt(head_dim), byte-identical.
-        let scale = self.config.attn_scale();
-        // PMAT-810: Gemma2 caps attention logits with `cap*tanh(scores/cap)`
-        // (cap=50) BEFORE softmax. `None` for every other arch → no-op.
-        let attn_softcap = self.config.attn_logit_softcap();
-
-        // Number of Q heads that share each KV head
-        let q_per_kv = num_heads / num_kv_heads;
-
-        // Total sequence length = cached + 1 (current)
-        let cache_len = k_cache.len().checked_div(kv_dim).unwrap_or(0);
-        let total_len = cache_len + 1;
-
-        let mut output = vec![0.0f32; q_dim];
-
-        // Score buffer for the current group.
-        // Size: q_per_kv * total_len.
-        // We reuse this buffer for each KV group to minimize allocation.
-        let mut group_scores = vec![0.0f32; q_per_kv * total_len];
-
-        // Process each KV head group (OPTIMIZATION: Scan KV cache once per group)
-        for kv_head in 0..num_kv_heads {
-            let kv_head_offset = kv_head * head_dim;
-
-            // 1. Compute Scores (Scan K Cache Once)
-            for pos in 0..cache_len {
-                let k_start = pos * kv_dim + kv_head_offset;
-                let cached_key = &k_cache[k_start..k_start + head_dim];
-
-                // For each Q head in this group
-                for i in 0..q_per_kv {
-                    let q_head_idx = kv_head * q_per_kv + i;
-                    let q_head_offset = q_head_idx * head_dim;
-                    let q_head_data = &q[q_head_offset..q_head_offset + head_dim];
-
-                    let score = Self::simd_dot_f32(q_head_data, cached_key) * scale;
-                    group_scores[i * total_len + pos] = score;
-                }
-            }
-
-            // Handle current position K
-            let curr_key = &current_k[kv_head_offset..kv_head_offset + head_dim];
-            for i in 0..q_per_kv {
-                let q_head_idx = kv_head * q_per_kv + i;
-                let q_head_offset = q_head_idx * head_dim;
-                let q_head_data = &q[q_head_offset..q_head_offset + head_dim];
-
-                let score = Self::simd_dot_f32(q_head_data, curr_key) * scale;
-                group_scores[i * total_len + cache_len] = score;
-            }
-
-            // 2. Softmax (Per Q Head). PMAT-810: Gemma2 softcaps the scores first.
-            for i in 0..q_per_kv {
-                let start = i * total_len;
-                let end = start + total_len;
-                if let Some(cap) = attn_softcap {
-                    crate::gguf::ops::softcap(&mut group_scores[start..end], cap);
-                }
-                crate::quantize::softmax_simd(&mut group_scores[start..end]);
-            }
-
-            // 3. Accumulate Values (Scan V Cache Once)
-            for pos in 0..cache_len {
-                let v_start = pos * kv_dim + kv_head_offset;
-                let cached_val = &v_cache[v_start..v_start + head_dim];
-
-                for i in 0..q_per_kv {
-                    let weight = group_scores[i * total_len + pos];
-                    let q_head_idx = kv_head * q_per_kv + i;
-                    let out_offset = q_head_idx * head_dim;
-                    let out_head = &mut output[out_offset..out_offset + head_dim];
-
-                    Self::simd_axpy_f32(out_head, weight, cached_val);
-                }
-            }
-
-            // Handle current position V
-            let curr_val = &current_v[kv_head_offset..kv_head_offset + head_dim];
-            for i in 0..q_per_kv {
-                let weight = group_scores[i * total_len + cache_len];
-                let q_head_idx = kv_head * q_per_kv + i;
-                let out_offset = q_head_idx * head_dim;
-                let out_head = &mut output[out_offset..out_offset + head_dim];
-
-                Self::simd_axpy_f32(out_head, weight, curr_val);
-            }
-        }
-
+        let mut output = vec![0.0f32; self.config.q_dim()];
+        self.attention_with_cache_gqa_into(q, k_cache, v_cache, current_k, current_v, &mut output);
         output
     }
 
@@ -252,18 +241,14 @@ impl OwnedQuantizedModel {
         current_v: &[f32],
         output: &mut [f32],
     ) {
+        use rayon::prelude::*;
+
         let num_heads = self.config.num_heads;
         let num_kv_heads = self.config.num_kv_heads;
         // GH-479: Use config methods (Qwen3 head_dim != hidden/heads)
         let head_dim = self.config.head_dim();
         let q_dim = self.config.q_dim();
         let kv_dim = self.config.kv_dim();
-        // PMAT-810: Gemma2 scales by 1/sqrt(query_pre_attn_scalar); every other
-        // arch (and gemma-2-2b, key absent) → 1/sqrt(head_dim), byte-identical.
-        let scale = self.config.attn_scale();
-        // PMAT-810: Gemma2 attention-logit softcap (None elsewhere → no-op).
-        let attn_softcap = self.config.attn_logit_softcap();
-
         let q_per_kv = num_heads / num_kv_heads;
 
         let cache_len = k_cache.len().checked_div(kv_dim).unwrap_or(0);
@@ -273,78 +258,45 @@ impl OwnedQuantizedModel {
         // GH-479: Use q_dim (may differ from hidden_dim for Qwen3)
         output[..q_dim].iter_mut().for_each(|x| *x = 0.0);
 
-        // Score buffer for the current group.
-        // Size: q_per_kv * total_len.
-        // We reuse this buffer for each KV group to minimize allocation.
-        let mut group_scores = vec![0.0f32; q_per_kv * total_len];
-
-        // Process each KV head group (OPTIMIZATION: Scan KV cache once per group)
-        for kv_head in 0..num_kv_heads {
-            let kv_head_offset = kv_head * head_dim;
-
-            // 1. Compute Scores (Scan K Cache Once)
-            for pos in 0..cache_len {
-                let k_start = pos * kv_dim + kv_head_offset;
-                let cached_key = &k_cache[k_start..k_start + head_dim];
-
-                // For each Q head in this group
-                for i in 0..q_per_kv {
-                    let q_head_idx = kv_head * q_per_kv + i;
-                    let q_head_offset = q_head_idx * head_dim;
-                    let q_head_data = &q[q_head_offset..q_head_offset + head_dim];
-
-                    let score = Self::simd_dot_f32(q_head_data, cached_key) * scale;
-                    group_scores[i * total_len + pos] = score;
-                }
+        let step = GqaStep {
+            q,
+            k_cache,
+            v_cache,
+            current_k,
+            current_v,
+            head_dim,
+            kv_dim,
+            q_per_kv,
+            scale: self.config.attn_scale(),
+            softcap: self.config.attn_logit_softcap(),
+        };
+        // One slice per KV head group. `max(1)`: with no query head per KV head there is
+        // nothing to attend and the output stays zero.
+        let group_len = q_per_kv * head_dim;
+        let groups = &mut output[..num_kv_heads * group_len];
+        if cache_len * q_dim < GQA_PARALLEL_MIN_ELEMS {
+            let mut scores = vec![0.0f32; q_per_kv * total_len];
+            for (kv_head, out) in groups.chunks_mut(group_len.max(1)).enumerate() {
+                step.attend(kv_head, 0, out, &mut scores);
             }
-
-            // Handle current position K
-            let curr_key = &current_k[kv_head_offset..kv_head_offset + head_dim];
-            for i in 0..q_per_kv {
-                let q_head_idx = kv_head * q_per_kv + i;
-                let q_head_offset = q_head_idx * head_dim;
-                let q_head_data = &q[q_head_offset..q_head_offset + head_dim];
-
-                let score = Self::simd_dot_f32(q_head_data, curr_key) * scale;
-                group_scores[i * total_len + cache_len] = score;
-            }
-
-            // 2. Softmax (Per Q Head). PMAT-810: Gemma2 softcaps the scores first.
-            for i in 0..q_per_kv {
-                let start = i * total_len;
-                let end = start + total_len;
-                if let Some(cap) = attn_softcap {
-                    crate::gguf::ops::softcap(&mut group_scores[start..end], cap);
-                }
-                crate::quantize::softmax_simd(&mut group_scores[start..end]);
-            }
-
-            // 3. Accumulate Values (Scan V Cache Once)
-            for pos in 0..cache_len {
-                let v_start = pos * kv_dim + kv_head_offset;
-                let cached_val = &v_cache[v_start..v_start + head_dim];
-
-                for i in 0..q_per_kv {
-                    let weight = group_scores[i * total_len + pos];
-                    let q_head_idx = kv_head * q_per_kv + i;
-                    let out_offset = q_head_idx * head_dim;
-                    let out_head = &mut output[out_offset..out_offset + head_dim];
-
-                    Self::simd_axpy_f32(out_head, weight, cached_val);
-                }
-            }
-
-            // Handle current position V
-            let curr_val = &current_v[kv_head_offset..kv_head_offset + head_dim];
-            for i in 0..q_per_kv {
-                let weight = group_scores[i * total_len + cache_len];
-                let q_head_idx = kv_head * q_per_kv + i;
-                let out_offset = q_head_idx * head_dim;
-                let out_head = &mut output[out_offset..out_offset + head_dim];
-
-                Self::simd_axpy_f32(out_head, weight, curr_val);
-            }
+            return;
         }
+        // Query heads do not read each other, so they can run on any thread. With fewer KV
+        // heads than threads, a group is split as well.
+        let tasks_per_group = rayon::current_num_threads().div_ceil(num_kv_heads);
+        let heads_per_task = q_per_kv.div_ceil(tasks_per_group).max(1);
+        groups
+            .par_chunks_mut(group_len.max(1))
+            .enumerate()
+            .for_each(|(kv_head, group)| {
+                group
+                    .par_chunks_mut(heads_per_task * head_dim)
+                    .enumerate()
+                    .for_each(|(t, out)| {
+                        let mut scores = vec![0.0f32; heads_per_task * total_len];
+                        step.attend(kv_head, t * heads_per_task, out, &mut scores);
+                    });
+            });
     }
 
     /// Adaptive attention with KV cache - auto-selects CPU or GPU backend (IMP-122)
