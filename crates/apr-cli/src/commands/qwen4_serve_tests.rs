@@ -386,10 +386,6 @@ async fn each_field_that_is_not_built_is_refused_by_name() {
     let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
     let tool = json!([{"type": "function", "function": {"name": "now"}}]);
     for (field, value) in [
-        ("temperature", json!(0.7)),
-        ("top_p", json!(0.9)),
-        ("top_k", json!(40)),
-        ("seed", json!(1)),
         ("repeat_penalty", json!(1.3)),
         ("repetition_penalty", json!(1.3)),
         ("presence_penalty", json!(0.5)),
@@ -509,5 +505,132 @@ async fn an_unreadable_max_tokens_is_refused_not_replaced() {
         assert_eq!(status, 400, "{path}: {reply}");
         let why = reply["error"].as_str().unwrap_or_default();
         assert!(why.contains("`max_tokens`"), "{path}: {reply}");
+    }
+}
+
+/// A template that sends the message as typed, so both routes give the model the same two tokens.
+const AS_TYPED: &str = "{% for m in messages %}{{ m.content }}{% endfor %}";
+
+/// What apr 0.82.0 answers to "Hi" on the file with no end mark: the greedy tokens 4, 11, 9, 7.
+const TODAY: &str = "</think>\u{6}\u{4}\u{2}";
+
+/// The text of the answer to "Hi", with the given fields added.
+async fn answer_to_hi(app: &axum::Router, chat_route: bool, extra: &Value) -> Value {
+    let (path, mut body) = bodies()[usize::from(chat_route)].clone();
+    body["max_tokens"] = json!(4);
+    let fields = extra.as_object().expect("an object").clone();
+    body.as_object_mut().expect("an object").extend(fields);
+    let (status, reply) = send(app, "POST", path, &body).await;
+    assert_eq!(status, 200, "{path} {body}: {reply}");
+    reply["choices"][0]["text"].clone()
+}
+
+#[tokio::test]
+async fn temperature_zero_is_byte_equal_to_the_greedy_answer_of_today() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    for fields in [
+        json!({}),
+        json!({"temperature": 0}),
+        json!({"temperature": 0, "seed": 7, "top_p": 0.5, "top_k": 5}),
+    ] {
+        for chat_route in [false, true] {
+            assert_eq!(
+                answer_to_hi(&app, chat_route, &fields).await,
+                TODAY,
+                "{fields}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn temperature_top_k_top_p_and_seed_reach_the_server_decoder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let seed_one = json!({"temperature": 100, "top_k": 0, "seed": 1});
+    let seed_two = json!({"temperature": 100, "top_k": 0, "seed": 2});
+    for chat_route in [false, true] {
+        let one = answer_to_hi(&app, chat_route, &seed_one).await;
+        assert_ne!(one, TODAY, "temperature, chat {chat_route}");
+        assert_eq!(
+            one,
+            answer_to_hi(&app, chat_route, &seed_one).await,
+            "one seed"
+        );
+        assert_ne!(one, answer_to_hi(&app, chat_route, &seed_two).await, "seed");
+        for narrow in [
+            json!({"temperature": 100, "top_k": 1}),
+            json!({"temperature": 100, "top_p": 0.000_001}),
+        ] {
+            assert_eq!(
+                answer_to_hi(&app, chat_route, &narrow).await,
+                TODAY,
+                "{narrow}"
+            );
+        }
+    }
+}
+
+/// Without `top_k` the draw is among the 40 likeliest tokens, and without `seed`, or with -1, it
+/// is that of seed 42.
+#[tokio::test]
+async fn the_server_draws_with_top_k_40_and_seed_42_unless_told() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let told = json!({"temperature": 100, "top_k": 40, "seed": 42});
+    for chat_route in [false, true] {
+        let told = answer_to_hi(&app, chat_route, &told).await;
+        for (fields, same) in [
+            (json!({"temperature": 100}), true),
+            (json!({"temperature": 100, "top_k": null, "seed": -1}), true),
+            (json!({"temperature": 100, "top_k": 0}), false),
+            (json!({"temperature": 100, "seed": 0}), false),
+        ] {
+            let drawn = answer_to_hi(&app, chat_route, &fields).await;
+            assert_eq!(drawn == told, same, "{fields}: {drawn}, {told}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sampling_value_that_cannot_be_used_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (field, value) in [
+        ("temperature", json!(-1)),
+        ("temperature", json!("hot")),
+        ("top_p", json!(5)),
+        ("top_k", json!(-1)),
+        ("seed", json!(1.5)),
+        ("seed", json!(-2)),
+        ("max_tokens", json!(-2)),
+    ] {
+        for (path, mut body) in bodies() {
+            body[field] = value.clone();
+            let (status, reply) = send(&app, "POST", path, &body).await;
+            assert_eq!(status, 400, "{path} {body}: {reply}");
+            let why = reply["error"].as_str().unwrap_or_default();
+            assert!(why.contains(&format!("`{field}`")), "{path}: {reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_says_what_it_is_and_which_model_gave_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let kinds = [
+        ("cmpl-", "text_completion"),
+        ("chatcmpl-", "chat.completion"),
+    ];
+    for ((path, body), (id, object)) in bodies().into_iter().zip(kinds) {
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 200, "{reply}");
+        let said = reply["id"].as_str().unwrap_or_default();
+        assert!(said.starts_with(id), "{reply}");
+        assert_eq!(reply["object"], object, "{reply}");
+        assert_eq!(reply["model"], "q4", "{reply}");
+        assert!(reply["created"].as_i64() > Some(0), "{reply}");
     }
 }

@@ -58,6 +58,12 @@ pub fn is_stop(token: u32, stop_tokens: &[u32]) -> bool {
     stop_tokens.contains(&token)
 }
 
+/// The RNG a decode loop outside this crate hands to [`draw_seeded`] (#8079).
+#[must_use]
+pub fn seeded_rng(seed: u64) -> StdRng {
+    <StdRng as rand::SeedableRng>::seed_from_u64(seed)
+}
+
 /// One draw from the seeded RNG: the draw every sampled decode step makes.
 ///
 /// The same `(logits, temperature, top_k, top_p)` and the same RNG state give

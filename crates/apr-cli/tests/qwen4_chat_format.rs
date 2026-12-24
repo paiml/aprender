@@ -152,11 +152,7 @@ fn gpu_on_a_build_without_a_backend_is_refused_by_name() {
 fn each_option_the_decoder_has_not_built_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), None, Ends::Never);
-    let cases: [(&[&str], &str); 12] = [
-        (&["--temperature", "0.7"], "--temperature"),
-        (&["--top-p", "0.9"], "--top-p"),
-        (&["--top-k", "5"], "--top-k"),
-        (&["--seed", "1"], "--seed"),
+    let cases: [(&[&str], &str); 8] = [
         (&["--repeat-penalty", "1.3"], "--repeat-penalty"),
         (&["--logprobs", "3"], "--logprobs"),
         (&["--json-schema", r#"{"type":"object"}"#], "--json-schema"),
@@ -216,4 +212,74 @@ fn batch_jsonl_is_refused_by_name() {
     let said = String::from_utf8_lossy(&out.stderr);
     let why = "--batch-jsonl is not built for qwen4exp";
     assert!(said.contains(why), "{said}");
+}
+
+/// What apr 0.82.0 answers to "Hi" on the file with no end mark.
+const TODAY: ([u32; 4], &str) = ([4, 11, 9, 7], "</think>\u{6}\u{4}\u{2}");
+
+#[test]
+fn temperature_zero_is_byte_equal_to_the_greedy_answer_of_today() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    for flags in [
+        &[][..],
+        &["--temperature", "0"],
+        &[
+            "--temperature",
+            "0",
+            "--seed",
+            "7",
+            "--top-p",
+            "0.5",
+            "--top-k",
+            "5",
+        ],
+    ] {
+        let mut args = vec!["--prompt", "Hi"];
+        args.extend_from_slice(flags);
+        let json = answer(&model, &args);
+        assert_eq!(json["tokens"], serde_json::json!(TODAY.0), "{flags:?}");
+        assert_eq!(json["text"], TODAY.1, "{flags:?}");
+    }
+}
+
+/// At temperature 100 every token of the 261 is about as likely as any other, so a flag that
+/// did not reach the decoder would show: the answer would be the greedy one.
+#[test]
+fn temperature_top_k_top_p_and_seed_reach_the_decoder() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    let hot = |more: &[&str]| {
+        let mut args = vec!["--prompt", "Hi", "--temperature", "100"];
+        args.extend_from_slice(more);
+        answer(&model, &args)["text"].clone()
+    };
+    let one = hot(&["--top-k", "0", "--seed", "1"]);
+    assert_ne!(one, TODAY.1, "--temperature");
+    assert_eq!(
+        one,
+        hot(&["--top-k", "0", "--seed", "1"]),
+        "one seed, one text"
+    );
+    assert_ne!(one, hot(&["--top-k", "0", "--seed", "2"]), "--seed");
+    assert_eq!(hot(&["--top-k", "1"]), TODAY.1, "--top-k");
+    assert_eq!(hot(&["--top-p", "0.000001"]), TODAY.1, "--top-p");
+}
+
+#[test]
+fn a_sampling_value_out_of_range_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    // Another check of the temperature, for every model, may speak first: the name is what counts.
+    for (flag, why) in [
+        ("--temperature=-1", "--temperature must be"),
+        ("--top-p=5", "--top-p must be between 0 and 1"),
+    ] {
+        let out = apr_run(&model, &["--prompt", "Hi", flag]);
+        assert!(!out.status.success(), "{flag} must not be used");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{flag}: {said}");
+        let answered = String::from_utf8_lossy(&out.stdout);
+        assert!(!answered.contains("\"text\""), "{flag}: {answered}");
+    }
 }
