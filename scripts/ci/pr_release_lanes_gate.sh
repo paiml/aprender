@@ -62,7 +62,7 @@ self_test() {
   expect silent_on_empty "" ''
   # WHICH paths a request touches, read by git from two trees. With rename detection on, a name-only diff lists only the
   # new name, so a script renamed away from .sh would be silent; and git quotes a non-ASCII name unless told not to.
-  local fx t0 odd=$'crates/x/\xc3\xa9.sh'
+  local fx t0 odd=$'crates/x/\xc3\xa9.sh' quoted=$'crates/x/a"\tb.sh'
   fx="$(mktemp -d)" || { echo "$PROG: mktemp failed" >&2; return 1; }
   git init -q "$fx"
   git -C "$fx" config diff.renames true
@@ -71,6 +71,7 @@ self_test() {
   printf 'echo gone\n' > "$fx/crates/x/gone.sh"
   printf 'echo moved\n' > "$fx/crates/x/moved.sh"
   printf 'echo odd\n' > "$fx/$odd"
+  printf 'echo quoted\n' > "$fx/$quoted"
   git -C "$fx" add -A
   t0="$(git -C "$fx" write-tree)"
   touched() { # the paths the index, as it is now, changes against the base tree; then the index goes back
@@ -83,6 +84,8 @@ self_test() {
   expect deleted_script_with_non_ascii_name "bashrs," "$(touched)\n"
   git -C "$fx" mv crates/x/moved.sh crates/x/moved.txt
   expect script_renamed_to_another_name "bashrs," "$(touched)\n"
+  git -C "$fx" rm -q --cached "$quoted"
+  expect deleted_script_with_quote_and_tab_in_name "bashrs," "$(touched)\n"
   rm -rf "${fx:?}"
   # wiring: pr-light must call this script (a gate nobody calls is theatre)
   local wf="$ROOT/.github/workflows/ci.yml" n
