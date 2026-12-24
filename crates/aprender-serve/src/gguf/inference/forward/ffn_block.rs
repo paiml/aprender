@@ -482,6 +482,54 @@ impl OwnedQuantizedModel {
         cache: &mut OwnedQuantizedKVCache,
         position: usize,
     ) -> Result<Vec<f32>> {
+        let hidden = self.forward_layers_with_cache(token_id, cache, position)?;
+
+        // Final output: norm + LM head + debug verification + bias
+        let use_rmsnorm = self.config.constraints.uses_rmsnorm();
+        crate::inference_trace::gpu_stage_dump::per_op_tap::tap_norm(crate::inference_trace::save_tensor_stage::SaveTensorStage::FinalNorm, 0, &hidden, Some(&self.output_norm_weight), self.output_norm_bias.as_deref(), self.config.eps, use_rmsnorm);
+        let logits = self.single_cache_final_output(&hidden, position, use_rmsnorm);
+        crate::inference_trace::gpu_stage_dump::per_op_tap::tap_ok(crate::inference_trace::save_tensor_stage::SaveTensorStage::LmHead, 0, &logits);
+        logits
+    }
+
+    /// [`Self::forward_single_with_cache`] for each of `tokens[start..]`, position by
+    /// position, returning the logits after the last one (empty when there is none).
+    ///
+    /// Only the last position's logits are read, so the others stop before the final norm
+    /// and the LM head: that is a `hidden x vocab` matvec per prompt token. The per-op tap
+    /// and `REALIZAR_DEBUG_FORWARD` report those two stages for every position, so they
+    /// keep the full forward.
+    ///
+    /// # Errors
+    /// As [`Self::forward_single_with_cache`]; what `cache` holds after one is unknown.
+    pub(crate) fn forward_tokens_with_cache(
+        &self,
+        tokens: &[u32],
+        cache: &mut OwnedQuantizedKVCache,
+        start: usize,
+    ) -> Result<Vec<f32>> {
+        let observed = crate::inference_trace::gpu_stage_dump::per_op_tap::is_armed()
+            || std::env::var("REALIZAR_DEBUG_FORWARD").is_ok();
+        let mut logits = Vec::new();
+        for (position, &token) in tokens.iter().enumerate().skip(start) {
+            if observed || position + 1 == tokens.len() {
+                logits = self.forward_single_with_cache(token, cache, position)?;
+            } else {
+                self.forward_layers_with_cache(token, cache, position)?;
+            }
+        }
+        Ok(logits)
+    }
+
+    /// The part of [`Self::forward_single_with_cache`] that advances `cache` by one token:
+    /// embedding and every layer. Returns the last layer's hidden state, before the final
+    /// norm.
+    fn forward_layers_with_cache(
+        &self,
+        token_id: u32,
+        cache: &mut OwnedQuantizedKVCache,
+        position: usize,
+    ) -> Result<Vec<f32>> {
         let hidden_dim = self.config.hidden_dim;
 
         // 1. Token embedding lookup (+ learned position embedding, GH-278)
@@ -581,12 +629,7 @@ impl OwnedQuantizedModel {
 
         // Advance cache position after processing all layers
         cache.advance();
-
-        // Final output: norm + LM head + debug verification + bias
-        crate::inference_trace::gpu_stage_dump::per_op_tap::tap_norm(crate::inference_trace::save_tensor_stage::SaveTensorStage::FinalNorm, 0, &hidden, Some(&self.output_norm_weight), self.output_norm_bias.as_deref(), self.config.eps, use_rmsnorm);
-        let logits = self.single_cache_final_output(&hidden, position, use_rmsnorm);
-        crate::inference_trace::gpu_stage_dump::per_op_tap::tap_ok(crate::inference_trace::save_tensor_stage::SaveTensorStage::LmHead, 0, &logits);
-        logits
+        Ok(hidden)
     }
 
     /// GH-278: learned position embedding for absolute encoding (GPT-2, BERT, whisper).

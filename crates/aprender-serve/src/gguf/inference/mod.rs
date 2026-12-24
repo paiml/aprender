@@ -37,6 +37,8 @@ mod matmul_rowwise_tests;
 mod matmul_super_block_tests;
 #[cfg(test)]
 mod matmul_tests;
+#[cfg(test)]
+mod prefill_logits_tests;
 
 // Re-export cached model types for external use
 #[cfg(any(feature = "gpu", feature = "cuda"))]
