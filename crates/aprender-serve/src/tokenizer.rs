@@ -604,6 +604,8 @@ pub struct SentencePieceTokenizer {
     id_to_token: HashMap<u32, String>,
     /// Token scores (log probabilities)
     scores: HashMap<String, f32>,
+    /// Characters in the longest token: no candidate longer than this can match
+    max_piece_chars: usize,
     /// Unknown token ID
     unk_token_id: u32,
 }
