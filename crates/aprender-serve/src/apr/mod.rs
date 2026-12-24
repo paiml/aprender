@@ -47,6 +47,7 @@ use crate::safetensors::find_sibling_file;
 use crate::tokenizer::SentencePieceTokenizer;
 
 // PMAT-802: Extracted modules
+mod bpe_merge_sweep;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(all(test, feature = "cuda"))]
