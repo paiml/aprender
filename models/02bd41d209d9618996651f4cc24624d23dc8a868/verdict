@@ -1,0 +1,8 @@
+commit=02bd41d209d9618996651f4cc24624d23dc8a868
+sha9=02bd41d20
+version=0.83.0
+entry=scripts/release/models_t1.sh@7fa95c4601c8b6bfcb545670d78a70ada085c8cf scripts/release/models_t1_hosts.conf@a0f0bedee6bbed0d73e475876dcf8a3db8c07ffe
+measure=ladder
+t1_rc=1
+state=not_measured
+reason=red while another models_t1.sh ran (2543642 bash scripts/release/models_t1.sh 9.9.9 8075f6ceadc48ec51baa3ce3c550bddcdb6b3860 /mnt/nvme-raid0/tmp/tmp.IXztQ8HNL7/rc-bfind101-real/ap/models-t1): lambda NO-GO: no receipt -- BUILD-FAILED (rc 3)
