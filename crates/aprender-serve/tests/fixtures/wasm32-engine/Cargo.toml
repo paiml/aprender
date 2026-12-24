@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "wasm32-engine-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aprender-compute = { path = "../../../../aprender-compute", default-features = false }
+aprender-serve = { path = "../../..", default-features = false }

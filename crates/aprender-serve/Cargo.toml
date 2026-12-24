@@ -214,6 +214,9 @@ serial_test = "3"
 
 # Rich terminal output for examples (progress bars, colors, tables)
 indicatif = "0.17"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmi = { version = "2.0.6", features = ["simd"] }
 console = "0.15"
 comfy-table = "6"
 
