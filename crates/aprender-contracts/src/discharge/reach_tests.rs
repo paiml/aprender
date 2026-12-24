@@ -84,6 +84,7 @@ fn a_file_no_line_reaches_or_only_a_cfg_line_reaches_is_refused() {
         ("fn f() { mod t; }", ORPHAN),
         ("m! { mod t; }", ORPHAN),
         ("// mod t;", ORPHAN),
+        ("#[r#path = \"u.rs\"]\nmod t;", ORPHAN),
         ("#[cfg(any())]\nmod t;", CFG),
         ("#[cfg(feature = \"x\")]\nmod t;", CFG),
         ("#[cfg(feature = \"x\")]\ninclude!(\"t.rs\");", CFG),

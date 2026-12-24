@@ -157,6 +157,7 @@ fn included(rest: &[Tt], from: &Path) -> Option<PathBuf> {
 /// `#[path = "f.rs"]`.
 fn path_of(attr: &TokenStream) -> Option<String> {
     let text = attr.to_string();
+    let text = text.trim_start_matches("r#");
     let value = text.strip_prefix("path")?.trim_start().strip_prefix('=')?;
     Some(syn::parse_str::<syn::LitStr>(value).ok()?.value())
 }

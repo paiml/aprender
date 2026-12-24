@@ -399,7 +399,9 @@ fn put(d: &tempfile::TempDir, rel: &str, text: &str) {
 /// A side whose proof is Gelu: `src` is `crates/k/src/t.rs`, `contract` replaces `gelu-v1`.
 fn proof(f: &str, src: &str, contract: &str) -> tempfile::TempDir {
     let d = side(&[SM, GELU], Some(f));
+    put(&d, "Cargo.toml", "[workspace]\nmembers = [\"crates/k\"]\n");
     put(&d, "crates/k/Cargo.toml", "[package]\nname = \"k\"\n");
+    put(&d, "crates/k/src/lib.rs", "mod t;\n");
     put(&d, "crates/k/src/t.rs", src);
     put(&d, "contracts/gelu-v1.yaml", contract);
     d
@@ -557,4 +559,95 @@ fn an_old_module_without_a_model_stays_as_it_is() {
         &side(&[SM, GELU], Some(f)),
     ));
     assert_eq!((v, f.len(), c.new_unrefined), (Verdict::Pass, 0, 0));
+}
+
+#[test]
+fn an_old_proof_whose_test_file_loses_its_mod_line_is_033() {
+    let base = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    put(&head, "crates/k/src/lib.rs", "");
+    red(&head, &base, "is in a file no `mod` line reaches");
+}
+
+/// Each was accepted before, with no test run behind it, or none that the contract names.
+#[test]
+fn a_test_the_crate_does_not_run_or_the_contract_does_not_name_is_033() {
+    let base = without_gelu();
+    let (lib, manifest) = ("crates/k/src/lib.rs", "crates/k/Cargo.toml");
+    let cfg = "cfg other than cfg(test)";
+    let off = "[package]\nname = \"k\"\n[lib]\ntest = false\n";
+    let excluded = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/k\"]\n";
+    let other = "[workspace]\nmembers = [\"crates/other\"]\n";
+    for (file, text, reason) in [
+        (lib, "", "no `mod` line reaches"),
+        (lib, "#[cfg(any())]\nmod t;\n", cfg),
+        (lib, "#[cfg(feature = \"x\")]\nmod t;\n", cfg),
+        (manifest, off, "switches lib tests off"),
+        ("Cargo.toml", excluded, "the workspace leaves out"),
+        ("Cargo.toml", other, "the workspace leaves out"),
+    ] {
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+        put(&head, file, text);
+        red(&head, &base, reason);
+    }
+    for command in [
+        "cargo test -p other --lib falsify_gelu",
+        "cargo test -p k --test other falsify_gelu",
+        "cargo test -p k --lib falsify_gelu -- --skip falsify_gelu_001",
+        "'never run: cargo test -p k --lib falsify_gelu'",
+    ] {
+        let contract = CONTRACT.replace("cargo test -p k --lib falsify_gelu", command);
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, &contract);
+        red(&head, &base, "no contract that binds this module names");
+    }
+}
+
+#[test]
+fn the_right_package_or_none_and_lib_beside_another_target_pass() {
+    let path_mod = "#[cfg(test)]\n#[path = \"t.rs\"]\nmod tests;\n";
+    for command in [
+        "cargo test --lib falsify_gelu",
+        "cargo test -p other -p k --lib falsify_gelu",
+        "cargo test -p k --test other --lib falsify_gelu",
+    ] {
+        let contract = CONTRACT.replace("cargo test -p k --lib falsify_gelu", command);
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, &contract);
+        put(&head, "crates/k/src/lib.rs", path_mod);
+        let (v, f, c) = ran(gate(&head, &without_gelu()));
+        assert_eq!(
+            (v, f.len(), c.l3_models),
+            (Verdict::Pass, 0, 1),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn an_escape_in_a_new_module_is_033_at_every_level() {
+    let base = without_gelu();
+    for (model, body, reason) in [
+        (
+            witnessed(Some(TEST)),
+            "sorryAx _ false",
+            "sorryAx in line 2",
+        ),
+        (
+            models("extraction", "real", &[GELU]),
+            "by sorry",
+            "sorry in line 2",
+        ),
+        (
+            models("simulation", "real", &[GELU]),
+            "_root_.sorryAx _ false",
+            "sorryAx in line 2",
+        ),
+    ] {
+        let head = proof(&model, GOOD_SRC, CONTRACT);
+        put(
+            &head,
+            &format!("lean/{GELU}"),
+            &format!("namespace ProvableContracts.Gelu\ntheorem gelu_bound : True := {body}\nend ProvableContracts.Gelu\n"),
+        );
+        red(&head, &base, reason);
+    }
 }
