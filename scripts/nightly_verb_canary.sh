@@ -11,7 +11,7 @@ HOST=""; MODEL=""; PROBE_35B=""; MIN_VERBS=1; OUT_DIR="${TMPDIR:-/var/tmp}/canar
 APR_BIN="${APR_BIN:-$([ -x target/release/apr ] && echo target/release/apr || echo apr)}"; JQ_BIN="${CANARY_JQ_BIN:-jq}"; SCOPE_MODE="${CANARY_SCOPE_MODE:-systemd}"; SYSTEMD_RUN_BIN="${CANARY_SYSTEMD_RUN_BIN:-systemd-run}"
 fail() { echo "FAIL [$HOST] $1" >&2; exit 1; }
 safe_rmdir() { [ -n "${1:-}" ] && [ "$1" != "/" ] && [ -d "$1" ] && { find "$1" -mindepth 1 -delete 2>/dev/null || true; rmdir "$1" 2>/dev/null || true; }; }
-now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%d\n", $1*1000}' /proc/uptime; fi; }
+now_ms() { if [ -n "${CANARY_NOW_MS_CMD:-}" ]; then bash -c "$CANARY_NOW_MS_CMD"; else awk '{printf "%.0f\n", $1*1000}' /proc/uptime; fi; }
 on_exit() { safe_rmdir "${SCRATCH_DIR:-}" || true; [ "$WROTE_RECEIPT" -eq 1 ] || [ "$CAN_CLEAR" -ne 1 ] || rm -f "$OUT_DIR/canary-${HOST}.json" "$OUT_DIR/canary-${HOST}.json.sha256" "$OUT_DIR/canary-${HOST}.json.tmp" "$OUT_DIR/canary-${HOST}.json.sha256.tmp" 2>/dev/null || true; [ -z "${RESTORE_DIR:-}" ] || [ -z "${RESTORE_MODE:-}" ] || chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; }
 trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 while [ $# -gt 0 ]; do
@@ -40,7 +40,9 @@ if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
 fi
 clear_receipt; if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
-install -d "$OUT_DIR" "$SCRATCH_ROOT"; SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
+[ -d "$OUT_DIR" ] || install -d "$OUT_DIR"
+[ -d "$SCRATCH_ROOT" ] || install -d "$SCRATCH_ROOT"
+SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
 APR_BIN_PATH="$(command -v "$APR_BIN" 2>/dev/null || true)"; [ -n "$APR_BIN_PATH" ] && [ -f "$APR_BIN_PATH" ] && [ -x "$APR_BIN_PATH" ] || fail "MISSING_APR_BIN: '$APR_BIN'"

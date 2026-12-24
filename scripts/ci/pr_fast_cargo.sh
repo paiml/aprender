@@ -6,11 +6,13 @@
 # ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
 #       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
 #       nextest --workspace --lib --bins (without aprender-gpu, aprender-cuda-edge; includes aprender-compute);
-#       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
+#       cargo test -p aprender --tests (root e2e). A push to main also runs the integration tests of the touched
+#       crates and their direct normal-dependency users (scripts/ci_test_tier.sh). A full-tier push (e.g. a
+#       Cargo.lock change) runs only the integration targets listed in ci/explicit-test-commands.d.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
 #       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
 #       (every target, examples and benches included); compile every test target (--tests --no-run); run the
-#       integration tests of the DIRECTLY changed packages.
+#       integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
 # NONE: nothing.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
@@ -39,6 +41,9 @@ export CI=true
 # spawns 48 threads per test binary x 8 concurrent binaries (384 threads, 2,966s
 # cpu.stat.throttled_usec measured in run 50669664409). Default to 2; honor caller override.
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
+# The tests this script starts call jq (apr-cli's canary tests: without it they report an empty command surface). An image
+# without it is refused here, by name, before any build.
+jq --version > /dev/null 2>&1 || { echo "::error::no jq in this container, and the tests pr-fast runs call it; the pr-fast image must carry it" >&2; exit 1; }
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
@@ -95,7 +100,7 @@ case "$mode" in
     ;;
   SOME)
     all=() integ=()
-    lib=0 bin=0
+    lib=0 bin=0 e2e=0
     # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r; every
     # field is checked (plan_fail names file and line). Format: "<package> direct|dep <lib,bin,test>", planner-written.
     lineno=0
@@ -115,6 +120,9 @@ case "$mode" in
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
       if [ "$role" = direct ]; then case ",$kinds," in *,test,*) integ+=("$c") ;; esac; fi
+      # the root e2e tests start the built `apr`, so a changed apr-cli owes them. The planner cannot list them:
+      # tests.txt drops every target with required-features.
+      if [ "$c $role" = "apr-cli direct" ]; then e2e=1; fi
     done < "$plan/crates.txt"
     [ "${#all[@]}" -gt 0 ] || { echo "::error::mode SOME with no package" >&2; exit 1; }
     # tests.txt is read once, whole, before any cargo call: every row is "<package> <test>" and is validated even when
@@ -155,13 +163,14 @@ case "$mode" in
     # every tests.txt row is consumed exactly once or the run fails: a row whose package is not a planned direct+test
     # crate is never handed to a call, and would otherwise be dropped in silence
     tused=()
-    if [ "${#integ[@]}" -gt 0 ]; then
+    if [ "${#integ[@]}" -gt 0 ] || [ "$e2e" = 1 ]; then
       mark integration_tests_start; integ_rc=0; integ_ran=0
       for c in "${integ[@]}"; do
         targs=(); for i in "${!tests_c[@]}"; do if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi; done
         if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"
         else integ_ran=1; run_integ_cmd test -p "$c" "${targs[@]}" --locked || { integ_rc=$?; break; }; fi
       done
+      if [ "$e2e" = 1 ] && [ "$integ_rc" -eq 0 ]; then integ_ran=1; run_integ_cmd test -p aprender --tests --locked || integ_rc=$?; fi
       finish_integ "$integ_rc" "$integ_ran"
     fi
     for i in "${!tests_c[@]}"; do

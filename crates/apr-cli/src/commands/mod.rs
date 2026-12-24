@@ -16,6 +16,7 @@ pub(crate) mod threshold_arg;
 #[cfg(test)]
 mod threshold_arg_gh2391;
 
+#[cfg(feature = "inference")]
 pub mod amd_dispatch;
 pub(crate) mod attn_parity_classifier;
 pub(crate) mod attn_parity_lint;
@@ -173,6 +174,8 @@ pub(crate) mod pretrain;
 pub(crate) mod probar;
 // GH-876 Milestone 2: `apr test llm`, a surface over the in-tree llm module.
 pub(crate) mod profile;
+#[cfg(feature = "inference")]
+pub(crate) mod profile_web;
 pub(crate) mod progress;
 pub(crate) mod project;
 pub(crate) mod prometheus_classifier;

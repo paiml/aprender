@@ -236,6 +236,36 @@ assert len(g) == 11 and done and left and len(done) + len(left) == 11' "$TMP/kil
 if killed_sweep "$ROUTES_PY"; then ok "R5 a killed sweep keeps its finished cells; the rest are refused rows naming the kill"
 else bad "R5 killed sweep: $(head -c 300 "$TMP/killed/manifest.jsonl" 2> /dev/null)"; fi
 
+# #7073: the DRIVER'S OWN serve cell against a server that 404s a model name it does not serve, as
+# apr serve does. The driver's cell_add and serve_wait_line, the library under test, `true` for apr.
+served_cell() { # <fake_apr mode> <cells lib>: leaves $TMP/cell/manifest.jsonl
+  local port i
+  [ -n "$SRV" ] && { kill "$SRV" 2> /dev/null; wait "$SRV" 2> /dev/null; }
+  port=$(free_port)
+  FAKE_APR_MODE="$1" python3 "$ROOT/scripts/lib/model_ladder_cells_produce_cases/fake_apr.py" serve --port "$port" > /dev/null 2>&1 &
+  SRV=$!; guard_server "$SRV"
+  URL="http://127.0.0.1:$port"
+  for i in $(seq 1 50); do curl -sf "$URL/health" > /dev/null 2>&1 && break; sleep 0.1; done
+  rm -rf "$TMP/cell"; mkdir -p "$TMP/cell"
+  cp "$TMP/prompt-p1.json" "$TMP/maxtok-p1.txt" "$TMP/cell/"
+  printf '%s\n' '["p1", ["serve run"]]' > "$TMP/cell/serve-prompts.jsonl"  # that fake has no stream wire
+  WORK="$TMP/cell" PORT="${URL##*:}" CRUX_NVIDIA_SMI=true bash -c 'cd "$1" || exit 2
+    eval "$(sed -n "/^cell_add() {/,/^}/p;/^serve_wait_line() {/,/^}/p" scripts/crux_inference_dogfood.sh)"
+    . "$2" || exit 2
+    free_port() { printf %s "$PORT"; }; want() { return 1; }; run_cell() { CELL_WHY=""; bash "$1"; }
+    rows_for() { echo 0; }
+    SHA12=abc SHA=abc HOST=h BACKEND=gpu APR=true APR_BE=gpu M=m.gguf THINK=off TEMP=0 SEED=1 TMO=20
+    HAVE_LLAMA=0 HAVE_OLLAMA=0 OL_REFUSED="" HF_MODEL_WHY="" MANIFEST="$WORK/manifest.jsonl"
+    serve_routes_cell' served_cell "$ROOT" "$2" > /dev/null 2>&1
+}
+CELLS="$ROOT/scripts/lib/crux_cells_serve_code.sh"
+m_n1() { local o; served_cell good "$1"; o=$(manifest_assert x cell 'any(not r["refused"] for r in gen) and all(r["rc"] == 0 and out(r)["text"] for r in gen if not r["refused"])') && [[ "$o" == *'  ok '* ]]; }
+if m_n1 "$CELLS"; then ok "N1 the serve cell asks apr serve for the model it serves (#7073)"
+else bad "N1 the serve cell asks apr serve for a name it does not serve: $(grep -ho 'http_404[^}]\{0,120\}' "$TMP"/cell/abc/serve/apr/*.json 2> /dev/null | head -n 1)"; fi
+served_cell unnamed "$CELLS"
+manifest_assert "N2 MUST-RED a server that names no model fails the cell, saying so; no default name is sent" cell \
+  'gen and all("did not name the model it serves" in (r["refused"] or "") and r["rc"] is None for r in gen)'
+
 printf -- '--- %s: the code verb (apr code -p) ---\n' "$PROG"
 FAKE_APR="$TMP/fake-apr"
 cat > "$FAKE_APR" <<'SH'
@@ -540,6 +570,7 @@ m_o3() { oracle_assert "$1" "$O3"; }
 mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"]) if spec else None' 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"], "POST /v1/chat/completions") if spec else None' m_o3
 m_s7c() { start normal ok; drive_case x "$1" "POST /api/generate" nonstream p2 4 -; }
 mutant "M16 S7c vs a multi-turn prompt sent last-turn-only" "$ROUTES_PY" '    if spec and spec["kind"] in SINGLE_PROMPT_KINDS and turns > 1:' '    if False:' m_s7c
+mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model="$m"' 'exec "$@"' m_n1
 m_x1() { pty_case "$1" "$PX1"; }
 mutant "M13 X1 vs no backspace processing" "$PTY_PY" '        prev, t = t, BACKSPACE.sub("", t)' '        prev = t' m_x1
 m_x2() { pty_case "$1" "$PX2"; }

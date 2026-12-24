@@ -5,15 +5,17 @@ use crate::quantize::dequant::dequantize_q4_k;
 /// execute line-for-line on native host CI tests against independent `dequantize_q4_k`.
 #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 pub(super) mod wasm_shim {
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::cell::Cell;
 
-    static LOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+    std::thread_local! {
+        static LOAD_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
 
     pub(crate) fn reset_loads() {
-        LOAD_COUNT.store(0, Ordering::Relaxed);
+        LOAD_COUNT.with(|c| c.set(0));
     }
     pub(crate) fn load_count() -> usize {
-        LOAD_COUNT.load(Ordering::Relaxed)
+        LOAD_COUNT.with(Cell::get)
     }
 
     #[allow(non_camel_case_types)]
@@ -31,7 +33,7 @@ pub(super) mod wasm_shim {
         v128(b)
     }
     pub(crate) unsafe fn v128_load(p: *const v128) -> v128 {
-        LOAD_COUNT.fetch_add(1, Ordering::Relaxed);
+        LOAD_COUNT.with(|c| c.set(c.get() + 1));
         let mut b = [0u8; 16];
         // SAFETY: Caller guarantees 16 readable bytes at `p` (unaligned allowed in wasm32).
         unsafe { core::ptr::copy_nonoverlapping(p.cast::<u8>(), b.as_mut_ptr(), 16) };

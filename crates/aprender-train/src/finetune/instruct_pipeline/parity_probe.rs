@@ -13,7 +13,7 @@
 //! (a)≈(b)≫(c) ⟹ the GPU transformer forward diverges from the CPU model.
 //! Root cause: `CudaNf4TransformerBlock` never received or applied the Q/K/V
 //! projection biases (Qwen2 family `use_bias=true`); the CPU model loads and
-//! applies them (`attention.rs::add_bias`).
+//! applies them (`attention.rs`, `add_row_bias`).
 //!
 //! Env-gated on APR_PARITY_MODEL (path to a Qwen2-family .apr with an
 //! embedded tokenizer). Requires a CUDA GPU. Run:

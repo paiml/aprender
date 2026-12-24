@@ -97,6 +97,7 @@ The `apr` commands:
 | `apr finetune` | Fine-tune model with LoRA/QLoRA (GH-244) |
 | `apr prune` | Prune model (structured/unstructured pruning) (GH-247) |
 | `apr distill` | Knowledge distillation (teacher -> student) (GH-247, ALB-011) |
+| `apr learn` | Deterministic contextual bandit policy for kernel/inference RL (APR-LEARN-001) |
 | `apr mcp` | Start the MCP (Model Context Protocol) server over stdio |
 | `apr tui` | Interactive terminal UI |
 | `apr check` | Model self-test: 10-stage pipeline integrity check (APR-TRACE-001) |
@@ -271,6 +272,7 @@ Workspace crates:
 | `aprender-present-core` | Core types and traits for Presentar UI framework |
 | `aprender-present-layout` | Layout engine for Presentar UI framework |
 | `aprender-present-lib` | WASM-first visualization and rapid application framework |
+| `aprender-present-scene3d` | Zero-dependency no_std+alloc 3D scene core (Camera3D, raycast, PMATGR3D codec, RenderTier FSM, shaders, LogRing) for Presentar |
 | `aprender-present-terminal` | Terminal backend for Presentar UI framework with zero-allocation rendering |
 | `aprender-present-test` | Testing harness for Presentar applications |
 | `aprender-present-test-macros` | Proc macros for Presentar testing framework |
@@ -320,6 +322,7 @@ Workspace crates:
 | `aprender-verify` | A scientific experiment into realistic provability with Rust - asymptotic test effectiveness framework |
 | `aprender-verify-ml` | Synthetic Data Factory for Domain-Specific Code Intelligence |
 | `aprender-viz` | SIMD/GPU/WASM-accelerated visualization library for data science and ML |
+| `aprender-world` | A lunar lander in whole numbers: one step function and a reason for every ending |
 | `aprender-zram` | SIMD-accelerated LZ4/ZSTD compression engine for Linux zram devices |
 | `aprender-zram-adaptive` | ML-driven compression algorithm selection for trueno-zram |
 | `aprender-zram-cli` | CLI tool for zram device management (zramctl replacement) |

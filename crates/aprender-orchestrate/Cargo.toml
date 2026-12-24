@@ -133,7 +133,7 @@ pacha = { workspace = true, optional = true }
 realizar = { workspace = true, optional = true }
 
 # ML algorithms and training (native-only)
-aprender = { path = "../aprender-core", version = "0.82.0", package = "aprender-core", optional = true }
+aprender = { path = "../aprender-core", version = "0.83.0", package = "aprender-core", optional = true }
 entrenar = { workspace = true, optional = true }
 alimentar = { workspace = true, optional = true }
 
@@ -183,7 +183,7 @@ base64 = { version = "0.23", optional = true }
 # covers both client + server roles. pforge-runtime was previously listed here but
 # dropped: (1) nothing imports it, (2) it still pins pmcp 1.x, forcing a dual-version
 # build. Framework-style MCP helpers can live behind a separate feature if wanted later.
-pmcp = { version = "2.27", optional = true }
+pmcp = { version = "2.27.2", optional = true }
 
 # Provable design-by-contract (compile-time contract binding)
 provable-contracts = { workspace = true, optional = true }

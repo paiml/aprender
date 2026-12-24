@@ -20,6 +20,7 @@ pub mod fuzz;
 pub mod generate;
 pub mod grade;
 pub mod graph;
+pub mod hw_matrix;
 pub mod infer;
 pub mod invariants;
 pub mod kaizen;

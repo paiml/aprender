@@ -1,0 +1,14 @@
+[package]
+name = "aprender-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A lunar lander in whole numbers: one step function and a reason for every ending"
+# Stays unpublished until its release review.
+publish = false
+
+[lints]
+workspace = true

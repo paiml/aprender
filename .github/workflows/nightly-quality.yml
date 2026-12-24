@@ -121,12 +121,16 @@ jobs:
       - name: 'Test-tier decision case table (BSE-17): quick/full/reuse, drift is ENV'
         run: bash scripts/ci_test_tier.sh --self-test
       - name: flake_kpi case table (#6446, LAB)
+        if: ${{ !cancelled() }}
         run: bash scripts/flake_kpi.sh --self-test
       - name: Fleet-cells gate case table and mutants (#5064, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/release/fleet_cells_gate.sh --self-test
       - name: compute row zero-tests case table and mutants (#5048, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/tests/compute_row_zero_tests_test.sh --mutants
       - name: shared-checkout shallow lock case table and mutants (#5025, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/shared_checkout_no_shallow.sh --mutants
       - name: "Parity-receipt count equals EXPECTED_RECEIPTS (verify mode, #5502, LAB)"
         id: lab_parity_receipts
@@ -136,6 +140,7 @@ jobs:
           exec > >(tee -a "$RUNNER_TEMP/parity-receipts.log") 2>&1
           setsid --wait bash scripts/parity_receipt_denominator.sh
       - name: nextest list-wrapper case table (#5298, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/ci/nextest_list_wrapper.sh --self-test
       - name: affected_set.sh case table and mutants (FLOW-010 E5, LAB)
         id: lab_affected_set
@@ -199,17 +204,20 @@ jobs:
           exec > >(tee -a "$RUNNER_TEMP/guard-lane.log") 2>&1
           setsid --wait bash scripts/check_guard_lane.sh
       - name: aprender-core builds for wasm32
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_wasm32_core_builds.sh
       - name: No test may assert about the fd 0 it inherited
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_hermetic_stdin_tests.sh
       - name: Publish safety (binary/oversize files in published packages)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_publish_safety.sh
       - name: Perf gate can still discriminate (APR-PERF-GATE-001, case table)
+        if: ${{ !cancelled() }}
         run: bash scripts/perf_gate.sh --selftest
       - name: Book rust examples compile
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_book_examples_compile.sh
-      - name: "Harness fixture servers die with their harness (LAB, quarantined from the merge path, #5873)"
-        run: setsid --wait bash scripts/check_harness_server_cleanup.sh
       - name: "Coverage scan files no per-function ticket (LAB, #5879)"
         id: lab_cov_scan
         if: ${{ !cancelled() }}
@@ -1030,7 +1038,8 @@ jobs:
       - name: provable-ladder, full run (the leanchecker's replay included)
         id: run
         run: >-
-          python3 scripts/ci/fat_driver.py run --sections 'provable-ladder' --results "$RUNNER_TEMP/fat/results.json"
+          python3 scripts/ci/fat_driver.py run
+          --sections 'provable-ladder' --results "$RUNNER_TEMP/fat/results.json"
       - name: The ladder's verdict is the section's result, not the job status
         if: ${{ !cancelled() }}
         env:

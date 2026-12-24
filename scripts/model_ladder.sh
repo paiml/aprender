@@ -609,7 +609,9 @@ fi
 # never name another session's process — which is what makes escalating to a kill
 # safe on a box several agents share.
 ladder_serve_teardown() { # <wrapper-pid> <port> -> prints clean|escalated|failed|undetermined
-    local pid="$1" port="$2" i p c spid
+    local pid="$1" port i p c spid cwd mypwd st escalated=0 round=0
+    port="$2"
+    mypwd=$(pwd -P)
     local -a frontier next tree=() alive=()
     # #3943: LIVENESS IS A PROPERTY OF THE PROCESS, NOT THE PORT. This used to kill the
     # wrapper and then read "/health does not answer" as "the server is gone". That is
@@ -620,8 +622,9 @@ ladder_serve_teardown() { # <wrapper-pid> <port> -> prints clean|escalated|faile
     # ready ... listening on :25627", no request traffic, AFTER the probe gave up. The
     # escalation was blind too, because it resolved the listener by the port.
     #
-    # So resolve the server BY PARENTAGE, and do it BEFORE the wrapper dies. Once flock
-    # dies, the server is re-parented to init and parentage can no longer find it.
+    # Resolve the server BY PARENTAGE before the wrapper dies, AND afterwards catch any
+    # server of THIS probe that left the tree before the walk (wrapper killed early) or
+    # was forked after it (lock freed mid-teardown) via LADDER_SERVE_MARK=$$:$port + cwd.
     if ! command -v pgrep >/dev/null 2>&1; then
         kill "$pid" 2>/dev/null
         printf 'undetermined'; return 1     # cannot resolve the tree: say so, never `clean`
@@ -642,47 +645,73 @@ ladder_serve_teardown() { # <wrapper-pid> <port> -> prints clean|escalated|faile
         [ "${#alive[@]}" -eq 0 ] && break
         sleep 1
     done
-    if [ "${#alive[@]}" -gt 0 ]; then
-        # Survivors: the wrapper died and they did not. They were found by parentage,
-        # so they are ours by construction. The cwd check still guards pid REUSE between
-        # the pgrep and the kill, on a box several agents share (cop, #3828).
+    while :; do
+        if [ "${#alive[@]}" -eq 0 ]; then
+            mapfile -t c < <(grep -alszxF "LADDER_SERVE_MARK=$$:$port" /proc/[0-9]*/environ 2>/dev/null)
+            for p in "${c[@]}"; do
+                p="${p:6}"
+                p="${p%/environ}"
+                [[ "$p" = "$$" || "$p" = "${BASHPID:-$$}" ]] && continue
+                kill -0 "$p" 2>/dev/null && alive+=("$p")
+            done
+        fi
+        [ "${#alive[@]}" -eq 0 ] && break
+        round=$((round+1))
+        if [ "$round" -gt 10 ]; then printf 'failed'; return 1; fi
+        # Survivors: found by parentage or by this probe's env mark. The cwd check still
+        # guards pid REUSE between discovery and kill on a shared host (cop, #3828), and
+        # skips only processes that already ended before readlink; a living process whose
+        # /proc/<pid>/cwd is unreadable (e.g. non-dumpable binary) fails instead of clean.
+        local -a next=()
         for p in "${alive[@]}"; do
-            if kill -0 "$p" 2>/dev/null && [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" != "$PWD" ]; then
-                printf 'failed'; return 1
+            cwd=$(readlink -f "/proc/$p/cwd" 2>/dev/null || true)
+            if [ -n "$cwd" ]; then
+                if [[ "$cwd" != "$mypwd" ]]; then
+                    printf 'failed'; return 1
+                fi
+                next+=("$p")
+            elif kill -0 "$p" 2>/dev/null; then
+                st=$(awk '/^State:/{print $2; exit}' "/proc/$p/status" 2>/dev/null || true)
+                if [ "$st" != "Z" ] && kill -0 "$p" 2>/dev/null; then
+                    printf 'failed'; return 1
+                fi
             fi
         done
-        kill "${alive[@]}" 2>/dev/null
+        alive=("${next[@]}")
+        [ "${#alive[@]}" -eq 0 ] && continue
+        kill "${alive[@]}" 2>/dev/null || true
         for i in $(seq 1 10); do
             next=()
             for p in "${alive[@]}"; do kill -0 "$p" 2>/dev/null && next+=("$p"); done
             [ "${#next[@]}" -eq 0 ] && break
             sleep 1
         done
-        if [ "${#next[@]}" -gt 0 ]; then kill -9 "${next[@]}" 2>/dev/null; sleep 1; fi
+        [ "${#next[@]}" -gt 0 ] && { kill -9 "${next[@]}" 2>/dev/null || true; sleep 1; }
         for p in "${alive[@]}"; do
             if kill -0 "$p" 2>/dev/null; then printf 'failed'; return 1; fi
         done
-        wait "$pid" 2>/dev/null
-        printf 'escalated'; return 0
-    fi
-    wait "$pid" 2>/dev/null
-    # Every process in the tree is gone. The port is now evidence, not proof: if
-    # something still answers there, it was not ours by parentage. Resolve it by port
-    # and apply the cwd test before touching it, exactly as before.
+        local -a alive=()
+        escalated=1
+    done
+    wait "$pid" 2>/dev/null || true
+    # Every process in the tree and marked for this probe is gone. If something still
+    # answers on the port, apply the cwd guard before touching it.
     if curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
         spid=$(ss -tlnpH "sport = :$port" 2>/dev/null | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)
-        if [ -z "$spid" ] || [ "$(readlink -f "/proc/$spid/cwd" 2>/dev/null)" != "$PWD" ]; then
+        if [ -z "$spid" ] || [ "$(readlink -f "/proc/$spid/cwd" 2>/dev/null || true)" != "$mypwd" ]; then
             printf 'failed'; return 1
         fi
-        kill "$spid" 2>/dev/null
+        kill "$spid" 2>/dev/null || true
         for i in $(seq 1 10); do
             kill -0 "$spid" 2>/dev/null || { printf 'escalated'; return 0; }
             sleep 1
         done
-        kill -9 "$spid" 2>/dev/null
+        kill -9 "$spid" 2>/dev/null || true; sleep 1
+        kill -0 "$spid" 2>/dev/null && { printf 'failed'; return 1; }
         printf 'escalated'; return 0
     fi
-    printf 'clean'; return 0
+    if [ "$escalated" -eq 1 ]; then printf 'escalated'; else printf 'clean'; fi
+    return 0
 }
 
 # ── #3943 (b): wait on the SERVER, not on a clock ────────────────────────────
@@ -761,7 +790,8 @@ ladder_serve_probe() { # ladder_serve_probe <model> <backend-flag> <rung-id> <ba
     fi
 
     port=$(( 20000 + (RANDOM % 20000) ))
-    apr_locked serve run "$path" --port "$port" $flag > "$WORK/serve-$rid-$bname.log" 2>&1 &
+    # Tag only this probe's spawned tree so teardown can catch orphaned or late-forked servers without leaking to the caller or traps.
+    LADDER_SERVE_MARK="$$:$port" apr_locked serve run "$path" --port "$port" $flag > "$WORK/serve-$rid-$bname.log" 2>&1 &
     pid=$!
     # Health, bounded by the SERVER (#3943 b). A server that never comes up is a FAIL
     # naming WHY the wait ended, never a skip.
@@ -788,12 +818,22 @@ print(json.dumps({"probed": False,
         return 1
     fi
 
+    # `apr serve` answers 404 for a model name it does not serve (#8766): ask it, no default.
+    local served_json
+    served_json=$(curl -sf --max-time 30 "http://127.0.0.1:$port/v1/models" |
+        jq -ser 'select(length == 1) | .[0] | (.data[0].id | strings | select(test("\\S"))) | tojson' 2> /dev/null) || served_json=""
+    if [ -z "$served_json" ]; then
+        td=$(ladder_serve_teardown "$pid" "$port")
+        printf '{"probed":false,"why":"apr serve did not name the model it serves (GET /v1/models)","teardown":"%s","routes":{}}' "$td"
+        return 1
+    fi
+
     for r in $routes; do
         for stream in false true; do
             case "$r" in
-                /api/chat) body='{"model":"apr","messages":[{"role":"user","content":"What is 2+2?"}],"stream":'"$stream"'}' ;;
-                */chat/completions) body='{"model":"apr","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16,"stream":'"$stream"'}' ;;
-                *) body='{"model":"apr","prompt":"What is 2+2?","max_tokens":16,"stream":'"$stream"'}' ;;
+                /api/chat) body='{"model":'"$served_json"',"messages":[{"role":"user","content":"What is 2+2?"}],"stream":'"$stream"'}' ;;
+                */chat/completions) body='{"model":'"$served_json"',"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":16,"stream":'"$stream"'}' ;;
+                *) body='{"model":'"$served_json"',"prompt":"What is 2+2?","max_tokens":16,"stream":'"$stream"'}' ;;
             esac
             # The BODY is kept now, not discarded (#3894): `http: 200` proves serve
             # ANSWERED, never that it answered on the accelerator. #3889 is the

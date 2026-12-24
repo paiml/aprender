@@ -446,6 +446,8 @@ mod tests_attention_contract;
 mod tests_attention_mask_broadcast;
 #[path = "tests_attention_scaling_contract.rs"]
 mod tests_attention_scaling_contract;
+#[path = "tests_backward_fd.rs"]
+mod tests_backward_fd;
 #[path = "tests_decoder_grad_flow.rs"]
 mod tests_decoder_grad_flow;
 #[path = "tests_decoder_rope.rs"]

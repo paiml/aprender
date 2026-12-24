@@ -1,0 +1,69 @@
+metadata:
+  version: "1.3.1"
+  created: "2026-12-23"
+  author: PAIML Engineering
+  kind: pattern
+  description: "The rules of a lunar lander in whole numbers, with one step function."
+  references:
+    - "aprender#9784"
+name: world-lander-v1
+version: "1.3.1"
+scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot."
+status: active
+equations:
+  step:
+    formula: "t' = t + 1, vy' = vy + up - 7, vx' = vx + side, x' = x + vx', y' = y + vy'"
+    domain: "a state of whole numbers and one of six presses"
+    codomain: "the next state"
+    invariants:
+      - "no float, no clock, no random call"
+      - "a burn needs a unit of fuel; (side, up) is read from the push table by tank and tilt, else zero"
+      - "each table row is (F sin 15t, F cos 15t) rounded, for one force F per row and t from -6 to 6"
+      - "start gives a state for 0 to 63 and none for any other number"
+      - "y below 1 ends the play at y = 0, Landed only if why says AllSafe; then nothing moves or is told"
+      - "why names the first that fails: too fast down, sideways (120, 240 pass), tilted, off the pad"
+    preconditions:
+      - "the state came from start by steps"
+    postconditions:
+      - "a flying state moves exactly one tick"
+    lean_theorem: none — L4 not declared
+  fingerprint:
+    formula: "h' = rot5(h) xor FNV-1a(t, x, y, vx, vy, tilt, fuel, phase), low byte first, h = 0 first"
+    domain: "the states of a play, in order"
+    codomain: "a 64-bit number"
+    invariants:
+      - "the same start and presses give the same number on every machine"
+    postconditions:
+      - "the tests pin the numbers of named plays; a comparison of machines, no seal against a builder of plays"
+      - "not every change shows: two states 64 places apart can change places and keep the number"
+    lean_theorem: none — L4 not declared
+proof_obligations:
+  - type: invariant
+    property: "one tick of the world is one tick of its clock"
+    formal: "for every press p: step(s, p).t = s.t + 1 while flying, else step(s, p) = s"
+falsification_tests:
+  - id: FALSIFY-WORLD-LANDER-001
+    rule: "the starts and the fall"
+    prediction: "the exact numbers hold on the real rules and fail on a step that changes nothing"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "the rules changed"
+  - id: FALSIFY-WORLD-LANDER-002
+    rule: "the engine, the dry tank, the account and the size of the numbers"
+    prediction: "with any one of the six presses held, no start leaves 32 bits; one burn keeps the account"
+    test: "cargo test -p aprender-world --lib -- no_number_leaves_32_bits the_account_adds_up a_press_turns_and_pushes a_dry_tank_stays_dry"
+    if_fails: "the engine is wrong or a number can overflow"
+  - id: FALSIFY-WORLD-LANDER-003
+    rule: "the touch-down, its reason, the end and the fingerprint"
+    prediction: "every limit holds from both sides, an ended play stays, the pinned numbers come out"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "a play ends wrongly, or a rule, the word order or the byte order changed"
+  - id: FALSIFY-WORLD-LANDER-004
+    rule: "the pilot"
+    prediction: "it lands each of the 64 starts within 3175 ticks; its 64 plays give the pinned number"
+    test: "cargo test -p aprender-world --lib -- the_pilot_lands_every_start sixty_four_plays"
+    if_fails: "the pilot, a rule or the push table changed"
+  - id: FALSIFY-WORLD-LANDER-005
+    rule: "the starts and the push table"
+    prediction: "other numbers are refused, and all 104 table entries follow the rule"
+    test: "cargo test -p aprender-world --lib -- only_the_64_starts the_push_table"
+    if_fails: "a start outside the 64 exists, or a table entry changed"
