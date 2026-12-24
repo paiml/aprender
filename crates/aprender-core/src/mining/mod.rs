@@ -103,19 +103,25 @@ pub struct Apriori {
 /// The support of an itemset is then the size of an intersection of sorted
 /// lists, with no need to search every transaction.
 struct TransactionIndex {
-    positions: HashMap<usize, Vec<usize>>,
+    /// The frequent items, ascending.
+    items: Vec<usize>,
+    /// `positions[i]` belongs to `items[i]`.
+    positions: Vec<Vec<usize>>,
     n_transactions: usize,
 }
 
 impl TransactionIndex {
+    /// `frequent_1_itemsets` must be in ascending order.
     fn new(transactions: &[Vec<usize>], frequent_1_itemsets: &[(Vec<usize>, f64)]) -> Self {
-        let mut positions: HashMap<usize, Vec<usize>> = frequent_1_itemsets
+        let items: Vec<usize> = frequent_1_itemsets
             .iter()
-            .map(|(itemset, _)| (itemset[0], Vec::new()))
+            .map(|(itemset, _)| itemset[0])
             .collect();
+        let mut positions = vec![Vec::new(); items.len()];
         for (position, transaction) in transactions.iter().enumerate() {
             for item in transaction {
-                if let Some(list) = positions.get_mut(item) {
+                if let Ok(slot) = items.binary_search(item) {
+                    let list: &mut Vec<usize> = &mut positions[slot];
                     // An item repeated in one transaction counts once
                     if list.last() != Some(&position) {
                         list.push(position);
@@ -124,17 +130,24 @@ impl TransactionIndex {
             }
         }
         Self {
+            items,
             positions,
             n_transactions: transactions.len(),
         }
     }
 
+    /// Positions of the transactions containing `item`, which must be frequent.
+    fn positions_of(&self, item: usize) -> &[usize] {
+        let slot = self.items.binary_search(&item);
+        &self.positions[slot.expect("Itemsets are made of frequent items")]
+    }
+
     /// Fraction of transactions containing all `items`, which must be
     /// non-empty and frequent. Equal to [`Apriori::calculate_support`].
     fn support(&self, items: &[usize]) -> f64 {
-        let mut common = self.positions[&items[0]].clone();
-        for item in &items[1..] {
-            let list = &self.positions[item];
+        let mut common = self.positions_of(items[0]).to_vec();
+        for &item in &items[1..] {
+            let list = self.positions_of(item);
             let mut next = 0;
             common.retain(|&position| {
                 while next < list.len() && list[next] < position {
@@ -367,6 +380,12 @@ impl Apriori {
 
         // Step 1: Find frequent 1-itemsets
         let mut current_itemsets = self.find_frequent_1_itemsets(transactions);
+        if current_itemsets.len() < 2 {
+            // Nothing to combine, so no larger itemset and no rule
+            self.frequent_itemsets = current_itemsets;
+            self.rules = Vec::new();
+            return;
+        }
         let index = TransactionIndex::new(transactions, &current_itemsets);
 
         // Step 2: Iteratively generate frequent k-itemsets (k >= 2)

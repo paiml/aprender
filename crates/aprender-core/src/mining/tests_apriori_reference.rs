@@ -186,3 +186,21 @@ fn no_transactions_and_only_empty_ones() {
     assert!(model.get_frequent_itemsets().is_empty());
     assert!(model.get_rules().is_empty());
 }
+
+/// With fewer than two frequent items `fit` returns early. It must still
+/// replace the results of an earlier fit.
+#[test]
+fn refit_with_one_or_no_frequent_item_drops_old_results() {
+    let mut model = Apriori::new().with_min_support(0.5);
+    for (transactions, itemsets) in [
+        (vec![vec![7], vec![7, 7], vec![]], vec![(vec![7], 1.0)]),
+        (vec![vec![1], vec![2], vec![3]], Vec::new()),
+    ] {
+        model.fit(&[vec![1, 2], vec![1, 2]]);
+        assert!(!model.get_rules().is_empty());
+        model.fit(&transactions);
+        assert_eq!(model.get_frequent_itemsets(), itemsets);
+        assert!(model.get_rules().is_empty());
+        assert_same_result(&transactions, 0.5, 0.0);
+    }
+}
