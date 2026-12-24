@@ -94,6 +94,8 @@ main() {
 # verdict, which may have been red, is no longer shown.
 # EXIT 0 green · 1 a run is red · 3 no finished full run to judge yet · 4 not measured (the number of shard
 # legs is that of matrix-pins.workspace-test-shard at SHA, the one count ci.yml is held to).
+# ONLY A RUN FROM main COUNTS: started by hand on another branch, ci.yml skips the heavy jobs, so such a run says
+# nothing about the commit. The refusal names it. A branch GitHub no longer shows is not taken for main.
 full_judge() {
     awk -F'\t' -v sha="$1" '
     function say(rc, why) { print "bad full-run -- " why; code = rc; exit rc }
@@ -117,9 +119,9 @@ full_judge() {
         else if (pins && $2 ~ /^  [A-Za-z]/) mine = ($2 ~ /^  workspace-test-shard:/)
         else if (mine && $2 ~ /^    - [{]shard: [0-9]+, shards: [0-9]+[}]/) shards++ }
     $1 == "RUN" {
-        if ($4 == "schedule" || $4 == "workflow_dispatch") {
-            full[$2] = $4; att[$2] = $3; st[$2] = $5; cc[$2] = $6; made[$2] = $7; ended[$2] = $8; cut[$2] = $9
-        } else quick = quick " " $4 }
+        if ($4 != "schedule" && $4 != "workflow_dispatch") quick = quick " " $4
+        else if ($10 != "main") off = off " " $2 " from " ($10 == "-" ? "an unknown branch" : $10)
+        else { full[$2] = $4; att[$2] = $3; st[$2] = $5; cc[$2] = $6; made[$2] = $7; ended[$2] = $8; cut[$2] = $9 } }
     $1 == "JOB" { k = $2 SUBSEP $3; if (!(k in job) || $4 " " $5 != "COMPLETED SUCCESS") job[k] = $4 " " $5 }
     END {
         if (code) exit code
@@ -139,7 +141,8 @@ full_judge() {
             if (newest == "" || made[id] > made[newest] || (made[id] == made[newest] && id + 0 > newest + 0)) newest = id
             if (last == "" || ended[id] > ended[last] || (ended[id] == ended[last] && id + 0 > last + 0)) last = id
         }
-        how = ": a full run is a schedule or workflow_dispatch run of ci.yml on exactly this commit"
+        how = ": a full run is a schedule or workflow_dispatch run of ci.yml from main on exactly this commit"
+        if (off != "") how = "; not counted, not from main:" off how
         if (newest == "") {
             if (going != "") say(3, "the full run" going " is still running and none has finished: wait for it")
             if (quick != "") say(3, "only quick runs (" substr(quick, 2) ") on this commit, which skip part of the tests" how)
@@ -157,9 +160,9 @@ full_judge_self_test() {
     local A got head T=$'\t' G H R
     A=$(printf 'a%.0s' {1..40})
     head=$(printf 'OID\t%s\nPAGE\tfalse\nPIN\tmatrix-pins:\nPIN\t  workspace-test-shard:\nPIN\t    - {shard: 1, shards: 1}' "$A")
-    g() { # g <run id> <event> -> the rows of one green run
+    g() { # g <run id> <event> [branch, else main] -> the rows of one green run
         local j
-        printf 'RUN\t%s\t1\t%s\tCOMPLETED\tSUCCESS\t%s\t%s\t0\n' "$1" "$2" "$1" "$1"
+        printf 'RUN\t%s\t1\t%s\tCOMPLETED\tSUCCESS\t%s\t%s\t0\t%s\n' "$1" "$2" "$1" "$1" "${3:-main}"
         for j in x86-main determinism 'workspace-test-shard (1, 1)' workspace-test gate; do printf 'JOB\t%s\t%s\tCOMPLETED\tSUCCESS\n' "$1" "$j"; done
     }
     G=$(g 1000 schedule); H=$(g 1001 schedule)                      # a green full run, and a later one
@@ -181,8 +184,12 @@ full_judge_self_test() {
     w no_run_at_all                         3 'no run of ci.yml on this commit' "$head"
     w answer_about_another_commit           4 'did not answer about commit' "${head/$A/b}"$'\n'"$G"
     w answer_cut_off                        4 'the list of runs was cut off' "${head/PAGE${T}false/PAGE${T}true}"$'\n'"$G"
-    w job_list_cut_off                      4 'the job list of run 1000 was cut off' "$head"$'\n'"${G/1000${T}0$'\n'/1000${T}1$'\n'}"
+    w job_list_cut_off                      4 'the job list of run 1000 was cut off' "$head"$'\n'"${G/1000${T}0${T}main/1000${T}1${T}main}"
     w shard_count_unreadable                4 'cannot read the shard count' "${head%$'\n'*}"$'\n'"$G"
+    H=$(g 1001 workflow_dispatch fix/x)                             # by hand from another branch: the heavy jobs skip
+    w newer_hand_run_off_main_beside_a_green 0 'run 1000' "$head"$'\n'"$G"$'\n'"${H/x86-main${T}COMPLETED${T}SUCCESS/x86-main${T}COMPLETED${T}SKIPPED}"
+    w only_a_hand_run_off_main              3 '1001 from fix/x' "$head"$'\n'"$H"
+    w full_run_of_an_unreadable_branch      3 '1000 from an unknown branch' "$head"$'\n'"$(g 1000 schedule -)"
 }
 
 self_test() {
