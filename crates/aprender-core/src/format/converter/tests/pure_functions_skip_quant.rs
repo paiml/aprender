@@ -8,12 +8,18 @@ use super::super::import::load_model_config_from_json;
 fn test_should_skip_quantization_embedding_gh219() {
     // GH-88: Embeddings are NO LONGER skipped. GGUF files quantize them,
     // and realizar's GPU kernel requires Q4K weight tensors.
-    assert!(!should_skip_quantization("model.embed_tokens.weight", 100_000));
+    assert!(!should_skip_quantization(
+        "model.embed_tokens.weight",
+        100_000
+    ));
     assert!(!should_skip_quantization("token_embd.weight", 100_000));
     assert!(!should_skip_quantization("wte.weight", 100_000));
     assert!(!should_skip_quantization("wpe.weight", 100_000));
     assert!(!should_skip_quantization("word_embeddings.weight", 100_000));
-    assert!(!should_skip_quantization("position_embedding.weight", 100_000));
+    assert!(!should_skip_quantization(
+        "position_embedding.weight",
+        100_000
+    ));
 }
 
 #[test]
@@ -25,14 +31,26 @@ fn test_should_skip_quantization_lm_head_gh219() {
 
 #[test]
 fn test_should_skip_quantization_bias_gh219() {
-    assert!(should_skip_quantization("model.layers.0.self_attn.q_proj.bias", 4096));
-    assert!(should_skip_quantization("model.layers.0.mlp.gate_proj.bias", 4096));
+    assert!(should_skip_quantization(
+        "model.layers.0.self_attn.q_proj.bias",
+        4096
+    ));
+    assert!(should_skip_quantization(
+        "model.layers.0.mlp.gate_proj.bias",
+        4096
+    ));
 }
 
 #[test]
 fn test_should_skip_quantization_norm_gh219() {
-    assert!(should_skip_quantization("model.layers.0.input_layernorm.weight", 4096));
-    assert!(should_skip_quantization("model.layers.0.post_attention_layernorm.weight", 4096));
+    assert!(should_skip_quantization(
+        "model.layers.0.input_layernorm.weight",
+        4096
+    ));
+    assert!(should_skip_quantization(
+        "model.layers.0.post_attention_layernorm.weight",
+        4096
+    ));
     assert!(should_skip_quantization("blk.0.attn_norm.weight", 4096));
     assert!(should_skip_quantization("layer_norm.weight", 4096));
     assert!(should_skip_quantization("model.norm.weight", 4096));
@@ -41,7 +59,10 @@ fn test_should_skip_quantization_norm_gh219() {
 #[test]
 fn test_should_skip_quantization_small_tensor_gh219() {
     // Tensors with <1024 elements should be skipped
-    assert!(should_skip_quantization("model.layers.0.self_attn.q_proj.weight", 1023));
+    assert!(should_skip_quantization(
+        "model.layers.0.self_attn.q_proj.weight",
+        1023
+    ));
     assert!(should_skip_quantization("some_weight", 100));
     assert!(should_skip_quantization("small_tensor", 0));
 }
@@ -185,11 +206,7 @@ fn test_infer_q4k_single_tensor_norm_weight_gh219() {
         intermediate_size: None,
     };
 
-    infer_q4k_single_tensor(
-        &mut cfg,
-        "model.layers.0.input_layernorm.weight",
-        &[4096],
-    );
+    infer_q4k_single_tensor(&mut cfg, "model.layers.0.input_layernorm.weight", &[4096]);
     assert_eq!(cfg.hidden_size, Some(4096));
 }
 
@@ -447,6 +464,5 @@ fn test_sanitize_hf_json_mamba2_config_gh268() {
 // ============================================================================
 // GH-265: Config.json key aliasing for legacy architectures
 // ============================================================================
-
 
 include!("pure_functions_config_gpt2.rs");

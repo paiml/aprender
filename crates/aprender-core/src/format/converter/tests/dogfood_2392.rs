@@ -872,7 +872,12 @@ mod tie_payload_len_8542 {
     fn bf16_embed_without_lm_head_copies_raw_embed_bytes() {
         let embed: Vec<u8> = (0x3F00u16..0x3F20).flat_map(u16::to_le_bytes).collect();
         let entries = [
-            ("model.embed_tokens.weight", "BF16", vec![8, 4], embed.clone()),
+            (
+                "model.embed_tokens.weight",
+                "BF16",
+                vec![8, 4],
+                embed.clone(),
+            ),
             norm(),
         ];
         let bytes = import(&entries).expect("import must succeed");
@@ -881,7 +886,11 @@ mod tie_payload_len_8542 {
             .get_tensor_data("lm_head.weight")
             .expect("lm_head payload");
         assert_eq!(data.len(), 64, "lm_head must carry 2 * prod(shape) bytes");
-        assert_eq!(data, embed.as_slice(), "lm_head must be the raw BF16 embedding");
+        assert_eq!(
+            data,
+            embed.as_slice(),
+            "lm_head must be the raw BF16 embedding"
+        );
     }
 
     /// #8542 item 2: a BF16 lm_head whose every element is -0.0 (0x8000) is degenerate,
@@ -890,8 +899,18 @@ mod tie_payload_len_8542 {
     fn bf16_negative_zero_lm_head_is_replaced_by_embed_8542() {
         let embed: Vec<u8> = (0x3F00u16..0x3F20).flat_map(u16::to_le_bytes).collect();
         let entries = [
-            ("model.embed_tokens.weight", "BF16", vec![8, 4], embed.clone()),
-            ("lm_head.weight", "BF16", vec![8, 4], 0x8000u16.to_le_bytes().repeat(32)),
+            (
+                "model.embed_tokens.weight",
+                "BF16",
+                vec![8, 4],
+                embed.clone(),
+            ),
+            (
+                "lm_head.weight",
+                "BF16",
+                vec![8, 4],
+                0x8000u16.to_le_bytes().repeat(32),
+            ),
             norm(),
         ];
         let bytes = import(&entries).expect("import must succeed");
@@ -899,7 +918,11 @@ mod tie_payload_len_8542 {
         let data = reader
             .get_tensor_data("lm_head.weight")
             .expect("lm_head payload");
-        assert_eq!(data, embed.as_slice(), "-0.0 lm_head must be replaced by the embedding");
+        assert_eq!(
+            data,
+            embed.as_slice(),
+            "-0.0 lm_head must be replaced by the embedding"
+        );
     }
 
     /// #8542 item 5: a short raw embedding that only the post-tie gate
@@ -932,7 +955,10 @@ mod tie_payload_len_8542 {
             None,
             &Default::default(),
         );
-        assert!(res.is_err(), "62 raw bytes for [8,4] must be refused before writing");
+        assert!(
+            res.is_err(),
+            "62 raw bytes for [8,4] must be refused before writing"
+        );
     }
 
     /// Short raw lm_head: refused on every path.

@@ -1,4 +1,3 @@
-
 // ============================================================================
 // dequantize_bf16_to_f32: BF16 byte stream dequantization
 // ============================================================================
@@ -348,10 +347,7 @@ fn test_build_q4k_metadata_with_full_config() {
 
     assert_eq!(meta.model_type, "unknown");
     assert_eq!(meta.name, Some("Quantized Model".to_string()));
-    assert_eq!(
-        meta.description,
-        Some("Q4K quantized model".to_string())
-    );
+    assert_eq!(meta.description, Some("Q4K quantized model".to_string()));
     assert_eq!(meta.original_format, Some("safetensors".to_string()));
     assert_eq!(meta.architecture, None);
     assert_eq!(meta.hidden_size, Some(896));

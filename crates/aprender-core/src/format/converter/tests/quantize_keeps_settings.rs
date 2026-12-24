@@ -28,9 +28,15 @@ fn llama_tensors() -> BTreeMap<String, (Vec<f32>, Vec<usize>)> {
         ("model.layers.0.self_attn.v_proj.weight", &[KV_DIM, HIDDEN]),
         ("model.layers.0.self_attn.o_proj.weight", &[HIDDEN, HIDDEN]),
         ("model.layers.0.post_attention_layernorm.weight", &[HIDDEN]),
-        ("model.layers.0.mlp.gate_proj.weight", &[INTERMEDIATE, HIDDEN]),
+        (
+            "model.layers.0.mlp.gate_proj.weight",
+            &[INTERMEDIATE, HIDDEN],
+        ),
         ("model.layers.0.mlp.up_proj.weight", &[INTERMEDIATE, HIDDEN]),
-        ("model.layers.0.mlp.down_proj.weight", &[HIDDEN, INTERMEDIATE]),
+        (
+            "model.layers.0.mlp.down_proj.weight",
+            &[HIDDEN, INTERMEDIATE],
+        ),
         ("model.norm.weight", &[HIDDEN]),
         ("lm_head.weight", &[VOCAB, HIDDEN]),
     ];
@@ -107,15 +113,39 @@ fn write_gguf_source(dir: &std::path::Path) -> std::path::PathBuf {
         .collect();
 
     let metadata = vec![
-        ("general.architecture".to_string(), GgufValue::String(ARCH.to_string())),
-        ("llama.embedding_length".to_string(), GgufValue::Uint32(HIDDEN as u32)),
+        (
+            "general.architecture".to_string(),
+            GgufValue::String(ARCH.to_string()),
+        ),
+        (
+            "llama.embedding_length".to_string(),
+            GgufValue::Uint32(HIDDEN as u32),
+        ),
         ("llama.block_count".to_string(), GgufValue::Uint32(1)),
-        ("llama.attention.head_count".to_string(), GgufValue::Uint32(HEADS as u32)),
-        ("llama.attention.head_count_kv".to_string(), GgufValue::Uint32(KV_HEADS as u32)),
-        ("llama.feed_forward_length".to_string(), GgufValue::Uint32(INTERMEDIATE as u32)),
-        ("llama.context_length".to_string(), GgufValue::Uint32(CONTEXT as u32)),
-        ("llama.rope.freq_base".to_string(), GgufValue::Float32(ROPE_THETA)),
-        ("llama.attention.layer_norm_rms_epsilon".to_string(), GgufValue::Float32(RMS_EPS)),
+        (
+            "llama.attention.head_count".to_string(),
+            GgufValue::Uint32(HEADS as u32),
+        ),
+        (
+            "llama.attention.head_count_kv".to_string(),
+            GgufValue::Uint32(KV_HEADS as u32),
+        ),
+        (
+            "llama.feed_forward_length".to_string(),
+            GgufValue::Uint32(INTERMEDIATE as u32),
+        ),
+        (
+            "llama.context_length".to_string(),
+            GgufValue::Uint32(CONTEXT as u32),
+        ),
+        (
+            "llama.rope.freq_base".to_string(),
+            GgufValue::Float32(ROPE_THETA),
+        ),
+        (
+            "llama.attention.layer_norm_rms_epsilon".to_string(),
+            GgufValue::Float32(RMS_EPS),
+        ),
     ];
 
     let mut file = std::fs::File::create(&gguf_path).expect("create gguf");
@@ -134,10 +164,16 @@ fn check_output_settings(meta: &AprV2Metadata) -> Vec<String> {
     if meta.num_kv_heads != Some(KV_HEADS) {
         diffs.push(format!("num_kv_heads={:?}", meta.num_kv_heads));
     }
-    if meta.rope_theta.map_or(true, |v| (v - ROPE_THETA).abs() > 1e-1) {
+    if meta
+        .rope_theta
+        .map_or(true, |v| (v - ROPE_THETA).abs() > 1e-1)
+    {
         diffs.push(format!("rope_theta={:?}", meta.rope_theta));
     }
-    if meta.rms_norm_eps.map_or(true, |v| (v - RMS_EPS).abs() > 1e-8) {
+    if meta
+        .rms_norm_eps
+        .map_or(true, |v| (v - RMS_EPS).abs() > 1e-8)
+    {
         diffs.push(format!("rms_norm_eps={:?}", meta.rms_norm_eps));
     }
     if meta.max_position_embeddings != Some(CONTEXT) {
@@ -164,7 +200,11 @@ fn check_single_case(
     let reader = AprV2Reader::from_bytes(&bytes).expect("parse output apr");
     let mut diffs = check_output_settings(reader.metadata());
     if src_kind == "apr" {
-        if !reader.metadata().custom.contains_key("tokenizer.vocabulary") {
+        if !reader
+            .metadata()
+            .custom
+            .contains_key("tokenizer.vocabulary")
+        {
             diffs.push("tokenizer.vocabulary=missing".to_string());
         }
         if reader.metadata().chat_template.is_none() {
@@ -222,8 +262,127 @@ fn q4k_refuses_unstated_head_count() {
     let out_path = dir.path().join("unstated.apr");
     let tensors = llama_tensors();
     let res = save_model_tensors_q4k(&tensors, &out_path, None, None);
+    let err = res
+        .expect_err("save_model_tensors_q4k without config must refuse unstated head count")
+        .to_string();
     assert!(
-        res.is_err(),
-        "save_model_tensors_q4k without config must refuse unstated head count"
+        err.contains("config.json") && err.contains("num_attention_heads"),
+        "refusal must tell user to place config.json with num_attention_heads beside the file; got: {err}"
     );
+}
+
+#[test]
+fn apr_with_sibling_config_json_wins_and_header_fills_rest() {
+    // Case A: .apr header has no heads, sibling config.json states them
+    let dir_a = TempDir::new().expect("dir_a");
+    let apr_a = dir_a.path().join("model.apr");
+    let mut meta_a = AprV2Metadata::new(ARCH);
+    meta_a.architecture = Some(ARCH.to_string());
+    meta_a.hidden_size = Some(HIDDEN);
+    meta_a.num_layers = Some(1);
+    meta_a.rope_theta = Some(ROPE_THETA);
+    meta_a.rms_norm_eps = Some(RMS_EPS);
+    meta_a.max_position_embeddings = Some(CONTEXT);
+    meta_a.chat_template = Some("tpl-a".to_string());
+    meta_a.custom.insert(
+        "tokenizer.vocabulary".to_string(),
+        serde_json::json!(["<bos>", "a"]),
+    );
+    let mut w_a = AprV2Writer::new(meta_a);
+    for (name, (data, shape)) in llama_tensors() {
+        w_a.add_f32_tensor(&name, shape, &data);
+    }
+    std::fs::write(&apr_a, w_a.write().expect("ser")).expect("write apr_a");
+    std::fs::write(
+        dir_a.path().join("config.json"),
+        serde_json::json!({
+            "model_type": ARCH,
+            "num_attention_heads": HEADS,
+            "num_key_value_heads": KV_HEADS,
+        })
+        .to_string(),
+    )
+    .expect("write config_a");
+
+    let out_a = dir_a.path().join("out-q4k.apr");
+    apr_convert(
+        &apr_a,
+        &out_a,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Q4K),
+            ..Default::default()
+        },
+    )
+    .expect("q4k with sibling config.json must succeed");
+    let r_a = AprV2Reader::from_bytes(&std::fs::read(&out_a).expect("read out_a")).expect("parse");
+    assert_eq!(r_a.metadata().num_heads, Some(HEADS));
+    assert_eq!(r_a.metadata().num_kv_heads, Some(KV_HEADS));
+    assert_eq!(r_a.metadata().rope_theta, Some(ROPE_THETA));
+    assert_eq!(r_a.metadata().chat_template.as_deref(), Some("tpl-a"));
+    assert!(r_a.metadata().custom.contains_key("tokenizer.vocabulary"));
+
+    // Case B: .apr header and sibling config.json disagree -> config.json wins where stated
+    let dir_b = TempDir::new().expect("dir_b");
+    let apr_b = write_apr_source(dir_b.path());
+    std::fs::write(
+        dir_b.path().join("config.json"),
+        serde_json::json!({
+            "model_type": "mistral",
+            "num_attention_heads": 8,
+            "num_key_value_heads": 4,
+            "max_position_embeddings": 16384,
+        })
+        .to_string(),
+    )
+    .expect("write config_b");
+    let out_b = dir_b.path().join("out-fp16.apr");
+    apr_convert(
+        &apr_b,
+        &out_b,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        },
+    )
+    .expect("fp16 with overriding config.json");
+    let r_b = AprV2Reader::from_bytes(&std::fs::read(&out_b).expect("read out_b")).expect("parse");
+    assert_eq!(r_b.metadata().architecture.as_deref(), Some("mistral"));
+    assert_eq!(r_b.metadata().num_heads, Some(8));
+    assert_eq!(r_b.metadata().num_kv_heads, Some(4));
+    assert_eq!(r_b.metadata().max_position_embeddings, Some(16384));
+    assert!(r_b.metadata().custom.contains_key("tokenizer.vocabulary"));
+    assert!(r_b.metadata().chat_template.is_some());
+}
+
+#[test]
+fn whisper_config_json_attention_heads_accepted() {
+    let dir = TempDir::new().expect("whisper dir");
+    let st_path = dir.path().join("model.safetensors");
+    save_safetensors(&st_path, &llama_tensors()).expect("write st");
+    std::fs::write(
+        dir.path().join("config.json"),
+        serde_json::json!({
+            "model_type": "whisper",
+            "d_model": HIDDEN,
+            "encoder_attention_heads": 6,
+            "decoder_attention_heads": 6,
+            "max_target_positions": 448,
+        })
+        .to_string(),
+    )
+    .expect("write whisper config.json");
+
+    let out = dir.path().join("whisper-q4k.apr");
+    apr_convert(
+        &st_path,
+        &out,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Q4K),
+            ..Default::default()
+        },
+    )
+    .expect("whisper config.json with encoder_attention_heads must not be refused");
+    let r = AprV2Reader::from_bytes(&std::fs::read(&out).expect("read out")).expect("parse");
+    assert_eq!(r.metadata().architecture.as_deref(), Some("whisper"));
+    assert_eq!(r.metadata().num_heads, Some(6));
 }

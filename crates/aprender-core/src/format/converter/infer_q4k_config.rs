@@ -52,6 +52,7 @@ fn write_converted_output(
                 tensors,
                 output_path,
                 meta,
+                gguf_config,
                 options.quantize,
                 gguf_tokenizer,
             );
@@ -70,13 +71,57 @@ fn write_converted_output(
     )
 }
 
+fn overlay_config_onto_metadata(metadata: &mut AprV2Metadata, cfg: &GgufModelConfig) {
+    if let Some(ref arch) = cfg.architecture {
+        metadata.architecture = Some(arch.clone());
+        metadata.model_type = arch.clone();
+    }
+    macro_rules! take_some {
+        ($field:ident) => {
+            if cfg.$field.is_some() {
+                metadata.$field = cfg.$field.clone();
+            }
+        };
+    }
+    take_some!(hf_architecture);
+    take_some!(hf_model_type);
+    take_some!(hidden_size);
+    take_some!(num_layers);
+    take_some!(num_heads);
+    take_some!(num_kv_heads);
+    take_some!(vocab_size);
+    take_some!(intermediate_size);
+    take_some!(max_position_embeddings);
+    if cfg.rope_theta.is_some()
+        && (metadata.rope_theta.is_none()
+            || cfg.rope_theta.is_some_and(|v| (v - 10_000.0).abs() > 1e-3))
+    {
+        metadata.rope_theta = cfg.rope_theta;
+    }
+    take_some!(rope_type);
+    if cfg.rms_norm_eps.is_some()
+        && (metadata.rms_norm_eps.is_none()
+            || cfg.rms_norm_eps.is_some_and(|v| (v - 1e-6).abs() > 1e-9))
+    {
+        metadata.rms_norm_eps = cfg.rms_norm_eps;
+    }
+    take_some!(head_dim);
+    take_some!(num_experts);
+    take_some!(num_experts_per_tok);
+    take_some!(moe_intermediate_size);
+}
+
 fn write_apr_from_source(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     output: &Path,
     mut metadata: AprV2Metadata,
+    gguf_config: Option<&GgufModelConfig>,
     quantize: Option<QuantizationType>,
     gguf_tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
+    if let Some(cfg) = gguf_config {
+        overlay_config_onto_metadata(&mut metadata, cfg);
+    }
     metadata.total_size = 0;
     metadata.param_count = tensors.values().map(|(d, _)| d.len() as u64).sum();
     if !metadata.custom.contains_key("tokenizer.vocabulary") {
@@ -111,7 +156,8 @@ fn write_q4k_tensors_with_metadata(
         .any(|n| n.contains("q_proj.weight") || n.contains("k_proj.weight"));
     if has_attn && metadata.num_heads.is_none() {
         return Err(AprenderError::FormatError {
-            message: "Q4K export requires stated num_heads in model config".to_string(),
+            message: "Q4K export requires stated num_heads in model config: place a config.json with num_attention_heads beside the file"
+                .to_string(),
         });
     }
     let mut writer = AprV2Writer::new(metadata);
