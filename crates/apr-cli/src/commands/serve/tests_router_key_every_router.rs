@@ -55,6 +55,7 @@ async fn asks_for_its_key(app: axum::Router, open: &str, generate: &str) {
 async fn the_realizar_router_asks_for_its_key() {
     let state = realizar::api::AppState::demo_mock().expect("model-free state");
     let app = build_gguf_router_from_config(state, &with_key()).expect("router builds");
+    let app = app.into_router();
     asks_for_its_key(app, "/", "/v1/chat/completions").await;
 }
 
@@ -72,7 +73,7 @@ async fn the_apr_cpu_router_asks_for_its_key() {
         stop_tokens: Arc::from([]),
     };
     let gate = super::super::auth::AuthGate::try_from_config_and_env(Some(KEY)).expect("gate");
-    let app = build_apr_cpu_router(state, gate);
+    let app = build_apr_cpu_router(state, gate).into_router();
     asks_for_its_key(app, "/health", "/v1/chat/completions").await;
 }
 
@@ -90,6 +91,7 @@ async fn the_safetensors_router_asks_for_its_key() {
         "m".to_string(),
         &with_key(),
     )
-    .expect("router builds");
+    .expect("router builds")
+    .into_router();
     asks_for_its_key(app, "/health", "/v1/chat/completions").await;
 }

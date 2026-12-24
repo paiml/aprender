@@ -142,6 +142,8 @@ pub mod serve_auth {
     #[cfg(feature = "inference")]
     pub use crate::commands::serve::auth::layer;
     pub use crate::commands::serve::auth::AuthGate;
+    #[cfg(feature = "inference")]
+    pub use crate::commands::serve::auth::{gated, serve, Gated};
 }
 
 // PMAT-923: e2e seam so `tests/ollama_api_serve_compat.rs` can build the REAL

@@ -708,15 +708,15 @@ fn build_wgpu_bpe_tokenizer(
     })
 }
 
-/// FX-14: WGPU router assembly wrapped in `auth::layer` from `config.api_key` / env.
+/// FX-14: WGPU router assembly wrapped in `auth::gated` from `config.api_key` / env.
 #[cfg(feature = "wgpu")]
 fn gated_wgpu_router(
     wgpu_state: Arc<WgpuInferenceState>,
     config: &ServerConfig,
-) -> Result<axum::Router> {
+) -> Result<super::auth::Gated> {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
-    Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
+    Ok(super::auth::gated(auth_gate, build_wgpu_router(wgpu_state)))
 }
 
 /// PMAT-339/923: Minimal axum router for WGPU inference.
@@ -807,7 +807,7 @@ fn build_wgpu_router(wgpu_state: Arc<WgpuInferenceState>) -> axum::Router {
 
 /// Bind the WGPU router and serve until the process is stopped.
 #[cfg(feature = "wgpu")]
-fn run_wgpu_server(app: axum::Router, config: &ServerConfig) -> Result<()> {
+fn run_wgpu_server(app: super::auth::Gated, config: &ServerConfig) -> Result<()> {
     let bind_addr = config.bind_addr();
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|e| CliError::InferenceFailed(format!("Runtime: {e}")))?;
@@ -824,7 +824,7 @@ fn run_wgpu_server(app: axum::Router, config: &ServerConfig) -> Result<()> {
         );
         println!("  POST /v1/chat/completions - Chat completions (WGPU)");
         println!("  GET  /health              - Health check");
-        axum::serve(listener, app)
+        super::auth::serve(listener, app, std::future::pending())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Serve: {e}")))?;
         Ok::<(), CliError>(())
@@ -1806,8 +1806,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
 
         print_apr_cpu_banner(&bind_addr, is_transformer);
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+        super::auth::serve(listener, app, shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -1893,7 +1892,7 @@ fn try_apr_quantized_cpu(model_path: &Path, config: &ServerConfig) -> Result<()>
 pub(super) fn build_apr_cpu_router(
     state: AprServerState,
     auth_gate: super::auth::AuthGate,
-) -> axum::Router {
+) -> super::auth::Gated {
     use axum::{
         http::StatusCode,
         response::IntoResponse,
@@ -1984,7 +1983,7 @@ pub(super) fn build_apr_cpu_router(
         )
         .routes(super::ollama::ollama_stub_table())
         .finish();
-    super::auth::layer(auth_gate, router)
+    super::auth::gated(auth_gate, router)
 }
 
 /// PMAT-923 e2e test seam: build the REAL `apr serve` APR-CPU router with a
@@ -2010,7 +2009,7 @@ pub fn build_demo_apr_cpu_router_for_test() -> axum::Router {
         demo_scripted_tokens: None,
         stop_tokens: Arc::from([]),
     };
-    build_apr_cpu_router(state, super::auth::AuthGate::disabled())
+    build_apr_cpu_router(state, super::auth::AuthGate::disabled()).into_router()
 }
 
 /// PMAT-928 e2e test seam: build the REAL `apr serve` APR-CPU router whose
@@ -2042,7 +2041,7 @@ pub fn build_demo_streaming_apr_cpu_router_for_test() -> axum::Router {
         ]),
         stop_tokens: Arc::from([]),
     };
-    build_apr_cpu_router(state, super::auth::AuthGate::disabled())
+    build_apr_cpu_router(state, super::auth::AuthGate::disabled()).into_router()
 }
 
 include!("handler_apr_cpu_completion.rs");

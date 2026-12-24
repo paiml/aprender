@@ -7,13 +7,18 @@
 //! (`gguf_router_auth_tests`, 401 without the key, 200 with it); this guard
 //! proves every starter goes through that same gate, by reading the source of
 //! the serve module: each `create_router_with_config(` code line must sit
-//! inside an `auth::layer(` call (within the three lines before it).
+//! inside an `auth::layer(` or `auth::gated(` call (within the three lines before it).
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 const NEEDLE: &str = "create_router_with_config(";
-const GATE: &str = "auth::layer(";
+/// `gated` is `layer` with the type the one start asks for.
+const GATES: [&str; 2] = ["auth::layer(", "auth::gated("];
 const WINDOW: usize = 3;
+
+fn gates(code: &str) -> bool {
+    GATES.iter().any(|gate| code.contains(gate))
+}
 
 /// 1-based line numbers of `create_router_with_config(` calls in `src` that
 /// are not wrapped in `auth::layer(`. Comment lines and the `use` imports are
@@ -27,7 +32,7 @@ fn ungated_sites(src: &str) -> Vec<usize> {
             continue;
         }
         let start = i.saturating_sub(WINDOW);
-        if !lines[start..i].iter().any(|l| l.contains(GATE)) {
+        if !lines[start..i].iter().any(|l| gates(l)) {
             out.push(i + 1);
         }
     }
@@ -83,7 +88,7 @@ fn every_serve_router_is_built_behind_the_auth_gate() {
         }
         let src = std::fs::read_to_string(&path).expect("read source");
         scanned += 1;
-        found_gated_call |= src.contains(NEEDLE) && src.contains(GATE);
+        found_gated_call |= src.contains(NEEDLE) && gates(&src);
         for line in ungated_sites(&src) {
             bad.push(format!("{}:{line}", path.display()));
         }
@@ -196,7 +201,7 @@ impl HelperScope {
         if body.contains("try_from_config_and_env(config.api_key") {
             self.saw_config_gate = true;
         }
-        if body.contains(GATE) {
+        if gates(body) {
             self.saw_auth_layer = true;
         }
     }

@@ -286,6 +286,46 @@ where
     ))
 }
 
+/// A router with [`layer`] on every route. Only [`gated`] makes one, and [`serve`], the one way
+/// to start a server, takes nothing else.
+#[cfg(feature = "inference")]
+#[derive(Debug)]
+pub struct Gated(axum::Router);
+
+#[cfg(feature = "inference")]
+impl Gated {
+    /// The router, to ask it without a socket. To serve it, it goes through [`gated`] again.
+    pub(crate) fn into_router(self) -> axum::Router {
+        self.0
+    }
+}
+
+/// [`layer`], with the type that says it was applied. A gate with no key set lets every
+/// request pass, as before.
+#[cfg(feature = "inference")]
+#[must_use]
+pub fn gated(gate: AuthGate, router: axum::Router) -> Gated {
+    Gated(layer(gate, router))
+}
+
+/// Answer on `listener` until `shutdown` ends. The one place a router reaches a socket.
+///
+/// # Errors
+/// The socket's error.
+#[cfg(feature = "inference")]
+pub async fn serve<F>(
+    listener: tokio::net::TcpListener,
+    app: Gated,
+    shutdown: F,
+) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    axum::serve(listener, app.0)
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,7 +594,8 @@ mod tests {
             "model".to_string(),
             &cfg,
         )
-        .expect("flag key builds gated safetensors router");
+        .expect("flag key builds gated safetensors router")
+        .into_router();
 
         for (hdr, val, expected) in [
             (None, "", StatusCode::UNAUTHORIZED),
