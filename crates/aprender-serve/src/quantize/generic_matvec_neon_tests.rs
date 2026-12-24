@@ -74,9 +74,9 @@ fn assert_matvec_matches<F: QuantBlockFormat>(
 ) {
     let mut got = vec![-999.0f32; rows];
     generic_parallel_matvec_into::<F>(w, x, x.len(), rows, &mut got, panic_dot).expect("neon");
-    let sb = F::SUPERBLOCK_BYTES;
+    let row_bytes = x.len().div_ceil(F::ELEMENTS_PER_SUPERBLOCK) * F::SUPERBLOCK_BYTES;
     for (r, &g) in got.iter().enumerate() {
-        let dq = dequant(&w[r * sb..(r + 1) * sb]).expect("dequant");
+        let dq = dequant(&w[r * row_bytes..(r + 1) * row_bytes]).expect("dequant");
         let exp: f32 = dq.iter().zip(x.iter()).map(|(&a, &b)| a * b).sum();
         assert!(
             (g - exp).abs() <= 1e-3 * exp.abs().max(1.0),
@@ -209,17 +209,46 @@ fn neon_parallel_policy_chunk_counts_and_error_propagation() {
         });
     assert!(err_res.expect("some").is_err());
 
-    // Overflow guard: Q8_0Fmt has SUPERBLOCK_BYTES (34) > ELEMENTS_PER_SUPERBLOCK (32),
-    // so (usize::MAX - 31).div_ceil(32) * 34 would wrap without saturating_mul.
+    // Overflow guard (release-mode wrapping witness): Q8_0Fmt has SUPERBLOCK_BYTES (34) > 32.
+    // Without saturating_mul, (usize::MAX / 34 + 1).wrapping_mul(34) == 16 on 32- and 64-bit,
+    // so needed == 256 * 16 == ovf_w.len() would falsely pass w.len() >= needed.
+    let n_blocks = usize::MAX / 34 + 1;
+    let d_in = n_blocks * 32;
+    let ovf_w = vec![0u8; 256 * 16];
     let mut ovf_out = vec![0.0f32; 256];
     let ovf_res = neon_matvec4_parallel_with::<Q8_0Fmt, _>(
+        &ovf_w,
         &[],
-        &[],
-        (usize::MAX - 31, 256),
+        (d_in, 256),
         &mut ovf_out,
         |_, _, _, _, _| Ok(()),
     );
     assert!(ovf_res.expect("some").is_err());
+
+    // Multi-superblock callback & oversized-output guard: d_in = 512 (2 Q4K superblocks/row).
+    let ms_w = vec![0u8; 301 * 2 * 144];
+    let ms_x = vec![0.0f32; 512];
+    let mut ms_out = vec![-7.0f32; 305];
+    let ms_calls = AtomicUsize::new(0);
+    let ms_res = neon_matvec4_parallel_with::<Q4K, _>(
+        &ms_w,
+        &ms_x,
+        (512, 301),
+        &mut ms_out,
+        |k, w_chunk, _, d_chunk, out_chunk| {
+            assert_eq!(k, NeonMatvec4Kernel::Q4K);
+            assert_eq!(d_chunk.0, 512);
+            assert_eq!(w_chunk.len(), d_chunk.1 * 2 * 144);
+            assert_eq!(out_chunk.len(), d_chunk.1);
+            out_chunk.fill(1.0);
+            ms_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert!(ms_res.expect("some").is_ok());
+    assert_eq!(ms_calls.load(Ordering::Relaxed), 5);
+    assert!(ms_out[..301].iter().all(|&v| v == 1.0));
+    assert!(ms_out[301..].iter().all(|&v| v == -7.0));
 }
 
 #[test]
@@ -227,14 +256,30 @@ fn generic_parallel_matvec_parallelizes_all_5_formats_across_midi_tiles() {
     #[cfg(not(target_arch = "aarch64"))]
     let _g = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
 
-    // 301 >= PARALLEL_THRESHOLD (256), 301 % MIDI_TILE_M (64) == 45, and 45 % 4 == 1 (ragged tail).
+    // 301 >= PARALLEL_THRESHOLD (256), 301 % MIDI_TILE_M (64) == 45, 45 % 4 == 1 (ragged tail),
+    // and 2 superblocks per row (in_dim = 64 / 512) to exercise bytes_per_row scaling end-to-end.
     let rows = 301usize;
-    let x32: Vec<f32> = (0..32).map(|i| (i as f32 - 15.0) * 0.05).collect();
-    let x256: Vec<f32> = (0..256).map(|i| (i as f32 * 0.11).sin() * 0.25).collect();
+    let x64: Vec<f32> = (0..64).map(|i| (i as f32 - 31.0) * 0.05).collect();
+    let x512: Vec<f32> = (0..512).map(|i| (i as f32 * 0.11).sin() * 0.25).collect();
 
-    assert_matvec_matches::<Q4_0Fmt>(&synth_blocks(rows, 18, 0), &x32, rows, dequantize_q4_0);
-    assert_matvec_matches::<Q8_0Fmt>(&synth_blocks(rows, 34, 0), &x32, rows, dequantize_q8_0);
-    assert_matvec_matches::<Q4K>(&synth_blocks(rows, 144, 0), &x256, rows, dequantize_q4_k);
-    assert_matvec_matches::<Q5K>(&synth_blocks(rows, 176, 0), &x256, rows, dequantize_q5_k);
-    assert_matvec_matches::<Q6K>(&synth_blocks(rows, 210, 208), &x256, rows, dequantize_q6_k);
+    assert_matvec_matches::<Q4_0Fmt>(&synth_blocks(rows * 2, 18, 0), &x64, rows, dequantize_q4_0);
+    assert_matvec_matches::<Q8_0Fmt>(&synth_blocks(rows * 2, 34, 0), &x64, rows, dequantize_q8_0);
+    assert_matvec_matches::<Q4K>(
+        &synth_blocks(rows * 2, 144, 0),
+        &x512,
+        rows,
+        dequantize_q4_k,
+    );
+    assert_matvec_matches::<Q5K>(
+        &synth_blocks(rows * 2, 176, 0),
+        &x512,
+        rows,
+        dequantize_q5_k,
+    );
+    assert_matvec_matches::<Q6K>(
+        &synth_blocks(rows * 2, 210, 208),
+        &x512,
+        rows,
+        dequantize_q6_k,
+    );
 }

@@ -831,7 +831,8 @@ fn committed_parity_receipts_hold_on_this_host() {
             )
             .unwrap_or_else(|e| panic!("{id}: admit_for failed on this host: {e}"));
         if admitted.kernel_id != id {
-            let other_arch = row.arch != "any" && row.arch != host_arch();
+            let other_arch = matches!(row.arch.as_str(), "x86_64" | "aarch64" | "wasm32")
+                && row.arch != host_arch();
             let superseded_by_host_arch = row.arch == "any"
                 && admitted.arch == host_arch()
                 && admitted.source_fn == row.source_fn;
