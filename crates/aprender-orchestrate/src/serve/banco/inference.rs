@@ -534,6 +534,30 @@ mod tests {
         top_k[0].0 as u32
     }
 
+    /// Check every position of the selected top k against a sort of all pairs. Returns how
+    /// many of them held a value that occurs once, and how many a tied one.
+    fn compare_with_full_sort(logits: &[f32], temperature: f32, top_k: u32) -> (usize, usize) {
+        let k = (top_k as usize).min(logits.len());
+        let mut full: Vec<(usize, f32)> =
+            logits.iter().map(|&l| l / temperature).enumerate().collect();
+        let mut top = full.clone();
+        full.sort_unstable_by(by_value_desc);
+        if !select_top_k(&mut top, k) {
+            return (0, 0);
+        }
+        let mut ties = 0;
+        for at in 0..k {
+            let value = full[at].1;
+            assert_eq!(top[at].1, value);
+            let tied = (at > 0 && full[at - 1].1 == value)
+                || full.get(at + 1).is_some_and(|p| p.1 == value);
+            assert_eq!(is_tied(&top, k, at), tied);
+            assert!(tied || top[at] == full[at]);
+            ties += usize::from(tied);
+        }
+        (k - ties, ties)
+    }
+
     #[test]
     fn test_inf_012_top_k_equals_a_full_sort() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -559,23 +583,9 @@ mod tests {
                         "len {len} distinct {distinct} k {top_k}"
                     );
 
-                    let k = (top_k as usize).min(len);
-                    let mut full: Vec<(usize, f32)> =
-                        logits.iter().map(|&l| l / 0.7).enumerate().collect();
-                    let mut top = full.clone();
-                    full.sort_unstable_by(by_value_desc);
-                    if !select_top_k(&mut top, k) {
-                        continue;
-                    }
-                    for at in 0..k {
-                        let value = full[at].1;
-                        assert_eq!(top[at].1, value);
-                        let tied = (at > 0 && full[at - 1].1 == value)
-                            || full.get(at + 1).is_some_and(|p| p.1 == value);
-                        assert_eq!(is_tied(&top, k, at), tied);
-                        assert!(tied || top[at] == full[at]);
-                        *(if tied { &mut sorted } else { &mut selected }) += 1;
-                    }
+                    let (untied, tied) = compare_with_full_sort(&logits, params.temperature, top_k);
+                    selected += untied;
+                    sorted += tied;
                 }
             }
         }
