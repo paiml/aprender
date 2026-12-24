@@ -1,5 +1,4 @@
 impl OwnedQuantizedModelCuda {
-
     /// Clone layer weights and build cache keys for CUDA forward pass (PMAT-260)
     ///
     /// Extracts the weight cloning block from `forward_single_full_cuda_with_cache`.
@@ -14,45 +13,45 @@ impl OwnedQuantizedModelCuda {
     /// - (ffn_down_weight, ffn_down_cache_key, ffn_down_bias)
     /// - (ffn_gate_weight, ffn_gate_cache_key, ffn_gate_bias)
     #[allow(clippy::type_complexity)]
-    fn cuda_clone_layer_weights(
-        &self,
-        layer_idx: usize,
-    ) -> CudaLayerWeights {
+    fn cuda_clone_layer_weights(&self, layer_idx: usize) -> CudaLayerWeights {
         let layer = &self.model.layers[layer_idx];
 
         // PAR-014: Capture original weight pointers BEFORE cloning for stable cache keys
-        let attn_output_cache_key = format!(
-            "l{layer_idx}_attn_out_{:016x}",
-            layer.attn_output_weight.data.as_ptr() as usize
+        let attn_output_cache_key = cuda_layer_weight_cache_key(
+            layer_idx,
+            "attn_out",
+            layer.attn_output_weight.data.as_ptr() as usize,
         );
-        let ffn_up_cache_key = format!(
-            "l{layer_idx}_ffn_up_{:016x}",
-            layer.ffn_up_weight.data.as_ptr() as usize
+        let ffn_up_cache_key = cuda_layer_weight_cache_key(
+            layer_idx,
+            "ffn_up",
+            layer.ffn_up_weight.data.as_ptr() as usize,
         );
-        let ffn_down_cache_key = format!(
-            "l{layer_idx}_ffn_down_{:016x}",
-            layer.ffn_down_weight.data.as_ptr() as usize
+        let ffn_down_cache_key = cuda_layer_weight_cache_key(
+            layer_idx,
+            "ffn_down",
+            layer.ffn_down_weight.data.as_ptr() as usize,
         );
-        let qkv_cache_key = match &layer.qkv_weight {
-            OwnedQKVWeights::Fused(ref tensor) => QkvCacheKey::Fused(format!(
-                "l{layer_idx}_qkv_{:016x}",
-                tensor.data.as_ptr() as usize
-            )),
-            OwnedQKVWeights::Separate {
-                ref q,
-                ref k,
-                ref v,
-            } => QkvCacheKey::Separate {
-                q: format!("l{layer_idx}_q_{:016x}", q.data.as_ptr() as usize),
-                k: format!("l{layer_idx}_k_{:016x}", k.data.as_ptr() as usize),
-                v: format!("l{layer_idx}_v_{:016x}", v.data.as_ptr() as usize),
-            },
-        };
+        let qkv_cache_key =
+            match &layer.qkv_weight {
+                OwnedQKVWeights::Fused(ref tensor) => QkvCacheKey::Fused(
+                    cuda_layer_weight_cache_key(layer_idx, "qkv", tensor.data.as_ptr() as usize),
+                ),
+                OwnedQKVWeights::Separate {
+                    ref q,
+                    ref k,
+                    ref v,
+                } => QkvCacheKey::Separate {
+                    q: cuda_layer_weight_cache_key(layer_idx, "q", q.data.as_ptr() as usize),
+                    k: cuda_layer_weight_cache_key(layer_idx, "k", k.data.as_ptr() as usize),
+                    v: cuda_layer_weight_cache_key(layer_idx, "v", v.data.as_ptr() as usize),
+                },
+            };
 
         let ffn_gate_cache_key = layer
             .ffn_gate_weight
             .as_ref()
-            .map(|w| format!("l{layer_idx}_gate_{:016x}", w.data.as_ptr() as usize));
+            .map(|w| cuda_layer_weight_cache_key(layer_idx, "gate", w.data.as_ptr() as usize));
         let ffn_gate_weight = layer.ffn_gate_weight.clone();
         let ffn_gate_bias = layer.ffn_gate_bias.clone();
 
@@ -284,7 +283,15 @@ impl OwnedQuantizedModelCuda {
         if let (Some(ref gate_weight), Some(ref gate_cache_key)) =
             (&lw.ffn_gate_weight, &lw.ffn_gate_cache_key)
         {
-            self.cuda_swiglu_ffn(hidden, layer_idx, lw, gate_weight, gate_cache_key, use_rmsnorm, eps)
+            self.cuda_swiglu_ffn(
+                hidden,
+                layer_idx,
+                lw,
+                gate_weight,
+                gate_cache_key,
+                use_rmsnorm,
+                eps,
+            )
         } else {
             self.cuda_gelu_ffn(hidden, normed, layer_idx, lw, use_rmsnorm, eps)
         }
@@ -325,10 +332,8 @@ impl OwnedQuantizedModelCuda {
         let mut hidden = self.model.embed(&[token_id]);
 
         // PAR-016: Pre-capture LM head cache key for stable caching
-        let lm_head_cache_key = format!(
-            "lm_head_{:016x}",
-            self.model.lm_head_weight.data.as_ptr() as usize
-        );
+        let lm_head_cache_key =
+            cuda_lm_head_cache_key(self.model.lm_head_weight.data.as_ptr() as usize);
 
         // GH-278: Use contract-derived norm type.
         let use_rmsnorm = self.model.config.constraints.uses_rmsnorm();
@@ -342,11 +347,17 @@ impl OwnedQuantizedModelCuda {
             let normed = if use_rmsnorm {
                 ops::rms_norm(&hidden, &lw.attn_norm_weight, eps)
             } else {
-                ops::layer_norm(&hidden, &lw.attn_norm_weight, lw.attn_norm_bias.as_deref(), eps)
+                ops::layer_norm(
+                    &hidden,
+                    &lw.attn_norm_weight,
+                    lw.attn_norm_bias.as_deref(),
+                    eps,
+                )
             };
 
             // 2b. QKV projection (GPU - PAR-014: use pre-captured cache key)
-            let mut qkv = self.qkv_matmul_cuda_with_key(&normed, &lw.qkv_weight, &lw.qkv_cache_key)?;
+            let mut qkv =
+                self.qkv_matmul_cuda_with_key(&normed, &lw.qkv_weight, &lw.qkv_cache_key)?;
             if let Some(ref bias) = lw.qkv_bias {
                 ops::add_bias(&mut qkv, bias);
             }
@@ -400,7 +411,13 @@ impl OwnedQuantizedModelCuda {
 
             // 2h/2i. FFN (extracted helper)
             let ffn_output = self.cuda_layer_ffn(
-                &hidden, &normed, layer_idx, &lw, use_rmsnorm, eps, hidden_dim,
+                &hidden,
+                &normed,
+                layer_idx,
+                &lw,
+                use_rmsnorm,
+                eps,
+                hidden_dim,
             )?;
 
             // Residual
@@ -412,7 +429,6 @@ impl OwnedQuantizedModelCuda {
             if position < 2 {
                 Self::log_early_position_nan(position, layer_idx, &hidden, &ffn_output);
             }
-
         }
 
         // Advance cache position
@@ -477,7 +493,12 @@ impl OwnedQuantizedModelCuda {
         expanded_v
     }
 
-    fn log_early_position_nan(position: usize, layer_idx: usize, hidden: &[f32], ffn_output: &[f32]) {
+    fn log_early_position_nan(
+        position: usize,
+        layer_idx: usize,
+        hidden: &[f32],
+        ffn_output: &[f32],
+    ) {
         if hidden.iter().any(|x| x.is_nan()) {
             let ffn_output_has_nan = ffn_output.iter().any(|x| x.is_nan());
             let ffn_output_sum: f32 = ffn_output.iter().sum();
@@ -524,4 +545,49 @@ struct CudaLayerWeights {
     // GH-479: QK norm weights (Qwen3 per-head RMSNorm)
     attn_q_norm_weight: Option<Vec<f32>>,
     attn_k_norm_weight: Option<Vec<f32>>,
+}
+
+/// Build an injective CUDA layer-weight cache key encoding `(layer_idx, role, ptr)`.
+fn cuda_layer_weight_cache_key(layer_idx: usize, role: &str, ptr: usize) -> String {
+    format!("l{layer_idx}_{role}_{ptr:016x}")
+}
+
+/// Build an injective CUDA LM-head weight cache key disjoint from all layer keys.
+fn cuda_lm_head_cache_key(ptr: usize) -> String {
+    format!("lm_head_{ptr:016x}")
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::{cuda_layer_weight_cache_key, cuda_lm_head_cache_key};
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_cuda_layer_weight_cache_key_injectivity() {
+        let ptr = 0x1a2b_usize;
+        let k = cuda_layer_weight_cache_key(3, "q", ptr);
+        assert_eq!(k, "l3_q_0000000000001a2b");
+        assert_eq!(k.len(), "l3_q_".len() + 16);
+
+        // Same pointer with a different layer produces a distinct key.
+        assert_ne!(k, cuda_layer_weight_cache_key(4, "q", ptr));
+
+        // Same layer and pointer across all 8 roles produces 8 distinct keys.
+        let roles = [
+            "qkv", "q", "k", "v", "attn_out", "ffn_up", "ffn_down", "gate",
+        ];
+        let role_keys: HashSet<String> = roles
+            .iter()
+            .map(|role| cuda_layer_weight_cache_key(3, role, ptr))
+            .collect();
+        assert_eq!(role_keys.len(), roles.len());
+
+        // Same layer and role with a different pointer produces a distinct key.
+        assert_ne!(k, cuda_layer_weight_cache_key(3, "q", ptr + 1));
+
+        // LM head key has exact format and is disjoint from all layer keys.
+        let lm_head = cuda_lm_head_cache_key(ptr);
+        assert_eq!(lm_head, "lm_head_0000000000001a2b");
+        assert!(!role_keys.contains(&lm_head));
+    }
 }

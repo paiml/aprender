@@ -599,7 +599,7 @@ falsification_tests:
   obligation: ACVGOP-INV-011
   rule: "CUDA weight cache keys are injective over (layer_idx, role, ptr) and disjoint from lm_head so layers never alias or overwrite each other's GPU weights (#9793, PR #9816)"
   prediction: "qkv_parity CPU vs GPU forward and single-token parity match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective, ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey, ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit, and ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference prove discrete injectivity and non-interference"
-  test: "cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity && cargo test -p aprender-serve --features cuda --test qkv_parity -- test_single_token_parity"
+  test: "cargo test -p aprender-serve --features cuda --lib test_cuda_layer_weight_cache_key_injectivity && cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity && cargo test -p aprender-serve --features cuda --test qkv_parity -- test_single_token_parity"
   if_fails: "distinct layer/role weights collide in the CUDA weight cache and corrupt QKV/FFN parity (#9793)"
 
 proof_obligations:
