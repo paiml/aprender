@@ -32,6 +32,8 @@ mod generate_quantized_topp_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]
+mod matmul_rowwise_tests;
+#[cfg(test)]
 mod matmul_tests;
 
 // Re-export cached model types for external use

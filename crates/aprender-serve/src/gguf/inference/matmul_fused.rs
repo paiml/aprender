@@ -36,9 +36,10 @@ pub(super) fn float16_matmul(
 }
 
 /// Dequantized-F32 weights × activations through trueno's SIMD matvec, one
-/// sequence position at a time. Shared by the Q4_1 / Q5_0 / APR-Q4 / APR-Q8
+/// sequence position at a time. Shared by the Q4_1 / Q5_0 / Q5_1 / APR-Q4 / APR-Q8
 /// paths of `fused_matmul` (extracted for complexity, PMAT-3477: the four
-/// copies were what kept that function above the cognitive ceiling).
+/// copies were what kept that function above the cognitive ceiling) for a tensor
+/// whose rows cannot be decoded one by one, see [`block_dequant_matmul`].
 fn dequant_f32_matmul(
     input: &[f32],
     weights_f32: Vec<f32>,
@@ -67,6 +68,154 @@ fn dequant_f32_matmul(
         output.extend_from_slice(r.as_slice());
     }
     Ok(output)
+}
+
+/// The shape of one matmul: `out_dim` weight rows of `in_dim`, dotted with `seq_len`
+/// activation rows.
+#[derive(Clone, Copy)]
+struct MatmulShape {
+    in_dim: usize,
+    out_dim: usize,
+    seq_len: usize,
+}
+
+/// Weights one task decodes at a time: 64 KiB of f32, which stays in L2 next to the
+/// activations instead of being streamed back from RAM.
+const ROWWISE_TASK_WEIGHTS: usize = 16 * 1024;
+
+/// Weights below which one thread beats a rayon dispatch.
+const ROWWISE_PARALLEL_MIN_WEIGHTS: usize = 128 * 1024;
+
+/// Dequantize-then-dot, a few rows per task: the same trueno matvec over the same decoded
+/// values as [`dequant_f32_matmul`], without decoding the whole matrix on one thread into a
+/// fresh buffer first. `decode_rows` appends the f32 values of the rows in the given range.
+fn rowwise_dequant_matmul(
+    input: &[f32],
+    shape: MatmulShape,
+    label: &str,
+    decode_rows: impl Fn(std::ops::Range<usize>, &mut Vec<f32>) + Sync,
+) -> Result<Vec<f32>> {
+    use rayon::prelude::*;
+
+    let MatmulShape {
+        in_dim,
+        out_dim,
+        seq_len,
+    } = shape;
+    if seq_len == 0 {
+        return Ok(Vec::new());
+    }
+    let xs: Vec<trueno::Vector<f32>> = input
+        .chunks_exact(in_dim)
+        .map(trueno::Vector::from_slice)
+        .collect();
+    let rows_per_task = (ROWWISE_TASK_WEIGHTS / in_dim).max(1);
+    // `by_row[row * seq_len + s]`: each task owns one contiguous slice.
+    let mut by_row = vec![0.0f32; out_dim * seq_len];
+    let task = |(t, out): (usize, &mut [f32])| -> Result<()> {
+        let rows = out.len() / seq_len;
+        let first = t * rows_per_task;
+        let mut weights = Vec::with_capacity(rows * in_dim);
+        decode_rows(first..first + rows, &mut weights);
+        let weights = trueno::Matrix::from_vec(rows, in_dim, weights).map_err(|_| {
+            RealizarError::InvalidShape {
+                reason: format!("Failed to create weight matrix for {label}"),
+            }
+        })?;
+        for (s, x) in xs.iter().enumerate() {
+            let dots = weights.matvec(x).map_err(|_| RealizarError::InvalidShape {
+                reason: format!("SIMD matvec failed for {label}"),
+            })?;
+            for (row, &dot) in dots.as_slice().iter().enumerate() {
+                out[row * seq_len + s] = dot;
+            }
+        }
+        Ok(())
+    };
+    let task_len = rows_per_task * seq_len;
+    if out_dim * in_dim < ROWWISE_PARALLEL_MIN_WEIGHTS {
+        by_row.chunks_mut(task_len).enumerate().try_for_each(task)?;
+    } else {
+        by_row
+            .par_chunks_mut(task_len)
+            .enumerate()
+            .try_for_each(task)?;
+    }
+    if seq_len == 1 {
+        return Ok(by_row);
+    }
+    Ok((0..seq_len)
+        .flat_map(|s| by_row.iter().skip(s).step_by(seq_len).copied())
+        .collect())
+}
+
+/// [`rowwise_dequant_matmul`] for a format of `B`-byte blocks of 32 weights. It needs every
+/// row to start on a block boundary and `data` to hold exactly the declared rows; anything
+/// else is decoded `whole`, as before, and gets that path's result or error.
+fn block_dequant_matmul<const B: usize>(
+    input: &[f32],
+    data: &[u8],
+    shape: MatmulShape,
+    label: &str,
+    decode_block: impl Fn(&[u8; B], &mut [f32; 32]) + Sync,
+    whole: impl FnOnce() -> Result<Vec<f32>>,
+) -> Result<Vec<f32>> {
+    let row_bytes = shape.in_dim / 32 * B;
+    if !shape.in_dim.is_multiple_of(32) || data.len() != shape.out_dim * row_bytes {
+        return dequant_f32_matmul(
+            input,
+            whole()?,
+            label,
+            shape.in_dim,
+            shape.out_dim,
+            shape.seq_len,
+        );
+    }
+    rowwise_dequant_matmul(input, shape, label, |rows, out| {
+        let bytes = &data[rows.start * row_bytes..rows.end * row_bytes];
+        let mut values = [0.0f32; 32];
+        for block in bytes.as_chunks::<B>().0 {
+            decode_block(block, &mut values);
+            out.extend_from_slice(&values);
+        }
+    })
+}
+
+/// APR-Q4 (GH-478): 18-byte blocks, trailing bytes ignored.
+fn apr_q4_matmul(input: &[f32], data: &[u8], shape: MatmulShape) -> Result<Vec<f32>> {
+    let num_weights = shape.in_dim * shape.out_dim;
+    let used = data.get(..num_weights / 32 * 18).unwrap_or(data);
+    block_dequant_matmul(
+        input,
+        used,
+        shape,
+        "APR-Q4",
+        crate::apr::dequant::apr_q4_block,
+        || Ok(crate::apr::dequant::dequantize_apr_q4(data, num_weights)),
+    )
+}
+
+/// APR-Q8 (GH-478): one f32 scale for the tensor, then an i8 per weight, trailing bytes
+/// ignored. A buffer that is too short takes the whole-tensor path and its error.
+fn apr_q8_matmul(input: &[f32], data: &[u8], shape: MatmulShape) -> Result<Vec<f32>> {
+    let MatmulShape {
+        in_dim,
+        out_dim,
+        seq_len,
+    } = shape;
+    let num_weights = in_dim * out_dim;
+    let Some((scale, quants)) = data
+        .split_first_chunk::<4>()
+        .filter(|(_, quants)| quants.len() >= num_weights)
+    else {
+        let w = crate::apr::dequant::dequantize_apr_q8(data, num_weights);
+        return dequant_f32_matmul(input, w, "APR-Q8", in_dim, out_dim, seq_len);
+    };
+    let scale = f32::from_le_bytes(*scale);
+    rowwise_dequant_matmul(input, shape, "APR-Q8", |rows, out| {
+        let quants = &quants[rows.start * in_dim..rows.end * in_dim];
+        out.extend(quants.iter().map(|&q| f32::from(q as i8) * scale));
+    })
 }
 
 impl OwnedQuantizedModel {
@@ -147,7 +296,9 @@ impl OwnedQuantizedModel {
     /// # Errors
     /// An empty or undersized weight buffer, or a type with no arm here.
     pub(crate) fn matmul_any(input: &[f32], weight: &OwnedQuantizedTensor) -> Result<Vec<f32>> {
-        use crate::quantize::{dequantize_q4_1, dequantize_q5_0, dequantize_q5_1};
+        use crate::quantize::{
+            dequantize_q4_1, dequantize_q5_0, dequantize_q5_1, q4_1_block, q5_0_block, q5_1_block,
+        };
 
         let in_dim = weight.in_dim;
         let out_dim = weight.out_dim;
@@ -171,12 +322,17 @@ impl OwnedQuantizedModel {
         //   F32        rayon parallel dot products, zero-copy on the raw bytes
         //   BF16/F16   GH-368: decode 2-byte floats, BF16 = f32::from_bits(bits << 16)
         //   Q4_0/Q8_0  fused integer SIMD matmul
-        //   Q4_1/Q5_0  dequantize + SIMD matvec
-        //   APR Q4/Q8  GH-478: per-tensor scratch dequant (F32 expansion bounded to
-        //              one tensor's working set, not 4 × num_params at load time)
+        //   Q4_1/Q5_x  dequantize + SIMD matvec, a few rows per task
+        //   APR Q4/Q8  GH-478: the same (F32 expansion bounded to a few rows per
+        //              thread, not 4 × num_params at load time)
         //   otherwise  the K-quant kernels (Q4_K/Q5_K/Q6_K) and, in their default
         //              arm, the IQ*/Q2_K/Q3_K dequant fallback (PMAT-3477 / #3091)
         let data = &weight.data;
+        let shape = MatmulShape {
+            in_dim,
+            out_dim,
+            seq_len,
+        };
         match weight.qtype {
             GGUF_TYPE_F32 => Ok(Self::fused_matmul_f32(
                 input, data, in_dim, out_dim, seq_len,
@@ -200,22 +356,12 @@ impl OwnedQuantizedModel {
             GGUF_TYPE_Q4_0 | GGUF_TYPE_Q8_0 => {
                 Self::fused_matmul_q4_q8(input, weight, in_dim, out_dim, seq_len)
             },
-            GGUF_TYPE_Q4_1 => dequant_f32_matmul(
-                input,
-                dequantize_q4_1(data)?,
-                "Q4_1",
-                in_dim,
-                out_dim,
-                seq_len,
-            ),
-            GGUF_TYPE_Q5_0 => dequant_f32_matmul(
-                input,
-                dequantize_q5_0(data)?,
-                "Q5_0",
-                in_dim,
-                out_dim,
-                seq_len,
-            ),
+            GGUF_TYPE_Q4_1 => block_dequant_matmul(input, data, shape, "Q4_1", q4_1_block, || {
+                dequantize_q4_1(data)
+            }),
+            GGUF_TYPE_Q5_0 => block_dequant_matmul(input, data, shape, "Q5_0", q5_0_block, || {
+                dequantize_q5_0(data)
+            }),
             // #3869: Q5_1 sat in the gap between its two siblings. The
             // dequantizer has always been here (`quantize::dequantize_q5_1`,
             // `pub`), and the GPU-side `acceleration.rs::dequantize_weight`
@@ -227,22 +373,11 @@ impl OwnedQuantizedModel {
             // Real cost: Qwen2.5-0.5B-Instruct-IQ4_XS.gguf carries 24 Q5_1
             // tensors, so the whole file was unrunnable on CPU for one missing
             // three-line arm while its other 266 tensors were all supported.
-            GGUF_TYPE_Q5_1 => dequant_f32_matmul(
-                input,
-                dequantize_q5_1(data)?,
-                "Q5_1",
-                in_dim,
-                out_dim,
-                seq_len,
-            ),
-            APR_TYPE_Q4 => {
-                let w = crate::apr::dequant::dequantize_apr_q4(data, in_dim * out_dim);
-                dequant_f32_matmul(input, w, "APR-Q4", in_dim, out_dim, seq_len)
-            },
-            APR_TYPE_Q8 => {
-                let w = crate::apr::dequant::dequantize_apr_q8(data, in_dim * out_dim);
-                dequant_f32_matmul(input, w, "APR-Q8", in_dim, out_dim, seq_len)
-            },
+            GGUF_TYPE_Q5_1 => block_dequant_matmul(input, data, shape, "Q5_1", q5_1_block, || {
+                dequantize_q5_1(data)
+            }),
+            APR_TYPE_Q4 => apr_q4_matmul(input, data, shape),
+            APR_TYPE_Q8 => apr_q8_matmul(input, data, shape),
             _ => Self::fused_matmul_k_quants(input, weight, in_dim, out_dim, seq_len),
         }
     }
