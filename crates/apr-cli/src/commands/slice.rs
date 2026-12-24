@@ -105,11 +105,13 @@ fn decode_st_slice(
 #[allow(clippy::disallowed_methods)]
 fn slice_gguf(
     opts: &HexOptions,
+    bytes: &[u8],
     tensor_name: &str,
     start: usize,
     end: usize,
 ) -> Result<(), CliError> {
-    let (data, shape) = get_gguf_tensor_f32(&opts.file, tensor_name)?;
+    let reader = parse_gguf(&opts.file, bytes)?;
+    let (data, shape) = get_gguf_tensor_f32(&reader, bytes, tensor_name)?;
     let num_elements = data.len();
 
     if start >= end {
@@ -124,8 +126,7 @@ fn slice_gguf(
     }
 
     let values: Vec<f32> = data[start..end].to_vec();
-    let info = parse_gguf(&opts.file)?;
-    let dtype_name = info
+    let dtype_name = reader
         .tensors
         .iter()
         .find(|t| t.name == tensor_name)

@@ -15,7 +15,7 @@
 use crate::error::CliError;
 use crate::output;
 use aprender::format::diff::{diff_models, DiffCategory, DiffOptions, DiffReport};
-use aprender::format::rosetta::RosettaStone;
+use aprender::format::rosetta::{RosettaStone, TensorLoader};
 use colored::Colorize;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -357,12 +357,14 @@ fn run_tensor_value_diff(
 
     let mut counts = DiffCounts::default();
     let mut results: Vec<TensorValueStats> = Vec::new();
+    let mut loader1 = TensorLoader::new(path1);
+    let mut loader2 = TensorLoader::new(path2);
 
     for name in &common_names {
         let t1 = tensors1.get(name).expect("tensor exists");
         let t2 = tensors2.get(name).expect("tensor exists");
-        let data1 = load_tensor_data(&rosetta, path1, &t1.name)?;
-        let data2 = load_tensor_data(&rosetta, path2, &t2.name)?;
+        let data1 = load_tensor_data(&mut loader1, &t1.name)?;
+        let data2 = load_tensor_data(&mut loader2, &t2.name)?;
         let stats =
             compute_tensor_diff_stats(name, &t1.shape, &t2.shape, &data1, &data2, transpose_aware);
         counts.accumulate(stats.status);
@@ -376,12 +378,8 @@ fn run_tensor_value_diff(
     Ok(())
 }
 
-fn load_tensor_data(
-    rosetta: &RosettaStone,
-    path: &Path,
-    tensor_name: &str,
-) -> Result<Vec<f32>, CliError> {
-    rosetta.load_tensor_f32(path, tensor_name).map_err(|e| {
+fn load_tensor_data(loader: &mut TensorLoader, tensor_name: &str) -> Result<Vec<f32>, CliError> {
+    loader.load_f32(tensor_name).map_err(|e| {
         CliError::ValidationFailed(format!("Failed to load tensor {tensor_name}: {e}"))
     })
 }

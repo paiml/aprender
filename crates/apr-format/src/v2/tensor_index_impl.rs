@@ -28,6 +28,20 @@ impl TensorIndexEntry {
         self.shape.iter().product()
     }
 
+    /// This tensor's bytes inside `file`, the bytes of the whole container, whose data
+    /// section starts at `data_offset`. `None` when the range is not inside `file`.
+    ///
+    /// FALSIFY-PARSE-001 / PMAT-822: data_offset + offset (u64) and start + size (usize)
+    /// can both wrap for a crafted header, letting a wrapped `end <= len` check pass over
+    /// an OOB region. Checked arithmetic + `slice::get` turn any overflow / past-EOF range
+    /// into `None`.
+    #[must_use]
+    pub fn bytes_in<'a>(&self, file: &'a [u8], data_offset: u64) -> Option<&'a [u8]> {
+        let start = usize::try_from(data_offset.checked_add(self.offset)?).ok()?;
+        let end = start.checked_add(usize::try_from(self.size).ok()?)?;
+        file.get(start..end)
+    }
+
     /// Serialize to bytes
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -320,3 +334,34 @@ pub const fn is_aligned_64(value: usize) -> bool {
 // struct declarations now live alongside their `impl` blocks (in `writer.rs` and
 // `streaming_writer.rs`) so private-field access stays module-local after the
 // include!()→mod split (issue #2231).
+
+#[cfg(test)]
+mod bytes_in_tests {
+    use super::{TensorDType, TensorIndexEntry};
+
+    /// The range check both readers spelled out before it moved to `bytes_in`.
+    fn reference(file: &[u8], data_offset: u64, offset: u64, size: u64) -> Option<&[u8]> {
+        let abs_offset = data_offset.checked_add(offset)?;
+        let start = usize::try_from(abs_offset).ok()?;
+        let end = start.checked_add(usize::try_from(size).ok()?)?;
+        file.get(start..end)
+    }
+
+    #[test]
+    fn bytes_in_matches_the_readers_range_check() {
+        let file: Vec<u8> = (0..32).collect();
+        let edges = [0, 1, 7, 31, 32, 33, u64::MAX / 2, u64::MAX - 1, u64::MAX];
+        for data_offset in edges {
+            for offset in edges {
+                for size in edges {
+                    let entry = TensorIndexEntry::new("t", TensorDType::F32, vec![1], offset, size);
+                    assert_eq!(
+                        entry.bytes_in(&file, data_offset),
+                        reference(&file, data_offset, offset, size),
+                        "data_offset {data_offset} offset {offset} size {size}"
+                    );
+                }
+            }
+        }
+    }
+}
