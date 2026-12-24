@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **`pv challenge gen` and `let` in a statement**: the statement is no longer cut at the `:=` of a `let` or `have`; where its end cannot be told, the theorem is reported as not restated (`aprender-contracts`).
-
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
@@ -81,6 +77,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
 - **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
 - **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
+- **`pv challenge gen` and `let` in a statement**: the statement is no longer cut at the `:=` of a `let` or `have`; where its end cannot be told, the theorem is reported as not restated (`aprender-contracts`).
 
 ## [0.82.0] - 2026-12-19
 
