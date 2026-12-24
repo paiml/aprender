@@ -259,6 +259,39 @@ else
 fi
 rm -rf "${work:?}" "${stub:?}"
 
+# Offline row: redirect to a login page is rejected (not parsed as a version)
+# and falls back to api.github.com.
+n=$((n + 1))
+work=$(mktemp -d)
+stub=$(mktemp -d)
+cat >"$stub/curl" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *api.github.com/repos/*/releases/latest*)
+        printf '{"tag_name": "v9.8.5"}\n'
+        exit 0
+        ;;
+    *github.com/*/releases/latest*)
+        printf 'https://github.com/login?return_to=%%2Fpaiml%%2Faprender%%2Freleases%%2Flatest'
+        exit 0
+        ;;
+    *)
+        exit 22
+        ;;
+esac
+STUB
+chmod +x "$stub/curl"
+rc=0
+OUT=$(INSTALL_DIR="$work" PATH="$stub:$PATH" sh "$SCRIPT" --cpu 2>&1) || rc=$?
+if [ "$rc" = 1 ] && grep -qF 'installing: v9.8.5' <<<"$OUT"; then
+    printf 'ok    row %-2s rc=1  redirect to login page is rejected and falls back to api.github.com\n' "$n"
+else
+    printf 'FAIL  row %-2s rc=%s  login-page redirect did not fall back to v9.8.5\n' "$n" "$rc"
+    printf '%s\n' "$OUT" | sed 's/^/      | /'
+    red=1
+fi
+rm -rf "${work:?}" "${stub:?}"
+
 # ── Network-dependent rows ──────────────────────────────────────────────────
 
 if ! network_check; then

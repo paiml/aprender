@@ -213,7 +213,7 @@ get_latest_version() {
             | head -n 1 || true)
     fi
 
-    [ -n "$version" ] || error "Could not determine the latest release from github.com/releases/latest or api.github.com (shared-IP API limit is 60/hr unauthenticated). Pass --version vX.Y.Z to skip this lookup."
+    [ -n "$version" ] || error "Could not determine the latest release from github.com/releases/latest or api.github.com (shared-IP API limit, older curl, or proxy in between). Pass --version vX.Y.Z, which always works."
     echo "$version"
 }
 
