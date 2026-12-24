@@ -59,6 +59,33 @@ pick() { # pick <previous manifest, empty on the first night>
     fi
 }
 
+# night_checkouts <nightly.yml>: "<job> <ref>" for each checkout of a night job. A night job is one that needs the gate,
+# directly or through another job, or that the night's own cron starts. The gate picks the commit and is not one.
+night_checkouts() {
+    awk '
+        /^jobs:/ { jobs = 1; next }
+        !jobs { next }
+        /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job); order[++n] = job; list = 0; at = 0; next }
+        /^    needs:/ { s = $0; sub(/^    needs:/, "", s); gsub(/[][,]/, " ", s); needs[job] = needs[job] " " s; list = (s ~ /^[[:space:]]*$/); next }
+        list && /^      - / { needs[job] = needs[job] " " $2; next }
+        { list = 0 }
+        /^    if:/ && index($0, "\0470 20 * * *\047") { night[job] = 1 }
+        /^      - / { at = 0 }
+        /uses:[[:space:]]*actions\/checkout@/ { at = ++k; cj[k] = job; ref[k] = "-" }
+        at && /^          ref: / { r = $0; sub(/^          ref: /, "", r); ref[at] = r }
+        END {
+            for (round = 1; round <= n; round++) for (i = 1; i <= n; i++) {
+                j = order[i]; m = split(needs[j], d, " ")
+                for (x = 1; x <= m; x++) if (d[x] == "gate" || night[d[x]]) night[j] = 1
+            }
+            for (i = 1; i <= k; i++) if (night[cj[i]] && cj[i] != "gate") print cj[i] "\t" ref[i]
+        }' "$1"
+}
+night_refs_ok() { # every night checkout names the gate's commit, and there are at least four of them
+    local out
+    out=$(night_checkouts "$1") || return 1
+    awk -F '\t' '$2 != "${{ needs.gate.outputs.sha }}" { print "no gate sha: job " $1 ", ref " $2; bad = 1 } END { exit bad || NR < 4 }' <<<"$out"
+}
 self_test() {
     local pass=0 fail=0 c1 c2 c3 t # d is global: the EXIT trap runs after this function
     d=$(mktemp -d); trap 'rm -rf -- "${d:?}"' EXIT
@@ -98,6 +125,18 @@ self_test() {
     row main_not_moved_is_nothing_new "0 reused $c3" "nothing new" "" "" "$c3" 's/echo "reused \$head"$/echo "red-ci $head"/'
     row an_unanswered_commit_is_not_measured "1 " "not measured" "$c3" "$c3 4" "$c3" 's/^                \*) die "\$out" ;;/                *) ;;/'
     GH_FAIL=1 row an_unread_run_list_is_not_measured "1 " "cannot list" "$c3" "$c3 0" "$c3" ""
+    row the_last_build_again_while_main_is_red_is_red "0 red-ci $c3" "main is red" "$c3 $c2" "$c3 1,$c2 0" "$c2" 's/if \[ -n "\$found" \] \&\& \[ -n "\$red" \]/if false \&\& [ -n "$red" ]/'
+    row the_last_build_again_with_no_red_above_it_goes_to_the_gate "0 gate $c2" "1 commit(s) ahead" "$c3 $c2" "$c3 3,$c2 0" "$c2" ""
+    # every job that builds or judges for the night checks out the commit the gate named: found in the file, not by a list
+    local wf="${SELF%/*}/../.github/workflows/nightly.yml"
+    night_row() { # night_row NAME <workflow> <want 0|1>
+        local rc=0 out
+        out=$(night_refs_ok "$2" 2>&1) || rc=1
+        if [ "$rc" = "$3" ]; then pass=$((pass + 1)); echo "ok    $1"; else fail=$((fail + 1)); echo "FAIL  $1: $out"; fi
+    }
+    night_row every_night_checkout_names_the_gates_commit "$wf" 0
+    awk '/^  build:$/ { b = 1 } /^  build-darwin:$/ { b = 0 } !(b && /^          ref: /)' "$wf" >"$d/noref.yml"
+    night_row a_night_checkout_without_the_ref_is_seen "$d/noref.yml" 1
     echo "nightly_green_sha self-test: $pass ok, $fail failed"
     [ "$fail" = 0 ]
 }
