@@ -292,7 +292,7 @@ impl KMeans {
             "Vector lengths must match for subtraction"
         );
         let rows = &centroids.as_slice()[..self.n_clusters * n_features];
-        let by_feature = compares_by_feature(self.n_clusters, n_features)
+        let by_feature = compares_by_feature(self.n_clusters, n_features, n_samples)
             .then(|| centroids_by_feature(rows, self.n_clusters));
         // Labels the samples from row `first` on
         let assign = |first: usize, labels: &mut [usize]| match &by_feature {
@@ -447,9 +447,10 @@ fn assign_chunk_ops(by_feature: bool) -> usize {
 /// Whether to advance the distances to all clusters together, one feature at a
 /// time, rather than to compare whole rows. Both ways give the same distances.
 ///
-/// It takes enough clusters to fill the inner loop.
-fn compares_by_feature(n_clusters: usize, n_features: usize) -> bool {
-    n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64)
+/// It takes enough clusters to fill the inner loop, and enough samples to pay
+/// for reordering the centroids.
+fn compares_by_feature(n_clusters: usize, n_features: usize, n_samples: usize) -> bool {
+    n_samples >= 4 && (n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64))
 }
 
 /// Centroid rows in feature-major order: feature `j` of all clusters is
@@ -457,8 +458,10 @@ fn compares_by_feature(n_clusters: usize, n_features: usize) -> bool {
 fn centroids_by_feature(rows: &[f32], n_clusters: usize) -> Vec<f32> {
     let n_features = rows.len() / n_clusters;
     let mut by_feature = vec![0.0; rows.len()];
-    for (i, &value) in rows.iter().enumerate() {
-        by_feature[i % n_features * n_clusters + i / n_features] = value;
+    for (j, centers) in by_feature.chunks_exact_mut(n_clusters).enumerate() {
+        for (k, center) in centers.iter_mut().enumerate() {
+            *center = rows[k * n_features + j];
+        }
     }
     by_feature
 }

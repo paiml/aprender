@@ -147,7 +147,7 @@ fn both_assignment_loops_match_the_reference() {
     for k in [1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 33] {
         for d in [1, 2, 8, 63, 64, 65] {
             for n in [1, 2, 3, 4, 5, 30] {
-                picked[usize::from(compares_by_feature(k, d))] += 1;
+                picked[usize::from(compares_by_feature(k, d, n))] += 1;
                 for (grid, bad) in [(false, false), (true, false), (false, true), (true, true)] {
                     let x = mixed(&mut state, n, d, grid, bad);
                     let centroids = mixed(&mut state, k, d, grid, bad);
