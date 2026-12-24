@@ -28,6 +28,8 @@ say "BUMP $V at $SHA on $BR"
 if [ "$DRY" = 1 ]; then
   say "WOULD push $BR; clean-room ref=$SHA; git tag -a $T $SHA; push $T; $PUBLISH; carry PR to main"; exit 0
 fi
+# Asked here as well, before the push and the long checks: a commit made just now has no full run.
+if ! $SHACHECKS --full "$SHA"; then die "no green full CI run on the tag commit $SHA, and a new commit on $BR cannot get one: release a commit of main; no tag"; fi
 git push -q origin "$BR" || die "push $BR failed"
 t0=$(date -u +%s)  # bashrs disable-line=DET002
 gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" || die "clean-room dispatch failed"

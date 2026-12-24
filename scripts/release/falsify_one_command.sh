@@ -19,6 +19,11 @@ if [ "${1:-}" = --mutants ]; then
   mut shachecks-dropped 's/^SHA_CHECKS_EVENT=push \$SHACHECKS .*$/:/'
   mut full-run-check-dropped 's/^\$SHACHECKS --full "\$SHA" .*$/:/'
   mut full-run-asked-of-base 's/^\$SHACHECKS --full "\$SHA"/$SHACHECKS --full "$BASE"/'
+  mut early-full-run-check-dropped 's/^if ! \$SHACHECKS --full "\$SHA"; then die .*$/:/'
+  hmut() { sed '/release a commit of main/{n;d}' "$HERE/../$2" > "$M/h.sh"; cmp -s "$HERE/../$2" "$M/h.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
+    env "$3=$M/h.sh" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
+  hmut release-sh-goes-on release.sh RELEASE_SRC
+  hmut stack-release-sh-goes-on stack_release.sh STACK_SRC
   mut parent-check-dropped 's/^\[ "\$(git rev-parse "\${SHA}\^")" = "\$BASE" \] .*$/:/'
   mut nonver-check-dropped 's/^\[ -z "\$NON_VER" \] .*$/:/'
   mut norenames-dropped 's/git diff --no-renames --name-only/git diff --name-only/'
@@ -48,7 +53,7 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub nextdev '[ -z "${NEXTDEV_FAIL:-}" ] || exit 1; exit 0'
   mkstub bump 'exit 0'
   mkstub crux '[ -z "${CRUX_FAIL:-}" ] || exit 1; exit 0'
-  mkstub shachecks 'if [ "$1" = --full ]; then [ -z "${FULLRUN_FAILS:-}" ] || exit 1; exit 0; fi; [ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
+  mkstub shachecks 'if [ "$1" = --full ]; then [ -z "${FULLRUN_FAILS:-}" ] || exit 1; [ -z "${FULLRUN_GOES_RED:-}" ] || [ "$(grep -c "^shachecks --full" "$CALLS")" -lt 2 ] || exit 1; exit 0; fi;[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
   mkstub publish 'echo "publish_env crux=${MODEL_LADDER_CRUX_DIR:-} cert=${CRUX_CERT:-}" >> "$CALLS"; exit 0'
   mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
   mkdir -p "$T/tmp"
@@ -88,6 +93,22 @@ BUMP_FILES="crates/facades/Cargo.toml" row facades-root-cargo-refused 1 '' '^(gi
 FULLRUN_FAILS=1 row no-full-run-on-the-tag-commit-no-tag 1 '^shachecks --full '$SHA'$' '^(git tag|publish|nextdev)' 0 success $SHA
 if grep -q 'release a commit of main' "$T/out"; then echo "ok   refusal-says-release-a-commit-of-main"
 else echo "FAIL refusal-says-release-a-commit-of-main: $(tail -n 1 "$T/out")"; fails=$((fails+1)); fi
+# That refusal comes before the push, the clean-room run and the CRUX wait; the question is asked again before the tag.
+FULLRUN_FAILS=1 row no-full-run-stops-before-the-long-checks 1 '^shachecks --full '$SHA'$' '^(git push|gh |crux)' 0 success $SHA
+FULLRUN_GOES_RED=1 row full-run-gone-red-during-the-checks-no-tag 1 '^crux ' '^(git tag|publish|nextdev)' 0 success $SHA
+row asks-only-about-the-tag-commit 0 '^shachecks --full '$SHA'$' '^shachecks --full '$BASE'$' 0 success $SHA
+# release.sh and stack_release.sh tag a commit they make themselves, so they stop before any git or cargo call.
+hand() { # name script argument
+  local d=$T/hand rc; rm -rf -- "${d:?}"; mkdir -p "$d/scripts" "$d/crate"
+  printf 'version = "0.1.0"\n' > "$d/Cargo.toml"; cp "$d/Cargo.toml" "$d/crate/"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$d/scripts/ci.sh"; chmod +x "$d/scripts/ci.sh"
+  export CALLS=$T/calls; : > "$CALLS"; mkstub git 'exit 0'; mkstub cargo 'exit 0'
+  (cd "$d" && PATH=$BIN:$PATH bash "$2" "$3") > "$T/out" 2>&1; rc=$?
+  if [ "$rc" = 1 ] && [ ! -s "$CALLS" ] && grep -q 'release a commit of main' "$T/out"; then echo "ok   $1"
+  else echo "FAIL $1: rc=$rc calls=$(tr '\n' '|' < "$CALLS")"; fails=$((fails+1)); fi
+}
+hand release-sh-stops-before-any-work "${RELEASE_SRC:-$HERE/../release.sh}" 9.9.9
+hand stack-release-sh-stops-before-any-work "${STACK_SRC:-$HERE/../stack_release.sh}" crate
 # D-02 real sha_checks.sh (non-stubbed): push SUCCESS on BASE tags; pull_request-only on BASE refuses. --full reads
 # the stand-in gh, which holds a full run for the commit named and for no other.
 export GH="$HERE/fake_gh_full_run.sh"

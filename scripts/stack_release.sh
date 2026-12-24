@@ -18,6 +18,10 @@ if [[ "$CRATE_DIR" == *..* ]]; then
   exit 1
 fi
 
+# A tag and an upload need a green full CI run on exactly that commit. Below they use a commit made here.
+echo "ERROR: no green full CI run on the tag commit: a new commit cannot get one: release a commit of main; nothing done" >&2
+exit 1
+
 cd "$CRATE_DIR"
 CRATE_NAME=$(basename "$CRATE_DIR")
 
