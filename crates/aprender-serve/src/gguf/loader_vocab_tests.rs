@@ -100,6 +100,75 @@ mod tests {
         }
     }
 
+    /// The greedy match by its definition: the longest of all prefixes of at most 32
+    /// characters, else one id per byte of the next character (0 without a byte token).
+    fn reference_greedy(
+        text: &str,
+        ids_by_token: &std::collections::HashMap<&str, u32>,
+    ) -> Vec<u32> {
+        let mut remaining: Vec<char> = text.chars().collect();
+        let mut ids = Vec::new();
+        while !remaining.is_empty() {
+            let hit = (1..=remaining.len().min(32)).rev().find_map(|n| {
+                let prefix: String = remaining[..n].iter().collect();
+                ids_by_token.get(prefix.as_str()).map(|&id| (n, id))
+            });
+            let taken = match hit {
+                Some((n, id)) => {
+                    ids.push(id);
+                    n
+                },
+                None => {
+                    ids.extend(remaining[0].to_string().bytes().map(|b| {
+                        ids_by_token
+                            .get(format!("<0x{b:02X}>").as_str())
+                            .copied()
+                            .unwrap_or(0)
+                    }));
+                    1
+                },
+            };
+            remaining.drain(..taken);
+        }
+        ids
+    }
+
+    #[test]
+    fn greedy_longest_match_matches_its_definition_around_the_32_char_limit() {
+        let mut vocab: Vec<String> = ["<unk>", "a", "b", "ab", "▁", "▁a", "中a", "<0xC3>"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for n in [2, 31, 32, 33] {
+            vocab.push("a".repeat(n));
+            vocab.push("中".repeat(n));
+        }
+        let ids_by_token: std::collections::HashMap<&str, u32> = vocab
+            .iter()
+            .enumerate()
+            .map(|(id, t)| (t.as_str(), id as u32))
+            .collect();
+
+        let mut texts: Vec<String> = (0..80).map(|n| "a".repeat(n)).collect();
+        texts.extend((0..80).map(|n| "中".repeat(n)));
+        let mut state = 9u64;
+        for len in 0..200 {
+            let mut text = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                text.push_str(["a", "a", "b", "▁", "中", "é", "🙂"][(state >> 33) as usize % 7]);
+            }
+            texts.push(text);
+        }
+        for text in &texts {
+            let mut ids = Vec::new();
+            greedy_longest_match(text, &ids_by_token, &mut ids);
+            assert_eq!(ids, reference_greedy(text, &ids_by_token), "{text:?}");
+        }
+    }
+
     #[test]
     fn test_gguf_header_zero_counts() {
         // Valid GGUF with 0 tensors and 0 metadata
