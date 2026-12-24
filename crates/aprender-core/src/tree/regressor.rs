@@ -2,7 +2,7 @@
 //!
 //! Uses the CART algorithm with MSE for splitting.
 
-use super::helpers::build_regression_tree;
+use super::helpers::{build_regression_tree, drop_regression_tree};
 use super::RegressionTreeNode;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
@@ -90,14 +90,15 @@ impl DecisionTreeRegressor {
             return Err("Labels must be finite (no NaN or infinity)".into());
         }
 
-        self.tree = Some(build_regression_tree(
+        let tree = build_regression_tree(
             x,
             y,
             0,
             self.max_depth,
             self.min_samples_split,
             self.min_samples_leaf,
-        ));
+        );
+        drop_regression_tree(self.tree.replace(tree));
         Ok(())
     }
 
@@ -167,6 +168,12 @@ impl DecisionTreeRegressor {
     ) -> f32 {
         let predictions = self.predict(x);
         crate::metrics::r_squared(y, &predictions)
+    }
+}
+
+impl Drop for DecisionTreeRegressor {
+    fn drop(&mut self) {
+        drop_regression_tree(self.tree.take());
     }
 }
 
