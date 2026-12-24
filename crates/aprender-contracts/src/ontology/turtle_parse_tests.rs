@@ -13,6 +13,7 @@ fn short(graph: &Graph) -> Vec<String> {
             for (long, prefix) in [
                 ("http://example.org/", ":"),
                 ("http://www.w3.org/2001/XMLSchema#", "xsd:"),
+                (RDF_NS, "rdf:"),
             ] {
                 line = line.replace(&format!("<{long}"), &format!("<{prefix}"));
             }
@@ -111,9 +112,11 @@ fn bad_directives() {
         ("@prefix e: <rel> .", 12, "no base"),
         ("<rel> :p :o .", 1, "relative IRI <rel> and no base"),
         (":s :p <#x> .", 7, "no base"),
+        (":s :p \"x\"^^<dt> .", 12, "no base"),
         ("zz:s :p :o .", 1, "undefined prefix `zz:`"),
         (":s zz:p :o .", 4, "undefined prefix"),
         (":s :p zz:o .", 7, "undefined prefix"),
+        (":s :p \"v\"^^zz:t .", 12, "undefined prefix"),
     ]);
 }
 
@@ -129,7 +132,39 @@ fn predicate_and_object_lists() {
         check(body, &two);
     }
     check(":s :p :a , :b , :a .", &[":s :p :a", ":s :p :b"]);
+    check(":s a :C .", &[":s rdf:type :C"]);
     check(":s :p :o . :s :p :o , :o .", &[":s :p :o"]);
+}
+
+#[test]
+fn literals_keep_their_spelling_and_type() {
+    check(
+        ":s :p +5 , 007 , 1.0 , .5 , 1e0 , -1.5E+10 , true , false , 'x' , \"x\"^^xsd:string , \"5\"^^:dt .",
+        &[
+            ":s :p \"+5\"^^xsd:integer",
+            ":s :p \"-1.5E+10\"^^xsd:double",
+            ":s :p \".5\"^^xsd:decimal",
+            ":s :p \"007\"^^xsd:integer",
+            ":s :p \"1.0\"^^xsd:decimal",
+            ":s :p \"1e0\"^^xsd:double",
+            ":s :p \"5\"^^:dt",
+            ":s :p \"false\"^^xsd:boolean",
+            ":s :p \"true\"^^xsd:boolean",
+            ":s :p \"x\"^^xsd:string",
+        ],
+    );
+}
+
+#[test]
+fn the_four_string_forms_and_their_escapes() {
+    let graph = read(
+        "<u:s> <u:p> \"\"\"a\n\"b\" \"\"c\"\"\" , '''d'e''' , \"\\t\\u00e9\\U0001F600\\\\\" .",
+    );
+    let values: Vec<&str> = graph
+        .iter()
+        .filter_map(|t| t.object.as_literal().map(|(v, _)| v))
+        .collect();
+    assert_eq!(values, ["\té😀\\", "a\n\"b\" \"\"c", "d'e"]);
 }
 
 #[test]
@@ -172,6 +207,16 @@ fn what_is_not_a_triple_is_refused_at_its_place() {
         ("\"s\" :p :o .", 1, "a subject"),
         ("1 :p :o .", 1, "a subject"),
         ("true :p :o .", 1, "a subject"),
+        (":s :p \"x\"@en .", 10, "language-tagged"),
+        (":s :p \"x\"^^ .", 13, "a datatype IRI"),
+        (":s :p \"x\"^^\"y\" .", 12, "a datatype IRI"),
+        (":s :p \"x\"^^_:d .", 12, "a datatype IRI"),
+        (
+            ":s :p \"x\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString> .",
+            12,
+            "without a language tag",
+        ),
+        (":s :p 5^^xsd:int .", 8, "expected `.`"),
         (":s :p \"open .", 7, "unterminated"),
         ("{ :s :p :o . }", 1, "unexpected character"),
     ]);
