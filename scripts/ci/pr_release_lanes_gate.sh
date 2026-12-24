@@ -12,7 +12,7 @@
 #   neither                                  -> print "not triggered" and exit 0
 #
 # Usage: pr_release_lanes_gate.sh [BASE_REF]   (default origin/main; uses BASE...HEAD)
-#        pr_release_lanes_gate.sh --plan       (reads changed paths on stdin, prints the plan)
+#        pr_release_lanes_gate.sh --plan       (reads changed paths on stdin, a NUL after each, prints the plan)
 #        pr_release_lanes_gate.sh --self-test
 # Exit: 0 green or not triggered, 1 a gate is red, 2 environment (bashrs absent or vacuous, git failed).
 set -euo pipefail
@@ -21,11 +21,11 @@ PROG=pr_release_lanes_gate.sh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
-# plan: changed paths on stdin -> lines "lanes" and/or "bashrs". "bashrs" for every file check_bashrs_gate.sh reads
+# plan: changed paths on stdin, a NUL after each -> lines "lanes" and/or "bashrs". "bashrs" for every file check_bashrs_gate.sh reads
 # (its git ls-files surface) and for tools.toml, which pins the linter; the gate has no per-file mode.
 plan() {
   local p lanes=0 sh=0
-  while IFS= read -r p; do
+  while IFS= read -r -d '' p; do
     case "$p" in
       scripts/release/release_lanes.sh) lanes=1; sh=1 ;;
       *.sh | *.bash | Makefile | */Makefile | tools.toml) sh=1 ;;
@@ -36,15 +36,18 @@ plan() {
   return 0
 }
 
-# changed_paths <repo> <what git diff compares>...: the paths that differ, one per line. --no-renames lists a rename as
-# a delete and an add, so the old name is there; core.quotePath=false keeps a non-ASCII name as it is.
-changed_paths() { git -C "$1" -c core.quotePath=false diff --no-renames --name-only "${@:2}"; }
+# changed_paths <repo> <what git diff compares>...: the paths that differ, a NUL after each. --no-renames lists a rename
+# as a delete and an add, so the old name is there. Without -z git quotes a name that holds a quote, a tab, a line break
+# or a non-ASCII letter, and a quoted name does not end in .sh.
+changed_paths() { git -C "$1" diff -z --no-renames --name-only "${@:2}"; }
 
 self_test() {
-  local bad=0 got
-  expect() { # NAME EXPECTED INPUT
-    got="$(printf '%b' "$3" | plan | tr '\n' ',')"
-    if [ "$got" = "$2" ]; then echo "  ok    $1"; else echo "  BAD   $1: got '$got' want '$2'"; bad=$((bad + 1)); fi
+  local bad=0
+  check() { # NAME EXPECTED GOT
+    if [ "$3" = "$2" ]; then echo "  ok    $1"; else echo "  BAD   $1: got '$3' want '$2'"; bad=$((bad + 1)); fi
+  }
+  expect() { # NAME EXPECTED INPUT, one path on a line
+    check "$1" "$2" "$(printf '%b' "$3" | tr '\n' '\0' | plan | tr '\n' ',')"
   }
   expect triggers_on_release_lanes "lanes,bashrs," 'scripts/release/release_lanes.sh\n'
   expect gates_other_release_script "bashrs," 'scripts/release/promote_rc.sh\n'
@@ -74,18 +77,18 @@ self_test() {
   printf 'echo quoted\n' > "$fx/$quoted"
   git -C "$fx" add -A
   t0="$(git -C "$fx" write-tree)"
-  touched() { # the paths the index, as it is now, changes against the base tree; then the index goes back
-    changed_paths "$fx" "$t0" "$(git -C "$fx" write-tree)"
+  touched() { # the plan of the index changes against the base tree; the index goes back after
+    changed_paths "$fx" "$t0" "$(git -C "$fx" write-tree)" | plan | tr '\n' ','
     git -C "$fx" read-tree "$t0"
   }
   git -C "$fx" rm -q --cached crates/x/gone.sh
-  expect deleted_script "bashrs," "$(touched)\n"
+  check deleted_script "bashrs," "$(touched)"
   git -C "$fx" rm -q --cached "$odd"
-  expect deleted_script_with_non_ascii_name "bashrs," "$(touched)\n"
+  check deleted_script_with_non_ascii_name "bashrs," "$(touched)"
   git -C "$fx" mv crates/x/moved.sh crates/x/moved.txt
-  expect script_renamed_to_another_name "bashrs," "$(touched)\n"
+  check script_renamed_to_another_name "bashrs," "$(touched)"
   git -C "$fx" rm -q --cached "$quoted"
-  expect deleted_script_with_quote_and_tab_in_name "bashrs," "$(touched)\n"
+  check deleted_script_with_quote_and_tab_in_name "bashrs," "$(touched)"
   rm -rf "${fx:?}"
   # wiring: pr-light must call this script (a gate nobody calls is theatre)
   local wf="$ROOT/.github/workflows/ci.yml" n
@@ -116,8 +119,7 @@ esac
 
 base="${1:-origin/main}"
 cd "$ROOT"
-changed="$(changed_paths "$ROOT" "$base"...HEAD)" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
-steps="$(printf '%s\n' "$changed" | plan)"
+steps="$(changed_paths "$ROOT" "$base"...HEAD | plan)" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
 if [ -z "$steps" ]; then echo "$PROG: not triggered (no *.sh, *.bash, Makefile or tools.toml in the diff)"; exit 0; fi
 
 rc=0
