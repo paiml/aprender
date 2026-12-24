@@ -89,6 +89,10 @@ metadata:
     # rows) moved by +5, and each was read back: the cited line on main and the same line +5 on the
     # branch are the same `Commands::<Variant>` declaration. The cites at or below line 340 are
     # unchanged. Scoring fields were not re-measured.
+    # PARTIAL RE-AUDIT, #8039 (G2.1). Same rule: `measured_commit` does not move. `pv rdf nq` adds
+    # one variant at the end of `Commands` (5 lines from line 588) and one enum at the end of
+    # crates/aprender-contracts-cli/src/cli.rs. The 14 cites of that file at lines 621 to 802 moved
+    # by +5, each read back: same text on main and on the branch. The new command ships with no row.
     ledger: docs/audits/surface_audit.csv
 
     overall:
