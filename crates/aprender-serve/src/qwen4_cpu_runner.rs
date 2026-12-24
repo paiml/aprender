@@ -13,6 +13,60 @@ use std::path::Path;
 
 type Raw = (String, u32, Vec<u64>, std::sync::Arc<[u8]>);
 
+/// One merged `ffn_*_exps` tensor of a CPU MoE step.
+enum ExpertStack {
+    /// Small enough for the raw cache: held whole.
+    Whole(Raw),
+    /// Too large to cache: a token routes to a few of hundreds of experts, so each routed
+    /// expert is read on its own, into `buf`.
+    OnDemand {
+        name: String,
+        qtype: u32,
+        dims: Vec<u64>,
+        buf: Vec<u8>,
+    },
+}
+
+impl ExpertStack {
+    fn qtype(&self) -> u32 {
+        match self {
+            Self::Whole(raw) => raw.1,
+            Self::OnDemand { qtype, .. } => *qtype,
+        }
+    }
+
+    fn shape(&self) -> OpResult<[usize; 3]> {
+        match self {
+            Self::Whole(raw) => qe(raw).map(|e| e.shape()),
+            Self::OnDemand {
+                name, qtype, dims, ..
+            } => QExperts::shape_of(name, *qtype, dims),
+        }
+    }
+
+    /// Expert `id`'s matrix. The caller routes `id` below [`Self::shape`]'s expert count.
+    fn expert(&mut self, reader: &Qwen4SplitReader, id: usize) -> OpResult<QMat<'_>> {
+        match self {
+            Self::Whole(raw) => qe(raw)?.expert(id),
+            Self::OnDemand {
+                name,
+                qtype,
+                dims,
+                buf,
+            } => {
+                let expert_dims = &dims[1..];
+                let bytes = es(tensor_byte_len(*qtype, expert_dims))?;
+                let offset = (id as u64)
+                    .checked_mul(bytes)
+                    .ok_or_else(|| format!("{name}: expert {id} offset overflow"))?;
+                buf.resize(tu(name, bytes)?, 0);
+                es(reader.read_tensor_range_into(name, offset, buf))?;
+                QMat::new(name, *qtype, expert_dims, buf)
+            },
+        }
+    }
+}
+
 /// Rollback snapshot for [`Qwen4CpuRunner::forward_token_with_streams`].
 #[derive(Debug)]
 pub(crate) enum RunnerSnapshot {
@@ -351,13 +405,21 @@ impl Qwen4CpuRunner {
             return Ok(hit.clone());
         }
         let loc = self.reader.locate(n).ok_or_else(|| format!("missing tensor {n}"))?;
-        let raw: Raw = (n.into(), loc.qtype, loc.dims.clone(), std::sync::Arc::from(es(self.reader.read_tensor_bytes(n))?));
+        let raw: Raw = (n.into(), loc.qtype, loc.dims.clone(), self.read_shared(n, loc.byte_len)?);
         let mut guard = self.raw_cache.lock().map_err(|_| "raw cache poisoned".to_string())?;
         let (total_bytes, map) = &mut *guard;
         if should_cache_raw(raw.3.len(), map.len(), *total_bytes) && map.insert(n.to_string(), raw.clone()).is_none() {
             *total_bytes += raw.3.len();
         }
         Ok(raw)
+    }
+    /// All `byte_len` bytes of tensor `n`, read straight into the shared buffer: going through
+    /// a `Vec` copied every weight matrix a second time.
+    fn read_shared(&self, n: &str, byte_len: u64) -> OpResult<std::sync::Arc<[u8]>> {
+        let mut bytes: std::sync::Arc<[u8]> = std::iter::repeat_n(0u8, tu(n, byte_len)?).collect();
+        let buf = std::sync::Arc::get_mut(&mut bytes).ok_or("raw buffer is already shared")?;
+        es(self.reader.read_tensor_range_into(n, 0, buf))?;
+        Ok(bytes)
     }
     #[rustfmt::skip]
     pub(crate) fn f32s(&self, n: &str) -> OpResult<Vec<f32>> {
@@ -530,9 +592,7 @@ impl Qwen4CpuRunner {
         let w = QsaQWeights { qkvo: [qm(&r[0])?, qm(&r[1])?, qm(&r[2])?, qm(&r[3])?], idx_qk: [qm(&r[4])?, qm(&r[5])?], norms: [&f[0], &f[1], &f[2], &f[3]] };
         x = hc_combine(&self.hc, &x, &qmat_qsa_step(&self.cfg.layer, &w, cache, &ah.mixed, self.cfg.max_ctx)?, &ah.inject)?;
         let fh = hc_cpu("hc_ffn", &x)?;
-        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
-        let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
-        hc_combine(&self.hc, &x, &qmat_moe(&self.cfg.layer, &mw, &fh.mixed)?, &fh.inject)
+        hc_combine(&self.hc, &x, &self.moe_cpu(il, &fh.mixed, RAW_CACHE_MAX_BYTES)?.0, &fh.inject)
     }
     #[rustfmt::skip]
     fn hidden_for_logits_with(&self, x: &[f32], pfx: &str, mut mv: impl FnMut(&str, &[f32]) -> OpResult<Vec<f32>>) -> OpResult<Vec<f32>> {
@@ -615,6 +675,51 @@ impl Qwen4CpuRunner {
         let out = step_fn(self, &ids, &wts, &sh_h, sigmoid(*sg.first().ok_or("empty shared gate")?))?;
         ensure_finite("moe out", &out).map(|()| out)
     }
+    /// `blk.{il}.{key}`, held whole when it is at most `whole_max` bytes.
+    fn expert_stack(&self, il: usize, key: &str, whole_max: usize) -> OpResult<ExpertStack> {
+        let name = format!("blk.{il}.{key}");
+        match self.reader.locate(&name) {
+            Some(loc) if loc.byte_len > whole_max as u64 => Ok(ExpertStack::OnDemand {
+                qtype: loc.qtype,
+                dims: loc.dims.clone(),
+                buf: Vec::new(),
+                name,
+            }),
+            _ => self.raw(&name).map(ExpertStack::Whole),
+        }
+    }
+    /// One token through layer `il`'s MoE on the CPU, and the stored type of its experts.
+    /// Expert tensors over `whole_max` bytes are read one routed expert at a time.
+    fn moe_cpu(&self, il: usize, x: &[f32], whole_max: usize) -> OpResult<(Vec<f32>, u32)> {
+        let router = self.raw(&format!("blk.{il}.ffn_gate_inp.weight"))?;
+        let mut experts = [
+            self.expert_stack(il, "ffn_gate_exps.weight", whole_max)?,
+            self.expert_stack(il, "ffn_up_exps.weight", whole_max)?,
+            self.expert_stack(il, "ffn_down_exps.weight", whole_max)?,
+        ];
+        let s = self.rl(il, "ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
+        let w = MoeDenseQWeights {
+            router: qm(&router)?,
+            expert_shapes: [
+                experts[0].shape()?,
+                experts[1].shape()?,
+                experts[2].shape()?,
+            ],
+            shared: [qm(&s[0])?, qm(&s[1])?, qm(&s[2])?],
+            shared_gate: qm(&s[3])?,
+        };
+        let qtype = experts[0].qtype();
+        let out = qmat_moe_with(&self.cfg.layer, &w, x, |id, wt, out| {
+            let [gate, up, down] = &mut experts;
+            let e = [
+                gate.expert(&self.reader, id)?,
+                up.expert(&self.reader, id)?,
+                down.expert(&self.reader, id)?,
+            ];
+            swiglu(e, x, wt, out)
+        })?;
+        Ok((out, qtype))
+    }
     #[rustfmt::skip]
     fn run_moe(&mut self, il: usize, x: &[f32]) -> OpResult<Vec<f32>> {
         if self.gpu.is_some() && crate::qwen4_gpu_plan::supports_moe_gpu_for_reader(&self.reader, il, self.cfg.layer.attn.indexer.hidden, self.cfg.layer.expert_ffn) {
@@ -622,10 +727,8 @@ impl Qwen4CpuRunner {
             self.gpu_ops += 1;
             return Ok(out);
         }
-        let m = self.rl(il, "ffn_gate_inp.weight ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight ffn_gate_shexp.weight ffn_up_shexp.weight ffn_down_shexp.weight ffn_gate_inp_shexp.weight")?;
-        let mw = MoeQWeights { router: qm(&m[0])?, experts: [qe(&m[1])?, qe(&m[2])?, qe(&m[3])?], shared: [qm(&m[4])?, qm(&m[5])?, qm(&m[6])?], shared_gate: qm(&m[7])? };
-        let out = qmat_moe(&self.cfg.layer, &mw, x)?;
-        if self.gpu.is_some() { self.note_cpu_fallback(&format!("blk.{il}.ffn_gate_exps.weight"), m[1].1); }
+        let (out, experts_qtype) = self.moe_cpu(il, x, RAW_CACHE_MAX_BYTES)?;
+        if self.gpu.is_some() { self.note_cpu_fallback(&format!("blk.{il}.ffn_gate_exps.weight"), experts_qtype); }
         Ok(out)
     }
     #[rustfmt::skip]

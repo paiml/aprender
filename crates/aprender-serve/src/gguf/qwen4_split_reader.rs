@@ -246,6 +246,28 @@ impl Qwen4SplitReader {
     /// Refuses an unknown tensor name, a range that runs past the tensor's `byte_len` (or whose
     /// end overflows `u64`), and any I/O error or short read from its shard.
     pub fn read_tensor_range(&self, name: &str, byte_offset: u64, len: usize) -> Result<Vec<u8>> {
+        let (shard_index, start) = self.locate_range(name, byte_offset, len)?;
+        self.read_at(shard_index, start, len)
+    }
+
+    /// [`Self::read_tensor_range`] of `buf.len()` bytes into the caller's `buf`, so a repeated
+    /// read does not allocate.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read_tensor_range`]; `buf` is then left in an unspecified state.
+    pub fn read_tensor_range_into(
+        &self,
+        name: &str,
+        byte_offset: u64,
+        buf: &mut [u8],
+    ) -> Result<()> {
+        let (shard_index, start) = self.locate_range(name, byte_offset, buf.len())?;
+        self.read_at_into(shard_index, start, buf)
+    }
+
+    /// The shard and absolute file offset of `len` bytes of tensor `name` from `byte_offset`.
+    fn locate_range(&self, name: &str, byte_offset: u64, len: usize) -> Result<(usize, u64)> {
         let loc = self.require(name)?;
         let len_u64 = u64::try_from(len).map_err(|_| refuse("range length overflows u64"))?;
         let end = byte_offset
@@ -261,7 +283,7 @@ impl Qwen4SplitReader {
             .file_offset
             .checked_add(byte_offset)
             .ok_or_else(|| refuse(format!("file offset of tensor {name} overflows u64")))?;
-        self.read_at(loc.shard_index, start, len)
+        Ok((loc.shard_index, start))
     }
 
     fn require(&self, name: &str) -> Result<&SplitTensorLocation> {
@@ -290,6 +312,13 @@ impl Qwen4SplitReader {
 
     /// Read exactly `len` bytes at `offset` of shard `shard_index`, opening that shard once.
     fn read_at(&self, shard_index: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        self.read_at_into(shard_index, offset, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Fill `buf` from `offset` of shard `shard_index`, opening that shard once.
+    fn read_at_into(&self, shard_index: usize, offset: u64, buf: &mut [u8]) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileExt;
@@ -301,10 +330,8 @@ impl Qwen4SplitReader {
                 );
                 return Err(io_refuse("seek in", path, &err));
             }
-            let mut buf = vec![0u8; len];
-            file.read_exact_at(&mut buf, offset)
-                .map_err(|e| io_refuse("short or failed read from", path, &e))?;
-            Ok(buf)
+            file.read_exact_at(buf, offset)
+                .map_err(|e| io_refuse("short or failed read from", path, &e))
         }
         #[cfg(not(unix))]
         {
@@ -315,10 +342,8 @@ impl Qwen4SplitReader {
             let mut file = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| io_refuse("seek in", path, &e))?;
-            let mut buf = vec![0u8; len];
-            file.read_exact(&mut buf)
-                .map_err(|e| io_refuse("short or failed read from", path, &e))?;
-            Ok(buf)
+            file.read_exact(buf)
+                .map_err(|e| io_refuse("short or failed read from", path, &e))
         }
     }
 }
