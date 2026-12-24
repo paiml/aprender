@@ -217,7 +217,7 @@ async fn these_requests_are_refused_by_name() {
         (
             chat,
             json!({"messages": hi, "max_tokens": "4"}),
-            422,
+            400,
             "`max_tokens`",
         ),
         (
@@ -305,7 +305,6 @@ async fn a_field_that_asks_for_nothing_is_no_error() {
             "length",
         ),
         (json!({"seed": -1, "repeat_last_n": -1}), "stop"),
-        (json!({"stop": "\n"}), "stop"),
     ] {
         let mut body = fields.clone();
         body["messages"] = system_and_user();
@@ -360,5 +359,155 @@ async fn a_plain_prompt_stays_as_typed() {
     for name in ["q4.gguf", "q4-instruct.gguf", "Q4-Chat.gguf"] {
         let text = session.prompt_text(std::path::Path::new(name), "Hi", false, None);
         assert_eq!(text.expect("text"), "Hi", "{name}");
+    }
+}
+
+/// A body for each route that answers, which a case adds a field to.
+fn bodies() -> [(&'static str, Value); 2] {
+    let messages = json!([{"role": "user", "content": "Hi"}]);
+    [
+        ("/v1/completions", json!({"prompt": "Hi"})),
+        ("/v1/chat/completions", json!({"messages": messages})),
+    ]
+}
+
+/// The status and the `error` of the answer, which must name what was refused.
+async fn assert_refused(app: &axum::Router, path: &str, body: &Value, named: &str) {
+    let (status, reply) = send(app, "POST", path, body).await;
+    assert_eq!(status, 501, "{path} {body}: {reply}");
+    let why = reply["error"].as_str().unwrap_or_default();
+    assert!(why.contains(&format!("`{named}`")), "{path}: {reply}");
+}
+
+/// One row for each field the server would drop.
+#[tokio::test]
+async fn each_field_that_is_not_built_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let tool = json!([{"type": "function", "function": {"name": "now"}}]);
+    for (field, value) in [
+        ("temperature", json!(0.7)),
+        ("top_p", json!(0.9)),
+        ("top_k", json!(40)),
+        ("seed", json!(1)),
+        ("repeat_penalty", json!(1.3)),
+        ("repetition_penalty", json!(1.3)),
+        ("presence_penalty", json!(0.5)),
+        ("frequency_penalty", json!(0.5)),
+        ("min_p", json!(0.1)),
+        ("logit_bias", json!({"2": 5})),
+        ("stop", json!(["a"])),
+        ("stop", json!("\n")),
+        ("tools", tool),
+        ("tool_choice", json!("required")),
+        ("functions", json!([{"name": "now"}])),
+        ("response_format", json!({"type": "json_object"})),
+        ("logprobs", json!(true)),
+        ("top_logprobs", json!(2)),
+        ("ignore_eos", json!(true)),
+        ("echo", json!(true)),
+        ("best_of", json!(2)),
+        ("n", json!(2)),
+        ("stream", json!(true)),
+        ("temprature", json!(0.5)),
+        ("service_tier", json!("flex")),
+        ("modalities", json!(["text", "audio"])),
+    ] {
+        for (path, mut body) in bodies() {
+            body[field] = value.clone();
+            assert_refused(&app, path, &body, field).await;
+        }
+    }
+}
+
+/// What asks for nothing the server does not do is accepted: client libraries send it.
+#[tokio::test]
+async fn a_default_that_changes_nothing_is_accepted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let defaults = json!({"temperature": 0, "top_p": 1, "top_k": 1, "n": 1, "best_of": 1,
+        "stream": false, "stream_options": {"include_usage": true}, "user": "u", "stop": [],
+        "tools": [], "tool_choice": "none", "response_format": {"type": "text"},
+        "logit_bias": {}, "logprobs": false, "ignore_eos": false, "echo": false,
+        "repeat_penalty": 1.0, "repeat_last_n": 8, "presence_penalty": 0,
+        "frequency_penalty": 0, "min_p": 0, "max_tokens": 4, "seed": null, "store": false,
+        "functions": [], "function_call": "none", "top_logprobs": 0, "metadata": {"run": "1"},
+        "service_tier": "auto", "modalities": ["text"], "parallel_tool_calls": true,
+        "prompt_cache_key": "k"});
+    let others = json!({"parallel_tool_calls": false, "metadata": {}, "service_tier": "default",
+        "seed": -1, "max_tokens": -1, "repeat_last_n": -1, "stream": null, "n": null, "stop": null});
+    for (path, body) in bodies() {
+        let (status, bare) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 200, "{path}: {bare}");
+        for fields in [&defaults, &others] {
+            let mut full = body.clone();
+            let fields = fields.as_object().expect("an object").clone();
+            full.as_object_mut().expect("an object").extend(fields);
+            let (status, reply) = send(&app, "POST", path, &full).await;
+            assert_eq!(status, 200, "{path}: {reply}");
+            assert_eq!(reply["choices"], bare["choices"], "{path}");
+        }
+    }
+}
+
+/// In an earlier message only `role` and `content` reach the chat template.
+#[tokio::test]
+async fn each_other_field_of_a_message_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (field, value) in [
+        ("function_call", json!({"name": "now", "arguments": "{}"})),
+        ("tool_call_id", json!("c")),
+        ("refusal", json!("no")),
+        ("audio", json!({"id": "a"})),
+    ] {
+        let mut message = json!({"role": "assistant", "content": "4"});
+        message[field] = value;
+        let body = json!({"messages": [message]});
+        let named = format!("messages[].{field}");
+        assert_refused(&app, "/v1/chat/completions", &body, &named).await;
+    }
+    // Empty ones, as a client library echoes them back, are accepted.
+    let echoed = json!({"messages": [{"role": "assistant", "content": "4", "refusal": null,
+        "function_call": null, "tool_calls": [], "reasoning_content": ""},
+        {"role": "user", "content": "Hi", "name": "ann"}]});
+    let (status, reply) = chat(&app, echoed).await;
+    assert_eq!(status, 200, "{reply}");
+}
+
+/// The rule of the APR server: the listed name, `apr` or none.
+#[tokio::test]
+async fn a_model_this_server_does_not_serve_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (path, mut body) in bodies() {
+        body["model"] = json!(5);
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 400, "{path}: {reply}");
+        let why = reply["error"].as_str().unwrap_or_default();
+        assert!(why.contains("`model` must be a string"), "{path}: {reply}");
+        body["model"] = json!("gpt-4");
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 404, "{path}: {reply}");
+        assert_eq!(reply["error"]["code"], "model_not_found", "{reply}");
+        for served in ["q4", "apr"] {
+            body["model"] = json!(served);
+            let (status, reply) = send(&app, "POST", path, &body).await;
+            assert_eq!(status, 200, "{path} {served}: {reply}");
+        }
+    }
+}
+
+/// An unreadable budget is the caller's mistake, not a field that is not built.
+#[tokio::test]
+async fn an_unreadable_max_tokens_is_refused_not_replaced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (path, mut body) in bodies() {
+        body["max_tokens"] = json!("four");
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 400, "{path}: {reply}");
+        let why = reply["error"].as_str().unwrap_or_default();
+        assert!(why.contains("`max_tokens`"), "{path}: {reply}");
     }
 }

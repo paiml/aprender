@@ -1260,7 +1260,11 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
 #[cfg(feature = "inference")]
 async fn qwen4_answers(app: &axum::Router, path: &str, header: Option<(&str, &str)>, want: u16) {
     use tower::ServiceExt as _;
-    let body = r#"{"prompt":"2+2","messages":[{"role":"user","content":"2+2"}],"max_tokens":2}"#;
+    let body = if path == "/v1/chat/completions" {
+        r#"{"messages":[{"role":"user","content":"2+2"}],"max_tokens":2}"#
+    } else {
+        r#"{"prompt":"2+2","max_tokens":2}"#
+    };
     let get = ["/health", "/v1/models"].contains(&path);
     let method = if get { "GET" } else { "POST" };
     let mut request = axum::http::Request::builder()
