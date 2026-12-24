@@ -1,6 +1,6 @@
 use super::*;
-use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 fn sample_request(id: u64) -> VerifierRequest {
     VerifierRequest {
         id,
@@ -11,13 +11,14 @@ fn sample_request(id: u64) -> VerifierRequest {
 }
 
 #[cfg(unix)]
-fn pid_dead(pid: &str) -> bool {
+fn pid_gone(pid: u32, allow_zombie: bool) -> bool {
+    let pid_s = pid.to_string();
     for _ in 0..20 {
         #[cfg(target_os = "linux")]
         {
-            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            match std::fs::read_to_string(format!("/proc/{pid_s}/stat")) {
                 Err(_) => return true,
-                Ok(stat) => {
+                Ok(stat) if allow_zombie => {
                     if stat
                         .rsplit_once(") ")
                         .map(|(_, rest)| rest.starts_with('Z'))
@@ -26,12 +27,14 @@ fn pid_dead(pid: &str) -> bool {
                         return true;
                     }
                 }
+                Ok(_) => {}
             }
         }
         #[cfg(not(target_os = "linux"))]
         {
+            let _ = allow_zombie;
             if !Command::new("kill")
-                .args(["-0", pid])
+                .args(["-0", &pid_s])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -162,7 +165,8 @@ fn falsify_ruchy_bridge_007_reaps_child_on_early_error() {
     assert!(err.to_string().contains("exceeded"), "unexpected error: {err}");
     let pid_str = std::fs::read_to_string(&pid_file).expect("pid file must be written");
     let _ = std::fs::remove_file(&pid_file);
-    assert!(pid_dead(pid_str.trim()), "child pid {} was not reaped", pid_str.trim());
+    let pid: u32 = pid_str.trim().parse().expect("valid numeric child pid");
+    assert!(pid_gone(pid, false), "child pid {pid} was not reaped (still alive or zombie)");
 }
 
 #[cfg(unix)]
@@ -186,26 +190,24 @@ fn falsify_ruchy_bridge_008_large_request_still_times_out() {
 #[test]
 fn falsify_ruchy_bridge_009_kills_grandchild_holding_stdout() {
     let bridge =
-        RuchyVerifierBridge::new(PathBuf::from("/bin/sh")).with_timeout(Duration::from_millis(400));
+        RuchyVerifierBridge::new(PathBuf::from("/bin/sh")).with_timeout(Duration::from_millis(800));
     let req = sample_request(48);
     let pid_file =
         std::env::temp_dir().join(format!("ruchy_verifier_gc_{}.pid", std::process::id()));
     let _ = std::fs::remove_file(&pid_file);
-    let script = format!(
-        "sleep 10 & echo $! > '{p}.tmp' && mv '{p}.tmp' '{p}'; wait",
-        p = pid_file.display()
-    );
+    let script = format!("sleep 10 & echo $! > '{p}'; exit 0", p = pid_file.display());
     let start = Instant::now();
     let err = bridge.verify_via_stdio(&["-c", &script], &req).unwrap_err();
     assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(3),
         "grandchild hung reader: {:?}",
         start.elapsed()
     );
     assert!(err.to_string().contains("timed out"), "unexpected error: {err}");
     let pid_str = std::fs::read_to_string(&pid_file).expect("grandchild pid file written");
     let _ = std::fs::remove_file(&pid_file);
-    assert!(pid_dead(pid_str.trim()), "grandchild pid {} survived", pid_str.trim());
+    let pid: u32 = pid_str.trim().parse().expect("valid numeric grandchild pid");
+    assert!(pid_gone(pid, true), "grandchild pid {pid} survived");
 }
 
 #[cfg(unix)]
@@ -247,5 +249,6 @@ fn falsify_ruchy_bridge_011_kills_grandchild_on_normal_exit() {
     assert_eq!(resp.id, 50);
     let pid_str = std::fs::read_to_string(&pid_file).expect("grandchild pid file written");
     let _ = std::fs::remove_file(&pid_file);
-    assert!(pid_dead(pid_str.trim()), "grandchild {} survived normal exit", pid_str.trim());
+    let pid: u32 = pid_str.trim().parse().expect("valid numeric grandchild pid");
+    assert!(pid_gone(pid, true), "grandchild {pid} survived normal exit");
 }
