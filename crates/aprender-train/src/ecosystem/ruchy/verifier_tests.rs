@@ -111,19 +111,58 @@ fn falsify_ruchy_bridge_007_reaps_child_on_early_error() {
     let req = sample_request(46);
     let pid_file =
         std::env::temp_dir().join(format!("ruchy_verifier_reap_{}.pid", std::process::id()));
+    let _ = std::fs::remove_file(&pid_file);
     let script = format!(
         "echo $$ > '{}'; dd if=/dev/zero bs=4096 count=20 2>/dev/null | tr '\\0' 'a'; printf '\\n'; sleep 10",
         pid_file.display()
     );
     let err = bridge.verify_via_stdio(&["-c", &script], &req).unwrap_err();
     assert!(err.to_string().contains("exceeded"), "unexpected error: {err}");
-    if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
-        let _ = std::fs::remove_file(&pid_file);
-        let pid = pid_str.trim();
-        let proc_stat = format!("/proc/{pid}/stat");
-        assert!(
-            !std::path::Path::new(&proc_stat).exists(),
-            "child pid {pid} was not reaped (still in /proc)"
-        );
-    }
+    let pid_str = std::fs::read_to_string(&pid_file).expect("pid file must be written");
+    let _ = std::fs::remove_file(&pid_file);
+    let pid = pid_str.trim();
+    assert!(!pid.is_empty(), "pid must be non-empty");
+    let alive = Command::new("kill").args(["-0", pid]).status().expect("kill -0").success();
+    assert!(!alive, "child pid {pid} was not reaped");
+}
+
+#[test]
+fn falsify_ruchy_bridge_008_large_request_still_times_out() {
+    let bridge =
+        RuchyVerifierBridge::new(PathBuf::from("/bin/sh")).with_timeout(Duration::from_millis(150));
+    let mut req = sample_request(47);
+    req.candidate = "a".repeat(80 * 1024);
+    let start = Instant::now();
+    let err = bridge.verify_via_stdio(&["-c", "sleep 10"], &req).unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "large stdin bypassed timeout: {:?}",
+        start.elapsed()
+    );
+    assert!(err.to_string().contains("timed out"), "unexpected error: {err}");
+}
+
+#[test]
+fn falsify_ruchy_bridge_009_kills_grandchild_holding_stdout() {
+    let bridge =
+        RuchyVerifierBridge::new(PathBuf::from("/bin/sh")).with_timeout(Duration::from_millis(200));
+    let req = sample_request(48);
+    let pid_file =
+        std::env::temp_dir().join(format!("ruchy_verifier_gc_{}.pid", std::process::id()));
+    let _ = std::fs::remove_file(&pid_file);
+    let script = format!("sleep 10 & echo $! > '{}'; wait", pid_file.display());
+    let start = Instant::now();
+    let err = bridge.verify_via_stdio(&["-c", &script], &req).unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "grandchild hung reader: {:?}",
+        start.elapsed()
+    );
+    assert!(err.to_string().contains("timed out"), "unexpected error: {err}");
+    let pid_str = std::fs::read_to_string(&pid_file).expect("grandchild pid file written");
+    let _ = std::fs::remove_file(&pid_file);
+    let pid = pid_str.trim();
+    assert!(!pid.is_empty());
+    let alive = Command::new("kill").args(["-0", pid]).status().expect("kill -0").success();
+    assert!(!alive, "grandchild pid {pid} survived process-group kill");
 }

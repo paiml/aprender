@@ -1,6 +1,8 @@
 //! Stdio JSON-RPC verifier bridge to `ruchy` (APR-AUDIT-06, #9639).
 use super::error::RuchyBridgeError;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
@@ -26,7 +28,6 @@ pub struct VerifierRequest {
     pub prompt: String,
     pub candidate: String,
 }
-
 /// Structured verification response returned by `ruchy` over stdio JSON-RPC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerifierResponse {
@@ -48,6 +49,8 @@ struct ChildGuard(Option<Child>);
 impl ChildGuard {
     fn reap(&mut self) {
         if let Some(mut c) = self.0.take() {
+            #[cfg(unix)]
+            let _ = Command::new("kill").args(["-9", &format!("-{}", c.id())]).status();
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -90,24 +93,20 @@ pub struct RuchyVerifierBridge {
     timeout: Duration,
 }
 impl RuchyVerifierBridge {
-    /// Create a bridge targeting `ruchy_bin` with default `K >= 8` and `DEFAULT_TIMEOUT`.
     #[must_use]
     pub fn new(ruchy_bin: PathBuf) -> Self {
         Self { ruchy_bin, min_hidden_cases: 8, timeout: DEFAULT_TIMEOUT }
     }
-    /// Override the minimum required hidden-case count (clamped to `>= 1`).
     #[must_use]
     pub const fn with_min_hidden_cases(mut self, min_hidden_cases: u32) -> Self {
         self.min_hidden_cases = if min_hidden_cases == 0 { 1 } else { min_hidden_cases };
         self
     }
-    /// Override the wall-clock timeout (clamped to `>= 1ms`).
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = if timeout.is_zero() { Duration::from_millis(1) } else { timeout };
+        self.timeout = timeout.max(Duration::from_millis(1));
         self
     }
-    /// Path to the configured `ruchy` binary.
     #[must_use]
     pub fn binary_path(&self) -> &std::path::Path {
         &self.ruchy_bin
@@ -145,19 +144,20 @@ impl RuchyVerifierBridge {
     /// Execute one stdio JSON-RPC request against `self.ruchy_bin` with `args`.
     pub fn verify_via_stdio(&self, args: &[&str], req: &VerifierRequest) -> Res<VerifierResponse> {
         let line = Self::format_request_line(req)?;
-        let deadline = Instant::now() + self.timeout;
-        let child = Command::new(&self.ruchy_bin)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| err(format!("spawn ruchy verifier: {e}")))?;
+        let deadline =
+            Instant::now().checked_add(self.timeout).ok_or_else(|| err("timeout overflow"))?;
+        let mut cmd = Command::new(&self.ruchy_bin);
+        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd.spawn().map_err(|e| err(format!("spawn ruchy verifier: {e}")))?;
         let mut guard = ChildGuard(Some(child));
         let c = guard.0.as_mut().expect("child");
-        if let Some(mut stdin) = c.stdin.take() {
-            writeln!(stdin, "{line}").map_err(|e| err(format!("write request: {e}")))?;
-        }
+        let writer = c.stdin.take().map(|mut s| {
+            thread::spawn(move || {
+                let _ = writeln!(s, "{line}");
+            })
+        });
         let stdout = c.stdout.take().ok_or_else(|| err("missing verifier stdout"))?;
         let (tx, rx) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -171,12 +171,12 @@ impl RuchyVerifierBridge {
             }
             Err(_) => {
                 guard.reap();
-                if rx.recv_timeout(Duration::from_millis(50)).is_ok() {
-                    let _ = reader.join();
-                }
+                let _ = writer.map(thread::JoinHandle::join);
+                let _ = reader.join();
                 return Err(err("verifier timed out reading response"));
             }
         };
+        let _ = writer.map(thread::JoinHandle::join);
         let status = guard.wait_with_timeout(deadline)?;
         if !status.success() {
             return Err(err(format!("verifier exited with {status}")));
@@ -188,7 +188,6 @@ impl RuchyVerifierBridge {
         Ok(resp)
     }
 }
-
 #[cfg(test)]
 #[path = "verifier_tests.rs"]
 mod tests;
