@@ -14,6 +14,8 @@
 # whose event is schedule or workflow_dispatch, if GitHub created it in the last MAX_AGE_H hours (tonight's, not last
 # night's). Any other event -> SHA. A night with no such run, or a failed read, prints not_measured and exits 2: the
 # night path never falls back to SHA. Bounded API calls (no poll): run list plus /jobs per skipped candidate.
+# A run that names its night commit in a succeeded step `night commit <sha>` (the gate, or a lane's night-commit job) gives
+# that commit instead of its head (#7073). LANES_NIGHT_ONLY=1: only such a name counts, else not_measured.
 #
 # EXIT  c: 0 C printed · 2 not_measured · 3 a caller error. --self-test / --mutants: 0 green, 1 red.
 set -uo pipefail
@@ -34,12 +36,12 @@ JOBS_JQ='if (.jobs | type) != "array" or (.total_count | type) != "number" then 
 elif .total_count > (.jobs | length) then "cut"
 elif (.jobs | length) == 0 then "empty"
 elif any(.jobs[]; .name == "pick" and .conclusion != "skipped") then "skip"
-elif any(.jobs[]; (.status == "in_progress" or (.status == "completed" and .conclusion != "skipped")) and (.name | test("^(gate|deep-doctests|deep-nodefault|deep-bins-smoke|examples|models|readiness|milestone|preflight|crate-contents|reconcile)$"))) then "ok"
+elif any(.jobs[]; (.status == "in_progress" or (.status == "completed" and .conclusion != "skipped")) and (.name | test("^(gate|deep-doctests|deep-nodefault|deep-bins-smoke|examples|models|readiness|milestone|preflight|crate-contents|reconcile)$"))) then "ok" + (([.jobs[].steps[]? | select(.conclusion == "success") | (.name // "") | capture("^night commit (?<s>[0-9a-f]{40})$").s] | map(" " + .) | .[0]) // "")
 else "skip" end'
 
 # tonight REPO -> the head sha of tonight's nightly.yml run on main (scheduled or dispatched) that ran lane jobs, rc 0; else rc 2
 tonight() {
-    local row sha created id now age jobs_ok saw=0
+    local row sha created id now age jobs_ok unnamed="" saw=0
     row="$(gh api "repos/$1/actions/workflows/nightly.yml/runs?branch=main&per_page=30" \
         --jq "$NIGHT_JQ" 2>/dev/null)" \
         || { not_measured "the nightly.yml run list could not be read"; return; }
@@ -58,11 +60,14 @@ tonight() {
             --jq "$JOBS_JQ" 2>/dev/null)" \
             || { not_measured "the jobs of nightly.yml run $id could not be read"; return; }
         case "$jobs_ok" in
-            ok) printf '%s\n' "$sha"; return 0 ;;
+            "ok "*) printf '%s\n' "${jobs_ok#ok }"; return 0 ;; # the night commit the run names
+            ok) [ -z "${LANES_NIGHT_ONLY:-}" ] || { unnamed=$id; continue; } # night only: an older run may name it
+                printf '%s\n' "$sha"; return 0 ;;
             skip) ;;
             *) not_measured "the jobs of nightly.yml run $id could not be read (${jobs_ok:-empty})"; return ;;
         esac
     done <<< "$row"
+    [ -z "${unnamed:-}" ] || { not_measured "nightly.yml run $unnamed names no night commit yet"; return; }
     if [ "$saw" -eq 0 ]; then
         not_measured "nightly.yml has no scheduled or dispatched run on main"
     else
@@ -205,6 +210,10 @@ m12_list_takes_any_branch s/ and .head_branch == "main"//
 m13_preflight_only_run_accepted s/elif any(.jobs\[\]; (.status == "in_progress".*then "ok"/elif true then "ok"/
 m14_rehearsal_pick_accepted s/\.name == "pick" and \.conclusion != "skipped"/false/
 m15_skipped_lane_job_counts s/\.status == "completed" and \.conclusion != "skipped"/.status == "completed"/
+m40_night_commit_step_ignored s/then "ok" + .*$/then "ok"/
+m41_skipped_night_step_read s/select(\.conclusion == "success") | (\.name/select(true) | (.name/
+m42_night_only_ignored s/^            ok) \[ -z "\${LANES_NIGHT_ONLY:-}" \] || .*$/            ok)/
+m43_night_only_stops_at_the_first_unnamed_run s/unnamed=\$id; continue; } # night only/unnamed=$id; break; } # night only/
 m16_queued_lane_job_counts s/\.status == "in_progress"/.status == "in_progress" or .status == "queued"/
 m17_zero_job_run_skipped s/then "empty"/then "skip"/
 m18_failed_jobs_read_ignored s/not_measured "the jobs of nightly\.yml run \$id could not be read"; return/jobs_ok=ok/
