@@ -68,7 +68,7 @@ pub struct ModelSlot {
     quantized_model: RwLock<Option<Arc<realizar::gguf::OwnedQuantizedModel>>>,
     /// Vocabulary tokens for encoding/decoding.
     #[cfg(feature = "realizar")]
-    vocab: RwLock<Vec<String>>,
+    vocab: RwLock<Arc<Vec<String>>>,
     /// Proper BPE tokenizer from aprender (behind ml feature).
     /// Uses merge rules for correct tokenization instead of greedy longest-match.
     #[cfg(feature = "aprender")]
@@ -85,7 +85,7 @@ impl ModelSlot {
             #[cfg(feature = "realizar")]
             quantized_model: RwLock::new(None),
             #[cfg(feature = "realizar")]
-            vocab: RwLock::new(Vec::new()),
+            vocab: RwLock::new(Arc::default()),
             #[cfg(feature = "aprender")]
             bpe_tokenizer: RwLock::new(None),
         }
@@ -126,7 +126,7 @@ impl ModelSlot {
                 *m = meta.model.clone();
             }
             if let Ok(mut v) = self.vocab.write() {
-                *v = meta.vocab.clone();
+                *v = Arc::new(meta.vocab.clone());
             }
         }
 
@@ -161,7 +161,7 @@ impl ModelSlot {
                 *m = None;
             }
             if let Ok(mut v) = self.vocab.write() {
-                v.clear();
+                *v = Arc::default();
             }
         }
         #[cfg(feature = "aprender")]
@@ -196,11 +196,12 @@ impl ModelSlot {
         self.quantized_model.read().ok()?.clone()
     }
 
-    /// Get the vocabulary tokens.
+    /// Get the vocabulary tokens. Shared, not copied: every request asks for them,
+    /// and a model has 100k or more.
     #[cfg(feature = "realizar")]
     #[must_use]
-    pub fn vocabulary(&self) -> Vec<String> {
-        self.vocab.read().map(|v| v.clone()).unwrap_or_default()
+    pub fn vocabulary(&self) -> Arc<Vec<String>> {
+        self.vocab.read().map(|v| Arc::clone(&v)).unwrap_or_default()
     }
 
     /// Check if inference-capable model is loaded (not just metadata).
