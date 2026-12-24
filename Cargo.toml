@@ -8,6 +8,8 @@ members = [
     "crates/apr-format",
     # --- APR-STUDIO-UNIFIED-001: zero-leak no_std+alloc Scene IR leaf crate ---
     "crates/aprender-scene-ir",
+    # --- #9784: the lander rules in whole numbers, publish = false ---
+    "crates/aprender-world",
     # --- #4219: shared build.rs helper that stamps APR_GIT_SHA into every [[bin]] ---
     "crates/aprender-build-sha",
     # --- Pre-existing aprender crates ---

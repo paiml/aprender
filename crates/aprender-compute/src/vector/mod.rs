@@ -192,6 +192,11 @@ where
         &self.data
     }
 
+    /// Get underlying data as a mutable slice for in-place buffer reuse.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.data
+    }
+
     /// Get vector length
     ///
     /// # Examples
