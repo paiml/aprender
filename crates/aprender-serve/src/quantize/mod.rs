@@ -158,6 +158,7 @@ pub use dequant::{
     dequantize_q4_k, dequantize_q5_0, dequantize_q5_1, dequantize_q5_k, dequantize_q6_k,
     dequantize_q8_0, f16_to_f32,
 };
+pub(crate) use dequant::{q4_1_block, q5_0_block, q5_1_block};
 
 // Re-export the IQ dequant path (PMAT-3477 / #3091)
 pub use iq2_s::dequantize_iq2_s;

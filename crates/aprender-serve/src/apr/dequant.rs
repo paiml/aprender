@@ -300,39 +300,29 @@ pub fn dequantize_apr_q8(bytes: &[u8], num_elements: usize) -> Vec<f32> {
 ///   - Even index i: nibble = byte & 0x0F
 ///   - Odd index i:  nibble = (byte >> 4) & 0x0F
 pub fn dequantize_apr_q4(bytes: &[u8], num_elements: usize) -> Vec<f32> {
-    const BLOCK_SIZE: usize = 32;
-    const BLOCK_BYTES: usize = 2 + 16; // f16 scale + 16 packed nibble bytes
-
     let mut result = Vec::with_capacity(num_elements);
-    let mut offset = 0;
-
-    while result.len() < num_elements && offset + BLOCK_BYTES <= bytes.len() {
-        // Read block scale (f16)
-        let scale_bits = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
-        let scale = f16_to_f32(scale_bits);
-        offset += 2;
-
-        // Unpack 32 nibbles from 16 bytes
-        let packed = &bytes[offset..offset + 16];
-        for i in 0..BLOCK_SIZE {
-            if result.len() >= num_elements {
-                break;
-            }
-            let byte = packed[i / 2];
-            let nibble = if i % 2 == 0 {
-                byte & 0x0F
-            } else {
-                (byte >> 4) & 0x0F
-            };
-            // Unsigned nibble (0-15) was stored as (original / scale + 8),
-            // so original = (nibble - 8) * scale
-            let value = (f32::from(nibble) - 8.0) * scale;
-            result.push(value);
+    let mut values = [0.0f32; 32];
+    for block in bytes.as_chunks::<18>().0 {
+        if result.len() >= num_elements {
+            break;
         }
-        offset += 16;
+        apr_q4_block(block, &mut values);
+        let wanted = values.len().min(num_elements - result.len());
+        result.extend_from_slice(&values[..wanted]);
     }
-
     result
+}
+
+/// Decode one APR Q4 block: f16 scale + 16 packed nibble bytes.
+#[inline]
+pub(crate) fn apr_q4_block(block: &[u8; 18], out: &mut [f32; 32]) {
+    let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    for (pair, &byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(&block[2..]) {
+        // Unsigned nibble (0-15) was stored as (original / scale + 8),
+        // so original = (nibble - 8) * scale
+        pair[0] = (f32::from(byte & 0x0F) - 8.0) * scale;
+        pair[1] = (f32::from(byte >> 4) - 8.0) * scale;
+    }
 }
 
 #[cfg(test)]
