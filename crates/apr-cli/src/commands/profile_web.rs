@@ -24,8 +24,54 @@ pub(crate) struct ProfileWebSnapshot {
 pub(crate) fn sort_hotspots(hs: &mut [WebHotspot]) {
     hs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
 }
+#[cfg(any(target_os = "linux", test))]
+fn has_numbered_prefix(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+#[cfg(any(target_os = "linux", test))]
+fn has_openable_device(dir: &Path, prefix: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| has_numbered_prefix(n, prefix))
+            && std::fs::File::open(e.path()).is_ok()
+    })
+}
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn probe_gpu_in_dev(dev_root: &Path) -> bool {
+    has_openable_device(dev_root, "nvidia") || has_openable_device(&dev_root.join("dri"), "renderD")
+}
+pub(crate) fn host_has_gpu_adapter() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        probe_gpu_in_dev(Path::new("/dev"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crate::commands::profile::query_nvidia_smi_gpu_name().is_some()
+    }
+}
+pub(crate) fn select_web_backend(no_gpu: bool, has_gpu_adapter: bool) -> &'static str {
+    if !no_gpu && has_gpu_adapter {
+        "webgpu"
+    } else {
+        "cpu"
+    }
+}
 impl ProfileWebSnapshot {
     pub(crate) fn from_model_path(p: &Path, no_gpu: bool, cmp: bool) -> CliRes<Self> {
+        Self::from_model_path_with_gpu(p, no_gpu, cmp, host_has_gpu_adapter())
+    }
+    pub(crate) fn from_model_path_with_gpu(
+        p: &Path,
+        no_gpu: bool,
+        cmp: bool,
+        has_gpu_adapter: bool,
+    ) -> CliRes<Self> {
         let meta = std::fs::metadata(p).map_err(|e| match e.kind() {
             ErrorKind::NotFound => CliError::FileNotFound(p.to_path_buf()),
             _ => CliError::Io(e),
@@ -46,7 +92,7 @@ impl ProfileWebSnapshot {
         sort_hotspots(&mut hotspots);
         Ok(Self {
             model: p.display().to_string(),
-            backend: ["webgpu", "cpu"][usize::from(no_gpu)].to_string(),
+            backend: select_web_backend(no_gpu, has_gpu_adapter).to_string(),
             compare_llamacpp: cmp,
             model_bytes: bytes,
             hotspots,

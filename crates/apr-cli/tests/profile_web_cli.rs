@@ -15,6 +15,52 @@ impl Drop for ChildGuard {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn expected_host_web_tier() -> &'static str {
+    let has_numbered = |name: &str, prefix: &str| {
+        name.strip_prefix(prefix)
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let has_openable = |dir: &str, prefix: &str| {
+        std::fs::read_dir(dir).ok().is_some_and(|entries| {
+            entries.flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| has_numbered(n, prefix))
+                    && std::fs::File::open(e.path()).is_ok()
+            })
+        })
+    };
+    if has_openable("/dev", "nvidia") || has_openable("/dev/dri", "renderD") {
+        "webgpu"
+    } else {
+        "cpu"
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn expected_host_web_tier() -> &'static str {
+    let ok = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total,clocks.max.sm,clocks.max.mem",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()
+        .is_some_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .is_some_and(|l| l.split(", ").count() >= 2)
+        });
+    if ok {
+        "webgpu"
+    } else {
+        "cpu"
+    }
+}
+
 #[test]
 fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
     let tmp = tempfile::NamedTempFile::new().expect("temp model file");
@@ -57,9 +103,10 @@ fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
     let banner = line_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("apr profile --web must emit listening banner to stderr within 5s");
+    let expected_suffix = format!(" (tier={} compare=false)\n", expected_host_web_tier());
     let port_str = banner
         .strip_prefix("apr profile --web listening on http://127.0.0.1:")
-        .and_then(|s| s.strip_suffix(" (tier=webgpu compare=false)\n"))
+        .and_then(|s| s.strip_suffix(expected_suffix.as_str()))
         .unwrap_or_else(|| panic!("unexpected stderr banner: {banner:?}"));
     let port: u16 = port_str.parse().expect("valid u16 port");
     assert_ne!(port, 0);
@@ -109,13 +156,24 @@ fn apr_profile_web_emits_stderr_banner_and_exits_cleanly_on_sigint() {
 fn apr_profile_web_refuses_ci_assertions() {
     let tmp = tempfile::NamedTempFile::new().expect("temp model file");
     let path = tmp.path().to_str().expect("utf8 path");
-    for extra in [&["--assert-throughput", "1"][..], &["--ci"][..]] {
+    let out_path = format!("{path}.json");
+    let cases: [(&str, Vec<&str>); 8] = [
+        ("--assert-throughput", vec!["--assert-throughput", "1"]),
+        ("--assert-p99", vec!["--assert-p99", "50"]),
+        ("--assert-p50", vec!["--assert-p50", "25"]),
+        ("--ci", vec!["--ci"]),
+        ("--fail-on-naive", vec!["--fail-on-naive"]),
+        ("--output", vec!["--output", &out_path]),
+        ("--compare", vec!["--compare", path]),
+        ("--ollama", vec!["--ollama"]),
+    ];
+    for (expected_flag, extra) in cases {
         let mut args = vec!["profile", path, "--web", "--port", "0"];
-        args.extend_from_slice(extra);
+        args.extend_from_slice(&extra);
         let out = Command::new(env!("CARGO_BIN_EXE_apr"))
             .args(&args)
             .output()
-            .expect("run apr profile --web with ci flag");
+            .expect("run apr profile --web with conflicting flag");
         assert!(
             !out.status.success(),
             "expected non-zero exit for {args:?}, got {:?}",
@@ -123,8 +181,8 @@ fn apr_profile_web_refuses_ci_assertions() {
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("--web cannot be combined"),
-            "expected conflict message in stderr for {args:?}, got: {stderr}"
+            stderr.contains("--web cannot be combined") && stderr.contains(expected_flag),
+            "expected conflict message naming {expected_flag} in stderr for {args:?}, got: {stderr}"
         );
     }
 }
