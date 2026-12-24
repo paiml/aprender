@@ -241,24 +241,40 @@ impl Graph {
     // See centrality.rs for: degree_centrality, pagerank, betweenness_centrality,
     // closeness_centrality, eigenvector_centrality, katz_centrality, harmonic_centrality
 
-    /// Get incoming neighbors for directed graphs (reverse edges).
+    /// Incoming adjacency of every node, in CSR form.
     ///
-    /// For undirected graphs, this is the same as `neighbors()`.
-    /// For directed graphs, we need to scan all nodes to find incoming edges.
-    pub(crate) fn incoming_neighbors(&self, v: NodeId) -> Vec<NodeId> {
+    /// The sources of node `v` are `sources[offsets[v]..offsets[v + 1]]`, in
+    /// ascending order. Costs O(n + m), so callers that iterate build it once
+    /// instead of searching all adjacency lists for each node.
+    pub(crate) fn incoming_csr(&self) -> (Cow<'_, [usize]>, Cow<'_, [NodeId]>) {
         if !self.is_directed {
             // For undirected graphs, incoming == outgoing
-            return self.neighbors(v).to_vec();
+            return (
+                Cow::Borrowed(&self.row_ptr),
+                Cow::Borrowed(&self.col_indices),
+            );
         }
 
-        // For directed graphs, scan all nodes to find incoming edges
-        let mut incoming = Vec::new();
+        // Count the incoming edges of v in offsets[v + 1], then prefix-sum.
+        let mut offsets = vec![0usize; self.n_nodes + 1];
+        for &v in &self.col_indices {
+            offsets[v + 1] += 1;
+        }
+        for v in 0..self.n_nodes {
+            offsets[v + 1] += offsets[v];
+        }
+
+        // Visiting sources in ascending order leaves each list ascending.
+        let mut next = offsets.clone();
+        let mut sources = vec![0; self.col_indices.len()];
         for u in 0..self.n_nodes {
-            if self.neighbors(u).contains(&v) {
-                incoming.push(u);
+            for &v in self.neighbors(u) {
+                sources[next[v]] = u;
+                next[v] += 1;
             }
         }
-        incoming
+
+        (Cow::Owned(offsets), Cow::Owned(sources))
     }
 
     /// Compute modularity of a community partition.
