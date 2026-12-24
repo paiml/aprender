@@ -302,6 +302,8 @@ agents-browser = ["agents", "jugar-probar", "base64"]
 # MCP integration: client (consume external tools) + server (expose agent tools)
 # pmcp used to switch on serde_json/preserve_order here; JSON output keeps its key order without it.
 agents-mcp = ["agents", "serde_json/preserve_order"]
+# The SDK dependency is gone (see the dependency section); the feature name stays for its users.
+pmcp = ["serde_json/preserve_order"]
 # Provable design-by-contract (compile-time contract binding)
 agents-contracts = ["agents", "provable-contracts", "provable-contracts-macros"]
 # WASM visualization for agent dashboards in wos

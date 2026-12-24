@@ -11,9 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
 - **aprender-contracts**: `ontology::extract::pv_contract::documents` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
-- **aprender-core**: a new `BertLayer` starts at zero weights, as its documentation already said. It used to start at random ones. Initialise it before training from scratch.
+- **aprender-core**: a new `BertLayer`, and the pooler and classifier of a new `CrossEncoder`, start at zero weights that track no gradient, as their documentation already said of the values. They used to start at random ones. To train from scratch, install weights that require a gradient with `set_weight` and `set_bias`; writing into them in place is not enough.
 - **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast.
 - **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.
+- **aprender-orchestrate**: the optional dependency `pmcp`, which no code used, is gone. The feature `pmcp` still resolves and does nothing more than order JSON keys.
 
 ## [0.83.0] - 2026-12-23
 

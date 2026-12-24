@@ -35,6 +35,10 @@ impl CrossEncoder {
     ///
     /// `num_labels` is typically 1 (regression head) for reranking;
     /// pass 2 for binary classification heads.
+    ///
+    /// Like the encoder layers, the pooler and classifier track no gradient and
+    /// cache their weight. Install weights with `set_weight` and `set_bias`;
+    /// writing into them in place changes nothing until `refresh_caches`.
     #[must_use]
     pub fn new(config: &BertConfig, num_labels: usize, with_pooler: bool) -> Self {
         let h = config.hidden_dim;
