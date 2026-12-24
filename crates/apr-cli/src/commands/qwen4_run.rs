@@ -65,10 +65,27 @@ pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) 
     Ok(stops)
 }
 
-/// The first `apr run` option this decoder has not built: refused by name, never dropped (#8079).
-/// It decodes greedily, so a sampling option is accepted only at a value that changes nothing.
+/// How a decode picks each token (#8079). The default is greedy.
+#[cfg(feature = "inference")]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Qwen4Sampling {
+    pub temperature: f32,
+    pub top_k: usize,
+    pub top_p: Option<f32>,
+    pub seed: u64,
+}
+
+/// The first `apr run` option this decoder has not built, or a sampling value out of range:
+/// refused by name, never dropped (#8079).
 #[cfg(feature = "inference")]
 pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Result<()> {
+    let out_of_range = |why: &str| Err(CliError::InvalidInput(format!("{why} (#8079)")));
+    if !o.temperature.is_finite() || o.temperature < 0.0 {
+        return out_of_range("--temperature must be 0 or more");
+    }
+    if o.top_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+        return out_of_range("--top-p must be between 0 and 1");
+    }
     let not_built =
         |flag: &str| format!("{flag} is not built for qwen4exp yet: refused, not ignored (#8079)");
     let constraints = [
@@ -85,14 +102,9 @@ pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Re
             },
         ));
     }
-    let default = crate::commands::run::RunOptions::default();
     // A basic trace records nothing for this decoder; the other levels print their estimates.
     let chrome = o.trace && o.trace_level == "chrome";
     let unbuilt = [
-        (o.temperature != 0.0, "--temperature"),
-        (o.top_p.is_some_and(|p| p != 0.0 && p != 1.0), "--top-p"),
-        (o.top_k > 1 && o.top_k != default.top_k, "--top-k"),
-        (o.seed != default.seed, "--seed"),
         (o.logprobs_top_k > 0, "--logprobs"),
         (
             o.repeat_penalty != 1.0 && o.repeat_last_n > 0,
@@ -115,6 +127,8 @@ pub(crate) struct Qwen4CpuSession {
     gguf: realizar::gguf::GGUFModel,
     n_vocab: u32,
     max_ctx: usize,
+    /// How the next decode picks its tokens.
+    pub(crate) sampling: Qwen4Sampling,
 }
 
 #[cfg(feature = "inference")]
@@ -146,6 +160,7 @@ impl Qwen4CpuSession {
             gguf,
             n_vocab,
             max_ctx,
+            sampling: Qwen4Sampling::default(),
         })
     }
 
@@ -255,7 +270,7 @@ impl Qwen4CpuSession {
         self.generate_streaming(prompt, max_tokens, None)
     }
 
-    /// FUJ-04: Generate greedily, streaming NDJSON token events live to `stream_out` when `Some`.
+    /// FUJ-04: Generate, streaming NDJSON token events live to `stream_out` when `Some`.
     #[rustfmt::skip]
     pub(crate) fn generate_streaming(
         &mut self, prompt: &str, max_tokens: usize, mut stream_out: Option<&mut dyn std::io::Write>,
@@ -274,7 +289,7 @@ impl Qwen4CpuSession {
         Ok(crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(generated, text, m))
     }
 
-    /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
+    /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate with real per-token callback streaming and split `pp`/`tg` timing.
     #[rustfmt::skip]
     pub(crate) fn generate_timed_streaming<C: FnMut(u32, &str)>(
         &mut self, prompt: &str, max_tokens: usize, mut on_token: C,
@@ -289,6 +304,9 @@ impl Qwen4CpuSession {
         self.runner
             .reset_checked()
             .map_err(|e| CliError::ValidationFailed(format!("Qwen4 reset failed: {e}")))?;
+        let Qwen4Sampling { temperature, top_k, top_p, seed } = self.sampling;
+        let (greedy, mut rng) = (realizar::sampling::is_greedy(temperature, top_k), realizar::sampling::seeded_rng(seed));
+        let pick = |logits: &[f32]| if greedy { crate::commands::qwen4_bench_metrics::greedy_argmax(logits) } else { realizar::sampling::draw_seeded(logits, temperature, top_k, top_p.unwrap_or(1.0), &mut rng) };
         let (gguf, runner, mut so_far, mut emitted, mut pending) = (&self.gguf, &mut self.runner, Vec::with_capacity(budget), 0usize, Vec::<(u32, String)>::new());
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(&prompt_tokens, budget, &stops, |tok| {
             runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
@@ -297,7 +315,7 @@ impl Qwen4CpuSession {
             let delta = crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, is_final);
             if !is_final && emitted < full.len() { pending.push((tok, delta.to_string())); }
             else { for (p, s) in pending.drain(..) { on_token(p, &s); } on_token(tok, delta); }
-        })?;
+        }, pick)?;
         if let Some((last, head)) = pending.pop() {
             for (p, s) in pending.drain(..) { on_token(p, &s); }
             let full = gguf.decode(&so_far);
@@ -368,8 +386,9 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
 
 /// `apr run` on a Qwen4 file. The second value says why the decode ended: stop or length.
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn run_qwen4_gguf_chat(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool, chat: bool, thinking: Option<bool>) -> Result<(Qwen4Run, &'static str)> {
+pub(crate) fn run_qwen4_gguf_chat(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool, chat: bool, thinking: Option<bool>, sampling: Qwen4Sampling) -> Result<(Qwen4Run, &'static str)> {
     let mut sess = open_for_run(path, use_gpu)?;
+    sess.sampling = sampling;
     let text = sess.prompt_text(path, prompt, chat, thinking)?;
     let run = decode_for_run(&mut sess, &text, max_tokens, stream, use_gpu)?;
     let why = sess.finish_reason(run.0.len(), max_tokens, run.2);

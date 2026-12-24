@@ -57,15 +57,16 @@ proof_obligations:
       builds the prompt from the same InferenceConfig as every other GGUF: the text of
       --prompt or -i, the file's own tokenizer.chat_template with --chat and --thinking,
       and --chat refused by name when the file carries no template. It stops on the file's
-      end marks and names finish_reason "stop" or "length". Scope: these prompt options
-      only; the six sampling flags above do not reach the qwen4exp decoder yet, so they are
-      refused by name (ARSP-INV-004).
+      end marks and names finish_reason "stop" or "length". Scope: these prompt options only;
+      of the six sampling flags above, temperature, top_k, top_p and seed reach the qwen4exp
+      decoder, and the repetition penalty is refused by name (ARSP-INV-004).
   - id: ARSP-INV-004
     type: invariant
     property: >
       OBEYED-OR-REFUSED (#8079): an option of a request reaches the decoder or is refused
-      by name; none is dropped. Held for qwen4exp, whose decode is greedy: `apr run` refuses
-      the sampling options, the repetition penalty, logprobs, a schema or grammar, a batch and the
+      by name; none is dropped. Held for qwen4exp: temperature, top_k, top_p and seed reach it,
+      on `apr run` and on its server, and temperature 0 is the greedy decode. `apr run` refuses
+      the repetition penalty, logprobs, a schema or grammar, a batch and the
       trace options that record nothing, and its server refuses every field of the body or
       of a message that it does not act on. A value that changes nothing is accepted.
 
@@ -96,13 +97,19 @@ falsification_tests:
     if_fails: "a Qwen4 file is sent the bare text again, or --chat / --thinking / -i are dropped in silence."
   - id: FALSIFY-RUN-SAMPLING-005
     name: each_option_the_decoder_has_not_built_is_refused_by_name
-    prediction: "`apr run` on a small qwen4exp GGUF exits non-zero naming the flag for --temperature, --top-p, --top-k, --seed, --repeat-penalty, --logprobs, --json-schema, --grammar, --trace, --trace-steps, --trace-verbose and --trace-output, and still answers at the values that change nothing. It refuses --batch-jsonl by name."
+    prediction: "`apr run` on a small qwen4exp GGUF exits non-zero naming the flag for --repeat-penalty, --logprobs, --json-schema, --grammar, --trace, --trace-steps, --trace-verbose and --trace-output, and still answers at the values that change nothing. It refuses --batch-jsonl by name."
     test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
     expected_output: "test result: ok"
     if_fails: "a Qwen4 option is dropped in silence: the run exits 0 as if it had not been given."
   - id: FALSIFY-RUN-SAMPLING-006
     name: each_field_that_is_not_built_is_refused_by_name
-    prediction: "The router `apr serve run` builds for that file answers 501 naming the field for every field of the body or of a message that it does not act on, 400 for a max_tokens or a model of the wrong type and 404 for another model, and accepts the values that change nothing."
+    prediction: "The router `apr serve run` builds for that file obeys temperature, top_k, top_p and seed on both completion routes, answers 501 naming the field for every field of the body or of a message that it does not act on, 400 for a value it cannot use or a model that is not a string and 404 for another model, accepts the values that change nothing, and answers with id, object, created and model."
     test_harness: "cargo test -p apr-cli --lib qwen4_run::tests::serve"
     expected_output: "test result: ok"
     if_fails: "a Qwen4 server drops a field of a request without a word."
+  - id: FALSIFY-RUN-SAMPLING-007
+    name: temperature_top_k_top_p_and_seed_reach_the_decoder
+    prediction: "`apr run` on a small qwen4exp GGUF: at temperature 100 the text differs from the greedy one, one seed gives one text and another seed another, top_k 1 and a tiny top_p give the greedy text, and temperature 0 gives the tokens and text apr 0.82.0 gave."
+    test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
+    expected_output: "test result: ok"
+    if_fails: "a sampling flag does not reach the qwen4exp decoder, or the greedy answer changed."

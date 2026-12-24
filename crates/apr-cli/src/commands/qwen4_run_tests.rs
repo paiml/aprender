@@ -1112,6 +1112,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
         &[6, 4],
         |_| Ok::<_, String>(logits_for(4)),
         |t, f| emitted0.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("step 0 ple eos");
     assert!(gen0.is_empty() && emitted0.is_empty());
@@ -1130,6 +1131,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
             Ok::<_, String>(logits_for(w))
         },
         |t, f| emitted.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("mid-gen ple eos");
     assert_eq!(gen, vec![2, 3]);
@@ -1152,6 +1154,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
             Ok::<_, String>(logits_for(w))
         },
         |t, f| emitted_b2.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("budget=2 exact");
     assert_eq!(gen_b2, vec![2, 3]);
