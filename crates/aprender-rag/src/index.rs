@@ -39,6 +39,10 @@ pub struct BM25Index {
     doc_freqs: HashMap<String, u32>,
     /// Document lengths: chunk_id -> length
     doc_lengths: HashMap<ChunkId, u32>,
+    /// Sum of `doc_lengths`, kept up to date so that an insert does not re-add
+    /// every length. Not stored: `None` after a reload means "sum it again".
+    #[serde(skip, default)]
+    total_doc_length: Option<u32>,
     /// Average document length
     avg_doc_length: f32,
     /// Total document count
@@ -81,6 +85,7 @@ impl BM25Index {
             inverted_index: HashMap::new(),
             doc_freqs: HashMap::new(),
             doc_lengths: HashMap::new(),
+            total_doc_length: None,
             avg_doc_length: 0.0,
             doc_count: 0,
             k1: 1.2,
@@ -207,13 +212,32 @@ impl BM25Index {
         idf * tf_norm
     }
 
+    /// Sum of all document lengths
+    fn total_doc_length(&self) -> u32 {
+        self.total_doc_length.unwrap_or_else(|| self.doc_lengths.values().sum())
+    }
+
+    /// Record a document's length, replacing the old one if the id is known
+    fn insert_doc_length(&mut self, chunk_id: ChunkId, doc_len: u32) {
+        let total = self.total_doc_length();
+        let replaced = self.doc_lengths.insert(chunk_id, doc_len).unwrap_or(0);
+        self.total_doc_length = Some(total - replaced + doc_len);
+    }
+
+    /// Drop a document's length. False if the id is unknown.
+    fn remove_doc_length(&mut self, chunk_id: ChunkId) -> bool {
+        let total = self.total_doc_length();
+        let removed = self.doc_lengths.remove(&chunk_id);
+        self.total_doc_length = Some(total - removed.unwrap_or(0));
+        removed.is_some()
+    }
+
     /// Update average document length
     fn update_avg_doc_length(&mut self) {
         if self.doc_count == 0 {
             self.avg_doc_length = 0.0;
         } else {
-            let total: u32 = self.doc_lengths.values().sum();
-            self.avg_doc_length = total as f32 / self.doc_count as f32;
+            self.avg_doc_length = self.total_doc_length() as f32 / self.doc_count as f32;
         }
     }
 
@@ -232,23 +256,20 @@ impl SparseIndex for BM25Index {
         let doc_len = tokens.len() as u32;
 
         // Update document length
-        self.doc_lengths.insert(chunk.id, doc_len);
+        self.insert_doc_length(chunk.id, doc_len);
         self.doc_count += 1;
 
         // Count term frequencies
         let mut term_freqs: HashMap<String, u32> = HashMap::new();
-        for token in &tokens {
-            *term_freqs.entry(token.clone()).or_insert(0) += 1;
+        for token in tokens {
+            *term_freqs.entry(token).or_insert(0) += 1;
         }
 
-        // Update inverted index and document frequencies
-        let mut seen_terms: HashSet<String> = HashSet::new();
+        // Update inverted index and document frequencies. Each term comes up
+        // once here, so every one adds 1 to its document frequency.
         for (term, freq) in term_freqs {
             self.inverted_index.entry(term.clone()).or_default().push((chunk.id, freq));
-
-            if seen_terms.insert(term.clone()) {
-                *self.doc_freqs.entry(term).or_insert(0) += 1;
-            }
+            *self.doc_freqs.entry(term).or_insert(0) += 1;
         }
 
         self.update_avg_doc_length();
@@ -293,7 +314,7 @@ impl SparseIndex for BM25Index {
 
     fn remove(&mut self, chunk_id: ChunkId) {
         // Remove from document lengths
-        if self.doc_lengths.remove(&chunk_id).is_some() {
+        if self.remove_doc_length(chunk_id) {
             self.doc_count = self.doc_count.saturating_sub(1);
         }
 
@@ -705,6 +726,59 @@ mod tests {
         index.add(&create_test_chunk("this is a longer piece of text about programming")); // ~5 tokens
 
         assert!(index.avg_doc_length > 0.0);
+    }
+
+    /// The running total must give the same average as summing `doc_lengths`
+    /// again, over adds, re-adds of a known id, removes and a reload.
+    #[test]
+    fn test_bm25_running_total_matches_full_sum() {
+        fn check(index: &BM25Index) {
+            let total: u32 = index.doc_lengths.values().sum();
+            let want =
+                if index.doc_count == 0 { 0.0 } else { total as f32 / index.doc_count as f32 };
+            assert_eq!(index.avg_doc_length.to_bits(), want.to_bits());
+            assert_eq!(index.total_doc_length(), total);
+        }
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut index = BM25Index::new();
+        let mut known: Vec<ChunkId> = Vec::new();
+        for step in 0..600 {
+            let words = next(20) as usize; // 0 words: a document of length 0
+            let mut chunk = create_test_chunk(&"rust index words ".repeat(words));
+            match next(5) {
+                0 | 1 if !known.is_empty() => {
+                    index.remove(known.swap_remove(next(known.len() as u64) as usize));
+                }
+                2 if !known.is_empty() => {
+                    chunk.id = known[next(known.len() as u64) as usize];
+                    index.add(&chunk);
+                }
+                3 => index.remove(chunk.id), // never added
+                _ => {
+                    known.push(chunk.id);
+                    index.add(&chunk);
+                }
+            }
+            check(&index);
+            if step % 50 == 0 {
+                let json = serde_json::to_string(&index).unwrap();
+                assert!(!json.contains("total_doc_length"), "the stored format must not change");
+                index = serde_json::from_str(&json).unwrap();
+                assert!(index.total_doc_length.is_none());
+            }
+        }
+        for id in known {
+            index.remove(id);
+            check(&index);
+        }
+        assert!(index.doc_lengths.is_empty());
     }
 
     #[test]
