@@ -1,8 +1,8 @@
-# Full-capability agent manifest for batuta agent runtime.
+# Full-capability agent manifest for aprender-orchestrate agent runtime.
 #
 # Demonstrates all available capabilities and configuration options.
-# See: batuta agent validate --manifest examples/agent-full.toml
-# See: batuta agent status --manifest examples/agent-full.toml
+# See: aprender-orchestrate agent validate --manifest examples/agent-full.toml
+# See: aprender-orchestrate agent status --manifest examples/agent-full.toml
 #
 # This manifest grants Memory, Rag, Shell, Compute, and Browser
 # capabilities. In sovereign privacy mode, BrowserTool restricts

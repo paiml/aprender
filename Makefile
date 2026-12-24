@@ -825,9 +825,9 @@ coverage-open: ## Open HTML coverage report in browser
 		echo "❌ Run 'make coverage' first"; \
 	fi
 
-# Profiling (requires renacer)
+# Profiling (requires aprender-profile)
 profile:
-	renacer --function-time --source -- cargo bench
+	aprender-profile --function-time --source -- cargo bench
 
 # Benchmarks
 bench:
@@ -848,13 +848,13 @@ v1-ttft-baseline:
 qwen4-oracle-gx10:
 	forjar apply -f scripts/qwen4-oracle/forjar.yaml
 
-# Chaos engineering tests (from renacer, Issue #99)
-chaos-test: build ## Run chaos engineering tests with renacer
+# Chaos engineering tests (from aprender-profile, Issue #99)
+chaos-test: build ## Run chaos engineering tests with aprender-profile
 	@echo "🔥 Running chaos engineering tests..."
-	@if command -v renacer >/dev/null 2>&1; then \
+	@if command -v aprender-profile >/dev/null 2>&1; then \
 		./crates/aprender-shell/scripts/chaos-baseline.sh ci; \
 	else \
-		echo "⚠️  renacer not found. Install with: cargo install --git https://github.com/paiml/renacer"; \
+		echo "⚠️  aprender-profile not found. Install with: cargo install aprender-profile --locked"; \
 		echo "💡 Running lightweight chaos simulation instead..."; \
 		$(MAKE) chaos-test-lite; \
 	fi
@@ -864,12 +864,12 @@ chaos-test-full: build ## Run full chaos tests including aggressive mode
 	@echo "🔥 Running full chaos engineering tests..."
 	@./crates/aprender-shell/scripts/chaos-baseline.sh full
 
-chaos-test-lite: ## Lightweight chaos tests (no renacer required)
+chaos-test-lite: ## Lightweight chaos tests (no aprender-profile required)
 	@echo "🧪 Running lightweight chaos simulation..."
 	@PROPTEST_CASES=10 QUICKCHECK_TESTS=10 cargo test -p aprender-shell --test cli_integration -- chaos --nocapture 2>/dev/null || true
 	@echo "✅ Lite chaos tests completed"
 
-# Fuzz testing (from renacer, 60s)
+# Fuzz testing (60s)
 fuzz: ## Run fuzz testing for 60 seconds
 	@echo "🎲 Running fuzz tests (60s)..."
 	@cargo +nightly fuzz run fuzz_target_1 -- -max_total_time=60 || echo "⚠️  Fuzz testing requires nightly Rust: rustup default nightly"

@@ -146,8 +146,16 @@ fn display_init_summary(config: &BatutaConfig, analysis: &ProjectAnalysis) {
     // Next steps
     println!("{}", "💡 Next Steps:".bright_green().bold());
     println!("  {} Edit {} to customize settings", "1.".bright_blue(), "batuta.toml".cyan());
-    println!("  {} Run {} to convert your code", "2.".bright_blue(), "batuta transpile".cyan());
-    println!("  {} Run {} to optimize performance", "3.".bright_blue(), "batuta optimize".cyan());
+    println!(
+        "  {} Run {} to convert your code",
+        "2.".bright_blue(),
+        "aprender-orchestrate transpile".cyan()
+    );
+    println!(
+        "  {} Run {} to optimize performance",
+        "3.".bright_blue(),
+        "aprender-orchestrate optimize".cyan()
+    );
     println!();
 }
 
@@ -294,11 +302,15 @@ fn display_tdg_score(analysis: &ProjectAnalysis) {
 
 fn display_analyze_next_steps() {
     println!("{}", "💡 Next Steps:".bright_green().bold());
-    println!("  {} Run {} to convert your code", "1.".bright_blue(), "batuta transpile".cyan());
+    println!(
+        "  {} Run {} to convert your code",
+        "1.".bright_blue(),
+        "aprender-orchestrate transpile".cyan()
+    );
     println!(
         "  {} Run {} for detailed dependency analysis",
         "2.".bright_blue(),
-        "batuta analyze --tdg".cyan()
+        "aprender-orchestrate analyze --tdg".cyan()
     );
     println!();
 }

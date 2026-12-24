@@ -38,6 +38,9 @@ pub struct ToolRegistry {
     pub pmat: Option<ToolInfo>,
 }
 
+/// Program that traces system calls (formerly `renacer`).
+const PROFILE_PROGRAM: &str = "aprender-profile";
+
 impl ToolRegistry {
     /// Detect all available tools
     pub fn detect() -> Self {
@@ -51,7 +54,7 @@ impl ToolRegistry {
             trueno: detect_tool("trueno"),
             aprender: detect_tool("aprender"),
             realizar: detect_tool("realizar"),
-            renacer: detect_tool("renacer"),
+            renacer: detect_tool(PROFILE_PROGRAM),
             pmat: detect_tool("pmat"),
         }
     }
@@ -77,91 +80,55 @@ impl ToolRegistry {
 
     /// Get list of available tools
     pub fn available_tools(&self) -> Vec<String> {
-        let mut tools = Vec::new();
-
-        if let Some(tool) = &self.decy {
-            if tool.available {
-                tools.push("Decy (C/C++ → Rust)".to_string());
-            }
-        }
-        if let Some(tool) = &self.depyler {
-            if tool.available {
-                tools.push("Depyler (Python → Rust)".to_string());
-            }
-        }
-        if let Some(tool) = &self.bashrs {
-            if tool.available {
-                tools.push("Bashrs (Shell → Rust)".to_string());
-            }
-        }
-        if let Some(tool) = &self.ruchy {
-            if tool.available {
-                tools.push("Ruchy (Rust scripting)".to_string());
-            }
-        }
-        if let Some(tool) = &self.pmat {
-            if tool.available {
-                tools.push("PMAT (Quality analysis)".to_string());
-            }
-        }
-        if let Some(tool) = &self.trueno {
-            if tool.available {
-                tools.push("Trueno (Multi-target compute)".to_string());
-            }
-        }
-        if let Some(tool) = &self.aprender {
-            if tool.available {
-                tools.push("Aprender (ML library)".to_string());
-            }
-        }
-        if let Some(tool) = &self.realizar {
-            if tool.available {
-                tools.push("Realizar (Inference runtime)".to_string());
-            }
-        }
-        if let Some(tool) = &self.renacer {
-            if tool.available {
-                tools.push("Renacer (Syscall tracing)".to_string());
-            }
-        }
-
-        tools
+        [
+            (&self.decy, "Decy (C/C++ → Rust)"),
+            (&self.depyler, "Depyler (Python → Rust)"),
+            (&self.bashrs, "Bashrs (Shell → Rust)"),
+            (&self.ruchy, "Ruchy (Rust scripting)"),
+            (&self.pmat, "PMAT (Quality analysis)"),
+            (&self.trueno, "Trueno (Multi-target compute)"),
+            (&self.aprender, "Aprender (ML library)"),
+            (&self.realizar, "Realizar (Inference runtime)"),
+            (&self.renacer, "aprender-profile (Syscall tracing)"),
+        ]
+        .into_iter()
+        .filter(|(tool, _)| tool.as_ref().is_some_and(|t| t.available))
+        .map(|(_, label)| label.to_string())
+        .collect()
     }
 
     /// Get installation instructions for missing tools
     pub fn get_installation_instructions(&self, needed_tools: &[&str]) -> Vec<String> {
-        let mut instructions = Vec::new();
+        let known = [
+            ("decy", &self.decy, "Install Decy: cargo install decy"),
+            ("depyler", &self.depyler, "Install Depyler: cargo install depyler"),
+            ("bashrs", &self.bashrs, "Install Bashrs: cargo install bashrs"),
+            ("ruchy", &self.ruchy, "Install Ruchy: cargo install ruchy"),
+            ("pmat", &self.pmat, "Install PMAT: cargo install pmat"),
+            ("trueno", &self.trueno, "Install Trueno: Add 'trueno' to Cargo.toml dependencies"),
+            (
+                "aprender",
+                &self.aprender,
+                "Install Aprender: Add 'aprender' to Cargo.toml dependencies",
+            ),
+            (
+                "realizar",
+                &self.realizar,
+                "Install Realizar: Add 'realizar' to Cargo.toml dependencies",
+            ),
+            (
+                "renacer",
+                &self.renacer,
+                "Install aprender-profile: cargo install aprender-profile --locked",
+            ),
+        ];
 
-        for tool in needed_tools {
-            let instruction = match *tool {
-                "decy" if self.decy.is_none() => Some("Install Decy: cargo install decy"),
-                "depyler" if self.depyler.is_none() => {
-                    Some("Install Depyler: cargo install depyler")
-                }
-                "bashrs" if self.bashrs.is_none() => Some("Install Bashrs: cargo install bashrs"),
-                "ruchy" if self.ruchy.is_none() => Some("Install Ruchy: cargo install ruchy"),
-                "pmat" if self.pmat.is_none() => Some("Install PMAT: cargo install pmat"),
-                "trueno" if self.trueno.is_none() => {
-                    Some("Install Trueno: Add 'trueno' to Cargo.toml dependencies")
-                }
-                "aprender" if self.aprender.is_none() => {
-                    Some("Install Aprender: Add 'aprender' to Cargo.toml dependencies")
-                }
-                "realizar" if self.realizar.is_none() => {
-                    Some("Install Realizar: Add 'realizar' to Cargo.toml dependencies")
-                }
-                "renacer" if self.renacer.is_none() => {
-                    Some("Install Renacer: cargo install renacer")
-                }
-                _ => None,
-            };
-
-            if let Some(inst) = instruction {
-                instructions.push(inst.to_string());
-            }
-        }
-
-        instructions
+        needed_tools
+            .iter()
+            .filter_map(|needed| known.iter().find(|(name, ..)| name == needed))
+            .filter(|(_, tool, _)| tool.is_none())
+            .map(|(.., instruction)| instruction.to_string())
+            .collect()
     }
 }
 
@@ -704,7 +671,9 @@ mod tests {
             .contains(&"Install Aprender: Add 'aprender' to Cargo.toml dependencies".to_string()));
         assert!(instructions
             .contains(&"Install Realizar: Add 'realizar' to Cargo.toml dependencies".to_string()));
-        assert!(instructions.contains(&"Install Renacer: cargo install renacer".to_string()));
+        assert!(instructions.contains(
+            &"Install aprender-profile: cargo install aprender-profile --locked".to_string()
+        ));
     }
 
     #[test]

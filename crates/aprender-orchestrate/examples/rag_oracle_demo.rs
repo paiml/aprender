@@ -251,11 +251,11 @@ For large matrices, GPU dispatch is automatic when compute > 5× PCIe transfer.
 
     println!("💡 CLI Usage:");
     println!("  # Index stack documentation");
-    println!("  batuta oracle --rag-index\n");
+    println!("  aprender-orchestrate oracle --rag-index\n");
     println!("  # Query with RAG");
-    println!("  batuta oracle --rag \"How do I train a model?\"\n");
+    println!("  aprender-orchestrate oracle --rag \"How do I train a model?\"\n");
     println!("  # TUI Dashboard");
-    println!("  batuta oracle --rag-dashboard\n");
+    println!("  aprender-orchestrate oracle --rag-dashboard\n");
 
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("7. TOYOTA WAY PRINCIPLES IN RAG");
@@ -406,11 +406,11 @@ fn preprocess_text(text: &str) -> String {
 
     println!("💡 CLI Usage:");
     println!("  # Index stack docs AND ground truth corpora");
-    println!("  batuta oracle --rag-index\n");
+    println!("  aprender-orchestrate oracle --rag-index\n");
     println!("  # Query for Python ML patterns (cross-language)");
-    println!("  batuta oracle --rag \"How do I tokenize text for BERT?\"\n");
+    println!("  aprender-orchestrate oracle --rag \"How do I tokenize text for BERT?\"\n");
     println!("  # Get Python recipe + Rust equivalent");
-    println!("  batuta oracle --rag \"sentiment analysis pipeline\"\n");
+    println!("  aprender-orchestrate oracle --rag \"sentiment analysis pipeline\"\n");
 
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("9. PRIVATE RAG CONFIGURATION (.batuta-private.toml)");
@@ -452,7 +452,7 @@ python_corpus_dirs = ["../coursera-stats", "../interactive.paiml.com"]
     println!("  Empty config has_dirs: {}", empty.has_dirs());
     println!("  Empty config dir_count: {}\n", empty.dir_count());
 
-    println!("💡 CLI Output (during batuta oracle --rag-index):");
+    println!("💡 CLI Output (during aprender-orchestrate oracle --rag-index):");
     println!("  Private: 6 private directories merged from .batuta-private.toml\n");
 
     println!("  ┌─────────────────────────────────────────────────────────────┐");
@@ -514,10 +514,10 @@ python_corpus_dirs = ["../coursera-stats", "../interactive.paiml.com"]
     }
 
     println!("💡 CLI Usage:");
-    println!("  batuta oracle --show rmedia");
-    println!("  batuta oracle \"render video from MLT\"");
-    println!("  batuta oracle --integrate whisper-apr,rmedia");
-    println!("  batuta oracle --capabilities rmedia\n");
+    println!("  aprender-orchestrate oracle --show rmedia");
+    println!("  aprender-orchestrate oracle \"render video from MLT\"");
+    println!("  aprender-orchestrate oracle --integrate whisper-apr,rmedia");
+    println!("  aprender-orchestrate oracle --capabilities rmedia\n");
 
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("11. INDEX PERSISTENCE (Section 9.7)");
@@ -614,28 +614,28 @@ python_corpus_dirs = ["../coursera-stats", "../interactive.paiml.com"]
     println!("  │                                                             │");
     println!("  │  Index (CLI)          Persist           Load (CLI)          │");
     println!("  │  ───────────          ───────           ──────────          │");
-    println!("  │  batuta oracle        ┌───────┐         batuta oracle       │");
-    println!("  │  --rag-index    ────▶ │ Cache │ ────▶   --rag \"query\"       │");
+    println!("  │  aprender-orchestrate  ┌───────┐    aprender-orchestrate    │");
+    println!("  │  oracle --rag-index ─▶ │ Cache │ ─▶ oracle --rag \"query\"    │");
     println!("  │                       └───────┘                             │");
     println!("  │                           │                                 │");
     println!("  │                           ▼                                 │");
-    println!("  │  batuta oracle   ──────▶ Stats                              │");
+    println!("  │  aprender-orchestrate oracle ──────▶ Stats                  │");
     println!("  │  --rag-stats            (no full load)                      │");
     println!("  │                                                             │");
-    println!("  │  batuta oracle   ──────▶ Full Rebuild (two-phase save)      │");
+    println!("  │  aprender-orchestrate oracle ─────▶ Full Rebuild (two-phase) │");
     println!("  │  --rag-index-force                                          │");
     println!("  │                                                             │");
     println!("  └─────────────────────────────────────────────────────────────┘\n");
 
     println!("💡 CLI Usage:");
     println!("  # Index stack docs (saves to ~/.cache/batuta/rag/)");
-    println!("  batuta oracle --rag-index\n");
+    println!("  aprender-orchestrate oracle --rag-index\n");
     println!("  # Query (loads from cache automatically)");
-    println!("  batuta oracle --rag \"How do I train a model?\"\n");
+    println!("  aprender-orchestrate oracle --rag \"How do I train a model?\"\n");
     println!("  # Show cache statistics");
-    println!("  batuta oracle --rag-stats\n");
+    println!("  aprender-orchestrate oracle --rag-stats\n");
     println!("  # Force rebuild (old cache retained until save)");
-    println!("  batuta oracle --rag-index-force\n");
+    println!("  aprender-orchestrate oracle --rag-index-force\n");
 
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("12. AUTO-UPDATE & FINGERPRINT CHANGE DETECTION");
@@ -705,7 +705,7 @@ python_corpus_dirs = ["../coursera-stats", "../interactive.paiml.com"]
     println!("  │                    checks .stale marker + 24h age          │");
     println!("  │                            │                                │");
     println!("  │                            ▼                                │");
-    println!("  │  batuta oracle ──▶ fingerprint check (BLAKE3)              │");
+    println!("  │  aprender-orchestrate oracle ──▶ fingerprint check (BLAKE3)              │");
     println!("  │  --rag-index       compare content hashes                  │");
     println!("  │                    skip if nothing changed                  │");
     println!("  │                            │                                │");
@@ -721,10 +721,10 @@ python_corpus_dirs = ["../coursera-stats", "../interactive.paiml.com"]
     println!("  # Check index freshness (runs automatically on shell login)");
     println!("  ora-fresh\n");
     println!("  # Index with fingerprint detection (skips if current)");
-    println!("  batuta oracle --rag-index\n");
+    println!("  aprender-orchestrate oracle --rag-index\n");
     println!("  # Force full reindex (ignores fingerprints)");
-    println!("  batuta oracle --rag-index-force\n");
+    println!("  aprender-orchestrate oracle --rag-index-force\n");
 
     println!("✅ RAG Oracle ready for production!");
-    println!("   Run: batuta oracle --rag-index && batuta oracle --rag \"your query\"");
+    println!("   Run: aprender-orchestrate oracle --rag-index && aprender-orchestrate oracle --rag \"your query\"");
 }

@@ -34,7 +34,7 @@ Support tools assist with quality analysis, runtime validation, and scripting.
 | Tool | Purpose | Install |
 |------|---------|---------|
 | **PMAT** | Static analysis and TDG scoring | `cargo install pmat` |
-| **Renacer** | Syscall tracing for semantic validation | `cargo install renacer` |
+| **Renacer** | Syscall tracing for semantic validation | `cargo install aprender-profile --locked` |
 | **Ruchy** | Rust scripting for automation | `cargo install ruchy` |
 
 ## Tool Detection
@@ -84,7 +84,7 @@ Languages without a matching transpiler are reported but not processed. Batuta n
 batuta analyze --tools
 
 # Install all stack tools at once
-cargo install depyler decy bashrs pmat renacer ruchy
+cargo install depyler decy bashrs pmat aprender-profile ruchy
 ```
 
 ---

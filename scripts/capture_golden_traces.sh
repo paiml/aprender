@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for aprender
 #
-# Captures syscall traces for aprender (pure Rust ML library) examples using Renacer.
+# Captures syscall traces for aprender (pure Rust ML library) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -17,10 +17,10 @@ NC='\033[0m' # No Color
 # Configuration
 TRACES_DIR="golden_traces"
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.2
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -41,15 +41,15 @@ echo ""
 echo -e "${GREEN}[1/3]${NC} Capturing: iris_clustering"
 BINARY_PATH="./target/release/examples/iris_clustering"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Iris\\|^Loading\\|^Running\\|^Cluster\\|^Iteration\\|^Final\\|^Results\\|^  \\|^-\\|^✓\\|^K-means" | \
     head -1 > "$TRACES_DIR/iris_clustering.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/iris_clustering.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/iris_clustering_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Iris\\|^Loading\\|^Running\\|^Cluster\\|^Iteration\\|^Final\\|^Results\\|^  \\|^-\\|^✓\\|^K-means" | \
     head -1 > "$TRACES_DIR/iris_clustering_source.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/iris_clustering_source.json"
@@ -60,12 +60,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/3]${NC} Capturing: dataframe_basics"
 BINARY_PATH="./target/release/examples/dataframe_basics"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^DataFrame\\|^Creating\\|^Filtering\\|^Aggregating\\|^Sorting\\|^Results\\|^  \\|^-\\|^✓\\|^│\\|^┌\\|^└" | \
     head -1 > "$TRACES_DIR/dataframe_basics.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/dataframe_basics.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/dataframe_basics_summary.txt"
 
 # ==============================================================================
@@ -74,12 +74,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/3]${NC} Capturing: graph_algorithms_comprehensive"
 BINARY_PATH="./target/release/examples/graph_algorithms_comprehensive"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Graph\\|^Building\\|^Running\\|^PageRank\\|^BFS\\|^Community\\|^Results\\|^  \\|^-\\|^✓\\|^Node\\|^Edge" | \
     head -1 > "$TRACES_DIR/graph_algorithms_comprehensive.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/graph_algorithms_comprehensive.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/graph_algorithms_comprehensive_summary.txt"
 
 # ==============================================================================
@@ -115,7 +115,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/iris_clustering > new_trace.json
+aprender-profile --format json -- ./target/release/examples/iris_clustering > new_trace.json
 
 # Compare with golden
 diff golden_traces/iris_clustering.json new_trace.json
@@ -143,7 +143,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate ML Performance
   run: |
-    renacer --format json -- ./target/release/examples/iris_clustering > trace.json
+    aprender-profile --format json -- ./target/release/examples/iris_clustering > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -235,9 +235,9 @@ Renacer can detect:
 5. **Monitor serialization I/O** patterns for optimization opportunities
 
 Generated: $(date)
-Renacer Version: 0.6.2
 aprender Version: 0.7.0
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 
 # ==============================================================================
 # Summary

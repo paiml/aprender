@@ -134,7 +134,7 @@ batuta::validate(&transpiled)?;"#
                 r#"// Generate portable install script
 bashrs::transpile! {
     check_rust_installed();
-    cargo_install("batuta");
+    cargo_install("aprender-orchestrate");
     batuta_init("./project");
 }"#
                 .into(),

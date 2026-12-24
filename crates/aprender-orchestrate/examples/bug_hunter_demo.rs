@@ -177,16 +177,16 @@ fn main() {
     println!("{}\n", "=".repeat(70));
 
     println!("# Run analysis on a project");
-    println!("batuta bug-hunter analyze /path/to/project\n");
+    println!("aprender-orchestrate bug-hunter analyze /path/to/project\n");
 
     println!("# Output as JSON for CI/CD integration");
-    println!("batuta bug-hunter analyze . --format json\n");
+    println!("aprender-orchestrate bug-hunter analyze . --format json\n");
 
     println!("# Filter by minimum suspiciousness");
-    println!("batuta bug-hunter analyze . --min-suspiciousness 0.7\n");
+    println!("aprender-orchestrate bug-hunter analyze . --min-suspiciousness 0.7\n");
 
     println!("# Filter GPU/TestDebt findings");
-    println!("batuta bug-hunter analyze . --format json | jq '.findings | map(select(.category == \"GpuKernelBugs\" or .category == \"TestDebt\"))'\n");
+    println!("aprender-orchestrate bug-hunter analyze . --format json | jq '.findings | map(select(.category == \"GpuKernelBugs\" or .category == \"TestDebt\"))'\n");
 
     println!("{}", "=".repeat(70));
     println!("8. CACHING & PERFORMANCE");
@@ -225,8 +225,8 @@ fn main() {
     println!("  - Proof obligations with <50% falsification test coverage (Low, 0.4)");
     println!();
     println!("  CLI usage:");
-    println!("    batuta bug-hunter analyze . --contracts-auto");
-    println!("    batuta bug-hunter analyze . --contracts /path/to/provable-contracts/contracts");
+    println!("    aprender-orchestrate bug-hunter analyze . --contracts-auto");
+    println!("    aprender-orchestrate bug-hunter analyze . --contracts /path/to/provable-contracts/contracts");
     println!();
 
     println!("BH-27: Model Parity Gap Analysis");
@@ -237,18 +237,20 @@ fn main() {
     println!("  - Missing or empty oracle-ops directories (Low, 0.4)");
     println!();
     println!("  CLI usage:");
-    println!("    batuta bug-hunter analyze . --model-parity-auto");
-    println!("    batuta bug-hunter analyze . --model-parity /path/to/tiny-model-ground-truth");
+    println!("    aprender-orchestrate bug-hunter analyze . --model-parity-auto");
+    println!("    aprender-orchestrate bug-hunter analyze . --model-parity /path/to/tiny-model-ground-truth");
     println!();
     println!("  Combined:");
-    println!("    batuta bug-hunter analyze . --contracts-auto --model-parity-auto");
+    println!("    aprender-orchestrate bug-hunter analyze . --contracts-auto --model-parity-auto");
     println!();
     println!("  Suspiciousness filtering applies to BH-26/27 findings:");
-    println!("    batuta bug-hunter analyze . --contracts-auto --min-suspiciousness 0.7");
+    println!(
+        "    aprender-orchestrate bug-hunter analyze . --contracts-auto --min-suspiciousness 0.7"
+    );
     println!("    # Only shows not_implemented (0.8), filters partial (0.6) and low (0.4)");
     println!();
     println!("  Stack-wide analysis with contract/parity flags:");
-    println!("    batuta bug-hunter stack --contracts-auto --model-parity-auto");
+    println!("    aprender-orchestrate bug-hunter stack --contracts-auto --model-parity-auto");
 
     println!("\n{}", "=".repeat(70));
     println!("11. NEW FEATURES (2026)");
@@ -263,25 +265,25 @@ fn main() {
 
     println!("  DIFF MODE:");
     println!("    - Compare against a baseline to show only new issues");
-    println!("    - batuta bug-hunter diff --base main");
-    println!("    - batuta bug-hunter diff --since 7d\n");
+    println!("    - aprender-orchestrate bug-hunter diff --base main");
+    println!("    - aprender-orchestrate bug-hunter diff --since 7d\n");
 
     println!("  TREND TRACKING:");
     println!("    - Track tech debt over time with snapshots");
-    println!("    - batuta bug-hunter trend --weeks 12");
-    println!("    - batuta bug-hunter trend --snapshot\n");
+    println!("    - aprender-orchestrate bug-hunter trend --weeks 12");
+    println!("    - aprender-orchestrate bug-hunter trend --snapshot\n");
 
     println!("  AUTO-TRIAGE:");
     println!("    - Group findings by root cause (directory + pattern)");
-    println!("    - batuta bug-hunter triage\n");
+    println!("    - aprender-orchestrate bug-hunter triage\n");
 
     println!("  COVERAGE WEIGHTING:");
     println!("    - Boost suspiciousness for uncovered code paths");
-    println!("    - batuta bug-hunter analyze --coverage lcov.info --coverage-weight 0.7\n");
+    println!("    - aprender-orchestrate bug-hunter analyze --coverage lcov.info --coverage-weight 0.7\n");
 
     println!("  PMAT QUALITY WEIGHTING:");
     println!("    - Weight findings by code quality metrics");
-    println!("    - batuta bug-hunter analyze --pmat-quality --quality-weight 0.5\n");
+    println!("    - aprender-orchestrate bug-hunter analyze --pmat-quality --quality-weight 0.5\n");
 
     println!("  ALLOWLIST CONFIG:");
     println!("    - Suppress intentional patterns via .pmat/bug-hunter.toml");

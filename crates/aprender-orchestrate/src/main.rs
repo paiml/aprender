@@ -113,7 +113,7 @@ fn main() -> anyhow::Result<()> {
 #[cfg(not(feature = "native"))]
 fn main() {
     eprintln!(
-        "batuta CLI requires the 'native' feature. Build with: cargo build --features native"
+        "aprender-orchestrate requires the 'native' feature. Build with: cargo build --features native"
     );
     std::process::exit(1);
 }

@@ -105,22 +105,22 @@ Performance counter stats for 'cargo bench sum':
 
 ---
 
-### 3. Renacer (Syscall Tracing)
+### 3. aprender-profile (Syscall Tracing, formerly Renacer)
 
 **Best for**: I/O bottlenecks, allocations, system calls
 
 ```bash
 # Install
-cargo install renacer
+cargo install aprender-profile --locked
 
 # Profile benchmarks
 make profile
 
 # Profile with function timing
-renacer --function-time --source -- cargo bench sum
+aprender-profile --function-time --source -- cargo bench sum
 
 # Detect I/O bottlenecks (>1ms threshold)
-renacer --syscall-time -- cargo bench sum | grep -E "read|write|mmap"
+aprender-profile --syscall-time -- cargo bench sum | grep -E "read|write|mmap"
 
 # Profile test suite
 make profile-test
@@ -303,7 +303,7 @@ perf stat -e branch-misses cargo bench sum
 ### Quick Commands
 
 ```bash
-# Profile benchmarks with Renacer
+# Profile benchmarks with aprender-profile
 make profile
 
 # Generate flamegraph
@@ -320,10 +320,10 @@ make profile-test
 
 | Target | Tool | Output | Use Case |
 |--------|------|--------|----------|
-| `make profile` | Renacer | Terminal | Syscall tracing, I/O bottlenecks |
-| `make profile-flamegraph` | Renacer + flamegraph.pl | flame.svg | Visual call stack analysis |
-| `make profile-bench BENCH=X` | Renacer | Terminal | Profile single benchmark |
-| `make profile-test` | Renacer | Terminal | Find slow tests |
+| `make profile` | aprender-profile | Terminal | Syscall tracing, I/O bottlenecks |
+| `make profile-flamegraph` | aprender-profile + flamegraph.pl | flame.svg | Visual call stack analysis |
+| `make profile-bench BENCH=X` | aprender-profile | Terminal | Profile single benchmark |
+| `make profile-test` | aprender-profile | Terminal | Find slow tests |
 
 ---
 
@@ -585,7 +585,7 @@ WGPU_TRACE=trace cargo bench --features gpu
 # Essential profiling tools
 cargo install flamegraph
 cargo install cargo-llvm-cov
-cargo install renacer
+cargo install aprender-profile --locked
 
 # System tools (Ubuntu/Debian)
 sudo apt-get install linux-tools-common linux-tools-generic valgrind
@@ -618,7 +618,7 @@ Before claiming "8x speedup":
 - **cargo-flamegraph**: https://github.com/flamegraph-rs/flamegraph
 - **Intel VTune User Guide**: https://software.intel.com/content/www/us/en/develop/documentation/vtune-help/
 - **Valgrind Manual**: https://valgrind.org/docs/manual/
-- **Renacer**: https://github.com/paiml/renacer
+- **aprender-profile**: https://github.com/paiml/aprender/tree/main/crates/aprender-profile
 
 ---
 

@@ -73,12 +73,12 @@ pub fn cmd_status() -> anyhow::Result<()> {
         println!(
             "  {} Run {} to analyze your project",
             "1.".bright_blue(),
-            "batuta analyze".cyan()
+            "aprender-orchestrate analyze".cyan()
         );
         println!(
             "  {} Run {} to initialize configuration",
             "2.".bright_blue(),
-            "batuta init".cyan()
+            "aprender-orchestrate init".cyan()
         );
         println!();
         return Ok(());
@@ -135,20 +135,29 @@ pub fn cmd_status() -> anyhow::Result<()> {
             WorkflowPhase::Analysis => {
                 println!(
                     "  Run {} to analyze your project",
-                    "batuta analyze --languages --tdg".cyan()
+                    "aprender-orchestrate analyze --languages --tdg".cyan()
                 );
             }
             WorkflowPhase::Transpilation => {
-                println!("  Run {} to convert your code", "batuta transpile".cyan());
+                println!("  Run {} to convert your code", "aprender-orchestrate transpile".cyan());
             }
             WorkflowPhase::Optimization => {
-                println!("  Run {} to optimize performance", "batuta optimize".cyan());
+                println!(
+                    "  Run {} to optimize performance",
+                    "aprender-orchestrate optimize".cyan()
+                );
             }
             WorkflowPhase::Validation => {
-                println!("  Run {} to validate equivalence", "batuta validate".cyan());
+                println!(
+                    "  Run {} to validate equivalence",
+                    "aprender-orchestrate validate".cyan()
+                );
             }
             WorkflowPhase::Deployment => {
-                println!("  Run {} to build final binary", "batuta build --release".cyan());
+                println!(
+                    "  Run {} to build final binary",
+                    "aprender-orchestrate build --release".cyan()
+                );
             }
         }
         println!();
@@ -203,7 +212,7 @@ pub fn cmd_reset(skip_confirm: bool) -> anyhow::Result<()> {
     println!("{}", "✅ Workflow state reset successfully!".bright_green().bold());
     println!();
     println!("{}", "💡 Next Step:".bright_yellow().bold());
-    println!("  Run {} to start fresh", "batuta analyze --languages --tdg".cyan());
+    println!("  Run {} to start fresh", "aprender-orchestrate analyze --languages --tdg".cyan());
     println!();
 
     Ok(())

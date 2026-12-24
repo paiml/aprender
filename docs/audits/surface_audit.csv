@@ -678,7 +678,7 @@ aprender-orchestrate,aprender-orchestrate deploy fly,6,UNKNOWN,claude-code,no,2,
 aprender-orchestrate,aprender-orchestrate deploy k8s,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:58,high
 aprender-orchestrate,aprender-orchestrate deploy lambda,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:36,high
 aprender-orchestrate,aprender-orchestrate experiment tree,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/experiment.rs:13,high
-aprender-orchestrate,aprender-orchestrate falsify,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:321,high
+aprender-orchestrate,aprender-orchestrate falsify,6,x86_64-linux,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:321,high
 aprender-orchestrate,aprender-orchestrate hf catalog,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/hf.rs:15,high
 aprender-orchestrate,aprender-orchestrate hf course,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/hf.rs:46,high
 aprender-orchestrate,aprender-orchestrate hf info,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/hf.rs:98,high

@@ -23,7 +23,7 @@ This document describes the integration of **Renacer** (pure Rust syscall tracer
 ### 1. Install Renacer
 
 ```bash
-cargo install renacer --version 0.6.2
+cargo install aprender-profile --locked
 ```
 
 ### 2. Build Trueno Examples
@@ -57,7 +57,7 @@ cat golden_traces/backend_detection_summary.txt
 jq . golden_traces/backend_detection.json | less
 
 # Syscall timeline
-renacer --timing -- ./target/release/examples/backend_detection
+aprender-profile --timing -- ./target/release/examples/backend_detection
 ```
 
 ---
@@ -136,7 +136,7 @@ trueno/
 
 **Trace Capture**:
 ```bash
-renacer --format json -- ./target/release/examples/backend_detection > backend_detection.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > backend_detection.json
 ```
 
 **Expected Syscalls**:
@@ -167,7 +167,7 @@ renacer --format json -- ./target/release/examples/backend_detection > backend_d
 
 **Trace Capture**:
 ```bash
-renacer --format json -- ./target/release/examples/matrix_operations > matrix_operations.json
+aprender-profile --format json -- ./target/release/examples/matrix_operations > matrix_operations.json
 ```
 
 **Expected Syscalls**:
@@ -197,7 +197,7 @@ renacer --format json -- ./target/release/examples/matrix_operations > matrix_op
 
 **Trace Capture**:
 ```bash
-renacer --format json -- ./target/release/examples/activation_functions > activation_functions.json
+aprender-profile --format json -- ./target/release/examples/activation_functions > activation_functions.json
 ```
 
 **Expected Syscalls**:
@@ -227,7 +227,7 @@ renacer --format json -- ./target/release/examples/activation_functions > activa
 
 **Trace Capture**:
 ```bash
-renacer --format json -- ./target/release/examples/performance_demo > performance_demo.json
+aprender-profile --format json -- ./target/release/examples/performance_demo > performance_demo.json
 ```
 
 **Expected Syscalls**:
@@ -256,7 +256,7 @@ renacer --format json -- ./target/release/examples/performance_demo > performanc
 
 **Trace Capture**:
 ```bash
-renacer --format json -- ./target/release/examples/ml_similarity > ml_similarity.json
+aprender-profile --format json -- ./target/release/examples/ml_similarity > ml_similarity.json
 ```
 
 **Expected Syscalls**:
@@ -380,7 +380,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Renacer
-        run: cargo install renacer --version 0.6.2
+        run: cargo install aprender-profile --locked
 
       - name: Build Examples (Release)
         run: cargo build --release --examples
@@ -391,7 +391,7 @@ jobs:
       - name: Run Performance Assertions
         run: |
           # Example: Validate backend_detection meets latency budget
-          renacer --assert renacer.toml -- ./target/release/examples/backend_detection
+          aprender-profile --assert renacer.toml -- ./target/release/examples/backend_detection
 
       - name: Upload Traces (Artifact)
         uses: actions/upload-artifact@v3
@@ -419,7 +419,7 @@ Map syscalls back to Rust source code:
 # profile.release: debug = true
 
 # Trace with source locations
-renacer -s -- ./target/release/examples/backend_detection
+aprender-profile -s -- ./target/release/examples/backend_detection
 ```
 
 **Output:**
@@ -445,7 +445,7 @@ docker run -d --name jaeger \
   jaegertracing/all-in-one:latest
 
 # Export trace to OTLP
-renacer --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
+aprender-profile --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
 
 # View in Jaeger UI
 open http://localhost:16686
@@ -464,7 +464,7 @@ For GPU-enabled builds, detect transfer overhead:
 cargo build --release --examples --features gpu
 
 # Trace GPU example
-renacer --format json -- ./target/release/examples/gpu_test
+aprender-profile --format json -- ./target/release/examples/gpu_test
 
 # Look for GPU device operations
 jq '.syscalls[] | select(.name == "ioctl" or .name == "write")' gpu_test.json
@@ -482,10 +482,10 @@ Compare syscall patterns across backends:
 
 ```bash
 # Force scalar backend (env var - example, implementation-specific)
-TRUENO_BACKEND=scalar renacer -- ./target/release/examples/backend_detection > scalar_trace.txt
+TRUENO_BACKEND=scalar aprender-profile -- ./target/release/examples/backend_detection > scalar_trace.txt
 
 # Force AVX2 backend
-TRUENO_BACKEND=avx2 renacer -- ./target/release/examples/backend_detection > avx2_trace.txt
+TRUENO_BACKEND=avx2 aprender-profile -- ./target/release/examples/backend_detection > avx2_trace.txt
 
 # Compare
 diff scalar_trace.txt avx2_trace.txt
@@ -513,7 +513,7 @@ cargo build --release --examples
 
 **Solution**: Capture script uses `grep -v` to filter output:
 ```bash
-renacer --format json -- example 2>&1 | grep -v "^Backend\|^CPU\|^SIMD" > trace.json
+aprender-profile --format json -- example 2>&1 | grep -v "^Backend\|^CPU\|^SIMD" > trace.json
 ```
 
 ---
@@ -523,7 +523,7 @@ renacer --format json -- example 2>&1 | grep -v "^Backend\|^CPU\|^SIMD" > trace.
 **Diagnosis**:
 ```bash
 # Compare current vs golden
-renacer --summary --timing -- ./target/release/examples/backend_detection
+aprender-profile --summary --timing -- ./target/release/examples/backend_detection
 cat golden_traces/backend_detection_summary.txt
 ```
 
@@ -539,7 +539,7 @@ cat golden_traces/backend_detection_summary.txt
 **Diagnosis**:
 ```bash
 # Detailed syscall comparison
-renacer -- ./target/release/examples/backend_detection > current_trace.txt
+aprender-profile -- ./target/release/examples/backend_detection > current_trace.txt
 diff current_trace.txt golden_traces/backend_detection_summary.txt
 ```
 

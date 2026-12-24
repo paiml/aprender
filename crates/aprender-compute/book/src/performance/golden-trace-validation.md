@@ -1,14 +1,14 @@
 # Golden Trace Validation
 
 **Status**: Integrated (v0.7.0)
-**Tool**: [Renacer](https://github.com/paiml/renacer) 0.6.2
+**Tool**: `aprender-profile` (formerly Renacer)
 **Purpose**: Performance regression detection via syscall tracing
 
 ---
 
 ## Overview
 
-Golden trace validation uses **Renacer** (pure Rust syscall tracer) to capture canonical execution traces for Trueno compute examples. These traces serve as performance baselines, enabling:
+Golden trace validation uses **aprender-profile** (pure Rust syscall tracer) to capture canonical execution traces for Trueno compute examples. These traces serve as performance baselines, enabling:
 
 1. **Regression Detection**: Detect performance degradation via syscall count/latency budgets
 2. **PCIe Bottleneck Analysis**: Identify inefficient GPU memory transfers
@@ -19,10 +19,10 @@ Golden trace validation uses **Renacer** (pure Rust syscall tracer) to capture c
 
 ## Quick Start
 
-### 1. Install Renacer
+### 1. Install aprender-profile
 
 ```bash
-cargo install renacer --version 0.6.2
+cargo install aprender-profile --locked
 ```
 
 ### 2. Capture Golden Traces
@@ -78,7 +78,7 @@ TOTAL:     87 calls  (0.73ms total)
 
 **Trace Capture:**
 ```bash
-renacer --format json -- ./target/release/examples/backend_detection > backend_detection.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > backend_detection.json
 ```
 
 ---
@@ -256,8 +256,8 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Renacer
-        run: cargo install renacer --version 0.6.2
+      - name: Install aprender-profile
+        run: cargo install aprender-profile --locked
 
       - name: Build Examples (Release)
         run: cargo build --release --examples
@@ -267,9 +267,9 @@ jobs:
 
       - name: Run Performance Assertions
         run: |
-          renacer --assert renacer.toml -- ./target/release/examples/backend_detection
-          renacer --assert renacer.toml -- ./target/release/examples/matrix_operations
-          renacer --assert renacer.toml -- ./target/release/examples/activation_functions
+          aprender-profile --assert renacer.toml -- ./target/release/examples/backend_detection
+          aprender-profile --assert renacer.toml -- ./target/release/examples/matrix_operations
+          aprender-profile --assert renacer.toml -- ./target/release/examples/activation_functions
 
       - name: Upload Traces
         uses: actions/upload-artifact@v3
@@ -297,7 +297,7 @@ jobs:
 Map syscalls to Rust source code:
 
 ```bash
-renacer -s -- ./target/release/examples/backend_detection
+aprender-profile -s -- ./target/release/examples/backend_detection
 ```
 
 **Output:**
@@ -323,7 +323,7 @@ docker run -d --name jaeger \
   jaegertracing/all-in-one:latest
 
 # Export trace
-renacer --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
+aprender-profile --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
 
 # View in Jaeger UI
 open http://localhost:16686
@@ -339,7 +339,7 @@ Compare current execution against baseline:
 
 ```bash
 # Capture current trace
-renacer --format json -- ./target/release/examples/backend_detection > current.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > current.json
 
 # Compare with golden
 diff <(jq '.syscalls | length' golden_traces/backend_detection.json) \
@@ -359,7 +359,7 @@ For GPU-enabled builds:
 cargo build --release --examples --features gpu
 
 # Trace GPU example
-renacer --format json -- ./target/release/examples/gpu_test > gpu_trace.json
+aprender-profile --format json -- ./target/release/examples/gpu_test > gpu_trace.json
 
 # Filter GPU device operations
 jq '.syscalls[] | select(.name == "ioctl" or .name == "write")' gpu_trace.json
@@ -423,7 +423,7 @@ cargo build --release --examples
 
 **Diagnosis:**
 ```bash
-renacer --summary --timing -- ./target/release/examples/backend_detection
+aprender-profile --summary --timing -- ./target/release/examples/backend_detection
 cat golden_traces/backend_detection_summary.txt
 ```
 
@@ -438,7 +438,7 @@ cat golden_traces/backend_detection_summary.txt
 
 **Diagnosis:**
 ```bash
-renacer -- ./target/release/examples/backend_detection > current_trace.txt
+aprender-profile -- ./target/release/examples/backend_detection > current_trace.txt
 diff current_trace.txt golden_traces/backend_detection_summary.txt
 ```
 
@@ -465,7 +465,7 @@ diff current_trace.txt golden_traces/backend_detection_summary.txt
 
 ## References
 
-- [Renacer GitHub](https://github.com/paiml/renacer)
+- [aprender-profile source](https://github.com/paiml/aprender/tree/main/crates/aprender-profile)
 - [Integration Report](../../../docs/integration-report-golden-trace.md)
 - [SIMD Performance Analysis](../../../docs/performance-analysis.md)
 - [Golden Trace Analysis](../../../golden_traces/ANALYSIS.md)
@@ -473,5 +473,5 @@ diff current_trace.txt golden_traces/backend_detection_summary.txt
 ---
 
 **Last Updated**: 2025-11-23
-**Renacer Version**: 0.6.2
+**Traces last captured with**: Renacer 0.6.2, now `aprender-profile`
 **Trueno Version**: 0.7.0

@@ -70,7 +70,7 @@ pub fn cmd_pull(model: &str, force: bool, quant: Option<&str>) -> anyhow::Result
 
     print_success("Model downloaded successfully!");
     println!();
-    println!("Run with: {}", format!("batuta serve {}", model).cyan());
+    println!("Run with: {}", format!("aprender-orchestrate serve {}", model).cyan());
 
     Ok(())
 }

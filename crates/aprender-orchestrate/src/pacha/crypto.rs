@@ -97,7 +97,7 @@ pub fn cmd_sign(
     // Check key exists
     if !std::path::Path::new(key_file).exists() {
         println!("{} Signing key not found at {}", "✗".red(), key_file.cyan());
-        println!("Run {} first", "batuta pacha keygen".cyan());
+        println!("Run {} first", "aprender-orchestrate pacha keygen".cyan());
         return Ok(());
     }
 
@@ -333,7 +333,7 @@ pub fn cmd_encrypt(
     println!("  Size:   {:.2} MB", encrypted_mb);
     println!();
     println!("{}", "To decrypt, run:".dimmed());
-    println!("  batuta pacha decrypt {} --password-env MODEL_KEY", output_path);
+    println!("  aprender-orchestrate pacha decrypt {} --password-env MODEL_KEY", output_path);
 
     Ok(())
 }

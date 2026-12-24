@@ -194,13 +194,21 @@ fn local_show_publish_order_text(order: &oracle::local_workspace::PublishOrder) 
 
 fn local_show_usage() {
     println!("{}", "Usage:".bright_yellow());
-    println!("  {} {}", "batuta oracle --local".cyan(), "# Show all local PAIML projects".dimmed());
     println!(
         "  {} {}",
-        "batuta oracle --publish-order".cyan(),
+        "aprender-orchestrate oracle --local".cyan(),
+        "# Show all local PAIML projects".dimmed()
+    );
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --publish-order".cyan(),
         "# Show suggested publish order".dimmed()
     );
-    println!("  {} {}", "batuta oracle --local --publish-order".cyan(), "# Show both".dimmed());
+    println!(
+        "  {} {}",
+        "aprender-orchestrate oracle --local --publish-order".cyan(),
+        "# Show both".dimmed()
+    );
 }
 
 // ============================================================================

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Old program names replaced (#9744)**: `aprender-orchestrate` traces with `aprender-profile` instead of `renacer`, and `aprender-qa-runner` asks `aprender-orchestrate` instead of `batuta`. The golden trace and chaos scripts, `make profile`, and the hints, help text and examples of `aprender-orchestrate` now name `aprender-profile`, `aprender-orchestrate` and `aprender-contracts-cli`, as do the guides that describe them. The remaining book pages follow in `#9753`.
+- **`aprender-orchestrate validate --trace-syscalls` can trace (#9744)**: it now passes `--` before the program, which the tracer requires. Before, every trace ended in "Syscall tracing error".
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.

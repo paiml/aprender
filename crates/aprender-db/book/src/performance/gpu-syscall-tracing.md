@@ -31,7 +31,7 @@ cargo test --release --all-features --lib --no-run
 ./target/release/deps/trueno_db-<hash> --list | grep "gpu::"
 
 # Step 4: Trace specific test with renacer
-renacer -c -T --exact -- \
+aprender-profile -c -T --exact -- \
   ./target/release/deps/trueno_db-<hash> \
   gpu::tests::test_gpu_sum_basic
 ```
@@ -192,10 +192,10 @@ For a 1M row dataset (4 MB), assuming syscall counts scale linearly:
 
 ```bash
 # Install renacer
-cargo install renacer
+cargo install aprender-profile --locked
 
 # Verify installation
-renacer --version  # Should show v0.5.1 or later
+aprender-profile --version  # Should show v0.5.1 or later
 ```
 
 ### Step-by-Step Tracing
@@ -211,12 +211,12 @@ cargo test --release --all-features --lib --no-run
 ./target/release/deps/trueno_db-<hash> --list | grep "gpu::"
 
 # 4. Trace with syscall summary (-c) and time statistics (-T)
-renacer -c -T --exact -- \
+aprender-profile -c -T --exact -- \
   ./target/release/deps/trueno_db-<hash> \
   gpu::tests::test_gpu_sum_basic | tee gpu_trace.txt
 
 # 5. (Optional) Trace with DWARF source locations
-renacer -c --source -- \
+aprender-profile -c --source -- \
   ./target/release/deps/trueno_db-<hash> \
   gpu::tests::test_gpu_sum_basic | tee gpu_trace_source.txt
 ```
@@ -312,7 +312,7 @@ cargo test --release --all-features --lib --no-run
 
 ## Next Steps
 
-1. **Run trace**: `renacer -c -T -- ./target/release/deps/trueno_db-<hash> --exact gpu::tests::test_gpu_sum_basic`
+1. **Run trace**: `aprender-profile -c -T -- ./target/release/deps/trueno_db-<hash> --exact gpu::tests::test_gpu_sum_basic`
 2. **Analyze results**: Compare your syscall counts to the table above
 3. **Scale up**: Trace larger datasets (100K, 1M rows) to see syscall amortization
 4. **Optimize**: If ioctl count is unexpectedly high, investigate shader caching

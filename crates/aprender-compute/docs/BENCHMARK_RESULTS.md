@@ -303,13 +303,13 @@ cargo bench --bench gpu_ops --features gpu
 
 ```bash
 # Install Renacer (syscall tracing)
-cargo install renacer
+cargo install aprender-profile --locked
 
 # Profile benchmarks
-renacer --function-time --source -- cargo bench vector_ops
+aprender-profile --function-time --source -- cargo bench vector_ops
 
 # Generate flamegraph
-renacer --function-time --source -- cargo bench | flamegraph.pl > flame.svg
+aprender-profile --function-time --source -- cargo bench | flamegraph.pl > flame.svg
 ```
 
 ### Key Metrics to Check

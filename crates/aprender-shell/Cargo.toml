@@ -44,5 +44,5 @@ format-encryption = []
 criterion = { workspace = true }
 proptest = "1"
 tempfile = "3"
-# Note: Chaos testing uses renacer CLI tool (not library)
-# Install with: cargo install --path ../renacer
+# Note: Chaos testing uses aprender-profile CLI tool (not library)
+# Install with: cargo install --path ../aprender-profile

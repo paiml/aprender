@@ -21,7 +21,9 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
     let mut output = String::new();
     output.push_str(&format!(
         "{}\n\n",
-        format!("⚠️  batuta {} has outdated dependencies", batuta_version).bright_yellow().bold()
+        format!("⚠️  aprender-orchestrate {} has outdated dependencies", batuta_version)
+            .bright_yellow()
+            .bold()
     ));
 
     for drift in drifts {
@@ -31,7 +33,7 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
         ));
     }
 
-    output.push_str(&format!("\n{}", "Update: cargo install batuta\n".dimmed()));
+    output.push_str(&format!("\n{}", "Update: cargo install aprender-orchestrate\n".dimmed()));
 
     output
 }
@@ -39,7 +41,10 @@ fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]
 /// Format self-drift as a blocking error.
 fn format_self_drift_error(batuta_version: &str, drifts: &[stack::DriftReport]) -> String {
     let mut output = String::new();
-    output.push_str(&format!("🔴 batuta {} has outdated dependencies\n\n", batuta_version));
+    output.push_str(&format!(
+        "🔴 aprender-orchestrate {} has outdated dependencies\n\n",
+        batuta_version
+    ));
 
     for drift in drifts {
         output.push_str(&format!(
@@ -48,7 +53,7 @@ fn format_self_drift_error(batuta_version: &str, drifts: &[stack::DriftReport]) 
         ));
     }
 
-    output.push_str("\nUpdate: cargo install batuta\n");
+    output.push_str("\nUpdate: cargo install aprender-orchestrate\n");
     output.push_str("Or use --allow-drift to bypass.\n");
 
     output
@@ -137,7 +142,7 @@ pub(crate) fn enforce_drift_check(strict: bool) -> anyhow::Result<()> {
         eprintln!("{}", format_self_drift_error(&version, &drifts));
         std::process::exit(1);
     } else if !drift_already_shown() {
-        warn!("batuta has outdated dependencies (non-blocking)");
+        warn!("aprender-orchestrate has outdated dependencies (non-blocking)");
         eprintln!("{}", format_self_drift_warning(&version, &drifts));
         mark_drift_shown();
     }

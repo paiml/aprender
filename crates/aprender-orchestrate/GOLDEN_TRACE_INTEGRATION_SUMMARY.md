@@ -202,7 +202,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Renacer
-        run: cargo install renacer --version 0.6.2
+        run: cargo install aprender-profile --locked
 
       - name: Build Examples
         run: cargo build --release --example backend_selection --example full_transpilation --example pipeline_demo

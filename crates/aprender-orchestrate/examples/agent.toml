@@ -1,5 +1,5 @@
-# Example agent manifest for batuta agent runtime.
-# See: batuta agent validate --manifest examples/agent.toml
+# Example agent manifest for aprender-orchestrate agent runtime.
+# See: aprender-orchestrate agent validate --manifest examples/agent.toml
 
 name = "demo-agent"
 version = "0.1.0"

@@ -89,7 +89,7 @@ pub(in crate::cli::oracle) fn rag_load_index() -> anyhow::Result<Option<Arc<RagI
         Ok(None) => {
             println!(
                 "{}",
-                "No cached index found. Run 'batuta oracle --rag-index' first."
+                "No cached index found. Run 'aprender-orchestrate oracle --rag-index' first."
                     .bright_yellow()
                     .bold()
             );

@@ -148,7 +148,7 @@ fn load_rag_results(
                 "{}: RAG index not available. Showing PMAT results only.",
                 "Warning".bright_yellow()
             );
-            eprintln!("  Run 'batuta oracle --rag-index' to enable combined search.");
+            eprintln!("  Run 'aprender-orchestrate oracle --rag-index' to enable combined search.");
             eprintln!();
             return Ok(None);
         }
@@ -201,7 +201,7 @@ fn load_rag_results(
                 "{}: RAG index not available. Showing PMAT results only.",
                 "Warning".bright_yellow()
             );
-            eprintln!("  Run 'batuta oracle --rag-index' to enable combined search.");
+            eprintln!("  Run 'aprender-orchestrate oracle --rag-index' to enable combined search.");
             eprintln!();
             return Ok(None);
         }

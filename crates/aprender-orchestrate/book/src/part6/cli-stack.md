@@ -1,11 +1,11 @@
-# `batuta stack`
+# `aprender-orchestrate stack`
 
 PAIML Stack dependency orchestration commands.
 
 ## Synopsis
 
 ```bash
-batuta stack <COMMAND>
+aprender-orchestrate stack <COMMAND>
 ```
 
 ## Commands
@@ -26,14 +26,14 @@ batuta stack <COMMAND>
 
 ---
 
-## `batuta stack tree`
+## `aprender-orchestrate stack tree`
 
 Display a visual hierarchical tree of all 21 PAIML stack components.
 
 ### Usage
 
 ```bash
-batuta stack tree [OPTIONS]
+aprender-orchestrate stack tree [OPTIONS]
 ```
 
 ### Options
@@ -60,7 +60,7 @@ batuta stack tree [OPTIONS]
 
 ```bash
 # ASCII tree (default)
-batuta stack tree
+aprender-orchestrate stack tree
 
 # Output:
 # PAIML Stack (21 crates)
@@ -72,28 +72,28 @@ batuta stack tree
 # │   └── ...
 
 # JSON output for tooling
-batuta stack tree --format json
+aprender-orchestrate stack tree --format json
 
 # Graphviz DOT for visualization
-batuta stack tree --format dot | dot -Tpng -o stack.png
+aprender-orchestrate stack tree --format dot | dot -Tpng -o stack.png
 
 # Filter to specific layer
-batuta stack tree --filter core
+aprender-orchestrate stack tree --filter core
 
 # Show health status
-batuta stack tree --health
+aprender-orchestrate stack tree --health
 ```
 
 ---
 
-## `batuta stack check`
+## `aprender-orchestrate stack check`
 
 Analyze dependency health across the PAIML ecosystem.
 
 ### Usage
 
 ```bash
-batuta stack check [OPTIONS]
+aprender-orchestrate stack check [OPTIONS]
 ```
 
 ### Options
@@ -110,25 +110,25 @@ batuta stack check [OPTIONS]
 
 ```bash
 # Check all projects
-batuta stack check
+aprender-orchestrate stack check
 
 # Check specific project with strict mode
-batuta stack check --project trueno --strict
+aprender-orchestrate stack check --project trueno --strict
 
 # JSON output for CI
-batuta stack check --format json --verify-published
+aprender-orchestrate stack check --format json --verify-published
 ```
 
 ---
 
-## `batuta stack comply`
+## `aprender-orchestrate stack comply`
 
 Enforce cross-project consistency using MinHash+LSH code duplication detection and rule-based compliance checks.
 
 ### Usage
 
 ```bash
-batuta stack comply [OPTIONS]
+aprender-orchestrate stack comply [OPTIONS]
 ```
 
 ### Options
@@ -161,7 +161,7 @@ The `code-duplication` rule uses locality-sensitive hashing to detect near-dupli
 
 ```bash
 # Run all compliance checks
-batuta stack comply
+aprender-orchestrate stack comply
 
 # Output:
 # ═══════════════════════════════════════════════════════════
@@ -183,13 +183,13 @@ batuta stack comply
 # ═══════════════════════════════════════════════════════════
 
 # Run specific rule
-batuta stack comply --rule code-duplication
+aprender-orchestrate stack comply --rule code-duplication
 
 # Attempt auto-fix for violations
-batuta stack comply --fix
+aprender-orchestrate stack comply --fix
 
 # JSON output for CI
-batuta stack comply --format json
+aprender-orchestrate stack comply --format json
 ```
 
 ### Run the Demo
@@ -229,7 +229,7 @@ println!("{}", report.format(ComplyReportFormat::Text));
 
 ---
 
-## `batuta stack drift`
+## `aprender-orchestrate stack drift`
 
 Ecosystem-wide drift detection for stack maintainers. Checks ALL published PAIML crates for stale inter-dependencies.
 
@@ -238,7 +238,7 @@ Ecosystem-wide drift detection for stack maintainers. Checks ALL published PAIML
 ### Usage
 
 ```bash
-batuta stack drift [OPTIONS]
+aprender-orchestrate stack drift [OPTIONS]
 ```
 
 ### Options
@@ -248,36 +248,35 @@ batuta stack drift [OPTIONS]
 | `--fix` | Generate fix commands for drift issues |
 | `--workspace <PATH>` | Workspace root containing stack crates |
 | `--format <FORMAT>` | Output format: `text` (default), `json` |
-| `--quiet, -q` | Only output if drift detected |
 
 ### Startup Self-Drift Check
 
 Batuta checks **its own** published dependencies at startup. If batuta itself depends on stale PAIML crates, it shows a concise warning:
 
 ```bash
-# Running any command when batuta has outdated deps:
-batuta analyze .
+# Running any command when aprender-orchestrate has outdated deps:
+aprender-orchestrate analyze .
 
 # Output:
-# ⚠️  batuta 0.7.2 has outdated dependencies
+# ⚠️  aprender-orchestrate 0.7.2 has outdated dependencies
 #
 #    trueno ^0.15 → 0.16.0
 #    aprender ^0.26 → 0.27.0
 #
-# Update: cargo install batuta
+# Update: cargo install aprender-orchestrate
 ```
 
 This warning appears once per hour and never blocks. It only reports on **batuta itself** — not on other ecosystem crates.
 
 To enforce blocking (recommended for CI):
 ```bash
-batuta --strict analyze .
-# or: BATUTA_STRICT=1 batuta analyze .
+aprender-orchestrate --strict analyze .
+# or: BATUTA_STRICT=1 aprender-orchestrate analyze .
 ```
 
 To suppress warnings entirely:
 ```bash
-batuta --allow-drift analyze .
+aprender-orchestrate --allow-drift analyze .
 ```
 
 ### Drift Severity
@@ -292,7 +291,7 @@ batuta --allow-drift analyze .
 
 ```bash
 # Check for drift across published crates
-batuta stack drift
+aprender-orchestrate stack drift
 
 # Output:
 # 📦 Stack Drift Analysis
@@ -310,7 +309,7 @@ batuta stack drift
 # ⚠️ 3 crates with drift detected
 
 # Generate fix commands
-batuta stack drift --fix --workspace ~/src
+aprender-orchestrate stack drift --fix --workspace ~/src
 
 # Output:
 # cd ~/src/trueno-rag && sed -i 's/trueno = "0.10"/trueno = "0.11"/' Cargo.toml
@@ -318,7 +317,7 @@ batuta stack drift --fix --workspace ~/src
 # cd ~/src/repartir && sed -i 's/trueno = "0.6"/trueno = "0.11"/' Cargo.toml
 
 # JSON output for CI/tooling
-batuta stack drift --format json
+aprender-orchestrate stack drift --format json
 ```
 
 ### CI Integration
@@ -327,20 +326,20 @@ Add to your CI pipeline to catch drift early:
 
 ```yaml
 - name: Check Stack Drift
-  run: cargo run --quiet -- stack drift --quiet
+  run: cargo run --quiet -- stack drift
   # Exits 0 if no drift, 1 if drift detected
 ```
 
 ---
 
-## `batuta stack gate`
+## `aprender-orchestrate stack gate`
 
 Enforce A- quality threshold across all PAIML stack components. This command is designed for CI/CD pipelines and pre-commit hooks to block releases or commits when any component falls below the quality threshold.
 
 ### Usage
 
 ```bash
-batuta stack gate [OPTIONS]
+aprender-orchestrate stack gate [OPTIONS]
 ```
 
 ### Options
@@ -372,7 +371,7 @@ The quality gate is enforced at multiple points in the development workflow:
 | Point | Trigger | Action |
 |-------|---------|--------|
 | Pre-commit | `git push` | Blocks push if any component < A- |
-| Release | `batuta stack release` | Blocks release by default (use `--no-verify` to skip) |
+| Release | `aprender-orchestrate stack release` | Blocks release by default (use `--no-verify` to skip) |
 | CI Pipeline | Pull request | Blocks PR merge if quality gate fails |
 | Manual | `make stack-gate` | Returns exit code 1 if failed |
 
@@ -380,7 +379,7 @@ The quality gate is enforced at multiple points in the development workflow:
 
 ```bash
 # Run quality gate check
-batuta stack gate
+aprender-orchestrate stack gate
 
 # Output:
 # ╔════════════════════════════════════════════════════╗
@@ -395,10 +394,10 @@ batuta stack gate
 # ✅ All 21 components meet A- quality threshold
 
 # Quiet mode for CI (only outputs on failure)
-batuta stack gate --quiet
+aprender-orchestrate stack gate --quiet
 
 # Check specific workspace
-batuta stack gate --workspace /path/to/paiml
+aprender-orchestrate stack gate --workspace /path/to/paiml
 ```
 
 ### Exit Codes
@@ -435,7 +434,7 @@ stack-quality:  ## Show detailed quality matrix
 
 ---
 
-## `batuta stack quality`
+## `aprender-orchestrate stack quality`
 
 Analyze quality metrics across the PAIML stack using PMAT integration.
 
@@ -448,13 +447,14 @@ This command evaluates each stack component against the Stack Quality Matrix, wh
 ### Usage
 
 ```bash
-batuta stack quality [OPTIONS] [COMPONENT]
+aprender-orchestrate stack quality [OPTIONS]
 ```
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
+| `--component <NAME>` | Specific component to check (default: all) |
 | `--strict` | Require A+ grade for all components |
 | `--format <FORMAT>` | Output format: `text` (default), `json` |
 | `--verify-hero` | Verify hero image exists and meets requirements |
@@ -486,7 +486,7 @@ SQI = 0.40 × Rust Score + 0.30 × Repo Score + 0.20 × README Score + 0.10 × H
 
 ```bash
 # Check quality of all stack components
-batuta stack quality
+aprender-orchestrate stack quality
 
 # Output:
 # Stack Quality Report
@@ -501,16 +501,16 @@ batuta stack quality
 # Overall Stack Grade: A
 
 # Check specific component with verbose output
-batuta stack quality trueno --verbose
+aprender-orchestrate stack quality --component trueno --verbose
 
 # Strict mode for CI (fails if any component below A+)
-batuta stack quality --strict
+aprender-orchestrate stack quality --strict
 
 # JSON output for tooling
-batuta stack quality --format json
+aprender-orchestrate stack quality --format json
 
 # Verify hero images exist
-batuta stack quality --verify-hero
+aprender-orchestrate stack quality --verify-hero
 ```
 
 ### Hero Image Requirements
@@ -523,14 +523,14 @@ A hero image is required for A+ grade and must be:
 
 ---
 
-## `batuta stack release`
+## `aprender-orchestrate stack release`
 
 Coordinate releases with automatic dependency ordering.
 
 ### Usage
 
 ```bash
-batuta stack release [OPTIONS] [CRATE_NAME]
+aprender-orchestrate stack release [OPTIONS] [CRATE_NAME]
 ```
 
 ### Options
@@ -548,25 +548,25 @@ batuta stack release [OPTIONS] [CRATE_NAME]
 
 ```bash
 # Dry run to see release plan
-batuta stack release --all --dry-run
+aprender-orchestrate stack release --all --dry-run
 
 # Release specific crate (and its dependencies)
-batuta stack release trueno --bump patch
+aprender-orchestrate stack release trueno --bump patch
 
 # Full release with publish
-batuta stack release --all --bump minor --publish --yes
+aprender-orchestrate stack release --all --bump minor --publish --yes
 ```
 
 ---
 
-## `batuta stack status`
+## `aprender-orchestrate stack status`
 
 Show health dashboard for the entire stack.
 
 ### Usage
 
 ```bash
-batuta stack status [OPTIONS]
+aprender-orchestrate stack status [OPTIONS]
 ```
 
 ### Options
@@ -579,14 +579,14 @@ batuta stack status [OPTIONS]
 
 ---
 
-## `batuta stack sync`
+## `aprender-orchestrate stack sync`
 
 Synchronize dependency versions across the stack.
 
 ### Usage
 
 ```bash
-batuta stack sync [OPTIONS] [CRATE_NAME]
+aprender-orchestrate stack sync [OPTIONS] [CRATE_NAME]
 ```
 
 ### Options
@@ -601,22 +601,22 @@ batuta stack sync [OPTIONS] [CRATE_NAME]
 
 ```bash
 # Sync all crates
-batuta stack sync --all --dry-run
+aprender-orchestrate stack sync --all --dry-run
 
 # Align arrow version across stack
-batuta stack sync --all --align "arrow=54.0"
+aprender-orchestrate stack sync --all --align "arrow=54.0"
 ```
 
 ---
 
-## `batuta stack versions`
+## `aprender-orchestrate stack versions`
 
 Check latest versions of PAIML stack crates from crates.io.
 
 ### Usage
 
 ```bash
-batuta stack versions [OPTIONS]
+aprender-orchestrate stack versions [OPTIONS]
 ```
 
 ### Options
@@ -632,7 +632,7 @@ batuta stack versions [OPTIONS]
 
 ```bash
 # Check all stack versions
-batuta stack versions
+aprender-orchestrate stack versions
 
 # Output:
 # 📦 PAIML Stack Versions
@@ -644,15 +644,15 @@ batuta stack versions
 # ...
 
 # JSON output for scripting
-batuta stack versions --format json
+aprender-orchestrate stack versions --format json
 
 # Only outdated
-batuta stack versions --outdated
+aprender-orchestrate stack versions --outdated
 ```
 
 ---
 
-## `batuta stack publish-status`
+## `aprender-orchestrate stack publish-status`
 
 Check publish status of all PAIML stack repos with O(1) caching.
 
@@ -661,7 +661,7 @@ This command scans the local workspace for PAIML crates and shows which need pub
 ### Usage
 
 ```bash
-batuta stack publish-status [OPTIONS]
+aprender-orchestrate stack publish-status [OPTIONS]
 ```
 
 ### Options
@@ -705,7 +705,7 @@ Cache is stored at `~/.cache/batuta/publish-status.json`.
 
 ```bash
 # Check publish status (fast with warm cache)
-batuta stack publish-status
+aprender-orchestrate stack publish-status
 
 # Output:
 # 📦 PAIML Stack Publish Status
@@ -721,10 +721,10 @@ batuta stack publish-status
 # ⚡ 78ms (cache: 20 hits, 0 misses)
 
 # Force cache refresh
-batuta stack publish-status --clear-cache
+aprender-orchestrate stack publish-status --clear-cache
 
 # JSON output for CI/tooling
-batuta stack publish-status --format json
+aprender-orchestrate stack publish-status --format json
 ```
 
 ### Makefile Targets

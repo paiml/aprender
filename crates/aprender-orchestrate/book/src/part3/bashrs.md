@@ -59,7 +59,7 @@ fn main() {
     }
 
     // Install the application
-    cargo(&["install", "batuta"]);
+    cargo(&["install", "aprender-orchestrate"]);
 
     println("Installation complete!");
 }
@@ -79,7 +79,7 @@ main() {
     fi
 
     # Install the application
-    cargo install batuta
+    cargo install aprender-orchestrate
 
     echo "Installation complete!"
 }
@@ -191,13 +191,13 @@ fn install_batuta() {
     ensure_rust_installed();
     rustup_update();
 
-    // Step 3: Install batuta
-    println("Installing batuta...");
-    cargo_install(&["batuta"]);
+    // Step 3: Install aprender-orchestrate
+    println("Installing aprender-orchestrate...");
+    cargo_install(&["aprender-orchestrate"]);
 
     // Step 4: Verify
     println("Verifying installation...");
-    let version = capture("batuta --version");
+    let version = capture("aprender-orchestrate --version");
     println(format!("Installed: {}", version));
 
     println("=== Installation Complete ===");
@@ -295,9 +295,9 @@ fn install() {
     cargo_install(&[
         "trueno",
         "aprender",
-        "batuta",
+        "aprender-orchestrate",
         "repartir",
-        "renacer",
+        "aprender-profile",
     ]);
 
     // Phase 4: Verification
@@ -313,7 +313,7 @@ fn doctor() {
     check("Rust compiler", "rustc --version");
     check("Cargo", "cargo --version");
     check("Trueno", "cargo install --list | grep trueno");
-    check("Batuta", "batuta --version");
+    check("Batuta", "aprender-orchestrate --version");
 
     println("All checks passed!");
 }

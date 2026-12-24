@@ -136,7 +136,7 @@ pub enum HfCommand {
         repo: String,
 
         /// Commit message
-        #[arg(long, default_value = "Update from batuta")]
+        #[arg(long, default_value = "Update from aprender-orchestrate")]
         message: String,
     },
 }

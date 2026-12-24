@@ -44,7 +44,9 @@ pub(super) fn cmd_oracle_rag_sqlite(
     if indices.is_empty() {
         eprintln!(
             "{}",
-            "No SQLite index found. Run 'batuta oracle --rag-index' first.".bright_yellow().bold()
+            "No SQLite index found. Run 'aprender-orchestrate oracle --rag-index' first."
+                .bright_yellow()
+                .bold()
         );
         eprintln!();
         return Ok(());
@@ -237,14 +239,16 @@ pub fn cmd_oracle_rag_answer(
 ) -> anyhow::Result<()> {
     let indices = rag_load_all_indices()?;
     if indices.is_empty() {
-        anyhow::bail!("No SQLite index found. Run 'batuta oracle --rag-index' first.");
+        anyhow::bail!(
+            "No SQLite index found. Run 'aprender-orchestrate oracle --rag-index' first."
+        );
     }
 
     let query_text = match query {
         Some(q) => q,
         None => {
             anyhow::bail!(
-                "--answer requires a query. Usage: batuta oracle --answer \"your question\""
+                "--answer requires a query. Usage: aprender-orchestrate oracle --answer \"your question\""
             );
         }
     };

@@ -145,5 +145,5 @@ fn main() {
     }
     println!();
 
-    println!("✅ Demo complete! Use `batuta hf catalog` for CLI access.");
+    println!("✅ Demo complete! Use `aprender-orchestrate hf catalog` for CLI access.");
 }

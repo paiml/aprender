@@ -35,14 +35,14 @@ The full registry checks for nine tools:
 | `trueno` | SIMD/GPU compute | Cargo.toml dependency |
 | `aprender` | ML library | Cargo.toml dependency |
 | `realizar` | Inference runtime | Cargo.toml dependency |
-| `renacer` | Syscall tracing | `cargo install renacer` |
+| `aprender-profile` | Syscall tracing | `cargo install aprender-profile --locked` |
 
 ## Fallback Strategies
 
 When a required transpiler is missing, Batuta provides actionable installation instructions:
 
 ```bash
-$ batuta transpile
+$ aprender-orchestrate transpile
 
 Error: No transpiler available for Python
 Install Depyler: cargo install depyler

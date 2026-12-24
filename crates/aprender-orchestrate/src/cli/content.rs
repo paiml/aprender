@@ -194,9 +194,9 @@ fn cmd_content_types() -> anyhow::Result<()> {
 
     println!();
     println!("{}", "Usage:".bright_yellow());
-    println!("  batuta content emit -t hlo --title \"My Course\"");
-    println!("  batuta content emit -t bch --title \"Chapter 1\" --word-count 4000");
-    println!("  batuta content validate -t bch chapter.md");
+    println!("  aprender-orchestrate content emit -t hlo --title \"My Course\"");
+    println!("  aprender-orchestrate content emit -t bch --title \"Chapter 1\" --word-count 4000");
+    println!("  aprender-orchestrate content validate -t bch chapter.md");
 
     Ok(())
 }
