@@ -176,8 +176,9 @@ impl<'a> NgramIndex<'a> {
             }
         };
         // Look up the smaller side in the larger one: hashing a long n-gram is
-        // the main cost. A walk over the index visits its unused slots too.
-        if self.postings.capacity() < ngrams.len() {
+        // the main cost. A walk over the index also passes its unused slots, 16
+        // at a time.
+        if self.postings.len() + self.postings.capacity() / 16 < ngrams.len() {
             for (ngram, holders) in &self.postings {
                 if ngrams.contains(ngram) {
                     count(holders);
@@ -297,11 +298,12 @@ pub fn check_contamination(
     threshold: f64,
 ) -> DecontaminationReport {
     // Building the index costs more per n-gram than looking one up, in time and
-    // in memory, so the smaller side is indexed. Byte lengths are close enough.
+    // in memory, so the side with fewer n-grams is indexed.
     let size = |texts: &[&str]| -> usize {
-        let ngrams = texts
-            .iter()
-            .map(|text| text.len().saturating_sub(ngram_size));
+        let ngrams = texts.iter().map(|text| {
+            let chars = text.chars().filter(|c| !c.is_whitespace()).count();
+            (chars + 1).saturating_sub(ngram_size)
+        });
         ngrams.sum()
     };
     let (matches, evaluated_references) = if size(training_samples) < size(reference_samples) {
