@@ -21,8 +21,8 @@ pub use trueno_quant::F16_MIN_NORMAL;
 pub(crate) use trueno_quant::{dequantize_q4_k_to_f32, quantize_q4_k, quantize_q4_k_matrix};
 
 use crate::format::gguf::{
-    load_gguf_raw, load_gguf_with_tokenizer, GgufModelConfig, GgufRawTensor, GgufReader,
-    GgufTokenizer,
+    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufRawTensor, GgufReader,
+    GgufTokenizer, MappedGguf,
 };
 use crate::format::v2::{AprV2Metadata, AprV2Writer, QuantizationMetadata};
 use crate::format::Compression;
@@ -181,6 +181,17 @@ fn try_gguf_q4k_passthrough(
     output_path: &Path,
     options: &ConvertOptions,
 ) -> Result<Option<ConvertReport>> {
+    // The header says whether there is anything to pass through. Ask it first, so that a
+    // source without K-quant tensors is not read and copied in full only to be dropped.
+    let may_pass_through = MappedGguf::open(input_path).is_ok_and(|file| {
+        file.reader()
+            .tensors
+            .iter()
+            .any(|t| matches!(t.dtype, 12..=14))
+    });
+    if !may_pass_through {
+        return Ok(None);
+    }
     let raw_result = match load_gguf_raw(input_path) {
         Ok(r) => r,
         Err(_) => return Ok(None),
@@ -238,16 +249,17 @@ fn try_gguf_q4k_passthrough(
 /// F-REGR-231 / PMAT-113: Extract GGUF model config and tokenizer.
 ///
 /// For GGUF inputs, loads the full config to preserve rope_type (Qwen2.5 requires
-/// rope_type=2 NEOX style) and extracts the tokenizer for APR embedding.
+/// rope_type=2 NEOX style) and extracts the tokenizer for APR embedding. Both are in the
+/// header, so no tensor is read here: the caller loads those itself.
 /// Returns `(None, None)` if loading fails so callers can fall back to inference.
 fn extract_gguf_config(input_path: &Path) -> (Option<GgufModelConfig>, Option<GgufTokenizer>) {
-    match load_gguf_with_tokenizer(input_path) {
-        Ok(result) => {
+    match load_gguf_tokenizer_and_config(input_path) {
+        Ok((tokenizer, model_config)) => {
             eprintln!(
                 "[PMAT-113] Extracted tokenizer with {} vocabulary tokens",
-                result.tokenizer.vocabulary.len()
+                tokenizer.vocabulary.len()
             );
-            (Some(result.model_config), Some(result.tokenizer))
+            (Some(model_config), Some(tokenizer))
         }
         Err(_) => (None, None),
     }

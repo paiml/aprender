@@ -330,6 +330,137 @@ fn test_try_gguf_q4k_passthrough_valid_gguf_no_q4k_tensors() {
     assert!(result.unwrap().is_none(), "No Q4K tensors means no passthrough");
 }
 
+/// GGUF bytes holding one tensor per `(name, dtype, data length)`, a config and a vocabulary.
+fn gguf_with_tensors(tensors: &[(&str, crate::format::gguf::GgmlType, u64, usize)]) -> Vec<u8> {
+    use crate::format::gguf::{export_tensors_to_gguf, GgufTensor, GgufValue};
+    let tensors: Vec<GgufTensor> = tensors
+        .iter()
+        .map(|&(name, dtype, elements, bytes)| GgufTensor {
+            name: name.to_string(),
+            shape: vec![elements],
+            dtype,
+            data: (0..bytes).map(|i| (i % 100) as u8).collect(),
+        })
+        .collect();
+    let text = |s: &str| GgufValue::String(s.to_string());
+    let metadata = [
+        ("general.architecture".to_string(), text("qwen2")),
+        ("general.name".to_string(), text("tiny")),
+        ("qwen2.block_count".to_string(), GgufValue::Uint32(1)),
+        ("qwen2.embedding_length".to_string(), GgufValue::Uint32(8)),
+        (
+            "qwen2.attention.head_count".to_string(),
+            GgufValue::Uint32(2),
+        ),
+        ("qwen2.rope.freq_base".to_string(), GgufValue::Float32(1e6)),
+        ("tokenizer.ggml.model".to_string(), text("gpt2")),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            GgufValue::ArrayString((0..7).map(|i| format!("tok{i}")).collect()),
+        ),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            GgufValue::ArrayString(vec!["a b".into(), "ab c".into()]),
+        ),
+        (
+            "tokenizer.ggml.eos_token_id".to_string(),
+            GgufValue::Uint32(6),
+        ),
+    ];
+    let mut out = Vec::new();
+    export_tensors_to_gguf(&mut out, &tensors, &metadata).expect("export GGUF");
+    out
+}
+
+/// The header-only config read must return what the full loader returns beside the tensors.
+#[test]
+fn test_gguf_config_from_header_matches_full_loader() {
+    use crate::format::gguf::{load_gguf_tokenizer_and_config, load_gguf_with_tokenizer, GgmlType};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("m.gguf");
+    let good = gguf_with_tensors(&[
+        ("token_embd.weight", GgmlType::F32, 16, 64),
+        ("blk.0.attn_q.weight", GgmlType::Q8_0, 32, 34),
+    ]);
+
+    std::fs::write(&path, &good).expect("write");
+    let full = load_gguf_with_tokenizer(&path).expect("full load");
+    let (tokenizer, config) = load_gguf_tokenizer_and_config(&path).expect("header load");
+    assert_eq!(tokenizer.vocabulary.len(), 7);
+    assert_eq!(config.num_layers, Some(1));
+    assert_eq!(format!("{tokenizer:?}"), format!("{:?}", full.tokenizer));
+    assert_eq!(format!("{config:?}"), format!("{:?}", full.model_config));
+    let (from_convert, tok_from_convert) = extract_gguf_config(&path);
+    assert_eq!(
+        format!("{from_convert:?}"),
+        format!("{:?}", Some(full.model_config))
+    );
+    assert_eq!(
+        format!("{tok_from_convert:?}"),
+        format!("{:?}", Some(full.tokenizer))
+    );
+
+    // A header that does not parse still gives (None, None), with the same error underneath.
+    for len in [0, 3, 20, 60, 200] {
+        std::fs::write(&path, &good[..len]).expect("write");
+        assert_eq!(
+            load_gguf_tokenizer_and_config(&path)
+                .expect_err("header")
+                .to_string(),
+            load_gguf_with_tokenizer(&path)
+                .expect_err("full")
+                .to_string(),
+            "cut at {len}"
+        );
+        assert!(matches!(extract_gguf_config(&path), (None, None)));
+    }
+}
+
+/// Asking the header first must not change which files are passed through.
+#[test]
+fn test_q4k_passthrough_applies_to_the_same_files_as_a_full_read() {
+    use crate::format::gguf::{load_gguf_raw, GgmlType};
+
+    /// The rule before the header was consulted: read everything, then look.
+    fn passes_through(path: &Path) -> bool {
+        load_gguf_raw(path).is_ok_and(|r| r.tensors.values().any(|t| matches!(t.dtype, 12..=14)))
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("m.gguf");
+    let f32_only = gguf_with_tensors(&[("a", GgmlType::F32, 8, 32), ("b", GgmlType::F16, 8, 16)]);
+    let q8 = gguf_with_tensors(&[("a", GgmlType::Q8_0, 32, 34)]);
+    let mixed = gguf_with_tensors(&[
+        ("a", GgmlType::F32, 8, 32),
+        ("blk.0.attn_q.weight", GgmlType::Q4K, 256, 144),
+    ]);
+    // The table lists a K-quant tensor, but lookups by name find the F32 one before it.
+    let shadowed =
+        gguf_with_tensors(&[("a", GgmlType::F32, 8, 32), ("a", GgmlType::Q4K, 256, 144)]);
+    // Declared but cut out of the file: the raw loader refuses it.
+    let cut = mixed[..mixed.len() - 100].to_vec();
+    let cases = [
+        ("empty", Vec::new(), false),
+        ("no tensors", gguf_with_tensors(&[]), false),
+        ("float only", f32_only, false),
+        ("q8_0", q8, false),
+        ("mixed", mixed, true),
+        ("shadowed", shadowed, false),
+        ("cut", cut, false),
+    ];
+    for (name, bytes, expected) in cases {
+        std::fs::write(&input, bytes).expect("write");
+        assert_eq!(passes_through(&input), expected, "{name}: fixture");
+        let output = dir.path().join("out.apr");
+        let report = try_gguf_q4k_passthrough(&input, &output, &ConvertOptions::default())
+            .expect("never an error here");
+        assert_eq!(report.is_some(), expected, "{name}");
+        assert_eq!(output.exists(), expected, "{name}: output");
+        let _ = std::fs::remove_file(&output);
+    }
+}
+
 // ============================================================================
 // quantize_for_safetensors: Direct unit tests
 // ============================================================================
