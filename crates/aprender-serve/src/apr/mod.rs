@@ -75,6 +75,7 @@ pub use cuda::AprV2ModelCuda;
 use helpers::transpose_matrix;
 use helpers::{apply_rope_norm, matmul, rms_norm, simple_attention};
 pub use helpers::{detect_format, is_apr_file, simd_dot};
+#[cfg(test)]
 use tokenizer::bpe_encode;
 pub use tokenizer::{byte_to_bpe_char, BpeTokenizer, SimpleTokenizer};
 
