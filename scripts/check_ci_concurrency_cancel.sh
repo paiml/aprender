@@ -21,7 +21,7 @@
 #
 # PUSHES TO MAIN SHARE ONE GROUP. GitHub keeps one started and one waiting run per group, and a push does not
 # cancel: a started run is never cut, a waiting one gives way to the newer push. A run started by hand or by the
-# clock has a group of its own, and a tag too: none of them shares the pushes' group or pushes another out.
+# clock has a group of its own, a repeat of an older run too, and a tag: none shares the pushes' group or pushes one out.
 #
 # THE MODEL. GitHub evaluates `cancel-in-progress` on the NEW run. This guard evaluates the group expression of
 # .github/workflows/ci.yml for each run of the case table below, reads which events cancel, and refuses a shape it
@@ -37,7 +37,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CI_YML="${CI_YML:-$ROOT/.github/workflows/ci.yml}"
-GOOD_GROUP="ci-\${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id) || github.ref }}"
+GOOD_GROUP="ci-\${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id) || github.ref }}"
 GOOD_CANCEL="\${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
 GAVE_SHA=0123456789012345678901234567890123456789
 
@@ -63,6 +63,7 @@ H4|push||refs/heads/main#$B1|push||refs/heads/main#$B1|QUEUES
 H5|push||refs/heads/main#$B1|schedule||refs/heads/main#$B1|INDEPENDENT
 H6|schedule||refs/heads/main#$B1|push||refs/heads/main#$B2|INDEPENDENT
 H7|schedule||refs/heads/main#$B1|workflow_dispatch||refs/heads/main#$B1|INDEPENDENT
+H8|push||refs/heads/main#$B2|push:2||refs/heads/main#$B1|INDEPENDENT
 T1|push||refs/tags/v0.72.0#$B1|push||refs/tags/v0.72.0#$B1|QUEUES
 T2|push||refs/tags/v0.72.0#$B1|push||refs/heads/main#$B2|INDEPENDENT
 EOF
@@ -105,7 +106,7 @@ cancel_events() {
 # `a || b` is a when a is set, else b; `a && b` is b when a is set, else a.
 group() {
     [[ "$1" =~ ^ci-\$\{\{\ (.*)\ \}\}$ ]] || return 1
-    awk -v expr="${BASH_REMATCH[1]}" -v ev="$2" -v pr="$3" -v ref="${4%%#*}" -v sha="${4#*#}" -v run="$5" '
+    awk -v expr="${BASH_REMATCH[1]}" -v evt="$2" -v pr="$3" -v ref="${4%%#*}" -v sha="${4#*#}" -v run="$5" '
     function set(v) { return v != "" && v != "false" }
     function any(   v, w) { v = all(); while (t[p] == "||") { p++; w = all(); if (!set(v)) v = w } return v }
     function all(   v, w) { v = cmp(); while (t[p] == "&&") { p++; w = cmp(); if (set(v)) v = w } return v }
@@ -117,7 +118,8 @@ group() {
         if (w in ctx) return ctx[w]
         bad = 1; return "" }
     BEGIN {
-        ctx["github.event_name"] = ev; ctx["github.event.pull_request.number"] = pr
+        split(evt, e, ":"); ctx["github.run_attempt"] = e[2] == "" ? "1" : e[2] # "push:2" is a repeat by hand
+        ctx["github.event_name"] = e[1]; ctx["github.event.pull_request.number"] = pr
         ctx["github.ref"] = ref; ctx["github.sha"] = sha; ctx["github.run_id"] = run
         while (match(expr, /^ *(\|\||&&|==|\(|\)|\047[^\047]*\047|[a-z_.]+) */)) {
             w = substr(expr, 1, RLENGTH); gsub(/^ +| +$/, "", w); t[++n] = w; expr = substr(expr, RLENGTH + 1) }
@@ -134,7 +136,7 @@ replay() {
             || { echo "  RED   cannot evaluate the concurrency group $gexpr"; return 1; }
         if [[ "$a" != "$b" ]]; then
             got=INDEPENDENT
-        elif [[ "$events" == ALL ]] || grep -qxF -- "$ne" <<<"$events"; then
+        elif [[ "$events" == ALL ]] || grep -qxF -- "${ne%%:*}" <<<"$events"; then
             got=CANCELS
         else
             got=QUEUES
@@ -196,11 +198,12 @@ self_test() {
     for m in "\${{ github.event_name == 'pull_request' }}" true; do
         killed "$GOOD_GROUP" "$m" || bad=1
     done
-    echo "-- mutants of the group must go RED: one per commit; hand runs with the pushes; hand runs by ref --"
-    local q="'" main pushed hand
+    echo "-- mutants of the group must go RED: one per commit; a repeat with the pushes; hand runs with them; by ref --"
+    local q="'" main pushed hand again
     main="${q}main${q}) ||" pushed="github.event_name == ${q}push${q} && "
-    hand=" || ((github.event_name == ${q}schedule${q} || github.event_name == ${q}workflow_dispatch${q}) && github.run_id)"
-    for m in "${GOOD_GROUP/"$main"/github.sha) ||}" "${GOOD_GROUP/"$pushed"/}" "${GOOD_GROUP/"$hand"/}"; do
+    hand=" || ((github.event_name == ${q}schedule${q} || github.event_name == ${q}workflow_dispatch${q} || github.ref == ${q}refs/heads/main${q}) && github.run_id)"
+    again="github.run_attempt == ${q}1${q} && "
+    for m in "${GOOD_GROUP/"$main"/github.sha) ||}" "${GOOD_GROUP/"$pushed"/}" "${GOOD_GROUP/"$hand"/}" "${GOOD_GROUP/"$again"/}"; do
         [[ "$m" != "$GOOD_GROUP" ]] || { echo "  RED   a mutant changed nothing"; bad=1; }
         killed "$m" "$GOOD_CANCEL" || bad=1
     done

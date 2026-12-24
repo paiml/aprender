@@ -55,12 +55,12 @@ on:
 # is scripts/check_ci_concurrency_cancel.sh.
 #
 # The runs of main after a merge share ONE group, `ci-main`: one started and one waiting run. A started run is never
-# cut, a waiting one gives way to the next push, and the run that follows judges both changes, from the last commit
-# whose run finished (scripts/ci/pin_build_base.sh --push-base). Each commit had a group of its own before, so that
+# cut, a waiting one gives way to the next push, and the run that follows judges both changes, from the newest commit
+# whose run ended green (scripts/ci/pin_build_base.sh --push-base). Each commit had a group of its own before, so that
 # every commit of main got a run.
-# A run started by hand or by the clock has a group of its own: it waits for no push and for no other such run.
+# A run started by hand or by the clock, and a repeat of an older run, has a group of its own and pushes no run out.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -141,7 +141,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # a run of main that gave way judged nothing: reuse only when the last finished run is HEAD's parent
+          # a run of main that gave way judged nothing: reuse only when the last green run is HEAD's parent
           [ "$EVT:$GITHUB_REF" != push:refs/heads/main ] || PBEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PBEFORE=""
           case "$EVT" in
             push) out=$(bash scripts/ci_mg_reuse.sh resolve-push --event "$EVT" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --before "$PBEFORE" --repo "$REPO") ;;
@@ -846,6 +846,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     steps:
       - uses: actions/checkout@v7
         with:
@@ -855,6 +856,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/pin_build_base.sh
       - name: Install cargo-deny (if absent)
         env:
@@ -1032,6 +1034,7 @@ jobs:
     permissions:
       contents: read
       checks: read     # ci_mg_workspace_result.sh reads check-suites
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     strategy:
       fail-fast: false
       matrix:
@@ -1355,7 +1358,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read    # pin_build_base.sh --push-base reads the finished runs
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     outputs:
       book: ${{ steps.filter.outputs.book }}
       book_contracts: ${{ steps.filter.outputs.book_contracts }}
@@ -1388,7 +1391,7 @@ jobs:
             base="$PR_BASE"; head="$PR_HEAD"
           elif [ "$EVT" = "push" ]; then
             base="$PUSH_BEFORE"; head="$PUSH_HEAD"
-            # main: since the last finished push run, not since the last push; not proven: no base, every set is true
+            # main: since the last green push run, not since the last push; not proven: no base, every set is true
             [ "$GITHUB_REF" != refs/heads/main ] || base=$(bash scripts/ci/pin_build_base.sh --push-base) || base=""
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git cat-file -e "$head^{commit}" 2>/dev/null; then

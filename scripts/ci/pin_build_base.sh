@@ -20,13 +20,12 @@
 #                 builds on main as it merges, so an entry main already deleted that a PR adds
 #                 back is still refused there.
 #   push          a tag push: the tagged commit's first parent (#5172: its before is all zeros). A branch
-#                 push to main: the last commit on the first-parent line whose push run FINISHED (--push-base prints it):
-#                 a run that waits gives way to the next push, so `before` can be a commit nobody judged. Not
-#                 proven after 3 reads: `before`, and the log says so. `before` must be 40-hex, not zero, else refuse; the
-#                 depth-1 clone is deepened (bounded) until merge-base(base, HEAD) resolves. The
+#                 push: the event's own `before` sha (PUSH_BEFORE_SHA), 40-hex and not zero, else refuse; the
+#                 depth-1 clone is deepened (bounded) until merge-base(base, HEAD) resolves. On main the base is the newest
+#                 commit before HEAD whose push run ended GREEN; not proven: NOT MEASURED, refuse, no origin/main. The
 #                 live tip moved under a waiting run: main 2+ squashes past HEAD grafted main to two
 #                 commits, HEAD left its first-parent line, and seven differential guards read
-#                 NOT_MEASURED. Neither base moves; a failed fetch of it refuses.
+#                 NOT_MEASURED. `before` does not move; a failed fetch of it refuses.
 #   on main       a run of main started by the clock or by hand (schedule, workflow_dispatch on
 #                 refs/heads/main): HEAD's first parent, as a tag push. Such a run has no event base,
 #                 and HEAD is the tip, or behind it: the tip would compare the tree with itself, which
@@ -64,39 +63,31 @@ first_parent() { # first_parent <repo dir> <what runs>: sets pin's base to HEAD^
     base=$(git -C "$1" rev-parse -q --verify 'HEAD^1^{commit}') || refuse "$2: HEAD has no first parent to pin"
 }
 
-# push_base <repo> <head>: the newest commit on <head>'s first-parent line, before <head>, whose push run of ci.yml on
-# main FINISHED (success or failure). A run of main that waits behind a started one is cancelled by the next push, so
-# event.before can name a commit no run judged. rc 1, one line on stderr, when that commit cannot be proven.
+# push_base <repo> <head>: the newest commit before <head> whose push run of ci.yml on main ended GREEN. A run that
+# waits behind a started one gives way to the next push and a red one may have ended before its tests, so only a
+# green one counts. rc 1, one line on stderr, when no such commit can be proven.
 push_base() {
-    local repo="$1" head="$2" runs="" log="" why="no repository, head sha or token" n cur p
-    local -A parent=() finished=()
+    local repo="$1" head="$2" runs="" why="no repository, head sha or token" n cur
     if [ -n "$repo" ] && is_sha "$head" && [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
         why="GitHub did not answer in 3 reads"
         for n in 1 2 3; do
-            runs=$("$GH" api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100" \
-                --jq '.workflow_runs[] | select(.event == "push" and (.conclusion == "success" or .conclusion == "failure")) | .head_sha') \
-                && log=$("$GH" api "repos/$repo/commits?sha=$head&per_page=51" --jq '.[] | .sha + " " + (.parents[0].sha // "-")') && break
-            log=""
+            runs=$("$GH" api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100" \
+                --jq '.workflow_runs[] | select(.event == "push" and .conclusion == "success") | .head_sha') \
+                && why="none of the newest 100 green push runs is proven to be before $head" && break
+            runs=""
             [ "$n" = 3 ] || sleep "${PUSH_BASE_PAUSE:-10}"
         done
     fi
-    if [ -n "$log" ]; then
-        while read -r cur p; do parent[$cur]=$p; done <<<"$log"
-        for cur in $runs; do finished["$cur"]=1; done
-        cur=${parent[$head]:-}
-        for n in {1..50}; do
-            is_sha "$cur" || break
-            [ -z "${finished[$cur]:-}" ] || { printf '%s\n' "$cur"; return 0; }
-            cur=${parent[$cur]:-}
-        done
-        why="no finished push run among the 50 commits before $head"
-    fi
-    printf 'pin_build_base: push range NOT proven (%s)\n' "$why" >&2
+    for cur in $runs; do # newest first; "ahead" = <head> is ahead of it, so it is an ancestor
+        [ "$cur" != "$head" ] && [ "$("$GH" api "repos/$repo/compare/$cur...$head?per_page=1" --jq .status)" = ahead ] \
+            && { printf '%s\n' "$cur"; return 0; }
+    done
+    printf 'pin_build_base: push range NOT MEASURED (%s)\n' "$why" >&2
     return 1
 }
 
 pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
-    local dir="$1" ev="${GITHUB_EVENT_NAME:-}" base how proven
+    local dir="$1" ev="${GITHUB_EVENT_NAME:-}" base how
     local parents=() deepen=0 i
     case "$ev" in
         pull_request) # PIN-BUILD-BASE-MUTATION-POINT
@@ -129,9 +120,10 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
                     is_sha "${PUSH_BEFORE_SHA:-}" || refuse "push: no usable event.before (PUSH_BEFORE_SHA='${PUSH_BEFORE_SHA:-}')" || return 1
                     base="$PUSH_BEFORE_SHA"; how="push event.before"; deepen=1
                     if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
-                        if proven=$(push_base "${GITHUB_REPOSITORY:-}" "$(git -C "$dir" rev-parse HEAD)"); then
-                            base="$proven"; how="the last finished push run"
-                        else how="push event.before, range NOT proven"; fi
+                        how="the last green push run"
+                        # not proven: a checkout leaves origin/main on HEAD, and a ratchet against itself is green
+                        base=$(push_base "${GITHUB_REPOSITORY:-}" "$(git -C "$dir" rev-parse HEAD)") \
+                            || { git -C "$dir" update-ref -d refs/remotes/origin/main; refuse "push to main: NOT MEASURED, nothing is left to compare with"; return 1; }
                     fi
                     ;;
             esac
@@ -156,13 +148,13 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
     if [ "$deepen" = 1 ]; then
         # Section clones are depth 1: HEAD has no parent link, so merge-base(before, HEAD) cannot
         # resolve for a push of N commits (resolve_base then names no base). Deepen HEAD in bounded
-        # steps (4 x 64 commits) until before is reached; still unresolved, refuse.
-        for i in 1 2 3 4; do
+        # steps (16 x 64 commits: the last green run can be days back) until the base is reached; else refuse.
+        for i in {1..16}; do
             git -C "$dir" merge-base "$base" HEAD >/dev/null 2>&1 && break
             fetch "$dir" -q --no-tags --deepen=64 origin "$(git -C "$dir" rev-parse HEAD)" || return 1
         done
         git -C "$dir" merge-base "$base" HEAD >/dev/null 2>&1 \
-            || refuse "push: no merge base of event.before $base and HEAD within 256 commits" || return 1
+            || refuse "push: no merge base of event.before (on main: the last green run) $base and HEAD within 1024 commits" || return 1
     fi
     printf 'comparand: %s pinned as origin/main (%s; event %s)\n' "$base" "$how" "$ev"
 }
@@ -383,34 +375,34 @@ self_test() {
       resolve_base HEAD && printf '%s' "$BASE_REF" ) > "$TD/last.log" 2>&1 || rc=$?
     row "M6 workflow_dispatch on main: the real resolve_base names HEAD^1 in the depth-1 clone" "$rc $(cat "$TD/last.log")" "0 $c3"
 
-    # The base of a push to main is the last commit whose push run FINISHED. Here main is c0, c2, c3, c4; HEAD is c4.
+    # The base of a push to main is the newest commit before it whose push run ended GREEN. Here main is c0, c2, c3, c4.
     local nb=0 gh_reads
     printf '%s\n' '#!/usr/bin/env bash' 'echo "$2" >> "$GH_LOG"' '[ "${GH_DOWN:-}" != 1 ] || exit 1' \
-        'case "$2" in */runs\?*) src=$GH_RUNS ;; *) src=$GH_COMMITS ;; esac' 'exec jq -r "$4" "$src"' > "$TD/gh"
+        'case "$2" in */runs\?*) exec jq -r "$4" "$GH_RUNS" ;; *) r=${2##*/compare/}; r=${r%\?*} ;; esac' \
+        'git -C "$FAKE_REPO" merge-base --is-ancestor "${r%...*}" "${r#*...}" && echo ahead || echo diverged' > "$TD/gh"
     chmod +x "$TD/gh"
-    export GH="$TD/gh" GH_LOG="$TD/gh.log" GH_RUNS="$TD/runs.json" GH_COMMITS="$TD/commits.json"
+    export GH="$TD/gh" GH_LOG="$TD/gh.log" GH_RUNS="$TD/runs.json" FAKE_REPO="$w"
     export GH_TOKEN=st GITHUB_REPOSITORY=o/r PUSH_BASE_PAUSE=0
-    printf '[{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[]}]' \
-        "$c4" "$c3" "$c3" "$c2" "$c2" "$c0" "$c0" > "$GH_COMMITS"
-    base_row() { # base_row <label> <want pinned> <want text> <sha=conclusion>...
+    base_row() { # base_row <label> <want rc and origin/main> <want text> <sha=conclusion>...
         local label="$1" want="$2" text="$3" dd rr=0 r runs=""; shift 3
         for r in "$@"; do runs+="${runs:+,}{\"event\":\"push\",\"head_sha\":\"${r%=*}\",\"conclusion\":\"${r#*=}\"}"; done
         printf '{"workflow_runs":[%s]}' "$runs" > "$GH_RUNS"; : > "$GH_LOG"
-        nb=$((nb + 1)); dd=$(clone_at "base$nb" "$c4"); REF=refs/heads/main PBS=$c3 run_pin "$dd" push "" "" || rr=$?
-        row "$label" "$rr $PINNED $(said "$text")" "0 $want says-cause"
+        nb=$((nb + 1)); dd=$(clone_at "base$nb" "$c4"); git -C "$dd" update-ref refs/remotes/origin/main "$c4" # as a push checkout leaves it
+        REF=refs/heads/main PBS=$c3 run_pin "$dd" push "" "" || rr=$?
+        row "$label" "$rr $PINNED $(said "$text")" "$want says-cause"
     }
-    base_row "B1 the run of before gave way: the base is the last finished run, not before" "$c2" 'finished push run' "$c3=cancelled" "$c2=success"
-    base_row "B2 a failed run finished too: the base is the parent" "$c3" 'finished push run' "$c3=failure" "$c2=success"
-    base_row "B3 skipped and startup_failure runs judged nothing" "$c0" 'finished push run' "$c3=skipped" "$c2=startup_failure" "$c0=success"
-    base_row "B4 no finished run on this line: before, and the log says the range is not proven" "$c3" 'NOT proven' "$m=success" "$c3=cancelled"
-    GH_DOWN=1 base_row "B5 GitHub does not answer: before, and the log says so" "$c3" 'NOT proven' "$c2=success"
+    base_row "B1 the run before gave way, and a green run off this line is passed by" "0 $c2" 'push run' "$m=success" "$c3=cancelled" "$c2=success"
+    base_row "B2 a red or skipped run is no base: it may have ended before its tests" "0 $c0" 'push run' "$c3=failure" "$c2=skipped" "$c0=success"
+    base_row "B4 no green run on this line: NOT MEASURED, and no origin/main is left" "1 unset" 'NOT MEASURED' "$m=success" "$c3=cancelled"
+    row "B4 ... and a ratchet there is red, never green against its own commit" "$(ratchet "$TD/base$nb")" "1 other"
+    GH_DOWN=1 base_row "B5 GitHub does not answer: NOT MEASURED, never the commit before" "1 unset" 'NOT MEASURED' "$c2=success"
     gh_reads=$(wc -l < "$GH_LOG" | tr -d ' ')
     row "B5 ... after three reads" "$gh_reads" 3
-    printf '{"workflow_runs":[{"event":"push","head_sha":"%s","conclusion":"success"}]}' "$c2" > "$GH_RUNS"
+    printf '{"workflow_runs":[{"event":"push","head_sha":"%s","conclusion":"success"},{"event":"push","head_sha":"%s","conclusion":"success"}]}' "$c4" "$c2" > "$GH_RUNS"
     rc=0; d=$(GITHUB_SHA=$c4 bash "$here/scripts/ci/pin_build_base.sh" --push-base 2>"$TD/last.log") || rc=$?
-    row "B6 --push-base prints the base alone" "$rc $d" "0 $c2"
+    row "B6 --push-base prints the base alone, never the head itself" "$rc $d" "0 $c2"
     rc=0; d=$(GITHUB_SHA=$c4 GH_TOKEN='' GITHUB_TOKEN='' bash "$here/scripts/ci/pin_build_base.sh" --push-base 2>"$TD/last.log") || rc=$?
-    row "B7 --push-base without a token prints no base" "$rc <$d> $(said 'NOT proven')" "1 <> says-cause"
+    row "B7 --push-base without a token prints no base" "$rc <$d> $(said 'NOT MEASURED')" "1 <> says-cause"
 
     row "the table runs in a cwd that is no repository, so a fetch without -C reaches no checkout" \
         "$(if git rev-parse --git-dir >/dev/null 2>&1; then printf repo; else printf none; fi)" none

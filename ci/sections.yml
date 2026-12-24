@@ -407,7 +407,7 @@ jobs:
                 || printf '::warning::merge_group base sha unavailable -- the tier falls closed to full\n'
               ;;
             push)
-              # the base is the last commit whose run FINISHED (--push-base); not proven: empty, the tier is full
+              # the base is the last commit whose push run ended GREEN (--push-base); not proven: empty, the tier is full
               ev_before=${PUSH_BEFORE:-}
               [ "${GITHUB_REF:-}" != refs/heads/main ] || PUSH_BEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PUSH_BEFORE=""
               bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}" 2>/dev/null \
@@ -487,7 +487,8 @@ jobs:
             merge_group) base="${MG_BASE_SHA:-}" ;;
             push)
               base="${PUSH_BEFORE:-}"
-              [ "${GITHUB_REF:-}" != refs/heads/main ] || base=$(bash scripts/ci/pin_build_base.sh --push-base) || base="${PUSH_BEFORE:-}"
+              # main: the ratchets' own pin. Not proven: no origin/main is left, the tests run, and the refinement gate is red
+              [ "${GITHUB_REF:-}" != refs/heads/main ] || { PUSH_BEFORE_SHA="$base" bash scripts/ci/pin_build_base.sh || echo "::error::refinement base NOT MEASURED"; exit 0; }
               # #5172: a push that CREATES a ref carries before=0000..., and a release tag
               # push always does, so v0.71.0's tag run failed here. A tag push's base is
               # ALWAYS the tagged commit's first parent, never `before` (on a moved tag that
