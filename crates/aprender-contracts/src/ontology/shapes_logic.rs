@@ -84,7 +84,8 @@ pub(crate) fn relabel(results: &mut [ValidationResult], message: Option<&str>) {
 mod tests {
     use super::*;
     use crate::ontology::rdf::RDF_TYPE;
-    use crate::ontology::shapes::{parse_shapes_str, validate, NodeKind};
+    use crate::ontology::shapes::{parse_shapes_str, validate, InEntry, NodeKind};
+    use crate::ontology::shapes_strict::IRI_ENTRY;
 
     const EX: &str = "http://example.org/";
 
@@ -238,6 +239,38 @@ mod tests {
         assert_eq!(r.results[0].severity, Severity::Info);
         assert_eq!(r.results[0].message, "needs a");
         assert_eq!(r.violations(), 0);
+    }
+
+    #[test]
+    fn a_strict_closed_shape_does_not_excuse_rdf_type() {
+        let mut s = only("a");
+        let g = graph(&[("i", "a", lit("1"))]);
+        assert!(components(&g, &s).is_empty(), "the YAML dialect excuses it");
+        s.logic.strict = true;
+        assert_eq!(components(&g, &s), ["closed"]);
+        s.ignored_properties.push(RDF_TYPE.to_string());
+        assert!(components(&g, &s).is_empty());
+    }
+
+    #[test]
+    fn strict_in_and_has_value_take_the_term_as_written() {
+        let iri = format!("{EX}x");
+        let mut s = shape(&format!(
+            "  properties:\n    - {{path: {EX}v, in: ['{iri}'], hasValue: '{iri}'}}\n"
+        ));
+        let as_iri = graph(&[("i", "v", Term::iri(iri.clone()))]);
+        let as_text = graph(&[("i", "v", lit(&iri))]);
+        s.properties[0].logic.strict = true;
+        assert!(components(&as_text, &s).is_empty());
+        assert_eq!(components(&as_iri, &s), ["hasValue", "in"]);
+        let entry = InEntry {
+            lexical: iri,
+            datatype: IRI_ENTRY.into(),
+        };
+        s.properties[0].r#in = Some(vec![entry.clone()]);
+        s.properties[0].has_value = Some(entry);
+        assert!(components(&as_iri, &s).is_empty());
+        assert_eq!(components(&as_text, &s), ["hasValue", "in"]);
     }
 
     #[test]
