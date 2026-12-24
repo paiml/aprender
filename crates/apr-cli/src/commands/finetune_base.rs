@@ -107,12 +107,13 @@ pub(crate) fn detect_base_format(path: &Path) -> Result<BaseFormat> {
 /// Refuse a GGUF whose weights are quantized. Reads the header only through the
 /// importer's own reader, so a corrupt GGUF is refused here with its parse error.
 fn check_gguf_trainable(path: &Path) -> Result<()> {
-    let reader = aprender::format::gguf::GgufReader::from_file(path).map_err(|e| {
+    let file = aprender::format::gguf::MappedGguf::open(path).map_err(|e| {
         refuse(
             path,
             &format!("the GGUF header does not parse (corrupt file?): {e}"),
         )
     })?;
+    let reader = file.reader();
     let quantized: Vec<&str> = reader
         .tensors
         .iter()
