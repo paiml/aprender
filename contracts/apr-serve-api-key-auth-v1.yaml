@@ -167,3 +167,8 @@ falsification_tests:
     prediction: "x_api_key_header_is_accepted, middleware_reads_x_api_key_header, wrong_x_api_key_returns_401_on_every_route, and valid_x_api_key_passes_on_every_route all pass"
     test: "cargo test -p apr-cli --features inference --lib --test falsify_auth_001 --test falsify_auth_002 -- x_api_key"
     if_fails: "apply() no longer reads x-api-key, or check_headers accepts a value whose digest differs from the configured hash"
+  - id: FALSIFY-APR-SERVE-API-KEY-AUTH-004
+    rule: "[condition FALSIFY-AUTH-001, FALSIFY-AUTH-002] each router apr serve builds refuses no key and a wrong key and lets the right one in; the wgpu router needs a device and is covered by reading the source only"
+    prediction: "the *_router_asks_for_its_key tests and the two qwen4_server_asks_for_the_key tests pass; one fails when its router answers without the key"
+    test: "cargo test -p apr-cli --lib asks_for"
+    if_fails: "a router is returned without auth::layer, or its starter does not read the configured key"
