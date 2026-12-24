@@ -1048,6 +1048,11 @@ merge_group:
 schedule:
   - cron: '17 3 * * *'
 workflow_dispatch:
+  inputs:
+    clock:
+      description: 'Set by the 3-hourly clock: such a run measures no coverage. Leave it off for a hand start.'
+      type: boolean
+      default: false
 ";
 
 fn norm(v: &Value) -> String {
