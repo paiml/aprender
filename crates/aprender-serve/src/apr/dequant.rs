@@ -281,11 +281,15 @@ pub fn dequantize_apr_q8(bytes: &[u8], num_elements: usize) -> Vec<f32> {
         .expect("APR Q8 buffer validated to have at least 4 bytes above");
 
     let mut result = Vec::with_capacity(num_elements);
-    for i in 0..num_elements.min(quant_bytes.len()) {
-        let q = quant_bytes[i] as i8;
-        result.push(f32::from(q) * scale);
-    }
+    let present = num_elements.min(quant_bytes.len());
+    apr_q8_values(&quant_bytes[..present], scale, &mut result);
     result
+}
+
+/// Append the values of some APR Q8 quants, which all share the tensor's `scale`.
+#[inline]
+pub(crate) fn apr_q8_values(quants: &[u8], scale: f32, out: &mut Vec<f32>) {
+    out.extend(quants.iter().map(|&q| f32::from(q as i8) * scale));
 }
 
 /// Dequantize APR Q4 format (NOT the same as GGML Q4_K!)
