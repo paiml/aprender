@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ontology::rdf::{ont, Graph, Term, RDF_TYPE};
 use crate::ontology::shapes_logic::{relabel, Logic};
-use crate::ontology::shapes_strict::{compare_as, well_formed_as};
+use crate::ontology::shapes_strict::{compare_as, found_as, length_as, well_formed_as};
 
 pub const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
 pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -1956,7 +1956,7 @@ fn check_lexical(
         }
     }
     if let Some((src, re)) = &p.pattern {
-        if !lexical.is_some_and(|s| re.is_match(s)) {
+        if !lexical.is_some_and(|s| found_as(p.logic.strict, re, s)) {
             let shown = lexical.map_or_else(|| term_short(v), |s| format!("{s:?}"));
             push(
                 p.severity,
@@ -1966,7 +1966,7 @@ fn check_lexical(
             );
         }
     }
-    let len = lexical.map(|s| s.chars().count());
+    let len = lexical.map(|s| length_as(p.logic.strict, s));
     for (limit, cmp, comp, dir) in [
         (p.min_length, true, "minLength", "below"),
         (p.max_length, false, "maxLength", "above"),
