@@ -79,6 +79,7 @@ mod tests {
     /// Test full forward pass comparison
     #[test]
     fn test_forward_parity() {
+        let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 15b: CPU vs GPU FORWARD PARITY                                ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
@@ -133,60 +134,55 @@ mod tests {
         eprintln!("GPU FORWARD PASS (generate_full_cuda_with_cache)");
         eprintln!("═══════════════════════════════════════════════════════════════════════");
 
-        let (gpu_result, gpu_result_2, gpu_result_fresh) = {
-            let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
+        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+            0,
+            20,
+        )
+        .expect("Failed to create CUDA model");
 
-            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-                0,
-                20,
-            )
-            .expect("Failed to create CUDA model");
-
-            let gen_config = QuantizedGenerateConfig {
-                max_tokens: 1,
-                temperature: 0.0,
-                top_k: 1,
-                stop_tokens: vec![],
-                trace: false,
-                ..Default::default()
-            };
-
-            let r1 = cuda_model
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward failed");
-            let r2 = cuda_model
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward repeat failed");
-
-            let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
-                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-                0,
-                20,
-            )
-            .expect("Failed to create fresh CUDA model");
-            let r3 = cuda_model_fresh
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward fresh instance failed");
-
-            (r1, r2, r3)
+        let gen_config = QuantizedGenerateConfig {
+            max_tokens: 1,
+            temperature: 0.0,
+            top_k: 1,
+            stop_tokens: vec![],
+            trace: false,
+            ..Default::default()
         };
 
-        let gpu_next_token = if gpu_result.len() > tokens.len() {
-            gpu_result[tokens.len()]
-        } else {
-            0
-        };
-        let gpu_next_token_2 = if gpu_result_2.len() > tokens.len() {
-            gpu_result_2[tokens.len()]
-        } else {
-            0
-        };
-        let gpu_next_token_fresh = if gpu_result_fresh.len() > tokens.len() {
-            gpu_result_fresh[tokens.len()]
-        } else {
-            0
-        };
+        let gpu_result = cuda_model
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward failed");
+        let gpu_result_2 = cuda_model
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward repeat failed");
+        drop(cuda_model);
+
+        let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
+            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+            0,
+            20,
+        )
+        .expect("Failed to create fresh CUDA model");
+        let gpu_result_fresh = cuda_model_fresh
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward fresh instance failed");
+
+        assert!(
+            gpu_result.len() > tokens.len(),
+            "GPU forward produced no next token: {gpu_result:?}"
+        );
+        assert!(
+            gpu_result_2.len() > tokens.len(),
+            "GPU repeat forward produced no next token: {gpu_result_2:?}"
+        );
+        assert!(
+            gpu_result_fresh.len() > tokens.len(),
+            "GPU fresh forward produced no next token: {gpu_result_fresh:?}"
+        );
+        let gpu_next_token = gpu_result[tokens.len()];
+        let gpu_next_token_2 = gpu_result_2[tokens.len()];
+        let gpu_next_token_fresh = gpu_result_fresh[tokens.len()];
         let gpu_decoded = mapped.model.decode(&[gpu_next_token]);
 
         eprintln!("Generated: {:?}", gpu_result);
@@ -202,7 +198,7 @@ mod tests {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
             .map(|(idx, _)| idx as u32)
-            .unwrap_or(0);
+            .expect("CPU logits must be non-empty");
         let cpu_decoded = mapped.model.decode(&[cpu_top1]);
 
         eprintln!("CPU next token: {} ({:?})", cpu_top1, cpu_decoded);
@@ -225,6 +221,7 @@ mod tests {
     /// Single token test - should match since no KV cache involved
     #[test]
     fn test_single_token_parity() {
+        let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
         eprintln!("\n═══════════════════════════════════════════════════════════════════════");
         eprintln!("SINGLE TOKEN PARITY TEST");
         eprintln!("═══════════════════════════════════════════════════════════════════════\n");
@@ -251,62 +248,58 @@ mod tests {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
             .map(|(idx, _)| idx as u32)
-            .unwrap_or(0);
+            .expect("CPU logits must be non-empty");
 
         // GPU
-        let (gpu_result, gpu_result_2, gpu_result_fresh) = {
-            let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1")]);
-            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-                0,
-                10,
-            )
-            .expect("Failed to create CUDA model");
+        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+            0,
+            10,
+        )
+        .expect("Failed to create CUDA model");
 
-            let gen_config = QuantizedGenerateConfig {
-                max_tokens: 1,
-                temperature: 0.0,
-                top_k: 1,
-                stop_tokens: vec![],
-                trace: false,
-                ..Default::default()
-            };
-
-            let r1 = cuda_model
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward failed");
-            let r2 = cuda_model
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward repeat failed");
-
-            let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
-                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-                0,
-                10,
-            )
-            .expect("Failed to create fresh CUDA model");
-            let r3 = cuda_model_fresh
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward fresh instance failed");
-
-            (r1, r2, r3)
+        let gen_config = QuantizedGenerateConfig {
+            max_tokens: 1,
+            temperature: 0.0,
+            top_k: 1,
+            stop_tokens: vec![],
+            trace: false,
+            ..Default::default()
         };
 
-        let gpu_top1 = if gpu_result.len() > 1 {
-            gpu_result[1]
-        } else {
-            0
-        };
-        let gpu_top1_2 = if gpu_result_2.len() > 1 {
-            gpu_result_2[1]
-        } else {
-            0
-        };
-        let gpu_top1_fresh = if gpu_result_fresh.len() > 1 {
-            gpu_result_fresh[1]
-        } else {
-            0
-        };
+        let gpu_result = cuda_model
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward failed");
+        let gpu_result_2 = cuda_model
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward repeat failed");
+        drop(cuda_model);
+
+        let mut cuda_model_fresh = OwnedQuantizedModelCuda::with_max_seq_len(
+            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+            0,
+            10,
+        )
+        .expect("Failed to create fresh CUDA model");
+        let gpu_result_fresh = cuda_model_fresh
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward fresh instance failed");
+
+        assert!(
+            gpu_result.len() > 1,
+            "GPU single-token forward produced no next token: {gpu_result:?}"
+        );
+        assert!(
+            gpu_result_2.len() > 1,
+            "GPU single-token repeat forward produced no next token: {gpu_result_2:?}"
+        );
+        assert!(
+            gpu_result_fresh.len() > 1,
+            "GPU single-token fresh forward produced no next token: {gpu_result_fresh:?}"
+        );
+        let gpu_top1 = gpu_result[1];
+        let gpu_top1_2 = gpu_result_2[1];
+        let gpu_top1_fresh = gpu_result_fresh[1];
 
         let cpu_decoded = mapped.model.decode(&[cpu_top1]);
         let gpu_decoded = mapped.model.decode(&[gpu_top1]);
@@ -334,6 +327,7 @@ mod tests {
     /// CPU vs what the GPU path should be receiving.
     #[test]
     fn test_phase16_rmsnorm_trace() {
+        let _env = EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1"), ("REALIZAR_DEBUG_FORWARD", "1")]);
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 16: RMSNORM INPUT TRACE                                       ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
@@ -442,31 +436,26 @@ mod tests {
         eprintln!("GPU PATH COMPARISON");
         eprintln!("═══════════════════════════════════════════════════════════════════════\n");
 
-        let gpu_result = {
-            let _env =
-                EnvVarGuard::set(&[("SKIP_CUDA_GRAPH", "1"), ("REALIZAR_DEBUG_FORWARD", "1")]);
+        let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
+            OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
+            0,
+            10,
+        )
+        .expect("Failed to create CUDA model");
 
-            let mut cuda_model = OwnedQuantizedModelCuda::with_max_seq_len(
-                OwnedQuantizedModel::from_mapped(&mapped).unwrap(),
-                0,
-                10,
-            )
-            .expect("Failed to create CUDA model");
-
-            let gen_config = QuantizedGenerateConfig {
-                max_tokens: 1,
-                temperature: 0.0,
-                top_k: 1,
-                stop_tokens: vec![],
-                trace: false,
-                ..Default::default()
-            };
-
-            let tokens = vec![bos_token];
-            cuda_model
-                .generate_full_cuda_with_cache(&tokens, &gen_config)
-                .expect("GPU forward failed")
+        let gen_config = QuantizedGenerateConfig {
+            max_tokens: 1,
+            temperature: 0.0,
+            top_k: 1,
+            stop_tokens: vec![],
+            trace: false,
+            ..Default::default()
         };
+
+        let tokens = vec![bos_token];
+        let gpu_result = cuda_model
+            .generate_full_cuda_with_cache(&tokens, &gen_config)
+            .expect("GPU forward failed");
 
         assert!(
             normed_l2.is_finite() && normed_l2 > 0.0,
@@ -496,6 +485,7 @@ mod tests {
     fn test_phase16b_direct_qkv_gemv() {
         use realizar::cuda::CudaExecutor;
 
+        let _env = EnvVarGuard::set(&[]);
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 16b: DIRECT CPU vs GPU Q4K GEMV COMPARISON                    ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
@@ -584,6 +574,10 @@ mod tests {
             .sum::<f32>()
             .sqrt();
 
+        assert!(
+            cpu_q_l2.is_finite() && cpu_q_l2 > 0.0,
+            "CPU Q L2 must be finite and positive, got {cpu_q_l2}"
+        );
         let relative_diff = diff_l2 / cpu_q_l2 * 100.0;
         eprintln!("\n--- COMPARISON ---");
         eprintln!("Diff L2: {:.6}", diff_l2);
@@ -602,6 +596,7 @@ mod tests {
     fn test_phase16c_layer_trace() {
         use realizar::cuda::CudaExecutor;
 
+        let _env = EnvVarGuard::set(&[]);
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 16c: FIRST LAYER TRACE - FINDING DIVERGENCE POINT             ║");
         eprintln!("╚══════════════════════════════════════════════════════════════════════╝\n");
@@ -641,10 +636,15 @@ mod tests {
         // Get weight references
         let (q_data, q_in, q_out, k_data, k_in, k_out, v_data, v_in, v_out, v_qtype) =
             match &layer.qkv_weight {
-                OwnedQKVWeights::Separate { q, k, v } => (
-                    &q.data, q.in_dim, q.out_dim, &k.data, k.in_dim, k.out_dim, &v.data, v.in_dim,
-                    v.out_dim, v.qtype,
-                ),
+                OwnedQKVWeights::Separate { q, k, v } => {
+                    assert_eq!(q.qtype, 12, "Expected Q4_K (12) for layer 0 Q weight");
+                    assert_eq!(k.qtype, 12, "Expected Q4_K (12) for layer 0 K weight");
+                    assert_eq!(v.qtype, 14, "Expected Q6_K (14) for layer 0 V weight");
+                    (
+                        &q.data, q.in_dim, q.out_dim, &k.data, k.in_dim, k.out_dim, &v.data,
+                        v.in_dim, v.out_dim, v.qtype,
+                    )
+                },
                 OwnedQKVWeights::Fused(_) => {
                     panic!("Expected separate Q/K/V weights in TinyLlama GGUF");
                 },
