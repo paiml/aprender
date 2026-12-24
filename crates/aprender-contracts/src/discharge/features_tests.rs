@@ -25,6 +25,21 @@ fn without_a_default_list_that_can_be_read_nothing_is_on() {
     }
 }
 
+/// A line `[features]` inside a text of several lines is no table, and cargo builds nothing for it.
+#[test]
+fn a_manifest_with_a_triple_quote_switches_nothing_on() {
+    let table = "[features]\ndefault = [\"x\"]\nx = []";
+    for quote in ["\"\"\"", "'''"] {
+        for manifest in [
+            format!("[package]\ndescription = {quote}\n{table}\n[more]\n{quote}\n"),
+            format!("[package]\ndescription = {quote}one line{quote}\n{table}\n"),
+        ] {
+            assert!(on_by_default(&manifest).is_empty(), "{manifest}");
+        }
+    }
+    assert!(!on_by_default(table).is_empty());
+}
+
 #[test]
 fn a_cfg_holds_only_where_that_is_sure() {
     let on = Features::from(["x".to_string()]);

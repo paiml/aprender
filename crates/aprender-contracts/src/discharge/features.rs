@@ -8,9 +8,13 @@ use syn::{punctuated::Punctuated, Expr, ExprLit, Lit, Meta, Token};
 /// The names of the features that are on.
 pub type Features = BTreeSet<String>;
 
-/// What `default` switches on, also through other features. Nothing when the manifest has no such list, or when a
-/// line of its `[features]` table cannot be read.
+/// What `default` switches on, also through other features. Nothing when the manifest has no such list, when a line
+/// of its `[features]` table cannot be read, or when it holds a triple quote: in a text over several lines a line
+/// `[features]` is no table.
 pub(super) fn on_by_default(manifest: &str) -> Features {
+    if ["\"\"\"", "'''"].iter().any(|q| manifest.contains(*q)) {
+        return Features::new();
+    }
     let table: String = manifest
         .lines()
         .skip_while(|line| line.trim() != "[features]")
