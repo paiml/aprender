@@ -304,7 +304,7 @@ impl KMeans {
         {
             use rayon::prelude::*;
             let chunk_ops = assign_chunk_ops(by_feature.is_some());
-            if n_samples * rows.len() >= ASSIGN_MIN_CHUNKS * chunk_ops {
+            if n_samples * rows.len() >= ASSIGN_MIN_PARALLEL_OPS {
                 let chunk_samples = (chunk_ops / rows.len()).max(1);
                 labels
                     .par_chunks_mut(chunk_samples)
@@ -429,9 +429,10 @@ impl UnsupervisedEstimator for KMeans {
     }
 }
 
-/// Parallel tasks below which assignment stays on one thread.
+/// Samples x clusters x features below which assignment stays on one thread. By
+/// row that is about half a millisecond; waking idle threads costs a good part of it.
 #[cfg(feature = "parallel")]
-const ASSIGN_MIN_CHUNKS: usize = 4;
+const ASSIGN_MIN_PARALLEL_OPS: usize = 512 * 1024;
 
 /// Samples x clusters x features for one parallel task. Four of them take about
 /// as long by feature as one does by row.
@@ -448,19 +449,26 @@ fn assign_chunk_ops(by_feature: bool) -> usize {
 /// time, rather than to compare whole rows. Both ways give the same distances.
 ///
 /// It takes enough clusters to fill the inner loop, and enough samples to pay
-/// for reordering the centroids.
+/// for reordering the centroids, which costs most when they outgrow the cache.
 fn compares_by_feature(n_clusters: usize, n_features: usize, n_samples: usize) -> bool {
-    n_samples >= 4 && (n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64))
+    n_samples >= 16 && (n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64))
 }
 
 /// Centroid rows in feature-major order: feature `j` of all clusters is
 /// `[j * n_clusters..(j + 1) * n_clusters]`.
 fn centroids_by_feature(rows: &[f32], n_clusters: usize) -> Vec<f32> {
+    // Small blocks: both strides can be a large power of two, and whole columns
+    // would then compete for a few cache sets.
+    const BLOCK: usize = 16;
     let n_features = rows.len() / n_clusters;
     let mut by_feature = vec![0.0; rows.len()];
-    for (j, centers) in by_feature.chunks_exact_mut(n_clusters).enumerate() {
-        for (k, center) in centers.iter_mut().enumerate() {
-            *center = rows[k * n_features + j];
+    for k0 in (0..n_clusters).step_by(BLOCK) {
+        for j0 in (0..n_features).step_by(BLOCK) {
+            for k in k0..(k0 + BLOCK).min(n_clusters) {
+                for j in j0..(j0 + BLOCK).min(n_features) {
+                    by_feature[j * n_clusters + k] = rows[k * n_features + j];
+                }
+            }
         }
     }
     by_feature

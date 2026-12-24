@@ -146,7 +146,7 @@ fn both_assignment_loops_match_the_reference() {
     let mut picked = [0, 0];
     for k in [1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 33] {
         for d in [1, 2, 8, 63, 64, 65] {
-            for n in [1, 2, 3, 4, 5, 30] {
+            for n in [1, 2, 5, 15, 16, 30] {
                 picked[usize::from(compares_by_feature(k, d, n))] += 1;
                 for (grid, bad) in [(false, false), (true, false), (false, true), (true, true)] {
                     let x = mixed(&mut state, n, d, grid, bad);
@@ -177,16 +177,19 @@ fn both_assignment_loops_match_the_reference() {
 fn parallel_assignment_matches_the_reference() {
     let mut state = 0xD1B5_4A32_D192_ED03;
     for k in [9, 18] {
-        let x = uniform(&mut state, 5003, 6);
+        let x = uniform(&mut state, 9973, 6);
         assert_same_fit(&x, KMeans::new(k).with_max_iter(3).with_random_state(5));
     }
     // One sample alone is more work than a chunk should hold
-    let (x, centroids) = (uniform(&mut state, 5, 1200), uniform(&mut state, 128, 1200));
+    let centroids = uniform(&mut state, 128, 1200);
     let model = KMeans::new(128);
-    assert_eq!(
-        model.assign_labels(&x, &centroids),
-        assign_reference(&model, &x, &centroids)
-    );
+    for n in [5, 20] {
+        let x = uniform(&mut state, n, 1200);
+        assert_eq!(
+            model.assign_labels(&x, &centroids),
+            assign_reference(&model, &x, &centroids)
+        );
+    }
 }
 
 #[test]
