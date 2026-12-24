@@ -1,13 +1,8 @@
 //! Loopback-only `axum` HTTP + SSE server for `apr profile --web` (`APR-PROFILE-WASM-MVU-001`).
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
-use std::{
-    future::*,
-    io::{stderr, ErrorKind, Read, Write},
-    net::*,
-    path::Path,
-    sync::Arc,
-};
+use std::io::{stderr, ErrorKind, Read, Write};
+use std::{future::*, net::*, path::Path, sync::Arc};
 type IoRes = std::io::Result<()>;
 type Out<'a> = &'a mut (dyn Write + Send);
 type CliRes<T> = Result<T, CliError>;
@@ -62,20 +57,6 @@ fn esc(v: &str) -> String {
     let v = v.replace('&', "&amp;").replace('<', "&lt;");
     v.replace('>', "&gt;").replace('"', "&quot;")
 }
-fn render_cockpit(s: &ProfileWebSnapshot) -> String {
-    let cmp = ["mode: single", "compare: llamacpp"][usize::from(s.compare_llamacpp)];
-    let (b, m, n) = (esc(&s.backend), esc(&s.model), s.hotspots.len());
-    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: {b}</span><span>{cmp}</span><span>bytes: {}</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {m}</section><aside>hotspots: {n}</aside></main></body></html>", s.model_bytes)
-}
-fn render_report(s: &ProfileWebSnapshot) -> String {
-    let mut rows = String::new();
-    for h in &s.hotspots {
-        let (n, b, p) = (esc(&h.name), h.bytes, h.percent);
-        let tr = format!("<tr><td>{n}</td><td>{b}</td><td>{p:.1}%</td></tr>");
-        rows.push_str(&tr);
-    }
-    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{}</h1><table><tbody>{rows}</tbody></table></body></html>", esc(&s.model))
-}
 pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
     use axum::{extract::State, routing::get, Router};
     type S = State<Arc<ProfileWebSnapshot>>;
@@ -85,7 +66,10 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
     const COOP: H = ("cross-origin-opener-policy", "same-origin");
     const COEP: H = ("cross-origin-embedder-policy", "require-corp");
     async fn root(State(s): S) -> ([H; 3], String) {
-        ([HTML, COOP, COEP], render_cockpit(&s))
+        let cmp = ["mode: single", "compare: llamacpp"][usize::from(s.compare_llamacpp)];
+        let (b, m, n) = (esc(&s.backend), esc(&s.model), s.hotspots.len());
+        let body = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile --web</title><style>body{{margin:0;padding:12px 16px;background:#0b1020;color:#e5eefc;font:13px ui-monospace,monospace}}.bar{{display:flex;gap:12px;padding-left:12px}}</style></head><body><header class=\"bar\"><span>apr profile --web</span><span>tier: {b}</span><span>{cmp}</span><span>bytes: {}</span><a href=\"/api/export.json\">Export JSON Log</a><a href=\"/static-report\">Static Report</a></header><main><section id=\"stage\" data-stream=\"/api/trace/stream\">Model: {m}</section><aside>hotspots: {n}</aside></main></body></html>", s.model_bytes);
+        ([HTML, COOP, COEP], body)
     }
     async fn stream(State(s): S) -> ([H; 2], String) {
         let j = serde_json::to_string(s.as_ref()).expect("json");
@@ -97,7 +81,14 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
         ([("content-type", "application/json"), NC], j)
     }
     async fn report(State(s): S) -> ([H; 1], String) {
-        ([HTML], render_report(&s))
+        let mut rows = String::new();
+        for h in &s.hotspots {
+            let (n, b, p) = (esc(&h.name), h.bytes, h.percent);
+            let tr = format!("<tr><td>{n}</td><td>{b}</td><td>{p:.1}%</td></tr>");
+            rows.push_str(&tr);
+        }
+        let body = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{}</h1><table><tbody>{rows}</tbody></table></body></html>", esc(&s.model));
+        ([HTML], body)
     }
     Router::new()
         .route("/", get(root))
