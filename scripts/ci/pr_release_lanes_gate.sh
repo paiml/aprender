@@ -34,6 +34,15 @@ plan() {
   return 0
 }
 
+# changed_paths <repo> <base>: the paths the request touches, one per line
+changed_paths() { git -C "$1" diff --name-only "$2"...HEAD; }
+
+# fixture_commit <repo> [parent]: commit the index with git plumbing and print the id (self-test only)
+fixture_commit() {
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
+    git -C "$1" commit-tree "$(git -C "$1" write-tree)" ${2:+-p "$2"} -m fixture
+}
+
 self_test() {
   local bad=0 got
   expect() { # NAME EXPECTED INPUT
@@ -43,10 +52,42 @@ self_test() {
   expect triggers_on_release_lanes "lanes,bashrs," 'scripts/release/release_lanes.sh\n'
   expect gates_other_release_script "bashrs," 'scripts/release/promote_rc.sh\n'
   expect lanes_plus_sibling "lanes,bashrs," 'a.rs\nscripts/release/release_lanes.sh\nscripts/release/x.sh\n'
-  expect silent_on_unrelated "" 'src/lib.rs\nscripts/check_bashrs_gate.sh\n.github/workflows/ci.yml\n'
+  expect gate_script_itself "bashrs," 'scripts/check_bashrs_gate.sh\n'
+  expect script_in_crate_folder "bashrs," 'crates/x/tests/run.sh\n'
+  expect bash_extension "bashrs," 'a/b.bash\n'
+  expect makefile_at_root "bashrs," 'Makefile\n'
+  expect makefile_in_crate "bashrs," 'crates/x/Makefile\n'
+  expect pinned_versions_file "bashrs," 'tools.toml\n'
+  expect lanes_only_for_its_own_path "bashrs," 'xscripts/release/release_lanes.sh\n'
+  expect silent_on_unrelated "" 'src/lib.rs\n.github/workflows/ci.yml\ncrates/x/tools.toml\n'
   expect silent_on_non_shell_release_file "" 'scripts/release/ledger.py\nscripts/release/fleet-waivers.tsv\n'
-  expect silent_on_nested_dir "" 'scripts/release/sub/dir.sh.txt\nxscripts/release/release_lanes.sh\n'
+  expect silent_on_shell_like_names "" 'scripts/release/sub/dir.sh.txt\nMakefile.bak\ncrates/x/GNUmakefile\nsrc/Makefile.rs\n'
   expect silent_on_empty "" ''
+  # WHICH paths a request touches, read from real commits. With rename detection on, a name-only diff lists only the new
+  # name, so a script renamed away from .sh would be silent; and git quotes a non-ASCII name unless told not to.
+  local fx c0 odd=$'crates/x/\xc3\xa9.sh'
+  fx="$(mktemp -d)" || { echo "$PROG: mktemp failed" >&2; return 1; }
+  git init -q "$fx"
+  git -C "$fx" config diff.renames true
+  git -C "$fx" config core.quotePath true
+  mkdir -p "$fx/crates/x"
+  printf 'echo gone\n' > "$fx/crates/x/gone.sh"
+  printf 'echo moved\n' > "$fx/crates/x/moved.sh"
+  printf 'echo odd\n' > "$fx/$odd"
+  git -C "$fx" add -A
+  c0="$(fixture_commit "$fx")"
+  touched() { # the paths of one commit on top of the base, made from the index as it is now; then the index goes back
+    git -C "$fx" update-ref --no-deref HEAD "$(fixture_commit "$fx" "$c0")"
+    changed_paths "$fx" "$c0"
+    git -C "$fx" read-tree "$c0"
+  }
+  git -C "$fx" rm -q --cached crates/x/gone.sh
+  expect deleted_script "bashrs," "$(touched)\n"
+  git -C "$fx" rm -q --cached "$odd"
+  expect deleted_script_with_non_ascii_name "bashrs," "$(touched)\n"
+  git -C "$fx" mv crates/x/moved.sh crates/x/moved.txt
+  expect script_renamed_to_another_name "bashrs," "$(touched)\n"
+  rm -rf "${fx:?}"
   # wiring: pr-light must call this script (a gate nobody calls is theatre)
   local wf="$ROOT/.github/workflows/ci.yml" n
   n="$(awk '/^  pr-light:/{j=1;next} /^  [a-z0-9-]+:$/{j=0} j && /pr_release_lanes_gate\.sh/{c++} END{print c+0}' "$wf")"
@@ -62,6 +103,7 @@ self_test() {
   done
   self_nc="$(grep -Ev '^[[:space:]]*#|for c in' "$HERE/pr_release_lanes_gate.sh")"; if grep -Eq "$raw_re" <<<"$self_nc"; then echo "  BAD   no_raw_bashrs_exit: a bashrs lint call is back"; bad=$((bad + 1)); else echo "  ok    no_raw_bashrs_exit"; fi
   self_ne="$(grep -Ev '^[[:space:]]*(#|echo|printf)' "$HERE/pr_release_lanes_gate.sh")"; if grep -q 'scripts/check_bashrs_gate[.]sh --root "[$]ROOT"' <<<"$self_ne"; then echo "  ok    calls_check_bashrs_gate"; else echo "  BAD   calls_check_bashrs_gate: not called"; bad=$((bad + 1)); fi
+  if grep -q 'changed_paths "[$]ROOT" "[$]base"' <<<"$self_ne"; then echo "  ok    reads_paths_with_changed_paths"; else echo "  BAD   reads_paths_with_changed_paths: the diff is read another way"; bad=$((bad + 1)); fi
   n="$(awk '/^  pr-light:/{j=1;next} /^  [a-z0-9-]+:$/{j=0} j && /check_tool_versions\.sh/ && !t{t=NR} j && /pr_release_lanes_gate\.sh/ && !g{g=NR} END{print (t && g && t < g) ? 1 : 0}' "$wf")"
   if [ "$n" = 1 ]; then echo "  ok    pr_light_asserts_pinned_bashrs_before_gate"; else echo "  BAD   pr_light_asserts_pinned_bashrs_before_gate: no check_tool_versions.sh step before the gate"; bad=$((bad + 1)); fi
   echo "$PROG self-test: $bad broke"
@@ -75,7 +117,7 @@ esac
 
 base="${1:-origin/main}"
 cd "$ROOT"
-changed="$(git diff --name-only "$base"...HEAD)" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
+changed="$(changed_paths "$ROOT" "$base")" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
 steps="$(printf '%s\n' "$changed" | plan)"
 if [ -z "$steps" ]; then echo "$PROG: not triggered (no scripts/release/*.sh in the diff)"; exit 0; fi
 
