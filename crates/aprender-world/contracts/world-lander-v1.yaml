@@ -1,0 +1,34 @@
+metadata:
+  version: "1.0.0"
+  created: "2026-12-23"
+  author: PAIML Engineering
+  kind: pattern
+  description: "The rules of a lunar lander in whole numbers, with one step function."
+  references:
+    - "aprender#9784"
+name: world-lander-v1
+version: "1.0.0"
+scope: "The aprender-world crate: the 64 starts, and one tick of gravity and motion."
+status: active
+equations:
+  step:
+    formula: "t' = t + 1, vy' = vy - 7, x' = x + vx, y' = y + vy'"
+    domain: "a state of whole numbers"
+    codomain: "the next state"
+    invariants:
+      - "no float, no clock, no random call"
+    preconditions:
+      - "the state came from start by steps"
+    postconditions:
+      - "a flying state moves exactly one tick"
+    lean_theorem: none — L4 not declared
+proof_obligations:
+  - type: invariant
+    property: "one tick of the world is one tick of its clock"
+    formal: "step(s).t = s.t + 1"
+falsification_tests:
+  - id: FALSIFY-WORLD-LANDER-001
+    rule: "the starts and the fall"
+    prediction: "the exact numbers hold on the real rules and fail on a step that changes nothing"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "the rules changed"

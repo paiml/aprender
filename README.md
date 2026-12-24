@@ -322,6 +322,7 @@ Workspace crates:
 | `aprender-verify` | A scientific experiment into realistic provability with Rust - asymptotic test effectiveness framework |
 | `aprender-verify-ml` | Synthetic Data Factory for Domain-Specific Code Intelligence |
 | `aprender-viz` | SIMD/GPU/WASM-accelerated visualization library for data science and ML |
+| `aprender-world` | A lunar lander in whole numbers: one step function and a reason for every ending |
 | `aprender-zram` | SIMD-accelerated LZ4/ZSTD compression engine for Linux zram devices |
 | `aprender-zram-adaptive` | ML-driven compression algorithm selection for trueno-zram |
 | `aprender-zram-cli` | CLI tool for zram device management (zramctl replacement) |
