@@ -103,17 +103,19 @@ const FILE_REFUSALS: [&str; 4] = [
     "fatal: no such ref: HEAD",
 ];
 
+/// `git blame`, to be run in the project.
+fn git_blame(project_path: &Path) -> Command {
+    let mut git = Command::new("git");
+    #[cfg(test)]
+    tests::clear_git_env(&mut git);
+    git.current_dir(project_path).arg("blame");
+    git
+}
+
 /// Get blame info for a specific line using git blame.
 fn get_blame_for_line(project_path: &Path, file: &Path, line: usize) -> Option<BlameInfo> {
-    let output = Command::new("git")
-        .current_dir(project_path)
-        .args([
-            "blame",
-            "-L",
-            &format!("{},{}", line, line),
-            "--porcelain",
-            &file.to_string_lossy(),
-        ])
+    let output = git_blame(project_path)
+        .args(["-L", &format!("{},{}", line, line), "--porcelain", &file.to_string_lossy()])
         .output()
         .ok()?;
 
@@ -137,9 +139,7 @@ fn get_blame_for_lines(
     file: &Path,
     lines: &[usize],
 ) -> Option<HashMap<usize, BlameInfo>> {
-    let output = Command::new("git")
-        .current_dir(project_path)
-        .arg("blame")
+    let output = git_blame(project_path)
         .args(lines.iter().map(|line| format!("-L{line},{line}")))
         .arg("--line-porcelain")
         .arg(&*file.to_string_lossy())
@@ -690,16 +690,23 @@ filename test.rs
         assert!(cache.cache.is_empty());
     }
 
+    /// Remove git's variables from a git command. The tests may run inside a git hook,
+    /// where they point at the repository of the hook and name its author.
+    pub(super) fn clear_git_env(git: &mut Command) {
+        for (var, _) in std::env::vars_os() {
+            if var.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(var);
+            }
+        }
+    }
+
     /// A repository whose `f.rs` has lines from three authors, interleaved, and
     /// lines not committed yet; plus an untracked file.
     fn repo_with_history() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let git = |args: &[&str]| {
             let mut git = Command::new("git");
-            // Set when the tests run inside a git hook; they would point at that repository.
-            for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-                git.env_remove(var);
-            }
+            clear_git_env(&mut git);
             let status = git.current_dir(dir.path()).args(args).status();
             assert!(status.expect("git runs").success(), "git {args:?}");
         };
