@@ -28,6 +28,7 @@ pub mod rdf;
 pub mod readme;
 pub mod receipts;
 pub mod shapes;
+pub mod shapes_logic;
 pub mod sigma;
 pub mod sparql;
 pub mod turtle;
