@@ -20,7 +20,7 @@ metadata:
   intake_status: partial
   github_issue: 3148
   description: >
-    PCA computed via SVD on centered data rather than eigendecomposition of the covariance matrix. crates/aprender-core/src/preprocessing/pca.rs:334 currently forms the covariance matrix and calls SymmetricEigen, which squares the condition number and is O(d^3) in FEATURES. docs/BEATS.md records the resulting 18.6x loss vs sklearn -- the only measured sklearn loss in the scoreboard.
+    PCA computed via SVD on centered data rather than eigendecomposition of the covariance matrix. PCA::fit in crates/aprender-core/src/preprocessing/pca.rs currently forms the covariance matrix and calls SymmetricEigen, which squares the condition number and is O(d^3) in FEATURES. docs/BEATS.md records the resulting 18.6x loss vs sklearn -- the only measured sklearn loss in the scoreboard.
   references:
   - 'master: contracts/crux-competitive-research-ux-v1.yaml — §5 + §12'
   - 'epic: https://github.com/paiml/aprender/issues/3146'
