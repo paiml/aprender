@@ -198,7 +198,7 @@ run_table() { # run_table <src> -> 0 all as expected, 1 otherwise
 # #7073: the shipped probe against a serve that 404s a model name it does not serve, as apr serve does.
 probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
   SRC="$1" MODE="$2" bash -c '
-    eval "$(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC")"
+    . <(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC"); declare -F ladder_serve_probe > /dev/null || exit 3
     apr_locked() { FAKE_APR_MODE=$MODE exec python3 scripts/lib/model_ladder_cells_produce_cases/fake_apr.py "$@"; }
     ladder_serve_wait_health() {
       for _ in $(seq 50); do curl -sf "http://127.0.0.1:$2/health" > /dev/null && { echo "ready 0"; return; }; sleep 0.2; done
