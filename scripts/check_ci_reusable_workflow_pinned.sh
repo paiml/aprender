@@ -64,6 +64,120 @@ find_uses_ref() {
 }
 
 # ---------------------------------------------------------------------------
+# NO MOVING TOOLCHAIN NAME. Several runners on one machine share one ~/.rustup:
+# installing or updating `stable`, `beta` or `nightly` swaps that folder under another
+# job's build, and `rustup default` changes it for the whole machine. A full x.y.z
+# release or a dated nightly does not move.
+#
+# Read: .github/workflows, *.sh, *.yml and *.cmd under ci/ and scripts/ (not this
+# file), and the root rust-toolchain.toml.
+#
+# OPEN SITES, each one exact line in one file. When the line or its file goes, the entry is stale
+# and the guard is RED until the entry goes too.
+#   1. The newest-stable clippy script installs stable on purpose (nightly job).
+#   2. The vendored `security` job's toolchain step names no version, so the driver
+#      installs stable. The copy is hash-checked: the source workflow changes first.
+# ---------------------------------------------------------------------------
+TC_OPEN=(
+  "scripts/check_clippy_current_stable.sh|rustup toolchain install stable --profile minimal --component clippy --no-self-update"
+  "ci/vendor/sovereign-ci.yml|uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable"
+)
+
+# scan_toolchains <root> -> one line per finding. rc 0 clean, 1 findings, 2 nothing read.
+scan_toolchains() {
+  local root=$1 f files=()
+  for f in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
+    [ -f "$f" ] && files+=("$f")
+  done
+  if [ "${#files[@]}" -eq 0 ]; then
+    printf 'no workflow under %s/.github/workflows: nothing read is not a pass\n' "$root"
+    return 2
+  fi
+  while IFS= read -r f; do files+=("$f"); done < <(
+    find "$root/ci" "$root/scripts" -type f \( -name '*.sh' -o -name '*.yml' -o -name '*.cmd' \) \
+      ! -name check_ci_reusable_workflow_pinned.sh 2>/dev/null | LC_ALL=C sort)
+  if [ -f "$root/rust-toolchain.toml" ]; then files+=("$root/rust-toolchain.toml"); fi
+  # \047 is the single quote; no {n} intervals (mawk).
+  TC_OPEN_LINES="$(printf '%s\n' "${TC_OPEN[@]}")" LC_ALL=C awk -v root="$root/" '
+    function report(ln, why, txt) {
+      if ((rel "|" txt) in open) { used[rel "|" txt] = 1; return }
+      printf "%s:%d: %s: %s\n", rel, ln, why, txt; bad++
+    }
+    function end_step() {
+      if (step_col && !step_ok) report(step_ln, "no exact toolchain, so the driver installs stable", step_txt)
+      step_col = 0
+    }
+    # A message is text, not a command: drop what echo or printf quotes, in any command of
+    # the line. A double-quoted string that runs a command is still read.
+    function quiet(s,   out, a) {
+      while (match(s, /(^|[ \t;&|({])(echo|printf)/)) {
+        out = out substr(s, 1, RSTART + RLENGTH - 1); s = substr(s, RSTART + RLENGTH)
+        while (match(s, /^[ \t]+("([^"\\]|\\.)*"|\047[^\047]*\047|[^ \t;&|<>"\047]+)/)) {
+          a = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          if (a !~ /^[ \t]+["\047]/ || a ~ /^[ \t]+"(.*[^\\])?([$][(]|`)/) out = out a
+        }
+      }
+      return out s
+    }
+    BEGIN {
+      n = split(ENVIRON["TC_OPEN_LINES"], o, "\n")
+      for (i = 1; i <= n; i++) if (o[i] != "") open[o[i]] = 1
+      name = "(stable|beta|nightly)"
+      word = "(^|[ \t\"\047=:,[{])" name "($|[] \t\"\047,;&|)}]|-[a-z0-9_])"
+    }
+    FNR == 1 {
+      end_step()
+      rel = substr(FILENAME, length(root) + 1); buf = ""
+      yaml = (rel ~ /\.ya?ml$/); wf = (rel ~ /^\.github\//)
+    }
+    # A backslash continues a command: judge the joined line and name its first line.
+    { if (buf == "") at = FNR; $0 = buf $0; buf = "" }
+    /(^|[^\\])\\$/ && !/(^|[ \t])#/ { buf = substr($0, 1, length($0) - 1); next }
+    /^[ \t]*(#|$)/ { next }
+    {
+      line = $0; sub(/[ \t]#.*$/, "", line)
+      gsub(/(stable|beta|nightly)-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/, "dated", line)
+      txt = $0; sub(/^[ \t]*(-[ \t]+)?/, "", txt); sub(/[ \t]+$/, "", txt)
+      # A driver step ends at the first line left of its `uses:` column.
+      if (step_col) {
+        match($0, /[^ ]/)
+        if (RSTART < step_col) end_step()
+        else if (line ~ /toolchain:[ \t]*["\047]?([0-9]+\.[0-9]+\.[0-9]+|dated)/) step_ok = 1
+      }
+      # A line that writes GITHUB_ENV selects for the later steps, so it is read whole.
+      if (line !~ /GITHUB_ENV/) line = quiet(line)
+      gsub(/rustup([ \t]+(-v|-q|--verbose|--quiet))+/, "rustup", line)
+      if (rel == "rust-toolchain.toml") {
+        if (line ~ /^[ \t]*channel[ \t]*=/ && line !~ /"([0-9]+\.[0-9]+\.[0-9]+|dated)"/) report(at, "the root pin is not an exact release", txt)
+        next
+      }
+      if (line ~ /uses:[ \t]*["\047]?(dtolnay\/rust-toolchain|actions-rs\/toolchain)@/) {
+        if (wf) report(at, "this action runs rustup default, for the whole machine", txt)
+        else { step_col = index($0, "uses:"); step_ok = 0; step_ln = at; step_txt = txt }
+      }
+      if ((match(line, /rustup[ \t]+((toolchain|override)[ \t]+)?(install|add|set)[ \t]/) && substr(line, RSTART + RLENGTH - 1) ~ word) ||
+          line ~ ("--default-toolchain[ =]+[\"\047]?" name))
+        report(at, "installs a moving toolchain", txt)
+      else if (match(line, /rustup[ \t]+(component|target)[ \t]+add[ \t]/) && substr(line, RSTART) ~ ("--toolchain[ =]+[\"\047]?" name))
+        report(at, "changes a moving toolchain", txt)
+      else if (line ~ /rustup[ \t]+(toolchain[ \t]+)?(update|upgrade)($|[ \t;&|)"\047])/)
+        report(at, "updates installed toolchains", txt)
+      cmd = line; gsub(/[0-9&]?>+&?[ \t]*[^ \t;|&)]*/, "", cmd)
+      if (cmd ~ /rustup[ \t]+default[ \t]+[^-;&|) \t]/) report(at, "changes the machine-wide default", txt)
+      if (line ~ ("RUSTUP_TOOLCHAIN[ \t]*[=:][ \t]*[\"\047]?" name "($|[^A-Za-z0-9_])") ||
+          line ~ ("(rustup|cargo|rustc|rustfmt|rustdoc)[ \t]+[+]" name "($|[^A-Za-z0-9_])"))
+        report(at, "selects a moving toolchain", txt)
+      else if (yaml && line ~ /^[ \t]*(-[ \t]+)?toolchain:/ && substr(line, index(line, "toolchain:") + 10) ~ word)
+        report(at, "names a moving toolchain", txt)
+    }
+    END {
+      end_step()
+      for (k in open) if (!(k in used)) { printf "stale open entry, delete it: %s\n", k; bad++ }
+      exit (bad > 0)
+    }' "${files[@]}"
+}
+
+# ---------------------------------------------------------------------------
 # --self-test: both polarities of ref_is_pinned_sha, plus find_uses_ref
 # against synthetic workflow files — including the exact mutation this guard
 # exists to catch (re-pointing at @main).
@@ -128,6 +242,75 @@ EOF
   # find_uses_ref: MUST FAIL CLOSED (rc=2) — a missing file certifies nothing.
   find_uses_ref "$tmp/does-not-exist.yml" > /dev/null 2>&1; assert 'find_uses_ref: missing file is not clean'    2 $?
 
+  # scan_toolchains: planted trees, read by the same function as the live run.
+  tc_case() {  # tc_case <label> <want rc> [<file> <text with \n, or @rm>]...
+    local label=$1 want=$2 rc=0; shift 2
+    rm -rf "${tmp:?}/tree"; mkdir -p "$tmp/tree/.github/workflows" "$tmp/tree/ci/vendor" "$tmp/tree/scripts"
+    printf 'jobs: {}\n' >"$tmp/tree/.github/workflows/base.yml"
+    printf '%s\n' "$old" >"$tmp/tree/$v"; printf '%s\n' "$line" >"$tmp/tree/$clippy"  # the open sites
+    while [ $# -ge 2 ]; do
+      case $2 in @rm) rm "$tmp/tree/$1" ;; *) printf '%b\n' "$2" >"$tmp/tree/$1" ;; esac; shift 2
+    done
+    found=$(scan_toolchains "$tmp/tree" 2>&1) || rc=$?
+    assert "$label" "$want" "$rc"
+  }
+  local w=.github/workflows/x.yml s=ci/sections.yml v=ci/vendor/sovereign-ci.yml
+  local clippy=scripts/check_clippy_current_stable.sh
+  local old='      - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable'
+  local line='rustup toolchain install stable --profile minimal --component clippy --no-self-update'
+  tc_case 'toolchain: clean tree'                        0
+  tc_case 'workflow: the action at @stable'              1 "$w" '      - uses: dtolnay/rust-toolchain@stable'
+  tc_case 'workflow: the action, even at an exact one'   1 "$w" '      - uses: dtolnay/rust-toolchain@1.93.0'
+  tc_case 'workflow: rustup toolchain install stable'    1 "$w" '        run: rustup toolchain install stable'
+  tc_case 'workflow: options before the name (nightly)'  1 "$w" '          rustup install --profile minimal nightly'
+  tc_case 'workflow: rustup update'                      1 "$w" '          rustup update'
+  tc_case 'workflow: rustup default, even exact'         1 "$w" '          rustup default 1.93.0'
+  tc_case 'workflow: rustup override set stable'         1 "$w" '          rustup override set stable'
+  tc_case 'workflow: rustup-init with a moving default'  1 "$w" '          sh rustup-init.sh -y --default-toolchain stable'
+  tc_case 'workflow: a command after an echo is read'    1 "$w" '          echo "go" && rustup update'
+  tc_case 'workflow: echo into GITHUB_ENV selects'       1 "$w" '          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"'
+  tc_case 'workflow: component add on stable'            1 "$w" '          rustup component add clippy --toolchain stable'
+  tc_case 'workflow: RUSTUP_TOOLCHAIN: beta'             1 "$w" '      RUSTUP_TOOLCHAIN: beta'
+  tc_case 'workflow: cargo +nightly'                     1 "$w" '          cargo +nightly test'
+  tc_case 'workflow: toolchain: [stable] matrix'         1 "$w" '        toolchain: [stable]'
+  tc_case 'script: stable with a host triple'            1 scripts/a.sh 'rustup toolchain install stable-x86_64-unknown-linux-gnu'
+  tc_case 'explicit command: cargo +stable'              1 ci/b.cmd 'cargo +stable test'
+  tc_case 'root pin: channel = "stable"'                 1 rust-toolchain.toml '[toolchain]\nchannel = "stable"'
+  tc_case 'exact, dated, read-only and quoted text pass' 0 scripts/a.sh 'rustup toolchain install 1.93.0\nrustup toolchain install nightly-2026-04-03\ncargo +1.93.0 check\nRUSTUP_TOOLCHAIN=1.93.0\nrustup default\nrustup default 2>/dev/null\n# rustup update\necho "Fix: rustup update stable"'
+  tc_case 'driver: action step with no toolchain'        1 "$s" '      - uses: dtolnay/rust-toolchain@v1\n      - run: true'
+  tc_case 'driver: action step with an exact one'        0 "$s" '      - uses: dtolnay/rust-toolchain@v1\n        with:\n          toolchain: 1.93.0'
+  tc_case 'driver: a partial version still moves'        1 "$s" '      - uses: dtolnay/rust-toolchain@v1\n        with:\n          toolchain: 1.93'
+  tc_case "driver: the next step's version is not ours"  1 "$s" '      - uses: dtolnay/rust-toolchain@v1\n      - name: b\n        with:\n          toolchain: 1.93.0'
+  tc_case 'open: the vendored step as it is'             0 "$v" "$old"
+  tc_case 'open: the same step at another sha'           1 "$v" "${old/631a/0000}"
+  tc_case 'open: stale once that step names a version'   1 "$v" "$old\n        with:\n          toolchain: 1.93.0"
+  tc_case 'open: the clippy ceiling install'             0 "$clippy" "$line"
+  tc_case 'open: a second moving line in that script'    1 "$clippy" "$line\nrustup default stable"
+  tc_case 'open: stale once the file is gone'            1 "$v" @rm
+  tc_case 'a message behind || inside braces passes'     0 scripts/a.sh 'cmd || { echo "run rustup update"; exit 1; }'
+  tc_case 'a quoted message behind || passes'            0 scripts/a.sh 'cmd || echo \047rustup default stable\047'
+  tc_case 'a command a message runs is read'             1 scripts/a.sh 'cmd || echo "$(rustup update)"'
+  tc_case 'workflow: rustup -v toolchain install stable' 1 "$w" '          rustup -v toolchain install stable'
+  tc_case 'workflow: rustup --verbose update'            1 "$w" '          rustup --verbose update'
+  tc_case 'workflow: rustup +nightly component add'      1 "$w" '          rustup +nightly component add miri'
+  tc_case 'a name after a backslash'                     1 scripts/a.sh 'rustup toolchain install \\\n  stable'
+  grep -q '^scripts/a\.sh:1: ' <<<"$found"; assert 'a joined command is named by its first line' 0 $?
+  rm -rf "${tmp:?}/tree/.github"; scan_toolchains "$tmp/tree" >/dev/null 2>&1; assert 'toolchain: no workflow read is not clean' 2 $?
+
+  # The REAL ci.yml with the action put back into ONE book job: that line must be named.
+  local job n found hit
+  for job in book-chapter-examples-compile book-chapter-examples-run book-integration-tests; do
+    rm -rf "${tmp:?}/tree"; mkdir -p "$tmp/tree/.github/workflows"
+    n=$(awk -v job="  $job:" -v out="$tmp/tree/.github/workflows/ci.yml" '
+      { print >out }
+      /^  [^ #]/ { in_job = ($0 == job) }
+      in_job && !n && /- uses: actions\/checkout@/ { print "      - uses: dtolnay/rust-toolchain@stable" >out; n = NR + 1 }
+      END { print n }' "$REPO_ROOT/.github/workflows/ci.yml")
+    found=$(scan_toolchains "$tmp/tree" 2>&1); hit=$?
+    grep -q "^\.github/workflows/ci\.yml:$n: " <<<"$found" || hit=0
+    assert "ci.yml: action back in $job" 1 "$hit"
+  done
+
   if [ "$fails" -gt 0 ]; then
     printf '\nFAIL: %s case(s) failed. The guard does not do what it claims.\n' "$fails"
     return 1
@@ -169,4 +352,11 @@ if [ "$vend" != "$ref" ]; then
 fi
 
 printf 'PASS: %s references %s/%s@%s (a pinned commit sha), and %s is that copy.\n' "$WORKFLOW_REL" "$CALLEE_REPO" "$CALLEE_PATH" "$ref" "$VENDOR_REL"
+
+if ! scan_toolchains "$REPO_ROOT"; then
+  printf 'FAIL: a moving toolchain name (the lines above). Runners on one machine share ~/.rustup:\n'
+  printf 'name an exact release; scripts/ci/install_pinned_toolchain.sh installs the pin.\n'
+  exit 1
+fi
+printf 'PASS: no moving toolchain name outside the %s open sites this file lists.\n' "${#TC_OPEN[@]}"
 exit 0

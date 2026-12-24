@@ -5,12 +5,12 @@
 //!
 //! Extended gates (verify, enforce) are in `gates_extended.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::audit::audit_contract;
 use crate::binding::{parse_binding, BindingRegistry};
-use crate::error::Severity;
+use crate::error::{ContractError, Severity};
 use crate::schema::{is_contract_yaml, parse_contract, validate_contract, Contract};
 use crate::scoring::{score_contract, ContractScore};
 
@@ -45,19 +45,32 @@ pub(crate) fn load_contracts(dir: &Path) -> (Vec<(String, Contract)>, Vec<(Strin
     // Collapsing is handled by refusing ambiguous stems — see `duplicate_stems.rs`.
     yaml_paths.sort();
 
-    for path in &yaml_paths {
+    for (path, parsed) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
-        match parse_contract(path) {
+        match parsed {
             Ok(c) => contracts.push((stem, c)),
             Err(e) => parse_errors.push((stem, e.to_string())),
         }
     }
     contracts.sort_by(|a, b| a.0.cmp(&b.0));
     (contracts, parse_errors)
+}
+
+/// [`parse_contract`] of every file, in the order of `files`.
+pub(crate) fn read_contracts(files: &[PathBuf]) -> Vec<Result<Contract, ContractError>> {
+    crate::par::map(files, |file| parse_contract(file))
+}
+
+/// Every file as raw YAML, in the order of `files`; `None` for one that cannot be read or does not parse.
+pub(crate) fn read_values(files: &[PathBuf]) -> Vec<Option<serde_yaml::Value>> {
+    crate::par::map(files, |file| {
+        let raw = std::fs::read_to_string(file).ok()?;
+        serde_yaml::from_str(&raw).ok()
+    })
 }
 
 /// Directories [`collect_yaml_files`] never descends into, at any depth. Named
@@ -322,6 +335,45 @@ mod tests {
 
     fn contracts_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts")
+    }
+
+    /// The corpus readers, one file after another: what they must return whatever the threads do.
+    #[test]
+    fn corpus_readers_equal_reading_the_files_in_turn() {
+        let t = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for i in 0..120 {
+            let p = t.path().join(format!("c{i:03}.yaml"));
+            let body: Vec<u8> = match i % 6 {
+                0 => format!("metadata: {{version: '{i}', description: d}}\n").into_bytes(),
+                1 => format!("metadata: {{version: '{i}'}}\nk: 1\nk: 2\n").into_bytes(),
+                2 => b"metadata: {version\n".to_vec(),
+                3 => vec![0xff, 0xfe],
+                4 => Vec::new(),
+                _ => format!("- {i}\n").into_bytes(),
+            };
+            if i % 30 != 29 {
+                std::fs::write(&p, body).unwrap(); // the rest are files that are not there
+            }
+            files.push(p);
+        }
+        let contract = |r: &Result<Contract, ContractError>| match r {
+            Ok(c) => format!("{c:?}"),
+            Err(e) => format!("{e:?} {e}"),
+        };
+        for n in [0, 1, 5, 120] {
+            let files = &files[..n];
+            let got: Vec<String> = read_contracts(files).iter().map(contract).collect();
+            let want: Vec<String> = files.iter().map(|f| contract(&parse_contract(f))).collect();
+            assert_eq!(got, want);
+            let want: Vec<Option<serde_yaml::Value>> = files
+                .iter()
+                .map(|f| serde_yaml::from_str(&std::fs::read_to_string(f).ok()?).ok())
+                .collect();
+            assert_eq!(read_values(files), want);
+        }
+        let ok = read_values(&files).iter().flatten().count();
+        assert!(ok > 20 && ok < 100, "both outcomes must occur, {ok} parsed");
     }
 
     #[test]

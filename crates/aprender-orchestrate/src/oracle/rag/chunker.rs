@@ -57,12 +57,18 @@ impl SemanticChunker {
     pub fn split(&self, text: &str) -> Vec<Chunk> {
         let mut chunks = Vec::new();
         let mut current_pos = 0;
+        // Newlines in text[..counted_to]. Positions only move forward, so each
+        // chunk adds the newlines since the last one instead of recounting.
+        let mut newlines = 0;
+        let mut counted_to = 0;
 
         while current_pos < text.len() {
             let (chunk_text, end_pos) = self.extract_chunk(text, current_pos);
 
             if !chunk_text.trim().is_empty() {
-                let start_line = text[..current_pos].matches('\n').count() + 1;
+                newlines += text[counted_to..current_pos].matches('\n').count();
+                counted_to = current_pos;
+                let start_line = newlines + 1;
                 let end_line = start_line + chunk_text.matches('\n').count();
 
                 chunks.push(Chunk {
@@ -264,6 +270,47 @@ fn baz() {
                 assert!(chunk.content.len() <= chunker.chunk_size + 20); // Some tolerance
             }
         }
+    }
+
+    /// `start_line` counted from the start of the text, as each chunk used to do.
+    #[test]
+    fn test_chunk_lines_equal_a_count_from_the_start() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        const PIECES: [&str; 10] = [
+            "\n",
+            "\n\n",
+            "\r\n",
+            "   \n",
+            "\nfn f() {",
+            "a",
+            "word ",
+            "\u{e9}",
+            "\u{1f600}",
+            "    ",
+        ];
+        let mut chunks_seen = 0;
+        for _ in 0..300 {
+            let len = next(400);
+            let text: String = (0..len).map(|_| PIECES[next(PIECES.len())]).collect();
+            for (size, overlap) in [(1, 0), (7, 3), (64, 8), (64, 64), (512, 64), (3, 90)] {
+                let chunker =
+                    SemanticChunker::new(size, overlap, SemanticChunker::default_separators());
+                for chunk in chunker.split(&text) {
+                    let start = text[..chunk.start_offset].matches('\n').count() + 1;
+                    let end = start + chunk.content.matches('\n').count();
+                    assert_eq!((chunk.start_line, chunk.end_line), (start, end));
+                    assert_eq!(chunk.content, text[chunk.start_offset..chunk.end_offset]);
+                    chunks_seen += 1;
+                }
+            }
+        }
+        assert!(chunks_seen > 10_000);
     }
 
     #[test]

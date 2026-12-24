@@ -1,5 +1,6 @@
 //! Every check takes a world. It must hold on the real one and fail on the empty one.
 extern crate alloc;
+use super::pilot::play;
 use super::*;
 
 /// The account a step tells, and every question it asks.
@@ -26,6 +27,11 @@ const fn press(burn: bool, turn: Turn) -> Press {
 const COAST: Press = press(false, Turn::None);
 const BURN: Press = press(true, Turn::None);
 
+/// A start that exists. It stands before `super::start`, which may refuse.
+fn start(k: i64) -> State<i64> {
+    super::start(k).expect("a start from 0 to 63")
+}
+
 /// One tick without listening.
 fn go(w: World, s: State<i64>, i: Press) -> State<i64> {
     w(s, i, &mut |_| {}, &mut |_, _| {})
@@ -48,6 +54,10 @@ macro_rules! on_both {
 on_both!(every_start_moves_one_tick gravity_adds_up a_press_turns_and_pushes a_lighter_craft_pushes_harder);
 on_both!(a_dry_tank_stays_dry the_account_adds_up no_number_leaves_32_bits);
 on_both!(every_end_has_its_reason the_end_is_final a_landing_asks_in_order the_fingerprint_never_moves);
+on_both!(the_pilot_lands_every_start sixty_four_plays_never_move);
+on_both!(only_the_64_starts_begin the_push_table_follows_its_rule);
+on_both!(the_fingerprint_repeats_after_64_states);
+on_both!(a_landed_craft_stays);
 
 /// The 64 starts differ in place and sideways speed, and in nothing else.
 fn every_start_moves_one_tick(w: World) -> bool {
@@ -116,7 +126,7 @@ fn the_account_adds_up(w: World) -> bool {
     (s.t, s.fuel, taken) == (500, 0, 3_500) && s.vy == given - taken
 }
 
-/// Each of the six presses, held from each start. Every play ends within 3175 ticks.
+/// Each of the six presses, held from each start. Each of these plays ends within 3175 ticks.
 fn no_number_leaves_32_bits(w: World) -> bool {
     let small = |v: i64| i32::try_from(v).is_ok();
     let one = go(w, start(0), BURN);
@@ -187,6 +197,24 @@ fn the_end_is_final(w: World) -> bool {
     (s.phase, s.y) == (Phase::Crashed, 0) && after == s && (told, asked) == (0, 0)
 }
 
+/// A soft touch-down on the pad. After it no press moves the craft, tick after tick, and nothing is
+/// told or asked.
+fn a_landed_craft_stays(w: World) -> bool {
+    let landed = go(w, low(PAD.0, 0, -100, 0), COAST);
+    let mark = fingerprint(0, &landed);
+    landed.phase == Phase::Landed
+        && [Turn::Left, Turn::None, Turn::Right].iter().all(|&turn| {
+            [false, true].iter().all(|&burn| {
+                let (mut s, mut told, mut asked) = (landed, 0, 0);
+                (0..64).all(|_| {
+                    let i = press(burn, turn);
+                    s = w(s, i, &mut |_| asked += 1, &mut |_, _| told += 1);
+                    s == landed && fingerprint(0, &s) == mark && (told, asked) == (0, 0)
+                })
+            })
+        })
+}
+
 /// The questions of a touch-down, in order. A pair stops at its first "no", the three tests do not.
 fn a_landing_asks_in_order(w: World) -> bool {
     let asked = |s| {
@@ -214,4 +242,67 @@ fn the_fingerprint_never_moves(w: World) -> bool {
         && play(63, BURN) == 16_351_617_684_925_696_436
         && play(31, press(true, Turn::Right)) == 567_462_038_833_410_585
         && fingerprint(0, &soft) == 17_296_170_468_119_063_043
+}
+
+/// From each of the 64 starts the pilot lands, all safe, in time.
+fn the_pilot_lands_every_start(w: World) -> bool {
+    (0..64).all(|k| {
+        play(k, |s, i| go(w, s, i)).is_some_and(|end| {
+            end.phase == Phase::Landed && why(&end) == Because::AllSafe && end.t <= 3_175
+        })
+    })
+}
+
+/// One number over every state of the pilot's 64 plays.
+fn sixty_four_plays_never_move(w: World) -> bool {
+    let mut h = 0;
+    for k in 0..64 {
+        play(k, |s, i| {
+            let next = go(w, s, i);
+            h = fingerprint(h, &next);
+            next
+        });
+    }
+    h == 1_256_559_200_517_713_651
+}
+
+/// A number outside 0 to 63 begins nothing: no state and no play.
+fn only_the_64_starts_begin(w: World) -> bool {
+    let refused = |&k: &i64| super::start::<i64>(k).is_none() && play(k, |s, _| s).is_none();
+    [-1, 64, i64::MIN, i64::MAX].iter().all(refused)
+        && [0, 63].iter().all(|&k| go(w, start(k), COAST).t == 1)
+}
+
+/// All 8 rows of 13, read through the world, against the rule written beside the table: sines in
+/// millionths, forces in hundredths.
+fn the_push_table_follows_its_rule(w: World) -> bool {
+    const SIN: [i64; 7] = [0, 258_819, 500_000, 707_107, 866_025, 965_926, 1_000_000];
+    const FORCE: [i64; 8] = [1_445, 1_525, 1_660, 1_800, 1_930, 2_130, 2_360, 2_630];
+    let rounded = |v: i64| (v + 50_000_000) / 100_000_000;
+    let rows = FORCE.iter().zip([420, 367, 315, 262, 210, 157, 105, 52]);
+    rows.into_iter().all(|(f, fuel)| {
+        (-6..=6).all(|tilt: i64| {
+            let s = State {
+                fuel,
+                tilt,
+                ..start(0)
+            };
+            let next = go(w, s, BURN);
+            let lean = tilt.unsigned_abs() as usize;
+            let side = tilt.signum() * rounded(f * SIN[lean]);
+            (next.vx - s.vx, next.vy + 7) == (side, rounded(f * SIN[6 - lean]))
+        })
+    })
+}
+
+/// The limit of the fingerprint, shown openly. These states are no play.
+fn the_fingerprint_repeats_after_64_states(w: World) -> bool {
+    let a = start(0);
+    let b = go(w, a, BURN);
+    let chain = |first, last, apart: usize| {
+        let between = core::iter::repeat_n(a, apart - 1);
+        let states = [first].into_iter().chain(between).chain([last]);
+        states.fold(0, |h, s| fingerprint(h, &s))
+    };
+    chain(a, b, 1) != chain(b, a, 1) && chain(a, b, 64) == chain(b, a, 64)
 }

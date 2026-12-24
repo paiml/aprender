@@ -35,7 +35,7 @@
 //! }
 //! ```
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Association rule: antecedent => consequent
 #[derive(Debug, Clone, PartialEq)]
@@ -94,8 +94,57 @@ pub struct AssociationRule {
 pub struct Apriori {
     min_support: f64,
     min_confidence: f64,
-    frequent_itemsets: Vec<(HashSet<usize>, f64)>, // (itemset, support)
+    frequent_itemsets: Vec<(Vec<usize>, f64)>, // (items ascending, support)
     rules: Vec<AssociationRule>,
+}
+
+/// Transactions containing each frequent item, by ascending position.
+///
+/// The support of an itemset is then the size of an intersection of sorted
+/// lists, with no need to search every transaction.
+struct TransactionIndex {
+    positions: HashMap<usize, Vec<usize>>,
+    n_transactions: usize,
+}
+
+impl TransactionIndex {
+    fn new(transactions: &[Vec<usize>], frequent_1_itemsets: &[(Vec<usize>, f64)]) -> Self {
+        let mut positions: HashMap<usize, Vec<usize>> = frequent_1_itemsets
+            .iter()
+            .map(|(itemset, _)| (itemset[0], Vec::new()))
+            .collect();
+        for (position, transaction) in transactions.iter().enumerate() {
+            for item in transaction {
+                if let Some(list) = positions.get_mut(item) {
+                    // An item repeated in one transaction counts once
+                    if list.last() != Some(&position) {
+                        list.push(position);
+                    }
+                }
+            }
+        }
+        Self {
+            positions,
+            n_transactions: transactions.len(),
+        }
+    }
+
+    /// Fraction of transactions containing all `items`, which must be
+    /// non-empty and frequent. Equal to [`Apriori::calculate_support`].
+    fn support(&self, items: &[usize]) -> f64 {
+        let mut common = self.positions[&items[0]].clone();
+        for item in &items[1..] {
+            let list = &self.positions[item];
+            let mut next = 0;
+            common.retain(|&position| {
+                while next < list.len() && list[next] < position {
+                    next += 1;
+                }
+                list.get(next) == Some(&position)
+            });
+        }
+        common.len() as f64 / self.n_transactions as f64
+    }
 }
 
 impl Apriori {
@@ -137,9 +186,8 @@ impl Apriori {
         self
     }
 
-    /// Find all frequent 1-itemsets.
-    fn find_frequent_1_itemsets(&self, transactions: &[Vec<usize>]) -> Vec<(HashSet<usize>, f64)> {
-        use std::collections::HashMap;
+    /// Find all frequent 1-itemsets, by ascending item.
+    fn find_frequent_1_itemsets(&self, transactions: &[Vec<usize>]) -> Vec<(Vec<usize>, f64)> {
         let mut item_counts: HashMap<usize, usize> = HashMap::new();
 
         // Count occurrences of each item
@@ -156,39 +204,40 @@ impl Apriori {
         for (item, count) in item_counts {
             let support = count as f64 / n_transactions;
             if support >= self.min_support {
-                let mut itemset = HashSet::new();
-                itemset.insert(item);
-                frequent_1_itemsets.push((itemset, support));
+                frequent_1_itemsets.push((vec![item], support));
             }
         }
 
+        frequent_1_itemsets.sort_unstable_by_key(|(itemset, _)| itemset[0]);
         frequent_1_itemsets
     }
 
     /// Generate candidate k-itemsets from frequent (k-1)-itemsets.
-    fn generate_candidates(&self, prev_itemsets: &[(HashSet<usize>, f64)]) -> Vec<HashSet<usize>> {
+    ///
+    /// `prev_itemsets` must be in lexicographic order; the result is too. Each
+    /// candidate is built once, from the two subsets that lack its last and its
+    /// second-to-last item, so there are no duplicates to search for.
+    fn generate_candidates(prev_itemsets: &[(Vec<usize>, f64)]) -> Vec<Vec<usize>> {
+        let frequent: HashSet<&[usize]> = prev_itemsets
+            .iter()
+            .map(|(itemset, _)| itemset.as_slice())
+            .collect();
         let mut candidates = Vec::new();
 
-        // For each pair of (k-1)-itemsets
-        for i in 0..prev_itemsets.len() {
-            for j in (i + 1)..prev_itemsets.len() {
-                let set1 = &prev_itemsets[i].0;
-                let set2 = &prev_itemsets[j].0;
+        for (i, (first, _)) in prev_itemsets.iter().enumerate() {
+            let prefix = &first[..first.len() - 1];
 
-                // Join step: combine two (k-1)-itemsets that differ by exactly one item
-                let union: HashSet<usize> = set1.union(set2).copied().collect();
+            // Join step: the itemsets sharing this prefix are adjacent
+            for (second, _) in &prev_itemsets[i + 1..] {
+                let Some(last) = second.strip_prefix(prefix) else {
+                    break;
+                };
+                let mut candidate = first.clone();
+                candidate.extend_from_slice(last);
 
-                // If union has k items, it's a valid candidate
-                if union.len() == set1.len() + 1 {
-                    // Prune step: ensure all (k-1)-subsets are frequent
-                    if self.has_infrequent_subset(&union, prev_itemsets) {
-                        continue;
-                    }
-
-                    // Avoid duplicates
-                    if !candidates.contains(&union) {
-                        candidates.push(union);
-                    }
+                // Prune step: ensure all (k-1)-subsets are frequent
+                if !Self::has_infrequent_subset(&candidate, &frequent) {
+                    candidates.push(candidate);
                 }
             }
         }
@@ -196,41 +245,27 @@ impl Apriori {
         candidates
     }
 
-    /// Check if an itemset has any infrequent subset.
-    #[allow(clippy::unused_self)]
-    fn has_infrequent_subset(
-        &self,
-        itemset: &HashSet<usize>,
-        prev_itemsets: &[(HashSet<usize>, f64)],
-    ) -> bool {
-        // For each (k-1)-subset of itemset
-        for &item in itemset {
-            let mut subset = itemset.clone();
-            subset.remove(&item);
-
-            // Check if this subset is frequent
-            let is_frequent = prev_itemsets
-                .iter()
-                .any(|(freq_set, _)| freq_set == &subset);
-
-            if !is_frequent {
-                return true; // Has infrequent subset
-            }
-        }
-
-        false // All subsets are frequent
+    /// Check if an itemset has any infrequent subset one item smaller.
+    fn has_infrequent_subset(itemset: &[usize], frequent: &HashSet<&[usize]>) -> bool {
+        let mut subset = Vec::with_capacity(itemset.len());
+        (0..itemset.len()).any(|skipped| {
+            subset.clear();
+            subset.extend_from_slice(&itemset[..skipped]);
+            subset.extend_from_slice(&itemset[skipped + 1..]);
+            !frequent.contains(subset.as_slice())
+        })
     }
 
     /// Prune candidates by minimum support.
     fn prune_candidates(
         &self,
-        candidates: Vec<HashSet<usize>>,
-        transactions: &[Vec<usize>],
-    ) -> Vec<(HashSet<usize>, f64)> {
+        candidates: Vec<Vec<usize>>,
+        index: &TransactionIndex,
+    ) -> Vec<(Vec<usize>, f64)> {
         let mut frequent = Vec::new();
 
         for candidate in candidates {
-            let support = Self::calculate_support(&candidate, transactions);
+            let support = index.support(&candidate);
             if support >= self.min_support {
                 frequent.push((candidate, support));
             }
@@ -240,47 +275,55 @@ impl Apriori {
     }
 
     /// Generate association rules from frequent itemsets.
-    fn generate_rules(&mut self, transactions: &[Vec<usize>]) {
+    ///
+    /// Every subset of a frequent itemset passed the prune step, so its support
+    /// is already known. The supports of single items are taken from `index`:
+    /// the frequent 1-itemsets count an item once per occurrence, a rule counts
+    /// it once per transaction.
+    fn generate_rules(&mut self, index: &TransactionIndex) {
         let mut rules = Vec::new();
+        let supports: HashMap<&[usize], f64> = self
+            .frequent_itemsets
+            .iter()
+            .map(|(itemset, support)| match itemset.len() {
+                1 => (itemset.as_slice(), index.support(itemset)),
+                _ => (itemset.as_slice(), *support),
+            })
+            .collect();
 
         // For each frequent itemset with at least 2 items
-        for (itemset, itemset_support) in &self.frequent_itemsets {
-            if itemset.len() < 2 {
+        for (items, itemset_support) in &self.frequent_itemsets {
+            if items.len() < 2 {
                 continue;
             }
 
             // Generate all non-empty proper subsets as antecedents
-            let items: Vec<usize> = itemset.iter().copied().collect();
-            let subsets = self.generate_subsets(&items);
-
-            for antecedent_items in subsets {
-                if antecedent_items.is_empty() || antecedent_items.len() == items.len() {
+            for antecedent in self.generate_subsets(items) {
+                if antecedent.is_empty() || antecedent.len() == items.len() {
                     continue; // Skip empty and full sets
                 }
 
-                // Consequent = itemset \ antecedent
-                let antecedent_set: HashSet<usize> = antecedent_items.iter().copied().collect();
-                let consequent_set: HashSet<usize> =
-                    itemset.difference(&antecedent_set).copied().collect();
-
                 // Calculate confidence = support(itemset) / support(antecedent)
-                let antecedent_support = Self::calculate_support(&antecedent_set, transactions);
-                let confidence = itemset_support / antecedent_support;
+                let confidence = itemset_support / supports[antecedent.as_slice()];
 
                 if confidence >= self.min_confidence {
-                    // Calculate lift = confidence / support(consequent)
-                    let consequent_support = Self::calculate_support(&consequent_set, transactions);
-                    let lift = confidence / consequent_support;
+                    // Consequent = itemset \ antecedent
+                    let consequent: Vec<usize> = items
+                        .iter()
+                        .filter(|item| !antecedent.contains(item))
+                        .copied()
+                        .collect();
 
-                    let rule = AssociationRule {
-                        antecedent: antecedent_items,
-                        consequent: consequent_set.into_iter().collect(),
+                    // Calculate lift = confidence / support(consequent)
+                    let lift = confidence / supports[consequent.as_slice()];
+
+                    rules.push(AssociationRule {
+                        antecedent,
+                        consequent,
                         support: *itemset_support,
                         confidence,
                         lift,
-                    };
-
-                    rules.push(rule);
+                    });
                 }
             }
         }
@@ -324,6 +367,7 @@ impl Apriori {
 
         // Step 1: Find frequent 1-itemsets
         let mut current_itemsets = self.find_frequent_1_itemsets(transactions);
+        let index = TransactionIndex::new(transactions, &current_itemsets);
 
         // Step 2: Iteratively generate frequent k-itemsets (k >= 2)
         loop {
@@ -335,17 +379,17 @@ impl Apriori {
             self.frequent_itemsets.extend(current_itemsets.clone());
 
             // Generate candidates for next level
-            let candidates = self.generate_candidates(&current_itemsets);
+            let candidates = Self::generate_candidates(&current_itemsets);
             if candidates.is_empty() {
                 break;
             }
 
             // Prune candidates by support
-            current_itemsets = self.prune_candidates(candidates, transactions);
+            current_itemsets = self.prune_candidates(candidates, &index);
         }
 
         // Step 3: Generate association rules from frequent itemsets
-        self.generate_rules(transactions);
+        self.generate_rules(&index);
 
         // Sort frequent itemsets by support descending
         self.frequent_itemsets.sort_by(|a, b| {
@@ -366,10 +410,7 @@ impl Apriori {
     /// Returns a vector of (itemset, support) tuples sorted by support descending.
     #[must_use]
     pub fn get_frequent_itemsets(&self) -> Vec<(Vec<usize>, f64)> {
-        self.frequent_itemsets
-            .iter()
-            .map(|(itemset, support)| (itemset.iter().copied().collect(), *support))
-            .collect()
+        self.frequent_itemsets.clone()
     }
 
     /// Get the generated association rules.
@@ -418,3 +459,7 @@ impl Default for Apriori {
 #[cfg(test)]
 #[path = "mining_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests_apriori_reference.rs"]
+mod tests_apriori_reference;

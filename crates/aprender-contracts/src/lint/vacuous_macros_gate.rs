@@ -42,14 +42,21 @@ fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut V
 
 fn skip_cfg_test(t: &[Tt], i: usize) -> Option<usize> {
     let is_cfg = matches!(t.get(i..i + 2), Some([Tt::Punct(p), Tt::Group(g)])
-        if p.as_char() == '#' && g.delimiter() == Del::Bracket
-            && g.stream().to_string().replace(' ', "") == "cfg(test)");
+        if p.as_char() == '#' && g.delimiter() == Del::Bracket && is_cfg_test(g.stream()));
     let is_end = |x: &Tt| {
         matches!(x, Tt::Group(b) if b.delimiter() == Del::Brace)
             || matches!(x, Tt::Punct(s) if s.as_char() == ';')
     };
     let rest = t.get(i + 2..).unwrap_or(&[]);
     is_cfg.then(|| rest.iter().position(is_end).map_or(t.len(), |k| i + k + 3))
+}
+
+/// Does `s` print as `cfg(test)`, spaces aside? Printing is the slow part, and most attributes (`#[doc = "…"]`,
+/// `#[derive(…)]`) are ruled out by their first token: the print begins with it.
+fn is_cfg_test(s: Ts) -> bool {
+    let first = s.clone().into_iter().next();
+    matches!(first, Some(Tt::Ident(id)) if "cfg".starts_with(&id.to_string()))
+        && s.to_string().replace(' ', "") == "cfg(test)"
 }
 
 fn ident_str(id: &proc_macro2::Ident) -> String {
@@ -94,13 +101,20 @@ fn vacuous_at(t: &[Tt], i: usize, map: &BTreeMap<String, String>) -> Option<Stri
     let [Tt::Ident(id), Tt::Punct(b), Tt::Group(g)] = t.get(i..i + 3)? else {
         return None;
     };
-    let (name, raw) = (ident_str(id), g.stream().to_string().replace(' ', ""));
+    if b.as_char() != '!' || g.delimiter() == Del::None {
+        return None;
+    }
+    let name = ident_str(id);
     let orig = map.get(&name).map_or(name.as_str(), String::as_str);
+    let pre = orig.starts_with("contract_pre_");
+    let post = orig.starts_with("contract_post_");
+    if !pre && !post {
+        return None; // before the body is printed: this is every other macro call
+    }
+    let raw = g.stream().to_string().replace(' ', "");
     let a = raw.strip_suffix(',').unwrap_or(&raw);
-    let ok = b.as_char() == '!' && g.delimiter() != Del::None;
-    let hit = (orig.starts_with("contract_pre_") && a.is_empty())
-        || (orig.starts_with("contract_post_") && matches!(a, "()" | "&()"));
-    (ok && hit).then(|| orig.to_string())
+    let hit = (pre && a.is_empty()) || (post && matches!(a, "()" | "&()"));
+    hit.then(|| orig.to_string())
 }
 
 fn walk(rel: &str, s: Ts, hits: &mut Vec<String>, map: &BTreeMap<String, String>) {
@@ -140,6 +154,31 @@ fn findings_of(d: &Path, b: Option<usize>, hits: &[String], errs: &[String]) -> 
     out
 }
 
+/// The vacuous calls in one file, or why it could not be read or lexed.
+fn scan_file(root: &Path, f: &Path) -> Result<Vec<String>, String> {
+    let rel = f.strip_prefix(root).unwrap_or(f).to_string_lossy();
+    let lexed = std::fs::read_to_string(f)
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            let ts = text.parse::<Ts>().map_err(|e| e.to_string())?;
+            Ok((ts, may_call_contract_macro(&text)))
+        });
+    // Every file is lexed, so that one that does not lex is always reported.
+    let (ts, may_call) = lexed.map_err(|e| format!("{rel}: read/lex error: {e}"))?;
+    let mut hits = Vec::new();
+    if may_call {
+        let aliases = resolve_aliases(ts.clone());
+        walk(&rel.replace('\\', "/"), ts, &mut hits, &aliases);
+    }
+    Ok(hits)
+}
+
+/// A call can only be a hit under a name that begins with one of these, or under an alias of such a name, which
+/// spells it out too.
+fn may_call_contract_macro(text: &str) -> bool {
+    text.contains("contract_pre_") || text.contains("contract_post_")
+}
+
 /// The `vacuous-macros` gate over `contract_dir`'s repo root.
 #[must_use]
 pub fn run_vacuous_macros_gate(contract_dir: &Path) -> RatchetOutcome {
@@ -150,15 +189,10 @@ pub fn run_vacuous_macros_gate(contract_dir: &Path) -> RatchetOutcome {
     if files.is_empty() && errs.is_empty() {
         return RatchetOutcome::Declined("no Rust source under crates/**/src/".into());
     }
-    for f in &files {
-        let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy();
-        let text = std::fs::read_to_string(f).map_err(|e| e.to_string());
-        match text.and_then(|t| t.parse::<Ts>().map_err(|e| e.to_string())) {
-            Ok(ts) => {
-                let a = resolve_aliases(ts.clone());
-                walk(&rel.replace('\\', "/"), ts, &mut hits, &a);
-            }
-            Err(e) => errs.push(format!("{rel}: read/lex error: {e}")),
+    for scanned in crate::par::map(&files, |f| scan_file(&root, f)) {
+        match scanned {
+            Ok(mut vacuous) => hits.append(&mut vacuous),
+            Err(e) => errs.push(e),
         }
     }
     let base = baseline_of(contract_dir, COUNT_KEY);

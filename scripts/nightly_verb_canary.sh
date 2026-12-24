@@ -40,7 +40,9 @@ if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   echo "FAIL [$HOST] UNWRITABLE_OUT_DIR: $OUT_DIR" >&2; exit 3
 fi
 clear_receipt; if [ -e "$OUT_DIR/canary-${HOST}.json" ] || [ -e "$OUT_DIR/canary-${HOST}.json.sha256" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] STALE_RECEIPT_UNREMOVABLE: $OUT_DIR" >&2; exit 3; fi
-install -d "$OUT_DIR" "$SCRATCH_ROOT"; SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
+[ -d "$OUT_DIR" ] || install -d "$OUT_DIR"
+[ -d "$SCRATCH_ROOT" ] || install -d "$SCRATCH_ROOT"
+SCRATCH_DIR="$(mktemp -d "$SCRATCH_ROOT/canary-${HOST}-XXXXXX")"
 [ -n "${CANARY_SCRATCH_TRACE:-}" ] && printf '%s\n' "$SCRATCH_DIR" > "$CANARY_SCRATCH_TRACE"
 if [ -n "${CANARY_HOST_CHECK_CMD:-}" ]; then bash -c "$CANARY_HOST_CHECK_CMD" >/dev/null 2>&1 || fail "UNREACHABLE_HOST"; fi
 APR_BIN_PATH="$(command -v "$APR_BIN" 2>/dev/null || true)"; [ -n "$APR_BIN_PATH" ] && [ -f "$APR_BIN_PATH" ] && [ -x "$APR_BIN_PATH" ] || fail "MISSING_APR_BIN: '$APR_BIN'"

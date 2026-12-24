@@ -148,6 +148,17 @@ function pPrim(   t, n, v, a, b, u0, ua, ub) {
 function ev_expr(e, ev,    v) { EV = ev; bad = 0; unk = 0; tok(e); tp = 1; if (bad) return "UNPARSEABLE"; v = pOr(); if (bad || tp <= nt) return "UNPARSEABLE"; gsub(/ /, "", v); return v }
 function resolve(raw, ev,    e) { raw = unq(raw); if (match(raw, /^\$\{\{.*\}\}$/)) { e = substr(raw, 4, length(raw)-5); return ev_expr(e, ev) }; gsub(/ /, "", raw); return raw }
 function ifval(raw, ev,    e) { raw = trim(raw); if (raw == "") return 1; if (match(raw, /^\$\{\{.*\}\}$/)) raw = substr(raw, 4, length(raw)-5); e = ev_expr(raw, ev); if (e == "UNPARSEABLE") { unparse[wf_ "|" job_] = raw; return 1 }; return truthy(e) }
+# The two jobs that only add up results may leave the X64 seats on a pull_request: ci.yml `ci-gate` and `gate`, exactly
+# this label pair, and only while the one step that runs on a pull_request is the verdict step (no checkout, no action,
+# no other script; those stay skipped there). Unreadable steps (none seen) = no exception.
+function light_ok(w, j, a1, a2,    k, si, n, want) {
+  if (w != "ci.yml") return 0
+  if (j == "ci-gate") want = "The sovereign-ci gate section\047s result"; else if (j == "gate") want = "Check required sections"; else return 0
+  if (a1 != "[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]" || a2 != "[\"self-hosted\",\"gate-light\"]") return 0
+  k = w "|" j; n = 0
+  for (si = 1; si <= nstep[k]; si++) if (ifval(sif[k, si], "pull_request")) { if (sname[k, si] != want || suses[k, si] != "") return 0; n++ }
+  return n == 1
+}
 function viol(kind, w, j, d, msg,    key) { gsub(/ /, "_", d); key = kind "|" w "|" j "|" d; if (kind != "live-mq-off" && (key in allowed)) { used[key] = 1; return }; if (kind == "live-mq-off") printf "RED %s: %s %s: %s  [enable merge_queue ruleset]\n", kind, w, (j == "-" ? "" : j), msg; else printf "RED %s: %s %s: %s  [allow %s %s %s %s]\n", kind, w, (j == "-" ? "" : j), msg, kind, w, j, d; bad_n++ }
 FNR == 1 { top = ""; ontrig = ""; job = ""; jsec = ""; sidx = 0; in_mat = 0; in_br = 0; in_paths = 0; wf = FILENAME; sub(/.*\//, "", wf) }
 FILENAME == alfile {
@@ -203,7 +214,7 @@ END {
       }
       for (e = 2; e <= 3; e++) {
         ev = EVS[e]; if (!ran[key "|" ev]) continue
-        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); rp = a1; sub(/clean-room/, "tier2", rp); rp2 = a1; sub(/clean-room/, "ci", rp2); if (a1 != a2 && !(ap[3] == "runs-on" && ev == "pull_request" && a1 ~ /clean-room/ && (rp == a2 || rp2 == a2))) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
+        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); rp = a1; sub(/clean-room/, "tier2", rp); rp2 = a1; sub(/clean-room/, "ci", rp2); if (a1 != a2 && !(ap[3] == "runs-on" && ev == "pull_request" && a1 ~ /clean-room/ && (rp == a2 || rp2 == a2)) && !(ap[3] == "runs-on" && ev == "pull_request" && light_ok(w, j, a1, a2))) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
         for (si = 1; si <= nstep[key]; si++) { snm = (sname[key, si] != "" ? sname[key, si] : (suses[key, si] != "" ? suses[key, si] : "#" si)); if (ifval(sif[key, si], "push") && !ifval(sif[key, si], ev)) viol("step", w, j, snm, "step runs on push but not on " ev) }
       }
       for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j && resolve(rawattr[ak], "push") == "UNPARSEABLE") viol("attr", w, j, ap[3], ap[3] " unparseable (fail closed)") }
@@ -271,6 +282,35 @@ case_run "M20 job header with inline comment" 1 "" "s/^  shard:\$/  shard: # inl
 case_run "A2 unknown-context contains() stays truthy on push" 0 $'allow step ci.yml shard test -- post-merge step\n' "s/^      - name: test\$/      - if: always() \&\& github.event_name == ${Q}push${Q} \&\& contains(steps.wait.outputs.deferred, ${Q}codecov${Q})\n        name: test/"
 case_run "M21 mg-only guards job without allow is RED" 1 "" "s/^  gate:\$/  guards:\n    if: github.event_name == ${Q}merge_group${Q}\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: [{name: g, run: echo g}]\n  gate:/; s/^    needs: \[build, shard\]\$/    needs: [build, shard, guards]/"
 case_run "A3 mg-only guards job with allow passes offline" 0 $'allow mg-only ci.yml guards - -- merge_group-only guards\n' "s/^  gate:\$/  guards:\n    if: github.event_name == ${Q}merge_group${Q}\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: [{name: g, run: echo g}]\n  gate:/; s/^    needs: \[build, shard\]\$/    needs: [build, shard, guards]/"
+# The light seat pair for the two result-only jobs. Each red row must be red on the runs-on rule itself.
+light_case() {
+  local name=$1 want=$2 job=$3 ev=$4 set=$5 steps=$6 extra=$7 rc=0
+  rm -rf -- "${st:?}/wf"; mkdir -p "$st/wf"; base_ci | sed '/^  gate:$/,$d' >"$st/wf/ci.yml"
+  printf '  %s:\n    needs: [build, shard]\n    if: always()\n    runs-on: ${{ github.event_name == %s && fromJSON(%s) || fromJSON(%s) }}\n%b\n' "$job" "$Q$ev$Q" "$Q$set$Q" "$Q$CLEAN$Q" "$steps" >>"$st/wf/ci.yml"
+  printf 'required ci.yml %s\n%b' "$job" "$extra" >"$st/allow.txt"
+  "$0" --workflows "$st/wf" --allow "$st/allow.txt" >"$st/out" 2>&1 || rc=$?
+  if [ "$rc" = "$want" ] && { [ "$want" = 0 ] || grep "^RED attr: ci.yml $job: runs-on differs" "$st/out" >/dev/null; }; then printf 'ok   %s (rc=%s)\n' "$name" "$rc"
+  else printf 'FAIL %s: want rc=%s got rc=%s\n' "$name" "$want" "$rc"; sed 's/^/     /' "$st/out"; fail=1; fi
+}
+CLEAN='["self-hosted","Linux","X64","clean-room"]'
+LIGHT='["self-hosted","gate-light"]'
+PRE="if: github.event_name != ${Q}pull_request${Q}"
+V_GATE='    steps:\n      - name: Check required sections\n        run: echo verdict'
+V_CIGATE="    steps:\\n      - name: The sovereign-ci gate section${Q}s result\\n        run: echo verdict"
+CO='\n      - uses: actions/checkout@v7'
+SCRIPT='\n      - name: repo script'
+RUN='\n        run: sh scripts/x.sh'
+A_CO='allow step ci.yml gate actions/checkout@v7 -- push only\n'
+A_SC='allow step ci.yml gate repo_script -- push only\n'
+light_case "A7 gate on the light pair, repo steps skipped on a pull_request" 0 gate pull_request "$LIGHT" "$V_GATE$CO\\n        $PRE$SCRIPT\\n        $PRE$RUN" "$A_CO$A_SC"
+light_case "A8 ci-gate on the light pair" 0 ci-gate pull_request "$LIGHT" "$V_CIGATE" ""
+light_case "M25 light pair and the checkout runs on a pull_request" 1 gate pull_request "$LIGHT" "$V_GATE$CO$SCRIPT\\n        $PRE$RUN" "$A_SC"
+light_case "M26 light pair and a repo script runs on a pull_request" 1 gate pull_request "$LIGHT" "$V_GATE$CO\\n        $PRE$SCRIPT$RUN" "$A_CO"
+light_case "M27 another job on the light pair" 1 other pull_request "$LIGHT" "$V_GATE" ""
+light_case "M28 merge_group on the light pair" 1 gate merge_group "$LIGHT" "$V_GATE" ""
+light_case "M29 light pair plus a spot label" 1 gate pull_request '["self-hosted","gate-light","burst-x64"]' "$V_GATE" ""
+light_case "M30 light pair plus X64" 1 gate pull_request '["self-hosted","X64","gate-light"]' "$V_GATE" ""
+light_case "M31 light pair and steps the checker cannot read" 1 gate pull_request "$LIGHT" '    steps: [{uses: actions/checkout@v7}]' ""
 case_live() {
   local name=$1 want=$2 extra=$3 mut=$4 rs=$5 rc=0
   rm -rf -- "${st:?}/wf"; mkdir -p "$st/wf"; base_ci >"$st/wf/ci.yml"

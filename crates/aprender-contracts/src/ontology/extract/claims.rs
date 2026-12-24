@@ -608,16 +608,26 @@ impl DocStats {
 /// file.
 #[must_use]
 pub fn entity_docs(contract_dir: &Path, ty: &str) -> Vec<(String, String, serde_yaml::Value)> {
-    use super::pv_contract::scalar;
-    super::pv_contract::documents(contract_dir)
+    entity_docs_in(&super::pv_contract::documents(contract_dir), ty)
         .into_iter()
+        .map(|(stem, r, doc)| (stem.to_string(), r, doc.clone()))
+        .collect()
+}
+
+/// [`entity_docs`] over a corpus already read.
+pub(crate) fn entity_docs_in<'a>(
+    docs: &'a [super::pv_contract::Document],
+    ty: &str,
+) -> Vec<(&'a str, String, &'a serde_yaml::Value)> {
+    use super::pv_contract::scalar;
+    docs.iter()
         .filter_map(|(stem, _rel, doc)| {
             let entity = doc.get("entity");
             if scalar(entity.and_then(|e| e.get("type"))).as_deref() != Some(ty) {
                 return None;
             }
             let r = scalar(entity.and_then(|e| e.get("ref")))?;
-            Some((stem, r, doc))
+            Some((stem.as_str(), r, doc))
         })
         .collect()
 }

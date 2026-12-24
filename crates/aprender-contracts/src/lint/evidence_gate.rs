@@ -108,8 +108,9 @@ pub fn run_evidence_gate(contract_dir: &Path) -> EvidenceOutcome {
     let mut files = Vec::new();
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
-    for file in files.iter().filter(|f| **f != sigma_path) {
-        c.observe(&sigma, census_sha.as_deref(), file);
+    files.retain(|file| *file != sigma_path);
+    for (file, doc) in files.iter().zip(super::read_values(&files)) {
+        c.observe(&sigma, census_sha.as_deref(), file, doc);
     }
     if c.carrying == 0 {
         return EvidenceOutcome::NoEvidence {
@@ -184,13 +185,15 @@ struct Census {
 }
 
 impl Census {
-    /// Read one file. Not YAML, or not a mapping, is the `validate` gate's business and is skipped here.
-    fn observe(&mut self, sigma: &Sigma, census_sha: Option<&str>, file: &Path) {
-        let Some(doc) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-            .filter(serde_yaml::Value::is_mapping)
-        else {
+    /// Count one file. Not YAML, or not a mapping, is the `validate` gate's business and is skipped here.
+    fn observe(
+        &mut self,
+        sigma: &Sigma,
+        census_sha: Option<&str>,
+        file: &Path,
+        doc: Option<serde_yaml::Value>,
+    ) {
+        let Some(doc) = doc.filter(serde_yaml::Value::is_mapping) else {
             return;
         };
         self.checked += 1;

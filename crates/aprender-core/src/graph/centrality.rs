@@ -135,6 +135,7 @@ impl GraphCentrality for Graph {
         let n = self.num_nodes();
         let mut ranks = vec![1.0 / n as f64; n];
         let mut new_ranks = vec![0.0; n];
+        let (offsets, sources) = self.incoming_csr();
 
         for _ in 0..max_iter {
             // Handle dangling nodes (nodes with no outgoing edges)
@@ -150,12 +151,10 @@ impl GraphCentrality for Graph {
             // Compute new ranks with Kahan summation
             #[allow(clippy::needless_range_loop)]
             for v in 0..n {
-                let incoming_neighbors = self.incoming_neighbors(v);
-
                 let mut sum = 0.0;
                 let mut c = 0.0; // Kahan compensation term
 
-                for u in &incoming_neighbors {
+                for u in &sources[offsets[v]..offsets[v + 1]] {
                     let out_degree = self.neighbors(*u).len() as f64;
                     if out_degree > 0.0 {
                         let y = (ranks[*u] / out_degree) - c;
@@ -293,11 +292,12 @@ impl GraphCentrality for Graph {
         let n = self.num_nodes();
         let mut x = vec![1.0; n];
         let mut x_new = vec![0.0; n];
+        let (offsets, sources) = self.incoming_csr();
 
         for _ in 0..max_iter {
             #[allow(clippy::needless_range_loop)]
             for v in 0..n {
-                let incoming = self.incoming_neighbors(v);
+                let incoming = &sources[offsets[v]..offsets[v + 1]];
                 let neighbors_sum: f64 = incoming.iter().map(|&u| x[u]).sum();
                 x_new[v] = 1.0 + alpha * neighbors_sum;
             }

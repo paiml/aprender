@@ -39,6 +39,10 @@ pub struct BM25Index {
     doc_freqs: HashMap<String, u32>,
     /// Document lengths: chunk_id -> length
     doc_lengths: HashMap<ChunkId, u32>,
+    /// Sum of `doc_lengths`, kept up to date so that an insert does not re-add
+    /// every length. Not stored: `None` after a reload means "sum it again".
+    #[serde(skip, default)]
+    total_doc_length: Option<u32>,
     /// Average document length
     avg_doc_length: f32,
     /// Total document count
@@ -81,6 +85,7 @@ impl BM25Index {
             inverted_index: HashMap::new(),
             doc_freqs: HashMap::new(),
             doc_lengths: HashMap::new(),
+            total_doc_length: None,
             avg_doc_length: 0.0,
             doc_count: 0,
             k1: 1.2,
@@ -177,34 +182,60 @@ impl BM25Index {
             .collect()
     }
 
-    /// Compute term frequency in a document
-    fn term_frequency(&self, term: &str, chunk_id: ChunkId) -> u32 {
-        self.inverted_index
-            .get(term)
-            .and_then(|postings| postings.iter().find(|(id, _)| *id == chunk_id))
-            .map(|(_, freq)| *freq)
-            .unwrap_or(0)
-    }
-
-    /// Compute BM25 score for a single term
-    fn score_term(&self, term: &str, chunk_id: ChunkId) -> f32 {
-        let tf = self.term_frequency(term, chunk_id) as f32;
-        if tf == 0.0 {
-            return 0.0;
-        }
-
+    /// IDF component: log((N - df + 0.5) / (df + 0.5) + 1)
+    fn idf(&self, term: &str) -> f32 {
         let df = self.doc_freqs.get(term).copied().unwrap_or(0) as f32;
         let n = self.doc_count as f32;
+        ((n - df + 0.5) / (df + 0.5) + 1.0).max(f32::EPSILON).ln()
+    }
+
+    /// TF component with length normalization
+    fn tf_norm(&self, tf: f32, chunk_id: ChunkId) -> f32 {
         let doc_len = self.doc_lengths.get(&chunk_id).copied().unwrap_or(0) as f32;
+        (tf * (self.k1 + 1.0))
+            / (tf + self.k1 * (1.0 - self.b + self.b * doc_len / self.avg_doc_length))
+    }
 
-        // IDF component: log((N - df + 0.5) / (df + 0.5) + 1)
-        let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).max(f32::EPSILON).ln();
+    /// Add the BM25 score of the query term at `position` to every chunk in its
+    /// posting list. `scores` maps a chunk to its score so far and the position
+    /// of the last query term counted for it.
+    fn add_term_scores(
+        &self,
+        position: usize,
+        term: &str,
+        scores: &mut HashMap<ChunkId, (f32, Option<usize>)>,
+    ) {
+        let Some(postings) = self.inverted_index.get(term) else {
+            return;
+        };
+        let idf = self.idf(term);
+        for &(chunk_id, freq) in postings {
+            let (score, counted) = scores.entry(chunk_id).or_insert((0.0, None));
+            // A chunk id that was added twice has two postings; the first one counts.
+            if counted.replace(position) != Some(position) && freq > 0 {
+                *score += idf * self.tf_norm(freq as f32, chunk_id);
+            }
+        }
+    }
 
-        // TF component with length normalization
-        let tf_norm = (tf * (self.k1 + 1.0))
-            / (tf + self.k1 * (1.0 - self.b + self.b * doc_len / self.avg_doc_length));
+    /// Sum of all document lengths
+    fn total_doc_length(&self) -> u32 {
+        self.total_doc_length.unwrap_or_else(|| self.doc_lengths.values().sum())
+    }
 
-        idf * tf_norm
+    /// Record a document's length, replacing the old one if the id is known
+    fn insert_doc_length(&mut self, chunk_id: ChunkId, doc_len: u32) {
+        let total = self.total_doc_length();
+        let replaced = self.doc_lengths.insert(chunk_id, doc_len).unwrap_or(0);
+        self.total_doc_length = Some(total - replaced + doc_len);
+    }
+
+    /// Drop a document's length. False if the id is unknown.
+    fn remove_doc_length(&mut self, chunk_id: ChunkId) -> bool {
+        let total = self.total_doc_length();
+        let removed = self.doc_lengths.remove(&chunk_id);
+        self.total_doc_length = Some(total - removed.unwrap_or(0));
+        removed.is_some()
     }
 
     /// Update average document length
@@ -212,17 +243,8 @@ impl BM25Index {
         if self.doc_count == 0 {
             self.avg_doc_length = 0.0;
         } else {
-            let total: u32 = self.doc_lengths.values().sum();
-            self.avg_doc_length = total as f32 / self.doc_count as f32;
+            self.avg_doc_length = self.total_doc_length() as f32 / self.doc_count as f32;
         }
-    }
-
-    /// Get chunks containing a term
-    fn get_chunks_for_term(&self, term: &str) -> Vec<ChunkId> {
-        self.inverted_index
-            .get(term)
-            .map(|postings| postings.iter().map(|(id, _)| *id).collect())
-            .unwrap_or_default()
     }
 }
 
@@ -232,23 +254,20 @@ impl SparseIndex for BM25Index {
         let doc_len = tokens.len() as u32;
 
         // Update document length
-        self.doc_lengths.insert(chunk.id, doc_len);
+        self.insert_doc_length(chunk.id, doc_len);
         self.doc_count += 1;
 
         // Count term frequencies
         let mut term_freqs: HashMap<String, u32> = HashMap::new();
-        for token in &tokens {
-            *term_freqs.entry(token.clone()).or_insert(0) += 1;
+        for token in tokens {
+            *term_freqs.entry(token).or_insert(0) += 1;
         }
 
-        // Update inverted index and document frequencies
-        let mut seen_terms: HashSet<String> = HashSet::new();
+        // Update inverted index and document frequencies. Each term comes up
+        // once here, so every one adds 1 to its document frequency.
         for (term, freq) in term_freqs {
             self.inverted_index.entry(term.clone()).or_default().push((chunk.id, freq));
-
-            if seen_terms.insert(term.clone()) {
-                *self.doc_freqs.entry(term).or_insert(0) += 1;
-            }
+            *self.doc_freqs.entry(term).or_insert(0) += 1;
         }
 
         self.update_avg_doc_length();
@@ -266,22 +285,14 @@ impl SparseIndex for BM25Index {
             return Vec::new();
         }
 
-        // Collect candidate documents
-        let mut candidates: HashSet<ChunkId> = HashSet::new();
-        for term in &query_terms {
-            for chunk_id in self.get_chunks_for_term(term) {
-                candidates.insert(chunk_id);
-            }
+        // Walk each term's posting list once, summing scores in query term order
+        let mut totals = HashMap::new();
+        for (position, term) in query_terms.iter().enumerate() {
+            self.add_term_scores(position, term, &mut totals);
         }
-
-        // Score candidates
-        let mut scores: Vec<(ChunkId, f32)> = candidates
+        let mut scores: Vec<(ChunkId, f32)> = totals
             .into_iter()
-            .map(|chunk_id| {
-                let score: f32 =
-                    query_terms.iter().map(|term| self.score_term(term, chunk_id)).sum();
-                (chunk_id, score)
-            })
+            .map(|(chunk_id, (score, _))| (chunk_id, score))
             .filter(|(_, score)| *score > 0.0)
             .collect();
 
@@ -293,7 +304,7 @@ impl SparseIndex for BM25Index {
 
     fn remove(&mut self, chunk_id: ChunkId) {
         // Remove from document lengths
-        if self.doc_lengths.remove(&chunk_id).is_some() {
+        if self.remove_doc_length(chunk_id) {
             self.doc_count = self.doc_count.saturating_sub(1);
         }
 
@@ -705,6 +716,148 @@ mod tests {
         index.add(&create_test_chunk("this is a longer piece of text about programming")); // ~5 tokens
 
         assert!(index.avg_doc_length > 0.0);
+    }
+
+    /// The running total must give the same average as summing `doc_lengths`
+    /// again, over adds, re-adds of a known id, removes and a reload.
+    #[test]
+    fn test_bm25_running_total_matches_full_sum() {
+        fn check(index: &BM25Index) {
+            let total: u32 = index.doc_lengths.values().sum();
+            let want =
+                if index.doc_count == 0 { 0.0 } else { total as f32 / index.doc_count as f32 };
+            assert_eq!(index.avg_doc_length.to_bits(), want.to_bits());
+            assert_eq!(index.total_doc_length(), total);
+        }
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut index = BM25Index::new();
+        let mut known: Vec<ChunkId> = Vec::new();
+        for step in 0..600 {
+            let words = next(20) as usize; // 0 words: a document of length 0
+            let mut chunk = create_test_chunk(&"rust index words ".repeat(words));
+            match next(5) {
+                0 | 1 if !known.is_empty() => {
+                    index.remove(known.swap_remove(next(known.len() as u64) as usize));
+                }
+                2 if !known.is_empty() => {
+                    chunk.id = known[next(known.len() as u64) as usize];
+                    index.add(&chunk);
+                }
+                3 => index.remove(chunk.id), // never added
+                _ => {
+                    known.push(chunk.id);
+                    index.add(&chunk);
+                }
+            }
+            check(&index);
+            if step % 50 == 0 {
+                let json = serde_json::to_string(&index).unwrap();
+                assert!(!json.contains("total_doc_length"), "the stored format must not change");
+                index = serde_json::from_str(&json).unwrap();
+                assert!(index.total_doc_length.is_none());
+            }
+        }
+        for id in known {
+            index.remove(id);
+            check(&index);
+        }
+        assert!(index.doc_lengths.is_empty());
+    }
+
+    /// BM25 by its definition: look every (chunk, query term) pair up on its own.
+    fn search_by_pair_lookup(index: &BM25Index, query: &str) -> Vec<(ChunkId, f32)> {
+        let score_term = |term: &str, chunk_id: ChunkId| {
+            let postings = index.inverted_index.get(term);
+            let tf = postings
+                .and_then(|p| p.iter().find(|(id, _)| *id == chunk_id))
+                .map_or(0, |(_, freq)| *freq) as f32;
+            if tf == 0.0 {
+                return 0.0;
+            }
+            let df = index.doc_freqs.get(term).copied().unwrap_or(0) as f32;
+            let n = index.doc_count as f32;
+            let doc_len = index.doc_lengths.get(&chunk_id).copied().unwrap_or(0) as f32;
+            let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).max(f32::EPSILON).ln();
+            let tf_norm = (tf * (index.k1 + 1.0))
+                / (tf + index.k1 * (1.0 - index.b + index.b * doc_len / index.avg_doc_length));
+            idf * tf_norm
+        };
+        let terms = index.tokenize(query);
+        let candidates: HashSet<ChunkId> = terms
+            .iter()
+            .filter_map(|t| index.inverted_index.get(t))
+            .flat_map(|p| p.iter().map(|(id, _)| *id))
+            .collect();
+        candidates
+            .into_iter()
+            .map(|id| (id, terms.iter().map(|t| score_term(t, id)).sum::<f32>()))
+            .filter(|(_, score)| *score > 0.0)
+            .collect()
+    }
+
+    /// Order of equal scores is not defined, so compare sorted by score and id.
+    fn canonical(mut hits: Vec<(ChunkId, f32)>) -> Vec<(u32, ChunkId)> {
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0 .0.cmp(&b.0 .0)));
+        hits.into_iter().map(|(id, score)| (score.to_bits(), id)).collect()
+    }
+
+    /// Scoring along the posting lists must give the bits of the pair lookup, with
+    /// repeated query terms, chunk ids added twice, empty chunks and odd parameters.
+    #[test]
+    fn test_bm25_search_matches_pair_lookup() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let vocab =
+            ["rust", "index", "query", "score", "term", "chunk", "the", "x", "İstanbul", "日本"];
+        let mut hits_seen = 0;
+        for (k1, b) in [(1.2, 0.75), (0.0, 0.0), (2.0, 1.0), (-0.5, 1.5)] {
+            for docs in [0, 1, 2, 60] {
+                let mut text = |max: usize| {
+                    let len = next(max);
+                    let words: Vec<&str> =
+                        (0..len).map(|_| vocab[next(vocab.len()).min(next(vocab.len()))]).collect();
+                    words.join(" ")
+                };
+                let mut index = BM25Index::with_params(k1, b);
+                let mut ids = Vec::new();
+                for i in 0..docs {
+                    let mut chunk = create_test_chunk(&text(15));
+                    if i % 7 == 3 {
+                        chunk.id = ids[i / 2]; // same id again, other content
+                    }
+                    ids.push(chunk.id);
+                    index.add(&chunk);
+                    if i % 11 == 10 {
+                        index.remove(ids[i - 5]);
+                    }
+                }
+                for _ in 0..25 {
+                    let query = text(6);
+                    let want = canonical(search_by_pair_lookup(&index, &query));
+                    let got = index.search(&query, usize::MAX);
+                    assert!(got.windows(2).all(|w| w[0].1 >= w[1].1), "sorted by score");
+                    assert_eq!(canonical(got), want, "k1={k1} b={b} query={query:?}");
+                    let top: Vec<u32> =
+                        index.search(&query, 3).iter().map(|(_, s)| s.to_bits()).collect();
+                    let want_top: Vec<u32> = want.iter().take(3).map(|(bits, _)| *bits).collect();
+                    assert_eq!(top, want_top);
+                    hits_seen += want.len();
+                }
+            }
+        }
+        assert!(hits_seen > 1000, "only {hits_seen} hits compared");
     }
 
     #[test]

@@ -63,14 +63,9 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
     let mut checked = 0usize;
     let mut formal_prose = 0usize;
     let mut formal_total = 0usize;
-    for file in &files {
-        if file == &path {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    files.retain(|file| file != &path);
+    for (file, doc) in files.iter().zip(super::read_values(&files)) {
+        let Some(doc) = doc else {
             continue; // a file that does not parse is the `validate` gate's business, not Σ's
         };
         checked += 1;

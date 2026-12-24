@@ -264,7 +264,7 @@ done
 if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi
 if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
 
-# the plan writes the list the container script reads (jq is not in the sovereign-ci image): non-gated targets only
+# the plan writes the list the container script reads: non-gated targets only
 mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg
 if plan "$BASE" HEAD && grep -qx 'leafg plain' "$t/out/tests.txt"; then ok; else no "plan tests.txt holds the non-gated target: $(cat "$t/out/tests.txt" 2>/dev/null) $(tail -n 2 "$t/plan.log")"; fi
 if plan "$BASE" HEAD && ! grep -q gated "$t/out/tests.txt"; then ok; else no "plan tests.txt must not hold the gated target: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
