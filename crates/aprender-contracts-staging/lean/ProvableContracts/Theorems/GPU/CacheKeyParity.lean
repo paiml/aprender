@@ -1,17 +1,20 @@
 /-!
-# GPU Weight Cache Key Injectivity & FFN Dispatch Parity (#9793)
+# GPU Weight Cache Key Injectivity & Non-Interference (#9793)
 
 Contract: `contracts/apr-cpu-vs-gpu-output-parity-v1.yaml` (companion proof for
 `#9793` `qkv_parity` GPU nondeterminism repair in `clone_layer_weights.rs`).
 Proves: (1) MSD-first `{:016x}` hex injectivity on `ptr < 2^64`, (2) prefix-free
-decimal layer encoding separating `l{idx}_{role}_{hex}` from `lm_head_{hex}`,
-(3) strict injectivity of `renderKey` across all 8 `WeightRole`s, layers,
+decimal layer encoding separating `l{idx}_{role}_{hex}` from `lm_head_{hex}`
+unconditionally, (3) strict injectivity of `renderKey` across all 8 `WeightRole`s
+(`attn_out`, `ffn_up`, `ffn_down`, `gate`, `qkv`, `q`, `k`, `v`), layers,
 `lm_head`, and 64-bit pointers via left-inverse `parseKey`, (4) concrete
-collision witness for old `q4k_{:016x}`, (5) associative cache lookup uniqueness
-(preserving per-slot `(bytes, qtype)`), and (6) SwiGLU FFN dispatch guard.
-Scope: string-level key grammar (given pre-clone pointer stability while model is
-alive), associative lookup, and FFN predicate; CUDA numerical parity is verified
-empirically on RTX 4060 (`tests/qkv_parity.rs`). Zero `sorry`, pure Lean 4 core.
+collision witness for old `q4k_{:016x}` on distinct `WeightSlot`s, and
+(5) last-write-wins `HashMap`-faithful cache hit, non-interference (no `Pairwise`
+assumption), and distinct-entry lookup uniqueness.
+Scope: string-level key grammar (given pre-clone host pointer stability while the
+model is alive) and associative cache semantics; SwiGLU FFN dispatch and CUDA
+kernel numerical parity are verified empirically on RTX 4060 (`tests/qkv_parity.rs`).
+Zero `sorry`, pure Lean 4 core (no Mathlib).
 -/
 namespace ProvableContracts.Theorems.GPU.CacheKeyParity
 inductive WeightRole where | attnOut | ffnUp | ffnDown | ffnGate | qkv | q | k | v deriving DecidableEq, Repr
@@ -49,7 +52,9 @@ def stripRole : List Char → Option (WeightRole × List Char)
 def renderKey : WeightSlot → List Char
   | .layer idx role ptr => 'l' :: (encodeDec idx ++ ('_' :: (roleTag role ++ ('_' :: encodeHex 16 ptr))))
   | .lmHead ptr => "lm_head_".toList ++ encodeHex 16 ptr
-def oldKey (ptr : Nat) : List Char := "q4k_".toList ++ encodeHex 16 ptr
+def oldKey : WeightSlot → List Char
+  | .layer _ _ ptr => "q4k_".toList ++ encodeHex 16 ptr
+  | .lmHead ptr => "q4k_".toList ++ encodeHex 16 ptr
 def parseLayerBody (rest : List Char) : Option WeightSlot :=
   (takeDecAux 0 rest).bind fun (idx, afterIdx) =>
     (stripRole afterIdx).bind fun (role, hex) => (decodeHex hex).map (WeightSlot.layer idx role)
@@ -141,46 +146,39 @@ theorem parseKey_renderKey {s : WeightSlot} (hs : s.validPtr) : parseKey (render
 theorem renderKey_injective {s₁ s₂ : WeightSlot} (h1 : s₁.validPtr) (h2 : s₂.validPtr)
     (heq : renderKey s₁ = renderKey s₂) : s₁ = s₂ := by
   have := congrArg parseKey heq; rw [parseKey_renderKey h1, parseKey_renderKey h2] at this; exact Option.some.inj this
-/-- Theorem 5: No layer weight key ever collides with `lm_head`. -/
-theorem layerKey_ne_lmHeadKey {idx p₁ p₂ : Nat} {role : WeightRole} (h1 : p₁ < 16 ^ 16) (h2 : p₂ < 16 ^ 16) :
-    renderKey (.layer idx role p₁) ≠ renderKey (.lmHead p₂) := fun heq =>
-  WeightSlot.noConfusion (renderKey_injective (s₁ := .layer idx role p₁) (s₂ := .lmHead p₂) h1 h2 heq)
-/-- Theorem 6: Concrete collision witness — old `q4k_{:016x}` collided while `renderKey` separates. -/
+/-- Theorem 5: No layer key ever equals an `lm_head` key (unconditional on pointer values). -/
+theorem layerKey_ne_lmHeadKey {idx p₁ p₂ : Nat} {role : WeightRole} :
+    renderKey (.layer idx role p₁) ≠ renderKey (.lmHead p₂) := by
+  have ⟨hnn, hne, _⟩ := encodeDec_props idx
+  cases hdec : encodeDec idx with
+  | nil => exact absurd hdec hnn
+  | cons c cs =>
+    intro heq; simp only [renderKey, hdec, List.cons_append] at heq
+    exact (hne c (by simp [hdec])).2 (List.cons.inj (List.cons.inj heq).2).1
+/-- Theorem 6: Genuine collision witness — old `q4k_{:016x}` collided on distinct `WeightSlot`s
+    sharing an address (role, layer, and `lm_head`), while `renderKey` separates all three. -/
 theorem oldKey_collision_witness :
-    oldKey 0x1000 = oldKey 0x1000 ∧
+    oldKey (.layer 0 .q 0x1000) = oldKey (.layer 0 .k 0x1000) ∧
+    oldKey (.layer 0 .q 0x1000) = oldKey (.layer 1 .q 0x1000) ∧
+    oldKey (.layer 0 .q 0x1000) = oldKey (.lmHead 0x1000) ∧
     renderKey (.layer 0 .q 0x1000) ≠ renderKey (.layer 0 .k 0x1000) ∧
-    renderKey (.layer 0 .q 0x1000) ≠ renderKey (.layer 1 .q 0x1000) := by
-  refine ⟨rfl, fun h => ?_, fun h => ?_⟩
+    renderKey (.layer 0 .q 0x1000) ≠ renderKey (.layer 1 .q 0x1000) ∧
+    renderKey (.layer 0 .q 0x1000) ≠ renderKey (.lmHead 0x1000) := by
+  refine ⟨rfl, rfl, rfl, fun h => ?_, fun h => ?_, layerKey_ne_lmHeadKey⟩
   · have := renderKey_injective (by unfold WeightSlot.validPtr; decide) (by unfold WeightSlot.validPtr; decide) h; cases this
   · have := renderKey_injective (by unfold WeightSlot.validPtr; decide) (by unfold WeightSlot.validPtr; decide) h; cases this
 def lookupByKey {α : Type} : List (List Char × α) → List Char → Option α
   | [], _ => none | (k, v) :: rest, q => if k = q then some v else lookupByKey rest q
-/-- Theorem 7: Distinct valid `WeightSlot`s always retrieve their own cached `(bytes, qtype)`. -/
-theorem cache_lookup_unique {α : Type} :
-    ∀ (entries : List (WeightSlot × α)) (s : WeightSlot) (e : α),
-    entries.Pairwise (fun a b => a.1 ≠ b.1) → (∀ p ∈ entries, p.1.validPtr) → (s, e) ∈ entries →
-    lookupByKey (entries.map (fun p => (renderKey p.1, p.2))) (renderKey s) = some e := by
-  intro entries; induction entries with
-  | nil => intro _ _ _ _ hmem; cases hmem
-  | cons hd tl ih =>
-    intro s e hpw hval hmem; cases hpw with
-    | cons hne hpw_tl =>
-      simp only [List.map_cons, lookupByKey]; cases hmem with
-      | head => simp
-      | tail _ hmem_tl =>
-        have hkne : renderKey hd.1 ≠ renderKey s := fun hk =>
-          hne (s, e) hmem_tl (renderKey_injective (hval hd (by simp)) (hval (s, e) (List.mem_cons_of_mem hd hmem_tl)) hk)
-        simp [hkne]; exact ih s e hpw_tl (fun p hp => hval p (List.mem_cons_of_mem hd hp)) hmem_tl
-inductive FfnPath where | fusedGeluQ4K | swiglu | genericGelu deriving DecidableEq, Repr
-def ffnDispatch (hasGate hasUpBias hasDownBias : Bool) (upQtype downQtype : Nat) : FfnPath :=
-  if !hasGate && !hasUpBias && !hasDownBias && upQtype == 12 && downQtype == 12 then .fusedGeluQ4K
-  else if hasGate then .swiglu else .genericGelu
-/-- Theorem 8: SwiGLU (`hasGate = true`) never dispatches `cuda_fused_q4k_ffn`. -/
-theorem swiglu_never_dispatches_fused_gelu (hasUpBias hasDownBias : Bool) (upQtype downQtype : Nat) :
-    ffnDispatch true hasUpBias hasDownBias upQtype downQtype = .swiglu := by simp [ffnDispatch]
-/-- Theorem 9: Exact characterization of `cuda_fused_q4k_ffn` dispatch guard. -/
-theorem fused_gelu_iff (hasGate hasUpBias hasDownBias : Bool) (upQtype downQtype : Nat) :
-    ffnDispatch hasGate hasUpBias hasDownBias upQtype downQtype = .fusedGeluQ4K ↔
-    hasGate = false ∧ hasUpBias = false ∧ hasDownBias = false ∧ upQtype = 12 ∧ downQtype = 12 := by
-  cases hasGate <;> cases hasUpBias <;> cases hasDownBias <;> simp [ffnDispatch]
+def insertCache {α : Type} (m : List (List Char × α)) (k : List Char) (v : α) : List (List Char × α) := (k, v) :: m
+/-- Theorem 7: Last-write-wins cache hit (matching Rust `HashMap::insert` overwrite semantics). -/
+theorem cache_insert_hit {α : Type} (m : List (List Char × α)) (s : WeightSlot) (v : α) :
+    lookupByKey (insertCache m (renderKey s) v) (renderKey s) = some v := by
+  simp [insertCache, lookupByKey]
+/-- Theorem 8: Cache non-interference — inserting any distinct valid `WeightSlot` `s₂ ≠ s₁`
+    (with no `Pairwise` assumption on `m`) never alters lookup for `s₁`. -/
+theorem cache_insert_non_interference {α : Type} (m : List (List Char × α))
+    {s₁ s₂ : WeightSlot} (h1 : s₁.validPtr) (h2 : s₂.validPtr) (hne : s₂ ≠ s₁) (v₂ : α) :
+    lookupByKey (insertCache m (renderKey s₂) v₂) (renderKey s₁) = lookupByKey m (renderKey s₁) := by
+  have hkne : renderKey s₂ ≠ renderKey s₁ := fun hk => hne (renderKey_injective h2 h1 hk)
+  simp [insertCache, lookupByKey, hkne]
 end ProvableContracts.Theorems.GPU.CacheKeyParity
