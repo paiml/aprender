@@ -128,27 +128,33 @@ fn build_tiny_f16_apr() -> Vec<u8> {
     out
 }
 
-fn compile_wasm_fixture() -> PathBuf {
+fn compile_wasm_fixture() -> Vec<u8> {
     let fixture_dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm32-engine");
     let manifest = fixture_dir.join("Cargo.toml");
-    let target_dir = std::env::temp_dir().join("aprender-serve-wasm32-fixture-target");
+    let target_dir = tempfile::tempdir().expect("create tempdir for wasm32 fixture target");
     let status = Command::new("cargo")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .args([
             "build",
+            "--locked",
             "--manifest-path",
             manifest.to_str().unwrap(),
             "--target",
             "wasm32-unknown-unknown",
             "--target-dir",
-            target_dir.to_str().unwrap(),
+            target_dir.path().to_str().unwrap(),
             "--release",
         ])
         .status()
         .expect("failed to invoke cargo for wasm32 fixture");
     assert!(status.success(), "wasm32 fixture build failed");
 
-    target_dir.join("wasm32-unknown-unknown/release/wasm32_engine_fixture.wasm")
+    let wasm_path = target_dir
+        .path()
+        .join("wasm32-unknown-unknown/release/wasm32_engine_fixture.wasm");
+    std::fs::read(&wasm_path).expect("read wasm")
 }
 
 fn wasmi_engine() -> Engine {
@@ -236,8 +242,7 @@ fn run_in_wasmi(
 
 #[test]
 fn wasm32_engine_parity_expanded_and_packed() {
-    let wasm_path = compile_wasm_fixture();
-    let wasm_bytes = std::fs::read(&wasm_path).expect("read wasm");
+    let wasm_bytes = compile_wasm_fixture();
     let apr_bytes = build_tiny_f16_apr();
 
     let prompt_tok = 1u32;

@@ -214,9 +214,6 @@ serial_test = "3"
 
 # Rich terminal output for examples (progress bars, colors, tables)
 indicatif = "0.17"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-wasmi = { version = "2.0.6", features = ["simd"] }
 console = "0.15"
 comfy-table = "6"
 
@@ -274,6 +271,11 @@ heavy-tests = []  # Include 29k lines of gguf.rs tests (OOMs on <16GB RAM)
 # the PR tier — eleven timing assertions have failed required checks here
 # (scripts/check_no_timing_in_required.sh). Without this feature the target is not even built.
 bench-gates = []
+# Wasm32 inference engine parity test (`tests/wasm32_engine.rs`, #9831).
+# Requires the `wasm32-unknown-unknown` rustup target; run in the nightly lane
+# with `--features wasm32-engine-test`, never in `pr-fast` where the build image
+# has no wasm32 target.
+wasm32-engine-test = []
 
 # Debugging features
 trace = []  # Phase 14: Enable BrickTracer for GPU/CPU parity debugging
@@ -745,3 +747,10 @@ replace = "## [{{version}}] - {{date}}"
 # cheaper than a crate.
 [target.'cfg(windows)'.dependencies]
 sysinfo = { workspace = true }
+
+[[test]]
+name = "wasm32_engine"
+required-features = ["wasm32-engine-test"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmi = { version = "2.0.6", features = ["simd"] }
