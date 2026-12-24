@@ -325,9 +325,9 @@ pub(crate) fn qwen35_q4km_type(
 fn encode(data: &[f32], shape: &[usize], want: GgmlType) -> (GgmlType, Vec<u8>) {
     let quantizable = shape.len() == 2 && shape[1] % 256 == 0;
     match want {
-        GgmlType::Q4K if quantizable => (want, super::quantize_q4_k_matrix(data, shape)),
-        GgmlType::Q5K if quantizable => (want, trueno_quant::quantize_q5_k_matrix(data, shape)),
-        GgmlType::Q6K if quantizable => (want, trueno_quant::quantize_q6_k_matrix(data, shape)),
+        GgmlType::Q4K if quantizable => (want, super::quantize_q4_k_matrix_parallel(data, shape)),
+        GgmlType::Q5K if quantizable => (want, super::quantize_q5_k_matrix_parallel(data, shape)),
+        GgmlType::Q6K if quantizable => (want, super::quantize_q6_k_matrix_parallel(data, shape)),
         // Named, not `_` (#3431): a new upstream ggml id must fail to compile here.
         GgmlType::Q4K
         | GgmlType::Q5K

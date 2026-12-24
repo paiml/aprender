@@ -163,7 +163,8 @@ fn write_q4k_tensors_with_metadata(
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
         if should_quantize_tensor(name, shape, data.len()) {
-            writer.add_q4k_raw_tensor(name, shape.clone(), quantize_q4_k_matrix(data, shape));
+            let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
+            writer.add_q4k_raw_tensor(name, shape.clone(), q4k_bytes);
         } else {
             writer.add_f32_tensor(name, shape.clone(), data);
         }
