@@ -1,6 +1,6 @@
 // #8079: the HTTP routes of a `qwen4exp` server, mounted by `build_qwen4_router`. Refused by
-// name: `stream`, tool calls and reasoning in earlier messages, and two thinking switches that
-// disagree. Other fields this server does not act on are still ignored.
+// name: every field this server does not act on, unless its value changes nothing, and a `model`
+// it does not serve.
 
 /// What the routes share: the one session, and the name and load time `/v1/models` lists.
 #[cfg(feature = "inference")]
@@ -28,6 +28,69 @@ fn qwen4_refusal(
         axum::Json(serde_json::json!({"error": why.to_string()})),
     )
         .into_response()
+}
+
+/// Whether `v` asks nothing of this server that it does not do (#8079). The decode is greedy, so
+/// a field it does not act on is accepted only at the value that changes nothing.
+#[cfg(feature = "inference")]
+fn qwen4_changes_nothing(field: &str, v: &serde_json::Value) -> bool {
+    match field {
+        // A caller's label; settings of things that are refused unless off; and `stream`,
+        // which has its own refusal.
+        "user" | "stream_options" | "repeat_last_n" | "stream" => true,
+        // Labels, and choices that name what happens anyway. No tool is called, in parallel or not.
+        "metadata" => v.is_object(),
+        "service_tier" => *v == "auto" || *v == "default",
+        "prompt_cache_key" => v.is_string(),
+        "modalities" => matches!(v.as_array().map(Vec::as_slice), Some([m]) if *m == "text"),
+        "parallel_tool_calls" => v.is_boolean(),
+        "model" => v.is_string(),
+        // Clients send -1 for "not set".
+        "max_tokens" => v.is_u64() || *v == -1,
+        "seed" => *v == -1,
+        "logprobs" | "ignore_eos" | "echo" | "store" => *v == false,
+        "temperature" | "presence_penalty" | "frequency_penalty" | "min_p" => {
+            v.as_f64() == Some(0.0)
+        }
+        "top_p" | "repeat_penalty" | "repetition_penalty" => v.as_f64() == Some(1.0),
+        "top_k" => matches!(v.as_u64(), Some(0 | 1)),
+        "top_logprobs" => v.as_u64() == Some(0),
+        "n" | "best_of" => v.as_u64() == Some(1),
+        "stop" | "tools" | "functions" => v.as_array().is_some_and(Vec::is_empty),
+        "tool_choice" | "function_call" => *v == "none" || *v == "auto",
+        "response_format" => v["type"] == "text",
+        "logit_bias" => v.as_object().is_some_and(serde_json::Map::is_empty),
+        _ => false,
+    }
+}
+
+/// Refuses a `model` this server does not serve, by the rule of the other servers, and the first
+/// field of the body that the route would drop. `read` names what the route itself reads.
+#[cfg(feature = "inference")]
+fn qwen4_refused_field(
+    body: &serde_json::Value,
+    model: &str,
+    read: &[&str],
+) -> Option<axum::response::Response> {
+    if let Some(refusal) = validate_request_model(body, model) {
+        return Some(refusal);
+    }
+    let (name, _) = body.as_object()?.iter().find(|(name, v)| {
+        !v.is_null() && !read.contains(&name.as_str()) && !qwen4_changes_nothing(name, v)
+    })?;
+    // These are built: what is refused is the type.
+    let kind = match name.as_str() {
+        "max_tokens" => Some("a whole number of 0 or more, or -1 for the default"),
+        "model" => Some("a string"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        let why = format!("`{name}` must be {kind} (#8079)");
+        return Some(qwen4_refusal(axum::http::StatusCode::BAD_REQUEST, why));
+    }
+    let why =
+        format!("`{name}` is not built for the qwen4exp server yet (#8079): refused, not dropped");
+    Some(qwen4_refusal(axum::http::StatusCode::NOT_IMPLEMENTED, why))
 }
 
 /// Decodes `prompt` and answers; `finish_reason` says whether an end mark or the budget ended it.
@@ -84,13 +147,17 @@ async fn qwen4_completions_handler(
             "/v1/completions reads `prompt`, a string; send `messages` to /v1/chat/completions",
         );
     };
+    if let Some(refusal) = qwen4_refused_field(&req, &s.model, &["prompt"]) {
+        return refusal;
+    }
     let max_tokens = req.get("max_tokens").and_then(serde_json::Value::as_u64);
     qwen4_answer(&s, prompt, max_tokens.unwrap_or(32) as usize)
 }
 
-/// A field of an earlier message that a chat template reads and this server does not pass on.
+/// A field of a message that carries something and does not reach the chat template: only
+/// `role` and `content` are passed on. `name` is a label of the caller's and asks for nothing.
 #[cfg(feature = "inference")]
-fn qwen4_unrendered_field(body: &serde_json::Value) -> Option<&'static str> {
+fn qwen4_unrendered_field(body: &serde_json::Value) -> Option<&str> {
     use serde_json::Value;
     let messages = body.get("messages")?.as_array()?;
     let carries = |v: &Value| match v {
@@ -99,9 +166,10 @@ fn qwen4_unrendered_field(body: &serde_json::Value) -> Option<&'static str> {
         Value::Array(a) => !a.is_empty(),
         _ => true,
     };
-    ["tool_calls", "reasoning_content", "reasoning"]
-        .into_iter()
-        .find(|field| messages.iter().any(|m| m.get(*field).is_some_and(carries)))
+    let mut fields = messages.iter().filter_map(Value::as_object).flatten();
+    fields
+        .find(|(name, v)| !matches!(name.as_str(), "role" | "content" | "name") && carries(v))
+        .map(|(name, _)| name.as_str())
 }
 
 /// One field of a chat request; `None` if it is null or not there. Each field is read by itself,
@@ -180,6 +248,15 @@ async fn qwen4_chat_handler(
     axum::extract::State(s): Qwen4State,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> axum::response::Response {
+    let read = [
+        "messages",
+        "max_completion_tokens",
+        "think",
+        "chat_template_kwargs",
+    ];
+    if let Some(refusal) = qwen4_refused_field(&body, &s.model, &read) {
+        return refusal;
+    }
     let asked = match s.session.lock() {
         Ok(session) => qwen4_chat_prompt(&session, &body),
         Err(_) => {
