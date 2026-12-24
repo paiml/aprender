@@ -28,9 +28,15 @@ on:
   # every PR (no checks ever run on the merge_group ref → nothing merges).
   merge_group:
   # GATE-CUT (ORDER 222): heavy rows run nightly as score rows, never on a pull_request.
+  # #7073: a start on main comes by the clock every 3 hours (ops-maintenance.yml) or by hand.
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      clock:
+        description: "Set by the 3-hourly clock: such a run measures no coverage. Leave it off for a hand start."
+        type: boolean
+        default: false
 
 # CONCURRENCY (#3292, measured in #3358)
 # `cancel-in-progress` is an EXPRESSION, which GitHub evaluates per event
@@ -646,7 +652,14 @@ jobs:
       - name: Sections (the determinism raster returns first; the rest keep running)
         env:
           EVT: ${{ github.event_name }}
+          CLOCK_RUN: ${{ github.event.inputs.clock }}
         run: |
+          # --- CLOCK-EVENT-BEGIN (#7073; scripts/ci_mg_reuse.sh --self-test runs this block) ---
+          # Coverage is owed on a v* tag push and on a hand start, not on a run the 3-hourly clock started (the coverage
+          # lane of nightly-quality.yml measures it once a day). The sections of a clock run are told it is a scheduled
+          # run: sov.coverage is then skipped and sov.gate prints "coverage: NOT MEASURED". Nothing else they run differs.
+          if [ "$EVT:${CLOCK_RUN:-}" = workflow_dispatch:true ]; then export GITHUB_EVENT_NAME=schedule; fi
+          # --- CLOCK-EVENT-END ---
           if [ "$EVT" = merge_group ]; then
             python3 scripts/ci/fat_driver.py run \
               --sections 'sov.*,pr-review-sign,determinism[X64]' \

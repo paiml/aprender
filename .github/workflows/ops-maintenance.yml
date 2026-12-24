@@ -8,12 +8,14 @@ on:
     # ci-unwedge: every 10 minutes (night X64 pool / day ARM64 pool)
     - cron: "*/10 0-5,20-23 * * *"
     - cron: "*/10 6-19 * * *"
+    # full-run-clock: every 3 hours. Off the top of the hour, where GitHub drops schedules.
+    - cron: "41 */3 * * *"
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       lane:
-        description: "Maintenance lane to run (advisory-andon | ci-unwedge | kfocus-shadow-lab | mini-probe)"
+        description: "Maintenance lane to run (advisory-andon | ci-unwedge | kfocus-shadow-lab | mini-probe | full-run-clock)"
         required: false
         default: "ci-unwedge"
         type: choice
@@ -22,8 +24,9 @@ on:
           - ci-unwedge
           - kfocus-shadow-lab
           - mini-probe
+          - full-run-clock
       dry_run:
-        description: "ci-unwedge: report what would be freed and change nothing"
+        description: "ci-unwedge, full-run-clock: say what would be done and change nothing"
         required: false
         default: false
         type: boolean
@@ -124,6 +127,28 @@ jobs:
       contents: read
     concurrency:
       group: ci-unwedge
+      cancel-in-progress: false
+  # The full tests of main by the clock (scripts/full_run_clock.sh). A push run is not one.
+  full-run:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+      - name: Case table first (planted runs, no network)
+        run: bash scripts/full_run_clock.sh --self-test
+      - name: Start ci.yml on main when its newest commit has no full run and none is waiting or going
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash scripts/full_run_clock.sh clock --repo "$GITHUB_REPOSITORY"
+    if: (github.event_name == 'schedule' && github.event.schedule == '41 */3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'full-run-clock')
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: full-run
       cancel-in-progress: false
   x86-main-shadow:
     runs-on: [self-hosted, Linux, X64, mq]
