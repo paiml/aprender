@@ -41,6 +41,9 @@ export CI=true
 # spawns 48 threads per test binary x 8 concurrent binaries (384 threads, 2,966s
 # cpu.stat.throttled_usec measured in run 50669664409). Default to 2; honor caller override.
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
+# The tests this script starts call jq (apr-cli's canary tests: without it they report an empty command surface). An image
+# without it is refused here, by name, before any build.
+jq --version > /dev/null 2>&1 || { echo "::error::no jq in this container, and the tests pr-fast runs call it; the pr-fast image must carry it" >&2; exit 1; }
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
