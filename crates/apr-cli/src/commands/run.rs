@@ -185,6 +185,10 @@ pub(crate) struct RunOptions {
     pub repeat_last_n: usize,
     /// Process prompt tokens one-by-one (debug prefill)
     pub split_prompt: bool,
+    /// `--language` and `--task`: not wired up yet (GH-516). Carried so that a decoder can
+    /// refuse them by name (#8079).
+    pub language: Option<String>,
+    pub task: Option<String>,
     /// #3672: apply the model's chat template (`--chat`, or an instruct/chat source name)
     /// even when its metadata and file name say base model. The prompt itself stays raw.
     pub chat_template: bool,
@@ -246,6 +250,8 @@ impl Default for RunOptions {
             repeat_penalty: 1.0,
             repeat_last_n: 64,
             split_prompt: false,
+            language: None,
+            task: None,
             chat_template: false,
             thinking: None,
             logprobs_top_k: 0,

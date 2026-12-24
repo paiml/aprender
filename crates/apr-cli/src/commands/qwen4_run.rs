@@ -79,18 +79,57 @@ pub(crate) struct Qwen4Sampling {
 /// refused by name, never dropped (#8079).
 #[cfg(feature = "inference")]
 pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Result<()> {
+    // Every option is named: a new field of `RunOptions` does not compile until somebody decides
+    // here that this decoder obeys it or refuses it by name. Never add `..`.
+    let crate::commands::run::RunOptions {
+        // Obeyed: the prompt, its format and the budget.
+        input: _,
+        prompt: _,
+        chat_template: _,
+        thinking: _,
+        max_tokens: _,
+        // Obeyed: where it runs and how it is loaded.
+        no_gpu: _,
+        accel_forced: _,
+        offline: _,
+        force: _,
+        // Obeyed: what is printed.
+        stream: _,
+        benchmark: _,
+        verbose: _,
+        profile: _,
+        // Obeyed: how a token is picked.
+        temperature,
+        top_k: _,
+        top_p,
+        seed: _,
+        // Refused below, at a value that asks for something this decoder does not do.
+        output_format,
+        repeat_penalty,
+        repeat_last_n,
+        split_prompt,
+        language,
+        task,
+        logprobs_top_k,
+        constraint,
+        trace,
+        trace_level,
+        trace_steps,
+        trace_verbose,
+        trace_output,
+    } = o;
     let out_of_range = |why: &str| Err(CliError::InvalidInput(format!("{why} (#8079)")));
-    if !o.temperature.is_finite() || o.temperature < 0.0 {
+    if !temperature.is_finite() || *temperature < 0.0 {
         return out_of_range("--temperature must be 0 or more");
     }
-    if o.top_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+    if top_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
         return out_of_range("--top-p must be between 0 and 1");
     }
     let not_built =
         |flag: &str| format!("{flag} is not built for qwen4exp yet: refused, not ignored (#8079)");
     let constraints = [
-        (&o.constraint.json_schema, "--json-schema"),
-        (&o.constraint.grammar, "--grammar"),
+        (&constraint.json_schema, "--json-schema"),
+        (&constraint.grammar, "--grammar"),
     ];
     if let Some((_, flag)) = constraints.iter().find(|(given, _)| given.is_some()) {
         return Err(CliError::ConstraintRefused(
@@ -102,18 +141,26 @@ pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Re
             },
         ));
     }
-    // A basic trace records nothing for this decoder; the other levels print their estimates.
-    let chrome = o.trace && o.trace_level == "chrome";
+    // A basic trace records nothing for this decoder; the other levels print their estimates,
+    // and without `--trace` a level prints nothing.
+    let chrome = *trace && trace_level == "chrome";
+    let level_alone = !*trace && !matches!(trace_level.as_str(), "basic" | "none");
     let unbuilt = [
-        (o.logprobs_top_k > 0, "--logprobs"),
+        (*logprobs_top_k > 0, "--logprobs"),
         (
-            o.repeat_penalty != 1.0 && o.repeat_last_n > 0,
+            *repeat_penalty != 1.0 && *repeat_last_n > 0,
             "--repeat-penalty",
         ),
-        (o.trace_steps.is_some(), "--trace-steps"),
-        (o.trace_verbose, "--trace-verbose"),
-        (o.trace_output.is_some() && !chrome, "--trace-output"),
-        (o.trace && o.trace_level == "basic", "--trace"),
+        (*split_prompt, "--split-prompt"),
+        (language.is_some(), "--language"),
+        (task.is_some(), "--task"),
+        (output_format == "srt", "--format srt"),
+        (output_format == "vtt", "--format vtt"),
+        (trace_steps.is_some(), "--trace-steps"),
+        (*trace_verbose, "--trace-verbose"),
+        (trace_output.is_some() && !chrome, "--trace-output"),
+        (*trace && trace_level == "basic", "--trace"),
+        (level_alone, "--trace-level without --trace"),
     ];
     match unbuilt.iter().find(|(set, _)| *set) {
         Some((_, flag)) => Err(CliError::InvalidInput(not_built(flag))),
