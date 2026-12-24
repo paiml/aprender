@@ -348,10 +348,9 @@ impl InstructPipeline {
         let grad_buf_b = trainer.zeros(buf_size).ok()?;
         let grad_final_norm_weight = trainer.zeros(hidden_size).ok()?;
 
-        // Upload embeddings for GPU lm_head (KAIZEN-068). PMAT-420: skip on <=16GB.
+        // Upload lm_head (or tied embed_tokens) for GPU lm_head (KAIZEN-068). PMAT-420: skip on <=16GB.
         let vocab_size = model_config.vocab_size;
-        let embed_data = model.embed_tokens.weight.data();
-        let embed_slice = embed_data.as_slice().expect("contiguous embed");
+        let embed_slice = model.lm_head_weight_slice();
         let embed_bytes = vocab_size * hidden_size * 4; // entrenar#317: single layout
         let vram_available_mb = trainer.free_memory_mb().unwrap_or(0);
         let embed_mb = embed_bytes / (1024 * 1024);
