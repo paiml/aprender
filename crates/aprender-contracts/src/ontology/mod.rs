@@ -29,6 +29,7 @@ pub mod readme;
 pub mod receipts;
 pub mod shacl_pattern;
 pub mod shacl_terms;
+pub mod shacl_values;
 pub mod shapes;
 pub mod shapes_logic;
 pub mod shapes_strict;
