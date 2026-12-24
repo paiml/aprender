@@ -153,7 +153,11 @@ fn get_blame_for_lines(
         return Some(parse_porcelain_blame_full(&String::from_utf8_lossy(&output.stdout)));
     }
     let message = String::from_utf8_lossy(&output.stderr);
-    let refuses_file = message.lines().any(|l| FILE_REFUSALS.iter().any(|r| l.starts_with(r)));
+    // The fifth refusal starts with the path: a project path that climbs, such as `../other`.
+    let outside = format!("fatal: '{}' is outside repository", file.to_string_lossy());
+    let refuses_file = message
+        .lines()
+        .any(|l| l.starts_with(&outside) || FILE_REFUSALS.iter().any(|r| l.starts_with(r)));
     (!refuses_file).then(HashMap::new)
 }
 
@@ -790,7 +794,8 @@ filename test.rs
             (project.to_path_buf(), "f.rs", [0, 2], false),
             (project.to_path_buf(), "untracked.rs", [1, 2], true),
             (project.to_path_buf(), "missing.rs", [1, 2], true),
-            (project.join("sub"), "f.rs", [1, 2], true), // git looks for sub/f.rs
+            (project.to_path_buf(), "../f.rs", [1, 2], true), // outside the repository
+            (project.join("sub"), "f.rs", [1, 2], true),      // git looks for sub/f.rs
             (no_repo.path().to_path_buf(), "f.rs", [1, 2], true),
             (no_repo.path().join("missing"), "f.rs", [1, 2], false), // git never starts
         ] {
