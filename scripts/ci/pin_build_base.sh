@@ -343,6 +343,35 @@ self_test() {
       resolve_base HEAD && printf '%s' "$BASE_REF" ) > "$TD/last.log" 2>&1 || rc=$?
     row "M6 workflow_dispatch on main: the real resolve_base names HEAD^1 in the depth-1 clone" "$rc $(cat "$TD/last.log")" "0 $c3"
 
+    # The base of a push to main is the last commit whose push run FINISHED. Here main is c0, c2, c3, c4; HEAD is c4.
+    local nb=0 gh_reads
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "$2" >> "$GH_LOG"' '[ "${GH_DOWN:-}" != 1 ] || exit 1' \
+        'case "$2" in */runs\?*) src=$GH_RUNS ;; *) src=$GH_COMMITS ;; esac' 'exec jq -r "$4" "$src"' > "$TD/gh"
+    chmod +x "$TD/gh"
+    export GH="$TD/gh" GH_LOG="$TD/gh.log" GH_RUNS="$TD/runs.json" GH_COMMITS="$TD/commits.json"
+    export GH_TOKEN=st GITHUB_REPOSITORY=o/r PUSH_BASE_PAUSE=0
+    printf '[{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[{"sha":"%s"}]},{"sha":"%s","parents":[]}]' \
+        "$c4" "$c3" "$c3" "$c2" "$c2" "$c0" "$c0" > "$GH_COMMITS"
+    base_row() { # base_row <label> <want pinned> <want text> <sha=conclusion>...
+        local label="$1" want="$2" text="$3" dd rr=0 r runs=""; shift 3
+        for r in "$@"; do runs+="${runs:+,}{\"event\":\"push\",\"head_sha\":\"${r%=*}\",\"conclusion\":\"${r#*=}\"}"; done
+        printf '{"workflow_runs":[%s]}' "$runs" > "$GH_RUNS"; : > "$GH_LOG"
+        nb=$((nb + 1)); dd=$(clone_at "base$nb" "$c4"); REF=refs/heads/main PBS=$c3 run_pin "$dd" push "" "" || rr=$?
+        row "$label" "$rr $PINNED $(said "$text")" "0 $want says-cause"
+    }
+    base_row "B1 the run of before gave way: the base is the last finished run, not before" "$c2" 'finished push run' "$c3=cancelled" "$c2=success"
+    base_row "B2 a failed run finished too: the base is the parent" "$c3" 'finished push run' "$c3=failure" "$c2=success"
+    base_row "B3 skipped and startup_failure runs judged nothing" "$c0" 'finished push run' "$c3=skipped" "$c2=startup_failure" "$c0=success"
+    base_row "B4 no finished run on this line: before, and the log says the range is not proven" "$c3" 'NOT proven' "$m=success" "$c3=cancelled"
+    GH_DOWN=1 base_row "B5 GitHub does not answer: before, and the log says so" "$c3" 'NOT proven' "$c2=success"
+    gh_reads=$(wc -l < "$GH_LOG" | tr -d ' ')
+    row "B5 ... after three reads" "$gh_reads" 3
+    printf '{"workflow_runs":[{"event":"push","head_sha":"%s","conclusion":"success"}]}' "$c2" > "$GH_RUNS"
+    rc=0; d=$(GITHUB_SHA=$c4 bash "$here/scripts/ci/pin_build_base.sh" --push-base 2>"$TD/last.log") || rc=$?
+    row "B6 --push-base prints the base alone" "$rc $d" "0 $c2"
+    rc=0; d=$(GITHUB_SHA=$c4 GH_TOKEN='' GITHUB_TOKEN='' bash "$here/scripts/ci/pin_build_base.sh" --push-base 2>"$TD/last.log") || rc=$?
+    row "B7 --push-base without a token prints no base" "$rc <$d> $(said 'NOT proven')" "1 <> says-cause"
+
     row "the table runs in a cwd that is no repository, so a fetch without -C reaches no checkout" \
         "$(if git rev-parse --git-dir >/dev/null 2>&1; then printf repo; else printf none; fi)" none
     row "git looks no higher than TD, even if TD sits inside a checkout" \

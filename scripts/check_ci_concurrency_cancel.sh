@@ -19,22 +19,27 @@
 # against -- cancelling a LIVE queue build by hand -- cannot happen through this
 # expression: only a newer run in the SAME group cancels.
 #
-# THE MODEL. GitHub evaluates `cancel-in-progress` on the NEW run: it cancels the
-# in-progress run of its group when the expression is true, and otherwise queues
-# behind it. A run of another group is untouched. This guard reads the two
-# expressions out of .github/workflows/ci.yml, refuses any shape it cannot model,
-# and replays the case table below against them.
+# PUSHES TO MAIN SHARE ONE GROUP. GitHub keeps one started and one waiting run per group, and a push does not
+# cancel: a started run is never cut, a waiting one gives way to the newer push. A run started by hand or by the
+# clock has a group of its own, and a tag too: none of them shares the pushes' group or pushes another out.
+#
+# THE MODEL. GitHub evaluates `cancel-in-progress` on the NEW run. This guard evaluates the group expression of
+# .github/workflows/ci.yml for each run of the case table below, reads which events cancel, and refuses a shape it
+# cannot model. CANCELS: the started run is cut. QUEUES: same group, the started run goes on and the new one waits
+# (a run already waiting there gives way). INDEPENDENT: two groups.
 #
 # Usage
 #   bash scripts/check_ci_concurrency_cancel.sh              check ci.yml
 #   bash scripts/check_ci_concurrency_cancel.sh --self-test  the table must also
-#                                                            go RED on two mutants
+#                                                            go RED on its mutants
 #   bash scripts/check_ci_concurrency_cancel.sh --help
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CI_YML="${CI_YML:-$ROOT/.github/workflows/ci.yml}"
-WANT_GROUP="ci-\${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha) || github.ref }}"
+GOOD_GROUP="ci-\${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id) || github.ref }}"
+GOOD_CANCEL="\${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+GAVE_SHA=0123456789012345678901234567890123456789
 
 Q='refs/heads/gh-readonly-queue/main'
 B1='8f601caff2eeef7224c3aa58ac3382bb3ab688f0'
@@ -51,16 +56,20 @@ M3|merge_group||$Q/pr-5370-$B2|merge_group||$Q/pr-5371-$B3|INDEPENDENT
 M4|merge_group||$Q/pr-5369-$B1|merge_group||$Q/pr-5369-$B3|INDEPENDENT
 X1|pull_request|5369|refs/pull/5369/merge|merge_group||$Q/pr-5369-$B1|INDEPENDENT
 X2|merge_group||$Q/pr-5369-$B1|pull_request|5369|refs/pull/5369/merge|INDEPENDENT
-H1|push||refs/heads/main#$B1|push||refs/heads/main#$B2|INDEPENDENT
-H2|push||refs/heads/main#$B1|workflow_dispatch||refs/heads/main|INDEPENDENT
-H3|workflow_dispatch||refs/heads/main|workflow_dispatch||refs/heads/main|QUEUES
+H1|push||refs/heads/main#$B1|push||refs/heads/main#$B2|QUEUES
+H2|push||refs/heads/main#$B1|workflow_dispatch||refs/heads/main#$B1|INDEPENDENT
+H3|workflow_dispatch||refs/heads/main#$B1|workflow_dispatch||refs/heads/main#$B1|INDEPENDENT
 H4|push||refs/heads/main#$B1|push||refs/heads/main#$B1|QUEUES
-T1|push||refs/tags/v0.72.0|push||refs/tags/v0.72.0|QUEUES
+H5|push||refs/heads/main#$B1|schedule||refs/heads/main#$B1|INDEPENDENT
+H6|schedule||refs/heads/main#$B1|push||refs/heads/main#$B2|INDEPENDENT
+H7|schedule||refs/heads/main#$B1|workflow_dispatch||refs/heads/main#$B1|INDEPENDENT
+T1|push||refs/tags/v0.72.0#$B1|push||refs/tags/v0.72.0#$B1|QUEUES
+T2|push||refs/tags/v0.72.0#$B1|push||refs/heads/main#$B2|INDEPENDENT
 EOF
 )"
 
 usage() {
-    sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # top_level_key FILE KEY -> the value of KEY inside the top-level `concurrency:` block.
@@ -92,24 +101,38 @@ cancel_events() {
     done <<<"$inner"
 }
 
-# group EVENT PR REF -> the evaluated WANT_GROUP. pull_request.number only exists
-# on a pull_request event.
+# group EXPR EVENT PR REF#SHA RUN_ID -> the group of one run; rc 1 on a shape this cannot evaluate. GitHub's
+# `a || b` is a when a is set, else b; `a && b` is b when a is set, else a.
 group() {
-    if [[ "$1" == pull_request && -n "$2" ]]; then
-        echo "ci-$2"
-    elif [[ "$1" == push && "$3" == refs/heads/main#* ]]; then
-        # ORDER 257: push-to-main is one group per commit; `#SHA` models github.sha.
-        echo "ci-main-${3#*#}"
-    else
-        echo "ci-$3"
-    fi
+    [[ "$1" =~ ^ci-\$\{\{\ (.*)\ \}\}$ ]] || return 1
+    awk -v expr="${BASH_REMATCH[1]}" -v ev="$2" -v pr="$3" -v ref="${4%%#*}" -v sha="${4#*#}" -v run="$5" '
+    function set(v) { return v != "" && v != "false" }
+    function any(   v, w) { v = all(); while (t[p] == "||") { p++; w = all(); if (!set(v)) v = w } return v }
+    function all(   v, w) { v = cmp(); while (t[p] == "&&") { p++; w = cmp(); if (set(v)) v = w } return v }
+    function cmp(   v) { v = one(); if (t[p] == "==") { p++; v = (v == one()) ? "true" : "false" } return v }
+    function one(   v, w) {
+        w = t[p++]
+        if (w == "(") { v = any(); if (t[p++] != ")") bad = 1; return v }
+        if (w ~ /^\047[^\047]*\047$/) return substr(w, 2, length(w) - 2)
+        if (w in ctx) return ctx[w]
+        bad = 1; return "" }
+    BEGIN {
+        ctx["github.event_name"] = ev; ctx["github.event.pull_request.number"] = pr
+        ctx["github.ref"] = ref; ctx["github.sha"] = sha; ctx["github.run_id"] = run
+        while (match(expr, /^ *(\|\||&&|==|\(|\)|\047[^\047]*\047|[a-z_.]+) */)) {
+            w = substr(expr, 1, RLENGTH); gsub(/^ +| +$/, "", w); t[++n] = w; expr = substr(expr, RLENGTH + 1) }
+        p = 1; v = any()
+        if (bad || expr != "" || p != n + 1) exit 1
+        print "ci-" v }'
 }
 
-# replay EVENTS -> one row per case, rc 1 when any row differs from its expectation.
+# replay GROUP EVENTS -> one row per case, rc 1 when any row differs from its expectation.
 replay() {
-    local events="$1" bad=0 id oe op oref ne np nref want got
+    local gexpr="$1" events="$2" bad=0 id oe op oref ne np nref want got a b
     while IFS='|' read -r id oe op oref ne np nref want; do
-        if [[ "$(group "$oe" "$op" "$oref")" != "$(group "$ne" "$np" "$nref")" ]]; then
+        a=$(group "$gexpr" "$oe" "$op" "$oref" 1001) && b=$(group "$gexpr" "$ne" "$np" "$nref" 1002) \
+            || { echo "  RED   cannot evaluate the concurrency group $gexpr"; return 1; }
+        if [[ "$a" != "$b" ]]; then
             got=INDEPENDENT
         elif [[ "$events" == ALL ]] || grep -qxF -- "$ne" <<<"$events"; then
             got=CANCELS
@@ -126,43 +149,70 @@ replay() {
     return "$bad"
 }
 
+# A run that gave way while it waited is "cancelled" with NO check run (every such run of main read on 2026-12-24
+# had 0 jobs), so it adds no row to what the release check reads. release_rows <rows such a run adds>
+release_rows() {
+    local hand out bad=0 check="$ROOT/scripts/release/sha_checks.sh"
+    hand="$GAVE_SHA\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-01-01T00:00:00Z\tworkflow_dispatch\n"
+    if out=$(SHA_CHECKS_EVENT='' SHA_CHECKS_TSV=<(printf '%b' "$hand$1") bash "$check" "$GAVE_SHA" CI:workspace-test); then
+        echo '  ok    G1  a green hand run stays green beside a push run that gave way'
+    else echo "  RED   G1  the run that gave way turned a green hand run red: $out"; bad=1; fi
+    out=$(env -u SHA_CHECKS_EVENT SHA_CHECKS_TSV=<(printf '%b' "$1") bash "$check" "$GAVE_SHA" CI:workspace-test)
+    if [[ "$out" == "bad "*"no 'workspace-test' run"* ]]; then
+        echo '  ok    G2  alone it is no green, and no failed test either: the check says there is no run'
+    else echo "  RED   G2  a push run that gave way reads as: $out"; bad=1; fi
+    return "$bad"
+}
+
 check_file() {
-    local g c events
+    local g c events rc=0
     g="$(top_level_key "$CI_YML" group)"
     c="$(top_level_key "$CI_YML" cancel-in-progress)"
-    if [[ "$g" != "$WANT_GROUP" ]]; then
-        printf 'RED: %s concurrency group is %q, the table models %q\n' "$CI_YML" "$g" "$WANT_GROUP"
-        return 1
-    fi
     if ! events="$(cancel_events "$c")"; then
         printf 'RED: cancel-in-progress %q is not a shape this guard can model\n' "$c"
         return 1
     fi
-    printf 'cancel-in-progress: %s\n' "$c"
-    replay "$events"
+    printf 'group: %s\ncancel-in-progress: %s\n' "$g" "$c"
+    replay "$g" "$events" || rc=1
+    release_rows "" || rc=1
+    return "$rc"
+}
+
+# killed GROUP CANCEL -> rc 0 when the table goes RED on this mutant, and prints the rows that did.
+killed() {
+    local out
+    if out="$(replay "$1" "$(cancel_events "$2")")"; then
+        echo "  RED   the table passed the mutant: $1 / $2"
+        return 1
+    fi
+    grep '^  RED' <<<"$out" | sed 's/RED /killed/'
 }
 
 self_test() {
-    local bad=0 m out
-    echo "-- the table on the shipped expression --"
-    replay "$(cancel_events "\${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}")" || bad=1
+    local bad=0 m
+    echo "-- the table on the wanted expressions --"
+    replay "$GOOD_GROUP" "$(cancel_events "$GOOD_CANCEL")" && release_rows "" || bad=1
+    echo "-- mutants of cancel-in-progress must go RED --"
     for m in "\${{ github.event_name == 'pull_request' }}" true; do
-        echo "-- mutant must go RED: $m --"
-        if out="$(replay "$(cancel_events "$m")")"; then
-            echo "  RED   the table passed the mutant; it cannot tell the two apart"
-            bad=1
-        else
-            grep '^  RED' <<<"$out" | sed 's/RED /killed/'
-        fi
+        killed "$GOOD_GROUP" "$m" || bad=1
     done
+    echo "-- mutants of the group must go RED: one per commit; hand runs with the pushes; hand runs by ref --"
+    for m in "${GOOD_GROUP/\'main\') ||/github.sha) ||}" \
+        "${GOOD_GROUP/github.event_name == \'push\' && /}" \
+        "${GOOD_GROUP/ || ((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && github.run_id)/}"; do
+        [[ "$m" != "$GOOD_GROUP" ]] || { echo "  RED   a mutant changed nothing"; bad=1; }
+        killed "$m" "$GOOD_CANCEL" || bad=1
+    done
+    echo "-- a gave-way run that did bring a check run must go RED --"
+    if release_rows "$GAVE_SHA\tCI\tworkspace-test\tCOMPLETED\tCANCELLED\t\tpush\n" >/dev/null; then
+        echo "  RED   the release rows passed it"; bad=1
+    else echo "  killed G1"; fi
     echo "-- shapes it must refuse --"
     for m in "\${{ github.ref != 'refs/heads/main' }}" "\${{ github.event_name == 'pull_request' && true }}"; do
-        if cancel_events "$m" >/dev/null; then
-            echo "  RED   modelled an expression it does not understand: $m"
-            bad=1
-        else
-            echo "  ok    refused: $m"
-        fi
+        if cancel_events "$m" >/dev/null; then echo "  RED   modelled: $m"; bad=1; else echo "  ok    refused: $m"; fi
+    done
+    for m in "ci-\${{ format('{0}', github.ref) }}" "ci-\${{ github.ref || }}"; do
+        if group "$m" push "" refs/heads/main 1 >/dev/null; then echo "  RED   evaluated: $m"; bad=1; else echo "  ok    refused: $m"; fi
     done
     return "$bad"
 }
