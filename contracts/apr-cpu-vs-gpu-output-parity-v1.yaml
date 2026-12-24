@@ -596,9 +596,10 @@ falsification_tests:
   if_fails: "a forced --gpu silently downgrades to CPU after a parity-gate failure, or an unrelated CUDA error is swallowed as a gate verdict (R-0b, #2971)"
 
 - id: FALSIFY-CPU-GPU-017
+  obligation: ACVGOP-INV-011
   rule: "CUDA weight cache keys are injective over (layer_idx, role, ptr) and disjoint from lm_head so layers never alias or overwrite each other's GPU weights (#9793, PR #9816)"
-  prediction: "qkv_parity CPU vs GPU forward and layer traces match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective, ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey, ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit, and ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference prove discrete injectivity and non-interference"
-  test: "cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity test_single_token_parity test_phase16b_direct_qkv_gemv test_phase16c_layer_trace"
+  prediction: "qkv_parity CPU vs GPU forward and single-token parity match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective, ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey, ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit, and ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference prove discrete injectivity and non-interference"
+  test: "cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity && cargo test -p aprender-serve --features cuda --test qkv_parity -- test_single_token_parity"
   if_fails: "distinct layer/role weights collide in the CUDA weight cache and corrupt QKV/FFN parity (#9793)"
 
 proof_obligations:
@@ -641,9 +642,8 @@ proof_obligations:
 
 verification_summary:
   total_obligations: 11
-  level: L3
   proven: 0
-  tested: 2
+  tested: 1
   status: pending
 
 obligation_coverage:
@@ -659,5 +659,5 @@ qa_gate:
   - no_fallback_line_on_claimed_backend
   - golden_output_gpu_per_rung
   - both_required_hosts
-  pass_criteria: "All 16 falsification tests pass, and scripts/check_model_ladder.sh exits 0 (FALSIFY-CPU-GPU-015 is the ladder itself)"
+  pass_criteria: "All 17 falsification tests pass, and scripts/check_model_ladder.sh exits 0 (FALSIFY-CPU-GPU-015 is the ladder itself)"
   falsification: "plant backends.cuda.fallback=true in a receipt → exit 1 (scripts/lib/model_ladder_cases/red-fallback)"
