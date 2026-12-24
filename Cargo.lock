@@ -2035,6 +2035,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-world"
+version = "0.83.0"
+
+[[package]]
 name = "aprender-zram"
 version = "0.83.0"
 dependencies = [
