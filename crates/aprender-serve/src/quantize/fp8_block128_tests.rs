@@ -370,3 +370,12 @@ fn non_normal_scale_boundary_is_exact_at_min_positive() {
     assert_eq!(sc, vec![f32::MIN_POSITIVE]);
     assert_eq!(q, vec![0x7E]);
 }
+
+#[test]
+fn negative_zero_amax_canonicalizes_and_overflow_shape_fails_closed() {
+    let (q, sc) = quantize_with_absmax(&[-0.0], &[-0.0], [1, 1], [1, 1]).unwrap();
+    assert_eq!(q, vec![0]);
+    assert_eq!(sc[0].to_bits(), 0, "scale must be canonical +0.0, not -0.0");
+    assert!(quantize_with_absmax(&[], &[], [usize::MAX, 2], [1, 1]).is_err());
+    assert!(quantize_blocks(&[], [usize::MAX, 2], [1, 1]).is_err());
+}

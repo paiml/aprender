@@ -54,8 +54,11 @@ fn validate_block_scales(amax: &[f32], expected: usize) -> Result<Vec<f32>, Stri
             if !(a.is_finite() && a >= 0.0) {
                 return Err(format!("fp8_block128: invalid amax at {bi}"));
             }
+            if a == 0.0 {
+                return Ok(0.0);
+            }
             let scale = a / FP8_E4M3_MAX;
-            if a > 0.0 && !scale.is_normal() {
+            if !scale.is_normal() {
                 return Err(format!(
                     "fp8_block128: amax yields non-normal scale at {bi}"
                 ));
@@ -78,7 +81,7 @@ pub fn quantize_with_absmax(
     b: [usize; 2],
 ) -> Result<Fp8Blocks, String> {
     let ([rows, cols], [rb, cb]) = (d, b);
-    if src.len() != rows * cols || rb == 0 || cb == 0 {
+    if rows.checked_mul(cols) != Some(src.len()) || rb == 0 || cb == 0 {
         return Err(format!("fp8_block128: bad shape len={}", src.len()));
     }
     let (nr, nc) = (rows.div_ceil(rb), cols.div_ceil(cb));
@@ -98,10 +101,11 @@ pub fn quantize_with_absmax(
     Ok((q, sc))
 }
 
-/// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks; fails closed on non-finite.
+/// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks; fails closed on
+/// non-finite inputs or a positive block absmax whose `amax / 448` scale is not normal.
 pub fn quantize_blocks(src: &[f32], d: [usize; 2], b: [usize; 2]) -> Result<Fp8Blocks, String> {
     let ([rows, cols], [rb, cb]) = (d, b);
-    if src.len() != rows * cols || rb == 0 || cb == 0 {
+    if rows.checked_mul(cols) != Some(src.len()) || rb == 0 || cb == 0 {
         return Err(format!("fp8_block128: bad shape len={}", src.len()));
     }
     let (nr, nc) = (rows.div_ceil(rb), cols.div_ceil(cb));
