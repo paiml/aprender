@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pv challenge gen` and `let` in a statement**: the statement is no longer cut at the `:=` of a `let` or `have`; where its end cannot be told, the theorem is reported as not restated (`aprender-contracts`).
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.

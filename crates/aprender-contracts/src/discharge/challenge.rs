@@ -7,7 +7,8 @@
 //! proof cannot quietly weaken the statement a contract names: that edit now shows as a diff to a committed file.
 //!
 //! The YAML carries no Lean types, so the statement is lifted from the solution: the text after the theorem's
-//! name up to its first `:=` outside brackets, from blanked source (comments removed), whitespace collapsed. It
+//! name up to the `:=` that closes it (the first one outside brackets that no `let` or `have` takes), from blanked
+//! source (comments removed), whitespace collapsed; a statement with a `let` over several lines keeps them. It
 //! is elaborated in the scope it was written in. Each root gets its own `section … end` that reopens, verbatim,
 //! every `namespace`/`section` still open at the declaration with the `open`/`variable`/`universe`/`set_option`
 //! commands issued in it, and declares `theorem _root_.PvlChallenge.X`. So names resolve as in the source: the
@@ -162,9 +163,8 @@ const OPENERS: &[char] = &['(', '[', '{', '⟨', '⦃'];
 const CLOSERS: &[char] = &[')', ']', '}', '⟩', '⦄'];
 
 /// The statement of the theorem declared at 1-based `line`, from blanked source: `(universe params, text)`, the
-/// text running from after the name to the first `:=` outside brackets, whitespace collapsed. `None` when the
-/// declaration is not found, or a new command starts before any `:=`. An equation-style theorem's statement ends
-/// at its first `| … =>` arm.
+/// text running from after the name to the `:=` that closes it (see [`statement_text`]). `None` when the
+/// declaration is not found, or the end of the statement cannot be told.
 fn statement(blanked: &str, line: usize, keyword: &str) -> Option<(String, String)> {
     let start_of_line: usize = blanked
         .split_inclusive('\n')
@@ -189,7 +189,10 @@ fn statement(blanked: &str, line: usize, keyword: &str) -> Option<(String, Strin
         }
         None => (String::new(), after_name),
     };
-    statement_text(body).map(|text| (universes, text))
+    // `body` is a suffix of `blanked`: its column is what stands before it on its line.
+    let before = &blanked[..blanked.len() - body.len()];
+    let column = before.rsplit('\n').next()?.chars().count();
+    statement_text(body, column).map(|text| (universes, text))
 }
 
 /// Byte length of the name as written (`foo`, `Foo.bar`, `«x»`-free); a `.` continues it only when an identifier
@@ -210,11 +213,13 @@ fn name_len(named: &str) -> usize {
     end
 }
 
-/// The statement text of `body` (everything after the name and universes): up to the first `:=` outside brackets,
-/// or the first equation arm, whitespace collapsed. `None` when empty or a new command starts first.
-fn statement_text(body: &str) -> Option<String> {
+/// The statement text of `body` (everything after the name and universes, starting at `column`): up to the first
+/// `:=` outside brackets that no `let` or `have` takes, or the first equation arm, whitespace collapsed. `None`
+/// when empty, when a new command starts first, or when a `let` leaves the end in doubt ([`Lets::read`]).
+fn statement_text(body: &str, column: usize) -> Option<String> {
     let mut depth = 0usize;
     let mut prev = ' ';
+    let mut lets = Lets::default();
     let chars: Vec<(usize, char)> = body.char_indices().collect();
     for (k, &(_, c)) in chars.iter().enumerate() {
         if OPENERS.contains(&c) {
@@ -222,9 +227,8 @@ fn statement_text(body: &str) -> Option<String> {
         } else if CLOSERS.contains(&c) {
             depth = depth.saturating_sub(1);
         } else if depth == 0 {
-            if let Some(end) = statement_end(&chars, k, body, prev) {
-                let text = collapse(&body[..end?]);
-                return (!text.is_empty()).then_some(text);
+            if let Some(end) = statement_end(&chars, k, body, prev, &mut lets) {
+                return written(&body[..end?], column, lets.seen);
             }
         }
         prev = c;
@@ -232,24 +236,94 @@ fn statement_text(body: &str) -> Option<String> {
     None
 }
 
-/// At bracket depth 0, char `k` of `chars` ends the statement: `Some(Some(byte end))` at `:=` or an equation arm,
-/// `Some(None)` at a new command in column 0 before any `:=`, `None` to keep scanning.
+/// The statement `head` as the challenge writes it: on one line, `None` when empty. A `let` with no `;` is closed
+/// by its line break and column, so with a `let` over several lines it keeps them, starting on a new line and the
+/// first one padded back to the `column` it started at.
+fn written(head: &str, column: usize, has_let: bool) -> Option<String> {
+    if !has_let || !head.trim().contains('\n') {
+        let text = collapse(head);
+        return (!text.is_empty()).then_some(text);
+    }
+    let padded = " ".repeat(column) + head;
+    let lines: Vec<&str> = padded
+        .lines()
+        .map(str::trim_end)
+        .skip_while(|l| l.is_empty())
+        .collect();
+    Some(format!("\n{}", lines.join("\n").trim_end()))
+}
+
+/// The words whose term takes a `:=` of its own: that one does not end the statement.
+const LET_WORDS: &[&str] = &[
+    "let",
+    "have",
+    "letI",
+    "haveI",
+    "let_fun",
+    "let_delayed",
+    "let_tmp",
+];
+/// The words that open a block holding `:=` of other shapes (`obtain … :=`, `x := x + 1`, a `calc` step).
+const BLOCK_WORDS: &[&str] = &["by", "do", "calc"];
+
+/// The `let`s and `have`s of a statement, as read so far at bracket depth 0.
+#[derive(Default)]
+struct Lets {
+    /// Words still waiting for their own `:=`.
+    waiting: usize,
+    seen: bool,
+    block: bool,
+}
+
+impl Lets {
+    /// Read the char `c`, which follows `prev` and starts `rest`. `false` when the end can no longer be told: a
+    /// `let` beside a block, or a `=>` before its `:=` (a `let` written with equations has none).
+    fn read(&mut self, rest: &str, c: char, prev: char) -> bool {
+        // `«let»` and `` `have `` are names, not the words.
+        if !lex::is_ident_char(prev) && !matches!(prev, '«' | '`') {
+            let word = rest.split(|n| !lex::is_ident_char(n)).next().unwrap_or("");
+            if LET_WORDS.contains(&word) {
+                self.waiting += 1;
+                self.seen = true;
+            }
+            self.block |= BLOCK_WORDS.contains(&word);
+        }
+        let arrow = c == '>' && prev == '=';
+        !(self.seen && self.block || self.waiting > 0 && arrow)
+    }
+
+    /// A `:=` was met: `true` when a `let` or `have` takes it.
+    fn takes(&mut self) -> bool {
+        let taken = self.waiting > 0;
+        self.waiting = self.waiting.saturating_sub(1);
+        taken
+    }
+}
+
+/// At bracket depth 0, char `k` of `chars` ends the scan: `Some(Some(byte end))` at the closing `:=` or an equation
+/// arm, `Some(None)` where the statement cannot be told (a new command in column 0, a doubtful `let`), `None` to
+/// keep scanning.
 fn statement_end(
     chars: &[(usize, char)],
     k: usize,
     body: &str,
     prev: char,
+    lets: &mut Lets,
 ) -> Option<Option<usize>> {
     let (i, c) = chars[k];
+    if !lets.read(&body[i..], c, prev) {
+        return Some(None);
+    }
     if c == '=' && prev == ':' {
-        return Some(Some(i - 1));
+        return (!lets.takes()).then_some(Some(i - 1));
     }
     if prev == '\n' && !c.is_whitespace() {
         return Some(None); // a new command at column 0 before any `:=`
     }
-    // Equation style: the type before the first `| pat => …` arm is the whole statement.
+    // Equation style: the type before the first `| pat => …` arm is the whole statement. After a `let` the arm may
+    // belong to the `let`'s value, so the statement is declined.
     if c == '|' && line_is_blank_before(chars, k) && is_arm(&body[i..]) {
-        return Some(Some(i));
+        return Some((!lets.seen).then_some(i));
     }
     None
 }
