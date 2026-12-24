@@ -1,13 +1,20 @@
 //! ONT-001 ONT-3b (#4073) — refinement: a Lean module earns L4 only when `formalization.yaml` names the Rust item it
 //! models (`model_of`), that item resolves in the workspace (ONT-3a's `syn` walk), the module's theorems are
-//! discharged (PVL-001 EV-8b), and the relation is `extraction` or `simulation`. `test_witnessed` earns L3. A
-//! statement with no model earns no L4: that closes PVL F5, "nothing checks the Rust implements what Lean proves".
+//! discharged (PVL-001 EV-8b), and the relation is `extraction` or `simulation`. A statement with no model earns no
+//! L4: that closes PVL F5, "nothing checks the Rust implements what Lean proves".
+//!
+//! `test_witnessed` earns L3 only with a good `test:` (the owner's decision of 2026-12-23): a named lib test that
+//! runs ([`super::tested`]), named too by a contract that binds a theorem of the module, the module's own Lean file
+//! having no escape. An entry without `test:` is well-formed and earns no level.
 //!
 //! ```yaml
 //! models:
 //!   - module: ProvableContracts/Theorems/Softmax/Kernel.lean   # relative to the lean dir, as the summary lists it
 //!     model_of: trueno::softmax::softmax_row                   # a Rust path the workspace resolves
 //!     relation: { kind: extraction, evidence: "how the Lean model was obtained from the Rust" }
+//!   - module: ProvableContracts/Theorems/Silu/Mono.lean
+//!     model_of: trueno::silu::silu
+//!     relation: { kind: test_witnessed, evidence: "what the test checks", test: "crates/x/src/t.rs::falsify_silu" }
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +68,8 @@ pub struct Model {
     pub model_of: String,
     pub kind: Kind,
     pub evidence: String,
+    /// `relation.test`: `<file>.rs::<fn>`, the test that ties the statement to the Rust.
+    pub test: Option<String>,
 }
 
 /// `formalization.yaml`'s refinement record: the well-formed models, what was malformed, and the baseline.
@@ -131,6 +140,7 @@ fn parse(doc: &serde_yaml::Value) -> Record {
             model_of: model_of.into(),
             kind,
             evidence: evidence.into(),
+            test: rel("test").map(str::to_string),
         });
     }
     rec
@@ -144,13 +154,29 @@ pub struct Judged {
     pub resolved: Result<(), String>,
     /// The module is one the discharge summary lists.
     pub in_tree: bool,
+    /// `Ok` when `test:` was checked and is good; `judge` cannot check it, the refinement gate does.
+    pub tested: Result<(), String>,
 }
 
 impl Judged {
-    /// The level this model grants its module: none unless it resolves and names a module in the tree.
+    /// The level this model grants its module: none unless it resolves and names a module in the tree, and for
+    /// `test_witnessed` none unless its test is good.
     #[must_use]
     pub fn level(&self) -> Option<u8> {
-        (self.resolved.is_ok() && self.in_tree).then(|| self.model.kind.level())
+        let tied = self.model.kind != Kind::TestWitnessed || self.tested.is_ok();
+        (self.resolved.is_ok() && self.in_tree && tied).then(|| self.model.kind.level())
+    }
+
+    /// The level the record claims, with no look at any Rust source: what BASE is worth, its sources not being
+    /// extracted. It does not ask that `model_of` resolve, since the resolver reads HEAD's sources.
+    #[must_use]
+    pub fn claim(&self) -> u8 {
+        let named = self.model.kind != Kind::TestWitnessed || self.model.test.is_some();
+        if self.in_tree && named {
+            self.model.kind.level()
+        } else {
+            0
+        }
     }
 }
 
@@ -165,6 +191,10 @@ pub fn judge(
         .map(|m| Judged {
             resolved: resolve(&m.model_of),
             in_tree: tree_modules.contains(&m.module),
+            tested: Err(match m.test {
+                Some(_) => "the test was not checked".to_string(),
+                None => "names no test".to_string(),
+            }),
             model: m.clone(),
         })
         .collect()
