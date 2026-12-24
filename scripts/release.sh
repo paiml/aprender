@@ -24,6 +24,10 @@ if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$VERSION" ; then
     exit 1
 fi
 
+# A release tag needs a green full CI run on exactly the tagged commit. The tag below is on a commit made here.
+echo "❌ no green full CI run on the tag commit: a new commit cannot get one: release a commit of main; no tag" >&2
+exit 1
+
 echo "🔖 Preparing release v$VERSION"
 echo ""
 
