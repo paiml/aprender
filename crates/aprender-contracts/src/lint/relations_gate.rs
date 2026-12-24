@@ -215,16 +215,11 @@ pub fn corpus_documents(
 fn read_corpus(contract_dir: &Path, sigma_path: &Path) -> (Vec<Doc>, BTreeSet<String>) {
     let mut files = Vec::new();
     super::collect_yaml_files(contract_dir, &mut files);
+    files.retain(|file| file != sigma_path);
     let mut docs: Vec<Doc> = Vec::new();
     let mut stems: BTreeSet<String> = BTreeSet::new();
-    for file in &files {
-        if file == sigma_path {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    for (file, doc) in files.iter().zip(super::read_values(&files)) {
+        let Some(doc) = doc else {
             continue; // a file that does not parse is the `validate` gate's business
         };
         let stem = file

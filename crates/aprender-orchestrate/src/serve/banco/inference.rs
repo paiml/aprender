@@ -178,14 +178,10 @@ fn sample_token(logits: &[f32], params: &SamplingParams) -> u32 {
         return argmax(logits);
     }
 
-    // Temperature scaling
-    let scaled: Vec<f32> = logits.iter().map(|&l| l / params.temperature).collect();
-
-    // Top-k filtering
-    let k = (params.top_k as usize).min(scaled.len());
-    let mut indexed: Vec<(usize, f32)> = scaled.iter().enumerate().map(|(i, &v)| (i, v)).collect();
-    indexed.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let top_k = &indexed[..k];
+    // Temperature scaling and top-k filtering
+    let k = (params.top_k as usize).min(logits.len());
+    let ranked = rank_top_k(logits, params.temperature, k);
+    let top_k = &ranked[..k];
 
     // Softmax over top-k
     let max_val = top_k[0].1;
@@ -206,6 +202,43 @@ fn sample_token(logits: &[f32], params: &SamplingParams) -> u32 {
     }
 
     top_k[0].0 as u32
+}
+
+/// `(token id, scaled logit)` pairs, the `k` largest first and in descending order;
+/// the order of the rest is unspecified.
+///
+/// The first `k` are what a sort of all pairs puts there. Where that depends on how
+/// the sort orders equal values, all pairs are sorted, so the token picked for given
+/// logits does not change.
+#[cfg(feature = "realizar")]
+fn rank_top_k(logits: &[f32], temperature: f32, k: usize) -> Vec<(usize, f32)> {
+    let scaled = || logits.iter().map(|&l| l / temperature).enumerate().collect::<Vec<_>>();
+    let mut ranked = scaled();
+    if !select_top_k(&mut ranked, k) {
+        ranked = scaled();
+        ranked.sort_unstable_by(by_value_desc);
+    }
+    ranked
+}
+
+/// Move the `k` largest values to the front, sorted. Returns `false`, with the order
+/// left unspecified, when their order is not unique: a NaN, or a tie that reaches them.
+#[cfg(feature = "realizar")]
+fn select_top_k(pairs: &mut [(usize, f32)], k: usize) -> bool {
+    if k == 0 || k >= pairs.len() || pairs.iter().any(|p| p.1.is_nan()) {
+        return false;
+    }
+    let (_, kth, below) = pairs.select_nth_unstable_by(k - 1, by_value_desc);
+    if below.iter().any(|p| p.1 == kth.1) {
+        return false;
+    }
+    pairs[..k].sort_unstable_by(by_value_desc);
+    pairs[..k].windows(2).all(|w| w[0].1 != w[1].1)
+}
+
+#[cfg(feature = "realizar")]
+fn by_value_desc(a: &(usize, f32), b: &(usize, f32)) -> std::cmp::Ordering {
+    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// Argmax over a logit vector.
@@ -469,5 +502,78 @@ mod tests {
         assert!((params.temperature - 0.7).abs() < f32::EPSILON);
         assert_eq!(params.top_k, 40);
         assert_eq!(params.max_tokens, 256);
+    }
+
+    /// `sample_token` as it was: every pair sorted to read the first `k`.
+    fn sample_by_full_sort(logits: &[f32], params: &SamplingParams) -> u32 {
+        let mut indexed: Vec<(usize, f32)> =
+            logits.iter().map(|&l| l / params.temperature).enumerate().collect();
+        let k = (params.top_k as usize).min(indexed.len());
+        indexed.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let top_k = &indexed[..k];
+        let max_val = top_k[0].1;
+        let exps: Vec<f32> = top_k.iter().map(|(_, v)| (v - max_val).exp()).collect();
+        let sum: f32 = exps.iter().sum();
+        let r = (logits_hash(logits) as f32) / (u64::MAX as f32);
+        let mut cumulative = 0.0;
+        for (i, e) in exps.iter().enumerate() {
+            cumulative += e / sum;
+            if r < cumulative {
+                return top_k[i].0 as u32;
+            }
+        }
+        top_k[0].0 as u32
+    }
+
+    #[test]
+    fn test_inf_012_top_k_equals_a_full_sort() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut selected, mut sorted) = (0, 0);
+        let small = [2usize, 3, 39, 40, 41, 42, 100, 200].repeat(20);
+        for len in small.into_iter().chain([3000]) {
+            // Few distinct values force ties, many make them rare.
+            for distinct in [1u64, 2, 7, 60, 300, 1 << 40] {
+                for top_k in [2u32, 3, 40, 5000] {
+                    let logits: Vec<f32> = (0..len)
+                        .map(|_| (next() % distinct) as f32 / distinct as f32 - 0.3)
+                        .collect();
+                    let params = SamplingParams { temperature: 0.7, top_k, max_tokens: 1 };
+                    assert_eq!(
+                        sample_token(&logits, &params),
+                        sample_by_full_sort(&logits, &params),
+                        "len {len} distinct {distinct} k {top_k}"
+                    );
+
+                    let k = (top_k as usize).min(len);
+                    let mut full: Vec<(usize, f32)> =
+                        logits.iter().map(|&l| l / 0.7).enumerate().collect();
+                    let unique = select_top_k(&mut full.clone(), k);
+                    full.sort_unstable_by(by_value_desc);
+                    assert_eq!(rank_top_k(&logits, 0.7, k)[..k], full[..k]);
+                    *(if unique { &mut selected } else { &mut sorted }) += 1;
+                }
+            }
+        }
+        assert!(selected > 10 && sorted > 10, "selected {selected}, sorted {sorted}");
+    }
+
+    #[test]
+    fn test_inf_013_select_top_k_declines_an_order_that_is_not_unique() {
+        let pairs = |v: &[f32]| v.iter().copied().enumerate().collect::<Vec<_>>();
+        assert!(select_top_k(&mut pairs(&[1.0, 3.0, 2.0, 0.0]), 2));
+        // Ties below the cut do not matter; at the cut or above it they do.
+        assert!(select_top_k(&mut pairs(&[1.0, 3.0, 2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[2.0, 3.0, 2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[3.0, 3.0, 2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[0.0, 1.0, -0.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[f32::NAN, 3.0, 2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[]), 0));
     }
 }

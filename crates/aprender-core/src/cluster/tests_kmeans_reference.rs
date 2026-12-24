@@ -1,0 +1,150 @@
+//! Assignment and k-means++ init no longer allocate per distance or revisit
+//! old centroids. The versions they replaced are the reference: labels,
+//! centroids, inertia and iteration count must match exactly.
+
+use super::*;
+
+fn next_rand(state: &mut u64) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 16) as usize
+}
+
+fn assign_reference(model: &KMeans, x: &Matrix<f32>, centroids: &Matrix<f32>) -> Vec<usize> {
+    (0..x.n_rows())
+        .map(|i| {
+            let point = x.row(i);
+            let (mut min_dist, mut min_cluster) = (f32::INFINITY, 0);
+            for k in 0..model.n_clusters {
+                let dist = (&point - &centroids.row(k)).norm_squared();
+                if dist < min_dist {
+                    min_dist = dist;
+                    min_cluster = k;
+                }
+            }
+            min_cluster
+        })
+        .collect()
+}
+
+fn init_reference(model: &KMeans, x: &Matrix<f32>) -> Matrix<f32> {
+    let (n, d) = x.shape();
+    let mut data = Vec::new();
+    append_row(
+        &mut data,
+        x,
+        (model.random_state.unwrap_or(42) as usize) % n,
+        d,
+    );
+    for _ in 1..model.n_clusters {
+        let mut min_distances = vec![f32::INFINITY; n];
+        for (i, min_dist) in min_distances.iter_mut().enumerate() {
+            for c in 0..data.len() / d {
+                let mut dist_sq = 0.0;
+                for j in 0..d {
+                    let diff = x.get(i, j) - data[c * d + j];
+                    dist_sq += diff * diff;
+                }
+                if dist_sq < *min_dist {
+                    *min_dist = dist_sq;
+                }
+            }
+        }
+        append_row(&mut data, x, argmax(&min_distances), d);
+    }
+    Matrix::from_vec(model.n_clusters, d, data).expect("shape")
+}
+
+fn bits(m: &Matrix<f32>) -> Vec<u32> {
+    m.as_slice().iter().map(|v| v.to_bits()).collect()
+}
+
+/// Lloyd's loop as in `fit`, on the reference steps.
+fn assert_same_fit(x: &Matrix<f32>, mut model: KMeans) {
+    let mut centroids = init_reference(&model, x);
+    assert_eq!(bits(&model.kmeans_plusplus_init(x)), bits(&centroids));
+
+    let (mut labels, mut n_iter) = (vec![0; x.n_rows()], 0);
+    for iter in 0..model.max_iter {
+        labels = assign_reference(&model, x, &centroids);
+        assert_eq!(model.assign_labels(x, &centroids), labels);
+        let updated = model.update_centroids(x, &labels);
+        n_iter = iter + 1;
+        let converged = model.centroids_converged(&centroids, &updated);
+        centroids = updated;
+        if converged {
+            break;
+        }
+    }
+
+    model.fit(x).expect("fit");
+    assert_eq!(model.labels.as_ref(), Some(&labels));
+    assert_eq!(bits(model.centroids()), bits(&centroids));
+    assert_eq!(model.n_iter(), n_iter);
+    assert_eq!(
+        model.inertia().to_bits(),
+        inertia(x, &centroids, &labels).to_bits()
+    );
+    assert_eq!(model.predict(x), assign_reference(&model, x, &centroids));
+}
+
+#[test]
+fn fit_matches_the_reference() {
+    let mut state = 0x2545_F491_4F6C_DD1D;
+    for case in 0..60 {
+        let n = 1 + next_rand(&mut state) % 90;
+        let d = 1 + next_rand(&mut state) % 9;
+        let k = 1 + next_rand(&mut state) % n.min(12);
+        // Every third case sits on a small grid: ties and duplicate points.
+        let data = (0..n * d)
+            .map(|_| {
+                let r = next_rand(&mut state);
+                if case % 3 == 0 {
+                    (r % 3) as f32
+                } else {
+                    (r % 1_000_003) as f32 * 1.3e-4 - 60.0
+                }
+            })
+            .collect();
+        let x = Matrix::from_vec(n, d, data).expect("shape");
+        assert_same_fit(&x, KMeans::new(k).with_max_iter(20).with_random_state(case));
+    }
+}
+
+/// Large enough to cross `ASSIGN_PARALLEL_MIN_OPS`, with a partial last chunk.
+#[test]
+fn parallel_assignment_matches_the_reference() {
+    let mut state = 0xD1B5_4A32_D192_ED03;
+    let (n, d, k) = (5003, 6, 9);
+    let data = (0..n * d)
+        .map(|_| (next_rand(&mut state) % 1_000_003) as f32 * 1e-3)
+        .collect();
+    let x = Matrix::from_vec(n, d, data).expect("shape");
+    assert_same_fit(&x, KMeans::new(k).with_max_iter(3).with_random_state(5));
+}
+
+#[test]
+fn non_finite_values_are_assigned_as_before() {
+    let mut data: Vec<f32> = (0..40).map(|i| ((i * 13) % 17) as f32).collect();
+    data[6] = f32::NAN;
+    data[21] = f32::INFINITY;
+    data[30] = f32::MAX;
+    let x = Matrix::from_vec(20, 2, data).expect("shape");
+    let model = KMeans::new(4).with_random_state(1);
+    let centroids = init_reference(&model, &x);
+    assert_eq!(bits(&model.kmeans_plusplus_init(&x)), bits(&centroids));
+    assert_eq!(
+        model.assign_labels(&x, &centroids),
+        assign_reference(&model, &x, &centroids)
+    );
+}
+
+#[test]
+#[should_panic(expected = "Vector lengths must match for subtraction")]
+fn predict_rejects_a_wrong_feature_count() {
+    let x = Matrix::from_vec(3, 2, vec![0.0, 0.0, 1.0, 1.0, 5.0, 5.0]).expect("shape");
+    let mut model = KMeans::new(2);
+    model.fit(&x).expect("fit");
+    let _ = model.predict(&Matrix::from_vec(2, 3, vec![0.0; 6]).expect("shape"));
+}

@@ -30,11 +30,11 @@ use std::time::Instant;
 
 use crate::discharge::summary;
 use crate::ontology::extract::lean::base_under;
-use crate::schema::{parse_contract, ContractKind, LeanStatus};
+use crate::schema::{ContractKind, LeanStatus};
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
-use super::{GateDetail, GateExtra, GateResult, Verdict};
+use super::{read_contracts, GateDetail, GateExtra, GateResult, Verdict};
 use crate::ontology::verdict::Reason;
 
 /// Top-level `lint-baseline.json` key for the theorem-pairing debt.
@@ -271,10 +271,7 @@ pub fn run_depends_on_present_gate(contract_dir: &Path) -> RatchetOutcome {
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
     let (mut checked, mut kernels, mut without) = (0usize, 0usize, 0usize);
-    for file in &files {
-        let Ok(contract) = parse_contract(file) else {
-            continue;
-        };
+    for contract in read_contracts(&files).into_iter().flatten() {
         checked += 1;
         // `kind()` already reads a `registry: true` kernel as Registry, so Kernel here is never a registry.
         if contract.kind() == ContractKind::Kernel {
@@ -335,8 +332,8 @@ pub fn run_proved_is_derived_gate(contract_dir: &Path) -> RatchetOutcome {
     files.sort();
     let (mut checked, mut claims) = (0usize, 0usize);
     let mut underived = Vec::new();
-    for file in &files {
-        let Ok(contract) = parse_contract(file) else {
+    for (file, contract) in files.iter().zip(read_contracts(&files)) {
+        let Ok(contract) = contract else {
             continue;
         };
         checked += 1;

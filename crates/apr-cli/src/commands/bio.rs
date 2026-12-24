@@ -31,7 +31,18 @@ enum Report {
 /// Run one `apr bio` subcommand, printing its report on stdout.
 pub(crate) fn run(command: &BioCommands, json: bool, quiet: bool) -> Result<()> {
     let stdout = std::io::stdout();
-    run_to(command, report_for(json, quiet), &mut stdout.lock())
+    run_buffered(command, report_for(json, quiet), stdout.lock())
+}
+
+/// [`run_to`] through a buffer: stdout alone issues one write per line, and
+/// `featurize` prints one line per k-mer.
+fn run_buffered(command: &BioCommands, report: Report, out: impl Write) -> Result<()> {
+    let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
+    let result = run_to(command, report, &mut out);
+    // After a failure too, so that whatever was printed before it is not lost.
+    let flushed = out.flush();
+    result?;
+    Ok(flushed?)
 }
 
 /// `--json` prints the JSON object even under `--quiet`; `--quiet` alone prints nothing.
@@ -1653,6 +1664,67 @@ mod tests {
         let out = stdout_of(|o| run_to(&index, Report::Text, o));
         assert!(out.starts_with("wrote index "), "{out}");
         assert!(dir.path().join("seqs.fa.fai").exists());
+    }
+
+    /// `run_buffered` prints what `run_to` prints, in few writes, and still reports a
+    /// write that fails.
+    #[test]
+    fn run_buffered_prints_the_same_bytes_in_few_writes() {
+        #[derive(Default)]
+        struct Counting {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+        impl Write for &mut Counting {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut fasta = b">r\n".to_vec();
+        fasta.extend((0..20_000).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            b"ACGT"[(state % 4) as usize]
+        }));
+        fasta.push(b'\n');
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "r.fa", &fasta);
+        let commands = [
+            BioCommands::Featurize {
+                file: input_of(&src),
+                format: None,
+                k: 21,
+            },
+            BioCommands::Inspect {
+                file: input_of(&src),
+                format: None,
+            },
+        ];
+        for command in &commands {
+            for report in [Report::Text, Report::Json, Report::Silent] {
+                let mut got = Counting::default();
+                run_buffered(command, report, &mut got).expect("succeeds");
+                let want = stdout_of(|o| run_to(command, report, o));
+                assert!(got.bytes == want.as_bytes(), "{report:?}");
+                assert!(
+                    got.writes <= want.len() / (1 << 15) + 1,
+                    "{} writes for {} bytes",
+                    got.writes,
+                    want.len()
+                );
+            }
+            // `inspect` prints less than one buffer, so only the final flush can fail.
+            let err = run_buffered(command, Report::Text, ClosedPipe).expect_err("closed");
+            assert_eq!(err.exit_code_value(), 7, "{err}");
+        }
     }
 
     /// clap parses every new subcommand's flags into the variant `run_to` matches on.

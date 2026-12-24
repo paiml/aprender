@@ -1,4 +1,3 @@
-
 /// Generate the main.rs source for the compiled binary.
 ///
 /// Wires `realizar::run_inference()` for actual model inference.
@@ -16,7 +15,12 @@ fn generate_main_rs(bin_name: &str, info: &ModelInfo) -> String {
     let mut src = String::with_capacity(8192);
     src.push_str(&generate_header(&arch_desc, &param_desc));
     src.push_str(&generate_cli_struct(bin_name, &arch_desc, &param_desc));
-    src.push_str(&generate_main_fn(bin_name, &info.name, &info.model_type, &param_desc));
+    src.push_str(&generate_main_fn(
+        bin_name,
+        &info.name,
+        &info.model_type,
+        &param_desc,
+    ));
     src.push_str(&generate_materialize_fn(bin_name));
     src.push_str(&generate_server_fn(&info.name, &param_desc));
     src
@@ -81,9 +85,17 @@ struct Cli {{
     #[arg(long)]
     serve: bool,
 
+    /// Server listen host (requires --serve)
+    #[arg(long, default_value = DEFAULT_HOST)]
+    host: String,
+
     /// Server listen port (requires --serve)
     #[arg(long, default_value = "8080")]
     port: u16,
+
+    /// API key required on HTTP requests (overrides APR_API_KEY_HASH and APR_API_KEY)
+    #[arg(long)]
+    api_key: Option<String>,
 }}
 
 "##
@@ -104,7 +116,7 @@ fn generate_main_fn(bin_name: &str, name: &str, model_type: &str, param_desc: &s
     let model_path = materialize_model();
 
     if cli.serve {{
-        start_server(&model_path, cli.port, cli.no_gpu);
+        start_server(&model_path, &cli.host, cli.port, cli.no_gpu, cli.api_key.as_deref());
         return;
     }}
 
@@ -222,9 +234,19 @@ fn generate_materialize_fn(bin_name: &str) -> String {
 
 /// Generate the HTTP server function.
 fn generate_server_fn(name: &str, param_desc: &str) -> String {
+    let template = include_str!("compile_server_template.rs");
     format!(
-        r##"fn start_server(model_path: &std::path::Path, port: u16, no_gpu: bool) {{
-    eprintln!("Starting server on port {{port}}...");
+        r##"{template}
+fn start_server(model_path: &std::path::Path, host: &str, port: u16, no_gpu: bool, api_key: Option<&str>) {{
+    let expected_hash = resolve_api_key_hash(api_key).unwrap_or_else(|e| {{
+        eprintln!("Invalid API key configuration: {{e}}");
+        std::process::exit(1);
+    }});
+    if expected_hash.is_none() {{
+        eprintln!("[apr serve] WARNING: no --api-key, APR_API_KEY, or APR_API_KEY_HASH set; HTTP routes are unauthenticated");
+    }}
+
+    eprintln!("Starting server on {{host}}:{{port}}...");
     eprintln!("Model: {name} ({param_desc} parameters)");
     eprintln!("Endpoints: GET /health, POST /v1/chat/completions");
 
@@ -234,65 +256,27 @@ fn generate_server_fn(name: &str, param_desc: &str) -> String {
     }});
 
     let model_path = model_path.to_path_buf();
+    let host = host.to_string();
     rt.block_on(async move {{
-        use axum::{{Router, Json, extract::State, routing::{{get, post}}}};
-        use std::sync::Arc;
-
-        #[derive(Clone)]
-        struct ServerState {{
-            model_path: std::path::PathBuf,
-            no_gpu: bool,
-        }}
-
-        let state = Arc::new(ServerState {{ model_path, no_gpu }});
-
-        async fn health() -> axum::Json<serde_json::Value> {{
-            Json(serde_json::json!({{"status": "ok"}}))
-        }}
-
-        async fn chat_completions(
-            State(state): State<Arc<ServerState>>,
-            Json(body): Json<serde_json::Value>,
-        ) -> Json<serde_json::Value> {{
-            let max_tokens = body.get("max_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(128) as usize;
-            let prompt = body["messages"].as_array()
-                .and_then(|msgs| msgs.last())
-                .and_then(|m| m["content"].as_str())
-                .unwrap_or("").to_string();
-
-            let mut config = InferenceConfig::new(&state.model_path)
+        let app = build_compiled_server_router(expected_hash, move |prompt, max_tokens| {{
+            let mut config = InferenceConfig::new(&model_path)
                 .with_prompt(&prompt)
                 .with_max_tokens(max_tokens);
-            if state.no_gpu {{
+            if no_gpu {{
                 config = config.without_gpu();
             }}
+            run_inference(&config)
+                .map(|r| (r.text, r.generated_token_count, r.input_token_count))
+                .map_err(|e| format!("{{e}}"))
+        }});
 
-            match run_inference(&config) {{
-                Ok(r) => Json(serde_json::json!({{
-                    "choices": [{{"message": {{"role":"assistant","content": r.text}},
-                        "finish_reason":"stop","index":0}}],
-                    "usage": {{"completion_tokens": r.generated_token_count,
-                        "total_tokens": r.input_token_count + r.generated_token_count}}
-                }})),
-                Err(e) => Json(serde_json::json!({{
-                    "error": {{"message": format!("{{e}}"), "type":"inference_error"}}
-                }})),
-            }}
-        }}
-
-        let app = Router::new()
-            .route("/health", get(health))
-            .route("/v1/chat/completions", post(chat_completions))
-            .with_state(state);
-
-        let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{{port}}"))
-            .await.unwrap_or_else(|e| {{
-                eprintln!("Failed to bind port {{port}}: {{e}}");
+        let listener = bind_compiled_listener(&host, port)
+            .await
+            .unwrap_or_else(|e| {{
+                eprintln!("Failed to bind {{host}}:{{port}}: {{e}}");
                 std::process::exit(1);
             }});
-        eprintln!("[ok] Listening on http://0.0.0.0:{{port}}");
+        eprintln!("[ok] Listening on http://{{host}}:{{port}}");
         axum::serve(listener, app).await.unwrap_or_else(|e| {{
             eprintln!("Server error: {{e}}");
             std::process::exit(1);
@@ -300,6 +284,7 @@ fn generate_server_fn(name: &str, param_desc: &str) -> String {
     }});
 }}
 "##,
+        template = template,
         name = name,
         param_desc = param_desc,
     )
@@ -319,6 +304,8 @@ realizar = {{ version = "0.8", default-features = false, features = ["gpu"] }}
 tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "net"] }}
 axum = {{ version = "0.7", features = ["json"] }}
 serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
 
 [profile.release]
 opt-level = "s"

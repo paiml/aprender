@@ -1,12 +1,80 @@
+/// Edges from one node into each community, reused from node to node.
+struct CommunityLinks {
+    /// Edge count per community; zero for every community not in `touched`.
+    counts: Vec<usize>,
+    /// Communities with at least one edge, in first-seen order.
+    touched: Vec<usize>,
+}
+
+impl CommunityLinks {
+    fn new(n_nodes: usize) -> Self {
+        Self {
+            counts: vec![0; n_nodes],
+            touched: Vec::new(),
+        }
+    }
+
+    /// Count the edges of `node` by community. Self-loops do not count.
+    fn count(&mut self, node: NodeId, neighbors: &[NodeId], node_to_comm: &[usize]) {
+        for &neighbor in neighbors {
+            if neighbor == node {
+                continue;
+            }
+            let comm = node_to_comm[neighbor];
+            if self.counts[comm] == 0 {
+                self.touched.push(comm);
+            }
+            self.counts[comm] += 1;
+        }
+    }
+
+    /// Reset to all-zero in time proportional to the communities touched.
+    fn clear(&mut self) {
+        for comm in self.touched.drain(..) {
+            self.counts[comm] = 0;
+        }
+    }
+}
+
 impl Graph {
 
+    /// Find the neighboring community with the largest modularity gain.
+    ///
+    /// Returns `(from_comm, 0.0)` when no move gains anything. Communities are
+    /// tried in the order the neighbor list first reaches them, and only a
+    /// strictly larger gain wins, so ties go to the first.
+    fn best_community(
+        &self,
+        node: NodeId,
+        from_comm: usize,
+        links: &CommunityLinks,
+        comm_degree: &[f64],
+    ) -> (usize, f64) {
+        let mut best_comm = from_comm;
+        let mut best_gain = 0.0;
+
+        for &to_comm in &links.touched {
+            let gain = self.modularity_gain(node, from_comm, to_comm, links, comm_degree);
+            if gain > best_gain {
+                best_gain = gain;
+                best_comm = to_comm;
+            }
+        }
+
+        (best_comm, best_gain)
+    }
+
     /// Calculate modularity gain from moving a node to a different community.
+    ///
+    /// `links` holds the edge counts of `node` and `comm_degree` the total
+    /// degree of each community, so the cost does not depend on graph size.
     fn modularity_gain(
         &self,
         node: NodeId,
         from_comm: usize,
         to_comm: usize,
-        node_to_comm: &[usize],
+        links: &CommunityLinks,
+        comm_degree: &[f64],
     ) -> f64 {
         if from_comm == to_comm {
             return 0.0;
@@ -20,37 +88,13 @@ impl Graph {
         let two_m = 2.0 * m;
         let k_i = self.neighbors(node).len() as f64;
 
-        // Count edges from node to target community
-        let mut k_i_to = 0.0;
-        for &neighbor in self.neighbors(node) {
-            if node_to_comm[neighbor] == to_comm {
-                k_i_to += 1.0;
-            }
-        }
+        // Edges from node to the target and to its current community
+        let k_i_to = links.counts[to_comm] as f64;
+        let k_i_from = links.counts[from_comm] as f64;
 
-        // Count edges from node to current community (excluding self)
-        let mut k_i_from = 0.0;
-        for &neighbor in self.neighbors(node) {
-            if node_to_comm[neighbor] == from_comm && neighbor != node {
-                k_i_from += 1.0;
-            }
-        }
-
-        // Total degree of target community (excluding node)
-        let sigma_tot_to: f64 = node_to_comm
-            .iter()
-            .enumerate()
-            .filter(|&(n, &comm)| comm == to_comm && n != node)
-            .map(|(n, _)| self.neighbors(n).len() as f64)
-            .sum();
-
-        // Total degree of current community (excluding node)
-        let sigma_tot_from: f64 = node_to_comm
-            .iter()
-            .enumerate()
-            .filter(|&(n, &comm)| comm == from_comm && n != node)
-            .map(|(n, _)| self.neighbors(n).len() as f64)
-            .sum();
+        // Total degree of both communities (excluding node)
+        let sigma_tot_to = comm_degree[to_comm];
+        let sigma_tot_from = comm_degree[from_comm] - k_i;
 
         // Modularity gain formula
         (k_i_to - k_i_from) / m - k_i * (sigma_tot_to - sigma_tot_from) / (two_m * m)

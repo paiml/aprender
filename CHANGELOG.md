@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
@@ -70,6 +74,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **GPU correctness**: fused DP4A `dmin_hi` shift and Q8_1 warp-shuffle UB (`#9699`); graph input validation (`#9497`); `n_ops` underflow (`#9504`); `BatchedFusedResidualRmsNorm` PTX on all arches (`#9450`).
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
 - **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
+- **`Unique` and the `dedup` command deleted rows that differ (`aprender-data`)**: only whole numbers of 32 and 64 bits, floats, short text and true/false were compared. In a column of any other type (dates, times, small or unsigned whole numbers, decimals, `LargeUtf8`) all values counted as equal, so 365 different days became one row. Every plain type is compared now, in full and not by a 64-bit hash; a nested type that cannot be compared gives an error.
 - **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
 - **`QuantizedLinear` in `aprender-core` refuses input it cannot handle**: `from_float` checks the weight and bias lengths and refuses NaN, infinite values or subnormal weights whose scale underflows to `0`, `set_input_scale` needs a finite positive scale (zero, negative and NaN were accepted), a bias that does not fit `i32` at the output scale is refused by `set_input_scale` or `forward_quantized` instead of being cut off, a layer of more than 132,104 inputs is refused because its sum may overflow `i32`, and `forward_quantized` refuses an input length that is no multiple of `in_features` (the rest was dropped). Accepted input gives the same results as before.
 - **The quantization observer refuses values that are not finite (#6532)**: `QuantObserver::observe`, `FakeQuantize::fake_quantize` while calibrating and `DynamicQuantizer::quantize` panic on NaN or infinity, naming index and value, and on a range that overflows. Before, such a call returned a result: a NaN among finite values was skipped and became some number in the output. Frozen layers take what they took.

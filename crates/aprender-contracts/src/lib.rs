@@ -43,6 +43,7 @@ pub mod mirai_gen;
 pub mod model_graph;
 pub mod obligation_matrix;
 pub mod ontology;
+pub(crate) mod par;
 pub mod pipeline;
 pub mod plugin_protocol;
 pub mod plugin_runner;
