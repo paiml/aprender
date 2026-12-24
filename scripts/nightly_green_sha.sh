@@ -6,6 +6,7 @@
 #   pick PREV-MANIFEST   in a full clone of main. Prints "<what> <sha>":
 #       gate <sha>    <sha> is a green full run: ask nightly_manifest.py gate about it. It is never older than the last
 #                     build, and the last build's commit again is "reused" there: nothing new, not a rebuild
+#       red-ci <sha>  the only green commit is the last build's and a newer full run is red: nothing new, main is red
 #       reused <sha>  main has not moved since the last build
 #       red-ci <sha>  no commit from main's head down to the last build has a green full run: nothing is built
 #   --self-test
@@ -21,7 +22,7 @@ say() { echo "$1" >&2; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$1" >>"$GITHUB
 die() { echo "::error::nightly_green_sha: not measured: $*" >&2; exit 1; }
 
 pick() { # pick <previous manifest, empty on the first night>
-    local head hist last="" ran="" ev out rc c found="" asked="" n=0
+    local head hist last="" ran="" ev out rc c found="" asked="" red="" n=0
     head=$(git rev-parse HEAD) || die "no HEAD"
     [ "$(git rev-parse --is-shallow-repository)" = false ] || die "the clone is shallow"
     hist=$(git rev-list --first-parent HEAD) || die "cannot read the history"
@@ -39,7 +40,7 @@ pick() { # pick <previous manifest, empty on the first night>
             rc=0; out=$(bash "$JUDGE" --full "$c" </dev/null) || rc=$?
             case "$rc" in
                 0) found=$c; say "night commit $c: $out"; break ;;
-                1) say "::error::the full run of ${c:0:9} is RED: $out"; asked+=" ${c:0:9}=red" ;;
+                1) say "::error::the full run of ${c:0:9} is RED: $out"; asked+=" ${c:0:9}=red"; : "${red:=$c}" ;;
                 3) asked+=" ${c:0:9}=unfinished" ;;
                 *) die "$out" ;;
             esac
@@ -47,7 +48,10 @@ pick() { # pick <previous manifest, empty on the first night>
         fi
         ! grep -qxF -- "$c" <<<"$last" || break # never older than the last build
     done <<<"$hist"
-    if [ -n "$found" ]; then
+    if [ -n "$found" ] && [ -n "$red" ] && grep -qxF -- "$found" <<<"$last"; then
+        say "::error::nothing new since ${found:0:9}, and main is red: the full run of ${red:0:9} failed"
+        echo "red-ci $head"
+    elif [ -n "$found" ]; then
         say "main is $(git rev-list --count "$found..HEAD") commit(s) ahead of the night commit ${found:0:9}"
         echo "gate $found"
     elif grep -qxF -- "$head" <<<"$last"; then
