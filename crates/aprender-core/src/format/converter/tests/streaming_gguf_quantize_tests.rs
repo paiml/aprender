@@ -109,7 +109,7 @@ fn quantize_k_matrix_parallel_matches_serial_on_every_shape() {
     ] {
         data[at] = special;
     }
-    let cases: [(usize, &[usize]); 19] = [
+    let cases: [(usize, &[usize]); 21] = [
         (0, &[0, 0]),
         (0, &[0, 256]),
         (1, &[1, 1]),
@@ -121,6 +121,8 @@ fn quantize_k_matrix_parallel_matches_serial_on_every_shape() {
         (78_000, &[260, 300]),
         (89_600, &[350, 256]),
         (89_700, &[3, 29_900]),
+        (89_600, &[1, 89_600]),
+        (87_040, &[2, 43_520]),
         (90_000, &[90_000]),
         (71_680, &[4, 256, 70]),
         (73_728, &[2, 4, 36, 256]),
