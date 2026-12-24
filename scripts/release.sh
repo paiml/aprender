@@ -25,7 +25,10 @@ if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$VERSION" ; then
 fi
 
 # A release tag needs a green full CI run on exactly the tagged commit. The tag below is on a commit made here.
-echo "❌ no green full CI run on the tag commit: a new commit cannot get one: release a commit of main; no tag" >&2
+echo "❌ no green full CI run on the tag commit, and a new commit cannot get one: no tag" >&2
+echo "   By hand: bash scripts/hooks/pre-push-tags.sh --install (a new clone has NO hook), start a full run" >&2
+echo "   (gh workflow run ci.yml --ref main), and tag only when bash scripts/release/sha_checks.sh --full <sha> says ok:" >&2
+echo "   release a commit of main" >&2
 exit 1
 
 echo "🔖 Preparing release v$VERSION"
