@@ -34,6 +34,72 @@ mod tests {
         assert!(tokens.is_some());
     }
 
+    /// `decode` as it was: over an owned copy of the whole vocabulary.
+    fn reference_decode(model: &GGUFModel, ids: &[u32]) -> String {
+        let Some(vocab) = model.vocabulary() else {
+            return ids
+                .iter()
+                .map(|&t| char::from_u32(t.min(127)).unwrap_or('?'))
+                .collect();
+        };
+        let gpt2 = matches!(
+            model.metadata.get("tokenizer.ggml.model"),
+            Some(GGUFValue::String(s)) if s == "gpt2" || s == "bpe"
+        );
+        let mut bytes = Vec::new();
+        for &id in ids {
+            let token = vocab.get(id as usize).map_or("�", String::as_str);
+            push_token_bytes(token, gpt2, &mut bytes);
+        }
+        let raw = String::from_utf8_lossy(&bytes).into_owned();
+        if gpt2 {
+            raw
+        } else {
+            raw.replace('▁', " ")
+        }
+    }
+
+    #[test]
+    fn decode_matches_the_owned_vocabulary_for_every_id() {
+        use crate::gguf::test_factory::GGUFBuilder;
+        // Text, byte tokens (whole characters and lone halves), markers and an empty token.
+        let tokens = [
+            "<unk>", "", "a", "Ġthe", "Ċ", "Ã", "©", "▁word", "<0xC3>", "<0xA9>", "<0xZZ>", "中",
+            "<|im_end|>", "\u{FFFD}",
+        ];
+        for (model_name, vocab) in [
+            (Some("gpt2"), &tokens[..]),
+            (Some("bpe"), &tokens[..]),
+            (Some("llama"), &tokens[..]),
+            (None, &tokens[..]),
+            (Some("gpt2"), &[]),
+        ] {
+            let mut builder = GGUFBuilder::new()
+                .architecture("llama")
+                .add_string_array("tokenizer.ggml.tokens", vocab);
+            if let Some(name) = model_name {
+                builder = builder.add_string("tokenizer.ggml.model", name);
+            }
+            let model = GGUFModel::from_bytes(&builder.build()).expect("model");
+            assert_eq!(model.vocabulary().is_some(), !vocab.is_empty());
+
+            // Past the end, and far past it: the replacement character, never a panic.
+            let ids: Vec<u32> = (0..tokens.len() as u32 + 3).chain([u32::MAX]).collect();
+            assert_eq!(model.decode(&[]), reference_decode(&model, &[]));
+            for &a in &ids {
+                assert_eq!(model.decode(&[a]), reference_decode(&model, &[a]));
+                for &b in &ids {
+                    let pair = [a, b];
+                    assert_eq!(model.decode(&pair), reference_decode(&model, &pair));
+                }
+            }
+            // The streaming callers decode every prefix.
+            for n in 0..ids.len() {
+                assert_eq!(model.decode(&ids[..n]), reference_decode(&model, &ids[..n]));
+            }
+        }
+    }
+
     #[test]
     fn test_gguf_header_zero_counts() {
         // Valid GGUF with 0 tensors and 0 metadata

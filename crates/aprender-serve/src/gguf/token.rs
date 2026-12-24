@@ -84,6 +84,19 @@ impl GGUFModel {
         }
     }
 
+    /// The entries [`Self::vocabulary`] copies, borrowed: callers decode once per generated
+    /// token, and copying 150k strings each time cost more than the decoding. A parsed GGUF
+    /// array has one element type, so if the first entry is a string they all are, and an
+    /// entry's index is its token ID.
+    fn token_values(&self) -> Option<&[GGUFValue]> {
+        match self.metadata.get(crate::gguf::keys::TOKENIZER_TOKENS) {
+            Some(GGUFValue::Array(arr)) if matches!(arr.first(), Some(GGUFValue::String(_))) => {
+                Some(arr)
+            },
+            _ => None,
+        }
+    }
+
     /// PMAT-341: Get BPE merge rules from metadata.
     ///
     /// Returns merge pairs as (first, second) tuples.
@@ -122,7 +135,7 @@ impl GGUFModel {
     /// - Byte tokens: <0xHH> → actual byte value
     #[must_use]
     pub fn decode(&self, token_ids: &[u32]) -> String {
-        if let Some(vocab) = self.vocabulary() {
+        if let Some(vocab) = self.token_values() {
             // Detect tokenizer type from metadata
             let is_gpt2_style = self
                 .metadata
@@ -133,9 +146,10 @@ impl GGUFModel {
             let mut bytes: Vec<u8> = Vec::new();
 
             for &id in token_ids {
-                let token = vocab
-                    .get(id as usize)
-                    .map_or("�", std::string::String::as_str);
+                let token = match vocab.get(id as usize) {
+                    Some(GGUFValue::String(token)) => token.as_str(),
+                    _ => "�",
+                };
                 push_token_bytes(token, is_gpt2_style, &mut bytes);
             }
 
