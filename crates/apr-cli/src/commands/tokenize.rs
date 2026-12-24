@@ -937,6 +937,10 @@ where
     //    and encode them. We measure both sample-tokens and sample-wall.
     let take_n = sample_size.min(total_docs);
     let mut source = iter_corpus_texts(files, corpus_format, content_field);
+    // The first encode builds the tokenizer's merge index. A real run pays
+    // that once, so it must not be in the time that is scaled to the corpus.
+    // An error comes back below, with the document it belongs to.
+    let _ = encode("");
     let sample_start = Instant::now();
     let mut sample_tokens: u64 = 0;
     let mut sample_count: u64 = 0;
@@ -3186,6 +3190,38 @@ mod tests {
                 bins.len()
             );
         }
+    }
+
+    /// The first encode builds the tokenizer's index. It has to happen before the
+    /// sample is timed, or its cost is multiplied by the size of the corpus.
+    #[cfg(feature = "training")]
+    #[test]
+    fn estimate_only_warms_the_tokenizer_up_before_the_sample() {
+        let tmp = TempDir::new().expect("tempdir");
+        let corpus = write_corpus_file(
+            tmp.path(),
+            "corpus.jsonl",
+            &[
+                r#"{"content": "one"}"#,
+                r#"{"content": "two"}"#,
+                r#"{"content": "three"}"#,
+            ],
+        );
+        let mut encoded = Vec::new();
+        run_estimate_only_path(
+            |text| {
+                encoded.push(text.to_owned());
+                Ok(vec![0; text.len()])
+            },
+            &[corpus],
+            CorpusFormat::Jsonl,
+            "content",
+            2,
+            1000,
+            1,
+        )
+        .expect("estimate");
+        assert_eq!(encoded, ["", "one", "two"]);
     }
 
     #[cfg(feature = "training")]
