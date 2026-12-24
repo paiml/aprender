@@ -10,7 +10,7 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${HERE%/*/*}"
 
 usage() {
-  printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --self-test\n' "$PROG" >&2
+  printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --ask-skipped | --self-test\n' "$PROG" >&2
   exit 2
 }
 
@@ -89,6 +89,10 @@ decide() {
   printf '%s: skip (%d product path(s), 0 guard inputs)\n' "$PROG" "$count" >&2
   printf 'skip\n'
 }
+
+# What a skipped request is still asked: a new test that no lane runs is a product file. Called from here and not from
+# the step, because the step has `env:`, and guard_tree.sh reads a call there as "wired with arguments".
+ask_skipped() { bash "$REPO_ROOT/scripts/check_bin_cli_tests_wired.sh"; }
 
 self_test() {
   local td bad=0 n=0 got p o w c0 m d1 out_skip out_run sec_text="" ci_text=""
@@ -183,14 +187,16 @@ mode="" evt="${GITHUB_EVENT_NAME:-}" base="origin/main" head="HEAD" repo=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --decide) mode="decide"; shift ;; --plan) mode="plan"; shift ;; --self-test) mode="self-test"; shift ;;
+    --ask-skipped) mode="ask"; shift ;;
     --event) [ "$#" -ge 2 ] || usage; evt="$2"; shift 2 ;; --base) [ "$#" -ge 2 ] || usage; base="$2"; shift 2 ;;
     --head) [ "$#" -ge 2 ] || usage; head="$2"; shift 2 ;; --repo) [ "$#" -ge 2 ] || usage; repo="$2"; shift 2 ;;
-    -h|--help) printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --self-test\n' "$PROG"; exit 0 ;;
+    -h|--help) printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --ask-skipped | --self-test\n' "$PROG"; exit 0 ;;
     *) usage ;;
   esac
 done
 case "$mode" in
   plan) plan_stdin ;;
+  ask) ask_skipped ;;
   decide) [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"; decide "$evt" "$base" "$head" "$repo" ;;
   self-test) self_test ;;
   *) usage ;;
