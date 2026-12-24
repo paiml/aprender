@@ -504,8 +504,11 @@ impl AprTransformer {
         // When a fused quantized LM head (Q4K/Q6K) is present we conservatively
         // preserve the prior behavior of also materializing the f32 weight, so
         // the `force_f32` projection path keeps an f32 buffer to fall back to.
-        let has_own_f32_lm_head = lookup.get_f32("lm_head.weight").is_some()
-            || lookup.get_f32("output.weight").is_some();
+        //
+        // `raw_bytes`, not `get_f32`: same answer (a tensor that is listed and in
+        // bounds), without decoding a full vocab x hidden matrix to throw it away.
+        let has_own_f32_lm_head = lookup.raw_bytes("lm_head.weight").is_some()
+            || lookup.raw_bytes("output.weight").is_some();
         let has_quant_lm_head = lm_head_weight_q4k.is_some() || lm_head_weight_q6k.is_some();
 
         if has_own_f32_lm_head || has_quant_lm_head {
