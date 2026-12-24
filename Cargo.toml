@@ -892,6 +892,11 @@ path = "src/lib.rs"
 # -- the one place we deliberately disable them -- is unaffected.
 [profile.dev]
 debug = "line-tables-only"
+# The packages below that raise opt-level get thin-local LTO by default: rustc runs it across the
+# codegen units of any crate it optimises. For aprender-compute and its lib tests that was 127 of
+# 350 CPU-seconds, and the tests ran no faster for it (27 s against 25-27 s CPU). Crates at
+# opt-level 0 never had it, and release sets its own `lto`.
+lto = "off"
 
 [profile.dev.package."*"]
 debug = 0
