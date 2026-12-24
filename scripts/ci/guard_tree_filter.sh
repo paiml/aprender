@@ -144,6 +144,20 @@ self_test() {
   chk "git_pr_guard_input_runs" "run" "$(decide pull_request "$c0" HEAD "$w" 2>/dev/null)"
   chk "git_missing_base_runs" "run" "$(decide pull_request refs/heads/missing HEAD "$d1" 2>/dev/null)"
   chk "git_absent_repo_runs" "run" "$(decide pull_request origin/main HEAD "$td/absent" 2>/dev/null)"
+
+  # The step's own text from ci/sections.yml, run on the product-only request above, with stubs for what it calls.
+  awk '/guard_tree_filter\.sh --decide\)"/ { n = match($0, /[^ ]/); on = 1 }
+       on { m = match($0, /[^ ]/); if (m && m < n) exit; print substr($0, n) }' "$REPO_ROOT/ci/sections.yml" >"$td/step.sh"
+  mkdir -p "$d1/scripts/ci"
+  cp -- "$HERE/guard_tree_filter.sh" "$d1/scripts/ci/guard_tree_filter.sh"
+  printf 'echo full\n' >"$d1/scripts/ci_guards.sh"
+  printf 'echo asked; exit "${STUB_RC:-0}"\n' >"$d1/scripts/check_bin_cli_tests_wired.sh"
+  step() { local rc=0 text; text="$(cd -- "$d1" && env GITHUB_EVENT_NAME="$1" GITHUB_HEAD_REF=feat/prod STUB_RC="$2" bash -e "$td/step.sh" 2>/dev/null)" || rc=$?; printf '%s|rc=%s' "${text//$'\n'/|}" "$rc"; }
+  chk "skipped_request_is_asked_about_dark_tests" "skipped: no guard input changed|asked|rc=0" "$(step pull_request 0)"
+  chk "skipped_request_with_a_dark_test_is_red" "skipped: no guard input changed|asked|rc=1" "$(step pull_request 1)"
+  chk "a_full_run_is_not_asked_twice" "full|rc=0" "$(step push 1)"
+  # A call in that step would carry its `env:`, and guard_tree.sh then leaves the guard out of every full run.
+  chk "dark_test_guard_is_not_called_from_the_step_file" "0" "$(grep -c 'check_bin_cli_tests_wired' "$REPO_ROOT/ci/sections.yml" || true)"
   git -C "$w" checkout -q --orphan orph && git -C "$w" rm -rq --cached . >/dev/null 2>&1 || true
   printf 'x\n' > "$w/crates/a/src/lib.rs"; gcommit "$w" orph
   chk "git_no_merge_base_runs" "run" "$(decide pull_request "$c0" HEAD "$w" 2>/dev/null)"
