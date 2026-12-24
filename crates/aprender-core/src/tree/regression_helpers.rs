@@ -307,7 +307,9 @@ pub(super) fn partition_by_threshold(
     (left, right)
 }
 
-/// Build a regression decision tree recursively.
+/// Build a regression decision tree.
+///
+/// Uses an explicit stack in place of recursion; see [`build_tree`].
 pub(super) fn build_regression_tree(
     x: &crate::primitives::Matrix<f32>,
     y: &crate::primitives::Vector<f32>,
@@ -316,62 +318,73 @@ pub(super) fn build_regression_tree(
     min_samples_split: usize,
     min_samples_leaf: usize,
 ) -> RegressionTreeNode {
-    let n_samples = y.len();
-    let y_slice: Vec<f32> = y.as_slice().to_vec();
+    let mut root = make_regression_leaf(&[], 0);
+    let mut pending = vec![(
+        &mut root,
+        Cow::Borrowed(x),
+        Cow::Borrowed(y.as_slice()),
+        depth,
+    )];
 
-    // Impurity (variance) of the samples reaching this node, computed BEFORE the
-    // split. Drives MDI feature-importance (tree-feature-importances-mdi-v1).
-    let node_impurity = variance_f32(&y_slice);
+    while let Some((slot, x, y, depth)) = pending.pop() {
+        let n_samples = y.len();
 
-    // Early stopping checks
-    if n_samples < min_samples_split || at_max_depth(depth, max_depth) || node_impurity < 1e-10 {
-        return make_regression_leaf(&y_slice, n_samples);
+        // Impurity (variance) of the samples reaching this node, computed BEFORE the
+        // split. Drives MDI feature-importance (tree-feature-importances-mdi-v1).
+        let node_impurity = variance_f32(&y);
+
+        // Early stopping checks
+        if n_samples < min_samples_split || at_max_depth(depth, max_depth) || node_impurity < 1e-10
+        {
+            *slot = make_regression_leaf(&y, n_samples);
+            continue;
+        }
+
+        // Try to find best split
+        let Some((feature_idx, threshold, _gain)) = find_best_regression_split(&x, &y) else {
+            *slot = make_regression_leaf(&y, n_samples);
+            continue;
+        };
+
+        // Partition samples
+        let (left_indices, right_indices) =
+            partition_by_threshold(&x, n_samples, feature_idx, threshold);
+
+        // Check min_samples_leaf constraint
+        if left_indices.len() < min_samples_leaf || right_indices.len() < min_samples_leaf {
+            *slot = make_regression_leaf(&y, n_samples);
+            continue;
+        }
+
+        let (left_matrix, left_labels) = split_regression_data_by_indices(&x, &y, &left_indices);
+        let (right_matrix, right_labels) = split_regression_data_by_indices(&x, &y, &right_indices);
+
+        // The children are placeholders until their turn comes
+        *slot = RegressionTreeNode::Node(RegressionNode {
+            feature_idx,
+            threshold,
+            impurity: node_impurity,
+            n_node_samples: n_samples,
+            left: Box::new(make_regression_leaf(&[], 0)),
+            right: Box::new(make_regression_leaf(&[], 0)),
+        });
+        if let RegressionTreeNode::Node(node) = slot {
+            let (left, right) = (Cow::Owned(left_matrix), Cow::Owned(right_matrix));
+            pending.push((&mut node.right, right, Cow::Owned(right_labels), depth + 1));
+            pending.push((&mut node.left, left, Cow::Owned(left_labels), depth + 1));
+        }
     }
+    root
+}
 
-    // Try to find best split
-    let Some((feature_idx, threshold, _gain)) = find_best_regression_split(x, &y_slice) else {
-        return make_regression_leaf(&y_slice, n_samples);
-    };
-
-    // Partition samples
-    let (left_indices, right_indices) =
-        partition_by_threshold(x, n_samples, feature_idx, threshold);
-
-    // Check min_samples_leaf constraint
-    if left_indices.len() < min_samples_leaf || right_indices.len() < min_samples_leaf {
-        return make_regression_leaf(&y_slice, n_samples);
+/// Drop a regression tree without recursion; see [`drop_tree`].
+pub(super) fn drop_regression_tree(tree: Option<RegressionTreeNode>) {
+    let mut pending: Vec<RegressionTreeNode> = tree.into_iter().collect();
+    while let Some(node) = pending.pop() {
+        if let RegressionTreeNode::Node(node) = node {
+            pending.extend([*node.left, *node.right]);
+        }
     }
-
-    // Build subtrees
-    let (left_matrix, left_labels) = split_regression_data_by_indices(x, &y_slice, &left_indices);
-    let (right_matrix, right_labels) =
-        split_regression_data_by_indices(x, &y_slice, &right_indices);
-
-    let left_child = build_regression_tree(
-        &left_matrix,
-        &crate::primitives::Vector::from_vec(left_labels),
-        depth + 1,
-        max_depth,
-        min_samples_split,
-        min_samples_leaf,
-    );
-    let right_child = build_regression_tree(
-        &right_matrix,
-        &crate::primitives::Vector::from_vec(right_labels),
-        depth + 1,
-        max_depth,
-        min_samples_split,
-        min_samples_leaf,
-    );
-
-    RegressionTreeNode::Node(RegressionNode {
-        feature_idx,
-        threshold,
-        impurity: node_impurity,
-        n_node_samples: n_samples,
-        left: Box::new(left_child),
-        right: Box::new(right_child),
-    })
 }
 
 // ============================================================================
