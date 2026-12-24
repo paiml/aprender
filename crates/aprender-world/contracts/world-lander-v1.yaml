@@ -1,5 +1,5 @@
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   created: "2026-12-23"
   author: PAIML Engineering
   kind: pattern
@@ -7,8 +7,8 @@ metadata:
   references:
     - "aprender#9784"
 name: world-lander-v1
-version: "1.1.0"
-scope: "The aprender-world crate: the 64 starts, and one tick of engine, gravity and motion."
+version: "1.2.0"
+scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint."
 status: active
 equations:
   step:
@@ -18,15 +18,26 @@ equations:
     invariants:
       - "no float, no clock, no random call"
       - "a burn needs a unit of fuel; (side, up) is read from the push table by tank and tilt, else zero"
+      - "y below 1 ends the play at y = 0, Landed only if why says AllSafe; then nothing moves or is told"
+      - "why names the first that fails: too fast down, sideways (120, 240 pass), tilted, off the pad"
     preconditions:
       - "the state came from start by steps"
     postconditions:
       - "a flying state moves exactly one tick"
     lean_theorem: none — L4 not declared
+  fingerprint:
+    formula: "h' = rot5(h) xor FNV-1a(t, x, y, vx, vy, tilt, fuel, phase), low byte first, h = 0 first"
+    domain: "the states of a play, in order"
+    codomain: "a 64-bit number"
+    invariants:
+      - "the same start and presses give the same number on every machine"
+    postconditions:
+      - "a changed state or order changes the number that a test pins"
+    lean_theorem: none — L4 not declared
 proof_obligations:
   - type: invariant
     property: "one tick of the world is one tick of its clock"
-    formal: "step(s).t = s.t + 1"
+    formal: "step(s).t = s.t + 1 while flying, else step(s) = s"
 falsification_tests:
   - id: FALSIFY-WORLD-LANDER-001
     rule: "the starts and the fall"
@@ -36,5 +47,10 @@ falsification_tests:
   - id: FALSIFY-WORLD-LANDER-002
     rule: "the engine, the dry tank, the account and the size of the numbers"
     prediction: "no number leaves 32 bits from any start, and the account equals the fall speed"
-    test: "cargo test -p aprender-world --lib -- no_number_leaves_32_bits the_account_adds_up"
+    test: "cargo test -p aprender-world --lib -- no_number_leaves_32_bits the_account_adds_up a_press_turns_and_pushes a_dry_tank_stays_dry"
     if_fails: "the engine is wrong or a number can overflow"
+  - id: FALSIFY-WORLD-LANDER-003
+    rule: "the touch-down, its reason, the end and the fingerprint"
+    prediction: "every limit holds from both sides, an ended play stays, the pinned numbers come out"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "a play ends wrongly, or a rule, the word order or the byte order changed"
