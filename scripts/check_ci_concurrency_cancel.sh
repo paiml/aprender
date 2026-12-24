@@ -19,14 +19,12 @@
 # against -- cancelling a LIVE queue build by hand -- cannot happen through this
 # expression: only a newer run in the SAME group cancels.
 #
-# PUSHES TO MAIN SHARE ONE GROUP. GitHub keeps one started and one waiting run per group, and a push does not
-# cancel: a started run is never cut, a waiting one gives way to the newer push. A run started by hand or by the
-# clock has a group of its own, a repeat of an older run too, and a tag: none shares the pushes' group or pushes one out.
+# PUSHES TO MAIN SHARE ONE GROUP, one run started and one waiting: a started run is never cut, a waiting one gives way.
+# A run started by hand or by the clock, a repeat of an older run and a tag: each has a group that pushes no run out.
 #
-# THE MODEL. GitHub evaluates `cancel-in-progress` on the NEW run. This guard evaluates the group expression of
-# .github/workflows/ci.yml for each run of the case table below, reads which events cancel, and refuses a shape it
-# cannot model. CANCELS: the started run is cut. QUEUES: same group, the started run goes on and the new one waits
-# (a run already waiting there gives way). INDEPENDENT: two groups.
+# THE MODEL. GitHub evaluates `cancel-in-progress` on the NEW run. This guard evaluates ci.yml's group expression for
+# each run of the case table, reads which events cancel, and refuses a shape it cannot model. CANCELS: the started
+# run is cut. QUEUES: same group, the new one waits (a waiting one gives way). INDEPENDENT: two groups.
 #
 # Usage
 #   bash scripts/check_ci_concurrency_cancel.sh              check ci.yml
@@ -70,7 +68,7 @@ EOF
 )"
 
 usage() {
-    sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # top_level_key FILE KEY -> the value of KEY inside the top-level `concurrency:` block.
@@ -102,8 +100,7 @@ cancel_events() {
     done <<<"$inner"
 }
 
-# group EXPR EVENT PR REF#SHA RUN_ID -> the group of one run; rc 1 on a shape this cannot evaluate. GitHub's
-# `a || b` is a when a is set, else b; `a && b` is b when a is set, else a.
+# group EXPR EVENT PR REF#SHA RUN_ID -> one run's group, `||` and `&&` as GitHub reads them; rc 1 on another shape.
 group() {
     [[ "$1" =~ ^ci-\$\{\{\ (.*)\ \}\}$ ]] || return 1
     awk -v expr="${BASH_REMATCH[1]}" -v evt="$2" -v pr="$3" -v ref="${4%%#*}" -v sha="${4#*#}" -v run="$5" '
@@ -151,8 +148,7 @@ replay() {
     return "$bad"
 }
 
-# A run that gave way while it waited is "cancelled" with NO check run (every such run of main read on 2026-12-24
-# had 0 jobs), so it adds no row to what the release check reads. release_rows <rows such a run adds>
+# A run that gave way while it waited has NO check run (0 jobs in each one read, 2026-12-24). release_rows <rows it adds>
 release_rows() {
     local hand out bad=0 check="$ROOT/scripts/release/sha_checks.sh"
     hand="$GAVE_SHA\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-01-01T00:00:00Z\tworkflow_dispatch\n"

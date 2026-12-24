@@ -54,10 +54,8 @@ on:
 # refs and never meet. `push` and `workflow_dispatch` are never cancelled. The case table
 # is scripts/check_ci_concurrency_cancel.sh.
 #
-# The runs of main after a merge share ONE group, `ci-main`: one started and one waiting run. A started run is never
-# cut, a waiting one gives way to the next push, and the run that follows judges both changes, from the newest commit
-# whose run ended green (scripts/ci/pin_build_base.sh --push-base). Each commit had a group of its own before, so that
-# every commit of main got a run.
+# The runs of main after a merge share ONE group, `ci-main`: a started run is never cut, a waiting one gives way to
+# the next push, and the run that follows judges both changes (scripts/ci/pin_build_base.sh --push-base).
 # A run started by hand or by the clock, and a repeat of an older run, has a group of its own and pushes no run out.
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id) || github.ref }}

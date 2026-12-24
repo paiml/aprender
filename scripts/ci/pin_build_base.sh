@@ -21,8 +21,7 @@
 #                 back is still refused there.
 #   push          a tag push: the tagged commit's first parent (#5172: its before is all zeros). A branch
 #                 push: the event's own `before` sha (PUSH_BEFORE_SHA), 40-hex and not zero, else refuse; the
-#                 depth-1 clone is deepened (bounded) until merge-base(base, HEAD) resolves. On main the base is the newest
-#                 commit before HEAD whose push run ended GREEN; not proven: NOT MEASURED, refuse, no origin/main. The
+#                 depth-1 clone is deepened (bounded) until merge-base(base, HEAD) resolves. Main: --push-base or refuse. The
 #                 live tip moved under a waiting run: main 2+ squashes past HEAD grafted main to two
 #                 commits, HEAD left its first-parent line, and seven differential guards read
 #                 NOT_MEASURED. `before` does not move; a failed fetch of it refuses.
@@ -63,9 +62,8 @@ first_parent() { # first_parent <repo dir> <what runs>: sets pin's base to HEAD^
     base=$(git -C "$1" rev-parse -q --verify 'HEAD^1^{commit}') || refuse "$2: HEAD has no first parent to pin"
 }
 
-# push_base <repo> <head>: the newest commit before <head> whose push run of ci.yml on main ended GREEN. A run that
-# waits behind a started one gives way to the next push and a red one may have ended before its tests, so only a
-# green one counts. rc 1, one line on stderr, when no such commit can be proven.
+# push_base <repo> <head>: the newest commit before <head> whose push run on main ended GREEN (a waiting run gives
+# way, a red one may have ended early). rc 1, one line on stderr, when no such commit can be proven.
 push_base() {
     local repo="$1" head="$2" runs="" why="no repository, head sha or token" n cur
     if [ -n "$repo" ] && is_sha "$head" && [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
@@ -86,7 +84,11 @@ push_base() {
     return 1
 }
 
-pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
+pin() { # pin <repo dir>. A push to main that does not pin leaves NO origin/main: a reader would compare HEAD with itself
+    pin_event "$1" || { [ "${GITHUB_EVENT_NAME:-}:${GITHUB_REF:-}" != push:refs/heads/main ] || git -C "$1" update-ref -d refs/remotes/origin/main; return 1; }
+}
+
+pin_event() { # pin_event <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
     local dir="$1" ev="${GITHUB_EVENT_NAME:-}" base how
     local parents=() deepen=0 i
     case "$ev" in
@@ -121,9 +123,8 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
                     base="$PUSH_BEFORE_SHA"; how="push event.before"; deepen=1
                     if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
                         how="the last green push run"
-                        # not proven: a checkout leaves origin/main on HEAD, and a ratchet against itself is green
                         base=$(push_base "${GITHUB_REPOSITORY:-}" "$(git -C "$dir" rev-parse HEAD)") \
-                            || { git -C "$dir" update-ref -d refs/remotes/origin/main; refuse "push to main: NOT MEASURED, nothing is left to compare with"; return 1; }
+                            || refuse "push to main: NOT MEASURED, nothing is left to compare with" || return 1
                     fi
                     ;;
             esac
@@ -376,7 +377,7 @@ self_test() {
     row "M6 workflow_dispatch on main: the real resolve_base names HEAD^1 in the depth-1 clone" "$rc $(cat "$TD/last.log")" "0 $c3"
 
     # The base of a push to main is the newest commit before it whose push run ended GREEN. Here main is c0, c2, c3, c4.
-    local nb=0 gh_reads
+    local nb=0 gh_reads dies
     printf '%s\n' '#!/usr/bin/env bash' 'echo "$2" >> "$GH_LOG"' '[ "${GH_DOWN:-}" != 1 ] || exit 1' \
         'case "$2" in */runs\?*) exec jq -r "$4" "$GH_RUNS" ;; *) r=${2##*/compare/}; r=${r%\?*} ;; esac' \
         'git -C "$FAKE_REPO" merge-base --is-ancestor "${r%...*}" "${r#*...}" && echo ahead || echo diverged' > "$TD/gh"
@@ -403,6 +404,11 @@ self_test() {
     row "B6 --push-base prints the base alone, never the head itself" "$rc $d" "0 $c2"
     rc=0; d=$(GITHUB_SHA=$c4 GH_TOKEN='' GITHUB_TOKEN='' bash "$here/scripts/ci/pin_build_base.sh" --push-base 2>"$TD/last.log") || rc=$?
     row "B7 --push-base without a token prints no base" "$rc <$d> $(said 'NOT MEASURED')" "1 <> says-cause"
+    for dies in "1 2 3" "2 3 4"; do # proven base, dead fetch: the base's own, the deepening one
+        d=$(clone_at "dead${dies%% *}" "$c4"); git -C "$d" update-ref refs/remotes/origin/main "$c4"; rc=0
+        REF=refs/heads/main PBS=$c3 run_pin_p6 "$dies" "$d" push "" "" || rc=$?
+        row "B8 proven base, fetches $dies dead: no origin/main is left, a ratchet is red" "$rc $PINNED $(ratchet "$d")" "1 unset 1 other"
+    done
 
     row "the table runs in a cwd that is no repository, so a fetch without -C reaches no checkout" \
         "$(if git rev-parse --git-dir >/dev/null 2>&1; then printf repo; else printf none; fi)" none
