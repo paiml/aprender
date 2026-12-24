@@ -213,3 +213,17 @@ fn predict_rejects_a_wrong_feature_count() {
     model.fit(&x).expect("fit");
     let _ = model.predict(&Matrix::from_vec(2, 3, vec![0.0; 6]).expect("shape"));
 }
+
+/// With two or more clusters this used to end in a division by zero.
+#[test]
+fn samples_without_features_share_one_label() {
+    for (n, k) in [(1, 1), (2, 2), (32, 1), (32, 3), (32, 9), (32, 32)] {
+        let x = Matrix::from_vec(n, 0, Vec::new()).expect("shape");
+        let mut model = KMeans::new(k);
+        model.fit(&x).expect("fit");
+        assert_eq!(model.labels.as_ref(), Some(&vec![0; n]));
+        assert_eq!(model.predict(&x), vec![0; n]);
+        assert_eq!(model.centroids().shape(), (k, 0));
+        assert_eq!((model.inertia(), model.n_iter()), (0.0, 1));
+    }
+}
