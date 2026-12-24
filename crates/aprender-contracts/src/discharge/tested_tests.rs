@@ -249,3 +249,62 @@ fn another_path_and_what_is_no_path_do_not_tie() {
         assert_eq!(named_by(text), Vec::new(), "{text}");
     }
 }
+
+#[test]
+fn a_test_named_in_a_comment_does_not_count() {
+    let k = |name: &str, skips: &[&str]| cite(name, false, &["k"], skips);
+    let (other, a, b) = (k("other", &[]), k("falsify_a", &[]), k("falsify_b", &[]));
+    for (text, want) in [
+        // A `;` or `&&` inside a comment started a second command.
+        (
+            "cargo test -p k --lib other # was; cargo test -p k --lib falsify_a",
+            vec![other.clone()],
+        ),
+        (
+            "cargo test -p k --lib other;# old && cargo test -p k --lib falsify_a",
+            vec![other.clone()],
+        ),
+        // An escaped quote opens nothing.
+        (
+            "cargo test -p k --lib other -- --color \\\" # ; cargo test -p k --lib falsify_a",
+            vec![other],
+        ),
+        (
+            "cargo test -p k --lib falsify_a # the proof's test",
+            vec![a.clone()],
+        ),
+        (
+            "cargo test -p k --lib \"falsify_a\" -- --nocapture",
+            vec![a.clone()],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --color \" # \"; cargo test -p k --lib falsify_b",
+            vec![a.clone(), b.clone()],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --color ' # '; cargo test -p k --lib falsify_b",
+            vec![a, b],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --skip x#y",
+            vec![k("falsify_a", &["x#y"])],
+        ),
+    ] {
+        assert_eq!(named_by(text), want, "{text}");
+    }
+}
+
+#[test]
+fn a_quoted_text_is_one_word_and_ends_no_command() {
+    let other = cite("other", false, &["k"], &[]);
+    // Each of these counted `falsify_a`, which no command here runs.
+    for quoted in [
+        "\"a; cargo test -p k --lib falsify_a\"",
+        "'a && cargo test -p k --lib falsify_a'",
+        "\"a || cargo test -p k --lib falsify_a\"",
+        "\"a falsify_a\"",
+    ] {
+        let text = format!("cargo test -p k --lib other --features {quoted} -- --nocapture");
+        assert_eq!(named_by(&text), vec![other.clone()], "{text}");
+    }
+}

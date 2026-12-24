@@ -230,13 +230,72 @@ pub fn cited_in(doc: &serde_yaml::Value) -> Vec<Cited> {
 /// `VAR=value`) is read, so prose before a command is no citation.
 fn cargo_cites(text: &str) -> Vec<Cited> {
     let script = text.replace("\\\n", " ");
-    let lines = script.lines().filter(|line| args(line).is_some());
-    lines
-        .flat_map(|line| line.split("&&"))
-        .flat_map(|leg| leg.split("||"))
-        .flat_map(|leg| leg.split(';'))
-        .filter_map(cargo_leg)
+    script
+        .lines()
+        .map(commands)
+        .filter(|line| args(&line[0]).is_some())
+        .flatten()
+        .filter_map(|command| cargo_leg(&command))
         .collect()
+}
+
+/// The commands of one script line. A `;`, `&&` or `||` outside quotes ends a command, a `#` that starts a word
+/// there ends the line, and a blank inside quotes becomes `_`, so that a quoted text stays one word.
+fn commands(line: &str) -> Vec<String> {
+    let (mut done, mut command) = (Vec::new(), String::new());
+    let mut at = Shell::default();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if at.bare() && !at.in_word && c == '#' {
+            break;
+        }
+        if at.bare() && (c == ';' || matches!(c, '&' | '|') && chars.next_if_eq(&c).is_some()) {
+            done.push(std::mem::take(&mut command));
+            at.in_word = false;
+        } else {
+            command.push(at.read(c));
+        }
+    }
+    done.push(command);
+    done
+}
+
+/// Where the reader of a script line stands: in which quote, after a `\`, inside a word.
+#[derive(Default)]
+struct Shell {
+    quote: Option<char>,
+    escaped: bool,
+    in_word: bool,
+}
+
+impl Shell {
+    /// Outside quotes and not after a `\`: here a character means what the shell says it means.
+    fn bare(&self) -> bool {
+        self.quote.is_none() && !self.escaped
+    }
+
+    /// Move past `c` and give it as the command holds it.
+    fn read(&mut self, c: char) -> char {
+        let hidden = !self.bare() && c.is_whitespace();
+        self.in_word = !(self.bare() && (c.is_whitespace() || "&|()".contains(c)));
+        if !std::mem::take(&mut self.escaped) {
+            self.escaped = c == '\\' && self.quote != Some('\'');
+            self.quote = open_after(self.quote, c);
+        }
+        if hidden {
+            '_'
+        } else {
+            c
+        }
+    }
+}
+
+/// The quote that is open after `c`.
+fn open_after(quote: Option<char>, c: char) -> Option<char> {
+    match quote {
+        None => (c == '\'' || c == '"').then_some(c),
+        Some(open) => (c != open).then_some(open),
+    }
 }
 
 /// The words after `cargo test`, up to a pipe or a comment, when the text begins with it.
