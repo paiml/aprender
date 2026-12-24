@@ -643,8 +643,8 @@ jobs:
             -e SCCACHE_DIR=/sccache \
             -e CARGO_INCREMENTAL=0 \
             -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" \
-            -e CARGO_PROFILE_TEST_DEBUG=line-tables-only \
-            -e CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+            -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
             cargo nextest list --profile ci -p aprender-gpu -p aprender-cuda-edge --lib --message-format json > "$sig/gpu.list.json"
           python3 scripts/ci/sigma_executed.py nextest --kind "nextest gpu" --junit "$sig/gpu.junit.xml" --list-json "$sig/gpu.list.json"
@@ -666,6 +666,8 @@ jobs:
             -e SCCACHE_DIR=/sccache \
             -e SCCACHE_CACHE_SIZE=50G \
             -e CARGO_INCREMENTAL=0 \
+            -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_PROFILE_DEV_DEBUG=0 \
             -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RAYON_NUM_THREADS="${RUNNER_THREAD_CAP:-4}" -e NEXTEST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" \
             "$IMAGE" \
             bash -c 'cargo test -p aprender-compute --lib 2>&1 | tee /tmp/compute-test.log; grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/compute-test.log && ! grep -q "test result: FAILED" /tmp/compute-test.log'
@@ -759,6 +761,8 @@ jobs:
             -e SCCACHE_DIR=/sccache \
             -e SCCACHE_CACHE_SIZE=50G \
             -e CARGO_INCREMENTAL=0 \
+            -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_PROFILE_DEV_DEBUG=0 \
             -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RAYON_NUM_THREADS="${RUNNER_THREAD_CAP:-4}" -e NEXTEST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" \
             -e SHARD -e SHARDS \
             "$IMAGE" \
@@ -860,6 +864,8 @@ jobs:
             -e SCCACHE_DIR=/sccache \
             -e SCCACHE_CACHE_SIZE=50G \
             -e CARGO_INCREMENTAL=0 \
+            -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_PROFILE_DEV_DEBUG=0 \
             -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RAYON_NUM_THREADS="${RUNNER_THREAD_CAP:-4}" -e NEXTEST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" \
             -e SHARD -e SHARDS \
             "$IMAGE" \
