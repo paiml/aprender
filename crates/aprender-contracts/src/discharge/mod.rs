@@ -344,7 +344,7 @@ fn theorem_fqns(tree: &Tree) -> BTreeSet<&str> {
         .collect()
 }
 
-fn is_theorem(d: &lex::Decl) -> bool {
+pub(crate) fn is_theorem(d: &lex::Decl) -> bool {
     matches!(d.keyword.as_str(), "theorem" | "lemma") && !d.private
 }
 
