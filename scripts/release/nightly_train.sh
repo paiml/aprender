@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nightly_train.sh — is main's head releasable, judged from the evidence the night already produced? (BLD-002 row R4)
+# nightly_train.sh — is the night commit releasable, judged from the evidence the night already produced? (BLD-002 row R4)
 #
 # THE ROW. BLD-002 R4: "All lanes in parallel on main's head. Writes bundle(H) and prints RELEASABLE or NOT RELEASABLE
 #   with the failing check and run." Planted falsifier: "Kill one lane: the result is NOT RELEASABLE naming it, never
@@ -8,9 +8,9 @@
 #     NOT RELEASABLE: <lane>, <run id|not_measured>     the first failing verdict lane, then (+N more)
 #     NOT RELEASABLE: nightly-train, <step> ...         the train itself failed part-way (the EXIT trap prints it)
 #   and every line ends with [C=<sha10> pin=<train>.<greens>.<redage>]: the commit judged and the shas of the three
-#   scripts that judged it. H is the commit id of C: the head of that night's SCHEDULED nightly.yml run (B1), the
-#   commit the night's producers ran on. Main's head at the moment of the read is not C: on a late night main has moved
-#   past the producers, and every lane would read "no run on C". C comes from the night's run only: no option or
+#   scripts that judged it. H is the commit id of C: the NIGHT COMMIT that run names in a succeeded step
+#   `night commit <sha>` (the gate's pick, #7073), else the head of that night's SCHEDULED nightly.yml run (B1). Main's
+#   head at the moment of the read is not C. C comes from the night's run only: no option or
 #   environment value sets it outside --commit. A scheduled or dispatched run on main is a night ("\"tonight\" is a
 #   concept we control", operator, relayed verbatim 2026-10-11); a push or another branch never is. The newest night run on main
 #   created in the 24 h before --now must be completed; none, an incomplete one, or an unreadable list fails the read
@@ -103,7 +103,7 @@ UNIT="aprender-nightly-train"
 # lane;kind;release-day check;producer workflow;event pattern;job-name pattern[;required job names, default 1]
 # ('-' producer: none yet; --producers is RED while any row has one, or names a workflow not on the commit: #5080).
 # A run with fewer distinct matched job names than required measures nothing (void).
-LANES='ci-main;verdict;ci / gate + workspace-test (merge, autopilot wait);.github/workflows/ci.yml;^push$;^(ci / gate|workspace-test)$;2
+LANES='ci-main;verdict;ci / gate + workspace-test of a full run (merge, autopilot wait);.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;^(ci / gate|workspace-test)$;2
 deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
 deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
@@ -210,6 +210,8 @@ evaluate() {
             # every run of the lane is on another commit than the read C: a setup fault (the night and the read disagree),
             #   printed as one, with the head of that run in the row; it stays not_measured, never a pass and never a third state
             if (pick == "") {
+                # ci-main reads full runs only: a commit with nothing but its push run says so, and stays not_measured (#7073)
+                if (L[i] == "ci-main" && pwhy == "") for (q = 1; q <= nr; q++) { r = RID[q]; if (((r, WF[i]) in RWF) && REV[r] == "push" && RH[r] == C) { pwhy = "quick run only: run " r " (push) on C and no full run on C"; other = "" } }
                 # a producer workflow that is not active (its own 7-day LAB stop, C324 item 5) is a stop, not a setup fault
                 if (MODE == "final" && WS[WF[i]] !~ /^(active)?$/) { out(i, "not_measured", "", "", "stopped, not a setup fault: producer workflow is " WS[WF[i]]); continue }
                 if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? "setup fault: run head is not C " substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
@@ -495,7 +497,7 @@ night_pick() {
                             "none\tthe night \($ENV.NIGHT_WF) run \($r.id) is \($r.status)"
                           elif (($r.head_sha // "") | test("^[0-9a-f]{40}$") | not) then
                             "none\tthe night \($ENV.NIGHT_WF) run \($r.id) has no head sha"
-                          else "\($r.id)\t\($r.created_at)\t\($r.head_sha)"
+                          else "\($r.id)\t\($r.created_at)\t\(([$j.jobs[].night | strings] | first) // $r.head_sha)"
                           end
                       end
                   end
@@ -528,7 +530,8 @@ night_head() {
                     || { printf 'failed: the %s run %s jobs\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
                 jmap="$(printf '%s\n' "$jraw" | jq -c --arg id "$id" --argjson m "$jmap" '
                     if (.jobs | type) == "array" and (.total_count | type) == "number" then
-                        $m + {($id): {total_count: .total_count, jobs: [.jobs[] | {name, status, conclusion}]}}
+                        $m + {($id): {total_count: .total_count, jobs: [.jobs[] | {name, status, conclusion,
+                            night: ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^night commit (?<s>[0-9a-f]{40})$") | .s] | first)}]}}
                     else error("bad jobs") end' 2>/dev/null)" \
                     || { printf 'failed: the %s run %s jobs did not parse\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
                 ;;
@@ -618,15 +621,20 @@ inrun_rows() {
     mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
     { awk -F '\t' -v R="$id" '$1 != R' "$raw/attempts.tsv" 2>/dev/null; printf '%s\t%s\n' "$id" "$att"; } > "$raw/attempts.next" && mv -- "$raw/attempts.next" "$raw/attempts.tsv"
 }
-# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the newest night (scheduled or dispatched) INRUN_WF run whose head is not C re-read: its
-#   pick job chose C (the night's commit), not the run's own head, so its lane jobs check out C and assert it. One REST
-#   read of that run's latest attempt; a job is a row of C only when its own `Assert HEAD is <C>` step succeeded, the
-#   rest of the run votes on nothing. A failed read, or no job that asserted C, leaves the run's rows as they were: on
+# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the night's (scheduled or dispatched) INRUN_WF runs whose head is not C
+#   re-read, the newest NIGHT_RUNS of them: every lane runs on its own cron, checks out the night commit C, not its run's
+#   head, and asserts it. One REST read per run; a job is a row of C only when its own `Assert HEAD is <C>` step succeeded,
+#   the rest of the run votes on nothing. A failed read, or no job that asserted C, leaves the run's rows as they were: on
 #   another commit, so its lanes read not_measured, never green (#5087).
+NIGHT_RUNS=8
 lanes_rows() {
-    local raw="$1" c id
+    local raw="$1" c id ids
     c="$(cat "$raw/C" 2>/dev/null)"
-    id="$(awk -F '\t' -v W="$INRUN_WF" -v C="$c" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $7 > t { t = $7; id = $3; h = $6 } END { if (id != "" && h != C) print id }' "$raw/runs.tsv")"
+    ids="$(awk -F '\t' -v W="$INRUN_WF" -v C="$c" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $6 != C && !seen[$3]++ { print $7 "\t" $3 }' "$raw/runs.tsv" | sort -r | awk -F '\t' -v n="$NIGHT_RUNS" 'NR <= n { print $2 }')"
+    for id in $ids; do lanes_run "$raw" "$c" "$id"; done
+}
+lanes_run() { # lanes_run RAW C RUN-ID
+    local raw="$1" c="$2" id="$3"
     case "$id" in ''|*[!0-9]*) return 0 ;; esac
     MAX_CALLS=$((MAX_CALLS + 1))
     call_ok || return 0
@@ -1650,7 +1658,7 @@ m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
 m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
-m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$7 > t/\$4 == "schedule" \&\& \$7 > t/
+m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$6 != C/\$4 == "schedule" \&\& $6 != C/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
 m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? "setup fault: /(0 ? "setup fault: /
@@ -1672,7 +1680,7 @@ m104_empty_fresh_read_is_fresh	s/^    \[ -s "\$1\/fresh" \] || {/    true || {/
 m105_lanes_run_never_reread	s/^    \[ -n "\$INRUN" \] || lanes_rows "\$raw"$/    :/
 m106_lanes_assert_ignored	s/if (\$1 == "#truncated" || \$6 == C) { n++/if (1) { n++/
 m107_lanes_unread_run_dropped	s/if (n == 0) { for (i = 1; i <= o; i++) print old\[i\]; exit }/if (n == 0) exit/
-m108_lanes_run_on_c_reread	s/if (id != "" \&\& h != C) print id/if (id != "") print id/
+m108_lanes_run_on_c_reread	s/\$6 != C \&\& !seen/!seen/
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
@@ -1685,6 +1693,11 @@ m118_empty_jobs_skipped	s/(\$j\.jobs | length) > 0 and //
 m119_verdict_lanes_ignored_in_night_pick	s/\$2 == "verdict" && \$4 == w && \$6 != ""/0/
 m120_assets_rehearsal_run_picked	s/(\$ns | any(\.name == \$assets)) or /false or /
 m121_in_progress_upstream_skipped	s/\$r\.status == "completed" and /true and /
+m122_ci_main_reads_quick_runs	/^LANES=.ci-main;/s/\^(schedule|workflow_dispatch)\$;/^push$;/
+m123_quick_run_not_named	s/if (L\[i\] == "ci-main" && pwhy == "")/if (0 \&\& pwhy == "")/
+m124_night_commit_step_ignored	s/(\[\$j\.jobs\[\]\.night | strings\] | first) \/\/ \$r\.head_sha/$r.head_sha/
+m125_skipped_night_step_counted	s/select(\.conclusion == "success") | (\.name \/\/ "") | capture("\^night commit/(.name \/\/ "") | capture("^night commit/
+m126_only_the_newest_run_is_re_read	s/-v n="\$NIGHT_RUNS"/-v n=1/
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {
