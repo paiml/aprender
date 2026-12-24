@@ -2,6 +2,7 @@
 //!
 //! Strict, because a document read wrongly can turn a refusal into a pass: what the term model cannot hold (a
 //! language tag) and what the grammar does not allow is an error with its `file:line:col`, never skipped.
+//! `[ … ]` and `( … )` nest at most [`MAX_DEPTH`] deep, so no input can exhaust the stack.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,6 +16,9 @@ use crate::ontology::turtle::{lex, Punct, Span, Token, TokenKind};
 
 const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// How deep `[ … ]` and `( … )` may nest.
+pub const MAX_DEPTH: usize = 128;
 
 /// Why a document was not accepted, and where (1-based; columns count Unicode scalar values).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +71,7 @@ pub fn parse(
         base: base.map(str::to_string),
         blanks: alloc.scope(),
         graph: Graph::new(),
+        depth: 0,
     };
     match parser.document() {
         Ok(()) => Ok(parser.graph),
@@ -104,6 +109,7 @@ struct Parser<'t, 'a> {
     base: Option<String>,
     blanks: BlankScope<'a>,
     graph: Graph,
+    depth: usize,
 }
 
 impl<'t> Parser<'t, '_> {
@@ -201,13 +207,18 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn triples(&mut self) -> Result<(), Fail> {
-        let subject = match self.peek() {
+        let (subject, may_stand_alone) = match self.peek() {
             Some(TokenKind::BlankNode(label)) => {
                 self.next += 1;
-                self.blanks.label(label)
+                (self.blanks.label(label), false)
             }
-            _ => Term::Iri(self.iri("a subject")?),
+            Some(TokenKind::Punct(Punct::LBracket)) => self.bracket()?,
+            Some(TokenKind::Punct(Punct::LParen)) => (self.collection()?, false),
+            _ => (Term::Iri(self.iri("a subject")?), false),
         };
+        if may_stand_alone && self.peek() == Some(&TokenKind::Punct(Punct::Dot)) {
+            return Ok(());
+        }
         self.predicate_objects(&subject)
     }
 
@@ -252,6 +263,8 @@ impl<'t> Parser<'t, '_> {
                 self.next += 1;
                 return Ok(self.blanks.label(label));
             }
+            Some(TokenKind::Punct(Punct::LBracket)) => return Ok(self.bracket()?.0),
+            Some(TokenKind::Punct(Punct::LParen)) => return self.collection(),
             _ => return Ok(Term::Iri(self.iri("an object")?)),
         };
         self.next += 1;
@@ -276,6 +289,58 @@ impl<'t> Parser<'t, '_> {
             return Err((at, "rdf:langString without a language tag".into()));
         }
         Ok(literal(value, &datatype))
+    }
+
+    fn enter(&mut self) -> Result<(), Fail> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            let message = format!("`[` and `(` nested deeper than {MAX_DEPTH}");
+            return Err((self.next, message));
+        }
+        self.next += 1;
+        Ok(())
+    }
+
+    /// `[]` or `[ predicates ]`; the flag says it had predicates, so it may be a whole statement.
+    fn bracket(&mut self) -> Result<(Term, bool), Fail> {
+        self.enter()?;
+        let node = self.blanks.fresh();
+        let filled = !self.eat(Punct::RBracket);
+        if filled {
+            self.predicate_objects(&node)?;
+            if !self.eat(Punct::RBracket) {
+                return self.expected("`]`");
+            }
+        }
+        self.depth -= 1;
+        Ok((node, filled))
+    }
+
+    /// `( … )` as the `rdf:first` / `rdf:rest` chain; its head, or `rdf:nil` when empty.
+    fn collection(&mut self) -> Result<Term, Fail> {
+        self.enter()?;
+        let nil = Term::Iri(format!("{RDF_NS}nil"));
+        let mut head = None;
+        let mut tail: Option<Term> = None;
+        while !self.eat(Punct::RParen) {
+            if self.peek().is_none() {
+                return self.expected("`)`");
+            }
+            let item = self.object()?;
+            let cell = self.blanks.fresh();
+            if let Some(previous) = tail.replace(cell.clone()) {
+                self.graph
+                    .insert_term(previous, format!("{RDF_NS}rest"), cell.clone());
+            }
+            head.get_or_insert_with(|| cell.clone());
+            self.graph.insert_term(cell, format!("{RDF_NS}first"), item);
+        }
+        if let Some(last) = tail {
+            self.graph
+                .insert_term(last, format!("{RDF_NS}rest"), nil.clone());
+        }
+        self.depth -= 1;
+        Ok(head.unwrap_or(nil))
     }
 }
 

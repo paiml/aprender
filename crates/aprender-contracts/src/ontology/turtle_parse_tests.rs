@@ -229,3 +229,87 @@ fn the_end_of_the_document_is_placed_as_the_lexer_counts() {
         "3:1 expected `.`, found the end of the document"
     );
 }
+
+#[test]
+fn blank_node_property_lists_nest() {
+    check("[] :p [] .", &["_:b0 :p _:b1"]);
+    check("[ :p :o ] .", &["_:b0 :p :o"]);
+    check("[ :p :o ; ] :q :r .", &["_:b0 :p :o", "_:b0 :q :r"]);
+    check(
+        ":s :p [ :q [ :r 1 ] , [] ; a :C ] .",
+        &[
+            "_:b0 :q _:b1",
+            "_:b0 :q _:b2",
+            "_:b0 rdf:type :C",
+            "_:b1 :r \"1\"^^xsd:integer",
+            ":s :p _:b0",
+        ],
+    );
+}
+
+#[test]
+fn collections_are_first_and_rest_chains() {
+    check("() :p () .", &["rdf:nil :p rdf:nil"]);
+    check(
+        ":s :p ( :a [ :q :r ] () ) .",
+        &[
+            "_:b0 rdf:first :a",
+            "_:b0 rdf:rest _:b2",
+            "_:b1 :q :r",
+            "_:b2 rdf:first _:b1",
+            "_:b2 rdf:rest _:b3",
+            "_:b3 rdf:first rdf:nil",
+            "_:b3 rdf:rest rdf:nil",
+            ":s :p _:b0",
+        ],
+    );
+    check(
+        "( 1 ) :p :o .",
+        &[
+            "_:b0 :p :o",
+            "_:b0 rdf:first \"1\"^^xsd:integer",
+            "_:b0 rdf:rest rdf:nil",
+        ],
+    );
+}
+
+#[test]
+fn bad_brackets_and_collections() {
+    refused(&[
+        ("[] .", 4, "a predicate"),
+        ("() .", 4, "a predicate"),
+        ("( 1 ) .", 7, "a predicate"),
+        (":s :p [ :q ] .", 12, "an object"),
+        (":s :p [ :q :r .", 15, "expected `]`"),
+        (":s :p [ ; :q :r ] .", 9, "a predicate"),
+        (":s :p [ [ :q :r ] ] .", 9, "a predicate"),
+        (":s :p :o ] .", 10, "expected `.`"),
+        (":s :p ( :a .", 12, "an object"),
+        (":s :p ( :a", 11, "expected `)`, found the end"),
+        (":s :p ( :a , :b ) .", 12, "an object"),
+        (":s :p ( a ) .", 9, "an object"),
+        (":s () :o .", 4, "a predicate"),
+    ]);
+}
+
+#[test]
+fn nesting_has_a_limit_and_a_long_list_does_not() {
+    for (open, inner, close) in [("[ <u:p> ", "<u:o>", " ]"), ("( ", "", " )")] {
+        let at = |depth: usize| {
+            let text = format!(
+                "<u:s> <u:p> {}{inner}{} .",
+                open.repeat(depth),
+                close.repeat(depth)
+            );
+            parse(&text, "t", None, &mut BlankAllocator::new())
+        };
+        assert!(at(MAX_DEPTH).is_ok(), "{open}");
+        let e = at(MAX_DEPTH + 1).expect_err(open);
+        assert!(e.message.contains("nested deeper than 128"), "{e}");
+        assert!(at(100_000).is_err(), "no stack overflow");
+    }
+    let long = format!("<u:s> <u:p> ( {}) .", "1 ".repeat(20_000));
+    assert_eq!(read(&long).len(), 40_001);
+    let many = format!("<u:s> <u:p> {}<u:o> .", "[] , ".repeat(1_000));
+    assert_eq!(read(&many).len(), 1_001, "depth is not a count");
+}
