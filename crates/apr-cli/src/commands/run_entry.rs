@@ -51,13 +51,7 @@ pub(crate) fn run(
     // #3793: --json-schema / --grammar
     constraint: super::run::ConstraintArgs,
 ) -> Result<()> {
-    // GH-516: Warn on --language/--task since whisper integration is not yet wired up
-    if language.is_some() {
-        eprintln!("Warning: --language is not yet supported for inference. Flag ignored.");
-    }
-    if task.is_some() {
-        eprintln!("Warning: --task is not yet supported for inference. Flag ignored.");
-    }
+    warn_unwired_flags(source, language, task);
 
     // #7331: a checkpoint known to fit no supported host is refused before
     // ANYTHING else: no banner, no alias/HF probe, no cache dir, no download.
@@ -113,6 +107,8 @@ pub(crate) fn run(
         repeat_penalty,
         repeat_last_n,
         split_prompt,
+        language: language.map(String::from),
+        task: task.map(String::from),
         chat_template,
         thinking,
         logprobs_top_k,
@@ -164,6 +160,26 @@ pub(crate) fn run(
     )?;
 
     Ok(())
+}
+
+/// GH-516: warns on `--language` and `--task`, since whisper integration is not yet wired up.
+/// A Qwen4 file refuses them by name further down (#8079), so it is not also told here that
+/// they were ignored.
+#[cfg_attr(not(feature = "inference"), allow(unused_variables))]
+fn warn_unwired_flags(source: &str, language: Option<&str>, task: Option<&str>) {
+    if language.is_none() && task.is_none() {
+        return;
+    }
+    #[cfg(feature = "inference")]
+    if super::qwen4_run::is_qwen4_gguf_path(Path::new(source)) {
+        return;
+    }
+    if language.is_some() {
+        eprintln!("Warning: --language is not yet supported for inference. Flag ignored.");
+    }
+    if task.is_some() {
+        eprintln!("Warning: --task is not yet supported for inference. Flag ignored.");
+    }
 }
 
 /// Reconcile the requested accelerator against the one that ran, then emit the run's output.

@@ -20,10 +20,33 @@ pub(super) fn refuse_unbuilt_flags(flags: &[(bool, &str)]) -> Result<(), CliErro
     }
 }
 
-fn check_sampling(config: &ChatConfig) -> Result<(), CliError> {
-    let why = if !config.temperature.is_finite() || config.temperature < 0.0 {
+/// Every chat option is named: a new field of [`ChatConfig`] does not compile until somebody
+/// decides here that a Qwen4 chat obeys it or refuses it by name. Never add `..`.
+fn check_options(config: &ChatConfig) -> Result<(), CliError> {
+    let ChatConfig {
+        // Obeyed: each turn, the first message, the device and the closing report.
+        max_tokens: _,
+        system: _,
+        thinking: _,
+        force_cpu: _,
+        accel_forced: _,
+        json: _,
+        // Obeyed inside their range, refused by name outside it.
+        temperature,
+        top_p,
+        // Refused by name.
+        inspect,
+        trace,
+        trace_output,
+    } = config;
+    refuse_unbuilt_flags(&[
+        (*inspect, "--inspect"),
+        (*trace, "--trace"),
+        (trace_output.is_some(), "--trace-output"),
+    ])?;
+    let why = if !temperature.is_finite() || *temperature < 0.0 {
         "--temperature must be 0 or more"
-    } else if !(0.0..=1.0).contains(&config.top_p) {
+    } else if !(0.0..=1.0).contains(top_p) {
         "--top-p must be between 0 and 1"
     } else {
         return Ok(());
@@ -122,7 +145,7 @@ impl Conversation<'_> {
 
 /// Load the file, refuse what cannot be served before the first turn, then take turns.
 pub(super) fn run(path: &Path, format: ModelFormat, config: &ChatConfig) -> Result<(), CliError> {
-    check_sampling(config)?;
+    check_options(config)?;
     println!("{}", "Loading model...".cyan());
     let mut sess = open_for_run(path, config.accel_forced && !config.force_cpu)?;
     // A file with no chat format, or no thinking mode for `--thinking on`, is refused here.
