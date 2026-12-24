@@ -101,11 +101,8 @@ impl ArchForward for AprCpuForward {
         if start == 0 {
             self.cache.clear();
         }
-        let mut logits = Vec::new();
-        for (pos, &token) in tokens.iter().enumerate().skip(start) {
-            logits = self.model.forward_with_cache(token, &mut self.cache, pos)?;
-        }
-        Ok(logits)
+        self.model
+            .forward_tokens_with_cache(tokens, &mut self.cache, start)
     }
 }
 
@@ -187,5 +184,46 @@ mod tests {
             t2.reused, 2,
             "t1 held [4280, 4281] without forwarding its own token"
         );
+    }
+
+    /// Only the last prompt position's logits are read, so the others skip the LM head:
+    /// the logits and the KV state must be those of the full forward at every position.
+    #[test]
+    fn prefill_equals_the_full_forward_at_every_position() {
+        let mut model = tiny_model(16, 32);
+        for layer in &mut model.layers {
+            for (i, w) in layer.qkv_weight.iter_mut().enumerate() {
+                *w = (i as f32 * 0.7).sin() * 0.3;
+            }
+            for (i, w) in layer.attn_output_weight.iter_mut().enumerate() {
+                *w = (i as f32 * 1.3).cos() * 0.3;
+            }
+        }
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let tokens = [3_u32, 1, 4, 1, 5, 9];
+        let state = |cache: &AprKVCache| {
+            let (k, v) = cache.get(0);
+            (cache.len(), bits(k), bits(v))
+        };
+        for (start, len) in [(0, 0), (0, 1), (0, 6), (3, 6), (6, 6)] {
+            let mut want_cache = AprKVCache::new(&model.config);
+            for (pos, &t) in tokens[..start].iter().enumerate() {
+                model
+                    .forward_with_cache(t, &mut want_cache, pos)
+                    .expect("held");
+            }
+            let mut got_cache = want_cache.clone();
+            let mut want = Vec::new();
+            for (pos, &t) in tokens[..len].iter().enumerate().skip(start) {
+                want = model
+                    .forward_with_cache(t, &mut want_cache, pos)
+                    .expect("full");
+            }
+            let got = model
+                .forward_tokens_with_cache(&tokens[..len], &mut got_cache, start)
+                .expect("prefill");
+            assert_eq!(bits(&got), bits(&want), "{start}..{len}");
+            assert_eq!(state(&got_cache), state(&want_cache), "{start}..{len}");
+        }
     }
 }

@@ -498,8 +498,12 @@ impl OwnedQuantizedModel {
             profiler.start_inference();
         }
         let mut logits = Vec::new();
-        for (pos, &token_id) in prompt.iter().enumerate() {
-            logits = self.forward_cache_step(token_id, cache, pos, profiler, trace)?;
+        if trace {
+            for (pos, &token_id) in prompt.iter().enumerate() {
+                logits = self.forward_cache_step(token_id, cache, pos, profiler, trace)?;
+            }
+        } else {
+            logits = self.forward_tokens_with_cache(prompt, cache, 0)?;
         }
         if let Some(prefill_start) = prefill_start {
             eprintln!(

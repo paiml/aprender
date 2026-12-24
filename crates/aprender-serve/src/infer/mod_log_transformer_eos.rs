@@ -39,10 +39,7 @@ fn decode_with_transformer(
     let mut cache = AprKVCache::new(&transformer.config);
     let mut all_tokens = input_tokens.to_vec();
 
-    let mut logits = Vec::new();
-    for (pos, &token) in input_tokens.iter().enumerate() {
-        logits = transformer.forward_with_cache(token, &mut cache, pos)?;
-    }
+    let mut logits = transformer.forward_tokens_with_cache(input_tokens, &mut cache, 0)?;
 
     let greedy = crate::sampling::is_greedy(config.temperature, config.top_k);
     let top_p = config.top_p.unwrap_or(1.0);
