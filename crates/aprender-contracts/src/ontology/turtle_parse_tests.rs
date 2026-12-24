@@ -313,3 +313,24 @@ fn nesting_has_a_limit_and_a_long_list_does_not() {
     let many = format!("<u:s> <u:p> {}<u:o> .", "[] , ".repeat(1_000));
     assert_eq!(read(&many).len(), 1_001, "depth is not a count");
 }
+
+#[test]
+fn strict_refuses_bad_iris_and_bad_lexical_forms_where_they_stand() {
+    let strict = |text: &str| {
+        let text = format!("{PRE}{text}");
+        assert!(
+            parse(&text, "t", None, &mut BlankAllocator::new()).is_ok(),
+            "{text}"
+        );
+        parse_strict(&text, "t", None, &mut BlankAllocator::new())
+    };
+    for (body, col, want) in [
+        (":s :p \"x\"^^xsd:integer .", 12, "lexical form 'x'"),
+        (":s :p \"x\"^^xsd:gYear .", 12, "not supported"),
+    ] {
+        let e = strict(body).expect_err(body);
+        assert_eq!((e.line, e.col), (3, col), "{body}: {e}");
+        assert!(e.message.contains(want), "{body}: {e}");
+    }
+    assert!(strict(":s :p 1 , \"2026-01-01T00:00:00Z\"^^xsd:dateTime .").is_ok());
+}
