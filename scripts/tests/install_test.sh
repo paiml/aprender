@@ -174,6 +174,91 @@ else
 fi
 rm -rf "${work:?}"
 
+# ── Offline latest-resolver contract rows (redirect-first + API fallback) ───
+
+# Row: get_latest_version resolves via github.com/releases/latest redirect
+# WITHOUT calling api.github.com, enforcing HTTPS-only + timeout and no -L.
+n=$((n + 1))
+work=$(mktemp -d)
+stub=$(mktemp -d)
+cat >"$stub/curl" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *api.github.com*)
+        : > "$API_CALLED_FILE"
+        exit 99
+        ;;
+    *github.com/*/releases/latest*)
+        has_head=0; has_redirect=0; has_proto=0; has_timeout=0
+        for arg in "$@"; do
+            case "$arg" in
+                --location|-L|-*L*) exit 98 ;;
+                -I|-*I*) has_head=1 ;;
+                *redirect_url*) has_redirect=1 ;;
+                =https) has_proto=1 ;;
+                --max-time) has_timeout=1 ;;
+            esac
+        done
+        [ "$has_head" = 1 ] && [ "$has_redirect" = 1 ] && [ "$has_proto" = 1 ] && [ "$has_timeout" = 1 ] || exit 97
+        printf 'https://github.com/paiml/aprender/releases/tag/v9.8.7'
+        exit 0
+        ;;
+    *)
+        exit 22
+        ;;
+esac
+STUB
+chmod +x "$stub/curl"
+rc=0
+OUT=$(INSTALL_DIR="$work" API_CALLED_FILE="$stub/api_called" PATH="$stub:$PATH" sh "$SCRIPT" --cpu 2>&1) || rc=$?
+if [ "$rc" = 1 ] && grep -qF 'installing: v9.8.7' <<<"$OUT" && [ ! -e "$stub/api_called" ]; then
+    printf 'ok    row %-2s rc=1  latest version resolves via releases/latest redirect without calling api.github.com\n' "$n"
+else
+    printf 'FAIL  row %-2s rc=%s  redirect-first latest lookup failed or touched api.github.com\n' "$n" "$rc"
+    printf '%s\n' "$OUT" | sed 's/^/      | /'
+    red=1
+fi
+rm -rf "${work:?}" "${stub:?}"
+
+# Row: get_latest_version falls back to api.github.com when the redirect fails.
+n=$((n + 1))
+work=$(mktemp -d)
+stub=$(mktemp -d)
+cat >"$stub/curl" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *api.github.com/repos/*/releases/latest*)
+        has_proto=0; has_timeout=0
+        for arg in "$@"; do
+            case "$arg" in
+                =https) has_proto=1 ;;
+                --max-time) has_timeout=1 ;;
+            esac
+        done
+        [ "$has_proto" = 1 ] && [ "$has_timeout" = 1 ] || exit 97
+        printf '{"tag_name": "v9.8.6"}\n'
+        exit 0
+        ;;
+    *github.com/*/releases/latest*)
+        exit 22
+        ;;
+    *)
+        exit 22
+        ;;
+esac
+STUB
+chmod +x "$stub/curl"
+rc=0
+OUT=$(INSTALL_DIR="$work" PATH="$stub:$PATH" sh "$SCRIPT" --cpu 2>&1) || rc=$?
+if [ "$rc" = 1 ] && grep -qF 'installing: v9.8.6' <<<"$OUT"; then
+    printf 'ok    row %-2s rc=1  latest version falls back to api.github.com when redirect fails\n' "$n"
+else
+    printf 'FAIL  row %-2s rc=%s  API fallback did not resolve v9.8.6\n' "$n" "$rc"
+    printf '%s\n' "$OUT" | sed 's/^/      | /'
+    red=1
+fi
+rm -rf "${work:?}" "${stub:?}"
+
 # ── Network-dependent rows ──────────────────────────────────────────────────
 
 if ! network_check; then

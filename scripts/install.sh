@@ -193,11 +193,27 @@ get_rc_version() {
     echo "$version"
 }
 
+# Latest non-prerelease tag. Resolve via the HTTPS redirect of /releases/latest
+# first so normal installs never consume unauthenticated api.github.com quota
+# (60 req/hr per shared IP); fall back to the GitHub API only if the redirect
+# does not yield a valid vX.Y.Z tag.
 get_latest_version() {
-    version=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-        | grep '"tag_name":' \
-        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
-    [ -n "$version" ] || error "Could not determine the latest release from the GitHub API. Pass --version vX.Y.Z to skip this lookup."
+    redirect_url=$(curl -fsSI --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 \
+        -o /dev/null -w '%{redirect_url}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+    version=$(printf '%s\n' "$redirect_url" \
+        | sed -nE 's|^https://github\.com/[^/]+/[^/]+/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$|\1|p' \
+        | head -n 1 || true)
+
+    if [ -z "$version" ]; then
+        version=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 \
+            "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+            | grep '"tag_name":' \
+            | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | head -n 1 || true)
+    fi
+
+    [ -n "$version" ] || error "Could not determine the latest release from github.com/releases/latest or api.github.com (shared-IP API limit is 60/hr unauthenticated). Pass --version vX.Y.Z to skip this lookup."
     echo "$version"
 }
 
