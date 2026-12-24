@@ -113,6 +113,22 @@ equations:
     - "Step 0 reduces to the v1.5.0 single-step gate (backward-compatible by construction)"
     - "Probe max_seq is sized to N+1 so KV cache slots are always sufficient"
 
+  cuda_weight_cache_key_injectivity:
+    formula: |
+      cache_key(layer_idx, role, ptr) = "layer_{layer_idx}_{role}_{ptr:016x}"
+      cache_key_lm_head(ptr)          = "lm_head_{ptr:016x}"
+      For all distinct slots s1 != s2 with valid 64-bit pointers:
+        cache_key(s1) != cache_key(s2)  AND  cache_key(layer_idx, role, ptr) != cache_key_lm_head(ptr2)
+    domain: |
+      CUDA weight cache keys in `crates/aprender-serve/src/gguf/cuda/matmul.rs` and
+      `clone_layer_weights.rs` (#9793 / PR #9816).
+    codomain: String cache key uniquely identifying `(layer_idx, role, ptr)` or `lm_head`
+    invariants:
+    - "Layer weight cache keys include layer index, role tag, and 16-hex-digit pointer"
+    - "No two distinct weight slots collide or overwrite each other in the GPU weight cache"
+    - "Layer keys are always disjoint from `lm_head` keys"
+    lean_theorem: ProvableContracts.Theorems.GPU.CacheKeyParity.renderKey_injective
+
 falsification_tests:
 - id: FALSIFY-CPU-GPU-001
   rule: greedy first-token argmax matches between GPU default and --no-gpu on canonical 7B teacher
@@ -578,6 +594,12 @@ falsification_tests:
   test: "cargo test -p apr-cli --lib on_cuda_load_error"
   if_fails: "a forced --gpu silently downgrades to CPU after a parity-gate failure, or an unrelated CUDA error is swallowed as a gate verdict (R-0b, #2971)"
 
+- id: FALSIFY-CPU-GPU-017
+  rule: "CUDA weight cache keys are injective over (layer_idx, role, ptr) and disjoint from lm_head so layers never alias or overwrite each other's GPU weights (#9793, PR #9816)"
+  prediction: "qkv_parity CPU vs GPU forward and layer traces match without weight-cache aliasing, and ProvableContracts.Theorems.GPU.CacheKeyParity proves renderKey_injective, layerKey_ne_lmHeadKey, cache_insert_hit, and cache_insert_non_interference"
+  test: "cargo test -p aprender-serve --features cuda --test qkv_parity -- test_forward_parity test_single_token_parity test_phase16b_direct_qkv_gemv test_phase16c_layer_trace"
+  if_fails: "distinct layer/role weights collide in the CUDA weight cache and corrupt QKV/FFN parity (#9793)"
+
 proof_obligations:
 - id: ACVGOP-INV-001
   type: invariant
@@ -611,11 +633,16 @@ proof_obligations:
 - id: ACVGOP-INV-010
   type: invariant
   property: "on Blackwell (cc>=120) default apr run --gpu decode throughput for a 1.5B Q4_K_M model is >= 100 tok/s (on-GPU resident path, no silent CPU/wgpu fallback); ~10 tok/s falsifies it as an F2 false-fallback / stale binary (PMAT-885)"
+- id: ACVGOP-INV-011
+  type: invariant
+  level: L3
+  property: "CUDA weight cache keys uniquely encode (layer_idx, role, ptr) and are disjoint from lm_head_ptr; discrete injectivity and non-interference proved in ProvableContracts.Theorems.GPU.CacheKeyParity (renderKey_injective, layerKey_ne_lmHeadKey, cache_insert_hit, cache_insert_non_interference) and runtime GPU parity verified by crates/aprender-serve/tests/qkv_parity.rs (#9793, PR #9816)"
 
 verification_summary:
-  total_obligations: 10
+  total_obligations: 11
+  level: L3
   proven: 0
-  tested: 1
+  tested: 2
   status: pending
 
 obligation_coverage:
