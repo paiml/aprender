@@ -75,6 +75,13 @@ pub(crate) fn gemm_should_run_serial(m: usize, n: usize, k: usize) -> bool {
     flops < 8_000_000 || (flops < 64_000_000 && n < 192)
 }
 
+/// Physical core count, read once: `num_cpus` parses `/proc/cpuinfo` on every call.
+#[cfg(feature = "parallel")]
+fn physical_cores() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(num_cpus::get_physical)
+}
+
 /// Parallel BLIS GEMM using Rayon
 #[cfg(feature = "parallel")]
 pub fn gemm_blis_parallel(
@@ -112,7 +119,7 @@ pub fn gemm_blis_parallel(
     // overhead (~40µs per thread::scope) dominate when compute < 1ms.
     // Root cause for 1024 12T regression: cross-CCD L3 thrashing. 8T fits
     // in a single CCD (12 cores, 32MB L3). 12+ threads span both CCDs.
-    let phys_cores = num_cpus::get_physical();
+    let phys_cores = physical_cores();
     let max_threads = if flops < 64_000_000 {
         // 256³ and below: barely benefits from parallelism
         2.min(phys_cores)
@@ -284,7 +291,7 @@ fn shared_b_path_available(flops: usize) -> bool {
 /// than the per-thread-B path, so the large tiers use phys_cores/2 (≥ 8).
 #[cfg(feature = "parallel")]
 fn shared_b_thread_count(flops: usize) -> usize {
-    let phys_cores = num_cpus::get_physical();
+    let phys_cores = physical_cores();
     if flops < 64_000_000 {
         2.min(phys_cores)
     } else if flops < 512_000_000 {
@@ -519,4 +526,14 @@ pub fn gemm_blis_parallel_with_prepacked_b(
     c: &mut [f32],
 ) -> Result<(), TruenoError> {
     gemm_blis_with_prepacked_b(m, n, k, a, prepacked_b, c, None)
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod tests {
+    #[test]
+    fn physical_cores_is_what_num_cpus_reports() {
+        for _ in 0..3 {
+            assert_eq!(super::physical_cores(), num_cpus::get_physical());
+        }
+    }
 }
