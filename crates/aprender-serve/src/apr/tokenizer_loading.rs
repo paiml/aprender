@@ -1,4 +1,23 @@
 
+/// The tokenizer [`AprV2Model::encode_text`] resolves for a model file.
+#[derive(Debug, Clone)]
+pub(crate) enum TextEncoder {
+    /// Byte-level BPE merges.
+    Bpe(BpeTokenizer),
+    /// SentencePiece Unigram scores (GH-366).
+    SentencePiece(SentencePieceTokenizer),
+}
+
+impl TextEncoder {
+    /// Encode text to token IDs.
+    pub(crate) fn encode(&self, text: &str) -> Vec<u32> {
+        match self {
+            Self::Bpe(tokenizer) => tokenizer.encode(text),
+            Self::SentencePiece(tokenizer) => tokenizer.encode(text),
+        }
+    }
+}
+
 impl AprV2Model {
 
     /// Encode text to token IDs using embedded BPE tokenizer (PMAT-172: Fail-Fast)
@@ -21,6 +40,12 @@ impl AprV2Model {
     /// Prints error and returns None if APR is missing embedded tokenizer.
     /// This is intentional - we want users to see the error, not garbage output.
     pub fn encode_text(model_path: &Path, text: &str) -> Option<Vec<u32>> {
+        Self::load_text_encoder(model_path).map(|encoder| encoder.encode(text))
+    }
+
+    /// Resolve the tokenizer of [`Self::encode_text`], with its order and its errors. Loading
+    /// parses the whole vocabulary, so a caller with many texts loads it once.
+    pub(crate) fn load_text_encoder(model_path: &Path) -> Option<TextEncoder> {
         // Validate model path exists
         if !model_path.exists() {
             eprintln!(
@@ -36,11 +61,11 @@ impl AprV2Model {
                 Ok(model) => {
                     // Try BPE tokenizer first
                     if let Some(tokenizer) = model.load_embedded_bpe_tokenizer() {
-                        return Some(tokenizer.encode(text));
+                        return Some(TextEncoder::Bpe(tokenizer));
                     }
                     // GH-366: Try SentencePiece tokenizer (Unigram models)
                     if let Some(tokenizer) = model.load_embedded_sentencepiece_tokenizer() {
-                        return Some(tokenizer.encode(text));
+                        return Some(TextEncoder::SentencePiece(tokenizer));
                     }
                     // PMAT-172: FAIL FAST - No embedded tokenizer found
                     eprintln!("\n[PMAT-172] ERROR: APR file missing embedded tokenizer.");
@@ -139,8 +164,15 @@ impl AprV2Model {
             })
             .collect();
 
-        let tokens = bpe_encode(text, &token_to_id, &merge_rules, &special_tokens);
-        Some(tokens)
+        // Encode-only: nothing here decodes, so the id-indexed table and bos/eos stay empty.
+        Some(TextEncoder::Bpe(BpeTokenizer {
+            token_to_id,
+            id_to_token: Vec::new(),
+            merge_rules,
+            bos_id: None,
+            eos_id: None,
+            special_tokens,
+        }))
     }
 
     // PMAT-172: Removed find_tokenizer_json_in_cache() — loading a stale

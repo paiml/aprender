@@ -289,12 +289,20 @@ where
         );
     }
 
-    let model_path = config.model_path.clone();
+    // Loaded on the first prompt and kept: building a tokenizer parses the file's whole
+    // vocabulary, and doing it per prompt paid for that twice a line.
+    let encoder = std::cell::OnceCell::new();
     let encode = |text: &str| -> Option<Vec<u32>> {
-        crate::apr::AprV2Model::encode_text(&model_path, text)
+        encoder
+            .get_or_init(|| crate::apr::AprV2Model::load_text_encoder(&config.model_path))
+            .as_ref()
+            .map(|e| e.encode(text))
     };
-    let model_path2 = config.model_path.clone();
-    let decode = |tokens: &[u32]| -> String { decode_apr_tokens(&model_path2, tokens) };
+    let decoder = std::cell::OnceCell::new();
+    let decode = |tokens: &[u32]| -> String {
+        let decoder = decoder.get_or_init(|| load_apr_decoder(&config.model_path));
+        decode_apr_tokens_with(decoder.as_ref(), tokens)
+    };
 
     run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)
 }
