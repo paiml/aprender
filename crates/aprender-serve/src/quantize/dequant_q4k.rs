@@ -451,53 +451,31 @@ pub fn dequantize_q2_k(data: &[u8]) -> Result<Vec<f32>> {
         });
     }
 
-    let num_super_blocks = data.len() / SUPER_BLOCK_BYTES;
-    let mut result = vec![0.0f32; num_super_blocks * QK_K];
+    Ok(dequantize_blocks(data, q2_k_super_block))
+}
 
-    for sb_idx in 0..num_super_blocks {
-        let sb_start = sb_idx * SUPER_BLOCK_BYTES;
-        let out_start = sb_idx * QK_K;
+/// Decode one 84-byte `Q2_K` super-block: `scales[16]`, `qs[64]`, `d` (f16), `dmin` (f16).
+pub(crate) fn q2_k_super_block(block: &[u8; 84], out: &mut [f32; QK_K]) {
+    let scales_data = &block[..16];
+    let qs = block[16..80].as_chunks::<16>().0;
+    let d = read_f16(&block[80..82]);
+    let dmin = read_f16(&block[82..84]);
 
-        let scales_data = &data[sb_start..sb_start + 16];
-        let qs = &data[sb_start + 16..sb_start + 80];
-
-        let d = read_f16(&data[sb_start + 80..sb_start + 82]);
-        let dmin = read_f16(&data[sb_start + 82..sb_start + 84]);
-
-        // ggml `dequantize_row_q2_K` ordering (matches candle BlockQ2K::to_float
-        // and the aprender-core format-path fix): two groups of 128 over a
-        // 32-byte qs window; 4 sub-iters at shift 0/2/4/6; two scale bytes per
-        // sub-iter (low/high 16 of the window). The prior "16 sub-blocks reading
-        // qs[j*4]" scheme applied the wrong scale to the wrong 2-bit lanes →
-        // corrupt weights → broken Q2_K inference.
-        let mut oi = out_start;
-        let mut is = 0usize;
-        for group in 0..2 {
-            let chunk = &qs[group * 32..group * 32 + 32];
-            let mut shift = 0u8;
-            for _ in 0..4 {
-                let sc = scales_data[is];
-                is += 1;
-                let dl = d * f32::from(sc & 0x0F);
-                let ml = dmin * f32::from(sc >> 4);
-                for &q in &chunk[0..16] {
-                    result[oi] = dl * f32::from((q >> shift) & 0x03) - ml;
-                    oi += 1;
-                }
-                let sc = scales_data[is];
-                is += 1;
-                let dl = d * f32::from(sc & 0x0F);
-                let ml = dmin * f32::from(sc >> 4);
-                for &q in &chunk[16..32] {
-                    result[oi] = dl * f32::from((q >> shift) & 0x03) - ml;
-                    oi += 1;
-                }
-                shift += 2;
-            }
+    // ggml `dequantize_row_q2_K` ordering (matches candle BlockQ2K::to_float
+    // and the aprender-core format-path fix): two groups of 128 over a
+    // 32-byte qs window; 4 sub-iters at shift 0/2/4/6; two scale bytes per
+    // sub-iter (low/high 16 of the window). The prior "16 sub-blocks reading
+    // qs[j*4]" scheme applied the wrong scale to the wrong 2-bit lanes →
+    // corrupt weights → broken Q2_K inference.
+    for (g, sub) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let shift = g / 2 % 4 * 2;
+        let half = &qs[g / 8 * 2 + g % 2];
+        let dl = d * f32::from(scales_data[g] & 0x0F);
+        let ml = dmin * f32::from(scales_data[g] >> 4);
+        for i in 0..16 {
+            sub[i] = dl * f32::from((half[i] >> shift) & 0x03) - ml;
         }
     }
-
-    Ok(result)
 }
 
 /// Dequantize `Q3_K` format weights (GGML type 11).
@@ -517,8 +495,6 @@ pub fn dequantize_q2_k(data: &[u8]) -> Result<Vec<f32>> {
 /// forbids `unsafe`). Contract: `contracts/q3k-dequant-v1.yaml`.
 pub fn dequantize_q3_k(data: &[u8]) -> Result<Vec<f32>> {
     const SUPER_BLOCK_BYTES: usize = 110;
-    const KMASK1: u32 = 0x0303_0303;
-    const KMASK2: u32 = 0x0f0f_0f0f;
 
     if !data.len().is_multiple_of(SUPER_BLOCK_BYTES) {
         return Err(RealizarError::InvalidShape {
@@ -530,78 +506,63 @@ pub fn dequantize_q3_k(data: &[u8]) -> Result<Vec<f32>> {
         });
     }
 
-    let num_super_blocks = data.len() / SUPER_BLOCK_BYTES;
-    let mut result = vec![0.0f32; num_super_blocks * QK_K];
+    Ok(dequantize_blocks(data, q3_k_super_block))
+}
 
-    for sb_idx in 0..num_super_blocks {
-        let sb_start = sb_idx * SUPER_BLOCK_BYTES;
-        let out_start = sb_idx * QK_K;
+/// The 16 six-bit scales a `Q3_K` super-block packs into 12 bytes, via the ggml `aux[]`
+/// manipulation: `aux[3]` starts at 0 and the four words then hold 16 little-endian values.
+fn q3_k_scales(raw: &[u8]) -> [i8; 16] {
+    const KMASK1: u32 = 0x0303_0303;
+    const KMASK2: u32 = 0x0f0f_0f0f;
 
-        let hmask = &data[sb_start..sb_start + 32];
-        let qs = &data[sb_start + 32..sb_start + 96];
-        let scales_raw = &data[sb_start + 96..sb_start + 108];
-        let d_all = read_f16(&data[sb_start + 108..sb_start + 110]);
+    let mut aux = [
+        u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+        u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+        u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+        0u32,
+    ];
+    let tmp = aux[2];
+    aux[2] = ((aux[0] >> 4) & KMASK2) | (((tmp >> 4) & KMASK1) << 4);
+    aux[3] = ((aux[1] >> 4) & KMASK2) | (((tmp >> 6) & KMASK1) << 4);
+    aux[0] = (aux[0] & KMASK2) | ((tmp & KMASK1) << 4);
+    aux[1] = (aux[1] & KMASK2) | (((tmp >> 2) & KMASK1) << 4);
 
-        // Reconstruct the 16 six-bit scales from the packed 12 bytes via the
-        // ggml aux[] manipulation. aux[3] starts at 0; the four words then
-        // hold 16 little-endian 6-bit values.
-        let mut aux = [
-            u32::from_le_bytes([scales_raw[0], scales_raw[1], scales_raw[2], scales_raw[3]]),
-            u32::from_le_bytes([scales_raw[4], scales_raw[5], scales_raw[6], scales_raw[7]]),
-            u32::from_le_bytes([scales_raw[8], scales_raw[9], scales_raw[10], scales_raw[11]]),
-            0u32,
-        ];
-        let tmp = aux[2];
-        aux[2] = ((aux[0] >> 4) & KMASK2) | (((tmp >> 4) & KMASK1) << 4);
-        aux[3] = ((aux[1] >> 4) & KMASK2) | (((tmp >> 6) & KMASK1) << 4);
-        aux[0] = (aux[0] & KMASK2) | ((tmp & KMASK1) << 4);
-        aux[1] = (aux[1] & KMASK2) | (((tmp >> 2) & KMASK1) << 4);
-
-        let mut scales = [0i8; 16];
-        for (w, word) in aux.iter().enumerate() {
-            let bytes = word.to_le_bytes();
-            for (k, &b) in bytes.iter().enumerate() {
-                #[allow(clippy::cast_possible_wrap)]
-                {
-                    scales[w * 4 + k] = b as i8;
-                }
-            }
-        }
-
-        // Two 128-element halves; qs advances 32 bytes per half. Within a half,
-        // four 32-element shift-blocks (shift = 0,2,4,6) each advance the
-        // hmask bit `m`; each 32-block carries two 16-element scale groups.
-        let mut m: u32 = 1;
-        let mut is = 0usize;
-        for half in 0..2 {
-            let qs_half = &qs[half * 32..half * 32 + 32];
-            let out_half = out_start + half * 128;
-            let mut shift: u32 = 0;
-            for blk in 0..4 {
-                let out_blk = out_half + blk * 32;
-                for scale_index in 0..2 {
-                    let dl = d_all * (f32::from(scales[is]) - 32.0);
-                    let out_grp = out_blk + scale_index * 16;
-                    for i in 0..16 {
-                        let idx = i + 16 * scale_index;
-                        #[allow(clippy::cast_possible_wrap)]
-                        let low = ((qs_half[idx] >> shift) & 3) as i8;
-                        let high = if u32::from(hmask[idx]) & m == 0 {
-                            4i8
-                        } else {
-                            0i8
-                        };
-                        result[out_grp + i] = dl * f32::from(low - high);
-                    }
-                    is += 1;
-                }
-                shift += 2;
-                m <<= 1;
+    let mut scales = [0i8; 16];
+    for (w, word) in aux.iter().enumerate() {
+        let bytes = word.to_le_bytes();
+        for (k, &b) in bytes.iter().enumerate() {
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                scales[w * 4 + k] = b as i8;
             }
         }
     }
+    scales
+}
 
-    Ok(result)
+/// Decode one 110-byte `Q3_K` super-block, see [`dequantize_q3_k`].
+pub(crate) fn q3_k_super_block(block: &[u8; 110], out: &mut [f32; QK_K]) {
+    let hmask = block[..32].as_chunks::<16>().0;
+    let qs = block[32..96].as_chunks::<16>().0;
+    let scales = q3_k_scales(&block[96..108]);
+    let d_all = read_f16(&block[108..110]);
+
+    // Two 128-element halves; qs advances 32 bytes per half. Within a half,
+    // four 32-element shift-blocks (shift = 0,2,4,6) each advance the
+    // hmask bit; each 32-block carries two 16-element scale groups.
+    for (g, group) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let (blk, lane) = (g / 2, g % 2);
+        let bit = 1u8 << blk;
+        let shift = blk % 4 * 2;
+        let (qs, hs) = (&qs[blk / 4 * 2 + lane], &hmask[lane]);
+        let dl = d_all * (f32::from(scales[g]) - 32.0);
+        for i in 0..16 {
+            #[allow(clippy::cast_possible_wrap)]
+            let low = ((qs[i] >> shift) & 3) as i8;
+            let high = if hs[i] & bit == 0 { 4 } else { 0 };
+            group[i] = dl * f32::from(low - high);
+        }
+    }
 }
 
 /// Helper: Read f16 from bytes and convert to f32

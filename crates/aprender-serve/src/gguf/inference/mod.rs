@@ -34,6 +34,8 @@ mod generation_tests;
 #[cfg(test)]
 mod matmul_rowwise_tests;
 #[cfg(test)]
+mod matmul_super_block_tests;
+#[cfg(test)]
 mod matmul_tests;
 
 // Re-export cached model types for external use
