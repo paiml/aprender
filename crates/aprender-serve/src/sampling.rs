@@ -73,6 +73,30 @@ pub fn draw_seeded(
     draw(logits, temperature, top_k, top_p, r)
 }
 
+/// Sort `(index, value)` by value, largest first, equal values in index order — or only
+/// find and sort the best `top_k` when that filter is on, instead of ordering a whole
+/// vocabulary to keep 40 entries of it.
+///
+/// `entries` comes in index order, so a stable sort by value is the order by
+/// `(value descending, index ascending)`, which the selection compares directly. A NaN has
+/// no place in that order; with one present the full sort decides, as it always has.
+fn sort_best_first(entries: &mut Vec<(usize, f32)>, top_k: usize) {
+    use std::cmp::Ordering;
+
+    let by_value =
+        |a: &(usize, f32), b: &(usize, f32)| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal);
+    let selects = top_k > 0 && top_k < entries.len();
+    if !selects || entries.iter().any(|(_, v)| v.is_nan()) {
+        entries.sort_by(by_value);
+        return;
+    }
+    let by_value_then_index =
+        |a: &(usize, f32), b: &(usize, f32)| by_value(a, b).then(a.0.cmp(&b.0));
+    entries.select_nth_unstable_by(top_k, by_value_then_index);
+    entries.truncate(top_k);
+    entries.sort_unstable_by(by_value_then_index);
+}
+
 /// Draw a token from the temperature-scaled, top-k/top-p-filtered categorical
 /// distribution, using the caller's uniform sample `r ∈ [0, 1)`.
 ///
@@ -82,11 +106,13 @@ pub fn draw_seeded(
 #[must_use]
 pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) -> u32 {
     // Apply temperature
-    let scaled: Vec<f32> = logits.iter().map(|&x| x / temperature).collect();
-
+    let mut indexed: Vec<(usize, f32)> = logits
+        .iter()
+        .map(|&x| x / temperature)
+        .enumerate()
+        .collect();
     // Get top-k indices
-    let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
-    indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    sort_best_first(&mut indexed, top_k);
     // `top_k == 0` means "disabled" in llama.cpp and Ollama, and both the
     // Ollama-compat and OpenAI-compat surfaces pass it straight through. An
     // unguarded `truncate(0)` empties `indexed`, so `probs` is empty and the
@@ -213,5 +239,81 @@ mod tests {
         };
         assert_eq!(run(3), run(3));
         assert_ne!(run(3), run(4));
+    }
+
+    /// What [`draw`] did before it selected the best `top_k`: sort everything, then cut.
+    fn sort_all_then_cut(logits: &[f32], temperature: f32, top_k: usize) -> Vec<(usize, f32)> {
+        let scaled: Vec<f32> = logits.iter().map(|&x| x / temperature).collect();
+        let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
+        indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        if top_k > 0 && top_k < indexed.len() {
+            indexed.truncate(top_k);
+        }
+        indexed
+    }
+
+    #[test]
+    fn selecting_the_top_k_equals_sorting_everything() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let specials = [
+            0.0,
+            -0.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+        ];
+        for case in 0..600_usize {
+            let len: usize = [0, 1, 2, 3, 39, 40, 41, 500][case % 8];
+            // Few distinct values, so most of the cut falls inside a run of ties.
+            let distinct = [1, 3, 1000][case / 8 % 3];
+            let mut logits: Vec<f32> = (0..len)
+                .map(|_| match rng.random_range(0..12) {
+                    0 if case % 5 != 0 => specials[rng.random_range(0..specials.len())],
+                    _ => rng.random_range(0..distinct) as f32 * 0.25 - 2.0,
+                })
+                .collect();
+            match case % 7 {
+                0 => logits.sort_by(f32::total_cmp),
+                1 => logits.sort_by(|a, b| b.total_cmp(a)),
+                _ => {},
+            }
+            for temperature in [0.7, 1.0, -1.0] {
+                for top_k in [0, 1, 2, 40, len.saturating_sub(1), len, len + 1] {
+                    let want = sort_all_then_cut(&logits, temperature, top_k);
+                    let mut got: Vec<(usize, f32)> = logits
+                        .iter()
+                        .map(|&x| x / temperature)
+                        .enumerate()
+                        .collect();
+                    sort_best_first(&mut got, top_k);
+                    let bits = |v: &[(usize, f32)]| -> Vec<(usize, u32)> {
+                        v.iter().map(|(i, x)| (*i, x.to_bits())).collect()
+                    };
+                    assert_eq!(bits(&got), bits(&want), "len {len} top_k {top_k}");
+                }
+            }
+        }
+    }
+
+    /// A NaN has no place in the order, so the full sort still decides: with every
+    /// comparison against it `Equal`, the first of `[NaN, 1, 2]` stays first.
+    #[test]
+    fn a_nan_logit_keeps_the_full_sort() {
+        for logits in [
+            vec![f32::NAN, 1.0, 2.0],
+            vec![1.0, f32::NAN, 2.0],
+            vec![2.0, 1.0, f32::NAN, f32::NAN],
+            vec![f32::NAN; 5],
+        ] {
+            let want: Vec<usize> = sort_all_then_cut(&logits, 1.0, 2)
+                .iter()
+                .map(|e| e.0)
+                .collect();
+            let mut got: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
+            sort_best_first(&mut got, 2);
+            let got: Vec<usize> = got.iter().take(2).map(|e| e.0).collect();
+            assert_eq!(got, want, "{logits:?}");
+        }
     }
 }
