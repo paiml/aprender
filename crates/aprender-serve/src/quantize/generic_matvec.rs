@@ -410,8 +410,12 @@ pub fn generic_parallel_matvec<F: QuantBlockFormat>(
 ///
 /// Rayon splits the weight into row tiles sized to stay L2-resident; each tile runs every token
 /// against its rows, so the weight streams from DRAM once per call instead of once per token.
-/// Every output is the same `dot_fn(row, padded_token)` the single-row function computes, so
-/// the result is bit-identical to calling it once per token.
+/// Every output is computed by `dot_fn(row, padded_token)`, so the result is bit-identical to
+/// calling [`generic_parallel_matvec_into`] once per token whenever the single-row path also runs
+/// `dot_fn`. On `aarch64` (`neon_matvec4_enabled()`), single-row `generic_parallel_matvec_into`
+/// currently dispatches to the NEON FP32 `matvec4` kernel while this multi-row path still runs
+/// `dot_fn`, so single-row and multi-row outputs can differ within FP32 rounding tolerance there
+/// (ARM multi-row alignment and test tracked for 27 Dec follow-up).
 ///
 /// # Errors
 /// Mis-sized weight, input or output buffers.
