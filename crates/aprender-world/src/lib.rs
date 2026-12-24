@@ -199,14 +199,12 @@ pub fn why(s: &State<i64>) -> Because {
 }
 
 /// The fingerprint of a play: begin with 0 and pass in the state after every tick.
-/// FNV-1a over the eight whole numbers of the state, low byte first, chained by a turn of 5 bits.
-/// It compares machines and is no seal: the turn comes round after 64 states, so two states
-/// 64 places apart can change places unseen.
+/// FNV-1a over the eight whole numbers of the state, low byte first, started from the offset basis
+/// XOR the number so far. It compares machines and is no seal.
 pub fn fingerprint(so_far: u64, s: &State<i64>) -> u64 {
     let words = [s.t, s.x, s.y, s.vx, s.vy, s.tilt, s.fuel, s.phase as i64];
     let bytes = words.iter().flat_map(|w| w.to_le_bytes());
-    so_far.rotate_left(5)
-        ^ bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+    bytes.fold(0xcbf2_9ce4_8422_2325 ^ so_far, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }

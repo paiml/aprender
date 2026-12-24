@@ -56,7 +56,7 @@ on_both!(a_dry_tank_stays_dry the_account_adds_up no_number_leaves_32_bits);
 on_both!(every_end_has_its_reason the_end_is_final a_landing_asks_in_order the_fingerprint_never_moves);
 on_both!(the_pilot_lands_every_start sixty_four_plays_never_move);
 on_both!(only_the_64_starts_begin the_push_table_follows_its_rule);
-on_both!(the_fingerprint_repeats_after_64_states);
+on_both!(the_fingerprint_sees_a_swap_64_states_apart);
 on_both!(a_landed_craft_stays);
 
 /// The 64 starts differ in place and sideways speed, and in nothing else.
@@ -238,9 +238,9 @@ fn the_fingerprint_never_moves(w: World) -> bool {
         h
     };
     let soft = go(w, low(PAD.0, 0, -100, 0), COAST);
-    play(0, COAST) == 9_536_877_553_622_689_668
-        && play(63, BURN) == 16_351_617_684_925_696_436
-        && play(31, press(true, Turn::Right)) == 567_462_038_833_410_585
+    play(0, COAST) == 11_499_728_310_289_169_143
+        && play(63, BURN) == 16_363_646_072_412_994_191
+        && play(31, press(true, Turn::Right)) == 8_080_949_530_397_279_537
         && fingerprint(0, &soft) == 17_296_170_468_119_063_043
 }
 
@@ -263,7 +263,7 @@ fn sixty_four_plays_never_move(w: World) -> bool {
             next
         });
     }
-    h == 1_256_559_200_517_713_651
+    h == 7_116_739_227_094_592_590
 }
 
 /// A number outside 0 to 63 begins nothing: no state and no play.
@@ -295,8 +295,8 @@ fn the_push_table_follows_its_rule(w: World) -> bool {
     })
 }
 
-/// The limit of the fingerprint, shown openly. These states are no play.
-fn the_fingerprint_repeats_after_64_states(w: World) -> bool {
+/// Two states that change places 1 or 64 places apart give another number. These states are no play.
+fn the_fingerprint_sees_a_swap_64_states_apart(w: World) -> bool {
     let a = start(0);
     let b = go(w, a, BURN);
     let chain = |first, last, apart: usize| {
@@ -304,5 +304,5 @@ fn the_fingerprint_repeats_after_64_states(w: World) -> bool {
         let states = [first].into_iter().chain(between).chain([last]);
         states.fold(0, |h, s| fingerprint(h, &s))
     };
-    chain(a, b, 1) != chain(b, a, 1) && chain(a, b, 64) == chain(b, a, 64)
+    chain(a, b, 1) != chain(b, a, 1) && chain(a, b, 64) != chain(b, a, 64)
 }
