@@ -440,3 +440,80 @@ fn test_lint_apr_v2_magic_detection() {
     assert_eq!(magic[2], 0x52); // 'R'
     assert_eq!(magic[3], 0x00); // '\0'
 }
+
+/// A lint report as text, issues in order.
+fn lint_text(result: crate::error::Result<LintReport>) -> String {
+    match result {
+        Ok(r) => format!(
+            "{:?} {} {} {}",
+            r.issues, r.info_count, r.warn_count, r.error_count
+        ),
+        Err(e) => format!("error {e}"),
+    }
+}
+
+/// Lint reads headers only, so a payload cut short or damaged must not change the report,
+/// and a damaged header must give the whole-file reader's error.
+#[test]
+fn test_lint_reads_headers_only_and_keeps_the_errors() {
+    use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufReader, GgufTensor};
+    use crate::format::v2::{AprV2Metadata, AprV2Reader, AprV2Writer};
+    use crate::serialization::safetensors::save_safetensors;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("model.bin");
+
+    let tensor = GgufTensor {
+        name: "output.weight".to_string(),
+        shape: vec![8, 16],
+        dtype: GgmlType::F32,
+        data: vec![1u8; 512],
+    };
+    let mut gguf = Vec::new();
+    export_tensors_to_gguf(&mut gguf, &[tensor], &[]).expect("export GGUF");
+    std::fs::write(&path, &gguf).expect("write");
+    let whole = lint_text(lint_gguf_file(&path));
+    std::fs::write(&path, &gguf[..gguf.len() - 500]).expect("write");
+    assert_eq!(lint_text(lint_gguf_file(&path)), whole);
+    for len in [0, 10, 23, 24, 40, 60] {
+        std::fs::write(&path, &gguf[..len]).expect("write");
+        let expected = GgufReader::from_file(&path).expect_err("cut header");
+        assert_eq!(
+            lint_text(lint_gguf_file(&path)),
+            format!("error {expected}"),
+            "GGUF cut at {len}"
+        );
+    }
+
+    let mut writer = AprV2Writer::new(AprV2Metadata {
+        license: Some("MIT".to_string()),
+        ..Default::default()
+    });
+    writer.add_f32_tensor("lm_head.weight", vec![4, 32], &[0.5; 128]);
+    let apr = writer.write().expect("serialize");
+    std::fs::write(&path, &apr).expect("write");
+    let whole = lint_text(lint_apr_file(&path));
+    assert!(!whole.starts_with("error"), "{whole}");
+    std::fs::write(&path, &apr[..apr.len() - 300]).expect("write");
+    assert_eq!(lint_text(lint_apr_file(&path)), whole);
+    for len in [4, 63, 64, 90, 200] {
+        std::fs::write(&path, &apr[..len]).expect("write");
+        let expected = AprV2Reader::from_bytes(&apr[..len]).err().expect("cut");
+        let expected = crate::error::AprenderError::FormatError {
+            message: format!("Failed to parse APR v2: {expected}"),
+        };
+        assert_eq!(
+            lint_text(lint_apr_file(&path)),
+            format!("error {expected}"),
+            "APR cut at {len}"
+        );
+    }
+
+    let mut tensors = std::collections::BTreeMap::new();
+    tensors.insert("w".to_string(), (vec![1.0f32; 64], vec![8, 8]));
+    save_safetensors(&path, &tensors).expect("write SafeTensors");
+    let whole = lint_text(lint_safetensors_file(&path));
+    let bytes = std::fs::read(&path).expect("read");
+    std::fs::write(&path, &bytes[..bytes.len() - 200]).expect("write");
+    assert_eq!(lint_text(lint_safetensors_file(&path)), whole);
+}
