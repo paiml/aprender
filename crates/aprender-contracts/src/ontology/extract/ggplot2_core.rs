@@ -24,7 +24,7 @@ use crate::ontology::rdf::{iri, ont, Graph, Term, ONT_BASE, RDF_TYPE};
 
 use super::claims;
 use super::gguf::ExtractError;
-use super::pv_contract::scalar;
+use super::pv_contract::{scalar, Document};
 
 /// The schema a surface snapshot must declare.
 pub const SURFACE_SCHEMA: &str = "ggplot2-plot-surface/v1";
@@ -234,20 +234,20 @@ fn emit_evidence(g: &mut Graph, s: &str, name: &str, ev: &Evidence) {
 
 /// Bind every `ggplot2-row` contract to its core row; one naming no row, or a row bound twice, is refused.
 fn bind_contracts(
-    contract_dir: &Path,
+    docs: &[Document],
     domain: &BTreeSet<String>,
     stats: &mut Ggplot2Stats,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for (stem, r, _) in claims::entity_docs(contract_dir, "ggplot2-row") {
+    for (stem, r, _) in claims::entity_docs_in(docs, "ggplot2-row") {
         if !domain.contains(&r) {
             stats.errors.push(refusal(
-                &stem,
+                stem,
                 format!("ggplot2-row ref {r:?} names no core row"),
             ));
-        } else if let Some(prev) = out.insert(r.clone(), stem.clone()) {
+        } else if let Some(prev) = out.insert(r.clone(), stem.to_string()) {
             stats.errors.push(refusal(
-                &stem,
+                stem,
                 format!("core row {r} is already bound to {prev}"),
             ));
         }
@@ -385,6 +385,7 @@ fn property(doc: &serde_yaml::Value, key: &str) -> Option<String> {
 
 /// One `ggplot2-core` contract into `g`.
 fn extract_one(
+    docs: &[Document],
     contract_dir: &Path,
     stem: &str,
     fixtures: &str,
@@ -408,7 +409,7 @@ fn extract_one(
     let rows = parse_rows(stem, doc)?;
     let domain: BTreeSet<String> = rows.iter().map(|r| r.name.clone()).collect();
     let ev = Evidence {
-        contracts: bind_contracts(contract_dir, &domain, stats),
+        contracts: bind_contracts(docs, &domain, stats),
         fixtures: rows
             .iter()
             .map(|r| {
@@ -433,9 +434,18 @@ fn extract_one(
 
 /// Every `entity: {type: ggplot2-core}` contract under `contract_dir`.
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> Ggplot2Stats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document], contract_dir: &Path, g: &mut Graph) -> Ggplot2Stats {
     let mut stats = Ggplot2Stats::default();
-    for (stem, fixtures, doc) in claims::entity_docs(contract_dir, "ggplot2-core") {
-        if let Err(e) = extract_one(contract_dir, &stem, &fixtures, &doc, g, &mut stats) {
+    for (stem, fixtures, doc) in claims::entity_docs_in(docs, "ggplot2-core") {
+        if let Err(e) = extract_one(docs, contract_dir, stem, &fixtures, doc, g, &mut stats) {
             stats.errors.push(e);
         }
     }

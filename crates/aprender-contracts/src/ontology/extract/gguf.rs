@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ontology::rdf::{iri, Graph, Term, RDF_TYPE};
 
-use super::pv_contract::scalar;
+use super::pv_contract::{scalar, Document};
 
 /// The vocabulary root for models: `https://ont.paiml.dev/v1alpha1/model/<name>`.
 #[must_use]
@@ -336,14 +336,23 @@ pub fn emit_file(g: &mut Graph, stem: &str, rel: &str, bytes: &[u8]) -> Result<(
 /// Every contract under `contract_dir` whose `entity.type` is `gguf`: its rungs, and its `entity.ref` when
 /// that names a readable file. Files are resolved against the repository root (`contract_dir`'s parent).
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> GgufStats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document], contract_dir: &Path, g: &mut Graph) -> GgufStats {
     let mut stats = GgufStats::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for (stem, rel, doc) in super::pv_contract::documents(contract_dir) {
+    for (stem, _rel, doc) in docs {
         let ty = scalar(doc.get("entity").and_then(|e| e.get("type")));
         if ty.as_deref() != Some("gguf") {
             continue;
         }
-        for rung in rungs_of(&stem, &doc) {
+        for rung in rungs_of(stem, doc) {
             if seen.insert(rung.sha256.clone()) {
                 emit_rung(g, &rung);
             }
@@ -354,7 +363,7 @@ pub fn extract(contract_dir: &Path, g: &mut Graph) -> GgufStats {
             let path = root.join(&r);
             if path.is_file() {
                 match std::fs::read(&path) {
-                    Ok(bytes) => match emit_file(g, &stem, &r, &bytes) {
+                    Ok(bytes) => match emit_file(g, stem, &r, &bytes) {
                         Ok(()) => stats.files_read += 1,
                         Err(e) => stats.errors.push(e),
                     },
@@ -365,7 +374,6 @@ pub fn extract(contract_dir: &Path, g: &mut Graph) -> GgufStats {
                 }
             }
         }
-        let _ = rel;
     }
     stats
 }
