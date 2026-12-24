@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::ontology::iri_resolve::resolve;
-use crate::ontology::rdf::{BlankAllocator, Graph};
+use crate::ontology::rdf::{BlankAllocator, BlankScope, Graph, Term, RDF_TYPE};
 use crate::ontology::turtle::{lex, Punct, Span, Token, TokenKind};
 
 /// Why a document was not accepted, and where (1-based; columns count Unicode scalar values).
@@ -53,13 +53,13 @@ pub fn parse(
         col: span.col,
         message,
     };
-    let _ = alloc; // blank nodes arrive with the triples
     let tokens = lex(text).map_err(|e| fail(e.span, e.message))?;
     let mut parser = Parser {
         tokens: &tokens,
         next: 0,
         prefixes: BTreeMap::new(),
         base: base.map(str::to_string),
+        blanks: alloc.scope(),
         graph: Graph::new(),
     };
     match parser.document() {
@@ -91,15 +91,16 @@ fn end_of(text: &str) -> Span {
 /// The index of the offending token (one past the last for the end of input) and the complaint.
 type Fail = (usize, String);
 
-struct Parser<'t> {
+struct Parser<'t, 'a> {
     tokens: &'t [Token],
     next: usize,
     prefixes: BTreeMap<String, String>,
     base: Option<String>,
+    blanks: BlankScope<'a>,
     graph: Graph,
 }
 
-impl<'t> Parser<'t> {
+impl<'t> Parser<'t, '_> {
     fn peek(&self) -> Option<&'t TokenKind> {
         self.tokens.get(self.next).map(|t| &t.kind)
     }
@@ -144,7 +145,10 @@ impl<'t> Parser<'t> {
                         self.dot()?;
                     }
                 }
-                _ => return self.expected("`@prefix` or `@base`"),
+                _ => {
+                    self.triples()?;
+                    self.dot()?;
+                }
             }
         }
         Ok(())
@@ -171,6 +175,73 @@ impl<'t> Parser<'t> {
         let iri = resolve(self.base.as_deref(), reference).map_err(|e| (self.next, e))?;
         self.next += 1;
         Ok(iri)
+    }
+
+    /// An `<IRI>` or a `prefix:name`.
+    fn iri(&mut self, what: &str) -> Result<String, Fail> {
+        match self.peek() {
+            Some(TokenKind::Iri(_)) => self.iri_ref(what),
+            Some(TokenKind::PrefixedName(prefix, local)) => {
+                let namespace = self
+                    .prefixes
+                    .get(prefix)
+                    .ok_or_else(|| (self.next, format!("undefined prefix `{prefix}:`")))?;
+                let iri = format!("{namespace}{local}");
+                self.next += 1;
+                Ok(iri)
+            }
+            _ => self.expected(what),
+        }
+    }
+
+    fn triples(&mut self) -> Result<(), Fail> {
+        let subject = match self.peek() {
+            Some(TokenKind::BlankNode(label)) => {
+                self.next += 1;
+                self.blanks.label(label)
+            }
+            _ => Term::Iri(self.iri("a subject")?),
+        };
+        self.predicate_objects(&subject)
+    }
+
+    fn predicate_objects(&mut self, subject: &Term) -> Result<(), Fail> {
+        loop {
+            let predicate = if self.peek() == Some(&TokenKind::RdfType) {
+                self.next += 1;
+                RDF_TYPE.to_string()
+            } else {
+                self.iri("a predicate")?
+            };
+            loop {
+                let object = self.object()?;
+                self.graph
+                    .insert_term(subject.clone(), predicate.clone(), object);
+                if !self.eat(Punct::Comma) {
+                    break;
+                }
+            }
+            if !self.eat(Punct::Semi) {
+                return Ok(());
+            }
+            while self.eat(Punct::Semi) {}
+            if !matches!(
+                self.peek(),
+                Some(TokenKind::Iri(_) | TokenKind::PrefixedName(..) | TokenKind::RdfType)
+            ) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Term, Fail> {
+        match self.peek() {
+            Some(TokenKind::BlankNode(label)) => {
+                self.next += 1;
+                Ok(self.blanks.label(label))
+            }
+            _ => Ok(Term::Iri(self.iri("an object")?)),
+        }
     }
 }
 
