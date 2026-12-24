@@ -197,9 +197,10 @@ self_test() {
         killed "$GOOD_GROUP" "$m" || bad=1
     done
     echo "-- mutants of the group must go RED: one per commit; hand runs with the pushes; hand runs by ref --"
-    for m in "${GOOD_GROUP/\'main\') ||/github.sha) ||}" \
-        "${GOOD_GROUP/github.event_name == \'push\' && /}" \
-        "${GOOD_GROUP/ || ((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && github.run_id)/}"; do
+    local q="'" main pushed hand
+    main="${q}main${q}) ||" pushed="github.event_name == ${q}push${q} && "
+    hand=" || ((github.event_name == ${q}schedule${q} || github.event_name == ${q}workflow_dispatch${q}) && github.run_id)"
+    for m in "${GOOD_GROUP/"$main"/github.sha) ||}" "${GOOD_GROUP/"$pushed"/}" "${GOOD_GROUP/"$hand"/}"; do
         [[ "$m" != "$GOOD_GROUP" ]] || { echo "  RED   a mutant changed nothing"; bad=1; }
         killed "$m" "$GOOD_CANCEL" || bad=1
     done

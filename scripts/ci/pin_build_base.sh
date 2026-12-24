@@ -20,11 +20,13 @@
 #                 builds on main as it merges, so an entry main already deleted that a PR adds
 #                 back is still refused there.
 #   push          a tag push: the tagged commit's first parent (#5172: its before is all zeros). A branch
-#                 push: the event's own `before` sha (PUSH_BEFORE_SHA), 40-hex and not zero, else refuse; the
-#                 depth-1 clone is deepened (bounded) until merge-base(before, HEAD) resolves. The
+#                 push to main: the last commit on the first-parent line whose push run FINISHED (--push-base prints it):
+#                 a run that waits gives way to the next push, so `before` can be a commit nobody judged. Not
+#                 proven after 3 reads: `before`, and the log says so. `before` must be 40-hex, not zero, else refuse; the
+#                 depth-1 clone is deepened (bounded) until merge-base(base, HEAD) resolves. The
 #                 live tip moved under a waiting run: main 2+ squashes past HEAD grafted main to two
 #                 commits, HEAD left its first-parent line, and seven differential guards read
-#                 NOT_MEASURED. `before` does not move; a failed fetch of it refuses.
+#                 NOT_MEASURED. Neither base moves; a failed fetch of it refuses.
 #   on main       a run of main started by the clock or by hand (schedule, workflow_dispatch on
 #                 refs/heads/main): HEAD's first parent, as a tag push. Such a run has no event base,
 #                 and HEAD is the tip, or behind it: the tip would compare the tree with itself, which
@@ -34,6 +36,7 @@
 # EXIT 0 pinned · 1 refused (no build base can be named) or a fetch failed · 64 usage
 #
 #   PR_HEAD_SHA=<sha> MG_BASE_SHA=<sha> PUSH_BEFORE_SHA=<sha> bash scripts/ci/pin_build_base.sh [--self-test]
+#   GH_TOKEN=<t> GITHUB_REPOSITORY=<o/r> GITHUB_SHA=<sha> bash scripts/ci/pin_build_base.sh --push-base
 set -euo pipefail
 
 ZERO=0000000000000000000000000000000000000000
@@ -47,6 +50,7 @@ fetch() { # fetch <repo dir> <git fetch args...>: git fetch in <repo dir>, read 
     bash "$P6" -C "$dir" "$@"
 }
 
+GH=${GH:-gh}
 is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]] && [ "$1" != "$ZERO" ]; }
 
 refuse() {
@@ -60,8 +64,39 @@ first_parent() { # first_parent <repo dir> <what runs>: sets pin's base to HEAD^
     base=$(git -C "$1" rev-parse -q --verify 'HEAD^1^{commit}') || refuse "$2: HEAD has no first parent to pin"
 }
 
+# push_base <repo> <head>: the newest commit on <head>'s first-parent line, before <head>, whose push run of ci.yml on
+# main FINISHED (success or failure). A run of main that waits behind a started one is cancelled by the next push, so
+# event.before can name a commit no run judged. rc 1, one line on stderr, when that commit cannot be proven.
+push_base() {
+    local repo="$1" head="$2" runs="" log="" why="no repository, head sha or token" n cur p
+    local -A parent=() finished=()
+    if [ -n "$repo" ] && is_sha "$head" && [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
+        why="GitHub did not answer in 3 reads"
+        for n in 1 2 3; do
+            runs=$("$GH" api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100" \
+                --jq '.workflow_runs[] | select(.event == "push" and (.conclusion == "success" or .conclusion == "failure")) | .head_sha') \
+                && log=$("$GH" api "repos/$repo/commits?sha=$head&per_page=51" --jq '.[] | .sha + " " + (.parents[0].sha // "-")') && break
+            log=""
+            [ "$n" = 3 ] || sleep "${PUSH_BASE_PAUSE:-10}"
+        done
+    fi
+    if [ -n "$log" ]; then
+        while read -r cur p; do parent[$cur]=$p; done <<<"$log"
+        for cur in $runs; do finished["$cur"]=1; done
+        cur=${parent[$head]:-}
+        for n in {1..50}; do
+            is_sha "$cur" || break
+            [ -z "${finished[$cur]:-}" ] || { printf '%s\n' "$cur"; return 0; }
+            cur=${parent[$cur]:-}
+        done
+        why="no finished push run among the 50 commits before $head"
+    fi
+    printf 'pin_build_base: push range NOT proven (%s)\n' "$why" >&2
+    return 1
+}
+
 pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
-    local dir="$1" ev="${GITHUB_EVENT_NAME:-}" base how
+    local dir="$1" ev="${GITHUB_EVENT_NAME:-}" base how proven
     local parents=() deepen=0 i
     case "$ev" in
         pull_request) # PIN-BUILD-BASE-MUTATION-POINT
@@ -93,6 +128,11 @@ pin() { # pin <repo dir>: pins origin/main there for $GITHUB_EVENT_NAME
                 *)
                     is_sha "${PUSH_BEFORE_SHA:-}" || refuse "push: no usable event.before (PUSH_BEFORE_SHA='${PUSH_BEFORE_SHA:-}')" || return 1
                     base="$PUSH_BEFORE_SHA"; how="push event.before"; deepen=1
+                    if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+                        if proven=$(push_base "${GITHUB_REPOSITORY:-}" "$(git -C "$dir" rev-parse HEAD)"); then
+                            base="$proven"; how="the last finished push run"
+                        else how="push event.before, range NOT proven"; fi
+                    fi
                     ;;
             esac
             ;;
@@ -383,6 +423,7 @@ self_test() {
 
 case "${1:-}" in
     --self-test) self_test ;;
+    --push-base) push_base "${GITHUB_REPOSITORY:-}" "${GITHUB_SHA:-}" ;;
     "") pin "$(git rev-parse --show-toplevel)" ;;
-    *) printf 'usage: %s [--self-test]\n' "$0" >&2; exit 64 ;;
+    *) printf 'usage: %s [--self-test|--push-base]\n' "$0" >&2; exit 64 ;;
 esac
