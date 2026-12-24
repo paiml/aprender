@@ -175,9 +175,19 @@ impl<'a> NgramIndex<'a> {
                 self.shared[id] += 1;
             }
         };
-        for ngram in ngrams {
-            if let Some(holders) = self.postings.get(ngram) {
-                count(holders);
+        // Look up the smaller side in the larger one: hashing a long n-gram is
+        // the main cost. A walk over the index visits its unused slots too.
+        if self.postings.capacity() < ngrams.len() {
+            for (ngram, holders) in &self.postings {
+                if ngrams.contains(ngram) {
+                    count(holders);
+                }
+            }
+        } else {
+            for ngram in ngrams {
+                if let Some(holders) = self.postings.get(ngram) {
+                    count(holders);
+                }
             }
         }
         touched
@@ -598,5 +608,33 @@ mod tests {
             }
         }
         assert!(flagged_total > 1000, "only {flagged_total} samples flagged");
+    }
+
+    /// A text much larger than the index makes the lookup walk the index.
+    #[test]
+    fn test_short_text_against_long_text_matches_all_pairs() {
+        let words: Vec<String> = (0..60).map(|i| format!("word{i}")).collect();
+        let long = words.join(" ");
+        let short = ["word7 word8", "Word58 word59 word60", "none of these"];
+        for ngram_size in [1, 4, 9] {
+            for (samples, refs) in [(&[&*long][..], &short[..]), (&short[..], &[&*long][..])] {
+                let report = check_contamination(samples, refs, ngram_size, -1.0);
+                let flagged: Vec<_> = report
+                    .flagged
+                    .iter()
+                    .map(|f| (f.sample_index, f.max_overlap.to_bits(), f.matched_reference))
+                    .collect();
+                assert_eq!(flagged.len(), samples.len());
+                assert_eq!(
+                    (
+                        report.evaluated_samples,
+                        report.evaluated_references,
+                        flagged
+                    ),
+                    check_contamination_all_pairs(samples, refs, ngram_size, -1.0),
+                    "n={ngram_size}"
+                );
+            }
+        }
     }
 }
