@@ -42,11 +42,11 @@ impl CrossEncoder {
             embeddings: BertEmbeddings::new(config),
             encoder: BertEncoder::new(config),
             pooler: if with_pooler {
-                Some(Linear::new(h, h))
+                Some(Linear::zeroed(h, h))
             } else {
                 None
             },
-            classifier: Linear::new(h, num_labels),
+            classifier: Linear::zeroed(h, num_labels),
             hidden_dim: h,
             num_labels,
         }
@@ -178,6 +178,47 @@ mod tests {
         // With zero weights the logit is 0 → sigmoid(0) = 0.5
         assert!(score.is_finite());
         assert!((0.0..=1.0).contains(&score));
+        assert!((score - 0.5).abs() < 1e-6, "zero weights scored {score}");
+    }
+
+    /// Fresh models are all zero, so this one installs nonzero weights the way
+    /// the checkpoint loader does and runs the whole stack on real values.
+    #[test]
+    fn cross_encoder_score_is_finite_with_nonzero_weights() {
+        fn fill(linear: &mut Linear, seed: u64) {
+            let init = Linear::with_seed(linear.in_features(), linear.out_features(), Some(seed));
+            let bias = init.bias().expect("with_seed sets a bias");
+            linear.set_weight(Tensor::new(init.weight().data(), init.weight().shape()));
+            linear.set_bias(Tensor::new(bias.data(), bias.shape()));
+        }
+
+        let config = BertConfig {
+            hidden_dim: 32,
+            num_layers: 2,
+            num_heads: 4,
+            intermediate_dim: 64,
+            vocab_size: 64,
+            max_position_embeddings: 16,
+            ..BertConfig::minilm_l6()
+        };
+        let mut model = CrossEncoder::new(&config, 1, true);
+        for idx in 0..config.num_layers {
+            let seed = 10 * idx as u64;
+            let layer = model.encoder_mut().layer_mut(idx);
+            fill(layer.attention_mut().q_proj_mut(), seed);
+            fill(layer.attention_mut().k_proj_mut(), seed + 1);
+            fill(layer.attention_mut().v_proj_mut(), seed + 2);
+            fill(layer.attention_mut().out_proj_mut(), seed + 3);
+            fill(layer.intermediate_mut(), seed + 4);
+            fill(layer.output_dense_mut(), seed + 5);
+        }
+        fill(model.pooler_mut().expect("built with a pooler"), 100);
+        fill(model.classifier_mut(), 101);
+
+        let score = model.score(&[1, 2, 3, 4], &[0, 0, 1, 1]);
+        assert!(score.is_finite());
+        assert!((0.0..=1.0).contains(&score));
+        assert!((score - 0.5).abs() > 1e-6, "weights had no effect: {score}");
     }
 
     #[test]

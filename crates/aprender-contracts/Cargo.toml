@@ -27,6 +27,7 @@ name = "provable_contracts"
 
 [dependencies]
 provable-contracts-macros = { path = "../aprender-contracts-macros", version = "0.83.0", package = "aprender-contracts-macros" }
+aprender-build-sha = { workspace = true }  # env_key, re-exported by build_helper (#4369); a leaf with no dependencies
 regex = "1"
 sha2 = { workspace = true }
 blake3 = "1"
@@ -38,10 +39,6 @@ serde_json = { workspace = true }
 # so downstream builds of aprender-contracts resolve no unsafe-libyaml. Crate alias keeps call sites.
 serde_yaml = { package = "serde_norway", version = "0.9" }
 thiserror = { workspace = true }
-
-[build-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_yaml = { package = "serde_norway", version = "0.9" }
 
 [dev-dependencies]
 tempfile = "3"

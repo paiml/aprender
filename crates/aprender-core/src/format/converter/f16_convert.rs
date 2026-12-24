@@ -244,8 +244,7 @@ fn save_safetensors_quantized(
     for (name, (data, shape)) in tensors {
         let (dtype_str, tensor_bytes) = if should_skip_quantization(name, data.len()) {
             // Sensitive tensors stay F32
-            let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-            ("F32", bytes)
+            ("F32", apr_format::f32s_to_le_bytes(data))
         } else {
             quantize_for_safetensors(data, quant)
         };

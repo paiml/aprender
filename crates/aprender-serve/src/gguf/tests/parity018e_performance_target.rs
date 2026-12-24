@@ -110,12 +110,9 @@ fn test_parity019a_dequantized_ffn_weights_struct() {
     let hidden_dim = 2560;
     let intermediate_dim = 10240;
 
-    let up: Vec<f32> = (0..hidden_dim * intermediate_dim)
-        .map(|i| i as f32 * 0.001)
-        .collect();
-    let down: Vec<f32> = (0..intermediate_dim * hidden_dim)
-        .map(|i| i as f32 * 0.001)
-        .collect();
+    // Zero, because the checks below read sizes only and never a value
+    let up = vec![0.0f32; hidden_dim * intermediate_dim];
+    let down = vec![0.0f32; intermediate_dim * hidden_dim];
 
     let weights = DequantizedFFNWeights {
         up: up.clone(),

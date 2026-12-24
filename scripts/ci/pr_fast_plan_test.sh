@@ -206,6 +206,7 @@ echo "$*" >> "$CARGO_LOG"
 echo "${CI-unset}" >> "$CARGO_LOG.ci"
 echo "${RAYON_NUM_THREADS-unset}" >> "$CARGO_LOG.rayon"
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
+case "$1" in tree) printf '%s\n' "${CARGO_TREE-}" ;; esac
 STUB
 chmod +x "$t/bin/cargo"
 cargo_run() { # mode failpattern rows...
@@ -213,6 +214,7 @@ cargo_run() { # mode failpattern rows...
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
   : > "$t/cargo.log"; : > "$t/cargo.log.ci"; : > "$t/cargo.log.rayon"
   printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
+  [ -z "${BENCHES+x}" ] || printf '%s\n' "$BENCHES" > "$t/p/benches.txt" # the plan's list: <crate> <bench> [<required-features>]
   env -u CI -u RAYON_NUM_THREADS PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
@@ -242,6 +244,43 @@ has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute -
 has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
+# with the plan's bench list, check covers only what no other phase compiles: examples and the named benches. The lib,
+# bin and integration-test targets are still compiled, by clippy, nextest and `test --tests --no-run` over the same set
+if BENCHES=$'leaf speed\ntop width\nmid speed' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with benches"; fi
+has "SOME checks examples and the named benches" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench width --locked$"
+hasnot "SOME with a bench list never checks --all-targets" "--all-targets"
+hasnot "SOME asks cargo for features only when a bench needs one" "^tree "
+has "SOME with a bench list still lints every lib and bin" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked"
+has "SOME with a bench list still builds every lib and bin test" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins --locked"
+has "SOME with a bench list still compiles every test target" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked$"
+if BENCHES='' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with no bench"; fi
+has "SOME with an empty bench list checks the examples" "^check -p leaf -p top -p aprender-compute --examples --locked$"
+# clippy does not run for a test-only crate, so nothing else type-checks its other targets: keep --all-targets
+# a bench with required-features: checked when cargo says they are on, left out when they are off, as --all-targets does
+gated=$'leaf speed\ntop heavy a,b'
+top_on='top v0.1.0 (/x/top)|a,b,default'; top_off='top v0.1.0 (/x/top)|a,default'
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features on"; fi
+has "cargo is asked for the features of the planned set" "^tree -p leaf -p top -p aprender-compute --locked --depth 0 "
+has "a gated bench with its features on is checked" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench heavy --locked$"
+if BENCHES="$gated" CARGO_TREE="$top_off" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features off"; fi
+has "a gated bench with a feature off is left out" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked$"
+all_targets="^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+if BENCHES="$gated" CARGO_TREE="" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, no feature answer"; fi
+has "no feature answer checks --all-targets" "$all_targets"
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME "tree " "${rows[@]}"; then ok; else no "SOME run, cargo tree fails"; fi
+has "a failing cargo tree checks --all-targets" "$all_targets"
+if BENCHES=$'top heavy dep/a' CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, dep feature"; fi
+has "a dep/feature requirement checks --all-targets" "$all_targets"
+if BENCHES=$'leaf heavy\ntop heavy a,b' CARGO_TREE="$top_off" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, name clash"; fi
+has "a bench name on in one crate and off in another checks --all-targets" "$all_targets"
+if BENCHES="leaf speed a extra" cargo_run SOME @never@ "${rows[@]}"; then no "a bench row with an extra field must fail"; else ok; fi
+if BENCHES='gonly speed' TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run with benches"; fi
+has "a plan with no lib and no bin keeps --all-targets" "^check -p gonly --all-targets --locked$"
+if BENCHES='leaf --release' cargo_run SOME @never@ "${rows[@]}"; then no "a bench row that is a flag must fail"; else ok; fi
+for f in "--examples" "--bench speed"; do
+  if BENCHES='leaf speed' cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
+done
+if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 # the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
 if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
@@ -268,6 +307,15 @@ if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
 mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg
 if plan "$BASE" HEAD && grep -qx 'leafg plain' "$t/out/tests.txt"; then ok; else no "plan tests.txt holds the non-gated target: $(cat "$t/out/tests.txt" 2>/dev/null) $(tail -n 2 "$t/plan.log")"; fi
 if plan "$BASE" HEAD && ! grep -q gated "$t/out/tests.txt"; then ok; else no "plan tests.txt must not hold the gated target: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
+# benches.txt: every bench of every planned crate, dep crates included, with its required-features
+if [ -f "$t/out/benches.txt" ] && [ ! -s "$t/out/benches.txt" ]; then ok; else no "a plan with no bench must write an empty benches.txt"; fi
+cp "$t/meta.json" "$t/meta.keep"
+bench_meta() { # jq list of {name, gated} added to leafg as bench targets
+  jq --argjson b "$1" '.packages |= map(if .name == "leafg" then .targets += ($b | map({name, kind:["bench"]} + (if .gated then {"required-features":["bench-gates"]} else {} end))) else . end)' "$t/meta.keep" > "$t/meta.json"
+}
+bench_meta '[{"name":"speed"},{"name":"gated_b","gated":true},{"name":"area"}]'
+if plan "$BASE" HEAD && [ "$(paste -sd: "$t/out/benches.txt")" = "leafg speed:leafg gated_b bench-gates:leafg area" ]; then ok; else no "plan benches.txt: $(cat "$t/out/benches.txt" 2>&1) $(tail -n 2 "$t/plan.log")"; fi
+cp "$t/meta.keep" "$t/meta.json"
 G reset -q --hard "$BASE"; G clean -qfdx
 
 # --- ci.yml: every run block of the touched jobs parses, and no job reads a needs.X it does not need

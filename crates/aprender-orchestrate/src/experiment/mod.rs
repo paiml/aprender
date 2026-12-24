@@ -35,8 +35,8 @@
 //!
 //! # MCP Tooling (pmcp v2.3)
 //!
-//! The stack uses PAIML's pmcp SDK (github.com/paiml/rust-mcp-sdk) for both
-//! Model Context Protocol client and server roles — full TypeScript SDK parity
+//! PAIML's pmcp SDK (github.com/paiml/rust-mcp-sdk) covers both Model Context
+//! Protocol roles; `aprender-mcp` links it, this crate's client does not — full TypeScript SDK parity
 //! covering JSON-RPC framing, stdio/SSE/WebSocket transports, tool registration,
 //! and session lifecycle.
 //!

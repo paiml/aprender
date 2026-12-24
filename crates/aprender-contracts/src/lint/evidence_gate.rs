@@ -186,10 +186,7 @@ struct Census {
 impl Census {
     /// Read one file. Not YAML, or not a mapping, is the `validate` gate's business and is skipped here.
     fn observe(&mut self, sigma: &Sigma, census_sha: Option<&str>, file: &Path) {
-        let Some(doc) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-            .filter(serde_yaml::Value::is_mapping)
+        let Some(doc) = crate::ontology::run_memo::document(file).filter(|doc| doc.is_mapping())
         else {
             return;
         };

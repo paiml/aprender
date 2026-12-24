@@ -30,82 +30,93 @@ use std::path::Path;
 // High-level API
 // ============================================================================
 
-/// Resolve tied embeddings for F32 tensor maps (PMAT-100).
+/// Tensors as f32 values: name to (data, shape).
+type F32Tensors = BTreeMap<String, (Vec<f32>, Vec<usize>)>;
+/// `F32Tensors` that borrows every payload. The tied `lm_head` shares the embedding's.
+type F32View<'a> = BTreeMap<&'a str, (&'a [f32], &'a [usize])>;
+/// F16/BF16 bytes kept for passthrough: name to (bytes, shape, is_bf16).
+type RawF16Tensors = BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>;
+/// `RawF16Tensors` that borrows every payload.
+type RawF16View<'a> = BTreeMap<&'a str, (&'a [u8], &'a [usize], bool)>;
+
+/// Add the tied `lm_head.weight` to an F32 tensor map (PMAT-100).
 ///
-/// If lm_head.weight is missing OR all-zeros (tied weights), synthesizes from embed_tokens.
-/// GH-88: HuggingFace models with `tie_word_embeddings: true` store lm_head.weight as
-/// all-zeros in SafeTensors since the runtime ties it to embed_tokens. We must detect
-/// this and copy the embedding data to lm_head for correct inference.
-/// Returns (possibly modified tensor map, whether tied embeddings were detected).
-/// ALB-099: Only clones tensor map when tied embeddings need synthesis.
-/// Previously cloned unconditionally (~1.4 GB for 350M model).
-pub(crate) fn resolve_f32_tied_embeddings(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-) -> (
-    std::borrow::Cow<'_, BTreeMap<String, (Vec<f32>, Vec<usize>)>>,
-    bool,
-) {
-    resolve_f32_tied_embeddings_with_raw(tensors, &BTreeMap::new())
+/// Returns the map, with a copy of the embedding as `lm_head.weight` when
+/// [`tied_embedding_source`] finds one, and whether tied embeddings were detected.
+/// The map is taken by value so that only the embedding is copied, never the
+/// other tensors.
+pub(crate) fn resolve_f32_tied_embeddings(mut tensors: F32Tensors) -> (F32Tensors, bool) {
+    let (embed_name, has_tied) = tied_embedding_source(&tensors, &BTreeMap::new());
+    let lm_head = embed_name.and_then(|name| tensors.get(name)).cloned();
+    if let Some(entry) = lm_head {
+        tensors.insert("lm_head.weight".to_string(), entry);
+    }
+    (tensors, has_tied)
 }
 
-/// Tie resolution over the f32 map and the raw F16/BF16 passthrough map (#8542).
-pub(crate) fn resolve_f32_tied_embeddings_with_raw<'a>(
-    tensors: &'a BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
-) -> (
-    std::borrow::Cow<'a, BTreeMap<String, (Vec<f32>, Vec<usize>)>>,
-    bool,
-) {
+/// Decide whether `lm_head.weight` must be taken from the embedding, over the f32 map
+/// and the raw F16/BF16 passthrough map (#8542). Copies no tensor.
+///
+/// That is the case if lm_head.weight is missing OR all-zeros (tied weights).
+/// GH-88: HuggingFace models with `tie_word_embeddings: true` store lm_head.weight as
+/// all-zeros in SafeTensors since the runtime ties it to embed_tokens. We must detect
+/// this and use the embedding data as lm_head for correct inference.
+///
+/// Returns the embedding tensor to use (`None`: keep the tensors as they are) and
+/// whether tied embeddings were detected.
+fn tied_embedding_source<'a>(
+    tensors: &'a F32Tensors,
+    f16_raw: &RawF16Tensors,
+) -> (Option<&'a str>, bool) {
+    let has_lm_head =
+        f16_raw.contains_key("lm_head.weight") || tensors.contains_key("lm_head.weight");
+    let is_zero = lm_head_is_zero(tensors, f16_raw);
+    if has_lm_head && !is_zero {
+        return (None, false);
+    }
+
+    let embed_name = tensors
+        .keys()
+        .map(String::as_str)
+        .find(|k| is_embed_tensor_name(k));
+    if let (Some(name), true) = (embed_name, is_zero) {
+        eprintln!("[GH-88] lm_head.weight is all-zeros (tied embeddings) — replacing with {name}");
+    }
+    let has_tied = embed_name.is_some() || tensors.contains_key("lm_head.weight");
+    (embed_name, has_tied)
+}
+
+/// GH-88: Detect degenerate lm_head (tied weights stored as near-zeros in SafeTensors).
+/// A missing lm_head is not degenerate.
+fn lm_head_is_zero(tensors: &F32Tensors, f16_raw: &RawF16Tensors) -> bool {
     // #8542: a raw F16/BF16 lm_head is judged on its bytes; its f32 entry is an empty
     // placeholder and must not read as "zero".
-    let raw_lm_head = f16_raw.get("lm_head.weight");
-    let has_lm_head = raw_lm_head.is_some() || tensors.contains_key("lm_head.weight");
-
-    // GH-88: Detect degenerate lm_head (tied weights stored as near-zeros in SafeTensors).
-    let lm_head_is_zero = match raw_lm_head {
-        Some((raw, _, _)) => {
-            // Both +0.0 and -0.0 (sign bit 15) are degenerate, as the F32 path's `x == 0.0`.
-            let zero_units = raw
-                .chunks_exact(2)
-                .filter(|c| matches!(u16::from_le_bytes([c[0], c[1]]), 0 | 0x8000))
-                .count();
-            raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999
-        }
-        None => {
-            has_lm_head
-                && tensors
-                    .get("lm_head.weight")
-                    .map(|(data, _)| {
-                        let zero_count = data.iter().filter(|&&x| x == 0.0).count();
-                        data.is_empty() || zero_count * 1000 >= data.len() * 999
-                    })
-                    .unwrap_or(false)
-        }
-    };
-
-    let needs_synthesis = !has_lm_head || lm_head_is_zero;
-
-    if !needs_synthesis {
-        return (std::borrow::Cow::Borrowed(tensors), false);
+    if let Some((raw, _, _)) = f16_raw.get("lm_head.weight") {
+        // Both +0.0 and -0.0 (sign bit 15) are degenerate, as the F32 path's `x == 0.0`.
+        let zero_units = raw
+            .chunks_exact(2)
+            .filter(|c| matches!(u16::from_le_bytes([c[0], c[1]]), 0 | 0x8000))
+            .count();
+        return raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999;
     }
+    tensors.get("lm_head.weight").is_some_and(|(data, _)| {
+        let zero_count = data.iter().filter(|&&x| x == 0.0).count();
+        data.is_empty() || zero_count * 1000 >= data.len() * 999
+    })
+}
 
-    let mut result = tensors.clone();
-    let embed_key = tensors.keys().find(|k| is_embed_tensor_name(k)).cloned();
-    if let Some(embed_name) = embed_key {
-        if let Some((embed_data, embed_shape)) = tensors.get(&embed_name) {
-            if lm_head_is_zero {
-                eprintln!(
-                    "[GH-88] lm_head.weight is all-zeros (tied embeddings) — replacing with {embed_name}"
-                );
-            }
-            result.insert(
-                "lm_head.weight".to_string(),
-                (embed_data.clone(), embed_shape.clone()),
-            );
-        }
+/// Borrowed view of `tensors`, with `lm_head.weight` pointing at the tensor `embed_name`
+/// when [`tied_embedding_source`] found one.
+fn f32_view<'a>(tensors: &'a F32Tensors, embed_name: Option<&str>) -> F32View<'a> {
+    let mut view: F32View<'a> = tensors
+        .iter()
+        .map(|(name, (data, shape))| (name.as_str(), (data.as_slice(), shape.as_slice())))
+        .collect();
+    let embed = embed_name.and_then(|name| view.get(name)).copied();
+    if let Some(entry) = embed {
+        view.insert("lm_head.weight", entry);
     }
-    let has_tied = result.contains_key("lm_head.weight");
-    (std::borrow::Cow::Owned(result), has_tied)
+    view
 }
 
 /// Insert tokenizer metadata into APR custom fields for F32 tensor import path.
@@ -186,7 +197,7 @@ pub(super) fn insert_linear_attn_hparams(
 /// Combines tensor shapes, user metadata, tied-embedding flags, and tokenizer data
 /// into the `custom` field used by `AprV2Metadata`.
 fn build_f32_custom_metadata(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    tensors: &F32View<'_>,
     user_metadata: &UserMetadata,
     has_tied_embeddings: bool,
     tokenizer: Option<&GgufTokenizer>,
@@ -200,7 +211,7 @@ fn build_f32_custom_metadata(
                 .iter()
                 .map(|&dim| serde_json::Value::Number(serde_json::Number::from(dim as u64)))
                 .collect();
-            (name.clone(), serde_json::Value::Array(shape_array))
+            ((*name).to_string(), serde_json::Value::Array(shape_array))
         })
         .collect();
 
@@ -284,45 +295,48 @@ fn is_embed_tensor_name(k: &str) -> bool {
     k.contains("embed_tokens.weight") || k == "token_embd.weight" || k == "wte.weight"
 }
 
-/// #8542: align the raw F16/BF16 map with a tie decision made on the f32 map.
+/// #8542: borrowed view of the raw F16/BF16 map, aligned with a tie decision made on
+/// the f32 map. `tied` says whether an embedding replaced lm_head there.
 ///
 /// A raw embed has an empty f32 placeholder, so a synthesized `lm_head` is an empty
 /// placeholder too and the writer would emit it as a zero-byte tensor. In that case
 /// the raw embed bytes become the raw `lm_head`. A raw `lm_head` left over from a
-/// synthesis is dropped. The map is cloned only when one of those cases applies.
-fn tie_raw_lm_head<'a>(
-    tensors_with_lm_head: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    f16_raw: &'a BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
-    synthesized: bool,
-) -> std::borrow::Cow<'a, BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>> {
-    if !synthesized || !tensors_with_lm_head.keys().any(|k| is_embed_tensor_name(k)) {
+/// synthesis is dropped.
+fn raw_f16_view(f16_raw: &RawF16Tensors, tied: bool) -> RawF16View<'_> {
+    let mut view: RawF16View<'_> = f16_raw
+        .iter()
+        .map(|(name, (bytes, shape, is_bf16))| {
+            let entry = (bytes.as_slice(), shape.as_slice(), *is_bf16);
+            (name.as_str(), entry)
+        })
+        .collect();
+    if !tied {
         // No embedding replaced lm_head: a raw lm_head is the real payload, keep it.
-        return std::borrow::Cow::Borrowed(f16_raw);
+        return view;
     }
-    let raw_embed = f16_raw.iter().find(|(k, _)| is_embed_tensor_name(k));
-    let mut owned = f16_raw.clone();
+    let raw_embed = view
+        .iter()
+        .find(|(name, _)| is_embed_tensor_name(name))
+        .map(|(_, embed)| *embed);
     match raw_embed {
         // Raw embed replaces lm_head: the raw embed bytes are the raw lm_head.
-        Some((_, embed)) => {
-            owned.insert("lm_head.weight".to_string(), embed.clone());
+        Some(embed) => {
+            view.insert("lm_head.weight", embed);
         }
         // F32 embed replaces lm_head: a raw lm_head is stale and would shadow it.
         None => {
-            owned.remove("lm_head.weight");
+            view.remove("lm_head.weight");
         }
     }
-    std::borrow::Cow::Owned(owned)
+    view
 }
 
 /// Post-tie gate (#8542 class): every tensor the writer will emit must carry exactly
 /// `prod(shape) * width` payload. A raw entry is checked as 2-byte units, an f32 entry
 /// as elements. Runs after every tie step, since the tie can move payloads.
-fn verify_post_tie_payloads(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
-    f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
-) -> Result<()> {
+fn verify_post_tie_payloads(tensors: &F32View<'_>, f16_raw: &RawF16View<'_>) -> Result<()> {
     for (name, (data, shape)) in tensors {
-        match f16_raw.get(name) {
+        match f16_raw.get(*name) {
             Some((raw, raw_shape, _)) => {
                 super::import::check_payload_len(name, raw.len(), raw_shape, 2)?;
             }
@@ -339,21 +353,21 @@ fn add_f32_tensor_to_writer(
     name: &str,
     data: &[f32],
     shape: &[usize],
-    f16_raw_tensors: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
+    f16_raw_tensors: &RawF16View<'_>,
     quantize: Option<QuantizationType>,
 ) -> bool {
     // GH-205 + GH-353: Check if we have raw F16/BF16 bytes for this tensor.
     // Only passthrough when no quantization (or Fp16) is requested.
     // When the user explicitly requests Int8/Int4/Q4K, dequantize F16→F32
     // and dispatch to the quantization routine.
-    if let Some((raw_bytes, raw_shape, is_bf16)) = f16_raw_tensors.get(name) {
+    if let Some(&(raw_bytes, raw_shape, is_bf16)) = f16_raw_tensors.get(name) {
         if matches!(quantize, None | Some(QuantizationType::Fp16)) {
-            let dtype = if *is_bf16 {
+            let dtype = if is_bf16 {
                 TensorDType::BF16
             } else {
                 TensorDType::F16
             };
-            writer.add_tensor(name, dtype, raw_shape.clone(), raw_bytes.clone());
+            writer.add_tensor(name, dtype, raw_shape.to_vec(), raw_bytes.to_vec());
             return true;
         }
         // Dequantize F16/BF16 → F32 so quantization can proceed.
@@ -365,14 +379,14 @@ fn add_f32_tensor_to_writer(
             .iter()
             .map(|c| {
                 let bits = u16::from_le_bytes([c[0], c[1]]);
-                if *is_bf16 {
+                if is_bf16 {
                     f32::from_bits((bits as u32) << 16)
                 } else {
                     crate::format::gguf::f16_to_f32(bits)
                 }
             })
             .collect();
-        dispatch_quantize(writer, name, &f32_data, raw_shape.clone(), quantize);
+        dispatch_quantize(writer, name, &f32_data, raw_shape.to_vec(), quantize);
         return false;
     }
 
@@ -423,10 +437,10 @@ pub(crate) fn write_apr_file(
     user_metadata: &UserMetadata,
 ) -> Result<()> {
     // PMAT-100: Handle tied embeddings (common in Qwen, LLaMA, etc.)
-    let (tensors_with_lm_head, has_tied_embeddings) =
-        resolve_f32_tied_embeddings_with_raw(tensors, f16_raw_tensors);
-    let synthesized = matches!(tensors_with_lm_head, std::borrow::Cow::Owned(_));
-    let f16_with_lm_head = tie_raw_lm_head(&tensors_with_lm_head, f16_raw_tensors, synthesized);
+    // The views borrow every payload, so a tied model is not copied before it is written.
+    let (embed_name, has_tied_embeddings) = tied_embedding_source(tensors, f16_raw_tensors);
+    let tensors_with_lm_head = f32_view(tensors, embed_name);
+    let f16_with_lm_head = raw_f16_view(f16_raw_tensors, embed_name.is_some());
     verify_post_tie_payloads(&tensors_with_lm_head, &f16_with_lm_head)?;
 
     // GH-353: Use shape product for F16 passthrough tensors (empty data placeholder).
@@ -494,7 +508,7 @@ pub(crate) fn write_apr_file(
     let mut writer = AprV2Writer::new(metadata);
 
     let mut f16_passthrough_count = 0usize;
-    for (name, (data, shape)) in tensors_with_lm_head.iter() {
+    for (name, (data, shape)) in &tensors_with_lm_head {
         if add_f32_tensor_to_writer(
             &mut writer,
             name,
@@ -517,40 +531,35 @@ pub(crate) fn write_apr_file(
     flush_writer_to_file(writer, output)
 }
 
+/// Borrowed view of raw GGUF tensors by name.
+type GgufRawView<'a> = BTreeMap<&'a str, &'a GgufRawTensor>;
+
+/// Borrowed view of `tensors` as they are.
+fn gguf_raw_view(tensors: &BTreeMap<String, GgufRawTensor>) -> GgufRawView<'_> {
+    tensors.iter().map(|(name, t)| (name.as_str(), t)).collect()
+}
+
 /// Resolve tied embeddings by synthesizing lm_head.weight from embed_tokens.weight
 /// when the model doesn't have an output/lm_head weight (GH-202).
 ///
-/// Returns the (possibly modified) tensor map and whether tied embeddings were detected.
-/// ALB-099: Only clones tensor map when tied embeddings need synthesis.
-fn resolve_tied_embeddings(
-    tensors: &BTreeMap<String, GgufRawTensor>,
-) -> (std::borrow::Cow<'_, BTreeMap<String, GgufRawTensor>>, bool) {
-    let original_has_lm_head = tensors
-        .keys()
-        .any(|k| k == "lm_head.weight" || k == "output.weight");
-
-    if original_has_lm_head {
-        return (std::borrow::Cow::Borrowed(tensors), false);
+/// Returns a view of the tensors, in which a synthesized lm_head.weight shares the
+/// embedding's payload, and whether tied embeddings were detected. Copies no tensor.
+fn resolve_tied_embeddings(tensors: &BTreeMap<String, GgufRawTensor>) -> (GgufRawView<'_>, bool) {
+    let mut view = gguf_raw_view(tensors);
+    if view.contains_key("lm_head.weight") || view.contains_key("output.weight") {
+        return (view, false);
     }
 
-    let mut result = tensors.clone();
-    let embed_key = result
-        .keys()
-        .find(|k| {
-            k.contains("embed_tokens.weight") || *k == "token_embd.weight" || *k == "wte.weight"
-        })
-        .cloned();
-    if let Some(embed_name) = embed_key {
-        if let Some(embed_tensor) = result.get(&embed_name).cloned() {
-            eprintln!(
-                "[GH-202] Synthesizing lm_head.weight from {} (tied embeddings)",
-                embed_name
-            );
-            result.insert("lm_head.weight".to_string(), embed_tensor);
-        }
-    }
-    let has_tied = result.contains_key("lm_head.weight");
-    (std::borrow::Cow::Owned(result), has_tied)
+    let embed = tensors.iter().find(|(name, _)| is_embed_tensor_name(name));
+    let Some((embed_name, embed_tensor)) = embed else {
+        return (view, false);
+    };
+    eprintln!(
+        "[GH-202] Synthesizing lm_head.weight from {} (tied embeddings)",
+        embed_name
+    );
+    view.insert("lm_head.weight", embed_tensor);
+    (view, true)
 }
 
 /// Insert common tokenizer fields shared by both import paths.

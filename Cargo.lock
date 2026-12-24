@@ -455,7 +455,7 @@ name = "aprender-compute"
 version = "0.83.0"
 dependencies = [
  "anyhow",
- "aprender-contracts",
+ "aprender-build-sha",
  "aprender-contracts-macros",
  "aprender-core",
  "aprender-cuda-edge",
@@ -518,6 +518,7 @@ dependencies = [
 name = "aprender-contracts"
 version = "0.83.0"
 dependencies = [
+ "aprender-build-sha",
  "aprender-contracts-macros",
  "blake3",
  "criterion 0.5.1",
@@ -585,6 +586,7 @@ dependencies = [
  "aes-gcm",
  "alsa",
  "apr-format",
+ "aprender-build-sha",
  "aprender-common",
  "aprender-compute",
  "aprender-contracts",
@@ -712,7 +714,6 @@ dependencies = [
  "aprender-build-sha",
  "aprender-common",
  "aprender-compute",
- "aprender-contracts",
  "arrow 60.0.0",
  "axum 0.7.9",
  "bytemuck",
@@ -976,8 +977,8 @@ dependencies = [
  "glob",
  "indexmap 2.14.0",
  "libc",
+ "memchr",
  "pepita",
- "pmcp",
  "predicates",
  "proptest",
  "quick-xml",
@@ -1009,7 +1010,6 @@ name = "aprender-present-cli"
 version = "0.83.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-contracts",
  "aprender-present-core",
  "aprender-present-yaml",
  "aprender-viz",
@@ -1025,7 +1025,7 @@ dependencies = [
 name = "aprender-present-core"
 version = "0.83.0"
 dependencies = [
- "aprender-contracts",
+ "aprender-build-sha",
  "aprender-contracts-macros",
  "aprender-present-scene3d",
  "blake3",
@@ -1160,15 +1160,11 @@ dependencies = [
  "aprender-core",
  "aprender-db",
  "aprender-graph",
- "aprender-profile-core",
- "aprender-viz",
  "arbitrary",
  "assert_cmd",
- "backtrace",
  "clap",
  "criterion 0.5.1",
  "crossbeam",
- "crossterm 0.28.1",
  "cudarc",
  "dashmap",
  "fnv",
@@ -1190,7 +1186,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
- "sha2 0.10.9",
  "static_assertions",
  "tempfile",
  "thiserror 2.0.18",
@@ -1331,8 +1326,8 @@ dependencies = [
 name = "aprender-rag"
 version = "0.83.0"
 dependencies = [
+ "aprender-build-sha",
  "aprender-common",
- "aprender-contracts",
  "aprender-legacy-codec",
  "aprender-serve",
  "async-trait",
@@ -1448,6 +1443,7 @@ dependencies = [
  "anyhow",
  "approx",
  "apr-format",
+ "aprender-build-sha",
  "aprender-compute",
  "aprender-contracts",
  "aprender-contracts-macros",
@@ -1740,6 +1736,7 @@ name = "aprender-train"
 version = "0.83.0"
 dependencies = [
  "approx",
+ "aprender-build-sha",
  "aprender-common",
  "aprender-compute",
  "aprender-contracts",

@@ -164,8 +164,10 @@ impl crate::agent::driver::LlmDriver for RetryDriver {
     }
 }
 
-#[tokio::test]
+/// The clock is paused, so the backoff passes in virtual time and its schedule can be checked.
+#[tokio::test(start_paused = true)]
 async fn test_retry_on_transient_error() {
+    let started = tokio::time::Instant::now();
     let manifest = default_manifest();
     let driver = RetryDriver::new(
         2,
@@ -183,6 +185,7 @@ async fn test_retry_on_transient_error() {
         .await
         .expect("should succeed after retries");
     assert_eq!(result.text, "recovered after retry");
+    assert_eq!(started.elapsed().as_secs(), 1 + 2, "one backoff after each of the 2 failures");
 }
 
 #[tokio::test]

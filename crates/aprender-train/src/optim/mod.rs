@@ -10,6 +10,7 @@ mod optimizer;
 mod scheduler;
 mod sgd;
 mod simd;
+mod small_tensor;
 
 pub use adam::Adam;
 pub use adamw::AdamW;

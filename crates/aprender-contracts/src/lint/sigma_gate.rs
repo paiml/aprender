@@ -67,10 +67,7 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
         if file == &path {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+        let Some(doc) = crate::ontology::run_memo::document(file) else {
             continue; // a file that does not parse is the `validate` gate's business, not Σ's
         };
         checked += 1;

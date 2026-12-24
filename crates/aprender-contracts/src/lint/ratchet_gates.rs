@@ -30,7 +30,8 @@ use std::time::Instant;
 
 use crate::discharge::summary;
 use crate::ontology::extract::lean::base_under;
-use crate::schema::{parse_contract, ContractKind, LeanStatus};
+use crate::ontology::run_memo::with_contract;
+use crate::schema::{Contract, ContractKind, LeanStatus};
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
@@ -272,14 +273,19 @@ pub fn run_depends_on_present_gate(contract_dir: &Path) -> RatchetOutcome {
     files.sort();
     let (mut checked, mut kernels, mut without) = (0usize, 0usize, 0usize);
     for file in &files {
-        let Ok(contract) = parse_contract(file) else {
+        // `kind()` already reads a `registry: true` kernel as Registry, so Kernel here is never a registry.
+        let Some((is_kernel, names_none)) = with_contract(file, |c| {
+            (
+                c.kind() == ContractKind::Kernel,
+                c.metadata.depends_on.is_empty(),
+            )
+        }) else {
             continue;
         };
         checked += 1;
-        // `kind()` already reads a `registry: true` kernel as Registry, so Kernel here is never a registry.
-        if contract.kind() == ContractKind::Kernel {
+        if is_kernel {
             kernels += 1;
-            without += usize::from(contract.metadata.depends_on.is_empty());
+            without += usize::from(names_none);
         }
     }
     if kernels == 0 {
@@ -317,6 +323,17 @@ pub fn run_depends_on_present_gate(contract_dir: &Path) -> RatchetOutcome {
     }
 }
 
+/// The theorems a contract claims with `lean.status: proved`, in obligation order.
+fn proved_theorems(contract: &Contract) -> Vec<String> {
+    contract
+        .proof_obligations
+        .iter()
+        .filter_map(|ob| ob.lean.as_ref())
+        .filter(|lean| lean.status == LeanStatus::Proved)
+        .map(|lean| lean.theorem.clone())
+        .collect()
+}
+
 /// The `proved-is-derived` gate over `contract_dir`: its one input is the summary beside the repo's Lean base.
 #[must_use]
 pub fn run_proved_is_derived_gate(contract_dir: &Path) -> RatchetOutcome {
@@ -336,18 +353,15 @@ pub fn run_proved_is_derived_gate(contract_dir: &Path) -> RatchetOutcome {
     let (mut checked, mut claims) = (0usize, 0usize);
     let mut underived = Vec::new();
     for file in &files {
-        let Ok(contract) = parse_contract(file) else {
+        let Some(proved) = with_contract(file, proved_theorems) else {
             continue;
         };
         checked += 1;
         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("?");
-        for ob in &contract.proof_obligations {
-            let Some(lean) = ob.lean.as_ref().filter(|l| l.status == LeanStatus::Proved) else {
-                continue;
-            };
+        for theorem in proved {
             claims += 1;
-            if !summary::claim_derived(&derived, &lean.theorem) {
-                underived.push(format!("{stem}: {}", lean.theorem));
+            if !summary::claim_derived(&derived, &theorem) {
+                underived.push(format!("{stem}: {theorem}"));
             }
         }
     }

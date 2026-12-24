@@ -18,11 +18,14 @@
 //! are recorded by path (`inline`, `kernel`, …) so ONT-4c3 can type a `#[kernel]` symbol `ont:Kernel` from the
 //! same walk. Deterministic: registries and bindings are visited in byte order and the graph is a set (R-15).
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::binding::{parse_binding, BindingRegistry, ImplStatus};
 use crate::ontology::rdf::{iri, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
+use crate::ontology::run_memo;
 
 /// A `sym:*` vocabulary term.
 #[must_use]
@@ -391,10 +394,24 @@ pub(crate) fn manifest_names(text: &str) -> ManifestNames {
     out
 }
 
+/// The items of one parsed file. Each is behind its own `Rc`, so a module that splices them copies pointers, not
+/// syntax trees.
+type Items = Rc<[Rc<syn::Item>]>;
+
+/// What a resolver has read so far: every file parsed once, every file-backed module spliced once. It answers for
+/// the workspace it was filled from, so it moves between resolvers over the same one.
+#[derive(Default)]
+pub(crate) struct Parsed {
+    /// `None` for a file that is missing or does not parse.
+    files: BTreeMap<PathBuf, Option<Items>>,
+    /// Keyed by the file and the directory its child files live in: the two inputs of [`Resolver::file_module`].
+    modules: BTreeMap<(PathBuf, PathBuf), Rc<Module>>,
+}
+
 /// The `syn` walker with a per-file parse cache.
 pub struct Resolver<'a> {
     ws: &'a Workspace,
-    cache: BTreeMap<PathBuf, Option<std::rc::Rc<syn::File>>>,
+    parsed: Parsed,
     /// Crate root files a walk entered.
     crates_walked: std::collections::BTreeSet<PathBuf>,
     /// `(module_path, name)` pairs already tried by the current `resolve` — glob re-exports can cycle
@@ -406,7 +423,7 @@ pub struct Resolver<'a> {
 /// own file, and the directory its child files live in (an included file's `mod x;` is still relative to the
 /// including module, as in rustc).
 struct Module {
-    items: Vec<syn::Item>,
+    items: Vec<Rc<syn::Item>>,
     origins: Vec<PathBuf>,
     file: PathBuf,
     child_dir: PathBuf,
@@ -422,12 +439,24 @@ const INCLUDE_DEPTH: usize = 8;
 impl<'a> Resolver<'a> {
     #[must_use]
     pub fn new(ws: &'a Workspace) -> Self {
+        Self::with_parsed(ws, Parsed::default())
+    }
+
+    /// A resolver that starts from what an earlier one over the same workspace already read.
+    #[must_use]
+    pub(crate) fn with_parsed(ws: &'a Workspace, parsed: Parsed) -> Self {
         Self {
             ws,
-            cache: BTreeMap::new(),
+            parsed,
             crates_walked: std::collections::BTreeSet::new(),
             seen: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// What this resolver read, for the next one.
+    #[must_use]
+    pub(crate) fn into_parsed(self) -> Parsed {
+        self.parsed
     }
 
     /// Distinct crate roots entered so far.
@@ -439,19 +468,19 @@ impl<'a> Resolver<'a> {
     /// Files parsed so far (each once).
     #[must_use]
     pub fn files_parsed(&self) -> usize {
-        self.cache.values().filter(|f| f.is_some()).count()
+        self.parsed.files.values().filter(|f| f.is_some()).count()
     }
 
-    fn parse(&mut self, file: &Path) -> Option<std::rc::Rc<syn::File>> {
-        if let Some(hit) = self.cache.get(file) {
+    fn parse(&mut self, file: &Path) -> Option<Items> {
+        if let Some(hit) = self.parsed.files.get(file) {
             return hit.clone();
         }
-        let parsed = std::fs::read_to_string(file)
+        let items: Option<Items> = std::fs::read_to_string(file)
             .ok()
             .and_then(|src| syn::parse_file(&src).ok())
-            .map(std::rc::Rc::new);
-        self.cache.insert(file.to_path_buf(), parsed.clone());
-        parsed
+            .map(|ast| ast.items.into_iter().map(Rc::new).collect());
+        self.parsed.files.insert(file.to_path_buf(), items.clone());
+        items
     }
 
     /// The crate root files that claim `krate`, in manifest order.
@@ -470,17 +499,24 @@ impl<'a> Resolver<'a> {
         Ok(roots)
     }
 
-    fn file_module(&mut self, file: &Path, child_dir: PathBuf) -> Result<Module, Unresolved> {
-        let Some(ast) = self.parse(file) else {
+    /// The module `file` holds, spliced once: hundreds of bindings walk through the same few crate roots.
+    fn file_module(&mut self, file: &Path, child_dir: PathBuf) -> Result<Rc<Module>, Unresolved> {
+        let key = (file.to_path_buf(), child_dir);
+        if let Some(hit) = self.parsed.modules.get(&key) {
+            return Ok(Rc::clone(hit));
+        }
+        let Some(items) = self.parse(file) else {
             return Err(Unresolved {
                 reason: format!("`{}` is missing or does not parse", self.rel(file)),
             });
         };
-        Ok(self.module_of(&ast.items, file, child_dir))
+        let module = Rc::new(self.module_of(&items, file, key.1.clone()));
+        self.parsed.modules.insert(key, Rc::clone(&module));
+        Ok(module)
     }
 
     /// A module from `items` written in `file`, `include!()`s spliced.
-    fn module_of(&mut self, items: &[syn::Item], file: &Path, child_dir: PathBuf) -> Module {
+    fn module_of(&mut self, items: &[Rc<syn::Item>], file: &Path, child_dir: PathBuf) -> Module {
         let mut module = Module {
             items: Vec::new(),
             origins: Vec::new(),
@@ -495,20 +531,26 @@ impl<'a> Resolver<'a> {
     /// Append `items` to `module`, replacing each `include!` item naming a path `p` by the items of `p` — resolved against the
     /// directory of the file the macro is written in, recursively. An include that is missing or does not parse
     /// contributes nothing, so what it would have defined stays unresolved (fail-closed).
-    fn splice(&mut self, items: &[syn::Item], origin: &Path, depth: usize, module: &mut Module) {
+    fn splice(
+        &mut self,
+        items: &[Rc<syn::Item>],
+        origin: &Path,
+        depth: usize,
+        module: &mut Module,
+    ) {
         for item in items {
             match include_path(item) {
                 Some(rel) if depth < INCLUDE_DEPTH => {
                     let file = origin.parent().unwrap_or(origin).join(rel);
-                    if let Some(ast) = self.parse(&file) {
+                    if let Some(included) = self.parse(&file) {
                         if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
                             module.includes.push((stem.to_string(), file.clone()));
                         }
-                        self.splice(&ast.items, &file, depth + 1, module);
+                        self.splice(&included, &file, depth + 1, module);
                     }
                 }
                 _ => {
-                    module.items.push(item.clone());
+                    module.items.push(Rc::clone(item));
                     module.origins.push(origin.to_path_buf());
                 }
             }
@@ -690,7 +732,7 @@ impl<'a> Resolver<'a> {
             }
         };
         for (i, item) in module.items.iter().enumerate() {
-            let hit = match item {
+            let hit = match &**item {
                 syn::Item::Impl(im) if impl_is_for(im, ty, generic) => {
                     find_method(&im.items, function)
                 }
@@ -751,15 +793,17 @@ impl<'a> Resolver<'a> {
             .items
             .iter()
             .enumerate()
-            .find_map(|(i, item)| match item {
+            .find_map(|(i, item)| match &**item {
                 syn::Item::Mod(m) if m.ident == seg => Some((i, m)),
                 _ => None,
             })?;
         if let Some((_, content)) = &m.content {
             let origin = module.origins[i].clone();
-            let mut inner = self.module_of(content, &origin, module.child_dir.join(seg));
+            let content: Vec<Rc<syn::Item>> =
+                content.iter().map(|item| Rc::new(item.clone())).collect();
+            let mut inner = self.module_of(&content, &origin, module.child_dir.join(seg));
             inner.file = module.file.clone();
-            return Some(Ok(Step::Module(inner)));
+            return Some(Ok(Step::Module(Rc::new(inner))));
         }
         Some(
             child_file(&module.child_dir, seg, &m.attrs)
@@ -797,7 +841,7 @@ impl<'a> Resolver<'a> {
         let children: Vec<PathBuf> = module
             .items
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|item| match &**item {
                 syn::Item::Mod(m) if m.content.is_none() => {
                     child_file(&module.child_dir, &m.ident.to_string(), &m.attrs)
                         .ok()
@@ -808,14 +852,13 @@ impl<'a> Resolver<'a> {
             .filter(|file| file.parent() == Some(module.child_dir.as_path()))
             .collect();
         for child in children {
-            let Some(ast) = self.parse(&child) else {
+            let Some(items) = self.parse(&child) else {
                 continue;
             };
             let dir = child.parent().unwrap_or(&child).to_path_buf();
-            if ast
-                .items
+            if items
                 .iter()
-                .filter_map(include_path)
+                .filter_map(|item| include_path(item))
                 .any(|rel| dir.join(rel) == target)
             {
                 return Some(target);
@@ -833,7 +876,7 @@ impl<'a> Resolver<'a> {
 }
 
 enum Step {
-    Module(Module),
+    Module(Rc<Module>),
     ReExport(String),
     /// The segment names a type (or a trait) defined in this module.
     Type,
@@ -865,15 +908,18 @@ fn include_path(item: &syn::Item) -> Option<String> {
 }
 
 /// A struct, enum, union, trait or type alias named `name`, or an `impl` for it, among `items`.
-fn defines_type(items: &[syn::Item], name: &str) -> bool {
-    items.iter().any(|item| match item {
-        syn::Item::Struct(s) => s.ident == name,
-        syn::Item::Enum(e) => e.ident == name,
-        syn::Item::Union(u) => u.ident == name,
-        syn::Item::Trait(t) => t.ident == name,
-        syn::Item::Type(t) => t.ident == name,
-        syn::Item::Impl(im) => impl_is_for(im, name, None),
-        _ => false,
+fn defines_type<I: Borrow<syn::Item>>(items: &[I], name: &str) -> bool {
+    items.iter().any(|item| {
+        let item: &syn::Item = item.borrow();
+        match item {
+            syn::Item::Struct(s) => s.ident == name,
+            syn::Item::Enum(e) => e.ident == name,
+            syn::Item::Union(u) => u.ident == name,
+            syn::Item::Trait(t) => t.ident == name,
+            syn::Item::Type(t) => t.ident == name,
+            syn::Item::Impl(im) => impl_is_for(im, name, None),
+            _ => false,
+        }
     })
 }
 
@@ -923,10 +969,10 @@ fn find_trait_fn(items: &[syn::TraitItem], name: &str) -> Option<Resolved> {
 }
 
 /// The absolute paths of every `pub use <path>::*` among `items`.
-fn pub_globs(items: &[syn::Item], module: &Module, ws: &Workspace) -> Vec<String> {
+fn pub_globs(items: &[Rc<syn::Item>], module: &Module, ws: &Workspace) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
-        if let syn::Item::Use(u) = item {
+        if let syn::Item::Use(u) = &**item {
             if !matches!(u.vis, syn::Visibility::Inherited) {
                 glob_paths(&u.tree, "", &mut out);
             }
@@ -992,16 +1038,16 @@ fn child_file(
 }
 
 /// A free `fn name`, an `impl … { fn name }`, or a named item (`struct`, `enum`, `trait`, …) among `items`.
-fn find_item(items: &[syn::Item], name: &str) -> Option<Resolved> {
+fn find_item<I: Borrow<syn::Item>>(items: &[I], name: &str) -> Option<Resolved> {
     find_indexed(items, name).map(|(_, r)| r)
 }
 
 /// [`find_item`] with the index of the item it came from (so the caller can name its origin file).
-fn find_indexed(items: &[syn::Item], name: &str) -> Option<(usize, Resolved)> {
+fn find_indexed<I: Borrow<syn::Item>>(items: &[I], name: &str) -> Option<(usize, Resolved)> {
     items
         .iter()
         .enumerate()
-        .find_map(|(i, item)| item_named(item, name).map(|r| (i, r)))
+        .find_map(|(i, item)| item_named(item.borrow(), name).map(|r| (i, r)))
 }
 
 fn item_named(item: &syn::Item, name: &str) -> Option<Resolved> {
@@ -1105,8 +1151,9 @@ fn is_unchecked(name: &str) -> bool {
 
 /// The path a `use` item binds `name` to, as written (`crate::a::b`, `self::x`, `super::y`, `other::z`), when
 /// one does; renames (`as`) are honoured.
-fn use_target(items: &[syn::Item], name: &str) -> Option<String> {
+fn use_target<I: Borrow<syn::Item>>(items: &[I], name: &str) -> Option<String> {
     for item in items {
+        let item: &syn::Item = item.borrow();
         if let syn::Item::Use(u) = item {
             if let Some(t) = use_tree_target(&u.tree, name, "") {
                 return Some(t);
@@ -1284,6 +1331,12 @@ pub struct Resolution {
     pub at_workspace_root: bool,
 }
 
+/// [`resolve_all`], once per lint run: the `shapes` and `bindings` gates ask the same question of the same tree.
+#[must_use]
+pub(crate) fn resolution(contract_dir: &Path) -> Rc<Resolution> {
+    run_memo::resolution(contract_dir, || resolve_all(contract_dir))
+}
+
 /// Resolve every bound symbol under `contract_dir` against the workspace at the contract dir's parent.
 #[must_use]
 pub fn resolve_all(contract_dir: &Path) -> Resolution {
@@ -1326,11 +1379,11 @@ pub fn resolve_all(contract_dir: &Path) -> Resolution {
 /// Every bound symbol of every registry under `contract_dir`, resolved against the workspace at the contract
 /// dir's parent, into `g`.
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> CodeStats {
-    let r = resolve_all(contract_dir);
+    let r = resolution(contract_dir);
     for (b, found) in &r.symbols {
         emit(g, b, found);
     }
-    r.stats
+    r.stats.clone()
 }
 
 /// Positive control (`pc_extract.code`, run in memory every gate run): the resolver must find a function that
@@ -1444,6 +1497,60 @@ mod tests {
         let mut g2 = Graph::new();
         extract(&dir, &mut g2);
         assert_eq!(nt, g2.to_ntriples());
+    }
+
+    /// A resolver that keeps the modules it built, within itself or handed on through [`Parsed`], gives the answer
+    /// a fresh resolver gives for every path: found, re-exported, included, inline, or refused.
+    #[test]
+    fn a_resolver_that_keeps_its_modules_answers_as_a_fresh_one() {
+        let answers_agree = |root: &Path, paths: &[(&str, &str)]| {
+            let ws = Workspace::scan(root);
+            let mut shared = Resolver::new(&ws);
+            let mut parsed = Parsed::default();
+            for (module, item) in paths.iter().chain(paths) {
+                let fresh = Resolver::new(&ws).resolve(module, item);
+                assert_eq!(shared.resolve(module, item), fresh, "{module}::{item}");
+                let mut next = Resolver::with_parsed(&ws, std::mem::take(&mut parsed));
+                assert_eq!(next.resolve(module, item), fresh, "{module}::{item}");
+                parsed = next.into_parsed();
+            }
+            assert!(parsed.files.keys().eq(shared.parsed.files.keys()));
+            assert!(parsed.modules.keys().eq(shared.parsed.modules.keys()));
+        };
+        answers_agree(
+            &fixture(),
+            &[
+                ("kern::nn::functional", "softmax"),
+                ("kern::nn::functional", "gated_rmsnorm"),
+                ("kern::nn", "forward"),
+                ("kern", "helper"),
+                ("kern::nn::functional", "no_such_function"),
+                ("kern::nope", "f"),
+                ("nowhere::x", "f"),
+            ],
+        );
+        let tmp = crate_k(
+            "include!(\"inc.rs\");\npub mod a;\npub mod lost;\npub mod i { pub fn g() {} }\n",
+            &[
+                ("inc.rs", "pub fn from_inc() {}\n"),
+                (
+                    "a.rs",
+                    "pub struct T;\nimpl T { pub fn m(&self) {} }\npub use crate::i::*;\n",
+                ),
+            ],
+        );
+        answers_agree(
+            tmp.path(),
+            &[
+                ("k", "from_inc"),
+                ("k::inc", "from_inc"),
+                ("k::a::T", "m"),
+                ("k::i", "g"),
+                ("k::a", "g"),
+                ("k::a", "no_such_function"),
+                ("k::lost", "f"),
+            ],
+        );
     }
 
     #[test]

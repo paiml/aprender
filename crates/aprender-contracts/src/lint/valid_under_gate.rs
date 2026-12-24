@@ -39,8 +39,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
-use crate::schema::{parse_contract, ContractKind};
+use crate::schema::ContractKind;
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
@@ -169,17 +170,15 @@ impl Census {
     /// Read one file. Not YAML, or not a contract, is the `validate` gate's business and is skipped here;
     /// the kind is read through the one parser `pv validate` uses.
     fn observe(&mut self, sigma: &Sigma, file: &Path) {
-        let Some(doc) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-        else {
+        let Some(doc) = run_memo::document(file) else {
             return;
         };
-        let Ok(contract) = parse_contract(file) else {
+        let Some(is_kernel) = run_memo::with_contract(file, |c| {
+            c.kind() == ContractKind::Kernel && !c.is_registry()
+        }) else {
             return;
         };
         self.checked += 1;
-        let is_kernel = contract.kind() == ContractKind::Kernel && !contract.is_registry();
         self.kernels += usize::from(is_kernel);
         let Some(v) = doc.get("metadata").and_then(|m| m.get("valid_under")) else {
             self.kernels_without += usize::from(is_kernel);

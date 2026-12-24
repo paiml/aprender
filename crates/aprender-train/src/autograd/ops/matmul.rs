@@ -47,22 +47,44 @@ fn get_cuda_executor() -> Option<&'static Mutex<CudaExecutor>> {
 }
 
 /// Transpose a row-major matrix (rows x cols) to (cols x rows)
-/// Uses cache-efficient blocked transpose for large matrices
+///
+/// Every forward and backward pass transposes whole weight matrices here, so the
+/// work goes to trueno's AVX2 kernel. A transpose only moves values, so the
+/// output is the same bits whichever loop runs.
 #[inline]
 pub fn transpose(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     contract_pre_transpose!(data);
     TRACER.start(TraceStep::Transpose);
-    let mut transposed = vec![0.0f32; rows * cols];
+    let len = rows * cols;
+    let mut transposed = vec![0.0f32; len];
 
-    const BLOCK_SIZE: usize = 32;
-    if rows >= BLOCK_SIZE && cols >= BLOCK_SIZE {
-        transpose_blocked(data, &mut transposed, rows, cols, BLOCK_SIZE);
-    } else {
-        transpose_simple(data, &mut transposed, rows, cols);
+    // The kernel rejects empty input.
+    if len > 0 {
+        if simd_transpose_is_safe() {
+            trueno::blis::transpose(rows, cols, &data[..len], &mut transposed)
+                .expect("both slices hold rows * cols elements");
+        } else {
+            transpose_scalar(data, &mut transposed, rows, cols);
+        }
     }
 
     TRACER.end(TraceStep::Transpose, format!("{rows}x{cols}"));
     transposed
+}
+
+/// Whether trueno's transpose may run on this CPU.
+///
+/// From 1M elements up it splits the work over threads and runs AVX2 code there
+/// without checking for AVX2 first, which is an illegal instruction on older x86.
+fn simd_transpose_is_safe() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
 }
 
 /// Autograd-aware transpose that preserves the backward chain (KAIZEN-018).
@@ -122,28 +144,18 @@ impl BackwardOp for TransposeBackward {
     }
 }
 
-/// Blocked transpose for cache efficiency on large matrices.
-#[inline]
-fn transpose_blocked(src: &[f32], dst: &mut [f32], rows: usize, cols: usize, block: usize) {
-    for r_block in (0..rows).step_by(block) {
-        for c_block in (0..cols).step_by(block) {
-            let r_end = (r_block + block).min(rows);
-            let c_end = (c_block + block).min(cols);
+/// Transpose in cache-sized blocks, for CPUs the SIMD kernel cannot run on.
+fn transpose_scalar(src: &[f32], dst: &mut [f32], rows: usize, cols: usize) {
+    const BLOCK_SIZE: usize = 32;
+    for r_block in (0..rows).step_by(BLOCK_SIZE) {
+        for c_block in (0..cols).step_by(BLOCK_SIZE) {
+            let r_end = (r_block + BLOCK_SIZE).min(rows);
+            let c_end = (c_block + BLOCK_SIZE).min(cols);
             for r in r_block..r_end {
                 for c in c_block..c_end {
                     dst[c * rows + r] = src[r * cols + c];
                 }
             }
-        }
-    }
-}
-
-/// Simple transpose for small matrices.
-#[inline]
-fn transpose_simple(src: &[f32], dst: &mut [f32], rows: usize, cols: usize) {
-    for r in 0..rows {
-        for c in 0..cols {
-            dst[c * rows + r] = src[r * cols + c];
         }
     }
 }
@@ -810,6 +822,22 @@ mod tests {
         let result = transpose(&data, 3, 2);
         // Expected 2x3:
         assert_eq!(result, vec![1.0, 3.0, 5.0, 2.0, 4.0, 6.0]);
+    }
+
+    /// The kernel must move every value to where the scalar loop puts it, for
+    /// shapes below, on and off its 8x8 block grid, and in its threaded path.
+    #[test]
+    fn test_transpose_kernel_matches_scalar_loop() {
+        for (rows, cols) in
+            [(1, 7), (7, 1), (5, 6), (8, 8), (9, 31), (33, 64), (65, 130), (200, 16), (1000, 1001)]
+        {
+            let data: Vec<f32> = (0..rows * cols).map(|i| i as f32 - 3.5).collect();
+            let mut expected = vec![0.0; rows * cols];
+            transpose_scalar(&data, &mut expected, rows, cols);
+            assert_eq!(transpose(&data, rows, cols), expected, "{rows}x{cols}");
+            assert_eq!(expected[expected.len() - 1], data[data.len() - 1], "{rows}x{cols}");
+            assert_eq!(expected[rows - 1], data[(rows - 1) * cols], "{rows}x{cols}");
+        }
     }
 
     #[test]

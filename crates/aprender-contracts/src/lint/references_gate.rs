@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::schema::parse_contract;
+use crate::ontology::run_memo::with_contract;
 
 use super::finding::LintFinding;
 use super::ratchet_gates::{baseline_of, ratchet_finding, repo_root, result_of, RatchetOutcome};
@@ -109,17 +109,20 @@ pub fn run_references_gate(contract_dir: &Path) -> RatchetOutcome {
     let (mut checked, mut paths) = (0usize, 0usize);
     let mut dead: Vec<String> = Vec::new();
     for file in &files {
-        let Ok(contract) = parse_contract(file) else {
+        let Some(repo_paths) = with_contract(file, |c| {
+            let refs = &c.metadata.references;
+            refs.iter()
+                .filter_map(|r| repo_path_of(r, &root))
+                .collect::<Vec<_>>()
+        }) else {
             continue;
         };
         checked += 1;
         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("?");
-        for r in &contract.metadata.references {
-            if let Some(p) = repo_path_of(r, &root) {
-                paths += 1;
-                if !root.join(&p).exists() {
-                    dead.push(format!("{stem}: {p}"));
-                }
+        paths += repo_paths.len();
+        for p in repo_paths {
+            if !root.join(&p).exists() {
+                dead.push(format!("{stem}: {p}"));
             }
         }
     }

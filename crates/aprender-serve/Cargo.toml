@@ -183,7 +183,7 @@ uuid = { version = "1", features = ["v4", "serde", "js"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [build-dependencies]
-provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
+aprender-build-sha = { workspace = true }  # #4369: env_key, the one CONTRACT_* key builder
 # Parsing provable-contracts binding.yaml for CONTRACT_* env vars (build.rs)
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { workspace = true }

@@ -217,7 +217,10 @@ full = ["gpu", "parallel", "ml", "graph", "db", "terminal", "svg", "text-path", 
 
 [lib]
 name = "trueno_viz"
-crate-type = ["cdylib", "rlib"]
+# rlib only. A cdylib here would stop Cargo from pipelining this crate: it could not start until
+# every dependency had finished codegen, everything above it would wait too, and sccache would
+# never cache it. The .wasm is the example `trueno_viz_web`, which no native build compiles.
+crate-type = ["rlib"]
 
 [[bench]]
 name = "scatter_benchmark"
@@ -242,6 +245,12 @@ harness = false
 [[bench]]
 name = "encoder_benchmark"
 harness = false
+
+# The browser artifact. An example, so that `cargo build` makes it and a native build does not.
+[[example]]
+name = "trueno_viz_web"
+crate-type = ["cdylib"]
+required-features = ["wasm"]
 
 [[example]]
 name = "aprender_integration"

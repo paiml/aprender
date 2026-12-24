@@ -20,7 +20,7 @@ mod tests {
             (vec![5.0, 6.0], vec![1, 2]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
 
         assert!(has_tied);
         assert!(result.contains_key("lm_head.weight"));
@@ -41,7 +41,7 @@ mod tests {
             (vec![3.0, 4.0], vec![1, 2]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
 
         assert!(!has_tied);
         // lm_head should remain unchanged
@@ -56,7 +56,7 @@ mod tests {
             (vec![1.0], vec![1]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
 
         assert!(!has_tied);
         assert!(!result.contains_key("lm_head.weight"));
@@ -70,7 +70,7 @@ mod tests {
             (vec![10.0, 20.0], vec![1, 2]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
 
         assert!(has_tied);
         assert_eq!(result["lm_head.weight"].0, vec![10.0, 20.0]);
@@ -84,10 +84,59 @@ mod tests {
             (vec![7.0, 8.0, 9.0], vec![3]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
 
         assert!(has_tied);
         assert_eq!(result["lm_head.weight"].0, vec![7.0, 8.0, 9.0]);
+    }
+
+    /// The write path's borrowed views must hold what the owned resolution holds, for
+    /// every case of the tie decision, and must share the embedding, not copy it.
+    #[test]
+    fn test_tied_views_equal_owned_resolution() {
+        let entry = |v: &[f32]| (v.to_vec(), vec![1, v.len()]);
+        let embed = ("model.embed_tokens.weight", entry(&[1.0, 2.0]));
+        let other = ("model.norm.weight", entry(&[5.0]));
+        let cases = [
+            vec![embed.clone(), other.clone()],
+            vec![embed.clone(), ("lm_head.weight", entry(&[0.0, -0.0]))],
+            vec![embed.clone(), ("lm_head.weight", entry(&[3.0, 4.0]))],
+            vec![other.clone(), ("lm_head.weight", entry(&[0.0, 0.0]))],
+            vec![other.clone()],
+        ];
+        let expect_tied = [true, true, false, true, false];
+
+        for (case, tied) in cases.into_iter().zip(expect_tied) {
+            let tensors: F32Tensors = case.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            let (embed_name, has_tied) = tied_embedding_source(&tensors, &BTreeMap::new());
+            let view = f32_view(&tensors, embed_name);
+            if let Some(name) = embed_name {
+                assert_eq!(view["lm_head.weight"].0.as_ptr(), tensors[name].0.as_ptr());
+            }
+
+            let (owned, owned_tied) = resolve_f32_tied_embeddings(tensors.clone());
+            assert_eq!((has_tied, owned_tied), (tied, tied));
+            assert_eq!(view, f32_view(&owned, None));
+        }
+    }
+
+    /// #8542: with a tie, the raw embedding is the raw lm_head too, and a raw lm_head
+    /// without a raw embedding is dropped; without a tie the raw map is unchanged.
+    #[test]
+    fn test_raw_f16_view_follows_tie_decision() {
+        let mut raw: RawF16Tensors = BTreeMap::new();
+        raw.insert("lm_head.weight".to_string(), (vec![0, 0], vec![1, 1], true));
+        assert_eq!(raw_f16_view(&raw, false)["lm_head.weight"].0, &[0, 0]);
+        assert!(raw_f16_view(&raw, true).is_empty());
+
+        raw.insert(
+            "model.embed_tokens.weight".to_string(),
+            (vec![1, 2], vec![1, 1], false),
+        );
+        assert_eq!(raw_f16_view(&raw, false)["lm_head.weight"].0, &[0, 0]);
+        let tied = raw_f16_view(&raw, true);
+        assert_eq!(tied["lm_head.weight"], tied["model.embed_tokens.weight"]);
+        assert_eq!(tied["lm_head.weight"].0, &[1, 2]);
     }
 
     // =========================================================================
@@ -284,7 +333,8 @@ mod tests {
         tensors.insert("weight".to_string(), (vec![1.0], vec![1]));
         let user_metadata = UserMetadata::new();
 
-        let custom = build_f32_custom_metadata(&tensors, &user_metadata, false, None);
+        let custom =
+            build_f32_custom_metadata(&f32_view(&tensors, None), &user_metadata, false, None);
 
         assert!(custom.contains_key("tensor_shapes"));
         assert!(!custom.contains_key("tied_embeddings"));
@@ -296,7 +346,8 @@ mod tests {
         let tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         let user_metadata = UserMetadata::new();
 
-        let custom = build_f32_custom_metadata(&tensors, &user_metadata, true, None);
+        let custom =
+            build_f32_custom_metadata(&f32_view(&tensors, None), &user_metadata, true, None);
 
         assert!(custom.contains_key("tied_embeddings"));
         assert_eq!(
@@ -311,7 +362,8 @@ mod tests {
         let mut user_metadata = UserMetadata::new();
         user_metadata.insert("format".to_string(), "pt".to_string());
 
-        let custom = build_f32_custom_metadata(&tensors, &user_metadata, false, None);
+        let custom =
+            build_f32_custom_metadata(&f32_view(&tensors, None), &user_metadata, false, None);
 
         assert!(custom.contains_key("source_metadata"));
     }
@@ -325,7 +377,8 @@ mod tests {
             ..Default::default()
         };
 
-        let custom = build_f32_custom_metadata(&tensors, &user_metadata, false, Some(&tok));
+        let view = f32_view(&tensors, None);
+        let custom = build_f32_custom_metadata(&view, &user_metadata, false, Some(&tok));
 
         assert!(custom.contains_key("tokenizer.vocabulary"));
     }
@@ -337,7 +390,8 @@ mod tests {
         tensors.insert("b".to_string(), (vec![1.0; 6], vec![2, 3]));
         let user_metadata = UserMetadata::new();
 
-        let custom = build_f32_custom_metadata(&tensors, &user_metadata, false, None);
+        let custom =
+            build_f32_custom_metadata(&f32_view(&tensors, None), &user_metadata, false, None);
 
         let shapes = &custom["tensor_shapes"];
         assert!(shapes.is_object());
@@ -458,17 +512,23 @@ mod tests {
 
         for shape in shapes {
             let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
-            let data: Vec<f32> = (0..shape.iter().product::<usize>()).map(|i| i as f32).collect();
+            // Zeroed pages, with a mark at each end and in the middle.
+            let len = shape.iter().product::<usize>();
+            let mut data = vec![0.0_f32; len];
+            (data[len / 2], data[0], data[len - 1]) = (2.0, 1.0, 3.0);
+            let marks = [data[0], data[len / 2], data[len - 1]];
             tensors.insert(
                 "model.embed_tokens.weight".to_string(),
                 (data, shape.clone()),
             );
 
-            let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+            let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
             assert!(has_tied, "FALSIFY-TE-001: should detect tied embeddings");
-            let lm_shape = &result["lm_head.weight"].1;
+            let (lm_data, lm_shape) = &result["lm_head.weight"];
             assert_eq!(lm_shape, shape,
                 "FALSIFY-TE-001: tied lm_head shape {lm_shape:?} != embedding shape {shape:?}");
+            assert_eq!(lm_data.len(), len);
+            assert_eq!([lm_data[0], lm_data[len / 2], lm_data[len - 1]], marks);
         }
     }
 
@@ -484,7 +544,7 @@ mod tests {
             (data.clone(), shape.clone()),
         );
 
-        let (result, _) = resolve_f32_tied_embeddings(&tensors);
+        let (result, _) = resolve_f32_tied_embeddings(tensors);
         let lm_data = &result["lm_head.weight"].0;
         assert_eq!(lm_data, &data,
             "FALSIFY-TE-002: tied lm_head data differs from embedding — must be bit-for-bit identical");
@@ -504,7 +564,7 @@ mod tests {
         );
 
         let original_count = tensors.len();
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
         assert!(has_tied);
 
         // Tied adds exactly 1 tensor (lm_head.weight)
@@ -525,7 +585,7 @@ mod tests {
             (vec![9.0, 8.0], vec![1, 2]),
         );
 
-        let (result, has_tied) = resolve_f32_tied_embeddings(&tensors);
+        let (result, has_tied) = resolve_f32_tied_embeddings(tensors);
         assert!(!has_tied, "FALSIFY-TE-004: should NOT be tied when lm_head already exists");
         assert_eq!(result["lm_head.weight"].0, vec![9.0, 8.0],
             "FALSIFY-TE-004: explicit lm_head data was overwritten by embedding");

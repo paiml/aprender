@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tokenizer_contract_tests {
-    use super::BPETokenizer;
+    use super::{longest_prefix_match, BPETokenizer};
 
     fn make_test_tokenizer() -> BPETokenizer {
         // Minimal vocab: a-z + <unk> + <|im_start|> + <|im_end|> + <|endoftext|>
@@ -98,5 +98,61 @@ mod tokenizer_contract_tests {
             tok.encode(".<|x|>"),
             [id(".<"), id("|"), tok.encode("x")[0], id("|"), id(">")],
         );
+    }
+
+    /// The rule `longest_prefix_match` replaced: collect every character offset of the text,
+    /// then try the prefixes of 1 to 32 characters.
+    fn longest_match_over_all_offsets(
+        text: &str,
+        lookup: impl Fn(&str) -> Option<u32>,
+    ) -> Option<(usize, u32)> {
+        let offsets: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let mut best = None;
+        for count in 1..=offsets.len().saturating_sub(1).min(32) {
+            if let Some(id) = lookup(&text[..offsets[count]]) {
+                best = Some((offsets[count], id));
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn longest_prefix_match_equals_the_rule_over_all_offsets() {
+        let vocab: Vec<String> = ["a", "ab", "abc", "é", "éa", "日本", "日本語", " "]
+            .iter()
+            .map(|t| (*t).to_string())
+            .chain(["x".repeat(31), "x".repeat(32), "x".repeat(33)])
+            .collect();
+        let lookup = |p: &str| {
+            let at = vocab.iter().position(|t| t == p)?;
+            u32::try_from(at).ok()
+        };
+        let long = "x".repeat(40);
+        let texts = [
+            "a",
+            "abcd",
+            "éab",
+            "日本語 abc",
+            "zzz",
+            long.as_str(),
+            &long[..32],
+        ];
+        for text in texts {
+            for (start, _) in text.char_indices() {
+                let rest = &text[start..];
+                assert_eq!(
+                    longest_prefix_match(rest, lookup),
+                    longest_match_over_all_offsets(rest, lookup),
+                    "{rest:?}"
+                );
+            }
+        }
+        assert_eq!(longest_prefix_match("", |_| Some(0)), None);
+        // 32 characters is the longest match: the 33-character entry is never found.
+        assert_eq!(longest_prefix_match(&long, lookup).map(|m| m.0), Some(32));
     }
 }

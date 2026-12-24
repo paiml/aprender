@@ -10,9 +10,9 @@
 #       crates and their direct normal-dependency users (scripts/ci_test_tier.sh). A full-tier push (e.g. a
 #       Cargo.lock change) runs only the integration targets listed in ci/explicit-test-commands.d.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
-#       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
-#       (every target, examples and benches included); compile every test target (--tests --no-run); run the
-#       integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
+#       aprender-compute; a selection with no unit test passes nextest); compile-only check of the examples
+#       and benches (--all-targets when the plan has no bench list, or no lib or bin for clippy to
+#       type-check); compile every test target (--tests --no-run); run the integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
 # NONE: nothing.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
@@ -87,6 +87,43 @@ strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${RE
 plan_fail() { echo "::error::$plan/$1 line $2: $3" >&2; exit 1; }
 name_ok() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; }              # a cargo package or target name; never a leading `-` (a flag)
 kinds_ok() { [[ "$1" =~ ^(lib|bin|test)(,(lib|bin|test))*$ ]]; }        # comma-joined, no empty token, no CR
+# Set check_targets to the examples and every bench of benches.txt that --all-targets would compile. A bench whose
+# required-features are off is skipped by --all-targets and refused by --bench <name>, so cargo is asked which features
+# the planned set has on (defaults and unification included). When it does not say, or when a name is on in one crate
+# and off in another, check_targets stays --all-targets.
+bench_targets() {
+  local raw lineno=0 c b need extra f names=() rows=() on
+  local -A feats=() on_n=() off_n=()
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    lineno=$((lineno + 1))
+    strip_row "$raw"
+    [ -n "$REPLY" ] || continue
+    read -r c b need extra <<< "$REPLY" || true
+    name_ok "$c" || plan_fail benches.txt "$lineno" "bad package name '$c'"
+    name_ok "$b" || plan_fail benches.txt "$lineno" "bad bench name '$b'"
+    [ -z "$extra" ] || plan_fail benches.txt "$lineno" "extra field '$extra'"
+    rows+=("$c $b $need")
+  done < "$plan/benches.txt"
+  if grep -qE '^[^ ]+ [^ ]+ [^ ]' "$plan/benches.txt"; then
+    raw="$(cargo tree "${all[@]}" --locked --depth 0 --prefix none -f '{p}|{f}' </dev/null)" || return 0
+    while IFS='|' read -r c f; do [ -z "$c" ] || feats["${c%% *}"]=",$f,"; done <<< "$raw"
+  fi
+  for raw in ${rows[@]+"${rows[@]}"}; do
+    read -r c b need <<< "$raw" || true
+    on=1
+    if [ -n "$need" ]; then
+      [ -n "${feats[$c]+x}" ] || return 0
+      for f in ${need//,/ }; do
+        # "dep/feature" is not in cargo's list for the package
+        case "$f" in */*) return 0 ;; esac
+        case "${feats[$c]}" in *",$f,"*) ;; *) on=0 ;; esac
+      done
+    fi
+    if [ "$on" = 1 ]; then [ -n "${on_n[$b]+x}" ] || names+=(--bench "$b"); on_n[$b]=1; else off_n[$b]=1; fi
+  done
+  for b in "${!off_n[@]}"; do [ -z "${on_n[$b]+x}" ] || return 0; done
+  check_targets=(--examples ${names[@]+"${names[@]}"})
+}
 gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
@@ -154,7 +191,13 @@ case "$mode" in
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
-    run_phase check check "${all[@]}" --all-targets --locked
+    # Type-check what no other phase compiles: the examples and the benches. clippy above type-checks every lib and
+    # bin, nextest builds their unit tests, and integration_build below compiles every test target, all for this same
+    # package set, so --all-targets checked those a second time. The plan names the benches (--benches would pull every
+    # lib and bin back in, in test mode); without that list, or when clippy did not run, check everything.
+    check_targets=(--all-targets)
+    if [ -f "$plan/benches.txt" ] && [ "${#targets[@]}" -ne 0 ]; then bench_targets; fi
+    run_phase check check "${all[@]}" "${check_targets[@]}" --locked
     run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with

@@ -128,6 +128,49 @@ fn test_gather_project_context_has_content() {
     );
 }
 
+/// The count must equal the one the longer `git diff --stat` gave: its lines less the summary.
+#[test]
+fn test_git_dirty_file_count_equals_the_stat_line_count() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+            .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .expect("git spawn");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?} failed: {stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let write = |name: &str, text: &str| {
+        std::fs::write(repo.path().join(name), text).expect("write fixture");
+    };
+    let stat_count = || git(&["diff", "--stat", "--no-color"]).lines().count().saturating_sub(1);
+
+    git(&["init", "--quiet"]);
+    for name in ["edited.rs", "deleted.rs", "same.rs", "caf\u{e9} notes.md"] {
+        write(name, "one\n");
+    }
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "--no-verify", "-m", "seed"]);
+    assert_eq!((git_dirty_file_count(repo.path()), stat_count()), (Some(0), 0), "clean tree");
+
+    write("edited.rs", "one\ntwo\n");
+    write("caf\u{e9} notes.md", "one, two\n");
+    write("same.rs", "one\n"); // rewritten, but not changed
+    write("untracked.rs", "new\n"); // neither command lists untracked files
+    std::fs::remove_file(repo.path().join("deleted.rs")).expect("delete fixture");
+    assert_eq!((git_dirty_file_count(repo.path()), stat_count()), (Some(3), 3), "dirty tree");
+}
+
+#[test]
+fn test_git_dirty_file_count_is_none_without_a_usable_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(git_dirty_file_count(&dir.path().join("absent")), None);
+}
+
 #[test]
 fn test_manifest_includes_project_context() {
     let m = build_default_manifest();

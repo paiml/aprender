@@ -14,11 +14,32 @@
 mod contract_falsification {
     use super::*;
     use std::collections::{HashMap, HashSet};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
 
     /// Load all model family configs from the contracts directory.
     /// Returns (family_name, config) pairs.
     fn load_all_families() -> Vec<(String, ModelFamilyConfig)> {
+        load_all_family_files()
+            .into_iter()
+            .map(|(_, name, config)| (name, config))
+            .collect()
+    }
+
+    /// One load of every family file, shared by the property tests, which otherwise
+    /// spend their whole run re-parsing all files for each case.
+    fn first_load() -> &'static [(PathBuf, String, ModelFamilyConfig)] {
+        static FAMILIES: OnceLock<Vec<(PathBuf, String, ModelFamilyConfig)>> = OnceLock::new();
+        FAMILIES.get_or_init(load_all_family_files)
+    }
+
+    /// Reads and parses one family file from disk again.
+    fn reload(path: &Path) -> ModelFamilyConfig {
+        load_family_yaml(path).unwrap_or_else(|e| panic!("Failed to load {}: {e}", path.display()))
+    }
+
+    /// Every model family file with its name and config, sorted by name.
+    fn load_all_family_files() -> Vec<(PathBuf, String, ModelFamilyConfig)> {
         let contracts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
         let families_dir = contracts_dir.join("model-families");
         assert!(
@@ -50,18 +71,18 @@ mod contract_falsification {
 
             // Skip ModelFamilyVariant contracts (start with `contract_id:`) that
             // co-locate under model-families/ for documentation purposes.
-            let head = std::fs::read_to_string(&path)
+            let content = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("Failed to read {file_name}: {e}"));
-            if head.lines().any(|l| l.starts_with("contract_id:")) {
+            if content.lines().any(|l| l.starts_with("contract_id:")) {
                 continue;
             }
 
-            let config = load_family_yaml(&path)
+            let config = parse_family_yaml(&content, &path)
                 .unwrap_or_else(|e| panic!("Failed to load {file_name}: {e}"));
-            families.push((config.family.clone(), config));
+            families.push((path, config.family.clone(), config));
         }
 
-        families.sort_by(|a, b| a.0.cmp(&b.0));
+        families.sort_by(|a, b| a.1.cmp(&b.1));
         assert!(
             !families.is_empty(),
             "At least one model family YAML must exist"
@@ -556,9 +577,9 @@ mod contract_falsification {
             fn falsify_mf_arch_001_prop_norm_type_consistency(
                 idx in 0..100_usize
             ) {
-                let families = load_all_families();
+                let families = first_load();
                 let family_idx = idx % families.len();
-                let (ref family_name, ref config) = families[family_idx];
+                let (path, family_name, config) = &families[family_idx];
 
                 // norm_type must be one of the two valid variants
                 let norm = config.constraints.norm_type;
@@ -569,8 +590,7 @@ mod contract_falsification {
                 );
 
                 // Reload and verify consistency
-                let families2 = load_all_families();
-                let (_, ref config2) = families2[family_idx];
+                let config2 = reload(path);
                 prop_assert!(
                     config.constraints.norm_type == config2.constraints.norm_type,
                     "FALSIFY-MF-ARCH-001-prop: {} norm_type changed between loads: {:?} vs {:?}",
@@ -588,9 +608,9 @@ mod contract_falsification {
             fn falsify_mf_arch_002_prop_activation_consistency(
                 idx in 0..100_usize
             ) {
-                let families = load_all_families();
+                let families = first_load();
                 let family_idx = idx % families.len();
-                let (ref family_name, ref config) = families[family_idx];
+                let (path, family_name, config) = &families[family_idx];
 
                 let act = config.constraints.activation;
                 prop_assert!(
@@ -599,8 +619,7 @@ mod contract_falsification {
                     family_name, act
                 );
 
-                let families2 = load_all_families();
-                let (_, ref config2) = families2[family_idx];
+                let config2 = reload(path);
                 prop_assert!(
                     config.constraints.activation == config2.constraints.activation,
                     "FALSIFY-MF-ARCH-002-prop: {} activation changed between loads: {:?} vs {:?}",
@@ -618,9 +637,9 @@ mod contract_falsification {
             fn falsify_mf_arch_003_prop_mlp_type_consistency(
                 idx in 0..100_usize
             ) {
-                let families = load_all_families();
+                let families = first_load();
                 let family_idx = idx % families.len();
-                let (ref family_name, ref config) = families[family_idx];
+                let (path, family_name, config) = &families[family_idx];
 
                 let mlp = config.constraints.mlp_type;
                 prop_assert!(
@@ -629,8 +648,7 @@ mod contract_falsification {
                     family_name, mlp
                 );
 
-                let families2 = load_all_families();
-                let (_, ref config2) = families2[family_idx];
+                let config2 = reload(path);
                 prop_assert!(
                     config.constraints.mlp_type == config2.constraints.mlp_type,
                     "FALSIFY-MF-ARCH-003-prop: {} mlp_type changed between loads: {:?} vs {:?}",
@@ -653,9 +671,9 @@ mod contract_falsification {
                 family_idx in 0..100_usize,
                 size_idx in 0..100_usize,
             ) {
-                let families = load_all_families();
+                let families = first_load();
                 let fi = family_idx % families.len();
-                let (ref family_name, ref config) = families[fi];
+                let (_, family_name, config) = &families[fi];
 
                 if config.size_variants.is_empty() {
                     return Ok(());

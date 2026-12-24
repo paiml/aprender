@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::ontology::rdf::Graph;
 use crate::ontology::receipts;
+use crate::ontology::run_memo;
 
 pub mod apr_model;
 pub mod axioms;
@@ -167,6 +168,7 @@ pub fn all_with(
     contract_dir: &Path,
     release: Option<&release_inputs::Subject>,
 ) -> Result<Extraction, ExtractFailure> {
+    let _memo = run_memo::scope();
     let mut out = Extraction {
         graph: pv_contract::extract(contract_dir),
         ..Extraction::default()

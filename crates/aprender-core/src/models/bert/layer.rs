@@ -32,15 +32,18 @@ pub struct BertLayer {
 
 impl BertLayer {
     /// Construct a layer with zero/identity-initialized weights of the right shape.
+    ///
+    /// The weights track no gradient: this model only runs inference on weights
+    /// loaded from a checkpoint. Training one needs a random init first.
     #[must_use]
     pub fn new(config: &BertConfig) -> Self {
         let h = config.hidden_dim;
         let intermediate = config.intermediate_dim;
         Self {
-            attention: MultiHeadAttention::new(h, config.num_heads),
+            attention: MultiHeadAttention::zeroed(h, config.num_heads),
             attention_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
-            intermediate: Linear::new(h, intermediate),
-            output_dense: Linear::new(intermediate, h),
+            intermediate: Linear::zeroed(h, intermediate),
+            output_dense: Linear::zeroed(intermediate, h),
             output_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
         }
     }

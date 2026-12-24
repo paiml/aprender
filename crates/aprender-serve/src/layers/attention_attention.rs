@@ -247,4 +247,52 @@ mod tests {
         let result = MultiHeadAttention::new(512, 8, 16);
         assert!(result.is_err());
     }
+
+    /// `forward` works a row at a time; the reference takes one score and one output
+    /// element at a time.
+    #[test]
+    fn test_attention_forward_equals_the_element_by_element_rule() {
+        let (head_dim, q_len, k_len) = (5, 3, 4);
+        let attn = Attention::new(head_dim).expect("valid");
+        let values = |n: usize, seed: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
+                .collect()
+        };
+        let q = values(q_len * head_dim, 1);
+        let k = values(k_len * head_dim, 2);
+        let v = values(k_len * head_dim, 3);
+
+        let mut scores = Vec::new();
+        for i in 0..q_len {
+            for j in 0..k_len {
+                let mut dot = 0.0f32;
+                for d in 0..head_dim {
+                    dot += q[i * head_dim + d] * k[j * head_dim + d];
+                }
+                scores.push(dot * attn.scale);
+            }
+        }
+        let scores = Tensor::from_vec(vec![q_len, k_len], scores).expect("valid");
+        let weights = softmax(&scores).expect("softmax");
+        let mut want = Vec::new();
+        for i in 0..q_len {
+            for d in 0..head_dim {
+                let mut sum = 0.0f32;
+                for j in 0..k_len {
+                    sum += weights.data()[i * k_len + j] * v[j * head_dim + d];
+                }
+                want.push(sum.to_bits());
+            }
+        }
+
+        let tensor = |rows: usize, data: Vec<f32>| {
+            Tensor::from_vec(vec![rows, head_dim], data).expect("valid")
+        };
+        let output = attn
+            .forward(&tensor(q_len, q), &tensor(k_len, k), &tensor(k_len, v))
+            .expect("forward");
+        let got: Vec<u32> = output.data().iter().map(|x| x.to_bits()).collect();
+        assert_eq!(got, want);
+    }
 }

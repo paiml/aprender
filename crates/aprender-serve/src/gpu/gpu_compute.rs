@@ -291,9 +291,7 @@ fn cpu_vector_matmul(a: &[f32], b: &[f32], k: usize, n: usize) -> Vec<f32> {
             for (p, &a_val) in a.iter().enumerate() {
                 let row_start = p * n + start;
                 let row = &b[row_start..row_start + chunk_len];
-                for (j, &b_val) in row.iter().enumerate() {
-                    chunk_c[j] += a_val * b_val;
-                }
+                trueno::scalar_kernels::axpy(&mut chunk_c, a_val, row);
             }
             chunk_c
         })
@@ -311,9 +309,7 @@ fn cpu_vector_matmul_seq(a: &[f32], b: &[f32], _k: usize, n: usize) -> Vec<f32> 
     // Row-major accumulation: for each row of B, scale by corresponding a[p]
     for (p, &a_val) in a.iter().enumerate() {
         let row = &b[p * n..(p + 1) * n];
-        for (j, &b_val) in row.iter().enumerate() {
-            c[j] += a_val * b_val;
-        }
+        trueno::scalar_kernels::axpy(&mut c, a_val, row);
     }
 
     c
@@ -356,7 +352,8 @@ pub(crate) fn transpose(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 /// Each output c[j] = dot(a, weight_t[j,:]) + bias[j]
 ///
 /// Uses transposed weights for row-major access pattern (contiguous dot products).
-/// Parallelized with rayon. Compiler auto-vectorizes the inner dot product.
+/// Parallelized with rayon. The inner dot product adds its terms in order, so the
+/// compiler keeps it scalar.
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn cpu_matmul_transposed_simd(
     a: &[f32],        // Input vector: [k]
@@ -380,9 +377,7 @@ pub(crate) fn cpu_matmul_transposed_simd(
                     // Row-major access: weight_t[j, :] is contiguous in memory
                     let row = &weight_t[j * k..(j + 1) * k];
 
-                    // Compiler auto-vectorizes this dot product pattern
-                    let dot: f32 = row.iter().zip(a.iter()).map(|(&w, &h)| w * h).sum();
-                    dot + bias[j]
+                    trueno::scalar_kernels::dot_ordered(row, a) + bias[j]
                 })
                 .collect::<Vec<_>>()
         })

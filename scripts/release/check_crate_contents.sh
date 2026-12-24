@@ -125,10 +125,16 @@ scan() {
         || nm "cargo metadata could not be read"
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/crate-contents.XXXXXX") || nm "mktemp failed"
     trap 'rm -rf "${tmp:?}"' EXIT
+    # The listings are independent and each one loads the whole workspace, so make them side by side. Every status is
+    # kept in a file: a listing with no status, or a status other than 0, is NOT MEASURED, as when they ran in turn.
+    printf '%s\n' "$crates" | cut -f1 | sed '/^$/d' \
+        | CARGO_LIST="$cargo" LIST_DIR="$tmp" xargs -P "$(nproc 2>/dev/null || echo 4)" -I{} bash -c \
+            'rc=0; "$CARGO_LIST" package -p "$1" --list > "$LIST_DIR/$1.list" || rc=$?; echo "$rc" > "$LIST_DIR/$1.rc"' _ {} \
+        || nm "the package listings did not run"
     while IFS=$'\t' read -r name dir; do
         [ -n "$name" ] || continue
         list="$tmp/$name.list"
-        "$cargo" package -p "$name" --list > "$list" || nm "cargo package -p $name --list failed"
+        [ "$(cat "$tmp/$name.rc" 2>/dev/null)" = 0 ] || nm "cargo package -p $name --list failed"
         scan_crate "$name" "$dir" "$list"
         CRATES=$((CRATES + 1))
     done <<< "$crates"
@@ -287,7 +293,8 @@ MUTANTS=(
     "M07 missing-file-skipped@@nm \"\$name: listed file@@continue; nm \"\$name: listed file"
     "M08 unpublished-scanned@@select(.publish != [])@@select(true)"
     "M09 findings-not-red@@[ \"\$FINDINGS\" -eq 0 ]@@[ \"\$FINDINGS\" -ge 0 ]"
-    "M10 package-fail-passes@@--list > \"\$list\" || nm@@--list > \"\$list\" || true || nm"
+    "M10 package-fail-passes@@.rc\" 2>/dev/null)\" = 0 ] || nm@@.rc\" 2>/dev/null)\" != '' ] || nm"
+    "M15 lost-listing-passes@@echo \"\$rc\" > \"\$LIST_DIR/\$1.rc\"@@echo 0 > \"\$LIST_DIR/\$1.rc\""
     "M11 ssh-name-dropped@@id_rsa | id_dsa | id_ecdsa | id_ed25519)@@id_rsa | id_dsa | id_ecdsa)"
     "M12 slack-dropped@@\"slack-token \${B}xox@@\"slack-token \${B}NEVERxox"
     "M13 boundary-dropped@@B='(^|[^A-Za-z0-9_])'@@B=''"

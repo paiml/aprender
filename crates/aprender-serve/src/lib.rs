@@ -223,6 +223,7 @@ pub mod cuda;
 /// user output, and off the decode hot path.
 pub mod dev_trace;
 pub mod error;
+pub(crate) mod exe_digest;
 /// Model explainability (SHAP, Attention)
 ///
 /// Per spec §13: Model explainability for APR classical ML models.

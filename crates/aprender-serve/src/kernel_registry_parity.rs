@@ -829,25 +829,32 @@ fn committed_parity_receipts_hold_on_this_host() {
         // The row's `precision` is a claim about the served path, and the two measurements test
         // it: f32 activations serve exactly what the FP32 scope computes; a quantized precision
         // serves something measurably coarser. (#4539: q4_k declared f32 and served Q8_K.)
-        let fp32 = measure(kernel(id), w, true);
+        let measure_fp32 = || measure(kernel(id), w, true);
         match row.precision.as_str() {
             // Both halves: the FP32 scope reaches only Q4_K, so "no coarser than the scope" alone
             // would pass a Q8_0 kernel declared f32 (its scope run is quantized too).
-            "f32" => assert!(
-                now.max_rel_err <= fp32.max_rel_err && now.max_rel_err < F32_CEILING,
-                "{id}: precision=f32, yet the served path ({}) is coarser than FP32 ({}) or \
-                 than {F32_CEILING}",
-                now.max_rel_err,
-                fp32.max_rel_err
-            ),
-            "q8_k" => assert!(
-                now.max_rel_err > 10.0 * fp32.max_rel_err,
-                "{id}: precision=q8_k, yet the served path ({}) is as exact as FP32 ({})",
-                now.max_rel_err,
-                fp32.max_rel_err
-            ),
+            "f32" => {
+                let fp32 = measure_fp32();
+                assert!(
+                    now.max_rel_err <= fp32.max_rel_err && now.max_rel_err < F32_CEILING,
+                    "{id}: precision=f32, yet the served path ({}) is coarser than FP32 ({}) or \
+                     than {F32_CEILING}",
+                    now.max_rel_err,
+                    fp32.max_rel_err
+                );
+            },
+            "q8_k" => {
+                let fp32 = measure_fp32();
+                assert!(
+                    now.max_rel_err > 10.0 * fp32.max_rel_err,
+                    "{id}: precision=q8_k, yet the served path ({}) is as exact as FP32 ({})",
+                    now.max_rel_err,
+                    fp32.max_rel_err
+                );
+            },
             // Q8_0 has no FP32 scope to compare with, so the second oracle decides: the kernel
-            // must track the quantized-activation oracle far closer than the f32 one.
+            // must track the quantized-activation oracle far closer than the f32 one. A run
+            // inside the scope would repeat `now` on the same input, so none is taken.
             "q8_0" => {
                 let q = now
                     .quantized_act_rel_err

@@ -6,6 +6,7 @@
 //! - [`owl`] — Σ as OWL 2 EL functional syntax, in-house, and its told-closure TBox, advisory (§3.8; ONT-2c).
 //! - [`readme`] — published READMEs and manifest URLs point at the monorepo, never an archived repo (#5382).
 //! - [`rdf`] — the deterministic graph and its N-Triples writer (R-15; no blank nodes).
+//! - `run_memo` — what one lint run has already read, shared by its gates (documents, contracts, bindings).
 //! - [`shapes`] — the in-house SHACL-Core-subset validator and the Turtle export (§3.6; ONT-4b).
 //! - [`sigma`] — Σ, the ontology's own declaration (`contracts/ontology.yaml`; §4.1).
 //! - [`sparql`] — the closed-subset SPARQL 1.1 lexer/engine for SHACL-SPARQL (PVSHACL-001, #8039).
@@ -24,6 +25,7 @@ pub mod owl;
 pub mod rdf;
 pub mod readme;
 pub mod receipts;
+pub(crate) mod run_memo;
 pub mod shapes;
 pub mod sigma;
 pub mod sparql;

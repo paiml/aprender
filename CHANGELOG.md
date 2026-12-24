@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **aprender-contracts**: `ontology::extract::pv_contract::documents`, `ontology::extract::claims::entity_docs` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
+- **aprender-core**: a new `BertLayer` starts at zero weights, as its documentation already said. It used to start at random ones. Initialise it before training from scratch.
+- **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast.
+- **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.

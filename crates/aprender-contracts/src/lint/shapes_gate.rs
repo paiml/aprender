@@ -44,6 +44,7 @@ use crate::ontology::extract::{
 use crate::ontology::measured_sets;
 use crate::ontology::rdf::{iri, Graph, Term, RDF_TYPE};
 use crate::ontology::receipts;
+use crate::ontology::run_memo;
 use crate::ontology::shapes::{self, NodeShape, Report, Severity, ShapeError};
 use crate::ontology::verdict::Reason;
 use crate::ontology::w3c;
@@ -280,6 +281,8 @@ pub fn run_shapes_gate(contract_dir: &Path) -> ShapesOutcome {
 /// [`run_shapes_gate`] with `--shape` / `--release-*` (aprender#3715).
 #[must_use]
 pub fn run_shapes_gate_with(contract_dir: &Path, opts: &ShapesOptions) -> ShapesOutcome {
+    // The shape scan and the extractors read the same documents.
+    let _memo = run_memo::scope();
     match run_or_answer(contract_dir, opts) {
         Ok(ran) | Err(ran) => ran,
     }

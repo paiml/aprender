@@ -150,3 +150,82 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
         assert_eq!(res, Verdict::Fail);
     }
 }
+
+/// A file that names no contract macro is not walked, but it is still lexed: one that does not lex fails the gate.
+#[test]
+fn vacuous_macros_gate_reports_a_marker_free_file_that_does_not_lex() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    put(r, BASE, br#"{"vacuous_contract_macros":0}"#);
+    put(r, "crates/x/src/lib.rs", b"pub fn g() {}\n");
+    assert_eq!(run(r).0, Verdict::Pass);
+    put(
+        r,
+        "crates/x/src/lib.rs",
+        b"pub fn g() { let _ = \"open; }\n",
+    );
+    let (v, fs) = run(r);
+    assert_eq!(v, Verdict::Fail);
+    let why = "crates/x/src/lib.rs: read/lex error: cannot parse string into token stream";
+    assert_eq!(fs.len(), 1);
+    assert_eq!(fs[0].message, why);
+}
+
+/// The rules as they were first written, printing the tokens before any cheaper check.
+fn skip_cfg_test_by_text(t: &[Tt], i: usize) -> Option<usize> {
+    let is_cfg = matches!(t.get(i..i + 2), Some([Tt::Punct(p), Tt::Group(g)])
+        if p.as_char() == '#' && g.delimiter() == Del::Bracket
+            && g.stream().to_string().replace(' ', "") == "cfg(test)");
+    let is_end = |x: &Tt| {
+        matches!(x, Tt::Group(b) if b.delimiter() == Del::Brace)
+            || matches!(x, Tt::Punct(s) if s.as_char() == ';')
+    };
+    let rest = t.get(i + 2..).unwrap_or(&[]);
+    is_cfg.then(|| rest.iter().position(is_end).map_or(t.len(), |k| i + k + 3))
+}
+
+fn vacuous_at_by_text(t: &[Tt], i: usize, map: &BTreeMap<String, String>) -> Option<String> {
+    let [Tt::Ident(id), Tt::Punct(b), Tt::Group(g)] = t.get(i..i + 3)? else {
+        return None;
+    };
+    let (name, raw) = (ident_str(id), g.stream().to_string().replace(' ', ""));
+    let orig = map.get(&name).map_or(name.as_str(), String::as_str);
+    let a = raw.strip_suffix(',').unwrap_or(&raw);
+    let ok = b.as_char() == '!' && g.delimiter() != Del::None;
+    let hit = (orig.starts_with("contract_pre_") && a.is_empty())
+        || (orig.starts_with("contract_post_") && matches!(a, "()" | "&()"));
+    (ok && hit).then(|| orig.to_string())
+}
+
+/// The cheap checks in front of the printing change no answer, at any token of these sources.
+#[test]
+fn the_cheap_checks_agree_with_the_printed_tokens() {
+    let map = BTreeMap::from([("p".to_string(), "contract_pre_aliased".to_string())]);
+    let (mut skips, mut hits) = (0, 0);
+    for src in [
+        "#[cfg(test)] mod t { } fn a() {}",
+        "#[ cfg ( test ) ] use x; fn a() {}",
+        "#[c fg(test)] mod t { }",
+        "#[cfg(test)]",
+        "#[cfg(test,)] mod t { }",
+        "#[cfg(not(test))] mod t { }",
+        "#[r#cfg(test)] mod t { }",
+        "#[cfg_attr(test, x)] mod t { }",
+        "#[(cfg)] #[] #[derive(Debug)] #[\"cfg(test)\"] struct S;",
+        "#![cfg(test)] mod t { }",
+        "contract_pre_a!(); contract_pre_a!(,); contract_pre_a![]; contract_pre_a!{ } contract_pre_a!(x);",
+        "contract_post_a!(()); contract_post_a!(& ( ),); contract_post_a!{&()} contract_post_a!(); contract_post_a!(&x);",
+        "r#contract_pre_b!(); p!(); p!(x); q!(); contract_pre_c - (); contract_pre_d (); xcontract_pre_e!();",
+    ] {
+        let toks: Vec<Tt> = src.parse::<Ts>().unwrap().into_iter().collect();
+        for i in 0..toks.len() {
+            let skip = skip_cfg_test(&toks, i);
+            assert_eq!(skip, skip_cfg_test_by_text(&toks, i), "{src} at {i}");
+            let hit = vacuous_at(&toks, i, &map);
+            assert_eq!(hit, vacuous_at_by_text(&toks, i, &map), "{src} at {i}");
+            skips += usize::from(skip.is_some());
+            hits += usize::from(hit.is_some());
+        }
+    }
+    assert_eq!((skips, hits), (4, 9), "the sources reach both rules");
+}

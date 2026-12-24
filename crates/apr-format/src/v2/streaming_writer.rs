@@ -9,7 +9,9 @@ use super::{
     align_64, AprV2Flags, AprV2Header, AprV2Metadata, TensorDType, TensorIndexEntry, V2FormatError,
     HEADER_SIZE_V2,
 };
+use crate::crc32::Crc32;
 use crate::f16::f32_to_f16;
+use crate::le_bytes::{f32s_to_f16_le_bytes, f32s_to_le_bytes};
 use std::io::{Read, Write};
 
 /// Streaming APR v2 writer — writes tensors to disk incrementally (realizar#136).
@@ -119,8 +121,7 @@ impl AprV2StreamingWriter {
     ) -> Result<(), V2FormatError> {
         let name = name.into();
         Self::check_elements(&name, &shape, data.len())?;
-        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.add_tensor(name, TensorDType::F32, shape, &bytes)
+        self.add_tensor(name, TensorDType::F32, shape, &f32s_to_le_bytes(data))
     }
 
     /// Add raw BF16/F16 bytes directly (zero conversion, streaming).
@@ -167,11 +168,7 @@ impl AprV2StreamingWriter {
     ) -> Result<(), V2FormatError> {
         let name = name.into();
         Self::check_elements(&name, &shape, data.len())?;
-        let bytes: Vec<u8> = data
-            .iter()
-            .flat_map(|&f| f32_to_f16(f).to_le_bytes())
-            .collect();
-        self.add_tensor(name, TensorDType::F16, shape, &bytes)
+        self.add_tensor(name, TensorDType::F16, shape, &f32s_to_f16_le_bytes(data))
     }
 
     /// Add Q8 tensor (8-bit symmetric quantization, streaming).
@@ -389,30 +386,10 @@ impl AprV2StreamingWriter {
     }
 }
 
-/// CRC32 over a file, read in 256KB chunks. Same polynomial as `crc32()`.
+/// CRC32 over a file, read in 256KB chunks. Same value as `crc32()` over its bytes.
 fn streaming_crc32_file(path: &std::path::Path) -> Result<u32, V2FormatError> {
-    const TABLE: [u32; 256] = {
-        let mut table = [0u32; 256];
-        let mut i = 0;
-        while i < 256 {
-            let mut c = i as u32;
-            let mut j = 0;
-            while j < 8 {
-                if c & 1 != 0 {
-                    c = (c >> 1) ^ 0xEDB8_8320;
-                } else {
-                    c >>= 1;
-                }
-                j += 1;
-            }
-            table[i] = c;
-            i += 1;
-        }
-        table
-    };
-
     let mut file = std::fs::File::open(path).map_err(|e| V2FormatError::IoError(e.to_string()))?;
-    let mut crc = 0xFFFF_FFFF_u32;
+    let mut crc = Crc32::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file
@@ -421,17 +398,30 @@ fn streaming_crc32_file(path: &std::path::Path) -> Result<u32, V2FormatError> {
         if n == 0 {
             break;
         }
-        for &byte in &buf[..n] {
-            let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-            crc = (crc >> 8) ^ TABLE[idx];
-        }
+        crc.update(&buf[..n]);
     }
-    Ok(!crc)
+    Ok(crc.finish())
 }
 
 #[cfg(test)]
 mod f16_raw_shape_tests {
     use super::*;
+
+    #[test]
+    fn finalized_file_ends_with_the_crc32_of_its_bytes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("streamed.apr");
+        let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
+        // The file takes more than one 256 KB read and does not fill the last one.
+        let data: Vec<f32> = (0..70_001).map(|i| i as f32 * 0.5).collect();
+        w.add_f32_tensor("w", vec![data.len()], &data)
+            .expect("values fill the shape");
+        w.finalize(&path).expect("finalize");
+
+        let bytes = std::fs::read(&path).expect("read back");
+        let (body, trailer) = bytes.split_at(bytes.len() - 4);
+        assert_eq!(trailer, crate::crc32(body).to_le_bytes());
+    }
 
     #[test]
     fn add_raw_f16_tensor_rejects_payload_not_matching_shape() {

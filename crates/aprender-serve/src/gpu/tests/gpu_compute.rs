@@ -442,6 +442,41 @@ fn test_async_result_pending() {
     assert_eq!(result.wait(), vec![4.0, 5.0, 6.0]);
 }
 
+// ============================================================================
+// CPU fallback kernels
+// ============================================================================
+
+/// The CPU kernels add one weight row at a time, or take one dot product per output. The
+/// reference is one sum per output; 2049 outputs take the parallel path in chunks.
+#[test]
+fn test_cpu_vector_matmul_equals_the_output_by_output_sum() {
+    let values = |n: usize, seed: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
+            .collect()
+    };
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    let k = 7;
+    for n in [5, 2049] {
+        let (a, b, bias) = (values(k, 1), values(k * n, 2), values(n, 3));
+        let mut b_t = Vec::with_capacity(n * k);
+        let mut want = Vec::with_capacity(n);
+        for j in 0..n {
+            let mut sum = 0.0f32;
+            for p in 0..k {
+                sum += a[p] * b[p * n + j];
+                b_t.push(b[p * n + j]);
+            }
+            want.push(sum);
+        }
+        assert_eq!(bits(&cpu_matmul(&a, &b, 1, k, n)), bits(&want), "n={n}");
+
+        let with_bias: Vec<f32> = want.iter().zip(&bias).map(|(w, b)| w + b).collect();
+        let transposed = cpu_matmul_transposed_simd(&a, &b_t, &bias, k, n);
+        assert_eq!(bits(&transposed), bits(&with_bias), "transposed, n={n}");
+    }
+}
+
 include!("hybrid_scheduler.rs");
 include!("streaming.rs");
 include!("imp_1001d.rs");

@@ -83,14 +83,15 @@ impl Attention {
 
         // Compute attention scores: Q @ K.T
         // scores[i][j] = sum(Q[i][k] * K[j][k]) for all k
-        let mut scores = Vec::with_capacity(q_seq_len * k_seq_len);
-        for i in 0..q_seq_len {
-            for j in 0..k_seq_len {
-                let mut dot = 0.0;
-                for k in 0..self.head_dim {
-                    dot += q_data[i * self.head_dim + k] * k_data[j * self.head_dim + k];
-                }
-                scores.push(dot * self.scale);
+        let mut scores = vec![0.0f32; q_seq_len * k_seq_len];
+        for (q_row, score_row) in q_data
+            .chunks_exact(self.head_dim)
+            .zip(scores.chunks_exact_mut(k_seq_len))
+        {
+            trueno::scalar_kernels::dot_rows(q_row, k_data, self.head_dim, false, score_row);
+            for score in score_row {
+                // These sums start from 0.0, so a dot product of -0.0 becomes 0.0
+                *score = (0.0 + *score) * self.scale;
             }
         }
 
@@ -100,16 +101,13 @@ impl Attention {
         let attn_data = attn_weights.data();
 
         // Compute output: attn_weights @ V
-        // output[i][k] = sum(attn_weights[i][j] * V[j][k]) for all j
-        let mut output = Vec::with_capacity(q_seq_len * self.head_dim);
-        for i in 0..q_seq_len {
-            for k in 0..self.head_dim {
-                let mut sum = 0.0;
-                for j in 0..k_seq_len {
-                    sum += attn_data[i * k_seq_len + j] * v_data[j * self.head_dim + k];
-                }
-                output.push(sum);
-            }
+        // output[i][k] = sum(attn_weights[i][j] * V[j][k]) for all j, one row of V at a time
+        let mut output = vec![0.0f32; q_seq_len * self.head_dim];
+        for (attn_row, out_row) in attn_data
+            .chunks_exact(k_seq_len)
+            .zip(output.chunks_exact_mut(self.head_dim))
+        {
+            trueno::scalar_kernels::vecmat_accumulate(out_row, attn_row, v_data);
         }
 
         // Debug assertion for numerical stability

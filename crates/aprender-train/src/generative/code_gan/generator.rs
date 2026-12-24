@@ -73,20 +73,27 @@ impl Generator {
         (weights, biases)
     }
 
+    /// Run the network and return the raw output layer (`max_seq_len * vocab_size` logits).
+    fn forward_logits(&self, latent: &LatentCode) -> Vec<f32> {
+        let mut x = latent.vector.clone();
+
+        for (i, (w, b)) in self.weights.iter().zip(&self.biases).enumerate() {
+            x = Self::linear_forward(&x, w, b);
+            // ReLU on all but the last layer. The last layer is found by index:
+            // comparing its weights would read every one of them on each call.
+            if i + 1 < self.weights.len() {
+                x = x.iter().map(|&v| v.max(0.0)).collect();
+            }
+        }
+
+        x
+    }
+
     /// Generate AST tokens from a latent code
     pub fn generate(&self, latent: &LatentCode) -> Vec<u32> {
         assert_eq!(latent.dim(), self.config.latent_dim);
 
-        // Forward pass through network
-        let mut x = latent.vector.clone();
-
-        for (w, b) in self.weights.iter().zip(&self.biases) {
-            x = Self::linear_forward(&x, w, b);
-            // ReLU activation (except last layer)
-            if w != self.weights.last().expect("non-empty weights") {
-                x = x.iter().map(|&v| v.max(0.0)).collect();
-            }
-        }
+        let x = self.forward_logits(latent);
 
         // Reshape to (max_seq_len, vocab_size) and take argmax for each position
         let vocab_size = self.config.vocab_size;
@@ -189,6 +196,39 @@ mod tests {
         let tokens2 = gen.generate(&z);
 
         assert_eq!(tokens1, tokens2);
+    }
+
+    /// Finding the last layer by index must give the same logits as the old rule,
+    /// which compared each layer's weights with the last layer's.
+    #[test]
+    fn test_generator_last_layer_by_index_matches_weight_compare() {
+        let config = GeneratorConfig {
+            latent_dim: 4,
+            hidden_dims: vec![6, 6],
+            vocab_size: 5,
+            max_seq_len: 3,
+            dropout: 0.0,
+            batch_norm: false,
+        };
+        let mut saw_negative_logit = false;
+        for seed in 0..8 {
+            let network = Generator::with_seed(config.clone(), seed);
+            let z = LatentCode::new(vec![0.5, -1.0, 2.0, -0.25]);
+
+            let mut expected = z.vector.clone();
+            for (w, b) in network.weights.iter().zip(&network.biases) {
+                expected = Generator::linear_forward(&expected, w, b);
+                if w != network.weights.last().expect("non-empty weights") {
+                    expected = expected.iter().map(|&v| v.max(0.0)).collect();
+                }
+            }
+
+            let logits = network.forward_logits(&z);
+            assert_eq!(logits, expected, "seed {seed}");
+            assert_eq!(logits.len(), 15);
+            saw_negative_logit |= logits.iter().any(|&v| v < 0.0);
+        }
+        assert!(saw_negative_logit, "the last layer must not go through ReLU");
     }
 
     proptest! {

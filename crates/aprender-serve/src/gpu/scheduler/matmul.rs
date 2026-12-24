@@ -5,25 +5,27 @@ impl GpuModel {
     ///
     /// Returns error if GPU initialization fails
     pub fn new(config: GpuModelConfig) -> Result<Self> {
+        use trueno::scalar_kernels::filled;
+
         let scheduler = HybridScheduler::new()?;
 
         // Initialize weights (small random values for testing)
-        let embedding_weights = vec![0.01f32; config.vocab_size * config.hidden_dim];
+        let embedding_weights = filled(config.vocab_size * config.hidden_dim, 0.01);
 
         let mut block_weights = Vec::with_capacity(config.num_layers);
         for _ in 0..config.num_layers {
             block_weights.push(BlockWeights {
                 attn_norm_weight: vec![1.0f32; config.hidden_dim],
                 attn_norm_bias: vec![0.0f32; config.hidden_dim],
-                qkv_weight: vec![0.01f32; config.hidden_dim * 3 * config.hidden_dim],
+                qkv_weight: filled(config.hidden_dim * 3 * config.hidden_dim, 0.01),
                 qkv_bias: vec![0.0f32; 3 * config.hidden_dim],
-                out_weight: vec![0.01f32; config.hidden_dim * config.hidden_dim],
+                out_weight: filled(config.hidden_dim * config.hidden_dim, 0.01),
                 out_bias: vec![0.0f32; config.hidden_dim],
                 ffn_norm_weight: vec![1.0f32; config.hidden_dim],
                 ffn_norm_bias: vec![0.0f32; config.hidden_dim],
-                ffn_fc1_weight: vec![0.01f32; config.hidden_dim * config.intermediate_dim],
+                ffn_fc1_weight: filled(config.hidden_dim * config.intermediate_dim, 0.01),
                 ffn_fc1_bias: vec![0.0f32; config.intermediate_dim],
-                ffn_fc2_weight: vec![0.01f32; config.intermediate_dim * config.hidden_dim],
+                ffn_fc2_weight: filled(config.intermediate_dim * config.hidden_dim, 0.01),
                 ffn_fc2_bias: vec![0.0f32; config.hidden_dim],
                 ffn_gate_weight: None, // No SwiGLU in test models
                 // GH-278: No linear attention in test models
@@ -34,7 +36,7 @@ impl GpuModel {
 
         let final_norm_weight = vec![1.0f32; config.hidden_dim];
         let final_norm_bias = vec![0.0f32; config.hidden_dim];
-        let lm_head_weight = vec![0.01f32; config.hidden_dim * config.vocab_size];
+        let lm_head_weight = filled(config.hidden_dim * config.vocab_size, 0.01);
         let lm_head_bias = vec![0.0f32; config.vocab_size];
 
         // Pre-compute transposed LM head for fast CPU inference
@@ -70,26 +72,28 @@ impl GpuModel {
     /// Returns error if GPU or CUDA initialization fails
     #[cfg(feature = "cuda")]
     pub fn new_with_cuda(config: GpuModelConfig) -> Result<Self> {
+        use trueno::scalar_kernels::filled;
+
         let scheduler = HybridScheduler::new()?;
         let cuda_scheduler = Some(CudaScheduler::new()?);
 
         // Initialize weights (small random values for testing)
-        let embedding_weights = vec![0.01f32; config.vocab_size * config.hidden_dim];
+        let embedding_weights = filled(config.vocab_size * config.hidden_dim, 0.01);
 
         let mut block_weights = Vec::with_capacity(config.num_layers);
         for _ in 0..config.num_layers {
             block_weights.push(BlockWeights {
                 attn_norm_weight: vec![1.0f32; config.hidden_dim],
                 attn_norm_bias: vec![0.0f32; config.hidden_dim],
-                qkv_weight: vec![0.01f32; config.hidden_dim * config.qkv_dim()],
+                qkv_weight: filled(config.hidden_dim * config.qkv_dim(), 0.01),
                 qkv_bias: vec![0.0f32; config.qkv_dim()],
-                out_weight: vec![0.01f32; config.hidden_dim * config.hidden_dim],
+                out_weight: filled(config.hidden_dim * config.hidden_dim, 0.01),
                 out_bias: vec![0.0f32; config.hidden_dim],
                 ffn_norm_weight: vec![1.0f32; config.hidden_dim],
                 ffn_norm_bias: vec![0.0f32; config.hidden_dim],
-                ffn_fc1_weight: vec![0.01f32; config.hidden_dim * config.intermediate_dim],
+                ffn_fc1_weight: filled(config.hidden_dim * config.intermediate_dim, 0.01),
                 ffn_fc1_bias: vec![0.0f32; config.intermediate_dim],
-                ffn_fc2_weight: vec![0.01f32; config.intermediate_dim * config.hidden_dim],
+                ffn_fc2_weight: filled(config.intermediate_dim * config.hidden_dim, 0.01),
                 ffn_fc2_bias: vec![0.0f32; config.hidden_dim],
                 ffn_gate_weight: None, // No SwiGLU in test models
                 // GH-278: No linear attention in test models
@@ -100,7 +104,7 @@ impl GpuModel {
 
         let final_norm_weight = vec![1.0f32; config.hidden_dim];
         let final_norm_bias = vec![0.0f32; config.hidden_dim];
-        let lm_head_weight = vec![0.01f32; config.hidden_dim * config.vocab_size];
+        let lm_head_weight = filled(config.hidden_dim * config.vocab_size, 0.01);
         let lm_head_bias = vec![0.0f32; config.vocab_size];
 
         let lm_head_weight_t =

@@ -32,8 +32,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
 
 use super::finding::LintFinding;
@@ -196,15 +198,16 @@ pub fn typed_graph(contract_dir: &Path) -> TypedGraph {
     TypedGraph::Read { ids: stems, edges }
 }
 
-type Doc = (String, std::path::PathBuf, serde_yaml::Value);
+type Doc = (String, std::path::PathBuf, Rc<serde_yaml::Value>);
 
 /// Every contract document the corpus parses, by stem, with its file (ONT-4e reads `requires`/`ensures`/`invariants`
 /// from them). `ontology.yaml` is not a contract and is left out; a file that does not parse is the `validate` gate's
 /// business and is left out too. A stem claimed by several files keeps the last in walk order, as `typed_graph` does.
+/// A document is shared, not copied: within one lint or extraction run each file is parsed once.
 #[must_use]
 pub fn corpus_documents(
     contract_dir: &Path,
-) -> BTreeMap<String, (std::path::PathBuf, serde_yaml::Value)> {
+) -> BTreeMap<String, (std::path::PathBuf, Rc<serde_yaml::Value>)> {
     let (docs, _) = read_corpus(contract_dir, &contract_dir.join("ontology.yaml"));
     docs.into_iter()
         .map(|(stem, file, doc)| (stem, (file, doc)))
@@ -221,10 +224,7 @@ fn read_corpus(contract_dir: &Path, sigma_path: &Path) -> (Vec<Doc>, BTreeSet<St
         if file == sigma_path {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+        let Some(doc) = run_memo::document(file) else {
             continue; // a file that does not parse is the `validate` gate's business
         };
         let stem = file

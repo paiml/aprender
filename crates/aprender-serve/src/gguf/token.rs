@@ -407,27 +407,10 @@ fn greedy_longest_match(
     let mut remaining = processed;
     while !remaining.is_empty() {
         // Greedy longest match using character boundaries (not byte indices)
-        let mut best_byte_len = 0;
-        let mut best_id = None;
+        let best =
+            crate::tokenizer::longest_prefix_match(remaining, |p| token_to_id.get(p).copied());
 
-        // Collect character byte offsets for proper slicing
-        let char_indices: Vec<usize> = remaining
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain(std::iter::once(remaining.len()))
-            .collect();
-
-        // Try all prefixes up to 32 chars (reasonable max token length)
-        for char_count in 1..=char_indices.len().saturating_sub(1).min(32) {
-            let byte_end = char_indices[char_count];
-            let prefix = &remaining[..byte_end];
-            if let Some(&id) = token_to_id.get(prefix) {
-                best_byte_len = byte_end;
-                best_id = Some(id);
-            }
-        }
-
-        if let Some(id) = best_id {
+        if let Some((best_byte_len, id)) = best {
             tokens.push(id);
             remaining = &remaining[best_byte_len..];
         } else {

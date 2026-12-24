@@ -168,3 +168,25 @@ fn deleting_a_model_of_removes_exactly_that_modules_credit() {
         "discharged with no model_of is not L4"
     );
 }
+
+/// One closure keeps what it parsed for its later paths; the answers are those of a new closure per path.
+#[test]
+fn the_workspace_resolver_answers_each_path_as_a_fresh_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ont/code-bound");
+    let mut shared = workspace_resolver(&root);
+    let mut found = 0;
+    for path in [
+        "kern::nn::functional::softmax",
+        "kern::nn::functional::no_such_function",
+        "kern::nn::forward",
+        "kern::nope::f",
+        "kern::helper",
+        "bare",
+    ] {
+        let mut fresh = workspace_resolver(&root);
+        let answer = shared(path);
+        found += usize::from(answer.is_ok());
+        assert_eq!(answer, fresh(path), "{path}");
+    }
+    assert_eq!(found, 3);
+}

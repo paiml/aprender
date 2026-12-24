@@ -12,8 +12,10 @@
 //! serde drops from the typed `Contract`. Deterministic: files are visited in byte order and the graph is a set.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::ontology::rdf::{iri, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
+use crate::ontology::run_memo;
 
 /// Every `.yaml` under `contract_dir` except Σ itself, as triples. Files that do not parse contribute nothing —
 /// parse errors are the `validate` gate's verdict, not this extractor's.
@@ -27,9 +29,10 @@ pub fn extract(contract_dir: &Path) -> Graph {
 }
 
 /// Every contract document under `contract_dir` (Σ excluded), in byte order: `(stem, path relative to the
-/// repository root, raw YAML)`. The one walk every extractor shares, so they all see the same corpus.
+/// repository root, raw YAML)`. The one walk every extractor shares, so they all see the same corpus. A document is
+/// shared, not copied: within one lint or extraction run each file is parsed once.
 #[must_use]
-pub fn documents(contract_dir: &Path) -> Vec<(String, String, serde_yaml::Value)> {
+pub fn documents(contract_dir: &Path) -> Vec<(String, String, Rc<serde_yaml::Value>)> {
     let sigma_path = contract_dir.join("ontology.yaml");
     let mut files = Vec::new();
     crate::lint::collect_yaml_files(contract_dir, &mut files);
@@ -39,10 +42,7 @@ pub fn documents(contract_dir: &Path) -> Vec<(String, String, serde_yaml::Value)
         if file == &sigma_path {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+        let Some(doc) = run_memo::document(file) else {
             continue;
         };
         let stem = file

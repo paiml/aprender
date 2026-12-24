@@ -9,9 +9,9 @@ metadata:
     protocol correctness, tool dispatch integrity, session lifecycle
     state machine, transport abstraction safety, version negotiation,
     payload limits, cancellation, and error mapping.
-    Consumer of record: aprender-orchestrate (client role, feature
-    agents-mcp). Future consumer: aprender-mcp (server role, M5 migration
-    per apr-mcp-server-spec.md).
+    Consumer of record: aprender-mcp (server role, optional feature
+    pmcp-dispatcher, M5 migration per apr-mcp-server-spec.md). The MCP
+    client in aprender-orchestrate is hand-written and links no SDK.
   references:
   - Model Context Protocol Specification (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25)
   - JSON-RPC 2.0 Specification (jsonrpc.org)

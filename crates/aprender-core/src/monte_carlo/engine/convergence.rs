@@ -44,6 +44,15 @@ impl ConvergenceDiagnostics {
             .filter_map(SimulationPath::total_return)
             .collect();
 
+        self.update_from_returns(&returns);
+    }
+
+    /// Update diagnostics from the total returns of all paths so far, in path order.
+    ///
+    /// Same result as [`Self::update`] on those paths. A caller that updates
+    /// repeatedly while it adds paths keeps the returns and calls this, so each
+    /// path's return is computed once and not again on every update.
+    pub fn update_from_returns(&mut self, returns: &[f64]) {
         if returns.is_empty() {
             return;
         }
@@ -55,7 +64,7 @@ impl ConvergenceDiagnostics {
         let std = variance.sqrt();
 
         // Calculate ESS using batch means
-        self.ess = calculate_ess(&returns);
+        self.ess = ess_from_moments(returns, mean, variance);
 
         // Calculate MCSE
         self.mcse = if self.ess > 0.0 {
@@ -144,6 +153,19 @@ pub fn calculate_ess(values: &[f64]) -> f64 {
         return n as f64;
     }
 
+    let mean = values.iter().sum::<f64>() / n as f64;
+    let variance = values.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+    ess_from_moments(values, mean, variance)
+}
+
+/// Batch-means ESS for a caller that already has the sample mean and the
+/// (n - 1)-normalized sample variance of `values`.
+fn ess_from_moments(values: &[f64], grand_mean: f64, var_sample: f64) -> f64 {
+    let n = values.len();
+    if n < 10 {
+        return n as f64;
+    }
+
     // Use batch means method
     let batch_size = (n as f64).sqrt().ceil() as usize;
     let n_batches = n / batch_size;
@@ -161,18 +183,12 @@ pub fn calculate_ess(values: &[f64]) -> f64 {
         })
         .collect();
 
-    // Overall mean
-    let grand_mean = values.iter().sum::<f64>() / n as f64;
-
     // Variance of batch means
     let var_batch = batch_means
         .iter()
         .map(|m| (m - grand_mean).powi(2))
         .sum::<f64>()
         / (n_batches - 1) as f64;
-
-    // Sample variance
-    let var_sample = values.iter().map(|x| (x - grand_mean).powi(2)).sum::<f64>() / (n - 1) as f64;
 
     // ESS = n * var_sample / (batch_size * var_batch)
     if var_batch > 0.0 {
@@ -284,6 +300,80 @@ mod tests {
         assert!(diag.ess > 0.0);
         assert!(diag.mcse.is_finite());
         assert!(diag.relative_precision.is_finite());
+    }
+
+    /// The batch-means formula as one function with its own mean and variance
+    /// passes: the reference for `calculate_ess` and `ess_from_moments`.
+    fn reference_ess(values: &[f64]) -> f64 {
+        let n = values.len();
+        if n < 10 {
+            return n as f64;
+        }
+        let batch_size = (n as f64).sqrt().ceil() as usize;
+        let n_batches = n / batch_size;
+        if n_batches < 2 {
+            return n as f64;
+        }
+        let batch_means: Vec<f64> = (0..n_batches)
+            .map(|i| {
+                let start = i * batch_size;
+                let end = ((i + 1) * batch_size).min(n);
+                values[start..end].iter().sum::<f64>() / (end - start) as f64
+            })
+            .collect();
+        let grand_mean = values.iter().sum::<f64>() / n as f64;
+        let var_batch = batch_means
+            .iter()
+            .map(|m| (m - grand_mean).powi(2))
+            .sum::<f64>()
+            / (n_batches - 1) as f64;
+        let var_sample =
+            values.iter().map(|x| (x - grand_mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        if var_batch > 0.0 {
+            (n as f64 * var_sample / (batch_size as f64 * var_batch)).min(n as f64)
+        } else {
+            n as f64
+        }
+    }
+
+    #[test]
+    fn test_update_from_returns_equals_update_on_paths() {
+        for n in [1usize, 2, 9, 10, 11, 100, 257] {
+            let mut paths = create_test_paths(n, 7);
+            // A path without a positive start has no return and must be left out.
+            paths[n / 2].values[0] = 0.0;
+            let returns: Vec<f64> = paths
+                .iter()
+                .filter_map(SimulationPath::total_return)
+                .collect();
+
+            let mut from_paths = ConvergenceDiagnostics::new();
+            from_paths.update(&paths);
+            let mut from_returns = ConvergenceDiagnostics::new();
+            from_returns.update_from_returns(&returns);
+
+            assert_eq!(from_paths.ess.to_bits(), from_returns.ess.to_bits());
+            assert_eq!(from_paths.mcse.to_bits(), from_returns.mcse.to_bits());
+            assert_eq!(
+                from_paths.relative_precision.to_bits(),
+                from_returns.relative_precision.to_bits()
+            );
+            assert_eq!(
+                from_paths.running_mean_history,
+                from_returns.running_mean_history
+            );
+
+            assert_eq!(
+                calculate_ess(&returns).to_bits(),
+                reference_ess(&returns).to_bits()
+            );
+            if !returns.is_empty() {
+                assert_eq!(
+                    from_returns.ess.to_bits(),
+                    reference_ess(&returns).to_bits()
+                );
+            }
+        }
     }
 
     #[test]

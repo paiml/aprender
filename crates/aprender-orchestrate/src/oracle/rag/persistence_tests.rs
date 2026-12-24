@@ -3,8 +3,35 @@ use tempfile::TempDir;
 
 fn test_persistence() -> (RagPersistence, TempDir) {
     let tmp = TempDir::new().unwrap();
-    let persistence = RagPersistence::with_path(tmp.path().to_path_buf());
+    let persistence = RagPersistence::with_path(tmp.path().to_path_buf()).without_flush();
     (persistence, tmp)
+}
+
+// The flush is on for every caller outside this module, and the tests that skip it still check
+// the files a real save writes.
+#[test]
+fn test_flush_is_the_default_and_skipping_it_changes_no_file() {
+    assert!(RagPersistence::new().flush_before_rename);
+    let tmp = TempDir::new().unwrap();
+    let flushed = RagPersistence::with_path(tmp.path().to_path_buf());
+    assert!(flushed.flush_before_rename);
+    let (unflushed, unflushed_tmp) = test_persistence();
+    assert!(!unflushed.flush_before_rename);
+
+    let (index, docs) = (sample_index(), sample_docs());
+    flushed.save(&index, &docs, sample_sources()).unwrap();
+    unflushed.save(&index, &docs, sample_sources()).unwrap();
+
+    for name in [INDEX_FILE, DOCUMENTS_FILE, FINGERPRINTS_FILE] {
+        let expected = fs::read(tmp.path().join(name)).unwrap();
+        assert_eq!(fs::read(unflushed_tmp.path().join(name)).unwrap(), expected, "{name}");
+    }
+    let (expected, actual) = (flushed.stats().unwrap(), unflushed.stats().unwrap());
+    let (expected, actual) = (expected.unwrap(), actual.unwrap());
+    assert_eq!(actual.index_checksum, expected.index_checksum);
+    assert_eq!(actual.docs_checksum, expected.docs_checksum);
+    assert!(flushed.load().unwrap().is_some());
+    assert!(unflushed.load().unwrap().is_some());
 }
 
 fn sample_index() -> PersistedIndex {
@@ -909,8 +936,7 @@ mod proptests {
         // Property: Roundtrip preserves avg_doc_length
         #[test]
         fn prop_roundtrip_preserves_avg_doc_length(avg in 0.0f64..1000.0) {
-            let tmp = TempDir::new().unwrap();
-            let persistence = RagPersistence::with_path(tmp.path().to_path_buf());
+            let (persistence, _tmp) = test_persistence();
 
             let index = PersistedIndex {
                 avg_doc_length: avg,
@@ -949,8 +975,7 @@ mod proptests {
         // Property: Total chunks roundtrips correctly
         #[test]
         fn prop_total_chunks_roundtrip(chunks in 0usize..10000) {
-            let tmp = TempDir::new().unwrap();
-            let persistence = RagPersistence::with_path(tmp.path().to_path_buf());
+            let (persistence, _tmp) = test_persistence();
 
             let docs = PersistedDocuments {
                 total_chunks: chunks,

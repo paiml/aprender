@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 
 /// The triggers that put a workflow on the merge path.
 pub const MERGE_PATH_EVENTS: [&str; 4] =
@@ -605,9 +606,9 @@ impl DocStats {
 }
 
 /// `(stem, entity.ref, raw YAML)` for every contract whose `entity.type` is `ty` and whose `entity.ref` names a
-/// file.
+/// file. A document is shared, not copied: within one lint or extraction run each file is parsed once.
 #[must_use]
-pub fn entity_docs(contract_dir: &Path, ty: &str) -> Vec<(String, String, serde_yaml::Value)> {
+pub fn entity_docs(contract_dir: &Path, ty: &str) -> Vec<(String, String, Rc<serde_yaml::Value>)> {
     use super::pv_contract::scalar;
     super::pv_contract::documents(contract_dir)
         .into_iter()

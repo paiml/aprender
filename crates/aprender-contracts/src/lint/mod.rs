@@ -43,13 +43,15 @@ pub mod valid_under_gate;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 use serde::Serialize;
 
 use self::finding::LintFinding;
 use self::gates::{
-    load_binding, load_contracts, run_audit_gate, run_score_gate, run_validate_gate,
+    load_binding, load_contracts, load_corpus, run_audit_gate, run_score_gate, run_validate_gate,
+    Corpus, Spent,
 };
 use self::gates_extended::{
     check_stale_suppressions, run_enforce_gate, run_enforcement_level_gate,
@@ -57,6 +59,7 @@ use self::gates_extended::{
 };
 use self::rules::RuleSeverity;
 use crate::ontology::arming::{meet_armed, ArmedGates};
+use crate::ontology::run_memo;
 use crate::ontology::verdict::Verdict;
 
 /// Result of a single gate execution.
@@ -656,24 +659,17 @@ fn push_gate<F>(
     all_findings.append(&mut findings);
 }
 
-/// Per-contract timing: measure how long each contract's findings take to process,
-/// sorted by duration descending.
+/// Per-contract timing: how long validate, audit and score took on each contract, sorted by duration descending.
+/// The gates measure it as they run (a scoped run that stops after validate reports validate's time).
 fn per_contract_timings(
     contracts: &[(String, crate::schema::Contract)],
-    binding: Option<&crate::binding::BindingRegistry>,
+    spent: &Spent,
 ) -> Vec<(String, u64)> {
-    let mut contract_timings: Vec<(String, u64)> = Vec::with_capacity(contracts.len());
-    for (stem, contract) in contracts {
-        let ct_start = Instant::now();
-        // Validate
-        let _ = crate::schema::validate_contract(contract);
-        // Audit
-        let _ = crate::audit::audit_contract(contract);
-        // Score
-        let _ = crate::scoring::score_contract(contract, binding, stem);
-        let ct_ms = u64::try_from(ct_start.elapsed().as_micros() / 1000).unwrap_or(0);
-        contract_timings.push((format!("{stem}.yaml"), ct_ms));
-    }
+    let mut contract_timings: Vec<(String, u64)> = contracts
+        .iter()
+        .zip(spent.millis())
+        .map(|((stem, _), ms)| (format!("{stem}.yaml"), ms))
+        .collect();
     // Sort by duration descending
     contract_timings.sort_by_key(|b| std::cmp::Reverse(b.1));
     contract_timings
@@ -694,19 +690,28 @@ fn store_findings_in_cache(
     let crate_src_sha = cache::hash_crate_sources(*crate_dir);
     #[rustfmt::skip]
     let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}:{crate_src_sha}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
+    let shared = cache::KeyContext::new(contract_dir, *binding_path);
+    let mut by_stem: HashMap<&str, Vec<&LintFinding>> = HashMap::new();
+    for f in all_findings {
+        if let Some(stem) = f.contract_stem.as_deref() {
+            by_stem.entry(stem).or_default().push(f);
+        }
+    }
     for (stem, _) in contracts {
         stats.total += 1;
         let yaml_path = contract_dir.join(format!("{stem}.yaml"));
         let yaml_content = std::fs::read_to_string(&yaml_path).unwrap_or_default();
-        let hash = cache::contract_cache_key(&yaml_content, &rule_cfg, contract_dir, *binding_path);
+        let doc = run_memo::document(&yaml_path);
+        let hash = shared.key(&yaml_content, doc.as_deref(), &rule_cfg);
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {
             stats.misses += 1;
-            let contract_findings: Vec<_> = all_findings
-                .iter()
-                .filter(|f| f.contract_stem.as_deref() == Some(stem.as_str()))
-                .cloned()
+            let contract_findings: Vec<LintFinding> = by_stem
+                .get(stem.as_str())
+                .into_iter()
+                .flatten()
+                .map(|f| (*f).clone())
                 .collect();
             let _ = cache::cache_put(root, &hash, &contract_findings);
         }
@@ -720,6 +725,7 @@ fn run_gates_2_to_9(
     contracts: &[(String, crate::schema::Contract)],
     binding: Option<&crate::binding::BindingRegistry>,
     validation_passed: bool,
+    spent: &mut Spent,
     gates: &mut Vec<GateResult>,
     all_findings: &mut Vec<LintFinding>,
 ) {
@@ -727,7 +733,7 @@ fn run_gates_2_to_9(
     push_gate(
         gates,
         all_findings,
-        || run_audit_gate(contracts),
+        || run_audit_gate(contracts, spent),
         "audit",
         validation_passed,
     );
@@ -736,7 +742,7 @@ fn run_gates_2_to_9(
     push_gate(
         gates,
         all_findings,
-        || run_score_gate(contracts, binding, config.min_score),
+        || run_score_gate(contracts, binding, config.min_score, spent),
         "score",
         validation_passed,
     );
@@ -934,7 +940,7 @@ fn run_strict_test_binding_gate_if_enabled(
 fn finalize_findings(
     config: &LintConfig,
     contracts: &[(String, crate::schema::Contract)],
-    binding: Option<&crate::binding::BindingRegistry>,
+    spent: &Spent,
     validation_passed: bool,
     cache_root: Option<&std::path::Path>,
     stats: &mut cache::CacheStats,
@@ -943,9 +949,9 @@ fn finalize_findings(
 ) -> Vec<(String, u64)> {
     all_findings.append(&mut validate_findings);
 
-    // Per-contract timing: measure how long each contract's findings take to process
+    // Per-contract timing: what gates 1-3 spent on each contract
     let contract_timings = if validation_passed {
-        per_contract_timings(contracts, binding)
+        per_contract_timings(contracts, spent)
     } else {
         Vec::new()
     };
@@ -999,14 +1005,30 @@ fn check_contract_artifact(
     }
 }
 
+/// Does the contract declare `artifact` or `artifact_sha256`? Without either there is nothing to verify on disk.
+fn names_artifact(doc: &serde_yaml::Value) -> bool {
+    matches!(doc, serde_yaml::Value::Mapping(m)
+        if m.contains_key("artifact") || m.contains_key("artifact_sha256"))
+}
+
+/// [`crate::entity_style::detect_entity_style`] over a document that is already parsed.
+fn declared_style(doc: &serde_yaml::Value) -> Option<crate::entity_style::EntityStyle> {
+    let serde_yaml::Value::Mapping(map) = doc else {
+        return None;
+    };
+    let kind = map.get("metadata")?.get("kind")?.as_str()?;
+    crate::entity_style::EntityStyle::parse(&kind.trim().to_ascii_lowercase())
+}
+
 #[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
     for path in paths {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        check_contract_artifact(&path, &raw, gate, out);
-        let Some(st) = crate::entity_style::detect_entity_style(&raw) else { continue };
+        let Some(doc) = run_memo::document_of(&path, &raw) else { continue };
+        if names_artifact(&doc) { check_contract_artifact(&path, &raw, gate, out); }
+        let Some(st) = declared_style(&doc) else { continue };
         let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
         let path_c = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let pdir = path_c.parent().unwrap_or(&path_c);
@@ -1028,9 +1050,11 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
     }
 }
 
-/// Run all lint gates across a contract directory.
+/// Run all lint gates across a contract directory. The gates share one parse of the corpus and one resolution of
+/// its bindings; both are freed on return.
 pub fn run_lint(config: &LintConfig) -> LintReport {
     let overall_start = Instant::now();
+    let _memo = run_memo::scope();
     let mut gates = Vec::with_capacity(3);
     let mut all_findings = Vec::new();
     let mut stats = cache::CacheStats::default();
@@ -1042,11 +1066,19 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         Some(cache::cache_dir(config.contract_dir))
     };
 
-    let (contracts, parse_errors) = load_contracts(config.contract_dir);
+    let Corpus {
+        contracts,
+        paths,
+        parse_errors,
+    } = load_corpus(config.contract_dir);
+    let contracts = Rc::new(contracts);
+    run_memo::share_contracts(paths, &contracts);
     let binding = load_binding(config.binding_path);
+    let mut spent = Spent::over(contracts.len());
 
     // Gate 1: validate
-    let (mut validate_result, mut validate_findings) = run_validate_gate(&contracts, &parse_errors);
+    let (mut validate_result, mut validate_findings) =
+        run_validate_gate(&contracts, &parse_errors, &mut spent);
     lint_entity_style_contracts(
         config.contract_dir,
         &mut validate_result,
@@ -1061,6 +1093,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
             &contracts,
             binding.as_ref(),
             validation_passed,
+            &mut spent,
             &mut gates,
             &mut all_findings,
         );
@@ -1082,7 +1115,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
     let contract_timings = finalize_findings(
         config,
         &contracts,
-        binding.as_ref(),
+        &spent,
         validation_passed,
         cache_root.as_deref(),
         &mut stats,
@@ -1167,6 +1200,7 @@ pub fn run_named_gate_with(
     name: &str,
     shapes_opts: &shapes_gate::ShapesOptions,
 ) -> NamedGateOutcome {
+    let _memo = run_memo::scope();
     match name {
         "evidence" => NamedGateOutcome::Evidence(evidence_gate::run_evidence_gate(contract_dir)),
         "relations" => {
@@ -1207,7 +1241,8 @@ pub fn run_named_gate_with(
         }
         "validate" => {
             let (contracts, parse_errors) = load_contracts(contract_dir);
-            let (result, findings) = run_validate_gate(&contracts, &parse_errors);
+            let mut spent = Spent::over(contracts.len());
+            let (result, findings) = run_validate_gate(&contracts, &parse_errors, &mut spent);
             NamedGateOutcome::Ran {
                 result: Box::new(result),
                 findings,

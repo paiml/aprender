@@ -357,7 +357,7 @@ fn write_gguf_tensor(reader: &crate::format::gguf::GgufReader, t: &crate::format
             let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; quantize_q4_k_matrix_parallel(&d, shape)
         }
     } else {
-        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; d.iter().flat_map(|v| v.to_le_bytes()).collect()
+        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; apr_format::f32s_to_le_bytes(&d)
     };
     if bytes.len() != expected { return Err(AprenderError::FormatError { message: format!("tensor '{canonical}' size mismatch: got {}, planned {expected}", bytes.len()) }); }
     let pad = (align_64_u64(bytes.len() as u64) as usize) - bytes.len();

@@ -10,9 +10,9 @@
 //! so a build that arms nothing, or folds an absence into Fail, fails it too; `capcells-failadmit/` must PASS,
 //! so a build that treats Fail as NotRun fails it.
 
+use provable_contracts::ontology::{capability_cells, receipts};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 struct Run {
     code: i32,
@@ -190,14 +190,6 @@ fn lint_root(root: &Path) -> Run {
     }
 }
 
-/// ONE `pv lint contracts --gate shapes` over this repository, shared by every test that needs the real tree
-/// (the probe test and each `current_receipt`). The gate is not cached by pv and costs ~18s in a debug build, and
-/// the checkout is never written, so one snapshot serves them all.
-fn real_tree() -> &'static Run {
-    static REAL: OnceLock<Run> = OnceLock::new();
-    REAL.get_or_init(|| lint_root(&repo_root()))
-}
-
 /// The row's probe predicate over one run: `Ok(())` green, `Err(why)` red.
 fn probe(r: &Run) -> Result<(), String> {
     let v: serde_json::Value =
@@ -232,15 +224,33 @@ fn probe(r: &Run) -> Result<(), String> {
     }
 }
 
-/// The receipt of `host` at the current release V*, as the gate itself reports V* on this repository — never a
-/// pinned version, so the mutations follow the tree to whichever release it has receipts for (the branch was
-/// parked for a week because these paths named 0.69.1 and its base had only 0.68.2).
-fn current_receipt(host: &str) -> String {
-    let v = json(real_tree());
-    let v_star = v["capability_cells"]["v_star"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no v_star on this repository: {v}"));
+/// The current release V* of this repository, from the gate's own reader and its own V* rule — never a pinned
+/// version, so the mutations follow the tree to whichever release it has receipts for (the branch was parked for
+/// a week because these paths named 0.69.1 and its base had only 0.68.2). Calling the library reads a handful of
+/// receipts; asking `pv` for the same string is a whole gate run, and nextest repeats it in every test process.
+/// [`measured_at`] then holds the binary's report to this value.
+fn current_release() -> String {
+    let all = receipts::read_all(&repo_root())
+        .unwrap_or_else(|e| panic!("this repository's receipts: {e}"));
+    capability_cells::compute(&[], &all)
+        .unwrap_or_else(|e| panic!("V* of this repository: {e}"))
+        .v_star
+        .expect("this repository has at least one receipt")
+}
+
+/// The receipt of `host` at release `v_star`.
+fn receipt_of(v_star: &str, host: &str) -> String {
     format!("evidence/dogfood/models/{v_star}/{host}.json")
+}
+
+/// The gate measured the run at `v_star`, so the receipt a mutation edited is the one the gate graded.
+fn measured_at(r: &Run, v_star: &str) {
+    assert_eq!(
+        json(r)["capability_cells"]["v_star"],
+        v_star,
+        "the gate chose another V*\n{}",
+        show(r)
+    );
 }
 
 /// A scratch copy of the repository in which `rel` (and only it) is a real, writable file.
@@ -290,8 +300,9 @@ fn rung_row<'a>(v: &'a mut serde_json::Value, id: &str) -> &'a mut serde_json::V
 
 #[test]
 fn the_rows_probe_is_green_on_this_repository() {
-    let r = real_tree();
-    probe(r).unwrap_or_else(|why| panic!("ONT-4c5 probe RED on the tree: {why}\n{}", show(r)));
+    let r = lint_root(&repo_root());
+    probe(&r).unwrap_or_else(|why| panic!("ONT-4c5 probe RED on the tree: {why}\n{}", show(&r)));
+    measured_at(&r, &current_release());
 }
 
 #[test]
@@ -339,10 +350,10 @@ fn flipping_a_required_rung_to_optional_leaves_b_outside_the_domain() {
 #[test]
 fn a_not_run_label_on_a_current_release_row_rejects_naming_the_cell() {
     // the three labels are independent scratch trees: lint them concurrently (each is one ~18s gate run)
-    let receipt = current_receipt("lambda");
+    let v_star = &current_release();
+    let receipt = &receipt_of(v_star, "lambda");
     std::thread::scope(|s| {
         for label in ["DEFER", "MANUAL", "NO-VERDICT"] {
-            let receipt = &receipt;
             s.spawn(move || {
                 let (dir, f) = scratch_with(receipt);
                 edit_json(&f, |v| {
@@ -350,6 +361,7 @@ fn a_not_run_label_on_a_current_release_row_rejects_naming_the_cell() {
                 });
                 let r = lint_root(dir.path());
                 assert_eq!(r.code, 1, "{label}\n{}", show(&r));
+                measured_at(&r, v_star);
                 assert!(probe(&r).is_err(), "{label}");
                 assert!(
                     r.stdout.contains("qwen35-4b-q4km@lambda"),
@@ -363,7 +375,8 @@ fn a_not_run_label_on_a_current_release_row_rejects_naming_the_cell() {
 
 #[test]
 fn a_deleted_current_release_row_rejects_naming_the_cell() {
-    let (dir, f) = scratch_with(&current_receipt("gx10"));
+    let v_star = current_release();
+    let (dir, f) = scratch_with(&receipt_of(&v_star, "gx10"));
     edit_json(&f, |v| {
         let rows = v["rungs"].as_array_mut().expect("rungs");
         let n = rows.len();
@@ -372,6 +385,7 @@ fn a_deleted_current_release_row_rejects_naming_the_cell() {
     });
     let r = lint_root(dir.path());
     assert_eq!(r.code, 1, "{}", show(&r));
+    measured_at(&r, &v_star);
     assert!(r.stdout.contains("qwen35-0.8b-q4km@gx10"), "{}", show(&r));
 }
 

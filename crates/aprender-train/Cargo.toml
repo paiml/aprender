@@ -135,7 +135,7 @@ zip = { version = "9.0", default-features = false, features = ["deflate"] }  # R
 alimentar = { workspace = true, optional = true }  # Dataset loading with parquet/arrow support (gated behind parquet feature)
 
 [build-dependencies]
-provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
+aprender-build-sha = { workspace = true }  # #4369: env_key, the one CONTRACT_* key builder
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { workspace = true }  # #5326: build.rs reads contract YAML through saphyr, not unsafe-libyaml (RUSTSEC-2024-0449)
 

@@ -115,6 +115,38 @@ fn test_set_weight_makes_ready() {
 }
 
 #[test]
+fn test_zeroed_equals_loading_zero_tensors() {
+    // PROPERTY: zeroed() is the state a checkpoint of zeros leaves behind, so a
+    // loader that calls set_weight/set_bias afterwards cannot tell them apart.
+    let (inp, out) = (5, 3);
+    let zeroed = Linear::zeroed(inp, out);
+    let mut loaded = Linear::with_seed(inp, out, Some(1));
+    loaded.set_weight(Tensor::zeros(&[out, inp]));
+    loaded.set_bias(Tensor::zeros(&[out]));
+
+    let cached = |l: &Linear| l.weight_t.clone().expect("weight_t is cached");
+    let bias = |l: &Linear| l.bias.clone().expect("layer has a bias");
+    for (a, b) in [
+        (zeroed.weight.clone(), loaded.weight.clone()),
+        (cached(&zeroed), cached(&loaded)),
+        (bias(&zeroed), bias(&loaded)),
+    ] {
+        assert_eq!(a.shape(), b.shape());
+        assert_eq!(a.data(), b.data());
+        assert!(!a.requires_grad_enabled());
+    }
+
+    let x = Tensor::ones(&[2, inp]);
+    assert_eq!(zeroed.forward(&x).data(), loaded.forward(&x).data());
+
+    // Real weights installed afterwards take effect as on any other layer.
+    let mut layer = Linear::zeroed(inp, out);
+    layer.set_weight(Tensor::ones(&[out, inp]));
+    layer.set_bias(Tensor::ones(&[out]));
+    assert_eq!(layer.forward(&x).data(), &[6.0; 6]);
+}
+
+#[test]
 fn test_is_ready_implies_forward_succeeds() {
     // PROPERTY: If is_ready() == true, forward() does not panic
     let layer = Linear::new(8, 4);
