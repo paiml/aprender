@@ -1,16 +1,23 @@
 //! A judge (`contracts/world-lander-v1.yaml`). It calls [`step`] with a number nobody has fixed, and
 //! walks every tilt, every press and every answer to every question `step` asks.
-//! So far it accepts this and no more: a flying tick is one tick of the clock, tells a gravity of 7,
-//! leaves the tilt within six steps and asks at most 16 questions; an ended state stays as it is and
-//! is asked and told nothing. Nothing yet about the start, the fuel, the ground or the landing.
+//! So far it accepts this and no more. Fifteen facts about the clock, the tank, the speeds and the
+//! place are true at each of the 64 starts, and four other numbers tried give no start. Its 420 units
+//! of fuel, gravity of 7 and best push of 26 are claims of its own: it checks them and does not read
+//! them. A flying tick is one tick of the clock, tells that gravity, leaves the tilt within six steps
+//! and asks at most 16 questions; an ended state stays as it is and is asked and told nothing.
+//! Not yet: that a tick keeps the facts true, anything about the ground or the landing.
 #![allow(clippy::large_types_passed_by_value)] // `step` takes its state by value
-use crate::{step, Num, Phase, Press, State, Turn, G, TILT};
+use crate::{start, step, Num, Phase, Press, State, Turn, M, TILT};
 
 #[cfg(test)]
 mod tests;
 
 /// The most questions a flying tick may ask. The rules ask at most 14.
 const QUESTIONS: u32 = 16;
+/// The judge's own claims: a full tank, gravity, and the most push of one tick in any direction.
+const TANK: i64 = 420;
+const GRAVITY: i64 = 7;
+const BEST: i64 = 26;
 
 /// No tick gets more answers than this: a world that still asks would ask for ever.
 const STOP: u32 = 1_000;
@@ -34,13 +41,25 @@ impl Line {
         Line(Some(c))
     }
 
-    fn join(self, o: Line, with: fn(i64, i64) -> Option<i64>) -> Line {
+    fn join(self, o: Line, with: impl Fn(i64, i64) -> Option<i64>) -> Line {
         let (Some(a), Some(b)) = (self.0, o.0) else {
             return Line(None);
         };
         let mut c = [0; 7];
         let fits = (0..7).all(|k| with(a[k], b[k]).map(|v| c[k] = v).is_some());
         Line(fits.then_some(c))
+    }
+
+    fn times(self, k: i64) -> Line {
+        self.join(self, |a, _| a.checked_mul(k))
+    }
+
+    /// Is this the other line plus a plain number, zero or more?
+    fn covers(self, o: Line) -> bool {
+        let (Some(a), Some(b)) = (self.0, o.0) else {
+            return false;
+        };
+        a[1..] == b[1..] && a[0] >= b[0]
     }
 }
 
@@ -56,9 +75,42 @@ impl Num for Line {
     }
 }
 
-/// Why the judge refuses.
+const FACTS: usize = 15;
+type Facts = [Line; FACTS];
+
+/// Each line is zero or more. 160 is the fastest start sideways, 83 and 150 metres bound the box.
+#[rustfmt::skip]
+fn facts(s: &State<Line>, sum: Line, engine: Line) -> Facts {
+    let n = Line::n;
+    let burnt = n(TANK).minus(s.fuel);
+    let climb = BEST * TANK;
+    let reach = 160 + climb;
+    let fall = s.t.times(GRAVITY);
+    let told = engine.minus(fall);
+    [
+        s.fuel,                                      //  0 the tank is never below empty
+        burnt,                                       //  1 nor above full
+        s.t,                                         //  2 time never runs back
+        sum,                                         //  3 nor does the sum of the ticks
+        burnt.times(BEST).minus(fall).minus(s.vy),   //  4 climbing is paid for in fuel
+        s.vy.plus(fall),                             //  5 falling is paid for in time
+        n(160).plus(burnt.times(BEST)).minus(s.vx),  //  6 going right is paid for in fuel
+        n(160).plus(burnt.times(BEST)).plus(s.vx),   //  7 so is going left
+        s.x.plus(s.t.times(reach)),                  //  8 not too far left
+        n(83 * M).plus(s.t.times(reach)).minus(s.x), //  9 not too far right
+        told.minus(s.vy),                            // 10 the account adds up...
+        s.vy.minus(told),                            // 11 ...from both sides
+        s.y,                                         // 12 never under the ground
+        n(150 * M).plus(s.t.times(climb)).minus(sum.times(GRAVITY)).minus(s.y), // 13 gravity wins
+        s.y.minus(n(1)),                             // 14 above the ground
+    ]
+}
+
+/// Why the judge refuses. A number is the number of the fact.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
+    NotAStart,
+    FalseAtStart(usize),
     NotOneTick,
     GravityToldWrong,
     TiltedTooFar,
@@ -69,18 +121,20 @@ pub enum Refusal {
 type Yes<'a> = &'a mut dyn FnMut(Line) -> bool;
 type Tell<'a> = &'a mut dyn FnMut(i64, i64);
 type Rule<'a> = &'a dyn Fn(State<Line>, Press, Yes, Tell) -> State<Line>;
+type Begin<'a> = &'a dyn Fn(i64) -> Option<State<Line>>;
 
 fn rules(s: State<Line>, i: Press, yes: Yes, tell: Tell) -> State<Line> {
     step(s, i, &mut |v| yes(v), &mut |e, g| tell(e, g))
 }
 
-/// Reads the rules that fly the craft. Gives the number of cases walked: a case is one tilt,
-/// one press and one path of answers.
+/// Reads the starts and the rules that fly the craft. Gives the number of cases walked: a case is
+/// one tilt, one press and one path of answers.
 pub fn judge() -> Result<u32, Refusal> {
-    read(&rules)
+    read(&rules, &start)
 }
 
-fn read(world: Rule) -> Result<u32, Refusal> {
+fn read(world: Rule, begin: Begin) -> Result<u32, Refusal> {
+    at_the_start(begin)?;
     let mut cases = 0;
     for tilt in -TILT..=TILT {
         for turn in [Turn::Left, Turn::None, Turn::Right] {
@@ -98,6 +152,22 @@ fn read(world: Rule) -> Result<u32, Refusal> {
         }
     }
     Ok(cases)
+}
+
+/// Every fact is true at each of the 64 starts. Four other numbers are tried and give no start.
+fn at_the_start(begin: Begin) -> Result<(), Refusal> {
+    let zero = Line::n(0);
+    for k in [-1, 64, i64::MIN, i64::MAX] {
+        ensure(begin(k).is_none(), Refusal::NotAStart)?;
+    }
+    for k in 0..64 {
+        let fresh = |s: &State<Line>| s.t == zero && s.tilt == 0 && s.phase == Phase::Flying;
+        let s = begin(k).filter(fresh).ok_or(Refusal::NotAStart)?;
+        for (f, fact) in facts(&s, zero, zero).into_iter().enumerate() {
+            ensure(fact.covers(zero), Refusal::FalseAtStart(f))?;
+        }
+    }
+    Ok(())
 }
 
 /// Any state at all, at this tilt and in this phase.
@@ -132,7 +202,7 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
     ensure(q <= QUESTIONS, Refusal::TooManyQuestions)?;
     let tick = before.t.plus(Line::n(1));
     ensure(after.t == tick, Refusal::NotOneTick)?;
-    ensure(pull == Line::n(G), Refusal::GravityToldWrong)?;
+    ensure(pull == Line::n(GRAVITY), Refusal::GravityToldWrong)?;
     ensure((-TILT..=TILT).contains(&after.tilt), Refusal::TiltedTooFar)
 }
 
@@ -140,13 +210,13 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
 fn the_end_is_final(world: Rule, tilt: i64, i: Press) -> Result<(), Refusal> {
     for over in [Phase::Landed, Phase::Crashed] {
         let s = anything(tilt, over);
-        let (mut asked, mut told) = (0, 0);
+        let (mut asked, mut told) = (0, false);
         let mut yes = |_: Line| {
             count(&mut asked);
             asked % 2 == 0
         };
-        let after = world(s, i, &mut yes, &mut |_, _| told += 1);
-        ensure(after == s && asked == 0 && told == 0, Refusal::EndNotFinal)?;
+        let after = world(s, i, &mut yes, &mut |_, _| told = true);
+        ensure(after == s && asked == 0 && !told, Refusal::EndNotFinal)?;
     }
     Ok(())
 }

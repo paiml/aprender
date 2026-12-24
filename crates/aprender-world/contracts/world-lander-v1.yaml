@@ -1,5 +1,5 @@
 metadata:
-  version: "1.6.0"
+  version: "1.7.0"
   created: "2026-12-23"
   author: PAIML Engineering
   kind: pattern
@@ -7,7 +7,7 @@ metadata:
   references:
     - "aprender#9784"
 name: world-lander-v1
-version: "1.6.0"
+version: "1.7.0"
 scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot, a judge."
 status: active
 equations:
@@ -38,16 +38,18 @@ equations:
       - "tested: two states that change places 1 or 64 places apart give another number; not every change need show"
     lean_theorem: none — L4 not declared
   judge:
-    formula: "every tilt, press and path of answers of step, with numbers nobody has fixed"
-    domain: "the rules of step"
+    formula: "15 facts true at the 64 starts; every tilt, press and path of answers of step, with unknowns"
+    domain: "start and the rules of step"
     codomain: "the number of cases walked, or why not"
     invariants:
-      - "it calls step, holds no copy of a rule, and takes no number that overflowed for another"
+      - "it calls start and step, holds no copy of a rule; a number that overflowed covers nothing"
+      - "a full tank of 420, gravity 7 and a best push of 26 are claims of the judge, checked, not read"
     postconditions:
-      - "accepted means so far: a flying tick is one tick of the clock, tells gravity 7, keeps tilt in -6 to 6"
+      - "accepted means so far: 15 facts hold at each of 0 to 63, and -1, 64 and the i64 ends give no start"
+      - "a flying tick is one tick of the clock, tells gravity 7, keeps tilt in -6 to 6"
       - "and asks at most 16 questions; an ended state stays as it is, and is asked and told nothing"
       - "a tick that asks more than 1000 questions ends the judge with a panic, never accepted"
-      - "nothing yet about the start, the fuel, the ground or the landing"
+      - "not yet: that a tick keeps the facts true; nothing about the ground or the landing"
     lean_theorem: none — L4 not declared
 proof_obligations:
   - type: invariant
@@ -81,6 +83,6 @@ falsification_tests:
     if_fails: "a start outside the 64 exists, or a table entry changed"
   - id: FALSIFY-WORLD-LANDER-006
     rule: "the judge"
-    prediction: "it walks 7410 cases of the rules and refuses fourteen broken ones; a world that asks for ever ends it with a panic"
+    prediction: "it walks 7410 cases, refuses fourteen broken rules and five broken starts; the hard stop is at 1000"
     test: "cargo test -p aprender-world --lib -- judge::"
-    if_fails: "a rule changed, or the judge walks or checks less than it says"
+    if_fails: "a rule or a start changed, or the judge walks or checks less than it says"

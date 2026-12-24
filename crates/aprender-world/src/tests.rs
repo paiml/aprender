@@ -268,9 +268,12 @@ fn sixty_four_plays_never_move(w: World) -> bool {
 
 /// A number outside 0 to 63 begins nothing: no state and no play.
 fn only_the_64_starts_begin(w: World) -> bool {
-    let refused = |&k: &i64| super::start::<i64>(k).is_none() && play(k, |s, _| s).is_none();
+    let still = |k| play(k, |s, _| s); // one copy of `play` for a start and for none
+    let refused = |&k: &i64| super::start::<i64>(k).is_none() && still(k).is_none();
     [-1, 64, i64::MIN, i64::MAX].iter().all(refused)
-        && [0, 63].iter().all(|&k| go(w, start(k), COAST).t == 1)
+        && [0, 63]
+            .iter()
+            .all(|&k| go(w, start(k), COAST).t == 1 && still(k).is_some())
 }
 
 /// All 8 rows of 13, read through the world, against the rule written beside the table: sines in
