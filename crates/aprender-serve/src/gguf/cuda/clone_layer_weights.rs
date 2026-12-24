@@ -17,41 +17,25 @@ impl OwnedQuantizedModelCuda {
         let layer = &self.model.layers[layer_idx];
 
         // PAR-014: Capture original weight pointers BEFORE cloning for stable cache keys
-        let attn_output_cache_key = cuda_layer_weight_cache_key(
-            layer_idx,
-            "attn_out",
-            layer.attn_output_weight.data.as_ptr() as usize,
-        );
-        let ffn_up_cache_key = cuda_layer_weight_cache_key(
-            layer_idx,
-            "ffn_up",
-            layer.ffn_up_weight.data.as_ptr() as usize,
-        );
-        let ffn_down_cache_key = cuda_layer_weight_cache_key(
-            layer_idx,
-            "ffn_down",
-            layer.ffn_down_weight.data.as_ptr() as usize,
-        );
-        let qkv_cache_key =
-            match &layer.qkv_weight {
-                OwnedQKVWeights::Fused(ref tensor) => QkvCacheKey::Fused(
-                    cuda_layer_weight_cache_key(layer_idx, "qkv", tensor.data.as_ptr() as usize),
-                ),
-                OwnedQKVWeights::Separate {
-                    ref q,
-                    ref k,
-                    ref v,
-                } => QkvCacheKey::Separate {
-                    q: cuda_layer_weight_cache_key(layer_idx, "q", q.data.as_ptr() as usize),
-                    k: cuda_layer_weight_cache_key(layer_idx, "k", k.data.as_ptr() as usize),
-                    v: cuda_layer_weight_cache_key(layer_idx, "v", v.data.as_ptr() as usize),
-                },
-            };
-
-        let ffn_gate_cache_key = layer
-            .ffn_gate_weight
-            .as_ref()
-            .map(|w| cuda_layer_weight_cache_key(layer_idx, "gate", w.data.as_ptr() as usize));
+        let key = |role: &str, t: &OwnedQuantizedTensor| {
+            cuda_layer_weight_cache_key(layer_idx, role, t.data.as_ptr() as usize)
+        };
+        let attn_output_cache_key = key("attn_out", &layer.attn_output_weight);
+        let ffn_up_cache_key = key("ffn_up", &layer.ffn_up_weight);
+        let ffn_down_cache_key = key("ffn_down", &layer.ffn_down_weight);
+        let qkv_cache_key = match &layer.qkv_weight {
+            OwnedQKVWeights::Fused(ref t) => QkvCacheKey::Fused(key("qkv", t)),
+            OwnedQKVWeights::Separate {
+                ref q,
+                ref k,
+                ref v,
+            } => QkvCacheKey::Separate {
+                q: key("q", q),
+                k: key("k", k),
+                v: key("v", v),
+            },
+        };
+        let ffn_gate_cache_key = layer.ffn_gate_weight.as_ref().map(|w| key("gate", w));
         let ffn_gate_weight = layer.ffn_gate_weight.clone();
         let ffn_gate_bias = layer.ffn_gate_bias.clone();
 
@@ -559,35 +543,5 @@ fn cuda_lm_head_cache_key(ptr: usize) -> String {
 
 #[cfg(test)]
 mod cache_key_tests {
-    use super::{cuda_layer_weight_cache_key, cuda_lm_head_cache_key};
-    use std::collections::HashSet;
-
-    #[test]
-    fn test_cuda_layer_weight_cache_key_injectivity() {
-        let ptr = 0x1a2b_usize;
-        let k = cuda_layer_weight_cache_key(3, "q", ptr);
-        assert_eq!(k, "l3_q_0000000000001a2b");
-        assert_eq!(k.len(), "l3_q_".len() + 16);
-
-        // Same pointer with a different layer produces a distinct key.
-        assert_ne!(k, cuda_layer_weight_cache_key(4, "q", ptr));
-
-        // Same layer and pointer across all 8 roles produces 8 distinct keys.
-        let roles = [
-            "qkv", "q", "k", "v", "attn_out", "ffn_up", "ffn_down", "gate",
-        ];
-        let role_keys: HashSet<String> = roles
-            .iter()
-            .map(|role| cuda_layer_weight_cache_key(3, role, ptr))
-            .collect();
-        assert_eq!(role_keys.len(), roles.len());
-
-        // Same layer and role with a different pointer produces a distinct key.
-        assert_ne!(k, cuda_layer_weight_cache_key(3, "q", ptr + 1));
-
-        // LM head key has exact format and is disjoint from all layer keys.
-        let lm_head = cuda_lm_head_cache_key(ptr);
-        assert_eq!(lm_head, "lm_head_0000000000001a2b");
-        assert!(!role_keys.contains(&lm_head));
-    }
+    include!("clone_layer_weights_tests.rs");
 }
