@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **aprender-contracts**: `ontology::extract::pv_contract::documents`, `ontology::extract::claims::entity_docs` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
+- `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
+- **aprender-contracts**: `ontology::extract::pv_contract::documents` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
 - **aprender-core**: a new `BertLayer` starts at zero weights, as its documentation already said. It used to start at random ones. Initialise it before training from scratch.
 - **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast.
 - **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.

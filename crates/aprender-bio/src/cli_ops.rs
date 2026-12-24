@@ -12,7 +12,6 @@
 //! Lossy conversion follows APR-BIO-NB-001 §11: `FASTQ -> FASTA` drops quality scores
 //! and is refused unless the caller passes `allow_lossy = true`.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::fasta::FastaRecord;
@@ -407,11 +406,12 @@ pub fn featurize_kmers(
     }
     let width = u32::try_from(k).map_err(|e| unusable("BIO_ERR_K_RANGE", e))?;
     let seqs = sequences(format, input)?;
-    let mut counts: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut tally = KmerTally::default();
     for seq in &seqs {
-        add_canonical_counts(&mut counts, seq, width)?;
+        add_canonical_counts(&mut tally, seq, width)?;
     }
-    counts
+    tally
+        .finish()?
         .into_iter()
         .map(|(value, count)| {
             let key = usize::try_from(value).map_err(|e| unusable("BIO_ERR_KMER_RANGE", e))?;
@@ -420,19 +420,72 @@ pub fn featurize_kmers(
         .collect()
 }
 
-fn add_canonical_counts(
-    counts: &mut BTreeMap<u64, u32>,
-    seq: &[u8],
-    width: u32,
-) -> Result<(), CliOpError> {
-    let canonical = kmer::canonical_kmers(seq, width).map_err(|e| unusable("BIO_ERR_KMER", e))?;
-    for value in canonical.values {
-        let slot = counts.entry(value).or_insert(0);
-        *slot = slot
-            .checked_add(1)
-            .ok_or_else(|| unusable("BIO_ERR_KMER_OVERFLOW", "k-mer count exceeds u32"))?;
+fn add_canonical_counts(tally: &mut KmerTally, seq: &[u8], width: u32) -> Result<(), CliOpError> {
+    match kmer::canonical_kmers(seq, width) {
+        Ok(canonical) => tally.add(canonical.values),
+        // An overflow in an earlier sequence comes first.
+        Err(e) => tally.count_pending().and(Err(unusable("BIO_ERR_KMER", e))),
     }
-    Ok(())
+}
+
+/// Fewest values [`KmerTally`] gathers before it counts them (8 MiB of values).
+const MIN_TALLY_BATCH: usize = 1 << 20;
+
+/// Counts k-mer values by sorting them in batches: the values come in random
+/// order, where a sort is much cheaper than one map update per value.
+#[derive(Default)]
+struct KmerTally {
+    /// `(value, count)` of everything counted so far, sorted by value.
+    counts: Vec<(u64, u32)>,
+    /// Values not counted yet.
+    pending: Vec<u64>,
+}
+
+impl KmerTally {
+    /// Adds values. Counting waits for a batch at least as long as `counts`, so
+    /// the merges stay linear overall and memory follows the distinct values.
+    fn add(&mut self, values: Vec<u64>) -> Result<(), CliOpError> {
+        if self.pending.is_empty() {
+            self.pending = values;
+        } else {
+            self.pending.extend_from_slice(&values);
+        }
+        if self.pending.len() >= MIN_TALLY_BATCH.max(self.counts.len()) {
+            self.count_pending()?;
+        }
+        Ok(())
+    }
+
+    /// Sorts the pending values and merges their run lengths into `counts`.
+    fn count_pending(&mut self) -> Result<(), CliOpError> {
+        self.pending.sort_unstable();
+        let mut merged = Vec::with_capacity(self.counts.len());
+        let mut counted = std::mem::take(&mut self.counts).into_iter().peekable();
+        for run in self.pending.chunk_by(|a, b| a == b) {
+            let value = run[0];
+            while let Some(smaller) = counted.next_if(|&(v, _)| v < value) {
+                merged.push(smaller);
+            }
+            let before = counted
+                .next_if(|&(v, _)| v == value)
+                .map_or(0, |(_, count)| count);
+            let count = u32::try_from(run.len())
+                .ok()
+                .and_then(|n| before.checked_add(n))
+                .ok_or_else(|| unusable("BIO_ERR_KMER_OVERFLOW", "k-mer count exceeds u32"))?;
+            merged.push((value, count));
+        }
+        merged.extend(counted);
+        self.counts = merged;
+        self.pending.clear();
+        Ok(())
+    }
+
+    /// Every `(value, count)` pair, sorted by value.
+    fn finish(mut self) -> Result<Vec<(u64, u32)>, CliOpError> {
+        self.count_pending()?;
+        Ok(self.counts)
+    }
 }
 
 #[cfg(test)]
@@ -617,6 +670,99 @@ mod tests {
         assert_eq!(first, second);
         assert!(!first.is_empty());
         assert!(first.windows(2).all(|w| w[0].0 < w[1].0), "sorted by value");
+    }
+
+    /// Seeded xorshift values below `bound`.
+    fn generator() -> impl FnMut(u64) -> u64 {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        move |bound| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        }
+    }
+
+    #[test]
+    fn tally_agrees_with_one_map_update_per_value() {
+        let mut next = generator();
+        for round in 0..300 {
+            let mut want = std::collections::BTreeMap::<u64, u32>::new();
+            let mut tally = KmerTally::default();
+            for _ in 0..next(8) {
+                let distinct = [1, 7, 1000, 1 << 62][round % 4];
+                let values: Vec<u64> = (0..next(200)).map(|_| next(distinct)).collect();
+                for &value in &values {
+                    *want.entry(value).or_insert(0) += 1;
+                }
+                tally.add(values).expect("no overflow");
+                if next(2) == 0 {
+                    tally.count_pending().expect("no overflow");
+                }
+            }
+            let want: Vec<(u64, u32)> = want.into_iter().collect();
+            assert_eq!(tally.finish(), Ok(want));
+        }
+    }
+
+    #[test]
+    fn tally_counts_a_full_batch_without_being_asked() {
+        let mut tally = KmerTally::default();
+        tally.add(vec![3; MIN_TALLY_BATCH - 1]).expect("room");
+        assert!(tally.counts.is_empty());
+        tally.add(vec![1, 3]).expect("room");
+        assert_eq!(tally.counts, [(1, 1), (3, MIN_TALLY_BATCH as u32)]);
+        assert!(tally.pending.is_empty());
+    }
+
+    #[test]
+    fn tally_refuses_a_count_past_u32() {
+        let full = || KmerTally {
+            counts: vec![(5, u32::MAX - 1), (9, 1)],
+            pending: Vec::new(),
+        };
+        let mut tally = full();
+        tally.add(vec![5]).expect("pending");
+        assert_eq!(tally.finish(), Ok(vec![(5, u32::MAX), (9, 1)]));
+        let mut tally = full();
+        tally.add(vec![5, 9, 5]).expect("pending");
+        let err = tally.finish().expect_err("one too many");
+        assert_eq!(err.code, "BIO_ERR_KMER_OVERFLOW");
+        assert_eq!(err.exit_code, EXIT_INPUT_UNUSABLE);
+        // An overflow comes before the refusal of a later sequence.
+        let mut tally = full();
+        tally.add(vec![5, 5]).expect("pending");
+        let err = add_canonical_counts(&mut tally, b"AC!", 2).expect_err("overflow first");
+        assert_eq!(err.code, "BIO_ERR_KMER_OVERFLOW");
+        let err = add_canonical_counts(&mut full(), b"AC!", 2).expect_err("bad base");
+        assert_eq!(err.code, "BIO_ERR_KMER");
+    }
+
+    #[test]
+    fn featurize_agrees_with_one_map_update_per_kmer() {
+        let mut next = generator();
+        let mut fasta = String::new();
+        let mut seqs = Vec::new();
+        for record in 0..40 {
+            let len = 1 + next(300);
+            let seq: String = (0..len)
+                .map(|_| char::from(b"ACGTACGTACGTN"[next(13) as usize]))
+                .collect();
+            fasta.push_str(&format!(">r{record}\n{seq}\n"));
+            seqs.push(seq);
+        }
+        for k in [1, 2, 5, 21, 31] {
+            let mut want = std::collections::BTreeMap::<usize, u32>::new();
+            for seq in &seqs {
+                let canonical = kmer::canonical_kmers(seq.as_bytes(), k as u32).expect("ACGTN");
+                for value in canonical.values {
+                    *want.entry(value as usize).or_insert(0) += 1;
+                }
+            }
+            let want: Vec<(usize, u32)> = want.into_iter().collect();
+            let got = featurize_kmers(fasta.as_bytes(), BioFormat::Fasta, k);
+            assert_eq!(got, Ok(want), "k={k}");
+        }
     }
 
     #[test]

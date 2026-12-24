@@ -243,10 +243,148 @@ impl SVCRbf {
             }
         }
 
-        let mut smo = Smo::new(&signs, &kernel, self.c, self.tol);
-        smo.solve(self.max_iter);
-        let bias = smo.intercept();
-        let alpha = smo.alpha;
+        // SMO state.
+        let mut alpha = vec![0.0_f32; n_samples];
+        let mut bias = 0.0_f32;
+
+        // Decision-function value f(xᵢ) = Σⱼ αⱼ yⱼ K(j,i) + b.
+        // K is stored symmetrically, so row i holds the same values as column i.
+        let decision = |alpha: &[f32], bias: f32, i: usize| -> f32 {
+            let k_i = &kernel[i * n_samples..(i + 1) * n_samples];
+            let mut s = bias;
+            for j in 0..n_samples {
+                if alpha[j] != 0.0 {
+                    s += alpha[j] * signs[j] * k_i[j];
+                }
+            }
+            s
+        };
+
+        // Simplified SMO (Platt 1998 / Andrew Ng's CS229 variant): iterate until
+        // a pass changes no αᵢ. CS229 repeats such passes because it picks j at
+        // random; here every choice is deterministic, so after a pass without a
+        // change (which leaves α and b as they were) all later passes are equal.
+        let c = self.c;
+        let tol = self.tol;
+        // Deterministic second-index choice keeps fit reproducible.
+        let mut iter_count = 0usize;
+        let hard_cap = self.max_iter.saturating_mul(n_samples).max(n_samples);
+
+        while self.max_iter > 0 && iter_count < hard_cap {
+            let mut num_changed = 0;
+            for i in 0..n_samples {
+                iter_count += 1;
+                let e_i = decision(&alpha, bias, i) - signs[i];
+                let yi = signs[i];
+                let r_i = e_i * yi;
+
+                // KKT violation check.
+                if (r_i < -tol && alpha[i] < c) || (r_i > tol && alpha[i] > 0.0) {
+                    // Pick j ≠ i deterministically: maximize |E_i − E_j|.
+                    let mut best_j = usize::MAX;
+                    let mut best_delta = 0.0_f32;
+                    for j in 0..n_samples {
+                        if j == i {
+                            continue;
+                        }
+                        let e_j = decision(&alpha, bias, j) - signs[j];
+                        let delta = (e_i - e_j).abs();
+                        if delta > best_delta {
+                            best_delta = delta;
+                            best_j = j;
+                        }
+                    }
+                    if best_j == usize::MAX {
+                        continue;
+                    }
+                    let j = best_j;
+                    let e_j = decision(&alpha, bias, j) - signs[j];
+                    let yj = signs[j];
+
+                    let alpha_i_old = alpha[i];
+                    let alpha_j_old = alpha[j];
+
+                    // Compute L and H bounds.
+                    let (low, high) = if (yi - yj).abs() > 0.5 {
+                        // y_i != y_j
+                        (
+                            (alpha_j_old - alpha_i_old).max(0.0),
+                            c + (alpha_j_old - alpha_i_old).min(0.0),
+                        )
+                    } else {
+                        // y_i == y_j
+                        (
+                            (alpha_i_old + alpha_j_old - c).max(0.0),
+                            (alpha_i_old + alpha_j_old).min(c),
+                        )
+                    };
+                    if (high - low).abs() < 1e-12 {
+                        continue;
+                    }
+
+                    let k_ii = kernel[i * n_samples + i];
+                    let k_jj = kernel[j * n_samples + j];
+                    let k_ij = kernel[i * n_samples + j];
+                    let eta = 2.0 * k_ij - k_ii - k_jj;
+                    if eta >= 0.0 {
+                        // Non-positive-definite step; skip (rare with RBF).
+                        continue;
+                    }
+
+                    let mut alpha_j_new = alpha_j_old - yj * (e_i - e_j) / eta;
+                    alpha_j_new = alpha_j_new.clamp(low, high);
+                    if (alpha_j_new - alpha_j_old).abs() < 1e-6 {
+                        continue;
+                    }
+                    let alpha_i_new = alpha_i_old + yi * yj * (alpha_j_old - alpha_j_new);
+
+                    // Update bias (Platt's b1/b2).
+                    let b1 = bias
+                        - e_i
+                        - yi * (alpha_i_new - alpha_i_old) * k_ii
+                        - yj * (alpha_j_new - alpha_j_old) * k_ij;
+                    let b2 = bias
+                        - e_j
+                        - yi * (alpha_i_new - alpha_i_old) * k_ij
+                        - yj * (alpha_j_new - alpha_j_old) * k_jj;
+
+                    alpha[i] = alpha_i_new;
+                    alpha[j] = alpha_j_new;
+
+                    bias = if alpha_i_new > 0.0 && alpha_i_new < c {
+                        b1
+                    } else if alpha_j_new > 0.0 && alpha_j_new < c {
+                        b2
+                    } else {
+                        0.5 * (b1 + b2)
+                    };
+
+                    num_changed += 1;
+                }
+            }
+            if num_changed == 0 {
+                break;
+            }
+        }
+
+        // Recompute the intercept as libsvm does: average the bias implied by
+        // every FREE support vector (0 < αᵢ < C), for which the KKT conditions
+        // give yᵢ·f(xᵢ) = 1 exactly. This is far more accurate than the running
+        // Platt b1/b2 estimate and is what drives boundary parity with sklearn.
+        // `decision(α, 0, i)` is f(xᵢ) WITHOUT the bias, so b = yᵢ − Σⱼ αⱼyⱼK(j,i).
+        {
+            let mut b_sum = 0.0_f32;
+            let mut b_cnt = 0usize;
+            for i in 0..n_samples {
+                if alpha[i] > 1e-8 && alpha[i] < c - 1e-8 {
+                    b_sum += signs[i] - decision(&alpha, 0.0, i);
+                    b_cnt += 1;
+                }
+            }
+            if b_cnt > 0 {
+                bias = b_sum / b_cnt as f32;
+            }
+        }
 
         // Retain only support vectors (α > 0).
         let mut sv_rows: Vec<f32> = Vec::new();
@@ -349,191 +487,6 @@ impl SVCRbf {
     #[must_use]
     pub fn n_support_vectors(&self) -> usize {
         self.support_vectors.as_ref().map_or(0, |sv| sv.shape().0)
-    }
-}
-
-/// Simplified SMO (Platt 1998 / Andrew Ng's CS229 variant) on a precomputed kernel.
-#[derive(Debug, Clone)]
-struct Smo<'a> {
-    /// Labels as ±1.
-    signs: &'a [f32],
-    /// Full kernel matrix, `n × n`, where `n = signs.len()`.
-    kernel: &'a [f32],
-    c: f32,
-    tol: f32,
-    alpha: Vec<f32>,
-    bias: f32,
-}
-
-impl<'a> Smo<'a> {
-    fn new(signs: &'a [f32], kernel: &'a [f32], c: f32, tol: f32) -> Self {
-        Self {
-            signs,
-            kernel,
-            c,
-            tol,
-            alpha: vec![0.0; signs.len()],
-            bias: 0.0,
-        }
-    }
-
-    /// Runs passes over the data until one changes nothing, at most `max_iter`.
-    ///
-    /// CS229 waits for several unchanged passes in a row because it draws `j` at
-    /// random. Here a pass is a pure function of `(alpha, bias)`: `j` is chosen
-    /// deterministically, and [`Self::step`] writes `alpha` and `bias` only when it
-    /// reports a change. So after one unchanged pass every later pass would repeat
-    /// it, and stopping there gives the same result.
-    fn solve(&mut self, max_iter: usize) {
-        for _ in 0..max_iter {
-            if !self.pass() {
-                break;
-            }
-        }
-    }
-
-    /// One sweep over all samples; true when at least one step changed the state.
-    fn pass(&mut self) -> bool {
-        let mut changed = false;
-        for i in 0..self.signs.len() {
-            changed |= self.step(i);
-        }
-        changed
-    }
-
-    /// Decision-function value `f(xᵢ) = Σⱼ αⱼ yⱼ K(j,i) + bias`.
-    fn decision(&self, bias: f32, i: usize) -> f32 {
-        let (signs, kernel, alpha) = (self.signs, self.kernel, self.alpha.as_slice());
-        let n = signs.len();
-        let mut s = bias;
-        for j in 0..n {
-            if alpha[j] != 0.0 {
-                s += alpha[j] * signs[j] * kernel[j * n + i];
-            }
-        }
-        s
-    }
-
-    /// Prediction error `E_i = f(xᵢ) − yᵢ`.
-    fn error(&self, i: usize) -> f32 {
-        self.decision(self.bias, i) - self.signs[i]
-    }
-
-    /// Picks `j ≠ i` deterministically, which keeps `fit` reproducible: the first
-    /// maximum of `|E_i − E_j|`. Returns `j` and `E_j`.
-    fn second_index(&self, i: usize, e_i: f32) -> Option<(usize, f32)> {
-        let mut best = None;
-        let mut best_delta = 0.0_f32;
-        for j in 0..self.signs.len() {
-            if j == i {
-                continue;
-            }
-            let e_j = self.error(j);
-            let delta = (e_i - e_j).abs();
-            if delta > best_delta {
-                best_delta = delta;
-                best = Some((j, e_j));
-            }
-        }
-        best
-    }
-
-    /// The box `[low, high]` that keeps both multipliers in `[0, C]`.
-    fn bounds(&self, i: usize, j: usize) -> (f32, f32) {
-        let (alpha_i, alpha_j) = (self.alpha[i], self.alpha[j]);
-        if (self.signs[i] - self.signs[j]).abs() > 0.5 {
-            // y_i != y_j
-            (
-                (alpha_j - alpha_i).max(0.0),
-                self.c + (alpha_j - alpha_i).min(0.0),
-            )
-        } else {
-            // y_i == y_j
-            (
-                (alpha_i + alpha_j - self.c).max(0.0),
-                (alpha_i + alpha_j).min(self.c),
-            )
-        }
-    }
-
-    /// Optimizes `αᵢ` with its partner if `i` violates the KKT conditions. Returns
-    /// true if and only if it wrote `alpha` and `bias`.
-    fn step(&mut self, i: usize) -> bool {
-        let e_i = self.error(i);
-        let r_i = e_i * self.signs[i];
-        let violates_kkt =
-            (r_i < -self.tol && self.alpha[i] < self.c) || (r_i > self.tol && self.alpha[i] > 0.0);
-        if !violates_kkt {
-            return false;
-        }
-        let Some((j, e_j)) = self.second_index(i, e_i) else {
-            return false;
-        };
-        let (low, high) = self.bounds(i, j);
-        if (high - low).abs() < 1e-12 {
-            return false;
-        }
-
-        let n = self.signs.len();
-        let k_ii = self.kernel[i * n + i];
-        let k_jj = self.kernel[j * n + j];
-        let k_ij = self.kernel[i * n + j];
-        let eta = 2.0 * k_ij - k_ii - k_jj;
-        if eta >= 0.0 {
-            // Non-positive-definite step; skip (rare with RBF).
-            return false;
-        }
-
-        let (yi, yj) = (self.signs[i], self.signs[j]);
-        let (alpha_i_old, alpha_j_old) = (self.alpha[i], self.alpha[j]);
-        let alpha_j_new = (alpha_j_old - yj * (e_i - e_j) / eta).clamp(low, high);
-        if (alpha_j_new - alpha_j_old).abs() < 1e-6 {
-            return false;
-        }
-        let alpha_i_new = alpha_i_old + yi * yj * (alpha_j_old - alpha_j_new);
-
-        // Update bias (Platt's b1/b2).
-        let b1 = self.bias
-            - e_i
-            - yi * (alpha_i_new - alpha_i_old) * k_ii
-            - yj * (alpha_j_new - alpha_j_old) * k_ij;
-        let b2 = self.bias
-            - e_j
-            - yi * (alpha_i_new - alpha_i_old) * k_ij
-            - yj * (alpha_j_new - alpha_j_old) * k_jj;
-
-        self.alpha[i] = alpha_i_new;
-        self.alpha[j] = alpha_j_new;
-        self.bias = if alpha_i_new > 0.0 && alpha_i_new < self.c {
-            b1
-        } else if alpha_j_new > 0.0 && alpha_j_new < self.c {
-            b2
-        } else {
-            0.5 * (b1 + b2)
-        };
-        true
-    }
-
-    /// Recomputes the intercept as libsvm does: average the bias implied by every
-    /// FREE support vector (0 < αᵢ < C), for which the KKT conditions give
-    /// yᵢ·f(xᵢ) = 1 exactly. This is far more accurate than the running Platt b1/b2
-    /// estimate and is what drives boundary parity with sklearn. `decision(0, i)` is
-    /// f(xᵢ) WITHOUT the bias, so b = yᵢ − Σⱼ αⱼyⱼK(j,i). Without a free support
-    /// vector the running estimate stands.
-    fn intercept(&self) -> f32 {
-        let mut b_sum = 0.0_f32;
-        let mut b_cnt = 0usize;
-        for i in 0..self.signs.len() {
-            if self.alpha[i] > 1e-8 && self.alpha[i] < self.c - 1e-8 {
-                b_sum += self.signs[i] - self.decision(0.0, i);
-                b_cnt += 1;
-            }
-        }
-        if b_cnt > 0 {
-            b_sum / b_cnt as f32
-        } else {
-            self.bias
-        }
     }
 }
 
@@ -800,3 +753,7 @@ impl crate::traits::Estimator for SVCRbf {
 #[cfg(test)]
 #[path = "tests_svc_rbf.rs"]
 mod tests_svc_rbf;
+
+#[cfg(test)]
+#[path = "tests_svc_smo_reference.rs"]
+mod tests_svc_smo_reference;

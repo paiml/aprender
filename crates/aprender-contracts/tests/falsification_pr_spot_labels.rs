@@ -37,10 +37,10 @@ fn repo() -> PathBuf {
 const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
-// A pull_request run without the spot opt-in lands on tier2 (`workspace-test`) or on `ci` (`ci-gate` and `gate`, which
-// take seconds and must not wait for a build seat); push and merge_group keep clean-room.
+// A pull_request run without the spot opt-in lands on tier2 (`workspace-test`) or on `gate-light` (`ci-gate` and `gate`,
+// which only add up results, with no checkout on a pull request); push and merge_group keep clean-room.
 const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
-const X64_CI: &str = r#"["self-hosted","Linux","X64","ci"]"#;
+const GATE_LIGHT: &str = r#"["self-hosted","gate-light"]"#;
 /// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
 /// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
 /// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
@@ -183,7 +183,7 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
 fn canonical(job: &str) -> Option<String> {
     let (clean, pr) = match job {
         "workspace-test" => (WT, WT_TIER2),
-        "ci-gate" | "gate" => (X64, X64_CI),
+        "ci-gate" | "gate" => (X64, GATE_LIGHT),
         _ => return None,
     };
     Some(format!(
@@ -1788,14 +1788,20 @@ fn only_the_three_aggregators_may_take_the_spot_expression() {
         &var,
         "not its one canonical value",
     );
-    // the closing jobs back on the tier2 seats on a pull_request
+    // the closing jobs on any other label set on a pull_request
     for job in ["ci-gate", "gate"] {
-        let back = job_mut(job, X64_CI, &X64_CI.replace("\"ci\"", "\"tier2\""));
-        red(
-            &format!("{job}-back-on-tier2"),
-            &back,
-            "not its one canonical value",
-        );
+        for (n, set) in [
+            ("back-on-tier2", r#"["self-hosted","Linux","X64","tier2"]"#),
+            ("back-on-ci", r#"["self-hosted","Linux","X64","ci"]"#),
+            ("light-plus-x64", r#"["self-hosted","X64","gate-light"]"#),
+            (
+                "light-plus-spot",
+                r#"["self-hosted","gate-light","burst-x64"]"#,
+            ),
+        ] {
+            let m = job_mut(job, GATE_LIGHT, set);
+            red(&format!("{job}-{n}"), &m, "not its one canonical value");
+        }
     }
 }
 
@@ -1818,6 +1824,17 @@ fn moved_jobs_carry_no_checkout_cache_secret_or_write() {
         "github.event_name != 'pull_request' || true }}",
     );
     red("workspace-test-or-true", &or_skip, "runs on pull_request");
+    // the light seat holds only while gate's own checkout stays skipped on a pull_request
+    let gate_checkout = job_mut(
+        "gate",
+        "      - uses: actions/checkout@v7\n        if: github.event_name != 'pull_request'\n",
+        "      - uses: actions/checkout@v7\n",
+    );
+    red(
+        "gate-checkout-on-pr",
+        &gate_checkout,
+        "runs on pull_request",
+    );
     for job in ["ci-gate", "gate"] {
         for (n, step) in [
             ("checkout", "      - uses: actions/checkout@v7\n"),

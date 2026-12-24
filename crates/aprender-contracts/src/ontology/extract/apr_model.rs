@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::ontology::rdf::{iri, Graph, Term, RDF_TYPE};
 
 use super::gguf::{hex, model, ExtractError};
-use super::pv_contract::scalar;
+use super::pv_contract::{scalar, Document};
 
 pub const APR_MAGIC: &[u8; 4] = b"APR\0";
 pub const HEADER_SIZE: usize = 64;
@@ -167,9 +167,18 @@ pub fn emit_file(g: &mut Graph, stem: &str, rel: &str, bytes: &[u8]) -> Result<(
 
 /// Every contract under `contract_dir` whose `entity.type` is `apr-model` and whose `entity.ref` names a file.
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> AprStats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document], contract_dir: &Path, g: &mut Graph) -> AprStats {
     let mut stats = AprStats::default();
     let root = contract_dir.parent().unwrap_or(contract_dir);
-    for (stem, _rel, doc) in super::pv_contract::documents(contract_dir) {
+    for (stem, _rel, doc) in docs {
         let entity = doc.get("entity");
         if scalar(entity.and_then(|e| e.get("type"))).as_deref() != Some("apr-model") {
             continue;
@@ -179,7 +188,7 @@ pub fn extract(contract_dir: &Path, g: &mut Graph) -> AprStats {
         };
         let path = root.join(&r);
         match std::fs::read(&path) {
-            Ok(bytes) => match emit_file(g, &stem, &r, &bytes) {
+            Ok(bytes) => match emit_file(g, stem, &r, &bytes) {
                 Ok(()) => stats.files_read += 1,
                 Err(e) => stats.errors.push(e),
             },

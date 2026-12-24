@@ -985,17 +985,11 @@ fn finalize_findings(
 #[rustfmt::skip]
 pub(crate) const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.yaml,apr-code-eval-sandbox-v1.yaml,apr-code-eval-task-v1.yaml,apr-code-eval-verdict-v1.yaml,apr-code-no-arg-startup-v1.yaml,apr-code-toolcall-retention-v1.yaml,apr-eval-humaneval-harness-invariant-v1.yaml,apr-format-extraction-v1.yaml,apr-format-leaf-sovereignty-v1.yaml,apr-global-verbosity-wiring-v1.yaml,apr-lint-producers-v1.yaml,apr-mcp-stdio-drain-v1.yaml,apr-ship-007-gpu-stage-bisection-v1.yaml,apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml,bpe-training-perf-v1.yaml,crux-B-05-v1.yaml,crux-B-19-v1.yaml,crux-B-20-v1.yaml,crux-C-04-v1.yaml,crux-C-22-v1.yaml,crux-C-23-v1.yaml,crux-D-11-v1.yaml,crux-E-02-v1.yaml,crux-E-07-v1.yaml,crux-F-06-v1.yaml,crux-F-07-v1.yaml,crux-F-09-v1.yaml,crux-F-11-v1.yaml,crux-F-13-v1.yaml,crux-F-14-v1.yaml,crux-F-15-v1.yaml,crux-F-17-v1.yaml,crux-F-18-v1.yaml,crux-F-19-v1.yaml,crux-G-05-v1.yaml,crux-H-13-v1.yaml,crux-I-04-v1.yaml,crux-I-06-v1.yaml,crux-K-07-v1.yaml,crux-K-08-v1.yaml,crux-L-02-v1.yaml,crux-magnitude-measurement-v1.yaml,cuda-oxide-rope-parity-v1.yaml,decide-apr-v1.yaml,document-integrity-v1.yaml,laya-finetune-gate-v1.yaml,laya-parity-v1.yaml,ont-self-v1.yaml,ont-verdict-lattice-v1.yaml,pr-review-skill-v2.yaml,qwen3-moe-forward-gpu-v1.yaml,setfit-apr-v1.yaml";
 
-fn check_contract_artifact(
-    path: &Path,
-    raw: &str,
-    gate: &mut GateResult,
-    out: &mut Vec<LintFinding>,
-) {
+fn check_contract_artifact(path: &Path, raw: &str, out: &mut Vec<LintFinding>) {
     if let Err(msg) = crate::artifact_binding::verify_contract_artifact(
         path.parent().unwrap_or(Path::new(".")),
         raw,
     ) {
-        gate.passed = false;
         out.push(LintFinding::new(
             "PV-ENT-002",
             RuleSeverity::Error,
@@ -1024,30 +1018,40 @@ fn declared_style(doc: &serde_yaml::Value) -> Option<crate::entity_style::Entity
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
-    for path in paths {
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Some(doc) = run_memo::document_of(&path, &raw) else { continue };
-        if names_artifact(&doc) { check_contract_artifact(&path, &raw, gate, out); }
-        let Some(st) = declared_style(&doc) else { continue };
-        let is_symlink = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-        let path_c = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let pdir = path_c.parent().unwrap_or(&path_c);
-        let contracts_root = pdir.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
-        let repo_root = pdir.ancestors().find(|a| a.join(".git").exists());
-        let at_root = match (contracts_root, repo_root) {
-            (Some(cr), Some(rr)) => cr == rr.join("contracts"),
-            (Some(cr), None) => cr == pdir && !cr.ancestors().any(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("crates" | "docs"))),
-            _ => false,
-        };
-        let is_legacy = !is_symlink && at_root && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
-        if st == crate::entity_style::EntityStyle::Kernel && is_legacy { continue; }
-        let vr = crate::entity_style::validate_entity_yaml(st, &raw);
-        let f = path.display().to_string();
-        for msg in vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))) {
-            gate.passed = false;
-            out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone()));
-        }
+    // Only a file that names an artifact or a style can have such a finding; the run's own parse says which.
+    let docs = run_memo::documents(&paths);
+    let declares = |doc: &serde_yaml::Value| names_artifact(doc) || declared_style(doc).is_some();
+    let paths: Vec<_> = paths.into_iter().zip(docs).filter(|(_, doc)| doc.as_deref().is_some_and(declares)).map(|(path, _)| path).collect();
+    let before = out.len();
+    out.extend(crate::par::map(&paths, |path| entity_style_findings(path)).into_iter().flatten());
+    if out.len() > before { gate.passed = false; }
+}
+
+/// The artifact and entity-style findings of one contract file.
+#[rustfmt::skip]
+fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    let Ok(raw) = std::fs::read_to_string(path) else { return out };
+    check_contract_artifact(path, &raw, &mut out);
+    let Some(st) = crate::entity_style::detect_entity_style(&raw) else { return out };
+    let is_symlink = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let path_c = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let pdir = path_c.parent().unwrap_or(&path_c);
+    let contracts_root = pdir.ancestors().find(|a| a.file_name().and_then(|n| n.to_str()) == Some("contracts"));
+    let repo_root = pdir.ancestors().find(|a| a.join(".git").exists());
+    let at_root = match (contracts_root, repo_root) {
+        (Some(cr), Some(rr)) => cr == rr.join("contracts"),
+        (Some(cr), None) => cr == pdir && !cr.ancestors().any(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("crates" | "docs"))),
+        _ => false,
+    };
+    let is_legacy = !is_symlink && at_root && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
+    if st == crate::entity_style::EntityStyle::Kernel && is_legacy { return out; }
+    let vr = crate::entity_style::validate_entity_yaml(st, &raw);
+    let f = path.display().to_string();
+    for msg in vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))) {
+        out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone()));
     }
+    out
 }
 
 /// Run all lint gates across a contract directory. The gates share one parse of the corpus and one resolution of

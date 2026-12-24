@@ -14,7 +14,7 @@
 //   - libsvm / scikit-learn SVC dual formulation
 // =========================================================================
 
-use super::{Kernel, SVCRbf, Smo};
+use super::SVCRbf;
 use crate::classification::svc_rbf_sklearn_fixture as fix;
 use crate::primitives::Matrix;
 
@@ -198,66 +198,4 @@ fn falsify_svc_rbf_007_estimator_trait_parity() {
         frac >= 0.90,
         "FALSIFIED SVC-RBF-007: Estimator-trait grid parity {frac:.3} < 0.90"
     );
-}
-
-/// The stopping rule `fit` had before: up to `max_iter` unchanged passes in a row,
-/// capped at `max_iter * n` visited samples.
-fn solve_waiting_for_repeated_passes(smo: &mut Smo<'_>, max_iter: usize) {
-    let n = smo.signs.len();
-    let hard_cap = max_iter.saturating_mul(n).max(n);
-    let (mut passes, mut visited) = (0, 0);
-    while passes < max_iter && visited < hard_cap {
-        let changed = smo.pass();
-        visited += n;
-        passes = if changed { 0 } else { passes + 1 };
-    }
-}
-
-/// Stopping at the first unchanged pass gives the same multipliers and bias, bit for
-/// bit, as repeating it: on a converging problem, on one cut off by `max_iter`, and
-/// with no pass at all.
-#[test]
-fn test_first_unchanged_pass_is_a_fixed_point() {
-    // Every third training point: all four clusters, both classes.
-    let train_x = fix::TRAIN_X;
-    let rows: Vec<&[f32]> = train_x.chunks(2).step_by(3).collect();
-    let n = rows.len();
-    let signs: Vec<f32> = fix::TRAIN_Y
-        .iter()
-        .step_by(3)
-        .map(|&y| if y == 1 { 1.0 } else { -1.0 })
-        .collect();
-    let kernels = [
-        Kernel::Rbf { gamma: fix::GAMMA },
-        Kernel::Poly {
-            gamma: 1.0,
-            coef0: 1.0,
-            degree: 2,
-        },
-    ];
-    let mut converged = 0;
-    for kernel in kernels {
-        let gram: Vec<f32> = (0..n * n)
-            .map(|k| kernel.eval(rows[k / n], rows[k % n]))
-            .collect();
-        for c in [0.1_f32, 1.0, 50.0] {
-            for max_iter in [0, 1, 2, 40] {
-                let mut new = Smo::new(&signs, &gram, c, 1e-3);
-                new.solve(max_iter);
-                let mut old = Smo::new(&signs, &gram, c, 1e-3);
-                solve_waiting_for_repeated_passes(&mut old, max_iter);
-
-                let bits = |s: &Smo<'_>| s.alpha.iter().map(|a| a.to_bits()).collect::<Vec<u32>>();
-                assert_eq!(
-                    bits(&new),
-                    bits(&old),
-                    "{kernel:?} C={c} max_iter={max_iter}"
-                );
-                assert_eq!(new.bias.to_bits(), old.bias.to_bits());
-                assert_eq!(new.alpha.iter().any(|&a| a > 0.0), max_iter > 0);
-                converged += usize::from(!new.pass());
-            }
-        }
-    }
-    assert!(converged > 0, "no case reached an unchanged pass");
 }

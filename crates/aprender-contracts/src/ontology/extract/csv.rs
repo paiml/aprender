@@ -15,7 +15,7 @@ use crate::ontology::rdf::{iri, Graph, Term, ONT_BASE, RDF_TYPE};
 
 use super::claims::{self, DocStats};
 use super::gguf::{hex, ExtractError};
-use super::pv_contract::scalar;
+use super::pv_contract::{scalar, Document};
 
 /// The `csv:` vocabulary: `https://ont.paiml.dev/v1alpha1/csv/<name>`.
 #[must_use]
@@ -153,17 +153,26 @@ pub fn emit_file(
 
 /// Every `entity: {type: csv}` contract under `contract_dir`.
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> DocStats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document], contract_dir: &Path, g: &mut Graph) -> DocStats {
     let root = super::repo_root(contract_dir);
     let exists = |p: &str| root.join(p).exists();
     let mut stats = DocStats::default();
-    for (stem, r, doc) in claims::entity_docs(contract_dir, "csv") {
+    for (stem, r, doc) in claims::entity_docs_in(docs, "csv") {
         let producer = scalar(
             doc.get("entity")
                 .and_then(|e| e.get("properties"))
                 .and_then(|p| p.get("producer")),
         );
         match std::fs::read(root.join(&r)) {
-            Ok(bytes) => match emit_file(g, &stem, &r, &bytes, producer.as_deref(), &exists) {
+            Ok(bytes) => match emit_file(g, stem, &r, &bytes, producer.as_deref(), &exists) {
                 Ok(()) => stats.files_read += 1,
                 Err(e) => stats.errors.push(e),
             },

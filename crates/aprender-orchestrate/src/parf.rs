@@ -352,23 +352,11 @@ impl ParfAnalyzer {
     /// Find potentially dead code
     pub fn find_dead_code(&self) -> Vec<DeadCode> {
         let mut dead_code = Vec::new();
-        let mut referenced_symbols = HashSet::new();
-
-        // Collect all referenced symbols
-        for lines in self.file_cache.values() {
-            for line in lines {
-                // Simple heuristic: any identifier used in code
-                for def in self.symbol_definitions.keys() {
-                    if line.contains(def) {
-                        referenced_symbols.insert(def.clone());
-                    }
-                }
-            }
-        }
+        let unreferenced = self.unreferenced_symbols();
 
         // Find definitions that are never referenced
         for (symbol, defs) in &self.symbol_definitions {
-            if !referenced_symbols.contains(symbol) {
+            if unreferenced.contains(symbol.as_str()) {
                 for def in defs {
                     // Skip test functions
                     if def.context.contains("#[test]") || def.context.contains("test_") {
@@ -392,6 +380,39 @@ impl ParfAnalyzer {
         }
 
         dead_code
+    }
+
+    /// Symbols whose name occurs in no cached line.
+    ///
+    /// Simple heuristic: any occurrence of the name counts as a reference, the
+    /// defining line included. That line is the one most likely to hold the name,
+    /// so it is looked at first; the scan of all lines is left with the symbols
+    /// this does not settle, and drops each one at its first occurrence.
+    fn unreferenced_symbols(&self) -> HashSet<&str> {
+        let mut open: HashSet<&str> = self
+            .symbol_definitions
+            .iter()
+            .filter(|(symbol, defs)| !defs.iter().any(|def| self.defining_line_has(def, symbol)))
+            .map(|(symbol, _)| symbol.as_str())
+            .collect();
+
+        for line in self.file_cache.values().flatten() {
+            if open.is_empty() {
+                break;
+            }
+            open.retain(|symbol| !line.contains(symbol));
+        }
+        open
+    }
+
+    /// Does the cached line `def` points at contain `symbol`? Read from the cache,
+    /// not from `def.context`: a file indexed twice keeps its old definitions but
+    /// only its new text.
+    fn defining_line_has(&self, def: &SymbolReference, symbol: &str) -> bool {
+        def.line
+            .checked_sub(1)
+            .and_then(|i| self.file_cache.get(&def.file)?.get(i))
+            .is_some_and(|line| line.contains(symbol))
     }
 
     /// Generate analysis report

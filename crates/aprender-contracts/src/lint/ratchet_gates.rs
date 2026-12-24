@@ -30,7 +30,7 @@ use std::time::Instant;
 
 use crate::discharge::summary;
 use crate::ontology::extract::lean::base_under;
-use crate::ontology::run_memo::with_contract;
+use crate::ontology::run_memo::each_contract;
 use crate::schema::{Contract, ContractKind, LeanStatus};
 
 use super::finding::LintFinding;
@@ -272,16 +272,14 @@ pub fn run_depends_on_present_gate(contract_dir: &Path) -> RatchetOutcome {
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
     let (mut checked, mut kernels, mut without) = (0usize, 0usize, 0usize);
-    for file in &files {
-        // `kind()` already reads a `registry: true` kernel as Registry, so Kernel here is never a registry.
-        let Some((is_kernel, names_none)) = with_contract(file, |c| {
-            (
-                c.kind() == ContractKind::Kernel,
-                c.metadata.depends_on.is_empty(),
-            )
-        }) else {
-            continue;
-        };
+    // `kind()` already reads a `registry: true` kernel as Registry, so Kernel here is never a registry.
+    let read = each_contract(&files, |c| {
+        (
+            c.kind() == ContractKind::Kernel,
+            c.metadata.depends_on.is_empty(),
+        )
+    });
+    for (is_kernel, names_none) in read.into_iter().flatten() {
         checked += 1;
         if is_kernel {
             kernels += 1;
@@ -352,8 +350,8 @@ pub fn run_proved_is_derived_gate(contract_dir: &Path) -> RatchetOutcome {
     files.sort();
     let (mut checked, mut claims) = (0usize, 0usize);
     let mut underived = Vec::new();
-    for file in &files {
-        let Some(proved) = with_contract(file, proved_theorems) else {
+    for (file, proved) in files.iter().zip(each_contract(&files, proved_theorems)) {
+        let Some(proved) = proved else {
             continue;
         };
         checked += 1;

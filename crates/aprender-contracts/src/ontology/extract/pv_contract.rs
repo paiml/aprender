@@ -21,28 +21,36 @@ use crate::ontology::run_memo;
 /// parse errors are the `validate` gate's verdict, not this extractor's.
 #[must_use]
 pub fn extract(contract_dir: &Path) -> Graph {
+    extract_docs(&documents(contract_dir))
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document]) -> Graph {
     let mut g = Graph::new();
-    for (stem, rel, doc) in documents(contract_dir) {
-        extract_one(&mut g, &stem, &rel, &doc);
+    for (stem, rel, doc) in docs {
+        extract_one(&mut g, stem, rel, doc);
     }
     g
 }
 
-/// Every contract document under `contract_dir` (Σ excluded), in byte order: `(stem, path relative to the
-/// repository root, raw YAML)`. The one walk every extractor shares, so they all see the same corpus. A document is
-/// shared, not copied: within one lint or extraction run each file is parsed once.
+/// `(stem, path relative to the repository root, raw YAML)`. The YAML is shared, not copied: within one lint or
+/// extraction run each file is parsed once.
+pub type Document = (String, String, Rc<serde_yaml::Value>);
+
+/// Every contract document under `contract_dir` (Σ excluded), in byte order. The one walk every extractor
+/// shares, so they all see the same corpus.
+///
+/// It reads and parses the whole corpus: a caller with several uses for it reads it once and passes it on.
 #[must_use]
-pub fn documents(contract_dir: &Path) -> Vec<(String, String, Rc<serde_yaml::Value>)> {
+pub fn documents(contract_dir: &Path) -> Vec<Document> {
     let sigma_path = contract_dir.join("ontology.yaml");
     let mut files = Vec::new();
     crate::lint::collect_yaml_files(contract_dir, &mut files);
     files.sort();
+    files.retain(|file| file != &sigma_path);
     let mut out = Vec::new();
-    for file in &files {
-        if file == &sigma_path {
-            continue;
-        }
-        let Some(doc) = run_memo::document(file) else {
+    for (file, doc) in files.iter().zip(run_memo::documents(&files)) {
+        let Some(doc) = doc else {
             continue;
         };
         let stem = file

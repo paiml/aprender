@@ -18,7 +18,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::rc::Rc;
 
 /// The triggers that put a workflow on the merge path.
 pub const MERGE_PATH_EVENTS: [&str; 4] =
@@ -606,19 +605,29 @@ impl DocStats {
 }
 
 /// `(stem, entity.ref, raw YAML)` for every contract whose `entity.type` is `ty` and whose `entity.ref` names a
-/// file. A document is shared, not copied: within one lint or extraction run each file is parsed once.
+/// file.
 #[must_use]
-pub fn entity_docs(contract_dir: &Path, ty: &str) -> Vec<(String, String, Rc<serde_yaml::Value>)> {
-    use super::pv_contract::scalar;
-    super::pv_contract::documents(contract_dir)
+pub fn entity_docs(contract_dir: &Path, ty: &str) -> Vec<(String, String, serde_yaml::Value)> {
+    entity_docs_in(&super::pv_contract::documents(contract_dir), ty)
         .into_iter()
+        .map(|(stem, r, doc)| (stem.to_string(), r, doc.clone()))
+        .collect()
+}
+
+/// [`entity_docs`] over a corpus already read.
+pub(crate) fn entity_docs_in<'a>(
+    docs: &'a [super::pv_contract::Document],
+    ty: &str,
+) -> Vec<(&'a str, String, &'a serde_yaml::Value)> {
+    use super::pv_contract::scalar;
+    docs.iter()
         .filter_map(|(stem, _rel, doc)| {
             let entity = doc.get("entity");
             if scalar(entity.and_then(|e| e.get("type"))).as_deref() != Some(ty) {
                 return None;
             }
             let r = scalar(entity.and_then(|e| e.get("ref")))?;
-            Some((stem, r, doc))
+            Some((stem.as_str(), r, &**doc))
         })
         .collect()
 }

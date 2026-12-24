@@ -5,8 +5,10 @@
 #![deny(clippy::float_arithmetic, clippy::disallowed_types)]
 
 #[cfg(test)]
+#[macro_use]
 mod tests;
 
+pub mod judge;
 pub mod pilot;
 
 /// A whole number the rules add and subtract without knowing which kind they hold.
@@ -31,6 +33,8 @@ impl Num for i64 {
 pub const M: i64 = 4096;
 /// Gravity, per tick per tick: 1.62 m/s2 / 900 * 4096, rounded.
 pub const G: i64 = 7;
+/// The craft leans at most this many steps to either side.
+pub const TILT: i64 = 6;
 /// Fuel at the start, in ticks of burn.
 pub const FUEL: i64 = 420;
 /// The fastest safe touch-down, sideways and downward, per tick.
@@ -116,10 +120,10 @@ pub fn step<N: Num>(
         return s;
     }
     let one = N::n(1);
-    let tilt = (s.tilt + i.turn as i64).clamp(-6, 6);
+    let tilt = (s.tilt + i.turn as i64).clamp(-TILT, TILT);
     let burns = i.burn && yes(s.fuel.minus(one));
     let (side, up) = if burns {
-        PUSH[row(s.fuel, yes)][(tilt + 6) as usize]
+        PUSH[row(s.fuel, yes)][(tilt + TILT) as usize]
     } else {
         (0, 0)
     };

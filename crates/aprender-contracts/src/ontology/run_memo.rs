@@ -62,33 +62,29 @@ impl Drop for Scope {
 
 /// `file` as raw YAML, or `None` when it is unreadable or not YAML.
 pub(crate) fn document(file: &Path) -> Option<Rc<Value>> {
-    recall(file, || {
-        std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| parse(&text))
-    })
+    documents(&[file.to_path_buf()]).pop().flatten()
 }
 
-/// [`document`] for a caller that has just read `file` as `text`.
-pub(crate) fn document_of(file: &Path, text: &str) -> Option<Rc<Value>> {
-    recall(file, || parse(text))
-}
-
-fn parse(text: &str) -> Option<Rc<Value>> {
-    serde_yaml::from_str::<Value>(text).ok().map(Rc::new)
-}
-
-fn recall(file: &Path, read: impl FnOnce() -> Option<Rc<Value>>) -> Option<Rc<Value>> {
-    if let Some(hit) = MEMO.with_borrow(|m| m.documents.get(file).cloned()) {
-        return hit;
-    }
-    let doc = read();
+/// [`document`] of every file, in the order of `files`. The files this run has not read yet are read on several
+/// threads.
+pub(crate) fn documents(files: &[PathBuf]) -> Vec<Option<Rc<Value>>> {
+    let mut docs: Vec<Option<Option<Rc<Value>>>> =
+        MEMO.with_borrow(|m| files.iter().map(|f| m.documents.get(f).cloned()).collect());
+    let unread: Vec<usize> = (0..files.len()).filter(|&i| docs[i].is_none()).collect();
+    let read = crate::par::map(&unread, |&i| {
+        let text = std::fs::read_to_string(&files[i]).ok()?;
+        serde_yaml::from_str::<Value>(&text).ok()
+    });
     MEMO.with_borrow_mut(|m| {
-        if m.scopes > 0 {
-            m.documents.insert(file.to_path_buf(), doc.clone());
+        for (i, doc) in unread.into_iter().zip(read) {
+            let doc = doc.map(Rc::new);
+            if m.scopes > 0 {
+                m.documents.insert(files[i].clone(), doc.clone());
+            }
+            docs[i] = Some(doc);
         }
     });
-    doc
+    docs.into_iter().map(Option::flatten).collect()
 }
 
 /// Offer the contracts a run has loaded to its later gates; `paths[i]` is the file `contracts[i]` was read from.
@@ -102,18 +98,25 @@ pub(crate) fn share_contracts(paths: Vec<PathBuf>, contracts: &Rc<Vec<(String, C
     });
 }
 
-/// `read` over the contract in `file`: the shared one when the run loaded it, else parsed here. `None` when the
-/// file does not parse.
-pub(crate) fn with_contract<R>(file: &Path, read: impl FnOnce(&Contract) -> R) -> Option<R> {
-    let shared = MEMO.with_borrow(|m| {
-        m.contract_at
-            .get(file)
-            .map(|&at| (Rc::clone(&m.contracts), at))
+/// `read` over the contract in each file, in the order of `files`: the shared contract when the run loaded it, else
+/// one parsed here, on several threads. `None` for a file that does not parse.
+pub(crate) fn each_contract<R>(files: &[PathBuf], read: impl Fn(&Contract) -> R) -> Vec<Option<R>> {
+    let (shared, at): (_, Vec<Option<usize>>) = MEMO.with_borrow(|m| {
+        let at = files.iter().map(|f| m.contract_at.get(f).copied());
+        (Rc::clone(&m.contracts), at.collect())
     });
-    match shared {
-        Some((contracts, at)) => Some(read(&contracts[at].1)),
-        None => parse_contract(file).ok().map(|c| read(&c)),
-    }
+    let unread: Vec<&PathBuf> = files
+        .iter()
+        .zip(&at)
+        .filter_map(|(file, at)| at.is_none().then_some(file))
+        .collect();
+    let mut parsed = crate::par::map(&unread, |file| parse_contract(file).ok()).into_iter();
+    at.into_iter()
+        .map(|at| match at {
+            Some(at) => Some(read(&shared[at].1)),
+            None => parsed.next().flatten().map(|contract| read(&contract)),
+        })
+        .collect()
 }
 
 /// The binding resolution of `contract_dir`, computed by `resolve` the first time a scope asks for it.

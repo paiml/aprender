@@ -32,6 +32,118 @@ pub struct Merge {
     pub size: usize,
 }
 
+/// A linkage together with what it needs to update distances after a merge.
+enum LinkageState {
+    Single,
+    Complete,
+    /// Distances between single points.
+    Average(Vec<Vec<f32>>),
+    /// Centroid of each cluster.
+    Ward(Vec<Vec<f32>>),
+}
+
+impl LinkageState {
+    /// Distance between the freshly merged cluster `i` (which absorbed `j`)
+    /// and another cluster `k`.
+    fn merged_distance(
+        &self,
+        distances: &[Vec<f32>],
+        clusters: &[Vec<usize>],
+        (i, j): (usize, usize),
+        k: usize,
+    ) -> f32 {
+        match self {
+            // The extreme over all point pairs is the extreme of the two
+            // previous distances. `min` and `max` ignore NaN, so the starting
+            // value matters when a point distance is NaN.
+            Self::Single => f32::INFINITY.min(distances[i][k]).min(distances[j][k]),
+            Self::Complete => 0.0_f32.max(distances[i][k]).max(distances[j][k]),
+            Self::Average(points) => {
+                // Summed in member order: f32 addition is order-sensitive.
+                let sum: f32 = clusters[i]
+                    .iter()
+                    .flat_map(|&a| clusters[k].iter().map(move |&b| points[a][b]))
+                    .sum();
+                sum / (clusters[i].len() * clusters[k].len()) as f32
+            }
+            Self::Ward(centroids) => {
+                let centroid_dist =
+                    crate::nn::functional::euclidean_distance(&centroids[i], &centroids[k]);
+                let n1 = clusters[i].len() as f32;
+                let n2 = clusters[k].len() as f32;
+                // Lance-Williams Ward inter-cluster distance (scipy/sklearn):
+                //   d(A, B) = sqrt(2 * |A| * |B| / (|A| + |B|)) * ||c_A - c_B||_2
+                // Reduces to plain Euclidean for singleton merges (sqrt(2*1*1/2) = 1),
+                // consistent with the raw initial distance matrix. PMAT-849.
+                (2.0 * n1 * n2 / (n1 + n2)).sqrt() * centroid_dist
+            }
+        }
+    }
+}
+
+/// For each cluster, the closest active cluster with a larger index.
+///
+/// Finding the next pair to merge then costs O(n) instead of a scan of the
+/// whole distance matrix. The pair is the first one in (row, column) order
+/// that has the smallest distance, as in a full scan with `<`.
+struct NearestLater {
+    /// `(distance, column)` per row; the distance is infinite when the row is
+    /// inactive or has no finite distance.
+    rows: Vec<(f32, usize)>,
+}
+
+impl NearestLater {
+    fn new(distances: &[Vec<f32>], active: &[bool]) -> Self {
+        let rows = (0..distances.len())
+            .map(|row| Self::scan_row(distances, active, row))
+            .collect();
+        Self { rows }
+    }
+
+    fn scan_row(distances: &[Vec<f32>], active: &[bool], row: usize) -> (f32, usize) {
+        let mut best = (f32::INFINITY, usize::MAX);
+        if active[row] {
+            for (column, &dist) in distances[row].iter().enumerate().skip(row + 1) {
+                if active[column] && dist < best.0 {
+                    best = (dist, column);
+                }
+            }
+        }
+        best
+    }
+
+    /// The two closest active clusters and their distance.
+    fn closest_pair(&self) -> (usize, usize, f32) {
+        let mut closest = (0, 1, f32::INFINITY);
+        for (row, &(dist, column)) in self.rows.iter().enumerate() {
+            if dist < closest.2 {
+                closest = (row, column, dist);
+            }
+        }
+        closest
+    }
+
+    /// Repair the table after cluster `j` was merged into cluster `i < j`.
+    ///
+    /// Only distances to `i` changed and only `j` left, so a row needs a
+    /// rescan only when one of the two was its nearest.
+    fn after_merge(&mut self, distances: &[Vec<f32>], active: &[bool], i: usize, j: usize) {
+        self.rows[j] = Self::scan_row(distances, active, j);
+        self.rows[i] = Self::scan_row(distances, active, i);
+        for row in (0..j).filter(|&row| row != i && active[row]) {
+            let (best_dist, best_column) = self.rows[row];
+            if best_column == i || best_column == j {
+                self.rows[row] = Self::scan_row(distances, active, row);
+            } else if row < i {
+                let dist = distances[row][i];
+                if dist < best_dist || (dist == best_dist && i < best_column) {
+                    self.rows[row] = (dist, i);
+                }
+            }
+        }
+    }
+}
+
 /// Agglomerative (bottom-up) hierarchical clustering.
 ///
 /// Builds a tree of clusters (dendrogram) by iteratively merging
@@ -65,8 +177,9 @@ pub struct Merge {
 ///
 /// # Performance
 ///
-/// - Time complexity: O(n³) for naive implementation
-/// - Space complexity: O(n²) for distance matrix
+/// - Time complexity: O(n²) distances, then per merge typically O(n) distance
+///   updates (single, complete, Ward) or a sum over point pairs (average)
+/// - Space complexity: O(n²) for distance matrix (two of them for average)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgglomerativeClustering {
     /// Target number of clusters.
@@ -129,9 +242,8 @@ impl AgglomerativeClustering {
     #[allow(clippy::unused_self)]
     fn euclidean_distance(&self, x: &Matrix<f32>, i: usize, j: usize) -> f32 {
         let n_features = x.shape().1;
-        let row_i: Vec<f32> = (0..n_features).map(|k| x.get(i, k)).collect();
-        let row_j: Vec<f32> = (0..n_features).map(|k| x.get(j, k)).collect();
-        crate::nn::functional::euclidean_distance(&row_i, &row_j)
+        let row = |r: usize| &x.as_slice()[r * n_features..(r + 1) * n_features];
+        crate::nn::functional::euclidean_distance(row(i), row(j))
     }
 
     /// Calculate pairwise distance matrix.
@@ -149,99 +261,18 @@ impl AgglomerativeClustering {
         distances
     }
 
-    /// Find minimum distance between two active clusters.
-    #[allow(clippy::unused_self)]
-    fn find_closest_clusters(
-        &self,
-        distances: &[Vec<f32>],
-        active: &[bool],
-    ) -> (usize, usize, f32) {
-        let n = distances.len();
-        let mut min_dist = f32::INFINITY;
-        let mut min_i = 0;
-        let mut min_j = 1;
-
-        for i in 0..n {
-            if !active[i] {
-                continue;
-            }
-            for j in (i + 1)..n {
-                if !active[j] {
-                    continue;
-                }
-                if distances[i][j] < min_dist {
-                    min_dist = distances[i][j];
-                    min_i = i;
-                    min_j = j;
-                }
-            }
+    /// Set up the linkage for clusters of one point each.
+    fn linkage_state(&self, x: &Matrix<f32>, distances: &[Vec<f32>]) -> LinkageState {
+        match self.linkage {
+            Linkage::Single => LinkageState::Single,
+            Linkage::Complete => LinkageState::Complete,
+            Linkage::Average => LinkageState::Average(distances.to_vec()),
+            Linkage::Ward => LinkageState::Ward(
+                (0..distances.len())
+                    .map(|i| self.compute_centroid(x, &[i]))
+                    .collect(),
+            ),
         }
-
-        (min_i, min_j, min_dist)
-    }
-
-    /// Collect pairwise distances between two clusters.
-    fn pairwise_cluster_distances(
-        &self,
-        x: &Matrix<f32>,
-        cluster_a: &[usize],
-        cluster_b: &[usize],
-    ) -> Vec<f32> {
-        let mut dists = Vec::with_capacity(cluster_a.len() * cluster_b.len());
-        for &i in cluster_a {
-            for &j in cluster_b {
-                dists.push(self.euclidean_distance(x, i, j));
-            }
-        }
-        dists
-    }
-
-    /// Update distances for a newly merged cluster using specified linkage.
-    fn update_distances(
-        &self,
-        x: &Matrix<f32>,
-        distances: &mut [Vec<f32>],
-        clusters: &[Vec<usize>],
-        merged_idx: usize,
-        other_idx: usize,
-    ) {
-        let merged_cluster = &clusters[merged_idx];
-        let other_cluster = &clusters[other_idx];
-
-        let dist = match self.linkage {
-            Linkage::Single => {
-                let dists = self.pairwise_cluster_distances(x, merged_cluster, other_cluster);
-                dists.into_iter().fold(f32::INFINITY, f32::min)
-            }
-            Linkage::Complete => {
-                let dists = self.pairwise_cluster_distances(x, merged_cluster, other_cluster);
-                dists.into_iter().fold(0.0_f32, f32::max)
-            }
-            Linkage::Average => {
-                let dists = self.pairwise_cluster_distances(x, merged_cluster, other_cluster);
-                if dists.is_empty() {
-                    0.0
-                } else {
-                    dists.iter().sum::<f32>() / dists.len() as f32
-                }
-            }
-            Linkage::Ward => {
-                let merged_centroid = self.compute_centroid(x, merged_cluster);
-                let other_centroid = self.compute_centroid(x, other_cluster);
-                let centroid_dist =
-                    crate::nn::functional::euclidean_distance(&merged_centroid, &other_centroid);
-                let n1 = merged_cluster.len() as f32;
-                let n2 = other_cluster.len() as f32;
-                // Lance-Williams Ward inter-cluster distance (scipy/sklearn):
-                //   d(A, B) = sqrt(2 * |A| * |B| / (|A| + |B|)) * ||c_A - c_B||_2
-                // Reduces to plain Euclidean for singleton merges (sqrt(2*1*1/2) = 1),
-                // consistent with the raw initial distance matrix. PMAT-849.
-                (2.0 * n1 * n2 / (n1 + n2)).sqrt() * centroid_dist
-            }
-        };
-
-        distances[merged_idx][other_idx] = dist;
-        distances[other_idx][merged_idx] = dist;
     }
 
     /// Compute centroid of a cluster.
@@ -280,11 +311,13 @@ impl UnsupervisedEstimator for AgglomerativeClustering {
 
         // Calculate initial pairwise distances
         let mut distances = self.pairwise_distances(x);
+        let mut state = self.linkage_state(x, &distances);
+        let mut nearest = NearestLater::new(&distances, &active);
 
         // Merge until reaching target number of clusters
         while clusters.iter().filter(|c| !c.is_empty()).count() > self.n_clusters {
             // Find closest pair
-            let (i, j, dist) = self.find_closest_clusters(&distances, &active);
+            let (i, j, dist) = nearest.closest_pair();
 
             // Merge cluster j into cluster i
             let merged_cluster = clusters[j].clone();
@@ -300,13 +333,18 @@ impl UnsupervisedEstimator for AgglomerativeClustering {
             });
 
             // Update distances for merged cluster
-            #[allow(clippy::needless_range_loop)]
+            if let LinkageState::Ward(centroids) = &mut state {
+                centroids[i] = self.compute_centroid(x, &clusters[i]);
+            }
             for k in 0..n_samples {
                 if k == i || !active[k] {
                     continue;
                 }
-                self.update_distances(x, &mut distances, &clusters, i, k);
+                let dist = state.merged_distance(&distances, &clusters, (i, j), k);
+                distances[i][k] = dist;
+                distances[k][i] = dist;
             }
+            nearest.after_merge(&distances, &active, i, j);
         }
 
         // Assign labels
@@ -335,3 +373,7 @@ impl UnsupervisedEstimator for AgglomerativeClustering {
 #[cfg(test)]
 #[path = "tests_agglomerative_contract.rs"]
 mod tests_agglomerative_contract;
+
+#[cfg(test)]
+#[path = "tests_agglomerative_reference.rs"]
+mod tests_agglomerative_reference;

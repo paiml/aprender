@@ -20,6 +20,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
 
 use super::finding::LintFinding;
@@ -63,11 +64,9 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
     let mut checked = 0usize;
     let mut formal_prose = 0usize;
     let mut formal_total = 0usize;
-    for file in &files {
-        if file == &path {
-            continue;
-        }
-        let Some(doc) = crate::ontology::run_memo::document(file) else {
+    files.retain(|file| file != &path);
+    for (file, doc) in files.iter().zip(run_memo::documents(&files)) {
+        let Some(doc) = doc else {
             continue; // a file that does not parse is the `validate` gate's business, not Σ's
         };
         checked += 1;

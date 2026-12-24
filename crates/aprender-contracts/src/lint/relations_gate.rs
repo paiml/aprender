@@ -218,13 +218,11 @@ pub fn corpus_documents(
 fn read_corpus(contract_dir: &Path, sigma_path: &Path) -> (Vec<Doc>, BTreeSet<String>) {
     let mut files = Vec::new();
     super::collect_yaml_files(contract_dir, &mut files);
+    files.retain(|file| file != sigma_path);
     let mut docs: Vec<Doc> = Vec::new();
     let mut stems: BTreeSet<String> = BTreeSet::new();
-    for file in &files {
-        if file == sigma_path {
-            continue;
-        }
-        let Some(doc) = run_memo::document(file) else {
+    for (file, doc) in files.iter().zip(run_memo::documents(&files)) {
+        let Some(doc) = doc else {
             continue; // a file that does not parse is the `validate` gate's business
         };
         let stem = file

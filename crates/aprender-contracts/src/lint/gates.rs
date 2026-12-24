@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::audit::audit_contract;
 use crate::binding::{parse_binding, BindingRegistry};
-use crate::error::Severity;
+use crate::error::{ContractError, Severity};
 use crate::schema::{is_contract_yaml, parse_contract, validate_contract, Contract};
 use crate::scoring::{score_contract, ContractScore};
 
@@ -61,14 +61,14 @@ pub(crate) fn load_corpus(dir: &Path) -> Corpus {
     // Collapsing is handled by refusing ambiguous stems — see `duplicate_stems.rs`.
     yaml_paths.sort();
 
-    for path in yaml_paths {
+    for (path, contract) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
-        match parse_contract(&path) {
-            Ok(c) => parsed.push((path, (stem, c))),
+        match contract {
+            Ok(c) => parsed.push((path.clone(), (stem, c))),
             Err(e) => parse_errors.push((stem, e.to_string())),
         }
     }
@@ -104,6 +104,11 @@ impl Spent {
             .iter()
             .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
     }
+}
+
+/// [`parse_contract`] of every file, in the order of `files`.
+fn read_contracts(files: &[PathBuf]) -> Vec<Result<Contract, ContractError>> {
+    crate::par::map(files, |file| parse_contract(file))
 }
 
 /// Directories [`collect_yaml_files`] never descends into, at any depth. Named
@@ -416,6 +421,43 @@ mod tests {
         spent.charge(1, || std::thread::sleep(Duration::from_millis(2)));
         let ms: Vec<u64> = spent.millis().collect();
         assert!(ms[0] == 0 && ms[1] >= 4, "{ms:?}");
+    }
+
+    /// The corpus readers, one file after another: what they must return whatever the threads do.
+    #[test]
+    fn corpus_readers_equal_reading_the_files_in_turn() {
+        let t = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for i in 0..120 {
+            let p = t.path().join(format!("c{i:03}.yaml"));
+            let body: Vec<u8> = match i % 6 {
+                0 => format!("metadata: {{version: '{i}', description: d}}\n").into_bytes(),
+                1 => format!("metadata: {{version: '{i}'}}\nk: 1\nk: 2\n").into_bytes(),
+                2 => b"metadata: {version\n".to_vec(),
+                3 => vec![0xff, 0xfe],
+                4 => Vec::new(),
+                _ => format!("- {i}\n").into_bytes(),
+            };
+            if i % 30 != 29 {
+                std::fs::write(&p, body).unwrap(); // the rest are files that are not there
+            }
+            files.push(p);
+        }
+        let contract = |r: &Result<Contract, ContractError>| match r {
+            Ok(c) => format!("{c:?}"),
+            Err(e) => format!("{e:?} {e}"),
+        };
+        for n in [0, 1, 5, 120] {
+            let files = &files[..n];
+            let got: Vec<String> = read_contracts(files).iter().map(contract).collect();
+            let want: Vec<String> = files.iter().map(|f| contract(&parse_contract(f))).collect();
+            assert_eq!(got, want);
+        }
+        let ok = read_contracts(&files).iter().flatten().count();
+        assert!(
+            (20..100).contains(&ok),
+            "both outcomes must occur, {ok} parsed"
+        );
     }
 
     #[test]

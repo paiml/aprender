@@ -38,3 +38,5 @@ self-hosted-runner:
     - pr-x64
     - aprender
     - mq
+    # light seat for the two jobs that only add up results (ci.yml ci-gate and gate, pull_request)
+    - gate-light
