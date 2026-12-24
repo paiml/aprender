@@ -2050,6 +2050,10 @@ include!("handler_gpu_completion.rs");
 include!("server.rs");
 include!("server_embedding.rs");
 
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests_router_key_every_router.rs"]
+mod tests_router_key_every_router;
+
 #[cfg(test)]
 mod serve_auth_falsifier_tests {
     use super::*;
