@@ -58,7 +58,16 @@ proof_obligations:
       --prompt or -i, the file's own tokenizer.chat_template with --chat and --thinking,
       and --chat refused by name when the file carries no template. It stops on the file's
       end marks and names finish_reason "stop" or "length". Scope: these prompt options
-      only; the six sampling flags above do not reach the qwen4exp decoder yet.
+      only; the six sampling flags above do not reach the qwen4exp decoder yet, so they are
+      refused by name (ARSP-INV-004).
+  - id: ARSP-INV-004
+    type: invariant
+    property: >
+      OBEYED-OR-REFUSED (#8079): an option of a request reaches the decoder or is refused
+      by name; none is dropped. Held for qwen4exp, whose decode is greedy: `apr run` refuses
+      the sampling options, the repetition penalty, logprobs, a schema or grammar, a batch and the
+      trace options that record nothing, and its server refuses every field of the body or
+      of a message that it does not act on. A value that changes nothing is accepted.
 
 falsification_tests:
   - id: FALSIFY-RUN-SAMPLING-001
@@ -85,3 +94,15 @@ falsification_tests:
     test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
     expected_output: "test result: ok"
     if_fails: "a Qwen4 file is sent the bare text again, or --chat / --thinking / -i are dropped in silence."
+  - id: FALSIFY-RUN-SAMPLING-005
+    name: each_option_the_decoder_has_not_built_is_refused_by_name
+    prediction: "`apr run` on a small qwen4exp GGUF exits non-zero naming the flag for --temperature, --top-p, --top-k, --seed, --repeat-penalty, --logprobs, --json-schema, --grammar, --trace, --trace-steps, --trace-verbose and --trace-output, and still answers at the values that change nothing. It refuses --batch-jsonl by name."
+    test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
+    expected_output: "test result: ok"
+    if_fails: "a Qwen4 option is dropped in silence: the run exits 0 as if it had not been given."
+  - id: FALSIFY-RUN-SAMPLING-006
+    name: each_field_that_is_not_built_is_refused_by_name
+    prediction: "The router `apr serve run` builds for that file answers 501 naming the field for every field of the body or of a message that it does not act on, 400 for a max_tokens or a model of the wrong type and 404 for another model, and accepts the values that change nothing."
+    test_harness: "cargo test -p apr-cli --lib qwen4_run::tests::serve"
+    expected_output: "test result: ok"
+    if_fails: "a Qwen4 server drops a field of a request without a word."

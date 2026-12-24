@@ -460,6 +460,8 @@ fn execute_with_realizar(
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
         // #8079: the prompt, `-i`, `--chat` and `--thinking` mean what they mean on any GGUF.
+        // An option is obeyed or refused by name, and refused before the model loads.
+        super::qwen4_run::refuse_unbuilt_options(options)?;
         let config = realizar_config(model_path, input_path, options)?;
         let (chat, thinking) = (config.force_chat_template, config.thinking);
         let prompt = config.prompt.unwrap_or_default();

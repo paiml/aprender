@@ -146,3 +146,74 @@ fn gpu_on_a_build_without_a_backend_is_refused_by_name() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("--gpu was requested"), "{said}");
 }
+
+/// One row for each option the run would drop.
+#[test]
+fn each_option_the_decoder_has_not_built_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    let cases: [(&[&str], &str); 12] = [
+        (&["--temperature", "0.7"], "--temperature"),
+        (&["--top-p", "0.9"], "--top-p"),
+        (&["--top-k", "5"], "--top-k"),
+        (&["--seed", "1"], "--seed"),
+        (&["--repeat-penalty", "1.3"], "--repeat-penalty"),
+        (&["--logprobs", "3"], "--logprobs"),
+        (&["--json-schema", r#"{"type":"object"}"#], "--json-schema"),
+        (&["--grammar", "start: \"a\""], "--grammar"),
+        (&["--trace"], "--trace"),
+        (&["--trace-steps", "tokenize"], "--trace-steps"),
+        (&["--trace-verbose"], "--trace-verbose"),
+        (&["--trace-output", "never-written.json"], "--trace-output"),
+    ];
+    for (flags, named) in cases {
+        let mut args = vec!["--prompt", "Hi"];
+        args.extend_from_slice(flags);
+        let out = apr_run(&model, &args);
+        assert!(!out.status.success(), "{named} must not be dropped");
+        let answered = String::from_utf8_lossy(&out.stdout);
+        assert!(!answered.contains("\"tokens\""), "{answered}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let why = format!("{named} is not built for qwen4exp");
+        assert!(said.contains(&why), "{named}: {said}");
+    }
+}
+
+/// Values the greedy decoder already satisfies, and the trace levels that print for Qwen4.
+#[test]
+fn an_option_that_changes_nothing_is_accepted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    for flags in [
+        &["--temperature", "0"][..],
+        &["--top-p", "1"],
+        &["--top-k", "1"],
+        &["--top-k", "0"],
+        &["--top-k", "40"],
+        &["--seed", "299792458"],
+        &["--repeat-penalty", "1.0"],
+        &["--repeat-last-n", "8"],
+        &["--trace", "--trace-level", "payload"],
+    ] {
+        let mut args = vec!["--prompt", "Hi"];
+        args.extend_from_slice(flags);
+        assert_eq!(answer(&model, &args)["completion_tokens"], 4, "{flags:?}");
+    }
+}
+
+/// The batch loop loads a dense GGUF, which a Qwen4 file is not.
+#[test]
+fn batch_jsonl_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), None, Ends::Never);
+    let prompts = dir.path().join("prompts.jsonl");
+    std::fs::write(&prompts, "{\"prompt\":\"Hi\"}\n").expect("write the prompts");
+    let out = apr_run(
+        &model,
+        &["--batch-jsonl", prompts.to_str().expect("utf-8 path")],
+    );
+    assert!(!out.status.success(), "the batch must be refused");
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = "--batch-jsonl is not built for qwen4exp";
+    assert!(said.contains(why), "{said}");
+}

@@ -890,10 +890,10 @@ falsification_tests:
     if_fails: 'OpenAI SDK >= 1.40 clients lose their generation cap (the unknown key is ignored) and generation runs to the server default.'
   - id: FALSIFY-QWEN4-CHAT-8079
     name: every_message_is_sent_and_the_reason_for_the_end_is_true
-    prediction: 'On the router `apr serve run` builds for a small qwen4exp GGUF: /v1/chat/completions sends every message through the chat template in the file (46, 143 and 96 prompt tokens, read off the golden renderings) and obeys the thinking switch; finish_reason is "length" when the budget cut the answer and "stop" at an end mark; /v1/models lists the model; "stream": true, tool calls and reasoning in earlier messages are refused by name with 501; a file without a chat template refuses a chat request and still completes a prompt.'
+    prediction: 'On the router `apr serve run` builds for a small qwen4exp GGUF: /v1/chat/completions sends every message through the chat template in the file (46, 143 and 96 prompt tokens, read off the golden renderings) and obeys the thinking switch; finish_reason is "length" when the budget cut the answer and "stop" at an end mark; /v1/models lists the model; "stream": true and every other field it does not act on are refused by name with 501, unless the value changes nothing; a file without a chat template refuses a chat request and still completes a prompt.'
     test_harness: 'cargo test -p apr-cli --lib qwen4_run::tests::serve'
     expected_output: "test result: ok"
-    if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or ignores "stream" or an earlier tool call.'
+    if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or drops a field without a word.'
   - id: FALSIFY-QWEN4-PROMPT-8079
     name: every_message_is_in_the_prompt
     prediction: 'For every conversation of up to two messages out of fifteen, and 400 longer ones, the template of a public Qwen4 GGUF gives the prompt of the Lean model (Inference/Qwen4Messages.lean), and the messages read back from it are the ones sent. A role the template does not know is an error.'

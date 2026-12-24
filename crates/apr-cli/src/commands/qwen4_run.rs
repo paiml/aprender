@@ -65,6 +65,50 @@ pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) 
     Ok(stops)
 }
 
+/// The first `apr run` option this decoder has not built: refused by name, never dropped (#8079).
+/// It decodes greedily, so a sampling option is accepted only at a value that changes nothing.
+#[cfg(feature = "inference")]
+pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Result<()> {
+    let not_built =
+        |flag: &str| format!("{flag} is not built for qwen4exp yet: refused, not ignored (#8079)");
+    let constraints = [
+        (&o.constraint.json_schema, "--json-schema"),
+        (&o.constraint.grammar, "--grammar"),
+    ];
+    if let Some((_, flag)) = constraints.iter().find(|(given, _)| given.is_some()) {
+        return Err(CliError::ConstraintRefused(
+            crate::error::ConstraintRefusal {
+                kind: "SchemaUnsupportedPath",
+                message: format!("SchemaUnsupportedPath: {}", not_built(flag)),
+                removed_by: None,
+                finish_reason: None,
+            },
+        ));
+    }
+    let default = crate::commands::run::RunOptions::default();
+    // A basic trace records nothing for this decoder; the other levels print their estimates.
+    let chrome = o.trace && o.trace_level == "chrome";
+    let unbuilt = [
+        (o.temperature != 0.0, "--temperature"),
+        (o.top_p.is_some_and(|p| p != 0.0 && p != 1.0), "--top-p"),
+        (o.top_k > 1 && o.top_k != default.top_k, "--top-k"),
+        (o.seed != default.seed, "--seed"),
+        (o.logprobs_top_k > 0, "--logprobs"),
+        (
+            o.repeat_penalty != 1.0 && o.repeat_last_n > 0,
+            "--repeat-penalty",
+        ),
+        (o.trace_steps.is_some(), "--trace-steps"),
+        (o.trace_verbose, "--trace-verbose"),
+        (o.trace_output.is_some() && !chrome, "--trace-output"),
+        (o.trace && o.trace_level == "basic", "--trace"),
+    ];
+    match unbuilt.iter().find(|(set, _)| *set) {
+        Some((_, flag)) => Err(CliError::InvalidInput(not_built(flag))),
+        None => Ok(()),
+    }
+}
+
 #[cfg(feature = "inference")]
 pub(crate) struct Qwen4CpuSession {
     runner: realizar::qwen4_cpu_runner::Qwen4CpuRunner,

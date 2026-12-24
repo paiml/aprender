@@ -1139,6 +1139,12 @@ pub(crate) fn run_batch(
     let model_source = ModelSource::parse(source)?;
     let model_path = resolve_model(&model_source, false, false)?;
 
+    // #8079: the batch loop loads a dense GGUF, which a Qwen4 file is not: refused by name.
+    if super::qwen4_run::is_qwen4_gguf_path(&model_path) {
+        let why = "--batch-jsonl is not built for qwen4exp yet: refused, not ignored (#8079)";
+        return Err(CliError::InvalidInput(why.to_string()));
+    }
+
     let config = BatchInferenceConfig {
         model_path,
         max_tokens,
