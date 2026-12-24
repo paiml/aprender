@@ -27,6 +27,7 @@ pub mod owl;
 pub mod rdf;
 pub mod readme;
 pub mod receipts;
+pub mod shacl_terms;
 pub mod shapes;
 pub mod shapes_logic;
 pub mod shapes_strict;
