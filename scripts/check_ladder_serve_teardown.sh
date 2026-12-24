@@ -227,10 +227,12 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
   kill -9 "$pid" "$hpid" 2>/dev/null || true
 
   # nondump: execute-only server with unreadable /proc/<pid>/cwd must fail, never report clean
+  # Keep basename `sleep` so multicall coreutils (e.g. Ubuntu 25.10 uutils) dispatches on argv[0],
+  # while keeping `$TMP/fake_` in the path so `reap_pidfile` still matches.
   rm -f "$TMP/nondump.pid"
-  if [ ! -x "$TMP/fake_nondump" ]; then cp "$(command -v sleep)" "$TMP/fake_nondump" && chmod 111 "$TMP/fake_nondump"; fi
+  if [ ! -x "$TMP/fake_nondump/sleep" ]; then mkdir -p "$TMP/fake_nondump" && cp -L "$(command -v sleep)" "$TMP/fake_nondump/sleep" && chmod 111 "$TMP/fake_nondump/sleep"; fi
   port=$(( 20000 + (RANDOM % 20000) ))
-  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump" 60 & pid=$!
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 60 & pid=$!
   spid=""
   for _ in $(seq 1 50); do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] && break; sleep 0.1; done
   if [ -z "$spid" ]; then
