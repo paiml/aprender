@@ -760,7 +760,8 @@ fn check_bound_derived(rc: &serde_json::Value) -> std::result::Result<(), String
 #[test]
 fn committed_parity_receipts_hold_on_this_host() {
     let r = registry().expect("registry");
-    let mut measured = 0usize;
+    let mut expected_types = std::collections::BTreeSet::new();
+    let mut measured_types = std::collections::BTreeSet::new();
     for (entry, rc) in committed() {
         let id = rc["kernel_id"].as_str().expect("kernel_id");
         let path = entry["receipt"].as_str().expect("receipt path");
@@ -815,18 +816,35 @@ fn committed_parity_receipts_hold_on_this_host() {
             rc["margin"]["verdict"], "pass",
             "{path}: KTEST-02 margin verdict (max ≤ 1 under EM-DOT)"
         );
-        if !r
+        assert_eq!(row.backend, "cpu", "{id}: expected cpu backend receipt");
+        assert_eq!(
+            row.layout, "row_major",
+            "{id}: expected row_major layout receipt"
+        );
+        expected_types.insert(row.ggml_type);
+        let admitted = r
             .admit_for(
                 Backend::Cpu,
                 Target::host(),
                 row.ggml_type,
                 Layout::RowMajor,
             )
-            .is_ok_and(|admitted| admitted.kernel_id == id)
-        {
+            .unwrap_or_else(|e| panic!("{id}: admit_for failed on this host: {e}"));
+        if admitted.kernel_id != id {
+            let other_arch = row.arch != "any" && row.arch != host_arch();
+            let superseded_by_host_arch = row.arch == "any"
+                && admitted.arch == host_arch()
+                && admitted.source_fn == row.source_fn;
+            assert!(
+                other_arch || superseded_by_host_arch,
+                "{id}: not admitted on {} (admitted={}), yet neither foreign-arch nor superseded by a host-arch row for {}",
+                host_arch(),
+                admitted.kernel_id,
+                row.source_fn
+            );
             continue;
         }
-        measured += 1;
+        measured_types.insert(row.ggml_type);
         let now = measure(kernel(id), w, false);
         let now_margin = now.margin.expect("measured margin");
         assert!(
@@ -876,8 +894,14 @@ fn committed_parity_receipts_hold_on_this_host() {
         }
     }
     assert!(
-        measured > 0,
-        "no committed CPU parity receipts were measured on this host"
+        !expected_types.is_empty(),
+        "no committed CPU parity receipts found"
+    );
+    assert_eq!(
+        measured_types,
+        expected_types,
+        "every committed CPU ggml_type must have its host-admitted receipt live-measured on {}",
+        host_arch()
     );
 }
 

@@ -208,6 +208,18 @@ fn neon_parallel_policy_chunk_counts_and_error_propagation() {
             }
         });
     assert!(err_res.expect("some").is_err());
+
+    // Overflow guard: Q8_0Fmt has SUPERBLOCK_BYTES (34) > ELEMENTS_PER_SUPERBLOCK (32),
+    // so (usize::MAX - 31).div_ceil(32) * 34 would wrap without saturating_mul.
+    let mut ovf_out = vec![0.0f32; 256];
+    let ovf_res = neon_matvec4_parallel_with::<Q8_0Fmt, _>(
+        &[],
+        &[],
+        (usize::MAX - 31, 256),
+        &mut ovf_out,
+        |_, _, _, _, _| Ok(()),
+    );
+    assert!(ovf_res.expect("some").is_err());
 }
 
 #[test]

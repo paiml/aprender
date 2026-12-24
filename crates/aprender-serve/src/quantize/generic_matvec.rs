@@ -205,7 +205,9 @@ where
         return None;
     }
     let kernel = select_neon_kernel::<F>()?;
-    let bytes_per_row = d.0.div_ceil(F::ELEMENTS_PER_SUPERBLOCK) * F::SUPERBLOCK_BYTES;
+    let bytes_per_row =
+        d.0.div_ceil(F::ELEMENTS_PER_SUPERBLOCK)
+            .saturating_mul(F::SUPERBLOCK_BYTES);
     let needed = d.1.saturating_mul(bytes_per_row);
     if w.len() < needed || out.len() < d.1 {
         return Some(Err(RealizarError::InvalidShape {
