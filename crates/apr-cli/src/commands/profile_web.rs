@@ -1,10 +1,17 @@
 //! Loopback-only `axum` HTTP + SSE server for `apr profile --web` (`APR-PROFILE-WASM-MVU-001`).
 use crate::error::CliError;
 use serde::{Deserialize, Serialize};
-use std::io::{stderr, Read, Write};
-use std::{future::*, net::*, path::Path, sync::Arc};
+use std::{
+    future::*,
+    io::{stderr, ErrorKind, Read, Write},
+    net::*,
+    path::Path,
+    sync::Arc,
+};
+type IoRes = std::io::Result<()>;
 type Out<'a> = &'a mut (dyn Write + Send);
 type CliRes<T> = Result<T, CliError>;
+type AddrRes = CliRes<SocketAddr>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WebHotspot {
     pub(crate) name: String,
@@ -24,19 +31,23 @@ pub(crate) fn sort_hotspots(hs: &mut [WebHotspot]) {
 }
 impl ProfileWebSnapshot {
     pub(crate) fn from_model_path(p: &Path, no_gpu: bool, cmp: bool) -> CliRes<Self> {
-        if !p.exists() {
-            return Err(CliError::FileNotFound(p.to_path_buf()));
+        let meta = std::fs::metadata(p).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => CliError::FileNotFound(p.to_path_buf()),
+            _ => CliError::Io(e),
+        })?;
+        if !meta.is_file() {
+            let msg = format!("{} is not a regular file", p.display());
+            return Err(CliError::ValidationFailed(msg));
         }
-        let bytes = std::fs::metadata(p)?.len();
-        let read_n = std::fs::File::open(p)?.read(&mut [0u8; 4096])? as u64;
-        let (rem, denom) = (bytes.saturating_sub(read_n), bytes.max(1) as f64);
-        let pct = |b| (b as f64 / denom) * 100.0;
-        let mk = |n: &str, bytes| WebHotspot {
-            name: n.into(),
-            bytes,
-            percent: pct(bytes),
+        let (bytes, d) = (meta.len(), meta.len().max(1) as f64);
+        let n = (std::fs::File::open(p)?.read(&mut [0u8; 4096])? as u64).min(bytes);
+        let rem = bytes.saturating_sub(n);
+        let mk = |k: &str, b| WebHotspot {
+            name: k.into(),
+            bytes: b,
+            percent: b as f64 / d * 100.0,
         };
-        let mut hotspots = vec![mk("header_read", read_n), mk("body_remaining", rem)];
+        let mut hotspots = vec![mk("header_read", n), mk("body_remaining", rem)];
         sort_hotspots(&mut hotspots);
         Ok(Self {
             model: p.display().to_string(),
@@ -60,9 +71,8 @@ fn render_report(s: &ProfileWebSnapshot) -> String {
     let mut rows = String::new();
     for h in &s.hotspots {
         let (n, b, p) = (esc(&h.name), h.bytes, h.percent);
-        rows.push_str(&format!(
-            "<tr><td>{n}</td><td>{b}</td><td>{p:.1}%</td></tr>"
-        ));
+        let tr = format!("<tr><td>{n}</td><td>{b}</td><td>{p:.1}%</td></tr>");
+        rows.push_str(&tr);
     }
     format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>apr profile static report</title></head><body><h1>{}</h1><table><tbody>{rows}</tbody></table></body></html>", esc(&s.model))
 }
@@ -97,10 +107,7 @@ pub(crate) fn build_router(snap: ProfileWebSnapshot) -> axum::Router {
         .route("/static-report", get(report))
         .with_state(Arc::new(snap))
 }
-pub(crate) async fn drive_serve(
-    f: impl Future<Output = std::io::Result<()>>,
-    b: SocketAddr,
-) -> CliRes<SocketAddr> {
+pub(crate) async fn drive_serve(f: impl Future<Output = IoRes>, b: SocketAddr) -> AddrRes {
     f.await?;
     Ok(b)
 }
@@ -126,15 +133,12 @@ pub(crate) fn run_web_with(
     port: u16,
     cmp: bool,
     out: Out<'_>,
-    sig: impl Future<Output = std::io::Result<()>> + Send + 'static,
+    sig: impl Future<Output = IoRes> + Send + 'static,
 ) -> CliRes<()> {
     let snap = ProfileWebSnapshot::from_model_path(f, ng, cmp)?;
-    let rt = tokio::runtime::Runtime::new()?;
     let (tx, mut rx) = tokio::sync::oneshot::channel();
-    let shut = async move {
-        _ = sig.await.map_err(|e| tx.send(e));
-    };
-    rt.block_on(serve_with_shutdown(snap, port, out, shut))?;
+    let shut = async move { _ = sig.await.map_err(|e| tx.send(e)) };
+    tokio::runtime::Runtime::new()?.block_on(serve_with_shutdown(snap, port, out, shut))?;
     rx.try_recv().map_or(Ok(()), |e| Err(CliError::Io(e)))
 }
 pub(crate) fn run_web(f: &Path, ng: bool, port: u16, cmp: bool) -> CliRes<()> {

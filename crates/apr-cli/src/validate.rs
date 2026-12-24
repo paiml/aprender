@@ -488,6 +488,10 @@ fn dispatch_profile(
     // PMAT-192: CI mode takes precedence
     #[cfg(feature = "inference")]
     if web {
+        if ci || assert_throughput.is_some() || assert_p99.is_some() || assert_p50.is_some() {
+            let msg = "--web cannot be combined with --ci or --assert-*".into();
+            return Err(CliError::ValidationFailed(msg));
+        }
         return crate::commands::profile_web::run_web(file, no_gpu, port, compare_llamacpp);
     }
     if ci || assert_throughput.is_some() || assert_p99.is_some() || assert_p50.is_some() {

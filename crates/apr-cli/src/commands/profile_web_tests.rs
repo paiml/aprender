@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Write;
 use std::path::PathBuf;
 
 fn sample_snapshot(path: &Path, no_gpu: bool, compare: bool) -> ProfileWebSnapshot {
@@ -34,12 +33,12 @@ fn snapshot_rejects_missing_file_probes_real_files_and_sorts_hotspots() {
         "expected FileNotFound from run_web, got {err_run:?}"
     );
 
-    // Directory path must fail with CliError::Io (kills !p.exists() -> !p.is_file()).
+    // Directory path must fail closed with ValidationFailed (not a regular file).
     let dir = tempfile::tempdir().expect("temp dir");
     let err_dir = ProfileWebSnapshot::from_model_path(dir.path(), false, false).unwrap_err();
     assert!(
-        matches!(err_dir, CliError::Io(_)),
-        "expected CliError::Io for directory, got {err_dir:?}"
+        matches!(&err_dir, CliError::ValidationFailed(m) if m.contains("not a regular file")),
+        "expected ValidationFailed for directory, got {err_dir:?}"
     );
 
     // 1-byte file: header_read == 100.0% (kills bytes.max(1) -> bytes.max(2) giving 50.0%).
@@ -504,6 +503,19 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
                 "expected '{expected}', got {err_cmp:?}"
             );
 
+            // --web must fail closed when combined with --ci or --assert-*.
+            for args in [
+                vec!["apr", "profile", &path_str, "--web", "--ci"],
+                vec!["apr", "profile", &path_str, "--web", "--assert-throughput", "1.0"],
+            ] {
+                let bad_cli = crate::Cli::try_parse_from(args).expect("parse --web + --ci");
+                let err = crate::execute_command(&bad_cli).expect_err("must refuse --web + --ci");
+                assert!(
+                    matches!(&err, CliError::ValidationFailed(m) if m.contains("--web cannot be combined")),
+                    "expected ValidationFailed for --web + --ci/--assert-*, got {err:?}"
+                );
+            }
+
             let _ = done_tx.send(());
         })
         .expect("spawn");
@@ -532,7 +544,6 @@ async fn drive_serve_propagates_io_error_and_returns_bound_on_ok() {
 #[tokio::test]
 async fn banner_write_failure_surfaces_io_error() {
     use std::io;
-    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
     struct FailWriter;
@@ -613,20 +624,50 @@ fn run_web_with_surfaces_signal_err_exits_on_ok_and_run_web_stays_alive() {
         "expected CliError::Io(sigfail), got {sig_err:?}"
     );
 
-    // run_web success path on ephemeral port 0 stays alive >200ms with exact RecvTimeoutError::Timeout
-    // (kills panic-as-alive Disconnected and shutdown -> async {}!).
+    // Stay-alive + clean shutdown via oneshot (no leaked detached thread or process-global SIGINT).
     let model_path = tmp.path().to_path_buf();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<io::Result<()>>();
     let (exited_tx, exited_rx) = std::sync::mpsc::channel::<Result<(), CliError>>();
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let res = run_web(&model_path, false, 0, false);
+            let mut out = Vec::new();
+            let res = run_web_with(&model_path, false, 0, false, &mut out, async move {
+                stop_rx.await.unwrap_or(Ok(()))
+            });
             let _ = exited_tx.send(res);
         })
-        .expect("spawn run_web");
-    let early = exited_rx.recv_timeout(Duration::from_millis(200));
+        .expect("spawn run_web_with");
+    let early = exited_rx.recv_timeout(Duration::from_millis(120));
     assert!(
         matches!(early, Err(RecvTimeoutError::Timeout)),
-        "run_web must remain alive serving (Timeout, not Disconnected/Ok), got: {early:?}"
+        "server must remain alive while signal pending, got: {early:?}"
     );
+    let _ = stop_tx.send(Ok(()));
+    exited_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server must shut down within 5s")
+        .expect("clean shutdown");
+    handle.join().expect("join server thread");
+}
+
+#[test]
+fn snapshot_rejects_non_regular_files_without_hanging() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err_dir = ProfileWebSnapshot::from_model_path(dir.path(), false, false)
+        .expect_err("directory must be rejected");
+    assert!(
+        matches!(&err_dir, CliError::ValidationFailed(m) if m.contains("not a regular file")),
+        "expected regular-file ValidationFailed for dir, got {err_dir:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let err_zero = ProfileWebSnapshot::from_model_path(Path::new("/dev/zero"), false, false)
+            .expect_err("/dev/zero must be rejected");
+        assert!(
+            matches!(&err_zero, CliError::ValidationFailed(m) if m.contains("not a regular file")),
+            "expected regular-file ValidationFailed for /dev/zero, got {err_zero:?}"
+        );
+    }
 }
