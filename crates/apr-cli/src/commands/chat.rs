@@ -50,6 +50,10 @@ use std::time::Instant;
 
 // No fallback imports — inference feature is required for chat
 
+#[cfg(feature = "inference")]
+#[path = "chat_qwen4.rs"]
+mod chat_qwen4;
+
 /// Chat configuration options
 pub(crate) struct ChatConfig {
     /// Sampling temperature (0 = greedy)
@@ -174,6 +178,33 @@ pub(crate) fn run(
     // downstream — the banner, the session, the tokenizer, the generator — is handed this
     // one answer, so the banner can no longer name a format the loader did not use.
     let format = resolve_chat_format(path)?;
+
+    // #8079: a Qwen4 GGUF has a session of its own. What that has not built is refused by
+    // name, never warned about and dropped.
+    #[cfg(feature = "inference")]
+    if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+        chat_qwen4::refuse_unbuilt_flags(&[
+            (inspect, "--inspect"),
+            (trace, "--trace"),
+            (trace_steps.is_some(), "--trace-steps"),
+            (trace_verbose, "--trace-verbose"),
+            (trace_output.is_some(), "--trace-output"),
+            (!matches!(trace_level, "basic" | "none"), "--trace-level"),
+            (profile, "--profile"),
+        ])?;
+        let config = ChatConfig {
+            temperature,
+            top_p,
+            max_tokens,
+            system: system.map(String::from),
+            force_cpu,
+            accel_forced,
+            json,
+            thinking,
+            ..ChatConfig::default()
+        };
+        return chat_qwen4::run(path, format, &config);
+    }
 
     // GH-520: Warn on unimplemented trace/profile flags for chat mode
     if trace_steps.is_some() {

@@ -361,7 +361,7 @@ pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, u
 pub(crate) type Qwen4Run = (Vec<u32>, String, usize, f64, bool);
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-fn open_for_run(path: &Path, use_gpu: bool) -> Result<Qwen4CpuSession> {
+pub(crate) fn open_for_run(path: &Path, use_gpu: bool) -> Result<Qwen4CpuSession> {
     if use_gpu {
         #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0) }
         #[cfg(not(feature = "cuda"))] { Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())) }
@@ -369,7 +369,7 @@ fn open_for_run(path: &Path, use_gpu: bool) -> Result<Qwen4CpuSession> {
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
-fn decode_for_run(sess: &mut Qwen4CpuSession, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
+pub(crate) fn decode_for_run(sess: &mut Qwen4CpuSession, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
     let run = if stream {
         let mut out = std::io::stdout().lock();
         sess.generate_streaming(prompt, max_tokens, Some(&mut out))?
