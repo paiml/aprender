@@ -206,12 +206,21 @@ impl<'t> Parser<'t, '_> {
         Ok(())
     }
 
+    /// In strict mode, the scheme's rules for an IRI about to be used.
+    fn check_iri(&self, iri: &str) -> Result<(), Fail> {
+        if self.strict {
+            turtle_strict::iri(iri).map_err(|e| (self.next, e))?;
+        }
+        Ok(())
+    }
+
     /// An `<IRI>`, resolved.
     fn iri_ref(&mut self, what: &str) -> Result<String, Fail> {
         let Some(TokenKind::Iri(reference)) = self.peek() else {
             return self.expected(what);
         };
         let iri = resolve(self.base.as_deref(), reference).map_err(|e| (self.next, e))?;
+        self.check_iri(&iri)?;
         self.next += 1;
         Ok(iri)
     }
@@ -226,6 +235,7 @@ impl<'t> Parser<'t, '_> {
                     .get(prefix)
                     .ok_or_else(|| (self.next, format!("undefined prefix `{prefix}:`")))?;
                 let iri = format!("{namespace}{local}");
+                self.check_iri(&iri)?;
                 self.next += 1;
                 Ok(iri)
             }

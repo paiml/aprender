@@ -1,5 +1,82 @@
 use super::*;
 
+#[test]
+fn iris_that_follow_their_scheme() {
+    for good in [
+        "urn:example-data:ab/cd-e",
+        "urn:abc:x#f",
+        "urn:abc:x?+r",
+        "urn:abc:x?=q",
+        "urn:abc:/a",
+        "urn:ab-:é",
+        "URN:uuid:12345678-1234-1234-1234-12345678901A",
+        "uuid:12345678-1234-1234-1234-123456789012",
+        "http://h",
+        "HTTP://H/p?q/#f/?",
+        "http://h:80/",
+        "http://h:/p",
+        "http://1.2.3.4/",
+        "http://[::1]:8/",
+        "http://h_x/a:b@c!$&'()*+,;=",
+        "http://exämple.org/%41",
+        "file:///x",
+        "file://host/y",
+        "x:",
+        "x://",
+        "x://u@h/",
+        "tag:example.org,2026:x",
+        "mailto:a@b.org",
+        "about:blank",
+    ] {
+        assert_eq!(iri(good), Ok(()), "{good}");
+    }
+}
+
+#[test]
+fn iris_that_break_a_rule() {
+    for bad in [
+        "urn:",
+        "urn:x",
+        "urn:a:x",
+        "urn:-ab:x",
+        "urn:urn:x",
+        "urn:abc:",
+        "urn:abc:x?q",
+        "urn:abc:x?",
+        "urn:uuid:123",
+        "uuid:123",
+        "http:",
+        "http:x",
+        "http:/x",
+        "http://",
+        "http:///p",
+        "https:x",
+        "ftp://",
+        "http://u@h/",
+        "http://-h/",
+        "http://a.b-/",
+        "http://999.1.1.1/",
+        "http://h:8a/",
+        "x://h:a/",
+        "http://[::1/",
+        "http://[zz]/",
+        "http://h/a[1]",
+        "http://h/#[",
+        "http://h/%4",
+        "http://h/%zz",
+        "http://h/a#b#c",
+        "file:x",
+        "file://",
+        "rel",
+        "http://h/\u{e000}",
+        "http://h/\u{2028}",
+        "http://h/\u{ffff}",
+        "http://h/\u{149}",
+    ] {
+        assert!(iri(bad).is_err(), "{bad}");
+    }
+}
+
 fn xsd(name: &str, value: &str) -> Result<(), String> {
     literal(value, &format!("{XSD}{name}"))
 }

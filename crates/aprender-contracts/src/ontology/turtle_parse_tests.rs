@@ -325,6 +325,15 @@ fn strict_refuses_bad_iris_and_bad_lexical_forms_where_they_stand() {
         parse_strict(&text, "t", None, &mut BlankAllocator::new())
     };
     for (body, col, want) in [
+        ("<urn:x> :p :o .", 1, "bad IRI <urn:x>"),
+        (":s :p <http:o> .", 7, "no host"),
+        ("@prefix u: <urn:u:> .", 12, "bad IRI <urn:u:>"),
+        ("@base <urn:y> .", 7, "bad IRI"),
+        (
+            "@prefix h: <http://h/> . :s :p h:a\\#b\\#c .",
+            32,
+            "two `#`",
+        ),
         (":s :p \"x\"^^xsd:integer .", 12, "lexical form 'x'"),
         (":s :p \"x\"^^xsd:gYear .", 12, "not supported"),
     ] {
