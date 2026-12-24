@@ -109,8 +109,9 @@ impl EdgeTile<'_> {
     }
 }
 
-/// `R` rows by `V` vectors. The row count is a constant so that every sum stays in
-/// a register over the whole `kc` loop.
+/// `R` rows by `V` vectors. Both are constants and every loop runs over an index, so
+/// that an optimized build unrolls the loops and keeps each sum in a register over all
+/// `kc` steps. Iterator adapters did that only where the compiler inlined them.
 #[target_feature(enable = "avx512f")]
 unsafe fn rows_avx512<const R: usize, const V: usize>(
     kc: usize,
@@ -122,26 +123,26 @@ unsafe fn rows_avx512<const R: usize, const V: usize>(
     masks: [__mmask16; V],
 ) {
     let mut acc = [[_mm512_setzero_ps(); V]; R];
-    for (r, row) in acc.iter_mut().enumerate() {
-        for (v, sum) in row.iter_mut().enumerate() {
-            *sum = _mm512_maskz_loadu_ps(masks[v], c.add(r * ldc + v * 16));
+    for r in 0..R {
+        for v in 0..V {
+            acc[r][v] = _mm512_maskz_loadu_ps(masks[v], c.add(r * ldc + v * 16));
         }
     }
     for p in 0..kc {
         let mut b_row = [_mm512_setzero_ps(); V];
-        for (v, lane) in b_row.iter_mut().enumerate() {
-            *lane = _mm512_loadu_ps(b.add(p * nr + v * 16));
+        for v in 0..V {
+            b_row[v] = _mm512_loadu_ps(b.add(p * nr + v * 16));
         }
-        for (r, row) in acc.iter_mut().enumerate() {
+        for r in 0..R {
             let a_val = _mm512_set1_ps(*a.add(p * MR + r));
-            for (sum, lane) in row.iter_mut().zip(&b_row) {
-                *sum = _mm512_add_ps(*sum, _mm512_mul_ps(a_val, *lane));
+            for v in 0..V {
+                acc[r][v] = _mm512_add_ps(acc[r][v], _mm512_mul_ps(a_val, b_row[v]));
             }
         }
     }
-    for (r, row) in acc.iter().enumerate() {
-        for (v, sum) in row.iter().enumerate() {
-            _mm512_mask_storeu_ps(c.add(r * ldc + v * 16), masks[v], *sum);
+    for r in 0..R {
+        for v in 0..V {
+            _mm512_mask_storeu_ps(c.add(r * ldc + v * 16), masks[v], acc[r][v]);
         }
     }
 }
