@@ -259,7 +259,7 @@ served_cell() { # <fake_apr mode> <cells lib>: leaves $TMP/cell/manifest.jsonl
     serve_routes_cell' served_cell "$ROOT" "$2" > /dev/null 2>&1
 }
 CELLS="$ROOT/scripts/lib/crux_cells_serve_code.sh"
-m_n1() { served_cell good "$1"; manifest_assert x cell 'any(not r["refused"] for r in gen) and all(r["rc"] == 0 and out(r)["text"] for r in gen if not r["refused"])' | grep -q '  ok '; }
+m_n1() { local o; served_cell good "$1"; o=$(manifest_assert x cell 'any(not r["refused"] for r in gen) and all(r["rc"] == 0 and out(r)["text"] for r in gen if not r["refused"])') && [[ "$o" == *'  ok '* ]]; }
 if m_n1 "$CELLS"; then ok "N1 the serve cell asks apr serve for the model it serves (#7073)"
 else bad "N1 the serve cell asks apr serve for a name it does not serve: $(grep -ho 'http_404[^}]\{0,120\}' "$TMP"/cell/abc/serve/apr/*.json 2> /dev/null | head -n 1)"; fi
 served_cell unnamed "$CELLS"
