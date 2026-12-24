@@ -72,7 +72,7 @@ find_uses_ref() {
 # Read: .github/workflows, *.sh, *.yml and *.cmd under ci/ and scripts/ (not this
 # file), and the root rust-toolchain.toml.
 #
-# OPEN SITES, each one exact line in one file. When the line goes, the entry is stale
+# OPEN SITES, each one exact line in one file. When the line or its file goes, the entry is stale
 # and the guard is RED until the entry goes too.
 #   1. The newest-stable clippy script installs stable on purpose (nightly job).
 #   2. The vendored `security` job's toolchain step names no version, so the driver
@@ -107,6 +107,18 @@ scan_toolchains() {
       if (step_col && !step_ok) report(step_ln, "no exact toolchain, so the driver installs stable", step_txt)
       step_col = 0
     }
+    # A message is text, not a command: drop what echo or printf quotes, in any command of
+    # the line. A double-quoted string that runs a command is still read.
+    function quiet(s,   out, a) {
+      while (match(s, /(^|[ \t;&|({])(echo|printf)/)) {
+        out = out substr(s, 1, RSTART + RLENGTH - 1); s = substr(s, RSTART + RLENGTH)
+        while (match(s, /^[ \t]+("([^"\\]|\\.)*"|\047[^\047]*\047|[^ \t;&|<>"\047]+)/)) {
+          a = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          if (a !~ /^[ \t]+["\047]/ || a ~ /^[ \t]+"(.*[^\\])?([$][(]|`)/) out = out a
+        }
+      }
+      return out s
+    }
     BEGIN {
       n = split(ENVIRON["TC_OPEN_LINES"], o, "\n")
       for (i = 1; i <= n; i++) if (o[i] != "") open[o[i]] = 1
@@ -115,9 +127,12 @@ scan_toolchains() {
     }
     FNR == 1 {
       end_step()
-      rel = substr(FILENAME, length(root) + 1); scanned[rel] = 1
+      rel = substr(FILENAME, length(root) + 1); buf = ""
       yaml = (rel ~ /\.ya?ml$/); wf = (rel ~ /^\.github\//)
     }
+    # A backslash continues a command: judge the joined line and name its first line.
+    { if (buf == "") at = FNR; $0 = buf $0; buf = "" }
+    /(^|[^\\])\\$/ && !/(^|[ \t])#/ { buf = substr($0, 1, length($0) - 1); next }
     /^[ \t]*(#|$)/ { next }
     {
       line = $0; sub(/[ \t]#.*$/, "", line)
@@ -129,37 +144,35 @@ scan_toolchains() {
         if (RSTART < step_col) end_step()
         else if (line ~ /toolchain:[ \t]*["\047]?([0-9]+\.[0-9]+\.[0-9]+|dated)/) step_ok = 1
       }
-      # A message may quote a command: drop what echo/printf quotes, and read the rest.
       # A line that writes GITHUB_ENV selects for the later steps, so it is read whole.
-      if (txt ~ /^(run:[ \t]*)?(echo|printf)[ \t]/ && line !~ /GITHUB_ENV/) {
-        gsub(/\\["\047]/, "", line); gsub(/"[^"]*"/, "", line); gsub(/\047[^\047]*\047/, "", line)
-      }
+      if (line !~ /GITHUB_ENV/) line = quiet(line)
+      gsub(/rustup([ \t]+(-v|-q|--verbose|--quiet))+/, "rustup", line)
       if (rel == "rust-toolchain.toml") {
-        if (line ~ /^[ \t]*channel[ \t]*=/ && line !~ /"([0-9]+\.[0-9]+\.[0-9]+|dated)"/) report(FNR, "the root pin is not an exact release", txt)
+        if (line ~ /^[ \t]*channel[ \t]*=/ && line !~ /"([0-9]+\.[0-9]+\.[0-9]+|dated)"/) report(at, "the root pin is not an exact release", txt)
         next
       }
       if (line ~ /uses:[ \t]*["\047]?(dtolnay\/rust-toolchain|actions-rs\/toolchain)@/) {
-        if (wf) report(FNR, "this action runs rustup default, for the whole machine", txt)
-        else { step_col = index($0, "uses:"); step_ok = 0; step_ln = FNR; step_txt = txt }
+        if (wf) report(at, "this action runs rustup default, for the whole machine", txt)
+        else { step_col = index($0, "uses:"); step_ok = 0; step_ln = at; step_txt = txt }
       }
       if ((match(line, /rustup[ \t]+((toolchain|override)[ \t]+)?(install|add|set)[ \t]/) && substr(line, RSTART + RLENGTH - 1) ~ word) ||
           line ~ ("--default-toolchain[ =]+[\"\047]?" name))
-        report(FNR, "installs a moving toolchain", txt)
+        report(at, "installs a moving toolchain", txt)
       else if (match(line, /rustup[ \t]+(component|target)[ \t]+add[ \t]/) && substr(line, RSTART) ~ ("--toolchain[ =]+[\"\047]?" name))
-        report(FNR, "changes a moving toolchain", txt)
+        report(at, "changes a moving toolchain", txt)
       else if (line ~ /rustup[ \t]+(toolchain[ \t]+)?(update|upgrade)($|[ \t;&|)"\047])/)
-        report(FNR, "updates installed toolchains", txt)
+        report(at, "updates installed toolchains", txt)
       cmd = line; gsub(/[0-9&]?>+&?[ \t]*[^ \t;|&)]*/, "", cmd)
-      if (cmd ~ /rustup[ \t]+default[ \t]+[^-;&|) \t]/) report(FNR, "changes the machine-wide default", txt)
+      if (cmd ~ /rustup[ \t]+default[ \t]+[^-;&|) \t]/) report(at, "changes the machine-wide default", txt)
       if (line ~ ("RUSTUP_TOOLCHAIN[ \t]*[=:][ \t]*[\"\047]?" name "($|[^A-Za-z0-9_])") ||
-          line ~ ("(cargo|rustc|rustfmt|rustdoc)[ \t]+[+]" name "($|[^A-Za-z0-9_])"))
-        report(FNR, "selects a moving toolchain", txt)
+          line ~ ("(rustup|cargo|rustc|rustfmt|rustdoc)[ \t]+[+]" name "($|[^A-Za-z0-9_])"))
+        report(at, "selects a moving toolchain", txt)
       else if (yaml && line ~ /^[ \t]*(-[ \t]+)?toolchain:/ && substr(line, index(line, "toolchain:") + 10) ~ word)
-        report(FNR, "names a moving toolchain", txt)
+        report(at, "names a moving toolchain", txt)
     }
     END {
       end_step()
-      for (k in open) { split(k, p, "|"); if ((p[1] in scanned) && !(k in used)) { printf "stale open entry, delete it: %s\n", k; bad++ } }
+      for (k in open) if (!(k in used)) { printf "stale open entry, delete it: %s\n", k; bad++ }
       exit (bad > 0)
     }' "${files[@]}"
 }
@@ -230,12 +243,15 @@ EOF
   find_uses_ref "$tmp/does-not-exist.yml" > /dev/null 2>&1; assert 'find_uses_ref: missing file is not clean'    2 $?
 
   # scan_toolchains: planted trees, read by the same function as the live run.
-  tc_case() {  # tc_case <label> <want rc> [<file> <text with \n>]...
+  tc_case() {  # tc_case <label> <want rc> [<file> <text with \n, or @rm>]...
     local label=$1 want=$2 rc=0; shift 2
     rm -rf "${tmp:?}/tree"; mkdir -p "$tmp/tree/.github/workflows" "$tmp/tree/ci/vendor" "$tmp/tree/scripts"
     printf 'jobs: {}\n' >"$tmp/tree/.github/workflows/base.yml"
-    while [ $# -ge 2 ]; do printf '%b\n' "$2" >"$tmp/tree/$1"; shift 2; done
-    scan_toolchains "$tmp/tree" >/dev/null 2>&1 || rc=$?
+    printf '%s\n' "$old" >"$tmp/tree/$v"; printf '%s\n' "$line" >"$tmp/tree/$clippy"  # the open sites
+    while [ $# -ge 2 ]; do
+      case $2 in @rm) rm "$tmp/tree/$1" ;; *) printf '%b\n' "$2" >"$tmp/tree/$1" ;; esac; shift 2
+    done
+    found=$(scan_toolchains "$tmp/tree" 2>&1) || rc=$?
     assert "$label" "$want" "$rc"
   }
   local w=.github/workflows/x.yml s=ci/sections.yml v=ci/vendor/sovereign-ci.yml
@@ -270,6 +286,15 @@ EOF
   tc_case 'open: stale once that step names a version'   1 "$v" "$old\n        with:\n          toolchain: 1.93.0"
   tc_case 'open: the clippy ceiling install'             0 "$clippy" "$line"
   tc_case 'open: a second moving line in that script'    1 "$clippy" "$line\nrustup default stable"
+  tc_case 'open: stale once the file is gone'            1 "$v" @rm
+  tc_case 'a message behind || inside braces passes'     0 scripts/a.sh 'cmd || { echo "run rustup update"; exit 1; }'
+  tc_case 'a quoted message behind || passes'            0 scripts/a.sh 'cmd || echo \047rustup default stable\047'
+  tc_case 'a command a message runs is read'             1 scripts/a.sh 'cmd || echo "$(rustup update)"'
+  tc_case 'workflow: rustup -v toolchain install stable' 1 "$w" '          rustup -v toolchain install stable'
+  tc_case 'workflow: rustup --verbose update'            1 "$w" '          rustup --verbose update'
+  tc_case 'workflow: rustup +nightly component add'      1 "$w" '          rustup +nightly component add miri'
+  tc_case 'a name after a backslash'                     1 scripts/a.sh 'rustup toolchain install \\\n  stable'
+  grep -q '^scripts/a\.sh:1: ' <<<"$found"; assert 'a joined command is named by its first line' 0 $?
   rm -rf "${tmp:?}/tree/.github"; scan_toolchains "$tmp/tree" >/dev/null 2>&1; assert 'toolchain: no workflow read is not clean' 2 $?
 
   # The REAL ci.yml with the action put back into ONE book job: that line must be named.
