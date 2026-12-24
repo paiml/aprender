@@ -40,7 +40,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::ontology::sigma::{Sigma, SigmaError};
-use crate::schema::{parse_contract, ContractKind};
+use crate::schema::{Contract, ContractKind};
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
@@ -97,8 +97,13 @@ pub fn run_valid_under_gate(contract_dir: &Path) -> ValidUnderOutcome {
     let mut files = Vec::new();
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
-    for file in files.iter().filter(|f| **f != sigma_path) {
-        c.observe(&sigma, file);
+    files.retain(|file| *file != sigma_path);
+    let contracts = super::read_contracts(&files);
+    let docs = super::read_values(&files);
+    for ((file, doc), contract) in files.iter().zip(docs).zip(contracts) {
+        if let (Some(doc), Ok(contract)) = (doc, contract) {
+            c.observe(&sigma, file, &doc, &contract);
+        }
     }
     // Zero is a decline only when NOTHING was measured: a malformed `valid_under` on a non-kernel contract is
     // still a reject (the rules apply wherever the key appears — #4076 re-review, lane 2).
@@ -166,18 +171,15 @@ struct Census {
 }
 
 impl Census {
-    /// Read one file. Not YAML, or not a contract, is the `validate` gate's business and is skipped here;
-    /// the kind is read through the one parser `pv validate` uses.
-    fn observe(&mut self, sigma: &Sigma, file: &Path) {
-        let Some(doc) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-        else {
-            return;
-        };
-        let Ok(contract) = parse_contract(file) else {
-            return;
-        };
+    /// Count one file. The kind is read through the one parser `pv validate` uses; a file that is not YAML, or
+    /// not a contract, is the `validate` gate's business and never gets here.
+    fn observe(
+        &mut self,
+        sigma: &Sigma,
+        file: &Path,
+        doc: &serde_yaml::Value,
+        contract: &Contract,
+    ) {
         self.checked += 1;
         let is_kernel = contract.kind() == ContractKind::Kernel && !contract.is_registry();
         self.kernels += usize::from(is_kernel);

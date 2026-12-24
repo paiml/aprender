@@ -167,32 +167,35 @@ pub fn all_with(
     contract_dir: &Path,
     release: Option<&release_inputs::Subject>,
 ) -> Result<Extraction, ExtractFailure> {
+    let docs = pv_contract::documents(contract_dir);
     let mut out = Extraction {
-        graph: pv_contract::extract(contract_dir),
+        graph: pv_contract::extract_docs(&docs),
         ..Extraction::default()
     };
     let root = contract_dir.parent().unwrap_or(contract_dir);
-    for (stem, _rel, doc) in pv_contract::documents(contract_dir) {
+    for (stem, _rel, doc) in &docs {
         let entity_type = pv_contract::scalar(doc.get("entity").and_then(|e| e.get("type")));
         if entity_type.as_deref() == Some(crate::ontology::sigma::RESERVED_ENTITY_TYPE) {
-            return Err(ExtractFailure::ReservedEntityType { contract: stem });
+            return Err(ExtractFailure::ReservedEntityType {
+                contract: stem.clone(),
+            });
         }
-        if !json::applies(&doc) {
+        if !json::applies(doc) {
             continue;
         }
         let mut warnings =
-            json::extract_into(&mut out.graph, &stem, &doc, root).map_err(ExtractFailure::Json)?;
+            json::extract_into(&mut out.graph, stem, doc, root).map_err(ExtractFailure::Json)?;
         out.warnings.append(&mut warnings);
-        out.entities_extracted.push(stem);
+        out.entities_extracted.push(stem.clone());
     }
-    out.gguf = gguf::extract(contract_dir, &mut out.graph);
-    out.apr_model = apr_model::extract(contract_dir, &mut out.graph);
+    out.gguf = gguf::extract_docs(&docs, contract_dir, &mut out.graph);
+    out.apr_model = apr_model::extract_docs(&docs, contract_dir, &mut out.graph);
     out.receipts = receipts::read_all(root).map_err(ExtractFailure::Receipt)?;
     out.resolve = receipts::resolve(&mut out.graph, &out.gguf.rungs, &out.receipts);
     out.code = code::extract(contract_dir, &mut out.graph);
     out.kernel = kernel::extract(&repo_root(contract_dir), &mut out.graph)
         .map_err(ExtractFailure::Kernel)?;
-    out.lean = lean::extract(contract_dir, &mut out.graph);
+    out.lean = lean::extract_docs(&docs, contract_dir, &mut out.graph);
     out.example = example::extract(contract_dir, &mut out.graph);
     out.binary = binary::extract(contract_dir, &mut out.graph);
     out.parity = parity_receipt::extract(root, &mut out.graph);
@@ -206,10 +209,10 @@ pub fn all_with(
     out.github = json::github::extract(&repo_root(contract_dir), &snapshot_types, &mut out.graph);
     // ONT-4c: the claim fences resolve against the merge-path `run:` lines, computed once per walk
     let ci = claims::ci_run_lines(&repo_root(contract_dir));
-    out.readme = readme::extract(contract_dir, &mut out.graph, &ci);
-    out.llm_context = llm_context::extract(contract_dir, &mut out.graph, &ci);
-    out.csv = csv::extract(contract_dir, &mut out.graph);
-    out.ggplot2 = ggplot2_core::extract(contract_dir, &mut out.graph);
+    out.readme = readme::extract_docs(&docs, contract_dir, &mut out.graph, &ci);
+    out.llm_context = llm_context::extract_docs(&docs, contract_dir, &mut out.graph, &ci);
+    out.csv = csv::extract_docs(&docs, contract_dir, &mut out.graph);
+    out.ggplot2 = ggplot2_core::extract_docs(&docs, contract_dir, &mut out.graph);
     // ONT-4d (R-19): the rdf:type closure over Σ's `subsumes`, materialized AFTER every extractor has run, so a
     // focus node an extractor typed with a sub-concept is also an instance of every super-concept. This is
     // how a shape on a super-concept reaches it (shapes.rs selects focus nodes by rdf:type).

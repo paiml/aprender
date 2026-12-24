@@ -11,12 +11,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::schema::parse_contract;
-
 use super::finding::LintFinding;
 use super::ratchet_gates::{baseline_of, ratchet_finding, repo_root, result_of, RatchetOutcome};
 use super::rules::RuleSeverity;
-use super::GateExtra;
+use super::{read_contracts, GateExtra};
 
 /// Gate name, under `--gate` and in a full run.
 pub const GATE: &str = "references-resolve";
@@ -108,8 +106,8 @@ pub fn run_references_gate(contract_dir: &Path) -> RatchetOutcome {
     files.sort();
     let (mut checked, mut paths) = (0usize, 0usize);
     let mut dead: Vec<String> = Vec::new();
-    for file in &files {
-        let Ok(contract) = parse_contract(file) else {
+    for (file, contract) in files.iter().zip(read_contracts(&files)) {
+        let Ok(contract) = contract else {
             continue;
         };
         checked += 1;
