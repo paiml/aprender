@@ -11,9 +11,11 @@ use std::{
 use arrow::{
     array::Array,
     compute::cast,
-    datatypes::{DataType, FieldRef},
+    datatypes::{DataType, Field, FieldRef},
     error::ArrowError,
-    util::display::{ArrayFormatter, FormatOptions},
+    util::display::{
+        ArrayFormatter, ArrayFormatterFactory, DisplayIndex, FormatOptions, FormatResult,
+    },
 };
 
 use crate::{
@@ -262,8 +264,9 @@ impl Default for QualityThresholds {
 
 /// The type a column is read as. Zone names such as `UTC` cannot be parsed in
 /// this build, and the stored number is the UTC time already, so every zone is
-/// written as `+00:00`. A duration too long for the calendar library would
-/// read as `<invalid>`, so durations are read as their number.
+/// written as `+00:00`. A dictionary is read as its values, and a duration as
+/// its number, because one too long for the calendar library would
+/// read as `<invalid>`.
 fn shown_type(data_type: &DataType) -> DataType {
     let field =
         |f: &FieldRef| Arc::new(f.as_ref().clone().with_data_type(shown_type(f.data_type())));
@@ -274,11 +277,55 @@ fn shown_type(data_type: &DataType) -> DataType {
         DataType::LargeList(f) => DataType::LargeList(field(f)),
         DataType::FixedSizeList(f, size) => DataType::FixedSizeList(field(f), *size),
         DataType::Struct(fields) => DataType::Struct(fields.iter().map(field).collect()),
+        DataType::ListView(f) => DataType::ListView(field(f)),
+        DataType::LargeListView(f) => DataType::LargeListView(field(f)),
         DataType::Map(entries, sorted) => DataType::Map(field(entries), *sorted),
-        DataType::Dictionary(key, value) => {
-            DataType::Dictionary(key.clone(), Box::new(shown_type(value)))
-        }
+        DataType::Dictionary(_, value) => shown_type(value),
         other => other.clone(),
+    }
+}
+
+/// Bytes are shown as hex digits, so no bytes show as nothing, and a list of
+/// one empty byte string would read as the empty list. Inside a list or a
+/// record they are therefore written as `x'..'`.
+#[derive(Debug)]
+struct MarkedBytes;
+
+struct Marked<'a> {
+    array: &'a dyn Array,
+    hex: ArrayFormatter<'a>,
+}
+
+impl DisplayIndex for Marked<'_> {
+    fn write(&self, row: usize, out: &mut dyn std::fmt::Write) -> FormatResult {
+        if self.array.is_null(row) {
+            out.write_str("null")?;
+        } else {
+            write!(out, "x'{}'", self.hex.value(row))?;
+        }
+        Ok(())
+    }
+}
+
+impl ArrayFormatterFactory for MarkedBytes {
+    fn create_array_formatter<'a>(
+        &self,
+        array: &'a dyn Array,
+        options: &FormatOptions<'a>,
+        _field: Option<&'a Field>,
+    ) -> std::result::Result<Option<ArrayFormatter<'a>>, ArrowError> {
+        if !matches!(
+            array.data_type(),
+            DataType::Binary
+                | DataType::LargeBinary
+                | DataType::BinaryView
+                | DataType::FixedSizeBinary(_)
+        ) {
+            return Ok(None);
+        }
+        let hex = ArrayFormatter::try_new(array, options)?;
+        let marked = Box::new(Marked { array, hex });
+        Ok(Some(ArrayFormatter::new(marked, options.safe())))
     }
 }
 
@@ -289,19 +336,19 @@ fn shown_type(data_type: &DataType) -> DataType {
 /// Returns an error when Arrow cannot show the type or one of the values.
 fn column_values(array: &dyn Array) -> std::result::Result<Vec<Option<String>>, ArrowError> {
     let array = cast(array, &shown_type(array.data_type()))?;
-    let value_type = match array.data_type() {
-        DataType::Dictionary(_, value) => value.as_ref(),
-        other => other,
-    };
     // Texts inside a list or a record are quoted, so that the text "null" is
     // not a missing value and the text "a, b" is not two texts.
     let quoted = !matches!(
-        value_type,
+        array.data_type(),
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
     );
+    // Without `with_display_error(false)` a value inside a list or a record
+    // that cannot be shown becomes an error text, and counts as data.
     let options = FormatOptions::new()
         .with_null("null")
-        .with_quoted_strings(quoted);
+        .with_quoted_strings(quoted)
+        .with_display_error(false)
+        .with_formatter_factory(Some(&MarkedBytes));
     let formatter = ArrayFormatter::try_new(array.as_ref(), &options)?;
     let nulls = array.logical_nulls();
 

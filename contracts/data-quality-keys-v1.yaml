@@ -7,8 +7,8 @@ metadata:
   description: How the data quality check of aprender-data tells two values and two rows apart. Tested, not proved
 equations:
   value_key:
-    formula: 'key(value) = missing for a missing value, else the Arrow display text of the value, with texts inside a list or record quoted'
-    domain: a column of a type that Arrow can show; every time zone is written as UTC and a duration as its number
+    formula: 'key(value) = missing for a missing value, else the Arrow display text of the value. Inside a list or record texts are quoted and byte strings are written x''..'''
+    domain: a column of a type that Arrow can show; every time zone is written as UTC, a dictionary as its values and a duration as its number
     codomain: one key for each row, or an error that names the column and its type
     note: all NaN values have one key. A row is the list of the keys of its cells, not their texts joined into one
     invariants:
@@ -25,3 +25,8 @@ falsification_tests:
   test: cargo test -p aprender-data --lib falsify_data_quality_keys_001
   prediction: 'dates, times with a zone, records, decimals, LargeUtf8 and text lists of 4 different values have 4 unique values; a missing value and the text NULL give two rows; a date outside the calendar refuses the check with the column and its type'
   if_fails: 'values of a type that is not read all count as equal, so a column with different values is reported as constant'
+- id: FALSIFY-DATA-QUALITY-KEYS-002
+  description: 'DATA-QUALITY-INV-001: values inside a list'
+  test: cargo test -p aprender-data --lib falsify_data_quality_keys_002
+  prediction: 'an empty list and a list of one empty byte string are 2 unique values, a date outside the calendar inside a list refuses the check, and a list view of times with a zone is read'
+  if_fails: 'an empty value is shown as nothing, or an error text is counted as a value'
