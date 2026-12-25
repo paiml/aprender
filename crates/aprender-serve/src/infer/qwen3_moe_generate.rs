@@ -35,7 +35,6 @@ use crate::error::{RealizarError, Result};
 use crate::gguf::moe_session::{Qwen3MoeForward, Qwen3MoeSession};
 use crate::gguf::{MappedGGUFModel, OwnedQuantizedModel, QuantizedGenerateConfig};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 /// Sample the next token from logits per `QuantizedGenerateConfig`.
 ///
@@ -65,14 +64,14 @@ pub(crate) fn sample_from_logits(
         return Ok(crate::sampling::argmax(&penalized));
     }
 
-    // Temperature scaling, then the top-k and top-p (nucleus) filters
-    let scaled: Vec<f32> = penalized.iter().map(|&x| x / config.temperature).collect();
-    let mut indexed = top_k_sorted(&scaled, config.top_k);
-    if config.top_p > 0.0 && config.top_p < 1.0 {
-        truncate_top_p(&mut indexed, config.top_p);
-    }
-
-    Ok(multinomial_draw(&indexed, rng))
+    // Temperature, top-k, top-p and the draw: the one sampler every format shares.
+    Ok(crate::sampling::draw_seeded(
+        &penalized,
+        config.temperature,
+        config.top_k,
+        config.top_p,
+        rng,
+    ))
 }
 
 /// Step 1: Repetition penalty (qwen3-moe-repetition-penalty-v1).
@@ -95,57 +94,6 @@ fn penalize_recent(
         );
     }
     p
-}
-
-/// Top-k filter: `(index, value)` pairs sorted by value, descending, cut to
-/// `top_k` when `0 < top_k < len`.
-fn top_k_sorted(scaled: &[f32], top_k: usize) -> Vec<(usize, f32)> {
-    let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
-    indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    if top_k > 0 && top_k < indexed.len() {
-        indexed.truncate(top_k);
-    }
-    indexed
-}
-
-/// Top-p (nucleus): keep the smallest prefix whose cumulative softmax >= `top_p`.
-/// `indexed` is sorted descending, so its first value is the max.
-fn truncate_top_p(indexed: &mut Vec<(usize, f32)>, top_p: f32) {
-    let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
-    let exp_vals: Vec<f32> = indexed.iter().map(|(_, v)| (v - max_val).exp()).collect();
-    let total: f32 = exp_vals.iter().sum();
-    if total <= 0.0 {
-        return;
-    }
-    let mut cumulative = 0.0;
-    let cutoff = exp_vals
-        .iter()
-        .position(|&ev| {
-            cumulative += ev / total;
-            cumulative >= top_p
-        })
-        .map_or(indexed.len(), |i| i + 1);
-    indexed.truncate(cutoff);
-}
-
-/// Softmax over the filtered set + one multinomial draw from `rng`.
-fn multinomial_draw(indexed: &[(usize, f32)], rng: &mut StdRng) -> u32 {
-    let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
-    let exp_sum: f32 = indexed.iter().map(|(_, v)| (v - max_val).exp()).sum();
-    if exp_sum <= 0.0 {
-        // Degenerate softmax: fall back to argmax of filtered set
-        return indexed.first().map_or(0, |(i, _)| *i as u32);
-    }
-
-    let r: f32 = rng.random();
-    let mut cumulative = 0.0;
-    for (idx, v) in indexed {
-        cumulative += (v - max_val).exp() / exp_sum;
-        if cumulative >= r {
-            return *idx as u32;
-        }
-    }
-    indexed.last().map_or(0, |(i, _)| *i as u32)
 }
 
 /// Run autoregressive token generation for a Qwen3-MoE GGUF model.
@@ -212,6 +160,7 @@ mod sample_from_logits_tests {
     //! `crates/aprender-serve/tests/qwen3_moe_sampling_v1.rs` which
     //! validate the same invariants on top of a real model.
     use super::*;
+    use rand::SeedableRng;
 
     fn mk_config(temperature: f32, top_k: usize, top_p: f32, seed: u64) -> QuantizedGenerateConfig {
         QuantizedGenerateConfig {
