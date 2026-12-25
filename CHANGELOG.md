@@ -81,6 +81,14 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
 - **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
 - **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
+- **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
+  retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
+  the generator's own version, runs `apr serve run <model>`, and installs `curl` for the
+  health check. The multi-stage file builds on Debian bookworm, so the binary also starts on bases
+  with a newer glibc.
+  `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
+- **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
+  suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
 
 ## [0.82.0] - 2026-12-19
 
