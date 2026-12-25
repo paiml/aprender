@@ -69,7 +69,9 @@ fn step(
         }
         TokenTree::Group(group) => {
             *in_where &= group.delimiter() != Delimiter::Brace;
-            write_group(group, is_callee(list, i), words);
+            let attribute = i > 0 && punct(list.get(i - 1)) == Some('#');
+            let plain = attribute.then(|| without_help(group)).flatten();
+            write_group(plain.as_ref().unwrap_or(group), is_callee(list, i), words);
         }
         TokenTree::Punct(p) => {
             *in_where &= p.as_char() != ';';
@@ -177,6 +179,41 @@ fn doc_attribute(list: &[TokenTree]) -> Option<usize> {
     let first = group.stream().into_iter().next()?;
     let is_doc = matches!(&first, TokenTree::Ident(word) if word == "doc");
     (group.delimiter() == Delimiter::Bracket && is_doc).then_some(at + 1)
+}
+
+/// A clap attribute without its `about = ".."` and `help = ".."`: text for `--help`, which computes nothing.
+fn without_help(group: &Group) -> Option<Group> {
+    let list = trees(group.stream());
+    let [TokenTree::Ident(name), TokenTree::Group(of)] = list.as_slice() else {
+        return None;
+    };
+    let clap = ["arg", "command", "clap", "value"]
+        .iter()
+        .any(|c| name == c);
+    if !clap || group.delimiter() != Delimiter::Bracket {
+        return None;
+    }
+    let all = trees(of.stream());
+    let arguments = all.split_inclusive(|t| punct(Some(t)) == Some(','));
+    let kept: TokenStream = arguments
+        .filter(|a| !is_help(a))
+        .flatten()
+        .cloned()
+        .collect();
+    let rest = TokenTree::Group(Group::new(of.delimiter(), kept));
+    let inside = [TokenTree::Ident(name.clone()), rest];
+    Some(Group::new(Delimiter::Bracket, inside.into_iter().collect()))
+}
+
+/// `help = ".."` or `about = ".."`, with nothing after the string but the comma.
+fn is_help(argument: &[TokenTree]) -> bool {
+    let [TokenTree::Ident(key), eq, TokenTree::Literal(text), rest @ ..] = argument else {
+        return false;
+    };
+    (key == "help" || key == "about")
+        && punct(Some(eq)) == Some('=')
+        && syn::parse_str::<syn::LitStr>(&text.to_string()).is_ok()
+        && rest.iter().all(|t| punct(Some(t)) == Some(','))
 }
 
 #[cfg(test)]
