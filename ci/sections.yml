@@ -1400,6 +1400,7 @@ jobs:
           decision="$(bash scripts/ci/guard_tree_filter.sh --decide)" || decision="run"
           if [ "$decision" = "skip" ]; then
             echo "skipped: no guard input changed"
+            bash scripts/ci/guard_tree_filter.sh --ask-skipped
           else
             bash scripts/ci_guards.sh guard-tree
           fi
