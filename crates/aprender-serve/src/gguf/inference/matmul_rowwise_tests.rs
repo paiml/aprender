@@ -210,7 +210,7 @@ fn rowwise_dequant_matmul_equals_the_whole_tensor_path() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     // (in_dim, out_dim, seq_len): one block, one row, several tasks, a row larger than a
     // task, the row count from which trueno's own matvec goes parallel, a batch of
-    // activations, and rows that do not start on a block.
+    // activations on each side of both thresholds, and rows that do not start on a block.
     let shapes = [
         (32, 1, 1),
         (32, 7, 1),
@@ -219,6 +219,9 @@ fn rowwise_dequant_matmul_equals_the_whole_tensor_path() {
         (896, 150, 1),
         (256, 600, 3),
         (1024, 33, 5),
+        (32, 2047, 9),
+        (32, 2100, 3),
+        (288, 460, 40),
         (16_416, 9, 1),
         (32, 4200, 1),
         (48, 2, 1),
