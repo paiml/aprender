@@ -59,9 +59,10 @@
 #   and, when that is not the pin, a compare. A pin that does not contain it makes the line
 #   `NOT RELEASABLE: nightly-train, stale-pin (pin=<sha> main=<sha> <script>)`; a script not read makes it
 #   `stale-pin not_measured (...)`, never green. The lanes' own line is kept in bundle.tsv as `# judged`.
-# LANES RUN. The scheduled release-lanes run checks out C (its pick job), not its own head. Without --in-run, one more
-#   call reads the newest such run's jobs when its head is not C: a job counts for C only through its succeeded
-#   `Assert HEAD is <C>` step. An unread list, or no job that asserted C, leaves the run on its head: not_measured.
+# LANES RUN. A night run's head is not what its jobs checked out: they check out the night commit, which may be older
+#   than the head. So every night run of the window is read again, one call each, and a job of it counts for a commit
+#   only through its own succeeded `Assert HEAD is <sha>` step, never through the run's head. An unread list, or no
+#   such step, leaves the run on no commit: not_measured.
 #
 # --commit C judges C (40-hex) in place of the night's scheduled run: the one GraphQL query reads C by object(oid:), and a read of any
 #   other commit fails (every producer lane not_measured). The nightly rehearsal passes its pick C (B1 Q1).
@@ -217,7 +218,7 @@ evaluate() {
             if (pick == "") {
                 # a producer workflow that is not active (its own 7-day LAB stop, C324 item 5) is a stop, not a setup fault
                 if (MODE == "final" && WS[WF[i]] !~ /^(active)?$/) { out(i, "not_measured", "", "", "stopped, not a setup fault: producer workflow is " WS[WF[i]]); continue }
-                if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? "setup fault: run head is not C " substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
+                if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? (OH == "unasserted" ? "no job says it checked out " : "setup fault: run head is not C ") substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
                 continue
             }
             ST = pS; EN = pE
@@ -380,8 +381,9 @@ fetch() {
     grep -q -E '^[0-9a-f]{40}$' "$raw/C" || { printf 'failed: no commit %s in the response\n' "$want" > "$raw/read"; return 0; }
     commit_ok "$raw" "$want" || return 0
     normalize "$raw/graphql.json" "$raw/workflows.json" > "$raw/runs.tsv" 2>/dev/null || { printf 'failed: response did not normalize\n' > "$raw/read"; return 0; }
-    if [ -n "$INRUN" ]; then inrun_read "$raw" "$INRUN" && inrun_rows "$raw" || return 0; fi
-    [ -n "$INRUN" ] || lanes_rows "$raw"
+    if [ -n "$INRUN" ]; then inrun_read "$raw" "$INRUN" || return 0; fi
+    lanes_rows "$raw" || { printf 'failed: the night runs were not read again\n' > "$raw/read"; return 0; }
+    if [ -n "$INRUN" ]; then inrun_rows "$raw" || return 0; fi
     printf 'ok\n' > "$raw/read"
     # run_attempt for each green verdict candidate (GraphQL has none); an unread attempt stays unread -> not_measured
     ids="$(evaluate "$LANES" "$raw" cand | sort -u)"
@@ -624,15 +626,16 @@ inrun_rows() {
     mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
     { awk -F '\t' -v R="$id" '$1 != R' "$raw/attempts.tsv" 2>/dev/null; printf '%s\t%s\n' "$id" "$att"; } > "$raw/attempts.next" && mv -- "$raw/attempts.next" "$raw/attempts.tsv"
 }
-# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the newest NIGHT_RUNS night runs (INRUN_WF) off C read again, one REST
-#   read each: every lane checks out the night commit C, not its run's head. A job is a row of C only when its own
-#   `Assert HEAD is <C>` step succeeded. A failed read, or no such job, leaves the run's rows as they were: on another
-#   commit, so its lanes read not_measured, never green (#5087).
-NIGHT_RUNS=8
+# lanes_rows RAW -> RAW/runs.tsv with every night (scheduled or dispatched INRUN_WF) run taken off its head, and then the
+#   newest NIGHT_RUNS of them (not the rehearsal's own run) read again. One REST read per run; a job is a row of C only
+#   when its own `Assert HEAD is <C>` step succeeded, the rest of the run votes on nothing. A failed read, or no job that
+#   asserted C, leaves the run on `unasserted`, so its lanes read not_measured, never green (#5087).
+NIGHT_RUNS=12 # nine night runs start between the 20:00 build and the train
 lanes_rows() {
     local raw="$1" c id ids
     c="$(cat "$raw/C" 2>/dev/null)"
-    ids="$(awk -F '\t' -v W="$INRUN_WF" -v C="$c" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $6 != C && !seen[$3]++ { print $7 "\t" $3 }' "$raw/runs.tsv" | sort -r | awk -F '\t' -v n="$NIGHT_RUNS" 'NR <= n { print $2 }')"
+    awk -F '\t' -v OFS='\t' -v W="$INRUN_WF" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") { $6 = "unasserted" } { print }' "$raw/runs.tsv" > "$raw/runs.next" && mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
+    ids="$(awk -F '\t' -v W="$INRUN_WF" -v R="${INRUN:-}" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $3 != R && !seen[$3]++ { print $7 "\t" $3 }' "$raw/runs.tsv" | sort -r | awk -F '\t' -v n="$NIGHT_RUNS" 'NR <= n { print $2 }')"
     for id in $ids; do lanes_run "$raw" "$c" "$id"; done
 }
 lanes_run() { # lanes_run RAW C RUN-ID
@@ -1520,7 +1523,7 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     }
     row lanes_a_scheduled_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr base
     row lanes_a_dispatched_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr disp
-    row lanes_a_run_on_c_is_read_too 0 "jobreads=1" "" -- st_lr onc
+    row lanes_a_run_on_c_is_read_too 0 "jobreads=" "jobreads=0" -- st_lr onc
     # a run's head is never what its jobs checked out: only the job's own step says that
     row lanes_a_run_on_c_that_asserted_another_commit_is_not_c 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_other "$ST_X" success "$ST_X"
     row lanes_a_run_on_c_with_no_assert_step_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_none none success none
@@ -1687,10 +1690,10 @@ m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
 m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
-m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$6 != C/\$4 == "schedule" \&\& $6 != C/
+m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$3 != R/$4 == "schedule" \&\& $3 != R/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
-m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? "setup fault: /(0 ? "setup fault: /
+m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? (OH ==/(0 ? (OH ==/
 m140_disabled_producer_reads_as_setup_fault	s/WS\[WF\[i\]\] !~ \/^(active)?$\//0/
 m91_receipt_drops_read_c	/# read C\\t%s\\t%s\\n/d
 m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t)//
@@ -1706,10 +1709,12 @@ m101_stale_pin_never_replaces_the_line	s/^    \[ -z "\$fresh" \] || line=/    : 
 m102_bundle_line_unprinted	s/bundle=%s sums=/bundle-off=%s sums=/
 m103_pinned_freshness_skipped	s/^    if \[ "\$PIN" != unpinned \]; then$/    if false; then/
 m104_empty_fresh_read_is_fresh	s/^    \[ -s "\$1\/fresh" \] || {/    true || {/
-m105_lanes_run_never_reread	s/^    \[ -n "\$INRUN" \] || lanes_rows "\$raw"$/    :/
+m105_lanes_run_never_reread	s/^    lanes_rows "\$raw" || .*$/    :/
 m106_lanes_assert_ignored	s/if (\$1 == "#truncated" || \$6 == C) { n++/if (1) { n++/
 m107_lanes_unread_run_dropped	s/if (n == 0) { for (i = 1; i <= o; i++) print old\[i\]; exit }/if (n == 0) exit/
-m108_lanes_run_on_c_reread	s/\$6 != C \&\& !seen/!seen/
+m108_lanes_run_on_c_not_reread	s/!seen\[\$3\]++ { print/$6 != C \&\& !seen[$3]++ { print/
+m127_night_rows_keep_their_head	s/{ \$6 = "unasserted" } { print }/{ print }/
+m128_only_eight_night_runs_read	s/^NIGHT_RUNS=12 .*$/NIGHT_RUNS=8/
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
