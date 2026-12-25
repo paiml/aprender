@@ -47,6 +47,7 @@ import ProvableContracts.Theorems.BatchNorm.Centering
 import ProvableContracts.Theorems.BatchNorm.DenominatorPositive
 import ProvableContracts.Theorems.BatchNorm.EvalUsesRunning
 import ProvableContracts.Theorems.BatchNorm.RunningVariance
+import ProvableContracts.Theorems.BpeMerge.QueueEquiv
 import ProvableContracts.Theorems.CMAES.CovariancePositiveDefinite
 import ProvableContracts.Theorems.CMAES.CovarianceSymmetry
 import ProvableContracts.Theorems.CMAES.StepSizePositive
