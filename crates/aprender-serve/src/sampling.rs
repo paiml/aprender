@@ -73,9 +73,13 @@ pub fn draw_seeded(
     draw(logits, temperature, top_k, top_p, r)
 }
 
+/// Selecting the best `top_k` pays up to this fraction (1/4) of the vocabulary. Closer to the
+/// whole of it the selection drops little, and its two-key comparison is the slower sort.
+const TOP_K_SELECT_MAX_SHARE: usize = 4;
+
 /// Sort `(index, value)` by value, largest first, equal values in index order — or only
-/// find and sort the best `top_k` when that filter is on, instead of ordering a whole
-/// vocabulary to keep 40 entries of it.
+/// find and sort the best `top_k` when the caller will cut most of the list away, instead of
+/// ordering a whole vocabulary to keep 40 entries of it.
 ///
 /// `entries` comes in index order, so a stable sort by value is the order by
 /// `(value descending, index ascending)`, which the selection compares directly. A NaN has
@@ -85,7 +89,7 @@ fn sort_best_first(entries: &mut Vec<(usize, f32)>, top_k: usize) {
 
     let by_value =
         |a: &(usize, f32), b: &(usize, f32)| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal);
-    let selects = top_k > 0 && top_k < entries.len();
+    let selects = top_k > 0 && top_k < entries.len() / TOP_K_SELECT_MAX_SHARE;
     if !selects || entries.iter().any(|(_, v)| v.is_nan()) {
         entries.sort_by(by_value);
         return;
@@ -279,7 +283,9 @@ mod tests {
                 _ => {},
             }
             for temperature in [0.7, 1.0, -1.0] {
-                for top_k in [0, 1, 2, 40, len.saturating_sub(1), len, len + 1] {
+                let quarter = len / TOP_K_SELECT_MAX_SHARE;
+                let (below, all_but_one) = (quarter.saturating_sub(1), len.saturating_sub(1));
+                for top_k in [0, 1, 2, 40, below, quarter, all_but_one, len, len + 1] {
                     let want = sort_all_then_cut(&logits, temperature, top_k);
                     let mut got: Vec<(usize, f32)> = logits
                         .iter()
@@ -287,6 +293,9 @@ mod tests {
                         .enumerate()
                         .collect();
                     sort_best_first(&mut got, top_k);
+                    if top_k > 0 {
+                        got.truncate(top_k); // as `draw` does
+                    }
                     let bits = |v: &[(usize, f32)]| -> Vec<(usize, u32)> {
                         v.iter().map(|(i, x)| (*i, x.to_bits())).collect()
                     };
@@ -305,6 +314,9 @@ mod tests {
             vec![1.0, f32::NAN, 2.0],
             vec![2.0, 1.0, f32::NAN, f32::NAN],
             vec![f32::NAN; 5],
+            // Long enough to select two, were it not for the NaN.
+            [&[f32::NAN, 1.0, 2.0][..], &[0.5; 12]].concat(),
+            [&[0.5; 12][..], &[f32::NAN, 1.0, 2.0]].concat(),
         ] {
             let want: Vec<usize> = sort_all_then_cut(&logits, 1.0, 2)
                 .iter()
