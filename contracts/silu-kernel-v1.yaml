@@ -189,7 +189,7 @@ falsification_tests:
 - id: FALSIFY-SI-005
   rule: Asymptotic linearity
   prediction: '|SiLU(x) - x| < 0.01 for x > 10'
-  test: proptest with large positive x
+  test: cargo test -p aprender-compute --lib falsify_si_005_asymptotic_linearity
   if_fails: sigmoid(x) not approaching 1 for large x
 - id: FALSIFY-SI-006
   rule: Boundary - large negative input
@@ -199,7 +199,7 @@ falsification_tests:
 - id: FALSIFY-SI-007
   rule: Sign preservation
   prediction: SiLU(x) > 0 for x > 0 and SiLU(x) < 0 for x < 0
-  test: proptest with random nonzero x asserting sign(SiLU(x)) == sign(x)
+  test: cargo test -p aprender-compute --lib falsify_si_007_sign_preservation
   if_fails: sigmoid returned a non-positive value, flipping the sign
 kani_harnesses:
 - id: KANI-SI-001

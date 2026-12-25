@@ -72,7 +72,6 @@ import ProvableContracts.Theorems.Embedding.Rows
 import ProvableContracts.Theorems.Embedding.Shape
 import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
-import ProvableContracts.Theorems.Fusion.Correctness
 import ProvableContracts.Theorems.GEMV.Correctness
 import ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks
 import ProvableContracts.Theorems.GatedDeltaNet.Recurrence
@@ -139,9 +138,7 @@ import ProvableContracts.Theorems.Sparse.SpMVLinear
 import ProvableContracts.Theorems.Tokenizer.ByteGlyph
 import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
-import ProvableContracts.Theorems.TensorLayout.IndexAlgebra
 import ProvableContracts.Theorems.TensorTranspose.Roundtrip
-import ProvableContracts.Theorems.Tokenizer
 import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never

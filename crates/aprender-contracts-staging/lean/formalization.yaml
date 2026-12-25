@@ -166,6 +166,48 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-BPE-TRAIN-PERF-007 (contracts/bpe-training-perf-v1.yaml), the merges and the vocabulary of a full recount for each merge
       test: crates/aprender-core/src/text/tokenize/tests_bpe_merge_loop.rs::bpe_training_matches_a_full_recount_per_merge
+  - module: ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
+    model_of: realizar::gguf::forward_qwen35::causal_conv1d
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-GDN-003 (contracts/gated-delta-net-v1.yaml), the output is the sum over the kept past and the new input alone
+      test: crates/aprender-serve/src/gguf/inference/forward/forward_qwen35.rs::test_causal_conv1d
+  - module: ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
+    model_of: aprender::format::converter::apr_export
+    relation:
+      kind: test_witnessed
+      evidence: FT-APRQ8-001 (contracts/apr-gguf-export-symmetry-v1.yaml), an AprQ8 tensor is refused
+      test: crates/aprender-core/src/format/converter/export_tests_arch_metadata.rs::ft_aprq8_001_export_rejects_aprq8_not_silent_corruption
+  - module: ProvableContracts/Theorems/Lora/MergeForwardEquiv.lean
+    model_of: entrenar_lora::merge::MergeEngine::merge
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-LORA-FWD-005 (contracts/lora-merge-forward-equivalence-v1.yaml), merged weights give the output of base plus factors
+      test: crates/aprender-train-lora/src/merge.rs::beat_lora_merge_forward_equivalence
+  - module: ProvableContracts/Theorems/Rope/Rope.lean
+    model_of: aprender::nn::transformer::RotaryPositionEmbedding::apply
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-RP-002 (contracts/rope-kernel-v1.yaml), one dot product for one relative position
+      test: crates/aprender-core/src/nn/transformer/tests_rope_contract.rs::falsify_rp_002_relative_position
+  - module: ProvableContracts/Theorems/Sigmoid/SiluAsymptotic.lean
+    model_of: trueno::activations::silu_scalar
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SI-005 (contracts/silu-kernel-v1.yaml), SiLU(x) is within 0.01 of x from 10 on
+      test: crates/aprender-compute/src/activations.rs::falsify_si_005_asymptotic_linearity
+  - module: ProvableContracts/Theorems/Sigmoid/SiluSign.lean
+    model_of: trueno::activations::silu_scalar
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SI-007 (contracts/silu-kernel-v1.yaml), SiLU(x) has the sign of x
+      test: crates/aprender-compute/src/activations.rs::falsify_si_007_sign_preservation
+  - module: ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean
+    model_of: aprender::primitives::Matrix
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-TP-002 (contracts/transpose-kernel-v1.yaml), transposing twice gives the matrix back
+      test: crates/aprender-core/src/primitives/tests_matrix_contract.rs::falsify_mx_001_transpose_involution
   - module: ProvableContracts/Theorems/Sampling/TinyTemperature.lean
     model_of: realizar::sampling::scaled
     relation:

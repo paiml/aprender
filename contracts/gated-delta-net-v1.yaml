@@ -208,7 +208,7 @@ falsification_tests:
 - id: FALSIFY-GDN-003
   rule: Causal conv
   prediction: Modifying future input does not change current output
-  test: proptest comparing outputs with/without future modification
+  test: cargo test -p aprender-serve --lib test_causal_conv1d
   if_fails: Conv1d not properly causal
 - id: FALSIFY-GDN-004
   rule: L2 direction

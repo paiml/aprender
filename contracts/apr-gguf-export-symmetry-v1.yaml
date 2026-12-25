@@ -166,7 +166,7 @@ falsification_tests:
     export_apr_to_gguf_raw on an APR with an AprQ8 tensor returns Err containing
     "AprQ8" (before the fix it returned Ok with a corrupt GGUF).
   if_fails: 'the AprQ8 arm is back in the success match mapping to Q8_0.'
-  evidence: cargo test -p aprender-core --lib ft_aprq8_001_export_rejects_aprq8_not_silent_corruption
+  test: cargo test -p aprender-core --lib ft_aprq8_001_export_rejects_aprq8_not_silent_corruption
 - id: FT-APRQ8-002
   rule: layout-identical dtypes still export successfully
   prediction: 'an all-F32 APR exports to a GGUF that GgufReader parses (3 tensors).'

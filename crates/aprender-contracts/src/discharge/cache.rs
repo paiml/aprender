@@ -50,6 +50,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("cache.rs", include_str!("cache.rs")),
     ("challenge.rs", include_str!("challenge.rs")),
     ("comparator.rs", include_str!("comparator.rs")),
+    ("features.rs", include_str!("features.rs")),
     ("formalization.rs", include_str!("formalization.rs")),
     ("lex.rs", include_str!("lex.rs")),
     ("mod.rs", include_str!("mod.rs")),

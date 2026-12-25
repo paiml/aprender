@@ -110,7 +110,7 @@ falsification_tests:
 - id: FALSIFY-TP-002
   rule: Involution
   prediction: transpose(transpose(A)) == A (bitwise exact)
-  test: proptest with random matrices, assert bitwise equality
+  test: cargo test -p aprender-core --lib falsify_mx_001_transpose_involution
   if_fails: Asymmetric load/store pattern in shuffle phases
 - id: FALSIFY-TP-003
   rule: Non-8-aligned dimensions

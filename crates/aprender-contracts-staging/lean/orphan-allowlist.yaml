@@ -53,6 +53,9 @@
 - module: ProvableContracts.Theorems.FFT.FftBatched
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
+- module: ProvableContracts.Theorems.Fusion.Correctness
+  ticket: "#4347"
+  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.GPU.DimensionIndependence
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
@@ -138,5 +141,11 @@
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.Tensor.Einsum
+  ticket: "#4347"
+  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
+- module: ProvableContracts.Theorems.TensorLayout.IndexAlgebra
+  ticket: "#4347"
+  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
+- module: ProvableContracts.Theorems.Tokenizer
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
