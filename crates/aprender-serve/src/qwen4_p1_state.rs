@@ -83,7 +83,7 @@ pub enum LayerStateKind {
 }
 
 /// Dimensions that fix the state layout of one request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Qwen4StateShape {
     /// Kind of each layer, in model order.
     pub layer_kinds: Vec<LayerStateKind>,
@@ -440,6 +440,65 @@ impl Qwen4RequestState {
         Ok(())
     }
 
+    /// What [`Self::undo_step`] needs to take back the step that begins now: the position, the
+    /// length of every QSA history and the small buffers. The recurrent state of a GDN layer is
+    /// not here; the step hands the one it replaces to a [`GdnJournal`].
+    #[must_use]
+    pub fn step_marks(&self) -> Qwen4StepMarks {
+        let qsa_lens = self
+            .layers
+            .iter()
+            .map(|l| match l {
+                LayerState::Gdn(_) => None,
+                LayerState::Qsa(q) => Some(q.cache.slices().map(<[f32]>::len)),
+            })
+            .collect();
+        Qwen4StepMarks {
+            shape: self.shape.clone(),
+            position: self.position,
+            qsa_lens,
+            hc_residual: self.hc_residual.clone(),
+            ple: self.ple.clone(),
+        }
+    }
+
+    /// Takes back the step that began at `marks`, finished or not: puts the layers in `journal`
+    /// back, newest first, and cuts every QSA history to its old length (INF-INV-009 in
+    /// `contracts/inference-pipeline-v1.yaml`). Refuses marks of another shape or those the
+    /// journal's step did not begin at, and then changes nothing.
+    pub fn undo_step(
+        &mut self,
+        marks: &Qwen4StepMarks,
+        journal: &mut GdnJournal,
+    ) -> Result<(), StateError> {
+        if marks.shape != self.shape {
+            return Err(StateError::InvalidConfig("marks of a state of another shape"));
+        }
+        let moved = self.position != marks.position || !journal.replaced.is_empty();
+        if moved && journal.start != Some(marks.position) {
+            return Err(StateError::InvalidConfig(
+                "marks are not from the start of the last step",
+            ));
+        }
+        while let Some((il, conv_ring, recurrent)) = journal.replaced.pop() {
+            let g = self.gdn_mut(il)?;
+            journal.spare.push((
+                std::mem::replace(&mut g.conv_ring, conv_ring),
+                std::mem::replace(&mut g.recurrent, recurrent),
+            ));
+        }
+        for (l, lens) in self.layers.iter_mut().zip(&marks.qsa_lens) {
+            if let (LayerState::Qsa(q), Some(lens)) = (l, lens) {
+                q.cache.truncate(lens);
+            }
+        }
+        self.hc_residual.copy_from_slice(&marks.hc_residual);
+        self.ple.clone_from(&marks.ple);
+        self.position = marks.position;
+        journal.start = None;
+        Ok(())
+    }
+
     /// Lightweight snapshot for GPU-accelerated decode: copies only CPU-mutated
     /// `position`, GDN `conv_ring`s, and `hc_residual`, skipping untouched CPU
     /// `gdn.recurrent` matrices (~63 MB on 35B) and QSA KV caches.
@@ -489,6 +548,64 @@ impl Qwen4RequestState {
             }
         }
         Ok(())
+    }
+}
+
+/// Where a decode step began, taken by [`Qwen4RequestState::step_marks`]. Its size does not grow
+/// with the context.
+#[derive(Debug, Clone)]
+pub struct Qwen4StepMarks {
+    shape: Qwen4StateShape,
+    position: usize,
+    /// Per layer the lengths of the five [`AttnCache`] buffers, `None` for a GDN layer.
+    qsa_lens: Vec<Option<[usize; 5]>>,
+    hc_residual: Vec<f32>,
+    ple: Option<PleState>,
+}
+
+/// The GDN state (conv ring, recurrent state) of the layers that the running decode step has
+/// replaced. After the step its buffers are reused for the new state of the next one.
+#[derive(Debug, Default)]
+pub struct GdnJournal {
+    /// Position the step began at; `None` before the first step and after an undo.
+    start: Option<usize>,
+    /// `(layer, conv ring, recurrent state)` before the step, oldest first.
+    replaced: Vec<(usize, Vec<f32>, Vec<f32>)>,
+    spare: Vec<(Vec<f32>, Vec<f32>)>,
+}
+
+impl GdnJournal {
+    /// Begins a step at `position`: the step before it can no longer be taken back.
+    pub fn begin(&mut self, position: usize) {
+        self.start = Some(position);
+        let old = self.replaced.drain(..).map(|(_, conv, rec)| (conv, rec));
+        self.spare.extend(old);
+    }
+
+    /// Two buffers for a layer's next `(conv ring, recurrent state)`, with any content.
+    #[must_use]
+    pub fn take_spare(&mut self) -> (Vec<f32>, Vec<f32>) {
+        self.spare.pop().unwrap_or_default()
+    }
+
+    /// Makes `(conv_ring, recurrent)` the state of `layer` and keeps the old one.
+    pub fn replace(
+        &mut self,
+        layer: usize,
+        state: &mut GdnLayerState,
+        conv_ring: Vec<f32>,
+        recurrent: Vec<f32>,
+    ) {
+        self.replaced.push((
+            layer,
+            std::mem::replace(&mut state.conv_ring, conv_ring),
+            std::mem::replace(&mut state.recurrent, recurrent),
+        ));
+    }
+
+    /// Forgets the last step, for a state that was reset or replaced as a whole.
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -894,6 +1011,70 @@ mod tests {
         let d = st.max_abs_diff(&cold)?;
         assert!(d > 1e-3, "missing reset must be caught, diff = {d}");
         Ok(())
+    }
+
+    /// One decode step the way the CPU runner takes it, stopped before layer `layers`.
+    fn journaled_step(st: &mut Qwen4RequestState, j: &mut GdnJournal, seed: f32, layers: usize) {
+        j.begin(st.position());
+        let kinds = st.shape().layer_kinds.clone();
+        let kv = st.shape().qsa_num_kv_heads * st.shape().qsa_head_dim;
+        for (l, kind) in kinds.iter().enumerate().take(layers) {
+            match kind {
+                LayerStateKind::Gdn => {
+                    let (mut conv, mut rec) = j.take_spare();
+                    let g = st.gdn_mut(l).expect("gdn");
+                    conv.clear();
+                    conv.extend(g.conv_ring.iter().map(|x| x * 0.5 + seed));
+                    rec.clear();
+                    rec.extend(g.recurrent.iter().map(|x| x * 0.25 - seed));
+                    j.replace(l, g, conv, rec);
+                },
+                LayerStateKind::Qsa => {
+                    let q = st.qsa_mut(l).expect("qsa");
+                    q.append(&vec![seed; kv], &vec![-seed; kv]).expect("append");
+                },
+            }
+        }
+        st.hc_residual_mut().fill(seed);
+        if layers == kinds.len() {
+            st.advance_token(1).expect("advance");
+        }
+    }
+
+    /// Undoing a step, whole or stopped at any layer, equals restoring a full copy of the state.
+    #[test]
+    fn undo_step_equals_restoring_a_full_snapshot() {
+        let mut st = Qwen4RequestState::new(qwen4_shape()).expect("state");
+        let mut j = GdnJournal::default();
+        let layers = st.shape().layer_kinds.len();
+        for step in 0..3 {
+            for stop in 0..=layers {
+                let want = format!("{:?}", st.snapshot());
+                let marks = st.step_marks();
+                journaled_step(&mut st, &mut j, 10.0 + stop as f32, stop);
+                assert_ne!(format!("{st:?}"), want, "step {step} stopped at {stop}");
+                st.undo_step(&marks, &mut j).expect("undo");
+                assert_eq!(format!("{st:?}"), want, "step {step} stopped at {stop}");
+            }
+            journaled_step(&mut st, &mut j, 1.0 + step as f32, layers);
+        }
+    }
+
+    /// Marks that are not from the start of the last step are refused and change nothing.
+    #[test]
+    fn undo_step_refuses_marks_of_an_earlier_step() {
+        let mut st = Qwen4RequestState::new(qwen4_shape()).expect("state");
+        let mut j = GdnJournal::default();
+        let layers = st.shape().layer_kinds.len();
+        let first = st.step_marks();
+        journaled_step(&mut st, &mut j, 1.0, layers);
+        journaled_step(&mut st, &mut j, 2.0, layers);
+        let now = format!("{st:?}");
+        assert!(st.undo_step(&first, &mut j).is_err());
+        assert_eq!(format!("{st:?}"), now);
+        j.clear();
+        assert!(st.undo_step(&first, &mut j).is_err());
+        assert_eq!(format!("{st:?}"), now);
     }
 
     #[test]
