@@ -963,11 +963,11 @@ self_test() {
     row ci_main_push_run_alone_is_quick_only 0 "quick run only: run 501" "RELEASABLE H=" -- st_cimain "$d"
     d="$tmp/fullrun"; fixture "$d"; ci_rows 502 schedule > "$d/runs.tsv"; printf '502\t1\n' > "$d/attempts.tsv"
     row ci_main_reads_the_full_run 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_cimain "$d"
-    d="$tmp/redpush"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed 's/SUCCESS/FAILURE/g'; } > "$d/runs.tsv"; printf '502\t1\n501\t1\n' > "$d/attempts.tsv"
-    row ci_main_a_red_push_run_beside_a_green_full_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
-    d="$tmp/retrypush"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push; } > "$d/runs.tsv"; printf '502\t1\n501\t2\n' > "$d/attempts.tsv"
-    row ci_main_a_retried_push_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
-    row ci_main_asks_for_the_green_push_runs_attempt 0 "501" "" -- evaluate "$(grep '^ci-main;' <<<"$LANES")" "$d" cand
+    st_push() { d="$tmp/push$1$3"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed "$2"; } > "$d/runs.tsv"; printf '502\t1\n501\t%s\n' "$1" > "$d/attempts.tsv"; st_cimain "$d"; }
+    row ci_main_a_red_push_run_beside_a_green_full_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 's/SUCCESS/FAILURE/g' red
+    row ci_main_a_retried_push_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 2 '' retried
+    row ci_main_a_push_run_still_running_holds 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/COMPLETED/IN_PROGRESS/' running
+    row ci_main_asks_for_the_green_push_runs_attempt 0 "501" "" -- evaluate "$(grep '^ci-main;' <<<"$LANES")" "$tmp/push2retried" cand
     # LAB (#5147): a lane moved off the verdict votes like info -- its red is a ticket, never NOT RELEASABLE
     st_lab() { decide "${ST_LANES/i-d;info;/i-d;lab;}" "$1" 2026-10-04T06:00:00Z; cat "$1/line"; grep "^i-d" "$1/lanes.tsv" | cut -f1-3; }
     d="$tmp/lab"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
