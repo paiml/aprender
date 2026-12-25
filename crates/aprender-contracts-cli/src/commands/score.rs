@@ -113,6 +113,7 @@ fn run_directory(
     yaml_paths.sort();
 
     let mut scores = Vec::new();
+    let mut parsed = Vec::new();
     for path in &yaml_paths {
         let Ok(contract) = parse_contract(path) else {
             continue;
@@ -124,6 +125,10 @@ fn run_directory(
         scores.push(scoring::score_contract_weighted(
             &contract, binding, stem, weights,
         ));
+        if binding.is_some() {
+            let file_name = path.file_name().and_then(|s| s.to_str());
+            parsed.push((file_name.unwrap_or("unknown").to_string(), contract));
+        }
     }
 
     let mean: f64 = if scores.is_empty() {
@@ -145,18 +150,6 @@ fn run_directory(
 
     // Codebase scoring if binding is provided
     if let Some(binding) = binding {
-        let mut parsed = Vec::new();
-        for path in &yaml_paths {
-            let Ok(contract) = parse_contract(path) else {
-                continue;
-            };
-            let stem = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            parsed.push((stem, contract));
-        }
         let refs: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
 
         // Build pagerank from contract index for impact-weighted gap analysis
