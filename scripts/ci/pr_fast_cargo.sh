@@ -14,22 +14,26 @@
 #       (every target, examples and benches included); compile every test target (--tests --no-run); run the
 #       integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
 # NONE: nothing.
+# ALL and SOME: the check --all-targets runs BESIDE the steps after it. ALL reads it before the first test, SOME after
+# the unit tests: where it stood in each.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
 plan="${1:?usage: $0 PLANDIR}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stats="$here/build_perf_stats.sh"; ranker="$here/../test-time-rank.sh"
 tmp_marks=""; tmp_integ="$(mktemp)"; nx_emitted=0; integ_emitted=0
+side_pid=""; side_log="$(mktemp)"
 if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then marks_file="$BUILD_PERF_MARKS_FILE"
 else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
 emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
 report_stats() {
   local rc=$?
+  [ -z "$side_pid" ] || kill "$side_pid" 2>/dev/null || true   # an earlier step failed: the job is red without it
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
   bash "$stats" report "$marks_file" || true
   [ -z "${BUILD_PERF_REPORTED_FLAG:-}" ] || : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
-  rm -f -- "$tmp_integ" ${tmp_marks:+"$tmp_marks"}
+  rm -f -- "$tmp_integ" "$side_log" ${tmp_marks:+"$tmp_marks"}
   exit "$rc"
 }
 trap report_stats EXIT
@@ -49,6 +53,23 @@ IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
 mark() { bash "$stats" mark "$1" "$marks_file"; }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
+# The check is front-end work, and clippy plus the test build leave most of the container's processors idle. It has its
+# own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
+check_beside() {
+  mark check_start
+  echo "== cargo check $* (runs beside the next steps; its output follows)"
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/pr-fast-check" cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
+  side_pid=$!
+}
+check_read() { # its output and its exit code; a second call does nothing
+  local rc=0
+  [ -n "$side_pid" ] || return 0
+  wait "$side_pid" || rc=$?
+  side_pid=""
+  echo "== output of the check"; cat -- "$side_log"
+  [ "$rc" -eq 0 ] || { echo "::error::cargo check --all-targets failed (exit $rc)" >&2; exit "$rc"; }
+  mark check_end
+}
 count_nextest_junit() {
   local j="$1" out cnt=""
   if [ -s "$j" ] && [ -f "$ranker" ] && out="$(bash "$ranker" "$j" 2>/dev/null)"; then
@@ -91,8 +112,10 @@ gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
+    check_beside --workspace "${gpu[@]}" --all-targets --locked
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run_phase check check --workspace "${gpu[@]}" --all-targets --locked
+    run test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
+    check_read
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
     run_integ_cmd test -p aprender --tests --locked || integ_rc=$?
@@ -147,6 +170,7 @@ case "$mode" in
     targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
+    check_beside "${all[@]}" --all-targets --locked
     if [ "${#targets[@]}" -ne 0 ]; then
       run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
@@ -154,7 +178,7 @@ case "$mode" in
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
-    run_phase check check "${all[@]}" --all-targets --locked
+    check_read   # where the check stood in a partial plan: after the unit tests (ALL reads it before them)
     run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with

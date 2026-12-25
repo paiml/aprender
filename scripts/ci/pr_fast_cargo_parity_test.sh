@@ -265,5 +265,52 @@ elif grep -qF 'no jq in this container' "$t/run-nojq.log"; then ok
 else no "a container without jq failed for another reason: $(cat "$t/run-nojq.log")"; fi
 if [ -s "$t/calls-nojq.txt" ]; then no "a container without jq still ran cargo: $(cat "$t/calls-nojq.txt")"; else ok; fi
 
+# cases 42-: the check of all targets runs beside clippy and the test build. It is still the same check and its failure
+# still reds the job. It is read where it stood: in ALL before the first test, in SOME before the integration steps.
+# The stub's check is slow (1 s), so "not waited for" shows.
+mkdir -p "$t/sidebin"
+cat > "$t/sidebin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "$1" in
+  check) sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; exit "${CHECK_RC:-0}" ;;
+  clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"; exit "${CLIPPY_RC:-0}" ;;
+esac
+STUB
+chmod +x "$t/sidebin/cargo"
+GPU='--exclude aprender-gpu --exclude aprender-cuda-edge'
+side() { # $1 name, $2 mode, $3 crates.txt, $4 check's exit code, $5 clippy's exit code; returns the script's exit code
+  local d="$t/plan-$1"
+  mkdir -p "$d"; echo "$2" > "$d/mode.txt"; printf '%b' "$3" > "$d/crates.txt"; : > "$d/tests.txt"; : > "$t/calls-$1.txt"
+  CALLS="$t/calls-$1.txt" CHECK_RC="$4" CLIPPY_RC="$5" CARGO_TARGET_DIR="$t/tgt" PATH="$t/sidebin:$PATH" \
+    bash "$here/pr_fast_cargo.sh" "$d" > "$t/run-$1.log" 2>&1
+}
+line_of() { grep -nE -- "$2" "$t/calls-$1.txt" | head -n 1 | cut -d: -f1; }
+CRATES_LIB='aprender-serve dep lib\naprender-core dep lib\n'
+CRATES_TESTONLY='aprender-serve dep test\n'
+for m in ALL SOME; do
+  if side "green-$m" "$m" "$CRATES_LIB" 0 0; then ok; else no "green $m: $(cat "$t/run-green-$m.log")"; fi
+  # the first step that must wait for the check, and what a failed check must therefore stop
+  if [ "$m" = ALL ]; then next='^nextest run ' stops='^nextest run |^test -p aprender --tests'
+  else next=' --tests --no-run' stops=' --tests --no-run|^test -p aprender --tests'; fi
+  done_at="$(line_of "green-$m" '^check-done$')" run_at="$(line_of "green-$m" "$next")"
+  if [ -n "$done_at" ] && [ -n "$run_at" ] && [ "$done_at" -lt "$run_at" ]; then ok
+  else no "$m: the next step started before the check had ended: $(cat "$t/calls-green-$m.txt")"; fi
+  if grep -qxF "check-output target=$t/tgt/pr-fast-check" "$t/run-green-$m.log" && grep -qxF "clippy target=$t/tgt" "$t/run-green-$m.log"; then ok
+  else no "$m: the check needs its own target dir and its output in the log: $(cat "$t/run-green-$m.log")"; fi
+  rc=0; side "red-$m" "$m" "$CRATES_LIB" 101 0 || rc=$?
+  if [ "$rc" -eq 101 ]; then ok; else no "$m: a failed check must exit 101, got $rc: $(cat "$t/run-red-$m.log")"; fi
+  if grep -qE -- "$stops" "$t/calls-red-$m.txt"; then no "$m: a step after a failed check ran: $(cat "$t/calls-red-$m.txt")"
+  else ok; fi
+  if grep -q '^check-output ' "$t/run-red-$m.log"; then ok; else no "$m: a failed check's output is missing from the log"; fi
+  rc=0; side "clippy-red-$m" "$m" "$CRATES_LIB" 0 7 || rc=$?
+  if [ "$rc" -eq 7 ]; then ok; else no "$m: a failed clippy must keep its exit code 7, got $rc"; fi
+done
+expect_call green-ALL "check --workspace $GPU --all-targets --locked --jobs 4"
+expect_call green-ALL "test --workspace $GPU --lib --bins --locked --no-run"
+expect_call green-SOME 'check -p aprender-serve -p aprender-core --all-targets --locked --jobs 4'
+rc=0; side testonly-red SOME "$CRATES_TESTONLY" 101 0 || rc=$?
+if [ "$rc" -eq 101 ]; then ok; else no "a plan with no lib or bin: a failed check must exit 101, got $rc: $(cat "$t/run-testonly-red.log")"; fi
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
