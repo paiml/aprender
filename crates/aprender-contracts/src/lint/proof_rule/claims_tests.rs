@@ -119,3 +119,25 @@ fn only_the_key_the_discharge_reads_binds_a_theorem() {
         "{why}"
     );
 }
+
+/// A default feature is on for a plain run. A command with `--no-default-features` does not run what is behind it.
+#[test]
+fn a_test_behind_a_default_feature_must_run_under_a_command_that_cites_it() {
+    let root = tree();
+    let manifest = "[package]\nname = \"c\"\n[features]\ndefault = [\"x\"]\nx = []\n";
+    let lib = "#[cfg(feature = \"x\")]\n#[test]\nfn ties_it() {}\n";
+    std::fs::write(root.path().join("crates/c/Cargo.toml"), manifest).expect("write");
+    std::fs::write(root.path().join("crates/c/src/lib.rs"), lib).expect("write");
+    let check = |cites: &str| {
+        let text = format!("{CLAIM}{cites}");
+        let (bound, _) = claims(&[document("contracts/x.yaml", &text)]);
+        bound[0].test_refusal(root.path(), &mut Crates::default())
+    };
+    let bare = CITES.replace("--lib", "--no-default-features --lib");
+    assert_eq!(check(CITES), None);
+    let why = check(&bare).unwrap_or_default();
+    assert!(why.contains("with --no-default-features"), "{why}");
+    // One command with the features is enough.
+    let both = format!("{bare}  - {{ id: F-2, test: \"cargo test -p c --lib ties_it\" }}\n");
+    assert_eq!(check(&both), None);
+}
