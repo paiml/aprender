@@ -18,6 +18,13 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
 #[cfg(feature = "inference")]
 pub(crate) const QWEN4_DEFAULT_CLI_CTX: usize = 4096;
 
+/// Is `--backend wgpu` asked for, and not taken back by `--no-gpu`? A forced accelerator is CUDA
+/// for a Qwen4 file, so `apr run` and `apr chat` refuse this by name (#8079).
+#[cfg(feature = "inference")]
+pub(crate) fn wgpu_asked(accel_forced: bool, backend: Option<&str>) -> bool {
+    accel_forced && backend == Some("wgpu")
+}
+
 /// Resolve and validate `qwen4exp` context length within `1..=QWEN4_MAX_CTX_32K`.
 #[cfg(feature = "inference")]
 pub(crate) fn resolve_qwen4_ctx(requested: Option<usize>, meta_ctx: Option<u64>) -> Result<usize> {
@@ -88,9 +95,9 @@ pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Re
         chat_template: _,
         thinking: _,
         max_tokens: _,
-        // Obeyed: where it runs and how it is loaded.
+        // Obeyed: where it runs and how it is loaded. A forced accelerator is CUDA.
         no_gpu: _,
-        accel_forced: _,
+        accel_forced,
         offline: _,
         force: _,
         // Obeyed: what is printed.
@@ -111,6 +118,7 @@ pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Re
         language,
         task,
         revalidate,
+        backend,
         logprobs_top_k,
         constraint,
         trace,
@@ -154,6 +162,10 @@ pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Re
         ),
         (*split_prompt, "--split-prompt"),
         (*revalidate, "--revalidate"),
+        (
+            wgpu_asked(*accel_forced, backend.as_deref()),
+            "--backend wgpu",
+        ),
         (language.is_some(), "--language"),
         (task.is_some(), "--task"),
         (output_format == "srt", "--format srt"),

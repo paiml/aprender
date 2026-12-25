@@ -28,6 +28,8 @@ structure Options where
   repeatLastN : ℕ
   splitPrompt : Bool
   revalidate : Bool
+  /-- `--backend wgpu`, not taken back by `--no-gpu` -/
+  wgpu : Bool
   language : Option String
   task : Option String
   format : String
@@ -56,6 +58,7 @@ noncomputable def checks (o : Options) : List (Prop × String) :=
    (0 < o.logprobs, "--logprobs"),
    (o.repeatPenalty ≠ 1 ∧ 0 < o.repeatLastN, "--repeat-penalty"),
    (o.splitPrompt = true, "--split-prompt"), (o.revalidate = true, "--revalidate"),
+   (o.wgpu = true, "--backend wgpu"),
    (o.language ≠ none, "--language"), (o.task ≠ none, "--task"),
    (o.format = srt, "--format srt"), (o.format = vtt, "--format vtt"),
    (o.traceSteps ≠ none, "--trace-steps"), (o.traceVerbose = true, "--trace-verbose"),
@@ -82,7 +85,7 @@ theorem passes_iff (o : Options) :
       0 ≤ o.temperature ∧ (∀ p, o.topP = some p → 0 ≤ p ∧ p ≤ 1) ∧
       o.jsonSchema = none ∧ o.grammar = none ∧ o.logprobs = 0 ∧
       (o.repeatPenalty = 1 ∨ o.repeatLastN = 0) ∧ o.splitPrompt = false ∧
-      o.revalidate = false ∧
+      o.revalidate = false ∧ o.wgpu = false ∧
       o.language = none ∧ o.task = none ∧ o.format ≠ srt ∧ o.format ≠ vtt ∧
       o.traceSteps = none ∧ o.traceVerbose = false ∧
       (o.traceOutput = none ∨ o.trace = true ∧ o.traceLevel = chromeLevel) ∧
@@ -93,24 +96,25 @@ theorem passes_iff (o : Options) :
   rw [h]
   simp only [checks, List.forall_mem_cons, List.not_mem_nil, false_imp_iff, implies_true, and_true]
   constructor
-  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
     refine ⟨not_lt.1 h1, fun p hp => ?_, not_not.1 h3, not_not.1 h4, by omega, ?_,
-      by simpa using h7, by simpa using h8, not_not.1 h9, not_not.1 h10, h11, h12, not_not.1 h13,
-      by simpa using h14, ?_, ?_, ?_⟩
+      by simpa using h7, by simpa using h8, by simpa using h9, not_not.1 h10,
+      not_not.1 h11, h12, h13, not_not.1 h14, by simpa using h15, ?_, ?_, ?_⟩
     · by_contra g
       exact h2 ⟨p, hp, g⟩
     · by_contra g
       exact h6 ⟨fun e => g (.inl e), Nat.pos_of_ne_zero fun e => g (.inr e)⟩
     · by_contra g
-      exact h15 ⟨fun e => g (.inl e), fun e => g (.inr e)⟩
-    · exact fun t e => h16 ⟨t, e⟩
+      exact h16 ⟨fun e => g (.inl e), fun e => g (.inr e)⟩
+    · exact fun t e => h17 ⟨t, e⟩
     · intro t
       by_contra g
-      exact h17 ⟨t, g⟩
-  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+      exact h18 ⟨t, g⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
     refine ⟨not_lt.2 h1, ?_, not_not.2 h3, not_not.2 h4, by omega, ?_, by simp [h7], by simp [h8],
-      not_not.2 h9, not_not.2 h10, h11, h12, not_not.2 h13, by simp [h14], ?_, fun g => h16 g.1 g.2,
-      fun g => g.2 (h17 g.1)⟩
+      by simp [h9], not_not.2 h10, not_not.2 h11, h12, h13, not_not.2 h14, by simp [h15], ?_,
+      fun g => h17 g.1 g.2,
+      fun g => g.2 (h18 g.1)⟩
     · rintro ⟨p, hp, g⟩
       exact g (h2 p hp)
     · rintro ⟨a, b⟩
@@ -118,7 +122,7 @@ theorem passes_iff (o : Options) :
       · exact a h
       · omega
     · rintro ⟨a, b⟩
-      rcases h15 with h | h
+      rcases h16 with h | h
       · exact a h
       · exact b h
 
@@ -133,8 +137,8 @@ theorem penalty_asks_nothing {o : Options} (h : refused o = none) (recent : List
   rcases ((passes_iff o).1 h).2.2.2.2.2.1 with h | h <;> simp [penalised, h]
 
 /-- The defaults of the command pass, and a penalty with a window does not -/
-example : let o : Options := ⟨0, none, none, none, 0, 1, 64, false, false, none, none, "text", none,
-      false, none, false, "basic"⟩
+example : let o : Options := ⟨0, none, none, none, 0, 1, 64, false, false, false, none, none,
+      "text", none, false, none, false, "basic"⟩
     refused o = none ∧ refused { o with repeatPenalty := 2 } ≠ none := by
   refine ⟨(passes_iff _).2 (by simp [srt, vtt, basicLevel]), fun h => ?_⟩
   have := ((passes_iff _).1 h).2.2.2.2.2.1
@@ -145,7 +149,7 @@ example : let o : Options := ⟨0, none, none, none, 0, 1, 64, false, false, non
 /-- The options of a row: temperature, `--top-p` and the penalty in tenths, `[]` for an option that
 is not given -/
 noncomputable def optionsOf (c : (ℤ × List ℤ × ℕ × ℤ × ℕ) ×
-    (List String × List String × List String × List String) × (Bool × Bool × String) ×
+    (List String × List String × List String × List String) × (Bool × Bool × Bool × String) ×
     (Bool × String × List (List String) × Bool × List String) × List String) : Options where
   temperature := c.1.1 / 10
   topP := c.1.2.1.head?.map fun p => p / 10
@@ -158,7 +162,8 @@ noncomputable def optionsOf (c : (ℤ × List ℤ × ℕ × ℤ × ℕ) ×
   task := c.2.1.2.2.2.head?
   splitPrompt := c.2.2.1.1
   revalidate := c.2.2.1.2.1
-  format := c.2.2.1.2.2
+  wgpu := c.2.2.1.2.2.1
+  format := c.2.2.1.2.2.2
   trace := c.2.2.2.1.1
   traceLevel := c.2.2.2.1.2.1
   traceSteps := c.2.2.2.1.2.2.1.head?
@@ -166,61 +171,63 @@ noncomputable def optionsOf (c : (ℤ × List ℤ × ℕ × ℤ × ℕ) ×
   traceOutput := c.2.2.2.1.2.2.2.2.head?
 
 /-- Numbers: temperature, `--top-p`, `--logprobs`, penalty, window. Texts: JSON schema, grammar,
-language, task. `--split-prompt`, `--revalidate`, the format. Trace: on, level, steps, verbose,
-output. Then the option that is refused, if one is. Where a row asks for two such things the first
-check names it. -/
+language, task. `--split-prompt`, `--revalidate`, `--backend wgpu`, format. Trace: on, level,
+steps, verbose, output. Then the option that is refused, if one is. Where a row asks for two such
+things the first check names it. -/
 def cases : List ((ℤ × List ℤ × ℕ × ℤ × ℕ) ×
-    (List String × List String × List String × List String) × (Bool × Bool × String) ×
+    (List String × List String × List String × List String) × (Bool × Bool × Bool × String) ×
     (Bool × String × List (List String) × Bool × List String) × List String) :=
-  [((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+  [((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), []),
-   ((7, [9], 0, 13, 0), ([], [], [], []), (false, false, "json"),
+   ((7, [9], 0, 13, 0), ([], [], [], []), (false, false, false, "json"),
     (true, "chrome", [], false, ["t.json"]), []),
-   ((0, [0], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [0], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "none", [], false, []), []),
-   ((0, [10], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [10], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (true, "layer", [], false, []), []),
-   ((-1, [11], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((-1, [11], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--temperature"]),
-   ((0, [11], 0, 10, 64), (["{}"], [], [], []), (false, false, "text"),
+   ((0, [11], 0, 10, 64), (["{}"], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--top-p"]),
-   ((0, [-1], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [-1], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--top-p"]),
-   ((0, [], 0, 10, 64), (["{}"], ["g"], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), (["{}"], ["g"], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--json-schema"]),
-   ((0, [], 1, 10, 64), ([], ["g"], [], []), (false, false, "text"),
+   ((0, [], 1, 10, 64), ([], ["g"], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--grammar"]),
-   ((0, [], 1, 13, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 1, 13, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--logprobs"]),
-   ((0, [], 0, 13, 64), ([], [], [], []), (true, false, "text"),
+   ((0, [], 0, 13, 64), ([], [], [], []), (true, false, false, "text"),
     (false, "basic", [], false, []), ["--repeat-penalty"]),
-   ((0, [], 0, 9, 1), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 9, 1), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--repeat-penalty"]),
-   ((0, [], 0, 10, 64), ([], [], ["en"], []), (true, true, "text"),
+   ((0, [], 0, 10, 64), ([], [], ["en"], []), (true, true, false, "text"),
     (false, "basic", [], false, []), ["--split-prompt"]),
-   ((0, [], 0, 10, 64), ([], [], ["en"], []), (false, true, "text"),
+   ((0, [], 0, 10, 64), ([], [], ["en"], []), (false, true, true, "text"),
     (false, "basic", [], false, []), ["--revalidate"]),
-   ((0, [], 0, 10, 64), ([], [], ["en"], ["translate"]), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], ["en"], []), (false, false, true, "text"),
+    (false, "basic", [], false, []), ["--backend wgpu"]),
+   ((0, [], 0, 10, 64), ([], [], ["en"], ["translate"]), (false, false, false, "text"),
     (false, "basic", [], false, []), ["--language"]),
-   ((0, [], 0, 10, 64), ([], [], [], ["translate"]), (false, false, "srt"),
+   ((0, [], 0, 10, 64), ([], [], [], ["translate"]), (false, false, false, "srt"),
     (false, "basic", [], false, []), ["--task"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "srt"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "srt"),
     (false, "basic", [["sample"]], false, []), ["--format srt"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "vtt"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "vtt"),
     (false, "basic", [["sample"]], false, []), ["--format vtt"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [["sample"]], true, []), ["--trace-steps"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "basic", [], true, ["t.json"]), ["--trace-verbose"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "chrome", [], false, ["t.json"]), ["--trace-output"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (true, "basic", [], false, ["t.json"]), ["--trace-output"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (true, "basic", [], false, []), ["--trace"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "layer", [], false, []), ["--trace-level without --trace"]),
-   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, "text"),
+   ((0, [], 0, 10, 64), ([], [], [], []), (false, false, false, "text"),
     (false, "chrome", [], false, []), ["--trace-level without --trace"])]
 
 open Classical in
@@ -232,7 +239,7 @@ theorem first_check (p : Prop) (name : String) (rest : List (Prop × String)) :
 theorem cases_hold : ∀ c ∈ cases, refused (optionsOf c) = c.2.2.2.2.head? := by
   simp only [cases, List.forall_mem_cons, List.not_mem_nil, false_imp_iff, implies_true, and_true]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_⟩ <;>
+    ?_, ?_, ?_, ?_⟩ <;>
     simp [refused, checks, optionsOf, first_check, srt, vtt, chromeLevel, basicLevel, noLevel] <;>
     norm_num
 

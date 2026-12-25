@@ -184,8 +184,7 @@ pub(crate) fn run(
     #[cfg(feature = "inference")]
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
         // The options with no field in `ChatConfig`; `chat_qwen4` decides on every field.
-        // A forced accelerator is CUDA here, and `--no-gpu` is stronger than both flags.
-        let wgpu = accel_forced && backend == Some("wgpu");
+        let wgpu = crate::commands::qwen4_run::wgpu_asked(accel_forced, backend);
         chat_qwen4::refuse_unbuilt_flags(&[
             (wgpu, "--backend wgpu"),
             (trace_steps.is_some(), "--trace-steps"),
