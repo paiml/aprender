@@ -6,3 +6,4 @@ pub mod names;
 pub mod paths;
 pub mod scope;
 pub mod tokens;
+pub mod walk;
