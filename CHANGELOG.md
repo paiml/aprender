@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `GradientBoostingClassifier::fit` and `LinearSVM::fit` now refuse multiclass labels (`> 1`) with an explicit error instead of silently accepting them; `Estimator::fit for GradientBoostingClassifier` also refuses non-`{0.0, 1.0}` float labels (such as `{-1.0, 1.0}` encodings or `NaN`).
 - `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name.
 
 ## [0.83.0] - 2026-12-23

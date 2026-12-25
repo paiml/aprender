@@ -3,6 +3,22 @@ use super::*;
 use crate::error::Result;
 use crate::primitives::Matrix;
 
+fn validate_binary_svm_inputs(x: &Matrix<f32>, y: &[usize]) -> Result<()> {
+    if x.n_rows() != y.len() {
+        return Err("x and y must have the same number of samples".into());
+    }
+    if x.n_rows() == 0 {
+        return Err("Cannot fit with 0 samples".into());
+    }
+    if let Some(&bad_label) = y.iter().find(|&&label| label > 1) {
+        return Err(format!(
+            "LinearSVM supports binary labels (0 or 1) only, got label {bad_label}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 impl LinearSVM {
     /// Creates a new Linear SVM with default parameters.
     ///
@@ -67,13 +83,7 @@ impl LinearSVM {
     /// Ok(()) on success, Err with message on failure.
     // Contract: svm-v1, equation = "hinge_loss"
     pub fn fit(&mut self, x: &Matrix<f32>, y: &[usize]) -> Result<()> {
-        if x.n_rows() != y.len() {
-            return Err("x and y must have the same number of samples".into());
-        }
-
-        if x.n_rows() == 0 {
-            return Err("Cannot fit with 0 samples".into());
-        }
+        validate_binary_svm_inputs(x, y)?;
 
         // Convert labels to {-1, +1}
         let y_signed: Vec<f32> = y

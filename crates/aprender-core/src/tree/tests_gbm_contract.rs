@@ -216,3 +216,41 @@ mod gbm_proptest_falsify {
         }
     }
 }
+
+/// Binary-only guard: GradientBoostingClassifier::fit refuses labels > 1
+/// (and Estimator::fit refuses non-{0.0, 1.0} labels) instead of silently
+/// treating multiclass labels as unpredicted residuals.
+#[test]
+fn falsify_gbm_rejects_multiclass_labels() {
+    use crate::traits::Estimator;
+
+    let x = Matrix::from_vec(3, 2, vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]).expect("valid");
+    let mut gbm = GradientBoostingClassifier::new();
+
+    let err = gbm
+        .fit(&x, &[0, 1, 2])
+        .expect_err("multiclass label 2 must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("binary"), "error should mention binary: {msg}");
+    assert!(
+        msg.contains('2'),
+        "error should name offending label: {msg}"
+    );
+
+    for bad_y in [
+        vec![0.0, 1.0, 2.0],
+        vec![-1.0, 0.0, 1.0],
+        vec![0.0, f32::NAN, 1.0],
+    ] {
+        let y_vec = crate::primitives::Vector::from_vec(bad_y);
+        assert!(
+            Estimator::fit(&mut gbm, &x, &y_vec).is_err(),
+            "Estimator::fit must reject non-binary labels"
+        );
+    }
+
+    assert!(
+        gbm.fit(&x, &[0, 1, 0]).is_ok(),
+        "binary labels must succeed"
+    );
+}

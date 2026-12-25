@@ -102,6 +102,13 @@ impl GradientBoostingClassifier {
             return Err("Cannot fit with 0 samples".into());
         }
 
+        if let Some(&bad_label) = y.iter().find(|&&label| label > 1) {
+            return Err(format!(
+                "GradientBoostingClassifier supports binary labels (0 or 1) only, got label {bad_label}"
+            )
+            .into());
+        }
+
         let n_samples = x.n_rows();
 
         // Convert labels to {0.0, 1.0}
@@ -263,7 +270,17 @@ impl crate::traits::Estimator for GradientBoostingClassifier {
         x: &crate::primitives::Matrix<f32>,
         y: &crate::primitives::Vector<f32>,
     ) -> Result<()> {
-        let labels: Vec<usize> = y.as_slice().iter().map(|&v| v.round() as usize).collect();
+        if let Some(&bad) = y
+            .as_slice()
+            .iter()
+            .find(|&&v| !v.is_finite() || (v != 0.0 && v != 1.0))
+        {
+            return Err(format!(
+                "GradientBoostingClassifier supports binary labels (0 or 1) only, got label {bad}"
+            )
+            .into());
+        }
+        let labels: Vec<usize> = y.as_slice().iter().map(|&v| v as usize).collect();
         GradientBoostingClassifier::fit(self, x, &labels)
     }
     fn predict(&self, x: &crate::primitives::Matrix<f32>) -> crate::primitives::Vector<f32> {
