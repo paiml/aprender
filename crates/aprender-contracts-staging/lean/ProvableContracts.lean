@@ -127,3 +127,4 @@ import ProvableContracts.Defs.Rand
 import ProvableContracts.Defs.Tensor
 import ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor
 import ProvableContracts.Theorems.Inference.Wasm32InferenceParity
+import ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy

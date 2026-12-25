@@ -90,3 +90,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-common/src/wasm_budget_tests.rs::p10_weights_kv_reserve_over_limit_refused
       evidence: FALSIFY-UMA-WASM-003 (contracts/wasm-and-jetson-uma-budget-v1.yaml), verifies weights+KV+reserve limit with exact deficit (paired with p10_8gib_caller_limit_refused for the 4 GiB ceiling, FALSIFY-UMA-WASM-004 for forced-WebGPU refusal & binding splits, and contract_gate::test_dequant_verdict_refuses_over_80_percent)
+  - module: ProvableContracts/Theorems/Inference/AprQ4kLmHeadPolicy.lean
+    model_of: realizar::gpu::adapters::apr_q4k_lmhead::validate_apr_q4k_lm_head
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gpu/adapters/apr_q4k_lmhead_tests.rs::untied_f32_lm_head_refused_in_apr_q4k
+      evidence: FALSIFY-APR-Q4K-UNQUANT-LMHEAD-002 (contracts/apr-load-fail-closed-config-v1.yaml), verifies the untied F32 lm_head refusal branch of validate_apr_q4k_lm_head (companion 8-test module apr_q4k_lmhead_tests in FALSIFY-APR-Q4K-UNQUANT-LMHEAD-001 covers all 6 branches)
