@@ -592,6 +592,25 @@ STUB
   wire mg-reuse 'bash scripts/ci_mg_reuse.sh resolve-push --event "$EVT" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --before "$PBEFORE"'
   wire mg-reuse 'PBEFORE: ${{ github.event.before }}'
   wire mg-reuse-self-test 'bash scripts/ci_mg_reuse.sh --self-test'
+  # #7073: the job of the full-run clock asks for its cron by the very string. If the `if:` and `on.schedule` differ, the
+  # job is skipped on every tick, its own case table with it, and nothing else turns red. So it is asked here, on every
+  # request.
+  clock_named() { # clock_named OPS_YML -> 0 iff the `if:` of job full-run names a cron that the file schedules
+    local t c; t=$(wf="$1"; job full-run)
+    c=$(sed -n "s/^    if: .*github\.event\.schedule == '\([^']*\)'.*/\1/p" <<<"$t")
+    [ -n "$c" ] && grep -qxF -- "    - cron: \"$c\"" "$1"
+  }
+  local ops="${wf%/*}/ops-maintenance.yml"
+  if clock_named "$ops"; then pass=$((pass + 1)); else
+    fail=$((fail + 1)); echo "FAIL wiring: job full-run of ops-maintenance.yml asks for a cron that on.schedule does not list"; fi
+  clockmut() { # clockmut NAME SED_EXPR: the planted fault must change the file and turn the row above red
+    sed -E "$2" "$ops" > "$T/clock-mut.yml"
+    if ! cmp -s "$ops" "$T/clock-mut.yml" && ! clock_named "$T/clock-mut.yml"; then pass=$((pass + 1)); else
+      fail=$((fail + 1)); echo "FAIL mutant $1: the clock's cron row stayed green"; fi
+  }
+  clockmut clock-cron-moved-the-if-not 's/^    - cron: "41 [^"]*"$/    - cron: "41 1 * * *"/'
+  clockmut clock-if-moved-the-cron-not "s/schedule == '41 [^']*'/schedule == '41 1 * * *'/"
+  clockmut clock-if-asks-no-schedule "s/github\.event\.schedule == '41 [^']*'/false/"
   wire x86-main 'needs: [mg-reuse]'
   # #7073: coverage runs on a hand start and a v* tag, not on a clock run. The block of x86-main's section step that says
   # which event the sections see, run as ci.yml carries it; it must stand before the sections start.
