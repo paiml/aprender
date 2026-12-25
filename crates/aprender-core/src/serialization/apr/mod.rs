@@ -320,7 +320,7 @@ impl AprReader {
                     f32::from_bits(u32::from(bits) << 16)
                 })
                 .collect()),
-            "Q8" => {
+            "Q8" | "AprQ8" => {
                 if bytes.len() < 4 {
                     return Err(format!("Tensor '{name}' Q8 data too short"));
                 }
@@ -330,7 +330,7 @@ impl AprReader {
                     .map(|&b| f32::from(b as i8) * scale)
                     .collect())
             }
-            "Q4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
+            "Q4" | "AprQ4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
             "Q4K" => dequantize_q4_k(bytes, 0, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}")),
             "Q6K" => dequantize_q6_k(bytes, 0, element_count)
