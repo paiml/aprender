@@ -102,6 +102,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `float_f32_and_f64_add_sub_mul_honor_explicit_rounding`.
 - Not proved: that the text of the instructions follows this table.
 
+**`ProvableContracts.Theorems.Kernels.BlockRows`**
+- Proved: decoding the blocks of one row while adding gives the entry that decoding the whole
+  matrix gave, and quantizing parts that end on a block gives the bytes of the whole.
+- Code: the row-wise paths in `crates/aprender-serve/src/gguf/inference` and
+  `quantize_k_matrix_parallel` in `crates/aprender-core/src/format/converter/streaming_quantize.rs`.
+- Test: `super_block_rows_give_the_proved_cases` reads the table of the theorem file;
+  `quantize_k_matrix_parallel_matches_serial_on_every_shape` and
+  `rowwise_dequant_matmul_equals_the_whole_tensor_path` compare with the whole path.
+- Not proved: a matrix whose shape disagrees with its data, which is quantized by its shape now.
+
 ## Statistics
 
 **`ProvableContracts.Theorems.Statistics.SumsOfSquares`**

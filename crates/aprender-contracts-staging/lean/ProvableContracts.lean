@@ -84,6 +84,7 @@ import ProvableContracts.Theorems.Gqa.HeadMapping
 import ProvableContracts.Theorems.Inference.ExpertRead
 import ProvableContracts.Theorems.Inference.LoadedOnce
 import ProvableContracts.Theorems.Inference.PromptHeadOnce
+import ProvableContracts.Theorems.Kernels.BlockRows
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive

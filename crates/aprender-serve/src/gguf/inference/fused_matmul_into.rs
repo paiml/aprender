@@ -712,3 +712,7 @@ impl OwnedQuantizedModel {
 }
 
 include!("matmul_fused.rs");
+
+#[cfg(test)]
+#[path = "super_block_cases_tests.rs"]
+mod super_block_cases_tests;

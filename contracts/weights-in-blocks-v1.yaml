@@ -1,0 +1,94 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Quantized matrix products decode the blocks of one row while they add, and the quantizers of
+    the converter take a matrix in groups of rows or blocks, instead of the whole matrix at once.
+  references:
+  - crates/aprender-serve/src/gguf/inference
+  - crates/aprender-core/src/format/converter/streaming_quantize.rs
+equations:
+  row_in_blocks:
+    formula: kernel_row(blocks, r, cut(q, x)) = whole_row(blocks, r, x)
+    domain: blocks of q values each, an input of p times q values, a matrix with row r
+    codomain: one entry of the product, with the same additions in the same order
+    lean_theorem: ProvableContracts.BlockRows.kernel_row_is_whole_row
+  rows_of_a_task:
+    formula: 'decode(blocks of rows first to first+n-1) = rows first to first+n-1 of decode(all blocks)'
+    domain: 'blocks of q values each, p blocks to a row'
+    codomain: the decoded values of those rows
+    lean_theorem: ProvableContracts.BlockRows.rows_of_a_task
+  kernel_cases:
+    formula: 'every row of cases: the kernel of the model gives the entry the row says'
+    domain: '6 rows in BlockRows.lean; the Rust test reads them too'
+    codomain: one entry of the product
+    lean_theorem: ProvableContracts.BlockRows.cases_hold
+proof_obligations:
+- id: WIB-EQ-001
+  type: equivalence
+  property: The kernel that decodes block by block gives each entry of the whole decoded matrix
+  formal: ∀ r x, kernel_row(blocks, r, cut(q, x)) = whole_row(blocks, r, x)
+  applies_to: all
+  lean:
+    theorem: BlockRows.kernel_row_is_whole_row
+    module: ProvableContracts.Theorems.Kernels.BlockRows
+    status: proved
+    notes: >-
+      add is any function, so the roundings and NaN are included. The row-wise paths that multiply
+      with the vector kernel of the compute crate add in another order; for them only the decoding
+      of one row is claimed.
+- id: WIB-EQ-002
+  type: equivalence
+  property: The rows one task decodes are those rows of the whole decoded matrix
+  formal: ∀ first n, decode(blocks of rows first to first+n-1) = rows first to first+n-1 of decode(all blocks)
+  applies_to: all
+  lean:
+    theorem: BlockRows.rows_of_a_task
+    module: ProvableContracts.Theorems.Kernels.BlockRows
+    status: proved
+- id: WIB-EQ-003
+  type: equivalence
+  property: Parts that end where a block ends give the bytes of the whole, a shorter last part too
+  formal: ∀ parts last, bytes(cut(q, parts ++ last)) = bytes of each part ++ bytes(last)
+  applies_to: all
+  lean:
+    theorem: BlockRows.same_bytes_short_last
+    module: ProvableContracts.Theorems.Kernels.BlockRows
+    status: proved
+    notes: >-
+      Holds for data whose length is the product of the shape. A matrix whose shape disagrees with
+      its data is quantized by its shape now, which is not covered. A matrix whose rows are
+      padded one by one (two dimensions, row length not a multiple of 256): that the serial
+      quantizer encodes each such row on its own is assumed.
+- id: WIB-INV-004
+  type: invariant
+  property: Cutting into blocks loses no value and adds none
+  formal: ∀ q l, flatten(cut(q, l)) = l
+  applies_to: all
+  lean:
+    theorem: BlockRows.cut_flatten
+    module: ProvableContracts.Theorems.Kernels.BlockRows
+    status: proved
+falsification_tests:
+- id: FALSIFY-WIB-001
+  rule: Parallel quantization writes the bytes of the serial one
+  prediction: every shape gives the same bytes on any number of threads
+  test: cargo test -p aprender-core --lib quantize_k_matrix_parallel_matches_serial_on_every_shape
+  if_fails: A group of rows or blocks does not end on a block
+- id: FALSIFY-WIB-002
+  rule: Row-wise decoding gives the product of the whole decoded matrix
+  prediction: both paths give the same values
+  test: cargo test -p aprender-serve --lib rowwise_dequant_matmul_equals_the_whole_tensor_path
+  if_fails: A row reads the blocks of another row
+- id: FALSIFY-WIB-003
+  rule: The super-block rows give the whole-tensor path
+  prediction: both paths give the same values
+  test: cargo test -p aprender-serve --lib super_block_matvec_equals_the_whole_tensor_path
+  if_fails: The index of a super-block or of its input is wrong
+- id: FALSIFY-WIB-004
+  rule: The super-block kernel gives the proved cases
+  prediction: super_block_matvec_into gives the entry of every row for one, two and three blocks
+  test: cargo test -p aprender-serve --lib super_block_rows_give_the_proved_cases
+  if_fails: The program does not do what the model of the kernel does
