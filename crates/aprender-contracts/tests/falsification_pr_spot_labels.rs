@@ -1050,7 +1050,7 @@ schedule:
 workflow_dispatch:
   inputs:
     clock:
-      description: 'Set by the 3-hourly clock: such a run measures no coverage. Leave it off for a hand start.'
+      description: 'Set by the 6-hourly clock: such a run measures no coverage. Leave it off for a hand start.'
       type: boolean
       default: false
 ";
