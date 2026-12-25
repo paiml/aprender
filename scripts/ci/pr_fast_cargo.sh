@@ -14,22 +14,30 @@
 #       (every target, examples and benches included); compile every test target (--tests --no-run); run the
 #       integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
 # NONE: nothing.
+# ALL and SOME: the check --all-targets runs BESIDE the steps after it. ALL reads it before the first test, SOME after
+# the unit tests: where it stood in each.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
 plan="${1:?usage: $0 PLANDIR}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stats="$here/build_perf_stats.sh"; ranker="$here/../test-time-rank.sh"
 tmp_marks=""; tmp_integ="$(mktemp)"; nx_emitted=0; integ_emitted=0
+side_pid=""; brake_pid=""; check_args=(); side_log="$(mktemp)"
 if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then marks_file="$BUILD_PERF_MARKS_FILE"
 else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
 emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
 report_stats() {
   local rc=$?
+  if [ -n "$side_pid" ]; then   # an earlier step failed while the check ran beside: stop it, show what it said
+    kill -TERM -- "-$side_pid" 2>/dev/null || kill -TERM "$side_pid" 2>/dev/null || true
+    echo "== output of the check so far (an earlier step failed)"; cat -- "$side_log" || true
+  fi
+  [ -z "$brake_pid" ] || kill "$brake_pid" 2>/dev/null || true
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
   bash "$stats" report "$marks_file" || true
   [ -z "${BUILD_PERF_REPORTED_FLAG:-}" ] || : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
-  rm -f -- "$tmp_integ" ${tmp_marks:+"$tmp_marks"}
+  rm -f -- "$tmp_integ" "$side_log" ${tmp_marks:+"$tmp_marks"}
   exit "$rc"
 }
 trap report_stats EXIT
@@ -64,6 +72,52 @@ refresh_copy_index() {
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
 mark() { bash "$stats" mark "$1" "$marks_file"; }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
+# The check is front-end work, and clippy plus the test build leave most of the container's processors idle. It has its
+# own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
+# THE BRAKE: both must fit the container's 32 GB. In one real run of the old order the test build alone reached 17.6 GB
+# of anonymous memory and the check alone 9.1 GB. Past side_limit the check beside is stopped and runs again where the
+# caller reads it, alone. Without an anon figure to watch it only runs there.
+side_limit=22000000000
+side_dir="${CARGO_TARGET_DIR:-target}/pr-fast-check"
+memstat="${PR_FAST_MEMSTAT:-/sys/fs/cgroup/memory.stat}"
+anon_bytes() { awk '$1 == "anon" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$memstat" 2>/dev/null || true; }
+brake() { # $1 the check's process group. A kill that hits nothing (before setsid has run) is tried again.
+  local used said=0
+  while kill -0 "$1" 2>/dev/null || kill -0 -- "-$1" 2>/dev/null; do
+    used="$(anon_bytes)"
+    if [ "$said" -eq 0 ] && [ "${used:-0}" -gt "$side_limit" ]; then
+      said=1; echo "brake: $used bytes of anonymous memory, the check beside is stopped"
+    fi
+    [ "$said" -eq 0 ] || kill -TERM -- "-$1" 2>/dev/null || true   # again each time, until the group is gone
+    sleep 2
+  done
+}
+check_beside() {
+  check_args=("$@")
+  # Two cargo calls start here. Where the pinned toolchain is missing both install it and collide (job 160045497563): first one does.
+  mark rustup_start; cargo --version </dev/null || { echo "::error::rustup could not install the toolchain of rust-toolchain.toml; nothing was compiled" >&2; exit 1; }; mark rustup_end
+  mark check_start
+  [ -n "$(anon_bytes)" ] || { echo "no anon figure in $memstat: the check does not run beside"; return 0; }
+  echo "== cargo check $* (runs beside the next steps; its output follows)"
+  CARGO_TARGET_DIR="$side_dir" setsid cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
+  side_pid=$!
+  brake "$side_pid" &
+  brake_pid=$!
+}
+check_read() { # the check's output and exit code; a second call does nothing
+  local rc=0 alone=1
+  [ "${#check_args[@]}" -gt 0 ] || return 0
+  if [ -n "$side_pid" ]; then
+    wait "$side_pid" || rc=$?
+    side_pid=""; kill "$brake_pid" 2>/dev/null || true
+    echo "== output of the check"; cat -- "$side_log"
+    [ "$rc" -ge 128 ] || { [ "$rc" -ne 0 ] && grep -qE 'sccache: Compile(r killed| terminated) by signal 9|\(signal: 9, SIGKILL' "$side_log"; } || alone=0   # brake, or the kernel (cargo, or a compiler of it): no verdict yet
+  fi
+  if [ "$alone" -eq 1 ]; then rc=0; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; fi
+  check_args=()
+  [ "$rc" -eq 0 ] || { echo "::error::cargo check --all-targets failed (exit $rc)" >&2; exit "$rc"; }
+  mark check_end
+}
 count_nextest_junit() {
   local j="$1" out cnt=""
   if [ -s "$j" ] && [ -f "$ranker" ] && out="$(bash "$ranker" "$j" 2>/dev/null)"; then
@@ -106,8 +160,10 @@ gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
+    check_beside --workspace "${gpu[@]}" --all-targets --locked
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run_phase check check --workspace "${gpu[@]}" --all-targets --locked
+    run test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
+    check_read
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
     run_integ_cmd test -p aprender --tests --locked || integ_rc=$?
@@ -162,6 +218,7 @@ case "$mode" in
     targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
+    check_beside "${all[@]}" --all-targets --locked
     if [ "${#targets[@]}" -ne 0 ]; then
       run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
@@ -169,7 +226,7 @@ case "$mode" in
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
-    run_phase check check "${all[@]}" --all-targets --locked
+    check_read   # where the check stood in a partial plan: after the unit tests (ALL reads it before them)
     run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
