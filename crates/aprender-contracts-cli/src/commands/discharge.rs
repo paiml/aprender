@@ -475,10 +475,22 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
         ));
         return;
     }
+    // Read before the self-test, so that the tested script is the one that judges: a Challenge file's code runs
+    // while it is elaborated, and could rewrite the script for a later start.
+    let script = match std::fs::read(lean_dir.join(COMPARATOR)) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            r.lines.push(format!(
+                "FAIL  comparator: {COMPARATOR} could not be read: {e}"
+            ));
+            r.reject = true;
+            return;
+        }
+    };
     if !self_test(lake, lean_dir, r) {
         return;
     }
-    let Some(rows) = rows_in_groups(lake, lean_dir, &files, r) else {
+    let Some(rows) = rows_in_groups(lake, lean_dir, &files, &script, r) else {
         return;
     };
     let mut c = comparator::judge_rows(&rows, r);
@@ -494,17 +506,21 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
     r.challenges = Some(c);
 }
 
-/// One comparator start per [`COMPARATOR_GROUP_FILES`] files, one after the other, and their rows joined. `None`
-/// judges nothing: a start failed ([`one_start`]); or, in a run of several starts, one printed no row (a run of one
-/// start is left to the judge: it declines, or rejects the declared roots); or not every file was given to a start.
+/// One comparator start per [`COMPARATOR_GROUP_FILES`] files, one after the other, and their rows joined. The
+/// starts share one `--lake-timeout`. `None` judges nothing: a start failed ([`one_start`]); or the script is no
+/// longer the tested one, or no time is left, so the next start is not made; or, in a run of several starts, one
+/// printed no row (a run of one start is left to the judge: it declines, or rejects the declared roots); or the
+/// files compared are not as many as the directory holds afterwards.
 fn rows_in_groups(
     lake: Lake<'_>,
     lean_dir: &Path,
     files: &[std::path::PathBuf],
+    script: &[u8],
     r: &mut Report,
 ) -> Option<Vec<comparator::Row>> {
     let groups = files.chunks(COMPARATOR_GROUP_FILES);
     let starts = groups.len();
+    let deadline = Instant::now() + Duration::from_secs(lake.timeout_s);
     let (mut rows, mut compared) = (Vec::new(), 0);
     for (i, group) in groups.enumerate() {
         let part = if starts > 1 {
@@ -516,7 +532,22 @@ fn rows_in_groups(
             "lake env lean --run {COMPARATOR} ({part}{} file(s))",
             group.len()
         );
-        let found = one_start(lake, lean_dir, group, &what, r)?;
+        if std::fs::read(lean_dir.join(COMPARATOR)).ok().as_deref() != Some(script) {
+            r.lines.push(format!(
+                "FAIL  comparator: {COMPARATOR} changed since it was read for the self-test -- {what} not started"
+            ));
+            r.reject = true;
+            return None;
+        }
+        if Instant::now() >= deadline {
+            r.lines.push(format!(
+                "FAIL  {what} timed out after {}s -- no time was left to start it; a hang is RED, not a wait",
+                lake.timeout_s
+            ));
+            r.reject = true;
+            return None;
+        }
+        let found = one_start(lake, lean_dir, group, &what, deadline, r)?;
         if found.is_empty() && starts > 1 {
             r.lines.push(format!(
                 "FAIL  {what} printed no row -- its files were not compared"
@@ -527,10 +558,10 @@ fn rows_in_groups(
         compared += group.len();
         rows.extend(found);
     }
-    if compared != files.len() {
+    let on_disk = comparator::challenge_files(lean_dir).len();
+    if compared != on_disk {
         r.lines.push(format!(
-            "FAIL  comparator: {compared} of {} Challenge file(s) compared",
-            files.len()
+            "FAIL  comparator: {compared} of {on_disk} Challenge file(s) compared"
         ));
         r.reject = true;
         return None;
@@ -548,13 +579,14 @@ fn one_start(
     lean_dir: &Path,
     files: &[std::path::PathBuf],
     what: &str,
+    deadline: Instant,
     r: &mut Report,
 ) -> Option<Vec<comparator::Row>> {
     let mut args: Vec<&OsStr> = ["env", "lean", "--run", COMPARATOR]
         .map(OsStr::new)
         .to_vec();
     args.extend(files.iter().map(|f| f.as_os_str()));
-    let out = match lake.run(&args, lean_dir) {
+    let out = match lake.run_until(&args, lean_dir, Some(deadline)) {
         Ok(Bounded::Done(o)) => o,
         Ok(Bounded::TimedOut(pgid)) => {
             r.lines.push(lake.timed_out(what, pgid));
@@ -684,10 +716,21 @@ impl Lake<'_> {
     /// group is SIGKILLed by the child's own PID (pgid == pid) -- never by pattern -- so a `lean` under `lake env`
     /// dies with it. The deadline also bounds the output drain: a grandchild holding a pipe cannot stall it.
     fn run<S: AsRef<OsStr>>(self, args: &[S], dir: &Path) -> std::io::Result<Bounded> {
+        self.run_until(args, dir, None)
+    }
+
+    /// [`Self::run`] with a deadline that several calls share; `None`: `timeout_s` from this call's start.
+    fn run_until<S: AsRef<OsStr>>(
+        self,
+        args: &[S],
+        dir: &Path,
+        deadline: Option<Instant>,
+    ) -> std::io::Result<Bounded> {
         let mut child = self.spawn(args, dir)?;
         let pgid = child.id();
         let rx = drain_pipes(&mut child);
-        let deadline = Instant::now() + Duration::from_secs(self.timeout_s);
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(self.timeout_s));
         let Some(status) = wait_until(&mut child, deadline)? else {
             return Ok(kill_group(&mut child, pgid));
         };
@@ -2051,6 +2094,29 @@ mod tests {
                 r.lines
             );
         }
+    }
+
+    /// The starts share one limit: with none of it left, no start is made, and that is the time-out's red.
+    #[test]
+    fn a_start_with_no_time_left_is_not_made_and_rejects() {
+        let (d, lean, _) = tree();
+        let bin = comparator_lake(d.path(), &lean, 0, "", "");
+        let files = comparator::challenge_files(&lean);
+        let script = std::fs::read(lean.join(COMPARATOR)).expect("r");
+        let mut r = Report::default();
+        let lake = Lake {
+            bin: &bin,
+            timeout_s: 0,
+        };
+        assert!(rows_in_groups(lake, &lean, &files, &script, &mut r).is_none());
+        assert!(r.reject && r.decline.is_none(), "{:?}", r.lines);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.contains("timed out after 0s -- no time was left")),
+            "{:?}",
+            r.lines
+        );
     }
 
     /// Kills the ETXTBSY guard in `Lake::spawn`: a script whose write fd is held open fails exec with 26 until the
