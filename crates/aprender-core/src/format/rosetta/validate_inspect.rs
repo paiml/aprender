@@ -581,14 +581,15 @@ impl RosettaStone {
     }
 
     fn inspect_apr(&self, path: &Path, file_size: usize) -> Result<InspectionReport> {
-        use crate::format::v2::AprV2Reader;
+        use crate::bundle::FileBytes;
+        use crate::format::v2::AprV2ReaderRef;
 
-        // Read file into bytes
-        let data = std::fs::read(path).map_err(|e| AprenderError::FormatError {
+        // Only the header, metadata and index are looked at: the payload stays on disk.
+        let data = FileBytes::open(path).map_err(|e| AprenderError::FormatError {
             message: format!("Cannot read APR file: {e}"),
         })?;
 
-        let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+        let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
             message: format!("APR parse failed: {e}"),
         })?;
 

@@ -405,3 +405,18 @@ mod tests {
         assert!(result.is_ok());
     }
 }
+
+#[test]
+fn file_bytes_are_what_a_read_gives() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("f");
+    for contents in [vec![], vec![7], (0..10_000).map(|i| i as u8).collect()] {
+        std::fs::write(&path, &contents).expect("write");
+        let bytes = super::FileBytes::open(&path).expect("open");
+        assert_eq!(*bytes, contents);
+    }
+    let missing = dir.path().join("missing");
+    let err = super::FileBytes::open(&missing).expect_err("missing");
+    let read = std::fs::read(&missing).expect_err("missing");
+    assert_eq!(err.to_string(), read.to_string());
+}

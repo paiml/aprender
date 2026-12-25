@@ -65,7 +65,7 @@ fn compute_stats(data: &[f32]) -> (f32, f32, f32, f32) {
 #[allow(clippy::unnecessary_wraps)]
 #[allow(clippy::disallowed_methods)]
 fn output_json_v2(
-    reader: &AprV2Reader,
+    reader: &AprV2ReaderRef<'_>,
     filtered: &[&str],
     limit: usize,
     show_stats: bool,
@@ -78,7 +78,7 @@ fn output_json_v2(
 
 /// The `hex --json` payload for an APR v2 file (None only if serialisation fails).
 fn json_v2_string(
-    reader: &AprV2Reader,
+    reader: &AprV2ReaderRef<'_>,
     filtered: &[&str],
     limit: usize,
     show_stats: bool,
