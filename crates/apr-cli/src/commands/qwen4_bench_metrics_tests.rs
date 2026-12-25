@@ -76,6 +76,28 @@ fn falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget() {
             assert!(answer.len() == budget || stop == Some(next));
         }
     }
+    // Multi-stop list: stopping on stop_tokens[1] inside the decode loop.
+    let mut fed2 = Vec::new();
+    let (ans2, _) = run_timed_phases_streaming_stops(
+        &[3, 1],
+        4,
+        &[99, 2],
+        |token| -> Result<Vec<f32>, String> {
+            fed2.push(token);
+            let next = match fed2.len() {
+                1 | 2 => 0,
+                3 => 1,
+                4 => 2,
+                _ => 3,
+            };
+            let mut logits = vec![0.0; 5];
+            logits[next] = 1.0;
+            Ok(logits)
+        },
+        |_, _| {},
+    )
+    .expect("multi-stop decode");
+    assert_eq!(ans2, vec![0, 1]);
 }
 
 #[test]
