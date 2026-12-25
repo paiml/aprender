@@ -67,6 +67,9 @@ fn the_refinement_gate_measured_head_against_base(report: &LintReport) {
             "the refinement gate declined, so nothing compared HEAD with BASE: {:?}",
             gate.detail
         );
+        // This corpus has a proof scope, so the gate also asks a proof for each changed item.
+        let ruled = matches!(&gate.extra, Some(GateExtra::Refinement(c)) if c.proof_rule);
+        assert!(ruled, "the proof rule did not run: {:?}", gate.detail);
     }
 }
 
