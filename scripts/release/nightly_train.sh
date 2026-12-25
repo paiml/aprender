@@ -624,11 +624,10 @@ inrun_rows() {
     mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
     { awk -F '\t' -v R="$id" '$1 != R' "$raw/attempts.tsv" 2>/dev/null; printf '%s\t%s\n' "$id" "$att"; } > "$raw/attempts.next" && mv -- "$raw/attempts.next" "$raw/attempts.tsv"
 }
-# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the night's (scheduled or dispatched) INRUN_WF runs whose head is not C
-#   re-read, the newest NIGHT_RUNS of them: every lane runs on its own cron, checks out the night commit C, not its run's
-#   head, and asserts it. One REST read per run; a job is a row of C only when its own `Assert HEAD is <C>` step succeeded,
-#   the rest of the run votes on nothing. A failed read, or no job that asserted C, leaves the run's rows as they were: on
-#   another commit, so its lanes read not_measured, never green (#5087).
+# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the newest NIGHT_RUNS night runs (INRUN_WF) off C read again, one REST
+#   read each: every lane checks out the night commit C, not its run's head. A job is a row of C only when its own
+#   `Assert HEAD is <C>` step succeeded. A failed read, or no such job, leaves the run's rows as they were: on another
+#   commit, so its lanes read not_measured, never green (#5087).
 NIGHT_RUNS=8
 lanes_rows() {
     local raw="$1" c id ids
@@ -956,7 +955,6 @@ self_test() {
     row unread_attempt_is_not_measured 0 "attempt not read" "RELEASABLE H=" -- st_decide "$d"
     d="$tmp/info"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
     row info_lane_red_leaves_the_verdict 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_decide "$d"
-    # ci-main reads the full run of C; its push run alone is a quick run and is not a verdict (#7073)
     st_cimain() { decide "$(grep '^ci-main;' <<<"$LANES")" "$1" 2026-10-04T06:00:00Z; cat "$1/line" "$1/lanes.tsv"; }
     ci_rows() { printf 'rollup\t.github/workflows/ci.yml\t%s\t%s\tmain\t%s\t2026-10-04T01:00:00Z\tCOMPLETED\tSUCCESS\t%s\tCOMPLETED\tSUCCESS\t2026-10-04T01:01:00Z\t2026-10-04T02:00:00Z\t1\n' "$1" "$2" "$ST_C" 'ci / gate' "$1" "$2" "$ST_C" workspace-test; }
     d="$tmp/quick"; fixture "$d"; ci_rows 501 push > "$d/runs.tsv"; printf '501\t1\n' > "$d/attempts.tsv"
@@ -1180,7 +1178,6 @@ GH
     row night_pick_keeps_in_progress_upstream_run 0 "none	the night nightly.yml run 901 is in_progress" "$ST_C" -- st_pick running "" "$tmp/night-jobs-upstream.json"
     row night_pick_refuses_cut_jobs_list 0 "none	the jobs of nightly.yml run 901 are cut short" "$ST_X" -- st_pick cutjobs "" "$tmp/night-jobs-cut.json"
     row night_pick_keeps_zero_job_run 0 "$(printf '901\t2026-10-04T05:00:00Z\t%s' "$ST_C")" "none" -- st_pick zero "" "$tmp/night-jobs-zero.json"
-    # the night commit (#7073): a run names it in a succeeded step `night commit <sha>`, and that is C, not the run's head
     printf '{"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success","night":"%s"}]}}\n' "$ST_X" > "$tmp/night-jobs-night.json"
     row night_pick_takes_the_night_commit_over_the_run_head 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_X")" "" -- st_pick ok "" "$tmp/night-jobs-night.json"
     st_fetch_night() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" st_fetch "n$1"; }
@@ -1510,7 +1507,6 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     row lanes_an_unread_job_list_leaves_the_run_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr noread
     row lanes_a_run_where_no_job_asserted_c_stays_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
-    # every lane runs on its own cron, so two runs of the night are off C and each asserted it (runs 900 and 950)
     st_lr2() {
         local f="$tmp/lr/two"; mkdir -p "$f"
         jq -c --arg x "$ST_X" '(.. | objects | select(.databaseId? == 900 or .databaseId? == 950) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"

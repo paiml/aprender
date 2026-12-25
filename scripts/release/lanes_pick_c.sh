@@ -14,12 +14,10 @@
 # whose event is schedule or workflow_dispatch, if GitHub created it in the last MAX_AGE_H hours (tonight's, not last
 # night's). Any other event -> SHA. A night with no such run, or a failed read, prints not_measured and exits 2: the
 # night path never falls back to SHA. Bounded API calls (no poll): run list plus /jobs per skipped candidate.
-# A run that names its night commit in a succeeded step `night commit <sha>` (the gate, or a lane's night-commit job) gives
-# that commit instead of its head (#7073). LANES_NIGHT_ONLY=1: only such a name counts; none read is 4, a failed read 2.
+# Only tonight's scheduled gate names a night commit, in its succeeded step `night commit <sha>` (#7073).
 #
-# EXIT  c: 0 C printed · 2 not_measured (GitHub did not answer, a list was cut, a field did not parse) · 3 a caller
-#       error · 4 (LANES_NIGHT_ONLY=1 only) read cleanly, no run of tonight names a night commit.
-#       --self-test / --mutants: 0 green, 1 red.
+# EXIT  c: 0 C printed · 2 not_measured · 3 a caller error · 4 (LANES_NIGHT_ONLY=1 only) read cleanly, no gate of tonight
+#       named a commit. --self-test / --mutants: 0 green, 1 red.
 set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$HERE/$(basename -- "${BASH_SOURCE[0]}")"
@@ -27,7 +25,6 @@ MAX_AGE_H=12            # the crons are 17 min apart and nightly.yml runs every 
 
 caller_error() { printf 'lanes_pick_c: %s\n' "$1" >&2; exit 3; }
 not_measured() { printf 'not_measured: %s\n' "$1" >&2; return 2; }
-# a clean read that found none: 4 under LANES_NIGHT_ONLY=1, so its caller can tell it from a failed read
 none_named() { [ -n "${LANES_NIGHT_ONLY:-}" ] || { not_measured "$1"; return; }; printf 'no_night_commit: %s\n' "$1" >&2; return 4; }
 
 # NIGHT_JQ: the run list -> "sha epoch id [hand]" per candidate run whose event is a night's (schedule or workflow_dispatch) and
@@ -45,8 +42,7 @@ elif any(.jobs[]; .name == "gate" and .conclusion != "skipped") then "gate " + (
 elif any(.jobs[]; (.status == "in_progress" or (.status == "completed" and .conclusion != "skipped")) and (.name | test("^(gate|deep-doctests|deep-nodefault|deep-bins-smoke|examples|models|readiness|milestone|preflight|crate-contents|reconcile)$"))) then "ok"
 else "skip" end'
 
-# tonight REPO -> C on stdout, rc 0; else 2, or 4. Only the gate of a scheduled run names the night's commit: not a hand start,
-# not a lane run's copy of a name. With no such gate run tonight the release pick takes the newest lane run's head.
+# tonight REPO -> C, rc 0; else 2 or 4. Only a scheduled run's gate names one; with no gate tonight, the newest lane run's head.
 tonight() {
     local row sha created id hand now age jobs_ok head="" old="" saw=0
     row="$(gh api "repos/$1/actions/workflows/nightly.yml/runs?branch=main&per_page=30" \
@@ -183,10 +179,8 @@ JOBS
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_fails_closed_when_jobs_truncated 2 "" "could not be read" "$night $(at $((now - 600))) 907" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_does_not_pick_past_max_age_after_preflight 2 "" "is not tonight's" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$old" "$(at $((now - 24 * 3600)))")" "" "" schedule "$head"
     FX_SELF_ID=906 FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_excludes_self_run_id 0 "$night" "" "$(printf '%s %s 906\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
-    # the night commit (#7073): a run that names it in a succeeded step gives it in place of its head
     FX_JOBS_MAP="$tmp/jobs.json" case_ the_night_commit_is_read_from_its_step 0 "$old" "" "$night $(at $((now - 600))) 911" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ a_skipped_night_commit_step_is_not_read 2 "" "named no commit" "$night $(at $((now - 600))) 912" "" "" schedule "$head"
-    # a caller that asks for a named commit only tells three answers apart: a commit (0), a clean read with none (4), no read (2)
     LANES_NIGHT_ONLY=1 case_ night_only_no_run_names_one_is_4 4 "" "names no night commit" "$night $(at $((now - 600))) 101" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 case_ night_only_no_night_run_is_4 4 "" "has no scheduled or dispatched run" "" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 case_ night_only_only_last_nights_run_is_4 4 "" "is not tonight's" "$old $(at $((now - 24 * 3600))) 101" "" "" schedule "$head"
@@ -194,7 +188,6 @@ JOBS
     LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ night_only_a_cut_jobs_list_is_2 2 "" "could not be read" "$night $(at $((now - 600))) 907" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 case_ night_only_an_unreadable_date_is_2 2 "" "no readable created_at" "$night yesterday-ish 101" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ night_only_looks_past_a_run_that_names_none 0 "$old" "" "$(printf '%s %s 900\n%s %s 911' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
-    # only tonight's 20:00 gate names the night's commit: not a hand start (a dispatch), not a lane run's copy of a name
     LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ a_gate_that_named_none_yet_stops_the_search 4 "" "named no commit" "$(printf '%s %s 913\n%s %s 911 hand' "$head" "$(at $((now - 1800)))" "$head" "$(at $((now - 23400)))")" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ a_hand_start_after_the_gate_names_nothing 0 "$night" "" "$(printf '%s %s 911 hand\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ the_gates_name_outranks_a_copied_one 0 "$night" "" "$(printf '%s %s 914\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
