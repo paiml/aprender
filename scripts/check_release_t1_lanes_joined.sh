@@ -25,7 +25,8 @@
 # $REPO_ROOT/target while models keeps CARGO_TARGET_DIR (readiness reads the apr models built), and
 # that scripts/check_model_parity.sh runs every apr parity under the ladder's GPU lock (dogfood's C14
 # parity and the ladder now share the GPU).
-# Then it re-runs everything against mutants and requires each to turn it RED.
+# Then it runs mutants of the autopilot. A change to the text must be turned red by the text checks above;
+# every other mutant runs only the case its row names, and must be red on that case.
 # MODE. guard_tree runs every scripts/check_*.sh, this one included. ENFORCE always (no report-only
 # downgrade; L19 forbids silent report-only gates): a wrong case or a surviving mutant prints FAIL
 # and exits 1. Setting RELEASE_T1_LANES_ENFORCE to anything other than empty or 1 is refused (exit 1).
@@ -112,51 +113,78 @@ child_gone() {
     return 0
 }
 
-# table JOIN TAG -> 0 when every case holds, else 1 with the first broken case printed
+# table JOIN TAG [CASE] -> 0 when CASE holds (every case when CASE is empty), else 1 with the first broken
+# case printed. A case's name is the word its message starts with.
+CASES='green red stop two-reds one solo overlap interrupt self-red policy-both policy-models-red policy-solo'
+want() { [ -z "$only" ] || [ "$only" = "$1" ]; } # $only is table's local
 table() {
-    local j=$1 t=$2
-    case_run "$j" "$t-green" "dogfood models" 1 0 2 0
-    [ "$C_RC" = 0 ] && after "$t-green" && [ "$(rows "$t-green")" = 2 ] \
-        && [ "$(verdict "$t-green" dogfood)$(verdict "$t-green" models)" = GOGO ] \
-        || { echo "green: rc=$C_RC rows=$(rows "$t-green") (want rc 0, AFTER-JOIN, 2 GO rows)"; return 1; }
-    case_run "$j" "$t-red" "dogfood models" 1 1 3 0
-    [ "$C_RC" = 1 ] && ! after "$t-red" && [ "$C_SECS" -lt 10 ] && [ "$C_SECS" -ge 3 ] \
-        && [ "$(verdict "$t-red" dogfood)" = RED ] && [ "$(verdict "$t-red" models)" = GO ] \
-        || { echo "red: rc=$C_RC secs=$C_SECS dogfood=$(verdict "$t-red" dogfood) models=$(verdict "$t-red" models) (want rc 1, 3-9 s, dogfood RED, models GO)"; return 1; }
-    case_run "$j" "$t-stop" "dogfood models" 20 0 1 1
-    [ "$C_RC" = 1 ] && ! after "$t-stop" && [ "$C_SECS" -lt 10 ] \
-        && [ "$(verdict "$t-stop" models)" = RED ] && [ "$(verdict "$t-stop" dogfood)" = STOPPED ] && child_gone "$t-stop" \
-        || { echo "stop: rc=$C_RC secs=$C_SECS dogfood=$(verdict "$t-stop" dogfood) models=$(verdict "$t-stop" models) (want rc 1, < 10 s, models RED, dogfood STOPPED with its child gone)"; return 1; }
-    case_run "$j" "$t-two" "dogfood models" 1 1 3 1
-    [ "$C_RC" = 1 ] && ! after "$t-two" && [ "$(verdict "$t-two" models)" = RED ] \
-        && grep -q 'STOP .*dogfood models RED' "$TMP/$t-two/STATUS" \
-        || { echo "two-reds: rc=$C_RC models=$(verdict "$t-two" models) (want rc 1, models RED, both named)"; return 1; }
-    case_run "$j" "$t-one" "models" 0 0 1 1
-    [ "$C_RC" = 1 ] && ! after "$t-one" && [ "$(rows "$t-one")" = 1 ] && [ "$(verdict "$t-one" models)" = RED ] \
-        || { echo "one: rc=$C_RC rows=$(rows "$t-one") (want rc 1, one RED row)"; return 1; }
-    case_run "$j" "$t-solo" "dogfood" 1 0 0 0
-    [ "$C_RC" = 0 ] && after "$t-solo" && [ "$(rows "$t-solo")" = 1 ] \
-        || { echo "solo: rc=$C_RC rows=$(rows "$t-solo") (want rc 0, one GO row)"; return 1; }
-    case_run "$j" "$t-overlap" "dogfood models" 3 0 3 0
-    [ "$C_RC" = 0 ] && [ "$C_SECS" -lt 5 ] \
-        || { echo "overlap: rc=$C_RC secs=$C_SECS (want rc 0 in < 5 s; in series 6 s)"; return 1; }
-    case_run "$j" "$t-int" "dogfood models" 20 0 20 0 1
-    [ "$C_RC" != 0 ] && ! after "$t-int" && [ "$C_SECS" -lt 10 ] && child_gone "$t-int" \
-        || { echo "interrupt: rc=$C_RC secs=$C_SECS (want non-zero in < 10 s, no AFTER-JOIN, dogfood's child gone)"; return 1; }
-    DT=1 case_run "$j" "$t-self" "dogfood models" 0 0 1 1
-    [ "$C_RC" = 1 ] && [ "$(verdict "$t-self" dogfood)" = RED ] && grep -q 'STOP .*models dogfood RED' "$TMP/$t-self/STATUS" \
-        || { echo "self-red: rc=$C_RC dogfood=$(verdict "$t-self" dogfood) (want dogfood RED: it exited 1 by itself, not by the signal)"; return 1; }
+    local j=$1 t=$2 only=${3:-}
+    if want green; then
+        case_run "$j" "$t-green" "dogfood models" 1 0 2 0
+        [ "$C_RC" = 0 ] && after "$t-green" && [ "$(rows "$t-green")" = 2 ] \
+            && [ "$(verdict "$t-green" dogfood)$(verdict "$t-green" models)" = GOGO ] \
+            || { echo "green: rc=$C_RC rows=$(rows "$t-green") (want rc 0, AFTER-JOIN, 2 GO rows)"; return 1; }
+    fi
+    if want red; then
+        case_run "$j" "$t-red" "dogfood models" 1 1 3 0
+        [ "$C_RC" = 1 ] && ! after "$t-red" && [ "$C_SECS" -lt 10 ] && [ "$C_SECS" -ge 3 ] \
+            && [ "$(verdict "$t-red" dogfood)" = RED ] && [ "$(verdict "$t-red" models)" = GO ] \
+            || { echo "red: rc=$C_RC secs=$C_SECS dogfood=$(verdict "$t-red" dogfood) models=$(verdict "$t-red" models) (want rc 1, 3-9 s, dogfood RED, models GO)"; return 1; }
+    fi
+    if want stop; then
+        case_run "$j" "$t-stop" "dogfood models" 20 0 1 1
+        [ "$C_RC" = 1 ] && ! after "$t-stop" && [ "$C_SECS" -lt 10 ] \
+            && [ "$(verdict "$t-stop" models)" = RED ] && [ "$(verdict "$t-stop" dogfood)" = STOPPED ] && child_gone "$t-stop" \
+            || { echo "stop: rc=$C_RC secs=$C_SECS dogfood=$(verdict "$t-stop" dogfood) models=$(verdict "$t-stop" models) (want rc 1, < 10 s, models RED, dogfood STOPPED with its child gone)"; return 1; }
+    fi
+    if want two-reds; then
+        case_run "$j" "$t-two" "dogfood models" 1 1 3 1
+        [ "$C_RC" = 1 ] && ! after "$t-two" && [ "$(verdict "$t-two" models)" = RED ] \
+            && grep -q 'STOP .*dogfood models RED' "$TMP/$t-two/STATUS" \
+            || { echo "two-reds: rc=$C_RC models=$(verdict "$t-two" models) (want rc 1, models RED, both named)"; return 1; }
+    fi
+    if want one; then
+        case_run "$j" "$t-one" "models" 0 0 1 1
+        [ "$C_RC" = 1 ] && ! after "$t-one" && [ "$(rows "$t-one")" = 1 ] && [ "$(verdict "$t-one" models)" = RED ] \
+            || { echo "one: rc=$C_RC rows=$(rows "$t-one") (want rc 1, one RED row)"; return 1; }
+    fi
+    if want solo; then
+        case_run "$j" "$t-solo" "dogfood" 1 0 0 0
+        [ "$C_RC" = 0 ] && after "$t-solo" && [ "$(rows "$t-solo")" = 1 ] \
+            || { echo "solo: rc=$C_RC rows=$(rows "$t-solo") (want rc 0, one GO row)"; return 1; }
+    fi
+    if want overlap; then
+        case_run "$j" "$t-overlap" "dogfood models" 3 0 3 0
+        [ "$C_RC" = 0 ] && [ "$C_SECS" -lt 5 ] \
+            || { echo "overlap: rc=$C_RC secs=$C_SECS (want rc 0 in < 5 s; in series 6 s)"; return 1; }
+    fi
+    if want interrupt; then
+        case_run "$j" "$t-int" "dogfood models" 20 0 20 0 1
+        [ "$C_RC" != 0 ] && ! after "$t-int" && [ "$C_SECS" -lt 10 ] && child_gone "$t-int" \
+            || { echo "interrupt: rc=$C_RC secs=$C_SECS (want non-zero in < 10 s, no AFTER-JOIN, dogfood's child gone)"; return 1; }
+    fi
+    if want self-red; then
+        DT=1 case_run "$j" "$t-self" "dogfood models" 0 0 1 1
+        [ "$C_RC" = 1 ] && [ "$(verdict "$t-self" dogfood)" = RED ] && grep -q 'STOP .*models dogfood RED' "$TMP/$t-self/STATUS" \
+            || { echo "self-red: rc=$C_RC dogfood=$(verdict "$t-self" dogfood) (want dogfood RED: it exited 1 by itself, not by the signal)"; return 1; }
+    fi
     # #5174: under the standing release policy the pre-publish dogfood is not run -- models runs alone.
-    AP_POLICY=1 case_run "$j" "$t-p-both" "dogfood models" 1 0 1 0
-    [ "$C_RC" = 0 ] && after "$t-p-both" && ! ran "$t-p-both" && [ "$(rows "$t-p-both")" = 1 ] \
-        && [ "$(verdict "$t-p-both" models)" = GO ] && notrun "$t-p-both" \
-        || { echo "policy-both: rc=$C_RC rows=$(rows "$t-p-both") models=$(verdict "$t-p-both" models) (want rc 0, models GO alone, dogfood never started, one NOT-RUN line)"; return 1; }
-    AP_POLICY=1 case_run "$j" "$t-p-mred" "dogfood models" 1 0 1 1
-    [ "$C_RC" = 1 ] && ! after "$t-p-mred" && ! ran "$t-p-mred" && [ "$(verdict "$t-p-mred" models)" = RED ] \
-        || { echo "policy-models-red: rc=$C_RC models=$(verdict "$t-p-mred" models) (want rc 1, models RED, dogfood never started)"; return 1; }
-    AP_POLICY=1 case_run "$j" "$t-p-solo" "dogfood" 1 0 0 0
-    [ "$C_RC" = 0 ] && after "$t-p-solo" && ! ran "$t-p-solo" && [ "$(rows "$t-p-solo")" = 0 ] && notrun "$t-p-solo" \
-        || { echo "policy-solo: rc=$C_RC rows=$(rows "$t-p-solo") (want rc 0, no lane started, the NOT-RUN line)"; return 1; }
+    if want policy-both; then
+        AP_POLICY=1 case_run "$j" "$t-p-both" "dogfood models" 1 0 1 0
+        [ "$C_RC" = 0 ] && after "$t-p-both" && ! ran "$t-p-both" && [ "$(rows "$t-p-both")" = 1 ] \
+            && [ "$(verdict "$t-p-both" models)" = GO ] && notrun "$t-p-both" \
+            || { echo "policy-both: rc=$C_RC rows=$(rows "$t-p-both") models=$(verdict "$t-p-both" models) (want rc 0, models GO alone, dogfood never started, one NOT-RUN line)"; return 1; }
+    fi
+    if want policy-models-red; then
+        AP_POLICY=1 case_run "$j" "$t-p-mred" "dogfood models" 1 0 1 1
+        [ "$C_RC" = 1 ] && ! after "$t-p-mred" && ! ran "$t-p-mred" && [ "$(verdict "$t-p-mred" models)" = RED ] \
+            || { echo "policy-models-red: rc=$C_RC models=$(verdict "$t-p-mred" models) (want rc 1, models RED, dogfood never started)"; return 1; }
+    fi
+    if want policy-solo; then
+        AP_POLICY=1 case_run "$j" "$t-p-solo" "dogfood" 1 0 0 0
+        [ "$C_RC" = 0 ] && after "$t-p-solo" && ! ran "$t-p-solo" && [ "$(rows "$t-p-solo")" = 0 ] && notrun "$t-p-solo" \
+            || { echo "policy-solo: rc=$C_RC rows=$(rows "$t-p-solo") (want rc 0, no lane started, the NOT-RUN line)"; return 1; }
+    fi
     return 0
 }
 
@@ -187,11 +215,11 @@ nogo() {
     [ -z "$bad" ] || { echo "a line prints dogfood GO with no policy swap: $(printf '%s\n' "$bad" | head -n 1 | cut -c1-100)"; return 1; }
 }
 
-# check AUTOPILOT TAG -> 0 when the join and the dirs hold
+# check AUTOPILOT TAG [PARITY] [CASE] -> 0 when the join and the dirs hold; with CASE, only that case runs
 check() {
     awk '/^# The join\./{p=1} p{print} p&&/^fi$/{exit}' "$1" > "$TMP/$2.join"
     grep -q 'wait -n' "$TMP/$2.join" || { echo "no join block (\"# The join.\" .. fi with wait -n)"; return 1; }
-    dirs "$1" && nogo "$1" && locked "${3:-$PARITY}" && table "$TMP/$2.join" "$2"
+    dirs "$1" && nogo "$1" && locked "${3:-$PARITY}" && table "$TMP/$2.join" "$2" "${4:-}"
 }
 
 bad=0
@@ -200,11 +228,14 @@ else echo "FAIL  the autopilot's T-1 lanes: $why"; bad=1; fi
 
 # The mutants run whatever the real tree did, so every failure line prints before the verdict.
 fails=0; nm=0
-mutant() { # mutant NAME SED-EXPR
+mutant() { # mutant NAME CASE SED-EXPR: CASE, and it alone, must turn the mutant red. CASE - is a change to
+    # the autopilot's text that the text checks turn red before any case runs.
     nm=$((nm + 1))
-    sed -e "$2" "$AUTOPILOT" > "$TMP/m-$1.sh"
+    case " $CASES - " in *" $2 "*) ;; *) echo "FAIL  mutant $1 names no case: $2"; fails=$((fails + 1)); return ;; esac
+    sed -e "$3" "$AUTOPILOT" > "$TMP/m-$1.sh"
     cmp -s "$AUTOPILOT" "$TMP/m-$1.sh" && { echo "FAIL  mutant $1 did not apply (anchor moved)"; fails=$((fails + 1)); return; }
-    if why=$(check "$TMP/m-$1.sh" "m-$1"); then echo "FAIL  mutant $1 survived"; fails=$((fails + 1))
+    if why=$(check "$TMP/m-$1.sh" "m-$1" "$PARITY" "${2#-}"); then echo "FAIL  mutant $1 survived (case $2)"; fails=$((fails + 1))
+    elif [ "$2" != - ] && [ "${why%%:*}" != "$2" ]; then echo "FAIL  mutant $1 is not red on its case $2: $why"; fails=$((fails + 1))
     else echo "ok    mutant $1 killed ($why)" | cut -c1-160; fi
 }
 # The table's own proof: rows it must count as failed, each for its own reason.
@@ -217,21 +248,21 @@ refused() { # refused SAYING NAME CASE SED-EXPR
 refused 'survived' control-green solo 's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
 refused 'is not red on its case' control-text red '/^  export CARGO_TARGET_DIR="\$REPO_ROOT\/target\/t1-dogfood"$/d'
 refused 'names no case' control-name redd 's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
-mutant no-die     's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
-mutant no-kill     's/kill -TERM -- "-\$p" 2> \/dev\/null$/: "$p"/'
-mutant stop-models '/\[ "\${T1_STEP\[\$p\]}" = models \] && cont[i]nue/d'
-mutant no-rows     's/>> "\$AP\/t1-steps.tsv"/> \/dev\/null/'
-mutant serial      's/"t1_\$s" & T1_STEP\[\$!\]=\$s;/( "t1_$s" ); : \& T1_STEP[$!]=$s;/'
-mutant first-red   's/t1_red="\${t1_red:+\$t1_red }\$s"/t1_red=${t1_red:-$s}/'
-mutant no-trap     "/^  trap 'for p in/d"
-mutant shared-dogfood '/^  export CARGO_TARGET_DIR="\$REPO_ROOT\/target\/t1-dogfood"$/d'
-mutant stopped-any-rc 's/ \&\& \[ "\$rc" -eq "\$t1_term_rc" \]; then v=STOPPED/; then v=STOPPED/'
-mutant policy-runs-dogfood 's/ \&\& \[ "\$s:\$AP_POLICY" != dogfood:1 \]//'
-mutant policy-drops-every-lane 's/\[ "\$s:\$AP_POLICY" != dogfood:1 \]/[ "$AP_POLICY" != 1 ]/'
-mutant no-not-run-line '/^\[ "\$AP_POLICY" != 1 \] || ! run_step dogfood || say /d'
-mutant dryrun-claims-go 's/receipts: \$AP_DF_RECEIPT, tag/receipts: dogfood GO, tag/'
-mutant close-claims-go 's/Receipts: \$AP_DF_CLOSE, all/Receipts: pre-publish dogfood GO, all/'
-mutant no-policy-swap 's/; \[ "\$AP_POLICY" != 1 \] || { AP_DF_RECEIPT="dogfood not run (policy)".*$//'
+mutant no-die                  red         's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
+mutant no-kill                 stop        's/kill -TERM -- "-\$p" 2> \/dev\/null$/: "$p"/'
+mutant stop-models             red         '/\[ "\${T1_STEP\[\$p\]}" = models \] && cont[i]nue/d'
+mutant no-rows                 green       's/>> "\$AP\/t1-steps.tsv"/> \/dev\/null/'
+mutant serial                  red         's/"t1_\$s" & T1_STEP\[\$!\]=\$s;/( "t1_$s" ); : \& T1_STEP[$!]=$s;/'
+mutant first-red               two-reds    's/t1_red="\${t1_red:+\$t1_red }\$s"/t1_red=${t1_red:-$s}/'
+mutant no-trap                 interrupt   "/^  trap 'for p in/d"
+mutant shared-dogfood          -           '/^  export CARGO_TARGET_DIR="\$REPO_ROOT\/target\/t1-dogfood"$/d'
+mutant stopped-any-rc          self-red    's/ \&\& \[ "\$rc" -eq "\$t1_term_rc" \]; then v=STOPPED/; then v=STOPPED/'
+mutant policy-runs-dogfood     policy-both 's/ \&\& \[ "\$s:\$AP_POLICY" != dogfood:1 \]//'
+mutant policy-drops-every-lane policy-both 's/\[ "\$s:\$AP_POLICY" != dogfood:1 \]/[ "$AP_POLICY" != 1 ]/'
+mutant no-not-run-line         policy-both '/^\[ "\$AP_POLICY" != 1 \] || ! run_step dogfood || say /d'
+mutant dryrun-claims-go        -           's/receipts: \$AP_DF_RECEIPT, tag/receipts: dogfood GO, tag/'
+mutant close-claims-go         -           's/Receipts: \$AP_DF_CLOSE, all/Receipts: pre-publish dogfood GO, all/'
+mutant no-policy-swap          -           's/; \[ "\$AP_POLICY" != 1 \] || { AP_DF_RECEIPT="dogfood not run (policy)".*$//'
 nm=$((nm + 1))
 sed -e 's/flock -E 75 -w "\${MODEL_LADDER_LOCK_WAIT:-1800}" "\${MODEL_LADDER_GPU_LOCK:-\/tmp\/apr-gpu.lock}"/env/' "$PARITY" > "$TMP/m-parity.sh"
 if cmp -s "$PARITY" "$TMP/m-parity.sh"; then echo "FAIL  mutant parity-unlocked did not apply (anchor moved)"; fails=$((fails + 1))
