@@ -282,14 +282,14 @@ const ARCHIVE_REPOS: &[(&str, &str)] = &[
 )]
 pub fn run(command: MonoCommands) -> Result<(), CliError> {
     match command {
-        MonoCommands::Publish { dry_run } => run_publish(dry_run),
+        MonoCommands::Publish { dry_run } => run_publish_in(Path::new("."), dry_run),
         MonoCommands::Shims { output } => run_shims(&output),
         MonoCommands::Audit => run_audit(),
         MonoCommands::Archive { execute } => run_archive(execute),
     }
 }
 
-fn run_publish(dry_run: bool) -> Result<(), CliError> {
+fn run_publish_in(dir: &Path, dry_run: bool) -> Result<(), CliError> {
     if dry_run {
         println!("=== DRY RUN — showing topological publish order ===\n");
     }
@@ -302,6 +302,7 @@ fn run_publish(dry_run: bool) -> Result<(), CliError> {
                 // Verify the crate can be packaged
                 let status = Command::new("cargo")
                     .args(["package", "-p", krate, "--allow-dirty", "--list"])
+                    .current_dir(dir)
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
@@ -312,6 +313,7 @@ fn run_publish(dry_run: bool) -> Result<(), CliError> {
                 println!("  Publishing: {krate}");
                 let status = Command::new("cargo")
                     .args(["publish", "-p", krate, "--allow-dirty"])
+                    .current_dir(dir)
                     .status()
                     .map_err(|e| CliError::Aprender(format!("cargo publish failed: {e}")))?;
                 if !status.success() {
@@ -492,3 +494,6 @@ fn run_archive(execute: bool) -> Result<(), CliError> {
     println!("\n{} repos to archive.", ARCHIVE_REPOS.len());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
