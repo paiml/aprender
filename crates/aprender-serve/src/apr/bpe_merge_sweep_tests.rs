@@ -142,6 +142,23 @@ fn bpe_encode_matches_the_plain_sweep_over_random_rules() {
     assert!(merged_something > 1000, "the rules must really merge");
 }
 
+#[test]
+fn an_empty_rule_table_gives_one_token_per_byte() {
+    let alphabet = ["a", "b", " ", "é", "中", "🙂", "\u{0}", "<|s|>"];
+    let special: HashMap<String, u32> = [("<|s|>".to_string(), 900_000)].into();
+    // The glyphs of `b` and of 0xB8 are missing from the vocabulary.
+    let vocab: HashMap<String, u32> = (0..=255u8)
+        .filter(|byte| ![b'b', 0xB8].contains(byte))
+        .map(|byte| (byte_to_bpe_char(byte), u32::from(byte)))
+        .collect();
+    let mut d = Draw(11);
+    for len in 0..200 {
+        let text = d.text(&alphabet, len);
+        let want = reference_encode(&text, &vocab, &[], &special);
+        assert_eq!(bpe_encode(&text, &vocab, &[], &special), want, "{text:?}");
+    }
+}
+
 fn encode_glyphs(text: &str, merges: &[(&str, &str)]) -> Vec<u32> {
     let merges: Rules = merges
         .iter()

@@ -39,6 +39,16 @@ pub(super) fn merge_segments<'t>(
     segments: &[Range<usize>],
     merges: &'t [(String, String)],
 ) -> Vec<Vec<&'t str>> {
+    if merges.is_empty() {
+        // Nothing merges: every glyph stays a token, and no pair needs an index.
+        let glyph_tokens = |segment: &Range<usize>| {
+            let text = &glyphs[segment.clone()];
+            text.char_indices()
+                .map(|(at, glyph)| &text[at..at + glyph.len_utf8()])
+                .collect()
+        };
+        return segments.iter().map(glyph_tokens).collect();
+    }
     let mut sweep = MergeSweep {
         glyphs,
         symbols: Vec::with_capacity(glyphs.len()),
