@@ -213,8 +213,8 @@ impl AprTensorLookup<'_> {
             &format!("{}.self_attn.v_proj.weight", pfx.hf),
             &format!("{}.attn_v.weight", pfx.gguf),
         ).unwrap_or_else(|| vec![0.0; hidden_dim * kv_dim]);
-        let mut qkv = Vec::with_capacity(q.len() + k.len() + v.len());
-        qkv.extend_from_slice(&q);
+        let mut qkv = q;
+        qkv.reserve_exact(k.len() + v.len());
         qkv.extend_from_slice(&k);
         qkv.extend_from_slice(&v);
         qkv
@@ -330,120 +330,19 @@ impl AprTransformer {
         num_experts: Option<usize>,
         debug_enabled: bool,
     ) -> (Vec<AprTransformerLayer>, Option<Vec<Q4KLayerWeights>>) {
-        let mut layers = Vec::with_capacity(num_layers);
-        let mut q4k_layer_weights: Vec<Q4KLayerWeights> = Vec::with_capacity(num_layers);
-        let mut has_any_q4k = false;
+        use rayon::prelude::*;
 
-        for i in 0..num_layers {
-            let pfx = LayerPrefixes::new(i);
-
-            let qkv_weight = lookup.load_qkv_weight(&pfx, hidden_dim, kv_dim);
-            let qkv_bias = lookup.load_qkv_bias(&pfx);
-            let attn_output = lookup.get_hf_or_gguf(
-                &format!("{}.self_attn.o_proj.weight", pfx.hf),
-                &format!("{}.attn_output.weight", pfx.gguf),
-            ).unwrap_or_else(|| vec![0.0; hidden_dim * hidden_dim]);
-            let attn_norm = lookup.get_hf_or_gguf(
-                &format!("{}.input_layernorm.weight", pfx.hf),
-                &format!("{}.attn_norm.weight", pfx.gguf),
-            ).unwrap_or_else(|| vec![1.0; hidden_dim]);
-            let ffn_norm = lookup.get_hf_or_gguf(
-                &format!("{}.post_attention_layernorm.weight", pfx.hf),
-                &format!("{}.ffn_norm.weight", pfx.gguf),
-            );
-            let ffn_gate = lookup.get_hf_or_gguf(
-                &format!("{}.mlp.gate_proj.weight", pfx.hf),
-                &format!("{}.ffn_gate.weight", pfx.gguf),
-            );
-            let ffn_up = lookup.get_hf_or_gguf(
-                &format!("{}.mlp.up_proj.weight", pfx.hf),
-                &format!("{}.ffn_up.weight", pfx.gguf),
-            ).unwrap_or_else(|| vec![0.0; hidden_dim * intermediate_dim]);
-            let ffn_down = lookup.get_hf_or_gguf(
-                &format!("{}.mlp.down_proj.weight", pfx.hf),
-                &format!("{}.ffn_down.weight", pfx.gguf),
-            ).unwrap_or_else(|| vec![0.0; intermediate_dim * hidden_dim]);
-
-            let quant_weights = lookup.load_quantized_layer_weights(&pfx);
-            if has_quantized_data(&quant_weights) {
-                has_any_q4k = true;
-            }
-            q4k_layer_weights.push(quant_weights);
-
-            // ALB-094: Load MoE weights if architecture supports it
-            let moe_gate_weight = lookup.get_f32(&format!("{}.mlp.gate.weight", pfx.hf));
-
-            let (moe_expert_gate_up, moe_expert_down, has_moe) = if let Some(n_experts) = num_experts {
-                let mut all_gate_up = Vec::new();
-                let mut all_down = Vec::new();
-                for e in 0..n_experts {
-                    let gate = lookup.get_f32(&format!("{}.mlp.experts.{e}.gate_proj.weight", pfx.hf))
-                        .unwrap_or_default();
-                    let up = lookup.get_f32(&format!("{}.mlp.experts.{e}.up_proj.weight", pfx.hf))
-                        .unwrap_or_default();
-                    let down = lookup.get_f32(&format!("{}.mlp.experts.{e}.down_proj.weight", pfx.hf))
-                        .unwrap_or_default();
-                    // Concatenate gate + up for fused gate_up
-                    all_gate_up.extend_from_slice(&gate);
-                    all_gate_up.extend_from_slice(&up);
-                    all_down.extend_from_slice(&down);
-                }
-                let has = !all_gate_up.is_empty();
-                (
-                    if has { Some(all_gate_up) } else { None },
-                    if has { Some(all_down) } else { None },
-                    has,
+        // A layer reads only its own tensors, and the collected order is the layer order
+        // whichever layer is decoded first (APRL-EQ-001 in contracts/apr-layer-decode-v1.yaml).
+        let (layers, q4k_layer_weights): (Vec<_>, Vec<_>) = (0..num_layers)
+            .into_par_iter()
+            .map(|layer_idx| {
+                Self::build_apr_layer(
+                    lookup, layer_idx, hidden_dim, kv_dim, intermediate_dim, num_experts,
                 )
-            } else {
-                (None, None, false)
-            };
-
-            // ALB-094: Load shared expert weights (Qwen3.5 MoE)
-            let moe_shared_gate = lookup.get_f32(&format!("{}.mlp.shared_expert.gate_proj.weight", pfx.hf));
-            let moe_shared_up = lookup.get_f32(&format!("{}.mlp.shared_expert.up_proj.weight", pfx.hf));
-            let moe_shared_down = lookup.get_f32(&format!("{}.mlp.shared_expert.down_proj.weight", pfx.hf));
-            let moe_shared_expert_gate_weight = lookup.get_f32(&format!("{}.mlp.shared_expert_gate.weight", pfx.hf));
-
-            // When MoE is active, standard FFN is replaced by experts
-            let (final_ffn_gate, final_ffn_up, final_ffn_down) = if has_moe {
-                (None, vec![0.0f32; 0], vec![0.0f32; 0])
-            } else {
-                (ffn_gate, ffn_up, ffn_down)
-            };
-
-            layers.push(AprTransformerLayer {
-                attn_norm_weight: attn_norm,
-                attn_norm_bias: None,
-                qkv_weight,
-                qkv_bias,
-                attn_output_weight: attn_output,
-                attn_output_bias: None,
-                ffn_gate_weight: final_ffn_gate,
-                ffn_gate_bias: None,
-                ffn_up_weight: final_ffn_up,
-                ffn_up_bias: None,
-                ffn_down_weight: final_ffn_down,
-                ffn_down_bias: None,
-                ffn_norm_weight: ffn_norm,
-                ffn_norm_bias: None,
-                attn_q_norm_weight: None,
-                attn_k_norm_weight: None,
-                linear_attn_z_weight: None,
-                linear_attn_b_weight: None,
-                linear_attn_a_weight: None,
-                linear_attn_conv1d_weight: None,
-                linear_attn_a_log: None,
-                linear_attn_dt_bias: None,
-                linear_attn_norm_weight: None,
-                moe_gate_weight,
-                moe_expert_gate_up,
-                moe_expert_down,
-                moe_shared_gate,
-                moe_shared_up,
-                moe_shared_down,
-                moe_shared_expert_gate_weight,
-            });
-        }
+            })
+            .unzip();
+        let has_any_q4k = q4k_layer_weights.iter().any(has_quantized_data);
 
         let q4k_layers = if has_any_q4k {
             if debug_enabled {
@@ -455,6 +354,122 @@ impl AprTransformer {
         };
 
         (layers, q4k_layers)
+    }
+
+    /// Decode the weights of one layer.
+    fn build_apr_layer(
+        lookup: &AprTensorLookup<'_>,
+        layer_idx: usize,
+        hidden_dim: usize,
+        kv_dim: usize,
+        intermediate_dim: usize,
+        num_experts: Option<usize>,
+    ) -> (AprTransformerLayer, Q4KLayerWeights) {
+        let pfx = LayerPrefixes::new(layer_idx);
+
+        let qkv_weight = lookup.load_qkv_weight(&pfx, hidden_dim, kv_dim);
+        let qkv_bias = lookup.load_qkv_bias(&pfx);
+        let attn_output = lookup.get_hf_or_gguf(
+            &format!("{}.self_attn.o_proj.weight", pfx.hf),
+            &format!("{}.attn_output.weight", pfx.gguf),
+        ).unwrap_or_else(|| vec![0.0; hidden_dim * hidden_dim]);
+        let attn_norm = lookup.get_hf_or_gguf(
+            &format!("{}.input_layernorm.weight", pfx.hf),
+            &format!("{}.attn_norm.weight", pfx.gguf),
+        ).unwrap_or_else(|| vec![1.0; hidden_dim]);
+        let ffn_norm = lookup.get_hf_or_gguf(
+            &format!("{}.post_attention_layernorm.weight", pfx.hf),
+            &format!("{}.ffn_norm.weight", pfx.gguf),
+        );
+        let ffn_gate = lookup.get_hf_or_gguf(
+            &format!("{}.mlp.gate_proj.weight", pfx.hf),
+            &format!("{}.ffn_gate.weight", pfx.gguf),
+        );
+        let ffn_up = lookup.get_hf_or_gguf(
+            &format!("{}.mlp.up_proj.weight", pfx.hf),
+            &format!("{}.ffn_up.weight", pfx.gguf),
+        ).unwrap_or_else(|| vec![0.0; hidden_dim * intermediate_dim]);
+        let ffn_down = lookup.get_hf_or_gguf(
+            &format!("{}.mlp.down_proj.weight", pfx.hf),
+            &format!("{}.ffn_down.weight", pfx.gguf),
+        ).unwrap_or_else(|| vec![0.0; intermediate_dim * hidden_dim]);
+
+        let quant_weights = lookup.load_quantized_layer_weights(&pfx);
+
+        // ALB-094: Load MoE weights if architecture supports it
+        let moe_gate_weight = lookup.get_f32(&format!("{}.mlp.gate.weight", pfx.hf));
+
+        let (moe_expert_gate_up, moe_expert_down, has_moe) = if let Some(n_experts) = num_experts {
+            let mut all_gate_up = Vec::new();
+            let mut all_down = Vec::new();
+            for e in 0..n_experts {
+                let gate = lookup.get_f32(&format!("{}.mlp.experts.{e}.gate_proj.weight", pfx.hf))
+                    .unwrap_or_default();
+                let up = lookup.get_f32(&format!("{}.mlp.experts.{e}.up_proj.weight", pfx.hf))
+                    .unwrap_or_default();
+                let down = lookup.get_f32(&format!("{}.mlp.experts.{e}.down_proj.weight", pfx.hf))
+                    .unwrap_or_default();
+                // Concatenate gate + up for fused gate_up
+                all_gate_up.extend_from_slice(&gate);
+                all_gate_up.extend_from_slice(&up);
+                all_down.extend_from_slice(&down);
+            }
+            let has = !all_gate_up.is_empty();
+            (
+                if has { Some(all_gate_up) } else { None },
+                if has { Some(all_down) } else { None },
+                has,
+            )
+        } else {
+            (None, None, false)
+        };
+
+        // ALB-094: Load shared expert weights (Qwen3.5 MoE)
+        let moe_shared_gate = lookup.get_f32(&format!("{}.mlp.shared_expert.gate_proj.weight", pfx.hf));
+        let moe_shared_up = lookup.get_f32(&format!("{}.mlp.shared_expert.up_proj.weight", pfx.hf));
+        let moe_shared_down = lookup.get_f32(&format!("{}.mlp.shared_expert.down_proj.weight", pfx.hf));
+        let moe_shared_expert_gate_weight = lookup.get_f32(&format!("{}.mlp.shared_expert_gate.weight", pfx.hf));
+
+        // When MoE is active, standard FFN is replaced by experts
+        let (final_ffn_gate, final_ffn_up, final_ffn_down) = if has_moe {
+            (None, vec![0.0f32; 0], vec![0.0f32; 0])
+        } else {
+            (ffn_gate, ffn_up, ffn_down)
+        };
+
+        let layer = AprTransformerLayer {
+            attn_norm_weight: attn_norm,
+            attn_norm_bias: None,
+            qkv_weight,
+            qkv_bias,
+            attn_output_weight: attn_output,
+            attn_output_bias: None,
+            ffn_gate_weight: final_ffn_gate,
+            ffn_gate_bias: None,
+            ffn_up_weight: final_ffn_up,
+            ffn_up_bias: None,
+            ffn_down_weight: final_ffn_down,
+            ffn_down_bias: None,
+            ffn_norm_weight: ffn_norm,
+            ffn_norm_bias: None,
+            attn_q_norm_weight: None,
+            attn_k_norm_weight: None,
+            linear_attn_z_weight: None,
+            linear_attn_b_weight: None,
+            linear_attn_a_weight: None,
+            linear_attn_conv1d_weight: None,
+            linear_attn_a_log: None,
+            linear_attn_dt_bias: None,
+            linear_attn_norm_weight: None,
+            moe_gate_weight,
+            moe_expert_gate_up,
+            moe_expert_down,
+            moe_shared_gate,
+            moe_shared_up,
+            moe_shared_down,
+            moe_shared_expert_gate_weight,
+        };
+        (layer, quant_weights)
     }
 }
 

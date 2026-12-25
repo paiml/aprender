@@ -28,6 +28,14 @@ impl AprTransformer {
             message: format!("Failed to open APR file: {e}"),
         })?;
 
+        // The weights are decoded into their own buffers, so the file is only read once and
+        // need not be copied to the heap first. What cannot be mapped (a pipe) is read.
+        // SAFETY: the mapping is private and read-only and lives only for this call. As for every
+        // mapped model, the file must not be truncated meanwhile.
+        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
+            return Self::from_apr_bytes(&map);
+        }
+
         let mut data = Vec::new();
         file.read_to_end(&mut data)
             .map_err(|e| RealizarError::IoError {
