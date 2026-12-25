@@ -1379,10 +1379,16 @@ fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
     type Numbers = (f32, Vec<f32>, usize, f32, usize);
     type Texts = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
     type Trace = (bool, String, Vec<Vec<String>>, bool, Vec<String>);
-    type Row = (Numbers, Texts, (bool, bool, String), Trace, Vec<String>);
+    type Row = (
+        Numbers,
+        Texts,
+        (bool, bool, bool, String),
+        Trace,
+        Vec<String>,
+    );
     for row in crate::commands::lean_cases::rows::<Row>(LEAN, "cases") {
-        let (numbers, texts, (split_prompt, revalidate, output_format), trace, refused) =
-            row.clone();
+        let (numbers, texts, asked, trace, refused) = row.clone();
+        let (split_prompt, revalidate, wgpu, output_format) = asked;
         let options = RunOptions {
             temperature: numbers.0 / 10.0,
             top_p: numbers.1.first().map(|p| p / 10.0),
@@ -1397,6 +1403,8 @@ fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
             task: texts.3.first().cloned(),
             split_prompt,
             revalidate,
+            accel_forced: wgpu,
+            backend: wgpu.then(|| "wgpu".to_string()),
             output_format,
             trace: trace.0,
             trace_level: trace.1,

@@ -47,7 +47,7 @@ equations:
     lean_theorem: ProvableContracts.RunOptions.penalty_asks_nothing
   qwen4_options_cases:
     formula: 'the option that is refused, or none, in each row of the table'
-    domain: 25 rows in RunOptions.lean, one for each check and some with two; the Rust test reads them too
+    domain: 26 rows in RunOptions.lean, one for each check and some with two; the Rust test reads them too
     lean_theorem: ProvableContracts.RunOptions.cases_hold
 
 proof_obligations:
@@ -142,7 +142,7 @@ falsification_tests:
     if_fails: "a sampling flag does not reach the qwen4exp decoder, or the greedy answer changed."
   - id: FALSIFY-QWEN4-OPTIONS-8079
     name: the_refused_option_is_that_of_the_lean_table
-    prediction: "For the 25 rows of the table in the Lean file (Inference/RunOptions.lean), where they are proved for the model, refuse_unbuilt_options passes or refuses, and the first option it names is the one of the row."
+    prediction: "For the 26 rows of the table in the Lean file (Inference/RunOptions.lean), where they are proved for the model, refuse_unbuilt_options passes or refuses, and the first option it names is the one of the row."
     test_harness: "cargo test -p apr-cli --lib falsify_qwen4_options_8079_the_rows_of_the_lean_table"
     expected_output: "test result: ok"
     if_fails: "An option of apr run is dropped in silence on a Qwen4 file, a value that asks for nothing is refused, or the message names another option."
