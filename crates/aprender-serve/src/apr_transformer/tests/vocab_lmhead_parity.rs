@@ -200,6 +200,7 @@ fn from_apr_bytes_rejects_tokenizer_exceeding_lm_head_vocab() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -227,6 +228,7 @@ fn from_apr_bytes_rejects_truncated_lm_head_weight() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -254,6 +256,7 @@ fn from_apr_bytes_rejects_truncated_embedding_weight() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -281,6 +284,7 @@ fn from_apr_bytes_rejects_present_zero_byte_lm_head_g6() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -308,6 +312,7 @@ fn from_apr_bytes_rejects_non_2d_lm_head_dims_g6() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -338,6 +343,7 @@ fn apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
