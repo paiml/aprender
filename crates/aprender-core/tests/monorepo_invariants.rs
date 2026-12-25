@@ -1144,7 +1144,7 @@ const G_ALL: &str =
     "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}";
 const CI_TYPES: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_review"];
 /// #7810 (ORDER 222), #7073: the heavy rows run on push, schedule and a hand start on main, never on a pull_request.
-const PS: &str = "(github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))";
+const PS: &str = "(github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))))";
 
 /// (job, canonical `if:` scalar)
 fn draft_gate_canon() -> Vec<(&'static str, String)> {

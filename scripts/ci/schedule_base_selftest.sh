@@ -28,7 +28,7 @@ run_step() {
     mkdir -p "$r/scripts/ci"
     printf '#!/usr/bin/env bash\necho "$*" >>"$(dirname "$0")/fetch.log"\n' >"$r/scripts/ci/fetch_p6.sh"
     rc=0
-    (cd "$r" && env -i PATH="$PATH" HOME="$HOME" GITHUB_EVENT_NAME="${2:-schedule}" GITHUB_REF=refs/heads/main \
+    (cd "$r" && env -i PATH="$PATH" HOME="$HOME" GITHUB_EVENT_NAME="${2:-schedule}" GITHUB_REF="${3:-refs/heads/main}" \
         GITHUB_SHA="$(git rev-parse HEAD)" PR_BASE_SHA= MG_BASE_SHA= PUSH_BEFORE= \
         bash "$step") >"$r.out" 2>&1 || rc=$?
 }
@@ -55,6 +55,11 @@ git -C "$r1" update-ref refs/remotes/origin/main HEAD
 run_step "$r1" workflow_dispatch
 pinned=$(git -C "$r1" rev-parse refs/remotes/origin/main)
 [ "$rc" -eq 0 ] && [ "$pinned" = "$parent" ] || note "hand start on main: rc=$rc, pinned $pinned, want first parent $parent"
+
+git -C "$r1" update-ref refs/remotes/origin/main HEAD
+run_step "$r1" workflow_dispatch refs/heads/release/1.0.0
+pinned=$(git -C "$r1" rev-parse refs/remotes/origin/main)
+[ "$rc" -eq 0 ] && [ "$pinned" = "$parent" ] || note "hand start on a release branch: rc=$rc, pinned $pinned, want first parent $parent"
 
 # Case 2: a root commit has no first parent: the step must fail, not compare with nothing.
 r2="$d/root"

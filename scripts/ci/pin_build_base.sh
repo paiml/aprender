@@ -367,6 +367,8 @@ self_test() {
         row "M3 $mev on main, HEAD is a root commit: refuses" "$rc $PINNED $(said 'has no first parent')" "1 unset says-cause"
         d=$(clone_at "m4_$mev" "$m"); rc=0; REF=refs/heads/feature run_pin "$d" "$mev" "" "" || rc=$?
         row "M4 $mev on another branch still pins the live tip" "$rc $PINNED" "0 $c4"
+        d=$(clone_at "m7_$mev" "$c4"); rc=0; REF=refs/heads/release/1.0.0 run_pin "$d" "$mev" "" "" || rc=$?
+        [ "$mev" != workflow_dispatch ] || row "M7 a hand start on a release branch pins HEAD^1, not the tip" "$rc $PINNED" "0 $c3"
     done
     d=$(clone_at m5 "$c4"); rc=0; REF=refs/heads/main run_pin_p6 "1 2 3" "$d" schedule "" "" || rc=$?
     row "M5 schedule on main, every read of HEAD's parent dead: refuses, nothing pinned" "$rc $PINNED $READS" "1 unset 3"

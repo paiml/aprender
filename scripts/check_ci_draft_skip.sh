@@ -7,7 +7,7 @@
 #   3. the three verdict jobs (workspace-test, ci-gate, gate) read `DRAFT: ${{ github.event.pull_request.draft }}` and
 #      exit 0 on `true`, so `workspace-test`, `ci / gate` and `gate` still REPORT (a draft cannot be queued or merged).
 #   4. workspace-test's checkout / download-artifact / sigma steps are skipped on a draft (they would fail with no shards).
-#   5. x86-main, determinism, workspace-test-shard and workspace-test also run on a hand start on main (#7073): the
+#   5. x86-main, determinism, workspace-test-shard and workspace-test also run on a hand start on main or release/* (#7073): the
 #      full tier on one exact commit before its tag.
 # No third state: nothing here is continue-on-error; a non-draft PR, a merge_group entry and a push run exactly as before.
 #
@@ -43,8 +43,8 @@ check() { # FILE -> prints one FAIL line per violated condition; rc 1 when any
     done
     for j in x86-main determinism workspace-test-shard workspace-test; do
         if ! job_block "$f" "$j" | /usr/bin/grep -E '^    if:' \
-            | has -F "|| (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))"; then
-            echo "FAIL  job $j does not run on a hand start on main"; bad=1
+            | has -F "|| (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))))"; then
+            echo "FAIL  job $j does not run on a hand start on main and on release/*"; bad=1
         fi
     done
     for j in workspace-test ci-gate gate; do
@@ -87,7 +87,8 @@ self_test() {
     mutant sigma-step-runs-on-draft '/Σ-executed/{n;d}'
     mutant third-state 's/^  gate:$/  gate:\n    continue-on-error: true/'
     for j in x86-main determinism workspace-test-shard workspace-test; do
-        mutant "$j-no-hand-start" "/^  $j:\$/,/^    if:/s/ \|\| \(github\.event_name == 'workflow_dispatch' && [^)]*\)//"
+        mutant "$j-no-hand-start" "/^  $j:\$/,/^    if:/s# \|\| \(github\.event_name == 'workflow_dispatch' && \(github\.ref == 'refs/heads/main' \|\| startsWith\(github\.ref, 'refs/heads/release/'\)\)\)##"
+        mutant "$j-hand-start-main-only" "/^  $j:\$/,/^    if:/s#\(github\.ref == 'refs/heads/main' \|\| startsWith\(github\.ref, 'refs/heads/release/'\)\)#github.ref == 'refs/heads/main'#"
     done
     return "$fails"
 }

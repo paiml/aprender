@@ -23,7 +23,7 @@ set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 HOOK_DIR="$(dirname "$SELF")/hooks"
-WANT_ROWS=61
+WANT_ROWS=62
 ROWS=0
 FAILS=0
 HOOK=''
@@ -130,6 +130,7 @@ step_release() { git tag -a -m r v0.1.0 && bash "$HOOK" --arm-release v0.1.0 && 
 step_release_rc() { git tag v0.1.1-rc.1 && bash "$HOOK" --arm-release v0.1.1-rc.1 60 && git push origin v0.1.1-rc.1; }
 step_quick_only() { git tag v0.9.0 main && bash "$HOOK" --arm-release v0.9.0 && FAKE_FULL_RUN=push git push origin v0.9.0; }
 step_read_failed() { git tag v0.9.2 main && bash "$HOOK" --arm-release v0.9.2 && FAKE_FULL_RUN= git push origin v0.9.2; }
+step_release_branch_run() { git tag v0.9.3 main && bash "$HOOK" --arm-release v0.9.3 && FAKE_FULL_RUN='workflow_dispatch branch=release/0.4.0' git push origin v0.9.3; }
 step_red_full() {
     git tag v0.9.0-rc.1 main && bash "$HOOK" --arm-release v0.9.0-rc.1 && FAKE_FULL_RUN='schedule concl=FAILURE gate=FAILURE' git push origin v0.9.0-rc.1
 }
@@ -441,6 +442,7 @@ self_test() {
     push_row an_armed_lightweight_rc_tag_is_pushed allowed refs/tags/v0.1.1-rc.1 step_release_rc
     push_row an_armed_release_tag_with_only_a_quick_run_is_refused 'create of refs/tags/v0.9.0: no green full CI run on its commit; start one with: gh workflow run ci.yml --ref main' refs/tags/v0.9.0 step_quick_only
     push_row an_armed_rc_tag_with_a_red_full_run_is_refused 'create of refs/tags/v0.9.0-rc.1: no green full CI run' refs/tags/v0.9.0-rc.1 step_red_full
+    push_row a_green_hand_run_from_a_release_branch_is_not_counted 'create of refs/tags/v0.9.3: no green full CI run' refs/tags/v0.9.3 step_release_branch_run
     push_row a_failed_read_is_not_called_no_green_run 'create of refs/tags/v0.9.2: the full run of its commit could not be read' refs/tags/v0.9.2 step_read_failed
     push_row a_work_tree_without_the_helper_pushes_no_release_tag 'create of refs/tags/v0.9.0: no green full CI run' refs/tags/v0.9.0 step_no_helper
     check_row no_arming_over_an_installed_hook_that_cannot_ask "--arm-release armed over an old installed guard, or refused with none" step_arm_over_an_old_guard

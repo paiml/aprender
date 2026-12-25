@@ -124,6 +124,7 @@ printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpull_r
 ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/pr.tsv" row real-shachecks-base-pr-refuses 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 FAKE_FULL_RUN="@sha=$SHA;push" ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-quick-run-on-the-tag-commit-refuses 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 FAKE_FULL_RUN="@sha=$BASE;schedule" ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-full-run-on-base-only-refuses 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
+FAKE_FULL_RUN="@sha=$SHA;workflow_dispatch branch=release/0.73.0" ONE_CMD_SHACHECKS="bash $HERE/sha_checks.sh" SHA_CHECKS_TSV="$T/push.tsv" row real-shachecks-release-branch-run-is-not-counted 1 '' '^(git push|gh |crux|git tag|publish)' 0 success $SHA
 row crux-env-handed-to-publish 0 '^publish_env crux=.*/models-crux/'$SHA' cert=.*/evidence/crux/0\.73\.0/prompt-certification\.json$' 'ZZZ' 0 success $SHA
 crux_at=$(grep -nE '^crux ' "$CALLS" | cut -d: -f1); tag_at2=$(grep -nE '^git tag ' "$CALLS" | cut -d: -f1)
 if [ -n "$crux_at" ] && [ -n "$tag_at2" ] && [ "$crux_at" -lt "$tag_at2" ]; then echo "ok   crux-before-tag"

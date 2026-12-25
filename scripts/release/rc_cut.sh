@@ -202,7 +202,12 @@ full_run_rows() {
     row 0 3 'a green full run on the tip: tag, draft and dispatch are written' rc_cut.sh schedule 0
     row 1 0 'only the quick push run on the tip: nothing is written' rc_cut.sh push 0
     row 1 0 'only the quick push run: the dry run refuses too' rc_cut.sh push 1
-    row 1 0 'a hand run on the release branch skips the heavy jobs: nothing is written' rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
+    # #7073: only a run from main is counted. The planted judge counts release branches too.
+    mkdir "$d/judge" && cp -- "$d/rc_cut.sh" "$d/fleet_cells_gate.sh" "$d/judge/" || return 2
+    sed 's|if ($10 != "main") off|if ($10 != "main" \&\& $10 !~ /^release\\//) off|' "$d/sha_checks.sh" > "$d/judge/sha_checks.sh"
+    ! cmp -s "$d/sha_checks.sh" "$d/judge/sha_checks.sh" || { echo "  FAIL the release-branch judge mutant was not built"; fail=1; }
+    row 1 0 'a green full hand run from a release branch is not counted: nothing is written' rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
+    row 0 3 'mutant (the judge counts release branches) cuts on that run: the row above can see it' judge/rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
     row 1 0 'a red full run: nothing is written' rc_cut.sh 'schedule concl=FAILURE gate=FAILURE' 0
     row 0 3 'mutant (the question deleted) cuts on the quick run alone: the rows above can see that' mutant.sh push 0
     FAKE_WANT_TOKEN=another row 1 0 'the full run cannot be read: nothing is written' rc_cut.sh schedule 0

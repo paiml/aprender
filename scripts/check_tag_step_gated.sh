@@ -71,8 +71,10 @@ run_cut_tag() {
     printf '#!/usr/bin/env bash\n[ "$1 $2" = "--arm-release v0.0.0" ] && [ "$3" -le 300 ] 2>/dev/null && echo CALL-ARM >> %q\nexit %s\n' "$d/calls" "$arc" > "$d/scripts/hooks/pre-push-tags.sh"
     # D-02 (#8467): sha_checks.sh, for the push run's CI:workspace-test and (--full) for a full run of
     # ci.yml, each on the commit being tagged; any other question is not answered and not recorded
-    printf '#!/usr/bin/env bash\nif [ "$1" = --full ]; then [ "$2" = deadbeef ] && echo CALL-FULL-RUN >> %q; exit %s; fi\n[ "${SHA_CHECKS_EVENT:-}" = "push" ] && [ "$1 $2" = "deadbeef CI:workspace-test" ] && echo CALL-SHA-CHECKS >> %q\nexit %s\n' \
-        "$d/calls" "$fullrc" "$d/calls" "$sharc" > "$d/scripts/release/sha_checks.sh"
+    local full="exit $fullrc"   # rel: the real judge reads a green hand run from a release branch
+    [ "$fullrc" != rel ] || full="GH=$ROOT/scripts/release/fake_gh_full_run.sh FAKE_FULL_RUN='workflow_dispatch branch=release/0.0.0' exec bash $ROOT/scripts/release/sha_checks.sh --full 0123456789abcdef0123456789abcdef01234567"
+    printf '#!/usr/bin/env bash\nif [ "$1" = --full ]; then [ "$2" = deadbeef ] && echo CALL-FULL-RUN >> %q; %s; fi\n[ "${SHA_CHECKS_EVENT:-}" = "push" ] && [ "$1 $2" = "deadbeef CI:workspace-test" ] && echo CALL-SHA-CHECKS >> %q\nexit %s\n' \
+        "$d/calls" "$full" "$d/calls" "$sharc" > "$d/scripts/release/sha_checks.sh"
     {
         printf 'set -uo pipefail\n'
         printf 'REPO_ROOT=%q\nLOG=%q\nAP=%q\n' "$d" "$d/log" "$d/ap"
@@ -227,6 +229,10 @@ judge() {
             printf 'FAIL  full run rc=%s -> a tag was cut or the refusal named another cause\n%s\n' "$rc" "$out" >&2; bad=1
         else printf 'ok    full run rc=%s -> no tag\n' "$rc"; fi
     done
+    out=$(run_cut_tag "$ap" 0 0 0 pass 0 none crux 0 0 rel) || true
+    if ! grep -q 'GIT-TAG' <<< "$out" && grep -q '^DIE D-02: commit deadbeef has no green full CI run -- .*1000 from release/0\.0\.0' <<< "$out"; then
+        printf 'ok    a green hand run from a release branch (real judge) -> no tag\n'
+    else printf 'FAIL  a green hand run from a release branch -> a tag was cut or the judge did not name the branch\n%s\n' "$out" >&2; bad=1; fi
 
     # #3715 B1: no ENFORCED readiness Pass for exactly this version+commit -> no tag, nothing carried
     for r in absent report stale; do

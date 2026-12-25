@@ -191,6 +191,7 @@ self_test() {
     FAKE_FULL_RUN="@sha=$c;schedule" row 0 "--dry-run: nothing written" "a green full run on the rc's commit: the dry run passes" stubbed 1
     FAKE_FULL_RUN="@sha=$c;push" row 1 "no green full CI run" "only a green quick run on the rc's commit refuses" stubbed 1
     FAKE_FULL_RUN="@sha=$c;schedule x86-main=SKIPPED" row 1 "no green full CI run" "a full run with a skipped job refuses a real promotion" stubbed 0
+    FAKE_FULL_RUN="@sha=$c;workflow_dispatch branch=release/1.2.3" row 1 "no green full CI run" "a green full hand run from a release branch refuses a real promotion" stubbed 0
     [ ! -s "$w/writes" ] && echo "  ok   a refused promotion writes nothing" || { echo "  FAIL a refused promotion called: $(cat "$w/writes")"; fail=1; }
 
     if [ "$fail" -eq 0 ]; then echo "$PROG self-test: PASS"; return 0; fi

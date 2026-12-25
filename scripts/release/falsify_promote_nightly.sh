@@ -299,6 +299,7 @@ grp_gates_policy() {
     FAKE_FULL_RUN="@sha=$S;schedule x86-main=SKIPPED" row "a full run with one heavy job skipped is refused" 1 "x86-main COMPLETED SKIPPED" --sha "$S" --receipts "$R"
     FAKE_FULL_RUN="" row "an unreadable full-run answer is refused" 1 "not measured" --sha "$S" --receipts "$R"
     FAKE_FULL_RUN="@sha=$S;push" row "--execute with only a quick run is refused" 1 "no green full CI run" --sha "$S" --receipts "$R" --execute
+    FAKE_FULL_RUN="@sha=$S;workflow_dispatch branch=release/1.2.3" row "a green full hand run from a release branch is not counted" 1 "1000 from release/1.2.3" --sha "$S" --receipts "$R" --execute
     holds "--execute without a full run made no tag" no_local_tag
 
     fx nocert
