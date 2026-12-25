@@ -103,13 +103,32 @@ const FILE_REFUSALS: [&str; 4] = [
     "fatal: no such ref: HEAD",
 ];
 
+/// `file` as git names it when it runs in `project_path`.
+///
+/// Findings carry paths built from `project_path`, such as `crates/a/src/lib.rs` for
+/// the project `crates/a`. Git runs in the project, where that file is `src/lib.rs`.
+pub(super) fn file_in_project<'a>(project_path: &Path, file: &'a Path) -> &'a Path {
+    file.strip_prefix(project_path).unwrap_or(file)
+}
+
 /// `git blame`, to be run in the project.
 fn git_blame(project_path: &Path) -> Command {
     let mut git = Command::new("git");
     #[cfg(test)]
-    tests::clear_git_env(&mut git);
+    clear_git_env(&mut git);
     git.current_dir(project_path).arg("blame");
     git
+}
+
+/// Remove git's variables from a git command. The tests may run inside a git hook,
+/// where they point at the repository of the hook and name its author.
+#[cfg(test)]
+pub(super) fn clear_git_env(git: &mut Command) {
+    for (var, _) in std::env::vars_os() {
+        if var.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(var);
+        }
+    }
 }
 
 /// Get blame info for a specific line using git blame.
@@ -692,16 +711,6 @@ filename test.rs
         cache.prefetch_file(path, file, &[1, 2, 3]);
         // No entries should be added since get_blame_for_lines returns None
         assert!(cache.cache.is_empty());
-    }
-
-    /// Remove git's variables from a git command. The tests may run inside a git hook,
-    /// where they point at the repository of the hook and name its author.
-    pub(super) fn clear_git_env(git: &mut Command) {
-        for (var, _) in std::env::vars_os() {
-            if var.to_string_lossy().starts_with("GIT_") {
-                git.env_remove(var);
-            }
-        }
     }
 
     /// A repository whose `f.rs` has lines from three authors, interleaved, and
