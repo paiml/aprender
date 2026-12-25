@@ -149,6 +149,30 @@ pub fn decompress_with_blocks_threads(
     bytes: &[u8],
     threads: NonZeroUsize,
 ) -> Result<(Vec<u8>, Vec<BlockSpan>), BgzfError> {
+    let (spans, payloads) = decode_blocks(bytes, threads, |payload| payload)?;
+    Ok((payloads.concat(), spans))
+}
+
+/// The boundaries of every block, as [`decompress_with_blocks`] reports them and
+/// with the same checks and refusals, on up to `threads` threads. Each payload is
+/// dropped once it is checked, so memory does not grow with the uncompressed size.
+///
+/// # Panics
+/// Panics if the system cannot start a thread; one thread starts none.
+pub fn block_spans_threads(
+    bytes: &[u8],
+    threads: NonZeroUsize,
+) -> Result<Vec<BlockSpan>, BgzfError> {
+    decode_blocks(bytes, threads, drop).map(|(spans, _)| spans)
+}
+
+/// Decodes and checks every block. Returns their spans and what `keep` made of
+/// their payloads, both in file order.
+fn decode_blocks<R: Send>(
+    bytes: &[u8],
+    threads: NonZeroUsize,
+    keep: impl Fn(Vec<u8>) -> R + Sync,
+) -> Result<(Vec<BlockSpan>, Vec<R>), BgzfError> {
     let (mut blocks, mut offset, mut bad_frame) = (Vec::new(), 0, None);
     while offset < bytes.len() && bad_frame.is_none() {
         match split_block(&bytes[offset..]) {
@@ -160,24 +184,24 @@ pub fn decompress_with_blocks_threads(
         }
     }
     let payloads = map_ordered(&blocks, threads, |&(_, block, cdata)| {
-        read_payload(block, cdata)
+        read_payload(block, cdata).map(|payload| (payload.len(), keep(payload)))
     });
-    let (mut out, mut spans) = (Vec::new(), Vec::new());
+    let (mut spans, mut kept) = (Vec::new(), Vec::new());
     for (&(coffset, block, _), payload) in blocks.iter().zip(payloads) {
-        let payload = payload.map_err(|rule| BgzfError {
+        let (uncompressed_len, payload) = payload.map_err(|rule| BgzfError {
             offset: coffset,
             rule,
         })?;
         spans.push(BlockSpan {
             coffset,
             compressed_len: block.len(),
-            uncompressed_len: payload.len(),
+            uncompressed_len,
         });
-        out.extend_from_slice(&payload);
+        kept.push(payload);
     }
     let last_is_eof = blocks.last().is_some_and(|last| last.1 == EOF_BLOCK);
     if last_is_eof && bad_frame.is_none() {
-        return Ok((out, spans));
+        return Ok((spans, kept));
     }
     let rule = bad_frame.unwrap_or("BGZF_EOF_MISSING");
     Err(BgzfError { offset, rule })
@@ -2140,6 +2164,9 @@ mod tests {
         for n in THREADS {
             let parallel = decompress_with_blocks_threads(file, threads(n));
             assert!(parallel == serial, "{n} threads, {} bytes", file.len());
+            let spans = block_spans_threads(file, threads(n));
+            let expected = serial.clone().map(|(_, spans)| spans);
+            assert_eq!(spans, expected, "{n} threads, {} bytes", file.len());
         }
         serial
     }
