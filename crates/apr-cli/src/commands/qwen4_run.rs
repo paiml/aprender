@@ -58,6 +58,10 @@ pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) 
         .ok_or_else(|| CliError::ValidationFailed(format!("invalid qwen4exp.ple.eos_token_id for n_vocab={n_vocab}")))?;
         if !stops.contains(&e) { stops.push(e); }
     }
+    // The other end marks count too: an answer that ends on one must not run on (#8079).
+    for (id, piece) in (0..n_vocab).zip(gguf.vocabulary().unwrap_or_default()) {
+        if realizar::chat_template::EOG_MARKERS.contains(&piece.as_str()) && !stops.contains(&id) { stops.push(id); }
+    }
     Ok(stops)
 }
 
@@ -125,6 +129,14 @@ impl Qwen4CpuSession {
 
     pub(crate) fn max_ctx(&self) -> usize {
         self.max_ctx
+    }
+
+    /// The text this file is sent for one prompt, by the rule of every GGUF route (#8079).
+    #[rustfmt::skip]
+    pub(crate) fn prompt_text(&self, path: &Path, prompt: &str, chat: bool, thinking: Option<bool>) -> Result<String> {
+        if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        realizar::infer::gguf_prompt_text(&self.gguf, name, prompt, chat, thinking).map_err(crate::commands::run::inference_error)
     }
 
     pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
@@ -262,12 +274,19 @@ pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, u
     (run.0, run.1, run.2, run.3, engaged)
 }
 
+#[cfg(feature = "inference")]
+pub(crate) type Qwen4Run = (Vec<u32>, String, usize, f64, bool);
+
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
-    let mut sess = if use_gpu {
-        #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
-        #[cfg(not(feature = "cuda"))] { return Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())); }
-    } else { Qwen4CpuSession::open(path)? };
+fn open_for_run(path: &Path, use_gpu: bool) -> Result<Qwen4CpuSession> {
+    if use_gpu {
+        #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0) }
+        #[cfg(not(feature = "cuda"))] { Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())) }
+    } else { Qwen4CpuSession::open(path) }
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+fn decode_for_run(sess: &mut Qwen4CpuSession, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
     let run = if stream {
         let mut out = std::io::stdout().lock();
         sess.generate_streaming(prompt, max_tokens, Some(&mut out))?
@@ -275,6 +294,23 @@ pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: us
         sess.generate_streaming(prompt, max_tokens, None)?
     };
     Ok(finalize_qwen4_run_to(run, use_gpu, sess.runner.gpu_fully_engaged(), sess.runner.first_cpu_fallback(), &mut std::io::stderr()))
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
+    decode_for_run(&mut open_for_run(path, use_gpu)?, prompt, max_tokens, stream, use_gpu)
+}
+
+/// `apr run` on a Qwen4 file. The second value says why the decode ended: stop or length.
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_chat(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool, chat: bool, thinking: Option<bool>) -> Result<(Qwen4Run, &'static str)> {
+    let mut sess = open_for_run(path, use_gpu)?;
+    let text = sess.prompt_text(path, prompt, chat, thinking)?;
+    let run = decode_for_run(&mut sess, &text, max_tokens, stream, use_gpu)?;
+    // The decode loop ends below its budget only at a stop token.
+    let budget = max_tokens.min(sess.max_ctx() - run.2);
+    let why = if run.0.len() < budget { "stop" } else { "length" };
+    Ok((run, why))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]
