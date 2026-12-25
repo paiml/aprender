@@ -1,6 +1,6 @@
 //! Subscriptions drive a `Store` and its command executor.
 
-use presentar_core::{default_executor, Command, Router, State, Store, Subscription};
+use crate::{default_executor, Command, Router, State, Store, Subscription};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -75,7 +75,7 @@ fn store_and_command_executor_drive_typed_subscriptions_end_to_end() {
     assert_eq!(executor.router().current_route(), "/tick/100");
 
     // Default State::subscriptions() returns Subscription::None (no messages on CounterState).
-    let mut counter = Store::with_history_limit(presentar_core::CounterState::default(), 4);
+    let mut counter = Store::with_history_limit(crate::CounterState::default(), 4);
     assert!(executor.step_store(&mut counter, 0.0).is_empty());
     assert!(executor.step_store(&mut counter, 500.0).is_empty());
     assert_eq!(counter.state().count, 0);

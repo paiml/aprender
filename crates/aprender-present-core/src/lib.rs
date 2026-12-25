@@ -95,6 +95,8 @@ pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
+#[cfg(test)]
+mod subscription_store_tests;
 pub use presentar_scene3d;
 pub mod selection;
 pub mod shortcut;

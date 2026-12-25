@@ -12,6 +12,9 @@ rust-version.workspace = true
 [lib]
 name = "presentar_mvu"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 # BLAKE3 digest of the state after every message; `StateNode` and `StateDigest` become serializable.
