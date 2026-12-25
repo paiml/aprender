@@ -126,6 +126,11 @@ pub fn run(action: DischargeAction) -> Res {
                 leanchecker_unscoped,
             ),
         ),
+        DischargeAction::Gate {
+            contracts,
+            base,
+            lower,
+        } => super::proof_gate::run(&contracts, &base, lower),
         DischargeAction::LabelRatchet {
             lean_dir,
             contracts,

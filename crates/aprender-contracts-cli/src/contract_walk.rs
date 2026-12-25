@@ -291,6 +291,9 @@ pub fn exit_code_for(err: &(dyn std::error::Error + 'static)) -> i32 {
         || err.downcast_ref::<ArmedShapesShrank>().is_some()
         || err.downcast_ref::<SigmaMalformed>().is_some()
         || err.downcast_ref::<ReleaseArgsRefused>().is_some()
+        || err
+            .downcast_ref::<crate::commands::proof_gate::GateBroken>()
+            .is_some()
     {
         ARMED_GATES_SHRANK_EXIT
     } else {

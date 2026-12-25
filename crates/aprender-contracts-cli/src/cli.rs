@@ -688,6 +688,20 @@ pub enum DischargeAction {
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
     },
+    /// Judge the contracts of the three areas (inference, compute, training) against the merge base with `--base`:
+    /// a changed contract has no open proof obligation, no area has more open ones than contracts/proof-areas.json
+    /// records, nothing disappears unrecorded. Starts no Lean. Exit 0 accept, 1 reject, 2 no base to compare with,
+    /// 3 error
+    Gate {
+        #[arg(default_value = "contracts")]
+        contracts: PathBuf,
+        /// The branch this change goes to
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// Write the measured numbers into proof-areas.json where they are lower; compares with no base
+        #[arg(long, conflicts_with = "base")]
+        lower: bool,
+    },
     /// `make label-ratchet`: rewrite <lean-dir>/unresolved-labels.json DOWNWARD (it never gains a label; a missing
     /// file is seeded). `check` never writes it.
     LabelRatchet {
