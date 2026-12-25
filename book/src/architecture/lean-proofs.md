@@ -202,6 +202,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 
 ## Inference
 
+**`ProvableContracts.Theorems.Inference.Qwen4Messages`**
+- Proved: two conversations that give a Qwen4 file the same prompt say the same, message by message.
+  So every message is in the prompt, none is lost and none is moved. Needed: no text holds the end
+  mark of the format.
+- What the prompt does not keep: `developer` is written as `system`, and the white space around the
+  text of an earlier answer is removed.
+- Code: `render_official` in `crates/aprender-serve/src/chat_template_official.rs`. The template is
+  data in the model file. The proof is about the one of a public Qwen4 GGUF, without tools.
+- Test: `falsify_qwen4_prompt_8079_every_message_is_in_the_prompt`. It reads the table of cases out
+  of the Lean file, where each row is proved for the model, and asks the renderer for the same rows.
+- Not proved: that the renderer follows the template, and what the tokenizer does with the prompt.
+
 **`ProvableContracts.Theorems.Inference.DictGet`**
 - Proved: `dict.get` in a chat template gives the value stored under the key, also if that value is
   `none`. A missing key gives the default, or `none` without one. Most of this is the definition.
