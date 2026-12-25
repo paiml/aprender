@@ -335,7 +335,7 @@ check_repo() {
   # 5c. #7073: on the bump path the commit released is the version bump made later, which can have no full run, so
   # release.yml must stop a real run of that path.
   if ! awk -F '\t' '
-    $2 ~ /^[[:space:]]*\[ "\$DRY" = 1 \] \|\| [{] echo "::error::This way cannot release: [^"]*"; exit 1; [}][[:space:]]*$/ { hit = 1 }
+    $2 ~ /^[[:space:]]*\[ "\$[{][{] inputs\.dry_run [}][}]" = true \] \|\| [{] echo "::error::This way cannot release: [^"]*"; exit 1; [}][[:space:]]*$/ { hit = 1 }
     END { exit(hit ? 0 : 1) }
   ' <<< "${run_lines}"; then
     fail_msg "R283: release.yml must stop a real run of its bump path: the version commit it makes has no full run"
@@ -836,6 +836,7 @@ run_falsify_revert() {
   run_release_mutant "${base}" "${snap}" "remove gate job provenance check" '/\.name == "gate"/d'
   run_release_mutant "${base}" "${snap}" "remove the full-run check" '/sha_checks\.sh --full/d'
   run_release_mutant "${base}" "${snap}" "let a real run of the bump path go on" '/This way cannot release/d'
+  run_release_mutant "${base}" "${snap}" "turn the stop of the bump path round" 's/inputs\.dry_run }}" = true/inputs.dry_run }}" = false/'
   run_release_mutant "${base}" "${snap}" "inject tag-time cargo nextest ceremony" 's/git merge-base --is-ancestor/cargo nextest run; git merge-base --is-ancestor/'
   run_release_mutant "${base}" "${snap}" "remove crates.io parity check" '/crates\.io\/api\/v1\/crates\/aprender/d'
   run_release_mutant "${base}" "${snap}" "remove nightly*/build-* rejection" '/nightly\*\|build-\*/d'
