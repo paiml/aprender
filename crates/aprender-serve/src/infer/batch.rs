@@ -366,10 +366,13 @@ fn batch_wgpu_or_cpu(model: crate::gguf::OwnedQuantizedModel, config: &BatchInfe
 /// Extracted from `init_batch_model` (pre-commit complexity cap, #3568); behaviour unchanged.
 #[cfg(feature = "cuda")]
 fn batch_cuda_first(
-    model: crate::gguf::OwnedQuantizedModel,
+    mut model: crate::gguf::OwnedQuantizedModel,
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> BatchModel {
+    if !config.no_gpu {
+        model.materialize_aprq8_lm_head_for_gpu();
+    }
     if !config.no_gpu && !model_has_legacy_quant(&model) {
         use crate::gguf::OwnedQuantizedModelCuda;
         return match OwnedQuantizedModelCuda::with_max_seq_len(model, 0, 2048) {
@@ -397,10 +400,13 @@ fn dense_cpu(model: crate::gguf::OwnedQuantizedModel) -> crate::gguf::dense_sess
 }
 
 fn init_batch_model(
-    model: crate::gguf::OwnedQuantizedModel,
+    mut model: crate::gguf::OwnedQuantizedModel,
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> Result<BatchModel> {
+    if !config.no_gpu {
+        model.materialize_aprq8_lm_head_for_gpu();
+    }
     // GH-560 FIXED (2026-03-28): wgpu batch works after FFN buffer + KV cache fix.
     // Try wgpu before CUDA to avoid CUDA JIT overhead + parity gate on sm_121.
     // Disable with WGPU_BATCH=0 to skip wgpu and go straight to CUDA.

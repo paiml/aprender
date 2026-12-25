@@ -497,14 +497,23 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
 
     // 2b. GPU load-time materialization (CPU-only test, needs no card):
     // Tied APR Q4K inherits APR_TYPE_Q8 (129) for lm_head, which CUDA cannot run.
-    // Materializing once as F32 clears the GPU quant gate and preserves logits.
+    // Materializing once as F32 clears the GPU quant gate (has_gpu_unsupported_quant
+    // / first_gpu_unsupported_quant) and preserves logits.
     assert_eq!(packed.lm_head_weight.qtype, crate::gguf::APR_TYPE_Q8);
+    assert!(
+        packed.has_gpu_unsupported_quant(),
+        "without materialize_aprq8_lm_head_for_gpu, tied AprQ8 head must fail GPU quant gate"
+    );
     assert_eq!(
         packed.first_gpu_unsupported_quant(),
         Some(crate::gguf::APR_TYPE_Q8)
     );
     packed.materialize_aprq8_lm_head_for_gpu();
     assert_eq!(packed.lm_head_weight.qtype, crate::gguf::GGUF_TYPE_F32);
+    assert!(
+        !packed.has_gpu_unsupported_quant(),
+        "after materialize_aprq8_lm_head_for_gpu, GPU quant gate must accept tied Q4K model"
+    );
     assert_eq!(packed.first_gpu_unsupported_quant(), None);
     let gpu_f32_logits = packed.forward(&[0]).expect("f32 lm_head forward");
     let gpu_diff = packed_logits
@@ -516,6 +525,35 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
         gpu_diff < 1e-4,
         "F32 materialized lm_head must match AprQ8 logits (diff={gpu_diff})"
     );
+
+    // 2c. Verify every GPU quant-gate caller materializes AprQ8 lm_head BEFORE asking.
+    for (file, gate_call) in [
+        (
+            "src/infer/gguf_gpu_generate.rs",
+            "apr_cuda_decline_notice(&model)",
+        ),
+        ("src/cli/apr_inference.rs", "model.has_gpu_unsupported_quant()"),
+        (
+            "src/cli/mod_server_commands.rs",
+            "if model.has_gpu_unsupported_quant()",
+        ),
+        ("src/infer/batch.rs", "model_has_legacy_quant(&model)"),
+    ] {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
+        )
+        .expect(file);
+        let mat_pos = src
+            .find("materialize_aprq8_lm_head_for_gpu()")
+            .unwrap_or_else(|| panic!("{file} must call materialize_aprq8_lm_head_for_gpu()"));
+        let gate_pos = src
+            .find(gate_call)
+            .unwrap_or_else(|| panic!("{file} missing {gate_call}"));
+        assert!(
+            mat_pos < gate_pos,
+            "{file}: materialize_aprq8_lm_head_for_gpu() must run before {gate_call}"
+        );
+    }
 
     // 3. GPU Q4K adapter route (`gpu/adapters/apr_q4k.rs` Pass 3 & Step 4):
     // `AprQ8` ("q8") is skipped by Pass 1/Pass 3 quantized upload (`dtype_to_ggml_qtype` is None),
