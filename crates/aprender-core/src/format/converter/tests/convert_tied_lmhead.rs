@@ -658,5 +658,45 @@ mod tests_convert_tied_lmhead {
             assert_eq!(l.size, 0, "{label}: tied lm_head must be 0 bytes");
             assert_eq!(l.shape, vec![8, 4], "{label}: tied lm_head shape");
         }
+        // Byte-for-byte tensor payload equality between small and streaming writers.
+        for name in ["model.embed_tokens.weight", "lm_head.weight", "model.norm.weight"] {
+            assert_eq!(
+                r_small.get_tensor_data(name),
+                r_stream.get_tensor_data(name),
+                "small vs streaming bytes must match for {name}"
+            );
+        }
+
+        // Untied head through streaming writer: distinct lm_head stays materialized
+        // and tied_embeddings is not set.
+        let untied_in = dir.path().join("untied.apr");
+        let untied_out = dir.path().join("untied-stream-q4k.apr");
+        let distinct_lm: Vec<f32> = (0..32).map(|i| -(i as f32) * 0.02 - 0.5).collect();
+        let mut um = AprV2Metadata::new("llama");
+        um.architecture = Some("llama".to_string());
+        um.vocab_size = Some(8);
+        um.hidden_size = Some(4);
+        um.num_layers = Some(1);
+        um.num_heads = Some(1);
+        um.num_kv_heads = Some(1);
+        let mut uw = AprV2Writer::new(um);
+        uw.add_f32_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        uw.add_f32_tensor("lm_head.weight", vec![8, 4], &distinct_lm);
+        uw.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+        std::fs::write(&untied_in, uw.write().expect("write untied apr")).expect("save untied");
+
+        streaming_quantize_apr_to_q4k(&untied_in, &untied_out).expect("streaming untied q4k");
+        let ru = AprV2Reader::from_bytes(&std::fs::read(&untied_out).expect("read untied"))
+            .expect("parse untied");
+        assert!(
+            !ru.metadata().custom.contains_key("tied_embeddings"),
+            "untied streaming output must not set tied_embeddings"
+        );
+        assert_eq!(
+            ru.get_tensor("model.embed_tokens.weight").expect("e").dtype,
+            TensorDType::AprQ8
+        );
+        let lu = ru.get_tensor("lm_head.weight").expect("untied lm_head");
+        assert_eq!(lu.size, 32 * 4, "untied streaming lm_head must stay materialized");
     }
 }
