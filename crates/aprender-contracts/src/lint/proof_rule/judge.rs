@@ -202,7 +202,8 @@ fn unproved(
     let mut crates = Crates::default();
     let mut out = Vec::new();
     for (item, form) in changed {
-        let mut why = match covered(input, (item, form), claims, entries, &mut crates) {
+        let key = (item.as_str(), form.as_str());
+        let mut why = match covered(input, key, claims, entries, &mut crates) {
             Ok(note) => {
                 notes.extend(note);
                 continue;

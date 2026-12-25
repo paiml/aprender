@@ -321,7 +321,7 @@ fn with_proofs(
     let mut out = build_result(c, findings, start);
     // A note counts against nothing, so it joins after the verdict.
     if let RatchetOutcome::Ran { findings, .. } = &mut out {
-        let note = |why| LintFinding::new("PV-ONT-037", RuleSeverity::Info, why, RULE_FILE);
+        let note = |why: String| LintFinding::new("PV-ONT-037", RuleSeverity::Info, why, RULE_FILE);
         findings.extend(notes.into_iter().map(note));
     }
     out
