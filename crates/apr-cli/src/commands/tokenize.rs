@@ -1847,10 +1847,10 @@ fn collect_corpus_files_multi(
 /// regardless of source format. `locator` is human-readable ("line 5" /
 /// "row 12", 1-indexed) so error messages stay consistent across formats.
 ///
-/// Streaming for both branches: parquet reads one row group at a time;
-/// JSONL reads each file's content into memory one file at a time
-/// (matches the legacy behavior — Stack v1.2 shards are ~200 MB, CSN-Python
-/// shards are ~50 MB, both well under typical RAM).
+/// Streaming for both branches: parquet decodes one record batch at a time,
+/// JSONL reads one line at a time. Nothing past the documents already taken is
+/// read, so a caller that stops early (`--estimate-only`) or times the first
+/// documents pays for those documents only.
 #[cfg(feature = "training")]
 fn iter_corpus_texts<'a>(
     files: &'a [std::path::PathBuf],
@@ -1872,98 +1872,82 @@ fn iter_corpus_texts_tagged<'a>(
     files: Box<dyn Iterator<Item = (std::path::PathBuf, CorpusFormat)> + 'a>,
     content_field: &'a str,
 ) -> Box<dyn Iterator<Item = Result<(String, String, String)>> + 'a> {
-    Box::new(files.flat_map(move |(file, format)| {
-        let single = vec![file];
-        let inner: Box<dyn Iterator<Item = Result<(String, String, String)>>> = match format {
-            CorpusFormat::Parquet => iter_corpus_texts_parquet(&single, content_field),
-            CorpusFormat::Jsonl => iter_corpus_texts_jsonl(&single, content_field),
-        };
-        inner.collect::<Vec<_>>().into_iter()
+    Box::new(files.flat_map(move |(file, format)| match format {
+        CorpusFormat::Parquet => iter_corpus_texts_parquet(&file, content_field),
+        CorpusFormat::Jsonl => iter_corpus_texts_jsonl(&file, content_field),
     }))
 }
 
-/// Pull the parquet-format body out of the original `iter_corpus_texts`.
+/// The `content_field` values of one parquet file, located by row.
 #[cfg(feature = "training")]
 fn iter_corpus_texts_parquet<'a>(
-    files: &'a [std::path::PathBuf],
-    content_field: &'a str,
+    file: &Path,
+    content_field: &str,
 ) -> Box<dyn Iterator<Item = Result<(String, String, String)>> + 'a> {
-    iter_corpus_texts_old(files, CorpusFormat::Parquet, content_field)
+    let fd = file.display().to_string();
+    match super::tokenize_parquet::iter_parquet_content(file, content_field) {
+        Ok(rows) => Box::new(
+            rows.enumerate()
+                .map(move |(idx, r)| r.map(|t| (fd.clone(), format!("row {}", idx + 1), t))),
+        ),
+        Err(e) => Box::new(std::iter::once(Err(e))),
+    }
 }
 
-/// Pull the JSONL-format body out of the original `iter_corpus_texts`.
+/// The `content_field` values of one JSONL file, located by line. Blank lines and
+/// objects without the field are skipped. A read error is the last item.
 #[cfg(feature = "training")]
 fn iter_corpus_texts_jsonl<'a>(
-    files: &'a [std::path::PathBuf],
+    file: &Path,
     content_field: &'a str,
 ) -> Box<dyn Iterator<Item = Result<(String, String, String)>> + 'a> {
-    iter_corpus_texts_old(files, CorpusFormat::Jsonl, content_field)
+    use std::io::BufRead;
+
+    let fd = file.display().to_string();
+    let cannot_read = move |fd: &str, e: std::io::Error| {
+        CliError::ValidationFailed(format!("Cannot read {fd}: {e}"))
+    };
+    let reader = match std::fs::File::open(file) {
+        Ok(f) => std::io::BufReader::new(f),
+        Err(e) => return Box::new(std::iter::once(Err(cannot_read(&fd, e)))),
+    };
+    let mut failed = false;
+    let lines = reader.lines().enumerate().map_while(move |(idx, line)| {
+        if failed {
+            return None;
+        }
+        Some(match line {
+            Ok(line) => jsonl_line_text(&fd, idx + 1, &line, content_field),
+            Err(e) => {
+                failed = true;
+                Some(Err(cannot_read(&fd, e)))
+            }
+        })
+    });
+    Box::new(lines.flatten())
 }
 
-/// Original single-format iterator body (preserved as the per-format
-/// implementation; `iter_corpus_texts` and `iter_corpus_texts_tagged`
-/// both flow through here).
+/// The `content_field` value on line `line_no` of the JSONL file `fd`, `None` when the
+/// line is blank or its object has no such string.
 #[cfg(feature = "training")]
-fn iter_corpus_texts_old<'a>(
-    files: &'a [std::path::PathBuf],
-    format: CorpusFormat,
-    content_field: &'a str,
-) -> Box<dyn Iterator<Item = Result<(String, String, String)>> + 'a> {
-    match format {
-        CorpusFormat::Parquet => Box::new(files.iter().flat_map(move |file| {
-            let file_display = file.display().to_string();
-            match super::tokenize_parquet::iter_parquet_content(file, content_field) {
-                Ok(it) => {
-                    let fd = file_display;
-                    let inner: Box<dyn Iterator<Item = Result<(String, String, String)>>> =
-                        Box::new(it.enumerate().map(move |(idx, r)| {
-                            r.map(|t| (fd.clone(), format!("row {}", idx + 1), t))
-                        }));
-                    inner
-                }
-                Err(e) => {
-                    let inner: Box<dyn Iterator<Item = Result<(String, String, String)>>> =
-                        Box::new(std::iter::once(Err(e)));
-                    inner
-                }
-            }
-        })),
-        CorpusFormat::Jsonl => Box::new(files.iter().flat_map(move |file| {
-            let file_display = file.display().to_string();
-            match std::fs::read_to_string(file) {
-                Ok(content) => {
-                    let fd = file_display;
-                    let triples: Vec<Result<(String, String, String)>> = content
-                        .lines()
-                        .enumerate()
-                        .filter_map(|(idx, line)| {
-                            let trimmed = line.trim();
-                            if trimmed.is_empty() {
-                                return None;
-                            }
-                            match serde_json::from_str::<serde_json::Value>(trimmed) {
-                                Ok(v) => v.get(content_field).and_then(|x| x.as_str()).map(|s| {
-                                    Ok((fd.clone(), format!("line {}", idx + 1), s.to_string()))
-                                }),
-                                Err(e) => Some(Err(CliError::ValidationFailed(format!(
-                                    "Invalid JSON in {fd} line {}: {e}",
-                                    idx + 1
-                                )))),
-                            }
-                        })
-                        .collect();
-                    let inner: Box<dyn Iterator<Item = Result<(String, String, String)>>> =
-                        Box::new(triples.into_iter());
-                    inner
-                }
-                Err(e) => {
-                    let msg = format!("Cannot read {file_display}: {e}");
-                    let inner: Box<dyn Iterator<Item = Result<(String, String, String)>>> =
-                        Box::new(std::iter::once(Err(CliError::ValidationFailed(msg))));
-                    inner
-                }
-            }
-        })),
+fn jsonl_line_text(
+    fd: &str,
+    line_no: usize,
+    line: &str,
+    content_field: &str,
+) -> Option<Result<(String, String, String)>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(v) => v
+            .get(content_field)
+            .and_then(|x| x.as_str())
+            .map(|s| Ok((fd.to_string(), format!("line {line_no}"), s.to_string()))),
+        Err(e) => Some(Err(CliError::ValidationFailed(format!(
+            "Invalid JSON in {fd} line {line_no}: {e}"
+        )))),
     }
 }
 
@@ -3222,6 +3206,76 @@ mod tests {
         )
         .expect("estimate");
         assert_eq!(encoded, ["", "one", "two"]);
+    }
+
+    /// The sample clock runs while the documents are pulled, so pulling one must not read
+    /// the rest of its file. The bytes after the first line are not UTF-8: a reader that
+    /// takes the whole file first fails before it yields a document.
+    #[cfg(feature = "training")]
+    #[test]
+    fn corpus_texts_are_read_as_they_are_pulled() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = tmp.path().join("c.jsonl");
+        let mut body = b"{\"content\": \"first\"}\n".to_vec();
+        body.extend([0xff, 0xfe, b'\n']);
+        body.extend(b"{\"content\": \"never reached\"}\n");
+        std::fs::write(&path, body).expect("write corpus");
+        let files = [path];
+
+        let mut source = iter_corpus_texts(&files, CorpusFormat::Jsonl, "content");
+        let (_, locator, text) = source.next().expect("a document").expect("readable");
+        assert_eq!((locator.as_str(), text.as_str()), ("line 1", "first"));
+        let err = source.next().expect("the bad line").expect_err("not UTF-8");
+        assert!(err.to_string().contains("Cannot read"), "{err}");
+        assert!(source.next().is_none(), "a read error ends the file");
+    }
+
+    #[cfg(feature = "training")]
+    #[test]
+    fn corpus_texts_match_a_whole_file_parse() {
+        let tmp = TempDir::new().expect("tempdir");
+        let bodies = [
+            "",
+            "\n\n",
+            "{\"content\": \"a\"}\r\n  \n{\"other\": 1}\n{\"content\": 5}\n {\"content\": \"b\\nc\"} ",
+            "{\"content\": \"x\"}\n{bad json}\n{\"content\": \"\u{2028}y\"}\n",
+        ];
+        let mut files = Vec::new();
+        let mut expected = Vec::new();
+        for (i, body) in bodies.iter().enumerate() {
+            let path = tmp.path().join(format!("{i}.jsonl"));
+            std::fs::write(&path, body).expect("write corpus");
+            for (idx, line) in body.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let at = format!("line {}", idx + 1);
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(v) => {
+                        if let Some(t) = v.get("content").and_then(|c| c.as_str()) {
+                            expected.push(format!("{} {at} {t}", path.display()));
+                        }
+                    }
+                    Err(_) => expected.push(format!("bad {at}")),
+                }
+            }
+            files.push(path);
+        }
+        files.push(tmp.path().join("missing.jsonl"));
+        expected.push("bad missing".to_string());
+
+        let got: Vec<String> = iter_corpus_texts(&files, CorpusFormat::Jsonl, "content")
+            .map(|item| match item {
+                Ok((file, at, text)) => format!("{file} {at} {text}"),
+                Err(e) if e.to_string().contains("missing.jsonl") => "bad missing".to_string(),
+                Err(e) => {
+                    assert!(e.to_string().contains("Invalid JSON"), "{e}");
+                    "bad line 2".to_string()
+                }
+            })
+            .collect();
+        assert_eq!(got, expected);
     }
 
     #[cfg(feature = "training")]
