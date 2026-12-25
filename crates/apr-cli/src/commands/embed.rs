@@ -139,6 +139,22 @@ fn pool(hidden: &Tensor, seq_len: usize, hidden_dim: usize, mode: &str) -> Resul
     }
 }
 
+/// Runs the embeddings and the encoder on one text without recording an autograd tape.
+///
+/// Inference never calls `backward`, so a recorded tape would only hold every
+/// intermediate tensor of every text until the process ends.
+fn encode_ids(
+    embeddings: &BertEmbeddings,
+    encoder: &BertEncoder,
+    input_ids: &[u32],
+    token_type_ids: &[u32],
+) -> Tensor {
+    aprender::autograd::no_grad(|| {
+        let emb_tensor = embeddings.forward(input_ids, token_type_ids);
+        encoder.forward(&emb_tensor, None)
+    })
+}
+
 fn l2_normalize(v: &mut [f32]) {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm > 0.0 {
@@ -244,8 +260,7 @@ pub(crate) fn run(
     for text in texts {
         let (input_ids, token_type_ids) = tokenizer.encode_single(text)?;
         let seq_len = input_ids.len();
-        let emb_tensor = embeddings.forward(&input_ids, &token_type_ids);
-        let hidden = encoder.forward(&emb_tensor, None);
+        let hidden = encode_ids(&embeddings, &encoder, &input_ids, &token_type_ids);
         let mut pooled = pool(&hidden, seq_len, hidden_dim, pool_mode)?;
         if normalize {
             l2_normalize(&mut pooled);
@@ -293,7 +308,7 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aprender::autograd::Tensor;
 
@@ -577,5 +592,107 @@ mod tests {
             err.contains("model.apr") && err.contains("true") && err.contains("false"),
             "the error must name the offending token and list the accepted values, got: {err}"
         );
+    }
+
+    /// A small BERT with every tensor `expected_bert_tensor_names` lists, filled with
+    /// values that vary from element to element.
+    pub(crate) fn stub_bert(with_head: bool) -> (BertConfig, Vec<u8>) {
+        use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+        let config = BertConfig {
+            vocab_size: 40,
+            hidden_dim: 16,
+            num_layers: 2,
+            num_heads: 2,
+            intermediate_dim: 32,
+            max_position_embeddings: 32,
+            type_vocab_size: 2,
+            layer_norm_eps: 1e-12,
+            pad_token_id: 0,
+        };
+        let (h, im) = (config.hidden_dim, config.intermediate_dim);
+        let mut w = AprV2Writer::new(AprV2Metadata::default());
+        for (k, name) in
+            aprender::models::bert::expected_bert_tensor_names(&config, false, "classifier")
+                .iter()
+                .enumerate()
+        {
+            if !with_head && name.starts_with("classifier") {
+                continue;
+            }
+            let shape = if name.contains("word_embeddings") {
+                vec![config.vocab_size, h]
+            } else if name.contains("position_embeddings") {
+                vec![config.max_position_embeddings, h]
+            } else if name.contains("token_type_embeddings") {
+                vec![config.type_vocab_size, h]
+            } else if name.contains("intermediate.dense.weight") {
+                vec![im, h]
+            } else if name.contains("intermediate.dense.bias") {
+                vec![im]
+            } else if name.contains("output.dense.weight") && !name.contains("attention") {
+                vec![h, im]
+            } else if name.starts_with("classifier") {
+                if name.ends_with("weight") {
+                    vec![1, h]
+                } else {
+                    vec![1]
+                }
+            } else if name.ends_with("weight") && !name.contains("LayerNorm") {
+                vec![h, h]
+            } else {
+                vec![h]
+            };
+            let n: usize = shape.iter().product();
+            let data: Vec<f32> = (0..n)
+                .map(|i| (((i * 31 + k * 7) % 17) as f32 - 8.0) / 40.0)
+                .collect();
+            w.add_f32_tensor(name, shape, &data);
+        }
+        (config, w.write().expect("stub BERT must serialize"))
+    }
+
+    /// FND-20261224-embed-tape-grows-per-text: `apr embed` ran every text with the
+    /// tape on and never cleared it. Embedding several texts must leave it empty, and
+    /// the values must be those of a plain forward.
+    #[test]
+    fn embed_texts_record_no_tape() {
+        use aprender::autograd::{clear_graph, graph_tape_len};
+        let (config, bytes) = stub_bert(false);
+        let reader = AprV2Reader::from_bytes(&bytes).expect("stub parses");
+        // Constructed but not loaded, as before the loader replaced the random weights.
+        let fresh = (BertEmbeddings::new(&config), BertEncoder::new(&config));
+        let mut embeddings = BertEmbeddings::new(&config);
+        embeddings
+            .load_from_reader(&reader, &config)
+            .expect("embeddings load");
+        let mut encoder = BertEncoder::new(&config);
+        encoder
+            .load_from_reader(&reader, &config)
+            .expect("encoder load");
+
+        let texts: [&[u32]; 4] = [&[2, 7, 9, 3], &[2, 11, 3], &[2, 5, 6, 7, 8, 3], &[2, 39, 3]];
+        clear_graph();
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let got = encode_ids(&embeddings, &encoder, ids, &tt);
+            let plain = encoder.forward(&embeddings.forward(ids, &tt), None);
+            assert_eq!(got.data(), plain.data(), "the values must not change");
+        }
+        clear_graph();
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let _ = encode_ids(&embeddings, &encoder, ids, &tt);
+            let _ = encode_ids(&fresh.0, &fresh.1, ids, &tt);
+        }
+        assert_eq!(graph_tape_len(), 0, "inference must record nothing");
+
+        // Control: the same calls without the guard do record, so the assertion above
+        // measures the guard.
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let _ = fresh.1.forward(&fresh.0.forward(ids, &tt), None);
+        }
+        assert!(graph_tape_len() > 0, "the unguarded control must record");
+        clear_graph();
     }
 }

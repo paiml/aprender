@@ -336,7 +336,7 @@ pub(crate) fn run(
         );
     };
 
-    let logit_tensor = cross_encoder.forward(&input_ids, &token_type_ids);
+    let logit_tensor = score_pair(&cross_encoder, &input_ids, &token_type_ids);
     let logits: &[f32] = logit_tensor.data();
 
     print_single_pair(model, &input_ids, &token_type_ids, logits, raw_logit, json);
@@ -390,6 +390,18 @@ fn resolve_single_pair(
         .validate_ids(&input_ids, &token_type_ids)
         .map_err(|e| CliError::ValidationFailed(format!("invalid tokens: {e}")))?;
     Ok((input_ids, token_type_ids))
+}
+
+/// Scores one (query, passage) pair without recording an autograd tape.
+///
+/// Reranking never calls `backward`, so a recorded tape would only hold every
+/// intermediate tensor of every pair until the process ends.
+fn score_pair(
+    cross_encoder: &CrossEncoder,
+    input_ids: &[u32],
+    token_type_ids: &[u32],
+) -> aprender::autograd::Tensor {
+    aprender::autograd::no_grad(|| cross_encoder.forward(input_ids, token_type_ids))
 }
 
 /// Single-pair output: logits or sigmoid scores, as JSON or one line each.
@@ -479,7 +491,7 @@ fn run_batch(
             .map_err(|e| {
                 CliError::ValidationFailed(format!("invalid tokens for passage {i}: {e}"))
             })?;
-        let logit_tensor = cross_encoder.forward(&input_ids, &token_type_ids);
+        let logit_tensor = score_pair(cross_encoder, &input_ids, &token_type_ids);
         let logit = logit_tensor.data()[0];
         let score = 1.0 / (1.0 + (-logit).exp());
         scored.push((i, logit, score));
@@ -962,5 +974,41 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("Use `apr embed`"), "{msg}");
         assert!(!msg.contains("vocab"), "{msg}");
+    }
+
+    /// FND-20261224-embed-tape-grows-per-text: `apr rerank` scored every pair with the
+    /// tape on. Scoring several pairs must leave it empty with the same logits.
+    #[test]
+    fn rerank_pairs_record_no_tape() {
+        use aprender::autograd::{clear_graph, graph_tape_len};
+        let (config, bytes) = crate::commands::embed::tests::stub_bert(true);
+        let reader = AprV2Reader::from_bytes(&bytes).expect("stub parses");
+        let fresh = CrossEncoder::new(&config, 1, false);
+        let mut model = CrossEncoder::new(&config, 1, false);
+        model
+            .load_from_reader(&reader, &config)
+            .expect("cross encoder load");
+
+        let pairs: [(&[u32], &[u32]); 3] = [
+            (&[2, 7, 3, 9, 3], &[0, 0, 0, 1, 1]),
+            (&[2, 11, 3, 5, 6, 3], &[0, 0, 0, 1, 1, 1]),
+            (&[2, 39, 3, 4, 3], &[0, 0, 0, 1, 1]),
+        ];
+        clear_graph();
+        for (ids, tt) in pairs {
+            let got = score_pair(&model, ids, tt);
+            assert_eq!(got.data(), model.forward(ids, tt).data());
+        }
+        clear_graph();
+        for (ids, tt) in pairs {
+            let _ = score_pair(&model, ids, tt);
+            let _ = score_pair(&fresh, ids, tt);
+        }
+        assert_eq!(graph_tape_len(), 0, "inference must record nothing");
+        for (ids, tt) in pairs {
+            let _ = fresh.forward(ids, tt);
+        }
+        assert!(graph_tape_len() > 0, "the unguarded control must record");
+        clear_graph();
     }
 }
