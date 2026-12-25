@@ -15,6 +15,7 @@ fn dispatch_run(
     // #3602: threaded, not re-derived — `dispatch.rs` classifies it once with
     // `registry::Request::wanted()`.
     accel_forced: bool,
+    backend: Option<&str>,
     offline: bool,
     benchmark: bool,
     verbose: bool,
@@ -60,6 +61,7 @@ fn dispatch_run(
         format,
         no_gpu,
         accel_forced,
+        backend,
         offline,
         benchmark,
         verbose,

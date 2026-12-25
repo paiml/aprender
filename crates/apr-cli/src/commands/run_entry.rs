@@ -25,6 +25,7 @@ pub(crate) fn run(
     // `--gpu-layers` flag (that is `apr serve`'s), so the classifier's fourth
     // input is genuinely absent here rather than stubbed.
     accel_forced: bool,
+    backend: Option<&str>,
     offline: bool,
     benchmark: bool,
     verbose: bool,
@@ -111,6 +112,7 @@ pub(crate) fn run(
         task: task.map(String::from),
         // The flag reaches the guard, and this place, through this variable.
         revalidate: std::env::var("APR_F2_REVALIDATE").is_ok_and(|v| v == "1"),
+        backend: backend.map(String::from),
         chat_template,
         thinking,
         logprobs_top_k,

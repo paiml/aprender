@@ -154,7 +154,8 @@ fn gpu_on_a_build_without_a_backend_is_refused_by_name() {
 fn each_option_the_decoder_has_not_built_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), None, Ends::Never);
-    let cases: [(&[&str], &str); 13] = [
+    let cases: [(&[&str], &str); 14] = [
+        (&["--backend", "wgpu"], "--backend wgpu"),
         (&["--revalidate"], "--revalidate"),
         (&["--repeat-penalty", "1.3"], "--repeat-penalty"),
         (&["--logprobs", "3"], "--logprobs"),
@@ -641,6 +642,19 @@ fn apr_chat_sends_an_answer_back_without_its_thinking() {
     // The end mark of a turn is no token of this file: 10 bytes, not 1.
     let more = tokens_of(&more) + 9 * 2;
     assert_eq!(turns[1].1, turns[0].1 + more, "{said}");
+}
+
+/// `--no-gpu` is stronger than `--backend`: the chat answers on the CPU.
+#[test]
+fn apr_chat_answers_on_the_cpu_with_no_gpu_beside_a_backend() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let flags = ["--temperature", "0", "--backend", "wgpu", "--no-gpu"];
+    let out = apr_chat(&model, &flags, "Hi\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}{errors}");
+    assert_eq!(replies(&said), [("Z".to_string(), 27)], "{said}");
 }
 
 /// A question that does not fit fails its turn, and the next turn is a first one again: 27.

@@ -66,7 +66,7 @@ models:
     relation:
       kind: test_witnessed
       test: crates/apr-cli/src/commands/qwen4_run_tests.rs::falsify_qwen4_options_8079_the_rows_of_the_lean_table
-      evidence: FALSIFY-QWEN4-OPTIONS-8079 (contracts/apr-run-sampling-plumbing-v1.yaml), the 25 rows of the table in the Lean file, with the name of the option that is refused
+      evidence: FALSIFY-QWEN4-OPTIONS-8079 (contracts/apr-run-sampling-plumbing-v1.yaml), the 26 rows of the table in the Lean file, with the name of the option that is refused
   - module: ProvableContracts/Theorems/Sampling/SeededDraw.lean
     model_of: realizar::sampling::draw
     relation:

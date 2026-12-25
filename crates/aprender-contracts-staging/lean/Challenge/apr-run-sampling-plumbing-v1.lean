@@ -11,7 +11,7 @@ end
 
 section
 namespace ProvableContracts.RunOptions
-theorem _root_.PvlChallenge.ProvableContracts.RunOptions.passes_iff (o : Options) : refused o = none ↔ 0 ≤ o.temperature ∧ (∀ p, o.topP = some p → 0 ≤ p ∧ p ≤ 1) ∧ o.jsonSchema = none ∧ o.grammar = none ∧ o.logprobs = 0 ∧ (o.repeatPenalty = 1 ∨ o.repeatLastN = 0) ∧ o.splitPrompt = false ∧ o.revalidate = false ∧ o.language = none ∧ o.task = none ∧ o.format ≠ srt ∧ o.format ≠ vtt ∧ o.traceSteps = none ∧ o.traceVerbose = false ∧ (o.traceOutput = none ∨ o.trace = true ∧ o.traceLevel = chromeLevel) ∧ (o.trace = true → o.traceLevel ≠ basicLevel) ∧ (o.trace = false → o.traceLevel = basicLevel ∨ o.traceLevel = noLevel) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.RunOptions.passes_iff (o : Options) : refused o = none ↔ 0 ≤ o.temperature ∧ (∀ p, o.topP = some p → 0 ≤ p ∧ p ≤ 1) ∧ o.jsonSchema = none ∧ o.grammar = none ∧ o.logprobs = 0 ∧ (o.repeatPenalty = 1 ∨ o.repeatLastN = 0) ∧ o.splitPrompt = false ∧ o.revalidate = false ∧ o.wgpu = false ∧ o.language = none ∧ o.task = none ∧ o.format ≠ srt ∧ o.format ≠ vtt ∧ o.traceSteps = none ∧ o.traceVerbose = false ∧ (o.traceOutput = none ∨ o.trace = true ∧ o.traceLevel = chromeLevel) ∧ (o.trace = true → o.traceLevel ≠ basicLevel) ∧ (o.trace = false → o.traceLevel = basicLevel ∨ o.traceLevel = noLevel) := sorry
 end ProvableContracts.RunOptions
 end
 
