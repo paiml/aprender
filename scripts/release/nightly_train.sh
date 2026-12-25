@@ -1355,6 +1355,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         '  *actions/runs/7001/attempts/*) jq -r "$q" "$STUB_JOBS" ;;' \
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
         '  *actions/runs/940/jobs*) [ -n "${STUB_DJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_DJOBS" ;;' \
+        '  *actions/runs/901/jobs*) [ -n "${STUB_NJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_NJOBS" ;;' \
         '  *actions/runs/950/jobs*) [ -n "${STUB_MJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_MJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
@@ -1531,7 +1532,7 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     row lanes_the_tenth_newest_night_run_is_still_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr tenth
     row lanes_a_job_that_asserted_another_commit_votes_on_nothing 0 "NOT RELEASABLE" "" -- st_lr other "$ST_X" success
     row lanes_a_red_job_that_asserted_c_is_red 0 "run 900: cleanroom-gpu=failure" "" -- st_lr red "$ST_C" failure
-    row lanes_an_unread_job_list_leaves_the_run_on_no_commit 0 "newest run 900 on unasserted" "RELEASABLE H=" -- st_lr noread
+    row lanes_an_unread_job_list_is_named_and_not_measured 0 "run 900: its job list could not be read" "RELEASABLE H=" -- st_lr noread
     row lanes_a_run_where_no_job_asserted_c_is_on_no_commit 0 "newest run 900 on unasserted" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
     st_lr2() {
@@ -1544,6 +1545,29 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
     }
     row lanes_every_night_run_off_c_is_re_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr2
+    # #7073: a build leg that says nothing, and a newer run that cannot be read: no other result stands in for either
+    st_q() { # st_q NAME AARCH64-ASSERT-SHA|"" NEWER-RUN-901(none|unread|quiet)
+        local f="$tmp/q/$1" x=x86_64-unknown-linux-gnu a=aarch64-unknown-linux-gnu ac=success legs; [ -n "$2" ] || ac=failure; mkdir -p "$f"; : > "$f/jobs.json.log"
+        local ST_IR_LANES="$ST_IR_LANES
+$(grep '^deep-bins-build;' <<<"$LANES")"
+        legs="$(printf '[{"name":"%s on yoga","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"%s on gx10","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]' "$x" "$a")"
+        jq -c --argjson b "$legs" --arg x "$ST_X" --arg n "$3" '(.data.w1.runs.nodes[] | select(.databaseId == 900)) |= (.checkSuite.commit.oid = $x | .checkSuite.checkRuns.nodes += $b)
+            | if $n == "none" then . else .data.w1.runs.nodes += [.data.w1.runs.nodes[] | select(.databaseId == 900) | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z"
+                | (.checkSuite.checkRuns.nodes[] | select(.name == "cleanroom-gpu") | .conclusion) = "FAILURE"] end' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":5,"jobs":[%s,%s,%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
+            "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" \
+            "$(ir_job "$a on gx10" completed "\"$ac\"" "$2" success)" > "$f/jobs.json"
+        local nj=""; [ "$3" != quiet ] || { nj="$f/n.json"; printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"failure"')" > "$nj"; }
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$nj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    # the aarch64 job of run 900 is SUCCESS in the job list: what it asserted is what makes it count
+    row lanes_both_build_legs_that_asserted_c_are_green 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_q both "$ST_C" none
+    row lanes_a_quiet_build_leg_is_not_measured 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q quiet "" none
+    row lanes_an_older_run_does_not_stand_in_for_a_quiet_leg 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q older "$ST_C" quiet
+    row lanes_a_newer_red_run_that_cannot_be_read_stops_the_older_green 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_q unread "$ST_C" unread
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
