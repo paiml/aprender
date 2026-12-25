@@ -228,6 +228,12 @@ falsification_tests:
   test: cargo test -p aprender-serve --lib falsify_sa_010
   if_fails: The largest quotient is infinite, infinity - infinity is NaN, and the draw falls through
     to the last candidate, usually the least likely token; or another token ties with the likeliest
+- id: FALSIFY-SA-011
+  rule: A temperature whose quotients fit an f32 draws the tokens it always drew
+  prediction: 600 seeded draws from 1e-30 to 50, with masked logits, top-k and top-p, give the tokens
+    of softmax(l / T) without a shift
+  test: cargo test -p aprender-serve --lib falsify_sa_011
+  if_fails: The shift is made where it is not needed and changes the last bits
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001
