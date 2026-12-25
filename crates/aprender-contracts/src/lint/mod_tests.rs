@@ -27,6 +27,49 @@ fn knob_corpus() -> (tempfile::TempDir, std::path::PathBuf) {
     (tmp, dir)
 }
 
+/// The full run shares parsed documents and the walk of the bindings between gates that run side by side. A gate
+/// run by itself shares with nobody, so its result and findings are what the full run must give, in its order.
+fn each_gate_alone_reports_what_the_full_run_reports(report: &LintReport) {
+    let plain = |result: &GateResult| {
+        let mut v = serde_json::to_value(result).unwrap();
+        v["duration_ms"] = 0.into();
+        v
+    };
+    let mut alone = 0;
+    for full in &report.gates {
+        use NamedGateOutcome as N;
+        let (result, findings) = match run_named_gate(&contracts_dir(), &full.name) {
+            N::Ran { result, findings }
+            | N::Ratchet(ratchet_gates::RatchetOutcome::Ran { result, findings })
+            | N::Sigma(sigma_gate::SigmaOutcome::Ran { result, findings })
+            | N::Relations(relations_gate::RelationsOutcome::Ran { result, findings })
+            | N::Shapes(shapes_gate::ShapesOutcome::Ran { result, findings })
+            | N::Consistency(consistency_gate::ConsistencyOutcome::Ran { result, findings })
+            | N::Refines(refines_gate::RefinesOutcome::Ran { result, findings })
+            | N::Evidence(evidence_gate::EvidenceOutcome::Ran { result, findings })
+            | N::ValidUnder(valid_under_gate::ValidUnderOutcome::Ran { result, findings }) => {
+                (result, findings)
+            }
+            _ => continue,
+        };
+        if full.name == "validate" {
+            continue; // the full run adds the entity-style findings to it
+        }
+        alone += 1;
+        assert_eq!(plain(&result), plain(full), "{}", full.name);
+        for f in &findings {
+            let same = |g: &&LintFinding| (&g.rule_id, &g.message) == (&f.rule_id, &f.message);
+            assert!(
+                report.findings.iter().any(|g| same(&g)),
+                "{}: {}",
+                full.name,
+                f.message
+            );
+        }
+    }
+    assert!(alone >= 12, "only {alone} gates were compared");
+}
+
 #[test]
 fn lint_passes_on_real_contracts() {
     let report = run_lint(&LintConfig::new(&contracts_dir(), None, 0.0));
@@ -35,6 +78,7 @@ fn lint_passes_on_real_contracts() {
     every_gate_verdict_agrees_with_passed_and_skipped_on_the_real_corpus(&report);
     valid_under_is_computed_on_the_real_corpus(&report);
     the_refinement_gate_measured_head_against_base(&report);
+    each_gate_alone_reports_what_the_full_run_reports(&report);
     assert!(report.passed, "lint should pass: {report:?}");
     // 22 gates: validate, audit, score, verify, enforce, enforcement-level, reverse-coverage,
     // duplicate-stems (PV-DUP-001), composition, sigma (ONT-2b), relations (ONT-4), shapes (ONT-4b),

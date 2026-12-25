@@ -22,6 +22,12 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> 
     map_on(threads, items, f)
 }
 
+/// The results of `jobs`, in their order, with several run at once. For few and long jobs.
+pub(crate) fn run_all<R: Send>(jobs: &[Box<dyn Fn() -> R + Sync + '_>]) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+    map_on(threads, jobs, |job| job())
+}
+
 fn map_on<T: Sync, R: Send>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
@@ -73,6 +79,23 @@ mod tests {
             for threads in [1, 2, 5] {
                 assert_eq!(map_on(threads, &items, f), want, "len {len} on {threads}");
             }
+        }
+    }
+
+    #[test]
+    fn run_all_keeps_the_order_of_the_jobs() {
+        for len in [0usize, 1, 2, 20] {
+            let jobs: Vec<Box<dyn Fn() -> usize + Sync>> = (0..len)
+                .map(|i| {
+                    Box::new(move || {
+                        std::thread::sleep(std::time::Duration::from_micros(
+                            300 * (len - i) as u64,
+                        ));
+                        i
+                    }) as Box<dyn Fn() -> usize + Sync>
+                })
+                .collect();
+            assert_eq!(run_all(&jobs), (0..len).collect::<Vec<_>>());
         }
     }
 

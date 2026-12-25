@@ -49,6 +49,8 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::ontology::extract::code::CodeWalk;
+
 use self::finding::LintFinding;
 use self::gates::{
     load_binding, load_contracts, load_contracts_and_paths, run_audit_gate, run_score_gate,
@@ -821,87 +823,57 @@ fn run_gates_2_to_9(
     );
 }
 
+/// One gate of a full run, ready to be run on any thread.
+type GateRun<'a> = Box<dyn Fn() -> (GateResult, Vec<LintFinding>) + Sync + 'a>;
+
 /// Gates 10-22: the ONT-* ontology gates. Same R-8 shape throughout — each is computed on every run and armed
 /// per repo, never skipped by `validation_passed` the way gates 2-9 are.
 fn run_ontology_gates_10_to_22(
     contract_dir: &Path,
     validation_passed: bool,
-    gates: &mut Vec<GateResult>,
-    all_findings: &mut Vec<LintFinding>,
-) {
-    // Gate 10: sigma (ONT-2b). R-8: a new gate is COMPUTED everywhere and armed per repo — so it runs here as
-    // well as under `--gate sigma`, or `armed_gates` could name a gate no run ever computes.
-    let (sigma_gate_result, mut sigma_findings) = sigma_result(contract_dir, validation_passed);
-    gates.push(sigma_gate_result);
-    all_findings.append(&mut sigma_findings);
+) -> Vec<(GateResult, Vec<LintFinding>)> {
+    // Both of these follow every binding to its item; one walk answers for both.
+    let code = CodeWalk::new(contract_dir);
+    let ratchet =
+        |name: &str, run: RatchetRun| ratchet_result(validation_passed, name, || run(contract_dir));
 
-    // Gate 11: relations (ONT-4). Same R-8 shape as sigma: computed in every run, armed per repo.
-    let (relations_gate_result, mut relations_findings) =
-        relations_result(contract_dir, validation_passed);
-    gates.push(relations_gate_result);
-    all_findings.append(&mut relations_findings);
-
-    // Gate 12: shapes (ONT-4b). Same R-8 shape: computed in every run, armed per repo.
-    let (shapes_gate_result, mut shapes_findings) = shapes_result(contract_dir, validation_passed);
-    gates.push(shapes_gate_result);
-    all_findings.append(&mut shapes_findings);
-
-    // Gate 13: valid-under (ONT-7). Same R-8 shape: computed in every run, armed per repo.
-    let (valid_under_gate_result, mut valid_under_findings) =
-        valid_under_result(contract_dir, validation_passed);
-    gates.push(valid_under_gate_result);
-    all_findings.append(&mut valid_under_findings);
-
-    // Gates 14, 15, 16: theorem-pairing, depends-on-present (PVL-001 EV-11), proved-is-derived (EV-8a). Same R-8
-    // shape: computed in every run, armed per repo.
+    // R-8: a new gate is COMPUTED everywhere and armed per repo — so each of these runs here as well as under
+    // `--gate <name>`, or `armed_gates` could name a gate no run ever computes.
+    let mut runs: Vec<GateRun<'_>> = vec![
+        // Gate 10: sigma (ONT-2b).
+        Box::new(|| sigma_result(contract_dir, validation_passed)),
+        // Gate 11: relations (ONT-4).
+        Box::new(|| relations_result(contract_dir, validation_passed)),
+        // Gate 12: shapes (ONT-4b).
+        Box::new(|| shapes_result(&code, validation_passed)),
+        // Gate 13: valid-under (ONT-7).
+        Box::new(|| valid_under_result(contract_dir, validation_passed)),
+    ];
+    // Gates 14, 15, 16: theorem-pairing, depends-on-present (PVL-001 EV-11), proved-is-derived (EV-8a).
     for (name, run) in RATCHET_GATES {
-        let (result, mut findings) = ratchet_result(contract_dir, validation_passed, name, run);
-        gates.push(result);
-        all_findings.append(&mut findings);
+        runs.push(Box::new(move || ratchet(name, run)));
     }
-
-    // Gate 17: challenge-fresh (PVL-001 EV-7a). Same R-8 shape: computed wherever a Lean theorem base exists,
-    // armed per repo (only through `make ont-ratchet`).
-    gates.push(challenge_result(contract_dir));
-
-    // Gate 18 (numbered by agreement: ONT-7 13, EV-11 14-16, EV-7a 17): ont-consistency (ONT-5). Same R-8 shape:
-    // computed in every run, armed per repo.
-    let (consistency_gate_result, mut consistency_findings) =
-        consistency_result(contract_dir, validation_passed);
-    gates.push(consistency_gate_result);
-    all_findings.append(&mut consistency_findings);
-
-    // Gate 19: refines (ONT-4e, R-20). Same R-8 shape: computed in every run, armed per repo.
-    let (refines_gate_result, mut refines_findings) =
-        refines_result(contract_dir, validation_passed);
-    gates.push(refines_gate_result);
-    all_findings.append(&mut refines_findings);
-
-    // Gate 20: bindings (ONT-3a). Same R-8 shape: computed in every run, armed per repo.
-    let (bindings_gate_result, mut bindings_findings) = ratchet_result(
-        contract_dir,
-        validation_passed,
-        bindings_gate::GATE,
-        bindings_gate::run_bindings_gate,
-    );
-    gates.push(bindings_gate_result);
-    all_findings.append(&mut bindings_findings);
-
-    // Gate 21: refinement (ONT-3b). Same R-8 shape.
-    let (refinement_gate_result, mut refinement_findings) = ratchet_result(
-        contract_dir,
-        validation_passed,
-        refinement_gate::GATE,
-        refinement_gate::run_refinement_gate,
-    );
-    gates.push(refinement_gate_result);
-    all_findings.append(&mut refinement_findings);
-
-    // Gate 22: evidence (ONT-8). Same R-8 shape: computed in every run, armed per repo.
-    let (evidence_gate_result, mut evidence_findings) =
-        evidence_result(contract_dir, validation_passed);
-    gates.push(evidence_gate_result);
-    all_findings.append(&mut evidence_findings);
+    let after_the_ratchets: [GateRun<'_>; 6] = [
+        // Gate 17: challenge-fresh (PVL-001 EV-7a): computed wherever a Lean theorem base exists, armed only
+        // through `make ont-ratchet`.
+        Box::new(|| (challenge_result(contract_dir), Vec::new())),
+        // Gate 18 (numbered by agreement: ONT-7 13, EV-11 14-16, EV-7a 17): ont-consistency (ONT-5).
+        Box::new(|| consistency_result(contract_dir, validation_passed)),
+        // Gate 19: refines (ONT-4e, R-20).
+        Box::new(|| refines_result(contract_dir, validation_passed)),
+        // Gate 20: bindings (ONT-3a).
+        Box::new(|| {
+            ratchet_result(validation_passed, bindings_gate::GATE, || {
+                bindings_gate::run_bindings_gate_on(&code)
+            })
+        }),
+        // Gate 21: refinement (ONT-3b).
+        Box::new(|| ratchet(refinement_gate::GATE, refinement_gate::run_refinement_gate)),
+        // Gate 22: evidence (ONT-8).
+        Box::new(|| evidence_result(contract_dir, validation_passed)),
+    ];
+    runs.extend(after_the_ratchets);
+    crate::par::run_all(&runs)
 }
 
 /// Gate 9 (again, by original numbering): strict test-binding (Issue #1510), opt-in via `--strict-test-binding`.
@@ -1069,12 +1041,12 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
             &mut gates,
             &mut all_findings,
         );
-        run_ontology_gates_10_to_22(
-            config.contract_dir,
-            validation_passed,
-            &mut gates,
-            &mut all_findings,
-        );
+        for (result, mut findings) in
+            run_ontology_gates_10_to_22(config.contract_dir, validation_passed)
+        {
+            gates.push(result);
+            all_findings.append(&mut findings);
+        }
     }
     run_strict_test_binding_gate_if_enabled(
         config,
@@ -1282,15 +1254,14 @@ const RATCHET_GATES: [(&str, RatchetRun); 5] = [
 /// An EV-11 ratchet as `run_lint` reports it. Its decline becomes a SKIPPED gate here, as sigma's non-verdict
 /// answers do — under `--gate <name>` it is an exit of its own (2).
 fn ratchet_result(
-    contract_dir: &Path,
     validation_passed: bool,
     name: &str,
-    run: RatchetRun,
+    run: impl FnOnce() -> ratchet_gates::RatchetOutcome,
 ) -> (GateResult, Vec<LintFinding>) {
     if !validation_passed {
         return (skipped_gate(name, "validation failed"), Vec::new());
     }
-    match run(contract_dir) {
+    match run() {
         ratchet_gates::RatchetOutcome::Ran { result, findings } => (*result, findings),
         ratchet_gates::RatchetOutcome::Declined(why) => (skipped_gate(name, &why), Vec::new()),
     }
@@ -1407,11 +1378,11 @@ fn relations_result(
 
 /// The `shapes` gate as `run_lint` reports it. Its four non-verdict answers become SKIPPED gates here (under
 /// `--gate shapes` they are exits of their own); an `Unknown{Warn}` run is reported as the gate returned it.
-fn shapes_result(contract_dir: &Path, validation_passed: bool) -> (GateResult, Vec<LintFinding>) {
+fn shapes_result(code: &CodeWalk<'_>, validation_passed: bool) -> (GateResult, Vec<LintFinding>) {
     if !validation_passed {
         return (skipped_gate("shapes", "validation failed"), Vec::new());
     }
-    match shapes_gate::run_shapes_gate(contract_dir) {
+    match shapes_gate::run_shapes_gate_on(code, &shapes_gate::ShapesOptions::default()) {
         shapes_gate::ShapesOutcome::Ran { result, findings } => (*result, findings),
         shapes_gate::ShapesOutcome::Unsupported(e) => (skipped_gate("shapes", &format!("{e}")), Vec::new()),
         shapes_gate::ShapesOutcome::ExtractFailed(e) => (skipped_gate("shapes", &format!("{e}")), Vec::new()),

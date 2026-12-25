@@ -22,6 +22,7 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use crate::binding::{parse_binding, BindingRegistry, ImplStatus};
 use crate::ontology::rdf::{iri, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
@@ -1353,14 +1354,48 @@ pub fn resolve_all(contract_dir: &Path) -> Resolution {
     out
 }
 
-/// Every bound symbol of every registry under `contract_dir`, resolved against the workspace at the contract
-/// dir's parent, into `g`.
-pub fn extract(contract_dir: &Path, g: &mut Graph) -> CodeStats {
-    let r = resolve_all(contract_dir);
-    for (b, found) in &r.symbols {
-        emit(g, b, found);
+/// [`resolve_all`] over one contract dir, done when it is first asked for and then kept for the readers after
+/// that. What it says is the tree at that time, so it lives as long as one run.
+#[derive(Debug)]
+pub struct CodeWalk<'a> {
+    contract_dir: &'a Path,
+    resolution: OnceLock<Resolution>,
+}
+
+impl<'a> CodeWalk<'a> {
+    #[must_use]
+    pub fn new(contract_dir: &'a Path) -> Self {
+        Self {
+            contract_dir,
+            resolution: OnceLock::new(),
+        }
     }
-    r.stats
+
+    #[must_use]
+    pub fn contract_dir(&self) -> &'a Path {
+        self.contract_dir
+    }
+
+    #[must_use]
+    pub fn resolution(&self) -> &Resolution {
+        self.resolution
+            .get_or_init(|| resolve_all(self.contract_dir))
+    }
+
+    /// Every bound symbol of every registry under the contract dir, resolved against the workspace at that
+    /// dir's parent, into `g`.
+    pub fn extract(&self, g: &mut Graph) -> CodeStats {
+        let r = self.resolution();
+        for (b, found) in &r.symbols {
+            emit(g, b, found);
+        }
+        r.stats.clone()
+    }
+}
+
+/// [`CodeWalk::extract`] of a walk made for this call.
+pub fn extract(contract_dir: &Path, g: &mut Graph) -> CodeStats {
+    CodeWalk::new(contract_dir).extract(g)
 }
 
 /// Positive control (`pc_extract.code`, run in memory every gate run): the resolver must find a function that
