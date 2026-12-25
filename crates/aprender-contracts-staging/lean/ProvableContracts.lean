@@ -73,6 +73,7 @@ import ProvableContracts.Theorems.Embedding.Shape
 import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
 import ProvableContracts.Theorems.GEMV.Correctness
+import ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks
 import ProvableContracts.Theorems.Gelu.GeluBounds
 import ProvableContracts.Theorems.Gelu.GeluMono
 import ProvableContracts.Theorems.Gelu.GeluSign
@@ -80,6 +81,9 @@ import ProvableContracts.Theorems.Gelu.GeluZero
 import ProvableContracts.Theorems.Gqa.ConvexBound
 import ProvableContracts.Theorems.Gqa.Distribution
 import ProvableContracts.Theorems.Gqa.HeadMapping
+import ProvableContracts.Theorems.Inference.LayerDecode
+import ProvableContracts.Theorems.Inference.PrefillHead
+import ProvableContracts.Theorems.Inference.StepUndo
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
@@ -95,6 +99,7 @@ import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound
 import ProvableContracts.Theorems.Quantization.PaddedRows
 import ProvableContracts.Theorems.Quantization.RoundtripBound
+import ProvableContracts.Theorems.Quantization.RowGroups
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition
 import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
 import ProvableContracts.Theorems.RMSNorm.DenominatorPositive

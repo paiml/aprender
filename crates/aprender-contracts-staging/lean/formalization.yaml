@@ -76,5 +76,35 @@ models:
       kind: test_witnessed
       evidence: FT-THREADCAP-003 (contracts/trueno/blis-thread-cap-v1.yaml), every row once and the shortest longest part
       test: crates/aprender-compute/src/blis/parallel.rs::falsify_threadcap_003_rows_are_shared_evenly
+  - module: ProvableContracts/Theorems/GatedDeltaNet/HeadBlocks.lean
+    model_of: realizar::gguf::forward_qwen35::delta_rule_recurrence_gqa
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-GDN-007 (contracts/gated-delta-net-v1.yaml), the bits of a loop over the heads from the last to the first
+      test: crates/aprender-serve/src/gguf/inference/forward/forward_qwen35_gqa_tests.rs::qwen35_value_heads_may_run_in_any_order
+  - module: ProvableContracts/Theorems/Inference/PrefillHead.lean
+    model_of: realizar::gguf::moe_session::Qwen3MoeForward::forward
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-INF-008 (contracts/inference-pipeline-v1.yaml), the bits of the full forward at the last position
+      test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::moe_prefill_returns_the_last_logits_of_the_full_forwards
+  - module: ProvableContracts/Theorems/Inference/StepUndo.lean
+    model_of: realizar::qwen4_p1_state::Qwen4RequestState::undo_step
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-INF-009 (contracts/inference-pipeline-v1.yaml), the state after undo equals a full copy taken before the step
+      test: crates/aprender-serve/src/qwen4_p1_state.rs::undo_step_equals_restoring_a_full_snapshot
+  - module: ProvableContracts/Theorems/Inference/LayerDecode.lean
+    model_of: realizar::apr_transformer::AprTransformer::build_apr_layers
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-APR-LAYER-DECODE-001 (contracts/apr-layer-decode-v1.yaml), nine layers stored in reverse come back in their places
+      test: crates/aprender-serve/src/apr_transformer/tests/q4k_bytes_q6k.rs::layers_of_an_apr_file_keep_their_order_and_parts
+  - module: ProvableContracts/Theorems/Quantization/RowGroups.lean
+    model_of: realizar::quantize::row_dot::add_row_dots
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-IQ-MATVEC-001 (contracts/iq-matvec-row-groups-v1.yaml), every output has the bits of a loop over its row alone
+      test: crates/aprender-serve/src/quantize/iq_dispatch.rs::grouped_rows_equal_rows_computed_one_by_one
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

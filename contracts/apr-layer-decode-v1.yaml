@@ -1,0 +1,39 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['APR v2 tensor index, crates/aprender-serve/src/apr_transformer/mod_dequant_q4k_apr.rs']
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: Decoding the layers of an APR file on several threads
+equations:
+  decode_layers:
+    formula: layers = [decode(0), decode(1), .., decode(n-1)]
+    domain: the tensors of an APR v2 file with n layers
+    codomain: n layers in F32 and, if some tensor is Q4_K or Q6_K, n sets of the original bytes
+    note: decode(i) reads only tensors named after layer i
+    invariants:
+    - 'layers[i] = decode(i), whichever layer is ready first'
+proof_obligations:
+- id: APRL-EQ-001
+  type: equivalence
+  property: Decoding the layers in any order gives the list of the serial loop
+  formal: '∀ order, order a permutation of 0..n ⇒ in_slots(order) = push_in_order(0..n)'
+  applies_to: decode_layers
+  lean:
+    theorem: ProvableContracts.Inference.inSlots_eq_push
+    module: ProvableContracts.Theorems.Inference.LayerDecode
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Perm.Basic
+    - Mathlib.Data.List.Nodup
+    - Mathlib.Logic.Function.Basic
+    notes: >-
+      A layer that is ready goes into the slot with its number. push_as_ready_is_wrong: pushing the
+      layers as they become ready swaps them. any_quantized_eq: the flag "some layer is quantized" of
+      the old loop is the same question asked of the finished list.
+falsification_tests:
+- id: FALSIFY-APR-LAYER-DECODE-001
+  description: 'APRL-EQ-001: order and parts of the layers'
+  test: cargo test -p aprender-serve --lib layers_of_an_apr_file_keep_their_order_and_parts
+  prediction: 'nine layers with other numbers in every tensor, stored last layer first, come back each in its place, with Q, K and V one behind the other'
+  if_fails: 'a layer is in the wrong place, or a part of Q/K/V is at the wrong offset'

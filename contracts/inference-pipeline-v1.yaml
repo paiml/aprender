@@ -113,6 +113,36 @@ proof_obligations:
   property: All activations finite
   formal: '∀l,t: is_finite(h_l(t))'
   applies_to: all
+- id: INF-EQ-008
+  type: equivalence
+  property: Prefill needs the LM head of the last token only
+  formal: '∀ tokens ∀ start ≤ len(tokens): prefill_last(tokens) = prefill_all(tokens), in cache, logits and failure'
+  applies_to: prefill_phase
+  lean:
+    theorem: ProvableContracts.Inference.prefillLast_eq
+    module: ProvableContracts.Theorems.Inference.PrefillHead
+    status: proved
+    mathlib_imports: []
+    notes: >-
+      Core-only. The tokens start..n run through the layers one at a time; the head runs only at the
+      position p with p + 1 = n. prefillLast_heads: it runs once. The head does not touch the cache in
+      the model; in the program single_cache_final_output takes the hidden state and no cache.
+- id: INF-INV-009
+  type: invariant
+  property: A failed decode step leaves the state as it was, without a copy of the whole state
+  formal: '∀ s ∀ changes: undo(position(s), history_lengths(s), journal, run(changes, s)) = s'
+  applies_to: decode_step
+  lean:
+    theorem: ProvableContracts.Inference.undo_run
+    module: ProvableContracts.Theorems.Inference.StepUndo
+    status: proved
+    mathlib_imports:
+    - Mathlib.Logic.Function.Basic
+    notes: >-
+      A step advances the position, replaces recurrent states and appends to histories. The undo record
+      is the old position, the old length of every history and the replaced recurrent states, newest
+      first. undo_run holds after any list of changes, so also for a step that stopped in the middle.
+      oldest_first_is_wrong: a layer replaced twice needs the journal newest first.
 falsification_tests:
 - id: FALSIFY-INF-001
   rule: Prefill shape
@@ -149,6 +179,21 @@ falsification_tests:
   prediction: No NaN or Inf in hidden states
   test: 'proptest: inject random inputs, check all finite'
   if_fails: Numerical instability in layer composition
+- id: FALSIFY-INF-008
+  rule: 'INF-EQ-008: head of the last token only'
+  prediction: The Qwen3-MoE session returns the bits of the full forward at the last position, for a prompt, a longer turn and a decode step
+  test: cargo test -p aprender-serve --lib moe_prefill_returns_the_last_logits_of_the_full_forwards
+  if_fails: The head runs at a wrong position or a prompt token does not reach the cache
+- id: FALSIFY-INF-009
+  rule: 'INF-INV-009: undo of a decode step'
+  prediction: After a step stopped before any layer, undo gives the state of a full copy taken before it
+  test: cargo test -p aprender-serve --lib undo_step_equals_restoring_a_full_snapshot
+  if_fails: A recurrent state, a history or the position of the failed step stays behind
+- id: FALSIFY-INF-010
+  rule: 'INF-INV-009 in the Qwen4 CPU runner'
+  prediction: The logits after failed and repeated steps have the bits of a runner that never failed
+  test: cargo test -p aprender-serve --lib failed_cpu_step_after_a_prefix_is_undone
+  if_fails: The runner changes state that the undo record does not cover
 kani_harnesses:
 - id: KANI-INF-001
   obligation: INF-INV-001
@@ -209,5 +254,5 @@ qa_gate:
   - layer_composition
   - hybrid_layer_schedule
   - kv_cache_growth
-  pass_criteria: All 7 falsification tests pass
+  pass_criteria: All 10 falsification tests pass
   falsification: Remove residual connection in layer 0 to break dimension

@@ -152,6 +152,48 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `gemm_small_strided_avx2` in `crates/aprender-compute/src/blis/compute.rs`.
 - Test: `falsify_blis_009_small_strided_matches_one_cell_at_a_time`.
 - Not proved: that the vector instructions of a tile do what the model of a tile says.
+**`ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks`**
+- Proved: the value heads of one Gated DeltaNet step may run in any order, so also on several
+  threads. State and output are those of the loop over all heads. Heads whose blocks overlap would
+  not have this property.
+- Code: `delta_rule_recurrence_gqa` in
+  `crates/aprender-serve/src/gguf/inference/forward/forward_qwen35.rs`.
+- Test: `qwen35_value_heads_may_run_in_any_order`.
+- Not proved: what one head computes, and that the program cuts state and output as the proof does.
+
+**`ProvableContracts.Theorems.Inference.PrefillHead`**
+- Proved: a prefill that runs the LM head for the last token only ends with the same cache and the
+  same logits as one that runs it for every token, and fails for the same prompts in the layers.
+- Code: `forward` in `crates/aprender-serve/src/gguf/inference/forward/moe_session.rs`.
+- Test: `moe_prefill_returns_the_last_logits_of_the_full_forwards`.
+- Not proved: a head that fails. If it would fail for an earlier token only, the new prefill
+  succeeds.
+
+**`ProvableContracts.Theorems.Inference.StepUndo`**
+- Proved: a decode step can be taken back with little more than the replaced recurrent states and
+  the old lengths of the histories. The result is exactly the state before the step, wherever the
+  step stopped. The replaced states must be put back newest first.
+- Code: `undo_step` in `crates/aprender-serve/src/qwen4_p1_state.rs`, used by the CPU runner in
+  `crates/aprender-serve/src/qwen4_cpu_runner.rs`.
+- Test: `undo_step_equals_restoring_a_full_snapshot`, `failed_cpu_step_after_a_prefix_is_undone`.
+- Not proved: that a step changes nothing else. The second test compares the whole state.
+
+**`ProvableContracts.Theorems.Inference.LayerDecode`**
+- Proved: the layers of a model file may be decoded in any order, if each one goes into the slot
+  with its number. The result is the list of the loop from the first to the last layer.
+- Code: `build_apr_layers` in `crates/aprender-serve/src/apr_transformer/mod_dequant_q4k_apr.rs`.
+- Test: `layers_of_an_apr_file_keep_their_order_and_parts`.
+- Not proved: that `rayon` fills the slots this way, and how one tensor is decoded.
+
+**`ProvableContracts.Theorems.Quantization.RowGroups`**
+- Proved: several rows of a matrix-vector product may be summed side by side, in squares of eight
+  rows and eight columns. Every row gets the sum of its own loop from the first column to the last,
+  whatever the rounding of an addition does. Several sums over one row would change the result.
+- Code: `add_row_dots` in `crates/aprender-serve/src/quantize/row_dot.rs`, for the IQ types and the
+  router of Qwen3-MoE (`router_logits` in `crates/aprender-serve/src/gguf/qwen3_moe_load.rs`).
+- Test: `grouped_rows_equal_rows_computed_one_by_one`,
+  `grouped_router_rows_equal_rows_computed_one_by_one`.
+- Not proved: that the program reads the right weight for each row and column. This is tested.
 
 ## Statistics
 
