@@ -99,9 +99,11 @@ import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
 import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
 import ProvableContracts.Theorems.SVD.NonNegative
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
+import ProvableContracts.Theorems.Sampling.SeededDraw
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TinyTemperature
 import ProvableContracts.Theorems.Sampling.TopK
+import ProvableContracts.Theorems.Sampling.TopKSelect
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
 import ProvableContracts.Theorems.Sigmoid.SiluLowerBound

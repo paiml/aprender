@@ -255,6 +255,34 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   every penalty `p` above 0 the new logit is at most `max(p, 1/p)` times as large as the old one.
 - Not proved: a penalty of 0, where the program divides by 0.
 
+**`ProvableContracts.Theorems.Sampling.SeededDraw`**
+- Proved: a token is drawn exactly when the random number lies in the part of the line from 0 to 1
+  that belongs to it. That part is as long as the probability of the token among those top-k and
+  top-p keep: the softmax of its logit at the temperature. A token they leave out is never drawn.
+- Proved: top-k keeps the first `k` tokens, all of them at 0. Top-p keeps the shortest leading part
+  of those whose probabilities reach it, and is off at 0 and at 1. If rounding leaves the sum below
+  the random number, the last kept token is drawn.
+- Proved for temperature 0: the pick is a largest logit, and the first of them if there are several.
+- Code: `draw` in `crates/aprender-serve/src/sampling.rs`, and `greedy_argmax` in
+  `crates/apr-cli/src/commands/qwen4_bench_metrics.rs`, the greedy pick for Qwen4 files.
+- Tests: `falsify_sa_012_draw_gives_the_rows_of_the_lean_table` and
+  `falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table` read their tables out of the Lean
+  file, where the rows are proved for the model. The table of draws covers everything but the
+  exponential, which Lean cannot compute: it gives the weights, and the test takes logarithms.
+  `falsify_sa_012_a_token_is_drawn_in_its_own_part_of_the_line` and
+  `falsify_sa_013_the_greedy_pick_is_the_first_largest_logit` compare many more cases.
+- Not proved: the rounding of 32-bit sums, how evenly the random numbers are spread, and logits that
+  are not finite.
+
+**`ProvableContracts.Theorems.Sampling.TopKSelect`**
+- Proved: finding the best `k` tokens first and sorting only those gives the same tokens in the same
+  order as sorting all of them and cutting. Equal logits at the edge stay in the order of the tokens.
+- Code: `sort_best_first` in `crates/aprender-serve/src/sampling.rs`.
+- Tests: `falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table` reads its table out of the
+  Lean file, and `selecting_the_top_k_equals_sorting_everything` compares 600 longer lists.
+- Not proved: that the sort and the selection of the standard library do what they promise. With a
+  NaN among the logits everything is sorted, as before.
+
 ## 8-Bit Storage
 
 **`ProvableContracts.Theorems.Quantization.Q8BlockBound`**
