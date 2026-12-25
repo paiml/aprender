@@ -1678,7 +1678,7 @@ m45_commit_ok_always_passes	s/^commit_ok() {$/commit_ok() { return 0/
 m46_normalize_reads_the_head	s/(.data.repository.object \/\/ .data.repository.defaultBranchRef.target) as \$c/.data.repository.defaultBranchRef.target as $c/
 m47_query_ignores_the_commit	s/(if \$commit == "" then/(if true then/
 m48_commit_read_from_the_head	s/(.data.repository.object \/\/ .data.repository.defaultBranchRef.target) | .oid/.data.repository.defaultBranchRef.target.oid/
-m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" && inrun_rows "\$raw" || return 0; fi$/    :/
+m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" || return 0; fi$/    :/;s/^    if \[ -n "\$INRUN" \]; then inrun_rows "\$raw" || return 0; fi$/    :/
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
 m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^(" IL ")\$" && \$1 != M { next }$/        0 { next }/
