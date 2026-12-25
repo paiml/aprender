@@ -286,7 +286,7 @@ impl OwnedQuantizedModel {
     /// M32d — Single-token incremental forward for Qwen3-MoE with KV cache.
     ///
     /// Mirrors the structure of `forward_single_with_cache` (the dense
-    /// reference at `debug.rs:441`) EXCEPT at the FFN block, where this
+    /// reference at `ffn_block.rs`) EXCEPT at the FFN block, where this
     /// function calls `moe_ffn_forward_layer` per layer instead of the
     /// dense gate/up/down dispatch. The attention block (QKV projection,
     /// per-head Q/K RMSNorm, RoPE, cache append, GQA-aware attention,
