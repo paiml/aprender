@@ -937,6 +937,74 @@ mod tests {
     }
 
     #[test]
+    fn transpose_shared_table_and_fault_mutants() {
+        fn scatter(
+            s: &[f32],
+            r: usize,
+            c: usize,
+            rl: usize,
+            cl: usize,
+            addr: fn(usize, usize, usize, usize) -> usize,
+        ) -> Vec<f32> {
+            let mut d = vec![0.0f32; r * c];
+            for i in 0..rl {
+                for j in 0..cl {
+                    if let Some(slot) = d.get_mut(addr(r, c, i, j)) {
+                        *slot = s[i * c + j];
+                    }
+                }
+            }
+            d
+        }
+        let Some(table) = provable_contracts::workspace_file_or_skip!(
+            "transpose_shared_table_and_fault_mutants",
+            "contracts/fixtures/matmul-tiled-flip-cases.tsv"
+        ) else {
+            return;
+        };
+        let nums = |s: &str| -> Vec<f32> {
+            if s.is_empty() {
+                Vec::new()
+            } else {
+                s.split(',').map(|t| t.trim().parse::<f32>().expect("numeric entry")).collect()
+            }
+        };
+        let cases: Vec<(usize, usize, usize, Vec<f32>, Vec<f32>)> = table
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                assert_eq!(c.len(), 5, "expected 5 TSV columns");
+                (
+                    c[0].parse().expect("rows"),
+                    c[1].parse().expect("cols"),
+                    c[2].parse().expect("block"),
+                    nums(c[3]),
+                    nums(c[4]),
+                )
+            })
+            .collect();
+        assert!(!cases.is_empty(), "shared fixture table must be non-empty");
+        for (rows, cols, _, src, exp) in &cases {
+            assert_eq!(transpose(src, *rows, *cols), *exp, "shared case {rows}x{cols}");
+        }
+        let red = |f: fn(&[f32], usize, usize, usize) -> Vec<f32>| {
+            cases.iter().any(|(r, c, b, s, e)| f(s, *r, *c, *b) != *e)
+        };
+        assert!(red(|s, r, c, _| scatter(s, r, c, r, c, |_, cols, i, j| i * cols + j)));
+        assert!(red(|s, r, c, _| scatter(s, r, c, r, c, |_, cols, i, j| j * cols + i)));
+        assert!(red(|s, r, c, _| {
+            scatter(s, r, c, r, c.saturating_sub(1), |rows, _, i, j| j * rows + i)
+        }));
+        assert!(red(|s, r, c, _| {
+            scatter(s, r, c, r.saturating_sub(1), c, |rows, _, i, j| j * rows + i)
+        }));
+        assert!(red(|s, r, c, b| {
+            scatter(s, r, c, (r / b) * b, (c / b) * b, |rows, _, i, j| j * rows + i)
+        }));
+    }
+
+    #[test]
     fn test_transpose_double_transpose() {
         // Transpose twice should give original
         let data = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
