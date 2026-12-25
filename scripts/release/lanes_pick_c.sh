@@ -157,7 +157,10 @@ GH
   "909": {"total_count": 3, "jobs": [{"name": "models-evidence", "status": "in_progress", "conclusion": null}, {"name": "models", "status": "queued", "conclusion": null}, {"name": "readiness", "status": "queued", "conclusion": null}]},
   "910": {"total_count": 0, "jobs": []},
   "911": {"total_count": 1, "jobs": [{"name": "gate", "status": "completed", "conclusion": "success", "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}]}]},
-  "912": {"total_count": 1, "jobs": [{"name": "gate", "status": "completed", "conclusion": "success", "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "skipped"}]}]}
+  "912": {"total_count": 1, "jobs": [{"name": "gate", "status": "completed", "conclusion": "success", "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "skipped"}]}]},
+  "913": {"total_count": 1, "jobs": [{"name": "gate", "status": "in_progress", "conclusion": null, "steps": []}]},
+  "914": {"total_count": 1, "jobs": [{"name": "deep-doctests", "status": "in_progress", "conclusion": null, "steps": [{"name": "night commit cccccccccccccccccccccccccccccccccccccccc", "conclusion": "success"}]}]},
+  "915": {"total_count": 1, "jobs": [{"name": "gate", "status": "in_progress", "conclusion": null, "steps": [{"name": "night commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "conclusion": "success"}]}]}
 }
 JOBS
     FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_skips_preflight_only_run_and_picks_lane_run 0 "$night" "" "$(printf '%s %s 901\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 7200)))")" "" "" schedule "$head"
@@ -175,7 +178,7 @@ JOBS
     FX_SELF_ID=906 FX_JOBS_MAP="$tmp/jobs.json" case_ tonight_excludes_self_run_id 0 "$night" "" "$(printf '%s %s 906\n%s %s 900' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
     # the night commit (#7073): a run that names it in a succeeded step gives it in place of its head
     FX_JOBS_MAP="$tmp/jobs.json" case_ the_night_commit_is_read_from_its_step 0 "$old" "" "$night $(at $((now - 600))) 911" "" "" schedule "$head"
-    FX_JOBS_MAP="$tmp/jobs.json" case_ a_skipped_night_commit_step_is_not_read 0 "$night" "" "$night $(at $((now - 600))) 912" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ a_skipped_night_commit_step_is_not_read 2 "" "named no commit" "$night $(at $((now - 600))) 912" "" "" schedule "$head"
     # a caller that asks for a named commit only tells three answers apart: a commit (0), a clean read with none (4), no read (2)
     LANES_NIGHT_ONLY=1 case_ night_only_no_run_names_one_is_4 4 "" "names no night commit" "$night $(at $((now - 600))) 101" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 case_ night_only_no_night_run_is_4 4 "" "has no scheduled or dispatched run" "" "" "" schedule "$head"
@@ -184,6 +187,11 @@ JOBS
     LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ night_only_a_cut_jobs_list_is_2 2 "" "could not be read" "$night $(at $((now - 600))) 907" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 case_ night_only_an_unreadable_date_is_2 2 "" "no readable created_at" "$night yesterday-ish 101" "" "" schedule "$head"
     LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ night_only_looks_past_a_run_that_names_none 0 "$old" "" "$(printf '%s %s 900\n%s %s 911' "$head" "$(at $((now - 600)))" "$night" "$(at $((now - 3600)))")" "" "" schedule "$head"
+    # only tonight's 20:00 gate names the night's commit: not a hand start (a dispatch), not a lane run's copy of a name
+    LANES_NIGHT_ONLY=1 FX_JOBS_MAP="$tmp/jobs.json" case_ a_gate_that_named_none_yet_stops_the_search 4 "" "named no commit" "$(printf '%s %s 913\n%s %s 911 hand' "$head" "$(at $((now - 1800)))" "$head" "$(at $((now - 23400)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ a_hand_start_after_the_gate_names_nothing 0 "$night" "" "$(printf '%s %s 911 hand\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ the_gates_name_outranks_a_copied_one 0 "$night" "" "$(printf '%s %s 914\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ the_release_pick_stops_when_the_gate_named_none 2 "" "named no commit" "$head $(at $((now - 1800))) 913" "" "" schedule "$head"
     # NIGHT_JQ over a run list (newest first): jcase NAME WANT RUN... with RUN = "event branch sha id"
     jcase() {
         local name=$1 want=$2 o r ev br sh id js="" ; shift 2
@@ -194,9 +202,9 @@ JOBS
     }
     local ts=1791691200
     jcase the_list_read_takes_a_scheduled_run "$(printf '%s %s 11\n%s %s 10' "$night" "$ts" "$old" "$ts")" "schedule main $night 11" "schedule main $old 10"
-    jcase the_list_read_takes_a_dispatched_run "$(printf '%s %s 12\n%s %s 10' "$night" "$ts" "$old" "$ts")" "workflow_dispatch main $night 12" "schedule main $old 10"
+    jcase the_list_read_marks_a_hand_start "$(printf '%s %s 12 hand\n%s %s 10' "$night" "$ts" "$old" "$ts")" "workflow_dispatch main $night 12" "schedule main $old 10"
     jcase the_list_read_skips_a_push "$night $ts 13" "push main $head 14" "schedule main $night 13"
-    jcase the_list_read_skips_another_branch "$night $ts 15" "workflow_dispatch feature $head 16" "workflow_dispatch main $night 15"
+    jcase the_list_read_skips_another_branch "$night $ts 15 hand" "workflow_dispatch feature $head 16" "workflow_dispatch main $night 15"
     jcase the_list_read_of_no_night_is_empty "" "push main $head 17"
     rm -rf -- "${tmp:?}"
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
