@@ -49,8 +49,14 @@
 # No case picks a port number. A server that will listen binds port 0 and writes the number it got.
 # A case that needs a number before any server is there holds one, bound and not listening, until
 # it ends. So two cases, or two runs on one machine, never meet on a port.
-# No row is decided by the clock. A slow load ends at a probe of the wait, the late fork's lock opens at the
-# teardown's first signal, and a load the teardown must end lasts until then. A wait for a fake gives up after 60 s.
+# A slow load does not end after a time: it ends at a probe of the wait. Time still counts here:
+#   - `foreign` needs its listener to answer the shipped teardown's request within that request's 1 s: a later
+#     answer turns it red, never green.
+#   - `listening`, `exits` and `foreign` first wait for one answer within 1 s, tried for 60 s (then: could not check).
+#   - a ready row needs one probe answered within the shipped wait's 2 s.
+#   - `late-fork`'s lock stays shut for 2 s after the teardown's first signal.
+#   - two probes of the health wait must be 0.95 s apart or more, by the fake's monotonic clock.
+# The guard's own waits for its fakes count bash SECONDS, which follows the wall clock: a jump of the clock counts.
 #
 # Exit: 0 all cases as expected · 1 a case landed wrong · 2 could not check.
 #       --self-test: 0 when every planted regression turns this RED, 1 otherwise.
@@ -139,9 +145,12 @@ class H(http.server.BaseHTTPRequestHandler):
 srv = socketserver.TCPServer(("127.0.0.1", port), H, bind_and_activate=False)
 srv.server_bind(); open(pidfile + ".port", "w").write(str(srv.server_address[1]))  # bound, not listening until loaded
 open(pidfile, "w").write(str(os.getpid()))
-seen = 0
+seen, last = 0, None
 while True:
     signal.sigwait([signal.SIGUSR1]); seen += 1    # idle until the wait is about to probe
+    now = time.monotonic()  # a tick of the wait is a second, and no machine makes that less
+    if last is not None and now - last < 0.95: open(pidfile + ".quick", "w").write("%.2f" % (now - last))
+    last = now
     if mode == "dies" and seen == after: sys.exit(3)
     if mode in ("slow-log", "forever"):
         print("loading layer", flush=True)
@@ -248,12 +257,14 @@ case_orphaned() {
 case_late_fork() {
   local fails=0 port pid spid td hpid lflock="$TMP/lf.lock"
   port=$(hold_port a) || { echo "  late-fork: no port held" >&2; return 2; }
-  # The lock is freed by the teardown's first signal, so after its walk of the tree, however slow that was.
-  flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; while [ ! -e '$TMP/lf.walked' ] && [ \$SECONDS -lt 60 ]; do sleep 0.1; done" & hpid=$!
+  # The lock is freed 2 s after the teardown's first signal: after its walk of the tree, however slow that was, and
+  # late enough that one more look 1 s after the signal does not see the late server.
+  flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; while [ ! -e '$TMP/lf.walked' ] && [ \$SECONDS -lt 60 ]; do sleep 0.1; done; sleep 2" & hpid=$!
   wait_pidfile "$TMP/lf-hold.pid" || { echo "  late-fork: lock holder never started" >&2; kill -9 "$hpid" 2>/dev/null || true; return 2; }
   LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 90 '$lflock' python3 '$TMP/fake_server.py' '$port' 600 '$TMP/lf.pid'" & pid=$!
   wait_pidfile "$TMP/lf-ready.pid" || { echo "  late-fork: wrapper never armed trap" >&2; kill -9 "$pid" "$hpid" 2>/dev/null || true; return 2; }
   kill() { [ "$1" = -0 ] || : > "$TMP/lf.walked"; builtin kill "$@"; }
+  command() { if [ "$1" = kill ]; then shift; kill "$@"; else builtin command "$@"; fi; }  # spelled `command kill`
   td=$(ladder_serve_teardown "$pid" "$port") || true
   wait "$hpid" 2>/dev/null || true
   wait_pidfile "$TMP/lf.pid" || true
@@ -277,7 +288,7 @@ case_nondump() {
   local fails=0 port pid spid td
   if [ ! -x "$TMP/fake_nondump/sleep" ]; then mkdir -p "$TMP/fake_nondump" && cp -L "$(command -v sleep)" "$TMP/fake_nondump/sleep" && chmod 111 "$TMP/fake_nondump/sleep"; fi
   port=$(hold_port a) || { echo "  nondump: no port held" >&2; return 2; }
-  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 600 & pid=$!
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 60 & pid=$!
   spid=""
   local end=$((SECONDS + 60))
   while [ -z "$spid" ] && [ "$SECONDS" -lt "$end" ]; do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] || sleep 0.1; done
@@ -339,19 +350,25 @@ extract_wait() {
 # ticks (never early) and before the ceiling. The bound for `hung` is therefore the ceiling, not stall+3.
 #
 # A load ends at a probe of the wait, not after a time: before each probe the fake loader is told, makes its
-# progress and answers, and only then does curl run. A slow machine changes how long a row takes, not what it says.
-# tell_loader reads wait_case's spid, seen and name, and the wait's own pid.
+# progress and answers, and only then does curl run. A slow machine cannot end a load early.
+# A tick is also a second: the loader writes down two probes closer than that, and the row is red. A wait that
+# polls faster would shrink its stall window and its ceiling, which are seconds, to a part of themselves.
+# tell_loader reads wait_case's spid, seen, missed, ready_at, end and name, and the wait's own pid.
 tell_loader() {
-  local end=$((SECONDS + 60))  # only a broken fake takes this long
+  [ "$missed" -eq 0 ] || return 0  # said once below: the later probes do not wait again
+  [ "$ready_at" -eq 0 ] || [ "$seen" -lt "$ready_at" ] || return 0  # loaded: the fake only serves now
   seen=$((seen + 1)); kill -USR1 "$spid" 2>/dev/null || true
-  while [ "$SECONDS" -lt "$end" ]; do
+  while [ "$SECONDS" -lt "$end" ]; do  # end: one for the whole case, only a broken fake reaches it
     [ "$(cat "$TMP/$name.loader.pid.ack" 2>/dev/null)" != "$seen" ] || return 0
     kill -0 "$pid" 2>/dev/null || return 0  # the loader left: the wait finds that out by itself
     sleep 0.1
   done
+  missed=1; echo "$seen" > "$TMP/$name.missed"
 }
 wait_case() { # <name> <mode> <probes> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
-  local name="$1" mode="$2" after="$3" stall="$4" ceil="$5" want="$6" maxs="$7" mins="${8:-0}" port pid spid seen=0 out verdict took
+  local name="$1" mode="$2" after="$3" stall="$4" ceil="$5" want="$6" maxs="$7" mins="${8:-0}" port pid spid seen=0 missed=0 ready_at=0 end out verdict took
+  end=$((SECONDS + 120))
+  case "$mode" in slow-*) ready_at=$after ;; esac
   flock -w 5 "$LOCK" python3 "$TMP/fake_loader.py" 0 "$mode" "$after" "$TMP/$name.loader.pid" > "$TMP/$name.log" 2>&1 & pid=$!
   port=$(port_of "$TMP/$name.loader.pid") || { echo "  $name: fake loader never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2; }
   spid=$(cat "$TMP/$name.loader.pid")
@@ -359,6 +376,8 @@ wait_case() { # <name> <mode> <probes> <stall> <ceiling> <want-verdict> <max-tic
   out=$(ladder_serve_wait_health "$pid" "$port" "$TMP/$name.log" "$stall" "$ceil") || true
   verdict=${out%% *}; took=${out##* }
   reap_pidfile "$TMP/$name.loader.pid"; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  [ ! -e "$TMP/$name.missed" ] || { echo "  $name: the fake loader did not answer probe $(< "$TMP/$name.missed") within the case's 120 s" >&2; return 2; }
+  [ ! -e "$TMP/$name.loader.pid.quick" ] || { echo "  FAIL $name: two probes came $(< "$TMP/$name.loader.pid.quick") s apart — a tick of the wait is a second"; return 1; }
   if [ "$verdict" != "$want" ] || [ "$took" -gt "$maxs" ] || [ "$took" -lt "$mins" ]; then
     echo "  FAIL $name: '$out' — want '$want' in ${mins}..${maxs} ticks"; return 1
   fi
