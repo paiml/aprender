@@ -65,12 +65,49 @@ fn answer_part(reply: &str, thinking: Option<bool>) -> Option<&str> {
     after.map(|(_, answer)| answer.trim_start_matches('\n'))
 }
 
+/// What a chat remembers. `ProvableContracts/Theorems/Inference/ChatHistory.lean` speaks about it.
+struct Memory {
+    system: Option<String>,
+    history: Vec<ChatMessage>,
+}
+
+impl Memory {
+    /// The messages of a turn: the system text, the kept turns and the question.
+    fn sent(&self, input: &str) -> Vec<ChatMessage> {
+        let system = self.system.as_deref().map(|s| ChatMessage::system(s));
+        let mut messages: Vec<ChatMessage> = system.into_iter().collect();
+        messages.extend(self.history.iter().cloned());
+        messages.push(ChatMessage::user(input));
+        messages
+    }
+
+    fn keep(&mut self, input: &str, answer: &str) {
+        self.history.push(ChatMessage::user(input));
+        self.history.push(ChatMessage::assistant(answer));
+    }
+
+    /// `/clear` drops the turns and `/system` sets the system text. What was done, or `None` for
+    /// any other word.
+    fn command(&mut self, word: &str, rest: &str) -> Option<&'static str> {
+        match word {
+            "/clear" => {
+                self.history.clear();
+                Some("Conversation cleared.")
+            }
+            "/system" => {
+                self.system = Some(rest.to_string());
+                Some("System prompt set:")
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The loaded model and the conversation so far.
 struct Conversation<'a> {
     sess: Qwen4CpuSession,
     config: &'a ChatConfig,
-    system: Option<String>,
-    history: Vec<ChatMessage>,
+    memory: Memory,
     on_gpu: bool,
     failed: bool,
 }
@@ -79,10 +116,7 @@ impl Conversation<'_> {
     /// One user line: render every message, decode, print, and keep both sides. A turn that
     /// fails, or ends inside its thinking, leaves the history as it was.
     fn turn(&mut self, input: &str) -> Result<(), CliError> {
-        let mut messages = Vec::with_capacity(self.history.len() + 2);
-        messages.extend(self.system.as_deref().map(|s| ChatMessage::system(s)));
-        messages.extend(self.history.iter().cloned());
-        messages.push(ChatMessage::user(input));
+        let messages = self.memory.sent(input);
         let use_gpu = self.config.accel_forced && !self.config.force_cpu;
         let max_tokens = self.config.max_tokens;
         let decoded = self
@@ -99,8 +133,7 @@ impl Conversation<'_> {
                 let counts = format!("[{prompt_n} prompt tokens, {made} generated, {why}]");
                 println!("{}", counts.dimmed());
                 if let Some(answer) = answer_part(&text, self.config.thinking) {
-                    self.history.push(ChatMessage::user(input));
-                    self.history.push(ChatMessage::assistant(answer));
+                    self.memory.keep(input, answer);
                 } else {
                     println!("The reply ended while still thinking: this turn is not kept.");
                 }
@@ -126,17 +159,17 @@ impl Conversation<'_> {
             let (word, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
             match word.to_lowercase().as_str() {
                 "/quit" | "/exit" | "/q" => break,
-                "/clear" => {
-                    self.history.clear();
-                    println!("{}", "Conversation cleared.".yellow());
+                "/system" if rest.trim().is_empty() => {
+                    println!("{}", "Usage: /system <prompt>".yellow());
                 }
-                "/system" if !rest.trim().is_empty() => {
-                    self.system = Some(rest.trim().to_string());
-                    println!("{} {}", "System prompt set:".yellow(), rest.trim());
-                }
-                "/system" => println!("{}", "Usage: /system <prompt>".yellow()),
                 "/help" | "/h" | "/?" => println!("  /quit  /clear  /system <prompt>  /help"),
-                _ => println!("{} {word}", "Unknown command:".red()),
+                command => match self.memory.command(command, rest.trim()) {
+                    Some(done) if command == "/system" => {
+                        println!("{} {}", done.yellow(), rest.trim());
+                    }
+                    Some(done) => println!("{}", done.yellow()),
+                    None => println!("{} {word}", "Unknown command:".red()),
+                },
             }
         }
         Ok(())
@@ -164,8 +197,10 @@ pub(super) fn run(path: &Path, format: ModelFormat, config: &ChatConfig) -> Resu
     let mut talk = Conversation {
         sess,
         config,
-        system: config.system.clone(),
-        history: Vec::new(),
+        memory: Memory {
+            system: config.system.clone(),
+            history: Vec::new(),
+        },
         on_gpu: false,
         failed: false,
     };

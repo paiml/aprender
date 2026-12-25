@@ -284,6 +284,21 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   taken for one another. Code: `qwen4_chat_prompt`. Test:
   `falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model`, 14 and 6 rows.
 
+**`ProvableContracts.Theorems.Inference.ChatHistory`**
+- Proved: a Qwen4 chat sends the system text, every kept pair of question and answer since the
+  last `/clear`, in order, and the question. A turn that fails or ends inside its thinking changes
+  nothing.
+- Proved: with thinking on, the kept answer is what follows the first end mark, without the line
+  ends in front. Without a mark there is no answer. With thinking off the whole reply is the
+  answer.
+- Code: `Memory`, `answer_part` and `Conversation` in `crates/apr-cli/src/commands/chat/chat_qwen4.rs`.
+- Tests: the two `falsify_chat_history_8079_*` read their tables out of the Lean file, where the
+  rows are proved for the model. `apr_chat_does_not_keep_a_reply_that_ended_while_thinking` types
+  into the binary.
+- Not proved: that `turn` and `repl` call `Memory` as the model says. The tests that type into the
+  binary show it for `/clear`, `/system`, a turn lost in its thinking and a question that is too
+  long.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

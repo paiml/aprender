@@ -51,7 +51,6 @@ use std::time::Instant;
 // No fallback imports — inference feature is required for chat
 
 #[cfg(feature = "inference")]
-#[path = "chat_qwen4.rs"]
 mod chat_qwen4;
 
 /// Chat configuration options
