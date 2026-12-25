@@ -31,7 +31,7 @@ pub struct BertLayer {
 }
 
 impl BertLayer {
-    /// Construct a layer with zero/identity-initialized weights of the right shape.
+    /// Construct a layer with random (Xavier) weights of the right shape.
     #[must_use]
     pub fn new(config: &BertConfig) -> Self {
         let h = config.hidden_dim;
@@ -41,6 +41,22 @@ impl BertLayer {
             attention_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
             intermediate: Linear::new(h, intermediate),
             output_dense: Linear::new(intermediate, h),
+            output_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
+        }
+    }
+
+    /// Construct a layer whose linear projections hold no weights yet, for a loader
+    /// that sets all of them (`load_from_reader`). `new` would draw random matrices
+    /// only for them to be replaced. `forward` panics until the weights are set.
+    #[must_use]
+    pub fn placeholder(config: &BertConfig) -> Self {
+        let h = config.hidden_dim;
+        let intermediate = config.intermediate_dim;
+        Self {
+            attention: MultiHeadAttention::placeholder(h, config.num_heads),
+            attention_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
+            intermediate: Linear::placeholder(h, intermediate),
+            output_dense: Linear::placeholder(intermediate, h),
             output_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
         }
     }

@@ -314,7 +314,7 @@ pub(crate) fn run(
         ))
     })?;
 
-    let mut cross_encoder = CrossEncoder::new(&config, num_labels, with_pooler);
+    let mut cross_encoder = CrossEncoder::placeholder(&config, num_labels, with_pooler);
     cross_encoder
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT weight loading failed: {e}")))?;

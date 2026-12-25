@@ -248,7 +248,7 @@ pub(crate) fn run(
     embeddings
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT embeddings load failed: {e}")))?;
-    let mut encoder = BertEncoder::new(&config);
+    let mut encoder = BertEncoder::placeholder(&config);
     encoder
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT encoder load failed: {e}")))?;
