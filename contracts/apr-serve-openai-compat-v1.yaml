@@ -107,6 +107,64 @@ equations:
     formula: 'what get gives in each row of the table: entries, key, default'
     domain: 21 rows in DictGet.lean; the Rust test reads them too
     lean_theorem: ProvableContracts.Inference.DictGet.cases_hold
+  qwen4_unknown_field:
+    formula: 'a field with a value other than null, which neither the route nor the table names, is refused'
+    domain: any body, any value; the table is the one of RequestFields.lean, 34 names
+    lean_theorem: ProvableContracts.RequestFields.unknown_field_is_refused
+  qwen4_names_that_always_pass:
+    formula: 'the names that pass with every value: user, stream_options, repeat_last_n, stream'
+    domain: |
+      the table alone. `stream` has a refusal of its own behind it, stream_options belongs to it,
+      and repeat_last_n is the window of a penalty that is refused unless it is 1
+    lean_theorem: ProvableContracts.RequestFields.names_that_always_pass
+  qwen4_penalties_ask_nothing:
+    formula: |
+      in a body that passes, logit_bias is empty and adjust(x) = x for every logit x: repeat_penalty,
+      repetition_penalty, frequency_penalty and presence_penalty change nothing
+    domain: any window and any number of repeats
+    lean_theorem: ProvableContracts.RequestFields.nothing_is_dropped
+  qwen4_min_p_keeps_all:
+    formula: 'in a body that passes, min_p * p_max <= p for every token'
+    domain: 'p >= 0'
+    lean_theorem: ProvableContracts.RequestFields.min_p_keeps_all
+  qwen4_sampler_values:
+    formula: 'a temperature that passes is in [0, f32::MAX], a top_p in [0, 1]'
+    domain: any body that passes
+    lean_theorem: ProvableContracts.RequestFields.sampler_values
+  qwen4_counts_are_whole:
+    formula: '1.0 is refused for max_tokens, top_k, seed, top_logprobs, n and best_of'
+    domain: a number that is not written as a whole number that fits 64 bits
+    lean_theorem: ProvableContracts.RequestFields.counts_are_whole
+  qwen4_field_cases:
+    formula: 'for each of the 34 names of the table: values that pass, and values that do not'
+    domain: 34 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.cases_hold
+  qwen4_field_cases_are_complete:
+    formula: 'the rows have the names of the table, in its order'
+    domain: a name added to the table alone turns this red, one added to the server alone the Rust test
+    lean_theorem: ProvableContracts.RequestFields.cases_are_complete
+  qwen4_field_names:
+    formula: 'the names written in the theorems above are those of the table'
+    domain: the eight sampler names, the four that always pass, the six that take whole numbers only
+    lean_theorem: ProvableContracts.RequestFields.the_names
+  qwen4_token_limit:
+    formula: |
+      a chat answers at most max_tokens and at most max_completion_tokens tokens, where they are
+      whole numbers; the limit is one of them, and 32 if neither is
+    domain: null and -1 count as not set; other values are refused before
+    lean_theorem: ProvableContracts.RequestFields.limit_keeps_to_both
+  qwen4_token_limit_cases:
+    formula: 'the limit for each row of max_tokens and max_completion_tokens'
+    domain: 14 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.limit_cases_hold
+  qwen4_roles:
+    formula: 'read(a) = read(b) exactly when a = b or both are system or developer'
+    domain: any two role names of a request
+    lean_theorem: ProvableContracts.RequestFields.roles_stay_apart
+  qwen4_role_cases:
+    formula: 'the role the template reads for each role of a request'
+    domain: 6 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.role_cases_hold
 
 proof_obligations:
   - id: ASOC-INV-001
@@ -556,6 +614,22 @@ proof_obligations:
       TEMPLATE-DICT-GET (#8079): dict.get in a chat template gives the value under the key, a
       stored none included; for a missing key the default, or none, never undefined.
     applies_to: template_dict_get
+  - id: ASOC-INV-026
+    type: invariant
+    property: >
+      QWEN4-OBEYED-OR-REFUSED (#8079): every field of a body to a Qwen4 server is read by the
+      route, null, or has a value the table takes; every other field is refused by name. That the
+      values the table takes for the other names (store, tools and so on) ask for nothing is the
+      reason given beside each in the code, not a proof. The fields of a message have their own
+      check and are not part of it.
+    applies_to: qwen4_unknown_field
+  - id: ASOC-INV-027
+    type: invariant
+    property: >
+      QWEN4-CHAT-LIMIT-AND-ROLES (#8079): a chat to a Qwen4 server answers no more tokens than each
+      limit it names allows; a limit that is null or -1 is not set. The role developer is read as
+      system, and no other two roles are taken for one another.
+    applies_to: qwen4_token_limit
 
 falsification_tests:
   - id: FALSIFY-STOP-TRUNCATE-754
@@ -918,3 +992,15 @@ falsification_tests:
     test: 'cargo test -p aprender-serve --lib falsify_template_get_8079_dict_get_is_that_of_the_lean_model'
     expected_output: "test result: ok"
     if_fails: 'A template of a model file reads a missing or empty field of a message as another value than Python does, and the prompt changes.'
+  - id: FALSIFY-QWEN4-FIELDS-8079
+    name: the_table_of_the_lean_model_is_the_one_of_the_server
+    prediction: 'For each of the 34 rows of the table of cases in the Lean file (Inference/RequestFields.lean), where they are proved for the model, the router of a small qwen4exp GGUF answers a value the model takes with 200 and one it does not take with an error that names the field; "stream": true is refused by a check of its own. A name that is not in the table is refused, whatever its value, and the names in the source of qwen4_obeys are those of the table.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'The server takes a value or a name the proof does not know, and drops it without a word, or the table has a name the proof has not.'
+  - id: FALSIFY-QWEN4-LIMIT-8079
+    name: limits_and_roles_are_those_of_the_lean_model
+    prediction: 'For the 14 rows of limits and the 6 rows of roles in the Lean file (Inference/RequestFields.lean), where they are proved for the model, the chat route of a Qwen4 server gives the token limit and the role of the row; /v1/completions, which reads max_tokens alone, answers that many tokens.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'A chat runs past a limit it was given, stops short of it, or a message reaches the template in another role.'
