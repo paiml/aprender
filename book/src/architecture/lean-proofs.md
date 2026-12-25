@@ -209,6 +209,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `clone_layer_weights_tests.rs` in `crates/aprender-serve/src/gguf/cuda/`.
 - Not proved: host pointer stability across allocations, `cuda.rs:406` generic fallback, other weight-cache writers, SwiGLU FFN dispatch, or CUDA kernel numerical parity.
 
+## Inference
+
+**`ProvableContracts.Theorems.Inference.DictGet`**
+- Proved: `dict.get` in a chat template gives the value stored under the key, also if that value is
+  `none`. A missing key gives the default, or `none` without one. Most of this is the definition.
+- Proved too: no simpler rule does the same. "The default where the value is `none`" differs exactly
+  where a `none` is stored, and the plain lookup has no value for a missing key.
+- Code: `dict_get` in `crates/aprender-serve/src/chat_template_official.rs`.
+- Test: `falsify_template_get_8079_dict_get_is_that_of_the_lean_model`. It reads the table of cases
+  out of the Lean file, where each row is proved for the model.
+- Not proved: that the template asks for the right keys.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

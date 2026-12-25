@@ -1,0 +1,18 @@
+Goldens for the chat template that a Qwen4 GGUF file carries in `tokenizer.chat_template`.
+`chat_template.jinja` is the template of the public Unsloth GGUF build of Qwen4-35B-A3B,
+verbatim (sha256 50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78). It is
+not the published template of
+`crates/aprender-core/src/text/chat_template/golden/qwen4_exp`.
+
+The `.txt` files were derived by reading the template, not by rendering it with jinja2.
+No file ends with a line break. All add the generation prompt.
+
+| File | Messages (S system, U user, A assistant) | enable_thinking |
+|---|---|---|
+| no_thinking.txt | U "Hi" | false |
+| thinking.txt | U "Hi" | true |
+| system_two_turns.txt | S "Be brief.", U "Hi", A "Hello!", U "2+2?", A "4", U "Bye" | false |
+| earlier_assistant.txt | U "Hi", A " Hello!\n" (the template trims it), U "Bye" | true |
+
+Read by `crates/aprender-serve/src/chat_template_official_tests.rs`
+(`cargo test -p aprender-serve --lib qwen4_gguf`).
