@@ -1,7 +1,6 @@
-//! The Lean half of `pv discharge check`: is the build current, one Lean process for every step, and the verdict cache.
+//! The Lean half of `pv discharge check`: is the build current, the Lean steps, and the verdict cache.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use provable_contracts::discharge::cache::{self, Measured};
@@ -9,12 +8,15 @@ use provable_contracts::discharge::comparator::{self, COMPARATOR};
 use provable_contracts::discharge::{Report, AXIOMS_FILE};
 
 use super::{
-    compare, elaborate, errors, judge_rows, judge_self_test, open, raw_exit, recheck, tail,
-    verdict, Bounded, Lake, Leanchecker, Res, TIMED_OUT,
+    compare, elaborate, judge_rows, judge_self_test, open, raw_exit, recheck, tail, verdict,
+    Bounded, Lake, Leanchecker, Res,
 };
 
-/// What `Comparator.lean --gate` prints to close a step: `pvl-step <name> <rc>`.
-const STEP: &str = "pvl-step ";
+/// What the comparator printed, and nothing in it failed to parse: its self-test, and the rows of every start.
+pub(super) struct Printed {
+    pub self_test: String,
+    pub rows: String,
+}
 
 /// Which Lean steps to run.
 #[derive(Debug, Clone)]
@@ -125,8 +127,14 @@ fn replay(m: &Measured, key: &str, lean_dir: &Path, plan: &Plan, r: &mut Report)
             let files = comparator::challenge_files(lean_dir);
             let what = format!("{COMPARATOR} --self-test (cached)");
             if judge_self_test(&what, 0, self_test, "", &mut out) {
-                let what = format!("{COMPARATOR} ({} file(s), cached)", files.len());
-                judge_rows(&what, rows, lean_dir, &files, &mut out);
+                let Ok(rows) = comparator::parse_rows(rows) else {
+                    return false;
+                };
+                out.lines.push(format!(
+                    "ok    {COMPARATOR} ({} file(s), cached)",
+                    files.len()
+                ));
+                judge_rows(&rows, lean_dir, &files, &mut out);
             }
         }
         _ => return false,
@@ -143,16 +151,13 @@ fn fresh(lake: Lake<'_>, lean_dir: &Path, plan: &Plan, r: &mut Report) -> Option
     if !build_is_current(lake, lean_dir, r) {
         return None;
     }
-    let files = comparator::challenge_files(lean_dir);
-    let comparable = !files.is_empty() && lean_dir.join(COMPARATOR).is_file();
-    let measured = if plan.comparator && comparable {
-        gate(lake, lean_dir, &files, r)
+    elaborate(lake, lean_dir, r);
+    let measured = if plan.comparator && open(r) {
+        compare(lake, lean_dir, r).map(|p| Measured {
+            self_test: Some(p.self_test),
+            rows: Some(p.rows),
+        })
     } else {
-        elaborate(lake, lean_dir, r);
-        if plan.comparator && open(r) {
-            // Declines: there is nothing to compare, or nothing to compare it with.
-            compare(lake, lean_dir, r);
-        }
         Some(Measured::default())
     };
     if let Some(lc) = plan.leanchecker.filter(|_| open(r)) {
@@ -195,116 +200,6 @@ fn build_is_current(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) -> bool {
         }
     }
     false
-}
-
-/// `lake env lean --run scripts/Comparator.lean --gate Axioms.lean Challenge/*.lean`: the axiom pins, the comparator's
-/// self-test and its rows in one process, judged one after the other as three separate calls would be.
-fn gate(lake: Lake<'_>, lean_dir: &Path, files: &[PathBuf], r: &mut Report) -> Option<Measured> {
-    let what = format!(
-        "lake env lean --run {COMPARATOR} --gate {AXIOMS_FILE} ({} file(s))",
-        files.len()
-    );
-    let mut args: Vec<&OsStr> = ["env", "lean", "--run", COMPARATOR, "--gate", AXIOMS_FILE]
-        .map(OsStr::new)
-        .to_vec();
-    args.extend(files.iter().map(|f| f.as_os_str()));
-    let o = match lake.run(&args, lean_dir) {
-        Ok(Bounded::Done(o)) => o,
-        Ok(Bounded::TimedOut(pgid)) => {
-            r.lake_exit = Some(TIMED_OUT);
-            r.lines.push(lake.timed_out(&what, pgid));
-            r.reject = true;
-            return None;
-        }
-        Err(e) => {
-            r.decline = Some(format!(
-                "lake could not be run ({e}): {AXIOMS_FILE} was not elaborated"
-            ));
-            return None;
-        }
-    };
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr),
-    );
-    let exit = raw_exit(o.status);
-    let mut steps = steps(&stdout).into_iter();
-    let mut next = |name: &str, r: &mut Report| {
-        let step = steps.next().filter(|s| s.name == name);
-        if step.is_none() {
-            r.lines.push(format!(
-                "FAIL  {what} exited {exit} without a verdict on its step `{name}`"
-            ));
-            r.lines.extend(tail(&stderr));
-            r.reject = true;
-        }
-        step
-    };
-
-    let axioms = next("axioms", r);
-    r.lake_exit = Some(axioms.as_ref().map_or(exit, |s| s.rc));
-    let axioms = axioms?;
-    if axioms.rc != 0 {
-        r.lines
-            .push(format!("FAIL  {AXIOMS_FILE} did not elaborate"));
-        r.lines.extend(errors(&stderr));
-        r.reject = true;
-        return None;
-    }
-    r.lines.push(format!("ok    {AXIOMS_FILE}"));
-
-    let self_test = next("self-test", r)?;
-    let name = format!("{COMPARATOR} --self-test");
-    if !judge_self_test(&name, self_test.rc, &self_test.out, &stderr, r) {
-        return None;
-    }
-
-    let rows = next("rows", r)?;
-    if rows.rc != 0 || exit != 0 {
-        r.lines.push(format!(
-            "FAIL  {what} exited {exit} -- a Challenge file did not elaborate; its rows were withheld"
-        ));
-        r.lines.extend(tail(&stderr));
-        r.reject = true;
-        return None;
-    }
-    judge_rows(&what, &rows.out, lean_dir, files, r);
-    Some(Measured {
-        self_test: Some(self_test.out),
-        rows: Some(rows.out),
-    })
-}
-
-/// One closed step of `--gate`: its name, its exit, and what it printed.
-#[derive(Debug, PartialEq, Eq)]
-struct Step {
-    name: String,
-    rc: i32,
-    out: String,
-}
-
-/// The steps `stdout` closes. Text after the last marker belongs to a step that never ended, and is not one.
-fn steps(stdout: &str) -> Vec<Step> {
-    let mut out = Vec::new();
-    let mut body = String::new();
-    for line in stdout.lines() {
-        let closed = line
-            .strip_prefix(STEP)
-            .and_then(|s| s.rsplit_once(' '))
-            .and_then(|(name, rc)| Some((name.to_string(), rc.parse().ok()?)));
-        if let Some((name, rc)) = closed {
-            let out_of_step = std::mem::take(&mut body);
-            out.push(Step {
-                name,
-                rc,
-                out: out_of_step,
-            });
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    out
 }
 
 #[cfg(test)]

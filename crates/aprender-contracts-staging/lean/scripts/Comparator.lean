@@ -2,7 +2,6 @@
 PVL-001 EV-7b (#4201) — the comparator: does each solution close EXACTLY its pinned Challenge statement?
 
   lake env lean --run scripts/Comparator.lean Challenge/<stem>.lean …
-  lake env lean --run scripts/Comparator.lean --gate Axioms.lean Challenge/<stem>.lean …
 
 Each argument is one EV-7a Challenge file. It is elaborated here, against the BUILT tree (`build.sh` first;
 `lake env` builds nothing), and every declaration it adds under `PvlChallenge` is one row. A Challenge file
@@ -25,14 +24,9 @@ imports the solution modules it pins, so its solution is in the same environment
 - `axioms` are the SOLUTION's (`CollectAxioms.collect`) other than Lean's three standard ones (`standardAxioms`),
   sorted; `sorryAx` there means it closes nothing.
 
-`--gate <Axioms file>` is what `pv discharge check --comparator` runs: the Axioms file, the self-test and the rows in
-one process, so Lean starts once and the library is imported once. Each step ends with a `pvl-step <name> <rc>` line on
-stdout, and a step that fails ends the run. A Challenge file is then elaborated in the environment the Axioms file
-imports (the root, hence the whole tree) when that environment holds every module the file imports, and under its own
-imports otherwise. Without `--gate` (`pv discharge run`, the nightly) each file is elaborated under its own imports.
-
 Exit: 0 every file elaborated (rows judged by pv) · 1 a file failed to parse or elaborate (its errors on
-stderr, its rows withheld) · 2 no argument. `--self-test` checks sha256 against the FIPS vectors. Stdout carries rows only; diagnostics go to stderr.
+stderr, its rows withheld) · 2 no argument. `--self-test [Axioms.lean]` checks sha256 against
+the FIPS vectors, the defeq and axiom controls and, given the Axioms file, its `pvl_axioms_subset` command. Stdout carries rows only; diagnostics go to stderr.
 -/
 import Lean
 open Lean Elab
@@ -124,26 +118,18 @@ def defeqInstances (env : Environment) (a b : Expr) : IO Bool := do
     return d
   catch _ => return false
 
-/-- An environment as imported, whether that is the caller's `base?`, and the environment as the file left it. -/
+/-- An environment as imported, and as the file left it. -/
 structure Elaborated where
   imported : Environment
-  fromBase : Bool
   env : Environment
 
-/-- `base` holds every module `imports` names. -/
-def covers (imports : Array Import) (base : Environment) : Bool :=
-  imports.all fun i => (base.getModuleIdx? i.module).isSome
-
-/-- Elaborate one Challenge file, in `base?` when that covers its imports. `none` when it did not elaborate cleanly
-(an error message), with the messages printed to stderr. `sorry` warnings are expected: every challenge is `:= sorry`. -/
-def elabInput (input : String) (fileName : String) (base? : Option Environment := none) : IO (Option Elaborated) := do
+/-- Elaborate one Challenge file. `none` when it did not elaborate cleanly (an error message), with the
+messages printed to stderr. `sorry` warnings are expected: every challenge is `:= sorry`. -/
+def elabInput (input : String) (fileName : String) : IO (Option Elaborated) := do
   let inputCtx := Parser.mkInputContext input fileName
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   let opts := Options.empty.setBool `autoImplicit false
-  let base? := base?.filter (covers (headerToImports header))
-  let (env, messages) ← match base? with
-    | some base => pure (base, messages)
-    | none => processHeader header opts messages inputCtx (trustLevel := 1024)
+  let (env, messages) ← processHeader header opts messages inputCtx (trustLevel := 1024)
   -- A failed import (an .olean never built) is the ROOT cause; the command errors after it are its echo.
   -- `processCommands` does not carry the header's messages, so they are printed here or never.
   let hdr := messages.toList.filter (·.severity == .error)
@@ -155,17 +141,17 @@ def elabInput (input : String) (fileName : String) (base? : Option Environment :
   let errs := msgs.toList.filter (·.severity == .error)
   for m in errs do
     IO.eprint (← m.toString (includeEndPos := true))
-  if errs.isEmpty then return some { imported := env, fromBase := base?.isSome, env := s.commandState.env } else return none
+  if errs.isEmpty then return some { imported := env, env := s.commandState.env } else return none
 
-def elabFile (path : System.FilePath) (base? : Option Environment := none) : IO (Option Elaborated) := do
-  elabInput (← IO.FS.readFile path) path.toString base?
+def elabFile (path : System.FilePath) : IO (Option Elaborated) := do
+  elabInput (← IO.FS.readFile path) path.toString
 
 /-- Lean's own axioms. A row lists every other axiom its solution rests on. -/
 def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
 /-- The axioms of `sol` outside `standardAxioms`. `clean` holds constants of `e.imported` known to rest on none, and is
 skipped; a walk joins it only when it found none itself, so skipping it hides nothing. A solution the file itself
-declares is walked in full and never joins: another file may give its names another meaning. -/
+declares is walked in full and never joins. -/
 def otherAxioms (e : Elaborated) (clean : IO.Ref NameSet) (sol : Name) : IO (Array Name) := do
   let shared := e.imported.contains sol
   let env := if shared then e.imported else e.env
@@ -175,7 +161,8 @@ def otherAxioms (e : Elaborated) (clean : IO.Ref NameSet) (sol : Name) : IO (Arr
   if shared && other.isEmpty then clean.set st.visited
   return other.qsort (fun a b => a.toString < b.toString)
 
-def rowsOf (e : Elaborated) (clean : IO.Ref NameSet) : IO (Array String) := do
+def rowsOf (e : Elaborated) : IO (Array String) := do
+  let clean ← IO.mkRef {}
   let env := e.env
   let mine := env.constants.map₂.toList.filterMap fun (n, ci) =>
     if (solutionOf? n).isSome && !n.isInternal then some (n, ci) else none
@@ -285,43 +272,28 @@ def selfTest (pins? : Option Environment := none) : IO UInt32 := do
   if let some env := pins? then bad := bad + (← selfTestPins env)
   return if bad == 0 then 0 else 1
 
-/-- The rows of every file, on stdout: under each file's own imports, or in `base?` where that covers them. -/
-def rowsStep (files : List String) (base? : Option Environment) : IO UInt32 := do
+/-- The rows of every file, on stdout. -/
+def rowsStep (files : List String) : IO UInt32 := do
   let mut rc : UInt32 := 0
-  let shared ← IO.mkRef {}
   for a in files do
-    match ← elabFile a base? with
+    match ← elabFile a with
     | none =>
       IO.eprintln s!"comparator: {a} did not elaborate; its rows are withheld"
       rc := 1
     | some e =>
-      -- A file under its own imports is another environment: what is clean in one is not known to be clean in the other.
-      let clean ← if e.fromBase then pure shared else IO.mkRef {}
-      for r in ← rowsOf e clean do IO.println r
+      for r in ← rowsOf e do IO.println r
   return rc
 
-/-- `--gate`: three steps in one process, each closed by its `pvl-step` line. The first that fails ends the run. -/
-def gate (axiomsFile : String) (files : List String) : IO UInt32 := do
-  let close (name : String) (rc : UInt32) : IO UInt32 := do
-    IO.println s!"pvl-step {name} {rc}"
-    (← IO.getStdout).flush
-    return rc
-  let axs ← elabFile axiomsFile
-  let rc ← close "axioms" (if axs.isSome then 0 else 1)
-  let some e := axs | return rc
-  let rc ← close "self-test" (← selfTest (some e.env))
-  if rc != 0 then return rc
-  close "rows" (← rowsStep files (some e.imported))
-
 def main (args : List String) : IO UInt32 := do
-  if args == ["--self-test"] then return ← selfTest
   match args with
-  | [] | ["--gate"] | ["--gate", _] =>
-    IO.eprintln "usage: lake env lean --run scripts/Comparator.lean [--gate <Axioms file>] <Challenge file>..."
-    return 2
-  | "--gate" :: axiomsFile :: files =>
+  | ["--self-test"] => selfTest
+  | ["--self-test", axiomsFile] =>
     initSearchPath (← findSysroot)
-    gate axiomsFile files
+    let some e ← elabFile axiomsFile | IO.println s!"FAIL  {axiomsFile} did not elaborate"; return 1
+    selfTest (some e.env)
+  | [] =>
+    IO.eprintln "usage: lake env lean --run scripts/Comparator.lean <Challenge file>..."
+    return 2
   | files =>
     initSearchPath (← findSysroot)
-    rowsStep files none
+    rowsStep files

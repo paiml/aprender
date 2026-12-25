@@ -6,8 +6,8 @@ const VECTORS: &str =
     "ok    sha256 \"\" = e3\nok    sha256 \"abc\" = ba\nok    sha256 \"abcdb\" = 24\n";
 
 /// A Lean dir with one Challenge file, a contract, and a `lake` that logs each call and answers from files beside it:
-/// `gate.out`, `gate.err` and `gate.rc` for `--gate`, `build.rc` for `lake build`, `version` for `--version`. Every
-/// other call passes.
+/// `<step>.rc`, `.out` and `.err` for the steps `axioms`, `self-test` and `rows`, `build.rc` for `lake build`, `version`
+/// for `--version`. Every other call passes.
 struct Fx {
     dir: tempfile::TempDir,
 }
@@ -27,13 +27,18 @@ impl Fx {
         fx.put("contracts/gelu-v1.yaml", "lean_theorem: Gelu\n");
         fx.put("version", "Lake version 5\n");
         fx.put("build.rc", "0");
-        fx.gate(0, &closing(&row("[]")), "");
+        fx.step("axioms", 0, "", "");
+        fx.step("self-test", 0, VECTORS, "");
+        fx.step("rows", 0, &row("[]"), "");
         fx.put(
             "lake",
-            "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\ncase \"$*\" in\n  \
+            "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\n\
+             step() { cat \"$d/$1.out\"; cat \"$d/$1.err\" >&2; exit \"$(cat \"$d/$1.rc\")\"; }\ncase \"$*\" in\n  \
              --version) cat \"$d/version\"; exit 0 ;;\n  \
              build*) echo 'stale: A'; exit \"$(cat \"$d/build.rc\")\" ;;\n  \
-             *--gate*) sh \"$d/during\"; cat \"$d/gate.out\"; cat \"$d/gate.err\" >&2; exit \"$(cat \"$d/gate.rc\")\" ;;\n\
+             *' lean Axioms.lean') sh \"$d/during\"; step axioms ;;\n  \
+             *--self-test*) step self-test ;;\n  \
+             *--run*) step rows ;;\n\
              esac\nexit 0\n",
         );
         fx.put("during", "");
@@ -53,10 +58,10 @@ impl Fx {
         std::fs::write(p, text).expect("write");
     }
 
-    fn gate(&self, rc: i32, out: &str, err: &str) {
-        self.put("gate.rc", &rc.to_string());
-        self.put("gate.out", out);
-        self.put("gate.err", err);
+    fn step(&self, name: &str, rc: i32, out: &str, err: &str) {
+        self.put(&format!("{name}.rc"), &rc.to_string());
+        self.put(&format!("{name}.out"), out);
+        self.put(&format!("{name}.err"), err);
     }
 
     fn plan(&self) -> Plan {
@@ -103,30 +108,28 @@ fn row(axioms: &str) -> String {
     format!("{{\"name\": \"{NAME}\", \"challenge_type_hash\": \"{h}\", \"solution_type_hash\": \"{h}\", \"axioms\": {axioms}}}\n")
 }
 
-/// The output of a `--gate` whose three steps all ended with 0.
-fn closing(rows: &str) -> String {
-    format!("pvl-step axioms 0\n{VECTORS}pvl-step self-test 0\n{rows}pvl-step rows 0\n")
-}
+/// The calls of a check that is not served from the cache.
+const FRESH: [&str; 4] = [
+    "build --no-build",
+    "env lean Axioms.lean",
+    "env lean --run scripts/Comparator.lean --self-test Axioms.lean",
+    "env lean --run scripts/Comparator.lean Challenge/gelu-v1.lean",
+];
 
 fn has(r: &Report, needle: &str) -> bool {
     r.lines.iter().any(|l| l.contains(needle))
 }
 
 #[test]
-fn one_lean_start_serves_the_pins_the_self_test_and_the_rows() {
+fn a_check_runs_the_pins_the_self_test_and_the_rows_in_this_order() {
     let fx = Fx::new();
     let (r, calls) = fx.run(&fx.plan());
     assert!(open(&r), "{:?}", r.lines);
-    assert_eq!(
-        calls,
-        [
-            "build --no-build",
-            "env lean --run scripts/Comparator.lean --gate Axioms.lean Challenge/gelu-v1.lean"
-        ]
-    );
+    assert_eq!(calls, FRESH);
     let at = |n: &str| r.lines.iter().position(|l| l.starts_with(n)).expect(n);
-    assert!(at("ok    Axioms.lean") < at("ok    scripts/Comparator.lean --self-test"));
-    assert!(at("ok    scripts/Comparator.lean --self-test") < at("COMPARATOR 1/1"));
+    let self_test = at("ok    lake env lean --run scripts/Comparator.lean --self-test");
+    assert!(at("ok    lake env lean Axioms.lean") < self_test);
+    assert!(self_test < at("COMPARATOR 1/1"));
     assert_eq!((r.lake_exit, r.leanchecker_exit), (Some(0), None));
 }
 
@@ -158,100 +161,46 @@ fn an_altered_input_runs_lean_again() {
     ] {
         let old = std::fs::read_to_string(fx.path(rel)).expect("read");
         fx.put(rel, text);
-        assert_eq!(fx.run(&fx.plan()).1.len(), 2, "{rel}");
+        assert_eq!(fx.run(&fx.plan()).1, FRESH, "{rel}");
         fx.put(rel, &old);
         assert_eq!(fx.run(&fx.plan()).1.len(), 0, "{rel} restored");
     }
     let mut plan = fx.plan();
     plan.cache.as_mut().expect("cache").flags = "not strict".to_string();
-    assert_eq!(fx.run(&plan).1.len(), 2, "flags");
+    assert_eq!(fx.run(&plan).1, FRESH, "flags");
 }
 
-/// The pins, the self-test and the rows each reject with their own line, later steps are not judged, and nothing that
-/// is not a clean accept is stored.
+/// The pins, the self-test and the rows each reject with their own line, later steps do not start, and nothing that is
+/// not a clean accept is stored.
 #[test]
 fn each_failing_step_rejects_by_name_and_is_not_stored() {
-    let self_test = "pvl-step axioms 0\nok    sha256 \"\" = e3\npvl-step self-test 0\n";
+    let error = "Axioms.lean:3:0: error: AXIOMS x: [sorryAx]\n";
+    let sorry = row("[\"sorryAx\"]");
+    let one_vector = "ok    sha256 \"\" = e3\n";
+    // The step that fails, its exit and output, a line of the report, and how many calls were made.
     let cases = [
-        (
-            1,
-            "pvl-step axioms 1\n".to_string(),
-            "Axioms.lean did not elaborate",
-            Some(1),
-        ),
-        (
-            1,
-            "pvl-step axioms 0\nFAIL  sha256\npvl-step self-test 1\n".into(),
-            "FAIL  scripts/Comparator.lean --self-test exited 1",
-            Some(0),
-        ),
-        (0, self_test.into(), "with 1/3 FIPS vectors ok", Some(0)),
-        (
-            1,
-            closing("").replace("rows 0", "rows 1"),
-            "did not elaborate; its rows",
-            Some(0),
-        ),
-        (0, closing(&row("[\"sorryAx\"]")), "FAIL  SORRY", Some(0)),
-        (0, closing("not a row\n"), "line 1", Some(0)),
-        (0, closing(""), "MISSING-ROW", Some(0)),
-        // A run that ended early, whatever its exit: the step without its line was not judged.
-        (
-            0,
-            String::new(),
-            "without a verdict on its step `axioms`",
-            Some(0),
-        ),
-        (
-            134,
-            String::new(),
-            "without a verdict on its step `axioms`",
-            Some(134),
-        ),
-        (
-            0,
-            "pvl-step axioms 0\n".into(),
-            "without a verdict on its step `self-test`",
-            Some(0),
-        ),
-        (
-            0,
-            closing(&row("[]")).replace("pvl-step rows 0\n", ""),
-            "without a verdict on its step `rows`",
-            Some(0),
-        ),
-        (
-            0,
-            "pvl-step rows 0\n".into(),
-            "without a verdict on its step `axioms`",
-            Some(0),
-        ),
-        // Every step passed and the process still failed.
-        (139, closing(&row("[]")), "exited 139", Some(0)),
+        ("axioms", 1, "", "  Axioms.lean:3:0: error: AXIOMS x", 2),
+        ("axioms", 134, "", "FAIL  lake env lean Axioms.lean", 2),
+        ("self-test", 1, VECTORS, "--self-test exited 1", 3),
+        ("self-test", 139, VECTORS, "--self-test exited 139", 3),
+        ("self-test", 0, one_vector, "with 1/3 FIPS vectors ok", 3),
+        ("self-test", 0, "", "with 0/3 FIPS vectors ok", 3),
+        ("rows", 1, "", "did not elaborate; its rows", 4),
+        ("rows", 139, &row("[]"), "exited 139", 4),
+        ("rows", 0, &sorry, "FAIL  SORRY", 4),
+        ("rows", 0, "not a row\n", "line 1", 4),
+        ("rows", 0, "", "MISSING-ROW", 4),
     ];
-    for (rc, out, needle, lake_exit) in cases {
+    for (step, rc, out, needle, calls) in cases {
         let fx = Fx::new();
-        fx.gate(rc, &out, "Axioms.lean:3:0: error: AXIOMS x: [sorryAx]\n");
-        let (r, _) = fx.run(&fx.plan());
-        assert!(r.reject && has(&r, needle), "{out:?}: {:?}", r.lines);
-        assert_eq!(r.lake_exit, lake_exit, "{out:?}");
-        assert!(fx.entries().is_empty(), "stored: {out:?}");
-        assert_eq!(
-            fx.run(&fx.plan()).1.len(),
-            2,
-            "a rejection is measured anew"
-        );
+        fx.step(step, rc, out, error);
+        for _ in 0..2 {
+            let (r, made) = fx.run(&fx.plan());
+            assert!(r.reject && has(&r, needle), "{needle}: {:?}", r.lines);
+            assert_eq!(made, FRESH[..calls], "{needle}: measured anew");
+            assert!(fx.entries().is_empty(), "stored: {needle}");
+        }
     }
-    let fx = Fx::new();
-    fx.gate(
-        1,
-        "pvl-step axioms 1\n",
-        "Axioms.lean:3:0: error: AXIOMS x\n",
-    );
-    assert!(has(
-        &fx.run(&fx.plan()).0,
-        "  Axioms.lean:3:0: error: AXIOMS x"
-    ));
 }
 
 /// Lean reads `.olean` files, so a build older than its sources is not judged, and no verdict on it is stored.
@@ -299,7 +248,7 @@ fn a_corrupt_entry_and_a_stored_rejection_are_misses() {
     std::fs::write(&p, good.replace("gelu_bound", "gelu_bounc")).expect("w");
     let (r, calls) = fx.run(&fx.plan());
     assert!(
-        open(&r) && calls.len() == 2 && has(&r, "cache entry ignored"),
+        open(&r) && calls == FRESH && has(&r, "cache entry ignored"),
         "{:?}",
         r.lines
     );
@@ -318,7 +267,7 @@ fn a_corrupt_entry_and_a_stored_rejection_are_misses() {
         };
         cache::store(&fx.path("lean"), &key, &m).expect("store");
         let (r, calls) = fx.run(&fx.plan());
-        assert!(open(&r) && calls.len() == 2, "{:?}", r.lines);
+        assert!(open(&r) && calls == FRESH, "{:?}", r.lines);
         assert!(!has(&r, "FAIL") && !has(&r, "CACHED  "), "{:?}", r.lines);
     }
 }
@@ -330,11 +279,11 @@ fn a_plan_without_a_cache_reads_and_writes_nothing() {
     let mut off = fx.plan();
     off.cache = None;
     let (r, calls) = fx.run(&off);
-    assert!(open(&r) && calls.len() == 2);
+    assert!(open(&r) && calls == FRESH);
     assert!(fx.entries().is_empty(), "nothing written");
     fx.run(&fx.plan());
     let (r, calls) = fx.run(&off);
-    assert!(calls.len() == 2 && !has(&r, "CACHED"), "an entry was read");
+    assert!(calls == FRESH && !has(&r, "CACHED"), "an entry was read");
 }
 
 #[test]
@@ -344,10 +293,10 @@ fn the_axiom_pins_alone_are_served_too_and_not_to_a_check_with_the_comparator() 
     plan.comparator = false;
     let (r, calls) = fx.run(&plan);
     assert!(open(&r), "{:?}", r.lines);
-    assert_eq!(calls, ["build --no-build", "env lean Axioms.lean"]);
+    assert_eq!(calls, FRESH[..2]);
     assert!(fx.run(&plan).1.is_empty());
     // The same key with the comparator asked for: the entry holds no rows, so it does not answer.
-    assert_eq!(fx.run(&fx.plan()).1.len(), 2);
+    assert_eq!(fx.run(&fx.plan()).1, FRESH);
 }
 
 #[test]
@@ -388,14 +337,4 @@ fn the_leanchecker_runs_after_the_other_steps() {
         Some("env printenv LEAN_SYSROOT")
     );
     assert!(r.decline.is_some(), "the stub names no toolchain");
-}
-
-#[test]
-fn text_after_the_last_marker_is_no_step() {
-    let s = steps("a\npvl-step x 0\npvl-step y\nb\npvl-step two words 1\nc\n");
-    let got: Vec<_> = s
-        .iter()
-        .map(|s| (s.name.as_str(), s.rc, s.out.as_str()))
-        .collect();
-    assert_eq!(got, [("x", 0, "a\n"), ("two words", 1, "pvl-step y\nb\n")]);
 }
