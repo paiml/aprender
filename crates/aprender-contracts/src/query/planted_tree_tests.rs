@@ -100,8 +100,8 @@ impl PlantedTree {
     }
 }
 
-/// A repository with one commit. The caller's git variables and hooks stay out of it.
-fn commit(repo: &Path, subject: &str) {
+/// One new commit in a repository of its own. The caller's git variables and hooks stay out of it.
+pub(super) fn commit(repo: &Path, subject: &str) {
     for args in [
         &["init", "-q"][..],
         &["config", "user.name", "planted"],
@@ -116,6 +116,7 @@ fn commit(repo: &Path, subject: &str) {
             .args(args)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
             .env_remove("GIT_INDEX_FILE")
             .status()
             .expect("git is runnable");

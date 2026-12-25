@@ -1,7 +1,7 @@
 // Tests for cross-project contract usage index.
 
 use super::*;
-use crate::query::planted_tree::PlantedTree;
+use crate::query::planted_tree::{commit, PlantedTree};
 
 #[test]
 fn extract_contract_stem_basic() {
@@ -202,6 +202,37 @@ fn commit_refs_for_unknown() {
     let known = index.commit_refs_for("KAIZEN-016");
     assert_eq!(known.len(), 1, "the tree has commit refs");
     assert!(index.commit_refs_for("NONEXISTENT-999").is_empty());
+}
+
+#[test]
+fn commit_refs_inside_a_git_hook() {
+    const CHECKOUT: &str = "PLANTED_CHECKOUT_UNDER_A_HOOK";
+    // The child half: it has the variables of a hook, and the other tests keep theirs.
+    if let Some(checkout) = std::env::var_os(CHECKOUT) {
+        let index = CrossProjectIndex::build(Path::new(&checkout));
+        let own = index.commit_refs_for("KAIZEN-016").len();
+        let hooks = index.commit_refs_for("C-HOOK-999").len();
+        assert_eq!((own, hooks), (1, 0), "trueno's commit, not the hook's");
+        return;
+    }
+    let tree = PlantedTree::new();
+    let hooked = tree.path("elsewhere/hooked");
+    std::fs::create_dir_all(&hooked).expect("mkdir");
+    commit(&hooked, "chore: C-HOOK-999");
+    let module = module_path!().split_once("::").expect("inside the crate").1;
+    let test = format!("{module}::commit_refs_inside_a_git_hook");
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", &test])
+        .env(CHECKOUT, tree.path("checkout"))
+        .env("GIT_DIR", hooked.join(".git"))
+        .env("GIT_COMMON_DIR", hooked.join(".git"))
+        .env("GIT_WORK_TREE", tree.path("no-such/work-tree"))
+        .env("GIT_INDEX_FILE", hooked.join(".git/index"))
+        .output()
+        .expect("run this test again");
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "the child ran no test: {said}");
 }
 
 #[test]
