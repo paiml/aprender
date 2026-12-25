@@ -41,7 +41,8 @@
 # --self-test plants the regression (the parentage tree is discarded, which is the old
 # port-only behaviour) and requires `loading` to turn this RED. It also plants a cleanup
 # with no own-shell check and one that never cleans up; the cleanup row must turn RED on
-# each.
+# each. Three plants are about time: a teardown that looks for marked processes only once,
+# 1 s after its first signal (`late-fork`), and two health waits whose ticks are not seconds.
 #
 # The cases mostly sleep, so up to four of them run at once (SLOTS), each in its own directory
 # with its own lock and ports. What they print comes in the order of the table, after all ended.
@@ -453,10 +454,29 @@ if [ "$SELF_TEST" -eq 1 ]; then
   # The plant must be VALID code, or a syntax error "turns this RED" for the wrong reason
   # (it did, on the first attempt: every case printed '' because nothing was defined).
   bash -n <(printf '%s\n' "$wplanted") || { echo "  self-test: the planted regression does not parse — a syntax error is not a regression" >&2; exit 2; }
-  # Every plant runs the whole table; the tables share the queue and are judged one by one, after all
-  # ended. A case that could not check (result 2) is not a red row.
+  # Plant a teardown that looks for marked processes once, 1 s after its first signal, and never again:
+  # `late-fork`, whose server comes later than that, must turn red.
+  lplanted=$(awk '
+    !a && $0 == "    kill \"$pid\" 2>/dev/null" {
+      print
+      print "    sleep 1  # PLANTED: one look for marked processes, 1 s after the first signal"
+      print "    for p in $(grep -alszxF \"LADDER_SERVE_MARK=$$:$port\" /proc/[0-9]*/environ 2>/dev/null); do p=\"${p:6}\"; p=\"${p%/environ}\"; [ \"$p\" = \"$$\" ] || [ \"$p\" = \"${BASHPID:-$$}\" ] || [ \"$p\" = \"$pid\" ] || tree+=(\"$p\"); done"; a=1; next }
+    /grep -alszxF "LADDER_SERVE_MARK=/ { print "            c=()  # PLANTED: no other look"; b=1; next }
+    {print}' <<< "$body")
+  [ "$(grep -c 'PLANTED' <<< "$lplanted")" -eq 2 ] || { echo "  self-test: could not plant the one-look regression — the anchor moved" >&2; exit 2; }
+  bash -n <(printf '%s\n' "$lplanted") || { echo "  self-test: the planted one look does not parse — a syntax error is not a regression" >&2; exit 2; }
+  # Plant two health waits whose ticks are not seconds: one polls every 0.1 s, one never sleeps.
+  tplanted=$(sed 's/^        sleep 1; waited=/        sleep 0.1; waited=/' <<< "$wbody")
+  nplanted=$(sed 's/^        sleep 1; waited=/        waited=/' <<< "$wbody")
+  [ "$tplanted" != "$wbody" ] && [ "$nplanted" != "$wbody" ] || { echo "  self-test: could not plant the tick faults — the anchor moved" >&2; exit 2; }
+  bash -n <(printf '%s\n' "$tplanted") && bash -n <(printf '%s\n' "$nplanted") || { echo "  self-test: a planted tick fault does not parse — a syntax error is not a regression" >&2; exit 2; }
+  # The one look and the tick faults run the one case that sees them, the other plants a whole table. All share
+  # the queue and are judged one by one, after all ended. A case that could not check (result 2) is not a red row.
+  queue late late_fork "$lplanted" case_late_fork
   queue_cases tree "$planted" mark "$mplanted" cwd "$uplanted"
   queue_wait_cases logonly "$wplanted"
+  queue tick forever "$tplanted" wait_case forever forever 0 3 6 ceiling 9
+  queue nosleep forever "$nplanted" wait_case forever forever 0 3 6 ceiling 9
   finish
   trc=0; tout=$(show tree 2>&1) || trc=$?
   printf '%s\n' "$tout"
@@ -487,7 +507,19 @@ if [ "$SELF_TEST" -eq 1 ]; then
   if [ "$lrc" -ne 1 ] || ! grep -q "FAIL slow-cpu" <<< "$wout" || [ "$(grep -c '^  FAIL' <<< "$wout")" -ne 1 ]; then
     echo "SELF-TEST FAIL: the log-only plant must turn EXACTLY slow-cpu red — anything else means the check is not measuring the CPU leg"; exit 1
   fi
-  echo "SELF-TEST OK: all six planted regressions turned this RED"; exit 0
+  src=0; sout=$(show late 2>&1) || src=$?
+  printf '%s\n' "$sout"
+  if [ "$src" -ne 1 ] || ! grep -q "^  FAIL late-fork: teardown='escalated', server alive=yes" <<< "$sout"; then
+    echo "SELF-TEST FAIL: a teardown that looks for marked processes only once passed late-fork"; exit 1
+  fi
+  for t in tick nosleep; do
+    krc=0; kout=$(show "$t" 2>&1) || krc=$?
+    printf '%s\n' "$kout"
+    if [ "$krc" -ne 1 ] || ! grep -q "^  FAIL .*: two probes came .* s apart" <<< "$kout"; then
+      echo "SELF-TEST FAIL: a health wait whose ticks are not seconds ($t) passed"; exit 1
+    fi
+  done
+  echo "SELF-TEST OK: all nine planted regressions turned this RED"; exit 0
 fi
 
 rc=0
