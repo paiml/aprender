@@ -416,6 +416,133 @@ async fn each_field_that_is_not_built_is_refused_by_name() {
     }
 }
 
+/// The rows of a table in the Lean model. There a value stands with its kind in front, `.int 5` or
+/// `.obj [("a", .str "b")]`.
+fn lean_rows<T: serde::de::DeserializeOwned>(name: &str) -> Vec<T> {
+    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RequestFields.lean");
+    let mut lean = LEAN.to_string();
+    for (kind, json) in [
+        (".obj []", r#"["obj"]"#),
+        (".obj [", r#"["obj", "#),
+        (".null", "null"),
+        (".arr ", ""),
+        (".str ", ""),
+        (".bool ", ""),
+        (".int ", ""),
+        (".num ", ""),
+        ("negInt ", "-"),
+        ("neg ", "-"),
+    ] {
+        lean = lean.replace(kind, json);
+    }
+    crate::commands::lean_cases::rows(&lean, name)
+}
+
+/// A name, values it takes, and values it does not.
+fn lean_field_cases() -> Vec<(String, Vec<Value>, Vec<Value>)> {
+    let rows: Vec<(String, Vec<Value>, Vec<Value>)> = lean_rows("cases");
+    let values = |list: Vec<Value>| list.into_iter().map(objects).collect();
+    rows.into_iter()
+        .map(|(name, taken, refused)| (name, values(taken), values(refused)))
+        .collect()
+}
+
+/// `["obj", ["a", 1]]` is the object `{"a": 1}`.
+fn objects(value: Value) -> Value {
+    let Value::Array(list) = value else {
+        return value;
+    };
+    if list.first() != Some(&json!("obj")) {
+        return list.into_iter().map(objects).collect();
+    }
+    let field = |pair: &Value| {
+        let name = pair[0].as_str().expect("a name").to_string();
+        (name, objects(pair[1].clone()))
+    };
+    Value::Object(list[1..].iter().map(field).collect())
+}
+
+/// The names `qwen4_obeys` has a rule for, read out of its source.
+fn names_in_the_source() -> std::collections::BTreeSet<String> {
+    const SOURCE: &str = include_str!("serve/handler_qwen4.rs");
+    let rules = SOURCE.split("\nfn qwen4_obeys(").nth(1);
+    let rules = rules.and_then(|rest| rest.split("match field {").nth(1));
+    let rules = rules.and_then(|rest| rest.split("\n        _ => ").next());
+    let lines = rules.expect("the rules").lines().map(str::trim_start);
+    lines
+        .filter(|line| line.starts_with(['"', '|']))
+        .filter_map(|line| line.split("=>").next())
+        .flat_map(|names| names.split('"').skip(1).step_by(2))
+        .map(String::from)
+        .collect()
+}
+
+/// FALSIFY-QWEN4-LIMIT-8079: the token limit of a chat, and the role each message is given to the
+/// template with, are those of the Lean model. `/v1/completions` reads `max_tokens` alone.
+#[tokio::test]
+async fn falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let roles = "{% for m in messages %}{{ m.role }}{% endfor %}";
+    let path = write_model(dir.path(), Some(roles), Ends::Never);
+    let session = crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
+    for (role, read) in lean_rows::<(String, String)>("roleCases") {
+        let body = json!({"messages": [{"role": role, "content": "Hi"}]});
+        let (text, _) = qwen4_chat_prompt(&session, &body).expect("prompt");
+        assert_eq!(text, read, "{role}");
+    }
+    let plain = tempfile::tempdir().expect("tempdir");
+    let app = router(plain.path(), None, Ends::Never);
+    for (tokens, completion, limit) in lean_rows::<(Value, Value, usize)>("limitCases") {
+        let body = json!({"messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": tokens, "max_completion_tokens": completion});
+        let (_, found) = qwen4_chat_prompt(&session, &body).expect("prompt");
+        assert_eq!(found, limit, "{tokens} and {completion}");
+        if completion.is_null() {
+            let body = json!({"prompt": "Hi", "max_tokens": tokens});
+            let (status, reply) = send(&app, "POST", "/v1/completions", &body).await;
+            assert_eq!(status, 200, "{tokens}: {reply}");
+            assert_eq!(reply["usage"]["completion_tokens"], limit, "{tokens}");
+        }
+    }
+}
+
+/// FALSIFY-QWEN4-FIELDS-8079: the server takes and refuses what the Lean model does. Asked on the
+/// route that reads `prompt` alone, so that every name goes through the table.
+#[tokio::test]
+async fn falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), None, Ends::AtZ);
+    let table = lean_field_cases();
+    assert_eq!(table.len(), 34, "a row for each name");
+    let names = table.iter().map(|row| row.0.clone()).collect();
+    assert_eq!(names_in_the_source(), names, "a name only one of them has");
+    for (name, taken, refused) in &table {
+        for value in taken {
+            assert_table_row(&app, name, value, false).await;
+        }
+        for value in refused {
+            assert_table_row(&app, name, value, true).await;
+        }
+    }
+    // `true` passes the table and is refused by the check for streaming.
+    assert_table_row(&app, "stream", &json!(true), true).await;
+    for value in [json!(4), json!(0), json!(false), json!(""), json!([])] {
+        assert_table_row(&app, "beam_width", &value, true).await;
+    }
+    assert_table_row(&app, "beam_width", &Value::Null, false).await;
+}
+
+/// The field is accepted, or refused with an error that names it.
+async fn assert_table_row(app: &axum::Router, name: &str, value: &Value, refused: bool) {
+    let mut body = json!({"prompt": "Hi", "max_tokens": 1});
+    body[name] = value.clone();
+    let (status, reply) = send(app, "POST", "/v1/completions", &body).await;
+    let error = reply["error"].as_str().unwrap_or_default();
+    let named = error.contains(&format!("`{name}`"));
+    assert_eq!(status != 200, refused, "{name}: {value}: {reply}");
+    assert_eq!(named, refused, "{name}: {value}: {reply}");
+}
+
 /// What asks for nothing the server does not do is accepted: client libraries send it.
 #[tokio::test]
 async fn a_default_that_changes_nothing_is_accepted() {
@@ -431,7 +558,8 @@ async fn a_default_that_changes_nothing_is_accepted() {
         "service_tier": "auto", "modalities": ["text"], "parallel_tool_calls": true,
         "prompt_cache_key": "k"});
     let others = json!({"parallel_tool_calls": false, "metadata": {}, "service_tier": "default",
-        "seed": -1, "max_tokens": -1, "repeat_last_n": -1, "stream": null, "n": null, "stop": null});
+        "user": 5, "seed": -1, "max_tokens": -1, "repeat_last_n": -1, "stream": null,
+        "n": null, "stop": null});
     for (path, body) in bodies() {
         let (status, bare) = send(&app, "POST", path, &body).await;
         assert_eq!(status, 200, "{path}: {bare}");
