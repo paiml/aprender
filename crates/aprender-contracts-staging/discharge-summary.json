@@ -1,5 +1,5 @@
 {
-  "tree_sha": "06a5bcc5558abae81eb48a9b901a457d3bf94f11",
+  "tree_sha": "9ec1cd206b79036cde0a57e18717a89de3c5b50a",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "164/164",
+  "challenges_closed": "171/171",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "e20cc05e65a6ec2c325a319443fa400c72d6bc775563a78e9be045c23ff4f490",
+      "blake3": "1785af1b5f8bb633dd4f842ea65d57eb064fe2ff283efbf687d0c9678ed597b9",
       "theorems": []
     },
     {
@@ -727,6 +727,24 @@
         "ProvableContracts.Sampling.tempScale_mono_le",
         "ProvableContracts.Sampling.tempScale_preserves_argmax",
         "ProvableContracts.Sampling.valid_temperature_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/TinyTemperature.lean",
+      "blake3": "0f5516660e9567f677dda32c81bbb63177707d072fd82387330335faab4be243",
+      "theorems": [
+        "ProvableContracts.TinyTemperature.same_distribution",
+        "ProvableContracts.TinyTemperature.shifted_quotients",
+        "ProvableContracts.TinyTemperature.probabilities",
+        "ProvableContracts.TinyTemperature.weight_below_the_largest",
+        "ProvableContracts.TinyTemperature.likeliest_takes_the_rest",
+        "ProvableContracts.TinyTemperature.equal_logits_share",
+        "ProvableContracts.TinyTemperature.clamp_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.foldl_max_is_largest",
+        "ProvableContracts.TinyTemperature.scaled_takes_the_largest",
+        "ProvableContracts.TinyTemperature.program_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.scaled_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.cases_hold"
       ]
     },
     {

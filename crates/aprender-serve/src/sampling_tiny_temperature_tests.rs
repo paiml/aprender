@@ -104,6 +104,36 @@ fn falsify_sa_010_scaled_gives_the_rows_of_the_lean_table() {
     }
 }
 
+/// `scaled` is `max q (-M)` of `clamp_moves_next_to_nothing` in the Lean file: the quotient, or the
+/// lowest f32 where it is lower. In 64 bits every quotient here fits.
+#[test]
+fn falsify_sa_010_a_quotient_too_low_for_an_f32_is_the_lowest_f32() {
+    let low: (&[f32], u32) = (&[1.0, -3.0e38, 0.5, -1.0e38], 0);
+    for (logits, _) in LIKELIEST.into_iter().chain([low]) {
+        let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        for temperature in TINY.into_iter().chain([0.5]) {
+            let fits = f64::from(top) / f64::from(temperature) <= f64::from(f32::MAX);
+            let shift = if fits && top / temperature > f32::MIN {
+                0.0
+            } else {
+                top
+            };
+            for (x, got) in logits.iter().zip(scaled(logits, temperature)) {
+                if shift == 0.0 && x.is_infinite() {
+                    continue; // a mask stays a mask
+                }
+                let q = (f64::from(*x) - f64::from(shift)) / f64::from(temperature);
+                let want = q.max(f64::from(f32::MIN));
+                let off = (f64::from(got) - want).abs();
+                assert!(
+                    off <= 1e-6 * want.abs(),
+                    "{x} / {temperature}: {got}, {want}"
+                );
+            }
+        }
+    }
+}
+
 /// The largest quotient is exactly the lowest f32, which the other one is raised to: both would be
 /// equal, and the likeliest token would share the draws.
 #[test]
@@ -124,6 +154,31 @@ fn falsify_sa_010_equal_largest_logits_share_the_draws() {
     }
 }
 
+/// Where the division fits an f32, both samplers draw the tokens they always drew.
+#[test]
+fn falsify_sa_011_normal_temperature_draws_the_same_tokens() {
+    for seed in 0..600_u64 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let r: f32 = rng.random();
+        // 48 logits in [-20, 20), some of them masked by a grammar.
+        let logits: Vec<f32> = (0..48)
+            .map(|i| match i % 7 {
+                3 => f32::NEG_INFINITY,
+                _ => rng.random::<f32>() * 40.0 - 20.0,
+            })
+            .collect();
+        let temperature = [1.0e-30, 0.01, 0.3, 0.7, 1.0, 1.7, 50.0][seed as usize % 7];
+        let (top_k, top_p) = [(0, 1.0), (40, 0.9), (5, 1.0), (0, 0.5)][seed as usize % 4];
+
+        let expected = draw_by_division(&logits, temperature, top_k, top_p, r);
+        assert_eq!(draw(&logits, temperature, top_k, top_p, r), expected);
+        let config = config(temperature, top_k, top_p);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let token = sample_from_logits(&logits, &config, &mut rng, &[]).expect("a token");
+        assert_eq!(token, expected, "mixture model, seed {seed}");
+    }
+}
+
 fn config(temperature: f32, top_k: usize, top_p: f32) -> QuantizedGenerateConfig {
     QuantizedGenerateConfig {
         temperature,
@@ -132,4 +187,31 @@ fn config(temperature: f32, top_k: usize, top_p: f32) -> QuantizedGenerateConfig
         repeat_penalty: 1.0,
         ..QuantizedGenerateConfig::default()
     }
+}
+
+/// The sampler as it was: softmax of `logit / temperature`, without a shift.
+fn draw_by_division(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) -> u32 {
+    let divided = logits.iter().map(|x| x / temperature);
+    let mut kept: Vec<(usize, f32)> = divided.enumerate().collect();
+    kept.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    if top_k > 0 {
+        kept.truncate(top_k);
+    }
+    if top_p < 1.0 {
+        let nucleus = first_at(&kept, top_p) + 1;
+        kept.truncate(nucleus);
+    }
+    kept[first_at(&kept, r)].0 as u32
+}
+
+/// The first place where the sum of the probabilities reaches `level`, else the last place.
+fn first_at(kept: &[(usize, f32)], level: f32) -> usize {
+    let weights: Vec<f32> = kept.iter().map(|(_, v)| (v - kept[0].1).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    let mut sum = 0.0;
+    let reached = weights.iter().position(|w| {
+        sum += w / total;
+        sum >= level
+    });
+    reached.unwrap_or(kept.len() - 1)
 }
