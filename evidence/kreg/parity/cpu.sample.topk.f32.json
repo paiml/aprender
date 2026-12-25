@@ -1,16 +1,16 @@
 {
-  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
-  "host": "vm",
+  "build_identity": "c45a94208e7e9cc3ea529ff541abd95f0f800982",
+  "host": "noah-Lambda-Vector",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "f64_definition:sample:inverse_cdf(softmax(x/T) over top-k),breakpoints,T=0.7,k=40,top_p=1,gap>=1e-4",
     "row_sha256": "d94cd31c223a2fc72e5ebcec635aca43a9d7ede75c1df6b2c66d39ed9abc0db6",
-    "source_sha256": "d8b279fb28cb40a385a6eaed6b79cac702edf07f97780fe74e3ee2ba97dd485a",
+    "source_sha256": "44c152cd6e317cccbcbe34b8038072c2c7bc430e3ec61ca058fa2fedec0b2a04",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "0f800e3bd89058a279f3d090b8fb7642eb9820320f8172aaff25e332133288bd",
+  "input_set_hash": "afb90ceb6fe4a96bae6f0dddf13c732569ebb33dd5d32be8d47eadb7ff3b453d",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "draw",
   "tolerance_rel": 9e-7,
-  "ts": "2026-12-25T04:34:13Z",
+  "ts": "2026-12-25T15:51:04Z",
   "workload": {
     "n": 256,
     "seed": 1161367296,
