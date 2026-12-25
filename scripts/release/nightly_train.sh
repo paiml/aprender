@@ -179,7 +179,7 @@ evaluate() {
         if (tot == 0) { WHY = "run " r ": no job matched"; return "void" }
         if (pend != "") { WHY = "run " r ": job(s) still running:" pend; return "pending" }
         if (bad != "") { WHY = "run " r ":" bad; return "red" }
-        if (noa != "") { WHY = "run " r ": job(s) that never said they checked out the commit:" noa; return "unread" }
+        if (noa != "") { WHY = "run " r ": job(s) cancelled, or that never said they checked out the commit:" noa; return "unread" }
         if (tot < NEED[i]) { WHY = "run " r ": " tot " of " NEED[i] " required job(s) present"; return "unread" }
         if (ok == tot) return "green"
         WHY = "run " r ": matched job(s) skipped or cancelled"; return "void"
@@ -665,7 +665,7 @@ lanes_run() { # lanes_run RAW C RUN-ID RUN-HEAD
         { print }
         END {
             for (k = 1; k <= m; k++) {
-                split(L[k], a, "\t"); co = toupper(a[3])
+                split(L[k], a, "\t"); co = toupper(a[3]); if (co == "CANCELLED") co = "UNASSERTED" # cancelled or timed out: no pass, no older run
                 if (a[1] != "#truncated" && a[6] != C) {
                     asset = (a[1] ~ /^(pv|all \[\[bin\]\]s|apr \((cuda|cpu)\)) /) # the asset builds have no assert step
                     if (HEAD != C && !(forc && !asset && co != "SKIPPED")) continue
@@ -1610,7 +1610,7 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
     row lanes_a_newer_empty_job_list_is_a_failed_read 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_new empty "$ST_C"
     row lanes_a_failed_asset_build_is_red 0 "NOT RELEASABLE: deep-bins-build, 901" "RELEASABLE H=" -- st_new asset "$ST_C" "$(ir_job 'all [[bin]]s x86_64-unknown-linux-gnu on yoga' completed '"failure"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
     row lanes_green_asset_builds_count_as_on_main 0 "$(printf 'green\t%s -unknown-linux-gnu on \t901' "$INRUN_WF")" "" -- st_new assets "$ST_C" "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"success"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
-    row lanes_a_newer_job_that_timed_out_after_its_assert_is_not_measured 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new timeout "$ST_C" "$(ir_job cleanroom-gpu completed '"cancelled"' "$ST_C" success)"
+    row lanes_a_newer_job_that_timed_out_after_its_assert_is_not_measured 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_new timeout "$ST_C" "$(ir_job cleanroom-gpu completed '"cancelled"' "$ST_C" success)"
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
@@ -1791,6 +1791,7 @@ m148_an_unasserted_success_counts	s/co = "UNASSERTED"/co = co/
 m149_a_named_commit_is_not_read	s/|| \$7 == C) forc = 1/) forc = 1/
 m150_an_empty_list_keeps_the_older	s/^    \[ -s "\$raw\/lanes\.jobs\.tsv" \] || /    true || /
 m151_an_unasserted_job_votes	s/if (noa != "") {/if (0) {/
+m152_a_cancelled_job_is_passed_over	s/if (co == "CANCELLED") co = "UNASSERTED"/if (0) co = ""/
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
