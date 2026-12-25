@@ -113,12 +113,17 @@ fn generate_main_fn(bin_name: &str, name: &str, model_type: &str, param_desc: &s
         return;
     }}
 
-    let model_path = materialize_model();
-
     if cli.serve {{
-        start_server(&model_path, &cli.host, cli.port, cli.no_gpu, cli.api_key.as_deref());
+        let expected_hash = resolve_api_key_hash(cli.api_key.as_deref()).unwrap_or_else(|e| {{
+            eprintln!("Invalid API key configuration: {{e}}");
+            std::process::exit(1);
+        }});
+        let model_path = materialize_model();
+        start_server(&model_path, &cli.host, cli.port, cli.no_gpu, expected_hash);
         return;
     }}
+
+    let model_path = materialize_model();
 
     let prompt = resolve_prompt(&cli.prompt, &cli.input);
 
@@ -237,16 +242,13 @@ fn generate_server_fn(name: &str, param_desc: &str) -> String {
     let template = include_str!("compile_server_template.rs");
     format!(
         r##"{template}
-fn start_server(model_path: &std::path::Path, host: &str, port: u16, no_gpu: bool, api_key: Option<&str>) {{
-    let expected_hash = resolve_api_key_hash(api_key).unwrap_or_else(|e| {{
-        eprintln!("Invalid API key configuration: {{e}}");
-        std::process::exit(1);
-    }});
+fn start_server(model_path: &std::path::Path, host: &str, port: u16, no_gpu: bool, expected_hash: Option<[u8; 32]>) {{
     if expected_hash.is_none() {{
         eprintln!("[apr serve] WARNING: no --api-key, APR_API_KEY, or APR_API_KEY_HASH set; HTTP routes are unauthenticated");
     }}
 
-    eprintln!("Starting server on {{host}}:{{port}}...");
+    let display_addr = format_listen_addr(host, port);
+    eprintln!("Starting server on {{display_addr}}...");
     eprintln!("Model: {name} ({param_desc} parameters)");
     eprintln!("Endpoints: GET /health, POST /v1/chat/completions");
 
@@ -258,7 +260,7 @@ fn start_server(model_path: &std::path::Path, host: &str, port: u16, no_gpu: boo
     let model_path = model_path.to_path_buf();
     let host = host.to_string();
     rt.block_on(async move {{
-        let app = build_compiled_server_router(expected_hash, move |prompt, max_tokens| {{
+        let infer = move |prompt: String, max_tokens: usize| {{
             let mut config = InferenceConfig::new(&model_path)
                 .with_prompt(&prompt)
                 .with_max_tokens(max_tokens);
@@ -268,19 +270,21 @@ fn start_server(model_path: &std::path::Path, host: &str, port: u16, no_gpu: boo
             run_inference(&config)
                 .map(|r| (r.text, r.generated_token_count, r.input_token_count))
                 .map_err(|e| format!("{{e}}"))
-        }});
+        }};
 
-        let listener = bind_compiled_listener(&host, port)
-            .await
-            .unwrap_or_else(|e| {{
-                eprintln!("Failed to bind {{host}}:{{port}}: {{e}}");
-                std::process::exit(1);
-            }});
-        eprintln!("[ok] Listening on http://{{host}}:{{port}}");
-        axum::serve(listener, app).await.unwrap_or_else(|e| {{
-            eprintln!("Server error: {{e}}");
+        if let Err(e) = serve_compiled_with_shutdown(
+            &host,
+            port,
+            expected_hash,
+            infer,
+            None,
+            std::future::pending(),
+        )
+        .await
+        {{
+            eprintln!("Server failed on {{display_addr}}: {{e}}");
             std::process::exit(1);
-        }});
+        }}
     }});
 }}
 "##,

@@ -27,6 +27,40 @@ mod compile_server_codegen_tests {
         let toml = generate_cargo_toml("test");
         assert!(toml.contains("sha2 = \"0.10\""));
         assert!(toml.contains("subtle = \"2\""));
+
+        // In --serve mode, API-key validation must run BEFORE writing model bytes to disk.
+        let main_body = src.split("fn main()").nth(1).expect("fn main present");
+        let (pre_serve, after_serve) = main_body
+            .split_once("if cli.serve")
+            .expect("if cli.serve branch");
+        assert!(
+            !pre_serve.contains("materialize_model"),
+            "materialize_model must not run before if cli.serve"
+        );
+        let (serve_block, _) = after_serve
+            .split_once("return;")
+            .expect("if cli.serve block must end with return;");
+        let key_pos = serve_block
+            .find("resolve_api_key_hash(")
+            .expect("resolve_api_key_hash in serve block");
+        let mat_pos = serve_block
+            .find("materialize_model()")
+            .expect("materialize_model in serve block");
+        assert!(
+            key_pos < mat_pos,
+            "resolve_api_key_hash must precede materialize_model() in --serve block"
+        );
+        let (_, start_server_body) = src
+            .split_once("fn start_server(")
+            .expect("fn start_server present");
+        assert!(
+            start_server_body.contains("format_listen_addr("),
+            "generated start_server must format listen address with IPv6 bracketing"
+        );
+        assert!(
+            start_server_body.contains("serve_compiled_with_shutdown("),
+            "generated start_server must delegate to shared serve_compiled_with_shutdown"
+        );
     }
 }
 
@@ -250,5 +284,83 @@ mod compiled_server_auth_tests {
             "expected 200 when auth disabled, got: {resp}"
         );
         open_server.abort();
+    }
+
+    #[test]
+    fn format_listen_addr_brackets_ipv6_and_preserves_ipv4_and_hostnames() {
+        assert_eq!(
+            template::format_listen_addr("127.0.0.1", 8080),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            template::format_listen_addr("localhost", 8080),
+            "localhost:8080"
+        );
+        assert_eq!(template::format_listen_addr("::1", 8080), "[::1]:8080");
+        assert_eq!(template::format_listen_addr("[::1]", 8080), "[::1]:8080");
+        assert_eq!(
+            template::format_listen_addr("2001:db8::1", 443),
+            "[2001:db8::1]:443"
+        );
+    }
+
+    #[tokio::test]
+    async fn serve_compiled_with_shutdown_enforces_auth_and_exits_cleanly() {
+        let secret = "start-server-test-key";
+        let expected = template::resolve_api_key_hash_from(Some(secret), None, None)
+            .expect("hash")
+            .expect("some");
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (shut_tx, shut_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let srv = tokio::spawn(template::serve_compiled_with_shutdown(
+            template::DEFAULT_HOST,
+            0,
+            Some(expected),
+            |prompt, _max| Ok((format!("ok:{prompt}"), 1, 1)),
+            Some(ready_tx),
+            async move {
+                let _ = shut_rx.await;
+            },
+        ));
+
+        let addr = tokio::task::spawn_blocking(move || {
+            ready_rx.recv_timeout(std::time::Duration::from_secs(2))
+        })
+        .await
+        .expect("join ready_rx task")
+        .expect("server must report bound SocketAddr");
+        assert_eq!(addr.ip().to_string(), template::DEFAULT_HOST);
+        assert_ne!(addr.port(), 0);
+
+        let unauth = send_http(
+            addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            unauth.starts_with("HTTP/1.1 401 "),
+            "expected 401 without key, got: {unauth}"
+        );
+
+        let authed = send_http(
+            addr,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            authed.starts_with("HTTP/1.1 200 "),
+            "expected 200 with valid Bearer key, got: {authed}"
+        );
+
+        shut_tx.send(()).expect("send shutdown");
+        let bound = tokio::time::timeout(std::time::Duration::from_secs(2), srv)
+            .await
+            .expect("server must shut down within 2s")
+            .expect("join server task")
+            .expect("serve_compiled_with_shutdown ok");
+        assert_eq!(bound, addr);
     }
 }
