@@ -19,6 +19,18 @@ equations:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
     lean_theorem: Theorems.Tied_Lm_Head
+  zero_byte_tied_read:
+    formula: resolve(meta, name, shape) = some(embed_name) iff tied_embeddings && name in {lm_head.weight, output.weight} && shape == [vocab, hidden] && embed.payload_bytes > 0
+    domain: meta in AprContainerMeta, name in String, shape in List Nat
+    codomain: Option String
+    invariants:
+    - A 0-byte tied output layer with matching 2-D shape resolves to its canonical non-empty embedding
+    - Any 0-byte untied, non-output, non-2D, dimension-mismatched, or empty-embedding layer is refused (none)
+    preconditions:
+    - shape.len() == 2
+    postconditions:
+    - result.is_none() || meta.tied_embeddings
+    lean_theorem: ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding
 proof_obligations:
 - id: TE-BND-001
   type: bound
@@ -45,6 +57,23 @@ proof_obligations:
   property: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD — apr convert synthesizes a runnable LM head for tied-embedding models
   formal: apr_convert(M) where M has embed_tokens and no lm_head/output implies output APR contains lm_head.weight with shape = embed_tokens.shape (row-major [vocab, hidden]) for every quant path (f32/int8/int4/fp16/Q4K)
   applies_to: all
+- id: TE-INV-006
+  type: invariant
+  property: Zero-byte tied output layer resolves to canonical non-empty embedding and untied/mismatched zero-byte layer is refused
+  formal: resolveTiedEmbedName(m, name, [v, h]) = some(embed) when tiedEmbeddings && isTiedOutputName(name) && shape matches [v, h] && embed.payloadBytes > 0; none when untied, non-output, non-2D, mismatched, or empty embedding
+  applies_to: all
+verification_summary:
+  total_obligations: 6
+  l2_property_tested: 5
+  l3_kani_proved: 0
+  l4_lean_proved: 1
+  l4_sorry_count: 0
+  l4_not_applicable: 0
+  mathlib_imports: false
+  lean_proved_obligations:
+  - obligation: Zero-byte tied output layer resolves to canonical non-empty embedding and untied/mismatched zero-byte layer is refused
+    theorem: ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding
+    file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Embedding/TiedZeroByte.lean
 kernel_structure:
   phases:
   - name: transpose_embed
