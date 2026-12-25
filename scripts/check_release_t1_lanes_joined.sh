@@ -207,7 +207,17 @@ mutant() { # mutant NAME SED-EXPR
     if why=$(check "$TMP/m-$1.sh" "m-$1"); then echo "FAIL  mutant $1 survived"; fails=$((fails + 1))
     else echo "ok    mutant $1 killed ($why)" | cut -c1-160; fi
 }
-mutant no-die      's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
+# The table's own proof: rows it must count as failed, each for its own reason.
+refused() { # refused SAYING NAME CASE SED-EXPR
+    case "$(mutant "$2" "$3" "$4")" in
+        "FAIL  mutant $2 $1"*) echo "ok    the table refuses a row: mutant $2 $1 ($3)" ;;
+        *) echo "FAIL  the table accepted a row it must refuse: mutant $2, case $3"; fails=$((fails + 1)) ;;
+    esac
+}
+refused 'survived' control-green solo 's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
+refused 'is not red on its case' control-text red '/^  export CARGO_TARGET_DIR="\$REPO_ROOT\/target\/t1-dogfood"$/d'
+refused 'names no case' control-name redd 's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
+mutant no-die     's/^  \[ -z "\$t1_red" \] || die /  [ -z "$t1_red" ] || say /'
 mutant no-kill     's/kill -TERM -- "-\$p" 2> \/dev\/null$/: "$p"/'
 mutant stop-models '/\[ "\${T1_STEP\[\$p\]}" = models \] && cont[i]nue/d'
 mutant no-rows     's/>> "\$AP\/t1-steps.tsv"/> \/dev\/null/'
