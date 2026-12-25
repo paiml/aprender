@@ -150,6 +150,6 @@ impl Judge {
         let Some(test) = lean.test.as_deref() else {
             return Err("`lean.test` names no Rust test".into());
         };
-        tested::runs(&self.root, test.trim(), &mut self.crates).map(|_| ())
+        tested::runs(&self.root, test.trim(), false, &mut self.crates).map(|_| ())
     }
 }

@@ -690,8 +690,8 @@ pub enum DischargeAction {
     },
     /// Judge the contracts of the three areas (inference, compute, training) against the merge base with `--base`:
     /// a changed contract has no open proof obligation, no area has more open ones than contracts/proof-areas.json
-    /// records, nothing disappears unrecorded. Starts no Lean. Exit 0 accept, 1 reject, 2 no base to compare with,
-    /// 3 error
+    /// records, nothing disappears unrecorded. Without a common commit the ref itself is the base. Starts no Lean. Exit
+    /// 0 accept, 1 reject, 2 no such ref, 3 error
     Gate {
         #[arg(default_value = "contracts")]
         contracts: PathBuf,

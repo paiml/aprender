@@ -8,7 +8,7 @@ use super::registry::{Registry, REGISTRY_FILE};
 /// Why there is no base to compare with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The ref or the merge base is not there: nothing can be judged.
+    /// The ref is not there: nothing can be judged.
     NoBase(String),
     /// Git or a file of the base could not be read.
     Broken(String),
@@ -23,7 +23,7 @@ pub struct Change {
 
 #[derive(Debug, Clone, Default)]
 pub struct Base {
-    /// The merge base of HEAD and the ref.
+    /// The merge base of HEAD and the ref, or the ref itself where they share no commit.
     pub sha: String,
     /// `None`: the base had no gate yet.
     pub registry: Option<Registry>,
@@ -48,16 +48,14 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 /// The base for `reference`; `contracts` is the contracts directory relative to `root`.
 pub fn read(root: &Path, contracts: &str, reference: &str) -> Result<Base, Refusal> {
     let commit = format!("{reference}^{{commit}}");
-    git(root, &["rev-parse", "--verify", "--quiet", &commit]).map_err(|_| {
+    let tip = git(root, &["rev-parse", "--verify", "--quiet", &commit]).map_err(|_| {
         Refusal::NoBase(format!(
             "no commit `{reference}` here: fetch it, or name another with --base"
         ))
     })?;
-    let sha = git(root, &["merge-base", "HEAD", reference]).map_err(|_| {
-        Refusal::NoBase(format!(
-            "HEAD and `{reference}` have no common commit here: a shallow clone needs more history"
-        ))
-    })?;
+    // CI checks out one commit deep, so HEAD and the ref share none. The ref is pinned there to the commit this
+    // tree was built on. Where it is not, its own changes count as well: more is judged, never less.
+    let sha = git(root, &["merge-base", "HEAD", reference]).unwrap_or(tip);
     let sha = sha.trim().to_string();
     let broken = Refusal::Broken;
     let registry_path = format!("{contracts}/{REGISTRY_FILE}");

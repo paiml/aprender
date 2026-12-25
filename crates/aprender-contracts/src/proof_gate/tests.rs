@@ -447,11 +447,22 @@ fn a_changed_statement_is_named() {
 #[test]
 fn a_base_that_is_not_there_is_no_pass() {
     let r = Repo::new();
-    let read = |name: &str| base::read(r.root(), "contracts", name);
-    assert!(matches!(read("origin/main"), Err(Refusal::NoBase(_))));
+    let read = base::read(r.root(), "contracts", "origin/main");
+    assert!(matches!(read, Err(Refusal::NoBase(_))));
+}
+
+/// A checkout one commit deep shares no commit with the ref: the ref itself is the base.
+#[test]
+fn without_a_common_commit_the_ref_is_the_base() {
+    let r = Repo::new();
+    let tip = base::read(r.root(), "contracts", "main").expect("base").sha;
     r.git(&["checkout", "-q", "--orphan", "alone"]);
     r.commit("no common commit");
-    assert!(matches!(read("main"), Err(Refusal::NoBase(_))));
+    let base = base::read(r.root(), "contracts", "main").expect("base");
+    assert_eq!((base.sha, base.changes), (tip, vec![]));
+    std::fs::write(r.root().join("new.txt"), "x").expect("write");
+    let base = base::read(r.root(), "contracts", "main").expect("base");
+    assert_eq!(base.changes.len(), 1);
 }
 
 /// The change that brings the registry has no numbers to compare with; the count already holds.
