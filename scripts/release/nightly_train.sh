@@ -103,12 +103,12 @@ RATE_FLOOR=1000
 UNIT="aprender-nightly-train"
 # lane;kind;release-day check;producer workflow;event pattern;job-name pattern[;required job names, default 1]
 # ('-' producer: none yet; --producers is RED while any row has one, or names a workflow not on the commit: #5080).
-# A run with fewer distinct matched job names than required measures nothing (void).
+# A run with fewer distinct matched job names than required measures nothing, and no older run stands in for it.
 LANES='ci-main;verdict;ci / gate + workspace-test after merge and of a full run (merge, autopilot wait);.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;^(ci / gate|workspace-test)$;2
 deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
 deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
-deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
+deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on ;2
 deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
 models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$
 readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^readiness$
@@ -161,6 +161,7 @@ evaluate() {
         split("", b); split("", fb); ST = ""; EN = ""; DUP = 0; WHY = ""
         if (RST[r] != "COMPLETED") { WHY = "run " r " is " tolower(RST[r]); return "pending" }
         for (k = 1; k <= nj[r]; k++) if (JN[r, k] == "#truncated") { WHY = "run " r ": its job list was cut at the page size, so a failed job may be unseen"; return "unread" }
+        for (k = 1; k <= nj[r]; k++) if (JC[r, k] == "UNREAD" && JN[r, k] ~ RE[i] && JW[r, k] == WF[i]) { WHY = "run " r ": its job list could not be read, so a failed job may be unseen"; return "unread" }
         for (k = 1; k <= nj[r]; k++) if (JN[r, k] ~ RE[i] && JW[r, k] == WF[i]) {
             if (!(JN[r, k] in b) || JB[r, k] > JB[r, b[JN[r, k]]]) b[JN[r, k]] = k
             if (JD[r, k] > 1) DUP = 1
@@ -178,7 +179,7 @@ evaluate() {
         if (tot == 0) { WHY = "run " r ": no job matched"; return "void" }
         if (pend != "") { WHY = "run " r ": job(s) still running:" pend; return "pending" }
         if (bad != "") { WHY = "run " r ":" bad; return "red" }
-        if (tot < NEED[i]) { WHY = "run " r ": " tot " of " NEED[i] " required job(s) present"; return "void" }
+        if (tot < NEED[i]) { WHY = "run " r ": " tot " of " NEED[i] " required job(s) present"; return "unread" }
         if (ok == tot) return "green"
         WHY = "run " r ": matched job(s) skipped or cancelled"; return "void"
     }
@@ -629,7 +630,8 @@ inrun_rows() {
 # lanes_rows RAW -> RAW/runs.tsv with every night (scheduled or dispatched INRUN_WF) run taken off its head, and then the
 #   newest NIGHT_RUNS of them (not the rehearsal's own run) read again. One REST read per run; a job is a row of C only
 #   when its own `Assert HEAD is <C>` step succeeded, the rest of the run votes on nothing. A failed read, or no job that
-#   asserted C, leaves the run on `unasserted`, so its lanes read not_measured, never green (#5087).
+#   asserted C, leaves the run on `unasserted`, so its lanes read not_measured, never green (#5087). A run that could not be
+#   read holds its jobs on C as UNREAD: its lanes read not_measured and no older run votes in its place (#7073).
 NIGHT_RUNS=12 # nine night runs start between the 20:00 build and the train
 lanes_rows() {
     local raw="$1" c id ids
@@ -638,18 +640,22 @@ lanes_rows() {
     ids="$(awk -F '\t' -v W="$INRUN_WF" -v R="${INRUN:-}" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $3 != R && !seen[$3]++ { print $7 "\t" $3 }' "$raw/runs.tsv" | sort -r | awk -F '\t' -v n="$NIGHT_RUNS" 'NR <= n { print $2 }')"
     for id in $ids; do lanes_run "$raw" "$c" "$id"; done
 }
+lanes_unread() { # lanes_unread RAW C RUN-ID: the jobs the run ran (not the skipped ones) read UNREAD, on C
+    awk -F '\t' -v OFS='\t' -v C="$2" -v R="$3" 'FNR == NR { if ($3 == R && $10 != "" && $12 != "SKIPPED") f = 1; next }
+        $3 == R && f { $6 = C; if ($10 != "" && $12 != "SKIPPED") $12 = "UNREAD" } { print }' "$1/runs.tsv" "$1/runs.tsv" > "$1/runs.next" && mv -- "$1/runs.next" "$1/runs.tsv"
+}
 lanes_run() { # lanes_run RAW C RUN-ID
     local raw="$1" c="$2" id="$3"
     case "$id" in ''|*[!0-9]*) return 0 ;; esac
     MAX_CALLS=$((MAX_CALLS + 1))
-    call_ok || return 0
+    call_ok || { lanes_unread "$raw" "$c" "$id"; return 0; }
     gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '
         (.jobs // []) as $j
         | ($j[] | [.name, .status, (.conclusion // ""), (.started_at // ""), (.completed_at // ""),
              ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^Assert HEAD is (?<s>[0-9a-f]{40})$") | .s] | first // "")]
              | map(tostring) | join("\t")),
           (if (.total_count // 0) > ($j | length) then "#truncated\tcompleted\ttruncated\t\t\t" else empty end)' > "$raw/lanes.jobs.tsv" 2>/dev/null \
-        || { : > "$raw/lanes.jobs.tsv"; return 0; }
+        || { : > "$raw/lanes.jobs.tsv"; lanes_unread "$raw" "$c" "$id"; return 0; }
     awk -F '\t' -v OFS='\t' -v C="$c" -v R="$id" '
         FILENAME == ARGV[1] { if ($1 == "#truncated" || $6 == C) { n++; J[n] = $0 }; next }
         $3 == R { if (!(R in got)) { got[R] = 1; for (i = 1; i <= 9; i++) H[i] = $i } ; old[++o] = $0; next }
@@ -1355,7 +1361,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         '  *actions/runs/7001/attempts/*) jq -r "$q" "$STUB_JOBS" ;;' \
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
         '  *actions/runs/940/jobs*) [ -n "${STUB_DJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_DJOBS" ;;' \
-        '  *actions/runs/901/jobs*) [ -n "${STUB_NJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_NJOBS" ;;' \
+        '  *actions/runs/901/jobs*) case "${STUB_NJOBS:-}" in "") echo 1 ;; fail) exit 1 ;; *) jq -r "$q" "$STUB_NJOBS" ;; esac ;;' \
         '  *actions/runs/950/jobs*) [ -n "${STUB_MJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_MJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
@@ -1557,7 +1563,7 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
         printf '{"total_count":5,"jobs":[%s,%s,%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
             "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" \
             "$(ir_job "$a on gx10" completed "\"$ac\"" "$2" success)" > "$f/jobs.json"
-        local nj=""; [ "$3" != quiet ] || { nj="$f/n.json"; printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"failure"')" > "$nj"; }
+        local nj=""; [ "$3" != unread ] || nj=fail; [ "$3" != quiet ] || { nj="$f/n.json"; printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"failure"')" > "$nj"; }
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
         COMMIT="$ST_C"; INRUN=""; CALLS=0
         PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$nj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
@@ -1739,6 +1745,10 @@ m107_lanes_unread_run_dropped	s/if (n == 0) { for (i = 1; i <= o; i++) print old
 m108_lanes_run_on_c_not_reread	s/!seen\[\$3\]++ { print/$6 != C \&\& !seen[$3]++ { print/
 m127_night_rows_keep_their_head	s/{ \$6 = "unasserted" } { print }/{ print }/
 m128_only_eight_night_runs_read	s/^NIGHT_RUNS=12 .*$/NIGHT_RUNS=8/
+m129_one_build_leg_is_enough	/^deep-bins-build;/s/ on ;2$/ on /
+m130_a_short_run_falls_to_an_older_one	s/required job(s) present"; return "unread"/required job(s) present"; return "void"/
+m131_an_unread_run_stays_off_c	s/R \&\& f { \$6 = C; /R \&\& f { /
+m132_an_unread_job_is_not_seen	s/if (JC\[r, k\] == "UNREAD" \&\& /if (0 \&\& /
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
