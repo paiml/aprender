@@ -171,7 +171,7 @@ judge_casc() {
     return "$w"
 }
 
-# run_early <autopilot> <rc> <line> <main head> <rc after a start> <line after a start> -- #7073: extract
+# run_early <autopilot> <rc> <line> <main head> <rc after a start> <line after a start> [<rc of the start>] -- #7073: extract
 # full_run_early(), run it for commit deadbeef with stubs, print its lines and then each gh call.
 run_early() {
     local d fn
@@ -181,7 +181,7 @@ run_early() {
         "$d/calls" "$6" "$5" "$3" "$2" > "$d/scripts/release/sha_checks.sh"
     {   printf 'set -uo pipefail\nREPO_ROOT=%q LOG=%q REPO=o/r V=0.0.0 AP_SETTLE=1 AP_POLL=2\n' "$d" "$d/log"
         printf 'say() { echo "SAY $*"; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }\n'
-        printf 'git() { echo %q; }; gh() { echo "CALL $*" >> %q; }\n' "$4" "$d/calls"
+        printf 'git() { echo %q; }; gh() { echo "CALL $*" >> %q; return %s; }\n' "$4" "$d/calls" "${7:-0}"
         printf '%s\nfull_run_early deadbeef && echo WENT-ON\n' "$fn"
     } > "$d/harness.sh"
     bash "$d/harness.sh" 2>&1; cat "$d/calls" 2>/dev/null
@@ -194,8 +194,12 @@ judge_early() {
     out=$(run_early "$ap" 3 "$going" other 0 x); grep -q '^WENT-ON' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a run going goes on, starts nothing'
     out=$(run_early "$ap" 3 "$none" deadbeef 3 "$going")
     grep -q '^WENT-ON' <<< "$out" && grep -qx 'CALL workflow run ci.yml --repo o/r --ref main' <<< "$out"; er $? 'none and the commit is main: starts one'
-    out=$(run_early "$ap" 3 "$none" other 3 "$going"); grep -q '^DIE .*main has moved past' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'none and main moved: stops with the way out'
-    out=$(run_early "$ap" 3 "$none" deadbeef 3 "$none"); grep -q '^DIE .*main has moved past' <<< "$out"; er $? 'the started run is on another commit: stops'
+    out=$(run_early "$ap" 3 "$none" other 3 "$going"); grep -q '^DIE .*main has moved past.*--branch main.*SHA_CHECKS_EVENT=push' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'none and main moved: stops with the way out'
+    out=$(run_early "$ap" 3 "$none" deadbeef 3 "$none"); grep -q '^DIE .*none is listed for deadbeef' <<< "$out" && ! grep -q 'main has moved past' <<< "$out"; er $? 'a started run not listed: not called a moved main'
+    out=$(run_early "$ap" 3 "$none" deadbeef 1 "bad full-run -- run 7 red"); grep -q '^DIE a full run of deadbeef was started; .*run 7 red' <<< "$out"; er $? 'the started run is red: the stop names it'
+    out=$(run_early "$ap" 3 "$none" deadbeef 4 "bad full-run -- read failed"); grep -q '^DIE a full run of deadbeef was started; .*read failed' <<< "$out"; er $? 'the read fails after a start: said so'
+    out=$(run_early "$ap" 3 "bad full-run -- run 7 is being re-run" deadbeef 0 x); grep -q '^WENT-ON' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a run being re-run goes on, starts nothing'
+    out=$(run_early "$ap" 3 "$none" deadbeef 3 "$going" 1); grep -q '^DIE the start of a full run of deadbeef failed' <<< "$out"; er $? 'a failed start stops'
     out=$(run_early "$ap" 4 "bad full-run -- read failed" deadbeef 0 x); grep -q '^DIE .*read failed' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a failed read stops, starts nothing'
     out=$(run_early "$ap" 1 "bad full-run -- red" deadbeef 0 x); grep -q '^DIE .*red' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a red run stops, starts nothing'
     out=; grep -qxF 'rehearsal || git rev-parse -q --verify "refs/tags/$T" > /dev/null || full_run_early "$MC"' "$ap"; er $? 'asked once the release commit is known'
@@ -377,7 +381,7 @@ if [ "${1:-}" = "--self-test" ]; then
     mut_row 35 '/^rehearsal || .* full_run_early "\$MC"$/d' 'early: asked once the release commit is known'
     mut_row 36 's/^    die "no full run of \$1 and none .*$/    return/' 'early: none and main moved: stops with the way out'
     mut_row 37 's/ \*) die "\$o" ;; esac$/ *) return ;; esac/' 'early: a red run stops, starts nothing'
-    mut_row 38 's/case "\$rc:\$o" in 0:\*|3:\*"still running"\*) say "FULL-RUN started/case "$rc:$o" in *) say "FULL-RUN started/' 'early: the started run is on another commit: stops'
+    mut_row 38 's/case "\$rc:\$o" in 0:\*|3:\*"still running"\*) say "FULL-RUN started/case "$rc:$o" in *) say "FULL-RUN started/' 'early: a started run not listed: not called a moved main'
     mut_row 39 '/^    \[ "\$frc" != 4 \] || die/d' 'full run rc=4 ->'
     # M14/M15: the poll interval lowered, once globally and once at a single wait.
     sed 's/^AP_POLL=300;/AP_POLL=60;/' "$SUBJECT" > "$d/m14.sh"
