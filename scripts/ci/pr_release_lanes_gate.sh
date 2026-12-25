@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# pr_release_lanes_gate.sh -- run release_lanes.sh's own gates on a PR that touches it (ruling N38).
+# pr_release_lanes_gate.sh -- the release_lanes.sh gates and the bashrs gate, on a PR that touches what they read (ruling N38).
 #
 # WHY: the guards that judge scripts/release/*.sh (guard-cargo m16 bashrs, m28 mutants) skip on
-# pull_request events, so #6529 (SEC001) failed only in merge_group. pr-light calls this script;
+# pull_request events, so #6529 (SEC001) failed only in merge_group. The bashrs gate reads every shell
+# script and Makefile, so a change of any of them asks it. pr-light calls this script;
 # it is a plain blocking step (C324 rule 6: no continue-on-error, no advisory state).
 #
-# WHAT: diff the PR against the base ref, then
+# WHAT: diff the PR against the base ref (a deleted file and both names of a rename count), then
 #   scripts/release/release_lanes.sh changed -> release_lanes.sh --self-test and --mutants
-#   any scripts/release/*.sh changed         -> scripts/check_bashrs_gate.sh --root REPO (the release's bashrs verdict, whole repo)
+#   any *.sh, *.bash, Makefile or tools.toml -> scripts/check_bashrs_gate.sh --root REPO (the release's bashrs verdict, whole repo)
 #   neither                                  -> print "not triggered" and exit 0
 #
 # Usage: pr_release_lanes_gate.sh [BASE_REF]   (default origin/main; uses BASE...HEAD)
-#        pr_release_lanes_gate.sh --plan       (reads changed paths on stdin, prints the plan)
+#        pr_release_lanes_gate.sh --plan       (reads changed paths on stdin, a NUL after each, prints the plan)
 #        pr_release_lanes_gate.sh --self-test
 # Exit: 0 green or not triggered, 1 a gate is red, 2 environment (bashrs absent or vacuous, git failed).
 set -euo pipefail
@@ -20,13 +21,14 @@ PROG=pr_release_lanes_gate.sh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
-# plan: changed paths on stdin -> lines "lanes" and/or "bashrs" (any scripts/release/*.sh: the gate is whole-repo)
+# plan: changed paths on stdin, a NUL after each -> lines "lanes" and/or "bashrs". "bashrs" for every file check_bashrs_gate.sh reads
+# (its git ls-files surface) and for tools.toml, which pins the linter; the gate has no per-file mode.
 plan() {
   local p lanes=0 sh=0
-  while IFS= read -r p; do
+  while IFS= read -r -d '' p; do
     case "$p" in
       scripts/release/release_lanes.sh) lanes=1; sh=1 ;;
-      scripts/release/*.sh) sh=1 ;;
+      *.sh | *.bash | Makefile | */Makefile | tools.toml) sh=1 ;;
     esac
   done
   [ "$lanes" = 1 ] && echo lanes
@@ -34,19 +36,60 @@ plan() {
   return 0
 }
 
+# changed_paths <repo> <what git diff compares>...: the paths that differ, a NUL after each. --no-renames lists a rename
+# as a delete and an add, so the old name is there. Without -z git quotes a name that holds a quote, a tab, a line break
+# or a non-ASCII letter, and a quoted name does not end in .sh.
+changed_paths() { git -C "$1" diff -z --no-renames --name-only "${@:2}"; }
+
 self_test() {
-  local bad=0 got
-  expect() { # NAME EXPECTED INPUT
-    got="$(printf '%b' "$3" | plan | tr '\n' ',')"
-    if [ "$got" = "$2" ]; then echo "  ok    $1"; else echo "  BAD   $1: got '$got' want '$2'"; bad=$((bad + 1)); fi
+  local bad=0
+  check() { # NAME EXPECTED GOT
+    if [ "$3" = "$2" ]; then echo "  ok    $1"; else echo "  BAD   $1: got '$3' want '$2'"; bad=$((bad + 1)); fi
+  }
+  expect() { # NAME EXPECTED INPUT, one path on a line
+    check "$1" "$2" "$(printf '%b' "$3" | tr '\n' '\0' | plan | tr '\n' ',')"
   }
   expect triggers_on_release_lanes "lanes,bashrs," 'scripts/release/release_lanes.sh\n'
   expect gates_other_release_script "bashrs," 'scripts/release/promote_rc.sh\n'
   expect lanes_plus_sibling "lanes,bashrs," 'a.rs\nscripts/release/release_lanes.sh\nscripts/release/x.sh\n'
-  expect silent_on_unrelated "" 'src/lib.rs\nscripts/check_bashrs_gate.sh\n.github/workflows/ci.yml\n'
+  expect gate_script_itself "bashrs," 'scripts/check_bashrs_gate.sh\n'
+  expect script_in_crate_folder "bashrs," 'crates/x/tests/run.sh\n'
+  expect bash_extension "bashrs," 'a/b.bash\n'
+  expect makefile_at_root "bashrs," 'Makefile\n'
+  expect makefile_in_crate "bashrs," 'crates/x/Makefile\n'
+  expect pinned_versions_file "bashrs," 'tools.toml\n'
+  expect lanes_only_for_its_own_path "bashrs," 'xscripts/release/release_lanes.sh\n'
+  expect silent_on_unrelated "" 'src/lib.rs\n.github/workflows/ci.yml\ncrates/x/tools.toml\n'
   expect silent_on_non_shell_release_file "" 'scripts/release/ledger.py\nscripts/release/fleet-waivers.tsv\n'
-  expect silent_on_nested_dir "" 'scripts/release/sub/dir.sh.txt\nxscripts/release/release_lanes.sh\n'
+  expect silent_on_shell_like_names "" 'scripts/release/sub/dir.sh.txt\nMakefile.bak\ncrates/x/GNUmakefile\nsrc/Makefile.rs\n'
   expect silent_on_empty "" ''
+  # WHICH paths a request touches, read by git from two trees. With rename detection on, a name-only diff lists only the
+  # new name, so a script renamed away from .sh would be silent; and git quotes a non-ASCII name unless told not to.
+  local fx t0 odd=$'crates/x/\xc3\xa9.sh' quoted=$'crates/x/a"\tb.sh'
+  fx="$(mktemp -d)" || { echo "$PROG: mktemp failed" >&2; return 1; }
+  git init -q "$fx"
+  git -C "$fx" config diff.renames true
+  git -C "$fx" config core.quotePath true
+  mkdir -p "$fx/crates/x"
+  printf 'echo gone\n' > "$fx/crates/x/gone.sh"
+  printf 'echo moved\n' > "$fx/crates/x/moved.sh"
+  printf 'echo odd\n' > "$fx/$odd"
+  printf 'echo quoted\n' > "$fx/$quoted"
+  git -C "$fx" add -A
+  t0="$(git -C "$fx" write-tree)"
+  touched() { # the plan of the index changes against the base tree; the index goes back after
+    changed_paths "$fx" "$t0" "$(git -C "$fx" write-tree)" | plan | tr '\n' ','
+    git -C "$fx" read-tree "$t0"
+  }
+  git -C "$fx" rm -q --cached crates/x/gone.sh
+  check deleted_script "bashrs," "$(touched)"
+  git -C "$fx" rm -q --cached "$odd"
+  check deleted_script_with_non_ascii_name "bashrs," "$(touched)"
+  git -C "$fx" mv crates/x/moved.sh crates/x/moved.txt
+  check script_renamed_to_another_name "bashrs," "$(touched)"
+  git -C "$fx" rm -q --cached "$quoted"
+  check deleted_script_with_quote_and_tab_in_name "bashrs," "$(touched)"
+  rm -rf "${fx:?}"
   # wiring: pr-light must call this script (a gate nobody calls is theatre)
   local wf="$ROOT/.github/workflows/ci.yml" n
   n="$(awk '/^  pr-light:/{j=1;next} /^  [a-z0-9-]+:$/{j=0} j && /pr_release_lanes_gate\.sh/{c++} END{print c+0}' "$wf")"
@@ -62,6 +105,7 @@ self_test() {
   done
   self_nc="$(grep -Ev '^[[:space:]]*#|for c in' "$HERE/pr_release_lanes_gate.sh")"; if grep -Eq "$raw_re" <<<"$self_nc"; then echo "  BAD   no_raw_bashrs_exit: a bashrs lint call is back"; bad=$((bad + 1)); else echo "  ok    no_raw_bashrs_exit"; fi
   self_ne="$(grep -Ev '^[[:space:]]*(#|echo|printf)' "$HERE/pr_release_lanes_gate.sh")"; if grep -q 'scripts/check_bashrs_gate[.]sh --root "[$]ROOT"' <<<"$self_ne"; then echo "  ok    calls_check_bashrs_gate"; else echo "  BAD   calls_check_bashrs_gate: not called"; bad=$((bad + 1)); fi
+  if grep -q 'changed_paths "[$]ROOT" "[$]base"[.][.][.]HEAD' <<<"$self_ne"; then echo "  ok    reads_paths_with_changed_paths"; else echo "  BAD   reads_paths_with_changed_paths: the diff is read another way"; bad=$((bad + 1)); fi
   n="$(awk '/^  pr-light:/{j=1;next} /^  [a-z0-9-]+:$/{j=0} j && /check_tool_versions\.sh/ && !t{t=NR} j && /pr_release_lanes_gate\.sh/ && !g{g=NR} END{print (t && g && t < g) ? 1 : 0}' "$wf")"
   if [ "$n" = 1 ]; then echo "  ok    pr_light_asserts_pinned_bashrs_before_gate"; else echo "  BAD   pr_light_asserts_pinned_bashrs_before_gate: no check_tool_versions.sh step before the gate"; bad=$((bad + 1)); fi
   echo "$PROG self-test: $bad broke"
@@ -75,9 +119,8 @@ esac
 
 base="${1:-origin/main}"
 cd "$ROOT"
-changed="$(git diff --name-only "$base"...HEAD)" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
-steps="$(printf '%s\n' "$changed" | plan)"
-if [ -z "$steps" ]; then echo "$PROG: not triggered (no scripts/release/*.sh in the diff)"; exit 0; fi
+steps="$(changed_paths "$ROOT" "$base"...HEAD | plan)" || { echo "$PROG: git diff $base...HEAD failed" >&2; exit 2; }
+if [ -z "$steps" ]; then echo "$PROG: not triggered (no *.sh, *.bash, Makefile or tools.toml in the diff)"; exit 0; fi
 
 rc=0
 if grep -qx lanes <<<"$steps"; then

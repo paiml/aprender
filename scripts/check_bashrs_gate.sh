@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_bashrs_gate.sh — the RELEASE's bashrs gate, run on every pull request.
+# check_bashrs_gate.sh — the RELEASE's bashrs gate, run on every pull request that changes a file it reads.
 #
 # WHY THIS EXISTS (#3196)
 # -----------------------
