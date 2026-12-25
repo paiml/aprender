@@ -400,7 +400,10 @@ async fn qwen4_complete_handler(
 
 /// #9100: serve a `qwen4exp` split/single GGUF via `Qwen4SplitReader` + `Qwen4CpuRunner`.
 #[cfg(feature = "inference")]
-pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Result<axum::Router> {
+pub(crate) fn build_qwen4_router(
+    model_path: &Path,
+    config: &ServerConfig,
+) -> Result<super::auth::Gated> {
     use axum::{routing::{get, post}, Json, Router};
     use std::sync::{Arc, Mutex};
     if config.wants_accelerator() {
@@ -420,7 +423,7 @@ pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Re
         .route("/v1/completions", post(qwen4_complete_handler))
         .route("/v1/chat/completions", post(qwen4_complete_handler))
         .with_state(shared);
-    Ok(super::auth::layer(gate, router))
+    Ok(super::auth::gated(gate, router))
 }
 
 #[cfg(feature = "inference")]

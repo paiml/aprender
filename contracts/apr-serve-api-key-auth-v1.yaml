@@ -49,7 +49,9 @@ description: |
   HELIX-IDEA-009 promotes single-key auth from a deferred TODO to an
   ACTIVE contract. The middleware is layered on every route built by
   every router constructor in `crates/apr-cli/src/commands/serve/`
-  (`create_router`, `build_apr_cpu_router`, `build_gpu_router`).
+  (`create_router`, `build_apr_cpu_router`, `build_gpu_router`), and a
+  router of `apr serve` reaches a socket only as `auth::Gated`, which
+  only `auth::gated` makes; `axum::serve` is called in `auth.rs` alone.
 
   Configuration matrix:
   - `APR_API_KEY` env var holds plaintext; server hashes it on startup.
@@ -172,3 +174,13 @@ falsification_tests:
     prediction: "the *_router_asks_for_its_key tests and the two qwen4_server_asks_for_the_key tests pass; one fails when its router answers without the key"
     test: "cargo test -p apr-cli --lib asks_for"
     if_fails: "a router is returned without auth::layer, or its starter does not read the configured key"
+  - id: FALSIFY-APR-SERVE-API-KEY-AUTH-005
+    rule: "[condition FALSIFY-AUTH-001] a router without the key check cannot be given to a socket: auth::serve takes auth::Gated, which only auth::gated makes"
+    prediction: "the two compile_fail blocks on serve_auth do not compile and the block with the check does; the run fails when a bare router starts a server"
+    test: "cargo test -p apr-cli --doc"
+    if_fails: "auth::serve takes a bare router, or auth::Gated can be made outside auth.rs"
+  - id: FALSIFY-APR-SERVE-API-KEY-AUTH-006
+    rule: "[condition FALSIFY-AUTH-001] no file of commands/serve but auth.rs gives a router to a socket"
+    prediction: "only_auth_rs_gives_a_router_to_a_socket passes; it fails when another file calls axum::serve"
+    test: "cargo test -p apr-cli --lib only_auth_rs_gives_a_router_to_a_socket"
+    if_fails: "a server is started outside auth::serve"

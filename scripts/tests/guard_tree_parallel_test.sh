@@ -260,9 +260,77 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Fixture K -- longest first. With ONE place the pool starts guards in the
+# order of its list, so the order the guards write down is the start order.
+# No clock is asserted.
+FK="$(new_fixture k)"
+for g in a_quick b_plain z_slow; do
+    cat > "$FK/scripts/check_$g.sh" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in --help) printf 'usage: fixture guard\n'; exit 0 ;; esac
+basename "$0" >> "${ORDER_FILE:?}"
+EOF
+done
+commit_fixture "$FK"
+mkdir -p "$FK/ci"
+start_order() { # start_order TABLE: runs the fixture with that table -> order, outK, rcK
+    printf '%b' "$1" > "$FK/ci/guard-costs.tsv"
+    : > "$WORK/order"
+    outK="$(cd "$FK" && ORDER_FILE="$WORK/order" GUARD_TREE_JOBS=1 bash scripts/guard_tree.sh --no-cargo 2>&1)"; rcK=$?
+    order="$(tr '\n' ' ' < "$WORK/order")"
+}
+table='# seconds\nscripts/check_z_slow.sh\t500\nscripts/check_a_quick.sh\t1\n'
+
+# (j) the slow guard at the end of the alphabet starts first; the guard without
+#     a row still runs, ahead of the 1 s one; the rows print in the old order.
+start_order "$table"
+printed="$(sed -n 's/^PASS  scripts\/\(check_[a-z_]*\.sh\) .*/\1/p' <<< "$outK" | tr '\n' ' ')"
+if [ "$rcK" -eq 0 ] && [ "$order" = "check_z_slow.sh check_b_plain.sh check_a_quick.sh " ] \
+   && [ "$printed" = "check_a_quick.sh check_b_plain.sh check_z_slow.sh " ] \
+   && grep -q '^3 checks, 0 failed$' <<< "$outK"; then
+    ok "(j) longest first: a slow guard starts first, one without a row runs, the output keeps its order"
+else
+    bad "(j) rc=$rcK start order [$order] printed [$printed]"
+fi
+
+# (k) a row for a file that is gone changes nothing.
+start_order "${table}scripts/check_gone.sh\t900\n"
+if [ "$rcK" -eq 0 ] && [ "$order" = "check_z_slow.sh check_b_plain.sh check_a_quick.sh " ] \
+   && grep -q '^3 checks, 0 failed$' <<< "$outK"; then
+    ok "(k) a row for a file that is gone changes nothing"
+else
+    bad "(k) rc=$rcK start order [$order]"
+fi
+
+# (l) a broken table gives the order of names, and says so.
+start_order 'scripts/check_z_slow.sh\tslow\n'
+if [ "$rcK" -eq 0 ] && [ "$order" = "check_a_quick.sh check_b_plain.sh check_z_slow.sh " ] \
+   && grep -q 'guard-costs.tsv is broken' <<< "$outK" \
+   && grep -q '^3 checks, 0 failed$' <<< "$outK"; then
+    ok "(l) a broken table falls back to the order of names and says so"
+else
+    bad "(l) rc=$rcK start order [$order]"
+    printf '%s\n' "$outK" | sed 's/^/      | /'
+fi
+
+# (m) the mutant: a sorted list that lost a line is refused, so a fault in the
+#     sorting cannot leave a guard out.
+sed 's/| cut -f3- >/| cut -f3- | sed 1d >/' "$GUARD_TREE" > "$FK/scripts/guard_tree.sh"
+if cmp -s "$GUARD_TREE" "$FK/scripts/guard_tree.sh"; then
+    bad "(m) the mutation did not apply -- the sort is not where this row expects it"
+else
+    start_order "$table"
+    if [ "$rcK" -ne 0 ] && [ -z "$order" ] && grep -q '^FAIL  guard_tree \[order\]$' <<< "$outK"; then
+        ok "(m) a sorted list that lost a line is refused before any guard starts"
+    else
+        bad "(m) rc=$rcK start order [$order] -- a lost line was not refused"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 if [ "$fails" -ne 0 ]; then
     printf '\nGUARD_TREE PARALLEL CASE TABLE FAILED\n'
     exit 1
 fi
-printf '\nGUARD_TREE PARALLEL CASE TABLE PASSED (9/9)\n'
+printf '\nGUARD_TREE PARALLEL CASE TABLE PASSED (13/13)\n'
 exit 0

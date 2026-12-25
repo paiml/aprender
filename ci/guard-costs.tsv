@@ -1,0 +1,20 @@
+# Measured seconds of the slow guards of scripts/guard_tree.sh. The pool starts them longest first; a guard
+# without a row counts as 30 s. A wrong or old row costs time only, never a check.
+# Columns (TAB): guard path | seconds (run and self-test together)
+# Source: the middle value of the "slowest:" lines of three guard-tree runs, 2026-12-24 (51670878431,
+# 51671781641, 51675644150), for guards listed in two of them or more. Guards marked
+# "# guard-tree: serial" have no row: they run after the pool.
+scripts/check_release_t1_lanes_joined.sh	150
+scripts/check_crux_inference_judge.sh	140
+scripts/check_silicon_coverage.sh	106
+scripts/check_release_models_t1.sh	97
+scripts/check_review_tier.sh	76
+scripts/check_perf_receipt_fields_have_producers.sh	62
+scripts/check_dogfood_reads_ci.sh	62
+scripts/check_ci_push_reuse.sh	61
+scripts/check_nightly_pin.sh	58
+scripts/check_crux_ollama_in_lock.sh	53
+scripts/check_shell_lint_ratchet.sh	51
+scripts/check_ladder_cells_producer.sh	45
+scripts/check_assertions_exclude.sh	44
+scripts/check_release_host_receipts.sh	41
