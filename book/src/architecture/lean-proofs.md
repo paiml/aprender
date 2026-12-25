@@ -293,6 +293,23 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_da_constant_007_constant_column_changes_nothing`.
 - Not proved: columns that are only nearly constant.
 
+## Serving
+
+**`ProvableContracts.Theorems.Serving.StreamDecode`**
+- Proved: keeping the finished text and at most three left-over bytes gives, after every token, the
+  text that decoding all tokens again gives, wherever the tokens cut a character.
+- Code: `StreamDecoder` in `crates/aprender-serve/src/gguf/stream_decode.rs`.
+- Test: `falsify_stream_decode_001_equals_decoding_everything_again`.
+- Not proved: that the byte ranges in the proof are those of Rust's `from_utf8`, and that the program
+  turns a token into the right bytes.
+
+**`ProvableContracts.Theorems.Serving.StopWindow`**
+- Proved: if the old text holds no stop sequence, a search that starts one byte less than the longest
+  stop sequence before its end finds one exactly when a search of the whole text does.
+- Code: `Qwen35StreamText::push` in `crates/aprender-serve/src/api/qwen35_completions_backend.rs`.
+- Test: `falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again`.
+- Not proved: that every client gets the text in the same pieces from another backend.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

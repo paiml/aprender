@@ -109,6 +109,8 @@ import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TopK
+import ProvableContracts.Theorems.Serving.StopWindow
+import ProvableContracts.Theorems.Serving.StreamDecode
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
 import ProvableContracts.Theorems.Sigmoid.SiluLowerBound

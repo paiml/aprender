@@ -112,5 +112,17 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-SAMPLER-NAN-001 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
       test: crates/aprender-serve/src/sampling.rs::falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there
+  - module: ProvableContracts/Theorems/Serving/StreamDecode.lean
+    model_of: realizar::gguf::stream_decode::StreamDecoder::push
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-STREAM-DECODE-001 (contracts/streaming-tpot-v1.yaml), the streamed text equals a full decode after every token
+      test: crates/aprender-serve/src/gguf/stream_decode.rs::falsify_stream_decode_001_equals_decoding_everything_again
+  - module: ProvableContracts/Theorems/Serving/StopWindow.lean
+    model_of: realizar::api::realize_handlers::Qwen35StreamText::push
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-STREAM-DECODE-002 (contracts/streaming-tpot-v1.yaml), every stream step equals the one of a full search
+      test: crates/aprender-serve/src/api/qwen35_chat_backend_tests.rs::falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

@@ -88,7 +88,7 @@ impl GGUFModel {
     /// token, and copying 150k strings each time cost more than the decoding. A parsed GGUF
     /// array has one element type, so if the first entry is a string they all are, and an
     /// entry's index is its token ID.
-    fn token_values(&self) -> Option<&[GGUFValue]> {
+    pub(crate) fn token_values(&self) -> Option<&[GGUFValue]> {
         match self.metadata.get(crate::gguf::keys::TOKENIZER_TOKENS) {
             Some(GGUFValue::Array(arr)) if matches!(arr.first(), Some(GGUFValue::String(_))) => {
                 Some(arr)
@@ -136,11 +136,7 @@ impl GGUFModel {
     #[must_use]
     pub fn decode(&self, token_ids: &[u32]) -> String {
         if let Some(vocab) = self.token_values() {
-            // Detect tokenizer type from metadata
-            let is_gpt2_style = self
-                .metadata
-                .get(crate::gguf::keys::TOKENIZER_MODEL)
-                .is_some_and(|v| matches!(v, GGUFValue::String(s) if s == "gpt2" || s == "bpe"));
+            let is_gpt2_style = is_byte_level(self);
 
             // Collect raw tokens and convert byte tokens to actual bytes
             let mut bytes: Vec<u8> = Vec::new();
@@ -351,11 +347,20 @@ impl GGUFModel {
 /// 3 control, 5 unused, 6 byte, …).
 const TOKENIZER_TOKEN_TYPE: &str = "tokenizer.ggml.token_type";
 
+/// Whether the file's vocabulary spells each byte of a token as one glyph (GPT-2 style).
+pub(super) fn is_byte_level(model: &GGUFModel) -> bool {
+    model
+        .metadata
+        .get(crate::gguf::keys::TOKENIZER_MODEL)
+        .is_some_and(|v| matches!(v, GGUFValue::String(s) if s == "gpt2" || s == "bpe"))
+}
+
 /// Append one token's raw bytes, exactly as [`GGUFModel::decode`] renders it: a
 /// `<0xNN>` byte token is that byte; a GPT-2 byte-level BPE token maps each char
-/// back to its byte; a SentencePiece token is its UTF-8 text. `decode` and the
-/// constraint vocabulary (#3568) both call this, so they cannot drift apart.
-fn push_token_bytes(token: &str, is_gpt2_style: bool, bytes: &mut Vec<u8>) {
+/// back to its byte; a SentencePiece token is its UTF-8 text. `decode`, the
+/// constraint vocabulary (#3568) and [`super::stream_decode`] all call this, so they
+/// cannot drift apart.
+pub(super) fn push_token_bytes(token: &str, is_gpt2_style: bool, bytes: &mut Vec<u8>) {
     if token.starts_with("<0x") && token.ends_with('>') && token.len() == 6 {
         if let Ok(byte_val) = u8::from_str_radix(
             token

@@ -85,6 +85,7 @@ pub mod byte_level_bpe;
 pub mod ops;
 /// APR-EMBED-001 EG-1: canonical SPM-style BPE (ranked merges over raw UTF-8) for `gemma4` vocabularies.
 pub mod spm_bpe;
+pub mod stream_decode;
 
 // Test helpers module - shared utilities for GGUF tests
 #[cfg(test)]
