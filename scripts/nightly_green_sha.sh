@@ -56,7 +56,7 @@ pick() { # pick <previous manifest, empty on the first night>
         out=$(git rev-list --first-parent --reverse "$found..HEAD") || die "cannot read the history"
         first=${out%%$'\n'*}
         out=$(git log -1 --format=%ct "$first") || die "cannot read the date of $first"
-        waited=$((${NIGHTLY_NOW:-$(date +%s)} - out))
+        waited=$((${NIGHTLY_NOW:-$EPOCHSECONDS} - out))
     fi
     if [ -n "$found" ] && [ -n "$red" ] && grep -qxF -- "$found" <<<"$last"; then
         say "::error::nothing new since ${found:0:9}, and main is red: the full run of ${red:0:9} failed"
