@@ -648,7 +648,7 @@ case "$MODE" in
     fi
     # Neither is the full test run: ask for a green FULL run of ci.yml on exactly the tag's commit.
     if ! bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/tags/v$TARGET_VERSION^{commit}")"; then
-      echo "⛔ no green full CI run on the v$TARGET_VERSION commit; nothing was published." >&2
+      echo "⛔ the v$TARGET_VERSION commit was not shown to have a green full CI run (the line above says why); nothing was published." >&2
       exit 1
     fi
     ;;

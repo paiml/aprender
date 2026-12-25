@@ -28,7 +28,7 @@ fi
 echo "❌ no green full CI run on the tag commit, and a new commit cannot get one: no tag" >&2
 echo "   By hand: bash scripts/hooks/pre-push-tags.sh --install (a new clone has NO hook), start a full run" >&2
 echo "   (gh workflow run ci.yml --ref main), and tag only when bash scripts/release/sha_checks.sh --full <sha> says ok:" >&2
-echo "   release a commit of main" >&2
+echo "   or release from main with: bash scripts/release/prepare_bump.sh $VERSION" >&2
 exit 1
 
 echo "🔖 Preparing release v$VERSION"
