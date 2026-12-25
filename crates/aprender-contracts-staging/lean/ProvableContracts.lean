@@ -125,3 +125,4 @@ import ProvableContracts.Defs.GPU
 import ProvableContracts.Defs.Image
 import ProvableContracts.Defs.Rand
 import ProvableContracts.Defs.Tensor
+import ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor
