@@ -328,6 +328,35 @@ impl OwnedQuantizedModel {
         moe_intermediate: usize,
         data: &[u8],
     ) -> Result<Vec<f32>> {
+        let hidden = self.forward_layers_qwen3_moe_with_cache(
+            token_id,
+            cache,
+            position,
+            moe_layers,
+            num_experts,
+            num_experts_per_tok,
+            moe_intermediate,
+            data,
+        )?;
+        // Final norm + LM head — reuses the dense helper unchanged
+        self.single_cache_final_output(&hidden, position, self.config.constraints.uses_rmsnorm())
+    }
+
+    /// The part of [`Self::forward_single_qwen3_moe_with_cache`] that advances `cache` by one
+    /// token: embedding and every layer. Returns the last layer's hidden state, before the final
+    /// norm. A prompt token whose logits nobody reads needs no more than this.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn forward_layers_qwen3_moe_with_cache(
+        &self,
+        token_id: u32,
+        cache: &mut OwnedQuantizedKVCache,
+        position: usize,
+        moe_layers: &[Qwen3MoeQuantizedLayer],
+        num_experts: usize,
+        num_experts_per_tok: usize,
+        moe_intermediate: usize,
+        data: &[u8],
+    ) -> Result<Vec<f32>> {
         if moe_layers.len() != self.layers.len() {
             return Err(crate::error::RealizarError::InvalidShape {
                 reason: format!(
@@ -499,8 +528,6 @@ impl OwnedQuantizedModel {
 
         // Advance cache position after processing all layers
         cache.advance();
-
-        // Final norm + LM head — reuses the dense helper unchanged
-        self.single_cache_final_output(&hidden, position, use_rmsnorm)
+        Ok(hidden)
     }
 }
