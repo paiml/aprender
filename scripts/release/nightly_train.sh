@@ -966,6 +966,15 @@ self_test() {
     row ci_main_a_retried_push_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 2 '' retried
     row ci_main_a_push_run_still_running_holds 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/COMPLETED/IN_PROGRESS/' running
     row ci_main_asks_for_the_green_push_runs_attempt 0 "501" "" -- evaluate "$(grep '^ci-main;' <<<"$LANES")" "$tmp/push2retried" cand
+    row ci_main_a_full_run_alone_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '1,$d' alone
+    row ci_main_a_push_run_with_no_job_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '2d;s/ci \/ gate\tCOMPLETED\tSUCCESS/\t\t/' nojob
+    row ci_main_a_push_run_cancelled_after_its_start_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/SUCCESS/CANCELLED/g' cancelled
+    row ci_main_a_cancelled_push_run_with_a_failed_job_is_red 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 '1s/SUCCESS/CANCELLED/g;2s/SUCCESS/CANCELLED/;2s/SUCCESS/FAILURE/' half
+    d="$tmp/other"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed 's/SUCCESS/FAILURE/g'; ci_rows 503 push | sed "s/$ST_C/$ST_X/g;s/T01:00:00Z/T02:00:00Z/"; } > "$d/runs.tsv"; printf '502\t1\n501\t1\n503\t1\n' > "$d/attempts.tsv"
+    row ci_main_another_commits_push_run_is_not_counted 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
+    d="$tmp/two"; fixture "$d"; { ci_rows 502 schedule; ci_rows 500 push | sed 's/T01:00:00Z/T00:30:00Z/'; ci_rows 501 push | sed 's/SUCCESS/FAILURE/g'; } > "$d/runs.tsv"; printf '502\t1\n500\t1\n501\t1\n' > "$d/attempts.tsv"
+    row ci_main_the_newest_push_run_decides 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
+    row ci_main_a_cut_push_answer_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '2s/workspace-test\tCOMPLETED\tSUCCESS/#truncated\tCOMPLETED\tTRUNCATED/' cut
     # LAB (#5147): a lane moved off the verdict votes like info -- its red is a ticket, never NOT RELEASABLE
     st_lab() { decide "${ST_LANES/i-d;info;/i-d;lab;}" "$1" 2026-10-04T06:00:00Z; cat "$1/line"; grep "^i-d" "$1/lanes.tsv" | cut -f1-3; }
     d="$tmp/lab"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
@@ -1703,6 +1712,10 @@ m153_a_push_run_never_refuses	s/L\[i\] == "ci-main" \&\& pst != "red" \&\& (s/0 
 m154_a_retried_push_run_passes	s/(s != "green" || att != 1)/(s != "green")/
 m155_the_push_runs_attempt_not_asked	s/if (MODE == "cand" && s == "green") print pu/if (0) print pu/
 m156_a_running_push_run_passes	s/(s != "green" || att != 1)/(s == "red" || att != 1)/
+m158_a_commit_without_a_push_run_passes	s/L\[i\] == "ci-main" \&\& pst != "red"/pu != "" \&\& pst != "red"/
+m159_another_commits_push_run_counted	s/\&\& RH\[r\] == C \&\& (pu == ""/\&\& (pu == ""/
+m160_the_oldest_push_run_picked	s/RC\[r\] > RC\[pu\]/RC[r] < RC[pu]/
+m161_a_cut_push_answer_passes	s/(s != "green" || att != 1)/((s != "green" \&\& s != "unread") || att != 1)/
 m124_night_commit_step_ignored	s/(\[\$j\.jobs\[\]\.night | strings\] | first) \/\/ \$r\.head_sha/$r.head_sha/
 m125_skipped_night_step_counted	s/select(\.conclusion == "success") | (\.name \/\/ "") | capture("\^night commit/(.name \/\/ "") | capture("^night commit/
 m126_only_the_newest_run_is_re_read	s/-v n="\$NIGHT_RUNS"/-v n=1/
