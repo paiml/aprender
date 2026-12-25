@@ -103,7 +103,7 @@ UNIT="aprender-nightly-train"
 # lane;kind;release-day check;producer workflow;event pattern;job-name pattern[;required job names, default 1]
 # ('-' producer: none yet; --producers is RED while any row has one, or names a workflow not on the commit: #5080).
 # A run with fewer distinct matched job names than required measures nothing (void).
-LANES='ci-main;verdict;ci / gate + workspace-test of a full run (merge, autopilot wait);.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;^(ci / gate|workspace-test)$;2
+LANES='ci-main;verdict;ci / gate + workspace-test after merge and of a full run (merge, autopilot wait);.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;^(ci / gate|workspace-test)$;2
 deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
 deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
@@ -207,10 +207,10 @@ evaluate() {
                 if (pick == "" && s != "void") { pick = r; pst = s; pwhy = WHY; pS = ST; pE = EN; pD = DUP }
                 else if (pick == "" && pwhy == "") pwhy = WHY
             }
-            # ci-main: green comes from the full run only; a push run of C, when there is one, must be green at attempt 1 too (#7073)
+            # ci-main: green needs a green full run AND the push run of C as main reads it, green at attempt 1; none with a verdict is not measured (#7073)
             pu = ""; if (L[i] == "ci-main") for (q = 1; q <= nr; q++) { r = RID[q]; if (((r, WF[i]) in RWF) && REV[r] == "push" && RBR[r] == "main" && RH[r] == C && (pu == "" || RC[r] > RC[pu]) && lst(i, r) != "void") pu = r }
             s = pu == "" ? "" : lst(i, pu); att = (pu in AT) ? AT[pu] : "?"; if (MODE == "cand" && s == "green") print pu
-            if (MODE == "final" && pu != "" && (s != "green" || att != 1)) { out(i, s == "red" || (s == "green" && att ~ /^[0-9]+$/) ? "red" : "not_measured", pu, att, s == "green" ? "push run " pu " passed at attempt " att ", only attempt 1 counts" : WHY); continue }
+            if (MODE == "final" && L[i] == "ci-main" && pst != "red" && (s != "green" || att != 1)) { out(i, s == "red" || (s == "green" && att ~ /^[0-9]+$/) ? "red" : "not_measured", pu, pu == "" ? "" : att, s == "green" ? "push run " pu " passed at attempt " att ", only attempt 1 counts" : (pu == "" ? "no push run of C with a verdict" : WHY)); continue }
             if (pick == "" && pu != "" && pwhy == "") { pwhy = "quick run only: run " pu " (push) on C and no full run on C"; other = "" }
             # every run of the lane is on another commit than the read C: a setup fault (the night and the read disagree),
             #   printed as one, with the head of that run in the row; it stays not_measured, never a pass and never a third state
@@ -959,7 +959,7 @@ self_test() {
     ci_rows() { printf 'rollup\t.github/workflows/ci.yml\t%s\t%s\tmain\t%s\t2026-10-04T01:00:00Z\tCOMPLETED\tSUCCESS\t%s\tCOMPLETED\tSUCCESS\t2026-10-04T01:01:00Z\t2026-10-04T02:00:00Z\t1\n' "$1" "$2" "$ST_C" 'ci / gate' "$1" "$2" "$ST_C" workspace-test; }
     d="$tmp/quick"; fixture "$d"; ci_rows 501 push > "$d/runs.tsv"; printf '501\t1\n' > "$d/attempts.tsv"
     row ci_main_push_run_alone_is_quick_only 0 "quick run only: run 501" "RELEASABLE H=" -- st_cimain "$d"
-    d="$tmp/fullrun"; fixture "$d"; ci_rows 502 schedule > "$d/runs.tsv"; printf '502\t1\n' > "$d/attempts.tsv"
+    d="$tmp/fullrun"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push; } > "$d/runs.tsv"; printf '502\t1\n501\t1\n' > "$d/attempts.tsv"
     row ci_main_reads_the_full_run 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_cimain "$d"
     st_push() { d="$tmp/push$1$3"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed "$2"; } > "$d/runs.tsv"; printf '502\t1\n501\t%s\n' "$1" > "$d/attempts.tsv"; st_cimain "$d"; }
     row ci_main_a_red_push_run_beside_a_green_full_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 's/SUCCESS/FAILURE/g' red
@@ -1699,7 +1699,7 @@ m120_assets_rehearsal_run_picked	s/(\$ns | any(\.name == \$assets)) or /false or
 m121_in_progress_upstream_skipped	s/\$r\.status == "completed" and /true and /
 m122_ci_main_reads_quick_runs	/^LANES=.ci-main;/s/\^(schedule|workflow_dispatch)\$;/^push$;/
 m123_quick_run_not_named	s/if (pick == "" && pu != "" && pwhy == "")/if (0)/
-m153_a_push_run_never_refuses	s/pu != "" && (s != "green" || att != 1)/0/
+m153_a_push_run_never_refuses	s/L\[i\] == "ci-main" \&\& pst != "red" \&\& (s/0 \&\& (s/
 m154_a_retried_push_run_passes	s/(s != "green" || att != 1)/(s != "green")/
 m155_the_push_runs_attempt_not_asked	s/if (MODE == "cand" && s == "green") print pu/if (0) print pu/
 m156_a_running_push_run_passes	s/(s != "green" || att != 1)/(s == "red" || att != 1)/
