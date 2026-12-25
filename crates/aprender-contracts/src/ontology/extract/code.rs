@@ -404,14 +404,15 @@ pub(crate) fn manifest_names(text: &str) -> ManifestNames {
     out
 }
 
-/// The items of a parsed file. A module holds them too, and it is built anew for every symbol that passes
-/// through it: the items are shared, not copied.
-type Items = Rc<Vec<Rc<syn::Item>>>;
+/// The items of one source file. Every module they are part of holds the same trees.
+type Items = Vec<Rc<syn::Item>>;
 
-/// The `syn` walker with a per-file parse cache.
+/// The `syn` walker. A file is parsed once, and the module it makes at one place in the tree is built once.
 pub struct Resolver<'a> {
     ws: &'a Workspace,
-    cache: BTreeMap<PathBuf, Option<Items>>,
+    cache: BTreeMap<PathBuf, Option<Rc<Items>>>,
+    /// [`Self::file_module`] by file and child dir.
+    modules: BTreeMap<(PathBuf, PathBuf), Rc<Module>>,
     /// Crate root files a walk entered.
     crates_walked: std::collections::BTreeSet<PathBuf>,
     /// `(module_path, name)` pairs already tried by the current `resolve` — glob re-exports can cycle
@@ -423,8 +424,8 @@ pub struct Resolver<'a> {
 /// own file, and the directory its child files live in (an included file's `mod x;` is still relative to the
 /// including module, as in rustc).
 struct Module {
-    items: Vec<Rc<syn::Item>>,
-    origins: Vec<PathBuf>,
+    items: Items,
+    origins: Vec<Rc<Path>>,
     file: PathBuf,
     child_dir: PathBuf,
     /// Every file `include!()`d into this module (at any nesting depth), keyed by its stem: `ops::activation::matmul`
@@ -442,6 +443,7 @@ impl<'a> Resolver<'a> {
         Self {
             ws,
             cache: BTreeMap::new(),
+            modules: BTreeMap::new(),
             crates_walked: std::collections::BTreeSet::new(),
             seen: std::collections::BTreeSet::new(),
         }
@@ -459,7 +461,7 @@ impl<'a> Resolver<'a> {
         self.cache.values().filter(|f| f.is_some()).count()
     }
 
-    fn parse(&mut self, file: &Path) -> Option<Items> {
+    fn parse(&mut self, file: &Path) -> Option<Rc<Items>> {
         if let Some(hit) = self.cache.get(file) {
             return hit.clone();
         }
@@ -487,13 +489,19 @@ impl<'a> Resolver<'a> {
         Ok(roots)
     }
 
-    fn file_module(&mut self, file: &Path, child_dir: PathBuf) -> Result<Module, Unresolved> {
+    fn file_module(&mut self, file: &Path, child_dir: PathBuf) -> Result<Rc<Module>, Unresolved> {
+        let key = (file.to_path_buf(), child_dir);
+        if let Some(known) = self.modules.get(&key) {
+            return Ok(Rc::clone(known));
+        }
         let Some(items) = self.parse(file) else {
             return Err(Unresolved {
                 reason: format!("`{}` is missing or does not parse", self.rel(file)),
             });
         };
-        Ok(self.module_of(&items, file, child_dir))
+        let module = Rc::new(self.module_of(&items, file, key.1.clone()));
+        self.modules.insert(key, Rc::clone(&module));
+        Ok(module)
     }
 
     /// A module from `items` written in `file`, `include!()`s spliced.
@@ -505,7 +513,7 @@ impl<'a> Resolver<'a> {
             child_dir,
             includes: Vec::new(),
         };
-        self.splice(items, file, 0, &mut module);
+        self.splice(items, &Rc::from(file), 0, &mut module);
         module
     }
 
@@ -515,7 +523,7 @@ impl<'a> Resolver<'a> {
     fn splice(
         &mut self,
         items: &[Rc<syn::Item>],
-        origin: &Path,
+        origin: &Rc<Path>,
         depth: usize,
         module: &mut Module,
     ) {
@@ -523,16 +531,16 @@ impl<'a> Resolver<'a> {
             match include_path(item) {
                 Some(rel) if depth < INCLUDE_DEPTH => {
                     let file = origin.parent().unwrap_or(origin).join(rel);
-                    if let Some(items) = self.parse(&file) {
+                    if let Some(included) = self.parse(&file) {
                         if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
                             module.includes.push((stem.to_string(), file.clone()));
                         }
-                        self.splice(&items, &file, depth + 1, module);
+                        self.splice(&included, &Rc::from(file), depth + 1, module);
                     }
                 }
                 _ => {
                     module.items.push(Rc::clone(item));
-                    module.origins.push(origin.to_path_buf());
+                    module.origins.push(Rc::clone(origin));
                 }
             }
         }
@@ -713,7 +721,7 @@ impl<'a> Resolver<'a> {
             }
         };
         for (i, item) in module.items.iter().enumerate() {
-            let hit = match item.as_ref() {
+            let hit = match &**item {
                 syn::Item::Impl(im) if impl_is_for(im, ty, generic) => {
                     find_method(&im.items, function)
                 }
@@ -774,16 +782,15 @@ impl<'a> Resolver<'a> {
             .items
             .iter()
             .enumerate()
-            .find_map(|(i, item)| match item.as_ref() {
+            .find_map(|(i, item)| match &**item {
                 syn::Item::Mod(m) if m.ident == seg => Some((i, m)),
                 _ => None,
             })?;
         if let Some((_, content)) = &m.content {
-            let origin = module.origins[i].clone();
-            let content: Vec<_> = content.iter().cloned().map(Rc::new).collect();
-            let mut inner = self.module_of(&content, &origin, module.child_dir.join(seg));
+            let items: Items = content.iter().cloned().map(Rc::new).collect();
+            let mut inner = self.module_of(&items, &module.origins[i], module.child_dir.join(seg));
             inner.file = module.file.clone();
-            return Some(Ok(Step::Module(inner)));
+            return Some(Ok(Step::Module(Rc::new(inner))));
         }
         Some(
             child_file(&module.child_dir, seg, &m.attrs)
@@ -821,7 +828,7 @@ impl<'a> Resolver<'a> {
         let children: Vec<PathBuf> = module
             .items
             .iter()
-            .filter_map(|item| match item.as_ref() {
+            .filter_map(|item| match &**item {
                 syn::Item::Mod(m) if m.content.is_none() => {
                     child_file(&module.child_dir, &m.ident.to_string(), &m.attrs)
                         .ok()
@@ -856,7 +863,7 @@ impl<'a> Resolver<'a> {
 }
 
 enum Step {
-    Module(Module),
+    Module(Rc<Module>),
     ReExport(String),
     /// The segment names a type (or a trait) defined in this module.
     Type,
@@ -946,10 +953,10 @@ fn find_trait_fn(items: &[syn::TraitItem], name: &str) -> Option<Resolved> {
 }
 
 /// The absolute paths of every `pub use <path>::*` among `items`.
-fn pub_globs(items: &[Rc<syn::Item>], module: &Module, ws: &Workspace) -> Vec<String> {
+fn pub_globs(items: &[impl Borrow<syn::Item>], module: &Module, ws: &Workspace) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
-        if let syn::Item::Use(u) = item.as_ref() {
+        if let syn::Item::Use(u) = item.borrow() {
             if !matches!(u.vis, syn::Visibility::Inherited) {
                 glob_paths(&u.tree, "", &mut out);
             }
@@ -1015,7 +1022,7 @@ fn child_file(
 }
 
 /// A free `fn name`, an `impl … { fn name }`, or a named item (`struct`, `enum`, `trait`, …) among `items`.
-fn find_item(items: &[syn::Item], name: &str) -> Option<Resolved> {
+fn find_item(items: &[impl Borrow<syn::Item>], name: &str) -> Option<Resolved> {
     find_indexed(items, name).map(|(_, r)| r)
 }
 
@@ -1712,6 +1719,64 @@ mod tests {
             std::fs::write(w.join("k/src").join(path), text).unwrap();
         }
         tmp
+    }
+
+    /// Modules are kept between the symbols of one walk. Whatever was asked before, a resolver answers as a new
+    /// one does. `a` and `b` include the same file, whose `mod deep;` is another file in each of them.
+    #[test]
+    fn a_used_resolver_answers_as_a_new_one() {
+        let tmp = crate_k(
+            "pub mod a;\npub mod b;\npub use a::*;\n#[path = \"b.rs\"]\npub mod again;\n\
+             pub mod inline { pub fn f() {} pub mod inner { pub fn f() {} } }\n",
+            &[
+                ("a.rs", "include!(\"shared.rs\");\n"),
+                ("b.rs", "include!(\"shared.rs\");\npub fn only_b() {}\n"),
+                (
+                    "shared.rs",
+                    "pub mod deep;\npub struct T;\nimpl T { pub fn s(&self) {} }\n",
+                ),
+            ],
+        );
+        for (dir, text) in [("a", "pub fn in_a() {}\n"), ("b", "fn in_b() {}\n")] {
+            let dir = tmp.path().join("k/src").join(dir);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("deep.rs"), text).unwrap();
+        }
+        let ws = Workspace::scan(tmp.path());
+        let modules = [
+            "k",
+            "k::a",
+            "k::b",
+            "k::again",
+            "k::a::deep",
+            "k::b::deep",
+            "k::again::deep",
+            "k::deep",
+            "k::a::T",
+            "k::b::T",
+            "k::T",
+            "k::shared",
+            "k::a::shared",
+            "k::inline",
+            "k::inline::inner",
+            "k::nowhere",
+        ];
+        let names = ["in_a", "in_b", "only_b", "s", "f", "T"];
+        let mut asked: Vec<(&str, &str)> = modules
+            .iter()
+            .flat_map(|m| names.map(|n| (*m, n)))
+            .collect();
+        let mut found = 0;
+        for _ in 0..2 {
+            let mut used = Resolver::new(&ws);
+            for (module, name) in &asked {
+                let new = Resolver::new(&ws).resolve(module, name);
+                found += usize::from(new.is_ok());
+                assert_eq!(used.resolve(module, name), new, "{module}::{name}");
+            }
+            asked.reverse();
+        }
+        assert!(found > 20 && found < asked.len(), "{found}");
     }
 
     /// A struct, enum, union or type alias with no impl in its module is still a TYPE segment: the refusal
