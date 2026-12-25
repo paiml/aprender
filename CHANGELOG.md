@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
 - **aprender-contracts** `pv lint --gate refinement`, `PV-ONT-033` (the owner's decision of 2026-12-23): a new proof is level 3 when its `models:` entry names a lib test that runs (`relation.test`) and a contract that binds the module names that test. An entry without `test:` earns no level, and a level lost against the base is red. A test counts only when a `mod` line with no cfg but `cfg(test)` reaches its file in a member crate with lib tests on, and only a `cargo test` line that can run it names it. A new proof with a `sorry`, `sorryAx` or other escape is red at every level, and `sorryAx` is now an escape for `pv discharge` too. Library: `refinement::Model` gained `test`, `Judged` gained `tested`, and `refinement_gate::measure` takes the repo root (`#7073`).
-- The `nightly` build is made from the newest commit of `main` whose full test run is green, no longer from the head of `main`. The macOS file is built from that same commit, and a red `main` with nothing newer to build fails the night. (#7073)
+- The `nightly` build is made from the newest commit of `main` whose full test run is green, no longer from the head of `main`. The macOS file is built from that same commit. The night fails when `main` is red with nothing newer to build, and when a commit has been on `main` for over 24 hours with no green full run since the last build. (#7073)
 
 ### Fixed
 

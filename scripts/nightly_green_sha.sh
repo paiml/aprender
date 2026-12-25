@@ -7,7 +7,8 @@
 #       gate <sha>    <sha> is a green full run: ask nightly_manifest.py gate about it. It is never older than the last
 #                     build, and the last build's commit again is "reused" there: nothing new, not a rebuild
 #       red-ci <sha>  the only green commit is the last build's and a newer full run is red: nothing new, main is red
-#       reused <sha>  main has not moved since the last build
+#       reused <sha>  main has not moved since the last build, and no full run of it is red
+#       red-ci <sha>  the last build is the newest green commit and main has waited more than MAX_WAIT_H past it
 #       red-ci <sha>  no commit from main's head down to the last build has a green full run: nothing is built
 #   --self-test
 # EXIT 0 · 1 not measured (GitHub did not answer, or the manifest or the history cannot be read) · 2 usage
@@ -17,12 +18,15 @@ GH="${GH:-gh}"
 JUDGE="${NIGHTLY_JUDGE:-${SELF%/*}/release/sha_checks.sh}"
 REPO="${GITHUB_REPOSITORY:-paiml/aprender}"
 MAX_ASKED=20
+# The night is daily and the clock starts a full run every 3 hours: a commit that was on main at the last night has had
+# a whole day and about 8 full runs. One night may say "nothing new" for a fresh commit; the next one may not.
+MAX_WAIT_H=24
 
 say() { echo "$1" >&2; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
 die() { echo "::error::nightly_green_sha: not measured: $*" >&2; exit 1; }
 
 pick() { # pick <previous manifest, empty on the first night>
-    local head hist last="" ran="" ev out rc c found="" asked="" red="" n=0
+    local head hist last="" ran="" ev out rc c found="" asked="" red="" n=0 first="" waited=0
     head=$(git rev-parse HEAD) || die "no HEAD"
     [ "$(git rev-parse --is-shallow-repository)" = false ] || die "the clone is shallow"
     hist=$(git rev-list --first-parent HEAD) || die "cannot read the history"
@@ -48,13 +52,22 @@ pick() { # pick <previous manifest, empty on the first night>
         fi
         ! grep -qxF -- "$c" <<<"$last" || break # never older than the last build
     done <<<"$hist"
+    if [ -n "$found" ] && [ "$found" != "$head" ] && grep -qxF -- "$found" <<<"$last"; then
+        out=$(git rev-list --first-parent --reverse "$found..HEAD") || die "cannot read the history"
+        first=${out%%$'\n'*}
+        out=$(git log -1 --format=%ct "$first") || die "cannot read the date of $first"
+        waited=$((${NIGHTLY_NOW:-$(date +%s)} - out))
+    fi
     if [ -n "$found" ] && [ -n "$red" ] && grep -qxF -- "$found" <<<"$last"; then
         say "::error::nothing new since ${found:0:9}, and main is red: the full run of ${red:0:9} failed"
+        echo "red-ci $head"
+    elif [ "$waited" -gt $((MAX_WAIT_H * 3600)) ]; then
+        say "::error::nothing new since ${found:0:9}: ${first:0:9} has been on main for $((waited / 3600)) h with no green full run on it or after it"
         echo "red-ci $head"
     elif [ -n "$found" ]; then
         say "main is $(git rev-list --count "$found..HEAD") commit(s) ahead of the night commit ${found:0:9}"
         echo "gate $found"
-    elif grep -qxF -- "$head" <<<"$last"; then
+    elif [ -z "$red" ] && grep -qxF -- "$head" <<<"$last"; then
         say "main has not moved since the last build (${head:0:9}): nothing new"
         echo "reused $head"
     else
