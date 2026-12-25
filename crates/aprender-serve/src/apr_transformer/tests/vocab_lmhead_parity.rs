@@ -200,6 +200,7 @@ fn from_apr_bytes_rejects_tokenizer_exceeding_lm_head_vocab() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -227,6 +228,7 @@ fn from_apr_bytes_rejects_truncated_lm_head_weight() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -254,6 +256,7 @@ fn from_apr_bytes_rejects_truncated_embedding_weight() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -281,6 +284,7 @@ fn from_apr_bytes_rejects_present_zero_byte_lm_head_g6() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -308,6 +312,7 @@ fn from_apr_bytes_rejects_non_2d_lm_head_dims_g6() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -319,4 +324,94 @@ fn from_apr_bytes_rejects_non_2d_lm_head_dims_g6() {
             .expect_err("non-2D lm_head.weight dims must fail closed");
         assert!(err.to_string().contains("dims"), "dims={bad_dims:?}, got: {err}");
     }
+}
+
+#[test]
+fn apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head() {
+    use crate::apr::{AprV2Model, MappedAprModel};
+    use crate::gguf::OwnedQuantizedModel;
+
+    let vocab = 16usize;
+    let hidden = 8usize;
+    let tok_arr = vocab_json_array(vocab);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "max_position_embeddings": 64,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+
+    let mut tensors = base_tensors(vocab, vocab, hidden);
+    let embed_vals: Vec<f32> = (0..vocab * hidden)
+        .map(|i| ((i as f32) - 64.0) * 0.01 + 0.05)
+        .collect();
+    let max_abs = embed_vals.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let scale = max_abs / 127.0;
+    let mut q8_bytes = Vec::with_capacity(4 + embed_vals.len());
+    q8_bytes.extend_from_slice(&scale.to_le_bytes());
+    for &v in &embed_vals {
+        q8_bytes.push((v / scale).round().clamp(-127.0, 127.0) as i8 as u8);
+    }
+    let embed = tensors
+        .iter_mut()
+        .find(|t| t.name == "model.embed_tokens.weight")
+        .expect("embed");
+    embed.dtype = 129; // AprQ8
+    embed.data = q8_bytes;
+
+    let lm = tensors.last_mut().expect("lm_head");
+    lm.dims = vec![vocab as u64, hidden as u64];
+    lm.dtype = DTYPE_F32;
+    lm.data.clear();
+
+    let data = build_apr_v2(&meta, &tensors);
+
+    // 1. AprV2Model::forward (used by `apr check`) must resolve tied lm_head and
+    // produce finite, non-zero logits matching OwnedQuantizedModel::forward.
+    let v2 = AprV2Model::from_bytes(data.clone()).expect("AprV2Model::from_bytes");
+    let v2_logits = v2.forward(&[0]).expect("AprV2Model::forward");
+    assert_eq!(v2_logits.len(), vocab);
+    assert!(
+        v2_logits.iter().any(|&v| v != 0.0),
+        "AprV2Model::forward must not return all-zero logits on tied placeholder"
+    );
+
+    let tmp = tempfile::NamedTempFile::new().expect("temp apr");
+    std::fs::write(tmp.path(), &data).expect("write temp apr");
+    let mapped = MappedAprModel::from_path(tmp.path()).expect("map apr");
+    let packed = OwnedQuantizedModel::from_apr(&mapped).expect("OwnedQuantizedModel::from_apr");
+    let packed_logits = packed.forward(&[0]).expect("OwnedQuantizedModel::forward");
+    assert_eq!(v2_logits.len(), packed_logits.len());
+    let max_diff = v2_logits
+        .iter()
+        .zip(&packed_logits)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_diff < 1e-3,
+        "AprV2Model vs OwnedQuantizedModel logit mismatch: max_diff={max_diff}"
+    );
+
+    // 2. Corrupted 0-byte non-tied tensor must fail closed by name.
+    let mut bad = base_tensors(vocab, vocab, hidden);
+    bad.iter_mut()
+        .find(|t| t.name == "model.norm.weight")
+        .expect("norm")
+        .data
+        .clear();
+    let bad_v2 = AprV2Model::from_bytes(build_apr_v2(&meta, &bad)).expect("parse bad");
+    let err = bad_v2
+        .get_tensor_f32("model.norm.weight")
+        .expect_err("0-byte non-tied norm tensor must fail closed");
+    assert!(
+        err.to_string().contains("model.norm.weight"),
+        "expected tensor name in error, got: {err}"
+    );
 }
