@@ -389,3 +389,24 @@ fn viterbi_window_matches_the_search_over_every_substring() {
         }
     }
 }
+
+/// Theorems/Tokenization/PieceWindow.lean proves its model of the forward pass for each row.
+#[test]
+fn viterbi_gives_the_proved_cases() {
+    type Row = (Vec<(Vec<String>, f32)>, Vec<String>, Vec<Vec<String>>);
+    let lean = include_str!(
+        "../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Tokenization/PieceWindow.lean"
+    );
+    for (pieces, text, tokens) in crate::lean_cases::rows::<Row>(lean, "cases") {
+        // The unknown token is one character, so the window is that of the longest piece.
+        let mut vocab = vec![("?".to_string(), -1000.0)];
+        vocab.extend(pieces.into_iter().map(|(p, score)| (p.concat(), score)));
+        let id = |token: &Vec<String>| {
+            let at = vocab.iter().position(|(p, _)| *p == token.concat());
+            u32::try_from(at.unwrap_or(0)).expect("id")
+        };
+        let want: Vec<u32> = tokens.iter().map(id).collect();
+        let tokenizer = SentencePieceTokenizer::new(vocab.clone(), "?").expect("tokenizer");
+        assert_eq!(tokenizer.encode(&text.concat()), want, "{text:?}");
+    }
+}

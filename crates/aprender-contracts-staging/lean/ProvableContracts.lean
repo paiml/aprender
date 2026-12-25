@@ -115,6 +115,7 @@ import ProvableContracts.Theorems.Softmax.PartitionOfUnity
 import ProvableContracts.Theorems.Softmax.ShiftInvariance
 import ProvableContracts.Theorems.Sparse.SpMVLinear
 import ProvableContracts.Theorems.Tokenization.MergeSweep
+import ProvableContracts.Theorems.Tokenization.PieceWindow
 import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never

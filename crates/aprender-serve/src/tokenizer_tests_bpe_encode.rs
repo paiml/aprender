@@ -430,3 +430,20 @@ fn greedy_encode_matches_its_definition_around_the_32_char_limit() {
         assert_eq!(ids, reference_greedy(&tok, text), "{text:?}");
     }
 }
+
+/// Theorems/Tokenization/PieceWindow.lean proves its model of the greedy loop for each row.
+#[test]
+fn greedy_encode_gives_the_proved_cases() {
+    type Row = (Vec<usize>, usize, Vec<usize>);
+    let lean = include_str!(
+        "../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Tokenization/PieceWindow.lean"
+    );
+    for (lens, n, want) in crate::lean_cases::rows::<Row>(lean, "run_cases") {
+        let mut vocab: Vec<String> = lens.iter().map(|&l| "a".repeat(l)).collect();
+        vocab.push("<unk>".to_string());
+        let tokenizer = BPETokenizer::new(vocab, vec![], "<unk>").expect("tokenizer");
+        let ids = tokenizer.encode(&"a".repeat(n));
+        let got: Vec<usize> = ids.iter().map(|&id| lens[id as usize]).collect();
+        assert_eq!(got, want, "{n} times a, lengths {lens:?}");
+    }
+}

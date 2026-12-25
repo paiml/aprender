@@ -231,6 +231,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `bpe_encode_matches_the_plain_sweep_over_random_rules` compares both on random rules.
 - Not proved: the split at special tokens and the map from tokens to ids, which did not change.
 
+**`ProvableContracts.Theorems.Tokenization.PieceWindow`**
+- Proved: beginning the search for pieces the longest piece before each end gives what trying every
+  start gave, and the 33 places a greedy encoder collects are all it reads.
+- Code: `viterbi_forward` in `crates/aprender-serve/src/tokenizer_sentence_piece.rs`, the greedy
+  encoders in `tokenizer.rs` and `gguf/token.rs` of the same crate.
+- Test: `viterbi_gives_the_proved_cases` and `greedy_encode_gives_the_proved_cases` read the
+  tables of the theorem file; `viterbi_window_matches_the_search_over_every_substring` compares
+  with the search over every substring.
+- Not proved: the step both loops call, and the order of the starts.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

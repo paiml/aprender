@@ -1,0 +1,81 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Two tokenizers stopped looking at parts of the text that no token can fill: the SentencePiece
+    search begins the longest piece before each end, and the greedy encoders collect 33 places.
+  references:
+  - crates/aprender-serve/src/tokenizer_sentence_piece.rs
+  - crates/aprender-serve/src/tokenizer.rs
+  - crates/aprender-serve/src/gguf/token.rs
+equations:
+  window:
+    formula: try(starts from end - M) = try(all starts before end)
+    domain: a text, a score for some pieces, M at least the length of every piece
+    codomain: whatever the step makes of the pieces that have a score
+    lean_theorem: ProvableContracts.PieceWindow.window_is_enough
+  window_cases:
+    formula: 'every row of cases: the windowed forward pass of the model gives the tokens of the row'
+    domain: '7 rows in PieceWindow.lean; the Rust test reads them too'
+    codomain: the tokens of the text
+    lean_theorem: ProvableContracts.PieceWindow.cases_hold
+  run_cases:
+    formula: 'every row of run_cases: the greedy loop of the model cuts the text as the row says'
+    domain: '6 rows in PieceWindow.lean; the Rust test reads them too'
+    codomain: the lengths of the tokens
+    lean_theorem: ProvableContracts.PieceWindow.run_cases_hold
+proof_obligations:
+- id: TPW-EQ-001
+  type: equivalence
+  property: Every end gets what it got when all starts were tried
+  formal: ∀ end ≤ len(text), try(starts from end - M) = try(all starts)
+  applies_to: all
+  lean:
+    theorem: PieceWindow.window_is_enough
+    module: ProvableContracts.Theorems.Tokenization.PieceWindow
+    status: proved
+    notes: >-
+      Limit: the step that both loops call, and the order of the starts, are outside the
+      statement. A changed step or reversed starts are seen by
+      viterbi_window_matches_the_search_over_every_substring, whose scores tie often.
+- id: TPW-EQ-002
+  type: equivalence
+  property: The whole forward pass is unchanged, with the step for an unknown character
+  formal: ∀ text, pass(window, fallback) = pass(all starts, fallback)
+  applies_to: all
+  lean:
+    theorem: PieceWindow.same_forward_pass_with_fallback
+    module: ProvableContracts.Theorems.Tokenization.PieceWindow
+    status: proved
+- id: TPW-EQ-003
+  type: equivalence
+  property: The places a greedy encoder reads and the longest token it tries are unchanged
+  formal: ∀ i ≤ n, collected(n, places)[i] = places[i] ∧ the longest try is the same
+  applies_to: all
+  lean:
+    theorem: PieceWindow.first_places_are_enough
+    module: ProvableContracts.Theorems.Tokenization.PieceWindow
+    status: proved
+falsification_tests:
+- id: FALSIFY-TPW-001
+  rule: The window matches the search over every substring
+  prediction: the same score bits, pieces and ids
+  test: cargo test -p aprender-serve --lib viterbi_window_matches_the_search_over_every_substring
+  if_fails: The window leaves a piece out, or ties go another way
+- id: FALSIFY-TPW-002
+  rule: The greedy encoder matches its definition around the 32 character limit
+  prediction: the same ids as the definition
+  test: cargo test -p aprender-serve --lib greedy_encode_matches_its_definition_around_the_32_char_limit
+  if_fails: Fewer places are collected than the longest token needs
+- id: FALSIFY-TPW-003
+  rule: The forward pass gives the proved cases
+  prediction: SentencePieceTokenizer::encode gives the tokens of every row, ties and unknown characters too
+  test: cargo test -p aprender-serve --lib viterbi_gives_the_proved_cases
+  if_fails: The program does not do what the model of the forward pass does
+- id: FALSIFY-TPW-004
+  rule: The greedy encoder gives the proved cases
+  prediction: BPETokenizer::encode cuts a run of one letter into the lengths of every row
+  test: cargo test -p aprender-serve --lib greedy_encode_gives_the_proved_cases
+  if_fails: The program does not do what the model of the greedy loop does
