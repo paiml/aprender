@@ -205,6 +205,9 @@ full_run_rows() {
     row 1 0 'a hand run on the release branch skips the heavy jobs: nothing is written' rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
     row 1 0 'a red full run: nothing is written' rc_cut.sh 'schedule concl=FAILURE gate=FAILURE' 0
     row 0 3 'mutant (the question deleted) cuts on the quick run alone: the rows above can see that' mutant.sh push 0
+    FAKE_WANT_TOKEN=another row 1 0 'the full run cannot be read: nothing is written' rc_cut.sh schedule 0
+    if grep -qF -- 'REFUSED to cut v1.2.3-rc.1 -- the full run of its commit could not be read' "$d/log"; then echo '  ok   a failed read is said to be one'
+    else echo "  FAIL a failed read is not said to be one: $(tail -n 1 "$d/log")"; fail=1; fi
     rm -rf -- "${d:?}"
     return "$fail"
 }
