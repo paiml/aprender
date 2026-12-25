@@ -85,6 +85,7 @@ import ProvableContracts.Theorems.Inference.DecodeLoop
 import ProvableContracts.Theorems.Inference.DictGet
 import ProvableContracts.Theorems.Inference.Qwen4Messages
 import ProvableContracts.Theorems.Inference.RequestFields
+import ProvableContracts.Theorems.Inference.RunOptions
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
