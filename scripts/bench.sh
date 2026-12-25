@@ -12,6 +12,12 @@ echo ""
 # Configuration - validated to prevent path traversal
 BASELINE_DIR=".performance-baselines"
 
+# The packages to bench. `cargo bench` alone benches the root facade, which has no benchmark.
+PACKAGE_ARGS=()
+for package in ${BENCH_PACKAGES:-aprender-core aprender-compute}; do
+    PACKAGE_ARGS+=(-p "$package")
+done
+
 # Parse arguments
 SAVE_BASELINE=false
 COMPARE_BASELINE=false
@@ -53,7 +59,7 @@ if [ "$SAVE_BASELINE" = true ]; then
     TIMESTAMP="$(date -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m%d_%H%M%S)"
     BASELINE_FILE="$BASELINE_DIR/bench_$TIMESTAMP.txt"
 
-    cargo bench --quiet 2>&1 | tee "$BASELINE_FILE"
+    cargo bench --quiet "${PACKAGE_ARGS[@]}" 2>&1 | tee "$BASELINE_FILE"
 
     echo ""
     echo "✅ Baseline saved to: $BASELINE_FILE"
@@ -70,12 +76,12 @@ elif [ "$COMPARE_BASELINE" = true ]; then
     echo ""
 
     # Run benchmarks with comparison
-    cargo bench --quiet
+    cargo bench --quiet "${PACKAGE_ARGS[@]}"
 
     echo ""
     echo "✅ Benchmark comparison complete"
 else
-    cargo bench --quiet
+    cargo bench --quiet "${PACKAGE_ARGS[@]}"
 fi
 
 echo ""

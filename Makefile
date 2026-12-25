@@ -825,9 +825,14 @@ coverage-open: ## Open HTML coverage report in browser
 		echo "❌ Run 'make coverage' first"; \
 	fi
 
+# The packages whose benchmarks `bench`, `run-bench` and `profile` run. A bare `cargo bench` benches the root
+# package alone, and that facade has no benchmark.
+BENCH_PACKAGES ?= aprender-core aprender-compute
+export BENCH_PACKAGES
+
 # Profiling (requires aprender-profile)
 profile:
-	aprender-profile --function-time --source -- cargo bench
+	aprender-profile --function-time --source -- cargo bench $(BENCH_PACKAGES:%=-p %)
 
 # Does a hot path do more work than its complexity class allows? Counts instructions at two sizes, so a busy
 # machine does not change the answer. Cases: crates/apr-cli/tests/perf_growth.rs. Wants valgrind; without it, it
@@ -839,9 +844,9 @@ perf: ## Fail if a hot path grows faster than declared (one case: CASE=pagerank)
 perf-ab: ## Time the hot paths against another commit: BASE=main [CASE=gemm]
 	@bash scripts/perf_ab.sh "$(BASE)" "$(CASE)"
 
-# Benchmarks
+# Benchmarks, of other packages with BENCH_PACKAGES="aprender-rag aprender-graph"
 bench:
-	cargo bench
+	cargo bench $(BENCH_PACKAGES:%=-p %)
 
 # APR-071 V1 (#4954): reference TTFT ÷ apr TTFT with its 95% lower bound, on
 # THIS host. Starts the pinned llama.cpp and `apr serve run` on the same GGUF and
