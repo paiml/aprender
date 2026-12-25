@@ -18,6 +18,31 @@ impl TextEncoder {
     }
 }
 
+/// The `added_tokens` of a tokenizer.json, token to id.
+fn json_added_tokens(json: &serde_json::Value) -> HashMap<String, u32> {
+    json.get("added_tokens")
+        .and_then(|arr| arr.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let content = t.get("content")?.as_str()?;
+            let id = t.get("id")?.as_u64()? as u32;
+            Some((content.to_string(), id))
+        })
+        .collect()
+}
+
+/// The `"left right"` entries of a tokenizer.json's `merges`, split at the first space.
+fn json_merge_rules(merges: &[serde_json::Value]) -> Vec<(String, String)> {
+    merges
+        .iter()
+        .filter_map(|m| {
+            let (left, right) = m.as_str()?.split_once(' ')?;
+            Some((left.to_string(), right.to_string()))
+        })
+        .collect()
+}
+
 impl AprV2Model {
 
     /// Encode text to token IDs using embedded BPE tokenizer (PMAT-172: Fail-Fast)
@@ -57,112 +82,25 @@ impl AprV2Model {
 
         // PMAT-172: APR files MUST use embedded tokenizer - NO FALLBACK
         if model_path.extension().is_some_and(|e| e == "apr") {
-            match Self::load(model_path) {
-                Ok(model) => {
-                    // Try BPE tokenizer first
-                    if let Some(tokenizer) = model.load_embedded_bpe_tokenizer() {
-                        return Some(TextEncoder::Bpe(tokenizer));
-                    }
-                    // GH-366: Try SentencePiece tokenizer (Unigram models)
-                    if let Some(tokenizer) = model.load_embedded_sentencepiece_tokenizer() {
-                        return Some(TextEncoder::SentencePiece(tokenizer));
-                    }
-                    // PMAT-172: FAIL FAST - No embedded tokenizer found
-                    eprintln!("\n[PMAT-172] ERROR: APR file missing embedded tokenizer.");
-                    eprintln!("           APR format requires self-contained tokenizer.");
-                    eprintln!(
-                        "           Re-convert with: apr convert <source>.gguf -o {}",
-                        model_path.display()
-                    );
-                    eprintln!("           Or use the original GGUF file directly.\n");
-                    return None;
-                },
-                Err(e) => {
-                    eprintln!("[PMAT-172] Error loading APR file: {}", e);
-                    return None;
-                },
-            }
+            return Self::load_embedded_text_encoder(model_path);
         }
 
         // For non-APR files (SafeTensors), use sibling tokenizer.json ONLY
         // NO fallback to HuggingFace cache (PMAT-172: removed Silent Failure Recovery)
-        // GAP-UX-002: Try hash-prefixed first, then plain filename
-        let tokenizer_path = match find_sibling_file(model_path, "tokenizer.json") {
-            Some(path) => path,
-            None => {
-                eprintln!(
-                    "\n[PMAT-172] ERROR: No tokenizer found for {}.",
-                    model_path.display()
-                );
-                let stem = model_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("model");
-                eprintln!(
-                    "           Expected sibling file: {}.tokenizer.json or tokenizer.json",
-                    stem
-                );
-                eprintln!(
-                    "           For SafeTensors models, tokenizer.json must be in same directory.\n"
-                );
-                return None;
-            },
-        };
-
-        let content = match fs::read_to_string(&tokenizer_path) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[PMAT-172] Error reading tokenizer.json: {}", e);
-                return None;
-            },
-        };
-
-        let json: serde_json::Value = match serde_json::from_str(&content) {
-            Ok(j) => j,
-            Err(e) => {
-                eprintln!("[PMAT-172] Error parsing tokenizer.json: {}", e);
-                return None;
-            },
-        };
+        let json = Self::read_sibling_tokenizer_json(model_path)?;
+        let model = json.get("model")?;
 
         // Extract vocabulary (token -> id)
-        let vocab_obj = json.get("model")?.get("vocab")?;
-        let vocab_map = vocab_obj.as_object()?;
-        let token_to_id: HashMap<String, u32> = vocab_map
+        let token_to_id: HashMap<String, u32> = model
+            .get("vocab")?
+            .as_object()?
             .iter()
             .filter_map(|(token, id)| Some((token.clone(), id.as_u64()? as u32)))
             .collect();
 
         // F-REGR-231: Extract added_tokens (special tokens like <|im_start|>, <|im_end|>)
-        let special_tokens: HashMap<String, u32> = json
-            .get("added_tokens")
-            .and_then(|arr| arr.as_array())
-            .map(|tokens| {
-                tokens
-                    .iter()
-                    .filter_map(|t| {
-                        let content = t.get("content")?.as_str()?;
-                        let id = t.get("id")?.as_u64()? as u32;
-                        Some((content.to_string(), id))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // Extract merges
-        let merges = json.get("model")?.get("merges")?.as_array()?;
-        let merge_rules: Vec<(String, String)> = merges
-            .iter()
-            .filter_map(|m| {
-                let s = m.as_str()?;
-                let parts: Vec<&str> = s.splitn(2, ' ').collect();
-                if parts.len() == 2 {
-                    Some((parts[0].to_string(), parts[1].to_string()))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let special_tokens = json_added_tokens(&json);
+        let merge_rules = json_merge_rules(model.get("merges")?.as_array()?);
 
         // Encode-only: nothing here decodes, so the id-indexed table and bos/eos stay empty.
         Some(TextEncoder::Bpe(BpeTokenizer {
@@ -173,6 +111,60 @@ impl AprV2Model {
             eos_id: None,
             special_tokens,
         }))
+    }
+
+    /// The tokenizer inside an .apr file: BPE, else SentencePiece, else an error (PMAT-172).
+    fn load_embedded_text_encoder(model_path: &Path) -> Option<TextEncoder> {
+        let model = Self::load(model_path)
+            .inspect_err(|e| eprintln!("[PMAT-172] Error loading APR file: {}", e))
+            .ok()?;
+        // Try BPE tokenizer first
+        if let Some(tokenizer) = model.load_embedded_bpe_tokenizer() {
+            return Some(TextEncoder::Bpe(tokenizer));
+        }
+        // GH-366: Try SentencePiece tokenizer (Unigram models)
+        if let Some(tokenizer) = model.load_embedded_sentencepiece_tokenizer() {
+            return Some(TextEncoder::SentencePiece(tokenizer));
+        }
+        // PMAT-172: FAIL FAST - No embedded tokenizer found
+        eprintln!("\n[PMAT-172] ERROR: APR file missing embedded tokenizer.");
+        eprintln!("           APR format requires self-contained tokenizer.");
+        eprintln!(
+            "           Re-convert with: apr convert <source>.gguf -o {}",
+            model_path.display()
+        );
+        eprintln!("           Or use the original GGUF file directly.\n");
+        None
+    }
+
+    /// The parsed tokenizer.json next to a model file.
+    ///
+    /// GAP-UX-002: the hash-prefixed name is tried first, then the plain one.
+    fn read_sibling_tokenizer_json(model_path: &Path) -> Option<serde_json::Value> {
+        let Some(tokenizer_path) = find_sibling_file(model_path, "tokenizer.json") else {
+            eprintln!(
+                "\n[PMAT-172] ERROR: No tokenizer found for {}.",
+                model_path.display()
+            );
+            let stem = model_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("model");
+            eprintln!(
+                "           Expected sibling file: {}.tokenizer.json or tokenizer.json",
+                stem
+            );
+            eprintln!(
+                "           For SafeTensors models, tokenizer.json must be in same directory.\n"
+            );
+            return None;
+        };
+        let content = fs::read_to_string(&tokenizer_path)
+            .inspect_err(|e| eprintln!("[PMAT-172] Error reading tokenizer.json: {}", e))
+            .ok()?;
+        serde_json::from_str(&content)
+            .inspect_err(|e| eprintln!("[PMAT-172] Error parsing tokenizer.json: {}", e))
+            .ok()
     }
 
     // PMAT-172: Removed find_tokenizer_json_in_cache() — loading a stale

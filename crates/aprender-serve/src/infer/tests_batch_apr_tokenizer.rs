@@ -5,7 +5,8 @@ use super::{
     find_fallback_tokenizer, run_batch_apr, run_batch_loop, AprDecoder, BatchInferenceConfig,
     BatchModel, BatchStats,
 };
-use crate::apr::{AprV2Model, BpeTokenizer};
+use crate::apr::{AprV2Model, BpeTokenizer, TextEncoder};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The tiny executable APR with `tokenizer` (JSON members) added to its metadata.
@@ -272,6 +273,92 @@ fn a_decoder_with_no_tokenizer_yet_looks_again() {
     std::fs::remove_file(&path).expect("remove model");
     std::fs::remove_file(dir.path().join("tokenizer.json")).expect("remove tokenizer");
     assert_eq!(decoder.tokenizer(&path).expect("kept").decode(&[3]), "u");
+}
+
+/// The encoder of a sibling tokenizer.json as it was read before: vocabulary, rules, specials.
+#[allow(clippy::type_complexity)]
+fn reference_sibling_encoder(
+    content: &str,
+) -> Option<(
+    HashMap<String, u32>,
+    Vec<(String, String)>,
+    HashMap<String, u32>,
+)> {
+    let json: serde_json::Value = serde_json::from_str(content).ok()?;
+    let vocab_obj = json.get("model")?.get("vocab")?;
+    let vocab_map = vocab_obj.as_object()?;
+    let token_to_id = vocab_map
+        .iter()
+        .filter_map(|(token, id)| Some((token.clone(), id.as_u64()? as u32)))
+        .collect();
+    let special_tokens = json
+        .get("added_tokens")
+        .and_then(|arr| arr.as_array())
+        .map(|tokens| {
+            tokens
+                .iter()
+                .filter_map(|t| {
+                    let content = t.get("content")?.as_str()?;
+                    let id = t.get("id")?.as_u64()? as u32;
+                    Some((content.to_string(), id))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let merges = json.get("model")?.get("merges")?.as_array()?;
+    let merge_rules = merges
+        .iter()
+        .filter_map(|m| {
+            let s = m.as_str()?;
+            let parts: Vec<&str> = s.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                Some((parts[0].to_string(), parts[1].to_string()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some((token_to_id, merge_rules, special_tokens))
+}
+
+#[test]
+fn a_sibling_tokenizer_json_is_read_as_before() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("model.safetensors");
+    std::fs::write(&path, b"").expect("write");
+    let mut readable = 0;
+    for content in [
+        SIBLING,
+        "",
+        "{",
+        "[]",
+        "{}",
+        r#"{"model": 3}"#,
+        r#"{"model": {"merges": []}}"#,
+        r#"{"model": {"vocab": ["a"], "merges": []}}"#,
+        r#"{"model": {"vocab": {"a": 0}}}"#,
+        r#"{"model": {"vocab": {"a": 0}, "merges": {}}}"#,
+        r#"{"model": {"vocab": {}, "merges": []}}"#,
+        // An id that is no u64, one that does not fit u32, and rules of every odd form.
+        r#"{"model": {"vocab": {"a": 0, "b": -1, "c": "2", "d": 4294967297},
+            "merges": ["a b", "ab", "a b c", " a", "a ", " ", "", 7, ["a", "b"], null, "a  b"]}}"#,
+        r#"{"model": {"vocab": {"a": 0}, "merges": []}, "added_tokens": {"content": "x", "id": 1}}"#,
+        r#"{"model": {"vocab": {"a": 0}, "merges": []}, "added_tokens": [
+            {"content": "x", "id": 1}, {"content": "x", "id": 2}, {"id": 3}, {"content": "y"},
+            {"content": 4, "id": 4}, {"content": "z", "id": -5}, 6, null]}"#,
+    ] {
+        std::fs::write(dir.path().join("tokenizer.json"), content).expect("write");
+        let got = AprV2Model::load_text_encoder(&path).map(|encoder| match encoder {
+            TextEncoder::Bpe(t) => {
+                assert!(t.id_to_token.is_empty() && t.bos_id.is_none() && t.eos_id.is_none());
+                (t.token_to_id, t.merge_rules, t.special_tokens)
+            },
+            TextEncoder::SentencePiece(_) => unreachable!("a sibling is BPE"),
+        });
+        readable += usize::from(got.is_some());
+        assert_eq!(got, reference_sibling_encoder(content), "{content}");
+    }
+    assert_eq!(readable, 5);
 }
 
 #[test]
