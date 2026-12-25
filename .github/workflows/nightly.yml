@@ -389,9 +389,8 @@ jobs:
             dist-darwin/apr-aarch64-apple-darwin.tar.gz.sha256
     permissions:
       contents: write
-  # The night's commit for the lanes that run on their own crons (#7073): the `night commit <sha>` step of the newest night
-  # run, the gate's or an earlier lane's. Empty when there is none yet: the lanes then measure their run's own commit,
-  # and the train counts them for that commit only.
+  # The night commit for the lanes on their own crons (#7073): `night commit <sha>` of tonight's scheduled gate. Empty when
+  # none is named: the lanes then measure their run's own commit, and the train counts them for that commit only.
   night-c:
     name: night commit
     if: >-
