@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # full_run_clock.sh — the full test run of main by the clock.
 # A FULL RUN is a run of ci.yml on main with event schedule or workflow_dispatch. A push run is not one.
-# clock   Starts ci.yml on main, unless a full run is waiting or going, or the newest commit has one with a verdict.
+# clock   Starts ci.yml on main unless a full run younger than 12 h is waiting or going, or the newest commit has a verdict.
 # USAGE   clock [--dry-run] | --self-test (planted runs, no network); --repo O/R
 # EXIT    0 done or nothing to do · 1 a read or a write failed · 2 caller error
 set -euo pipefail
@@ -21,11 +21,16 @@ read_runs() { # read_runs <out> [query]: the full runs of ci.yml on main, newest
 }
 
 clock() { # clock <dry: true|false>
-    local head going had
+    local head open going had
     head=$("$GH" api "repos/$REPO/commits/main" --jq .sha) || die "cannot read the newest commit of main; nothing started"
     [[ $head =~ ^[0-9a-f]{40}$ ]] || die "the newest commit of main reads '$head'; nothing started"
     read_runs "$T/runs" || die "cannot read the full runs; nothing started"
-    going=$(jq -r '[.[] | select(.status != "completed")][0] // empty | "run \(.id) \(.status), made \(.created)"' "$T/runs")
+    # a run GitHub never ends must not stop the clock: after 12 h it is not there. An age not read is an error.
+    open=$(jq -r --argjson now "${CLOCK_NOW:-null}" '.[] | select(.status != "completed") | (($now // now) - (.created | fromdateiso8601)) as $a
+        | "\(if $a > 43200 then "ghost" else "young" end) run \(.id) \(.status), made \(.created), \($a / 3600 | floor) h old"' "$T/runs") \
+        || die "cannot read the age of a full run; nothing started"
+    sed -n 's/^ghost /not counted, older than 12 h: /p' <<<"$open"
+    going=$(sed -n '/^young /{s///p;q}' <<<"$open")
     [ -z "$going" ] || { echo "no start: a full run is waiting or going ($going)"; return 0; }
     had=$(jq -r --arg h "$head" '[.[] | select(.sha == $h and (.conclusion | IN("success", "failure", "timed_out")))][0]
         // empty | "run \(.id) \(.conclusion)"' "$T/runs")
@@ -38,7 +43,7 @@ clock() { # clock <dry: true|false>
 
 # ── the case table ──────────────────────────────────────────────────────────
 self_test() {
-    local d fails=0 rows=0
+    local d st fails=0 rows=0
     d="$(mktemp -d)"; SCRATCH+=("$d")
     cat >"$d/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -60,14 +65,12 @@ EOF
             "$1" "$2" "$3" "$c" "$5" "$1"
     }
     list() { local IFS=,; printf '{"workflow_runs":[%s]}' "$*"; }
-    world() { # world <schedule runs...>: the newest commit is C, no hand run
-        printf '%s\n' "$C" >"$d/head"; list "$@" >"$d/schedule"; list >"$d/dispatch"
-    }
+    world() { printf '%s\n' "$C" >"$d/head"; list "$@" >"$d/schedule"; list >"$d/dispatch"; } # schedule runs; head is C
     check() { # check <name> <want rc> <fail substr> "<args>" <+must|-must-not on output and gh calls>...
         local name="$1" want="$2" fail="$3" args="$4" got=0 out all p ok=1
         shift 4; rows=$((rows + 1)); : >"$d/calls"
         # shellcheck disable=SC2086
-        out=$(env D="$d" FAIL="$fail" GH="$d/gh" bash "${BASH_SOURCE[0]}" $args --repo o/r 2>&1) || got=$?
+        out=$(env D="$d" FAIL="$fail" CLOCK_NOW="${CLOCK_NOW:-1767333600}" GH="$d/gh" bash "${BASH_SOURCE[0]}" $args --repo o/r 2>&1) || got=$?
         all="$(cat "$d/calls")"$'\n'"$out"
         [ "$got" = "$want" ] || ok=0
         for p in "$@"; do
@@ -90,13 +93,20 @@ EOF
     check clock_new_commit_starts_one 0 "" clock "$S"
     world
     check clock_no_run_at_all_starts_one 0 "" clock "$S"
-    local st
     for st in queued in_progress waiting pending requested; do
         world "$(r 2 $B $st null 02)" "$(r 1 $A completed success 01)"
         check "clock_${st}_run_blocks" 0 "" clock "$N" "+is waiting or going (run 2 $st"
     done
     world; list "$(r 3 $B queued null 02)" >"$d/dispatch"
     check clock_hand_run_waiting_blocks 0 "" clock "$N" "+run 3 queued"
+    world "$(r 2 $B queued null 02)"  # made 2026-01-02T00:00Z; a run older than 12 h is one GitHub never ends
+    CLOCK_NOW=1767355140 check clock_run_of_11h59_counts 0 "" clock "$N" "+is waiting or going (run 2 queued"
+    CLOCK_NOW=1767355260 check clock_run_of_12h01_is_not_there 0 "" clock "$S" "+not counted, older than 12 h: run 2 queued" "+12 h old"
+    CLOCK_NOW=null check clock_the_real_time_is_read 0 "" clock "$S" "+older than 12 h: run 2"  # a run of 2026-01-02
+    world "$(r 3 $B in_progress null 02)" "$(r 1 $A queued null 01)"
+    check clock_young_beside_a_ghost_counts 0 "" clock "$N" "+(run 3 in_progress" "+older than 12 h: run 1"
+    world "$(r 2 $B queued null 02)"; sed -i 's/2026-01-02T00:00:00Z/x/' "$d/schedule"
+    check clock_unreadable_age_is_red 1 "" clock "$N" "+cannot read the age"
     world
     check clock_dry_run_starts_nothing 0 "" "clock --dry-run" "$N" "+would start"
     DRY_RUN=true check clock_dry_run_by_environment_starts_nothing 0 "" clock "$N" "+would start"
