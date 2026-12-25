@@ -1,0 +1,45 @@
+# PROBE, never merged. What does the JOB'S OWN token answer about a user's right to push here?
+# Prints a letter, the HTTP status and the level words. No login, token, header or scope line.
+name: probe gate job token
+
+on:
+  push:
+    branches: [probe/gate-job-token-levels]
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: [self-hosted, gate-light, gate-light-org]
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Ask with the job token only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          unset GITHUB_TOKEN
+          command -v gh >/dev/null || { echo "gh is missing on this seat"; exit 1; }
+          command -v jq >/dev/null || { echo "jq is missing on this seat"; exit 1; }
+          GH_CONFIG_DIR=$(mktemp -d "${RUNNER_TEMP:?}/gh-empty.XXXXXX") || exit 1
+          export GH_CONFIG_DIR
+
+          ask() { # letter login
+            local raw status body
+            raw=$(gh api -i "repos/${REPO}/collaborators/$2/permission" 2>/dev/null) || true
+            status=$(awk 'NR==1 && /^HTTP/ {print $2}' <<<"$raw")
+            body=$(awk 'f {print} /^\r?$/ {f=1}' <<<"$raw")
+            echo "answer $1 status=${status:-none} $(jq -r '"permission=\(.permission // "-") role_name=\(.role_name // "-") not_a_user=\((.message // "") | endswith("is not a user"))"' <<<"$body" 2>/dev/null)"
+          }
+
+          # a = admin, b = maintain or write and no admin, c = stranger: by account number, so that
+          # no login stands in this file or in the log. d = a name that nobody has.
+          for pair in a:58792 b:362853 c:583231; do
+            login=$(gh api "user/${pair#*:}" --jq .login 2>/dev/null) || login=""
+            if [ -n "$login" ]; then ask "${pair%%:*}" "$login"; else echo "answer ${pair%%:*} number did not resolve"; fi
+          done
+          ask d paiml-pr-gate-sentinel-no-such-user
