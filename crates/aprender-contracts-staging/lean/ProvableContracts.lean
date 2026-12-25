@@ -98,6 +98,7 @@ import ProvableContracts.Theorems.MatMul.TileOrder
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound
 import ProvableContracts.Theorems.Quantization.PaddedRows
+import ProvableContracts.Theorems.Quantization.FiveBitCodes
 import ProvableContracts.Theorems.Quantization.RoundtripBound
 import ProvableContracts.Theorems.Quantization.RowGroups
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition

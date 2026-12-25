@@ -88,6 +88,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_q8_0_block_error_within_proved_bound`.
 - Not proved: the 32-bit rounding on the way, and values that are not finite.
 
+**`ProvableContracts.Theorems.Quantization.FiveBitCodes`**
+- Proved: bit `k % 8` of byte `k / 8` is the fifth bit of code `k`, and with its nibble it gives the
+  stored code back, for all 32 codes of a `Q5_0` or `Q5_1` block. Subtracting 16 in a signed byte
+  never wraps.
+- Code: `q5_0_block` and `q5_1_block` in `crates/aprender-serve/src/quantize/dequant.rs`.
+- Test: `falsify_qo_006_q5_blocks_decode_to_the_same_bits_with_avx2`.
+- Not proved: that the vector instructions do these steps, and the rounding of the 32-bit floats.
+
 **`ProvableContracts.Theorems.FP8.BlockScale`**
 - Proved: with one scale for each block of a matrix, every value finds its scale inside the table,
   and writer and matrix product use the same one. An accepted scale is 0 or a positive normal float.

@@ -75,6 +75,26 @@ proof_obligations:
   property: SIMD quantization equivalence
   tolerance: 0.0
   applies_to: simd
+- id: QO-EQ-006
+  type: equivalence
+  property: A Q5_0 or Q5_1 block decodes to the stored codes, with and without AVX2
+  formal: ∀ k < 32. code(nibble k, bit (k % 8) of high byte (k / 8)) = stored code k
+  tolerance: 0.0
+  applies_to: all
+  lean:
+    theorem: FiveBitCodes.decode_encode
+    module: ProvableContracts.Theorems.Quantization.FiveBitCodes
+    status: proved
+    depends_on:
+    - FiveBitCodes.fifth_eq_testBit
+    - FiveBitCodes.signed_byte
+    - FiveBitCodes.or_eq_add
+    mathlib_imports:
+    - Mathlib.Data.Nat.Bitwise
+    - Mathlib.Data.BitVec
+    notes: The two ways of the decoder read the same bit for each code. signed_byte and
+      or_eq_add cover the steps that only the vector code takes. The vector instructions
+      and the float rounding are not modelled; the test compares the bits.
 falsification_tests:
 - id: FALSIFY-QO-001
   rule: Size ordering
@@ -101,6 +121,12 @@ falsification_tests:
   prediction: SIMD quantization matches scalar
   test: 'proptest: compare scalar vs SIMD quantization'
   if_fails: SIMD rounding differs from scalar
+- id: FALSIFY-QO-006
+  rule: A Q5_0 or Q5_1 block decodes to the stored codes, with and without AVX2
+  prediction: Blocks with every special scale and minimum, with each packed bit alone and
+    with random bytes give the bits of the old decoder, on both paths
+  test: cargo test -p aprender-serve --lib falsify_qo_006_q5_blocks_decode_to_the_same_bits_with_avx2
+  if_fails: The vector path reads the fifth bit of another code, or rounds differently
 kani_harnesses:
 - id: KANI-QO-001
   obligation: QO-MON-001
