@@ -918,3 +918,120 @@ fn test_gh013_boolean_supported() {
     assert_eq!(flag_col.unique_count, 2);
     assert!(!flag_col.is_constant());
 }
+
+/// FALSIFY-DATA-QUALITY-KEYS-001: two different values are never counted as one.
+#[test]
+fn falsify_data_quality_keys_001_every_value_is_read() {
+    use arrow::array::{
+        Array, ArrayRef, Date32Array, Decimal128Array, LargeStringArray, ListBuilder,
+        StringBuilder, StructArray, TimestampSecondArray,
+    };
+
+    fn check(columns: Vec<(&str, ArrayRef)>) -> QualityReport {
+        let batch = RecordBatch::try_from_iter(columns).expect("batch");
+        let dataset = ArrowDataset::from_batch(batch).expect("dataset");
+        QualityChecker::new().check(&dataset).expect("check")
+    }
+
+    // Four rows, four different values in every column.
+    let times: ArrayRef =
+        Arc::new(TimestampSecondArray::from(vec![1, 2, 3, 4]).with_timezone("UTC"));
+    let at = Arc::new(Field::new("at", times.data_type().clone(), false));
+    let mut texts = ListBuilder::new(StringBuilder::new());
+    texts.append_value([Some("a\",\"b")]);
+    texts.append_value([Some("a"), Some("b")]);
+    texts.append_value([None::<&str>]);
+    texts.append_value([Some("null")]);
+    let columns: [(&str, ArrayRef); 6] = [
+        ("date", Arc::new(Date32Array::from(vec![1, 2, 3, 4]))),
+        (
+            "record",
+            Arc::new(StructArray::from(vec![(at, Arc::clone(&times))])),
+        ),
+        ("time", times),
+        ("decimal", Arc::new(Decimal128Array::from(vec![1, 2, 3, 4]))),
+        (
+            "large_text",
+            Arc::new(LargeStringArray::from(vec!["a", "b", "c", "d"])),
+        ),
+        ("texts", Arc::new(texts.finish())),
+    ];
+    for (name, array) in columns {
+        let report = check(vec![(name, array)]);
+        assert_eq!(report.columns[name].unique_count, 4, "{name}");
+        assert_eq!(report.duplicate_row_count, 0, "{name}");
+    }
+
+    // Rows: a missing value is not the text "NULL", and the two cells of a row
+    // do not run together. Both pairs collide in either column order.
+    let left = StringArray::from(vec![Some("NULL"), None, Some("a|a"), Some("a")]);
+    let right = StringArray::from(vec!["x", "x", "a", "a|a"]);
+    let report = check(vec![
+        ("left", Arc::new(left) as ArrayRef),
+        ("right", Arc::new(right)),
+    ]);
+    assert_eq!(report.duplicate_row_count, 0, "rows");
+
+    // A date outside the calendar cannot be shown: the check is refused, and
+    // the column and its type are named.
+    let days: ArrayRef = Arc::new(Date32Array::from(vec![i32::MAX, i32::MAX - 1]));
+    let batch = RecordBatch::try_from_iter([("day", days)]).expect("batch");
+    let dataset = ArrowDataset::from_batch(batch).expect("dataset");
+    let refused = QualityChecker::new()
+        .check(&dataset)
+        .expect_err("a column that was not read gives no report")
+        .to_string();
+    assert!(refused.contains("column 'day' (Date32)"), "{refused}");
+}
+
+/// FALSIFY-DATA-QUALITY-KEYS-002: values inside a list are kept apart too.
+#[test]
+fn falsify_data_quality_keys_002_inside_a_list() {
+    use arrow::{
+        array::{Array, ArrayRef, BinaryArray, Date32Array, ListArray, TimestampSecondArray},
+        buffer::OffsetBuffer,
+        compute::cast,
+    };
+
+    // A list column whose rows take `lengths` values each from `values`.
+    fn lists(values: ArrayRef, lengths: &[usize]) -> ArrayRef {
+        let item = Arc::new(Field::new("item", values.data_type().clone(), true));
+        let offsets = OffsetBuffer::from_lengths(lengths.iter().copied());
+        Arc::new(ListArray::new(item, offsets, values, None))
+    }
+    fn check(column: ArrayRef) -> crate::error::Result<QualityReport> {
+        let batch = RecordBatch::try_from_iter([("c", column)]).expect("batch");
+        let dataset = ArrowDataset::from_batch(batch).expect("dataset");
+        QualityChecker::new().check(&dataset)
+    }
+
+    // The empty list is not a list of one empty byte string, also when the
+    // byte strings are held in a dictionary.
+    let plain = lists(Arc::new(BinaryArray::from(vec![&b""[..]])), &[0, 1]);
+    let keys = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Binary));
+    let item = Arc::new(Field::new("item", keys, true));
+    let keyed = cast(&plain, &DataType::List(item)).expect("dictionary");
+    for column in [plain, keyed] {
+        let report = check(column).expect("check");
+        assert_eq!(report.columns["c"].unique_count, 2, "bytes");
+        assert_eq!(report.duplicate_row_count, 0, "bytes");
+    }
+
+    // A date outside the calendar inside a list is refused, not counted as the
+    // text of its error.
+    let days = lists(Arc::new(Date32Array::from(vec![i32::MAX])), &[1]);
+    let refused = check(days).expect_err("not shown").to_string();
+    assert!(refused.contains("column 'c' (List"), "{refused}");
+
+    // A list view of times with a zone name is read, as a list is.
+    let times: ArrayRef = Arc::new(TimestampSecondArray::from(vec![1, 2]).with_timezone("UTC"));
+    let item = Arc::new(Field::new("item", times.data_type().clone(), true));
+    let list = lists(times, &[1, 1]);
+    for view in [
+        DataType::ListView(Arc::clone(&item)),
+        DataType::LargeListView(item),
+    ] {
+        let report = check(cast(&list, &view).expect("list view")).expect("check");
+        assert_eq!(report.columns["c"].unique_count, 2, "{view}");
+    }
+}

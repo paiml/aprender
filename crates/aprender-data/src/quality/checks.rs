@@ -3,7 +3,20 @@
 //! Types for representing data quality issues and the checker that detects
 //! them.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use arrow::{
+    array::Array,
+    compute::cast,
+    datatypes::{DataType, Field, FieldRef},
+    error::ArrowError,
+    util::display::{
+        ArrayFormatter, ArrayFormatterFactory, DisplayIndex, FormatOptions, FormatResult,
+    },
+};
 
 use crate::{
     dataset::{ArrowDataset, Dataset},
@@ -249,6 +262,104 @@ impl Default for QualityThresholds {
     }
 }
 
+/// The type a column is read as. Zone names such as `UTC` cannot be parsed in
+/// this build, and the stored number is the UTC time already, so every zone is
+/// written as `+00:00`. A dictionary is read as its values, and a duration as
+/// its number, because one too long for the calendar library would
+/// read as `<invalid>`.
+fn shown_type(data_type: &DataType) -> DataType {
+    let field =
+        |f: &FieldRef| Arc::new(f.as_ref().clone().with_data_type(shown_type(f.data_type())));
+    match data_type {
+        DataType::Timestamp(unit, Some(_)) => DataType::Timestamp(*unit, Some("+00:00".into())),
+        DataType::Duration(_) => DataType::Int64,
+        DataType::List(f) => DataType::List(field(f)),
+        DataType::LargeList(f) => DataType::LargeList(field(f)),
+        DataType::FixedSizeList(f, size) => DataType::FixedSizeList(field(f), *size),
+        DataType::Struct(fields) => DataType::Struct(fields.iter().map(field).collect()),
+        DataType::ListView(f) => DataType::ListView(field(f)),
+        DataType::LargeListView(f) => DataType::LargeListView(field(f)),
+        DataType::Map(entries, sorted) => DataType::Map(field(entries), *sorted),
+        DataType::Dictionary(_, value) => shown_type(value),
+        other => other.clone(),
+    }
+}
+
+/// Bytes are shown as hex digits, so no bytes show as nothing, and a list of
+/// one empty byte string would read as the empty list. Inside a list or a
+/// record they are therefore written as `x'..'`.
+#[derive(Debug)]
+struct MarkedBytes;
+
+struct Marked<'a> {
+    array: &'a dyn Array,
+    hex: ArrayFormatter<'a>,
+}
+
+impl DisplayIndex for Marked<'_> {
+    fn write(&self, row: usize, out: &mut dyn std::fmt::Write) -> FormatResult {
+        if self.array.is_null(row) {
+            out.write_str("null")?;
+        } else {
+            write!(out, "x'{}'", self.hex.value(row))?;
+        }
+        Ok(())
+    }
+}
+
+impl ArrayFormatterFactory for MarkedBytes {
+    fn create_array_formatter<'a>(
+        &self,
+        array: &'a dyn Array,
+        options: &FormatOptions<'a>,
+        _field: Option<&'a Field>,
+    ) -> std::result::Result<Option<ArrayFormatter<'a>>, ArrowError> {
+        if !matches!(
+            array.data_type(),
+            DataType::Binary
+                | DataType::LargeBinary
+                | DataType::BinaryView
+                | DataType::FixedSizeBinary(_)
+        ) {
+            return Ok(None);
+        }
+        let hex = ArrayFormatter::try_new(array, options)?;
+        let marked = Box::new(Marked { array, hex });
+        Ok(Some(ArrayFormatter::new(marked, options.safe())))
+    }
+}
+
+/// The values of one column as Arrow shows them, `None` for a missing value.
+/// Two different values have two different texts.
+///
+/// # Errors
+/// Returns an error when Arrow cannot show the type or one of the values.
+fn column_values(array: &dyn Array) -> std::result::Result<Vec<Option<String>>, ArrowError> {
+    let array = cast(array, &shown_type(array.data_type()))?;
+    // Texts inside a list or a record are quoted, so that the text "null" is
+    // not a missing value and the text "a, b" is not two texts.
+    let quoted = !matches!(
+        array.data_type(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    );
+    // Without `with_display_error(false)` a value inside a list or a record
+    // that cannot be shown becomes an error text, and counts as data.
+    let options = FormatOptions::new()
+        .with_null("null")
+        .with_quoted_strings(quoted)
+        .with_display_error(false)
+        .with_formatter_factory(Some(&MarkedBytes));
+    let formatter = ArrayFormatter::try_new(array.as_ref(), &options)?;
+    let nulls = array.logical_nulls();
+
+    (0..array.len())
+        .map(|row| match &nulls {
+            Some(nulls) if nulls.is_null(row) => Ok(None),
+            _ => formatter.value(row).try_to_string().map(Some),
+        })
+        .collect()
+}
+
 /// Data quality checker
 pub struct QualityChecker {
     pub(crate) thresholds: QualityThresholds,
@@ -333,7 +444,7 @@ impl QualityChecker {
         }
 
         // Collect all data
-        let (column_data, row_count) = self.collect_data(dataset);
+        let (column_data, row_count) = self.collect_data(dataset)?;
 
         // Check for empty dataset
         if row_count == 0 {
@@ -432,16 +543,16 @@ impl QualityChecker {
         })
     }
 
-    /// Collect data from dataset as strings for analysis
+    /// One text for each value of each column, `None` for a missing value.
+    ///
+    /// # Errors
+    /// Returns an error that names the column and its type when a value cannot
+    /// be shown. A column that was not read gives no numbers to report.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn collect_data(
         &self,
         dataset: &ArrowDataset,
-    ) -> (HashMap<String, Vec<Option<String>>>, usize) {
-        use arrow::array::{
-            Array, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array, ListArray,
-            StringArray, StructArray,
-        };
-
+    ) -> Result<(HashMap<String, Vec<Option<String>>>, usize)> {
         let schema = dataset.schema();
         let mut data: HashMap<String, Vec<Option<String>>> = HashMap::new();
         let mut row_count = 0;
@@ -455,110 +566,19 @@ impl QualityChecker {
 
             for (col_idx, field) in schema.fields().iter().enumerate() {
                 if let Some(col_data) = data.get_mut(field.name()) {
-                    let array = batch.column(col_idx);
-
-                    for i in 0..array.len() {
-                        if array.is_null(i) {
-                            col_data.push(None);
-                        } else if let Some(arr) = array.as_any().downcast_ref::<StringArray>() {
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<Int32Array>() {
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<Int64Array>() {
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<Float64Array>() {
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<Float32Array>() {
-                            // GH-013: Support Float32
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<BooleanArray>() {
-                            // GH-013: Support Boolean
-                            col_data.push(Some(arr.value(i).to_string()));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<ListArray>() {
-                            // GH-013: Serialize list to comparable string representation
-                            col_data.push(Some(Self::serialize_list_value(arr, i)));
-                        } else if let Some(arr) = array.as_any().downcast_ref::<StructArray>() {
-                            // GH-013: Serialize struct to comparable string representation
-                            col_data.push(Some(Self::serialize_struct_value(arr, i)));
-                        } else {
-                            col_data.push(Some("?".to_string()));
-                        }
-                    }
+                    let values = column_values(batch.column(col_idx).as_ref()).map_err(|e| {
+                        crate::Error::data(format!(
+                            "column '{}' ({}) cannot be shown: {e}",
+                            field.name(),
+                            field.data_type()
+                        ))
+                    })?;
+                    col_data.extend(values);
                 }
             }
         }
 
-        (data, row_count)
-    }
-
-    /// Serialize a list value at index to a comparable string (GH-013)
-    pub(crate) fn serialize_list_value(arr: &arrow::array::ListArray, idx: usize) -> String {
-        use arrow::array::Array;
-
-        let values = arr.value(idx);
-        let mut parts = Vec::new();
-
-        for i in 0..values.len() {
-            if values.is_null(i) {
-                parts.push("null".to_string());
-            } else {
-                // Recursively serialize the element
-                parts.push(Self::serialize_array_value(&values, i));
-            }
-        }
-
-        format!("[{}]", parts.join(","))
-    }
-
-    /// Serialize a struct value at index to a comparable string (GH-013)
-    pub(crate) fn serialize_struct_value(arr: &arrow::array::StructArray, idx: usize) -> String {
-        use arrow::array::Array;
-
-        let mut parts = Vec::new();
-
-        for (field_idx, field) in arr.fields().iter().enumerate() {
-            let col = arr.column(field_idx);
-            let value = if col.is_null(idx) {
-                "null".to_string()
-            } else {
-                Self::serialize_array_value(col, idx)
-            };
-            parts.push(format!("{}:{}", field.name(), value));
-        }
-
-        format!("{{{}}}", parts.join(","))
-    }
-
-    /// Serialize any array value at index to a string (GH-013)
-    pub(crate) fn serialize_array_value(arr: &dyn arrow::array::Array, idx: usize) -> String {
-        use arrow::array::{
-            BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array, ListArray,
-            StringArray, StructArray,
-        };
-
-        if arr.is_null(idx) {
-            return "null".to_string();
-        }
-
-        if let Some(a) = arr.as_any().downcast_ref::<StringArray>() {
-            format!("\"{}\"", a.value(idx))
-        } else if let Some(a) = arr.as_any().downcast_ref::<Int32Array>() {
-            a.value(idx).to_string()
-        } else if let Some(a) = arr.as_any().downcast_ref::<Int64Array>() {
-            a.value(idx).to_string()
-        } else if let Some(a) = arr.as_any().downcast_ref::<Float64Array>() {
-            a.value(idx).to_string()
-        } else if let Some(a) = arr.as_any().downcast_ref::<Float32Array>() {
-            a.value(idx).to_string()
-        } else if let Some(a) = arr.as_any().downcast_ref::<BooleanArray>() {
-            a.value(idx).to_string()
-        } else if let Some(a) = arr.as_any().downcast_ref::<ListArray>() {
-            Self::serialize_list_value(a, idx)
-        } else if let Some(a) = arr.as_any().downcast_ref::<StructArray>() {
-            Self::serialize_struct_value(a, idx)
-        } else {
-            "?".to_string()
-        }
+        Ok((data, row_count))
     }
 
     /// Analyze a single column
@@ -676,30 +696,20 @@ impl QualityChecker {
             return 0;
         }
 
-        // Build row hashes
-        let mut row_set: HashSet<String> = HashSet::new();
-        let mut duplicates = 0;
+        // A row is the list of its cells. Joined into one text, a missing value
+        // and the text "NULL", or "a|b" + "c" and "a" + "b|c", would be equal.
+        let columns: Vec<&Vec<Option<String>>> = data.values().collect();
+        let mut rows: HashSet<Vec<Option<&str>>> = HashSet::with_capacity(row_count);
 
-        let columns: Vec<&String> = data.keys().collect();
-
-        for i in 0..row_count {
-            let row_key: String = columns
-                .iter()
-                .map(|col| {
-                    data.get(*col)
-                        .and_then(|v| v.get(i))
-                        .map(|v| v.clone().unwrap_or_else(|| "NULL".to_string()))
-                        .unwrap_or_else(|| "NULL".to_string())
-                })
-                .collect::<Vec<_>>()
-                .join("|");
-
-            if !row_set.insert(row_key) {
-                duplicates += 1;
-            }
-        }
-
-        duplicates
+        (0..row_count)
+            .filter(|&i| {
+                let row = columns
+                    .iter()
+                    .map(|values| values.get(i).and_then(Option::as_deref))
+                    .collect();
+                !rows.insert(row)
+            })
+            .count()
     }
 
     /// Calculate quality score (0-100)
@@ -776,7 +786,7 @@ impl TextColumnStats {
         column: &str,
         preamble_prefix: Option<&str>,
     ) -> crate::Result<Self> {
-        use arrow::array::{Array, StringArray};
+        use arrow::array::StringArray;
 
         use crate::Dataset;
 
