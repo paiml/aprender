@@ -23,6 +23,15 @@ use super::{GateDetail, GateResult, Verdict};
 /// Returns successfully parsed contracts and a list of parse errors.
 #[allow(clippy::type_complexity)]
 pub(crate) fn load_contracts(dir: &Path) -> (Vec<(String, Contract)>, Vec<(String, String)>) {
+    let (contracts, _paths, parse_errors) = load_contracts_and_paths(dir);
+    (contracts, parse_errors)
+}
+
+/// [`load_contracts`], and the file each contract was read from, in the same order.
+#[allow(clippy::type_complexity)]
+pub(crate) fn load_contracts_and_paths(
+    dir: &Path,
+) -> (Vec<(String, Contract)>, Vec<PathBuf>, Vec<(String, String)>) {
     let mut contracts = Vec::new();
     let mut parse_errors = Vec::new();
     let mut yaml_paths = Vec::new();
@@ -52,12 +61,13 @@ pub(crate) fn load_contracts(dir: &Path) -> (Vec<(String, Contract)>, Vec<(Strin
             .unwrap_or("unknown")
             .to_string();
         match parsed {
-            Ok(c) => contracts.push((stem, c)),
+            Ok(c) => contracts.push(((stem, c), path.clone())),
             Err(e) => parse_errors.push((stem, e.to_string())),
         }
     }
-    contracts.sort_by(|a, b| a.0.cmp(&b.0));
-    (contracts, parse_errors)
+    contracts.sort_by(|(a, _), (b, _)| a.0.cmp(&b.0));
+    let (contracts, paths) = contracts.into_iter().unzip();
+    (contracts, paths, parse_errors)
 }
 
 /// [`parse_contract`] of every file, in the order of `files`.
