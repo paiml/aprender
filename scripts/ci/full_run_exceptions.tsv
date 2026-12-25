@@ -1,0 +1,81 @@
+# Test targets the full CI tier does not run: package, target, reason, where it runs instead.
+# Sorted (LC_ALL=C) by package then target.
+# Nothing checks this list yet: its guard is the next change.
+apr-cli	golden_prompt_tokenization	model file: every test is ignored	nowhere
+aprender-contrastive-data	goldens_regenerate	manual tool that rewrites fixtures: every test is ignored	nowhere
+aprender-core	beat_hf_inference_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_pytorch_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_bernoullinb_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_complementnb_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_gaussiannb_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_gmm_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_linreg_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	beat_sklearn_multinomialnb_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-core	explainable_monitor	feature explainable-monitor-integration is off	nowhere
+aprender-core	falsification_gpu_state_tests	feature model-tests is off	nightly-quality.yml guards-nightly
+aprender-core	falsification_stress_tests	feature model-tests is off	nightly-quality.yml guards-nightly
+aprender-core	verify_audio_checklist	feature audio is off	nowhere
+aprender-data	s3_integration	needs an S3 server: every test is ignored	nowhere
+aprender-gpu	argmax_falsification_f114	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	f082_falsification	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	golden_kernel_generators	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	golden_ptx_advanced	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	golden_ptx_builder	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	gpu_cuda_consolidated	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	gpu_pixels	feature gpu-pixels is off	nowhere
+aprender-gpu	pixel_fkr	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	qwen4_cuda_08a_wiring_tests	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	qwen4_cuda_08b_wiring_tests	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	qwen4_cuda_08c_wiring_tests	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	qwen4_cuda_08d_wiring_tests	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-gpu	qwen4_cuda_08e_wiring_tests	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-orchestrate	banco_llm	feature banco is off	nowhere
+aprender-present	integration	not a workspace member and no package: nothing builds it	nowhere
+aprender-present	property_test	not a workspace member and no package: nothing builds it	nowhere
+aprender-present	regression_test	not a workspace member and no package: nothing builds it	nowhere
+aprender-present-lib	showcase_shell_autocomplete	feature shell-autocomplete is off	nowhere
+aprender-present-lib	wasm	wasm32 only	nowhere
+aprender-present-terminal	cpu_exploded_async	feature ptop is off	nowhere
+aprender-present-terminal	falsification_tests	feature ptop is off	nowhere
+aprender-present-terminal	ptop_app_interface	feature ptop is off	nowhere
+aprender-present-terminal	ptop_consolidated	feature ptop is off	nowhere
+aprender-present-terminal	ptop_panels_interface	feature ptop is off	nowhere
+aprender-present-terminal	widget_interface_tests	feature ptop is off	nowhere
+aprender-rag	nemotron_integration	model file, feature nemotron is off: every test is ignored	nowhere
+aprender-serve	apr_q4_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	benchmark_parity_safetensors	release speed gate: feature bench-gates is off	nowhere
+aprender-serve	falsify_cb008_no_frozen_slots_2753	needs a GPU: no test compiles without feature cuda	nightly-gpu.yml falsifiers (when a CUDA runner is ready)
+aprender-serve	falsify_stream_ordering_2767	needs a GPU: no test compiles without feature cuda	nightly-gpu.yml falsifiers (when a CUDA runner is ready)
+aprender-serve	ffn_gguf_apr_layer_3_swigl_diff	model file: every test is ignored	nowhere
+aprender-serve	ffn_gguf_real_teacher_28_layer_chain	model file: every test is ignored	nowhere
+aprender-serve	ffn_gguf_real_teacher_q4k_matvec	model file: every test is ignored	nowhere
+aprender-serve	gguf_prompt_sensitivity	model file: every test is ignored	nowhere
+aprender-serve	gpu_cpu_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	gpu_cpu_trace_compare	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	m32d_perf	model file: every test is ignored	nowhere
+aprender-serve	moe_kv_cache_equivalence	model file: every test is ignored	nowhere
+aprender-serve	pmat764_batched_sampling	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	qkv_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	qwen2_gqa_7_1_attention_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	qwen3_moe_gpu_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	qwen3_moe_gpu_per_stage_diff	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-serve	qwen3_moe_per_layer_gpu_parity	model file: every test is ignored	nowhere
+aprender-serve	qwen3_moe_sampling_v1	model file: every test is ignored	nowhere
+aprender-serve	qwen3_moe_serve_dispatch_v1	model file: every test is ignored	nowhere
+aprender-serve	qwen3_moe_streaming_sse_v1	model file: every test is ignored	nowhere
+aprender-serve	rmsnorm_parity	needs a GPU: no test compiles without feature cuda	nowhere
+aprender-simulate-webgl	probar_webgl_e2e	needs a browser and a wasm build: feature browser-e2e is off	nowhere
+aprender-test-lib	falsify_chromium_driver_is_real	needs Chromium: the full run leaves it out by name	nowhere
+aprender-test-lib	falsify_playbook_drives_a_browser	needs Chromium: the full run leaves it out by name	nowhere
+aprender-train	beat_unsloth_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
+aprender-train	qwen4_moe	feature realizar is off	nowhere
+aprender-train	train_realizar_consolidated	feature realizar is off	nowhere
+aprender-viz-ttop	brick_interface	not a workspace member	nowhere
+aprender-viz-ttop	panel_falsification	not a workspace member	nowhere
+aprender-viz-ttop	pixel_parity	not a workspace member	nowhere
+provable-contracts	compat_probe	facade workspace, not a member	scripts/check_facade_compat.sh (every push)
+provable-contracts-macros	compat_invoke	facade workspace, not a member	scripts/check_facade_compat.sh (every push)
+provable-contracts-macros	compat_probe	facade workspace, not a member	scripts/check_facade_compat.sh (every push)
+trueno-ublk	g107_start_dev_fix	not a workspace member, does not compile (#2470)	nowhere
+trueno-ublk	integration	not a workspace member, does not compile (#2470)	nowhere

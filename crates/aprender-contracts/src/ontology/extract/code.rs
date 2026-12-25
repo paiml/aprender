@@ -277,6 +277,14 @@ impl Membership {
         self.members.iter().any(|m| glob_match(m, &rel))
             && !self.exclude.iter().any(|e| glob_match(e, &rel))
     }
+
+    /// Is the root-relative `dir` an `exclude` entry, or under one?
+    pub(crate) fn excludes(&self, dir: &Path) -> bool {
+        dir.ancestors().any(|a| {
+            let rel = a.to_string_lossy();
+            self.exclude.iter().any(|e| glob_match(e, &rel))
+        })
+    }
 }
 
 /// The `[workspace]` table's `members` and `exclude` arrays (single- or multi-line, either quote), or `None` when
@@ -365,7 +373,9 @@ fn glob_match(pattern: &str, rel: &str) -> bool {
 pub(crate) struct ManifestNames {
     pub(crate) package: Option<String>,
     lib: Option<String>,
-    lib_path: Option<String>,
+    pub(crate) lib_path: Option<String>,
+    /// `[lib] test` or `[lib] harness` is false: no `#[test]` of the lib runs.
+    pub(crate) lib_untested: bool,
 }
 
 /// `[package] name`, `[lib] name` and `[lib] path` by a section-aware line scan — the two keys this walk needs,
@@ -388,6 +398,7 @@ pub(crate) fn manifest_names(text: &str) -> ManifestNames {
             ("package", "name") => out.package = Some(v),
             ("lib", "name") => out.lib = Some(v),
             ("lib", "path") => out.lib_path = Some(v),
+            ("lib", "test" | "harness") => out.lib_untested |= v.starts_with("false"),
             _ => {}
         }
     }

@@ -112,16 +112,84 @@ fn fit_matches_the_reference() {
     }
 }
 
-/// Large enough to cross `ASSIGN_PARALLEL_MIN_OPS`, with a partial last chunk.
+fn uniform(state: &mut u64, n: usize, d: usize) -> Matrix<f32> {
+    let data = (0..n * d)
+        .map(|_| (next_rand(state) % 1_000_003) as f32 * 1e-3)
+        .collect();
+    Matrix::from_vec(n, d, data).expect("shape")
+}
+
+/// Small integers, so that distances tie, or uniform values. A few of them are
+/// not finite when `bad` is set.
+fn mixed(state: &mut u64, n: usize, d: usize, grid: bool, bad: bool) -> Matrix<f32> {
+    let data = (0..n * d)
+        .map(|_| {
+            let r = next_rand(state);
+            match r % 211 {
+                0 if bad => f32::NAN,
+                1 if bad => f32::INFINITY,
+                2 if bad => f32::NEG_INFINITY,
+                3 if bad => f32::MAX,
+                _ if grid => (r % 3) as f32,
+                _ => (r % 1_000_003) as f32 * 1.3e-4 - 60.0,
+            }
+        })
+        .collect();
+    Matrix::from_vec(n, d, data).expect("shape")
+}
+
+/// `compares_by_feature` picks one of two loops by speed alone: each of them
+/// gives the reference labels on every shape, not only where it is picked.
+#[test]
+fn both_assignment_loops_match_the_reference() {
+    let mut state = 0x9E37_79B9_7F4A_7C15;
+    let mut picked = [0, 0];
+    for k in [1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 33] {
+        for d in [1, 2, 8, 63, 64, 65] {
+            for n in [1, 2, 5, 15, 16, 30] {
+                picked[usize::from(compares_by_feature(k, d, n))] += 1;
+                for (grid, bad) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let x = mixed(&mut state, n, d, grid, bad);
+                    let centroids = mixed(&mut state, k, d, grid, bad);
+                    let model = KMeans::new(k);
+                    let labels = assign_reference(&model, &x, &centroids);
+                    let case = format!("k {k}, d {d}, n {n}, grid {grid}, bad {bad}");
+                    assert_eq!(model.assign_labels(&x, &centroids), labels, "{case}");
+
+                    let rows = centroids.as_slice();
+                    let mut by_row = vec![0; n];
+                    assign_by_row(&x, rows, k, 0, &mut by_row);
+                    assert_eq!(by_row, labels, "by row, {case}");
+
+                    let mut by_feature = vec![0; n];
+                    let reordered = centroids_by_feature(rows, k);
+                    assign_by_feature(&x, &reordered, k, 0, &mut by_feature);
+                    assert_eq!(by_feature, labels, "by feature, {case}");
+                }
+            }
+        }
+    }
+    assert!(picked.iter().all(|&cases| cases > 0), "{picked:?}");
+}
+
+/// Large enough for several parallel tasks, the last one partial.
 #[test]
 fn parallel_assignment_matches_the_reference() {
     let mut state = 0xD1B5_4A32_D192_ED03;
-    let (n, d, k) = (5003, 6, 9);
-    let data = (0..n * d)
-        .map(|_| (next_rand(&mut state) % 1_000_003) as f32 * 1e-3)
-        .collect();
-    let x = Matrix::from_vec(n, d, data).expect("shape");
-    assert_same_fit(&x, KMeans::new(k).with_max_iter(3).with_random_state(5));
+    for k in [9, 18] {
+        let x = uniform(&mut state, 9973, 6);
+        assert_same_fit(&x, KMeans::new(k).with_max_iter(3).with_random_state(5));
+    }
+    // One sample alone is more work than a chunk should hold
+    let centroids = uniform(&mut state, 128, 1200);
+    let model = KMeans::new(128);
+    for n in [5, 20] {
+        let x = uniform(&mut state, n, 1200);
+        assert_eq!(
+            model.assign_labels(&x, &centroids),
+            assign_reference(&model, &x, &centroids)
+        );
+    }
 }
 
 #[test]
@@ -147,4 +215,18 @@ fn predict_rejects_a_wrong_feature_count() {
     let mut model = KMeans::new(2);
     model.fit(&x).expect("fit");
     let _ = model.predict(&Matrix::from_vec(2, 3, vec![0.0; 6]).expect("shape"));
+}
+
+/// With two or more clusters this used to end in a division by zero.
+#[test]
+fn samples_without_features_share_one_label() {
+    for (n, k) in [(1, 1), (2, 2), (32, 1), (32, 3), (32, 9), (32, 32)] {
+        let x = Matrix::from_vec(n, 0, Vec::new()).expect("shape");
+        let mut model = KMeans::new(k);
+        model.fit(&x).expect("fit");
+        assert_eq!(model.labels.as_ref(), Some(&vec![0; n]));
+        assert_eq!(model.predict(&x), vec![0; n]);
+        assert_eq!(model.centroids().shape(), (k, 0));
+        assert_eq!((model.inertia(), model.n_iter()), (0.0, 1));
+    }
 }

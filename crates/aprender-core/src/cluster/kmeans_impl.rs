@@ -291,22 +291,30 @@ impl KMeans {
             centroids.n_cols(),
             "Vector lengths must match for subtraction"
         );
-        let by_feature = centroids_by_feature(centroids, self.n_clusters);
+        let rows = &centroids.as_slice()[..self.n_clusters * n_features];
+        let by_feature = compares_by_feature(self.n_clusters, n_features, n_samples)
+            .then(|| centroids_by_feature(rows, self.n_clusters));
+        // Labels the samples from row `first` on
+        let assign = |first: usize, labels: &mut [usize]| match &by_feature {
+            Some(by_feature) => assign_by_feature(x, by_feature, self.n_clusters, first, labels),
+            None => assign_by_row(x, rows, self.n_clusters, first, labels),
+        };
 
         #[cfg(feature = "parallel")]
-        if n_samples * by_feature.len() >= ASSIGN_PARALLEL_MIN_OPS {
+        {
             use rayon::prelude::*;
-            labels
-                .par_chunks_mut(ASSIGN_CHUNK_SAMPLES)
-                .enumerate()
-                .for_each(|(chunk, labels)| {
-                    let first = chunk * ASSIGN_CHUNK_SAMPLES;
-                    assign_chunk(x, &by_feature, self.n_clusters, first, labels);
-                });
-            return labels;
+            let chunk_ops = assign_chunk_ops(by_feature.is_some());
+            if n_samples * rows.len() >= ASSIGN_MIN_PARALLEL_OPS {
+                let chunk_samples = (chunk_ops / rows.len()).max(1);
+                labels
+                    .par_chunks_mut(chunk_samples)
+                    .enumerate()
+                    .for_each(|(chunk, labels)| assign(chunk * chunk_samples, labels));
+                return labels;
+            }
         }
 
-        assign_chunk(x, &by_feature, self.n_clusters, 0, &mut labels);
+        assign(0, &mut labels);
         labels
     }
 
@@ -421,32 +429,72 @@ impl UnsupervisedEstimator for KMeans {
     }
 }
 
-/// Samples labeled by one parallel task.
+/// Samples x clusters x features below which assignment stays on one thread. By
+/// row that is about half a millisecond; waking idle threads costs a good part of it.
 #[cfg(feature = "parallel")]
-const ASSIGN_CHUNK_SAMPLES: usize = 256;
+const ASSIGN_MIN_PARALLEL_OPS: usize = 512 * 1024;
 
-/// Samples x clusters x features below which assignment stays on one thread.
+/// Samples x clusters x features for one parallel task. Four of them take about
+/// as long by feature as one does by row.
 #[cfg(feature = "parallel")]
-const ASSIGN_PARALLEL_MIN_OPS: usize = 128 * 1024;
+fn assign_chunk_ops(by_feature: bool) -> usize {
+    if by_feature {
+        128 * 1024
+    } else {
+        32 * 1024
+    }
+}
 
-/// Centroids in feature-major order: feature `j` of all clusters is
+/// Whether to advance the distances to all clusters together, one feature at a
+/// time, rather than to compare whole rows. Both ways give the same distances.
+///
+/// It takes enough clusters to fill the inner loop, and enough samples to pay
+/// for reordering the centroids, which costs most when they outgrow the cache.
+fn compares_by_feature(n_clusters: usize, n_features: usize, n_samples: usize) -> bool {
+    n_samples >= 16 && (n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64))
+}
+
+/// Centroid rows in feature-major order: feature `j` of all clusters is
 /// `[j * n_clusters..(j + 1) * n_clusters]`.
-fn centroids_by_feature(centroids: &Matrix<f32>, n_clusters: usize) -> Vec<f32> {
-    let n_features = centroids.n_cols();
-    let rows = &centroids.as_slice()[..n_clusters * n_features];
+fn centroids_by_feature(rows: &[f32], n_clusters: usize) -> Vec<f32> {
+    // Small blocks: both strides can be a large power of two, and whole columns
+    // would then compete for a few cache sets.
+    const BLOCK: usize = 16;
+    let n_features = rows.len() / n_clusters;
     let mut by_feature = vec![0.0; rows.len()];
-    for (i, &value) in rows.iter().enumerate() {
-        by_feature[i % n_features * n_clusters + i / n_features] = value;
+    for k0 in (0..n_clusters).step_by(BLOCK) {
+        for j0 in (0..n_features).step_by(BLOCK) {
+            for k in k0..(k0 + BLOCK).min(n_clusters) {
+                for j in j0..(j0 + BLOCK).min(n_features) {
+                    by_feature[j * n_clusters + k] = rows[k * n_features + j];
+                }
+            }
+        }
     }
     by_feature
 }
 
-/// Labels the samples from row `first` on with their nearest centroid.
-///
-/// The distances to all clusters advance together, one feature at a time.
-/// Each one still adds its terms in feature order, so it has the same bits as
-/// when computed alone, but the inner loop over clusters can use SIMD.
-fn assign_chunk(
+/// Labels the samples from row `first` on, comparing each with one centroid
+/// after the other.
+fn assign_by_row(
+    x: &Matrix<f32>,
+    rows: &[f32],
+    n_clusters: usize,
+    first: usize,
+    labels: &mut [usize],
+) {
+    let n_features = x.n_cols();
+    for (i, label) in labels.iter_mut().enumerate() {
+        let point = &x.as_slice()[(first + i) * n_features..][..n_features];
+        *label = nearest(n_clusters, |k| {
+            squared_distance(point, &rows[k * n_features..][..n_features])
+        });
+    }
+}
+
+/// Labels the samples from row `first` on, comparing each with all centroids
+/// together.
+fn assign_by_feature(
     x: &Matrix<f32>,
     by_feature: &[f32],
     n_clusters: usize,
@@ -454,28 +502,44 @@ fn assign_chunk(
     labels: &mut [usize],
 ) {
     let n_features = x.n_cols();
-    let mut distances = vec![0.0_f32; n_clusters];
-
+    let mut distances = vec![0.0; n_clusters];
     for (i, label) in labels.iter_mut().enumerate() {
         let point = &x.as_slice()[(first + i) * n_features..][..n_features];
-        distances.fill(0.0);
-        for (&value, centers) in point.iter().zip(by_feature.chunks_exact(n_clusters)) {
-            for (dist, &center) in distances.iter_mut().zip(centers) {
-                let diff = value - center;
-                *dist += diff * diff;
-            }
-        }
-
-        let mut min_dist = f32::INFINITY;
-        let mut min_cluster = 0;
-        for (k, &dist) in distances.iter().enumerate() {
-            if dist < min_dist {
-                min_dist = dist;
-                min_cluster = k;
-            }
-        }
-        *label = min_cluster;
+        squared_distances(point, by_feature, &mut distances);
+        *label = nearest(n_clusters, |k| distances[k]);
     }
+}
+
+/// Squared distances from `point` to all clusters.
+///
+/// Each one adds its terms in feature order, so it has the same bits as
+/// [`squared_distance`], but the inner loop over clusters can use SIMD.
+#[allow(clippy::needless_range_loop)] // zip is a call per feature without LTO
+fn squared_distances(point: &[f32], by_feature: &[f32], distances: &mut [f32]) {
+    let n_clusters = distances.len();
+    distances.fill(0.0);
+    for (j, &value) in point.iter().enumerate() {
+        let centers = &by_feature[j * n_clusters..][..n_clusters];
+        for k in 0..n_clusters {
+            let diff = value - centers[k];
+            distances[k] += diff * diff;
+        }
+    }
+}
+
+/// Cluster with the smallest distance. Ties resolve to the first one, and NaN
+/// is never the smallest.
+fn nearest(n_clusters: usize, distance: impl Fn(usize) -> f32) -> usize {
+    let mut min_dist = f32::INFINITY;
+    let mut min_cluster = 0;
+    for k in 0..n_clusters {
+        let dist = distance(k);
+        if dist < min_dist {
+            min_dist = dist;
+            min_cluster = k;
+        }
+    }
+    min_cluster
 }
 
 /// Append the `row`-th row of `x` to the flat centroid buffer.

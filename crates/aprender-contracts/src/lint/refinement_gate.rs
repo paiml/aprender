@@ -14,8 +14,11 @@
 //! - PV-ONT-031 — a `model_of` does not resolve: a ghost formalization, named;
 //! - PV-ONT-032 — a `models:` entry is malformed (no module/model_of/evidence, unknown `relation.kind`, a module
 //!   modelled twice) or names a module outside the root's import cone;
-//! - PV-ONT-033 — a module is unrefined at HEAD and was not at BASE (a new unproven module, or one that lost its
-//!   model), named;
+//! - PV-ONT-033 (the owner's decision of 2026-12-23) — each theorem module has a level, 0, 3 or 4. Raised, naming
+//!   the module and why, when HEAD's level is below BASE's (4 to 3 too); when a proof BASE did not have is below 3
+//!   (3 is `test_witnessed` with a good `test:`, see [`crate::discharge::refinement`]); or when HEAD names a test
+//!   that is not good; or when a proof BASE did not have holds a `sorry` or other escape, at any level. BASE is
+//!   worth what its record claims: its Rust sources are not read;
 //! - PV-ONT-034 — a contract-bound theorem is outside the cone at HEAD and was not at BASE (ORPHANED-ROOT), named.
 //!
 //! Declines (exit 2): no Lean tree or `formalization.yaml` beside the corpus (the fixture corpora), no BASE to
@@ -28,7 +31,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::discharge::{self, refinement, summary, Tree};
+use crate::discharge::{self, reach, refinement, summary, tested, Tree};
 use crate::ontology::extract::code::positive_control;
 use crate::ontology::verdict::Verdict;
 
@@ -54,7 +57,7 @@ pub struct RefinementCounters {
     pub resolved: usize,
     /// Models granting L4 (`extraction`/`simulation`, resolving, in the cone).
     pub l4_models: usize,
-    /// Models granting L3 (`test_witnessed`, resolving, in the cone).
+    /// Models granting L3 (`test_witnessed`, resolving, in the cone, with a good test).
     pub l3_models: usize,
     /// `model_of` that does not resolve (PV-ONT-031).
     pub ghosts: usize,
@@ -72,7 +75,7 @@ pub struct RefinementCounters {
     /// merge-base in this run; never a stored count.
     pub unrefined_baseline: usize,
     pub base_orphaned_roots: usize,
-    /// Unrefined at HEAD, not at BASE (PV-ONT-033).
+    /// Modules PV-ONT-033 names.
     pub new_unrefined: usize,
     /// Orphaned at HEAD, not at BASE (PV-ONT-034).
     pub new_orphaned_roots: usize,
@@ -88,6 +91,10 @@ pub struct Side {
     pub cone: BTreeSet<String>,
     /// Theorem-bearing modules in the cone, with their theorems.
     pub theorem_modules: BTreeMap<String, Vec<String>>,
+    /// Modules in the cone that state a theorem, escaped (`sorry`) or not: what PV-ONT-033 judges.
+    pub proof_modules: BTreeSet<String>,
+    /// The first `sorry` or other escape of each file that has one.
+    pub escaped: BTreeMap<String, String>,
     /// Theorem-bearing modules no L4 model covers.
     pub unrefined: BTreeSet<String>,
     /// Contract-bound theorems (fully qualified) whose module is outside the cone.
@@ -96,12 +103,14 @@ pub struct Side {
     pub malformed: Vec<String>,
 }
 
-/// Measure the tree at `lean_dir` against the contracts at `contract_dir`, with `rec`'s models. `Err` is a decline.
+/// Measure the tree at `lean_dir` against the contracts at `contract_dir`, with `rec`'s models. `root` is the repo
+/// whose sources the `test:` lines are checked in; `None` (BASE) checks none. `Err` is a decline.
 pub fn measure(
     lean_dir: &Path,
     contract_dir: &Path,
     rec: refinement::Record,
     resolve: impl FnMut(&str) -> Result<(), String>,
+    root: Option<&Path>,
 ) -> Result<Side, String> {
     let tree = Tree::load(lean_dir)?;
     let modules = summary::modules(&tree);
@@ -111,14 +120,29 @@ pub fn measure(
         .filter(|m| !m.theorems.is_empty())
         .map(|m| (m.path, m.theorems))
         .collect();
-    let judged = refinement::judge(&rec.models, &cone, resolve);
+    let mut judged = refinement::judge(&rec.models, &cone, resolve);
     let l4 = refinement::l4_modules(&judged);
     let unrefined = refinement::unrefined(&theorem_modules, &l4)
         .into_iter()
         .map(str::to_string)
         .collect();
     let cone_mods = tree.cone();
-    let orphaned = discharge::bind(&tree, contract_dir)
+    let proof_modules = tree
+        .files
+        .iter()
+        .filter(|f| cone_mods.contains(&f.module) && f.decls.iter().any(discharge::is_theorem))
+        .map(|f| f.rel.clone())
+        .collect();
+    let binding = discharge::bind(&tree, contract_dir);
+    let mut escaped = BTreeMap::new();
+    for e in discharge::escapes(&tree) {
+        let why = format!("{} in line {}", e.kind, e.line);
+        escaped.entry(e.file).or_insert(why);
+    }
+    if let Some(root) = root {
+        check_tests(&mut judged, root, contract_dir, &escaped, &binding);
+    }
+    let orphaned = binding
         .roots
         .into_iter()
         .filter(|r| !cone_mods.contains(&r.module))
@@ -127,11 +151,79 @@ pub fn measure(
     Ok(Side {
         cone,
         theorem_modules,
+        proof_modules,
+        escaped,
         unrefined,
         orphaned,
         judged,
         malformed: rec.malformed,
     })
+}
+
+/// The tests the contracts cite, by the (dotted) Lean module they bind a theorem of.
+type CitedBy = BTreeMap<String, Vec<tested::Cited>>;
+
+/// Check the `test:` of every entry that names one.
+fn check_tests(
+    judged: &mut [refinement::Judged],
+    root: &Path,
+    contract_dir: &Path,
+    escaped: &BTreeMap<String, String>,
+    binding: &discharge::Binding,
+) {
+    let cited = cited_by_module(binding, contract_dir);
+    let mut crates = reach::Crates::default();
+    for j in judged {
+        if let Some(test) = j.model.test.as_deref() {
+            let module = &j.model.module;
+            j.tested = good_test(root, test, module, escaped, &cited, &mut crates);
+        }
+    }
+}
+
+/// The module's Lean file has no escape, the test runs, and a contract that binds the module names it.
+fn good_test(
+    root: &Path,
+    test: &str,
+    module: &str,
+    escaped: &BTreeMap<String, String>,
+    cited: &CitedBy,
+    crates: &mut reach::Crates,
+) -> Result<(), String> {
+    if let Some(why) = escaped.get(module) {
+        return Err(why.clone());
+    }
+    let (name, package) = tested::runs(root, test, crates)?;
+    let dotted = module.trim_end_matches(".lean").replace('/', ".");
+    let tied = cited
+        .get(&dotted)
+        .is_some_and(|names| names.iter().any(|c| c.selects(&name, &package)));
+    tied.then_some(())
+        .ok_or_else(|| format!("no contract that binds this module names the test `{test}`"))
+}
+
+/// What the contracts that bind a theorem of each module cite. A stem two files share ties nothing:
+/// `by_contract` cannot say which of the two bound the theorem.
+fn cited_by_module(binding: &discharge::Binding, contract_dir: &Path) -> CitedBy {
+    let docs = crate::ontology::extract::pv_contract::documents(contract_dir);
+    let mut files: BTreeMap<&str, usize> = BTreeMap::new();
+    for (stem, _, _) in &docs {
+        *files.entry(stem).or_default() += 1;
+    }
+    let mut out = CitedBy::new();
+    for (stem, _, doc) in &docs {
+        let alone = files.get(stem.as_str()) == Some(&1);
+        let Some(roots) = binding.by_contract.get(stem).filter(|_| alone) else {
+            continue;
+        };
+        let names = tested::cited_in(doc);
+        for r in roots {
+            out.entry(r.module.clone())
+                .or_default()
+                .extend(names.iter().cloned());
+        }
+    }
+    out
 }
 
 fn finding(rule: &str, msg: String) -> LintFinding {
@@ -233,9 +325,10 @@ fn load_head_side(
     contract_dir: &Path,
     resolve: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Side, String> {
+    let root = crate::ontology::extract::repo_root(contract_dir);
     refinement::load(lean_dir)
         .map_err(|e| format!("no formalization.yaml: {e}"))
-        .and_then(|rec| measure(lean_dir, contract_dir, rec, resolve))
+        .and_then(|rec| measure(lean_dir, contract_dir, rec, resolve, Some(&root)))
 }
 
 /// Load and measure BASE's side. A BASE with no `formalization.yaml` yet has no models: every
@@ -250,7 +343,7 @@ fn load_base_side(
     } else {
         refinement::Record::default()
     };
-    measure(base_lean, base_contracts, rec, resolve)
+    measure(base_lean, base_contracts, rec, resolve, None)
 }
 
 /// Score each judged model into `c`'s counters, and raise PV-ONT-031/032 for ghosts and out-of-cone models.
@@ -288,7 +381,53 @@ fn judge_findings(
     }
 }
 
-/// Raise PV-ONT-033/034 for anything unrefined or orphaned at HEAD that BASE did not have, and count them.
+/// The theorem modules PV-ONT-033 names at HEAD, each with its reason.
+fn below(head: &Side, base: &Side) -> Vec<String> {
+    head.proof_modules
+        .iter()
+        .filter_map(|m| {
+            let j = of_module(&head.judged, m);
+            let level = j.and_then(refinement::Judged::level).unwrap_or(0);
+            let floor = floor(head, base, m);
+            let bad = j.is_some_and(|j| j.model.test.is_some() && j.tested.is_err());
+            // An escape in a proof BASE did not have is red at every level.
+            let new = !base.proof_modules.contains(m);
+            let escape = head.escaped.get(m).filter(|_| new).cloned();
+            let reason = escape.or_else(|| (level < floor || bad).then(|| why(j, level, floor)));
+            reason.map(|reason| format!("{m} ({reason})"))
+        })
+        .collect()
+}
+
+/// The level HEAD must keep for `m`: BASE's claim where BASE had proved it; nothing for a proof unfinished on both
+/// sides (every theorem escaped); else 3, a new proof.
+fn floor(head: &Side, base: &Side, m: &str) -> u8 {
+    if base.theorem_modules.contains_key(m) {
+        of_module(&base.judged, m).map_or(0, refinement::Judged::claim)
+    } else if base.proof_modules.contains(m) && !head.theorem_modules.contains_key(m) {
+        0
+    } else {
+        3
+    }
+}
+
+fn of_module<'a>(judged: &'a [refinement::Judged], m: &str) -> Option<&'a refinement::Judged> {
+    judged.iter().find(|j| j.model.module == m)
+}
+
+fn why(j: Option<&refinement::Judged>, level: u8, floor: u8) -> String {
+    let Some(j) = j else {
+        return "no model".to_string();
+    };
+    let wants_test = j.model.test.is_some() || j.model.kind == refinement::Kind::TestWitnessed;
+    match (&j.resolved, &j.tested) {
+        (Err(_), _) => "model_of does not resolve".to_string(),
+        (_, Err(why)) if wants_test => why.clone(),
+        _ => format!("level {level} at HEAD, {floor} at BASE"),
+    }
+}
+
+/// Raise PV-ONT-033 for the modules [`below`] names and PV-ONT-034 for what is newly orphaned, and count them.
 fn diff_findings(
     head: &Side,
     base: &Side,
@@ -296,17 +435,17 @@ fn diff_findings(
     findings: &mut Vec<LintFinding>,
     c: &mut RefinementCounters,
 ) {
-    let new_unrefined: Vec<&String> = head.unrefined.difference(&base.unrefined).collect();
-    c.new_unrefined = new_unrefined.len();
-    if !new_unrefined.is_empty() {
+    let lower = below(head, base);
+    c.new_unrefined = lower.len();
+    if !lower.is_empty() {
         findings.push(finding(
             "PV-ONT-033",
             format!(
-                "{} unrefined at HEAD vs {} at BASE {base_label}: {} module(s) with no L4 model that BASE did not have: {}",
+                "{} unrefined at HEAD vs {} at BASE {base_label}: {} module(s) below the level a proof needs: {}",
                 c.unrefined,
                 c.base_unrefined,
-                new_unrefined.len(),
-                named(&new_unrefined)
+                lower.len(),
+                named(&lower.iter().collect::<Vec<_>>())
             ),
         ));
     }

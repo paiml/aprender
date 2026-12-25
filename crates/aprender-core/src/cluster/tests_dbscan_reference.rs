@@ -17,6 +17,42 @@ fn region_reference(x: &Matrix<f32>, eps: f32, i: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Appends the candidates that are not yet in the queue, searching the queue.
+fn enqueue_unqueued(queue: &mut Vec<usize>, candidates: Vec<usize>) {
+    for candidate in candidates {
+        if !queue.contains(&candidate) {
+            queue.push(candidate);
+        }
+    }
+}
+
+/// Grows cluster `cluster_id` from the neighborhood of its first core point.
+fn expand_reference(
+    x: &Matrix<f32>,
+    eps: f32,
+    min_samples: usize,
+    cluster_id: i32,
+    mut queue: Vec<usize>,
+    labels: &mut [i32],
+) {
+    let mut next = 0;
+    while next < queue.len() {
+        let current = queue[next];
+        next += 1;
+        if labels[current] == -1 {
+            labels[current] = cluster_id;
+        }
+        if labels[current] != -2 {
+            continue;
+        }
+        labels[current] = cluster_id;
+        let reached = region_reference(x, eps, current);
+        if reached.len() >= min_samples {
+            enqueue_unqueued(&mut queue, reached);
+        }
+    }
+}
+
 fn fit_reference(x: &Matrix<f32>, eps: f32, min_samples: usize) -> Vec<i32> {
     let n = x.n_rows();
     let mut labels = vec![-2; n];
@@ -25,32 +61,13 @@ fn fit_reference(x: &Matrix<f32>, eps: f32, min_samples: usize) -> Vec<i32> {
         if labels[point] != -2 {
             continue;
         }
-        let mut queue = region_reference(x, eps, point);
+        let queue = region_reference(x, eps, point);
         if queue.len() < min_samples {
             labels[point] = -1;
             continue;
         }
         labels[point] = cluster_id;
-        let mut next = 0;
-        while next < queue.len() {
-            let current = queue[next];
-            next += 1;
-            if labels[current] == -1 {
-                labels[current] = cluster_id;
-            }
-            if labels[current] != -2 {
-                continue;
-            }
-            labels[current] = cluster_id;
-            let reached = region_reference(x, eps, current);
-            if reached.len() >= min_samples {
-                for candidate in reached {
-                    if !queue.contains(&candidate) {
-                        queue.push(candidate);
-                    }
-                }
-            }
-        }
+        expand_reference(x, eps, min_samples, cluster_id, queue, &mut labels);
         cluster_id += 1;
     }
     labels

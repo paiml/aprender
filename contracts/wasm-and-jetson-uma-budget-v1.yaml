@@ -10,6 +10,7 @@ metadata:
   references:
   - aprender#8637
   - aprender#8970
+  - aprender#9831
 
 equations:
   jetson_uma_qlora_headroom:
@@ -40,6 +41,7 @@ equations:
     invariants:
     - "FALSIFY-UMA-WASM-003: validate_wasm_memory and validate_wasm_runtime_budget enforce MAX_WASM32_LINEAR_MEM_BYTES (4 GiB) and combined weights + kv_cache + reserve <= limit_bytes with exact deficit_bytes."
     - "FALSIFY-UMA-WASM-004: select_wasm_backend_with_split refuses forced unavailable WebGPU with ForcedWebGpuUnavailable (never silent CPU fallback) and splits over-binding tensors via plan_webgpu_tensor_bindings."
+    - "FALSIFY-UMA-WASM-006: wasm32-unknown-unknown inference module runs both expanded (AprTransformer) and packed (OwnedQuantizedModel::from_apr via MappedAprModel::from_bytes) routes under wasmi with host imports trapped and produces native-identical tokens, enforcing the 4 GiB wasm32 memory guard and serial Q4K GEMV without clock or thread-spawn traps."
     preconditions:
     - "limit_bytes > 0"
     postconditions:
@@ -85,3 +87,8 @@ falsification_tests:
     prediction: Main-thread slice > 16.0 ms or oversized WASM brick fails closed.
     test: crates/aprender-present-core/src/wasm_perf_budget.rs
     if_fails: Check evaluate_wasm_brick_budget in wasm_perf_budget.rs and validate_wasm_yield in wasm_budget.rs.
+  - id: FALSIFY-UMA-WASM-006
+    rule: wasm32-unknown-unknown inference module executes expanded and packed APR routes and large Q4K GEMV under wasmi with all host imports trapped, matching native tokens.
+    prediction: Any unguarded Instant::now(), thread spawn, or <4 GiB memory-guard rejection traps or diverges from native tokens.
+    test: crates/aprender-serve/tests/wasm32_engine.rs::wasm32_engine_parity_expanded_and_packed
+    if_fails: Check wasm32 clock guards, 4 GiB wasm32 memory guard in contract_gate.rs, MappedAprModel::from_bytes, and serial Q4K GEMV in trueno.

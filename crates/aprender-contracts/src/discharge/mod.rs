@@ -18,6 +18,7 @@ pub mod challenge;
 pub mod comparator;
 pub mod formalization;
 pub mod lex;
+pub mod reach;
 pub mod refinement;
 pub mod summary;
 pub mod tested;
@@ -37,6 +38,7 @@ pub const ESCAPE_KINDS: &[&str] = &[
     "extern",
     "unsafe",
     "partial",
+    comparator::SORRY_AXIOM,
 ];
 /// `status.axioms` when `formalization.yaml` does not say otherwise, in the order `#print axioms` prints them.
 pub const DEFAULT_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
@@ -148,12 +150,16 @@ pub fn escapes(tree: &Tree) -> Vec<Escape> {
     let mut out = Vec::new();
     for f in &tree.files {
         for (i, t) in f.toks.iter().enumerate() {
-            if ESCAPE_KINDS.contains(&t.text.as_str()) {
+            // `_root_.sorryAx` is one token, and the same axiom.
+            let last = t.text.rsplit('.').next();
+            let dotted = last.filter(|w| *w == comparator::SORRY_AXIOM);
+            let word = dotted.unwrap_or(&t.text);
+            if ESCAPE_KINDS.contains(&word) {
                 out.push(Escape {
                     file: f.rel.clone(),
                     line: t.line,
-                    kind: t.text.clone(),
-                    decl: owner(&f.decls, i, &t.text),
+                    kind: word.to_string(),
+                    decl: owner(&f.decls, i, word),
                 });
             }
         }
@@ -343,7 +349,7 @@ fn theorem_fqns(tree: &Tree) -> BTreeSet<&str> {
         .collect()
 }
 
-fn is_theorem(d: &lex::Decl) -> bool {
+pub(crate) fn is_theorem(d: &lex::Decl) -> bool {
     matches!(d.keyword.as_str(), "theorem" | "lemma") && !d.private
 }
 

@@ -178,62 +178,71 @@ fn sample_token(logits: &[f32], params: &SamplingParams) -> u32 {
         return argmax(logits);
     }
 
+    // Simple deterministic sampling using hash of logits as pseudo-random
+    // (True random would use thread_rng, but this is reproducible for testing)
+    let r = (logits_hash(logits) as f32) / (u64::MAX as f32);
+
     // Temperature scaling and top-k filtering
     let k = (params.top_k as usize).min(logits.len());
-    let ranked = rank_top_k(logits, params.temperature, k);
-    let top_k = &ranked[..k];
+    let scaled = || logits.iter().map(|&l| l / params.temperature).enumerate().collect::<Vec<_>>();
+    let mut pairs = scaled();
+    if select_top_k(&mut pairs, k) {
+        let drawn = draw(&pairs[..k], r);
+        if !is_tied(&pairs, k, drawn) {
+            return pairs[drawn].0 as u32;
+        }
+        pairs = scaled();
+    }
 
-    // Softmax over top-k
+    // Among equal values the token is the one that this sort of all pairs puts there.
+    pairs.sort_unstable_by(by_value_desc);
+    pairs[draw(&pairs[..k], r)].0 as u32
+}
+
+/// Move the `k` largest values to the front, in descending order. The order of equal
+/// values, and of the rest, is unspecified.
+///
+/// Returns `false`, and leaves the pairs as they are, when a sort of all pairs is
+/// needed (a NaN) or costs no more (`k` is nearly all of them, or all are equal).
+#[cfg(feature = "realizar")]
+fn select_top_k(pairs: &mut [(usize, f32)], k: usize) -> bool {
+    if k == 0
+        || k >= pairs.len() - pairs.len() / 8
+        || pairs.iter().all(|p| p.1 == pairs[0].1)
+        || pairs.iter().any(|p| p.1.is_nan())
+    {
+        return false;
+    }
+    pairs.select_nth_unstable_by(k - 1, by_value_desc);
+    pairs[..k].sort_unstable_by(by_value_desc);
+    true
+}
+
+/// Whether another pair has the value at position `at` of the selected `k`.
+#[cfg(feature = "realizar")]
+fn is_tied(pairs: &[(usize, f32)], k: usize, at: usize) -> bool {
+    let value = pairs[at].1;
+    let (top_k, rest) = pairs.split_at(k);
+    (at > 0 && top_k[at - 1].1 == value)
+        || top_k.get(at + 1).is_some_and(|p| p.1 == value)
+        || (top_k[k - 1].1 == value && rest.iter().any(|p| p.1 == value))
+}
+
+/// Softmax over the top k, then the position where the cumulative probability passes `r`.
+/// It depends on the values alone, not on the order of equal ones.
+#[cfg(feature = "realizar")]
+fn draw(top_k: &[(usize, f32)], r: f32) -> usize {
     let max_val = top_k[0].1;
     let exps: Vec<f32> = top_k.iter().map(|(_, v)| (v - max_val).exp()).collect();
     let sum: f32 = exps.iter().sum();
-    let probs: Vec<f32> = exps.iter().map(|e| e / sum).collect();
-
-    // Simple deterministic sampling using hash of logits as pseudo-random
-    // (True random would use thread_rng, but this is reproducible for testing)
-    let hash = logits_hash(logits);
-    let r = (hash as f32) / (u64::MAX as f32);
     let mut cumulative = 0.0;
-    for (i, &p) in probs.iter().enumerate() {
-        cumulative += p;
+    for (i, e) in exps.iter().enumerate() {
+        cumulative += e / sum;
         if r < cumulative {
-            return top_k[i].0 as u32;
+            return i;
         }
     }
-
-    top_k[0].0 as u32
-}
-
-/// `(token id, scaled logit)` pairs, the `k` largest first and in descending order;
-/// the order of the rest is unspecified.
-///
-/// The first `k` are what a sort of all pairs puts there. Where that depends on how
-/// the sort orders equal values, all pairs are sorted, so the token picked for given
-/// logits does not change.
-#[cfg(feature = "realizar")]
-fn rank_top_k(logits: &[f32], temperature: f32, k: usize) -> Vec<(usize, f32)> {
-    let scaled = || logits.iter().map(|&l| l / temperature).enumerate().collect::<Vec<_>>();
-    let mut ranked = scaled();
-    if !select_top_k(&mut ranked, k) {
-        ranked = scaled();
-        ranked.sort_unstable_by(by_value_desc);
-    }
-    ranked
-}
-
-/// Move the `k` largest values to the front, sorted. Returns `false`, with the order
-/// left unspecified, when their order is not unique: a NaN, or a tie that reaches them.
-#[cfg(feature = "realizar")]
-fn select_top_k(pairs: &mut [(usize, f32)], k: usize) -> bool {
-    if k == 0 || k >= pairs.len() || pairs.iter().any(|p| p.1.is_nan()) {
-        return false;
-    }
-    let (_, kth, below) = pairs.select_nth_unstable_by(k - 1, by_value_desc);
-    if below.iter().any(|p| p.1 == kth.1) {
-        return false;
-    }
-    pairs[..k].sort_unstable_by(by_value_desc);
-    pairs[..k].windows(2).all(|w| w[0].1 != w[1].1)
+    0
 }
 
 #[cfg(feature = "realizar")]
@@ -525,6 +534,30 @@ mod tests {
         top_k[0].0 as u32
     }
 
+    /// Check every position of the selected top k against a sort of all pairs. Returns how
+    /// many of them held a value that occurs once, and how many a tied one.
+    fn compare_with_full_sort(logits: &[f32], temperature: f32, top_k: u32) -> (usize, usize) {
+        let k = (top_k as usize).min(logits.len());
+        let mut full: Vec<(usize, f32)> =
+            logits.iter().map(|&l| l / temperature).enumerate().collect();
+        let mut top = full.clone();
+        full.sort_unstable_by(by_value_desc);
+        if !select_top_k(&mut top, k) {
+            return (0, 0);
+        }
+        let mut ties = 0;
+        for at in 0..k {
+            let value = full[at].1;
+            assert_eq!(top[at].1, value);
+            let tied = (at > 0 && full[at - 1].1 == value)
+                || full.get(at + 1).is_some_and(|p| p.1 == value);
+            assert_eq!(is_tied(&top, k, at), tied);
+            assert!(tied || top[at] == full[at]);
+            ties += usize::from(tied);
+        }
+        (k - ties, ties)
+    }
+
     #[test]
     fn test_inf_012_top_k_equals_a_full_sort() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -539,7 +572,7 @@ mod tests {
         for len in small.into_iter().chain([3000]) {
             // Few distinct values force ties, many make them rare.
             for distinct in [1u64, 2, 7, 60, 300, 1 << 40] {
-                for top_k in [2u32, 3, 40, 5000] {
+                for top_k in [2u32, 3, 40, 199, 1500, 2999, 5000] {
                     let logits: Vec<f32> = (0..len)
                         .map(|_| (next() % distinct) as f32 / distinct as f32 - 0.3)
                         .collect();
@@ -550,30 +583,60 @@ mod tests {
                         "len {len} distinct {distinct} k {top_k}"
                     );
 
-                    let k = (top_k as usize).min(len);
-                    let mut full: Vec<(usize, f32)> =
-                        logits.iter().map(|&l| l / 0.7).enumerate().collect();
-                    let unique = select_top_k(&mut full.clone(), k);
-                    full.sort_unstable_by(by_value_desc);
-                    assert_eq!(rank_top_k(&logits, 0.7, k)[..k], full[..k]);
-                    *(if unique { &mut selected } else { &mut sorted }) += 1;
+                    let (untied, tied) = compare_with_full_sort(&logits, params.temperature, top_k);
+                    selected += untied;
+                    sorted += tied;
                 }
             }
         }
-        assert!(selected > 10 && sorted > 10, "selected {selected}, sorted {sorted}");
+        assert!(selected > 1000 && sorted > 1000, "selected {selected}, sorted {sorted}");
     }
 
     #[test]
-    fn test_inf_013_select_top_k_declines_an_order_that_is_not_unique() {
+    fn test_inf_013_a_value_whose_order_is_not_unique_is_tied() {
         let pairs = |v: &[f32]| v.iter().copied().enumerate().collect::<Vec<_>>();
-        assert!(select_top_k(&mut pairs(&[1.0, 3.0, 2.0, 0.0]), 2));
+        let tied = |v: &[f32], k: usize| {
+            let mut pairs = pairs(v);
+            assert!(select_top_k(&mut pairs, k));
+            (0..k).map(|at| is_tied(&pairs, k, at)).collect::<Vec<_>>()
+        };
+        assert_eq!(tied(&[1.0, 3.0, 2.0, 0.0], 2), [false, false]);
         // Ties below the cut do not matter; at the cut or above it they do.
-        assert!(select_top_k(&mut pairs(&[1.0, 3.0, 2.0, 1.0]), 2));
-        assert!(!select_top_k(&mut pairs(&[2.0, 3.0, 2.0, 1.0]), 2));
-        assert!(!select_top_k(&mut pairs(&[3.0, 3.0, 2.0, 1.0]), 2));
-        assert!(!select_top_k(&mut pairs(&[0.0, 1.0, -0.0]), 2));
+        assert_eq!(tied(&[1.0, 3.0, 2.0, 1.0], 2), [false, false]);
+        assert_eq!(tied(&[2.0, 3.0, 2.0, 1.0], 2), [false, true]);
+        assert_eq!(tied(&[3.0, 3.0, 2.0, 1.0], 2), [true, true]);
+        assert_eq!(tied(&[2.0, 3.0, 3.0, 1.0], 3), [true, true, false]);
+        assert_eq!(tied(&[0.0, 1.0, -0.0], 2), [false, true]);
+        // Nothing to gain, or no order at all: left to the sort of all pairs.
         assert!(!select_top_k(&mut pairs(&[f32::NAN, 3.0, 2.0, 1.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[3.0, 3.0, 3.0, 3.0]), 2));
+        assert!(!select_top_k(&mut pairs(&[1.0, 2.0]), 2));
         assert!(!select_top_k(&mut pairs(&[2.0, 1.0]), 2));
         assert!(!select_top_k(&mut pairs(&[]), 0));
+    }
+
+    #[test]
+    fn test_inf_014_special_and_sorted_logits_equal_a_full_sort() {
+        let ramp = |f: &dyn Fn(usize) -> f32| (0..500).map(f).collect::<Vec<f32>>();
+        let cases = [
+            ramp(&|i| i as f32),
+            ramp(&|i| -(i as f32)),
+            ramp(&|i| (i / 3) as f32 * 1e-3),
+            ramp(&|_| 1.5),
+            ramp(&|i| if i % 2 == 0 { 0.0 } else { -0.0 }),
+            ramp(&|i| if i % 50 == 7 { i as f32 * 1e-3 } else { f32::NEG_INFINITY }),
+            ramp(&|i| if i % 50 == 7 { f32::INFINITY } else { (i * 37 % 500) as f32 }),
+            ramp(&|_| f32::NAN),
+        ];
+        for (n, logits) in cases.iter().enumerate() {
+            for top_k in [2u32, 40, 250, 499, 500, u32::MAX] {
+                let params = SamplingParams { temperature: 0.7, top_k, max_tokens: 1 };
+                assert_eq!(
+                    sample_token(logits, &params),
+                    sample_by_full_sort(logits, &params),
+                    "case {n} k {top_k}"
+                );
+            }
+        }
     }
 }

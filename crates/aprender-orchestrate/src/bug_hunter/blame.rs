@@ -3,8 +3,8 @@
 //! Provides git blame information for findings to help identify who introduced
 //! bugs and when, enabling better triage and assignment.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Git blame information for a single line.
@@ -23,12 +23,14 @@ pub struct BlameInfo {
 pub struct BlameCache {
     /// Cache: (file, line) -> BlameInfo
     cache: HashMap<(String, usize), BlameInfo>,
+    /// (project, file) pairs that git refuses for every line
+    refused: HashSet<(PathBuf, PathBuf)>,
 }
 
 impl BlameCache {
     /// Create a new empty blame cache.
     pub fn new() -> Self {
-        Self { cache: HashMap::new() }
+        Self::default()
     }
 
     /// Get blame info for a specific file and line, using cache.
@@ -44,6 +46,9 @@ impl BlameCache {
         if let Some(cached) = self.cache.get(&key) {
             return Some(cached.clone());
         }
+        if self.refused.contains(&(project_path.to_path_buf(), file.to_path_buf())) {
+            return None;
+        }
 
         // Not in cache, fetch from git
         let blame = get_blame_for_line(project_path, file, line)?;
@@ -54,8 +59,9 @@ impl BlameCache {
     /// Prefetch blame info for multiple lines of one file, so that the
     /// [`Self::get_blame`] calls for them do not each start a git process.
     ///
-    /// Only an answer is cached. When git refuses the batch (an untracked file,
-    /// one line past the end) nothing is, and `get_blame` asks line by line.
+    /// When git refuses the file itself (an untracked one, say), `get_blame` answers
+    /// `None` for all of it. When it refuses the batch for another reason (one line
+    /// past the end), nothing is cached and `get_blame` asks line by line.
     pub fn prefetch_file(&mut self, project_path: &Path, file: &Path, lines: &[usize]) {
         let file_str = file.to_string_lossy().to_string();
 
@@ -72,8 +78,11 @@ impl BlameCache {
         }
 
         for batch in uncached.chunks(MAX_LINES_PER_BLAME) {
-            for (line, blame) in get_blame_for_lines(project_path, file, batch).unwrap_or_default()
-            {
+            let Some(blames) = get_blame_for_lines(project_path, file, batch) else {
+                self.refused.insert((project_path.to_path_buf(), file.to_path_buf()));
+                return;
+            };
+            for (line, blame) in blames {
                 self.cache.insert((file_str.clone(), line), blame);
             }
         }
@@ -84,17 +93,29 @@ impl BlameCache {
 /// operating system's limit on argument bytes.
 const MAX_LINES_PER_BLAME: usize = 1000;
 
+/// How git's message starts, in the C locale, when it can blame no line of a file:
+/// an untracked file or one looked up in the wrong directory, no repository, a
+/// repository of another user, no commit yet.
+const FILE_REFUSALS: [&str; 4] = [
+    "fatal: no such path ",
+    "fatal: not a git repository",
+    "fatal: detected dubious ownership in repository",
+    "fatal: no such ref: HEAD",
+];
+
+/// `git blame`, to be run in the project.
+fn git_blame(project_path: &Path) -> Command {
+    let mut git = Command::new("git");
+    #[cfg(test)]
+    tests::clear_git_env(&mut git);
+    git.current_dir(project_path).arg("blame");
+    git
+}
+
 /// Get blame info for a specific line using git blame.
 fn get_blame_for_line(project_path: &Path, file: &Path, line: usize) -> Option<BlameInfo> {
-    let output = Command::new("git")
-        .current_dir(project_path)
-        .args([
-            "blame",
-            "-L",
-            &format!("{},{}", line, line),
-            "--porcelain",
-            &file.to_string_lossy(),
-        ])
+    let output = git_blame(project_path)
+        .args(["-L", &format!("{},{}", line, line), "--porcelain", &file.to_string_lossy()])
         .output()
         .ok()?;
 
@@ -107,6 +128,9 @@ fn get_blame_for_line(project_path: &Path, file: &Path, line: usize) -> Option<B
 
 /// Get blame info for some lines of a file with a single git process.
 ///
+/// `None` when git refuses the file whatever the line. When it refuses for another
+/// reason, such as one line past the end, the answer is empty.
+///
 /// `--line-porcelain`, not `--porcelain`: the latter prints a commit's author and
 /// date only at its first line, and [`parse_porcelain_blame_full`] does not carry
 /// them over to the next.
@@ -115,20 +139,26 @@ fn get_blame_for_lines(
     file: &Path,
     lines: &[usize],
 ) -> Option<HashMap<usize, BlameInfo>> {
-    let output = Command::new("git")
-        .current_dir(project_path)
-        .arg("blame")
+    let output = git_blame(project_path)
         .args(lines.iter().map(|line| format!("-L{line},{line}")))
         .arg("--line-porcelain")
         .arg(&*file.to_string_lossy())
-        .output()
-        .ok()?;
+        .env("LC_ALL", "C") // FILE_REFUSALS are not translated
+        .output();
+    let Ok(output) = output else {
+        return Some(HashMap::new());
+    };
 
-    if !output.status.success() {
-        return None;
+    if output.status.success() {
+        return Some(parse_porcelain_blame_full(&String::from_utf8_lossy(&output.stdout)));
     }
-
-    Some(parse_porcelain_blame_full(&String::from_utf8_lossy(&output.stdout)))
+    let message = String::from_utf8_lossy(&output.stderr);
+    // The fifth refusal starts with the path: a project path that climbs, such as `../other`.
+    let outside = format!("fatal: '{}' is outside repository", file.to_string_lossy());
+    // Only the start counts: the message repeats the file's name, which may hold a line break.
+    let refuses_file =
+        message.starts_with(&outside) || FILE_REFUSALS.iter().any(|r| message.starts_with(r));
+    (!refuses_file).then(HashMap::new)
 }
 
 /// Parse porcelain blame output for a single line.
@@ -664,16 +694,23 @@ filename test.rs
         assert!(cache.cache.is_empty());
     }
 
+    /// Remove git's variables from a git command. The tests may run inside a git hook,
+    /// where they point at the repository of the hook and name its author.
+    pub(super) fn clear_git_env(git: &mut Command) {
+        for (var, _) in std::env::vars_os() {
+            if var.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(var);
+            }
+        }
+    }
+
     /// A repository whose `f.rs` has lines from three authors, interleaved, and
     /// lines not committed yet; plus an untracked file.
     fn repo_with_history() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let git = |args: &[&str]| {
             let mut git = Command::new("git");
-            // Set when the tests run inside a git hook; they would point at that repository.
-            for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-                git.env_remove(var);
-            }
+            clear_git_env(&mut git);
             let status = git.current_dir(dir.path()).args(args).status();
             assert!(status.expect("git runs").success(), "git {args:?}");
         };
@@ -740,6 +777,55 @@ filename test.rs
             }
         }
         assert_eq!(authors.len(), 4, "three authors and the uncommitted line: {authors:?}");
+    }
+
+    /// A file git refuses is asked for once, not once more per line; a line git
+    /// refuses says nothing about the file.
+    #[test]
+    fn test_prefetch_remembers_a_refused_file() {
+        let dir = repo_with_history();
+        let project = dir.path();
+        std::fs::create_dir(project.join("sub")).expect("mkdir");
+        let no_repo = tempfile::tempdir().expect("tempdir");
+        std::fs::write(no_repo.path().join("f.rs"), "a\nb\n").expect("write");
+        for (project, file, lines, refused) in [
+            (project.to_path_buf(), "f.rs", [1, 2], false),
+            (project.to_path_buf(), "f.rs", [31, 2], false),
+            (project.to_path_buf(), "f.rs", [0, 2], false),
+            (project.to_path_buf(), "untracked.rs", [1, 2], true),
+            (project.to_path_buf(), "missing.rs", [1, 2], true),
+            (project.to_path_buf(), "../f.rs", [1, 2], true), // outside the repository
+            (project.join("sub"), "f.rs", [1, 2], true),      // git looks for sub/f.rs
+            (no_repo.path().to_path_buf(), "f.rs", [1, 2], true),
+            (no_repo.path().join("missing"), "f.rs", [1, 2], false), // git never starts
+        ] {
+            let file = Path::new(file);
+            let mut cache = BlameCache::new();
+            cache.prefetch_file(&project, file, &lines);
+            assert_eq!(cache.refused.len(), usize::from(refused), "{file:?} {lines:?}");
+            for line in lines {
+                let alone = get_blame_for_line(&project, file, line).map(|b| b.commit);
+                let got = cache.get_blame(&project, file, line).map(|b| b.commit);
+                assert_eq!(got, alone, "{file:?}:{line}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_prefetch_reads_only_the_start_of_the_message() {
+        let dir = repo_with_history();
+        let file = Path::new("x\nfatal: no such path y");
+        std::fs::write(dir.path().join(file), "a\nb\n").expect("write");
+        let mut git = Command::new("git");
+        clear_git_env(&mut git);
+        let added = git.current_dir(dir.path()).args(["add", "."]).status();
+        assert!(added.expect("git runs").success());
+        let mut cache = BlameCache::new();
+        // Line 99 is past the end: git's message names the file.
+        cache.prefetch_file(dir.path(), file, &[1, 99]);
+        assert!(cache.refused.is_empty());
+        assert!(cache.get_blame(dir.path(), file, 1).is_some());
     }
 
     #[test]

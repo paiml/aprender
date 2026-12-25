@@ -125,7 +125,6 @@ crates/aprender-core/src/citl/diagnostic.rs::suggest_conversion_to 16 27
 crates/aprender-core/src/classification/gaussian_nb.rs::predict_proba 11 29
 crates/aprender-core/src/classification/mod.rs::fit_minibatch 10 27
 crates/aprender-core/src/classification/sets.rs::fit 12 31
-crates/aprender-core/src/classification/svc_rbf.rs::fit 37 123
 crates/aprender-core/src/data/pii.rs::scan_credit_cards 17 65
 crates/aprender-core/src/data/pii.rs::scan_ip_addresses 8 27
 crates/aprender-core/src/data/pii.rs::scan_phones 34 76

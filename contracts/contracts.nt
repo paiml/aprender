@@ -1031,6 +1031,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv fuzz"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv generate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv graph"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv hw-matrix-verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv infer"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv invariants"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv kaizen"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1113,6 +1114,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "716a72de4118ecefbdcbe2affa6309e53b5b006e22d05370cf946a2536ca57d8"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "axioms"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "hw-matrix-verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/name> "pv"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8eddfc25d64a109a842fc8aecc05df93cbf70b923b380187abb8bddf5b47a5b4"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -10127,6 +10129,11 @@
 <https://ont.paiml.dev/v1alpha1/contract/data-parallel-zero-copy-v1> <https://ont.paiml.dev/v1alpha1/kind> "kaizen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/data-parallel-zero-copy-v1> <https://ont.paiml.dev/v1alpha1/status> "implemented"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/data-parallel-zero-copy-v1> <https://ont.paiml.dev/v1alpha1/version> "1.0.0"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/data-quality-keys-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/contract/data-quality-keys-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
+<https://ont.paiml.dev/v1alpha1/contract/data-quality-keys-v1> <https://ont.paiml.dev/v1alpha1/file> "contracts/data-quality-keys-v1.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/data-quality-keys-v1> <https://ont.paiml.dev/v1alpha1/id> "data-quality-keys-v1"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/contract/data-quality-keys-v1> <https://ont.paiml.dev/v1alpha1/kind> "pattern"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/dataset-thestack-python-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/contract/dataset-thestack-python-v1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
 <https://ont.paiml.dev/v1alpha1/contract/dataset-thestack-python-v1> <https://ont.paiml.dev/v1alpha1/file> "contracts/dataset-thestack-python-v1.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .

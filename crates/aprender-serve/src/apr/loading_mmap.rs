@@ -202,69 +202,42 @@ impl AprV2Model {
             "token_embd.weight",
         ];
         if let Some(embed) = EMBED_NAMES.iter().find_map(|n| self.get_tensor(n)) {
-            if embed.shape.len() == 2 {
-                let (rows, cols) = (embed.shape[0], embed.shape[1]);
-                // Embedding may be stored as [vocab, hidden] (HF/SafeTensors) or
-                // [hidden, vocab] (some tied/GGUF layouts). Accept either
-                // orientation, but vocab_size MUST be one of the two dims and
-                // hidden_size the other.
-                let vocab_ok = rows == vocab_size || cols == vocab_size;
-                let hidden_ok = rows == hidden_size || cols == hidden_size;
-                if !vocab_ok {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "OBLIG-APR-VOCAB-EMBED-CONSISTENT: config vocab_size={vocab_size} \
-                             does not match embedding tensor '{}' shape {:?} — neither dim is \
-                             {vocab_size}. The declared vocabulary is inconsistent with the \
-                             embedding matrix; token IDs would index out of bounds and inference \
-                             would produce garbage. Re-convert the model.",
-                            embed.name, embed.shape
-                        ),
-                    });
-                }
-                if !hidden_ok {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "OBLIG-APR-WEIGHT-SHAPE-MATCHES-CONFIG: config hidden_size={hidden_size} \
-                             does not match embedding tensor '{}' shape {:?} — neither dim is \
-                             {hidden_size}. The hidden vector would be read with the wrong stride \
-                             and inference would produce garbage. Re-convert the model.",
-                            embed.name, embed.shape
-                        ),
-                    });
-                }
-            }
+            Self::check_2d_vocab_hidden(embed, vocab_size, hidden_size, "embedding")?;
         }
-
-        // Separate (untied) lm_head, when present, is [vocab_size, hidden_size].
         if let Some(lm_head) = self.get_tensor("lm_head.weight") {
-            if lm_head.shape.len() == 2 {
-                let (rows, cols) = (lm_head.shape[0], lm_head.shape[1]);
-                if rows != vocab_size && cols != vocab_size {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "OBLIG-APR-VOCAB-EMBED-CONSISTENT: config vocab_size={vocab_size} \
-                             does not match lm_head tensor '{}' shape {:?}. The output projection \
-                             targets the wrong vocabulary; inference would produce garbage. \
-                             Re-convert the model.",
-                            lm_head.name, lm_head.shape
-                        ),
-                    });
-                }
-                if rows != hidden_size && cols != hidden_size {
-                    return Err(RealizarError::FormatError {
-                        reason: format!(
-                            "OBLIG-APR-WEIGHT-SHAPE-MATCHES-CONFIG: config hidden_size={hidden_size} \
-                             does not match lm_head tensor '{}' shape {:?}. The output projection \
-                             reads the hidden vector with the wrong stride; inference would produce \
-                             garbage. Re-convert the model.",
-                            lm_head.name, lm_head.shape
-                        ),
-                    });
-                }
-            }
+            Self::check_2d_vocab_hidden(lm_head, vocab_size, hidden_size, "lm_head")?;
         }
 
+        Ok(())
+    }
+
+    fn check_2d_vocab_hidden(
+        entry: &TensorEntry,
+        vocab_size: usize,
+        hidden_size: usize,
+        kind: &str,
+    ) -> Result<()> {
+        if entry.shape.len() != 2 {
+            return Ok(());
+        }
+        if !entry.shape.contains(&vocab_size) {
+            return Err(RealizarError::FormatError {
+                reason: format!(
+                    "OBLIG-APR-VOCAB-EMBED-CONSISTENT: config vocab_size={vocab_size} \
+                     does not match {kind} tensor '{}' shape {:?}. Re-convert the model.",
+                    entry.name, entry.shape
+                ),
+            });
+        }
+        if !entry.shape.contains(&hidden_size) {
+            return Err(RealizarError::FormatError {
+                reason: format!(
+                    "OBLIG-APR-WEIGHT-SHAPE-MATCHES-CONFIG: config hidden_size={hidden_size} \
+                     does not match {kind} tensor '{}' shape {:?}. Re-convert the model.",
+                    entry.name, entry.shape
+                ),
+            });
+        }
         Ok(())
     }
 
@@ -373,6 +346,35 @@ impl AprV2Model {
 
         // Calculate total number of elements from shape
         let num_elements: usize = entry.shape.iter().product();
+
+        // Tied 0-byte lm_head.weight / output.weight placeholder: resolve from the
+        // canonical embedding table; refuse any other 0-byte non-empty tensor by name.
+        if bytes.is_empty() && num_elements > 0 {
+            let valid_tied = matches!(name, "lm_head.weight" | "output.weight")
+                && entry.shape.len() == 2
+                && self.metadata.vocab_size.is_none_or(|v| entry.shape[0] == v)
+                && self.metadata.hidden_size.is_none_or(|h| entry.shape[1] == h);
+            if valid_tied {
+                const EMBEDS: &[&str] = &[
+                    "model.embed_tokens.weight",
+                    "embed_tokens.weight",
+                    "token_embd.weight",
+                    "tok_embeddings.weight",
+                    "transformer.wte.weight",
+                    "wte.weight",
+                    "embeddings.word_embeddings.weight",
+                ];
+                if let Some(embed_name) = EMBEDS.iter().copied().find(|&c| {
+                    self.get_tensor(c)
+                        .is_some_and(|e| e.size > 0 && e.shape == entry.shape)
+                }) {
+                    return self.get_tensor_f32(embed_name);
+                }
+            }
+            return Err(RealizarError::FormatError {
+                reason: format!("Tensor '{name}' has 0 bytes for non-empty shape {:?}", entry.shape),
+            });
+        }
 
         // Parse based on dtype
         // GH-250: APR-native Q8/Q4 formats differ from GGML Q8_0/Q4_K!

@@ -238,7 +238,8 @@ fn a_ghost_model_of_is_named_and_refines_nothing() {
     assert_eq!((v, rules(&f)), (Verdict::Fail, vec!["PV-ONT-031"]));
     assert_eq!((c.ghosts, c.l4_models, c.unrefined), (1, 0, 2));
 
-    let head = side(&[SM, GELU], Some(&models("test_witnessed", "real", &[SM])));
+    // Level 3 needs a good test since 2026-12-23, so the fixture brings one (on Gelu).
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
     let (v, _, c) = ran(gate(&head, &base));
     assert_eq!(v, Verdict::Pass);
     assert_eq!(
@@ -380,4 +381,273 @@ fn the_json_names_the_measured_baseline_unrefined_baseline() {
     let j = serde_json::to_value(&c).expect("counters serialize");
     assert_eq!(j["base_unrefined"], 2);
     assert_eq!(j["unrefined_baseline"], j["base_unrefined"], "{j}");
+}
+
+// PV-ONT-033, the owner's decision of 2026-12-23: a proof with a named test is level 3.
+
+const TEST: &str = "crates/k/src/t.rs::falsify_gelu_001";
+const GOOD_SRC: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn falsify_gelu_001() {}\n}\n";
+const BINDS: &str = "equations:\n  e:\n    lean_theorem: Theorems.Gelu\n";
+const CONTRACT: &str = "equations:\n  e:\n    lean_theorem: Theorems.Gelu\nfalsification_tests:\n  - id: F-1\n    test: cargo test -p k --lib falsify_gelu\n";
+
+fn put(d: &tempfile::TempDir, rel: &str, text: &str) {
+    let p = d.path().join(rel);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    std::fs::write(p, text).expect("write");
+}
+
+/// A side whose proof is Gelu: `src` is `crates/k/src/t.rs`, `contract` replaces `gelu-v1`.
+fn proof(f: &str, src: &str, contract: &str) -> tempfile::TempDir {
+    let d = side(&[SM, GELU], Some(f));
+    put(&d, "Cargo.toml", "[workspace]\nmembers = [\"crates/k\"]\n");
+    put(&d, "crates/k/Cargo.toml", "[package]\nname = \"k\"\n");
+    put(&d, "crates/k/src/lib.rs", "mod t;\n");
+    put(&d, "crates/k/src/t.rs", src);
+    put(&d, "contracts/gelu-v1.yaml", contract);
+    d
+}
+
+/// Gelu's `test_witnessed` entry, with or without its `test:`.
+fn witnessed(test: Option<&str>) -> String {
+    let line = test.map_or_else(String::new, |t| format!(", test: \"{t}\""));
+    format!("models:\n  - {{ module: {GELU}, model_of: c::m::real, relation: {{ kind: test_witnessed, evidence: e{line} }} }}\n")
+}
+
+/// Exactly one 033, naming Gelu and `reason`.
+fn red(head: &tempfile::TempDir, base: &tempfile::TempDir, reason: &str) {
+    let (v, f, c) = ran(gate(head, base));
+    assert_eq!(
+        (v, rules(&f), c.new_unrefined),
+        (Verdict::Fail, vec!["PV-ONT-033"], 1),
+        "{reason}: {:?}",
+        f.iter().map(|f| &f.message).collect::<Vec<_>>()
+    );
+    let m = &f[0].message;
+    assert!(m.contains(GELU) && m.contains(reason), "{reason}: {m}");
+}
+
+/// BASE without Gelu in the cone: at HEAD it is a new proof.
+fn without_gelu() -> tempfile::TempDir {
+    side(&[SM], Some("models: []\n"))
+}
+
+#[test]
+fn a_new_proof_with_a_good_test_is_level_3_plain_and_in_proptest() {
+    let in_proptest = "proptest! {\n    #![proptest_config(c())]\n    /// doc\n    #[test]\n    fn falsify_gelu_001(x in 0..3u8) { prop_assert!(x < 3); }\n}\n";
+    let tokio = "#[tokio::test]\nasync fn falsify_gelu_001() {}\n";
+    let by_name = format!("{BINDS}falsification_tests:\n  - id: F-1\n    name: falsify_gelu_001\n");
+    let by_path =
+        format!("{BINDS}falsification_tests:\n  - id: F-1\n    test: t::falsify_gelu_001\n");
+    for (src, contract) in [
+        (GOOD_SRC, CONTRACT),
+        (in_proptest, CONTRACT),
+        (tokio, by_name.as_str()),
+        (GOOD_SRC, by_path.as_str()),
+    ] {
+        let head = proof(&witnessed(Some(TEST)), src, contract);
+        let (v, f, c) = ran(gate(&head, &without_gelu()));
+        assert_eq!((v, f.len()), (Verdict::Pass, 0), "{src}: {:?}", rules(&f));
+        assert_eq!((c.l3_models, c.new_unrefined), (1, 0), "{src}");
+    }
+}
+
+#[test]
+fn a_new_proof_without_a_model_or_a_named_test_is_033() {
+    let base = without_gelu();
+    let case = |f: &str, reason: &str| red(&proof(f, GOOD_SRC, CONTRACT), &base, reason);
+    case("models: []\n", "no model");
+    case(&witnessed(None), "names no test");
+    case(
+        &witnessed(Some("crates/k/src/t.rs::nope")),
+        "does not exist",
+    );
+    case(
+        &witnessed(Some("crates/k/tests/t.rs::falsify_gelu_001")),
+        "is not a lib test",
+    );
+}
+
+/// One case per reason; `discharge/tested_tests.rs` holds the rest.
+#[test]
+fn a_test_that_does_not_run_is_033() {
+    let base = without_gelu();
+    let case = |src: &str, reason: &str| {
+        red(&proof(&witnessed(Some(TEST)), src, CONTRACT), &base, reason);
+    };
+    let f = "fn falsify_gelu_001() {}";
+    case(&format!("#[test]\n#[ignore]\n{f}\n"), "is ignored");
+    let cfg = "cfg other than cfg(test)";
+    case(&format!("#![cfg(feature = \"x\")]\n#[test]\n{f}\n"), cfg);
+    case(&format!("{f}\n"), "has no test attribute");
+}
+
+#[test]
+fn a_model_of_that_does_not_resolve_earns_no_level() {
+    let ghost = witnessed(Some(TEST)).replace("c::m::real", "c::m::ghost");
+    let head = proof(&ghost, GOOD_SRC, CONTRACT);
+    let (_, f, _) = ran(gate(&head, &without_gelu()));
+    assert_eq!(rules(&f), vec!["PV-ONT-031", "PV-ONT-033"]);
+    let m = &f[1].message;
+    assert!(m.contains("model_of does not resolve"), "{m}");
+}
+
+#[test]
+fn the_contract_that_binds_the_module_must_name_the_test() {
+    let base = without_gelu();
+    let other = CONTRACT.replace("falsify_gelu", "other_name");
+    let reason = "no contract that binds this module names the test";
+    red(
+        &proof(&witnessed(Some(TEST)), GOOD_SRC, &other),
+        &base,
+        reason,
+    );
+    // A second contract names the test but binds no theorem of the module.
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, BINDS);
+    put(
+        &head,
+        "contracts/other-v1.yaml",
+        "falsification_tests:\n  - id: F-1\n    test: cargo test -p k --lib falsify_gelu\n",
+    );
+    red(&head, &base, reason);
+    // Two files of one stem: `by_contract` cannot say which binds, so neither ties.
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, BINDS);
+    put(&head, "contracts/sub/gelu-v1.yaml", CONTRACT);
+    red(&head, &base, reason);
+}
+
+#[test]
+fn a_new_proof_with_sorry_is_033_though_the_summary_lists_no_theorem() {
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    put(
+        &head,
+        &format!("lean/{GELU}"),
+        "namespace ProvableContracts.Gelu\ntheorem gelu_bound : True := by sorry\nend ProvableContracts.Gelu\n",
+    );
+    red(&head, &without_gelu(), "sorry in line 2");
+}
+
+#[test]
+fn a_level_lost_against_base_is_033() {
+    // 4 at BASE, 3 at HEAD.
+    let four = side(&[SM, GELU], Some(&models("extraction", "real", &[GELU])));
+    let good = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    red(&good, &four, "level 3 at HEAD, 4 at BASE");
+    // BASE claimed 3; HEAD drops the line, or ignores the test.
+    let gone = proof(&witnessed(None), GOOD_SRC, CONTRACT);
+    red(&gone, &good, "names no test");
+    let off = "#[test]\n#[ignore]\nfn falsify_gelu_001() {}\n";
+    let ignored = proof(&witnessed(Some(TEST)), off, CONTRACT);
+    red(&ignored, &good, "is ignored");
+    // BASE's claim stands though its model_of resolves nowhere now: a rename cannot hide the loss.
+    let renamed = proof(
+        &witnessed(Some(TEST)).replace("c::m::real", "c::m::old"),
+        GOOD_SRC,
+        CONTRACT,
+    );
+    red(
+        &proof("models: []\n", GOOD_SRC, CONTRACT),
+        &renamed,
+        "no model",
+    );
+}
+
+#[test]
+fn an_old_module_without_a_model_stays_as_it_is() {
+    let f = "models: []\n";
+    let (v, f, c) = ran(gate(
+        &side(&[SM, GELU], Some(f)),
+        &side(&[SM, GELU], Some(f)),
+    ));
+    assert_eq!((v, f.len(), c.new_unrefined), (Verdict::Pass, 0, 0));
+}
+
+#[test]
+fn an_old_proof_whose_test_file_loses_its_mod_line_is_033() {
+    let base = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+    put(&head, "crates/k/src/lib.rs", "");
+    red(&head, &base, "is in a file no `mod` line reaches");
+}
+
+/// Each was accepted before, with no test run behind it, or none that the contract names.
+#[test]
+fn a_test_the_crate_does_not_run_or_the_contract_does_not_name_is_033() {
+    let base = without_gelu();
+    let (lib, manifest) = ("crates/k/src/lib.rs", "crates/k/Cargo.toml");
+    let cfg = "cfg other than cfg(test)";
+    let off = "[package]\nname = \"k\"\n[lib]\ntest = false\n";
+    let excluded = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/k\"]\n";
+    let other = "[workspace]\nmembers = [\"crates/other\"]\n";
+    for (file, text, reason) in [
+        (lib, "", "no `mod` line reaches"),
+        (lib, "#[cfg(any())]\nmod t;\n", cfg),
+        (lib, "#[cfg(feature = \"x\")]\nmod t;\n", cfg),
+        (manifest, off, "switches lib tests off"),
+        ("Cargo.toml", excluded, "the workspace leaves out"),
+        ("Cargo.toml", other, "the workspace leaves out"),
+    ] {
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, CONTRACT);
+        put(&head, file, text);
+        red(&head, &base, reason);
+    }
+    for command in [
+        "cargo test -p other --lib falsify_gelu",
+        "cargo test -p k --test other falsify_gelu",
+        "cargo test -p k --lib falsify_gelu -- --skip falsify_gelu_001",
+        "'never run: cargo test -p k --lib falsify_gelu'",
+    ] {
+        let contract = CONTRACT.replace("cargo test -p k --lib falsify_gelu", command);
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, &contract);
+        red(&head, &base, "no contract that binds this module names");
+    }
+}
+
+#[test]
+fn the_right_package_or_none_and_lib_beside_another_target_pass() {
+    let path_mod = "#[cfg(test)]\n#[path = \"t.rs\"]\nmod tests;\n";
+    for command in [
+        "cargo test --lib falsify_gelu",
+        "cargo test -p other -p k --lib falsify_gelu",
+        "cargo test -p k --test other --lib falsify_gelu",
+    ] {
+        let contract = CONTRACT.replace("cargo test -p k --lib falsify_gelu", command);
+        let head = proof(&witnessed(Some(TEST)), GOOD_SRC, &contract);
+        put(&head, "crates/k/src/lib.rs", path_mod);
+        let (v, f, c) = ran(gate(&head, &without_gelu()));
+        assert_eq!(
+            (v, f.len(), c.l3_models),
+            (Verdict::Pass, 0, 1),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn an_escape_in_a_new_module_is_033_at_every_level() {
+    let base = without_gelu();
+    for (model, body, reason) in [
+        (
+            witnessed(Some(TEST)),
+            "sorryAx _ false",
+            "sorryAx in line 2",
+        ),
+        (
+            models("extraction", "real", &[GELU]),
+            "by sorry",
+            "sorry in line 2",
+        ),
+        (
+            models("simulation", "real", &[GELU]),
+            "_root_.sorryAx _ false",
+            "sorryAx in line 2",
+        ),
+    ] {
+        let head = proof(&model, GOOD_SRC, CONTRACT);
+        put(
+            &head,
+            &format!("lean/{GELU}"),
+            &format!("namespace ProvableContracts.Gelu\ntheorem gelu_bound : True := {body}\nend ProvableContracts.Gelu\n"),
+        );
+        red(&head, &base, reason);
+    }
 }

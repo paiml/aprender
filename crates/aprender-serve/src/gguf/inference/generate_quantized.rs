@@ -290,7 +290,7 @@ impl OwnedQuantizedModel {
             if config.cancel.is_cancelled() {
                 break;
             }
-            let token_start = std::time::Instant::now();
+            let token_start = config.trace.then(std::time::Instant::now);
             // DEBUG: logits info, then the selected token, for the first generated token
             let next_token = if gen_idx == 0 && std::env::var("REALIZAR_DEBUG_LOGITS").is_ok() {
                 Self::choose_next_token_logged(&mut logits, &tokens, config, &mut rng)
@@ -386,7 +386,7 @@ impl OwnedQuantizedModel {
             if config.cancel.is_cancelled() {
                 break;
             }
-            let token_start = std::time::Instant::now();
+            let token_start = config.trace.then(std::time::Instant::now);
             let next_token = Self::choose_next_token(&mut logits, &tokens, config, &mut rng);
 
             // Check stop condition
@@ -452,13 +452,18 @@ impl OwnedQuantizedModel {
     }
 
     /// PMAT-TRACE-GGUF-001: per-token timing of a traced cached generate.
-    fn trace_cache_token(&self, trace: bool, position: usize, token_start: std::time::Instant) {
-        if trace {
+    fn trace_cache_token(
+        &self,
+        trace: bool,
+        position: usize,
+        token_start: Option<std::time::Instant>,
+    ) {
+        if let (true, Some(start)) = (trace, token_start) {
             eprintln!(
                 "[TRACE-CACHE] pos={}: {} layers took {:?}",
                 position,
                 self.config.num_layers,
-                token_start.elapsed()
+                start.elapsed()
             );
         }
     }
@@ -488,7 +493,7 @@ impl OwnedQuantizedModel {
         profiler: &mut BrickProfiler,
         trace: bool,
     ) -> Result<Vec<f32>> {
-        let prefill_start = std::time::Instant::now();
+        let prefill_start = trace.then(std::time::Instant::now);
         if trace {
             profiler.start_inference();
         }
@@ -496,7 +501,7 @@ impl OwnedQuantizedModel {
         for (pos, &token_id) in prompt.iter().enumerate() {
             logits = self.forward_cache_step(token_id, cache, pos, profiler, trace)?;
         }
-        if trace {
+        if let Some(prefill_start) = prefill_start {
             eprintln!(
                 "[TRACE-CACHE] Prefill complete: {} tokens in {:?}",
                 prompt.len(),

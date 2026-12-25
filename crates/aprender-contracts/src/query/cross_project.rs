@@ -446,6 +446,11 @@ fn scan_commit_refs(project: &ProjectEntry, refs: &mut HashMap<String, Vec<Commi
     let output = std::process::Command::new("git")
         .args(["log", "--oneline", "-200", "--format=%H %s"])
         .current_dir(&project.path)
+        // A git hook exports these: git would answer for the hook's repository, not this one.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
         .output();
 
     let Ok(output) = output else { return };

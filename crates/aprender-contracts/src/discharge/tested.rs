@@ -1,20 +1,22 @@
 //! PV-ONT-033: does a named test really run, and which tests does a contract name? `<file>.rs::<fn>` runs when it is
-//! a test fn in a lib source file that no `ignore` or `cfg` written in that file switches off. The file is read as
-//! tokens; only `mod x { .. }` and `proptest! { .. }` are entered (a `#[test]` in a fn body never runs).
-//! Not read: the `mod` line that brings the file into the crate (nor whether there is one), and the test's body.
+//! a test fn in a lib source file that the crate compiles (see [`super::reach`]) and no `ignore` or `cfg` written in
+//! the file switches off. The file is read as tokens; only `mod x { .. }` and `proptest! { .. }` are entered (a
+//! `#[test]` in a fn body never runs). Not read: the test's body.
 
 use std::path::{Component, Path};
 
 use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree as Tt};
 
+use super::reach::Crates;
 use crate::lint::strict_test_binding::{self as binding, BindingKind};
+use crate::ontology::extract::code::manifest_names;
 use crate::schema::FalsificationTest;
 
 /// One function of the name asked for: does it carry a test attribute, and what switches it off.
 type Hit = (bool, Option<&'static str>);
 
-/// `Ok(fn name)` when `test` names a lib test under `root` that a plain test run executes; else why not.
-pub fn runs(root: &Path, test: &str) -> Result<String, String> {
+/// `Ok((fn name, package))` when `test` names a lib test under `root` that a plain test run executes; else why not.
+pub fn runs(root: &Path, test: &str, crates: &mut Crates) -> Result<(String, String), String> {
     let (rel, name) = split(root, test).ok_or_else(|| {
         format!("`{test}` is not a lib test: want `crates/<crate>/src/<file>.rs::<fn>`")
     })?;
@@ -24,8 +26,14 @@ pub fn runs(root: &Path, test: &str) -> Result<String, String> {
         .map_err(|e| format!("the test `{test}` is in a file that does not parse: {e}"))?;
     let mut hits = Vec::new();
     walk(tokens, name, false, &mut hits);
-    verdict(&hits).map_err(|why| format!("the test `{test}` {why}"))?;
-    Ok(name.to_string())
+    let krate = rel.split_once("/src/").map_or("", |(krate, _)| krate);
+    verdict(&hits)
+        .and_then(|()| crates.compiles(root, krate, &rel))
+        .map_err(|why| format!("the test `{test}` {why}"))?;
+    let manifest = root.join(krate).join("Cargo.toml");
+    let manifest = std::fs::read_to_string(manifest).unwrap_or_default();
+    let package = manifest_names(&manifest).package.unwrap_or_default();
+    Ok((name.to_string(), package))
 }
 
 /// `(file, fn)` for a plain fn name in a lib source file of a crate: under `crates/`, no `..`, not a binary.
@@ -79,7 +87,7 @@ fn walk(ts: TokenStream, name: &str, mut gated: bool, hits: &mut Vec<Hit>) {
 }
 
 /// What follows a `#`: an outer attribute waits for its item; an inner `#![cfg(..)]` gates the whole module.
-fn attribute(rest: &[Tt], attrs: &mut Vec<TokenStream>, gated: &mut bool) {
+pub(super) fn attribute(rest: &[Tt], attrs: &mut Vec<TokenStream>, gated: &mut bool) {
     match rest {
         [Tt::Group(g), ..] => attrs.push(g.stream()),
         [Tt::Punct(p), Tt::Group(g), ..] if p.as_char() == '!' => *gated |= cfg_gated(&g.stream()),
@@ -118,40 +126,51 @@ fn is_test(attr: &TokenStream) -> bool {
 
 /// `#[ignore]`, or a `cfg_attr` that adds it.
 fn ignores(attr: &TokenStream) -> bool {
-    let text = attr.to_string();
+    let text = attr.to_string().replace("r#", "");
     text.starts_with("ignore")
         || (text.starts_with("cfg_attr") && has_ident(attr.clone(), "ignore"))
 }
 
-/// `#[cfg(..)]` other than `cfg(test)`, or a `cfg_attr` that adds a `cfg`.
-fn cfg_gated(attr: &TokenStream) -> bool {
-    let text = attr.to_string().replace(' ', "");
+/// `#[cfg(..)]` other than `cfg(test)`, or a `cfg_attr` that adds a `cfg` or a `path` (which file, then, hangs on it).
+pub(super) fn cfg_gated(attr: &TokenStream) -> bool {
+    let text = attr.to_string().replace(' ', "").replace("r#", "");
+    let adds = |key| has_ident(attr.clone(), key);
     (text.starts_with("cfg(") && text != "cfg(test)")
-        || (text.starts_with("cfg_attr") && has_ident(attr.clone(), "cfg"))
+        || (text.starts_with("cfg_attr") && (adds("cfg") || adds("path")))
 }
 
 fn has_ident(ts: TokenStream, name: &str) -> bool {
     ts.into_iter().any(|t| match t {
-        Tt::Ident(i) => i == name,
+        Tt::Ident(i) => i.to_string().trim_start_matches("r#") == name,
         Tt::Group(g) => has_ident(g.stream(), name),
         _ => false,
     })
 }
 
-/// A test a contract names: a bare fn name, matched whole, or a cargo filter, matching any name that holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cited {
-    Name(String),
-    Filter(String),
+/// A test a contract names: a bare fn name or an `--exact` filter matches whole, a cargo filter any name that holds
+/// it. `of`: the packages `-p` names (none: nothing compared). `skips`, `not_in`: what `--skip`, `--exclude` leave out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cited {
+    pub name: String,
+    pub whole: bool,
+    pub of: Vec<String>,
+    pub skips: Vec<String>,
+    pub not_in: Vec<String>,
 }
 
 impl Cited {
+    /// Does it name the test `name` of the crate `package`?
     #[must_use]
-    pub fn selects(&self, name: &str) -> bool {
-        match self {
-            Self::Name(n) => n == name,
-            Self::Filter(f) => !f.is_empty() && name.contains(f.as_str()),
-        }
+    pub fn selects(&self, name: &str, package: &str) -> bool {
+        let named = if self.whole {
+            self.name == name
+        } else {
+            !self.name.is_empty() && name.contains(&self.name)
+        };
+        named
+            && (self.of.is_empty() || self.of.iter().any(|p| p == package))
+            && !self.skips.iter().any(|s| name.contains(s.as_str()))
+            && !self.not_in.iter().any(|p| p == package)
     }
 }
 
@@ -168,18 +187,111 @@ pub fn cited_in(doc: &serde_yaml::Value) -> Vec<Cited> {
         for (_, raw) in binding::binding_sources(&ft) {
             let text = raw.trim().trim_matches('"').trim();
             match binding::classify_binding(&raw) {
-                BindingKind::CargoTest => {
-                    let filters = binding::extract_cited_fn_names(text);
-                    out.extend(filters.into_iter().map(Cited::Filter));
-                }
+                BindingKind::CargoTest => out.extend(cargo_cites(text)),
                 BindingKind::BareRustFn | BindingKind::Unbindable => {
-                    out.extend(path_fn(text).map(|f| Cited::Name(f.to_string())));
+                    out.extend(path_fn(text).map(|f| Cited {
+                        name: f.to_string(),
+                        whole: true,
+                        ..Cited::default()
+                    }));
                 }
                 BindingKind::ShellHarness => {}
             }
         }
     }
     out
+}
+
+/// What the `cargo test` commands of a text cite. Only a line that BEGINS with `cargo test` (after quotes and
+/// `VAR=value`) is read, so prose before a command is no citation.
+fn cargo_cites(text: &str) -> Vec<Cited> {
+    let script = text.replace("\\\n", " ");
+    let lines = script.lines().filter(|line| args(line).is_some());
+    lines
+        .flat_map(|line| line.split("&&"))
+        .flat_map(|leg| leg.split("||"))
+        .flat_map(|leg| leg.split(';'))
+        .filter_map(cargo_leg)
+        .collect()
+}
+
+/// The words after `cargo test`, up to a pipe or a comment, when the text begins with it.
+fn args(leg: &str) -> Option<impl Iterator<Item = &str>> {
+    let mut words = leg
+        .split_whitespace()
+        .map(|w| w.trim_matches(['"', '\'', '`']))
+        .take_while(|w| !matches!(*w, "|" | ">" | "2>&1") && !w.starts_with('#'))
+        .skip_while(|w| is_env(w));
+    (words.next() == Some("cargo") && words.next() == Some("test")).then_some(words)
+}
+
+/// `VAR=value` before a command.
+fn is_env(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(var, _)| {
+        !var.is_empty() && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// With one of these and no `--lib`, no lib test runs.
+const OTHER_TARGETS: [&str; 8] = [
+    "--test",
+    "--bin",
+    "--example",
+    "--bench",
+    "--bins",
+    "--examples",
+    "--benches",
+    "--doc",
+];
+
+/// Flags whose value is no filter (`--features` and `--target` are the filter reader's own).
+#[rustfmt::skip]
+const TAKES_VALUE: [&str; 15] = [
+    "-p", "--package", "--skip", "--test", "--bin", "--example", "--bench", "--color", "--config", "--exclude",
+    "--jobs", "-j", "--profile", "--target-dir", "--test-threads",
+];
+
+/// `--flag=value` and `-pvalue` in two.
+fn parts(word: &str) -> (&str, Option<&str>) {
+    match word.split_once('=') {
+        Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
+        _ if word.len() > 2 && word.starts_with("-p") => ("-p", Some(&word[2..])),
+        _ => (word, None),
+    }
+}
+
+/// What one command cites: its filter, the packages `-p` names and what `--skip` leaves out. `None` when it names
+/// no filter or can run no lib test.
+fn cargo_leg(leg: &str) -> Option<Cited> {
+    let mut words = args(leg)?;
+    let (mut kept, mut flags) = (vec!["cargo test"], Vec::new());
+    while let Some(word) = words.next() {
+        let (flag, joined) = parts(word);
+        if TAKES_VALUE.contains(&flag) {
+            flags.push((flag, joined.or_else(|| words.next()).unwrap_or_default()));
+        } else {
+            flags.push((flag, ""));
+            kept.push(word);
+        }
+    }
+    let has = |list: &[&str]| flags.iter().any(|(f, _)| list.contains(f));
+    let mut before = flags.iter().take_while(|(f, _)| *f != "--");
+    let elsewhere = before.any(|(f, _)| OTHER_TARGETS.contains(f));
+    let runs_none = has(&["--no-run", "--list", "--ignored"]);
+    if runs_none || (elsewhere && !has(&["--lib", "--tests", "--all-targets"])) {
+        return None;
+    }
+    let values = |list: &[&str]| -> Vec<String> {
+        let named = flags.iter().filter(|(f, _)| list.contains(f));
+        named.map(|(_, v)| (*v).to_string()).collect()
+    };
+    Some(Cited {
+        name: binding::extract_cited_fn_names(&kept.join(" ")).pop()?,
+        whole: has(&["--exact"]),
+        of: values(&["-p", "--package"]),
+        skips: values(&["--skip"]),
+        not_in: values(&["--exclude"]),
+    })
 }
 
 /// The fn of a bare `f` or `a::b::f`, every part a Rust identifier. The classifier calls a module path unbindable.

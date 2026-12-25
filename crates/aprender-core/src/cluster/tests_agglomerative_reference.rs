@@ -12,6 +12,12 @@ fn next_rand(state: &mut u64) -> usize {
     (*state >> 16) as usize
 }
 
+/// Reads the rows value by value, not through `model.euclidean_distance`.
+fn point_distance(x: &Matrix<f32>, a: usize, b: usize) -> f32 {
+    let row = |r: usize| -> Vec<f32> { (0..x.n_cols()).map(|k| x.get(r, k)).collect() };
+    crate::nn::functional::euclidean_distance(&row(a), &row(b))
+}
+
 fn closest_reference(distances: &[Vec<f32>], active: &[bool]) -> (usize, usize, f32) {
     let mut closest = (0, 1, f32::INFINITY);
     for i in 0..distances.len() {
@@ -33,7 +39,7 @@ fn linkage_reference(
     let dists: Vec<f32> = merged
         .iter()
         .flat_map(|&a| other.iter().map(move |&b| (a, b)))
-        .map(|(a, b)| model.euclidean_distance(x, a, b))
+        .map(|(a, b)| point_distance(x, a, b))
         .collect();
     match model.linkage {
         Linkage::Single => dists.into_iter().fold(f32::INFINITY, f32::min),
@@ -55,7 +61,9 @@ fn fit_reference(model: &AgglomerativeClustering, x: &Matrix<f32>) -> (Vec<usize
     let mut clusters: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     let mut active = vec![true; n];
     let mut dendrogram = Vec::new();
-    let mut distances = model.pairwise_distances(x);
+    let mut distances: Vec<Vec<f32>> = (0..n)
+        .map(|i| (0..n).map(|j| point_distance(x, i, j)).collect())
+        .collect();
     while active.iter().filter(|&&a| a).count() > model.n_clusters {
         let (i, j, distance) = closest_reference(&distances, &active);
         assert!(active[j], "the reference would never stop");

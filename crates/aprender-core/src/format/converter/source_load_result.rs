@@ -237,7 +237,13 @@ fn json_f64_with_aliases(json: &serde_json::Value, keys: &[&str], default: f64) 
 /// GH-265: BLOOM, GPT-Neo, OPT, GPT-BigCode also use non-standard key names.
 const CONFIG_ALIASES_HIDDEN_SIZE: &[&str] = &["hidden_size", "n_embd", "n_embed", "d_model"];
 const CONFIG_ALIASES_NUM_LAYERS: &[&str] = &["num_hidden_layers", "n_layer", "num_layers"];
-const CONFIG_ALIASES_NUM_HEADS: &[&str] = &["num_attention_heads", "n_head", "num_heads"];
+const CONFIG_ALIASES_NUM_HEADS: &[&str] = &[
+    "num_attention_heads",
+    "n_head",
+    "num_heads",
+    "encoder_attention_heads",
+    "decoder_attention_heads",
+];
 const CONFIG_ALIASES_INTERMEDIATE: &[&str] = &["intermediate_size", "n_inner", "ffn_dim"];
 const CONFIG_ALIASES_MAX_POS: &[&str] = &["max_position_embeddings", "n_positions", "n_ctx"];
 /// GH-278: LLaMA/Qwen use "rms_norm_eps", GPT-2/BERT use "layer_norm_epsilon".
@@ -316,8 +322,10 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
     // and an explicit head_dim was dropped (realizar falls back to hidden/heads → wrong
     // RoPE/attention dims for Qwen3/Gemma2/Phi3). Read them like every other field.
     let head_dim = json_usize_with_aliases(&json, &["head_dim"]);
-    let num_experts =
-        json_usize_with_aliases(&json, &["num_local_experts", "num_experts", "n_routed_experts"]);
+    let num_experts = json_usize_with_aliases(
+        &json,
+        &["num_local_experts", "num_experts", "n_routed_experts"],
+    );
     let num_experts_per_tok =
         json_usize_with_aliases(&json, &["num_experts_per_tok", "num_experts_per_token"]);
     let moe_intermediate_size = json_usize_with_aliases(&json, &["moe_intermediate_size"]);
@@ -716,9 +724,17 @@ mod load_model_config_from_json_tests {
 
         let cfg = load_model_config_from_json(&model_path).expect("config");
         // RED pre-fix: all None (hardcoded). GREEN post-fix: read from config.json.
-        assert_eq!(cfg.num_experts, Some(8), "num_experts dropped → MoE model silently dense");
+        assert_eq!(
+            cfg.num_experts,
+            Some(8),
+            "num_experts dropped → MoE model silently dense"
+        );
         assert_eq!(cfg.num_experts_per_tok, Some(2));
-        assert_eq!(cfg.head_dim, Some(128), "head_dim dropped → wrong RoPE/attention dims");
+        assert_eq!(
+            cfg.head_dim,
+            Some(128),
+            "head_dim dropped → wrong RoPE/attention dims"
+        );
     }
 
     /// PMAT-690 P0-K: empty/missing `architectures` array means
@@ -774,6 +790,9 @@ mod load_model_config_from_json_tests {
         ).expect("tok");
         let cfg = serde_json::json!({"model_type":"qwen4_exp","text_config":{"vocab_size":8,"bos_token_id":5,"eos_token_id":5}});
         let got = parse_tokenizer_json(&tok, Some(&cfg)).expect("valid nested vocab");
-        assert_eq!((got.vocabulary.len(), got.bos_token_id, got.eos_token_id), (8, Some(5), Some(5)));
+        assert_eq!(
+            (got.vocabulary.len(), got.bos_token_id, got.eos_token_id),
+            (8, Some(5), Some(5))
+        );
     }
 }

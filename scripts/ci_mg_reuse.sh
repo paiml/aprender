@@ -593,6 +593,21 @@ STUB
   wire mg-reuse 'PBEFORE: ${{ github.event.before }}'
   wire mg-reuse-self-test 'bash scripts/ci_mg_reuse.sh --self-test'
   wire x86-main 'needs: [mg-reuse]'
+  # #7073: coverage runs on a hand start and a v* tag, not on a clock run. The block of x86-main's section step that says
+  # which event the sections see, run as ci.yml carries it; it must stand before the sections start.
+  wire x86-main 'CLOCK_RUN: ${{ github.event.inputs.clock }}'
+  local clk; clk=$(awk '/# --- CLOCK-EVENT-BEGIN/{f=1} f{sub(/^ +/, ""); print} /# --- CLOCK-EVENT-END/{f=0}' "$wf" 2> /dev/null)
+  ckrow() { # ckrow NAME EVT CLOCK_RUN WANT: the event name the sections see
+    local got; got=$(EVT="$2" CLOCK_RUN="$3" GITHUB_EVENT_NAME="$2" bash -c "set -e; $clk"$'\n''printf %s "$GITHUB_EVENT_NAME"' 2>&1) || got="rc $?"
+    if [ -n "$clk" ] && [ "$got" = "$4" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL $1: the sections see '$got', want '$4'"; fi
+  }
+  ckrow clock-run-owes-no-coverage workflow_dispatch true schedule
+  ckrow hand-start-keeps-coverage workflow_dispatch false workflow_dispatch
+  ckrow unset-input-is-a-hand-start workflow_dispatch "" workflow_dispatch
+  ckrow tag-push-keeps-coverage push true push
+  local before_run; before_run=$(job x86-main); before_run=${before_run%%fat_driver.py run*}
+  if [[ $before_run == *"CLOCK-EVENT-END"* ]]; then pass=$((pass + 1)); else
+    fail=$((fail + 1)); echo "FAIL wiring: the CLOCK-EVENT block does not stand before x86-main's first section start"; fi
   local x86_if="if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}"
   wire x86-main "$x86_if"
   wire determinism 'needs: [mg-reuse, x86-main]'  # T42: determinism also waits on x86-main

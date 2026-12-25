@@ -408,14 +408,19 @@ pub(crate) fn build_qwen4_router(model_path: &Path, config: &ServerConfig) -> Re
             "No CUDA forward for architecture 'qwen4exp' yet (#8079); re-run with --no-gpu",
         )?;
     }
+    // FALSIFY-AUTH-001: the gate every other serve router has, `/health` included. It is
+    // read before the weights, so that a bad key setting refuses at once.
+    let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
     let session = crate::commands::qwen4_run::Qwen4CpuSession::open(model_path)
         .map_err(|e| CliError::ModelLoadFailed(e.to_string()))?;
     let shared = Arc::new(Mutex::new(session));
-    Ok(Router::new()
+    let router = Router::new()
         .route("/health", get(|| async { Json(serde_json::json!({"status": "ok", "backend": "cpu", "architecture": "qwen4exp"})) }))
         .route("/v1/completions", post(qwen4_complete_handler))
         .route("/v1/chat/completions", post(qwen4_complete_handler))
-        .with_state(shared))
+        .with_state(shared);
+    Ok(super::auth::layer(gate, router))
 }
 
 #[cfg(feature = "inference")]

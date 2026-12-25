@@ -13,7 +13,7 @@ use aprender_rag::{
     loader::LoaderRegistry,
     Chunk, Chunker, Document,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -544,32 +544,30 @@ fn attach_assets(
         .values()
         .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
         .collect();
-    // Walk citers in source order so the edge list does not depend on parallel load order.
-    let mut citers: Vec<&Document> = docs.iter().collect();
-    citers.sort_by(|a, b| a.source.cmp(&b.source));
-    for d in citers {
+    // Cited digests per citing digest. Sets drop a repeated mention when it is read, and
+    // their order makes the edge list sorted and independent of parallel load order.
+    let mut cites: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for d in docs {
         if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
-            extract_cites(base, root, sha, d, &by_canon, &mut idx.cites)?;
+            extract_cites(base, root, d, &by_canon, cites.entry(sha).or_default());
         }
     }
-    idx.cites.sort_by(|a, b| {
-        (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
-    });
-    // Sorted by the whole row, so repeated edges are neighbours.
-    idx.cites.dedup();
+    for (citing, all_cited) in cites {
+        for cited in &all_cited {
+            idx.cites.extend(CiteRow::new(citing, cited)?);
+        }
+    }
     idx.validate_assets()
 }
 
-/// Record `sha256:<hex>` mentions and in-base markdown links from `d` as cite edges,
-/// one per mention: the caller drops the repeated ones.
+/// Add the digests that `d` cites to `cited`: `sha256:<hex>` mentions and in-base markdown links.
 fn extract_cites(
     base: &Path,
     root: &str,
-    citing: &str,
     d: &Document,
     by_canon: &HashMap<&str, &str>,
-    cites: &mut Vec<CiteRow>,
-) -> Result<()> {
+    cited: &mut BTreeSet<String>,
+) {
     for w in d.content.split("sha256:").skip(1) {
         // Exactly 64 hex digits: a 65th hex digit means this is not a sha256 digest.
         let next_is_hex = w.as_bytes().get(64).is_some_and(u8::is_ascii_hexdigit);
@@ -577,7 +575,7 @@ fn extract_cites(
             .get(..64)
             .filter(|s| !next_is_hex && s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            cites.extend(CiteRow::new(citing, &h.to_ascii_lowercase())?);
+            cited.insert(h.to_ascii_lowercase());
         }
     }
     let parent = Path::new(d.source.as_deref().unwrap_or(""))
@@ -598,11 +596,12 @@ fn extract_cites(
             .starts_with(&nb)
             .then(|| crate::canonical_source(&nb, root, &full).ok())
             .flatten();
-        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
-            cites.extend(CiteRow::new(citing, cited)?);
+        if let Some(&sha) = canon.and_then(|c| by_canon.get(&*c)) {
+            if !cited.contains(sha) {
+                cited.insert(sha.to_string());
+            }
         }
     }
-    Ok(())
 }
 
 /// Destination of the markdown link whose `](` precedes `seg`: `<dest>` or a bare run up to

@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast.
 - **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.
 - **aprender-orchestrate**: the optional dependency `pmcp`, which no code used, is gone. The feature `pmcp` still resolves and does nothing more than order JSON keys.
+- **aprender-contracts** `pv lint --gate refinement`, `PV-ONT-033` (the owner's decision of 2026-12-23): a new proof is level 3 when its `models:` entry names a lib test that runs (`relation.test`) and a contract that binds the module names that test. An entry without `test:` earns no level, and a level lost against the base is red. A test counts only when a `mod` line with no cfg but `cfg(test)` reaches its file in a member crate with lib tests on, and only a `cargo test` line that can run it names it. A new proof with a `sorry`, `sorryAx` or other escape is red at every level, and `sorryAx` is now an escape for `pv discharge` too. Library: `refinement::Model` gained `test`, `Judged` gained `tested`, and `refinement_gate::measure` takes the repo root (`#7073`).
+
+### Fixed
+
+- `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name.
 
 ## [0.83.0] - 2026-12-23
 

@@ -1,10 +1,31 @@
     // Coverage-targeted tests for query module internals.
 
+    use super::planted_tree::PlantedTree;
     use super::*;
 
     fn test_index() -> ContractIndex {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
         ContractIndex::build_from_directory(&dir).unwrap()
+    }
+
+    /// The softmax call sites of the planted neighbours, as (project, file, line).
+    const SOFTMAX_SITES: [(&str, &str, u32); 2] =
+        [("aprender", "src/lib.rs", 1), ("trueno", "src/lib.rs", 2)];
+
+    fn call_sites(result: &QueryResult) -> Vec<(&str, &str, u32)> {
+        result
+            .call_sites
+            .iter()
+            .map(|c| (c.project.as_str(), c.file.as_str(), c.line))
+            .collect()
+    }
+
+    fn violations(result: &QueryResult) -> Vec<(&str, &str, &str)> {
+        result
+            .violations
+            .iter()
+            .map(|v| (v.project.as_str(), v.kind.as_str(), v.detail.as_str()))
+            .collect()
     }
 
     #[test]
@@ -235,44 +256,61 @@
 
     #[test]
     fn violations_enrichment() {
-        let index = test_index();
+        let tree = PlantedTree::new();
         let params = QueryParams {
             query: "clustering".to_string(),
             show_violations: true,
             limit: 3,
             ..Default::default()
         };
-        let output = execute(&index, &params);
-        // Violations require cross-project index which scans sibling projects
-        // At least some contracts should show violations (unproven obligations)
-        assert!(!output.results.is_empty());
+        let output = execute(&tree.index(), &params);
+        // The cross-project scan finds the missing binding and the unproven obligations.
+        assert_eq!(output.results.len(), 1);
+        assert_eq!(output.results[0].stem, "kmeans-kernel-v1");
+        assert_eq!(
+            violations(&output.results[0]),
+            [
+                ("entrenar", "binding_gap", "assign: not_implemented"),
+                (
+                    "aprender",
+                    "unproven_obligations",
+                    "2/3 obligations lack Kani harnesses"
+                ),
+            ]
+        );
     }
 
     #[test]
     fn coverage_map_enrichment() {
-        // Hermetic (#6573): feed the binding via `include_project` from a
-        // tempdir fixture named `aprender` instead of probing sibling dirs.
-        let tmp = tempfile::tempdir().unwrap();
-        let consumer = tmp.path().join("aprender");
-        std::fs::create_dir_all(consumer.join("contracts/aprender")).unwrap();
-        std::fs::write(
-            consumer.join("contracts/aprender/binding.yaml"),
-            "version: 1.0.0\ntarget_crate: aprender\nbindings:\n- contract: softmax-kernel-v1.yaml\n  equation: softmax\n  module_path: aprender::nn::softmax\n  function: softmax\n  status: implemented\n",
-        )
-        .unwrap();
-        let index = test_index();
+        // `outsider` is no neighbour of the checkout: only `include_project` brings it in.
+        let tree = PlantedTree::new();
+        let outsider = tree.path("elsewhere/outsider").display().to_string();
         let params = QueryParams {
             query: "softmax".to_string(),
             show_coverage_map: true,
             limit: 50,
-            include_project: Some(consumer.display().to_string()),
+            include_project: Some(outsider),
             ..Default::default()
         };
-        let output = execute(&index, &params);
-        assert!(!output.results.is_empty());
-        // Coverage map should show aprender for contracts with bindings
-        let has_map = output.results.iter().any(|r| !r.coverage_map.is_empty());
-        assert!(has_map, "At least one softmax contract should have coverage data");
+        let output = execute(&tree.index(), &params);
+        assert_eq!(output.results.len(), 1);
+        let map: Vec<_> = output.results[0]
+            .coverage_map
+            .iter()
+            .map(|c| {
+                let bound = (c.binding_refs, c.binding_implemented, c.binding_total);
+                (c.project.as_str(), c.call_sites, bound)
+            })
+            .collect();
+        assert_eq!(
+            map,
+            [
+                ("aprender", 1, (0, 0, 0)),
+                ("entrenar", 0, (1, 0, 1)),
+                ("outsider", 0, (1, 1, 1)),
+                ("trueno", 1, (0, 0, 0)),
+            ]
+        );
     }
 
     #[test]
@@ -293,53 +331,70 @@
 
     #[test]
     fn project_filter_restricts_call_sites() {
-        let index = test_index();
-        let params = QueryParams {
+        let tree = PlantedTree::new();
+        let mut params = QueryParams {
             query: "softmax".to_string(),
             show_call_sites: true,
-            project_filter: Some("aprender".to_string()),
             limit: 3,
             ..Default::default()
         };
-        let output = execute(&index, &params);
-        // All call sites should be from aprender
-        for r in &output.results {
-            for cs in &r.call_sites {
-                assert_eq!(cs.project, "aprender", "project filter should restrict to aprender");
-            }
-        }
+        let output = execute(&tree.index(), &params);
+        assert_eq!(call_sites(&output.results[0]), SOFTMAX_SITES);
+        // `trueno` is really there, and the filter leaves it out.
+        params.project_filter = Some("aprender".to_string());
+        let output = execute(&tree.index(), &params);
+        assert_eq!(call_sites(&output.results[0]), [("aprender", "src/lib.rs", 1)]);
     }
 
     #[test]
     fn project_filter_restricts_violations() {
-        let index = test_index();
-        let params = QueryParams {
+        let tree = PlantedTree::new();
+        let mut params = QueryParams {
             query: "softmax".to_string(),
             show_violations: true,
-            project_filter: Some("nonexistent".to_string()),
             limit: 3,
             ..Default::default()
         };
-        let output = execute(&index, &params);
-        // With a nonexistent project filter, no violations should appear
-        for r in &output.results {
-            assert!(r.violations.is_empty(), "nonexistent project should have no violations");
-        }
+        let unproven = "2/2 obligations lack Kani harnesses";
+        let output = execute(&tree.index(), &params);
+        assert_eq!(
+            violations(&output.results[0]),
+            [
+                ("entrenar", "binding_gap", "softmax: partial"),
+                ("aprender", "unproven_obligations", unproven),
+                ("trueno", "unproven_obligations", unproven),
+            ]
+        );
+        params.project_filter = Some("trueno".to_string());
+        let output = execute(&tree.index(), &params);
+        assert_eq!(
+            violations(&output.results[0]),
+            [("trueno", "unproven_obligations", unproven)]
+        );
+        // With a nonexistent project filter, no violations should appear.
+        params.project_filter = Some("nonexistent".to_string());
+        let output = execute(&tree.index(), &params);
+        assert_eq!(output.results.len(), 1);
+        assert!(output.results[0].violations.is_empty());
     }
 
     #[test]
     fn all_projects_triggers_xp_scan() {
-        let index = test_index();
-        let params = QueryParams {
+        let tree = PlantedTree::new();
+        let mut params = QueryParams {
             query: "softmax".to_string(),
-            all_projects: true,
             limit: 3,
             ..Default::default()
         };
-        // all_projects should trigger the cross-project scan without
-        // requiring show_call_sites/show_violations/show_coverage_map
-        let output = execute(&index, &params);
-        assert!(!output.results.is_empty());
+        let output = execute(&tree.index(), &params);
+        assert!(output.results[0].call_sites.is_empty(), "no flag, no scan");
+        // all_projects alone triggers the cross-project scan, without
+        // show_call_sites/show_violations/show_coverage_map.
+        params.all_projects = true;
+        let output = execute(&tree.index(), &params);
+        assert_eq!(call_sites(&output.results[0]), SOFTMAX_SITES);
+        assert!(output.results[0].violations.is_empty());
+        assert!(output.results[0].coverage_map.is_empty());
     }
 
     #[test]

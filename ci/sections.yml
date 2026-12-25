@@ -407,6 +407,9 @@ jobs:
                 || printf '::warning::merge_group base sha unavailable -- the tier falls closed to full\n'
               ;;
             push)
+              # the base is the last commit whose push run ended GREEN (--push-base); not proven: empty, the tier is full
+              ev_before=${PUSH_BEFORE:-}
+              [ "${GITHUB_REF:-}" != refs/heads/main ] || PUSH_BEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PUSH_BEFORE=""
               bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}" 2>/dev/null \
                 || bash scripts/ci/fetch_p6.sh --no-tags --deepen=1 origin 2>/dev/null \
                 || true
@@ -418,9 +421,9 @@ jobs:
                 *) bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin "${PUSH_BEFORE}" 2>/dev/null || true ;;
               esac
               if [ -n "${PUSH_BEFORE:-}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-                printf 'push range base available: %s\n' "${PUSH_BEFORE}"
+                printf 'push range base available: %s (event.before %s)\n' "${PUSH_BEFORE}" "$ev_before"
               else
-                printf '::warning::github.event.before unavailable -- the tier falls closed to full\n'
+                printf '::warning::no base for the pushed range -- the tier falls closed to full\n'
               fi
               ;;
           esac
@@ -442,7 +445,8 @@ jobs:
               # workspace-test result to the tier script, which reuses it only
               # on a success for HEAD itself. A failed lookup is the push's own
               # tier, as before -- never a reuse, never a red step.
-              mg=$(bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}") || mg=""
+              mg=""  # no reuse when a run gave way (the base is not event.before): that runs more, not less
+              [ "${PUSH_BEFORE:-}" != "$ev_before" ] || mg=$(bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}") || mg=""
               if [ -n "$mg" ]; then
                 mapfile -t mgargs <<<"$mg"
                 args+=("${mgargs[@]}")
@@ -469,6 +473,7 @@ jobs:
       # loudly, instead of reaching the test as a skipped gate.
       - name: Pin the event's base commit as origin/main (refinement gate comparand, aprender-4502)
         env:
+          GH_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -482,6 +487,8 @@ jobs:
             merge_group) base="${MG_BASE_SHA:-}" ;;
             push)
               base="${PUSH_BEFORE:-}"
+              # main: the ratchets' own pin. Not proven: no origin/main is left, the tests run, and the refinement gate is red
+              [ "${GITHUB_REF:-}" != refs/heads/main ] || { PUSH_BEFORE_SHA="$base" bash scripts/ci/pin_build_base.sh || echo "::error::refinement base NOT MEASURED"; exit 0; }
               # #5172: a push that CREATES a ref carries before=0000..., and a release tag
               # push always does, so v0.71.0's tag run failed here. A tag push's base is
               # ALWAYS the tagged commit's first parent, never `before` (on a moved tag that
@@ -556,6 +563,8 @@ jobs:
         # ([profile.ci]: retries=0, fail-fast). line-tables-only debuginfo now
         # comes from root Cargo.toml [profile.test]; the CARGO_PROFILE_*_DEBUG
         # env vars are kept as belt-and-suspenders.
+        # `--tests`: every test target. -E: two that start Chromium (#5188). The GPU step and
+        # both list steps select the same.
         timeout-minutes: 110
         # safe.directory: the container runs as root over a host-owned /workspace, so
         # git refuses it ("dubious ownership") and the pinned origin/main above never
@@ -579,7 +588,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            bash -c 'cargo nextest run --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --partition "hash:${SHARD}/${SHARDS}"; rc=$?; echo "::group::sccache stats"; sccache --show-stats || true; echo "::endgroup::"; exit "$rc"'
+            bash -c 'cargo nextest run --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --tests -E "not (binary_id(aprender-test-lib::falsify_chromium_driver_is_real) | binary_id(aprender-test-lib::falsify_playbook_drives_a_browser))" --partition "hash:${SHARD}/${SHARDS}"; rc=$?; echo "::group::sccache stats"; sccache --show-stats || true; echo "::endgroup::"; exit "$rc"'
       - name: "Σ-executed: keep the workspace lib junit (the next nextest run overwrites it)"
         if: steps.tier.outputs.tier == 'full'
         # #4433: nextest writes <target>/nextest/ci/junit.xml and every invocation
@@ -612,7 +621,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            cargo nextest run --profile ci -p aprender-gpu -p aprender-cuda-edge --lib
+            cargo nextest run --profile ci -p aprender-gpu -p aprender-cuda-edge -p aprender-compute --tests -E 'not (package(aprender-compute) & kind(lib))'
       - name: "Σ-executed: keep the GPU crates junit (the next nextest run overwrites it)"
         if: steps.tier.outputs.tier == 'full' && (matrix.shard == 2 || matrix.shards == 1)
         # #4433: nextest writes <target>/nextest/ci/junit.xml and every invocation
@@ -646,7 +655,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            cargo nextest list --profile ci -p aprender-gpu -p aprender-cuda-edge --lib --message-format json > "$sig/gpu.list.json"
+            cargo nextest list --profile ci -p aprender-gpu -p aprender-cuda-edge -p aprender-compute --tests -E 'not (package(aprender-compute) & kind(lib))' --message-format json > "$sig/gpu.list.json"
           python3 scripts/ci/sigma_executed.py nextest --kind "nextest gpu" --junit "$sig/gpu.junit.xml" --list-json "$sig/gpu.list.json"
       # #5048: the pass rule needs at least one passing test. A run of 0 tests prints "test result: ok. 0 passed",
       # which the old rule accepted. cargo's status stays unread on purpose: the step name says why (SIGSEGV at harness exit).
@@ -678,9 +687,8 @@ jobs:
         # or Makefile, and neither did the contract loader
         # `apr_serve_api_key_auth_contract` that is supposed to promote
         # apr-serve-api-key-auth-v1 from DRAFT to ACTIVE. All 17 tests pass; they
-        # simply never ran. This is also the list that hides such targets: adding
-        # a `tests/*.rs` file does nothing until a fragment under
-        # ci/explicit-test-commands.d/ names it.
+        # simply never ran. The workspace step now runs `--tests`; what it cannot reach
+        # needs a fragment here or a line in scripts/ci/full_run_exceptions.tsv.
         #
         # PMAT-3313 (operator ruling 4, §8 decision): the commands used to be ONE
         # physical line here, `bash -c '<39 commands joined by &&>'`, so any two
@@ -804,7 +812,7 @@ jobs:
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
             bash -c 'set -euo pipefail
-              cargo nextest list --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --message-format json > /sigma/lib.list.json
+              cargo nextest list --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --tests -E "not (binary_id(aprender-test-lib::falsify_chromium_driver_is_real) | binary_id(aprender-test-lib::falsify_playbook_drives_a_browser))" --message-format json > /sigma/lib.list.json
               cargo test -p aprender-compute --lib -- --list > /sigma/compute.list.txt
               cargo test -p aprender-compute --lib -- --list --ignored > /sigma/compute.ignored.txt'
           bash scripts/ci_run_explicit_test_commands.sh --list ci/explicit-test-commands.d > "$sig/explicit.list.txt"
@@ -1375,6 +1383,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/pin_build_base.sh --self-test
           bash scripts/ci/pin_build_base.sh
@@ -1392,6 +1401,7 @@ jobs:
           decision="$(bash scripts/ci/guard_tree_filter.sh --decide)" || decision="run"
           if [ "$decision" = "skip" ]; then
             echo "skipped: no guard input changed"
+            bash scripts/ci/guard_tree_filter.sh --ask-skipped
           else
             bash scripts/ci_guards.sh guard-tree
           fi
@@ -1947,6 +1957,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/pin_build_base.sh
       # DOCKER CREATES A MISSING BIND SOURCE AS root:root, AND `--user` ALONE
       # THEN EACCESs ON IT. The per-RUN target path is fresh every run, so a

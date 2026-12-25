@@ -62,7 +62,7 @@ impl AprTransformer {
         let mut hidden = self.embed(&[token_id]);
 
         // 2. Process through transformer layers
-        let layers_start = std::time::Instant::now();
+        let layers_start = trace_enabled.then(std::time::Instant::now);
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let q4k_layer = self.q4k_layers.as_ref().and_then(|l| l.get(layer_idx));
 
@@ -137,7 +137,7 @@ impl AprTransformer {
             }
 
         }
-        if trace_enabled {
+        if let Some(layers_start) = layers_start {
             eprintln!(
                 "[TRACE-CACHE] pos={}: {} layers took {:?}",
                 position,

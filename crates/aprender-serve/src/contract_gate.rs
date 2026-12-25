@@ -539,13 +539,20 @@ const SYSCTL_PATHS: &[&str] = &["/usr/sbin/sysctl", "/sbin/sysctl"];
 /// very change that accompanied it: fixing one platform in isolation broke
 /// another, and only a matrix could see it.
 pub fn system_memory_bytes() -> Option<u64> {
-    if let Some(bytes) = proc_meminfo_total_bytes() {
-        return Some(bytes);
+    #[cfg(target_arch = "wasm32")]
+    {
+        return Some(4 * 1024 * 1024 * 1024);
     }
-    if let Some(bytes) = sysctl_hw_memsize_bytes() {
-        return Some(bytes);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(bytes) = proc_meminfo_total_bytes() {
+            return Some(bytes);
+        }
+        if let Some(bytes) = sysctl_hw_memsize_bytes() {
+            return Some(bytes);
+        }
+        windows_total_bytes()
     }
-    windows_total_bytes()
 }
 
 /// Windows probe: `sysinfo` wraps `GlobalMemoryStatusEx`.
