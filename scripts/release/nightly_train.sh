@@ -207,11 +207,14 @@ evaluate() {
                 if (pick == "" && s != "void") { pick = r; pst = s; pwhy = WHY; pS = ST; pE = EN; pD = DUP }
                 else if (pick == "" && pwhy == "") pwhy = WHY
             }
+            # ci-main: only the full run gives green; the newest push run of C can still refuse it, red or retried (#7073)
+            pu = ""; if (L[i] == "ci-main") for (q = 1; q <= nr; q++) { r = RID[q]; if (((r, WF[i]) in RWF) && REV[r] == "push" && RBR[r] == "main" && RH[r] == C && (pu == "" || RC[r] > RC[pu]) && lst(i, r) != "void") pu = r }
+            s = pu == "" ? "" : lst(i, pu); att = (pu in AT) ? AT[pu] : "?"; if (MODE == "cand" && s == "green") print pu
+            if (MODE == "final" && (s == "red" || (s == "green" && att != 1))) { out(i, (s == "red" || att ~ /^[0-9]+$/) ? "red" : "not_measured", pu, att, s == "red" ? WHY : "push run " pu " passed at attempt " att ", only attempt 1 counts"); continue }
+            if (pick == "" && pu != "" && pwhy == "") { pwhy = "quick run only: run " pu " (push) on C and no full run on C"; other = "" }
             # every run of the lane is on another commit than the read C: a setup fault (the night and the read disagree),
             #   printed as one, with the head of that run in the row; it stays not_measured, never a pass and never a third state
             if (pick == "") {
-                # ci-main reads full runs only: a commit with nothing but its push run says so, and stays not_measured (#7073)
-                if (L[i] == "ci-main" && pwhy == "") for (q = 1; q <= nr; q++) { r = RID[q]; if (((r, WF[i]) in RWF) && REV[r] == "push" && RH[r] == C) { pwhy = "quick run only: run " r " (push) on C and no full run on C"; other = "" } }
                 # a producer workflow that is not active (its own 7-day LAB stop, C324 item 5) is a stop, not a setup fault
                 if (MODE == "final" && WS[WF[i]] !~ /^(active)?$/) { out(i, "not_measured", "", "", "stopped, not a setup fault: producer workflow is " WS[WF[i]]); continue }
                 if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? "setup fault: run head is not C " substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
@@ -1699,7 +1702,10 @@ m119_verdict_lanes_ignored_in_night_pick	s/\$2 == "verdict" && \$4 == w && \$6 !
 m120_assets_rehearsal_run_picked	s/(\$ns | any(\.name == \$assets)) or /false or /
 m121_in_progress_upstream_skipped	s/\$r\.status == "completed" and /true and /
 m122_ci_main_reads_quick_runs	/^LANES=.ci-main;/s/\^(schedule|workflow_dispatch)\$;/^push$;/
-m123_quick_run_not_named	s/if (L\[i\] == "ci-main" && pwhy == "")/if (0 \&\& pwhy == "")/
+m123_quick_run_not_named	s/if (pick == "" && pu != "" && pwhy == "")/if (0)/
+m153_a_red_push_run_is_passed_over	s/(s == "red" || (s == "green" && att != 1))/(s == "green" \&\& att != 1)/
+m154_a_retried_push_run_passes	s/(s == "red" || (s == "green" && att != 1))/(s == "red")/
+m155_the_push_runs_attempt_not_asked	s/if (MODE == "cand" && s == "green") print pu/if (0) print pu/
 m124_night_commit_step_ignored	s/(\[\$j\.jobs\[\]\.night | strings\] | first) \/\/ \$r\.head_sha/$r.head_sha/
 m125_skipped_night_step_counted	s/select(\.conclusion == "success") | (\.name \/\/ "") | capture("\^night commit/(.name \/\/ "") | capture("^night commit/
 m126_only_the_newest_run_is_re_read	s/-v n="\$NIGHT_RUNS"/-v n=1/
