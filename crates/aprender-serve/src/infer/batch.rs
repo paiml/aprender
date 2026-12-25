@@ -409,7 +409,10 @@ fn init_batch_model(
     // Try wgpu before CUDA to avoid CUDA JIT overhead + parity gate on sm_121.
     // Disable with WGPU_BATCH=0 to skip wgpu and go straight to CUDA.
     #[cfg(feature = "gpu")]
-    if !config.no_gpu && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true) {
+    if !config.no_gpu
+        && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true)
+        && trueno::backends::gpu::GpuDevice::is_available()
+    {
         model.materialize_aprq8_lm_head_for_gpu();
         if !model_has_legacy_quant(&model) {
             if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {

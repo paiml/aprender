@@ -568,6 +568,30 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
         }
     }
 
+    // 2d. Batch paths must guard materialize_aprq8_lm_head_for_gpu() behind a card
+    // availability check so CPU-only hosts never expand lm_head to 4x F32 for nothing.
+    let batch_src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/infer/batch.rs"),
+    )
+    .expect("src/infer/batch.rs");
+    let mat_hits: Vec<usize> = batch_src
+        .match_indices("materialize_aprq8_lm_head_for_gpu()")
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(mat_hits.len(), 2, "batch.rs must have 2 materialize sites");
+    let mut prev_mat = 0usize;
+    for (mat_pos, guard) in mat_hits
+        .into_iter()
+        .zip(["OwnedQuantizedModelCuda::is_available()", "GpuDevice::is_available()"])
+    {
+        let window = &batch_src[prev_mat..mat_pos];
+        assert!(
+            window.contains(guard),
+            "src/infer/batch.rs: materialize_aprq8_lm_head_for_gpu() at byte {mat_pos} must be guarded by {guard}"
+        );
+        prev_mat = mat_pos + "materialize_aprq8_lm_head_for_gpu()".len();
+    }
+
     // 3. GPU Q4K adapter route (`gpu/adapters/apr_q4k.rs` Pass 3 & Step 4):
     // `AprQ8` ("q8") is skipped by Pass 1/Pass 3 quantized upload (`dtype_to_ggml_qtype` is None),
     // and 0-byte `lm_head.weight` is not quantized, so Step 4 takes the tied CPU `f32_matmul`
