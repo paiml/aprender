@@ -1,3 +1,31 @@
+/// Up to this length a plain scan per node beats a merge or a search.
+const SCAN_LENGTH: usize = 16;
+
+/// A list this many times longer than the other is searched, not walked.
+const SEARCH_LENGTH_RATIO: usize = 8;
+
+/// Number of nodes in both lists. Each list is sorted and has no duplicates.
+fn count_common(a: &[NodeId], b: &[NodeId]) -> usize {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if long.len() <= SCAN_LENGTH {
+        return short.iter().filter(|node| long.contains(node)).count();
+    }
+    if long.len() / SEARCH_LENGTH_RATIO >= short.len() {
+        return short
+            .iter()
+            .filter(|node| long.binary_search(node).is_ok())
+            .count();
+    }
+    let (mut i, mut j, mut common) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        common += usize::from(a[i] == b[j]);
+        let (step_a, step_b) = (a[i] <= b[j], b[j] <= a[i]);
+        i += usize::from(step_a);
+        j += usize::from(step_b);
+    }
+    common
+}
+
 /// Edges from one node into each community, reused from node to node.
 struct CommunityLinks {
     /// Edge count per community; zero for every community not in `touched`.
@@ -206,7 +234,8 @@ impl Graph {
     /// Clustering coefficient in [0, 1]
     ///
     /// # Performance
-    /// O(n·d²) where d = average degree
+    /// Compares two sorted neighbor lists per edge. When one list is much
+    /// longer, only the shorter one is walked.
     ///
     /// # Examples
     /// ```
@@ -238,16 +267,8 @@ impl Graph {
             triads += deg * (deg - 1) / 2;
 
             // Count triangles (connected pairs of neighbors)
-            for i in 0..neighbors.len() {
-                for j in (i + 1)..neighbors.len() {
-                    let u = neighbors[i];
-                    let w = neighbors[j];
-
-                    // Check if u and w are connected
-                    if self.neighbors(u).contains(&w) {
-                        triangles += 1;
-                    }
-                }
+            for (i, &u) in neighbors.iter().enumerate() {
+                triangles += count_common(&neighbors[i + 1..], self.neighbors(u));
             }
         }
 
