@@ -41,6 +41,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+command -v ss > /dev/null 2>&1 || { echo "  cannot check: 'ss' is not installed" >&2; exit 2; }
+
 # The row builder, lifted from the script. Anti-vacuity: it must be non-trivial and
 # must actually compute `green`, or this check has silently stopped testing anything.
 extract_builder() {
@@ -196,19 +198,39 @@ run_table() { # run_table <src> -> 0 all as expected, 1 otherwise
 }
 
 # #7073: the shipped probe against a serve that 404s a model name it does not serve, as apr serve does.
+# The health wait here stands in for the shipped one, which check_ladder_serve_teardown.sh judges. No row
+# here is about a stall, so it waits SERVE_CEILING_S seconds by the clock, which costs nothing while the fake
+# answers. The probe draws its own port, and another process can hold it. So only an answer from the server
+# this run started counts (never a listener of somebody else), and a taken port runs the whole probe again on
+# a new one, 5 draws in all.
 probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
   SRC="$1" MODE="$2" bash -c '
     . <(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC"); declare -F ladder_serve_probe > /dev/null || exit 3
     apr_locked() { FAKE_APR_MODE=$MODE exec python3 scripts/lib/model_ladder_cells_produce_cases/fake_apr.py "$@"; }
-    ladder_serve_wait_health() {
-      for _ in $(seq 50); do curl -sf "http://127.0.0.1:$2/health" > /dev/null && { echo "ready 0"; return; }; sleep 0.2; done
-      echo "died 10"
+    ladder_serve_wait_health() { # <pid> <port> <log> <stall-s> <ceiling-s>
+      local listener from=$SECONDS
+      while (( SECONDS - from < $5 )); do
+        listener=$(ss -tlnpH "sport = :$2" 2> /dev/null)
+        case "$listener" in *"pid=$1,"*) curl -sf --max-time 2 "http://127.0.0.1:$2/health" > /dev/null && { echo "ready 0"; return; } ;; esac
+        # alive is asked before the log is read: a server can write why and end between the two looks
+        local gone=0; kill -0 "$1" 2> /dev/null || gone=1
+        grep -q "Address already in use" "$3" && { echo "$2" > "$WORK/port-taken"; echo "died $(( SECONDS - from ))"; return; }
+        (( gone == 0 )) || { echo "died $(( SECONDS - from ))"; return; }
+        sleep 0.2
+      done
+      echo "ceiling $(( SECONDS - from ))"
     }
     ladder_serve_teardown() { kill "$1"; wait "$1" 2>/dev/null; echo clean; }
-    serve_route_bad() { :; }; json_str_or_null() { cat > /dev/null; echo null; }; serve_log_tail() { :; }
-    SERVE_STALL_S=1 SERVE_CEILING_S=1 WORK=$(mktemp -d) || exit 2
+    serve_route_bad() { :; }; json_str_or_null() { cat > /dev/null; echo null; }; serve_log_tail() { tail -n 1 "$1"; }
+    SERVE_STALL_S=120 SERVE_CEILING_S=120 WORK=$(mktemp -d) || exit 2
     trap '\''rm -rf "${WORK:?}"'\'' EXIT
-    ladder_serve_probe m.gguf --gpu rid cuda' 2> /dev/null
+    for _ in 1 2 3 4 5; do
+      rm -f "$WORK/port-taken"; ladder_serve_probe m.gguf --gpu rid cuda > "$WORK/answer"; rc=$?
+      [ -e "$WORK/port-taken" ] || break
+    done
+    cat "$WORK/answer"
+    [ ! -e "$WORK/port-taken" ] || echo "every drawn port was taken, the last one: $(< "$WORK/port-taken")"
+    exit "$rc"' 2> /dev/null
 }
 
 check_served_name() {
