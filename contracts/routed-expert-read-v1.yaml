@@ -1,0 +1,72 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    The CPU step of the mixture-of-experts layer reads the experts a token is routed to, each on its
+    own, instead of the whole tensor of experts.
+  references:
+  - crates/aprender-serve/src/qwen4_cpu_runner.rs
+equations:
+  read_one_expert:
+    formula: ∀ id < n, read_alone(file, start, size, id) = cut_out(file, start, size, n, id)
+    domain: a file that does not change, a tensor of n experts of size bytes from place start
+    codomain: the bytes of expert id
+    lean_theorem: ProvableContracts.ExpertRead.expert_alone
+  one_expert_cases:
+    formula: 'every row of cases: both reads of the model give the values of the row'
+    domain: '5 rows in ExpertRead.lean; the Rust test reads them too'
+    codomain: the values of the expert
+    lean_theorem: ProvableContracts.ExpertRead.cases_hold
+proof_obligations:
+- id: RER-EQ-001
+  type: equivalence
+  property: The expert read alone is the expert cut out of the whole tensor
+  formal: ∀ id < n, read_alone(id) = cut_out(id)
+  applies_to: all
+  lean:
+    theorem: ExpertRead.expert_alone
+    module: ProvableContracts.Theorems.Inference.ExpertRead
+    status: proved
+- id: RER-INV-002
+  type: invariant
+  property: An expert of a file that holds the tensor has all its bytes
+  formal: ∀ id < n, start + n * size ≤ len(file) → len(read_alone(id)) = size
+  applies_to: all
+  lean:
+    theorem: ExpertRead.whole_expert
+    module: ProvableContracts.Theorems.Inference.ExpertRead
+    status: proved
+    notes: >-
+      A file cut short after it was opened fails only when a missing expert is routed; before,
+      reading the whole tensor failed at once.
+- id: RER-INV-003
+  type: invariant
+  property: Byte i of an expert is byte start plus id times size plus i of the file
+  formal: ∀ i < size, read_alone(id)[i] = file[start + id * size + i]
+  applies_to: all
+  lean:
+    theorem: ExpertRead.right_bytes
+    module: ProvableContracts.Theorems.Inference.ExpertRead
+    status: proved
+- id: RER-EQ-004
+  type: equivalence
+  property: The step gives the same result either way
+  formal: ∀ chosen < n, step(read_alone, chosen) = step(cut_out, chosen)
+  applies_to: all
+  lean:
+    theorem: ExpertRead.same_step
+    module: ProvableContracts.Theorems.Inference.ExpertRead
+    status: proved
+falsification_tests:
+- id: FALSIFY-RER-001
+  rule: Experts read on demand match the whole tensor
+  prediction: every expert read alone has the values of the whole tensor
+  test: cargo test -p aprender-serve --lib on_demand_experts_match_the_whole_expert_tensors
+  if_fails: The offset or the length of an expert is wrong
+- id: FALSIFY-RER-002
+  rule: An expert read alone gives the proved cases
+  prediction: ExpertStack::expert gives the values of every row from a file written for it
+  test: cargo test -p aprender-serve --lib an_expert_read_alone_gives_the_proved_cases
+  if_fails: The program does not read what the model reads

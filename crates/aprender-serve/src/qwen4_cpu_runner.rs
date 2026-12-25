@@ -795,3 +795,7 @@ impl Qwen4CpuRunner {
 #[cfg(test)]
 #[path = "qwen4_cpu_runner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "qwen4_expert_cases_tests.rs"]
+mod expert_cases_tests;

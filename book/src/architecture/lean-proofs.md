@@ -221,6 +221,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `a_batch_with_shared_tokenizers_writes_the_rows_of_one_load_per_prompt` compares whole batches.
 - Not proved: a file that is replaced during a batch.
 
+**`ProvableContracts.Theorems.Inference.ExpertRead`**
+- Proved: an expert read alone has the bytes that are cut out of the whole tensor, and all of them
+  when the file holds the tensor.
+- Code: `ExpertStack::expert` in `crates/aprender-serve/src/qwen4_cpu_runner.rs`.
+- Test: `an_expert_read_alone_gives_the_proved_cases` reads the table of the theorem file;
+  `on_demand_experts_match_the_whole_expert_tensors` compares with the whole tensors.
+- Not proved: a file that changes after it was opened.
+
 ## Tokenization
 
 **`ProvableContracts.Theorems.Tokenization.MergeSweep`**

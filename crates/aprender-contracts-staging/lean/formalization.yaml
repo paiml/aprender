@@ -37,6 +37,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-compute/src/eigen/tests.rs::jacobi_sweep_gives_the_proved_cases
       evidence: FALSIFY-JRR-001 to 003 (contracts/jacobi-row-rotation-v1.yaml), the table of the theorem file
+  - module: ProvableContracts/Theorems/Inference/ExpertRead.lean
+    model_of: realizar::qwen4_cpu_runner::ExpertStack::expert
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/qwen4_expert_cases_tests.rs::an_expert_read_alone_gives_the_proved_cases
+      evidence: FALSIFY-RER-001 and 002 (contracts/routed-expert-read-v1.yaml), the table of the theorem file
   - module: ProvableContracts/Theorems/Inference/LoadedOnce.lean
     model_of: realizar::infer::keep_loaded
     relation:
