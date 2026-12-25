@@ -504,21 +504,36 @@ jobs:
           setsid --wait bash scripts/ci/fetch_p6.sh --self-test
           setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
           bash scripts/ci/build_perf_stats.sh mark cheap_checks_end
-      # A red quick check must still end the job at once, not after the guard tree: stop the background driver (it cancels
-      # its sections on SIGTERM). The wait step below then returns, red.
-      - name: A red quick check stops the background sections
-        if: ${{ failure() && (steps.integrity.outcome == 'failure' || steps.cheap.outcome == 'failure') }}
+      # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
+      # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
+      - name: A red quick check or a cancel stops the background sections
+        if: ${{ cancelled() || (failure() && (steps.integrity.outcome == 'failure' || steps.cheap.outcome == 'failure')) }}
         run: |
-          pid="$(cat "$RUNNER_TEMP/fat/driver.pid")"
-          if grep -qa driver "/proc/$pid/cmdline" 2>/dev/null; then
-            kill -TERM "$pid"
-            echo "::warning::a quick check is red: the PR-only sections are stopped, their 'cancelled' is not a verdict"
-          else
-            echo "the sections are already over"
-          fi
+          pidf="$RUNNER_TEMP/fat/driver.pid"
+          [ -f "$pidf" ] || { echo "no section driver was started"; exit 0; }
+          pid="$(cat "$pidf")"
+          alive() { grep -qa driver "/proc/$pid/cmdline" 2>/dev/null; }
+          alive || { echo "the sections are already over"; exit 0; }
+          echo "::warning::stopping the PR-only sections (red quick check or cancel): their 'cancelled' is not a verdict"
+          kill -TERM "$pid" || echo "it ended by itself"
+          for _ in $(seq 1 60); do alive || exit 0; sleep 1; done
+          echo "::error::the section driver $pid was still there 60 s after SIGTERM; killing it"
+          kill -KILL "$pid" || echo "it ended by itself"
       - name: PR-only sections (wait for every one to finish)
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+      # The wait step counts a skipped section as green, and the start step no longer asks for the guard tree: ask here.
+      - name: PR-only sections (every one must have run and passed)
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          got="$(jq -r '[."guard-tree".result, ."pr-review-sign".result] | map(tostring) | join(" ")' "$RUNNER_TEMP/fat/results.json")"
+          case "$got" in
+            "success success") ;;
+            "success skipped") [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] || { echo "::error::pr-review-sign was skipped on a PR of this repository"; exit 1; } ;;
+            *) echo "::error::guard-tree and pr-review-sign must succeed (a fork skips pr-review-sign), got: '$got'"; exit 1 ;;
+          esac
+          echo "guard-tree and pr-review-sign: $got"
       - name: Record fat sections end time (BUILD-PERF-002)
         if: ${{ !cancelled() }}
         run: bash scripts/ci/build_perf_stats.sh mark fat_sections_end
