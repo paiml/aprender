@@ -416,7 +416,7 @@ jobs:
         run: |
           rc=0
           c=$(LANES_NIGHT_ONLY=1 bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" schedule "$GITHUB_SHA") || rc=$?
-          # 4: no run has named a commit yet. Any other failure means GitHub was not read: say so where a person looks.
+          # 4: tonight's 20:00 gate has named no commit. Any other failure means GitHub was not read: say so where a person looks.
           case $rc in 0) ;; 4) c="" ;; *) c=""; echo "::warning::the night commit was not read (exit $rc): the lanes check their own commit, the train reads not measured" ;; esac
           echo "c=$c" >> "$GITHUB_OUTPUT"
       - name: night commit ${{ steps.c.outputs.c }}
