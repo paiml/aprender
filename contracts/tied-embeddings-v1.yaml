@@ -127,6 +127,11 @@ falsification_tests:
   prediction: synthesized lm_head.weight shape equals embed_tokens.weight shape [vocab, hidden]
   test: cargo test -p aprender-core --lib test_convert_tied_lm_head_shape_matches_embedding
   if_fails: convert transposed or reshaped the tied head, breaking row-major projection
+- id: FALSIFY-CONVERT-TIED-LMHEAD-004
+  rule: Zero-byte tied output layer resolves to canonical non-empty embedding across readers and exporters; untied, non-output, or mismatched zero-byte layer is refused
+  prediction: AprV2DequantExt::get_tensor_as_f32, AprReader::read_tensor_as_f32, and export_apr_to_gguf_raw resolve 0-byte tied lm_head.weight/output.weight from embed_tokens when tied_embeddings=true and refuse untied, non-output, or mismatched 0-byte tensors
+  test: cargo test -p aprender-core --lib test_tied_placeholder_readers_and_all_export_formats
+  if_fails: reader returns empty vector or exporter crashes on valid 0-byte tied placeholder, or silently accepts corrupted untied/non-output 0-byte layer
 kani_harnesses:
 - id: KANI-TE-001
   obligation: TE-SHP-001

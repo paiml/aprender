@@ -506,9 +506,9 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   embedding candidates (`TIED_EMBED_CANDIDATES`), 2-D `[vocab, hidden]` shape check, and non-empty
   embedding payload check, a 0-byte tied output layer resolves to the matching embedding table,
   while any untied, non-output, non-2D, dimension-mismatched, or empty-embedding layer is refused.
-- Code: `resolve_tied_embed_name` in `crates/aprender-core/src/format/dequant_ext.rs` (bound in
-  #9866).
-- Test: `test_tied_placeholder_readers_and_all_export_formats` (added in #9866).
+- Code: `resolve_tied_embed_name` in `crates/aprender-core/src/format/dequant_ext.rs` and
+  `AprReader::read_tensor_as_f32` in `crates/aprender-core/src/serialization/apr/mod.rs`.
+- Test: `test_tied_placeholder_readers_and_all_export_formats`.
 - Not proved: byte-level dequantization of the resolved embedding tensor.
 
 ## Definitions Without a Proof
