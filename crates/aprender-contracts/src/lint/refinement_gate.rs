@@ -603,7 +603,7 @@ impl Drop for BaseTree {
 }
 
 /// merge-base(HEAD, origin/main), else the origin/main tip — `lib_baseline_ratchet.sh`'s order.
-fn default_commit(root: &Path) -> Option<(String, String)> {
+pub(super) fn default_commit(root: &Path) -> Option<(String, String)> {
     if let Some(commit) = git(root, &["merge-base", "HEAD", "origin/main"]) {
         let label = format!("merge-base(HEAD, origin/main) {}", short(&commit));
         return Some((commit, label));
@@ -620,7 +620,7 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
