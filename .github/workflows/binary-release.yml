@@ -484,6 +484,10 @@ jobs:
           rel=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/releases?per_page=100" \
             | python3 -c 'import json,sys; t=sys.argv[1]; print(json.dumps(next(r for r in json.load(sys.stdin) if r["tag_name"]==t)))' "$TAG")
           rid=$(printf '%s' "$rel" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          # A re-run after a red smoke tests the bytes already on the release; it never replaces them (#4286).
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && printf '%s' "$rel" | python3 -c 'import json,sys; up={a["name"] for a in json.load(sys.stdin)["assets"] if a["state"]=="uploaded"}; sys.exit(not set(sys.argv[1:]) <= up)' "${{ steps.package.outputs.archive }}" "${{ steps.package.outputs.sha }}"; then
+            echo "attempt $GITHUB_RUN_ATTEMPT: $TAG already carries both files; kept"; exit 0
+          fi
           for f in "${{ steps.package.outputs.archive }}" "${{ steps.package.outputs.sha }}"; do
             # --clobber semantics: delete an asset of the same name first
             aid=$(printf '%s' "$rel" | python3 -c 'import json,sys; n=sys.argv[1]; print(next((a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]==n), ""))' "$f")

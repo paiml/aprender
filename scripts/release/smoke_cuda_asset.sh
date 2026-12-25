@@ -80,18 +80,32 @@ out=""; url=""
 while [ $# -gt 0 ]; do case "$1" in -H) shift ;; -o) shift; out=$1 ;; http*) url=$1 ;; esac; shift; done
 case "$url" in
     */releases\?*) cat "$FX/releases.json" ;;
-    */releases/assets/1) cp "$FX/a.tar.gz" "$out" ;;
+    */releases/assets/1) if [ "$BREAK" = download ]; then exit 22; fi; cp "$FX/a.tar.gz" "$out" ;;
     */releases/assets/2) cp "$FX/a.tar.gz.sha256" "$out" ;;
-    */commits/*) printf '{"sha":"%s"}' "$COMMIT_SHA" ;;
+    */commits/*) if [ "$BREAK" = commit ]; then exit 22; fi; printf '{"sha":"%s"}' "$COMMIT_SHA" ;;
     *) echo "curl stub: unexpected $url" >&2; exit 22 ;;
 esac
 EOF
-    printf '#!/usr/bin/env bash\necho "0 DF *UND* 0 (GLIBC_2.17) x"\nif [ -n "$FLOOR" ]; then echo "0 DF *UND* 0 ($FLOOR) y"; fi\n' > "$t/bin/objdump"
-    printf '#!/usr/bin/env bash\ncase "$1" in -L) echo "GPU 0: stub" ;; *) if [ -n "$UUID" ]; then echo "$UUID"; fi ;; esac\n' > "$t/bin/nvidia-smi"
+    printf '#!/usr/bin/env bash\nif [ "$BREAK" = nofloor ]; then exit 1; fi\necho "0 DF *UND* 0 (GLIBC_2.17) x"\nif [ -n "$FLOOR" ]; then echo "0 DF *UND* 0 ($FLOOR) y"; fi\n' > "$t/bin/objdump"
+    printf '#!/usr/bin/env bash\ncase "$1" in -L) echo "GPU 0: stub"; if [ "$BREAK" = smi ]; then exit 9; fi ;; *) if [ -n "$UUID" ]; then echo "$UUID"; fi; if [ "$BREAK" = uuid ]; then exit 9; fi ;; esac\n' > "$t/bin/nvidia-smi"
+    # The image CI runs this in has jq and no python3. The release runners have python3, so there and
+    # on a workstation the real one answers; here jq gives the same three reads.
+    if ! command -v python3 > /dev/null 2>&1; then
+        cat > "$t/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+    *'r["tag_name"]==t'*) jq -ce --arg t "$3" 'first(.[] | select(.tag_name == $t))' ;;
+    *'a["name"]==n'*) jq -re --arg n "$3" 'first(.assets[] | select(.name == $n)).id' ;;
+    *'["sha"]'*) jq -re .sha ;;
+    *) echo "python3 stub: unexpected $2" >&2; exit 2 ;;
+esac
+EOF
+    fi
     chmod +x "$t/bin/"*
 
     # row NAME WANT_RC PATTERN [VAR=VALUE…]: TAG, TOP (the archive's directory label), LINE (what apr
-    # prints), LOADER, GPU, UUID, FLOOR, COMMIT_SHA, BREAK (sum | second | missing | norelease)
+    # prints), LOADER, GPU, UUID, FLOOR, COMMIT_SHA, and BREAK, the one thing that
+    # is wrong: sum second missing norelease download version commit nofloor smi gpu uuid
     row() {
         local name=$1 want=$2 pat=$3 rc out d; shift 3
         local TAG=v0.90.0 TOP="" LINE="apr 0.90.0 (7ff50ec2a)" LOADER=libcuda.so.1 GPU='{"gpu_present": true, "uuid": "GPU-aa"}' UUID=GPU-aa FLOOR=GLIBC_2.31 COMMIT_SHA=$c BREAK="" kv
@@ -99,7 +113,7 @@ EOF
         n=$((n + 1)); d="$t/$n"; mkdir -p "$d/fx" "$d/tmp"
         local top="apr-${TOP:-$TAG}-$tgt-cuda" a="apr-$TAG-$tgt-cuda.tar.gz"
         mkdir -p "$d/fx/$top"
-        printf '#!/usr/bin/env bash\n# %s\ncase "$1" in --version) echo "%s" ;; gpu) echo '"'%s'"' ;; esac\n' "$LOADER" "$LINE" "$GPU" > "$d/fx/$top/apr"
+        printf '#!/usr/bin/env bash\n# %s\ncase "$1" in --version) echo "%s"; if [ "$BREAK" = version ]; then exit 3; fi ;; gpu) echo '"'%s'"'; if [ "$BREAK" = gpu ]; then exit 3; fi ;; esac\n' "$LOADER" "$LINE" "$GPU" > "$d/fx/$top/apr"
         chmod +x "$d/fx/$top/apr"
         if [ "$BREAK" = second ]; then cp -r "$d/fx/$top" "$d/fx/apr-v0.0.1-$tgt-cuda"; fi
         (cd "$d/fx" && tar czf a.tar.gz apr-v* && printf '%s  %s\n' "$(sha256sum < a.tar.gz | cut -d' ' -f1)" "$a" > a.tar.gz.sha256)
@@ -110,7 +124,7 @@ EOF
             *) printf '[{"tag_name":"%s","assets":[{"name":"%s","id":1},{"name":"%s.sha256","id":2}]}]' "$TAG" "$a" "$a" ;;
         esac > "$d/fx/releases.json"
         rc=0
-        out=$(FX="$d/fx" UUID="$UUID" FLOOR="$FLOOR" COMMIT_SHA="$COMMIT_SHA" RUNNER_TEMP="$d/tmp" GH_TOKEN=stub GITHUB_REPOSITORY=o/r \
+        out=$(FX="$d/fx" BREAK="$BREAK" UUID="$UUID" FLOOR="$FLOOR" COMMIT_SHA="$COMMIT_SHA" RUNNER_TEMP="$d/tmp" GH_TOKEN=stub GITHUB_REPOSITORY=o/r \
             PATH="$t/bin:$PATH" bash "${BASH_SOURCE[0]}" "$TAG" "$tgt" gx10 2>&1) || rc=$?
         if [ "$rc" -eq "$want" ] && grep -qF -- "$pat" <<< "$out"; then echo "  ok   $name"
         else echo "  FAIL $name: wanted rc=$want and '$pat', got rc=$rc: $(tail -2 <<< "$out")"; fail=1; fi
@@ -130,11 +144,20 @@ EOF
     row "apr sees no GPU" 1 "does not see the device" 'GPU={"gpu_present": false}'
     row "apr names another device" 1 "a different device" UUID=GPU-zz
     row "nvidia-smi names no device (an empty pattern matches all)" 1 "names no device" UUID=
+    row "the archive does not download" 1 "could not download apr-v0.90.0" BREAK=download
+    row "apr --version prints its line, then fails" 1 "apr --version failed" BREAK=version
+    row "the tag's commit cannot be read" 1 "could not read the commit" BREAK=commit
+    row "objdump reads no floor" 1 "objdump reads no GLIBC version" BREAK=nofloor
+    row "nvidia-smi -L fails" 1 "nvidia-smi does not run" BREAK=smi
+    row "apr gpu prints its JSON, then fails (tee must not hide it)" 1 "apr gpu --json failed" BREAK=gpu
+    row "nvidia-smi prints a uuid, then fails" 1 "names no device" BREAK=uuid
     # The wiring: each caller runs this file, and exactly one of them runs on every release. A build
     # job without the step, or a job smoke-cuda that a build also lets run, is a lost or a doubled test.
     wired() { # wired NAME JOB PATTERN
         n=$((n + 1))
-        if awk -v j="  $2:" '$0 == j { on = 1; next } /^  [A-Za-z0-9_-]+:$/ { on = 0 } on' "$WF" | grep -v '^ *#' | grep -qF -- "$3"; then echo "  ok   $1"
+        local body
+        body=$(awk -v j="  $2:" '$0 == j { on = 1; next } /^  [A-Za-z0-9_-]+:$/ { on = 0 } on && !/^ *#/' "$WF")
+        if grep -qF -- "$3" <<< "$body"; then echo "  ok   $1"
         else echo "  FAIL $1: job $2 of $WF does not hold '$3'"; fail=1; fi
     }
     WF=${SMOKE_CUDA_WORKFLOW:-$HERE/../../.github/workflows/binary-release.yml}
