@@ -100,7 +100,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Theorems.Serving.PerModelTokenizer.serve_eq
   lean:
-    theorem: PerModelTokenizer.serve_eq
+    theorem: ProvableContracts.Theorems.Serving.PerModelTokenizer.serve_eq
     module: ProvableContracts.Theorems.Serving.PerModelTokenizer
     status: proved
     mathlib_imports:

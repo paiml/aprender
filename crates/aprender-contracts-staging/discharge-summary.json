@@ -1,17 +1,17 @@
 {
-  "tree_sha": "9ec1cd206b79036cde0a57e18717a89de3c5b50a",
+  "tree_sha": "f1cf87255e58edf64cc7f356412cb8941e4f5e8d",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
-  "lake_exit": 0,
-  "leanchecker_exit": 0,
-  "axioms_ok": true,
+  "lake_exit": null,
+  "leanchecker_exit": null,
+  "axioms_ok": false,
   "escapes_ok": true,
-  "challenges_closed": "171/171",
+  "challenges_closed": null,
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1785af1b5f8bb633dd4f842ea65d57eb064fe2ff283efbf687d0c9678ed597b9",
+      "blake3": "ef75ec30b03cb39e1b5476a33cf1caf2707b31737f13fbd02b32b299d50bf738",
       "theorems": []
     },
     {
@@ -524,11 +524,52 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Fusion/Correctness.lean",
+      "blake3": "dea69eb17c53dab1bec3d25961ea817317062830e3bd52a2c52d0f51147840ba",
+      "theorems": [
+        "ProvableContracts.Fusion.swiglu_fusion_correct",
+        "ProvableContracts.Fusion.matvec_append",
+        "ProvableContracts.Fusion.matvec_append3",
+        "ProvableContracts.Fusion.pipeline_fusion_correct",
+        "ProvableContracts.Fusion.gemm_bias_gelu_fusion"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/GEMV/Correctness.lean",
       "blake3": "b4aa0cfee27bcef05a25371a8abc9056a9f03ad68c39af07467c4f14c7aa7e4b",
       "theorems": [
         "ProvableContracts.GEMV.gemv_element",
         "ProvableContracts.GEMV.gemv_output_type"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/GatedDeltaNet/HeadBlocks.lean",
+      "blake3": "12131670935576380a1bd182f8edb3c61950416d7864f064b59c62132e12f884",
+      "theorems": [
+        "ProvableContracts.GatedDeltaNet.headBlock_putBlock_of_ne",
+        "ProvableContracts.GatedDeltaNet.runHeads_eq",
+        "ProvableContracts.GatedDeltaNet.heads_any_order",
+        "ProvableContracts.GatedDeltaNet.heads_cover_state",
+        "ProvableContracts.GatedDeltaNet.overlap_order_matters"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean",
+      "blake3": "595f6e31249a4ccefaae7c239aa1e123a9df82a3d89e177b357b23f5380572db",
+      "theorems": [
+        "ProvableContracts.GatedDeltaNet.decay_mem_unit_interval",
+        "ProvableContracts.GatedDeltaNet.decay_pos",
+        "ProvableContracts.GatedDeltaNet.decay_lt_one",
+        "ProvableContracts.GatedDeltaNet.outer_shape",
+        "ProvableContracts.GatedDeltaNet.write_preserves_shape",
+        "ProvableContracts.GatedDeltaNet.write_iterate_preserves_shape",
+        "ProvableContracts.GatedDeltaNet.conv1d_causal",
+        "ProvableContracts.GatedDeltaNet.conv1d_future_indep",
+        "ProvableContracts.GatedDeltaNet.normSq_nonneg",
+        "ProvableContracts.GatedDeltaNet.normSq_pos_of_ne",
+        "ProvableContracts.GatedDeltaNet.l2norm_pos_of_ne",
+        "ProvableContracts.GatedDeltaNet.normalize_same_direction",
+        "ProvableContracts.GatedDeltaNet.normalize_scalar_pos"
       ]
     },
     {
@@ -564,6 +605,19 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean",
+      "blake3": "ac9acdfa1c41a41358288dc000e638a65108bdfea5e02998af7fc0e3f4645bfa",
+      "theorems": [
+        "ProvableContracts.GgufExportSymmetry.export_rejects_aprq8",
+        "ProvableContracts.GgufExportSymmetry.export_rejects_aprq4",
+        "ProvableContracts.GgufExportSymmetry.import_rejects_q8_0",
+        "ProvableContracts.GgufExportSymmetry.dtype_roundtrip",
+        "ProvableContracts.GgufExportSymmetry.dtype_roundtrip_section",
+        "ProvableContracts.GgufExportSymmetry.export_preserves_shape",
+        "ProvableContracts.GgufExportSymmetry.export_import_roundtrip"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Gqa/ConvexBound.lean",
       "blake3": "8b9f9a45dc3f2c6c80940d4149951f2262085d7d40a3a712f46c0267ec92f7fc",
       "theorems": [
@@ -587,6 +641,35 @@
         "ProvableContracts.Gqa.kvHead_surjective",
         "ProvableContracts.Gqa.kvHead_eq_mul_div",
         "ProvableContracts.Gqa.kvHead_group_one"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/LayerDecode.lean",
+      "blake3": "6006419133d54d5c421ca94b749201d91f241140cbe87100fbe7bb52628f9bad",
+      "theorems": [
+        "ProvableContracts.Inference.slot_eq",
+        "ProvableContracts.Inference.pushInOrder_eq",
+        "ProvableContracts.Inference.inSlots_eq_push",
+        "ProvableContracts.Inference.push_as_ready_is_wrong",
+        "ProvableContracts.Inference.any_quantized_eq"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/PrefillHead.lean",
+      "blake3": "ced5b19719f97a5567cce9d4bddf44c6fd76f67749d4d51adb4a3dac0821a2c4",
+      "theorems": [
+        "ProvableContracts.Inference.prefill_agree",
+        "ProvableContracts.Inference.prefillLast_eq",
+        "ProvableContracts.Inference.prefillLast_heads"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/StepUndo.lean",
+      "blake3": "74b740eafaa433ec203b3d5ce21e3e6568a9afb0c5ff3b77a2939664ca90a2c4",
+      "theorems": [
+        "ProvableContracts.Inference.undoable_change",
+        "ProvableContracts.Inference.undo_run",
+        "ProvableContracts.Inference.oldest_first_is_wrong"
       ]
     },
     {
@@ -640,10 +723,36 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Lora/MergeForwardEquiv.lean",
+      "blake3": "737590c68cbd91480f77225e29bd4cc1ef7355ae1cd1a0c1e53f320ba4f4664b",
+      "theorems": [
+        "ProvableContracts.Lora.dot_vadd_left",
+        "ProvableContracts.Lora.dot_smul_left",
+        "ProvableContracts.Lora.matvec_madd",
+        "ProvableContracts.Lora.matvec_msmul",
+        "ProvableContracts.Lora.dot_vecmat",
+        "ProvableContracts.Lora.matvec_matmul_assoc",
+        "ProvableContracts.Lora.merge_distributes",
+        "ProvableContracts.Lora.lora_merge_forward_equiv",
+        "ProvableContracts.Lora.composed_affine",
+        "ProvableContracts.Lora.composed_affine_scaled"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/MatMul/Associativity.lean",
       "blake3": "35cbf16f0682f8b89c70447cf789dc6be40eb83b6c58cf4c5ad544632ed245d9",
       "theorems": [
         "ProvableContracts.MatMul.matmul_assoc"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/MatMul/EdgeSum.lean",
+      "blake3": "1044918a94046e72d59eb188dea28840ccb886cb686945b5e6e5e4cb17706a5c",
+      "theorems": [
+        "ProvableContracts.MatMul.EdgeSum.foldl_step",
+        "ProvableContracts.MatMul.EdgeSum.cell_of_steps",
+        "ProvableContracts.MatMul.EdgeSum.tile_update",
+        "ProvableContracts.MatMul.EdgeSum.start_at_c_differs"
       ]
     },
     {
@@ -652,6 +761,38 @@
       "theorems": [
         "ProvableContracts.MatMul.matmul_identity_right",
         "ProvableContracts.MatMul.matmul_identity_left"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/MatMul/RowPartition.lean",
+      "blake3": "7a136e67d30b563005445b5db2f4b282ce2978afa57a832ab1c3c0e9ff7fce91",
+      "theorems": [
+        "ProvableContracts.MatMul.RowPartition.startBlock_eq",
+        "ProvableContracts.MatMul.RowPartition.startBlock_mono",
+        "ProvableContracts.MatMul.RowPartition.startBlock_last",
+        "ProvableContracts.MatMul.RowPartition.le_blocks_mul",
+        "ProvableContracts.MatMul.RowPartition.one_part_per_row",
+        "ProvableContracts.MatMul.RowPartition.part_starts_on_tile",
+        "ProvableContracts.MatMul.RowPartition.share_le",
+        "ProvableContracts.MatMul.RowPartition.longest_le",
+        "ProvableContracts.MatMul.RowPartition.best",
+        "ProvableContracts.MatMul.RowPartition.two_hundred_rows"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/MatMul/TileOrder.lean",
+      "blake3": "f42cbaef7319c4476c1c7fc5a5afeb79a354b4fd1b3c3921a3b133d562f266c4",
+      "theorems": [
+        "ProvableContracts.MatMul.TileOrder.run_cell",
+        "ProvableContracts.MatMul.TileOrder.run_perm",
+        "ProvableContracts.MatMul.TileOrder.mem_rowsFirst",
+        "ProvableContracts.MatMul.TileOrder.mem_colsFirst",
+        "ProvableContracts.MatMul.TileOrder.nodup_rowsFirst",
+        "ProvableContracts.MatMul.TileOrder.nodup_colsFirst",
+        "ProvableContracts.MatMul.TileOrder.swap_loops",
+        "ProvableContracts.MatMul.TileOrder.every_cell_once",
+        "ProvableContracts.MatMul.TileOrder.panel_read",
+        "ProvableContracts.MatMul.TileOrder.twice_differs"
       ]
     },
     {
@@ -664,11 +805,66 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Quantization/ClampThenRound.lean",
+      "blake3": "9cf4f7dd2faf886cf4f43cc288480f54ca13a3811336e24dcfb662469d92bdc2",
+      "theorems": [
+        "ProvableContracts.Quantization.ClampThenRound.whole_eq",
+        "ProvableContracts.Quantization.ClampThenRound.level_eq_roundAway",
+        "ProvableContracts.Quantization.ClampThenRound.roundAway_mono",
+        "ProvableContracts.Quantization.ClampThenRound.roundAway_int",
+        "ProvableContracts.Quantization.ClampThenRound.clamp_then_round",
+        "ProvableContracts.Quantization.ClampThenRound.level_mem",
+        "ProvableContracts.Quantization.ClampThenRound.last_byte",
+        "ProvableContracts.Quantization.ClampThenRound.nearest_round",
+        "ProvableContracts.Quantization.ClampThenRound.step_is_needed",
+        "ProvableContracts.Quantization.ClampThenRound.add_half_wrong_below_zero"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/FiveBitCodes.lean",
+      "blake3": "f8195d1200a9326134a8f8e1d13a2ae1e3ec342e6f448a8a980cdabbe5f6d4c7",
+      "theorems": [
+        "ProvableContracts.Quantization.FiveBitCodes.fifth_eq_testBit",
+        "ProvableContracts.Quantization.FiveBitCodes.word_lt",
+        "ProvableContracts.Quantization.FiveBitCodes.word_testBit",
+        "ProvableContracts.Quantization.FiveBitCodes.code_nibble_fifth",
+        "ProvableContracts.Quantization.FiveBitCodes.decode_encode",
+        "ProvableContracts.Quantization.FiveBitCodes.signed_byte",
+        "ProvableContracts.Quantization.FiveBitCodes.or_eq_add"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/PaddedRows.lean",
+      "blake3": "c654d3efaa84eea846f4bca20fafa307013afe5179304d4470647ddc6c5f39bb",
+      "theorems": [
+        "ProvableContracts.Quantization.PaddedRows.le_rowWidth",
+        "ProvableContracts.Quantization.PaddedRows.rowWidth_lt",
+        "ProvableContracts.Quantization.PaddedRows.read_write",
+        "ProvableContracts.Quantization.PaddedRows.block_of_value",
+        "ProvableContracts.Quantization.PaddedRows.rowWidth_eq_iff",
+        "ProvableContracts.Quantization.PaddedRows.padded_eq_run_iff",
+        "ProvableContracts.Quantization.PaddedRows.run_blocks_le_padded",
+        "ProvableContracts.Quantization.PaddedRows.five_by_three_hundred"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Quantization/RoundtripBound.lean",
       "blake3": "920b0e6dfef9d45ffe306b574c8e2742202379184af72882959b22e4f9fde620",
       "theorems": [
         "ProvableContracts.Quantization.round_nearest_error",
         "ProvableContracts.Quantization.roundtrip_bound"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/RowGroups.lean",
+      "blake3": "0509c5bbbacfd5f8d64672dea860cead75814fd5e314fddb6e02372155e19ced",
+      "theorems": [
+        "ProvableContracts.Quantization.RowGroups.groupSums_eq",
+        "ProvableContracts.Quantization.RowGroups.grouped_matvec_eq",
+        "ProvableContracts.Quantization.RowGroups.squares_eq",
+        "ProvableContracts.Quantization.RowGroups.squareColumns_eq",
+        "ProvableContracts.Quantization.RowGroups.squared_matvec_eq",
+        "ProvableContracts.Quantization.RowGroups.split_columns_is_wrong"
       ]
     },
     {
@@ -703,11 +899,48 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Rope/Rope.lean",
+      "blake3": "7858159da6ba7f0666f60044073c790cc4861199b3537cdbd764f8c45c954c71",
+      "theorems": [
+        "ProvableContracts.Rope.rope_norm_sq",
+        "ProvableContracts.Rope.rope_identity",
+        "ProvableContracts.Rope.rope_angle_add",
+        "ProvableContracts.Rope.rope_relative",
+        "ProvableContracts.Rope.ropePairs_normSq",
+        "ProvableContracts.Rope.ropePairs_norm_le",
+        "ProvableContracts.Rope.ropeList_length"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/SVD/NonNegative.lean",
       "blake3": "220f6fa40f300409b1815a368ecf7bfa520434ef1e8edaefca13d4dbbf9d5fe5",
       "theorems": [
         "ProvableContracts.SVD.ata_symmetric",
         "ProvableContracts.SVD.ata_psd"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/BlockArgmax.lean",
+      "blake3": "f9d4d09070e183aaab763a0f5edbd1092fa26a0b4750830e2d6a315035281f13",
+      "theorems": [
+        "ProvableContracts.Sampling.BlockArgmax.isFirstMax_unique",
+        "ProvableContracts.Sampling.BlockArgmax.walk_snoc",
+        "ProvableContracts.Sampling.BlockArgmax.walk_isFirstMax",
+        "ProvableContracts.Sampling.BlockArgmax.search_from_block",
+        "ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/NanDropped.lean",
+      "blake3": "b6a0bd5764b8cfbbb58440bb2e08a4811f068c0b7a49ad4fafb6cb375134cbc2",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.NanDropped.nan_as_equal_is_no_order",
+        "ProvableContracts.Theorems.Sampling.NanDropped.mem_survivors",
+        "ProvableContracts.Theorems.Sampling.NanDropped.before_trans",
+        "ProvableContracts.Theorems.Sampling.NanDropped.before_asymm",
+        "ProvableContracts.Theorems.Sampling.NanDropped.before_total",
+        "ProvableContracts.Theorems.Sampling.NanDropped.sorted_unique",
+        "ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut"
       ]
     },
     {
@@ -757,6 +990,52 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Serving/PerModelTokenizer.lean",
+      "blake3": "28820bd2cdb2c8f7a1d436d0ed28466898fd70a1c092082965c773d11e4bdee5",
+      "theorems": [
+        "ProvableContracts.Theorems.Serving.PerModelTokenizer.Own.update",
+        "ProvableContracts.Theorems.Serving.PerModelTokenizer.serve_eq_of_own",
+        "ProvableContracts.Theorems.Serving.PerModelTokenizer.serve_eq",
+        "ProvableContracts.Theorems.Serving.PerModelTokenizer.filled_builds_nothing",
+        "ProvableContracts.Theorems.Serving.PerModelTokenizer.one_cell_for_all_is_wrong"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Serving/PrefillLastLogits.lean",
+      "blake3": "48d7dad63e73bb822d208a1f8b6cb7044b467ff39b000d2d192fd41fce4c2509",
+      "theorems": [
+        "ProvableContracts.Theorems.Serving.PrefillLastLogits.prefill_eq",
+        "ProvableContracts.Theorems.Serving.PrefillLastLogits.everyHead_heads",
+        "ProvableContracts.Theorems.Serving.PrefillLastLogits.lastHead_heads",
+        "ProvableContracts.Theorems.Serving.PrefillLastLogits.generate_tokens",
+        "ProvableContracts.Theorems.Serving.PrefillLastLogits.generate_forwards"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Serving/StopWindow.lean",
+      "blake3": "834486a8f2bcb64ee09ce8dce1562440cf01d53665ca2464dc2c8d8802be1833",
+      "theorems": [
+        "ProvableContracts.Theorems.Serving.StopWindow.sent_text_is_kept",
+        "ProvableContracts.Theorems.Serving.StopWindow.stop_in_window",
+        "ProvableContracts.Theorems.Serving.StopWindow.smaller_window_misses"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Serving/StreamDecode.lean",
+      "blake3": "4f9777b109230aefb9c456678ddc3e18c7818e0e410ee1267665f1c04ef762ed",
+      "theorems": [
+        "ProvableContracts.Theorems.Serving.StreamDecode.scan_append",
+        "ProvableContracts.Theorems.Serving.StreamDecode.scan_bounds",
+        "ProvableContracts.Theorems.Serving.StreamDecode.finals_more",
+        "ProvableContracts.Theorems.Serving.StreamDecode.finals_take",
+        "ProvableContracts.Theorems.Serving.StreamDecode.finals_append",
+        "ProvableContracts.Theorems.Serving.StreamDecode.foldl_push",
+        "ProvableContracts.Theorems.Serving.StreamDecode.text_after_push",
+        "ProvableContracts.Theorems.Serving.StreamDecode.leftover_lt_four",
+        "ProvableContracts.Theorems.Serving.StreamDecode.tokens_alone_differ"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sigmoid/SigmoidBounded.lean",
       "blake3": "718f36b6b138fd86c43cedf7a8e9ca7b7f1e21071e6ab16e850b540eedda94bc",
       "theorems": [
@@ -770,6 +1049,14 @@
       "blake3": "d59a88ad76fae37dc92364718f3601c3390a45acc64cdf37d6f2341ba03a3290",
       "theorems": [
         "ProvableContracts.Sigmoid.sigmoid_symmetry"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sigmoid/SiluAsymptotic.lean",
+      "blake3": "10b4e34254715e01fe66c0f3cca4e012d781202039d7e78ebd6d5b2c033305e2",
+      "theorems": [
+        "ProvableContracts.Sigmoid.silu_lt_self",
+        "ProvableContracts.Sigmoid.silu_gap_bound"
       ]
     },
     {
@@ -790,6 +1077,15 @@
         "ProvableContracts.Sigmoid.silu_strictMono_pos",
         "ProvableContracts.Sigmoid.sigmoid_mono",
         "ProvableContracts.Sigmoid.silu_mono_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sigmoid/SiluSign.lean",
+      "blake3": "a8ff17688243bc7b81b326ff793e073f46771774c528c7a5c88958f79dd9da6d",
+      "theorems": [
+        "ProvableContracts.Sigmoid.silu_pos_of_pos",
+        "ProvableContracts.Sigmoid.silu_neg_of_neg",
+        "ProvableContracts.Sigmoid.silu_sign"
       ]
     },
     {
@@ -859,6 +1155,90 @@
         "ProvableContracts.Sparse.spmv_add",
         "ProvableContracts.Sparse.spmv_smul",
         "ProvableContracts.Sparse.spmv_zero"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/TensorLayout/IndexAlgebra.lean",
+      "blake3": "43b11e601c4ef3eb565c2029aafa4fca32091fce91a17cb926ad83ffd093b59b",
+      "theorems": [
+        "ProvableContracts.TensorLayout.idx_def",
+        "ProvableContracts.TensorLayout.idx_lt",
+        "ProvableContracts.TensorLayout.unrow_idx",
+        "ProvableContracts.TensorLayout.uncol_idx",
+        "ProvableContracts.TensorLayout.idx_unrow_uncol",
+        "ProvableContracts.TensorLayout.idx_injective",
+        "ProvableContracts.TensorLayout.transpose_reindex",
+        "ProvableContracts.TensorLayout.transpose_reindex_bijective",
+        "ProvableContracts.TensorLayout.transpose_shape_swap",
+        "ProvableContracts.TensorLayout.transpose_shape_involution",
+        "ProvableContracts.TensorLayout.transpose_shape_1d_identity",
+        "ProvableContracts.TensorLayout.transpose_size_preserved",
+        "ProvableContracts.TensorLayout.row_stride",
+        "ProvableContracts.TensorLayout.col_stride",
+        "ProvableContracts.TensorLayout.row_block_lower",
+        "ProvableContracts.TensorLayout.row_block_upper"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean",
+      "blake3": "810d065ed1e2d05bd90e19bd478a4f2bf6bb7446e0b7fbb6860e202b183b371d",
+      "theorems": [
+        "ProvableContracts.TensorTranspose.transpose_shape",
+        "ProvableContracts.TensorTranspose.transpose_element",
+        "ProvableContracts.TensorTranspose.transpose_involution",
+        "ProvableContracts.TensorTranspose.roundtrip_preserves_element",
+        "ProvableContracts.TensorTranspose.shape_transpose_involution",
+        "ProvableContracts.TensorTranspose.shape_transpose_involution_vec",
+        "ProvableContracts.TensorTranspose.swapIdx_involutive",
+        "ProvableContracts.TensorTranspose.swapIdx_injective",
+        "ProvableContracts.TensorTranspose.swapIdx_surjective"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Tokenizer.lean",
+      "blake3": "1a231720585cb3d3cf960eb580c5ef74d2340047446a7534c56cb860478fdbf1",
+      "theorems": [
+        "ProvableContracts.Tokenizer.encode_lt_vocab_size",
+        "ProvableContracts.Tokenizer.decode_encode",
+        "ProvableContracts.Tokenizer.decode_left_inverse_encode",
+        "ProvableContracts.Tokenizer.encode_injOn",
+        "ProvableContracts.Tokenizer.merge_rank_unique"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Tokenizer/ByteGlyph.lean",
+      "blake3": "371fdef127d753d6f8e2d1ae08cc70d4a74beec60d0e0a7317d4f875127ced27",
+      "theorems": [
+        "ProvableContracts.Theorems.Tokenizer.ByteGlyph.byteOf_glyph",
+        "ProvableContracts.Theorems.Tokenizer.ByteGlyph.glyph_injective",
+        "ProvableContracts.Theorems.Tokenizer.ByteGlyph.decode_encode",
+        "ProvableContracts.Theorems.Tokenizer.ByteGlyph.bancoBefore_right_iff"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Tokenizer/MergeHeap.lean",
+      "blake3": "7fb72bebed80fd0964496dea79157b9b7a9a84bce0606bd09a802cf72847c06e",
+      "theorems": [
+        "ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice",
+        "ProvableContracts.Tokenizer.MergeHeap.recount_choice_unique",
+        "ProvableContracts.Tokenizer.MergeHeap.drop_stale_covers",
+        "ProvableContracts.Tokenizer.MergeHeap.refresh_covers",
+        "ProvableContracts.Tokenizer.MergeHeap.no_refresh_breaks_covers",
+        "ProvableContracts.Tokenizer.MergeHeap.mergeWord_eq_self",
+        "ProvableContracts.Tokenizer.MergeHeap.mergeWord_changes",
+        "ProvableContracts.Tokenizer.MergeHeap.total_after_merge"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Tokenizer/MergeIds.lean",
+      "blake3": "5479a4bd662a39979a9adcda5c60c1f4bc15912f906b016e165288309fe72b0d",
+      "theorems": [
+        "ProvableContracts.Tokenizer.MergeIds.newStep_inv",
+        "ProvableContracts.Tokenizer.MergeIds.newSteps_inv",
+        "ProvableContracts.Tokenizer.MergeIds.newStep_keeps_id",
+        "ProvableContracts.Tokenizer.MergeIds.newStep_fresh",
+        "ProvableContracts.Tokenizer.MergeIds.oldStep_collides",
+        "ProvableContracts.Tokenizer.MergeIds.oldStep_breaks_inv"
       ]
     },
     {

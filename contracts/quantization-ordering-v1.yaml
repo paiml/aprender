@@ -83,7 +83,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Quantization.FiveBitCodes.decode_encode
   lean:
-    theorem: FiveBitCodes.decode_encode
+    theorem: ProvableContracts.Quantization.FiveBitCodes.decode_encode
     module: ProvableContracts.Theorems.Quantization.FiveBitCodes
     status: proved
     depends_on:
