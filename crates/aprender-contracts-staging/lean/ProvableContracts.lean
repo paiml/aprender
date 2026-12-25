@@ -89,6 +89,7 @@ import ProvableContracts.Theorems.LayerNorm.Standardization
 import ProvableContracts.Theorems.MatMul.Associativity
 import ProvableContracts.Theorems.MatMul.Identity
 import ProvableContracts.Theorems.QR.Orthogonality
+import ProvableContracts.Theorems.Quantization.ClampThenRound
 import ProvableContracts.Theorems.Quantization.PaddedRows
 import ProvableContracts.Theorems.Quantization.RoundtripBound
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition

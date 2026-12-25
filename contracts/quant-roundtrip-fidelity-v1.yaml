@@ -96,8 +96,43 @@ proof_obligations:
   property: Round-trip error decreases with bit width
   formal: err_q6k <= err_q5k <= err_q4k (+ f16 tie tolerance)
   applies_to: all
+- id: QRF-EQ-006
+  type: equivalence
+  property: Clamping before rounding gives the level that rounding before clamping gives
+  formal: ∀ x ∈ ℝ, lo, hi ∈ ℤ. level(min(max(x, lo), hi)) = min(max(round(x), lo), hi)
+  applies_to: all
+  lean_theorem: ProvableContracts.Quantization.ClampThenRound.clamp_then_round
+  lean:
+    theorem: Quantization.ClampThenRound.clamp_then_round
+    module: ProvableContracts.Theorems.Quantization.ClampThenRound
+    status: proved
+    depends_on:
+    - Quantization.ClampThenRound.level_eq_roundAway
+    - Quantization.ClampThenRound.level_mem
+    - Quantization.ClampThenRound.last_byte
+    mathlib_imports:
+    - Mathlib.Algebra.Order.Round
+    - Mathlib.Data.Real.Archimedean
+    - Mathlib.Tactic.Linarith
+    - Mathlib.Tactic.NormNum
+    notes: >-
+      For every real x. level is round_level in quantize.rs: take a nearest whole number of the
+      size, step up if it lies one half below, give it the sign of x. level_eq_roundAway: that is
+      f32::round, halves away from zero, whichever nearest number was taken. step_is_needed and
+      add_half_wrong_below_zero show two shorter variants that are other functions. last_byte: the
+      last byte of the bits of 2^23 + n is n. Not proved: that adding and taking away 2^23 leaves a
+      nearest number (a property of IEEE rounding), and anything about NaN. The falsifier checks
+      both.
 
 falsification_tests:
+- id: FALSIFY-QRT-005
+  rule: Clamping before rounding gives the level that rounding before clamping gives
+  prediction: round_level equals round then clamp next to every half, for the f32 below one half, for NaN and for 430,000 bit patterns
+  if_fails: |
+    round_level in crates/aprender-quant/src/quantize.rs rounds differently from f32::round, so the
+    encoders write other levels.
+  test: cargo test -p aprender-quant --lib falsify_qrt_005_round_level_is_round_then_clamp
+  evidence: cargo test -p aprender-quant --lib falsify_qrt_005_round_level_is_round_then_clamp
 - id: FALSIFY-QRT-001
   rule: Q4_K round-trip within theoretical fidelity bound
   prediction: |

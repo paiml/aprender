@@ -86,6 +86,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `crates/aprender-serve/src/quantize/fp8_block128.rs`. Test: none is tied to this proof yet.
 - Not proved: the rounding of 32-bit floats, and sizes too large for the integer type.
 
+**`ProvableContracts.Theorems.Quantization.ClampThenRound`**
+- Proved: the K-quant encoders may limit a value to the range of levels first and round it after.
+  Taking any nearest whole number of the size and stepping up when it lies one half below is what
+  `f32::round` does, for positive and negative values. The level is always in range.
+- Code: `round_level` in `crates/aprender-quant/src/quantize.rs`.
+- Test: `falsify_qrt_005_round_level_is_round_then_clamp`, and
+  `encoders_emit_the_bytes_of_the_plain_algorithm` for whole matrices.
+- Not proved: that adding and taking away `2^23` leaves a nearest whole number, and NaN. The first
+  test checks both on samples.
+
 **`ProvableContracts.Theorems.Quantization.PaddedRows`**
 - Proved: a matrix written in a K-quant format with every row padded to whole blocks of 256 values,
   and read back row by row, comes back in the right places. Reading the blocks as one run is right

@@ -52,5 +52,11 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-QS-008 (contracts/q4k-q6k-superblock-v1.yaml), a 5 x 300 matrix written to a file and read by every reader
       test: crates/aprender-core/src/format/converter/tests/q4k_row_padding.rs::falsify_qs_008_padded_rows_survive_the_file
+  - module: ProvableContracts/Theorems/Quantization/ClampThenRound.lean
+    model_of: trueno_quant::quantize::round_level
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-QRT-005 (contracts/quant-roundtrip-fidelity-v1.yaml), round_level equals round then clamp next to every half
+      test: crates/aprender-quant/src/encoder_reference_tests.rs::falsify_qrt_005_round_level_is_round_then_clamp
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
