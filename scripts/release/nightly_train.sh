@@ -1540,7 +1540,6 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     row lanes_a_scheduled_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr base
     row lanes_a_dispatched_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr disp
     row lanes_a_run_on_c_is_read_too 0 "jobreads=" "jobreads=0" -- st_lr onc
-    # a run's head is never what its jobs checked out: only the job's own step says that
     row lanes_a_run_on_c_that_asserted_another_commit_is_not_c 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_other "$ST_X" success "$ST_X"
     row lanes_a_run_on_c_with_no_assert_step_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_none none success none
     row lanes_a_run_on_c_with_an_unread_job_list_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_noread
@@ -1578,7 +1577,6 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
         PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$nj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
     }
-    # the aarch64 job of run 900 is SUCCESS in the job list: what it asserted is what makes it count
     row lanes_both_build_legs_that_asserted_c_are_green 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_q both "$ST_C" none
     row lanes_a_quiet_build_leg_is_not_measured 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q quiet "" none
     row lanes_an_older_run_does_not_stand_in_for_a_quiet_leg 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q older "$ST_C" quiet
@@ -1610,6 +1608,7 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
     row lanes_a_newer_empty_job_list_is_a_failed_read 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_new empty "$ST_C"
     row lanes_a_failed_asset_build_is_red 0 "NOT RELEASABLE: deep-bins-build, 901" "RELEASABLE H=" -- st_new asset "$ST_C" "$(ir_job 'all [[bin]]s x86_64-unknown-linux-gnu on yoga' completed '"failure"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
     row lanes_green_asset_builds_count_as_on_main 0 "$(printf 'green\t%s -unknown-linux-gnu on \t901' "$INRUN_WF")" "" -- st_new assets "$ST_C" "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"success"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
+    row lanes_asset_builds_of_another_commit_are_not_counted 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_new foreign "$ST_X" '{"name":"night commit","status":"completed","conclusion":"success","steps":[{"name":"night commit '"$ST_C"'","conclusion":"success"}]}' "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"failure"')"
     row lanes_a_newer_job_that_timed_out_after_its_assert_is_not_measured 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_new timeout "$ST_C" "$(ir_job cleanroom-gpu completed '"cancelled"' "$ST_C" success)"
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
@@ -1792,6 +1791,7 @@ m149_a_named_commit_is_not_read	s/|| \$7 == C) forc = 1/) forc = 1/
 m150_an_empty_list_keeps_the_older	s/^    \[ -s "\$raw\/lanes\.jobs\.tsv" \] || /    true || /
 m151_an_unasserted_job_votes	s/if (noa != "") {/if (0) {/
 m152_a_cancelled_job_is_passed_over	s/if (co == "CANCELLED") co = "UNASSERTED"/if (0) co = ""/
+m157_an_asset_build_of_another_commit_counted	s/(forc && !asset && co != "SKIPPED")/(forc && co != "SKIPPED")/
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
