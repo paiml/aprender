@@ -119,6 +119,8 @@ pub fn run(
     // ONT-6 (PMAT-3451): the shrink check needs no lint run, so it refuses (exit 3) before one.
     let arming = lint_arming::resolve(contract_dir, armed_baseline_ref)?;
 
+    // The coverage metric reads the contracts again.
+    let _share = coverage.then(provable_contracts::corpus::share);
     let mut report = run_lint(&config);
 
     // PVL-1 (PMAT-1099): an EMPTY corpus is refused (exit 2) before any report is
@@ -365,6 +367,7 @@ fn run_gates(
         }
         .into());
     }
+    let _share = provable_contracts::corpus::share();
     let outcomes: Vec<_> = names
         .iter()
         .map(|n| run_single_gate(contract_dir, n, shapes_opts, armed_baseline_ref))
@@ -784,10 +787,10 @@ fn compute_contract_coverage(contract_dir: &Path) -> CoverageResult {
     let mut yaml_paths = Vec::new();
     collect_yaml_files_lint(contract_dir, &mut yaml_paths);
 
-    for path in &yaml_paths {
-        let Ok(contract) = provable_contracts::schema::parse_contract(path) else {
-            continue;
-        };
+    for contract in provable_contracts::lint::read_contracts(&yaml_paths)
+        .into_iter()
+        .flatten()
+    {
         // Coverage is a kernel-contract metric. Skip registries,
         // model-family schemas, pattern contracts, and reference documents.
         if !contract.requires_proofs() {

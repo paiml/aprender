@@ -19,8 +19,8 @@ pub mod evidence_gate;
 pub mod finding;
 mod gates;
 pub mod ggplot2_core_gate;
-pub use gates::{collect_yaml_files, UNWALKED_DIRS};
-pub(crate) use gates::{read_contracts, read_values};
+pub(crate) use gates::read_values;
+pub use gates::{collect_yaml_files, read_contracts, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
 pub mod misleading_contract_gate;
@@ -955,11 +955,10 @@ fn finalize_findings(
 #[rustfmt::skip]
 pub(crate) const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.yaml,apr-code-eval-sandbox-v1.yaml,apr-code-eval-task-v1.yaml,apr-code-eval-verdict-v1.yaml,apr-code-no-arg-startup-v1.yaml,apr-code-toolcall-retention-v1.yaml,apr-eval-humaneval-harness-invariant-v1.yaml,apr-format-extraction-v1.yaml,apr-format-leaf-sovereignty-v1.yaml,apr-global-verbosity-wiring-v1.yaml,apr-lint-producers-v1.yaml,apr-mcp-stdio-drain-v1.yaml,apr-ship-007-gpu-stage-bisection-v1.yaml,apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml,bpe-training-perf-v1.yaml,crux-B-05-v1.yaml,crux-B-19-v1.yaml,crux-B-20-v1.yaml,crux-C-04-v1.yaml,crux-C-22-v1.yaml,crux-C-23-v1.yaml,crux-D-11-v1.yaml,crux-E-02-v1.yaml,crux-E-07-v1.yaml,crux-F-06-v1.yaml,crux-F-07-v1.yaml,crux-F-09-v1.yaml,crux-F-11-v1.yaml,crux-F-13-v1.yaml,crux-F-14-v1.yaml,crux-F-15-v1.yaml,crux-F-17-v1.yaml,crux-F-18-v1.yaml,crux-F-19-v1.yaml,crux-G-05-v1.yaml,crux-H-13-v1.yaml,crux-I-04-v1.yaml,crux-I-06-v1.yaml,crux-K-07-v1.yaml,crux-K-08-v1.yaml,crux-L-02-v1.yaml,crux-magnitude-measurement-v1.yaml,cuda-oxide-rope-parity-v1.yaml,decide-apr-v1.yaml,document-integrity-v1.yaml,laya-finetune-gate-v1.yaml,laya-parity-v1.yaml,ont-self-v1.yaml,ont-verdict-lattice-v1.yaml,pr-review-skill-v2.yaml,qwen3-moe-forward-gpu-v1.yaml,setfit-apr-v1.yaml";
 
-fn check_contract_artifact(path: &Path, raw: &str, out: &mut Vec<LintFinding>) {
-    if let Err(msg) = crate::artifact_binding::verify_contract_artifact(
-        path.parent().unwrap_or(Path::new(".")),
-        raw,
-    ) {
+fn check_contract_artifact(path: &Path, doc: &serde_yaml::Value, out: &mut Vec<LintFinding>) {
+    if let Err(msg) =
+        crate::artifact_binding::verify_artifact_of(path.parent().unwrap_or(Path::new(".")), doc)
+    {
         out.push(LintFinding::new(
             "PV-ENT-002",
             RuleSeverity::Error,
@@ -982,9 +981,10 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
 #[rustfmt::skip]
 fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
     let mut out = Vec::new();
-    let Ok(raw) = std::fs::read_to_string(path) else { return out };
-    check_contract_artifact(path, &raw, &mut out);
-    let Some(st) = crate::entity_style::detect_entity_style(&raw) else { return out };
+    // A file that does not parse binds no artifact and declares no style.
+    let Some(doc) = crate::corpus::read(path).ok().and_then(|t| t.value()) else { return out };
+    check_contract_artifact(path, &doc, &mut out);
+    let Some(st) = crate::entity_style::style_of(&doc) else { return out };
     let is_symlink = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     let path_c = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let pdir = path_c.parent().unwrap_or(&path_c);
@@ -997,7 +997,7 @@ fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
     };
     let is_legacy = !is_symlink && at_root && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
     if st == crate::entity_style::EntityStyle::Kernel && is_legacy { return out; }
-    let vr = crate::entity_style::validate_entity_yaml(st, &raw);
+    let vr = crate::entity_style::validate_entity(st, &doc);
     let f = path.display().to_string();
     for msg in vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))) {
         out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone()));
@@ -1008,6 +1008,7 @@ fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
 /// Run all lint gates across a contract directory.
 pub fn run_lint(config: &LintConfig) -> LintReport {
     let overall_start = Instant::now();
+    let _share = crate::corpus::share();
     let mut gates = Vec::with_capacity(3);
     let mut all_findings = Vec::new();
     let mut stats = cache::CacheStats::default();
@@ -1145,6 +1146,7 @@ pub fn run_named_gate_with(
     name: &str,
     shapes_opts: &shapes_gate::ShapesOptions,
 ) -> NamedGateOutcome {
+    let _share = crate::corpus::share();
     match name {
         "evidence" => NamedGateOutcome::Evidence(evidence_gate::run_evidence_gate(contract_dir)),
         "relations" => {

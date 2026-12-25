@@ -22,6 +22,7 @@ pub use external_corpora::{
     is_external_corpora_schema, parse_external_corpora_str, validate_external_corpora,
     ExternalCorpora, ExternalCorpus,
 };
+pub(crate) use parser::complete;
 pub use parser::{is_contract_yaml, parse_contract, parse_contract_str};
 pub use types::*;
 pub use validator::validate_contract;

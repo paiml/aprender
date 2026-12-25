@@ -196,7 +196,11 @@ pub fn typed_graph(contract_dir: &Path) -> TypedGraph {
     TypedGraph::Read { ids: stems, edges }
 }
 
-type Doc = (String, std::path::PathBuf, serde_yaml::Value);
+type Doc = (
+    String,
+    std::path::PathBuf,
+    std::sync::Arc<serde_yaml::Value>,
+);
 
 /// Every contract document the corpus parses, by stem, with its file (ONT-4e reads `requires`/`ensures`/`invariants`
 /// from them). `ontology.yaml` is not a contract and is left out; a file that does not parse is the `validate` gate's
@@ -204,7 +208,7 @@ type Doc = (String, std::path::PathBuf, serde_yaml::Value);
 #[must_use]
 pub fn corpus_documents(
     contract_dir: &Path,
-) -> BTreeMap<String, (std::path::PathBuf, serde_yaml::Value)> {
+) -> BTreeMap<String, (std::path::PathBuf, std::sync::Arc<serde_yaml::Value>)> {
     let (docs, _) = read_corpus(contract_dir, &contract_dir.join("ontology.yaml"));
     docs.into_iter()
         .map(|(stem, file, doc)| (stem, (file, doc)))

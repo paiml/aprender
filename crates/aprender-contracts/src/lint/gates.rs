@@ -6,12 +6,13 @@
 //! Extended gates (verify, enforce) are in `gates_extended.rs`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::audit::audit_contract;
 use crate::binding::{parse_binding, BindingRegistry};
 use crate::error::{ContractError, Severity};
-use crate::schema::{is_contract_yaml, parse_contract, validate_contract, Contract};
+use crate::schema::{is_contract_yaml, validate_contract, Contract};
 use crate::scoring::{score_contract, ContractScore};
 
 use super::finding::LintFinding;
@@ -61,7 +62,7 @@ pub(crate) fn load_contracts_and_paths(
             .unwrap_or("unknown")
             .to_string();
         match parsed {
-            Ok(c) => contracts.push(((stem, c), path.clone())),
+            Ok(c) => contracts.push(((stem, Arc::unwrap_or_clone(c)), path.clone())),
             Err(e) => parse_errors.push((stem, e.to_string())),
         }
     }
@@ -70,17 +71,15 @@ pub(crate) fn load_contracts_and_paths(
     (contracts, paths, parse_errors)
 }
 
-/// [`parse_contract`] of every file, in the order of `files`.
-pub(crate) fn read_contracts(files: &[PathBuf]) -> Vec<Result<Contract, ContractError>> {
-    crate::par::map(files, |file| parse_contract(file))
+/// `parse_contract` of every file, in the order of `files`.
+#[must_use]
+pub fn read_contracts(files: &[PathBuf]) -> Vec<Result<Arc<Contract>, ContractError>> {
+    crate::par::map(files, |file| crate::corpus::read(file)?.contract())
 }
 
 /// Every file as raw YAML, in the order of `files`; `None` for one that cannot be read or does not parse.
-pub(crate) fn read_values(files: &[PathBuf]) -> Vec<Option<serde_yaml::Value>> {
-    crate::par::map(files, |file| {
-        let raw = std::fs::read_to_string(file).ok()?;
-        serde_yaml::from_str(&raw).ok()
-    })
+pub(crate) fn read_values(files: &[PathBuf]) -> Vec<Option<Arc<serde_yaml::Value>>> {
+    crate::par::map(files, |file| crate::corpus::read(file).ok()?.value())
 }
 
 /// Directories [`collect_yaml_files`] never descends into, at any depth. Named
@@ -342,6 +341,7 @@ fn map_audit_rule(rule: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::parse_contract;
 
     fn contracts_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts")
@@ -367,20 +367,30 @@ mod tests {
             }
             files.push(p);
         }
-        let contract = |r: &Result<Contract, ContractError>| match r {
+        let shown = |r: Result<&Contract, &ContractError>| match r {
             Ok(c) => format!("{c:?}"),
             Err(e) => format!("{e:?} {e}"),
         };
         for n in [0, 1, 5, 120] {
             let files = &files[..n];
-            let got: Vec<String> = read_contracts(files).iter().map(contract).collect();
-            let want: Vec<String> = files.iter().map(|f| contract(&parse_contract(f))).collect();
+            let got: Vec<String> = read_contracts(files)
+                .iter()
+                .map(|r| shown(r.as_deref()))
+                .collect();
+            let want: Vec<String> = files
+                .iter()
+                .map(|f| shown(parse_contract(f).as_ref()))
+                .collect();
             assert_eq!(got, want);
             let want: Vec<Option<serde_yaml::Value>> = files
                 .iter()
                 .map(|f| serde_yaml::from_str(&std::fs::read_to_string(f).ok()?).ok())
                 .collect();
-            assert_eq!(read_values(files), want);
+            let got: Vec<Option<serde_yaml::Value>> = read_values(files)
+                .into_iter()
+                .map(|v| v.map(Arc::unwrap_or_clone))
+                .collect();
+            assert_eq!(got, want);
         }
         let ok = read_values(&files).iter().flatten().count();
         assert!(ok > 20 && ok < 100, "both outcomes must occur, {ok} parsed");

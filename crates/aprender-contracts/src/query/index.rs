@@ -5,7 +5,8 @@ use std::path::Path;
 
 use provable_contracts_macros::requires;
 
-use crate::schema::{parse_contract, Contract};
+use crate::lint::read_contracts;
+use crate::schema::Contract;
 use crate::scoring;
 
 use super::persist::{self, PersistedIndex};
@@ -74,8 +75,8 @@ impl ContractIndex {
 
         let mut entries = Vec::new();
         let mut score_cache = HashMap::new();
-        for path in &yaml_paths {
-            let Ok(contract) = parse_contract(path) else {
+        for (path, parsed) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
+            let Ok(contract) = parsed else {
                 continue;
             };
             let stem = path

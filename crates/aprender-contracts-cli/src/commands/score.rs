@@ -5,6 +5,7 @@ use std::path::Path;
 use std::collections::HashSet;
 
 use provable_contracts::binding::BindingRegistry;
+use provable_contracts::lint::read_contracts;
 use provable_contracts::query::ContractIndex;
 use provable_contracts::schema::parse_contract;
 use provable_contracts::scoring;
@@ -112,23 +113,23 @@ fn run_directory(
     collect_yaml_files(dir, &mut yaml_paths);
     yaml_paths.sort();
 
+    // The contract index below reads the same files.
+    let _share = provable_contracts::corpus::share();
+    let contracts: Vec<_> = yaml_paths
+        .iter()
+        .zip(read_contracts(&yaml_paths))
+        .filter_map(|(path, parsed)| Some((path, parsed.ok()?)))
+        .collect();
+
     let mut scores = Vec::new();
-    let mut parsed = Vec::new();
-    for path in &yaml_paths {
-        let Ok(contract) = parse_contract(path) else {
-            continue;
-        };
+    for (path, contract) in &contracts {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown");
         scores.push(scoring::score_contract_weighted(
-            &contract, binding, stem, weights,
+            contract, binding, stem, weights,
         ));
-        if binding.is_some() {
-            let file_name = path.file_name().and_then(|s| s.to_str());
-            parsed.push((file_name.unwrap_or("unknown").to_string(), contract));
-        }
     }
 
     let mean: f64 = if scores.is_empty() {
@@ -150,7 +151,16 @@ fn run_directory(
 
     // Codebase scoring if binding is provided
     if let Some(binding) = binding {
-        let refs: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
+        let refs: Vec<_> = contracts
+            .iter()
+            .map(|(path, contract)| {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown");
+                (name.to_string(), &**contract)
+            })
+            .collect();
 
         // Build pagerank from contract index for impact-weighted gap analysis
         let pagerank = ContractIndex::from_directory(dir).ok().map(|idx| {

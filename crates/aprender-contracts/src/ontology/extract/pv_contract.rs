@@ -32,7 +32,7 @@ pub(crate) fn extract_docs(docs: &[Document]) -> Graph {
 }
 
 /// `(stem, path relative to the repository root, raw YAML)`.
-pub type Document = (String, String, serde_yaml::Value);
+pub type Document = (String, String, std::sync::Arc<serde_yaml::Value>);
 
 /// Every contract document under `contract_dir` (Σ excluded), in byte order. The one walk every extractor
 /// shares, so they all see the same corpus.

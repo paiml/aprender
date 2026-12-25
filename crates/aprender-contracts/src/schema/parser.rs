@@ -79,8 +79,19 @@ pub fn is_contract_yaml(path: &Path) -> bool {
 /// Returns [`ContractError::Yaml`] if the YAML is malformed or does not match
 /// the contract schema.
 pub fn parse_contract_str(yaml: &str) -> Result<Contract, ContractError> {
-    let mut contract: Contract = serde_yaml::from_str(yaml)?;
-    let written = written_facts(yaml);
+    let contract = serde_yaml::from_str(yaml)?;
+    let strict = serde_yaml::from_str(yaml).map_err(|e: serde_yaml::Error| e.to_string());
+    complete(contract, yaml, strict.as_ref().map_err(String::as_str))
+}
+
+/// The rest of [`parse_contract_str`]: `contract` as serde read it from `yaml`, and `strict`, the parse of the
+/// same text into a `Value` or the message of its error. For a caller that already has them.
+pub(crate) fn complete(
+    mut contract: Contract,
+    yaml: &str,
+    strict: Result<&serde_yaml::Value, &str>,
+) -> Result<Contract, ContractError> {
+    let written = written_facts(yaml, strict);
     contract.unknown_top_level_keys = written.unknown_top_level_keys;
     if contract.kind() == ContractKind::Simulation {
         drop_vacuous_shape_keys(yaml, &mut contract.unknown_top_level_keys);
@@ -119,15 +130,14 @@ struct WrittenFacts {
 /// are not run. They stay the answer for every document [`facts_in`] declines:
 /// one the strict parse refuses (a duplicate nested key), or one whose keys a
 /// `Value` spells differently from a `String` read of the same text.
-fn written_facts(yaml: &str) -> WrittenFacts {
-    let strict = serde_yaml::from_str::<serde_yaml::Value>(yaml);
-    if let Some(facts) = strict.as_ref().ok().and_then(facts_in) {
+fn written_facts(yaml: &str, strict: Result<&serde_yaml::Value, &str>) -> WrittenFacts {
+    if let Some(facts) = strict.ok().and_then(facts_in) {
         return facts;
     }
     WrittenFacts {
         unknown_top_level_keys: unknown_top_level_keys(yaml),
         kind_declared: kind_is_declared(yaml),
-        strict_yaml_error: strict.err().map(|e| e.to_string()),
+        strict_yaml_error: strict.err().map(str::to_string),
         falsification_tests_declared: top_level_key_written(yaml, "falsification_tests"),
     }
 }
@@ -365,6 +375,11 @@ falsification_tests: []
         }
     }
 
+    fn facts_beside_the_strict_parse(yaml: &str) -> WrittenFacts {
+        let strict = serde_yaml::from_str(yaml).map_err(|e: serde_yaml::Error| e.to_string());
+        written_facts(yaml, strict.as_ref().map_err(String::as_str))
+    }
+
     #[test]
     fn written_facts_equal_the_separate_parses_on_edge_documents() {
         let edges = [
@@ -404,7 +419,7 @@ falsification_tests: []
         let mut answered = 0;
         for yaml in edges {
             assert_eq!(
-                written_facts(yaml),
+                facts_beside_the_strict_parse(yaml),
                 facts_by_separate_parses(yaml),
                 "{yaml:?}"
             );
@@ -429,7 +444,7 @@ falsification_tests: []
         for file in &files {
             let yaml = std::fs::read_to_string(file).unwrap();
             assert_eq!(
-                written_facts(&yaml),
+                facts_beside_the_strict_parse(&yaml),
                 facts_by_separate_parses(&yaml),
                 "{}",
                 file.display()

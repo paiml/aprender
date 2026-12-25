@@ -81,8 +81,16 @@ pub fn verify_contract_artifact(
     base_dir: &Path,
     yaml: &str,
 ) -> Result<Option<ArtifactBindingReport>, String> {
-    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
-    else {
+    serde_yaml::from_str::<serde_yaml::Value>(yaml)
+        .map_or(Ok(None), |doc| verify_artifact_of(base_dir, &doc))
+}
+
+/// [`verify_contract_artifact`] of an already parsed document.
+pub(crate) fn verify_artifact_of(
+    base_dir: &Path,
+    doc: &serde_yaml::Value,
+) -> Result<Option<ArtifactBindingReport>, String> {
+    let serde_yaml::Value::Mapping(map) = doc else {
         return Ok(None);
     };
     let art_val = map.get(serde_yaml::Value::String("artifact".to_string()));

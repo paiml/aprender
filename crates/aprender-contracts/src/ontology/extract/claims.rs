@@ -627,7 +627,7 @@ pub(crate) fn entity_docs_in<'a>(
                 return None;
             }
             let r = scalar(entity.and_then(|e| e.get("ref")))?;
-            Some((stem.as_str(), r, doc))
+            Some((stem.as_str(), r, &**doc))
         })
         .collect()
 }
