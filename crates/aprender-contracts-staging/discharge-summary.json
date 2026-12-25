@@ -1,5 +1,5 @@
 {
-  "tree_sha": "66591a2fa4d1535038f720a3a5dbaecbc4dd074f",
+  "tree_sha": "8acd95063fe3f4c5efe0be3241a4275ab9701c19",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "262/262",
+  "challenges_closed": "274/274",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "59a98683451a5b774e5827fa348f07e901a8e51b740448a7ef81ae74440ba541",
+      "blake3": "af8574c11fc4ff5d41be8c1f9553f439bfb8abe0df4223ecdc6f8c9f831407c4",
       "theorems": []
     },
     {
@@ -646,6 +646,30 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/DecodeLoop.lean",
+      "blake3": "aa0518fb0da45cf6c02bb5db3d32078e827bae7c5d04c093f3a5863342da28ae",
+      "theorems": [
+        "ProvableContracts.Inference.DecodeLoop.goOn_spec",
+        "ProvableContracts.Inference.DecodeLoop.answer_ends_at_a_stop_token_or_the_budget",
+        "ProvableContracts.Inference.DecodeLoop.reason_is_true",
+        "ProvableContracts.Inference.DecodeLoop.fits_the_context",
+        "ProvableContracts.Inference.DecodeLoop.budget_is_used",
+        "ProvableContracts.Inference.DecodeLoop.cases_hold",
+        "ProvableContracts.Inference.DecodeLoop.reason_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/DictGet.lean",
+      "blake3": "8ef97191ce5c97b8d6274fb3367f66b31847df1d9aa5bcb26bf59f509e459021",
+      "theorems": [
+        "ProvableContracts.Inference.DictGet.get_gives_the_entry_or_the_default",
+        "ProvableContracts.Inference.DictGet.differs_where_none_is_stored",
+        "ProvableContracts.Inference.DictGet.lookup_alone_gives_no_value",
+        "ProvableContracts.Inference.DictGet.content_none",
+        "ProvableContracts.Inference.DictGet.cases_hold"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/LayerDecode.lean",
       "blake3": "6006419133d54d5c421ca94b749201d91f241140cbe87100fbe7bb52628f9bad",
       "theorems": [
@@ -663,6 +687,21 @@
         "ProvableContracts.Inference.prefill_agree",
         "ProvableContracts.Inference.prefillLast_eq",
         "ProvableContracts.Inference.prefillLast_heads"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/Qwen4Messages.lean",
+      "blake3": "569e0178242c4e88cfdb260f984de2f42096462a4006f70785f0cd3b0d0d01d9",
+      "theorems": [
+        "ProvableContracts.Inference.Qwen4Messages.mark_in_front",
+        "ProvableContracts.Inference.Qwen4Messages.split_at_mark",
+        "ProvableContracts.Inference.Qwen4Messages.trim_infix",
+        "ProvableContracts.Inference.Qwen4Messages.no_mark_with_newline",
+        "ProvableContracts.Inference.Qwen4Messages.same_name",
+        "ProvableContracts.Inference.Qwen4Messages.same_block",
+        "ProvableContracts.Inference.Qwen4Messages.closing_is_no_message",
+        "ProvableContracts.Inference.Qwen4Messages.every_message_is_in_the_prompt",
+        "ProvableContracts.Inference.Qwen4Messages.cases_hold"
       ]
     },
     {

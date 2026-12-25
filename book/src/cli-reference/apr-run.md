@@ -86,8 +86,9 @@ Options:
           <|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n
 
       --thinking <MODE>
-          Thinking mode for a thinking-capable model: on or off. Absent: the default (off for
-          Qwen3/Qwen3.5). `on` on a model with no thinking template is refused (#3723)
+          Thinking mode for a thinking-capable model: on or off. Absent: off, also where the model's
+          own template would turn it on. `on` on a model with no thinking template is refused
+          (#3723)
           
           [possible values: on, off]
 
