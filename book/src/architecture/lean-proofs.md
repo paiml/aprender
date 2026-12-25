@@ -499,6 +499,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   option on the list of the obeyed ones is obeyed is shown by tests. A temperature that is not a
   number is refused too; the model has real numbers only.
 
+## Formats and Embeddings
+
+**`ProvableContracts.Theorems.Embedding.TiedZeroByte`**
+- Proved: for the container's output-layer names (`lm_head.weight`, `output.weight`), canonical
+  embedding candidates (`TIED_EMBED_CANDIDATES`), 2-D `[vocab, hidden]` shape check, and non-empty
+  embedding payload check, a 0-byte tied output layer resolves to the matching embedding table,
+  while any untied, non-output, non-2D, dimension-mismatched, or empty-embedding layer is refused.
+- Code: `resolve_tied_embed_name` in `crates/aprender-core/src/format/dequant_ext.rs` (bound in
+  #9866).
+- Test: `test_tied_placeholder_readers_and_all_export_formats` (added in #9866).
+- Not proved: byte-level dequantization of the resolved embedding tensor.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
