@@ -73,6 +73,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/inference/super_block_cases_tests.rs::super_block_rows_give_the_proved_cases
       evidence: FALSIFY-WIB-001 to 004 (contracts/weights-in-blocks-v1.yaml), the table of the theorem file
+  - module: ProvableContracts/Theorems/Kernels/OwnPart.lean
+    model_of: aprender::preprocessing::pca::covariance
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/preprocessing/tests_pca_covariance.rs::covariance_gives_the_proved_cases
+      evidence: FALSIFY-OPW-001 to 004 (contracts/own-part-writes-v1.yaml), the table of the theorem file
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:

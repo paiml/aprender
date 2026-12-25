@@ -1,0 +1,88 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Work split over threads where every head, row or tree of a prediction writes only
+    its own part of the output, and edge tiles of a matrix product written strip by strip.
+  references:
+  - crates/aprender-serve/src/gguf/inference/attention_gqa.rs
+  - crates/aprender-compute/src/blis/microkernels/edge.rs
+  - crates/aprender-core/src/preprocessing/pca.rs
+equations:
+  own_part:
+    formula: run(writes, out)[h] = fold of the writes of h over out[h]
+    domain: writes in the order in which they happened, each naming the part it changes
+    codomain: the output
+    lean_theorem: ProvableContracts.OwnPart.own_writes_only
+  covariance_cases:
+    formula: 'every row of cases: the tiles of the model sum to the covariance the row says'
+    domain: '4 rows in OwnPart.lean; the Rust test reads them too'
+    codomain: every entry of the covariance
+    lean_theorem: ProvableContracts.OwnPart.cases_hold
+proof_obligations:
+- id: OPW-EQ-001
+  type: equivalence
+  property: However the threads take turns, the output is the same
+  formal: ∀ a b, (∀ i, writes_of(i, a) = writes_of(i, b)) → run(a, out) = run(b, out)
+  applies_to: all
+  lean:
+    theorem: OwnPart.turns_do_not_matter
+    module: ProvableContracts.Theorems.Kernels.OwnPart
+    status: proved
+    notes: >-
+      That every thread sees the same cache and float mode, and that collecting the parts keeps
+      their order, is assumed. Of the regression forest only the prediction is claimed here.
+- id: OPW-INV-002
+  type: invariant
+  property: Split by groups, every query head has one group and one place
+  formal: ∀ h < n * q, there is one (kv, i) with kv < n, i < q and head_of(q, kv, i) = h
+  applies_to: all
+  lean:
+    theorem: OwnPart.one_place_for_every_head
+    module: ProvableContracts.Theorems.Kernels.OwnPart
+    status: proved
+- id: OPW-EQ-003
+  type: equivalence
+  property: A tile written strip by strip is the tile of the plain loop
+  formal: ∀ strips, distinct(strips) → run(tile_writes(strips), out) = run(plain_writes, out)
+  applies_to: all
+  lean:
+    theorem: OwnPart.same_tile
+    module: ProvableContracts.Theorems.Kernels.OwnPart
+    status: proved
+    notes: add is any function, so the roundings are included. Which NaN payload stays is not.
+- id: OPW-EQ-004
+  type: equivalence
+  property: With blocks of steps, a cell gets the products of all blocks in order
+  formal: ∀ blocks c, run(blocks of tile_writes, out)[c] = fold over flatten(blocks) of out[c]
+  applies_to: all
+  lean:
+    theorem: OwnPart.tile_in_blocks
+    module: ProvableContracts.Theorems.Kernels.OwnPart
+    status: proved
+    notes: >-
+      Used for the covariance, which PCA::fit calls. The copy of the upper triangle into
+      the lower one, which relies on x * y = y * x, is not covered.
+falsification_tests:
+- id: FALSIFY-OPW-001
+  rule: Heads in parallel equal the serial kernel
+  prediction: the same bits for every head count and group size
+  test: cargo test -p aprender-serve --lib parallel_heads_equal_the_serial_kernel
+  if_fails: A head is computed twice, not at all or into the part of another
+- id: FALSIFY-OPW-002
+  rule: The vector edge kernel equals the scalar loop
+  prediction: the same bits on a processor with the feature; the test passes unrun without it
+  test: cargo test -p aprender-compute --lib edge_tile_avx2_matches_scalar_loop
+  if_fails: A lane is masked wrongly or a step is out of order
+- id: FALSIFY-OPW-003
+  rule: The covariance keeps its bits
+  prediction: the covariance matrix equals the column-pair loop bit for bit
+  test: cargo test -p aprender-core --lib covariance_keeps_its_bits
+  if_fails: A block of samples is added out of order
+- id: FALSIFY-OPW-004
+  rule: The covariance gives the proved cases
+  prediction: covariance, which PCA::fit calls, gives every row, with fewer and with more columns than a group
+  test: cargo test -p aprender-core --lib covariance_gives_the_proved_cases
+  if_fails: A task or a tile writes something else than its own part

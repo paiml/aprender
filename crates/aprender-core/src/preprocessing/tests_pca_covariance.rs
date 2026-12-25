@@ -79,3 +79,15 @@ fn covariance_of_non_finite_and_empty_input() {
     );
     assert!(covariance(&[], 5, 0).is_empty());
 }
+
+/// Theorems/Kernels/OwnPart.lean proves its model of the tiles for each row of this table.
+#[test]
+fn covariance_gives_the_proved_cases() {
+    type Row = (usize, usize, Vec<f64>, Vec<f32>);
+    let lean = include_str!(
+        "../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Kernels/OwnPart.lean"
+    );
+    for (n, d, data, want) in crate::lean_cases::rows::<Row>(lean, "cases") {
+        assert_eq!(covariance(&data, n, d), want, "{n} samples, {d} columns");
+    }
+}

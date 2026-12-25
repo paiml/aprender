@@ -206,6 +206,10 @@ pub use error::{AprenderError, Result};
 pub use primitives::{Matrix, Vector};
 pub use traits::{Estimator, Transformer, UnsupervisedEstimator};
 
+#[cfg(test)]
+#[path = "../../aprender-serve/src/lean_cases.rs"]
+mod lean_cases;
+
 // Compile and run every Rust block in the README as a doctest, so the
 // Quick Start cannot name items that do not exist (#7599).
 #[cfg(doctest)]

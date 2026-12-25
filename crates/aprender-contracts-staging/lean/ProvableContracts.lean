@@ -87,6 +87,7 @@ import ProvableContracts.Theorems.Inference.HeadPresence
 import ProvableContracts.Theorems.Inference.LoadedOnce
 import ProvableContracts.Theorems.Inference.PromptHeadOnce
 import ProvableContracts.Theorems.Kernels.BlockRows
+import ProvableContracts.Theorems.Kernels.OwnPart
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive

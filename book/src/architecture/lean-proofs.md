@@ -112,6 +112,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `rowwise_dequant_matmul_equals_the_whole_tensor_path` compare with the whole path.
 - Not proved: a matrix whose shape disagrees with its data, which is quantized by its shape now.
 
+**`ProvableContracts.Theorems.Kernels.OwnPart`**
+- Proved: threads that write only their own part give the same output however they take turns,
+  and an edge tile written strip by strip is the tile of the plain loop.
+- Code: `attention_with_cache_gqa_into` in `crates/aprender-serve`, the edge kernels in
+  `crates/aprender-compute/src/blis/microkernels/edge.rs`, and
+  `covariance` in `crates/aprender-core/src/preprocessing/pca.rs`, which `PCA::fit` calls.
+- Test: `covariance_gives_the_proved_cases` reads the table of the theorem file;
+  `parallel_heads_equal_the_serial_kernel` and `covariance_keeps_its_bits` compare bits.
+- Not proved: that the threads see the same cache and float mode, and which NaN payload stays.
+
 ## Statistics
 
 **`ProvableContracts.Theorems.Statistics.SumsOfSquares`**
