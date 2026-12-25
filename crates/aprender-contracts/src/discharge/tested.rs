@@ -239,8 +239,12 @@ fn cargo_cites(text: &str) -> Vec<Cited> {
         .collect()
 }
 
+/// Stands for a blank, `&` or `|` that is quoted or behind a `\`. No test name, crate name or flag holds it, and
+/// the filter reader does not cut at it.
+const HIDDEN: char = '\u{1}';
+
 /// The commands of one script line. A `;`, `&&` or `||` outside quotes ends a command, a `#` that starts a word
-/// there ends the line, and a blank inside quotes becomes `_`, so that a quoted text stays one word.
+/// there ends the line, and a quoted text stays one word.
 fn commands(line: &str) -> Vec<String> {
     let (mut done, mut command) = (Vec::new(), String::new());
     let mut at = Shell::default();
@@ -260,11 +264,13 @@ fn commands(line: &str) -> Vec<String> {
     done
 }
 
-/// Where the reader of a script line stands: in which quote, after a `\`, inside a word.
+/// Where the reader of a script line stands: in which quote (`$` is the one of `$'..'`), after a `\`, after a
+/// `$`, inside a word.
 #[derive(Default)]
 struct Shell {
     quote: Option<char>,
     escaped: bool,
+    dollar: bool,
     in_word: bool,
 }
 
@@ -276,14 +282,20 @@ impl Shell {
 
     /// Move past `c` and give it as the command holds it.
     fn read(&mut self, c: char) -> char {
-        let hidden = !self.bare() && c.is_whitespace();
-        self.in_word = !(self.bare() && (c.is_whitespace() || "&|()".contains(c)));
+        let hidden = !self.bare() && (c.is_whitespace() || "&|".contains(c));
+        self.in_word = !(self.bare() && (c.is_whitespace() || "&|()<>`".contains(c)));
+        let after_dollar = self.dollar;
+        // The second `$` of `$$` opens nothing.
+        self.dollar = c == '$' && self.bare() && !after_dollar;
         if !std::mem::take(&mut self.escaped) {
             self.escaped = c == '\\' && self.quote != Some('\'');
-            self.quote = open_after(self.quote, c);
+            self.quote = match self.quote {
+                None if c == '\'' && after_dollar => Some('$'),
+                quote => open_after(quote, c),
+            };
         }
         if hidden {
-            '_'
+            HIDDEN
         } else {
             c
         }
@@ -294,6 +306,7 @@ impl Shell {
 fn open_after(quote: Option<char>, c: char) -> Option<char> {
     match quote {
         None => (c == '\'' || c == '"').then_some(c),
+        Some('$') => (c != '\'').then_some('$'),
         Some(open) => (c != open).then_some(open),
     }
 }
@@ -352,9 +365,13 @@ fn cargo_leg(leg: &str) -> Option<Cited> {
         let (flag, joined) = parts(word);
         if TAKES_VALUE.contains(&flag) {
             flags.push((flag, joined.or_else(|| words.next()).unwrap_or_default()));
+        } else if flag.starts_with('-') && flag.contains(HIDDEN) {
+            return None; // a flag with a blank in it: nothing knows it, so nothing runs
         } else {
             flags.push((flag, ""));
-            kept.push(word);
+            // A filter the reader cannot place stays one that is no name, whatever stands behind a `::` in it.
+            let unplaced = !word.starts_with('-') && word.contains([HIDDEN, '$']);
+            kept.push(if unplaced { "\u{1}" } else { word });
         }
     }
     let has = |list: &[&str]| flags.iter().any(|(f, _)| list.contains(f));
