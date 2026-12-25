@@ -434,6 +434,7 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
@@ -497,16 +498,13 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
     // 2b. GPU load-time materialization (CPU-only test, needs no card):
     // Tied APR Q4K inherits APR_TYPE_Q8 (129) for lm_head, which CUDA cannot run.
     // Materializing once as F32 clears the GPU quant gate and preserves logits.
-    assert_eq!(packed.lm_head_weight.qtype, crate::gguf::types::APR_TYPE_Q8);
+    assert_eq!(packed.lm_head_weight.qtype, crate::gguf::APR_TYPE_Q8);
     assert_eq!(
         packed.first_gpu_unsupported_quant(),
-        Some(crate::gguf::types::APR_TYPE_Q8)
+        Some(crate::gguf::APR_TYPE_Q8)
     );
     packed.materialize_aprq8_lm_head_for_gpu();
-    assert_eq!(
-        packed.lm_head_weight.qtype,
-        crate::gguf::types::GGUF_TYPE_F32
-    );
+    assert_eq!(packed.lm_head_weight.qtype, crate::gguf::GGUF_TYPE_F32);
     assert_eq!(packed.first_gpu_unsupported_quant(), None);
     let gpu_f32_logits = packed.forward(&[0]).expect("f32 lm_head forward");
     let gpu_diff = packed_logits
@@ -561,6 +559,7 @@ fn from_apr_bytes_rejects_empty_non_tied_tensor_by_name() {
             "num_key_value_heads": 2,
             "vocab_size": {vocab},
             "intermediate_size": 16,
+            "max_position_embeddings": 64,
             "tokenizer.vocabulary": {tok_arr}
         }}"#
     );
