@@ -240,6 +240,7 @@ r5_row() {
 # most of this guard's time and none of its CPU. Each now runs in the background in a directory of its
 # own, with its own fake nvidia-smi and fake kill; what they print is shown and counted at the end.
 declare -A SIDE=()
+STARTED=() # the names in the order of their start: every one of them is collected
 side_run() { # side_run COMMAND...: the row's own TMP and failure count, for all it calls
   local TMP="$SIDE_DIR"
   local FAILS=0
@@ -253,6 +254,7 @@ side() { # side NAME COMMAND...: that row in the background, in the directory si
   if ! mkdir -p "$SIDE_DIR" || ! cp "$TMP"/prompt-*.json "$TMP"/maxtok-*.txt "$TMP/list.jsonl" "$SIDE_DIR/"; then exit 2; fi
   side_run "$@" > "$SIDE_DIR/out" 2>&1 &
   SIDE["$name"]=$!
+  STARTED+=("$name")
 }
 said() { # said NAME: what that row printed, counted here; a row that printed no verdict is a failed one
   local rc=0
@@ -270,6 +272,19 @@ fakes() { # the fake nvidia-smi and the fake kill of $TMP, each reading and writ
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$TMP/kill.log" > "$FAKE_KILL"
   chmod +x "$FAKE_SMI" "$FAKE_KILL"
 }
+collect() { local n; for n in "${STARTED[@]}"; do said "$n"; done; } # every row that was started
+# The collector's own proof: of two planted rows, one failing and one silent, both must be counted as failed.
+collector_row() {
+  local ROWS=0 FAILS=0
+  local -a STARTED=()
+  local -A SIDE=()
+  side planted_failing bad "planted: a side row that fails"
+  side planted_silent true
+  collect
+  [ "$ROWS" = 2 ] && [ "$FAILS" = 2 ]
+}
+if collector_row > "$TMP/collector.out"; then ok "a side row that fails is counted, and so is one without a verdict"
+else bad "a side row that fails, or one without a verdict, was not counted: $(tr '\n' ' ' < "$TMP/collector.out")"; fi
 # One slow server for R5, M18 and M19, so that no two of them can be handed the same port. SRV is
 # emptied so that a later start() leaves it running; guard_server ends it with the guard.
 start normal slow
@@ -619,7 +634,7 @@ mutant "M14 X2 vs a missing echo read as the reply" "$PTY_PY" '        if k < 0:
             return None, (' m_x2
 
 printf -- '--- %s: the rows that ran side by side ---\n' "$PROG"
-for n in r5 t1 t2 m17 m10 m18 m19; do said "$n"; done
+collect
 kill "$SLOW" 2> /dev/null
 
 printf '%s: %d row(s), %d failed\n' "$PROG" "$ROWS" "$FAILS"
