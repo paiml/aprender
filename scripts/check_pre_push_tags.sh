@@ -23,7 +23,7 @@ set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 HOOK_DIR="$(dirname "$SELF")/hooks"
-WANT_ROWS=60
+WANT_ROWS=61
 ROWS=0
 FAILS=0
 HOOK=''
@@ -523,9 +523,10 @@ m26_the_release_head_equality_is_dropped	pre-push-tags.sh	s/^    \[ "\$commit" =
 m27_the_release_head_is_an_ancestor_test	pre-push-tags.sh	s/^    \[ "\$commit" = "\$head" \]$/    git merge-base --is-ancestor "$commit" "$head"/
 m28_the_rc_suffix_is_kept	pre-push-tags.sh	s/^    ver="\${3#v}"; ver="\${ver%%-rc.\*}"$/    ver="${3#v}"/
 m29_the_first_tail_match_is_taken	pre-push-tags.sh	s/^        if \[ "\$name" = "\$2" \]; then found=.*$/        if [ -z "$found" ]; then found="$sha"; n=1; fi/
-m30_the_full_run_is_not_asked	pre-push-tags.sh	s/^        if ! full_run_green "\$lsha"; then$/        if false; then/
+m30_the_full_run_is_not_asked	pre-push-tags.sh	s/^        rc=0; full_run_green "\$lsha" || rc=\$?$/        rc=0/
 m31_the_tag_object_is_asked_about	pre-push-tags.sh	/^full_run_green() {$/,/^}$/s/\^{commit}//
 m32_a_refusal_of_the_helper_is_ignored	pre-push-tags.sh	s/^    bash "\$top\/scripts\/release\/sha_checks.sh" --full .*$/& || true/
+m34_a_failed_read_is_called_no_green_run	pre-push-tags.sh	/^        if \[ "\$rc" = 4 \]; then refuse /d
 m33_arming_over_an_old_installed_hook	pre-push-tags.sh	s/^    if \[ -e "\$guard" \] \&\& ! grep .*; then$/    if false; then/'
 
 mutants() {

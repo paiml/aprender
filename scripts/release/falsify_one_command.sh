@@ -17,9 +17,11 @@ if [ "${1:-}" = --mutants ]; then
   mut tag-before-verdict 's/^git push -q origin "\$BR".*$/git tag -a "$T" -m x "$SHA"/'
   mut crux-check-dropped 's/^\$CRUX --version.*$/:/'
   mut shachecks-dropped 's/^SHA_CHECKS_EVENT=push \$SHACHECKS .*$/:/'
-  mut full-run-check-dropped 's/^\$SHACHECKS --full "\$SHA" .*$/:/'
-  mut full-run-asked-of-base 's/^\$SHACHECKS --full "\$SHA"/$SHACHECKS --full "$BASE"/'
-  mut early-full-run-check-dropped 's/^if ! \$SHACHECKS --full "\$SHA"; then die .*$/:/'
+  mut full-run-check-dropped 's/^full_run # before the tag$/:/'
+  mut full-run-refusal-dropped 's/^    \[ "\$rc" = 0 \] || die.*$/    :/'
+  mut failed-read-not-said '/^    \[ "\$rc" != 4 \] || die/d'
+  mut full-run-asked-of-base 's/^    \$SHACHECKS --full "\$SHA"/    $SHACHECKS --full "$BASE"/'
+  mut early-full-run-check-dropped 's/^full_run # early$/:/'
   hmut() { sed '/release from main with/{n;d}' "$HERE/../$2" > "$M/h.sh"; cmp -s "$HERE/../$2" "$M/h.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     env "$3=$M/h.sh" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   hmut release-sh-goes-on release.sh RELEASE_SRC

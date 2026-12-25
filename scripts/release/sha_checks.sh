@@ -120,8 +120,9 @@ full_fetch() {
 # ONLY A RUN FROM main COUNTS: started by hand on another branch, ci.yml skips the heavy jobs, so such a run says
 # nothing about the commit. The refusal names it. A branch GitHub no longer shows is not taken for main.
 full_judge() {
-    awk -F'\t' -v sha="$1" '
+    awk -F'\t' -v sha="$1" -v repo="$REPO" '
     function say(rc, why) { print "bad full-run -- " why; code = rc; exit rc }
+    function rerun(id) { return "; once it has ended: gh run rerun " id " --repo " repo " (GitHub allows that for 30 days)" }
     function look(id,    i, k, p, part, listed) {
         if (cut[id] != 0) say(4, "the job list of run " id " was cut off: not measured")
         if (cc[id] != "SUCCESS") p = "; the run concluded " cc[id]
@@ -133,7 +134,7 @@ full_judge() {
         for (k in job) { split(k, part, SUBSEP)    # a leg beyond the pinned ones counts too
             if (part[1] == id && part[2] ~ /^workspace-test-shard/ && !(part[2] in listed) && job[k] != "COMPLETED SUCCESS")
                 p = p "; " part[2] " " job[k] }
-        if (p != "") say(1, "ci.yml run " id " (" full[id] ") on " substr(sha, 1, 10) " is not a green full run" p)
+        if (p != "") say(1, "ci.yml run " id " (" full[id] ") on " substr(sha, 1, 10) " is not a green full run" p rerun(id))
     }
     $1 == "OID" { if ($2 == sha) seen = 1; else other = $2 }
     $1 == "PAGE" { more = $2 }
@@ -157,7 +158,7 @@ full_judge() {
             if (st[id] != "COMPLETED") {
                 if (att[id] > 1) say(3, "run " id " is being re-run (attempt " att[id] ") and its earlier verdict is not shown: wait for it")
                 for (i = 1; i <= nneed; i++) if (job[id, need[i]] ~ /FAILURE|TIMED_OUT/)
-                    say(1, "run " id " is still going and has already failed " need[i])
+                    say(1, "run " id " is still going and has already failed " need[i] rerun(id))
                 going = going " " id
                 continue
             }
@@ -166,6 +167,7 @@ full_judge() {
         }
         how = ": a full run is a schedule or workflow_dispatch run of ci.yml from main on exactly this commit"
         if (off != "") how = "; not counted, not from main:" off how
+        how = how "; one can be started only while the commit is the head of main (gh workflow run ci.yml --repo " repo " --ref main); for an older commit, an old tag, or a commit only on a release branch there is none: release a newer version from main"
         if (newest == "") {
             if (going != "") say(3, "the full run" going " is still running and none has finished: wait for it")
             if (quick != "") say(3, "only quick runs (" substr(quick, 2) ") on this commit, which skip part of the tests" how)
@@ -186,7 +188,7 @@ full() {
     # in release.yml the step's GH_TOKEN reads another repository; NDB_GH_TOKEN, when set, reads this one
     [ -z "${NDB_GH_TOKEN:-}" ] || local -x GH_TOKEN="$NDB_GH_TOKEN"
     if ! rows=$(full_fetch "$sha" 2>&1); then
-        echo "bad full-run -- the GitHub read failed, so not measured: ${rows:0:160}"; return 4
+        echo "bad full-run -- the GitHub read failed, so not measured (this says nothing about the commit: ask again): ${rows:0:160}"; return 4
     fi
     full_judge "$sha" <<<"$rows"
 }

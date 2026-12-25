@@ -367,6 +367,18 @@ if [ "${1:-}" = "--self-test" ]; then
             ok "mutant $mu: full-run tag gate weakened -> RED"
         fi
     done
+    # M35-M39 (#7073): the early look deleted or weakened. Each must turn ITS row red, not merely some row.
+    mut_row() { # mut_row <n> <sed program> <the row that must fail>
+        sed "$2" "$SUBJECT" > "$d/m$1.sh"
+        if cmp -s "$SUBJECT" "$d/m$1.sh"; then nok "MUTANT $1 did not apply; vacuous"
+        elif judge "$d/m$1.sh" > "$d/m$1.out" 2>&1 || ! grep -qF -- "FAIL  $3" "$d/m$1.out"; then nok "MUTANT $1 passed, or died elsewhere than: $3"
+        else ok "mutant $1 -> RED in: $3"; fi
+    }
+    mut_row 35 '/^rehearsal || .* full_run_early "\$MC"$/d' 'early: asked once the release commit is known'
+    mut_row 36 's/^    die "no full run of \$1 and none .*$/    return/' 'early: none and main moved: stops with the way out'
+    mut_row 37 's/ \*) die "\$o" ;; esac$/ *) return ;; esac/' 'early: a red run stops, starts nothing'
+    mut_row 38 's/case "\$rc:\$o" in 0:\*|3:\*"still running"\*) say "FULL-RUN started/case "$rc:$o" in *) say "FULL-RUN started/' 'early: the started run is on another commit: stops'
+    mut_row 39 '/^    \[ "\$frc" != 4 \] || die/d' 'full run rc=4 ->'
     # M14/M15: the poll interval lowered, once globally and once at a single wait.
     sed 's/^AP_POLL=300;/AP_POLL=60;/' "$SUBJECT" > "$d/m14.sh"
     awk '!d && /sleep "\$AP_POLL"/ { sub(/sleep "\$AP_POLL"/, "sleep 60"); d = 1 } { print }' "$SUBJECT" > "$d/m15.sh"
