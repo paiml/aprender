@@ -118,6 +118,12 @@ pub fn counts(base: Option<&Scope>, head: &Scope, path: &str) -> bool {
     head.covers(path) || base.is_some_and(|b| b.covers(path))
 }
 
+/// Is `path` data that is part of the code, at HEAD or at BASE?
+#[must_use]
+pub fn is_data(base: Option<&Scope>, head: &Scope, path: &str) -> bool {
+    names(&head.data, path) || base.is_some_and(|b| names(&b.data, path))
+}
+
 fn check(entry: &Entry, shape: fn(&[&str]) -> bool) -> Result<(), String> {
     if entry.why.trim().is_empty() {
         return Err(format!(

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::paths::{join, whole_form};
 use crate::lint::refinement_gate::{default_commit, git};
 
 /// BASE and the work tree of one repository, as lists of files relative to its root.
@@ -83,6 +84,25 @@ pub fn crate_name(manifest: &str) -> Option<String> {
 
 fn named<'t>(table: &'t toml::Table, section: &str) -> Option<&'t str> {
     table.get(section)?.get("name")?.as_str()
+}
+
+/// The library name of the crate in `dir`, as the manifest on the first side that has one gives it.
+#[must_use]
+pub fn name_of(sides: [&Path; 2], dir: &str) -> String {
+    let manifest = join(dir, "Cargo.toml").unwrap_or_default();
+    sides
+        .iter()
+        .find_map(|side| crate_name(&std::fs::read_to_string(side.join(&manifest)).ok()?))
+        .unwrap_or_else(|| dir.replace('/', "_"))
+}
+
+/// [`whole_form`] of `file` under `root`; `None` when it is not there.
+///
+/// # Errors
+/// The file cannot be read.
+pub fn whole(root: &Path, file: &str) -> Result<Option<String>, String> {
+    let at = root.join(file);
+    at.is_file().then(|| whole_form(&at, file)).transpose()
 }
 
 #[cfg(test)]
