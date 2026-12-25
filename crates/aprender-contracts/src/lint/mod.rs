@@ -700,20 +700,25 @@ fn store_findings_in_cache(
     let crate_src_sha = cache::hash_crate_sources(*crate_dir);
     #[rustfmt::skip]
     let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}:{crate_src_sha}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
+    let run_key = cache::RunKey::new(&rule_cfg, contract_dir, *binding_path);
+    let mut findings_of: HashMap<&str, Vec<LintFinding>> = HashMap::new();
+    for f in all_findings {
+        if let Some(stem) = f.contract_stem.as_deref() {
+            findings_of.entry(stem).or_default().push(f.clone());
+        }
+    }
     for ((stem, _), yaml_path) in contracts.iter().zip(paths) {
         stats.total += 1;
         let yaml_content = std::fs::read_to_string(yaml_path).unwrap_or_default();
-        let hash = cache::contract_cache_key(&yaml_content, &rule_cfg, contract_dir, *binding_path);
+        let hash = run_key.of(&crate::corpus::text(yaml_content));
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {
             stats.misses += 1;
-            let contract_findings: Vec<_> = all_findings
-                .iter()
-                .filter(|f| f.contract_stem.as_deref() == Some(stem.as_str()))
-                .cloned()
-                .collect();
-            let _ = cache::cache_put(root, &hash, &contract_findings);
+            let contract_findings = findings_of
+                .get(stem.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            let _ = cache::cache_put(root, &hash, contract_findings);
         }
     }
 }
