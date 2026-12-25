@@ -94,6 +94,8 @@ brake() { # $1 the check's process group. A kill that hits nothing (before setsi
 }
 check_beside() {
   check_args=("$@")
+  # Two cargo calls start here. Where the pinned toolchain is missing both install it and collide (job 160045497563): first one does.
+  mark rustup_start; cargo --version </dev/null || { echo "::error::rustup could not install the toolchain of rust-toolchain.toml; nothing was compiled" >&2; exit 1; }; mark rustup_end
   mark check_start
   [ -n "$(anon_bytes)" ] || { echo "no anon figure in $memstat: the check does not run beside"; return 0; }
   echo "== cargo check $* (runs beside the next steps; its output follows)"
@@ -109,7 +111,7 @@ check_read() { # the check's output and exit code; a second call does nothing
     wait "$side_pid" || rc=$?
     side_pid=""; kill "$brake_pid" 2>/dev/null || true
     echo "== output of the check"; cat -- "$side_log"
-    [ "$rc" -ge 128 ] || alone=0   # ended by a signal (the brake, or the kernel): no verdict yet
+    [ "$rc" -ge 128 ] || { [ "$rc" -ne 0 ] && grep -qE 'sccache: Compile(r killed| terminated) by signal 9|\(signal: 9, SIGKILL' "$side_log"; } || alone=0   # brake, or the kernel (cargo, or a compiler of it): no verdict yet
   fi
   if [ "$alone" -eq 1 ]; then rc=0; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; fi
   check_args=()

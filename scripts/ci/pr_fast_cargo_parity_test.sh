@@ -337,7 +337,7 @@ printf '%s\n' "$*" >> "$CALLS"
 case "$1" in
   check)   # CHECK_HANGS: the check beside (it has --jobs) stays that many seconds, until something stops it
     if [ -n "${CHECK_HANGS:-}" ] && [[ " $* " == *" --jobs "* ]]; then echo check-said-early; echo "$$" > "$CALLS.pid"; sleep "$CHECK_HANGS"; fi
-    sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; exit "${CHECK_RC:-0}" ;;
+    sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; if [[ " $* " == *" --jobs "* ]]; then echo "${SAYS:-}"; else CHECK_RC="${ALONE_RC:-${CHECK_RC:-0}}"; fi; exit "${CHECK_RC:-0}" ;;
   clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"
     if [ -n "${CHECK_HANGS:-}" ] && [ "${CLIPPY_RC:-0}" -ne 0 ]; then for _ in $(seq 300); do [ -s "$CALLS.pid" ] && break; sleep 0.1; done; fi
     exit "${CLIPPY_RC:-0}" ;;
@@ -437,5 +437,23 @@ expect "order: the copy must start stale" stale "$top/copy-order"
 (cd "$top/copy-order" && SEEN="$t/seen-order" PR_FAST_COPY_DIR="$top/copy-order" PATH="$t/ordbin:$PATH" bash "$here/pr_fast_cargo.sh" "$P") > "$t/run-order.log" 2>&1 || no "order: the script failed: $(tail -n 5 "$t/run-order.log")"
 expect "order: the check beside did not see a refreshed index: $(cat "$t/seen-order" 2>&1)" [ "$(cat "$t/seen-order")" = fresh ]
 
+# job 160045497563: with no toolchain installed every cargo call installs it, and two at once break each other; so does this stub
+mkdir -p "$t/tcbin"; cat > "$t/tcbin/cargo" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$TC/calls"; [ -e "$TC/done" ] && exit 0; mkdir "$TC/busy" 2>/dev/null || { echo overlap >> "$TC/calls"; exit 1; }
+sleep 1; [ -z "${TC_FAILS:-}" ] || exit 1; : > "$TC/done"; rmdir "$TC/busy"
+STUB
+chmod +x "$t/tcbin/cargo"
+fresh() { mkdir "$t/tc-$2"; TC="$t/tc-$2" BUILD_PERF_MARKS_FILE="$t/tc-$2/marks" PATH="$t/tcbin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-green-$1" > "$t/tc-$2/log" 2>&1; }
+for m in ALL SOME; do
+  if fresh "$m" "$m" && ! grep -qx overlap "$t/tc-$m/calls"; then ok; else no "toolchain $m: two installs at once: $(cat "$t/tc-$m/log")"; fi
+  expect "toolchain $m: the first cargo call is not the install" [ "$(head -n 1 "$t/tc-$m/calls")" = --version ]
+  expect "toolchain $m: no time marks of its own before the check" [ "$(awk '/rustup|check_start/ { printf "%s ", $2 }' "$t/tc-$m/marks")" = 'rustup_start rustup_end check_start ' ]
+done
+if ! TC_FAILS=1 fresh ALL fails && grep -qF '::error::rustup could not' "$t/tc-fails/log" && ! grep -qE '^(check|clippy) ' "$t/tc-fails/calls"; then ok; else no "toolchain: a failed install did not end the step"; fi
+# a killed compiler leaves cargo at 101 (the three texts measured in the job's image): only the run alone counts; a plain error is red at once
+for s in 'sccache: Compiler killed by signal 9' 'sccache: Compile terminated by signal 9' '(signal: 9, SIGKILL: kill)'; do
+  if SAYS="$s" ALONE_RC=0 side oom ALL "$CRATES_LIB" 101 0 && grep -qxF -- "$ALONE" "$t/calls-oom.txt"; then ok; else no "killed compiler [$s]: no run alone: $(cat "$t/run-oom.log")"; fi; done
+rc=0; SAYS='error[E0308]: mismatched types' ALONE_RC=0 side plain ALL "$CRATES_LIB" 101 0 || rc=$?; if [ "$rc" -eq 101 ] && ! grep -qxF -- "$ALONE" "$t/calls-plain.txt"; then ok; else no "an ordinary compile error must be red at once, got $rc"; fi
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
