@@ -47,6 +47,7 @@ metadata:
     A change of inference or training code needs a Lean theorem, bound by a contract and run as a test, checked by
     `pv lint`
   references:
+  - contracts/lean-proof-scope-v1.yaml
   - crates/aprender-contracts/src/lint/proof_rule/judge.rs
   - crates/aprender-contracts/src/lint/proof_rule/counters.rs
   - crates/aprender-contracts/src/lint/refinement_gate.rs

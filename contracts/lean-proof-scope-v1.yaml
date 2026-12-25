@@ -1,0 +1,136 @@
+# Which files a change of inference or training stands in. Read by `pv lint`, gate `refinement`: a changed item in an
+# IN file needs a Lean theorem, bound by a contract and run as a test (lean-proof-required-v1).
+#
+# Every file under crates/ and src/ (of apr-cli: src/ and build.rs) is named IN or OUT. A file that no entry names,
+# or that both sides name, is refused: a new crate or a new folder has to be put on a side before it can land.
+# A change counts when its file is IN at BASE or at HEAD, so no change can take its own file out.
+metadata:
+  id: lean-proof-scope
+  version: "1.0.0"
+  created: "2026-12-25"
+  author: PAIML Engineering
+  kind: schema
+  description: >
+    The files whose change needs a Lean proof: everything that computes, loads, converts or feeds model values, or
+    starts serving or training. When in doubt a file is IN.
+  references:
+  - contracts/lean-proof-required-v1.yaml
+  - crates/aprender-contracts/src/lint/proof_rule/scope.rs
+falsification_tests:
+- id: FALSIFY-LPS-001
+  rule: every file under crates/ and src/ of this repository is on exactly one side
+  prediction: the lint of the real contracts finds no file on neither side or on both
+  test: "cargo test -p aprender-contracts --lib lint_passes_on_real_contracts"
+  if_fails: a new crate or folder has to be put on a side in this file
+scope:
+  in:
+  - why: computes model values
+    paths: [crates/aprender-compute/**, crates/aprender-gpu/**, crates/aprender-quant/**,
+      crates/aprender-gemm-codegen/**, crates/aprender-tensor/**, crates/aprender-sparse/**,
+      crates/aprender-solve/**, crates/aprender-fft/**, crates/aprender-rand/**]
+  - why: trains, loads or serves models
+    paths: [crates/aprender-core/**, crates/aprender-serve/**, crates/aprender-train/**,
+      crates/aprender-train-bench/**, crates/aprender-train-canary/**, crates/aprender-train-common/**,
+      crates/aprender-train-distill/**, crates/aprender-train-inspect/**, crates/aprender-train-lora/**,
+      crates/aprender-train-protocol/**, crates/aprender-train-shell/**, crates/aprender-train-wasm/**,
+      crates/aprender-decide/**, crates/aprender-distribute/**]
+  - why: reads or writes model files
+    paths: [crates/apr-format/**, crates/aprender-legacy-codec/**, crates/aprender-zram-core/**,
+      crates/aprender-zram-adaptive/**]
+  - why: builds or feeds training data
+    paths: [crates/aprender-data/**, crates/aprender-contrastive-data/**, crates/aprender-verify-ml/**]
+  - why: the command line starts runs, training and conversion and chooses their options; a new file here is IN
+    paths: [crates/apr-cli/src/**, crates/apr-cli/build.rs, crates/apr-cli/Cargo.toml]
+  - why: the root package holds the `apr` binary and the workspace's features and profiles
+    paths: [src/**, Cargo.toml]
+  - why: loads an .apr solver model and computes tours with it
+    paths: [crates/aprender-tsp/**]
+  - why: trains a completion model from shell history and serves completions from it
+    paths: [crates/aprender-shell/**]
+  - why: builds the options of the `apr run`, `finetune` and `serve` processes it starts
+    paths: [crates/aprender-mcp/**]
+  - why: its code is compiled into inference
+    paths: [crates/aprender-contracts-macros/**]
+  # Listed folder by folder, so that a new folder is refused until somebody puts it on a side.
+  - why: serves models and runs agents over them
+    paths: [crates/aprender-orchestrate/*, crates/aprender-orchestrate/contracts/**,
+      crates/aprender-orchestrate/src/*, crates/aprender-orchestrate/src/agent/**,
+      crates/aprender-orchestrate/src/cli/**, crates/aprender-orchestrate/src/comply/**,
+      crates/aprender-orchestrate/src/content/**, crates/aprender-orchestrate/src/data/**,
+      crates/aprender-orchestrate/src/experiment/**, crates/aprender-orchestrate/src/falsification/**,
+      crates/aprender-orchestrate/src/hf/**, crates/aprender-orchestrate/src/mcp/**,
+      crates/aprender-orchestrate/src/oracle/**, crates/aprender-orchestrate/src/pacha/**,
+      crates/aprender-orchestrate/src/pipeline/**, crates/aprender-orchestrate/src/playbook/**,
+      crates/aprender-orchestrate/src/recipes/**, crates/aprender-orchestrate/src/serve/**,
+      crates/aprender-orchestrate/src/stack/**, crates/aprender-orchestrate/src/tui/**,
+      crates/aprender-orchestrate/src/viz/**]
+  out:
+  - why: prints what is in a model file; computes no model value and writes no weights
+    paths: [crates/apr-cli/src/commands/inspect.rs, crates/apr-cli/src/commands/inspect_03.rs,
+      crates/apr-cli/src/commands/inspect_families.rs, crates/apr-cli/src/commands/inspect_output_json.rs]
+  - why: lists tensor names and statistics
+    paths: [crates/apr-cli/src/commands/tensors.rs]
+  - why: shows the bytes of a model file
+    paths: [crates/apr-cli/src/commands/hex.rs, crates/apr-cli/src/commands/hex_06.rs,
+      crates/apr-cli/src/commands/hex_options_detect.rs, crates/apr-cli/src/commands/hex_print.rs]
+  - why: prints the structure of a model file
+    paths: [crates/apr-cli/src/commands/tree.rs]
+  - why: draws the data flow of an architecture
+    paths: [crates/apr-cli/src/commands/flow.rs, crates/apr-cli/src/commands/flow_03.rs,
+      crates/apr-cli/src/commands/flow_component.rs, crates/apr-cli/src/commands/flow_component_02.rs,
+      crates/apr-cli/src/commands/flow_print_cross.rs, crates/apr-cli/src/commands/flow_embedding.rs]
+  - why: checks a model file against conventions and changes nothing
+    paths: [crates/apr-cli/src/commands/lint.rs, crates/apr-cli/src/commands/lint_error.rs,
+      crates/apr-cli/src/commands/lint_family_guard.rs, crates/apr-cli/src/commands/lint_vacuity.rs]
+  - why: writes pictures
+    paths: [crates/apr-cli/src/commands/png_encode.rs]
+  - why: uploads model files as they are
+    paths: [crates/apr-cli/src/commands/publish.rs]
+  - why: prints GPU status
+    paths: [crates/apr-cli/src/commands/gpu.rs]
+  - why: searches source code for bugs, runs no model
+    paths: [crates/aprender-orchestrate/src/bug_hunter/**]
+  - why: documents, examples, tests and repository settings of the orchestrate crate, no shipped code
+    paths: [crates/aprender-orchestrate/.claude/**, crates/aprender-orchestrate/.config/**,
+      crates/aprender-orchestrate/.github/**, crates/aprender-orchestrate/.pmat-metrics/**,
+      crates/aprender-orchestrate/benches/**, crates/aprender-orchestrate/book/**,
+      crates/aprender-orchestrate/docs/**, crates/aprender-orchestrate/examples/**,
+      crates/aprender-orchestrate/golden_traces/**, crates/aprender-orchestrate/scripts/**,
+      crates/aprender-orchestrate/tests/**]
+  - why: contract tooling; computes no model value
+    paths: [crates/aprender-contracts/**, crates/aprender-contracts-cli/**, crates/aprender-contracts-staging/**,
+      crates/facades/**, crates/pv-grade/**]
+  - why: tests, benchmarks and release tooling
+    paths: [crates/aprender-bench-compute/**, crates/aprender-bench-tokenizer/**, crates/aprender-build-sha/**,
+      crates/aprender-ci-tools/**, crates/aprender-compute-xtask/**, crates/aprender-cuda-edge/**,
+      crates/aprender-qa-certify/**, crates/aprender-qa-cli/**, crates/aprender-qa-gen/**,
+      crates/aprender-qa-report/**, crates/aprender-qa-runner/**, crates/aprender-review-experiment/**,
+      crates/aprender-rollup/**, crates/aprender-test/**, crates/aprender-test-cli/**,
+      crates/aprender-test-derive/**, crates/aprender-test-js-gen/**, crates/aprender-test-lib/**,
+      crates/aprender-test-showcase/**, crates/aprender-update/**, crates/aprender-verify/**]
+  - why: measures, traces and profiles; its numbers do not go back into a model
+    paths: [crates/aprender-cbtop/**, crates/aprender-cgp/**, crates/aprender-cupti/**, crates/aprender-explain/**,
+      crates/aprender-profile/**, crates/aprender-profile-core/**, crates/aprender-ptx-debug/**]
+  - why: draws terminal and browser interfaces and plots
+    paths: [crates/aprender-present/**, crates/aprender-present-cli/**, crates/aprender-present-core/**,
+      crates/aprender-present-layout/**, crates/aprender-present-lib/**, crates/aprender-present-scene3d/**,
+      crates/aprender-present-terminal/**, crates/aprender-present-test/**, crates/aprender-present-test-macros/**,
+      crates/aprender-present-widgets/**, crates/aprender-present-yaml/**, crates/aprender-scene-ir/**,
+      crates/aprender-viz/**, crates/aprender-viz-ttop/**]
+  - why: stores and finds data and model files; computes no model output
+    paths: [crates/aprender-db/**, crates/aprender-graph/**, crates/aprender-rag/**, crates/aprender-rag-cli/**,
+      crates/aprender-registry/**]
+  - why: other programs that neither run nor train a model
+    paths: [crates/aprender-bio/**, crates/aprender-common/**, crates/aprender-image/**,
+      crates/aprender-monte-carlo/**, crates/aprender-notebook/**, crates/aprender-simbake/**,
+      crates/aprender-simulate/**, crates/aprender-simulate-webgl/**, crates/aprender-world/**,
+      crates/aprender-zram/**, crates/aprender-zram-cli/**, crates/aprender-zram-generator/**]
+  data:
+  - why: a build script of an IN crate writes code from it
+    paths: [contracts/aprender/binding.yaml, contracts/model-families/**, contracts/realizar/binding.yaml,
+      contracts/architecture-requirements-v1.yaml, contracts/arch-constraints-v1.yaml,
+      contracts/tensor-names-v1.yaml, contracts/trueno/binding.yaml, contracts/entrenar/binding.yaml,
+      contracts/apr-mcp-tool-schemas-v1.yaml, contracts/batuta/binding.yaml, crates/aprender-compute/contracts/**,
+      crates/aprender-core/contracts/**, crates/aprender-data/contracts/**, crates/aprender-distribute/contracts/**,
+      crates/aprender-mcp/contracts/**, crates/aprender-orchestrate/contracts/**,
+      crates/aprender-serve/contracts/**, crates/aprender-train/contracts/**]
