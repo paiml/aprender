@@ -1853,3 +1853,33 @@ fn test_RELEASE_016_plan_single_with_failed_preflight() {
     let trueno = plan.releases.iter().find(|r| r.crate_name == "trueno").unwrap();
     assert!(!trueno.ready, "trueno should not be ready after failed preflight");
 }
+
+/// A real release asks for the full test run before its first write. The manifest names no
+/// version, so without the question it stops at the version bump and tags nothing.
+#[test]
+fn a_release_without_a_green_full_run_writes_nothing() {
+    let repo = crate::stack::full_run::tests::repo(Some(1));
+    let mut graph = DependencyGraph::new();
+    graph.add_crate(CrateInfo::new(
+        "x",
+        semver::Version::new(1, 0, 0),
+        repo.path().join("Cargo.toml"),
+    ));
+    let config = ReleaseConfig { publish: true, ..Default::default() };
+    let orchestrator = ReleaseOrchestrator::new(StackChecker::with_graph(graph), config);
+    let plan = ReleasePlan {
+        releases: vec![PlannedRelease {
+            crate_name: "x".to_string(),
+            current_version: semver::Version::new(1, 0, 0),
+            new_version: semver::Version::new(1, 0, 1),
+            dependents: vec![],
+            ready: true,
+        }],
+        dry_run: false,
+        preflight_results: HashMap::new(),
+    };
+
+    let said = orchestrator.execute(&plan).expect_err("refused").to_string();
+
+    assert!(said.contains("no green full CI run"), "{said}");
+}

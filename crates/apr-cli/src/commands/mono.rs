@@ -282,14 +282,14 @@ const ARCHIVE_REPOS: &[(&str, &str)] = &[
 )]
 pub fn run(command: MonoCommands) -> Result<(), CliError> {
     match command {
-        MonoCommands::Publish { dry_run } => run_publish(dry_run),
+        MonoCommands::Publish { dry_run } => run_publish_in(Path::new("."), dry_run),
         MonoCommands::Shims { output } => run_shims(&output),
         MonoCommands::Audit => run_audit(),
         MonoCommands::Archive { execute } => run_archive(execute),
     }
 }
 
-fn run_publish(dry_run: bool) -> Result<(), CliError> {
+fn run_publish_in(dir: &Path, dry_run: bool) -> Result<(), CliError> {
     if dry_run {
         println!("=== DRY RUN — showing topological publish order ===\n");
     }
@@ -302,6 +302,7 @@ fn run_publish(dry_run: bool) -> Result<(), CliError> {
                 // Verify the crate can be packaged
                 let status = Command::new("cargo")
                     .args(["package", "-p", krate, "--allow-dirty", "--list"])
+                    .current_dir(dir)
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
@@ -312,6 +313,7 @@ fn run_publish(dry_run: bool) -> Result<(), CliError> {
                 println!("  Publishing: {krate}");
                 let status = Command::new("cargo")
                     .args(["publish", "-p", krate, "--allow-dirty"])
+                    .current_dir(dir)
                     .status()
                     .map_err(|e| CliError::Aprender(format!("cargo publish failed: {e}")))?;
                 if !status.success() {
@@ -491,4 +493,44 @@ fn run_archive(execute: bool) -> Result<(), CliError> {
 
     println!("\n{} repos to archive.", ARCHIVE_REPOS.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real publish stops before the first `cargo publish` without a green full run.
+    #[test]
+    fn a_publish_without_a_green_full_run_starts_no_cargo() {
+        let d = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(d.path().join("scripts/release")).expect("mkdir");
+        std::fs::write(d.path().join("scripts/release/sha_checks.sh"), "exit 1\n").expect("judge");
+        // no member: were cargo started after all, it would find no package and upload nothing
+        std::fs::write(d.path().join("Cargo.toml"), "[workspace]\n").expect("manifest");
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ];
+        for args in [&["init", "-q"][..], &["add", "-A"], &commit] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(d.path())
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        }
+
+        let said = run_publish_in(d.path(), false)
+            .expect_err("refused")
+            .to_string();
+
+        assert!(said.contains("no green full CI run"), "{said}");
+    }
 }

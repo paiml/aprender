@@ -24,6 +24,7 @@ pub mod crates_io;
 pub mod diagnostics;
 pub mod diagnostics_ml;
 pub mod drift;
+pub mod full_run;
 pub mod graph;
 pub mod hero_image;
 pub mod publish_status;
