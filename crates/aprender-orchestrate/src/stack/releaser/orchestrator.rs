@@ -199,6 +199,25 @@ impl ReleaseOrchestrator {
             });
         }
 
+        // A write happens only where a manifest exists. Then ask about each such repository, and
+        // about this one (the tags are made here), before the first write.
+        let manifests: Vec<_> = plan
+            .releases
+            .iter()
+            .filter_map(|r| self.checker.get_crate(&r.crate_name))
+            .map(|c| c.manifest_path.clone())
+            .filter(|p| p.exists())
+            .collect();
+        if !manifests.is_empty() {
+            let mut dirs: Vec<&Path> = manifests
+                .iter()
+                .filter_map(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
+            dirs.push(Path::new("."));
+            crate::stack::full_run::require_full_run(&dirs)?;
+        }
+
         let mut released = Vec::new();
 
         for release in &plan.releases {

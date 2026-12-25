@@ -1,7 +1,8 @@
 //! A tag or an upload needs a green full CI run on `HEAD`, where the repository carries the judge for it.
 
-use anyhow::Result;
-use std::path::Path;
+use anyhow::{anyhow, bail, Result};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 /// The judge, relative to the repository root. A repository without it is not asked anything.
 const JUDGE: &str = "scripts/release/sha_checks.sh";
@@ -13,7 +14,69 @@ const JUDGE: &str = "scripts/release/sha_checks.sh";
 ///
 /// Refuses when a tree has changes, when the run is not green, and when either cannot be read.
 pub fn require_full_run(dirs: &[&Path]) -> Result<()> {
-    let _ = dirs;
+    let mut asked: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let Some(root) = judged_root(dir)? else {
+            continue;
+        };
+        if !asked.contains(&root) {
+            ask(&root)?;
+            asked.push(root);
+        }
+    }
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| anyhow!("git did not run: {e}; nothing was tagged or published"))
+}
+
+/// The root of the repository of `dir` when it has the judge, `None` when it has none.
+fn judged_root(dir: &Path) -> Result<Option<PathBuf>> {
+    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        // Nothing to ask without a repository, unless the judge is in sight and git failed to read.
+        if dir.canonicalize()?.ancestors().any(|a| a.join(JUDGE).is_file()) {
+            bail!(
+                "git cannot read the repository of {}; nothing was tagged or published",
+                dir.display()
+            );
+        }
+        return Ok(None);
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end());
+    let committed = git(&root, &["cat-file", "-e", &format!("HEAD:{JUDGE}")])?;
+    let judged = committed.status.success() || root.join(JUDGE).is_file();
+    Ok(judged.then_some(root))
+}
+
+fn ask(root: &Path) -> Result<()> {
+    let tree = git(root, &["status", "--porcelain", "--untracked-files=normal"])?;
+    if !tree.status.success() || !tree.stdout.is_empty() {
+        bail!(
+            "{} has uncommitted changes, or they cannot be read; nothing was tagged or published",
+            root.display()
+        );
+    }
+    let head = git(root, &["rev-parse", "--verify", "HEAD"])?;
+    if !head.status.success() {
+        bail!("the HEAD of {} cannot be read; nothing was tagged or published", root.display());
+    }
+    let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let judged = Command::new("bash")
+        .args([JUDGE, "--full", &sha])
+        .current_dir(root)
+        .output()
+        .map_err(|e| anyhow!("{JUDGE} did not run: {e}; nothing was tagged or published"))?;
+    if !judged.status.success() {
+        let said = String::from_utf8_lossy(&judged.stdout);
+        bail!("no green full CI run on {sha}; nothing was tagged or published. {}", said.trim());
+    }
     Ok(())
 }
 
@@ -21,7 +84,6 @@ pub fn require_full_run(dirs: &[&Path]) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
     use std::fs;
-    use std::process::Command;
 
     /// A repository with one commit. `judge` is the exit status of its judge; `None` is no judge.
     /// The stand-in notes each question in `.git/asked`, which leaves the tree clean. The manifest

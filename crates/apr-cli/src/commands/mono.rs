@@ -292,6 +292,9 @@ pub fn run(command: MonoCommands) -> Result<(), CliError> {
 fn run_publish_in(dir: &Path, dry_run: bool) -> Result<(), CliError> {
     if dry_run {
         println!("=== DRY RUN — showing topological publish order ===\n");
+    } else {
+        batuta::stack::full_run::require_full_run(&[dir])
+            .map_err(|e| CliError::Aprender(e.to_string()))?;
     }
 
     let mut total = 0;
@@ -312,7 +315,7 @@ fn run_publish_in(dir: &Path, dry_run: bool) -> Result<(), CliError> {
             } else {
                 println!("  Publishing: {krate}");
                 let status = Command::new("cargo")
-                    .args(["publish", "-p", krate, "--allow-dirty"])
+                    .args(["publish", "-p", krate])
                     .current_dir(dir)
                     .status()
                     .map_err(|e| CliError::Aprender(format!("cargo publish failed: {e}")))?;
