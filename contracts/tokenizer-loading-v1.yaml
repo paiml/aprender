@@ -134,6 +134,11 @@ falsification_tests:
   prediction: After another model is loaded, or the model is unloaded, encode_text uses the new vocabulary
   test: cargo test -p aprender-orchestrate --features banco --lib falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids
   if_fails: The ids of the last model are used for the next one
+- id: FALSIFY-PTC-003
+  rule: TLD257-EQ-004 (Kept logprobs tokenizer of the APR server)
+  prediction: All clones of the server state share one logprobs tokenizer, and it decodes as a freshly built one
+  test: cargo test -p apr-cli --lib falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one
+  if_fails: The endpoint decodes with other tables than the model's, or builds them for each request
 toyota_way_principles:
   jidoka: '"Automation with a human touch" — tokenizer loading validates every merge
 

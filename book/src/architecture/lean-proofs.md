@@ -335,10 +335,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Proved: a tokenizer that is built for the first request and kept with its model gives every later
   request the ids of a freshly built one, for any order of requests to any models. One tokenizer for
   all models would not.
-- Code: `MappedGGUFModel::encode` in `crates/aprender-serve/src/gguf/model.rs`, and `encode_text` in
-  `crates/aprender-orchestrate/src/serve/banco/model_slot.rs`.
-- Tests: `falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time` and
-  `falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids`.
+- Code: `MappedGGUFModel::encode` in `crates/aprender-serve/src/gguf/model.rs`, `encode_text` in
+  `crates/aprender-orchestrate/src/serve/banco/model_slot.rs`, and
+  `EmbeddedTokenizer::logprobs_tokenizer` in `crates/apr-cli/src/commands/serve/handlers.rs`.
+- Tests: `falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time`,
+  `falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids` and
+  `falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one`.
 - Not proved: that two requests at the same moment build it once. This rests on `OnceLock`.
 
 ## Definitions Without a Proof

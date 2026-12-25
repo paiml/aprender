@@ -1191,7 +1191,52 @@ fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConf
 // APR server handlers
 // ============================================================================
 
-/// Shared state for APR server endpoints (extracted from inline struct)
+/// The BPE tokenizer an APR file carries. Its tables hold every token and merge rule, so
+/// the server state shares one through an [`Arc`]: each request clones the state.
+#[cfg(feature = "inference")]
+pub(super) struct EmbeddedTokenizer {
+    bpe: realizar::apr::BpeTokenizer,
+    /// [`Self::logprobs_tokenizer`], built by the first request that needs it.
+    logprobs:
+        std::sync::OnceLock<std::result::Result<Arc<realizar::tokenizer::BPETokenizer>, String>>,
+}
+
+#[cfg(feature = "inference")]
+impl EmbeddedTokenizer {
+    fn new(bpe: realizar::apr::BpeTokenizer) -> Self {
+        Self {
+            bpe,
+            logprobs: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The same vocabulary as the tokenizer type the logprobs endpoint takes.
+    fn logprobs_tokenizer(
+        &self,
+    ) -> std::result::Result<Arc<realizar::tokenizer::BPETokenizer>, String> {
+        self.logprobs
+            .get_or_init(|| {
+                let tokens = &self.bpe.id_to_token;
+                let unk = tokens.first().map_or("<unk>", String::as_str);
+                realizar::tokenizer::BPETokenizer::new(tokens.clone(), vec![], unk)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
+    }
+}
+
+#[cfg(feature = "inference")]
+impl std::ops::Deref for EmbeddedTokenizer {
+    type Target = realizar::apr::BpeTokenizer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bpe
+    }
+}
+
+/// Shared state for APR server endpoints (extracted from inline struct). Every request
+/// clones it, so whatever grows with the model sits behind an [`Arc`].
 #[cfg(feature = "inference")]
 #[derive(Clone)]
 pub(super) struct AprServerState {
@@ -1206,7 +1251,7 @@ pub(super) struct AprServerState {
     is_transformer: bool,
     tokenizer: Option<SafeTensorsTokenizerInfo>,
     /// Embedded BPE tokenizer from APR file metadata (GGUF-imported models)
-    embedded_tokenizer: Option<realizar::apr::BpeTokenizer>,
+    embedded_tokenizer: Option<Arc<EmbeddedTokenizer>>,
     /// GH-283: Model name for request validation (derived from filename stem)
     model_name: String,
     /// PMAT-928 test seam ONLY: a scripted per-token text sequence used to drive
@@ -1548,7 +1593,7 @@ pub(super) fn load_apr_model_state(
         architecture,
         is_transformer,
         tokenizer: bpe_tokenizer,
-        embedded_tokenizer,
+        embedded_tokenizer: embedded_tokenizer.map(|bpe| Arc::new(EmbeddedTokenizer::new(bpe))),
         model_name,
         demo_scripted_tokens: None,
         stop_tokens,
