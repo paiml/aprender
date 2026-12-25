@@ -19,11 +19,13 @@ if [ "${1:-}" = --mutants ]; then
   mutm() { sed "$2" "$MK" > "$M/Makefile"; cmp -s "$MK" "$M/Makefile" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     PUB_TAGGED_MAKEFILE="$M/Makefile" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mutm make-publish-check-dropped '/^\t\tbash scripts\/release\/sha_checks\.sh --full/d'
-  mutm make-publish-dirty-tree-allowed '/^\t\tst=\$\$(git status --porcelain)/d'
+  mutm make-publish-dirty-tree-allowed '/^\t\tst=\$\$(git status --porcelain /d'
+  mutm make-publish-hidden-files-pass 's/ --untracked-files=normal//'
   mut full-run-check-dropped 's/^  bash "\$HERE\/sha_checks.sh" --full "\$SHA" || die.*$/  :/'
   mut full-run-asked-of-head 's/^  bash "\$HERE\/sha_checks.sh" --full "\$SHA" || die/  bash "$HERE\/sha_checks.sh" --full "$(git rev-parse HEAD)" || die/'
   mut full-run-after-checkout '/^  bash "\$HERE\/sha_checks.sh" --full/{h;d;};/^  git checkout -q --detach "\$SHA"/{G;}'
-  mut dirty-tree-allowed 's/^  \[ -z "\$(git status --porcelain 2>\/dev\/null)" \] || die.*$/  :/'
+  mut dirty-tree-allowed 's/^  \[ -z "\$(git status --porcelain .*$/  :/'
+  mut hidden-files-pass 's/ --untracked-files=normal//'
   mut tag-fetch-forced 's|"refs/tags/\$T:refs/tags/\$T" \|\| die|"+refs/tags/$T:refs/tags/$T" \|\| die|'
   mut crux-wait-skipped 's/^  \$CRUX_WAIT .*$/  :/'
   mut wait-tries-zeroed 's/^  WAIT_TRIES="\${PUB_TAGGED_WAIT_TRIES:-30}"$/  WAIT_TRIES=0/'
@@ -88,6 +90,7 @@ row() { # name want_rc want_out_regex want_calls(0|1) dry
   seed "$r" > "$r/seed.log" 2>&1 || { echo "FAIL $name: fixture did not build: $(tail -n 1 "$r/seed.log")"; fails=$((fails+1)); return; }
   tagsha=$(git -C "$r/origin.git" rev-parse --verify --quiet "refs/tags/v$FXV^{commit}" 2>/dev/null) || tagsha=none
   [ -z "${DIRTY:-}" ] || echo x > "$r/clone/untracked"
+  [ -z "${HIDE:-}" ] || git -C "$r/clone" config status.showUntrackedFiles no
   [ -z "${LOCALTAG:-}" ] || G -C "$r/clone" tag -f -a "v$FXV" -m moved origin/main > /dev/null 2>&1
   refs0=$(git -C "$r/origin.git" for-each-ref | sort)
   cat > "$r/publish" <<STUB
@@ -164,6 +167,7 @@ VERARG='' row no_version_refuses                     2 'STOP bad version' 0 0
 NOTAG=1 row untagged_version_refuses                 1 'STOP tag v1\.2\.3 is not on origin' 0 0
 LOCALTAG=1 row local_tag_elsewhere_refuses           1 'STOP tag v1\.2\.3 is not on origin \(or differs' 0 0
 DIRTY=1 row dirty_tree_refuses                       1 'STOP the tree is not clean' 0 0
+DIRTY=1 HIDE=1 row dirty_tree_refuses_with_untracked_files_hidden 1 'STOP the tree is not clean' 0 0
 NOBUNDLE=1 row no_bundle_refuses                     1 'STOP no CRUX bundle for [0-9a-f]{40}' 0 0
 NOBUNDLE=1 OTHERBUNDLE=$OTHER row bundle_of_another_commit_refuses 1 'STOP no CRUX bundle for [0-9a-f]{40}' 0 0
 RELABEL=$OTHER row relabelled_bundle_refuses         1 "verdict has no line 'commit=" 0 0
@@ -194,6 +198,7 @@ mkrow() { # name want_out_regex want_cargo(none|upload|dry); env: FULLRUN DIRTY 
     && G -C "$r/repo" add -A && G -C "$r/repo" commit -q -m x; } > "$r/seed.log" 2>&1 || { echo "FAIL $name: fixture did not build"; fails=$((fails+1)); return; }
   sha=$(git -C "$r/repo" rev-parse HEAD)
   [ -z "${DIRTY:-}" ] || echo x > "$r/repo/untracked"
+  [ -z "${HIDE:-}" ] || git -C "$r/repo" config status.showUntrackedFiles no
   # bashrs disable-next-line=SEC010
   (cd "$r/repo" && PATH="$r/bin:$PATH" GH="$HERE/fake_gh_full_run.sh" FAKE_FULL_RUN="@sha=$sha;${FULLRUN-schedule}" \
     PUBLISH_DRY_RUN="${DRYRUN:-}" MAKEFLAGS='' make --no-print-directory -f Makefile publish CRATE=demo) > "$r/out" 2>&1
@@ -206,6 +211,7 @@ mkrow() { # name want_out_regex want_cargo(none|upload|dry); env: FULLRUN DIRTY 
 mkrow make_publish_with_a_full_run_reaches_cargo  'FAIL: cargo publish failed' upload
 FULLRUN=push mkrow make_publish_without_a_full_run_uploads_nothing 'FAIL: no green full CI run on HEAD' none
 DIRTY=1 mkrow make_publish_from_a_dirty_tree_uploads_nothing 'FAIL: the tree is not clean' none
+DIRTY=1 HIDE=1 mkrow make_publish_sees_untracked_files_git_is_set_to_hide 'FAIL: the tree is not clean' none
 FULLRUN=push DRYRUN=1 mkrow make_publish_dry_run_asks_nothing 'DRY RUN OK' dry
 # the script itself holds no ref-moving or tagging command
 if grep -n -E 'git (push|tag)\b|--force|gh release' "$SRC" | grep -v -E '^[0-9]+:\s*#'; then

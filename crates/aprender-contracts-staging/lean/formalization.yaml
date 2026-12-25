@@ -214,5 +214,11 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/sampling_tiny_temperature_tests.rs::falsify_sa_010_scaled_gives_the_rows_of_the_lean_table
       evidence: FALSIFY-SA-010 (contracts/sampling-algorithms-v1.yaml), the 11 rows of the table in the Lean file, compared for equality; the exponential is not in the table
+  - module: ProvableContracts/Theorems/GPU/CacheKeyParity.lean
+    model_of: realizar::gguf::keys::cuda_layer_weight_cache_key
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/keys.rs::test_cuda_layer_weight_cache_key_injectivity
+      evidence: FALSIFY-CPU-GPU-017 (contracts/apr-cpu-vs-gpu-output-parity-v1.yaml), verifies exact key format, injectivity across layers/roles/ptrs, and lm_head disjointness
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

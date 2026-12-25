@@ -205,6 +205,9 @@ full_run_rows() {
     row 1 0 'a hand run on the release branch skips the heavy jobs: nothing is written' rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
     row 1 0 'a red full run: nothing is written' rc_cut.sh 'schedule concl=FAILURE gate=FAILURE' 0
     row 0 3 'mutant (the question deleted) cuts on the quick run alone: the rows above can see that' mutant.sh push 0
+    FAKE_WANT_TOKEN=another row 1 0 'the full run cannot be read: nothing is written' rc_cut.sh schedule 0
+    if grep -qF -- 'REFUSED to cut v1.2.3-rc.1 -- the full run of its commit could not be read' "$d/log"; then echo '  ok   a failed read is said to be one'
+    else echo "  FAIL a failed read is not said to be one: $(tail -n 1 "$d/log")"; fail=1; fi
     rm -rf -- "${d:?}"
     return "$fail"
 }
@@ -292,10 +295,12 @@ for ref in json.load(sys.stdin):
     [ "$rc" = 0 ] || { echo "$PROG: REFUSED to cut $tag -- $gate (#4328 C4)" >&2; emit result fleet-red; return 1; }
     # 0b. The jobs read above are a quick run's. A tag also needs a green FULL run of ci.yml on exactly this commit.
     #     Asked before a dry run answers, and so again by the real cut.
-    local full
-    full=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/sha_checks.sh" --full "$D_HEAD_SHA" 2>&1) || {
+    local full frc=0 why="no green full CI run on its commit, and only a commit of main can get one (gh workflow run ci.yml --ref main)"
+    full=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/sha_checks.sh" --full "$D_HEAD_SHA" 2>&1) || frc=$?
+    [ "$frc" != 4 ] || why="the full run of its commit could not be read, so nothing is known about it"
+    [ "$frc" = 0 ] || {
         summary "full run: $full"
-        echo "$PROG: REFUSED to cut $tag -- no green full CI run on its commit, and only a commit of main can get one (gh workflow run ci.yml --ref main)" >&2
+        echo "$PROG: REFUSED to cut $tag -- $why" >&2
         emit result no-full-run; return 1; }
     if [ "$dry" = 1 ]; then summary "(dry run: no tag, release or dispatch written)"; emit result dry-run; return 0; fi
 

@@ -387,8 +387,8 @@ fn save_model_tensors_with_config(
         metadata.hidden_size = cfg.hidden_size;
         metadata.num_layers = cfg.num_layers;
         metadata.vocab_size = cfg.vocab_size;
-        metadata.num_heads = cfg.num_heads;
-        metadata.num_kv_heads = cfg.num_kv_heads;
+        // Never stamp guessed head counts (`hidden_size / 64` etc.): head_dim
+        // varies across architectures and must come from stated model config.
         metadata.intermediate_size = cfg.intermediate_size;
     }
 

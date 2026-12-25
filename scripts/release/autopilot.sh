@@ -126,6 +126,27 @@ rw_end() { # the end-of-pass print: merges to main since the pass start, runner 
 }
 trap rw_end EXIT
 
+# #7073: the tag step needs a green full run of exactly the release commit, and one can be STARTED only while that
+# commit is the head of main. So it is asked here, hours before the tag step, and started when it still can be.
+full_run_early() { # full_run_early <release commit>
+    local o rc=0 i way
+    way="autopilot.sh $V <number of that commit's merged request: gh api repos/$REPO/commits/COMMIT/pulls>. The tag needs a green push run there too (SHA_CHECKS_EVENT=push bash scripts/release/sha_checks.sh COMMIT CI:workspace-test; a cancelled one: gh run rerun <id>). What merged after $1 then ships too."
+    o=$(bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$1" 2>&1) || rc=$?
+    say "FULL-RUN $o"
+    case "$rc:$o" in 0:*|3:*"still running"*|3:*"being re-run"*) return ;; 3:*) ;; *) die "$o" ;; esac
+    if [ "$(git rev-parse origin/main)" = "$1" ]; then
+        gh workflow run ci.yml --repo "$REPO" --ref main >> "$LOG" 2>&1 || die "the start of a full run of $1 failed; start it now: gh workflow run ci.yml --repo $REPO --ref main"
+        sleep "$AP_SETTLE"
+        for i in 1 2 3; do
+            rc=0; o=$(bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$1" 2>&1) || rc=$?
+            case "$rc:$o" in 0:*|3:*"still running"*) say "FULL-RUN started on $1: $o"; return ;; 1:*|4:*) die "a full run of $1 was started; $o" ;; esac
+            [ "$i" = 3 ] || sleep "$AP_POLL"
+        done
+        die "a full run was started and none is listed for $1 after three looks. Look: gh run list --repo $REPO --workflow ci.yml --branch main --event workflow_dispatch --limit 3 --json databaseId,headSha,status. One on $1: run this command again. Only a newer commit: main got ahead of the start, go on with that one: $way"
+    fi
+    die "no full run of $1 and none can be started: main has moved past it, so it cannot be tagged. Way out: gh workflow run ci.yml --repo $REPO --ref main; read that run's commit (gh run list --repo $REPO --workflow ci.yml --branch main --event workflow_dispatch --limit 1 --json headSha; see that the run is the new one); then $way"
+}
+
 # 1. wait: the bump PR merges; its merge commit is the release commit
 if run_step wait && rehearsal; then
   die "rehearsal: no bump PR to wait for -- the bump commit is local (start at dogfood)"
@@ -151,6 +172,7 @@ fi
 cd "$REPO_ROOT" || die "no repo"
 git fetch -q origin main >> "$LOG" 2>&1 || die "fetch failed"
 git merge-base --is-ancestor "$MC" origin/main || die "merge commit $MC not on origin/main"
+rehearsal || git rev-parse -q --verify "refs/tags/$T" > /dev/null || full_run_early "$MC"
 if rehearsal; then
   [ "$(git rev-parse -q --verify "$MC^" 2>/dev/null)" = "${RELEASE_REHEARSAL_C:-}" ] \
     || die "rehearsal: the bump commit $MC is not one commit on C ${RELEASE_REHEARSAL_C:-unset}: the night's producers measured another tree"
@@ -396,8 +418,10 @@ cut_tag() {
     # A push run is the quick test tier only: a real tag also needs a green FULL run of ci.yml (schedule or
     # workflow_dispatch) on exactly the commit being tagged. Not asked in a rehearsal, which cuts no tag: its
     # commit rarely has a full run, and stopping there would leave every later stage unrehearsed.
-    bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$mc" >> "$LOG" 2>&1 \
-        || die "D-02: commit $mc has no green full CI run -- no tag (the reason is the last line of $LOG)"
+    local frc=0
+    bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$mc" >> "$LOG" 2>&1 || frc=$?
+    [ "$frc" != 4 ] || die "D-02: the full run of commit $mc could not be read, so nothing is known about it -- no tag; run the tag step again (the reason is the last line of $LOG)"
+    [ "$frc" = 0 ] || die "D-02: commit $mc has no green full CI run -- no tag: $(tail -n 1 "$LOG")"
     git tag -a "$t" -m "aprender $t" "$mc" >> "$LOG" 2>&1 || die "tag failed"
     # #4950 G1: the pre-push tag guard (#4944) refuses a release tag without its one-shot marker. Every
     # gate above has passed for exactly $mc, so arm that one tag for the next push, for 120 s, and push.
