@@ -43,6 +43,9 @@
 # with no own-shell check and one that never cleans up; the cleanup row must turn RED on
 # each.
 #
+# The cases mostly sleep, so up to four of them run at once (SLOTS), each in its own directory
+# with its own lock and ports. What they print comes in the order of the table, after all ended.
+#
 # Exit: 0 all cases as expected · 1 a case landed wrong · 2 could not check.
 #       --self-test: 0 when every planted regression turns this RED, 1 otherwise.
 set -euo pipefail
@@ -80,7 +83,7 @@ TMP=$(mktemp -d)
 reap_pidfile() { # reap_pidfile <file>
   local p; p=$(cat "$1" 2>/dev/null) || return 0
   case "$p" in ''|*[!0-9]*) return 0 ;; esac
-  case "$(ps -o args= -p "$p" 2>/dev/null)" in *"$TMP/fake_"*) kill -9 "$p" 2>/dev/null || true ;; esac
+  case "$(ps -o args= -p "$p" 2>/dev/null)" in *"$TMP/"*fake_*) kill -9 "$p" 2>/dev/null || true ;; esac
 }
 # The EXIT trap acts in this guard's own shell and nowhere else (#5017). A child forked for
 # `cmd &` keeps the trap until it execs, and `foreign` TERMs its `sleep 30 &` at once: a TERM
@@ -89,7 +92,7 @@ reap_pidfile() { # reap_pidfile <file>
 # shell's pid and BASHPID is the child's own; a bash without BASHPID keeps the old behaviour.
 cleanup() {
   [ "${BASHPID:-$$}" = "$$" ] || return 0
-  local f; for f in "$TMP"/*.pid; do [ -f "$f" ] && reap_pidfile "$f"; done; rm -rf "$TMP"
+  local f; for f in "$TMP"/*.pid "$TMP"/*/*.pid; do [ -f "$f" ] && reap_pidfile "$f"; done; rm -rf "$TMP"
 }
 trap cleanup EXIT
 
@@ -137,14 +140,11 @@ wait_health() { local port="$1" i; for i in $(seq 1 50); do curl -fsS --max-time
 wait_pidfile() { local f="$1" i; for i in $(seq 1 50); do [ -s "$f" ] && return 0; sleep 0.1; done; return 1; }
 alive() { kill -0 "$1" 2>/dev/null; }
 
-run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
-  local body="$1" fails=0 port pid spid td fpid
-  # bashrs SEC001: evals a function body extracted by awk from this repo's own scripts/model_ladder.sh, so the real function is under test; no external input.
-  # bashrs disable-next-line=SEC001
-  eval "$body"
-
-  # loading
-  port=$(( 20000 + (RANDOM % 20000) ))
+# THE TEARDOWN CASES, one function each, so that they can run side by side. Each returns 0 (landed),
+# 1 (landed wrong) or 2 (could not check). ladder_serve_teardown is the body under test.
+case_loading() {
+  local fails=0 port pid spid td
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   fake_locked "$port" 30 "$TMP/load.pid" & pid=$!
   wait_pidfile "$TMP/load.pid" || { echo "  loading: fake server never started" >&2; return 2; }
   spid=$(cat "$TMP/load.pid")
@@ -153,9 +153,12 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     echo "  FAIL loading: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'escalated' and dead"; fails=1
   else echo "  ok   loading: '$td', server dead"; fi
   kill -9 "$spid" 2>/dev/null || true
+  return "$fails"
+}
 
-  # listening
-  port=$(( 20000 + (RANDOM % 20000) ))
+case_listening() {
+  local fails=0 port pid spid td
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   fake_locked "$port" 0 "$TMP/listen.pid" & pid=$!
   wait_pidfile "$TMP/listen.pid" && wait_health "$port" || { echo "  listening: fake server never answered" >&2; return 2; }
   spid=$(cat "$TMP/listen.pid")
@@ -164,18 +167,24 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     echo "  FAIL listening: teardown='$td', server alive=$(alive "$spid" && echo yes || echo no) — want 'escalated' and dead"; fails=1
   else echo "  ok   listening: '$td', server dead"; fi
   kill -9 "$spid" 2>/dev/null || true
+  return "$fails"
+}
 
-  # exits
-  port=$(( 20000 + (RANDOM % 20000) ))
+case_exits() {
+  local fails=0 port pid td
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   python3 "$TMP/fake_server.py" "$port" 0 "$TMP/exit.pid" & pid=$!
   wait_health "$port" || { echo "  exits: fake server never answered" >&2; return 2; }
   td=$(ladder_serve_teardown "$pid" "$port") || true
   if [ "$td" != "clean" ] || alive "$pid"; then
     echo "  FAIL exits: teardown='$td', server alive=$(alive "$pid" && echo yes || echo no) — want 'clean' and dead"; fails=1
   else echo "  ok   exits: '$td', server dead"; fi
+  return "$fails"
+}
 
-  # foreign
-  port=$(( 20000 + (RANDOM % 20000) ))
+case_foreign() {
+  local fails=0 port pid td fpid
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   (cd /tmp && exec python3 "$TMP/fake_server.py" "$port" 0 "$TMP/foreign.pid") & fpid=$!
   wait_health "$port" || { echo "  foreign: listener never answered" >&2; return 2; }
   sleep 30 & pid=$!
@@ -184,16 +193,19 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     echo "  FAIL foreign: teardown='$td', foreign alive=$(alive "$fpid" && echo yes || echo no) — want 'failed' and the foreign listener untouched"; fails=1
   else echo "  ok   foreign: '$td', foreign listener untouched"; fi
   kill -9 "$fpid" 2>/dev/null || true
+  return "$fails"
+}
 
-  # orphaned: wrapper dies before teardown while marked server loads; wrong-cwd marked server -> failed+alive
-  rm -f "$TMP/orphan.pid" "$TMP/orphan-wcwd.pid"
-  port=$(( 20000 + (RANDOM % 20000) ))
+# orphaned: wrapper dies before teardown while marked server loads; wrong-cwd marked server -> failed+alive
+case_orphaned() {
+  local fails=0 port pid spid td
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$port" 30 "$TMP/orphan.pid" & pid=$!
   wait_pidfile "$TMP/orphan.pid" || { echo "  orphaned: fake server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2; }
   spid=$(cat "$TMP/orphan.pid")
   kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
   td=$(ladder_serve_teardown "$pid" "$port") || true
-  local port2=$(( 20000 + (RANDOM % 20000) )) fpid2 pid2 td2
+  local port2=$(( PORT_BASE + 400 + (RANDOM % 100) )) fpid2 pid2 td2
   (cd /tmp && LADDER_SERVE_MARK="$$:$port2" exec python3 "$TMP/fake_server.py" "$port2" 30 "$TMP/orphan-wcwd.pid") & fpid2=$!
   wait_pidfile "$TMP/orphan-wcwd.pid" || { echo "  orphaned: wrong-cwd fake never started" >&2; kill -9 "$spid" "$fpid2" 2>/dev/null || true; return 2; }
   sleep 30 & pid2=$!; kill -9 "$pid2" 2>/dev/null || true; wait "$pid2" 2>/dev/null || true
@@ -202,11 +214,13 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     echo "  FAIL orphaned: teardown='$td' alive=$(alive "$spid" && echo yes || echo no), wrong-cwd='$td2' alive=$(alive "$fpid2" && echo yes || echo no)"; fails=1
   else echo "  ok   orphaned: '$td', server dead; wrong-cwd '$td2'+alive"; fi
   kill -9 "$spid" "$fpid2" 2>/dev/null || true
+  return "$fails"
+}
 
-  # late-fork: wrapper blocked on lock while tree walk runs, spawns marked server after lock releases
-  rm -f "$TMP/lf-hold.pid" "$TMP/lf-ready.pid" "$TMP/lf.pid"
-  port=$(( 20000 + (RANDOM % 20000) ))
-  local hpid lflock="$TMP/lf.lock"
+# late-fork: wrapper blocked on lock while tree walk runs, spawns marked server after lock releases
+case_late_fork() {
+  local fails=0 port pid spid td hpid lflock="$TMP/lf.lock"
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; sleep 2" & hpid=$!
   wait_pidfile "$TMP/lf-hold.pid" || { echo "  late-fork: lock holder never started" >&2; kill -9 "$hpid" 2>/dev/null || true; return 2; }
   LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 10 '$lflock' python3 '$TMP/fake_server.py' '$port' 30 '$TMP/lf.pid'" & pid=$!
@@ -225,13 +239,16 @@ run_cases() { # <teardown-function-body> -> 0 if every case lands, 1 otherwise
     kill -9 "$spid" 2>/dev/null || true
   fi
   kill -9 "$pid" "$hpid" 2>/dev/null || true
+  return "$fails"
+}
 
-  # nondump: execute-only server with unreadable /proc/<pid>/cwd must fail, never report clean
-  # Keep basename `sleep` so multicall coreutils (e.g. Ubuntu 25.10 uutils) dispatches on argv[0],
-  # while keeping `$TMP/fake_` in the path so `reap_pidfile` still matches.
-  rm -f "$TMP/nondump.pid"
+# nondump: execute-only server with unreadable /proc/<pid>/cwd must fail, never report clean
+# Keep basename `sleep` so multicall coreutils (e.g. Ubuntu 25.10 uutils) dispatches on argv[0],
+# while keeping `$TMP/fake_` in the path so `reap_pidfile` still matches.
+case_nondump() {
+  local fails=0 port pid spid td
   if [ ! -x "$TMP/fake_nondump/sleep" ]; then mkdir -p "$TMP/fake_nondump" && cp -L "$(command -v sleep)" "$TMP/fake_nondump/sleep" && chmod 111 "$TMP/fake_nondump/sleep"; fi
-  port=$(( 20000 + (RANDOM % 20000) ))
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 60 & pid=$!
   spid=""
   for _ in $(seq 1 50); do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] && break; sleep 0.1; done
@@ -293,7 +310,7 @@ extract_wait() {
 # ticks (never early) and before the ceiling. The bound for `hung` is therefore the ceiling, not stall+3.
 wait_case() { # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
   local name="$1" mode="$2" secs="$3" stall="$4" ceil="$5" want="$6" maxs="$7" mins="${8:-0}" port pid out verdict took
-  port=$(( 20000 + (RANDOM % 20000) ))
+  port=$(( PORT_BASE + (RANDOM % 400) ))
   flock -w 5 "$LOCK" python3 "$TMP/fake_loader.py" "$port" "$mode" "$secs" "$TMP/$name.loader.pid" > "$TMP/$name.log" 2>&1 & pid=$!
   out=$(ladder_serve_wait_health "$pid" "$port" "$TMP/$name.log" "$stall" "$ceil") || true
   verdict=${out%% *}; took=${out##* }
@@ -304,17 +321,59 @@ wait_case() { # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks
   echo "  ok   $name: '$out'"
 }
 
-run_wait_cases() { # <wait-function-bodies> -> 0 if every case lands
-  local body="$1" fails=0
-  # bashrs SEC001: evals function bodies extracted by awk from this repo's own scripts/model_ladder.sh; no external input.
-  # bashrs disable-next-line=SEC001
-  eval "$body"
-  wait_case slow-log slow-log 6 3 30 ready 10    || fails=1
-  wait_case slow-cpu slow-cpu 6 3 30 ready 10    || fails=1
-  wait_case hung     hung     60 3 30 stalled 29 3 || fails=1
-  wait_case dies     dies     2 5 30 died 4      || fails=1
-  wait_case forever  forever  0 3 6 ceiling 9    || fails=1
-  return "$fails"
+# SIDE BY SIDE: one queue for every table of cases, at most SLOTS cases running. Each case has its
+# own directory under $TMP (pid files, log, lock) and 500 ports of its own.
+SLOTS=4
+QUEUED=()
+queue() { # queue <table> <case-name> <function-bodies> <command>...: starts when a slot is free
+  local id="$1-$2" body="$3" base; shift 3
+  base=$(( 20000 + (${#QUEUED[@]} % 40) * 500 ))
+  while [ "$(jobs -rp | wc -l)" -ge "$SLOTS" ]; do wait -n || true; done
+  mkdir "$TMP/$id"; ln -s ../fake_server.py ../fake_loader.py "$TMP/$id/"
+  QUEUED+=("$id")
+  (
+    TMP="$TMP/$id"; LOCK="$TMP/gpu.lock"; PORT_BASE="$base"; rc=0
+    # bashrs SEC001: evals function bodies extracted by awk from this repo's own scripts/model_ladder.sh, so the real functions are under test; no external input.
+    # bashrs disable-next-line=SEC001
+    eval "$body"
+    "$@" > "$TMP/out" 2> "$TMP/err" || rc=$?
+    printf '%s\n' "$rc" > "$TMP/rc"
+  ) &
+}
+
+queue_cases() { # <table> <teardown-function-body> [...]: late-fork, by far the longest, of every table first
+  local c i t=("$@")
+  for c in late_fork loading listening exits foreign orphaned nondump; do
+    for ((i = 0; i < ${#t[@]}; i += 2)); do queue "${t[i]}" "$c" "${t[i + 1]}" "case_$c"; done
+  done
+}
+
+queue_wait_cases() { # <table> <wait-function-bodies>
+  local spec a
+  # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
+  for spec in 'slow-log slow-log 6 3 30 ready 10' 'slow-cpu slow-cpu 6 3 30 ready 10' \
+    'hung hung 60 3 30 stalled 29 3' 'dies dies 2 5 30 died 4' 'forever forever 0 3 6 ceiling 9'; do
+    read -r -a a <<< "$spec"
+    queue "$1" "${a[0]}" "$2" wait_case "${a[@]}"
+  done
+}
+
+finish() { # waits for every queued case; one that did not end cannot be judged
+  local id
+  wait
+  for id in "${QUEUED[@]}"; do
+    [ -s "$TMP/$id/rc" ] || { echo "  cannot check: case $id did not finish" >&2; cat "$TMP/$id/err" >&2 || true; exit 2; }
+  done
+}
+
+show() { # show <table>: what its cases said, in the order queued -> the worst of their results
+  local id rc worst=0
+  for id in "${QUEUED[@]}"; do
+    case "$id" in "$1"-*) ;; *) continue ;; esac
+    cat "$TMP/$id/out"; cat "$TMP/$id/err" >&2
+    rc=$(cat "$TMP/$id/rc"); [ "$rc" -le "$worst" ] || worst="$rc"
+  done
+  return "$worst"
 }
 
 body=$(extract_teardown "$SCRIPT") || exit 2
@@ -337,24 +396,39 @@ if [ "$SELF_TEST" -eq 1 ]; then
   # port-only behaviour. The `loading` case must catch it.
   planted=$(awk '{print} /^    frontier=\("\$pid"\)$/{p=1} p && /^    done$/ && !d{print "    tree=()  # PLANTED: self-test regression"; d=1}' <<< "$body")
   grep -q 'PLANTED' <<< "$planted" || { echo "  self-test: could not plant the regression — the anchor moved" >&2; exit 2; }
-  if run_cases "$planted"; then
-    echo "SELF-TEST FAIL: the planted teardown regression passed — this check cannot see the defect"; exit 1
-  fi
   # Plant no-mark-scan regression: EXACTLY orphaned (clean+alive) and late-fork (escalated+alive) must turn red.
   mplanted=$(awk '/grep -alszxF "LADDER_SERVE_MARK=/{print "            c=()  # PLANTED: no mark scan"; next} {print}' <<< "$body")
   grep -q 'PLANTED' <<< "$mplanted" || { echo "  self-test: could not plant the no-mark-scan regression — the anchor moved" >&2; exit 2; }
-  mout=$(run_cases "$mplanted" 2>&1) || true
+  # Plant unreadable-cwd regression (the eb69999f bug): EXACTLY nondump (clean/alive) must turn red.
+  uplanted=$(awk '/elif kill -0 "\$p"/{print "            elif false; then  # PLANTED: ignore unreadable cwd"; next} {print}' <<< "$body")
+  grep -q 'PLANTED' <<< "$uplanted" || { echo "  self-test: could not plant the unreadable-cwd regression — the anchor moved" >&2; exit 2; }
+  # Second plant: progress judged by the LOG ONLY. A silent-but-busy load must then be
+  # called hung, which is exactly why the CPU leg exists.
+  wplanted=$(sed 's/ || \[ "\$jif" != "\$last_jif" \]; then/; then  # PLANTED: log-only progress/' <<< "$wbody")
+  grep -q 'PLANTED' <<< "$wplanted" || { echo "  self-test: could not plant the log-only regression — the anchor moved" >&2; exit 2; }
+  # The plant must be VALID code, or a syntax error "turns this RED" for the wrong reason
+  # (it did, on the first attempt: every case printed '' because nothing was defined).
+  bash -n <(printf '%s\n' "$wplanted") || { echo "  self-test: the planted regression does not parse — a syntax error is not a regression" >&2; exit 2; }
+  # Every plant runs the whole table; the tables share the queue and are judged one by one, after all
+  # ended. A case that could not check (result 2) is not a red row.
+  queue_cases tree "$planted" mark "$mplanted" cwd "$uplanted"
+  queue_wait_cases logonly "$wplanted"
+  finish
+  trc=0; tout=$(show tree 2>&1) || trc=$?
+  printf '%s\n' "$tout"
+  if [ "$trc" -ne 1 ] || ! grep -q '^  FAIL loading:' <<< "$tout"; then
+    echo "SELF-TEST FAIL: the planted teardown regression passed — this check cannot see the defect"; exit 1
+  fi
+  mrc=0; mout=$(show mark 2>&1) || mrc=$?
   printf '%s\n' "$mout"
-  if ! grep -q "^  FAIL orphaned: teardown='clean' alive=yes" <<< "$mout" \
+  if [ "$mrc" -ne 1 ] || ! grep -q "^  FAIL orphaned: teardown='clean' alive=yes" <<< "$mout" \
     || ! grep -q "^  FAIL late-fork: teardown='escalated', server alive=yes" <<< "$mout" \
     || [ "$(grep -c '^  FAIL' <<< "$mout")" -ne 2 ]; then
     echo "SELF-TEST FAIL: no-mark-scan plant must turn EXACTLY orphaned (clean/alive) and late-fork (escalated/alive) red"; exit 1
   fi
-  # Plant unreadable-cwd regression (the eb69999f bug): EXACTLY nondump (clean/alive) must turn red.
-  uplanted=$(awk '/elif kill -0 "\$p"/{print "            elif false; then  # PLANTED: ignore unreadable cwd"; next} {print}' <<< "$body")
-  grep -q 'PLANTED' <<< "$uplanted" || { echo "  self-test: could not plant the unreadable-cwd regression — the anchor moved" >&2; exit 2; }
-  uout=$(run_cases "$uplanted" 2>&1) || true
+  urc=0; uout=$(show cwd 2>&1) || urc=$?
   printf '%s\n' "$uout"
+  [ "$urc" -ne 2 ] || { echo "SELF-TEST FAIL: a case of the unreadable-cwd table could not check"; exit 1; }
   if grep -q '^  skip nondump: could not check' <<< "$uout"; then
     if [ "$(grep -c '^  FAIL' <<< "$uout")" -ne 0 ]; then
       echo "SELF-TEST FAIL: unexpected FAIL row while nondump was skipped"; exit 1
@@ -364,16 +438,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
     || [ "$(grep -c '^  FAIL' <<< "$uout")" -ne 1 ]; then
     echo "SELF-TEST FAIL: unreadable-cwd plant must turn EXACTLY nondump red with clean/alive"; exit 1
   fi
-  # Second plant: progress judged by the LOG ONLY. A silent-but-busy load must then be
-  # called hung, which is exactly why the CPU leg exists.
-  wplanted=$(sed 's/ || \[ "\$jif" != "\$last_jif" \]; then/; then  # PLANTED: log-only progress/' <<< "$wbody")
-  grep -q 'PLANTED' <<< "$wplanted" || { echo "  self-test: could not plant the log-only regression — the anchor moved" >&2; exit 2; }
-  # The plant must be VALID code, or a syntax error "turns this RED" for the wrong reason
-  # (it did, on the first attempt: every case printed '' because nothing was defined).
-  bash -n <(printf '%s\n' "$wplanted") || { echo "  self-test: the planted regression does not parse — a syntax error is not a regression" >&2; exit 2; }
-  wout=$(run_wait_cases "$wplanted" 2>&1) || true
+  lrc=0; wout=$(show logonly 2>&1) || lrc=$?
   printf '%s\n' "$wout"
-  if ! grep -q "FAIL slow-cpu" <<< "$wout" || [ "$(grep -c '^  FAIL' <<< "$wout")" -ne 1 ]; then
+  if [ "$lrc" -ne 1 ] || ! grep -q "FAIL slow-cpu" <<< "$wout" || [ "$(grep -c '^  FAIL' <<< "$wout")" -ne 1 ]; then
     echo "SELF-TEST FAIL: the log-only plant must turn EXACTLY slow-cpu red — anything else means the check is not measuring the CPU leg"; exit 1
   fi
   echo "SELF-TEST OK: all six planted regressions turned this RED"; exit 0
@@ -382,11 +449,14 @@ fi
 rc=0
 if cleanup_case "$cbody"; then echo "  ok   cleanup: the EXIT trap cleans up in this guard's own shell and never in a child"
 else echo "  FAIL cleanup: the EXIT trap ran in a child, or did not clean up in this guard's own shell (#5017)"; rc=1; fi
-run_cases "$body" || rc=1
-run_wait_cases "$wbody" || rc=1
+queue_cases teardown "$body"
+queue_wait_cases wait "$wbody"
+finish
+show teardown || rc=1
+show wait || rc=1
 # #5108: each case ends what it started, by the pid that process recorded; none outlives its case.
 sleep 0.5; left=""
-for f in "$TMP"/*.pid; do
+for f in "$TMP"/*.pid "$TMP"/*/*.pid; do
   [ -f "$f" ] || continue; p=$(cat "$f")
   case "$(ps -o stat= -p "$p" 2>/dev/null)" in ''|Z*) ;; *) left="$left ${f##*/}=$p" ;; esac
 done
