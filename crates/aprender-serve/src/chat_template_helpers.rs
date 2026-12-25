@@ -267,6 +267,15 @@ pub fn apply_thinking_mode(rendered: &str, thinking: Option<bool>) -> Result<Str
     Ok(rendered[..start].to_string())
 }
 
+/// End-of-generation markers a decode stops on when the vocabulary has them.
+pub const EOG_MARKERS: [&str; 5] = [
+    "<|im_end|>",
+    "<|endoftext|>",
+    "<|eot_id|>",
+    "<|end_of_text|>",
+    "<end_of_turn>",
+];
+
 #[cfg(test)]
 mod thinking_mode_tests {
     use super::*;
