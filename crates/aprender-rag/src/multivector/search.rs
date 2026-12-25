@@ -7,6 +7,7 @@
 //! 3. **Score Merging** - Aggregate per-token scores into document scores via MaxSim
 
 use crate::multivector::{codec::ResidualCodec, types::WarpSearchConfig, MultiVectorEmbedding};
+use crate::ranking::by_score_desc;
 use crate::ChunkId;
 use std::collections::HashMap;
 
@@ -198,14 +199,18 @@ impl ScoreMerger {
 
         let num_query_tokens = token_scores.len();
 
-        // For each document, track max score per query token
-        let mut doc_token_maxes: HashMap<ChunkId, Vec<f32>> = HashMap::new();
+        // For each document, track max score per query token. The documents
+        // stay in the order in which they first come up.
+        let mut row_of: HashMap<ChunkId, usize> = HashMap::new();
+        let mut doc_token_maxes: Vec<(ChunkId, Vec<f32>)> = Vec::new();
 
         for (query_token_idx, scores) in token_scores.into_iter().enumerate() {
             for (chunk_id, _doc_token_idx, score) in scores {
-                let maxes = doc_token_maxes
-                    .entry(chunk_id)
-                    .or_insert_with(|| vec![f32::NEG_INFINITY; num_query_tokens]);
+                let row = *row_of.entry(chunk_id).or_insert_with(|| {
+                    doc_token_maxes.push((chunk_id, vec![f32::NEG_INFINITY; num_query_tokens]));
+                    doc_token_maxes.len() - 1
+                });
+                let maxes = &mut doc_token_maxes[row].1;
 
                 if score > maxes[query_token_idx] {
                     maxes[query_token_idx] = score;
@@ -222,8 +227,8 @@ impl ScoreMerger {
             })
             .collect();
 
-        // Sort by score descending
-        doc_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Sort by score descending; equal scores stay in that order
+        doc_scores.sort_by(|a, b| by_score_desc(a.1, b.1));
 
         // Take top-k
         doc_scores.truncate(k);
