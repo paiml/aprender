@@ -640,6 +640,11 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             .ok_or_else(|| AprenderError::FormatError {
                 message: format!("Tensor '{}' missing from index", name),
             })?;
+        // Tied 0-byte lm_head.weight / output.weight placeholder: omit from GGUF
+        // so GGUF loaders tie output projection to token_embd.weight natively.
+        if entry.size == 0 && (*name == "lm_head.weight" || *name == "output.weight") {
+            continue;
+        }
         let raw_bytes = reader
             .get_tensor_data(name)
             .ok_or_else(|| AprenderError::FormatError {
@@ -651,28 +656,27 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
         // despite the similar names.
         // GH-439 (poka-yoke): Exhaustive match — no silent fallbacks.
         // Adding a new TensorDType variant forces a compile error here.
-        let gguf_dtype = match entry.dtype {
-            TensorDType::F32 => GgmlType::F32,
-            TensorDType::F16 => GgmlType::F16,
-            TensorDType::Q4K => GgmlType::Q4K,
-            TensorDType::Q6K => GgmlType::Q6K,
-            // AprQ8 is APR-native single-whole-tensor-scale 8-bit
-            // ([scale: f32 (4B)] + [i8; N] = 4+N bytes). GGML Q8_0 is a totally
-            // different per-32-block layout ([f16 scale (2B) + 32×i8] =
-            // ceil(N/32)*34 bytes). Emitting the raw APR bytes under a Q8_0
-            // label produces a CORRUPT GGUF, so reject — symmetric with the
-            // AprQ4 arm below and the import-side Q8_0 rejection
-            // (write_model_config.rs). A real AprQ8→Q8_0 requantize is a
-            // separate feature, not a silent relabel.
+        let (gguf_dtype, tensor_data) = match entry.dtype {
+            TensorDType::F32 => (GgmlType::F32, raw_bytes.to_vec()),
+            TensorDType::F16 => (GgmlType::F16, raw_bytes.to_vec()),
+            TensorDType::Q4K => (GgmlType::Q4K, raw_bytes.to_vec()),
+            TensorDType::Q6K => (GgmlType::Q6K, raw_bytes.to_vec()),
+            // AprQ8 is APR-native single-scale 8-bit (used for Q4K token tables).
+            // Dequantize back to F32 for GGUF compatibility instead of failing or
+            // mislabeling as GGML Q8_0.
             TensorDType::AprQ8 => {
-                return Err(AprenderError::FormatError {
-                    message: format!(
-                        "Tensor '{}' has dtype AprQ8 (APR-native single-scale 8-bit, \
-                         NOT GGML Q8_0) which has no GGUF equivalent. \
-                         Convert to F32/F16 first with `apr convert`.",
-                        name
-                    ),
-                });
+                let f32_vals =
+                    crate::format::dequant_ext::AprV2DequantExt::get_tensor_as_f32(&reader, name)
+                        .ok_or_else(|| AprenderError::FormatError {
+                            message: format!(
+                                "Failed to dequantize AprQ8 tensor '{name}' for GGUF export"
+                            ),
+                        })?;
+                let bytes: Vec<u8> = f32_vals
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                (GgmlType::F32, bytes)
             }
             TensorDType::BF16 | TensorDType::F64 | TensorDType::I32
             | TensorDType::I64 | TensorDType::I8 | TensorDType::U8
@@ -697,7 +701,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
         eprintln!(
             "[PMAT-252] '{}': {} bytes (dtype={:?})",
             gguf_name,
-            raw_bytes.len(),
+            tensor_data.len(),
             entry.dtype
         );
 
@@ -705,7 +709,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             name: gguf_name,
             shape: gguf_shape,
             dtype: gguf_dtype,
-            data: raw_bytes.to_vec(),
+            data: tensor_data,
         });
     }
 
