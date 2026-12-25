@@ -96,7 +96,8 @@ self_test() {
     git init -q "$d/r"
     t=$(git -C "$d/r" mktree </dev/null)
     mk() { GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git -C "$d/r" commit-tree "$t" -m "$@"; }
-    c1=$(mk 1); c2=$(mk 2 -p "$c1"); c3=$(mk 3 -p "$c2")
+    # fixed dates: c2 is 34 days older than c3, so only the age of what waits can count
+    c1=$(GIT_COMMITTER_DATE="@1000000000 +0000" mk 1); c2=$(GIT_COMMITTER_DATE="@1000000100 +0000" mk 2 -p "$c1"); c3=$(GIT_COMMITTER_DATE="@1003000000 +0000" mk 3 -p "$c2")
     git -C "$d/r" update-ref HEAD "$c3"
     # shellcheck disable=SC2016
     printf '%s\n' '#!/usr/bin/env bash' '[ -z "${GH_FAIL:-}" ] || exit 1' 'case "$*" in *event=schedule*) tr " " "\n" <"$D/ran" ;; esac' >"$d/gh"
@@ -105,7 +106,7 @@ self_test() {
     chmod +x "$d/gh" "$d/judge"
     run() { # run <script>: "<rc> <stdout>"; stderr in $d/err
         local out rc=0
-        out=$(cd "$d/r" && env D="$d" GH="$d/gh" NIGHTLY_JUDGE="$d/judge" GITHUB_STEP_SUMMARY= bash "$1" pick "$d/m.json" 2>"$d/err") || rc=$?
+        out=$(cd "$d/r" && env D="$d" GH="$d/gh" NIGHTLY_JUDGE="$d/judge" GITHUB_STEP_SUMMARY= NIGHTLY_NOW="${NOW:-1003000600}" bash "$1" pick "$d/m.json" 2>"$d/err") || rc=$?
         echo "$rc $out"
     }
     row() { # row NAME "<rc> <stdout>" STDERR-NEEDLE "RAN" "SHA RC,SHA RC" LAST PLANTED-FAULT(sed; "" = none)
@@ -131,6 +132,10 @@ self_test() {
     GH_FAIL=1 row an_unread_run_list_is_not_measured "1 " "cannot list" "$c3" "$c3 0" "$c3" ""
     row the_last_build_again_while_main_is_red_is_red "0 red-ci $c3" "main is red" "$c3 $c2" "$c3 1,$c2 0" "$c2" 's/if \[ -n "\$found" \] \&\& \[ -n "\$red" \]/if false \&\& [ -n "$red" ]/'
     row the_last_build_again_with_no_red_above_it_goes_to_the_gate "0 gate $c2" "1 commit(s) ahead" "$c3 $c2" "$c3 3,$c2 0" "$c2" ""
+    row head_red_after_its_build_is_red "0 red-ci $c3" "of ${c3:0:9} is RED" "$c3" "$c3 1" "$c3" 's/elif \[ -z "\$red" \] \&\& grep/elif grep/'
+    NOW=1003086400 row a_commit_waiting_24_hours_is_still_gated "0 gate $c2" "1 commit(s) ahead" "$c2" "$c2 0" "$c2" 's/-gt \$((MAX_WAIT_H \* 3600))/-ge $((MAX_WAIT_H * 3600))/'
+    NOW=1003086401 row a_commit_waiting_over_24_hours_is_red "0 red-ci $c3" "on main for 24 h" "$c2" "$c2 0" "$c2" 's/elif \[ "\$waited" -gt/elif false \&\& [ "$waited" -gt/'
+    row the_wait_counts_from_the_first_commit_past_the_build "0 red-ci $c3" "${c2:0:9} has been on main" "$c1" "$c1 0" "$c1" 's/rev-list --first-parent --reverse/rev-list --first-parent/'
     # every job that builds or judges for the night checks out the commit the gate named: found in the file, not by a list
     local wf="${SELF%/*}/../.github/workflows/nightly.yml"
     night_row() { # night_row NAME <workflow> <want 0|1>
