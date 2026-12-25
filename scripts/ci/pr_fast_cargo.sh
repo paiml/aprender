@@ -28,7 +28,10 @@ else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
 emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
 report_stats() {
   local rc=$?
-  [ -z "$side_pid" ] || kill -TERM -- "-$side_pid" 2>/dev/null || true   # an earlier step failed: red without it
+  if [ -n "$side_pid" ]; then   # an earlier step failed while the check ran beside: stop it, show what it said
+    kill -TERM -- "-$side_pid" 2>/dev/null || kill -TERM "$side_pid" 2>/dev/null || true
+    echo "== output of the check so far (an earlier step failed)"; cat -- "$side_log" || true
+  fi
   [ -z "$brake_pid" ] || kill "$brake_pid" 2>/dev/null || true
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
@@ -58,24 +61,26 @@ run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${
 # own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
 # THE BRAKE: both must fit the container's 32 GB. In one real run of the old order the test build alone reached 17.6 GB
 # of anonymous memory and the check alone 9.1 GB. Past side_limit the check beside is stopped and runs again where the
-# caller reads it, alone. Without a memory.stat to watch it only runs there.
+# caller reads it, alone. Without an anon figure to watch it only runs there.
 side_limit=22000000000
 side_dir="${CARGO_TARGET_DIR:-target}/pr-fast-check"
 memstat="${PR_FAST_MEMSTAT:-/sys/fs/cgroup/memory.stat}"
-brake() { # $1 the check's process group
-  local used
-  while kill -0 "$1" 2>/dev/null; do
-    used="$(awk '$1 == "anon" { print $2; exit }' "$memstat")"
-    if [ "${used:-0}" -gt "$side_limit" ]; then
-      echo "brake: $used bytes of anonymous memory, the check beside is stopped"; kill -TERM -- "-$1" 2>/dev/null; return 0
+anon_bytes() { awk '$1 == "anon" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$memstat" 2>/dev/null || true; }
+brake() { # $1 the check's process group. A kill that hits nothing (before setsid has run) is tried again.
+  local used said=0
+  while kill -0 "$1" 2>/dev/null || kill -0 -- "-$1" 2>/dev/null; do
+    used="$(anon_bytes)"
+    if [ "$said" -eq 0 ] && [ "${used:-0}" -gt "$side_limit" ]; then
+      said=1; echo "brake: $used bytes of anonymous memory, the check beside is stopped"
     fi
+    [ "$said" -eq 0 ] || kill -TERM -- "-$1" 2>/dev/null || true   # again each time, until the group is gone
     sleep 2
   done
 }
 check_beside() {
   check_args=("$@")
   mark check_start
-  [ -r "$memstat" ] || { echo "no $memstat: the check does not run beside"; return 0; }
+  [ -n "$(anon_bytes)" ] || { echo "no anon figure in $memstat: the check does not run beside"; return 0; }
   echo "== cargo check $* (runs beside the next steps; its output follows)"
   CARGO_TARGET_DIR="$side_dir" setsid cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
   side_pid=$!

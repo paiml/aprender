@@ -275,10 +275,12 @@ cat > "$t/sidebin/cargo" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$1" in
-  check)
-    if [ -n "${CHECK_HANGS:-}" ] && [ ! -e "$CALLS.first" ]; then : > "$CALLS.first"; sleep 20; fi   # until the brake
+  check)   # CHECK_HANGS: the check beside (it has --jobs) stays that many seconds, until something stops it
+    if [ -n "${CHECK_HANGS:-}" ] && [[ " $* " == *" --jobs "* ]]; then echo check-said-early; echo "$$" > "$CALLS.pid"; sleep "$CHECK_HANGS"; fi
     sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; exit "${CHECK_RC:-0}" ;;
-  clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"; exit "${CLIPPY_RC:-0}" ;;
+  clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"
+    if [ -n "${CHECK_HANGS:-}" ] && [ "${CLIPPY_RC:-0}" -ne 0 ]; then for _ in $(seq 300); do [ -s "$CALLS.pid" ] && break; sleep 0.1; done; fi
+    exit "${CLIPPY_RC:-0}" ;;
 esac
 STUB
 chmod +x "$t/sidebin/cargo"
@@ -321,7 +323,7 @@ if [ "$rc" -eq 101 ]; then ok; else no "a plan with no lib or bin: a failed chec
 ALONE="check --workspace $GPU --all-targets --locked"
 printf 'anon 30000000000\n' > "$t/memstat-full"
 for want in 0 101; do
-  rc=0; PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=1 side "braked-$want" ALL "$CRATES_LIB" "$want" 0 || rc=$?
+  rc=0; PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=60 side "braked-$want" ALL "$CRATES_LIB" "$want" 0 || rc=$?
   if [ "$rc" -eq "$want" ] && grep -q '^brake: ' "$t/run-braked-$want.log"; then ok
   else no "braked, check exit $want: got $rc: $(cat "$t/run-braked-$want.log")"; fi
   expect_call "braked-$want" "$ALONE"
@@ -332,9 +334,36 @@ for want in 0 101; do
   elif [ -z "$run_at" ]; then ok
   else no "braked and failed: the tests ran: $(cat "$t/calls-braked-$want.txt")"; fi
 done
-if PR_FAST_MEMSTAT="$t/no-such-file" side no-memstat ALL "$CRATES_LIB" 0 0; then ok; else no "no memory.stat: $(cat "$t/run-no-memstat.log")"; fi
-expect_call no-memstat "$ALONE"
-absent no-memstat "$ALONE --jobs 4"
+printf 'file 1\n' > "$t/memstat-no-anon"
+for f in no-such-file memstat-no-anon; do
+  if PR_FAST_MEMSTAT="$t/$f" side "$f" ALL "$CRATES_LIB" 0 0; then ok; else no "$f: $(cat "$t/run-$f.log")"; fi
+  expect_call "$f" "$ALONE"
+  absent "$f" "$ALONE --jobs 4"
+done
+
+# a setsid that is late: the brake's first kill hits no group, and it has to try again
+real_setsid="$(command -v setsid)"
+mkdir -p "$t/slowbin"
+printf '#!/bin/sh\nsleep 3\nexec %s "$@"\n' "$real_setsid" > "$t/slowbin/setsid"
+chmod +x "$t/slowbin/setsid"
+rc=0; PATH="$t/slowbin:$PATH" PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=60 side late-group ALL "$CRATES_LIB" 0 0 || rc=$?
+if [ "$rc" -eq 0 ]; then ok; else no "late setsid: exit $rc: $(cat "$t/run-late-group.log")"; fi
+expect_call late-group "$ALONE"
+
+# a red step while the check runs beside: its exit code stays, what the check said is shown, and the check is stopped
+gone() { # $1 a pid: true once that process has ended (a zombie has ended)
+  local s
+  for _ in $(seq 50); do
+    s="$(awk '{ print $3 }' "/proc/$1/stat" 2>/dev/null || true)"
+    case "$s" in ''|Z|X) return 0 ;; esac
+    sleep 0.2
+  done
+  return 1
+}
+rc=0; CHECK_HANGS=60 side trapped ALL "$CRATES_LIB" 0 7 || rc=$?
+if [ "$rc" -eq 7 ] && grep -qx check-said-early "$t/run-trapped.log"; then ok
+else no "red clippy beside a running check: exit $rc: $(cat "$t/run-trapped.log")"; fi
+if [ -s "$t/calls-trapped.txt.pid" ] && gone "$(cat "$t/calls-trapped.txt.pid")"; then ok; else no "the check beside outlived a red step"; fi
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
