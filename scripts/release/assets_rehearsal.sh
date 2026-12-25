@@ -237,6 +237,10 @@ outputs:
   tag: ${{ steps.tag.outputs.tag }}
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+  - name: Assert HEAD is ${{ github.sha }}
+    env:
+      REF: ${{ github.sha }}
+    run: bash scripts/release/release_lanes.sh assert-head "$REF"
   - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
     run: |
       set -euo pipefail
@@ -261,6 +265,10 @@ runs-on: [self-hosted, Linux, X64, clean-room]
 timeout-minutes: 10
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+  - name: Assert HEAD is ${{ github.sha }}
+    env:
+      REF: ${{ github.sha }}
+    run: bash scripts/release/release_lanes.sh assert-head "$REF"
   - name: Fetch the kept checksums
     continue-on-error: true
     uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1

@@ -332,6 +332,15 @@ check_repo() {
     fail_msg "R283: release.yml must run, unmasked, bash scripts/release/sha_checks.sh --full \"\$TARGET_SHA\""
   fi
 
+  # 5c. #7073: on the bump path the commit released is the version bump made later, which can have no full run, so
+  # release.yml must stop a real run of that path.
+  if ! awk -F '\t' '
+    $2 ~ /^[[:space:]]*\[ "\$\{\{ inputs\.dry_run \}\}" = true \] \|\| [{] echo "::error::This way cannot release: [^"]*"; exit 1; [}][[:space:]]*$/ { hit = 1 }
+    END { exit(hit ? 0 : 1) }
+  ' <<< "${run_lines}"; then
+    fail_msg "R283: release.yml must stop a real run of its bump path: the version commit it makes has no full run"
+  fi
+
   # 6. DP-1 / R311a: ZERO tag-time test/nextest/clippy/fmt/coverage/audit ceremony in release.yml.
   if awk -F '\t' '
     {
@@ -522,6 +531,7 @@ jobs:
           esac
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           git merge-base --is-ancestor "$TARGET_SHA" origin/main
+          [ "${{ inputs.dry_run }}" = true ] || { echo "::error::This way cannot release: fixture"; exit 1; }
           GREEN_RUN_ID=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | .[0].id // empty')
           GATE_OK=$(gh api "repos/${{ github.repository }}/actions/runs/${GREEN_RUN_ID}/jobs?per_page=100" \
@@ -762,6 +772,8 @@ r283_missing_full_run^/sha_checks\.sh --full/d
 r283_masked_full_run^s/--full "\$TARGET_SHA"/--full "$TARGET_SHA" || true/
 r283_full_run_of_another_commit^s/--full "\$TARGET_SHA"/--full "$SHA"/
 r283_full_run_only_echoed^s/bash scripts\/release\/sha_checks\.sh --full/echo bash scripts\/release\/sha_checks.sh --full/
+r283_bump_path_goes_on^/This way cannot release/d
+r283_bump_path_stop_turned_round^s/inputs\.dry_run }}" = true/inputs.dry_run }}" = false/
 ROWS
 
   printf 'lint-dp1-dp5-release --self-test: %s case(s), %s failure(s)\n' "${_ST_CASES}" "${_ST_FAILS}"
@@ -823,6 +835,8 @@ run_falsify_revert() {
   run_release_mutant "${base}" "${snap}" "remove ci.yml provenance check" '/workflows\/ci\.yml\/runs/d'
   run_release_mutant "${base}" "${snap}" "remove gate job provenance check" '/\.name == "gate"/d'
   run_release_mutant "${base}" "${snap}" "remove the full-run check" '/sha_checks\.sh --full/d'
+  run_release_mutant "${base}" "${snap}" "let a real run of the bump path go on" '/This way cannot release/d'
+  run_release_mutant "${base}" "${snap}" "turn the stop of the bump path round" 's/inputs\.dry_run }}" = true/inputs.dry_run }}" = false/'
   run_release_mutant "${base}" "${snap}" "inject tag-time cargo nextest ceremony" 's/git merge-base --is-ancestor/cargo nextest run; git merge-base --is-ancestor/'
   run_release_mutant "${base}" "${snap}" "remove crates.io parity check" '/crates\.io\/api\/v1\/crates\/aprender/d'
   run_release_mutant "${base}" "${snap}" "remove nightly*/build-* rejection" '/nightly\*\|build-\*/d'

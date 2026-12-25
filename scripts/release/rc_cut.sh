@@ -25,6 +25,8 @@
 #   - head_sha is still the branch tip. A run for a superseded push cuts nothing,
 #     because the newer push has its own run.
 #   - no vX.Y.Z-rc.* tag already points at head_sha. A re-run cuts nothing.
+#   - head_sha has a green FULL run of ci.yml (sha_checks.sh --full), or the cut is refused. ci.yml runs its heavy
+#     jobs only on main, so a release branch tip that is not a commit of main has none.
 # Then N = 1 + the highest existing rc number for X.Y.Z. The spec says "1 + the
 # count". The two agree while the rc numbers are contiguous. Max+1 also stays
 # collision-free if an rc tag is ever deleted, where count+1 would reuse a live name.
@@ -158,7 +160,55 @@ self_test() {
         else printf '  FAIL mutant did not behave as a mutant: %s\n' "$got"; fail=1; fi
     fi
     rm -f -- "$mut"
+    full_run_rows || fail=1
     if [ "$fail" = 0 ]; then echo "$PROG self-test: PASS"; else echo "$PROG self-test: FAIL"; fi
+    return "$fail"
+}
+
+# full_run_rows -- run_cut itself on a green release tip, GitHub stubbed; the real sha_checks.sh reads the stand-in
+# gh. A row counts the writes made: the tag, the draft prerelease and the asset dispatch are three.
+full_run_rows() {
+    local d here fail=0 c=0123456789abcdef0123456789abcdef01234567
+    here=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) && d=$(mktemp -d) || return 2
+    cp -- "${BASH_SOURCE[0]}" "$d/rc_cut.sh" && cp -- "$here/sha_checks.sh" "$d/" && echo 'exit 0' > "$d/fleet_cells_gate.sh" || return 2
+    # the mutant: the question is not asked
+    sed 's|bash "$(dirname -- "${BASH_SOURCE\[0\]}")/sha_checks.sh" --full "$D_HEAD_SHA"|true|' "$d/rc_cut.sh" > "$d/mutant.sh"
+    ! cmp -s "$d/rc_cut.sh" "$d/mutant.sh" || { echo "  FAIL the full-run mutant was not built"; fail=1; }
+    stubbed_cut() (  # stubbed_cut <script> <FAKE_FULL_RUN> <dry 0|1>
+        # shellcheck disable=SC1090
+        . "$1" --source-only
+        api_get() {
+            case "$1" in
+                actions/runs/1) printf '{"head_repository":{"full_name":"o/r"},"head_branch":"release/1.2.3","head_sha":"%s"}' "$c" ;;
+                actions/runs/1/jobs*) printf '{"jobs":[{"name":"ci / gate","conclusion":"success"},{"name":"workspace-test","conclusion":"success"}]}' ;;
+                git/ref/heads/*) printf '{"object":{"sha":"%s"}}' "$c" ;;
+                git/matching-refs/*) printf '[]' ;;
+                *) return 2 ;;
+            esac
+        }
+        api_post() { echo "$1" >> "$d/writes"; case "$1" in actions/*) echo 204 ;; *) echo 201 ;; esac; }
+        : "${GH_TOKEN:=none}" # run_cut demands one; the stubs above send it nowhere
+        FAKE_FULL_RUN="@sha=$c;$2" GH="$here/fake_gh_full_run.sh" GITHUB_REPOSITORY=o/r \
+            GITHUB_OUTPUT="$d/output" GITHUB_STEP_SUMMARY="$d/summary" run_cut 1 "$3"
+    )
+    row() {  # row <want rc> <want writes> <label> <script> <FAKE_FULL_RUN> <dry 0|1>
+        local rc=0 n
+        : > "$d/writes"
+        stubbed_cut "$d/$4" "$5" "$6" > "$d/log" 2>&1 || rc=$?
+        n=$(wc -l < "$d/writes")
+        if [ "$rc" = "$1" ] && [ "$n" -eq "$2" ]; then printf '  ok   %s\n' "$3"
+        else printf '  FAIL %s: rc %s, %s writes: %s\n' "$3" "$rc" "$n" "$(tail -n 1 "$d/log")"; fail=1; fi
+    }
+    row 0 3 'a green full run on the tip: tag, draft and dispatch are written' rc_cut.sh schedule 0
+    row 1 0 'only the quick push run on the tip: nothing is written' rc_cut.sh push 0
+    row 1 0 'only the quick push run: the dry run refuses too' rc_cut.sh push 1
+    row 1 0 'a hand run on the release branch skips the heavy jobs: nothing is written' rc_cut.sh 'workflow_dispatch branch=release/1.2.3' 0
+    row 1 0 'a red full run: nothing is written' rc_cut.sh 'schedule concl=FAILURE gate=FAILURE' 0
+    row 0 3 'mutant (the question deleted) cuts on the quick run alone: the rows above can see that' mutant.sh push 0
+    FAKE_WANT_TOKEN=another row 1 0 'the full run cannot be read: nothing is written' rc_cut.sh schedule 0
+    if grep -qF -- 'REFUSED to cut v1.2.3-rc.1 -- the full run of its commit could not be read' "$d/log"; then echo '  ok   a failed read is said to be one'
+    else echo "  FAIL a failed read is not said to be one: $(tail -n 1 "$d/log")"; fail=1; fi
+    rm -rf -- "${d:?}"
     return "$fail"
 }
 
@@ -243,6 +293,15 @@ for ref in json.load(sys.stdin):
     rm -f -- "$cells"
     summary "fleet cells: $gate"
     [ "$rc" = 0 ] || { echo "$PROG: REFUSED to cut $tag -- $gate (#4328 C4)" >&2; emit result fleet-red; return 1; }
+    # 0b. The jobs read above are a quick run's. A tag also needs a green FULL run of ci.yml on exactly this commit.
+    #     Asked before a dry run answers, and so again by the real cut.
+    local full frc=0 why="no green full CI run on its commit, and only a commit of main can get one (gh workflow run ci.yml --ref main)"
+    full=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/sha_checks.sh" --full "$D_HEAD_SHA" 2>&1) || frc=$?
+    [ "$frc" != 4 ] || why="the full run of its commit could not be read, so nothing is known about it"
+    [ "$frc" = 0 ] || {
+        summary "full run: $full"
+        echo "$PROG: REFUSED to cut $tag -- $why" >&2
+        emit result no-full-run; return 1; }
     if [ "$dry" = 1 ]; then summary "(dry run: no tag, release or dispatch written)"; emit result dry-run; return 0; fi
 
     # 1. The tag. Creating the ref first makes the name the lock: a concurrent cut of

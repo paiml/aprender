@@ -17,10 +17,12 @@ if [ "${1:-}" = --mutants ]; then
   mut tag-before-verdict 's/^git push -q origin "\$BR".*$/git tag -a "$T" -m x "$SHA"/'
   mut crux-check-dropped 's/^\$CRUX --version.*$/:/'
   mut shachecks-dropped 's/^SHA_CHECKS_EVENT=push \$SHACHECKS .*$/:/'
-  mut full-run-check-dropped 's/^\$SHACHECKS --full "\$SHA" .*$/:/'
-  mut full-run-asked-of-base 's/^\$SHACHECKS --full "\$SHA"/$SHACHECKS --full "$BASE"/'
-  mut early-full-run-check-dropped 's/^if ! \$SHACHECKS --full "\$SHA"; then die .*$/:/'
-  hmut() { sed '/release a commit of main/{n;d}' "$HERE/../$2" > "$M/h.sh"; cmp -s "$HERE/../$2" "$M/h.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
+  mut full-run-check-dropped 's/^full_run # before the tag$/:/'
+  mut full-run-refusal-dropped 's/^    \[ "\$rc" = 0 \] || die.*$/    :/'
+  mut failed-read-not-said '/^    \[ "\$rc" != 4 \] || die/d'
+  mut full-run-asked-of-base 's/^    \$SHACHECKS --full "\$SHA"/    $SHACHECKS --full "$BASE"/'
+  mut early-full-run-check-dropped 's/^full_run # early$/:/'
+  hmut() { sed '/release from main with/{n;d}' "$HERE/../$2" > "$M/h.sh"; cmp -s "$HERE/../$2" "$M/h.sh" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     env "$3=$M/h.sh" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   hmut release-sh-goes-on release.sh RELEASE_SRC
   hmut stack-release-sh-goes-on stack_release.sh STACK_SRC
@@ -53,7 +55,7 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub nextdev '[ -z "${NEXTDEV_FAIL:-}" ] || exit 1; exit 0'
   mkstub bump 'exit 0'
   mkstub crux '[ -z "${CRUX_FAIL:-}" ] || exit 1; exit 0'
-  mkstub shachecks 'if [ "$1" = --full ]; then [ -z "${FULLRUN_FAILS:-}" ] || exit 1; [ -z "${FULLRUN_GOES_RED:-}" ] || [ "$(grep -c "^shachecks --full" "$CALLS")" -lt 2 ] || exit 1; exit 0; fi;[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
+  mkstub shachecks 'if [ "$1" = --full ]; then [ -z "${FULLRUN_FAILS:-}" ] || exit "$FULLRUN_FAILS"; [ -z "${FULLRUN_GOES_RED:-}" ] || [ "$(grep -c "^shachecks --full" "$CALLS")" -lt 2 ] || exit 1; exit 0; fi;[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
   mkstub publish 'echo "publish_env crux=${MODEL_LADDER_CRUX_DIR:-} cert=${CRUX_CERT:-}" >> "$CALLS"; exit 0'
   mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
   mkdir -p "$T/tmp"
@@ -91,8 +93,11 @@ BUMP_FILES="CHANGELOG.md\nCargo.lock\nCargo.toml\ncrates/aprender-data/README.md
 BUMP_FILES="crates/facades/Cargo.toml" row facades-root-cargo-refused 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 # The tag commit itself needs a full run, whatever BASE has; the refusal says what to release instead.
 FULLRUN_FAILS=1 row no-full-run-on-the-tag-commit-no-tag 1 '^shachecks --full '$SHA'$' '^(git tag|publish|nextdev)' 0 success $SHA
-if grep -q 'release a commit of main' "$T/out"; then echo "ok   refusal-says-release-a-commit-of-main"
-else echo "FAIL refusal-says-release-a-commit-of-main: $(tail -n 1 "$T/out")"; fails=$((fails+1)); fi
+if grep -q 'release from main with: bash scripts/release/prepare_bump.sh 0.73.0' "$T/out"; then echo "ok   refusal-names-a-command-that-works"
+else echo "FAIL refusal-names-a-command-that-works: $(tail -n 1 "$T/out")"; fails=$((fails+1)); fi
+FULLRUN_FAILS=4 row a-failed-read-is-said-to-be-one 1 '^shachecks --full '$SHA'$' '^(git tag|publish|nextdev)' 0 success $SHA
+if grep -q 'could not be read' "$T/out"; then echo "ok   refusal-says-the-read-failed"
+else echo "FAIL refusal-says-the-read-failed: $(tail -n 1 "$T/out")"; fails=$((fails+1)); fi
 # That refusal comes before the push, the clean-room run and the CRUX wait; the question is asked again before the tag.
 FULLRUN_FAILS=1 row no-full-run-stops-before-the-long-checks 1 '^shachecks --full '$SHA'$' '^(git push|gh |crux)' 0 success $SHA
 FULLRUN_GOES_RED=1 row full-run-gone-red-during-the-checks-no-tag 1 '^crux ' '^(git tag|publish|nextdev)' 0 success $SHA
@@ -104,7 +109,7 @@ hand() { # name script argument
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/scripts/ci.sh"; chmod +x "$d/scripts/ci.sh"
   export CALLS=$T/calls; : > "$CALLS"; mkstub git 'exit 0'; mkstub cargo 'exit 0'
   (cd "$d" && PATH=$BIN:$PATH bash "$2" "$3") > "$T/out" 2>&1; rc=$?
-  if [ "$rc" = 1 ] && [ ! -s "$CALLS" ] && grep -q 'release a commit of main' "$T/out"; then echo "ok   $1"
+  if [ "$rc" = 1 ] && [ ! -s "$CALLS" ] && grep -q 'release from main with: bash scripts/release/prepare_bump.sh' "$T/out"; then echo "ok   $1"
   else echo "FAIL $1: rc=$rc calls=$(tr '\n' '|' < "$CALLS")"; fails=$((fails+1)); fi
 }
 hand release-sh-stops-before-any-work "${RELEASE_SRC:-$HERE/../release.sh}" 9.9.9

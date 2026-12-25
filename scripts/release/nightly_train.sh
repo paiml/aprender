@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nightly_train.sh — is main's head releasable, judged from the evidence the night already produced? (BLD-002 row R4)
+# nightly_train.sh — is the night commit releasable, judged from the evidence the night already produced? (BLD-002 row R4)
 #
 # THE ROW. BLD-002 R4: "All lanes in parallel on main's head. Writes bundle(H) and prints RELEASABLE or NOT RELEASABLE
 #   with the failing check and run." Planted falsifier: "Kill one lane: the result is NOT RELEASABLE naming it, never
@@ -8,9 +8,9 @@
 #     NOT RELEASABLE: <lane>, <run id|not_measured>     the first failing verdict lane, then (+N more)
 #     NOT RELEASABLE: nightly-train, <step> ...         the train itself failed part-way (the EXIT trap prints it)
 #   and every line ends with [C=<sha10> pin=<train>.<greens>.<redage>]: the commit judged and the shas of the three
-#   scripts that judged it. H is the commit id of C: the head of that night's SCHEDULED nightly.yml run (B1), the
-#   commit the night's producers ran on. Main's head at the moment of the read is not C: on a late night main has moved
-#   past the producers, and every lane would read "no run on C". C comes from the night's run only: no option or
+#   scripts that judged it. H is the commit id of C: the NIGHT COMMIT that run names in a succeeded step
+#   `night commit <sha>` (the gate's pick, #7073), else the head of that night's SCHEDULED nightly.yml run (B1). Main's
+#   head at the moment of the read is not C. C comes from the night's run only: no option or
 #   environment value sets it outside --commit. A scheduled or dispatched run on main is a night ("\"tonight\" is a
 #   concept we control", operator, relayed verbatim 2026-10-11); a push or another branch never is. The newest night run on main
 #   created in the 24 h before --now must be completed; none, an incomplete one, or an unreadable list fails the read
@@ -59,9 +59,9 @@
 #   and, when that is not the pin, a compare. A pin that does not contain it makes the line
 #   `NOT RELEASABLE: nightly-train, stale-pin (pin=<sha> main=<sha> <script>)`; a script not read makes it
 #   `stale-pin not_measured (...)`, never green. The lanes' own line is kept in bundle.tsv as `# judged`.
-# LANES RUN. The scheduled release-lanes run checks out C (its pick job), not its own head. Without --in-run, one more
-#   call reads the newest such run's jobs when its head is not C: a job counts for C only through its succeeded
-#   `Assert HEAD is <C>` step. An unread list, or no job that asserted C, leaves the run on its head: not_measured.
+# LANES RUN. A night run's head is not what its jobs checked out, so the newest night runs are read again, one call each. A
+#   job counts green only through its own succeeded `Assert HEAD is <sha>` step. In a run that is on C, names C or has a job
+#   that asserted C, a failed or unfinished job counts without that step: the newest run of a lane decides, no older one does.
 #
 # --commit C judges C (40-hex) in place of the night's scheduled run: the one GraphQL query reads C by object(oid:), and a read of any
 #   other commit fails (every producer lane not_measured). The nightly rehearsal passes its pick C (B1 Q1).
@@ -102,12 +102,12 @@ RATE_FLOOR=1000
 UNIT="aprender-nightly-train"
 # lane;kind;release-day check;producer workflow;event pattern;job-name pattern[;required job names, default 1]
 # ('-' producer: none yet; --producers is RED while any row has one, or names a workflow not on the commit: #5080).
-# A run with fewer distinct matched job names than required measures nothing (void).
-LANES='ci-main;verdict;ci / gate + workspace-test (merge, autopilot wait);.github/workflows/ci.yml;^push$;^(ci / gate|workspace-test)$;2
+# A run with fewer distinct matched job names than required measures nothing, and no older run stands in for it.
+LANES='ci-main;verdict;ci / gate + workspace-test after merge and of a full run (merge, autopilot wait);.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;^(ci / gate|workspace-test)$;2
 deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
 deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
-deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
+deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on ;2
 deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
 models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$
 readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^readiness$
@@ -156,13 +156,15 @@ evaluate() {
         if ($10 != "") { nj[r]++; k = nj[r]; JN[r, k] = $10; JS[r, k] = toupper($11); JC[r, k] = toupper($12); JB[r, k] = $13; JE[r, k] = $14; JD[r, k] = $15; JW[r, k] = $2 }
     }
     # lane state of run r for lane i: green | red | pending | void; sets WHY, ST, EN, DUP
-    function lst(i, r,    k, b, fb, nm, pend, bad, ok, tot) {
+    function lst(i, r,    k, b, fb, nm, pend, bad, ok, tot, noa) {
         split("", b); split("", fb); ST = ""; EN = ""; DUP = 0; WHY = ""
         if (RST[r] != "COMPLETED") { WHY = "run " r " is " tolower(RST[r]); return "pending" }
         for (k = 1; k <= nj[r]; k++) if (JN[r, k] == "#truncated") { WHY = "run " r ": its job list was cut at the page size, so a failed job may be unseen"; return "unread" }
+        for (k = 1; k <= nj[r]; k++) if (JN[r, k] == "#unread" || (JC[r, k] == "UNREAD" && JN[r, k] ~ RE[i] && JW[r, k] == WF[i])) { WHY = "run " r ": its job list could not be read, so a failed job may be unseen"; return "unread" }
         for (k = 1; k <= nj[r]; k++) if (JN[r, k] ~ RE[i] && JW[r, k] == WF[i]) {
             if (!(JN[r, k] in b) || JB[r, k] > JB[r, b[JN[r, k]]]) b[JN[r, k]] = k
             if (JD[r, k] > 1) DUP = 1
+            if (JC[r, k] == "UNASSERTED") noa = noa " " JN[r, k]
             # every matched job votes, not only the newest of a name: two parallel legs that render the same name must not
             # let a later success hide an earlier failure (a re-run that hides one is attempt >= 2, red either way)
             if (JS[r, k] == "COMPLETED" && JC[r, k] ~ /^(FAILURE|TIMED_OUT|STARTUP_FAILURE)$/ && !((JN[r, k]) in fb)) { fb[JN[r, k]] = 1; bad = bad " " JN[r, k] "=" tolower(JC[r, k]) }
@@ -177,7 +179,8 @@ evaluate() {
         if (tot == 0) { WHY = "run " r ": no job matched"; return "void" }
         if (pend != "") { WHY = "run " r ": job(s) still running:" pend; return "pending" }
         if (bad != "") { WHY = "run " r ":" bad; return "red" }
-        if (tot < NEED[i]) { WHY = "run " r ": " tot " of " NEED[i] " required job(s) present"; return "void" }
+        if (noa != "") { WHY = "run " r ": job(s) cancelled, or that never said they checked out the commit:" noa; return "unread" }
+        if (tot < NEED[i]) { WHY = "run " r ": " tot " of " NEED[i] " required job(s) present"; return "unread" }
         if (ok == tot) return "green"
         WHY = "run " r ": matched job(s) skipped or cancelled"; return "void"
     }
@@ -207,12 +210,17 @@ evaluate() {
                 if (pick == "" && s != "void") { pick = r; pst = s; pwhy = WHY; pS = ST; pE = EN; pD = DUP }
                 else if (pick == "" && pwhy == "") pwhy = WHY
             }
+            # ci-main: green needs a green full run AND the push run of C as main reads it, green at attempt 1; none with a verdict is not measured (#7073)
+            pu = ""; if (L[i] == "ci-main") for (q = 1; q <= nr; q++) { r = RID[q]; if (((r, WF[i]) in RWF) && REV[r] == "push" && RBR[r] == "main" && RH[r] == C && (pu == "" || RC[r] > RC[pu]) && lst(i, r) != "void") pu = r }
+            s = pu == "" ? "" : lst(i, pu); att = (pu in AT) ? AT[pu] : "?"; if (MODE == "cand" && s == "green") print pu
+            if (MODE == "final" && L[i] == "ci-main" && pst != "red" && (s != "green" || att != 1)) { out(i, s == "red" || (s == "green" && att ~ /^[0-9]+$/) ? "red" : "not_measured", pu, pu == "" ? "" : att, s == "green" ? "push run " pu " passed at attempt " att ", only attempt 1 counts" : (pu == "" ? "no push run of C with a verdict" : WHY)); continue }
+            if (pick == "" && pu != "" && pwhy == "") { pwhy = "quick run only: run " pu " (push) on C and no full run on C"; other = "" }
             # every run of the lane is on another commit than the read C: a setup fault (the night and the read disagree),
             #   printed as one, with the head of that run in the row; it stays not_measured, never a pass and never a third state
             if (pick == "") {
                 # a producer workflow that is not active (its own 7-day LAB stop, C324 item 5) is a stop, not a setup fault
                 if (MODE == "final" && WS[WF[i]] !~ /^(active)?$/) { out(i, "not_measured", "", "", "stopped, not a setup fault: producer workflow is " WS[WF[i]]); continue }
-                if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? "setup fault: run head is not C " substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
+                if (MODE == "final") out(i, "not_measured", "", "", (pwhy == "" && other != "" ? (OH == "unasserted" ? "no job says it checked out " : "setup fault: run head is not C ") substr(C, 1, 10) "; " : "") (pwhy != "" ? pwhy : "no run on C") (other != "" ? "; newest run " other : (m == 0 ? "; no run on main" : "")))
                 continue
             }
             ST = pS; EN = pE
@@ -375,8 +383,9 @@ fetch() {
     grep -q -E '^[0-9a-f]{40}$' "$raw/C" || { printf 'failed: no commit %s in the response\n' "$want" > "$raw/read"; return 0; }
     commit_ok "$raw" "$want" || return 0
     normalize "$raw/graphql.json" "$raw/workflows.json" > "$raw/runs.tsv" 2>/dev/null || { printf 'failed: response did not normalize\n' > "$raw/read"; return 0; }
-    if [ -n "$INRUN" ]; then inrun_read "$raw" "$INRUN" && inrun_rows "$raw" || return 0; fi
-    [ -n "$INRUN" ] || lanes_rows "$raw"
+    if [ -n "$INRUN" ]; then inrun_read "$raw" "$INRUN" || return 0; fi
+    lanes_rows "$raw" || { printf 'failed: the night runs were not read again\n' > "$raw/read"; return 0; }
+    if [ -n "$INRUN" ]; then inrun_rows "$raw" || return 0; fi
     printf 'ok\n' > "$raw/read"
     # run_attempt for each green verdict candidate (GraphQL has none); an unread attempt stays unread -> not_measured
     ids="$(evaluate "$LANES" "$raw" cand | sort -u)"
@@ -495,7 +504,7 @@ night_pick() {
                             "none\tthe night \($ENV.NIGHT_WF) run \($r.id) is \($r.status)"
                           elif (($r.head_sha // "") | test("^[0-9a-f]{40}$") | not) then
                             "none\tthe night \($ENV.NIGHT_WF) run \($r.id) has no head sha"
-                          else "\($r.id)\t\($r.created_at)\t\($r.head_sha)"
+                          else "\($r.id)\t\($r.created_at)\t\(([$j.jobs[].night | strings] | first) // $r.head_sha)"
                           end
                       end
                   end
@@ -528,7 +537,8 @@ night_head() {
                     || { printf 'failed: the %s run %s jobs\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
                 jmap="$(printf '%s\n' "$jraw" | jq -c --arg id "$id" --argjson m "$jmap" '
                     if (.jobs | type) == "array" and (.total_count | type) == "number" then
-                        $m + {($id): {total_count: .total_count, jobs: [.jobs[] | {name, status, conclusion}]}}
+                        $m + {($id): {total_count: .total_count, jobs: [.jobs[] | {name, status, conclusion,
+                            night: ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^night commit (?<s>[0-9a-f]{40})$") | .s] | first)}]}}
                     else error("bad jobs") end' 2>/dev/null)" \
                     || { printf 'failed: the %s run %s jobs did not parse\n' "$NIGHT_WF" "$id" > "$raw/read"; return 1; }
                 ;;
@@ -618,37 +628,55 @@ inrun_rows() {
     mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
     { awk -F '\t' -v R="$id" '$1 != R' "$raw/attempts.tsv" 2>/dev/null; printf '%s\t%s\n' "$id" "$att"; } > "$raw/attempts.next" && mv -- "$raw/attempts.next" "$raw/attempts.tsv"
 }
-# lanes_rows RAW -> (no --in-run) RAW/runs.tsv with the newest night (scheduled or dispatched) INRUN_WF run whose head is not C re-read: its
-#   pick job chose C (the night's commit), not the run's own head, so its lane jobs check out C and assert it. One REST
-#   read of that run's latest attempt; a job is a row of C only when its own `Assert HEAD is <C>` step succeeded, the
-#   rest of the run votes on nothing. A failed read, or no job that asserted C, leaves the run's rows as they were: on
-#   another commit, so its lanes read not_measured, never green (#5087).
+# lanes_rows RAW -> RAW/runs.tsv with every night run (scheduled or dispatched INRUN_WF) taken off its head, and then the newest
+#   NIGHT_RUNS of them (not the rehearsal's own run) read again by lanes_run: the rule under LANES RUN above. A job that
+#   succeeded without asserting is UNASSERTED; the asset builds have no such step and count as they stand, in a run on C only.
+#   A list not read, or empty, is not an answer: its jobs, or with none listed the whole run, hold their lanes (#7073).
+NIGHT_RUNS=12 # nine night runs start between the 20:00 build and the train
 lanes_rows() {
-    local raw="$1" c id
+    local raw="$1" c id ids
     c="$(cat "$raw/C" 2>/dev/null)"
-    id="$(awk -F '\t' -v W="$INRUN_WF" -v C="$c" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $7 > t { t = $7; id = $3; h = $6 } END { if (id != "" && h != C) print id }' "$raw/runs.tsv")"
+    ids="$(awk -F '\t' -v W="$INRUN_WF" -v R="${INRUN:-}" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") && $3 != R && !seen[$3]++ { print $7 "\t" $3 ":" $6 }' "$raw/runs.tsv" | sort -r | awk -F '\t' -v n="$NIGHT_RUNS" 'NR <= n { print $2 }')"
+    awk -F '\t' -v OFS='\t' -v W="$INRUN_WF" '$2 == W && ($4 == "schedule" || $4 == "workflow_dispatch") { $6 = "unasserted" } { print }' "$raw/runs.tsv" > "$raw/runs.next" && mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
+    for id in $ids; do lanes_run "$raw" "$c" "${id%:*}" "${id#*:}"; done
+}
+lanes_unread() { # lanes_unread RAW C RUN-ID: the jobs the run ran read UNREAD, on C; with no job listed at all, one #unread row
+    awk -F '\t' -v OFS='\t' -v C="$2" -v R="$3" 'FNR == NR { if ($3 == R && $10 != "") { any = 1; if ($12 != "SKIPPED") f = 1 }; next }
+        $3 == R && f { $6 = C; if ($10 != "" && $12 != "SKIPPED") $12 = "UNREAD" }
+        $3 == R && !any && !got++ { $6 = C; $10 = "#unread" } { print }' "$1/runs.tsv" "$1/runs.tsv" > "$1/runs.next" && mv -- "$1/runs.next" "$1/runs.tsv"
+}
+lanes_run() { # lanes_run RAW C RUN-ID RUN-HEAD
+    local raw="$1" c="$2" id="$3"
     case "$id" in ''|*[!0-9]*) return 0 ;; esac
     MAX_CALLS=$((MAX_CALLS + 1))
-    call_ok || return 0
+    call_ok || { lanes_unread "$raw" "$c" "$id"; return 0; }
     gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '
         (.jobs // []) as $j
         | ($j[] | [.name, .status, (.conclusion // ""), (.started_at // ""), (.completed_at // ""),
-             ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^Assert HEAD is (?<s>[0-9a-f]{40})$") | .s] | first // "")]
+             ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^Assert HEAD is (?<s>[0-9a-f]{40})$") | .s] | first // ""),
+             ([(.steps // [])[] | select(.conclusion == "success") | (.name // "") | capture("^night commit (?<s>[0-9a-f]{40})$") | .s] | first // "")]
              | map(tostring) | join("\t")),
-          (if (.total_count // 0) > ($j | length) then "#truncated\tcompleted\ttruncated\t\t\t" else empty end)' > "$raw/lanes.jobs.tsv" 2>/dev/null \
-        || { : > "$raw/lanes.jobs.tsv"; return 0; }
-    awk -F '\t' -v OFS='\t' -v C="$c" -v R="$id" '
-        FILENAME == ARGV[1] { if ($1 == "#truncated" || $6 == C) { n++; J[n] = $0 }; next }
+          (if (.total_count // 0) > ($j | length) then "#truncated\tcompleted\ttruncated\t\t\t\t" else empty end)' > "$raw/lanes.jobs.tsv" 2>/dev/null \
+        || : > "$raw/lanes.jobs.tsv"
+    [ -s "$raw/lanes.jobs.tsv" ] || { lanes_unread "$raw" "$c" "$id"; return 0; }
+    awk -F '\t' -v OFS='\t' -v C="$c" -v R="$id" -v HEAD="$4" '
+        FILENAME == ARGV[1] { L[++m] = $0; if ($6 == C || $7 == C) forc = 1; next }
         $3 == R { if (!(R in got)) { got[R] = 1; for (i = 1; i <= 9; i++) H[i] = $i } ; old[++o] = $0; next }
         { print }
         END {
+            for (k = 1; k <= m; k++) {
+                split(L[k], a, "\t"); co = toupper(a[3]); if (co == "CANCELLED") co = "UNASSERTED" # cancelled or timed out: no pass, no older run
+                if (a[1] != "#truncated" && a[6] != C) {
+                    asset = (a[1] ~ /^(pv|all \[\[bin\]\]s|apr \((cuda|cpu)\)) /) # the asset builds have no assert step
+                    if (HEAD != C && !(forc && !asset && co != "SKIPPED")) continue
+                    if (!asset && toupper(a[2]) == "COMPLETED" && co !~ /^(FAILURE|TIMED_OUT|STARTUP_FAILURE|SKIPPED)$/) co = "UNASSERTED"
+                }
+                J[++n] = L[k]; CO[n] = co; cnt[a[1]]++
+            }
             if (n == 0) { for (i = 1; i <= o; i++) print old[i]; exit }
             for (k = 1; k <= n; k++) {
-                split(J[k], a, "\t"); cnt[a[1]]++
-            }
-            for (k = 1; k <= n; k++) {
                 split(J[k], a, "\t")
-                print H[1], H[2], H[3], H[4], H[5], C, H[7], H[8], H[9], a[1], toupper(a[2]), toupper(a[3]), a[4], a[5], cnt[a[1]]
+                print H[1], H[2], H[3], H[4], H[5], C, H[7], H[8], H[9], a[1], toupper(a[2]), CO[k], a[4], a[5], cnt[a[1]]
             }
         }' "$raw/lanes.jobs.tsv" "$raw/runs.tsv" > "$raw/runs.next" && mv -- "$raw/runs.next" "$raw/runs.tsv"
 }
@@ -945,6 +973,26 @@ self_test() {
     row unread_attempt_is_not_measured 0 "attempt not read" "RELEASABLE H=" -- st_decide "$d"
     d="$tmp/info"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
     row info_lane_red_leaves_the_verdict 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_decide "$d"
+    st_cimain() { decide "$(grep '^ci-main;' <<<"$LANES")" "$1" 2026-10-04T06:00:00Z; cat "$1/line" "$1/lanes.tsv"; }
+    ci_rows() { printf 'rollup\t.github/workflows/ci.yml\t%s\t%s\tmain\t%s\t2026-10-04T01:00:00Z\tCOMPLETED\tSUCCESS\t%s\tCOMPLETED\tSUCCESS\t2026-10-04T01:01:00Z\t2026-10-04T02:00:00Z\t1\n' "$1" "$2" "$ST_C" 'ci / gate' "$1" "$2" "$ST_C" workspace-test; }
+    d="$tmp/quick"; fixture "$d"; ci_rows 501 push > "$d/runs.tsv"; printf '501\t1\n' > "$d/attempts.tsv"
+    row ci_main_push_run_alone_is_quick_only 0 "quick run only: run 501" "RELEASABLE H=" -- st_cimain "$d"
+    d="$tmp/fullrun"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push; } > "$d/runs.tsv"; printf '502\t1\n501\t1\n' > "$d/attempts.tsv"
+    row ci_main_reads_the_full_run 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_cimain "$d"
+    st_push() { d="$tmp/push$1$3"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed "$2"; } > "$d/runs.tsv"; printf '502\t1\n501\t%s\n' "$1" > "$d/attempts.tsv"; st_cimain "$d"; }
+    row ci_main_a_red_push_run_beside_a_green_full_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 's/SUCCESS/FAILURE/g' red
+    row ci_main_a_retried_push_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 2 '' retried
+    row ci_main_a_push_run_still_running_holds 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/COMPLETED/IN_PROGRESS/' running
+    row ci_main_asks_for_the_green_push_runs_attempt 0 "501" "" -- evaluate "$(grep '^ci-main;' <<<"$LANES")" "$tmp/push2retried" cand
+    row ci_main_a_full_run_alone_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '1,$d' alone
+    row ci_main_a_push_run_with_no_job_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '2d;s/ci \/ gate\tCOMPLETED\tSUCCESS/\t\t/' nojob
+    row ci_main_a_push_run_cancelled_after_its_start_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/SUCCESS/CANCELLED/g' cancelled
+    row ci_main_a_cancelled_push_run_with_a_failed_job_is_red 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 '1s/SUCCESS/CANCELLED/g;2s/SUCCESS/CANCELLED/;2s/SUCCESS/FAILURE/' half
+    d="$tmp/other"; fixture "$d"; { ci_rows 502 schedule; ci_rows 501 push | sed 's/SUCCESS/FAILURE/g'; ci_rows 503 push | sed "s/$ST_C/$ST_X/g;s/T01:00:00Z/T02:00:00Z/"; } > "$d/runs.tsv"; printf '502\t1\n501\t1\n503\t1\n' > "$d/attempts.tsv"
+    row ci_main_another_commits_push_run_is_not_counted 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
+    d="$tmp/two"; fixture "$d"; { ci_rows 502 schedule; ci_rows 500 push | sed 's/T01:00:00Z/T00:30:00Z/'; ci_rows 501 push | sed 's/SUCCESS/FAILURE/g'; } > "$d/runs.tsv"; printf '502\t1\n500\t1\n501\t1\n' > "$d/attempts.tsv"
+    row ci_main_the_newest_push_run_decides 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_cimain "$d"
+    row ci_main_a_cut_push_answer_is_not_measured 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 '2s/workspace-test\tCOMPLETED\tSUCCESS/#truncated\tCOMPLETED\tTRUNCATED/' cut
     # LAB (#5147): a lane moved off the verdict votes like info -- its red is a ticket, never NOT RELEASABLE
     st_lab() { decide "${ST_LANES/i-d;info;/i-d;lab;}" "$1" 2026-10-04T06:00:00Z; cat "$1/line"; grep "^i-d" "$1/lanes.tsv" | cut -f1-3; }
     d="$tmp/lab"; fixture "$d"; sed -i '/\t401\t/s/\tCOMPLETED\tSUCCESS\t2026-10-04T03:01/\tCOMPLETED\tFAILURE\t2026-10-04T03:01/' "$d/runs.tsv"
@@ -1157,6 +1205,8 @@ GH
     row night_pick_keeps_in_progress_upstream_run 0 "none	the night nightly.yml run 901 is in_progress" "$ST_C" -- st_pick running "" "$tmp/night-jobs-upstream.json"
     row night_pick_refuses_cut_jobs_list 0 "none	the jobs of nightly.yml run 901 are cut short" "$ST_X" -- st_pick cutjobs "" "$tmp/night-jobs-cut.json"
     row night_pick_keeps_zero_job_run 0 "$(printf '901\t2026-10-04T05:00:00Z\t%s' "$ST_C")" "none" -- st_pick zero "" "$tmp/night-jobs-zero.json"
+    printf '{"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success","night":"%s"}]}}\n' "$ST_X" > "$tmp/night-jobs-night.json"
+    row night_pick_takes_the_night_commit_over_the_run_head 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_X")" "" -- st_pick ok "" "$tmp/night-jobs-night.json"
     st_fetch_night() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" st_fetch "n$1"; }
     st_fetch_pick() { CALLS=0; STUB_NIGHT="$tmp/night-$1.json" STUB_NJOBS="${2:-}" st_fetch "p$1" > /dev/null; cat "$tmp/fp$1/night"; }
     row a_push_only_night_fails_the_read 0 "failed: no scheduled or dispatched nightly.yml run on main" "GraphQL" -- st_fetch_night push
@@ -1168,6 +1218,11 @@ GH
     row night_head_skips_assets_rehearsal_run 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick_assets
     st_fetch_njfail() { CALLS=0; STUB_NJOBS_FAIL=901 STUB_NIGHT="$tmp/night-preflight.json" st_fetch "njfail"; }
     row night_head_fails_closed_when_jobs_unread 0 "failed: the nightly.yml run 901 jobs" "$ST_C" -- st_fetch_njfail
+    cp "$tmp/night-ok.json" "$tmp/night-nstep.json"; cp "$tmp/night-ok.json" "$tmp/night-nskip.json"
+    st_step() { printf '{"900":{"total_count":1,"jobs":[{"name":"gate","status":"completed","conclusion":"success","steps":[{"name":"night commit %s","conclusion":"%s"}]}]}}\n' "$ST_X" "$1"; }
+    st_step success > "$tmp/night-jobs-step.json"; st_step skipped > "$tmp/night-jobs-skip.json"
+    row night_head_reads_the_night_commit_from_its_step 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_X")" "" -- st_fetch_pick nstep "$tmp/night-jobs-step.json"
+    row night_head_ignores_a_skipped_night_commit_step 0 "$(printf '900\t2026-10-04T04:00:00Z\t%s' "$ST_C")" "$ST_X" -- st_fetch_pick nskip "$tmp/night-jobs-skip.json"
     # the late-start night: the producers ran on C1, main moved on to C2 before the read. The line judges C1, and a lane whose
     #   only run is on C2 is a setup fault, not_measured, with C2 in its row
     mkdir -p "$tmp/ls/bin"
@@ -1314,6 +1369,9 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         '  *graphql*) cat "$STUB_GQL" ;;' \
         '  *actions/runs/7001/attempts/*) jq -r "$q" "$STUB_JOBS" ;;' \
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
+        '  *actions/runs/940/jobs*) [ -n "${STUB_DJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_DJOBS" ;;' \
+        '  *actions/runs/901/jobs*) case "${STUB_NJOBS:-}" in "") echo 1 ;; fail) exit 1 ;; *) jq -r "$q" "$STUB_NJOBS" ;; esac ;;' \
+        '  *actions/runs/950/jobs*) [ -n "${STUB_MJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_MJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
     if [ "$INRUN_WF" = "$INRUN_MODELS_WF" ]; then
@@ -1368,7 +1426,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
     ir_case base schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_asserted_lane_jobs_vote_on_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_ir base
     row inrun_a_lane_row_is_the_run_on_c 0 "$(printf 'l-gpu\tverdict\tgreen\t%s ^cleanroom-gpu$\t7001\t%s\tsuccess\t1' "$INRUN_WF" "$ST_C")" "" -- st_ir base
-    row inrun_reads_the_runs_attempt_once 0 "read=ok calls=5" "" -- st_ir base
+    row inrun_reads_the_runs_attempt_once 0 "read=ok calls=7" "" -- st_ir base
     st_ir_budget() { MAX_CALLS=4; st_ir base; }
     row inrun_adds_its_two_calls_to_the_budget 0 "RELEASABLE H=$ST_C" "attempt not read" -- st_ir_budget
     ir_case red schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$(ir_job 'lanes / cleanroom-gpu' completed '"failure"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
@@ -1443,11 +1501,16 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
     }
     ir_gqld deep "$ST_C" SUCCESS false; ir_gqld deepred "$ST_C" FAILURE false; ir_gqld deepskip "$ST_C" SKIPPED false
     ir_gqld deepx "$ST_X" SUCCESS false; ir_gqld deepcut "$ST_C" SUCCESS true
+    # the job list of run 940 as the REST read gives it: its lanes too count only by their own assert step
+    dj() { printf '{"total_count":%s,"jobs":[%s,%s]}\n' "$2" "$(ir_job deep-doctests completed "\"$1\"" "$3" success)" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)"; }
+    dj success 2 "$ST_C" > "$tmp/ir/djobs-deep.json"; dj failure 2 "$ST_C" > "$tmp/ir/djobs-deepred.json"
+    dj skipped 2 none > "$tmp/ir/djobs-deepskip.json"; dj success 2 "$ST_X" > "$tmp/ir/djobs-deepx.json"
+    dj success 9 "$ST_C" > "$tmp/ir/djobs-deepcut.json"
     # st_ird NAME GQL -> st_ir NAME over tmp/ir/gql-GQL.json, with the lane l-deep beside the in-run lanes
     st_ird() {
         local ST_IR_LANES="$ST_IR_LANES
 l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$"
-        st_ir "$1" "$tmp/ir/gql-$2.json"
+        STUB_DJOBS="$tmp/ir/djobs-$2.json" st_ir "$1" "$tmp/ir/gql-$2.json"
     }
     row inrun_another_lanes_run_on_c_is_read 0 "$(printf 'l-deep\tverdict\tgreen\t%s ^deep-doctests$\t940\t%s\tsuccess\t1' "$INRUN_WF" "$ST_C")" "NOT RELEASABLE" -- st_ird base deep
     row inrun_another_lanes_failure_is_red 0 "NOT RELEASABLE: l-deep, 940" "RELEASABLE H=" -- st_ird base deepred
@@ -1459,28 +1522,98 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     #   900 picked C but ran on X, then judge ST_IR_LANES; NAME "noread" has no job list, "onc" leaves run 900 on C
     st_lr() {
         local f="$tmp/lr/$1"; mkdir -p "$f"; : > "$f/jobs.json.log"
-        if [ "$1" = onc ]; then cp "$tmp/ir/gql.json" "$f/gql.json"
+        if [[ $1 == onc* ]]; then cp "$tmp/ir/gql.json" "$f/gql.json"
+        elif [ "$1" = tenth ]; then  # nine night runs newer than 900, as nine crons start between 20:00 and 04:30
+            jq -c --argjson run 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $run) | .checkSuite.commit.oid) |= $x | .data.w1.runs.nodes |= (. + [range(901; 910) as $i
+                | (map(select(.databaseId == $run))[0] | .databaseId = $i | .createdAt = "2026-10-04T03:0\($i - 900):00Z")])' "$tmp/ir/gql.json" > "$f/gql.json"
         elif [ "$1" = disp ]; then jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id)) |= (.checkSuite.commit.oid = $x | .event = "workflow_dispatch")' "$tmp/ir/gql.json" > "$f/gql.json"
         else jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"; fi
         printf '{"total_count":3,"jobs":[%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" \
             "$(ir_job cleanroom-gpu completed "\"${3:-success}\"" "${2:-$ST_C}" success)" "$(ir_job publish-dryrun completed '"success"' "${4:-$ST_C}" success)" > "$f/jobs.json"
-        local lj="$f/jobs.json"; [ "$1" != noread ] || lj=""
+        local lj="$f/jobs.json"; [[ $1 != *noread ]] || lj=""
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
         COMMIT="$ST_C"; INRUN=""; CALLS=0
-        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$lj" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$lj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
         printf 'read=%s calls=%s jobreads=%s\n' "$(cat "$f/read")" "$CALLS" "$(wc -l < "$f/jobs.json.log")"
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
     }
     row lanes_a_scheduled_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr base
     row lanes_a_dispatched_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr disp
-    row lanes_a_run_already_on_c_reads_no_job_list 0 "jobreads=0" "" -- st_lr onc
+    row lanes_a_run_on_c_is_read_too 0 "jobreads=" "jobreads=0" -- st_lr onc
+    row lanes_a_run_on_c_that_asserted_another_commit_is_not_c 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_other "$ST_X" success "$ST_X"
+    row lanes_a_run_on_c_with_no_assert_step_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_none none success none
+    row lanes_a_run_on_c_with_an_unread_job_list_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_noread
+    row lanes_the_tenth_newest_night_run_is_still_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr tenth
     row lanes_a_job_that_asserted_another_commit_votes_on_nothing 0 "NOT RELEASABLE" "" -- st_lr other "$ST_X" success
     row lanes_a_red_job_that_asserted_c_is_red 0 "run 900: cleanroom-gpu=failure" "" -- st_lr red "$ST_C" failure
-    row lanes_an_unread_job_list_leaves_the_run_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr noread
-    row lanes_a_run_where_no_job_asserted_c_stays_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
+    row lanes_an_unread_job_list_is_named_and_not_measured 0 "run 900: its job list could not be read" "RELEASABLE H=" -- st_lr noread
+    row lanes_a_run_where_no_job_asserted_c_is_on_no_commit 0 "newest run 900 on unasserted" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
+    st_lr2() {
+        local f="$tmp/lr/two"; mkdir -p "$f"
+        jq -c --argjson run 900 --argjson other 950 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $run or .databaseId? == $other) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" > "$f/jobs.json"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    row lanes_every_night_run_off_c_is_re_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr2
+    # #7073: a build leg that says nothing, and a newer run that cannot be read: no other result stands in for either
+    st_q() { # st_q NAME AARCH64-ASSERT-SHA|"" NEWER-RUN-901(none|unread|quiet)
+        local f="$tmp/q/$1" x=x86_64-unknown-linux-gnu a=aarch64-unknown-linux-gnu ac=success legs; [ -n "$2" ] || ac=skipped; mkdir -p "$f"; : > "$f/jobs.json.log"
+        local ST_IR_LANES="$ST_IR_LANES
+$(grep '^deep-bins-build;' <<<"$LANES")"
+        legs="$(printf '[{"name":"%s on yoga","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"%s on gx10","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]' "$x" "$a")"
+        jq -c --argjson run 900 --argjson b "$legs" --arg x "$ST_X" --arg n "$3" '(.data.w1.runs.nodes[] | select(.databaseId == $run)) |= (.checkSuite.commit.oid = $x | .checkSuite.checkRuns.nodes += $b)
+            | if $n == "none" then . else .data.w1.runs.nodes += [.data.w1.runs.nodes[] | select(.databaseId == $run) | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z"
+                | (.checkSuite.checkRuns.nodes[] | select(.name == "cleanroom-gpu") | .conclusion) = "FAILURE"] end' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":5,"jobs":[%s,%s,%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
+            "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" \
+            "$(ir_job "$a on gx10" completed "\"$ac\"" "$2" success)" > "$f/jobs.json"
+        local nj=""; [ "$3" != unread ] || nj=fail; [ "$3" != quiet ] || { nj="$f/n.json"; printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"skipped"')" > "$nj"; }
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$nj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    row lanes_both_build_legs_that_asserted_c_are_green 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_q both "$ST_C" none
+    row lanes_a_quiet_build_leg_is_not_measured 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q quiet "" none
+    row lanes_an_older_run_does_not_stand_in_for_a_quiet_leg 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q older "$ST_C" quiet
+    row lanes_a_newer_red_run_that_cannot_be_read_stops_the_older_green 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_q unread "$ST_C" unread
+    # st_new NAME HEAD JOB...: run 900 is green on C; run 901, newer and on HEAD, has these jobs (none: an empty list)
+    st_new() {
+        local f="$tmp/new/$1" h="$2" x=x86_64-unknown-linux-gnu a=aarch64-unknown-linux-gnu; shift 2; mkdir -p "$f"; : > "$f/jobs.json.log"
+        local ST_IR_LANES="$ST_IR_LANES
+$(grep '^deep-bins-build;' <<<"$LANES")"
+        printf '{"total_count":4,"jobs":[%s,%s,%s,%s]}\n' "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" \
+            "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"success"' "$ST_C" success)" > "$f/jobs.json"
+        printf '{"total_count":%s,"jobs":[%s]}\n' "$#" "$(IFS=,; printf '%s' "$*")" > "$f/n.json"
+        jq -c --slurpfile o "$f/jobs.json" --slurpfile n "$f/n.json" --arg h "$h" '
+            def seen($l): [$l[0].jobs[] | {name, status: (.status | ascii_upcase), conclusion: ((.conclusion // "") | ascii_upcase), startedAt: "s", completedAt: "e"}];
+            .data.w1.runs.nodes[0].checkSuite.checkRuns.nodes = seen($o)
+            | .data.w1.runs.nodes += [.data.w1.runs.nodes[0] | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z" | .checkSuite.commit.oid = $h
+                | .checkSuite.checkRuns.nodes = seen($n) | if any($n[0].jobs[]; .status != "completed") then .checkSuite.status = "IN_PROGRESS" else . end]' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$f/n.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    local died; died="$(ir_job cleanroom-gpu completed '"failure"' "$ST_C" skipped)"
+    row lanes_a_newer_run_that_died_before_its_assert_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new died "$ST_C" "$died"
+    row lanes_a_run_off_c_that_names_c_and_died_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new named "$ST_X" "$died" '{"name":"night commit","status":"completed","conclusion":"success","steps":[{"name":"night commit '"$ST_C"'","conclusion":"success"}]}'
+    row lanes_a_dead_job_beside_a_green_sibling_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new sib "$ST_X" "$died" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)"
+    row lanes_a_newer_run_still_queued_is_not_read_past 0 "in progress: run 901" "RELEASABLE H=" -- st_new queued "$ST_C" "$(ir_job cleanroom-gpu queued null)"
+    row lanes_a_newer_success_that_never_asserted_is_not_measured 0 "never said they checked out the commit: cleanroom-gpu" "RELEASABLE H=" -- st_new noassert "$ST_C" "$(ir_job cleanroom-gpu completed '"success"')"
+    row lanes_a_newer_empty_job_list_is_a_failed_read 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_new empty "$ST_C"
+    row lanes_a_failed_asset_build_is_red 0 "NOT RELEASABLE: deep-bins-build, 901" "RELEASABLE H=" -- st_new asset "$ST_C" "$(ir_job 'all [[bin]]s x86_64-unknown-linux-gnu on yoga' completed '"failure"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
+    row lanes_green_asset_builds_count_as_on_main 0 "$(printf 'green\t%s -unknown-linux-gnu on \t901' "$INRUN_WF")" "" -- st_new assets "$ST_C" "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"success"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
+    row lanes_asset_builds_of_another_commit_are_not_counted 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_new foreign "$ST_X" '{"name":"night commit","status":"completed","conclusion":"success","steps":[{"name":"night commit '"$ST_C"'","conclusion":"success"}]}' "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"failure"')"
+    row lanes_a_newer_job_that_timed_out_after_its_assert_is_not_measured 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_new timeout "$ST_C" "$(ir_job cleanroom-gpu completed '"cancelled"' "$ST_C" success)"
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
-        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$tmp/ir/gql.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$tmp/ir/gql.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line"; awk -F "\t" "\$1 == \"l-mod\"" "$f/lanes.tsv"
     }
     row without_in_run_the_models_lane_is_its_own_run 0 "$(printf 'l-mod\tverdict\tgreen\t%s ^models$\t950\t%s\tsuccess\t1' "$INRUN_MODELS_WF" "$ST_C")" "" -- st_noir
@@ -1581,7 +1714,7 @@ m45_commit_ok_always_passes	s/^commit_ok() {$/commit_ok() { return 0/
 m46_normalize_reads_the_head	s/(.data.repository.object \/\/ .data.repository.defaultBranchRef.target) as \$c/.data.repository.defaultBranchRef.target as $c/
 m47_query_ignores_the_commit	s/(if \$commit == "" then/(if true then/
 m48_commit_read_from_the_head	s/(.data.repository.object \/\/ .data.repository.defaultBranchRef.target) | .oid/.data.repository.defaultBranchRef.target.oid/
-m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" && inrun_rows "\$raw" || return 0; fi$/    :/
+m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" || return 0; fi$/    :/;s/^    if \[ -n "\$INRUN" \]; then inrun_rows "\$raw" || return 0; fi$/    :/
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
 m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^(" IL ")\$" && \$1 != M { next }$/        0 { next }/
@@ -1623,10 +1756,10 @@ m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
 m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
-m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$7 > t/\$4 == "schedule" \&\& \$7 > t/
+m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$3 != R/$4 == "schedule" \&\& $3 != R/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
-m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? "setup fault: /(0 ? "setup fault: /
+m90_setup_fault_unprinted	s/(pwhy == "" \&\& other != "" ? (OH ==/(0 ? (OH ==/
 m140_disabled_producer_reads_as_setup_fault	s/WS\[WF\[i\]\] !~ \/^(active)?$\//0/
 m91_receipt_drops_read_c	/# read C\\t%s\\t%s\\n/d
 m92_after_now_night_counts	s/ and ((.created_at | fromdateiso8601) <= \$t)//
@@ -1642,10 +1775,23 @@ m101_stale_pin_never_replaces_the_line	s/^    \[ -z "\$fresh" \] || line=/    : 
 m102_bundle_line_unprinted	s/bundle=%s sums=/bundle-off=%s sums=/
 m103_pinned_freshness_skipped	s/^    if \[ "\$PIN" != unpinned \]; then$/    if false; then/
 m104_empty_fresh_read_is_fresh	s/^    \[ -s "\$1\/fresh" \] || {/    true || {/
-m105_lanes_run_never_reread	s/^    \[ -n "\$INRUN" \] || lanes_rows "\$raw"$/    :/
-m106_lanes_assert_ignored	s/if (\$1 == "#truncated" || \$6 == C) { n++/if (1) { n++/
+m105_lanes_run_never_reread	s/^    lanes_rows "\$raw" || .*$/    :/
+m106_lanes_assert_ignored	s/a\[1\] != "#truncated" \&\& a\[6\] != C/0/
 m107_lanes_unread_run_dropped	s/if (n == 0) { for (i = 1; i <= o; i++) print old\[i\]; exit }/if (n == 0) exit/
-m108_lanes_run_on_c_reread	s/if (id != "" \&\& h != C) print id/if (id != "") print id/
+m108_lanes_run_on_c_not_reread	s/do lanes_run "\$raw"/do [ "${id#*:}" = "$c" ] || lanes_run "$raw"/
+m127_night_rows_keep_their_head	s/{ \$6 = "unasserted" } { print }/{ print }/
+m128_only_eight_night_runs_read	s/^NIGHT_RUNS=12 .*$/NIGHT_RUNS=8/
+m129_one_build_leg_is_enough	/^deep-bins-build;/s/ on ;2$/ on /
+m130_a_short_run_falls_to_an_older_one	s/required job(s) present"; return "unread"/required job(s) present"; return "void"/
+m131_an_unread_run_stays_off_c	s/$3 == R \&\& f { \$6 = C; /$3 == R \&\& f { /
+m132_an_unread_job_is_not_seen	s/(JC\[r, k\] == "UNREAD" \&\& /(0 \&\& /
+m147_asset_builds_judged_by_an_assert	s/asset = (a\[1\] ~ /asset = 0 \&\& (a[1] ~ /
+m148_an_unasserted_success_counts	s/co = "UNASSERTED"/co = co/
+m149_a_named_commit_is_not_read	s/|| \$7 == C) forc = 1/) forc = 1/
+m150_an_empty_list_keeps_the_older	s/^    \[ -s "\$raw\/lanes\.jobs\.tsv" \] || /    true || /
+m151_an_unasserted_job_votes	s/if (noa != "") {/if (0) {/
+m152_a_cancelled_job_is_passed_over	s/if (co == "CANCELLED") co = "UNASSERTED"/if (0) co = ""/
+m157_an_asset_build_of_another_commit_counted	s/(forc && !asset && co != "SKIPPED")/(forc && co != "SKIPPED")/
 m109_self_test_runs_the_bundle	s/ \&\& SCRIPT_PATH="\$tmp\/self\/\${SCRIPT_PATH##\*\/}" || exit 3/ || exit 3/
 m110_lab_lanes_vote	s/\$2 == "verdict" { nv++/($2 == "verdict" || $2 == "lab") { nv++/
 m112_edge_lane_flipped_to_verdict	/^edge;lab;/s/^edge;lab;/edge;verdict;/
@@ -1658,6 +1804,19 @@ m118_empty_jobs_skipped	s/(\$j\.jobs | length) > 0 and //
 m119_verdict_lanes_ignored_in_night_pick	s/\$2 == "verdict" && \$4 == w && \$6 != ""/0/
 m120_assets_rehearsal_run_picked	s/(\$ns | any(\.name == \$assets)) or /false or /
 m121_in_progress_upstream_skipped	s/\$r\.status == "completed" and /true and /
+m122_ci_main_reads_quick_runs	/^LANES=.ci-main;/s/\^(schedule|workflow_dispatch)\$;/^push$;/
+m123_quick_run_not_named	s/if (pick == "" && pu != "" && pwhy == "")/if (0)/
+m153_a_push_run_never_refuses	s/L\[i\] == "ci-main" \&\& pst != "red" \&\& (s/0 \&\& (s/
+m154_a_retried_push_run_passes	s/(s != "green" || att != 1)/(s != "green")/
+m155_the_push_runs_attempt_not_asked	s/if (MODE == "cand" && s == "green") print pu/if (0) print pu/
+m156_a_running_push_run_passes	s/(s != "green" || att != 1)/(s == "red" || att != 1)/
+m158_a_commit_without_a_push_run_passes	s/L\[i\] == "ci-main" \&\& pst != "red"/pu != "" \&\& pst != "red"/
+m159_another_commits_push_run_counted	s/\&\& RH\[r\] == C \&\& (pu == ""/\&\& (pu == ""/
+m160_the_oldest_push_run_picked	s/RC\[r\] > RC\[pu\]/RC[r] < RC[pu]/
+m161_a_cut_push_answer_passes	s/(s != "green" || att != 1)/((s != "green" \&\& s != "unread") || att != 1)/
+m124_night_commit_step_ignored	s/(\[\$j\.jobs\[\]\.night | strings\] | first) \/\/ \$r\.head_sha/$r.head_sha/
+m125_skipped_night_step_counted	s/select(\.conclusion == "success") | (\.name \/\/ "") | capture("\^night commit/(.name \/\/ "") | capture("^night commit/
+m126_only_the_newest_run_is_re_read	s/-v n="\$NIGHT_RUNS"/-v n=1/
 '
 # each planted mutant must change the file, still parse, and turn at least one row RED
 mutants() {

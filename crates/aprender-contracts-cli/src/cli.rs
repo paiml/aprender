@@ -643,13 +643,13 @@ pub enum DischargeAction {
         /// Run `--leanchecker` WITHOUT the systemd scope (a host with no user systemd). The thread cap still applies
         #[arg(long, requires = "leanchecker")]
         leanchecker_unscoped: bool,
-        /// Also run the comparator: `lake env lean --run scripts/Comparator.lean Challenge/*.lean` on the BUILT
-        /// tree. Each EV-7a challenge must be closed by a sorry-free solution of the SAME statement (sha256 of
-        /// the canonical type). No Challenge file, or zero rows, declines (PVL-001 EV-7b, #4201)
+        /// Also run the comparator: `lake env lean --run scripts/Comparator.lean` on the BUILT tree, four `Challenge/*.lean`
+        /// files per start. Each EV-7a challenge must be closed by a sorry-free solution of the SAME statement (sha256). No
+        /// Challenge file, or zero rows from one start, declines; with several starts, one with no row rejects (#4201)
         #[arg(long, conflicts_with = "no_lake")]
         comparator: bool,
-        /// Wall-clock limit on each `lake env lean` call (Axioms.lean, the comparator), seconds. A call that
-        /// exceeds it is killed with its process group and rejects: a hang is RED, not a wait (#4239)
+        /// Wall-clock limit on Axioms.lean, and one on all comparator starts together, seconds. What exceeds it is
+        /// killed with its process group and rejects: a hang is RED, not a wait (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
     },
@@ -680,7 +680,7 @@ pub enum DischargeAction {
         /// Run the leanchecker arm WITHOUT the systemd scope (a host with no user systemd). The thread cap still applies
         #[arg(long)]
         leanchecker_unscoped: bool,
-        /// Wall-clock limit on each `lake env` call outside the leanchecker arm, seconds; a timeout rejects (#4239)
+        /// Wall-clock limit on each `lake env` call outside the leanchecker arm (the comparator's starts share one), seconds; a timeout rejects (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
     },

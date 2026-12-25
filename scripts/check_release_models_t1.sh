@@ -322,6 +322,7 @@ fixture_build() {
     cp -- "$2" "$r/scripts/release/autopilot.sh" && cp -- "$3" "$r/scripts/release/models_t1.sh" && cp -- "$ROOT/scripts/release/models_t1_hosts.conf" "$r/scripts/release/" \
         && cp -- "$PARAMS" "$r/scripts/release/lib_release_params.sh" || return 2
     printf '#!/usr/bin/env bash\nexit 0\n' > "$r/scripts/bump-version.sh"
+    printf 'echo "ok full-run -- fixture"\n' > "$r/scripts/release/sha_checks.sh" # the early look (#7073): green
     # the standing release policy autopilot reads: this checkout's reader, and a ladder with no
     # policy (default), one covering every version (FX_POLICY=covers) or one the reader refuses (FX_POLICY=bad)
     mkdir -p "$r/scripts/lib" "$r/contracts" \

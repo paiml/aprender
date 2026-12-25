@@ -513,6 +513,9 @@ pub use gguf::ops::{rms_norm, rms_norm_into};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
+mod lean_cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

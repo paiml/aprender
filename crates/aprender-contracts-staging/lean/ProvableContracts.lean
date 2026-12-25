@@ -97,11 +97,13 @@ import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
 import ProvableContracts.Theorems.SVD.NonNegative
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
+import ProvableContracts.Theorems.Sampling.TinyTemperature
 import ProvableContracts.Theorems.Sampling.TopK
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
 import ProvableContracts.Theorems.Sigmoid.SiluLowerBound
 import ProvableContracts.Theorems.Sigmoid.SiluMonotone
+import ProvableContracts.Theorems.GPU.CacheKeyParity
 import ProvableContracts.Theorems.Sigmoid.SiluZero
 import ProvableContracts.Theorems.Sigmoid.SwigluGating
 import ProvableContracts.Theorems.Sigmoid.SwigluZero

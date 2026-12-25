@@ -1,14 +1,15 @@
 name: Release
 
-# One command: gh workflow run release.yml -f version=0.73.0 [-f dry_run=true]
+# One command: gh workflow run release.yml -f version=0.73.0 -f dry_run=true. Only the dry run goes on (#7073): a real run
+#   of this path stops at its first gate step. To release: scripts/release/prepare_bump.sh, then autopilot.sh (or publish_only).
 # Publish only (aprender#6886): gh workflow run release.yml -f version=0.72.5 -f publish_only=true -f dry_run=false
 #   for a version the promote timer already tagged: no bump, no tag, no push. scripts/release/publish_tagged.sh takes the
 #   night's CRUX receipts for the tag commit from nightly-evidence and runs that commit's cascade-publish.sh, which asks
 #   clean-room on the exact tag commit and the publish preflight. Case table: falsify_publish_tagged.sh.
-# bump on release/X.Y.Z -> infra clean-room on THAT sha -> tag -> cascade publish -> binary-release.
+# one_command.sh is written as: bump on release/X.Y.Z -> infra clean-room on THAT sha -> tag -> cascade publish -> binary-release.
 # KZ-001 item b, aprender#6729. Logic and case table: scripts/release/one_command.sh, falsify_one_command.sh.
 # dry_run=true stops after the bump (WOULD lines): no push, no tag, no publish. Needs no crates.io token.
-# Real run publishes via crates.io Trusted Publishing (OIDC, no stored CARGO_REGISTRY_TOKEN secret) and needs secret
+# A real publish_only run publishes via crates.io Trusted Publishing (OIDC, no stored CARGO_REGISTRY_TOKEN secret) and needs secret
 # INFRA_ACTIONS_READ (clean-room dispatch on paiml/infra; name kept: release_lanes.sh and its falsifier rows reference it).
 # token_auth=true (operator ruling 2026-11-12 07:50Z, until crates.io has a Trusted Publisher for every crate): skip the
 #   OIDC exchange and publish with the stored repo secret CARGO_REGISTRY_TOKEN, the way 0.72.3 went out. Default false.
@@ -93,6 +94,9 @@ jobs:
               exit 1
             fi
             TARGET_SHA="$SHA"
+            # #7073: what this path releases is the version bump one_command.sh makes from $SHA. No full run of that
+            # commit can exist, so a real run stops here and says so. A dry run publishes nothing and goes on.
+            [ "${{ inputs.dry_run }}" = true ] || { echo "::error::This way cannot release: the version commit it makes has no full test run. Release from main: bash scripts/release/prepare_bump.sh ${VERSION}, then --ship, then the autopilot.sh line it prints."; exit 1; }
           fi
           if ! git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
             echo "::error::Release commit $TARGET_SHA is not an ancestor of origin/main (R283)"

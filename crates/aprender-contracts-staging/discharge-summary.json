@@ -1,5 +1,5 @@
 {
-  "tree_sha": "06a5bcc5558abae81eb48a9b901a457d3bf94f11",
+  "tree_sha": "ed6f403f8f96c4fc8b7b6a9a5b2ed0a8091eb3ad",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "164/164",
+  "challenges_closed": "172/172",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "e20cc05e65a6ec2c325a319443fa400c72d6bc775563a78e9be045c23ff4f490",
+      "blake3": "da96e8904c10360a9cdee55141aef2bc3555daea08d84549b1708cff11c8087d",
       "theorems": []
     },
     {
@@ -532,6 +532,19 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/GPU/CacheKeyParity.lean",
+      "blake3": "9e4255dbe4cafc9265147edc432f4c2c12c5e6a4a6f05c4d3e354483d8bf9041",
+      "theorems": [
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.oldKey_collision_witness",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_if_absent_hit",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_if_absent_non_interference"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Gelu/GeluBounds.lean",
       "blake3": "e8bffa9544d895e32e16f71a18cf74467d8cfdee73c8afe543d47df90d39c9a0",
       "theorems": [
@@ -727,6 +740,24 @@
         "ProvableContracts.Sampling.tempScale_mono_le",
         "ProvableContracts.Sampling.tempScale_preserves_argmax",
         "ProvableContracts.Sampling.valid_temperature_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/TinyTemperature.lean",
+      "blake3": "0f5516660e9567f677dda32c81bbb63177707d072fd82387330335faab4be243",
+      "theorems": [
+        "ProvableContracts.TinyTemperature.same_distribution",
+        "ProvableContracts.TinyTemperature.shifted_quotients",
+        "ProvableContracts.TinyTemperature.probabilities",
+        "ProvableContracts.TinyTemperature.weight_below_the_largest",
+        "ProvableContracts.TinyTemperature.likeliest_takes_the_rest",
+        "ProvableContracts.TinyTemperature.equal_logits_share",
+        "ProvableContracts.TinyTemperature.clamp_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.foldl_max_is_largest",
+        "ProvableContracts.TinyTemperature.scaled_takes_the_largest",
+        "ProvableContracts.TinyTemperature.program_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.scaled_moves_next_to_nothing",
+        "ProvableContracts.TinyTemperature.cases_hold"
       ]
     },
     {
