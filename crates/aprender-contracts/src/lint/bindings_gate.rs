@@ -24,7 +24,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::binding::ImplStatus;
-use crate::ontology::extract::code::{positive_control, resolve_all};
+use crate::ontology::extract::code::{positive_control, resolution};
 use crate::ontology::verdict::Verdict;
 
 use super::finding::LintFinding;
@@ -282,7 +282,7 @@ pub fn run_bindings_gate(contract_dir: &Path) -> RatchetOutcome {
                 .into(),
         );
     }
-    let r = resolve_all(contract_dir);
+    let r = resolution(contract_dir);
     if !r.at_workspace_root {
         return RatchetOutcome::Declined(format!(
             "not at a workspace root: `{}` has no [workspace] Cargo.toml beside it, so no binding can be resolved",

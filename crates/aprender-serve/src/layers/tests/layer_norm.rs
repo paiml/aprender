@@ -448,6 +448,87 @@ fn test_softmax_numerical_stability() {
     assert!((sum - 1.0).abs() < 1e-5);
 }
 
+/// Values of mixed sign, so that a swapped index or a reordered sum changes the result.
+fn mixed_values(n: usize, seed: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
+        .collect()
+}
+
+fn to_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|x| x.to_bits()).collect()
+}
+
+/// `Linear::forward` adds one weight row at a time; the reference finishes one output at
+/// a time.
+#[test]
+fn test_linear_forward_equals_the_output_by_output_sum() {
+    let (rows, inputs, outputs) = (3, 7, 5);
+    let x = mixed_values(rows * inputs, 1);
+    let weight = mixed_values(inputs * outputs, 2);
+    let bias = mixed_values(outputs, 3);
+    let mut linear = Linear::new(inputs, outputs).expect("test");
+    linear.weight_mut().copy_from_slice(&weight);
+    linear.bias_mut().copy_from_slice(&bias);
+
+    let mut want = Vec::new();
+    for row in x.chunks_exact(inputs) {
+        for j in 0..outputs {
+            let mut sum = bias[j];
+            for (i, &value) in row.iter().enumerate() {
+                sum += value * weight[i * outputs + j];
+            }
+            want.push(sum);
+        }
+    }
+
+    let input = Tensor::from_vec(vec![rows, inputs], x).expect("test");
+    let output = linear.forward(&input).expect("test");
+    assert_eq!(output.shape(), &[rows, outputs]);
+    assert_eq!(to_bits(output.data()), to_bits(&want));
+}
+
+/// The fused layer normalizes each feature once; the reference does it per output.
+#[test]
+fn test_fused_layer_norm_linear_equals_the_output_by_output_sum() {
+    let (rows, features, outputs) = (3, 7, 5);
+    let eps = 1e-5;
+    let x = mixed_values(rows * features, 4);
+    let norm_weight = mixed_values(features, 5);
+    let norm_bias = mixed_values(features, 6);
+    let weight = mixed_values(features * outputs, 7);
+    let bias = mixed_values(outputs, 8);
+    let mut fused = FusedLayerNormLinear::new(features, outputs, eps).expect("test");
+    fused.norm_weight_mut().copy_from_slice(&norm_weight);
+    fused.norm_bias_mut().copy_from_slice(&norm_bias);
+    fused.linear_weight_mut().copy_from_slice(&weight);
+    fused.linear_bias_mut().copy_from_slice(&bias);
+
+    let mut want = Vec::new();
+    for row in x.chunks_exact(features) {
+        let mean = row.iter().sum::<f32>() / features as f32;
+        let variance = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / features as f32;
+        let inv_std = 1.0 / (variance + eps).sqrt();
+        for j in 0..outputs {
+            let mut sum = bias[j];
+            for (i, &value) in row.iter().enumerate() {
+                let normalized = (value - mean) * inv_std;
+                let transformed = normalized * norm_weight[i] + norm_bias[i];
+                sum += transformed * weight[i * outputs + j];
+            }
+            want.push(sum);
+        }
+    }
+
+    let input = Tensor::from_vec(vec![rows, features], x).expect("test");
+    let output = fused.forward(&input).expect("test");
+    let parallel = fused.forward_parallel(&input).expect("test");
+    assert_eq!(output.shape(), &[rows, outputs]);
+    assert_eq!(parallel.shape(), &[rows, outputs]);
+    assert_eq!(to_bits(output.data()), to_bits(&want));
+    assert_eq!(to_bits(parallel.data()), to_bits(&want));
+}
+
 include!("softmax_preserves_gelu.rs");
 include!("flash_attention.rs");
 include!("scaled_rope.rs");

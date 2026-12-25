@@ -480,7 +480,7 @@ mod tests {
     /// adapter layout produced by `apr finetune` — A:[rank,d_in], B:[d_out,rank]
     /// (see `crates/apr-cli/src/commands/finetune.rs:842,845`). The merge must fold
     /// `W += scale·(B@A)` using THAT indexing, matching the in-repo correct twin
-    /// `QLoRALayer::merge_to_f32` (`crates/aprender-train/src/lora/qlora.rs:240-245`).
+    /// `QLoRALayer::merge_to_f32` (`crates/aprender-train/src/lora/qlora.rs:245-250`).
     ///
     /// Repro (d_in=3, d_out=2, rank=2, alpha=2 → scale=alpha/rank=1, W=zeros):
     ///   A = [[1,0,0],[0,2,0]]  ([rank,d_in])

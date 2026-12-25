@@ -42,6 +42,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
 use crate::ontology::verdict::{Reason, Verdict};
 use crate::proof_status::ProofLevel;
@@ -109,8 +110,8 @@ pub fn run_evidence_gate(contract_dir: &Path) -> EvidenceOutcome {
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
     files.retain(|file| *file != sigma_path);
-    for (file, doc) in files.iter().zip(super::read_values(&files)) {
-        c.observe(&sigma, census_sha.as_deref(), file, doc);
+    for (file, doc) in files.iter().zip(run_memo::documents(&files)) {
+        c.observe(&sigma, census_sha.as_deref(), file, doc.as_deref());
     }
     if c.carrying == 0 {
         return EvidenceOutcome::NoEvidence {
@@ -191,9 +192,9 @@ impl Census {
         sigma: &Sigma,
         census_sha: Option<&str>,
         file: &Path,
-        doc: Option<serde_yaml::Value>,
+        doc: Option<&serde_yaml::Value>,
     ) {
-        let Some(doc) = doc.filter(serde_yaml::Value::is_mapping) else {
+        let Some(doc) = doc.filter(|doc| doc.is_mapping()) else {
             return;
         };
         self.checked += 1;

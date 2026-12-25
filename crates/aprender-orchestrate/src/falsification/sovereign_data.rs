@@ -15,6 +15,7 @@ use std::time::Instant;
 
 /// Evaluate all Sovereign Data Governance checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_data_residency_boundary(project_path),
         check_data_inventory_completeness(project_path),

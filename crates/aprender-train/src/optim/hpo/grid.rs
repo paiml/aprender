@@ -52,37 +52,49 @@ impl GridSearch {
 
     /// Generate all grid configurations
     pub fn configurations(&self) -> Vec<HashMap<String, ParameterValue>> {
-        let param_values: Vec<(String, Vec<ParameterValue>)> = self
+        let axes = self.axes();
+        (0..axes.count).filter_map(|idx| axes.configuration(idx)).collect()
+    }
+
+    /// The grid points per parameter, for reading single configurations.
+    pub(crate) fn axes(&self) -> GridAxes {
+        let axes: Vec<(String, Vec<ParameterValue>)> = self
             .space
             .iter()
             .map(|(name, domain)| (name.clone(), domain_grid_values(domain, self.n_points)))
             .collect();
-
-        // Generate cartesian product
-        Self::cartesian_product(&param_values)
+        // Saturates only for grids far too large to ever be walked.
+        let count = axes.iter().fold(1_usize, |count, (_, v)| count.saturating_mul(v.len()));
+        GridAxes { axes, count }
     }
+}
 
-    fn cartesian_product(
-        param_values: &[(String, Vec<ParameterValue>)],
-    ) -> Vec<HashMap<String, ParameterValue>> {
-        if param_values.is_empty() {
-            return vec![HashMap::new()];
+/// The values of each grid parameter, from which any configuration is built on demand.
+///
+/// The number of configurations is the product of the axis lengths, so holding
+/// them all costs far more than the few a tuner asks for.
+#[derive(Debug, Clone)]
+pub(crate) struct GridAxes {
+    axes: Vec<(String, Vec<ParameterValue>)>,
+    /// Number of configurations: 1 for an empty space, 0 if an axis has no values.
+    count: usize,
+}
+
+impl GridAxes {
+    /// Configuration `idx` of [`GridSearch::configurations`], or None past the last one.
+    ///
+    /// `idx` is read as a number with one digit per axis, the last axis changing fastest.
+    pub(crate) fn configuration(&self, idx: usize) -> Option<HashMap<String, ParameterValue>> {
+        if idx >= self.count {
+            return None;
         }
-
-        let (name, values) = &param_values[0];
-        let rest = param_values.get(1..).unwrap_or_default();
-        let rest_configs = Self::cartesian_product(rest);
-
-        values
-            .iter()
-            .flat_map(|v| {
-                rest_configs.iter().map(move |config| {
-                    let mut new_config = config.clone();
-                    new_config.insert(name.clone(), v.clone());
-                    new_config
-                })
-            })
-            .collect()
+        let mut rest = idx;
+        let mut config = HashMap::with_capacity(self.axes.len());
+        for (name, values) in self.axes.iter().rev() {
+            config.insert(name.clone(), values[rest % values.len()].clone());
+            rest /= values.len();
+        }
+        Some(config)
     }
 }
 
@@ -165,6 +177,54 @@ mod tests {
         // Log scale should give approximately: 1e-4, 1e-3, 1e-2, 1e-1
         assert!(values[0] < 1e-3);
         assert!(values[3] > 1e-2);
+    }
+
+    /// The recursive product `configurations` used to build, kept as the reference.
+    fn cartesian_product(
+        param_values: &[(String, Vec<ParameterValue>)],
+    ) -> Vec<HashMap<String, ParameterValue>> {
+        let Some(((name, values), rest)) = param_values.split_first() else {
+            return vec![HashMap::new()];
+        };
+        let rest_configs = cartesian_product(rest);
+
+        values
+            .iter()
+            .flat_map(|v| {
+                rest_configs.iter().map(move |config| {
+                    let mut new_config = config.clone();
+                    new_config.insert(name.clone(), v.clone());
+                    new_config
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_grid_search_order_matches_recursive_product() {
+        let mut space = HyperparameterSpace::new();
+        let mut expected_count = 1;
+        for (name, domain, len) in [
+            ("lr", ParameterDomain::Continuous { low: 1e-4, high: 1e-1, log_scale: true }, 4),
+            ("batch", ParameterDomain::Discrete { low: 8, high: 10 }, 3),
+            (
+                "act",
+                ParameterDomain::Categorical { choices: vec!["relu".into(), "gelu".into()] },
+                2,
+            ),
+            // No values at all, so no configurations either.
+            ("none", ParameterDomain::Discrete { low: 1, high: 0 }, 0),
+        ] {
+            space.add(name, domain);
+            expected_count *= len;
+
+            let grid = GridSearch::new(space.clone(), 4);
+            let axes = grid.axes();
+            let expected = cartesian_product(&axes.axes);
+            assert_eq!(expected.len(), expected_count);
+            assert_eq!(grid.configurations(), expected);
+            assert_eq!(axes.configuration(expected_count), None);
+        }
     }
 
     #[test]

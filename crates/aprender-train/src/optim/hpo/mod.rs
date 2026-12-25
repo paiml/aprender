@@ -34,6 +34,9 @@ mod tpe;
 mod types;
 
 pub use error::{HPOError, Result};
+// Its only user, `finetune`, is not built for wasm32.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use grid::GridAxes;
 pub use grid::GridSearch;
 pub use hyperband::HyperbandScheduler;
 pub use tpe::TPEOptimizer;

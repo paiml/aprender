@@ -1,4 +1,5 @@
-//! The query heads of the APR cached attention run on several threads for a long cache.
+//! The query heads of the APR cached attention run on several threads for a long cache, and
+//! each head takes all cached rows in one call.
 //! The reference is the loop they replaced, one head after the other: same bits.
 
 use crate::apr_transformer::helpers::{simd_add_weighted, simd_dot_f32};
@@ -61,7 +62,7 @@ fn parallel_heads_equal_one_head_after_the_other() {
             })
             .collect()
     };
-    for (heads, kv_heads, head_dim) in [(8, 2, 16), (8, 8, 16), (6, 1, 24), (7, 3, 19)] {
+    for (heads, kv_heads, head_dim) in [(4, 2, 4), (8, 2, 16), (8, 8, 16), (6, 1, 24), (7, 3, 19)] {
         let hidden = heads * head_dim;
         let model = AprTransformer::new(AprTransformerConfig {
             hidden_dim: hidden,

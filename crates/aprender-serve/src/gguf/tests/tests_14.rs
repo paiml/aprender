@@ -118,10 +118,11 @@ fn test_parity018a_dequantized_weight_cache_production() {
         "PARITY-018a: Initial memory should be 0"
     );
 
-    // Warmup (simulate dequantization)
+    // Warmup (simulate dequantization). The weights are zero because only sizes are checked
+    // here: a non-zero fill makes all 6.7 GB of the 32 layers resident.
     cache.warmup(|_layer_idx| {
-        let up = vec![0.01f32; hidden_dim * intermediate_dim];
-        let down = vec![0.01f32; intermediate_dim * hidden_dim];
+        let up = vec![0.0f32; hidden_dim * intermediate_dim];
+        let down = vec![0.0f32; intermediate_dim * hidden_dim];
         (up, down)
     });
 

@@ -296,7 +296,10 @@ printf -- '\n--- COMPATIBILITY: 0.3.1 consumer code against the facade ---------
 # shown to the reader was produced by a different run, under a different machine
 # state, than the one that decided. #2574 states the rule six lines down; this
 # block predated it. `rc=$?` is read directly and never through a pipe.
-if ( cd "$FACADE_WS" && cargo check --quiet --workspace --all-targets --target-dir "$TD" ) > "$CHECKLOG" 2>&1; then
+# `test --no-run` and not `check`: it compiles the same targets, and the BEHAVIOUR
+# block below then runs these artefacts. A check leaves metadata only, so every
+# target was compiled a second time.
+if ( cd "$FACADE_WS" && cargo test --quiet --workspace --all-targets --no-run --target-dir "$TD" ) > "$CHECKLOG" 2>&1; then
     printf 'ok    27 vendored 0.3.1 examples + probes compile against the facades\n'
 elif [ "$( classify_cargo_failure "$CHECKLOG" )" = 'ENV' ]; then
     report_cargo_env_failure "$CHECKLOG" 'whether 0.3.1 consumer code still compiles'

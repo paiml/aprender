@@ -4,7 +4,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Instant;
+
+use regex::Regex;
 
 use crate::schema::Contract;
 use crate::schema::EnforcementLevel;
@@ -159,8 +162,30 @@ fn collect_test_fns(dir: &Path, tests: &mut HashSet<String>) {
             collect_test_fns(&path, tests);
         } else if path.extension().is_some_and(|e| e == "rs") {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                tests.extend(content.lines().filter_map(test_fn_name));
+                collect_test_fn_names(&content, tests);
             }
+        }
+    }
+}
+
+/// What a line must hold for [`test_fn_name`] to read a name from it. Two patterns on purpose: the
+/// `regex` crate hands a single plain literal to its vectorized substring searcher.
+static TEST_FN_MARKERS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ["fn test_", "fn prop_"].map(|marker| Regex::new(marker).expect("a literal is a valid pattern"))
+});
+
+/// Adds the name [`test_fn_name`] reads from every line of `content`.
+///
+/// The text is searched once per marker and only the lines that hold one are looked at. Asking
+/// every line meant 4.5 million lines over the source tree, for about 96,000 that name a test.
+fn collect_test_fn_names(content: &str, tests: &mut HashSet<String>) {
+    for marker in TEST_FN_MARKERS.iter() {
+        for hit in marker.find_iter(content) {
+            let start = content[..hit.start()].rfind('\n').map_or(0, |i| i + 1);
+            let end = content[hit.end()..]
+                .find('\n')
+                .map_or(content.len(), |i| hit.end() + i);
+            tests.extend(test_fn_name(&content[start..end]));
         }
     }
 }

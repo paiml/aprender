@@ -343,8 +343,8 @@ fn pub_fn_name(trimmed: &str) -> Option<String> {
     (!fn_name.is_empty()).then_some(fn_name)
 }
 
-// One definition, shared with this crate's own build.rs (#4369).
-include!("env_key.rs");
+// One definition, in the leaf crate every build.rs links (#4369).
+pub use build_sha::env_key;
 
 #[cfg(test)]
 mod tests {
@@ -1308,6 +1308,7 @@ bindings:
             r#"println!("cargo:rustc-env=CONTRACT_BINDING_SOURCE=none");"#,
             r#"println!("cargo:rustc-env=CONTRACT_TOTAL={total}");"#,
             r#"let var = provable_contracts::build_helper::env_key(c, e);"#,
+            r#"let var = build_sha::env_key(c, e);"#,
             r#"println!("cargo:rustc-env={k}_PRE_COUNT={}", n);"#,
             r#"//   CONTRACT_{STEM}_{EQ}=<status>"#,
             r#"/// `"x.yaml"` → `"CONTRACT_{}_{}"`"#,
@@ -1356,7 +1357,7 @@ bindings:
         );
         assert!(
             offenders.is_empty(),
-            "build.rs hand-rolls a CONTRACT_* key; call provable_contracts::build_helper::env_key \
+            "build.rs hand-rolls a CONTRACT_* key; call build_sha::env_key \
              (after trimming \".yaml\"):\n{}",
             offenders.join("\n")
         );

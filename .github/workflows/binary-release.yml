@@ -484,6 +484,10 @@ jobs:
           rel=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/releases?per_page=100" \
             | python3 -c 'import json,sys; t=sys.argv[1]; print(json.dumps(next(r for r in json.load(sys.stdin) if r["tag_name"]==t)))' "$TAG")
           rid=$(printf '%s' "$rel" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          # A re-run after a red smoke tests the bytes already on the release; it never replaces them (#4286).
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && printf '%s' "$rel" | python3 -c 'import json,sys; up={a["name"] for a in json.load(sys.stdin)["assets"] if a["state"]=="uploaded"}; sys.exit(not set(sys.argv[1:]) <= up)' "${{ steps.package.outputs.archive }}" "${{ steps.package.outputs.sha }}"; then
+            echo "attempt $GITHUB_RUN_ATTEMPT: $TAG already carries both files; kept"; exit 0
+          fi
           for f in "${{ steps.package.outputs.archive }}" "${{ steps.package.outputs.sha }}"; do
             # --clobber semantics: delete an asset of the same name first
             aid=$(printf '%s' "$rel" | python3 -c 'import json,sys; n=sys.argv[1]; print(next((a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]==n), ""))' "$f")
@@ -492,6 +496,20 @@ jobs:
               --data-binary @"$f" "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f" \
               | python3 -c 'import json,sys; a=json.load(sys.stdin); print("uploaded", a["name"], a["size"], "bytes")'
           done
+      - name: Smoke the released asset on this GPU (gx10, the box that has just built it)
+        # The same test as job smoke-cuda, which runs when no build does. A job of its own asks for
+        # the one ephemeral CUDA runner a second time: 19 seconds of test waited 458 min on v0.82.0.
+        if: matrix.host == 'gx10'
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          for f in smoke_cuda_asset.sh asset_version_check.sh; do
+            git show "FETCH_HEAD:scripts/release/$f" > "$RUNNER_TEMP/$f"
+          done
+          bash "$RUNNER_TEMP/smoke_cuda_asset.sh" "$TAG" "${{ matrix.target }}" "${{ matrix.host }}"
   build-apr-cpu:
     name: apr (cpu) ${{ matrix.target }} on ${{ matrix.host }}
     timeout-minutes: 120
@@ -755,8 +773,10 @@ jobs:
   smoke-cuda:
     name: smoke apr (cuda) on ${{ matrix.host }}
     timeout-minutes: 60
-    needs: verify-apr-assets
-    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.verify-apr-assets.result == 'success' }}
+    # A build job smokes the CUDA asset it has just uploaded. This one is for the release that built
+    # nothing: every asset was already there (a promoted rc, #4286).
+    needs: [assets, verify-apr-assets]
+    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.verify-apr-assets.result == 'success' && needs.assets.outputs.present != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -774,38 +794,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.release.tag_name || inputs.tag }}"
-          T="${{ matrix.target }}"
-          D="$RUNNER_TEMP/apr-cuda-smoke"; rm -rf "$D"; mkdir -p "$D"; cd "$D"
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-          # by listing, not releases/tags/: an rc is a DRAFT until every fleet host runs it (#4327),
-          # and releases/tags/ never returns a draft
-          rel=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/releases?per_page=100" \
-            | python3 -c 'import json,sys; t=sys.argv[1]; print(json.dumps(next(r for r in json.load(sys.stdin) if r["tag_name"]==t)))' "$TAG")
-          for f in "apr-${TAG}-${T}-cuda.tar.gz" "apr-${TAG}-${T}-cuda.tar.gz.sha256"; do
-            aid=$(printf '%s' "$rel" | python3 -c 'import json,sys; n=sys.argv[1]; print(next(a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]==n))' "$f")
-            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o "$f" "$API/releases/assets/$aid"
-          done
-          sha256sum -c "apr-${TAG}-${T}-cuda.tar.gz.sha256"
-          tar xzf "apr-${TAG}-${T}-cuda.tar.gz"
-          # A promoted final (#4286) is its rc's exact bytes, so the archive's top directory
-          # may carry the rc label (apr-vX.Y.Z-rc.N-...). Take the one apr directory it holds.
-          set -- "$D"/apr-v*-"${T}"-cuda/apr
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then echo "::error::expected exactly one apr binary in the archive, found: $*"; exit 1; fi
-          BIN=$1
-          v=$("$BIN" --version | head -1); echo "$v"
-          # #4275: X.Y.Z whole (an rc tag's -rc.N stripped) AND the asset's sha is the tag's commit
-          COMMIT=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/commits/$TAG" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')
-          bash "$GITHUB_WORKSPACE/scripts/release/asset_version_check.sh" "$TAG" "$COMMIT" "$v" || { echo "::error::asset reports '$v', which does not belong to $TAG ($COMMIT)"; exit 1; }
-          [ "$(grep -ac 'libcuda.so' "$BIN")" -ge 1 ] || { echo "::error::downloaded asset is not a CUDA build"; exit 1; }
-          floor=$(objdump -T "$BIN" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
-          echo "highest GLIBC symbol version required: $floor"
-          case "$floor" in GLIBC_2.3[2-9]*|GLIBC_2.[4-9]*) echo "::error::asset requires $floor — built outside the bullseye container (floor must be <= GLIBC_2.31)"; exit 1 ;; esac
-          nvidia-smi -L
-          "$BIN" gpu --json | tee gpu.json
-          grep -q '"gpu_present": true' gpu.json || { echo "::error::apr gpu --json does not see the device on ${{ matrix.host }}"; exit 1; }
-          uuid=$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -1)
-          grep -q "$uuid" gpu.json || { echo "::error::apr gpu reports a different device than nvidia-smi ($uuid)"; exit 1; }
-          echo "smoke ok on ${{ matrix.host }}: $v sees $uuid"
+          bash scripts/release/smoke_cuda_asset.sh "$TAG" "${{ matrix.target }}" "${{ matrix.host }}"
   smoke-cpu:
     name: smoke apr (cpu) on ${{ matrix.host }}
     timeout-minutes: 60
@@ -924,7 +913,7 @@ jobs:
             echo ""
             echo "### apr Binary Release: $TAG - four assets, {cuda,cpu} x {x86_64,aarch64}"
             echo "- cuda build: ${{ needs.build-apr-cuda.result }} · cpu build: ${{ needs.build-apr-cpu.result }} · darwin build (mini): ${{ needs.build-apr-darwin.result }}"
-            echo "- all four on the release: ${{ needs.verify-apr-assets.result }} · smoke cuda (gx10): ${{ needs.smoke-cuda.result }} · smoke cpu (clean-room+intel+gx10): ${{ needs.smoke-cpu.result }}"
+            echo "- all four on the release: ${{ needs.verify-apr-assets.result }} · smoke cuda (gx10): ${{ needs.assets.outputs.present == 'false' && format('in the cuda build, {0}', needs.build-apr-cuda.result) || needs.smoke-cuda.result }} · smoke cpu (clean-room+intel+gx10): ${{ needs.smoke-cpu.result }}"
             echo "  - apr-$TAG-x86_64-unknown-linux-gnu-cuda.tar.gz (+ .sha256)"
             echo "  - apr-$TAG-aarch64-unknown-linux-gnu-cuda.tar.gz (+ .sha256)"
             echo "  - apr-$TAG-x86_64-unknown-linux-gnu-cpu.tar.gz (+ .sha256)"

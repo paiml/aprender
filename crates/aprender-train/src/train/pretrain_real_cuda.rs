@@ -36,6 +36,7 @@ use crate::train::pretrain_real::{
     populate_trainer_from_init_tensors, validate_pretrain_init_arch_compatible,
 };
 use crate::train::transformer_trainer::{CudaTransformerTrainer, LMBatch, TransformerTrainConfig};
+use crate::transformer::init::with_zero_init;
 use crate::transformer::{Transformer, TransformerConfig};
 use std::cell::RefCell;
 use std::path::Path;
@@ -149,14 +150,17 @@ pub fn build_shared_cuda_trainer_with_init(
     // populated blocks, final RMSNorm, and lm_head/embed_tokens to GPU.
     // This is the symmetric path to CPU's build_shared_trainer_with_init,
     // exercising the SAME populate_trainer_from_init_tensors helper so
-    // the population semantics are identical between backends.
-    let mut transformer = Transformer::new(&train_cfg.model_config);
-
-    if let Some(path) = init_path {
+    // the population semantics are identical between backends. As there, the
+    // init file is read before the model is built, and the model starts at
+    // zero: populate fails unless it replaces every named parameter.
+    let transformer = if let Some(path) = init_path {
         let tensors = load_init_tensors_from_apr(path).map_err(crate::error::Error::ConfigError)?;
+        let mut transformer = with_zero_init(|| Transformer::new(&train_cfg.model_config));
         populate_trainer_from_init_tensors(&mut transformer, &tensors)
             .map_err(crate::error::Error::ConfigError)?;
+        transformer
     } else {
+        let transformer = Transformer::new(&train_cfg.model_config);
         // From-scratch CUDA path with init=None: enforce the
         // INV-ARCH-370M-001 param-count band. Mirrors the CPU
         // `build_shared_trainer` invariant exactly.
@@ -169,7 +173,8 @@ pub fn build_shared_cuda_trainer_with_init(
                  (from-scratch CUDA path with init=None)",
             );
         }
-    }
+        transformer
+    };
 
     let trainer = CudaTransformerTrainer::with_model(transformer, train_cfg)?;
     Ok(Rc::new(RefCell::new(trainer)))

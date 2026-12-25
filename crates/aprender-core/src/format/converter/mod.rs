@@ -431,16 +431,13 @@ pub fn apr_convert<P: AsRef<Path>>(
     // emit a non-self-describing `.apr` that relies entirely on a loader
     // heuristic (and the Q4K save path emitted an artifact with NO output
     // projection at all). `apr import`/`write_apr_file` already synthesize the
-    // tie via `resolve_f32_tied_embeddings`; this brings `apr convert` (the
+    // tie by the same rule (`tied_embedding_source`); this brings `apr convert` (the
     // distinct user-facing CLI entry point) to parity so EVERY quant path
     // (f32/int8/int4/fp16/Q4K) produces a runnable model. The synthesized
     // `lm_head.weight` is bit-for-bit identical to the embedding (row-major,
     // [vocab, hidden] — LAYOUT-001). Contract: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD.
     // `convert` dequantizes every source tensor to f32 first, so no raw F16/BF16 map applies.
-    let tensors = match resolve_f32_tied_embeddings(&tensors) {
-        (std::borrow::Cow::Owned(synthesized), true) => synthesized,
-        _ => tensors,
-    };
+    let (tensors, _) = resolve_f32_tied_embeddings(tensors);
 
     // Steps 2-3: Write converted output (APR whole-header preserve, Q4K, or dispatched schemes)
     write_converted_output(

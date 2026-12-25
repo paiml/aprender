@@ -762,3 +762,79 @@ fn strict_test_binding_only_skips_the_gate_when_validate_fails() {
     assert!(report.gates[1].skipped, "{:?}", report.gates[1]);
     assert!(!report.passed);
 }
+
+/// A document that is already parsed declares the style and the artifact its text declares.
+#[test]
+fn a_parsed_document_declares_what_its_text_declares() {
+    let mut named = 0;
+    for text in [
+        "metadata: {kind: kernel}\n",
+        "metadata: {kind: ' Model-Card '}\nartifact: x.md\n",
+        "metadata: {kind: schema}\nartifact_sha256: abc\n",
+        "\"artif\\u0061ct\": x.md\n",
+        "metadata: {kind: 3}\n",
+        "metadata: {title: kernel}\n",
+        "metadata: [kernel]\n",
+        "kind: kernel\n",
+        "- artifact\n",
+        "artifact\n",
+        "metadata: {kind: kernel, kind: cli}\n",
+        "a: b: c: {{{{\n",
+        "",
+    ] {
+        let doc = serde_yaml::from_str::<serde_yaml::Value>(text).ok();
+        assert_eq!(
+            doc.as_ref().and_then(declared_style),
+            crate::entity_style::detect_entity_style(text),
+            "{text:?}"
+        );
+        if doc.as_ref().is_some_and(names_artifact) {
+            named += 1;
+        } else {
+            let verified = crate::artifact_binding::verify_contract_artifact(Path::new("."), text);
+            assert_eq!(verified, Ok(None), "{text:?}");
+        }
+    }
+    assert_eq!(named, 3);
+}
+
+/// In a full run the ratchet gates read the contracts and bindings the run already has; alone, each reads the
+/// disk. Verdict, counts and findings are the same, order included.
+#[test]
+fn a_ratchet_gate_answers_alone_as_it_does_inside_a_run() {
+    let (_tmp, knobs) = knob_corpus();
+    let refs = "[contracts/softmax-kernel-v1.yaml, contracts/gone.yaml]";
+    let text = format!("metadata: {{version: '1', description: d, references: {refs}}}\n");
+    std::fs::write(knobs.join("refs-v1.yaml"), text).unwrap();
+    let bound = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/ont/code-bound")
+        .join("contracts");
+    let mut ran = 0;
+    for dir in [knobs, bound] {
+        let mut answers = || {
+            let mut out = Vec::new();
+            for run in [
+                ratchet_gates::run_depends_on_present_gate as RatchetRun,
+                ratchet_gates::run_proved_is_derived_gate,
+                references_gate::run_references_gate,
+                bindings_gate::run_bindings_gate,
+            ] {
+                out.push(match run(&dir) {
+                    ratchet_gates::RatchetOutcome::Declined(why) => why,
+                    ratchet_gates::RatchetOutcome::Ran { result, findings } => {
+                        ran += 1;
+                        format!("{:?} {:?} {findings:?}", result.verdict, result.extra)
+                    }
+                });
+            }
+            out
+        };
+        let alone = answers();
+        let _memo = run_memo::scope();
+        let corpus = load_corpus(&dir);
+        assert!(!corpus.contracts.is_empty());
+        run_memo::share_contracts(corpus.paths, &Rc::new(corpus.contracts));
+        assert_eq!(answers(), alone, "{}", dir.display());
+    }
+    assert!(ran >= 10, "only {ran} gate runs judged anything");
+}

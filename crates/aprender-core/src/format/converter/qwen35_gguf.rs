@@ -363,10 +363,7 @@ fn encode(data: &[f32], shape: &[usize], want: GgmlType) -> (GgmlType, Vec<u8>) 
         | GgmlType::MXFP4
         | GgmlType::NVFP4
         | GgmlType::Q1_0
-        | GgmlType::Q2_0 => (
-            GgmlType::F32,
-            data.iter().flat_map(|f| f.to_le_bytes()).collect(),
-        ),
+        | GgmlType::Q2_0 => (GgmlType::F32, apr_format::f32s_to_le_bytes(data)),
     }
 }
 

@@ -23,6 +23,8 @@
 //! 2. Be registered in the command contract
 //! 3. Never panic
 
+mod cbtop_measurement;
+
 use std::process::Command;
 
 /// All commands registered in contracts/apr-cli-commands-v1.yaml.

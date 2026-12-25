@@ -120,16 +120,27 @@ fn test_falsify_validity_requires_all_conditions() {
     assert!(valid.is_valid(), "FALSIFICATION FAILED: Fresh connection should be valid");
 }
 
+/// Move the last use `by` into the past, as if that much time had gone by.
+///
+/// Relative to the stored instant, not to now: a last use that is wrongly in the
+/// future stays wrong by the same amount.
+fn age<T>(conn: &mut ManagedConnection<T>, by: Duration) {
+    conn.last_used = conn.last_used.checked_sub(by).expect("the clock reads more than `by`");
+}
+
 /// FALSIFICATION TEST: Touch must reset idle timer
 ///
-/// No assert depends on a sleep being short. A sleep can only overrun, and an
-/// overrun never flips an "idle" assert to "not idle", so the idle assert is
-/// safe under any scheduler delay. The "not idle" assert after `touch()` uses a
+/// Part 1 sleeps for real, so `is_idle()` is checked against the real clock.
+/// Parts 2 and 3 move the last use back instead of sleeping 2.2 s each.
+///
+/// No assert depends on a sleep being short. A stall only makes the connection
+/// older, and that never flips an "idle" assert to "not idle", so the idle asserts
+/// are safe under any scheduler delay. The "not idle" assert after `touch()` uses a
 /// 2 s idle timeout, so it fails only if the thread stalls for 2 s between two
 /// adjacent statements. Without `touch()` the connection would be idle at that
-/// point, so the test still detects a no-op `touch()`. A final 2.2 s sleep after
-/// `touch()` asserts the connection expires again, which catches a `touch()` that
-/// pins it non-idle forever. Total runtime is about 4.5 s.
+/// point, so the test still detects a no-op `touch()`. Ageing the connection by
+/// 2.2 s after `touch()` must make it idle again, which catches a `touch()` that
+/// pins it non-idle forever.
 #[test]
 fn test_falsify_touch_resets_idle() {
     // Part 1: a short timeout, crossed by a sleep much longer than it.
@@ -137,17 +148,21 @@ fn test_falsify_touch_resets_idle() {
     std::thread::sleep(Duration::from_millis(150));
     assert!(short.is_idle(), "FALSIFICATION FAILED: 150ms sleep should exceed a 50ms idle timeout");
 
-    // Part 2: a long timeout (2 s), crossed by a 2.2 s sleep, then touched.
+    // Part 2: a long timeout (2 s), crossed by ageing 2.2 s, then touched.
     let mut conn = ManagedConnection::new("test", Duration::from_secs(60), Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(2200));
-    assert!(conn.is_idle(), "2.2s sleep should exceed the 2s idle timeout");
+    age(&mut conn, Duration::from_millis(2200));
+    assert!(conn.is_idle(), "2.2s without use should exceed the 2s idle timeout");
 
     conn.touch();
     assert!(!conn.is_idle(), "FALSIFICATION FAILED: Touch should have reset idle timer");
+    assert!(
+        conn.last_used <= Instant::now(),
+        "FALSIFICATION FAILED: Touch must not set the last use in the future"
+    );
 
     // Part 3: the connection must expire again once the timeout passes after touch().
     // A touch() that pins last-used in the future would keep it non-idle forever.
-    std::thread::sleep(Duration::from_millis(2200));
+    age(&mut conn, Duration::from_millis(2200));
     assert!(
         conn.is_idle(),
         "FALSIFICATION FAILED: Connection should be idle again after the timeout passes post-touch"

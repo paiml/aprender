@@ -23,6 +23,70 @@ impl SGD {
             self.velocities = params.iter().map(|_| None).collect();
         }
     }
+
+    /// Update parameter `i` in place. Without a gradient it stays as it is.
+    fn update_param(&mut self, i: usize, param: &mut Tensor) {
+        let grad_cell = param.grad_cell();
+        let grad = grad_cell.borrow();
+        let Some(grad) = grad.as_ref() else { return };
+        // Arrays are always contiguous
+        let grad = grad.as_slice().expect("grad array is contiguous");
+        let param = param.data_mut().as_slice_mut().expect("param array is contiguous");
+
+        // SIMD pays off from 16 elements up
+        match (grad.len() >= 16, self.momentum > 0.0) {
+            (true, true) => self.momentum_step_simd(i, grad, param),
+            // Simple SGD: param -= lr * grad (using SIMD axpy)
+            (true, false) => super::simd::simd_axpy(-self.lr, grad, param),
+            (false, true) => self.momentum_step_small(i, grad, param),
+            (false, false) => sub_scaled(param, grad, self.lr),
+        }
+    }
+
+    /// PyTorch SGD+momentum (F-SGD-MOMENTUM-LRSCHED-001):
+    /// buffer stays UNSCALED so a mid-training lr change
+    /// (LR schedule) applies the FRESH lr each step.
+    ///   b = momentum * b + grad
+    ///   param -= lr * b   (lr read fresh, not baked into b)
+    fn momentum_step_simd(&mut self, i: usize, grad: &[f32], param: &mut [f32]) {
+        let velocity = self.velocities[i].get_or_insert_with(|| Array1::zeros(grad.len()));
+        let velocity = velocity.as_slice_mut().expect("velocity array is contiguous");
+
+        // First scale the buffer by momentum.
+        for v in velocity.iter_mut() {
+            *v *= self.momentum;
+        }
+
+        // b += grad (a=1.0) using SIMD axpy
+        super::simd::simd_axpy(1.0, grad, velocity);
+
+        // param += -lr * b (lr applied fresh at update time)
+        super::simd::simd_axpy(-self.lr, velocity, param);
+    }
+
+    /// The same rule in plain loops, for tensors too small for SIMD.
+    fn momentum_step_small(&mut self, i: usize, grad: &[f32], param: &mut [f32]) {
+        if let Some(velocity) = &mut self.velocities[i] {
+            assert_eq!(velocity.len(), grad.len(), "Velocity and gradient lengths must match");
+            for (v, &g) in velocity.iter_mut().zip(grad) {
+                *v = *v * self.momentum + g;
+            }
+        } else {
+            // The first step takes the gradient as it is, sign of zero included.
+            self.velocities[i] = Some(Array1::from(grad.to_vec()));
+        }
+
+        let velocity = self.velocities[i].as_ref().expect("velocity buffer initialized above");
+        sub_scaled(param, velocity.as_slice().expect("velocity array is contiguous"), self.lr);
+    }
+}
+
+/// `param -= x * lr`, element by element.
+fn sub_scaled(param: &mut [f32], x: &[f32], lr: f32) {
+    assert_eq!(param.len(), x.len(), "Parameter and update lengths must match");
+    for (p, &x) in param.iter_mut().zip(x) {
+        *p -= x * lr;
+    }
 }
 
 impl Optimizer for SGD {
@@ -30,64 +94,7 @@ impl Optimizer for SGD {
         self.ensure_velocities(params);
 
         for (i, param) in params.iter_mut().enumerate() {
-            if let Some(grad) = param.grad() {
-                // Use SIMD for large tensors (>= 16 elements for meaningful speedup)
-                if grad.len() >= 16 {
-                    let grad_slice = grad.as_slice().expect("grad array is contiguous");
-                    let param_slice =
-                        param.data_mut().as_slice_mut().expect("param array is contiguous");
-
-                    if self.momentum > 0.0 {
-                        // Initialize velocity if needed
-                        if self.velocities[i].is_none() {
-                            self.velocities[i] = Some(Array1::zeros(grad.len()));
-                        }
-
-                        let velocity =
-                            self.velocities[i].as_mut().expect("velocity buffer initialized above");
-                        let velocity_slice =
-                            velocity.as_slice_mut().expect("velocity array is contiguous");
-
-                        // PyTorch SGD+momentum (F-SGD-MOMENTUM-LRSCHED-001):
-                        // buffer stays UNSCALED so a mid-training lr change
-                        // (LR schedule) applies the FRESH lr each step.
-                        //   b = momentum * b + grad
-                        //   param -= lr * b   (lr read fresh, not baked into b)
-                        // First scale the buffer by momentum.
-                        for v in velocity_slice.iter_mut() {
-                            *v *= self.momentum;
-                        }
-
-                        // b += grad (a=1.0) using SIMD axpy
-                        super::simd::simd_axpy(1.0, grad_slice, velocity_slice);
-
-                        // param += -lr * b (lr applied fresh at update time)
-                        super::simd::simd_axpy(-self.lr, velocity_slice, param_slice);
-                    } else {
-                        // Simple SGD: param -= lr * grad (using SIMD axpy)
-                        super::simd::simd_axpy(-self.lr, grad_slice, param_slice);
-                    }
-                } else {
-                    // Fallback to scalar implementation for small tensors
-                    if self.momentum > 0.0 {
-                        // PyTorch SGD+momentum (F-SGD-MOMENTUM-LRSCHED-001):
-                        // UNSCALED buffer b = momentum * b + grad, then
-                        // param -= lr * b with lr read FRESH each step (so an
-                        // LR schedule never carries a stale lr in the buffer).
-                        let velocity = if let Some(v) = &self.velocities[i] {
-                            v * self.momentum + &grad
-                        } else {
-                            grad.clone()
-                        };
-
-                        *param.data_mut() = param.data() - &(&velocity * self.lr);
-                        self.velocities[i] = Some(velocity);
-                    } else {
-                        // Simple SGD: param -= lr * grad
-                        *param.data_mut() = param.data() - &(&grad * self.lr);
-                    }
-                }
-            }
+            self.update_param(i, param);
         }
     }
 
@@ -103,6 +110,45 @@ impl Optimizer for SGD {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The in-place small-tensor loops must equal the array expressions they
+    /// replaced, bit for bit, the first momentum step and `-0.0` included.
+    #[test]
+    fn test_sgd_small_tensor_matches_array_expressions() {
+        let bits = |a: &Array1<f32>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let lr = 0.1_f32;
+
+        for momentum in [0.0_f32, 0.9] {
+            let mut expected = Array1::from(vec![1.0f32, -2.5, 1e-20, -0.0, 0.0]);
+            let mut params = vec![Tensor::new(expected.clone(), true)];
+            let mut velocity: Option<Array1<f32>> = None;
+            let mut optimizer = SGD::new(lr, momentum);
+
+            for step in 1..=20 {
+                let x = step as f32;
+                let grad = Array1::from(vec![(x * 0.7).sin(), 1.0 / x, 1e-30, -0.0, 3e7 * x]);
+                params[0].set_grad(grad.clone());
+                optimizer.step(&mut params);
+
+                if momentum > 0.0 {
+                    let next = match &velocity {
+                        Some(v) => v * momentum + &grad,
+                        None => grad.clone(),
+                    };
+                    expected = &expected - &(&next * lr);
+                    velocity = Some(next);
+                    assert_eq!(
+                        optimizer.velocities[0].as_ref().map(bits),
+                        velocity.as_ref().map(bits),
+                        "velocity, step {step}"
+                    );
+                } else {
+                    expected = &expected - &(&grad * lr);
+                }
+                assert_eq!(bits(params[0].data()), bits(&expected), "param, step {step}");
+            }
+        }
+    }
 
     #[test]
     fn test_sgd_small_tensor_no_momentum() {

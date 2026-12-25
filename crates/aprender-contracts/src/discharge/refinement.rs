@@ -20,6 +20,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::ontology::extract::code::{Parsed, Resolver, Workspace};
+
 /// How the Lean model relates to the Rust item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -223,22 +225,29 @@ pub fn unrefined<'a>(
         .collect()
 }
 
-/// A resolver over the workspace at `root` (ONT-3a's walk), as the closure [`judge`] takes.
+/// A resolver over the workspace at `root` (ONT-3a's walk), as the closure [`judge`] takes. Paths asked of one
+/// closure share what the walk parsed, so the closure stays on one thread (it is not `Send`).
 pub fn workspace_resolver(root: &Path) -> impl FnMut(&str) -> Result<(), String> {
-    let ws = crate::ontology::extract::code::Workspace::scan(root);
+    let ws = Workspace::scan(root);
+    let mut parsed = Parsed::default();
     let mut cache: BTreeMap<String, Result<(), String>> = BTreeMap::new();
     move |path: &str| {
         cache
             .entry(path.to_string())
-            .or_insert_with(|| {
-                let Some((module, item)) = path.rsplit_once("::") else {
-                    return Err(format!("`{path}` is not a crate::path::item"));
-                };
-                let mut r = crate::ontology::extract::code::Resolver::new(&ws);
-                r.resolve(module, item).map(|_| ()).map_err(|u| u.reason)
-            })
+            .or_insert_with(|| resolve_item(&ws, &mut parsed, path))
             .clone()
     }
+}
+
+/// Resolve one `crate::path::item`, starting from what earlier paths left in `parsed`.
+fn resolve_item(ws: &Workspace, parsed: &mut Parsed, path: &str) -> Result<(), String> {
+    let Some((module, item)) = path.rsplit_once("::") else {
+        return Err(format!("`{path}` is not a crate::path::item"));
+    };
+    let mut r = Resolver::with_parsed(ws, std::mem::take(parsed));
+    let found = r.resolve(module, item);
+    *parsed = r.into_parsed();
+    found.map(|_| ()).map_err(|u| u.reason)
 }
 
 #[cfg(test)]

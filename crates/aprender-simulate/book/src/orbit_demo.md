@@ -194,7 +194,8 @@ This serves the demo at `http://localhost:8080/index.html` and auto-opens your b
 ### Building WASM from Source
 
 ```bash
-cargo build --lib --target wasm32-unknown-unknown --features wasm --release
+cargo rustc -p aprender-simulate --lib --crate-type cdylib \
+    --target wasm32-unknown-unknown --release --no-default-features --features wasm
 ```
 
 Bundle size: ~97KB gzipped (well under 500KB limit).
