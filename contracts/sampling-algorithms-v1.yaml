@@ -218,7 +218,7 @@ proof_obligations:
 - id: SA-INV-012
   type: invariant
   property: A token is drawn with its probability among the tokens top-k and top-p keep
-  formal: 'measure {r in (0, 1] | draw(l, T, k, p, r) = x_i} = q_i'
+  formal: 'measure {r ∈ (0, 1] | draw(l, T, k, p, r) = x_i} = q_i'
   applies_to: all
   lean:
     theorem: ProvableContracts.Sampling.SeededDraw.share_is_probability
