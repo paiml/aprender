@@ -480,3 +480,32 @@ fn utf8_stream_delta_reassembles_split_multibyte_bpe_tokens_without_fffd() {
     );
     assert_eq!(bad_concat, "ab\u{FFFD}");
 }
+
+/// FALSIFY-SA-013: the greedy pick is a largest logit and the first of them, as proved for `greedy`
+/// in `ProvableContracts/Theorems/Sampling/SeededDraw.lean`: every list of up to six logits out of
+/// four values.
+#[test]
+fn falsify_sa_013_the_greedy_pick_is_the_first_largest_logit() {
+    let values = [-7.5_f32, -1.0, 0.0, 2.25];
+    for size in 1..=6_u32 {
+        for n in 0..4_usize.pow(size) {
+            let logits: Vec<f32> = (0..size).map(|i| values[n / 4_usize.pow(i) % 4]).collect();
+            let pick = greedy_argmax(&logits) as usize;
+            assert!(logits.iter().all(|&x| x <= logits[pick]), "{logits:?}");
+            assert!(
+                logits[..pick].iter().all(|&x| x < logits[pick]),
+                "{logits:?}"
+            );
+        }
+    }
+}
+
+/// FALSIFY-SA-013: the rows `pick_cases_hold` proves for the model.
+#[test]
+fn falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table() {
+    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean");
+    type Row = (Vec<f32>, usize);
+    for (logits, pick) in crate::commands::lean_cases::rows::<Row>(LEAN, "greedyCases") {
+        assert_eq!(greedy_argmax(&logits) as usize, pick, "{logits:?}");
+    }
+}
