@@ -135,23 +135,61 @@ pub trait AprV2DequantExt {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>>;
 }
 
+const TIED_EMBED_CANDIDATES: &[&str] = &[
+    "model.embed_tokens.weight",
+    "embed_tokens.weight",
+    "token_embd.weight",
+    "tok_embeddings.weight",
+    "transformer.wte.weight",
+    "wte.weight",
+    "embeddings.word_embeddings.weight",
+];
+
+fn resolve_tied_embed_name(
+    meta: &apr_format::v2::AprV2Metadata,
+    name: &str,
+    shape: &[usize],
+    find: impl Fn(&str) -> Option<(u64, &[usize])>,
+) -> Option<&'static str> {
+    if !matches!(name, "lm_head.weight" | "output.weight") || shape.len() != 2 {
+        return None;
+    }
+    if meta.vocab_size.is_some_and(|v| shape[0] != v)
+        || meta.hidden_size.is_some_and(|h| shape[1] != h)
+    {
+        return None;
+    }
+    TIED_EMBED_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&cand| find(cand).is_some_and(|(sz, s)| sz > 0 && s == shape))
+}
+
 impl AprV2DequantExt for AprV2Reader {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>> {
         let entry = self.get_tensor(name)?;
-        let dtype = entry.dtype;
-        let element_count = entry.element_count();
         let data = self.get_tensor_data(name)?;
-        decode_tensor_bytes(dtype, data, element_count)
+        if data.is_empty() && entry.element_count() > 0 {
+            let embed = resolve_tied_embed_name(self.metadata(), name, &entry.shape, |c| {
+                self.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+            })?;
+            return self.get_tensor_as_f32(embed);
+        }
+        decode_tensor_bytes(entry.dtype, data, entry.element_count())
     }
 }
 
 impl AprV2DequantExt for AprV2ReaderRef<'_> {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>> {
         let entry = self.get_tensor(name)?;
-        let dtype = entry.dtype;
-        let element_count = entry.element_count();
         let data = self.get_tensor_data(name)?;
-        decode_tensor_bytes(dtype, data, element_count)
+        if data.is_empty() && entry.element_count() > 0 {
+            let embed = resolve_tied_embed_name(self.metadata(), name, &entry.shape, |c| {
+                self.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+            })?;
+            return self.get_tensor_as_f32(embed);
+        }
+        decode_tensor_bytes(entry.dtype, data, entry.element_count())
     }
 }
 

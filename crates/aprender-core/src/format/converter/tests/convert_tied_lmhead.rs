@@ -145,4 +145,149 @@ mod tests_convert_tied_lmhead {
              must equal embedding shape {embed:?} (row-major [vocab, hidden])"
         );
     }
+
+    /// Class cure: `AprV2DequantExt::get_tensor_as_f32`, `AprReader::read_tensor_as_f32`,
+    /// `save_safetensors` shape guard, and all 4 export formats (GGUF raw, GGUF fp16,
+    /// SafeTensors, MLX) on a tied APR with `AprQ8` embed + 0-byte `lm_head.weight`.
+    #[test]
+    fn test_tied_placeholder_readers_and_all_export_formats() {
+        use crate::format::gguf::GgufReader;
+        use crate::format::v2::{AprV2ReaderRef, TensorDType};
+        use crate::serialization::apr::AprReader;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let apr_in = dir.path().join("tied-q4k.apr");
+
+        let embed: Vec<f32> = (0..32).map(|i| (i as f32) * 0.01 + 0.1).collect();
+        let mut meta = AprV2Metadata::new("llama");
+        meta.architecture = Some("llama".to_string());
+        meta.vocab_size = Some(8);
+        meta.hidden_size = Some(4);
+        meta.num_layers = Some(1);
+        meta.num_heads = Some(1);
+        meta.num_kv_heads = Some(1);
+        meta.intermediate_size = Some(8);
+        meta.max_position_embeddings = Some(64);
+        meta.rope_theta = Some(10_000.0);
+        meta.rms_norm_eps = Some(1e-5);
+        meta.quantization = Some(QuantizationMetadata {
+            quant_type: "q4_k".to_string(),
+            bits: 4,
+            block_size: Some(256),
+            symmetric: false,
+        });
+        meta.custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+
+        let mut writer = AprV2Writer::new(meta);
+        writer.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        writer.add_tensor("lm_head.weight", TensorDType::F32, vec![8, 4], Vec::new());
+        writer.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+        let apr_bytes = writer.write().expect("write apr");
+        std::fs::write(&apr_in, &apr_bytes).expect("save apr");
+
+        // 1. Both AprV2Reader and AprV2ReaderRef resolve 0-byte tied lm_head.weight
+        // from model.embed_tokens.weight.
+        let r_own = AprV2Reader::from_bytes(&apr_bytes).expect("parse own");
+        let r_ref = AprV2ReaderRef::from_bytes(&apr_bytes).expect("parse ref");
+        let embed_f32 = r_own
+            .get_tensor_as_f32("model.embed_tokens.weight")
+            .expect("decode AprQ8 embed");
+        assert_eq!(
+            r_own
+                .get_tensor_as_f32("lm_head.weight")
+                .expect("own tied lm_head"),
+            embed_f32
+        );
+        assert_eq!(
+            r_ref
+                .get_tensor_as_f32("lm_head.weight")
+                .expect("ref tied lm_head"),
+            embed_f32
+        );
+
+        // 2. AprReader::read_tensor_as_f32 decodes AprQ8.
+        let apr_reader = AprReader::open(&apr_in).expect("open AprReader");
+        assert_eq!(
+            apr_reader
+                .read_tensor_as_f32("model.embed_tokens.weight")
+                .expect("AprReader AprQ8")
+                .len(),
+            32
+        );
+
+        // 3. Walk all 4 export formats: GGUF raw, GGUF --quantize fp16, SafeTensors, MLX.
+        let gguf_raw = dir.path().join("raw.gguf");
+        apr_export(
+            &apr_in,
+            &gguf_raw,
+            ExportOptions {
+                format: ExportFormat::Gguf,
+                ..Default::default()
+            },
+        )
+        .expect("export GGUF raw");
+        let g1 = GgufReader::from_file(&gguf_raw).expect("parse raw GGUF");
+        assert!(g1.tensors.iter().any(|t| t.name == "token_embd.weight"));
+        assert!(!g1.tensors.iter().any(|t| t.name == "output.weight"));
+
+        let gguf_fp16 = dir.path().join("fp16.gguf");
+        apr_export(
+            &apr_in,
+            &gguf_fp16,
+            ExportOptions {
+                format: ExportFormat::Gguf,
+                quantize: Some(QuantizationType::Fp16),
+                ..Default::default()
+            },
+        )
+        .expect("export GGUF fp16");
+        let g2 = GgufReader::from_file(&gguf_fp16).expect("parse fp16 GGUF");
+        if let Some(out_t) = g2.tensors.iter().find(|t| t.name == "output.weight") {
+            assert!(
+                out_t.dims.iter().product::<u64>() > 0,
+                "GGUF fp16 output.weight must be non-empty"
+            );
+        }
+
+        let st_out = dir.path().join("exported.safetensors");
+        apr_export(
+            &apr_in,
+            &st_out,
+            ExportOptions {
+                format: ExportFormat::SafeTensors,
+                ..Default::default()
+            },
+        )
+        .expect("export SafeTensors");
+        let st = crate::serialization::safetensors::MappedSafeTensors::open(&st_out)
+            .expect("open exported SafeTensors");
+        assert!(st.get_metadata("model.embed_tokens.weight").is_some());
+
+        let mlx_out = dir.path().join("mlx_dir");
+        apr_export(
+            &apr_in,
+            &mlx_out,
+            ExportOptions {
+                format: ExportFormat::Mlx,
+                ..Default::default()
+            },
+        )
+        .expect("export MLX");
+
+        // 4. Fail-closed: corrupted 0-byte non-tied tensor and mismatched save_safetensors.
+        let mut bad_writer = AprV2Writer::new(AprV2Metadata::new("llama"));
+        bad_writer.add_tensor("model.norm.weight", TensorDType::F32, vec![4], Vec::new());
+        let bad_bytes = bad_writer.write().expect("write bad apr");
+        let bad_r = AprV2Reader::from_bytes(&bad_bytes).expect("parse bad apr");
+        assert!(
+            bad_r.get_tensor_as_f32("model.norm.weight").is_none(),
+            "corrupted 0-byte non-tied tensor must return None"
+        );
+
+        let bad_st = dir.path().join("bad.safetensors");
+        let mut bad_map: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
+        bad_map.insert("lm_head.weight".to_string(), (Vec::new(), vec![8, 4]));
+        assert!(save_safetensors(&bad_st, &bad_map).is_err());
+    }
 }
