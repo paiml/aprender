@@ -2,8 +2,8 @@
 
 use super::{
     clean_model_output, decode_apr_tokens, decode_apr_tokens_with, dense_cpu,
-    find_fallback_tokenizer, run_batch_apr, run_batch_loop, AprDecoder, BatchInferenceConfig,
-    BatchModel, BatchStats,
+    find_fallback_tokenizer, keep_loaded, run_batch_apr, run_batch_loop, AprDecoder,
+    BatchInferenceConfig, BatchModel, BatchStats,
 };
 use crate::apr::{AprV2Model, BpeTokenizer, TextEncoder};
 use std::collections::HashMap;
@@ -392,4 +392,45 @@ fn a_text_encoder_from_a_sibling_file_encodes_as_encode_text() {
             Some(want.encode(text))
         );
     }
+}
+
+/// The case table that Lean checks too, at the end of `Theorems/Inference/LoadedOnce.lean`.
+#[test]
+fn keep_loaded_gives_the_proved_cases() {
+    let table = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../aprender-contracts-staging/lean/",
+        "ProvableContracts/Theorems/Inference/LoadedOnce.lean"
+    );
+    let text = std::fs::read_to_string(table).expect("case table");
+    let mut seen = 0;
+    for line in text.lines().filter(|l| l.starts_with("  ([")) {
+        let lists: Vec<Vec<usize>> = line
+            .split('[')
+            .skip(1)
+            .map(|list| list.split(']').next().unwrap_or(""))
+            .map(|list| {
+                list.split(',')
+                    .filter_map(|x| x.trim().parse().ok())
+                    .collect()
+            })
+            .collect();
+        let cell = std::cell::OnceCell::new();
+        let mut loads = 0;
+        // What each prompt works with; 0 is "nothing", as in the table.
+        let used: Vec<usize> = lists[0]
+            .iter()
+            .map(|&outcome| {
+                let kept = keep_loaded(&cell, || {
+                    loads += 1;
+                    (outcome != 0).then_some(outcome)
+                });
+                kept.copied().unwrap_or(0)
+            })
+            .collect();
+        assert_eq!(used, lists[1], "{line}");
+        assert_eq!(vec![loads], lists[2], "{line}");
+        seen += 1;
+    }
+    assert_eq!(seen, 5, "not every case was read");
 }

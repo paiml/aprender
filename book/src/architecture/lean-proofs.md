@@ -205,6 +205,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: that the head writes nothing a later step reads, and the embedding path, which runs
   the head once at the first position.
 
+**`ProvableContracts.Theorems.Inference.LoadedOnce`**
+- Proved: a tokenizer that was loaded and kept is the one the prompt would load itself, while the
+  file does not change; a failed load is not kept.
+- Code: `keep_loaded` in `crates/aprender-serve/src/infer/gguf_gpu_generate.rs`.
+- Test: `keep_loaded_gives_the_proved_cases` reads the case table that Lean checks;
+  `a_batch_with_shared_tokenizers_writes_the_rows_of_one_load_per_prompt` compares whole batches.
+- Not proved: a file that is replaced during a batch.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Inference/LoadedOnce.lean
+    model_of: realizar::infer::keep_loaded
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/infer/tests_batch_apr_tokenizer.rs::keep_loaded_gives_the_proved_cases
+      evidence: FALSIFY-KTL-001 and 002 (contracts/kept-tokenizer-load-v1.yaml), the case table at the end of the Lean file, read by both sides
   - module: ProvableContracts/Theorems/Inference/PromptHeadOnce.lean
     model_of: realizar::gguf::inference::forward::results::OwnedQuantizedModel::forward_tokens_with_cache
     relation:

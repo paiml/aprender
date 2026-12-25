@@ -1,0 +1,61 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    A batch loads each tokenizer once: a successful load is kept for the later prompts, a failed
+    load is not, so the next prompt tries again.
+  references:
+  - crates/aprender-serve/src/infer/gguf_gpu_generate.rs
+  - crates/aprender-serve/src/infer/batch.rs
+equations:
+  kept_load:
+    formula: used_i = kept_i or load_i, with kept_0 = none and kept_(i+1) = used_i
+    domain: one outcome of a load for each prompt, a tokenizer or a failure
+    codomain: what each prompt works with
+    invariants:
+    - While the file does not change, a prompt whose load would succeed works with just that
+    - A prompt goes without only if its own load and every one before it failed
+    lean_theorem: ProvableContracts.LoadedOnce.same_as_loading_again
+  kept_load_cases:
+    formula: 'holds(c) = true for every row of cases'
+    domain: '5 rows in LoadedOnce.lean; the Rust test reads them too'
+    codomain: what each prompt works with and how many loads ran
+    lean_theorem: ProvableContracts.LoadedOnce.cases_hold
+proof_obligations:
+- id: KTL-EQ-001
+  type: equivalence
+  property: A kept tokenizer is the one the prompt would load itself
+  formal: ∀ i, load_i = some t → used_i = some t, for a file that does not change
+  applies_to: all
+  lean:
+    theorem: LoadedOnce.same_as_loading_again
+    module: ProvableContracts.Theorems.Inference.LoadedOnce
+    status: proved
+    notes: >-
+      A file that is replaced during the batch keeps the first tokenizer. AprDecoder holds two
+      such cells, the sibling file and the fallback; the theorem is about one.
+- id: KTL-INV-002
+  type: invariant
+  property: A failed load is not kept
+  formal: ∀ i, used_i = none ↔ ∀ j ≤ i, load_j = none
+  applies_to: all
+  lean:
+    theorem: LoadedOnce.failure_is_not_kept
+    module: ProvableContracts.Theorems.Inference.LoadedOnce
+    status: proved
+    notes: >-
+      That the newest load is not preferred and that no load runs after a success is not in the
+      theorems. The case table at the end of the Lean file holds both, and Lean and Rust read it.
+falsification_tests:
+- id: FALSIFY-KTL-001
+  rule: The kept load gives the proved cases
+  prediction: keep_loaded gives the values and the number of loads of the case table
+  test: cargo test -p aprender-serve --lib keep_loaded_gives_the_proved_cases
+  if_fails: A failed load is kept, a later load replaces the kept one, or a load runs after a success
+- id: FALSIFY-KTL-002
+  rule: A batch writes the rows of one load per prompt
+  prediction: a batch with shared tokenizers writes the same rows as one load per prompt
+  test: cargo test -p aprender-serve --lib a_batch_with_shared_tokenizers_writes_the_rows_of_one_load_per_prompt
+  if_fails: The kept tokenizer is used where a fresh load would give another one
