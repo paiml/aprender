@@ -59,10 +59,9 @@
 #   and, when that is not the pin, a compare. A pin that does not contain it makes the line
 #   `NOT RELEASABLE: nightly-train, stale-pin (pin=<sha> main=<sha> <script>)`; a script not read makes it
 #   `stale-pin not_measured (...)`, never green. The lanes' own line is kept in bundle.tsv as `# judged`.
-# LANES RUN. A night run's head is not what its jobs checked out: they check out the night commit, which may be older
-#   than the head. So the newest night runs are read again, one call each. A job counts green only through its own
-#   succeeded `Assert HEAD is <sha>` step. In a run that is on C, names C or has a job that asserted C, a failed or
-#   unfinished job counts without that step, so the newest run of a lane decides and no older one answers for it.
+# LANES RUN. A night run's head is not what its jobs checked out, so the newest night runs are read again, one call each. A
+#   job counts green only through its own succeeded `Assert HEAD is <sha>` step. In a run that is on C, names C or has a job
+#   that asserted C, a failed or unfinished job counts without that step: the newest run of a lane decides, no older one does.
 #
 # --commit C judges C (40-hex) in place of the night's scheduled run: the one GraphQL query reads C by object(oid:), and a read of any
 #   other commit fails (every producer lane not_measured). The nightly rehearsal passes its pick C (B1 Q1).
@@ -629,12 +628,10 @@ inrun_rows() {
     mv -- "$raw/runs.next" "$raw/runs.tsv" || return 1
     { awk -F '\t' -v R="$id" '$1 != R' "$raw/attempts.tsv" 2>/dev/null; printf '%s\t%s\n' "$id" "$att"; } > "$raw/attempts.next" && mv -- "$raw/attempts.next" "$raw/attempts.tsv"
 }
-# lanes_rows RAW -> RAW/runs.tsv with every night (scheduled or dispatched INRUN_WF) run taken off its head, and then the
-#   newest NIGHT_RUNS of them (not the rehearsal's own run) read again. A job is green on C only when its own
-#   `Assert HEAD is <C>` step succeeded. A run is for C when it is on C, names C or has such a job: its failed and
-#   unfinished jobs count as they are, a success that asserted nothing is UNASSERTED (the asset rehearsal's builds have
-#   no such step and count as they stand, in a run on C only). A list not read, or empty, holds every lane of the run
-#   not_measured; no older run votes in its place (#7073).
+# lanes_rows RAW -> RAW/runs.tsv with every night run (scheduled or dispatched INRUN_WF) taken off its head, and then the newest
+#   NIGHT_RUNS of them (not the rehearsal's own run) read again by lanes_run: the rule under LANES RUN above. A job that
+#   succeeded without asserting is UNASSERTED; the asset builds have no such step and count as they stand, in a run on C only.
+#   A list not read, or empty, is not an answer: its jobs, or with none listed the whole run, hold their lanes (#7073).
 NIGHT_RUNS=12 # nine night runs start between the 20:00 build and the train
 lanes_rows() {
     local raw="$1" c id ids
