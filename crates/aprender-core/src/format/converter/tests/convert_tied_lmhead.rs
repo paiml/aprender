@@ -178,17 +178,33 @@ mod tests_convert_tied_lmhead {
         });
         meta.custom
             .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+        meta.custom.insert(
+            "tokenizer.vocabulary".to_string(),
+            serde_json::json!(["<|endoftext|>", "a", "b", "c", "d", "e", "f", "g"]),
+        );
 
         let mut writer = AprV2Writer::new(meta);
         writer.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
         writer.add_tensor("lm_head.weight", TensorDType::F32, vec![8, 4], Vec::new());
         writer.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
-        let q_w = vec![0.01f32; 256];
-        writer.add_q4k_raw_tensor(
-            "model.layers.0.self_attn.q_proj.weight",
-            vec![64, 4],
-            quantize_q4_k_matrix(&q_w, &[64, 4]),
+        writer.add_f32_tensor("model.layers.0.input_layernorm.weight", vec![4], &[1.0; 4]);
+        writer.add_f32_tensor(
+            "model.layers.0.post_attention_layernorm.weight",
+            vec![4],
+            &[1.0; 4],
         );
+        let q_w = vec![0.01f32; 256];
+        for proj in [
+            "model.layers.0.self_attn.q_proj.weight",
+            "model.layers.0.self_attn.k_proj.weight",
+            "model.layers.0.self_attn.v_proj.weight",
+            "model.layers.0.self_attn.o_proj.weight",
+            "model.layers.0.mlp.gate_proj.weight",
+            "model.layers.0.mlp.up_proj.weight",
+            "model.layers.0.mlp.down_proj.weight",
+        ] {
+            writer.add_q4k_raw_tensor(proj, vec![64, 4], quantize_q4_k_matrix(&q_w, &[64, 4]));
+        }
         let apr_bytes = writer.write().expect("write apr");
         std::fs::write(&apr_in, &apr_bytes).expect("save apr");
 
