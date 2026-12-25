@@ -417,6 +417,8 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// First-party RFC 1951 DEFLATE: a full decoder (stored, fixed and dynamic
 /// Huffman blocks) and the stored-block encoder used by [`compress`](super::compress).
 pub mod deflate {
+    use std::sync::LazyLock;
+
     type Rule = &'static str;
 
     pub(crate) const LEN_BASE: [u16; 29] = [
@@ -465,11 +467,11 @@ pub mod deflate {
             let last = reader.take(1)? == 1;
             match reader.take(2)? {
                 0 => stored(&mut reader, &mut out)?,
-                1 => huffman_block(&mut reader, &mut out, fixed_tables()?, limit)?,
-                2 => {
-                    let tables = dynamic_tables(&mut reader)?;
-                    huffman_block(&mut reader, &mut out, tables, limit)?;
+                1 => {
+                    let (tables, lookups) = &*FIXED;
+                    codes(&mut reader, &mut out, tables, Some(lookups), limit)?;
                 }
+                2 => dynamic_block(&mut reader, &mut out, limit)?,
                 _ => return Err("BGZF_DEFLATE_BLOCK_TYPE"),
             }
             if out.len() > limit {
@@ -545,11 +547,16 @@ pub mod deflate {
         }
     }
 
-    /// Longest code that [`Huffman::with_lookup`] resolves in one step.
+    /// Longest code that a [`Lookup`] resolves in one step.
     const LOOKUP_BITS: u32 = 9;
 
-    /// Below this many compressed bytes a lookup table costs more than it saves.
-    const MIN_LOOKUP_BYTES: usize = 256;
+    /// `symbol << 4 | length` of the code that the next [`LOOKUP_BITS`] bits start
+    /// with, 0 if there is none that short.
+    type Lookup = [u16; 1 << LOOKUP_BITS];
+
+    /// Compressed bytes of a dynamic block to decode bit by bit before filling its
+    /// two lookup tables. A block that ends sooner would not repay them.
+    const BYTES_BEFORE_LOOKUP: usize = 16;
 
     /// Bytes that [`copy_match`] copies at a time.
     const COPY_CHUNK: usize = 16;
@@ -559,9 +566,6 @@ pub mod deflate {
     struct Huffman {
         counts: [u16; 16],
         symbols: Vec<u16>,
-        /// `symbol << 4 | length` of the code that the next [`LOOKUP_BITS`] bits
-        /// start with, 0 if there is none that short. Empty without a lookup.
-        lookup: Vec<u16>,
     }
 
     impl Huffman {
@@ -615,66 +619,76 @@ pub mod deflate {
                     *slot += 1;
                 }
             }
-            Ok(Self {
-                counts,
-                symbols,
-                lookup: Vec::new(),
-            })
+            Ok(Self { counts, symbols })
         }
 
-        /// Adds the lookup table, which changes how fast [`decode`](Self::decode)
-        /// is and nothing else.
-        fn with_lookup(mut self) -> Self {
-            self.lookup = vec![0; 1 << LOOKUP_BITS];
+        /// The table that spares [`decode`](Self::decode) the walk over single bits.
+        fn lookup(&self) -> Lookup {
+            let mut table = [0; 1 << LOOKUP_BITS];
             let mut symbols = self.symbols.iter();
             let mut code = 0u32;
             for len in 1..=LOOKUP_BITS {
+                // The first `half` slots are done for the codes shorter than
+                // `len`, which match whatever the next bit is.
+                let half = 1 << (len - 1);
+                table.copy_within(..half, half);
                 let count = usize::from(self.counts[len as usize]);
                 for &symbol in symbols.by_ref().take(count) {
                     // The stream holds a code's first bit lowest.
-                    let first = (code.reverse_bits() >> (32 - len)) as usize;
-                    for slot in self.lookup[first..].iter_mut().step_by(1 << len) {
-                        *slot = (symbol << 4) | len as u16;
-                    }
+                    let bits = code.reverse_bits() >> (32 - len);
+                    table[bits as usize] = (symbol << 4) | len as u16;
                     code += 1;
                 }
                 code <<= 1;
             }
-            self
+            table
         }
 
-        /// Reads the next symbol of this code.
+        /// Reads the next symbol of this code. `lookup` is its table from
+        /// [`lookup`](Self::lookup), which changes nothing but the speed.
         #[inline]
-        fn decode(&self, reader: &mut BitReader<'_>) -> Result<u16, Rule> {
-            if reader.cnt < LOOKUP_BITS {
+        fn decode(&self, lookup: Option<&Lookup>, reader: &mut BitReader<'_>) -> Result<u16, Rule> {
+            if reader.cnt < 15 {
                 reader.refill();
             }
-            let bits = reader.buf as usize % (1 << LOOKUP_BITS);
-            let hit = self.lookup.get(bits).copied().unwrap_or(0);
-            let len = u32::from(hit % 16);
-            // Past the end of the data `buf` reads as zeros: a code longer than
-            // what is left did not really match.
-            if hit != 0 && len <= reader.cnt {
-                reader.buf >>= len;
-                reader.cnt -= len;
-                return Ok(hit >> 4);
-            }
-            self.decode_by_bit(reader)
+            let (bits, cnt) = (reader.buf, reader.cnt);
+            let (symbol, len) = match lookup.map(|table| table[bits as usize % table.len()]) {
+                None => self.walk(bits, cnt)?,
+                // Past the end of the data `bits` are zeros: a code longer than
+                // what is left did not really match.
+                Some(hit) if hit != 0 && u32::from(hit % 16) <= cnt => {
+                    (hit >> 4, u32::from(hit % 16))
+                }
+                Some(_) => self.walk_long(bits, cnt)?,
+            };
+            reader.buf >>= len;
+            reader.cnt -= len;
+            Ok(symbol)
         }
 
-        /// Reads bits one at a time until they name a symbol of this code.
+        /// [`walk`](Self::walk) for the rare code that is not in the lookup table.
         #[cold]
         #[inline(never)]
-        fn decode_by_bit(&self, reader: &mut BitReader<'_>) -> Result<u16, Rule> {
+        fn walk_long(&self, bits: u64, cnt: u32) -> Result<(u16, u32), Rule> {
+            self.walk(bits, cnt)
+        }
+
+        /// Looks at `cnt` bits one at a time until they name a symbol of this
+        /// code. Returns it and the length of its code.
+        #[inline]
+        fn walk(&self, bits: u64, cnt: u32) -> Result<(u16, u32), Rule> {
             let mut code: i32 = 0;
             let mut first: i32 = 0;
             let mut index: i32 = 0;
             for len in 1..16 {
-                code |= reader.take(1)? as i32;
-                let count = i32::from(self.counts[len]);
+                if len > cnt {
+                    return Err("BGZF_DEFLATE_TRUNCATED");
+                }
+                code |= (bits >> (len - 1)) as i32 & 1;
+                let count = i32::from(self.counts[len as usize]);
                 if code - count < first {
                     let slot = (index + code - first) as usize;
-                    return Ok(self.symbols[slot]);
+                    return Ok((self.symbols[slot], len));
                 }
                 index += count;
                 first += count;
@@ -684,6 +698,14 @@ pub mod deflate {
             Err("BGZF_DEFLATE_CODE")
         }
     }
+
+    /// The two codes of every fixed block and their lookup tables, built once: a
+    /// stream can hold thousands of short fixed blocks.
+    static FIXED: LazyLock<((Huffman, Huffman), [Lookup; 2])> = LazyLock::new(|| {
+        let (lit, dist) = fixed_tables().expect("RFC 1951 gives two complete codes");
+        let lookups = [lit.lookup(), dist.lookup()];
+        ((lit, dist), lookups)
+    });
 
     fn fixed_tables() -> Result<(Huffman, Huffman), Rule> {
         let mut lengths = [0u8; 288];
@@ -727,7 +749,7 @@ pub mod deflate {
     ) -> Result<Vec<u8>, Rule> {
         let mut lengths: Vec<u8> = Vec::with_capacity(total);
         while lengths.len() < total {
-            match cl.decode(reader)? {
+            match cl.decode(None, reader)? {
                 sym @ 0..=15 => lengths.push(sym as u8),
                 16 => {
                     let prev = *lengths.last().ok_or("BGZF_DEFLATE_TABLE")?;
@@ -767,51 +789,61 @@ pub mod deflate {
         Ok(())
     }
 
-    /// Decodes one Huffman block with `tables`, the codes of its literals and
-    /// distances.
-    fn huffman_block(
+    /// Decodes one dynamic block.
+    fn dynamic_block(
         reader: &mut BitReader<'_>,
         out: &mut Vec<u8>,
-        tables: (Huffman, Huffman),
         limit: usize,
     ) -> Result<(), Rule> {
-        let (mut lit, mut dist) = tables;
-        if reader.data.len() - reader.pos >= MIN_LOOKUP_BYTES {
-            (lit, dist) = (lit.with_lookup(), dist.with_lookup());
+        let tables = dynamic_tables(reader)?;
+        if !codes(reader, out, &tables, None, limit)? {
+            let lookups = [tables.0.lookup(), tables.1.lookup()];
+            codes(reader, out, &tables, Some(&lookups), limit)?;
         }
-        codes(reader, out, &lit, &dist, limit)
+        Ok(())
     }
 
-    /// Decodes literal and length/distance symbols until end-of-block (256).
+    /// Decodes literal and length/distance symbols until end-of-block (256) and
+    /// returns true. Without `lookups` it stops once `reader` has loaded
+    /// [`BYTES_BEFORE_LOOKUP`] more bytes, and returns false.
     fn codes(
         reader: &mut BitReader<'_>,
         out: &mut Vec<u8>,
-        lit: &Huffman,
-        dist: &Huffman,
+        (lit, dist): &(Huffman, Huffman),
+        lookups: Option<&[Lookup; 2]>,
         limit: usize,
-    ) -> Result<(), Rule> {
-        loop {
-            let sym = lit.decode(reader)?;
+    ) -> Result<bool, Rule> {
+        let (lit_lookup, dist_lookup) = (lookups.map(|l| &l[0]), lookups.map(|l| &l[1]));
+        let stop = match lookups {
+            Some(_) => usize::MAX,
+            None => reader.pos + BYTES_BEFORE_LOOKUP,
+        };
+        while reader.pos < stop {
+            let sym = lit.decode(lit_lookup, reader)?;
             match sym {
                 0..=255 => out.push(sym as u8),
-                256 => return Ok(()),
-                257..=285 => copy_match(reader, out, dist, usize::from(sym - 257))?,
+                256 => return Ok(true),
+                257..=285 => {
+                    copy_match(reader, out, dist, dist_lookup, usize::from(sym - 257))?;
+                }
                 _ => return Err("BGZF_DEFLATE_CODE"),
             }
             if out.len() > limit {
                 return Err("BGZF_BLOCK_OVERSIZE");
             }
         }
+        Ok(false)
     }
 
     fn copy_match(
         reader: &mut BitReader<'_>,
         out: &mut Vec<u8>,
         dist: &Huffman,
+        dist_lookup: Option<&Lookup>,
         idx: usize,
     ) -> Result<(), Rule> {
         let len = usize::from(LEN_BASE[idx]) + reader.take(u32::from(LEN_EXTRA[idx]))? as usize;
-        let dsym = usize::from(dist.decode(reader)?);
+        let dsym = usize::from(dist.decode(dist_lookup, reader)?);
         if dsym >= DIST_BASE.len() {
             return Err("BGZF_DEFLATE_DISTANCE");
         }
@@ -1089,7 +1121,7 @@ pub mod deflate {
                 buf: 0,
                 cnt: 0,
             };
-            assert_eq!(single.decode(&mut r), Err("BGZF_DEFLATE_CODE"));
+            assert_eq!(single.decode(None, &mut r), Err("BGZF_DEFLATE_CODE"));
         }
 
         #[test]
@@ -1229,6 +1261,30 @@ pub mod deflate {
                     ))
                 }
 
+                fn back_reference(
+                    &mut self,
+                    out: &mut Vec<u8>,
+                    dist: &Huffman,
+                    sym: u16,
+                ) -> Result<(), Rule> {
+                    let at = usize::from(sym - 257);
+                    let extra = self.take(u32::from(LEN_EXTRA[at]))?;
+                    let len = usize::from(LEN_BASE[at]) + extra as usize;
+                    let at = usize::from(self.symbol(dist)?);
+                    if at >= DIST_BASE.len() {
+                        return Err("BGZF_DEFLATE_DISTANCE");
+                    }
+                    let extra = self.take(u32::from(DIST_EXTRA[at]))?;
+                    let d = usize::from(DIST_BASE[at]) + extra as usize;
+                    if d > out.len() {
+                        return Err("BGZF_DEFLATE_DISTANCE");
+                    }
+                    for _ in 0..len {
+                        out.push(out[out.len() - d]);
+                    }
+                    Ok(())
+                }
+
                 fn codes(
                     &mut self,
                     out: &mut Vec<u8>,
@@ -1239,23 +1295,7 @@ pub mod deflate {
                         match self.symbol(&lit)? {
                             sym @ 0..=255 => out.push(sym as u8),
                             256 => return Ok(()),
-                            sym @ 257..=285 => {
-                                let at = usize::from(sym - 257);
-                                let extra = self.take(u32::from(LEN_EXTRA[at]))?;
-                                let len = usize::from(LEN_BASE[at]) + extra as usize;
-                                let at = usize::from(self.symbol(&dist)?);
-                                if at >= DIST_BASE.len() {
-                                    return Err("BGZF_DEFLATE_DISTANCE");
-                                }
-                                let extra = self.take(u32::from(DIST_EXTRA[at]))?;
-                                let d = usize::from(DIST_BASE[at]) + extra as usize;
-                                if d > out.len() {
-                                    return Err("BGZF_DEFLATE_DISTANCE");
-                                }
-                                for _ in 0..len {
-                                    out.push(out[out.len() - d]);
-                                }
-                            }
+                            sym @ 257..=285 => self.back_reference(out, &dist, sym)?,
                             _ => return Err("BGZF_DEFLATE_CODE"),
                         }
                         if out.len() > limit {
@@ -1266,6 +1306,11 @@ pub mod deflate {
             }
 
             pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, Rule> {
+                inflate_counting(data, limit).map(|(out, _)| out)
+            }
+
+            /// The payload and how many bits of `data` came before the padding.
+            pub fn inflate_counting(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize), Rule> {
                 let mut reader = Reader {
                     data,
                     pos: 0,
@@ -1291,7 +1336,7 @@ pub mod deflate {
                         if reader.pos != reader.data.len() {
                             return Err("BGZF_DEFLATE_TRAILING");
                         }
-                        return Ok(out);
+                        return Ok((out, 8 * reader.pos - reader.cnt as usize));
                     }
                 }
             }
@@ -1308,7 +1353,93 @@ pub mod deflate {
             }
         }
 
-        /// Valid streams of every block type, small and well past `MIN_LOOKUP_BYTES`.
+        /// Writes one block after the other, each starting at the bit where the last
+        /// one ended.
+        #[derive(Default)]
+        struct Blocks {
+            out: Vec<u8>,
+            bits: usize,
+        }
+
+        impl Blocks {
+            fn bit(&mut self, bit: u8) {
+                if self.bits % 8 == 0 {
+                    self.out.push(0);
+                }
+                self.out[self.bits / 8] |= (bit & 1) << (self.bits % 8);
+                self.bits += 1;
+            }
+
+            /// Adds the only block of `stream`, as one that is not the last.
+            fn huffman(&mut self, stream: &[u8]) {
+                let counted = bit_by_bit::inflate_counting(stream, 65_536);
+                self.bit(0);
+                for at in 1..counted.expect("a valid stream").1 {
+                    self.bit(stream[at / 8] >> (at % 8));
+                }
+            }
+
+            /// Adds a stored block. An empty one is what a sync flush writes.
+            fn stored(&mut self, payload: &[u8]) {
+                (0..3).for_each(|_| self.bit(0));
+                let mut block = Vec::new();
+                stored_block(&mut block, payload);
+                self.out.extend_from_slice(&block[1..]);
+                self.bits = 8 * self.out.len();
+            }
+
+            fn finish(mut self) -> Vec<u8> {
+                // An empty fixed block that is the last one.
+                for bit in [1, 1, 0, 0, 0, 0, 0, 0, 0, 0] {
+                    self.bit(bit);
+                }
+                self.out
+            }
+        }
+
+        /// Streams of many blocks of `step` payload bytes, with and without a sync
+        /// flush after each.
+        fn many_block_streams(
+            payload: &[u8],
+            next: &mut impl FnMut(usize) -> usize,
+        ) -> Vec<Vec<u8>> {
+            use crate::deflate_encode::{deflate_compress, deflate_fixed};
+            let mut streams = Vec::new();
+            for step in [0, 1, 4, 16, 64, 256, 4096] {
+                let pieces =
+                    || (0..payload.len() / step.max(1)).map(|i| &payload[i * step..][..step]);
+                for flush in [false, true] {
+                    let (mut fixed, mut dynamic, mut mixed) =
+                        (Blocks::default(), Blocks::default(), Blocks::default());
+                    for piece in pieces().take(12) {
+                        fixed.huffman(&deflate_fixed(piece));
+                        dynamic.huffman(&deflate_compress(piece));
+                        match next(3) {
+                            0 => mixed.stored(piece),
+                            1 => mixed.huffman(&deflate_fixed(piece)),
+                            _ => mixed.huffman(&deflate_compress(piece)),
+                        }
+                        if flush {
+                            for blocks in [&mut fixed, &mut dynamic, &mut mixed] {
+                                blocks.stored(&[]);
+                            }
+                        }
+                    }
+                    streams.extend([fixed, dynamic, mixed].map(Blocks::finish));
+                }
+            }
+            // Dynamic blocks that end before, at and after `BYTES_BEFORE_LOOKUP`.
+            let mut growing = Blocks::default();
+            for len in 0..3 * BYTES_BEFORE_LOOKUP {
+                let noise: Vec<u8> = (0..len).map(|_| next(256) as u8).collect();
+                growing.huffman(&deflate_compress(&noise));
+            }
+            streams.push(growing.finish());
+            streams
+        }
+
+        /// Valid streams of every block type, small and large, with one block and
+        /// with many.
         fn valid_streams(next: &mut impl FnMut(usize) -> usize) -> Vec<Vec<u8>> {
             let mut payloads = vec![Vec::new(), vec![b'x'], vec![b'x'; 60_000]];
             for (len, distinct) in [(300, 4), (3000, 4), (3000, 90), (20_000, 256)] {
@@ -1322,8 +1453,10 @@ pub mod deflate {
                 let (pos, qual) = (1000 + 37 * i, next(100));
                 rows.extend_from_slice(format!("chr1\t{pos}\trs{i}\tA\tG\t{qual}\n").as_bytes());
             }
+            let mut streams = many_block_streams(&rows, next);
+            streams.push(dynamic_fastq_vector().1.to_vec());
+            streams.push(SYNC_FLUSH_VECTOR.to_vec());
             payloads.push(rows);
-            let mut streams = vec![dynamic_fastq_vector().1.to_vec()];
             for payload in &payloads {
                 streams.push(crate::deflate_encode::deflate_fixed(payload));
                 streams.push(crate::deflate_encode::deflate_compress(payload));
@@ -1346,6 +1479,23 @@ pub mod deflate {
                 data.len()
             );
             got
+        }
+
+        /// Made by Python's zlib: `zlib.compressobj(6, zlib.DEFLATED, -15)` over six rows
+        /// of text, with `flush(zlib.Z_SYNC_FLUSH)` after every 16 bytes.
+        const SYNC_FLUSH_VECTOR: &[u8] = &[
+            74, 206, 40, 50, 228, 52, 52, 48, 48, 224, 44, 42, 54, 224, 116, 228, 4, 0, 0, 0, 255,
+            255, 114, 231, 74, 134, 136, 24, 155, 3, 69, 12, 57, 1, 0, 0, 0, 255, 255, 66, 18, 49,
+            55, 1, 138, 0, 0, 0, 0, 255, 255, 50, 66, 18, 1, 2, 78, 0, 0, 0, 0, 255, 255, 42, 42,
+            54, 70, 22, 49, 1, 0, 0, 0, 255, 255, 178, 0, 138, 152, 32, 137, 0, 0, 0, 0, 255, 255,
+            50, 180, 48, 5, 138, 152, 130, 69, 0, 0, 0, 0, 255, 255, 3, 0,
+        ];
+
+        #[test]
+        fn stream_with_sync_flushes_decodes() {
+            let rows = (0..6).map(|i| format!("chr1\t{}\trs{i}\tA\tG\n", 1000 + 37 * i));
+            let expected = rows.collect::<String>().into_bytes();
+            assert_eq!(inflate(SYNC_FLUSH_VECTOR, 200), Ok(expected));
         }
 
         #[test]
