@@ -183,6 +183,12 @@ mod tests_convert_tied_lmhead {
         writer.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
         writer.add_tensor("lm_head.weight", TensorDType::F32, vec![8, 4], Vec::new());
         writer.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+        let q_w = vec![0.01f32; 256];
+        writer.add_q4k_raw_tensor(
+            "model.layers.0.self_attn.q_proj.weight",
+            vec![64, 4],
+            quantize_q4_k_matrix(&q_w, &[64, 4]),
+        );
         let apr_bytes = writer.write().expect("write apr");
         std::fs::write(&apr_in, &apr_bytes).expect("save apr");
 

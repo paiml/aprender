@@ -135,7 +135,7 @@ pub trait AprV2DequantExt {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>>;
 }
 
-const TIED_EMBED_CANDIDATES: &[&str] = &[
+pub(crate) const TIED_EMBED_CANDIDATES: &[&str] = &[
     "model.embed_tokens.weight",
     "embed_tokens.weight",
     "token_embd.weight",
@@ -145,11 +145,11 @@ const TIED_EMBED_CANDIDATES: &[&str] = &[
     "embeddings.word_embeddings.weight",
 ];
 
-pub(crate) fn resolve_tied_embed_name(
+pub(crate) fn resolve_tied_embed_name<'a>(
     meta: &apr_format::v2::AprV2Metadata,
     name: &str,
     shape: &[usize],
-    find: impl Fn(&str) -> Option<(u64, &[usize])>,
+    find: impl Fn(&str) -> Option<(u64, &'a [usize])>,
 ) -> Option<&'static str> {
     let is_tied_flag = meta
         .custom
