@@ -193,6 +193,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `test_arima_with_ma_component`.
 - Not proved: that `fit` refuses them. This is tested.
 
+**`ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor`**
+- Proved: symmetric kernel matrix, row/column decision equivalence, SMO box bounds `0 ≤ L ≤ H ≤ C`, SMO box+equality preservation, and `DualProblem::second_index` (`j ≠ i`, `|E_i - E_j| > 0`) via `svc_rbf_smo_refactor_sound`.
+- Code: `SVCRbf::fit` in `crates/aprender-core/src/classification/svc_rbf.rs`.
+- Test: `tests_svc_smo_reference::fit_matches_the_repeating_solver` (`SR-INV-006`).
+- Not proved: IEEE-754 floating-point rounding and argmax optimality across ties (tested in Rust).
+
 **`ProvableContracts.Theorems.Classification.ConstantColumn`**
 - Proved: a column with the same value in every training row, and one variance for all classes, does
   not change the probability of any class. So the code may leave it out.
@@ -245,6 +251,24 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_template_get_8079_dict_get_is_that_of_the_lean_model`. It reads the table of cases
   out of the Lean file, where each row is proved for the model.
 - Not proved: that the template asks for the right keys.
+
+**`ProvableContracts.Theorems.Inference.Wasm32InferenceParity`**
+- Proved: 4 GiB WASM32 ceiling, combined weights+KV+reserve budget with exact deficit, forced-WebGPU refusal, WebGPU binding-split ceiling cover, `dequant_verdict` 80% (`5*peak ≤ 4*m`) fail-closed RAM guard, and serial-vs-chunked Q4K GEMV parity (`wasm32_uma_budget_and_dequant_sound`).
+- Code: `validate_wasm_runtime_budget` in `crates/aprender-train-common/src/wasm_budget.rs` and `dequant_verdict` in `crates/aprender-serve/src/contract_gate.rs`.
+- Test: `wasm_budget_tests::p10_weights_kv_reserve_over_limit_refused` (`FALSIFY-UMA-WASM-003`).
+- Not proved: WASM host-import trapping and `wasmi` runtime execution (verified by `wasm32_engine_parity_expanded_and_packed`).
+
+**`ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy`**
+- Proved: exact 6-branch dispatch of `validate_apr_q4k_lm_head` (quantized `lm_head` never falls back to tied embeddings), F32 upload skip guard, and 4-way forward LM-head dispatch (`apr_q4k_lmhead_policy_sound`).
+- Code: `validate_apr_q4k_lm_head` in `crates/aprender-serve/src/gpu/adapters/apr_q4k_lmhead.rs`.
+- Test: `apr_q4k_lmhead_tests::untied_f32_lm_head_refused_in_apr_q4k` (`ALFCC-INV-003`).
+- Not proved: raw tensor byte equality and CUDA kernel numeric output (tested in Rust).
+
+**`ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits`**
+- Proved: 0-byte non-empty rank-2 metadata-matching tied `lm_head.weight`/`output.weight` resolution soundness and unconditional `logitsValid` iff non-empty, finite, and not all-zero (`tied_lmhead_and_zero_logits_sound`).
+- Code: `AprV2Model::get_tensor_f32` in `crates/aprender-serve/src/apr/loading_mmap.rs` and `check.rs`/`stage.rs`.
+- Test: `vocab_lmhead_parity::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head` (`ALFCC-INV-004`).
+- Not proved: mmap byte decoding and floating-point NaN/Inf bit encoding (tested in Rust).
 
 ## Definitions Without a Proof
 
