@@ -358,6 +358,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids` and
   `falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one`.
 - Not proved: that two requests at the same moment build it once. This rests on `OnceLock`.
+## Tokenizer Training
+
+**`ProvableContracts.Theorems.Tokenizer.MergeIds`**
+- Proved: when a merge gives a string that is already a token, the token keeps its id, and only a
+  new string gets the next id. So no two tokens ever share an id, after any number of merges. The
+  old rule, the next id in every case, gives a token that was already there and the next new token
+  the same id.
+- Code: `train_fast` and `train_naive_reference` in `crates/aprender-train/src/tokenizer/bpe.rs`.
+- Test: `bpe_training_gives_every_token_its_own_id`, which trains twice, so that the second run
+  rebuilds tokens of the first.
+- Not proved: that the Rust code follows this model. The two hash maps are modelled as one function
+  from token to id.
 
 ## Definitions Without a Proof
 
