@@ -327,6 +327,8 @@ fn a_filter_or_flag_that_cargo_gets_in_another_shape_names_nothing() {
         "cargo test -p k --lib \"x y::falsify_a\"",
         "cargo test -p k --lib \"falsify_a&&x\"",
         "cargo test -p k --lib \"falsify_a||x\"",
+        // The last quote of the text closes the filter: the blank before it stays.
+        "cargo test -p k --lib \"falsify_a \"",
         "cargo test -p k --lib $'x\\ny::falsify_a'",
         // One flag with a blank in it: cargo and the test program know no such flag.
         "cargo test -p k --lib falsify_a \"--no-run x\"",
@@ -344,6 +346,8 @@ fn quotes_that_cargo_takes_off_hide_no_test() {
         "cargo test -p k --lib falsify_a --features \"x y\"",
         "cargo test -p k --lib falsify_a --features=\"x y\"",
         "RUSTFLAGS=\"-D warnings\" cargo test -p k --lib falsify_a",
+        // Quotes round the whole command.
+        "\"cargo test -p k --lib falsify_a\"",
     ] {
         assert_eq!(named_by(text), vec![a.clone()], "{text}");
     }
@@ -372,6 +376,11 @@ fn a_backslash_escapes_inside_dollar_quotes() {
         (
             r"cargo test -p k --lib other -- --color \$'a\'; cargo test -p k --lib falsify_a",
             &both,
+        ),
+        // A `$` before a `;` opens no `$'..'` in the next command.
+        (
+            r"cargo test -p k --lib other -- --color $;'a\' '; cargo test -p k --lib falsify_a'",
+            &one,
         ),
     ] {
         assert_eq!(&named_by(text), want, "{text}");

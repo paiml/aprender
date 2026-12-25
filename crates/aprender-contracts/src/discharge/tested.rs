@@ -209,7 +209,11 @@ pub fn cited_in(doc: &serde_yaml::Value) -> Vec<Cited> {
             continue;
         };
         for (_, raw) in binding::binding_sources(&ft) {
-            let text = raw.trim().trim_matches('"').trim();
+            // Quotes round the whole text come off as a pair. A lone last one closes the last word, and a blank
+            // before it is part of that word.
+            let text = raw.trim();
+            let inside = text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+            let text = inside.unwrap_or(text).trim();
             match binding::classify_binding(&raw) {
                 BindingKind::CargoTest => out.extend(cargo_cites(text)),
                 BindingKind::BareRustFn | BindingKind::Unbindable => {
@@ -255,7 +259,7 @@ fn commands(line: &str) -> Vec<String> {
         }
         if at.bare() && (c == ';' || matches!(c, '&' | '|') && chars.next_if_eq(&c).is_some()) {
             done.push(std::mem::take(&mut command));
-            at.in_word = false;
+            at = Shell::default(); // nothing of the last command goes on, a `$` neither
         } else {
             command.push(at.read(c));
         }
