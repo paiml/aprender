@@ -191,8 +191,7 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
         }
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(super::handlers::shutdown_signal())
+        super::auth::serve(listener, app, super::handlers::shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -359,8 +358,7 @@ pub(crate) fn start_sharded_safetensors_server(
         }
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(super::handlers::shutdown_signal())
+        super::auth::serve(listener, app, super::handlers::shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -433,13 +431,13 @@ pub(crate) fn gated_safetensors_app<I>(
     state: SafeTensorsState,
     tags_model: String,
     config: &ServerConfig,
-) -> Result<axum::Router>
+) -> Result<super::auth::Gated>
 where
     I: serde::Serialize + Clone + Send + Sync + 'static,
 {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
-    Ok(super::auth::layer(
+    Ok(super::auth::gated(
         auth_gate,
         safetensors_app(info, inference_enabled, state, tags_model),
     ))

@@ -1248,7 +1248,8 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
         api_key: api_key.map(str::to_string),
         ..Default::default()
     };
-    crate::commands::serve::handlers::build_qwen4_router(&path, &config).expect("router builds")
+    let app = crate::commands::serve::handlers::build_qwen4_router(&path, &config);
+    app.expect("router builds").into_router()
 }
 
 /// Sends one request and checks the answer: 401 as the other routers give it, or `200`.

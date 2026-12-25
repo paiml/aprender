@@ -131,7 +131,8 @@ async fn apr_cpu_router_supports_echo_logprobs_prompt_scoring() {
     let apr_path = write_pygmy_apr_with_sibling_tokenizer(dir.path());
     let state = super::handlers::load_apr_model_state(&apr_path, &super::ServerConfig::default())
         .expect("load_apr_model_state");
-    let router = super::handlers::build_apr_cpu_router(state, super::auth::AuthGate::disabled());
+    let router = super::handlers::build_apr_cpu_router(state, super::auth::AuthGate::disabled())
+        .into_router();
     let (status, body) = hit(
         &router,
         r#"{"model":"default","prompt":"t1t2t3","echo":true,"logprobs":1,"max_tokens":0}"#,
