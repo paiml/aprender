@@ -398,6 +398,18 @@ measure() {
     emit "$lane" <<< "$line"
 }
 
+# night_asserts WORKFLOW -> 0 when every job a night lane of the train is read from says which commit it checked out:
+# the train counts a job of nightly.yml by that step only, never by its run's head, so a job without it is never measured.
+night_asserts() {
+    local wf=$1 j b bad=""
+    for j in deep-doctests deep-nodefault examples build deep-bins-smoke models readiness milestone cleanroom-cpu cleanroom-gpu assets-check assets-verify preflight publish-dryrun; do
+        b="$(job_block "$wf" "$j")"
+        { grep -qE '^      - name: Assert HEAD is \$\{\{ .+ \}\}$' <<< "$b" && grep -qF 'release_lanes.sh assert-head "$REF"' <<< "$b"; } || bad="$bad $j"
+    done
+    [ -z "$bad" ] || { printf 'no step that says what it checked out:%s' "$bad"; return 1; }
+    printf 'every night lane job says what it checked out'
+}
+
 # wiring WORKFLOW -> 0 when every wired lane has its two jobs: a measure job that runs this script for the lane,
 # and a lane job named exactly the lane, gated on the measure job's green/red, that exits 0 only on green. The
 # train matches job NAMES, so a renamed job is a lane that reads not_measured forever, and a lane job that ran on
@@ -876,6 +888,7 @@ FAKE
     says measure_refuses_an_unknown_lane "caller error" -- bash "$SCRIPT_PATH" measure preflight
     # the wiring of the real workflow, and three miswirings it must refuse
     if o="$(wiring "$WORKFLOW")"; then ok workflow_wiring "$o"; else broke workflow_wiring "$o"; fi
+    if o="$(night_asserts "$WORKFLOW")"; then ok workflow_night_lane_jobs_assert_head "$o"; else broke workflow_night_lane_jobs_assert_head "$o"; fi
     refused wiring_refuses_a_renamed_lane_job 's/^    name: cleanroom-cpu$/    name: cleanroom cpu/'
     refused wiring_refuses_a_lane_job_run_on_any_verdict 's/contains(fromJSON(.\["green","red"\].), \(needs\.measure-publish-dryrun\.outputs\.verdict\))/\1 != '"''"'/'
     refused wiring_refuses_a_lane_job_that_passes_red '0,/^      - run: test "\$VERDICT" = green$/s//      - run: true/'
