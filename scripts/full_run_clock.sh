@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # full_run_clock.sh — the full test run of main by the clock.
 # A FULL RUN is a run of ci.yml on main with event schedule or workflow_dispatch. A push run is not one.
-# clock   Starts ci.yml on main unless a full run younger than 12 h is waiting or going, or the newest commit has a verdict.
+# clock   Starts ci.yml on main unless a full run started 12 h ago or less is waiting or going, or the newest commit has a verdict.
 # USAGE   clock [--dry-run] | --self-test (planted runs, no network); --repo O/R
 # EXIT    0 done or nothing to do · 1 a read or a write failed · 2 caller error
 set -euo pipefail
@@ -17,7 +17,7 @@ read_runs() { # read_runs <out> [query]: the full runs of ci.yml on main, newest
         one=$("$GH" api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=$ev&per_page=100${2:-}") || return 1
         printf '%s\n' "$one" >>"$1.raw"
     done
-    jq -s '[.[] | .workflow_runs[] | {id, sha: .head_sha, event, status, conclusion, created: .created_at, url: .html_url}] | sort_by(.created) | reverse' "$1.raw" >"$1"
+    jq -s '[.[] | .workflow_runs[] | {id, sha: .head_sha, event, status, conclusion, created: .created_at, started: (.run_started_at // .created_at), url: .html_url}] | sort_by(.created) | reverse' "$1.raw" >"$1"
 }
 
 clock() { # clock <dry: true|false>
@@ -25,9 +25,9 @@ clock() { # clock <dry: true|false>
     head=$("$GH" api "repos/$REPO/commits/main" --jq .sha) || die "cannot read the newest commit of main; nothing started"
     [[ $head =~ ^[0-9a-f]{40}$ ]] || die "the newest commit of main reads '$head'; nothing started"
     read_runs "$T/runs" || die "cannot read the full runs; nothing started"
-    # a run GitHub never ends must not stop the clock: after 12 h it is not there. An age not read is an error.
-    open=$(jq -r --argjson now "${CLOCK_NOW:-null}" '.[] | select(.status != "completed") | (($now // now) - (.created | fromdateiso8601)) as $a
-        | "\(if $a > 43200 then "ghost" else "young" end) run \(.id) \(.status), made \(.created), \($a / 3600 | floor) h old"' "$T/runs") \
+    # a run GitHub never ends must not stop the clock: past 12 h since its last start it is not there; no age, no start.
+    open=$(jq -r --argjson now "${CLOCK_NOW:-null}" '.[] | select(.status != "completed") | (($now // now) - (.started | fromdateiso8601)) as $a
+        | "\(if $a > 43200 then "ghost" else "young" end) run \(.id) \(.status), started \(.started), \($a / 3600 | floor) h old"' "$T/runs") \
         || die "cannot read the age of a full run; nothing started"
     sed -n 's/^ghost /not counted, older than 12 h: /p' <<<"$open"
     going=$(sed -n '/^young /{s///p;q}' <<<"$open")
@@ -59,10 +59,10 @@ EOF
     chmod +x "$d/gh"
     local A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb C=cccccccccccccccccccccccccccccccccccccccc
 
-    r() { # r <id> <sha> <status> <conclusion|null> <day>
+    r() { # r <id> <sha> <status> <conclusion|null> <day made> [day started again]
         local c="\"$4\""; [ "$4" != null ] || c=null
-        printf '{"id":%s,"head_sha":"%s","event":"schedule","status":"%s","conclusion":%s,"created_at":"2026-01-%sT00:00:00Z","html_url":"https://x/runs/%s"}' \
-            "$1" "$2" "$3" "$c" "$5" "$1"
+        printf '{"id":%s,"head_sha":"%s","event":"schedule","status":"%s","conclusion":%s,"created_at":"2026-01-%sT00:00:00Z",%s"html_url":"https://x/runs/%s"}' \
+            "$1" "$2" "$3" "$c" "$5" "${6:+\"run_started_at\":\"2026-01-$6T00:00:00Z\",}" "$1"
     }
     list() { local IFS=,; printf '{"workflow_runs":[%s]}' "$*"; }
     world() { printf '%s\n' "$C" >"$d/head"; list "$@" >"$d/schedule"; list >"$d/dispatch"; } # schedule runs; head is C
@@ -101,10 +101,13 @@ EOF
     check clock_hand_run_waiting_blocks 0 "" clock "$N" "+run 3 queued"
     world "$(r 2 $B queued null 02)"  # made 2026-01-02T00:00Z; a run older than 12 h is one GitHub never ends
     CLOCK_NOW=1767355140 check clock_run_of_11h59_counts 0 "" clock "$N" "+is waiting or going (run 2 queued"
+    CLOCK_NOW=1767355200 check clock_run_of_exactly_12h_counts 0 "" clock "$N" "+is waiting or going (run 2 queued"
     CLOCK_NOW=1767355260 check clock_run_of_12h01_is_not_there 0 "" clock "$S" "+not counted, older than 12 h: run 2 queued" "+12 h old"
     CLOCK_NOW=null check clock_the_real_time_is_read 0 "" clock "$S" "+older than 12 h: run 2"  # a run of 2026-01-02
     world "$(r 3 $B in_progress null 02)" "$(r 1 $A queued null 01)"
     check clock_young_beside_a_ghost_counts 0 "" clock "$N" "+(run 3 in_progress" "+older than 12 h: run 1"
+    world "$(r 2 $B queued null 01 02)"  # made a day ago, started again 6 h ago
+    check clock_run_started_again_counts 0 "" clock "$N" "+is waiting or going (run 2 queued" "+6 h old"
     world "$(r 2 $B queued null 02)"; sed -i 's/2026-01-02T00:00:00Z/x/' "$d/schedule"
     check clock_unreadable_age_is_red 1 "" clock "$N" "+cannot read the age"
     world
