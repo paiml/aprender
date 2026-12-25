@@ -2,7 +2,7 @@
 
 use super::{
     clean_model_output, decode_apr_tokens, decode_apr_tokens_with, dense_cpu,
-    find_fallback_tokenizer, load_apr_decoder, run_batch_apr, run_batch_loop, BatchInferenceConfig,
+    find_fallback_tokenizer, run_batch_apr, run_batch_loop, AprDecoder, BatchInferenceConfig,
     BatchModel, BatchStats,
 };
 use crate::apr::{AprV2Model, BpeTokenizer};
@@ -100,7 +100,10 @@ fn reference_decode(path: &Path, ids: &[u32]) -> String {
 }
 
 /// The batch as it was: both tokenizers resolved again for every prompt.
-fn per_prompt_batch(config: &BatchInferenceConfig, input: &str) -> (Vec<u8>, BatchStats) {
+fn per_prompt_batch(
+    config: &BatchInferenceConfig,
+    input: impl std::io::BufRead,
+) -> (Vec<u8>, BatchStats) {
     let mapped = crate::apr::MappedAprModel::from_path(&config.model_path).expect("map");
     let model = crate::gguf::OwnedQuantizedModel::from_apr(&mapped).expect("model");
     let batch_model = BatchModel {
@@ -113,7 +116,7 @@ fn per_prompt_batch(config: &BatchInferenceConfig, input: &str) -> (Vec<u8>, Bat
     let mut out = Vec::new();
     let stats = run_batch_loop(
         config,
-        input.as_bytes(),
+        input,
         &mut out,
         &config.stop_tokens,
         0.0,
@@ -132,11 +135,11 @@ fn assert_loaded_once_equals_loaded_each_time(path: &Path) {
         assert_eq!(encoder.as_ref().map(|e| e.encode(text)), want, "{text:?}");
         assert_eq!(AprV2Model::encode_text(path, text), want, "{text:?}");
     }
-    let decoder = load_apr_decoder(path);
+    let decoder = AprDecoder::default();
     for ids in [&[][..], &[0], &[2, 4, 5, 3], &[9, 8, 7, 200, u32::MAX]] {
         let want = reference_decode(path, ids);
         assert_eq!(
-            decode_apr_tokens_with(decoder.as_ref(), ids),
+            decode_apr_tokens_with(decoder.tokenizer(path), ids),
             want,
             "{ids:?}"
         );
@@ -176,13 +179,99 @@ fn a_batch_with_shared_tokenizers_writes_the_rows_of_one_load_per_prompt() {
         let config = config(path);
         let mut out = Vec::new();
         let stats = run_batch_apr(&config, input.as_bytes(), &mut out).expect("batch");
-        let (want_out, want_stats) = per_prompt_batch(&config, &input);
+        let (want_out, want_stats) = per_prompt_batch(&config, input.as_bytes());
         let got = rows(&out, &stats);
         assert_eq!(got, rows(&want_out, &want_stats), "{name}");
         assert_eq!(got.1[0], TEXTS.len() + 1, "{name}");
         generated += stats.total_tokens_generated;
     }
     assert!(generated > 0, "no case reached the decoder");
+}
+
+/// Three prompts, one per read. `file` is missing while the first one is processed.
+struct HiddenDuringFirstPrompt {
+    file: PathBuf,
+    line: Vec<u8>,
+    next: usize,
+}
+
+impl HiddenDuringFirstPrompt {
+    fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            line: Vec::new(),
+            next: 0,
+        }
+    }
+}
+
+impl std::io::Read for HiddenDuringFirstPrompt {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        unreachable!("the batch reads through BufRead")
+    }
+}
+
+impl std::io::BufRead for HiddenDuringFirstPrompt {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.line.is_empty() && self.next < 3 {
+            let away = self.file.with_extension("away");
+            match self.next {
+                0 => std::fs::rename(&self.file, &away)?,
+                1 => std::fs::rename(&away, &self.file)?,
+                _ => {},
+            }
+            let task_id = format!("t{}", self.next);
+            let prompt = serde_json::json!({"prompt": "abab us", "task_id": task_id});
+            self.line = format!("{prompt}\n").into_bytes();
+            self.next += 1;
+        }
+        Ok(&self.line)
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.line.drain(..amount);
+    }
+}
+
+#[test]
+fn a_tokenizer_that_fails_to_load_once_is_tried_again_for_the_next_prompt() {
+    // Without the model file no prompt encodes; without the sibling the reply is decoded by the
+    // embedded tokenizer.
+    for (hidden, successful) in [("model.apr", 2), ("tokenizer.json", 3)] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("model.apr");
+        std::fs::write(&path, apr_with_metadata(BPE)).expect("write model");
+        std::fs::write(dir.path().join("tokenizer.json"), SIBLING).expect("write tokenizer");
+
+        let config = config(path);
+        let prompts = || HiddenDuringFirstPrompt::new(dir.path().join(hidden));
+        let mut out = Vec::new();
+        let stats = run_batch_apr(&config, prompts(), &mut out).expect("batch");
+        let (want_out, want_stats) = per_prompt_batch(&config, prompts());
+        let got = rows(&out, &stats);
+        assert_eq!(got, rows(&want_out, &want_stats), "{hidden}");
+        assert_eq!(got.1[..2], [3, successful], "{hidden}");
+        let text = |row: usize| got.0[row]["text"].as_str().expect("text").to_string();
+        assert_eq!(text(1), text(2), "{hidden}");
+        assert_ne!(text(0), text(1), "{hidden}");
+    }
+}
+
+#[test]
+fn a_decoder_with_no_tokenizer_yet_looks_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("model.apr");
+    let decoder = AprDecoder::default();
+    assert!(decoder.tokenizer(&path).is_none(), "no file at all");
+    std::fs::write(&path, apr_with_metadata(BPE)).expect("write model");
+    let embedded = decoder.tokenizer(&path).expect("embedded").decode(&[3]);
+    std::fs::write(dir.path().join("tokenizer.json"), SIBLING).expect("write tokenizer");
+    let sibling = decoder.tokenizer(&path).expect("sibling").decode(&[3]);
+    assert_eq!((embedded.as_str(), sibling.as_str()), ("abab", "u"));
+    // Both are loaded now, and stay.
+    std::fs::remove_file(&path).expect("remove model");
+    std::fs::remove_file(dir.path().join("tokenizer.json")).expect("remove tokenizer");
+    assert_eq!(decoder.tokenizer(&path).expect("kept").decode(&[3]), "u");
 }
 
 #[test]
