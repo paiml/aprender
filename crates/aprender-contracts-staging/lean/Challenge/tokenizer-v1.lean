@@ -1,3 +1,4 @@
+import ProvableContracts.Theorems.Tokenizer
 import ProvableContracts.Theorems.Tokenizer.ByteGlyph
 import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
@@ -102,4 +103,32 @@ theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeIds.oldStep_collide
     let st := oldStep (oldStep (ids, n) s) t
     st.1 s = some n ∧ st.1 t = some n := sorry
 end ProvableContracts.Tokenizer.MergeIds
+end
+
+section
+namespace ProvableContracts.Tokenizer
+variable {α : Type*} [DecidableEq α]
+theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.decode_encode (vocab : List α) (t : α) (h : t ∈ vocab) : decode vocab (encode vocab t) = some t := sorry
+end ProvableContracts.Tokenizer
+end
+
+section
+namespace ProvableContracts.Tokenizer
+variable {α : Type*} [DecidableEq α]
+theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.encode_injOn (vocab : List α) (t₁ t₂ : α) (h₁ : t₁ ∈ vocab) (h₂ : t₂ ∈ vocab) (heq : encode vocab t₁ = encode vocab t₂) : t₁ = t₂ := sorry
+end ProvableContracts.Tokenizer
+end
+
+section
+namespace ProvableContracts.Tokenizer
+variable {α : Type*} [DecidableEq α]
+theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.encode_lt_vocab_size (vocab : List α) (t : α) (h : t ∈ vocab) : encode vocab t < vocab.length := sorry
+end ProvableContracts.Tokenizer
+end
+
+section
+namespace ProvableContracts.Tokenizer
+variable {α : Type*} [DecidableEq α]
+theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.merge_rank_unique {s : Finset ℕ} {r₁ r₂ : ℕ} (h₁ : r₁ ∈ s) (h₂ : r₂ ∈ s) (m₁ : ∀ x ∈ s, r₁ ≤ x) (m₂ : ∀ x ∈ s, r₂ ≤ x) : r₁ = r₂ := sorry
+end ProvableContracts.Tokenizer
 end
