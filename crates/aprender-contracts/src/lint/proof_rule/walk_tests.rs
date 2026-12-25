@@ -23,7 +23,7 @@ fn walked(files: &[(&str, &str)], counted: &dyn Fn(&str) -> bool) -> Items {
 const CRATE: &[(&str, &str)] = &[
     (
         "c/src/lib.rs",
-        "mod a; #[path = \"moved/b.rs\"] mod b; include!(\"part.rs\"); mod inline { mod deep; } #[cfg(test)] mod tests;",
+        "mod a; #[path = \"moved/b.rs\"] mod b; include!(\"part.rs\"); mod inline { mod deep; } #[cfg(test)] mod tests; const T: &str = include_str!(\"../data/t.txt\");",
     ),
     ("c/src/a.rs", "pub fn one() {} mod nested;"),
     ("c/src/a/nested.rs", "fn n() {}"),
@@ -39,16 +39,21 @@ const CRATE: &[(&str, &str)] = &[
     ("c/src/notes.md", "notes"),
     ("c/build.rs", "fn main() {}"),
     ("c/tests/it.rs", "fn t() {}"),
+    ("c/data/t.txt", "table"),
+    ("c/Cargo.toml", "[package]\nname = \"k\"\n"),
 ];
 
 #[test]
 fn every_file_of_a_crate_is_found_under_its_module_path() {
     let got: Vec<String> = walked(CRATE, &|_| true).into_keys().collect();
     let mut want = [
+        "file:c/Cargo.toml",
+        "file:c/data/t.txt",
         "file:c/src/orphan.rs",
         "file:c/src/table.json",
         "k/bin/tool::main",
         "k/build::main",
+        "k::T",
         "k::four",
         "k::mod a",
         "k::a::one",
