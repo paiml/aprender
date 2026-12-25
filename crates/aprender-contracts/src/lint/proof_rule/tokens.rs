@@ -104,7 +104,7 @@ fn write_group(group: &Group, arguments: bool, words: &mut Vec<String>) {
     words.push(close.to_string());
 }
 
-fn punct(tree: Option<&TokenTree>) -> Option<char> {
+pub(super) fn punct(tree: Option<&TokenTree>) -> Option<char> {
     match tree {
         Some(TokenTree::Punct(p)) => Some(p.as_char()),
         _ => None,
@@ -112,7 +112,7 @@ fn punct(tree: Option<&TokenTree>) -> Option<char> {
 }
 
 /// Is the `>` at `i` the end of `->` or `=>`?
-fn ends_arrow(list: &[TokenTree], i: usize) -> bool {
+pub(super) fn ends_arrow(list: &[TokenTree], i: usize) -> bool {
     matches!(
         i.checked_sub(1).map(|j| &list[j]),
         Some(TokenTree::Punct(p)) if matches!(p.as_char(), '-' | '=') && p.spacing() == Spacing::Joint
