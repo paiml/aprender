@@ -124,3 +124,36 @@ pub(crate) const QUERY_PRE_ATTN_SCALAR: &str = "attention.query_pre_attn_scalar"
 pub(crate) fn arch_key(arch: &str, suffix: &str) -> String {
     format!("{arch}.{suffix}")
 }
+
+/// Build an injective CUDA layer-weight cache key encoding `(layer_idx, role, ptr)`.
+#[must_use]
+pub(crate) fn cuda_layer_weight_cache_key(layer_idx: usize, role: &str, ptr: usize) -> String {
+    format!("l{layer_idx}_{role}_{ptr:016x}")
+}
+/// Build an injective CUDA LM-head weight cache key disjoint from all layer keys.
+#[must_use]
+pub(crate) fn cuda_lm_head_cache_key(ptr: usize) -> String {
+    format!("lm_head_{ptr:016x}")
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::{cuda_layer_weight_cache_key as lkey, cuda_lm_head_cache_key as lmkey};
+    use std::collections::HashSet;
+    #[test]
+    fn test_cuda_layer_weight_cache_key_injectivity() {
+        let k = lkey(3, "q", 0x1a2b);
+        assert_eq!(k, "l3_q_0000000000001a2b");
+        assert_ne!(k, lkey(4, "q", 0x1a2b));
+        assert_ne!(k, lkey(3, "q", 0x1a2c));
+        let ks: HashSet<_> = [
+            "qkv", "q", "k", "v", "attn_out", "ffn_up", "ffn_down", "gate",
+        ]
+        .into_iter()
+        .map(|r| lkey(3, r, 0x1a2b))
+        .collect();
+        assert_eq!(ks.len(), 8);
+        assert_eq!(lmkey(0x1a2b), "lm_head_0000000000001a2b");
+        assert!(!ks.contains(&lmkey(0x1a2b)));
+    }
+}

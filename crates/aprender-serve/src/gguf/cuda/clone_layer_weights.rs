@@ -18,7 +18,11 @@ impl OwnedQuantizedModelCuda {
 
         // PAR-014: Capture original weight pointers BEFORE cloning for stable cache keys
         let key = |role: &str, t: &OwnedQuantizedTensor| {
-            cuda_layer_weight_cache_key(layer_idx, role, t.data.as_ptr() as usize)
+            crate::gguf::keys::cuda_layer_weight_cache_key(
+                layer_idx,
+                role,
+                t.data.as_ptr() as usize,
+            )
         };
         let attn_output_cache_key = key("attn_out", &layer.attn_output_weight);
         let ffn_up_cache_key = key("ffn_up", &layer.ffn_up_weight);
@@ -316,8 +320,9 @@ impl OwnedQuantizedModelCuda {
         let mut hidden = self.model.embed(&[token_id]);
 
         // PAR-016: Pre-capture LM head cache key for stable caching
-        let lm_head_cache_key =
-            cuda_lm_head_cache_key(self.model.lm_head_weight.data.as_ptr() as usize);
+        let lm_head_cache_key = crate::gguf::keys::cuda_lm_head_cache_key(
+            self.model.lm_head_weight.data.as_ptr() as usize,
+        );
 
         // GH-278: Use contract-derived norm type.
         let use_rmsnorm = self.model.config.constraints.uses_rmsnorm();
@@ -529,19 +534,4 @@ struct CudaLayerWeights {
     // GH-479: QK norm weights (Qwen3 per-head RMSNorm)
     attn_q_norm_weight: Option<Vec<f32>>,
     attn_k_norm_weight: Option<Vec<f32>>,
-}
-
-/// Build an injective CUDA layer-weight cache key encoding `(layer_idx, role, ptr)`.
-fn cuda_layer_weight_cache_key(layer_idx: usize, role: &str, ptr: usize) -> String {
-    format!("l{layer_idx}_{role}_{ptr:016x}")
-}
-
-/// Build an injective CUDA LM-head weight cache key disjoint from all layer keys.
-fn cuda_lm_head_cache_key(ptr: usize) -> String {
-    format!("lm_head_{ptr:016x}")
-}
-
-#[cfg(test)]
-mod cache_key_tests {
-    include!("clone_layer_weights_tests.rs");
 }
