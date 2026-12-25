@@ -1524,8 +1524,8 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
         local f="$tmp/lr/$1"; mkdir -p "$f"; : > "$f/jobs.json.log"
         if [[ $1 == onc* ]]; then cp "$tmp/ir/gql.json" "$f/gql.json"
         elif [ "$1" = tenth ]; then  # nine night runs newer than 900, as nine crons start between 20:00 and 04:30
-            jq -c --arg x "$ST_X" '(.. | objects | select(.databaseId? == 900) | .checkSuite.commit.oid) |= $x | .data.w1.runs.nodes |= (. + [range(901; 910) as $i
-                | (map(select(.databaseId == 900))[0] | .databaseId = $i | .createdAt = "2026-10-04T03:0\($i - 900):00Z")])' "$tmp/ir/gql.json" > "$f/gql.json"
+            jq -c --argjson run 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $run) | .checkSuite.commit.oid) |= $x | .data.w1.runs.nodes |= (. + [range(901; 910) as $i
+                | (map(select(.databaseId == $run))[0] | .databaseId = $i | .createdAt = "2026-10-04T03:0\($i - 900):00Z")])' "$tmp/ir/gql.json" > "$f/gql.json"
         elif [ "$1" = disp ]; then jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id)) |= (.checkSuite.commit.oid = $x | .event = "workflow_dispatch")' "$tmp/ir/gql.json" > "$f/gql.json"
         else jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"; fi
         printf '{"total_count":3,"jobs":[%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" \
@@ -1551,7 +1551,7 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
     st_lr2() {
         local f="$tmp/lr/two"; mkdir -p "$f"
-        jq -c --arg x "$ST_X" '(.. | objects | select(.databaseId? == 900 or .databaseId? == 950) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"
+        jq -c --argjson run 900 --argjson other 950 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $run or .databaseId? == $other) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"
         printf '{"total_count":2,"jobs":[%s,%s]}\n' "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" > "$f/jobs.json"
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
         COMMIT="$ST_C"; INRUN=""; CALLS=0
@@ -1565,8 +1565,8 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
         local ST_IR_LANES="$ST_IR_LANES
 $(grep '^deep-bins-build;' <<<"$LANES")"
         legs="$(printf '[{"name":"%s on yoga","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"%s on gx10","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]' "$x" "$a")"
-        jq -c --argjson b "$legs" --arg x "$ST_X" --arg n "$3" '(.data.w1.runs.nodes[] | select(.databaseId == 900)) |= (.checkSuite.commit.oid = $x | .checkSuite.checkRuns.nodes += $b)
-            | if $n == "none" then . else .data.w1.runs.nodes += [.data.w1.runs.nodes[] | select(.databaseId == 900) | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z"
+        jq -c --argjson run 900 --argjson b "$legs" --arg x "$ST_X" --arg n "$3" '(.data.w1.runs.nodes[] | select(.databaseId == $run)) |= (.checkSuite.commit.oid = $x | .checkSuite.checkRuns.nodes += $b)
+            | if $n == "none" then . else .data.w1.runs.nodes += [.data.w1.runs.nodes[] | select(.databaseId == $run) | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z"
                 | (.checkSuite.checkRuns.nodes[] | select(.name == "cleanroom-gpu") | .conclusion) = "FAILURE"] end' "$tmp/ir/gql.json" > "$f/gql.json"
         printf '{"total_count":5,"jobs":[%s,%s,%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
             "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" \
