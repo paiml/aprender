@@ -192,6 +192,7 @@ JOBS
     FX_JOBS_MAP="$tmp/jobs.json" case_ a_hand_start_after_the_gate_names_nothing 0 "$night" "" "$(printf '%s %s 911 hand\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ the_gates_name_outranks_a_copied_one 0 "$night" "" "$(printf '%s %s 914\n%s %s 915' "$head" "$(at $((now - 600)))" "$head" "$(at $((now - 2400)))")" "" "" schedule "$head"
     FX_JOBS_MAP="$tmp/jobs.json" case_ the_release_pick_stops_when_the_gate_named_none 2 "" "named no commit" "$head $(at $((now - 1800))) 913" "" "" schedule "$head"
+    FX_JOBS_MAP="$tmp/jobs.json" case_ the_release_pick_takes_the_newest_lane_runs_head 0 "$night" "" "$(printf '%s %s 906\n%s %s 900' "$night" "$(at $((now - 600)))" "$old" "$(at $((now - 3600)))")" "" "" schedule "$head"
     # NIGHT_JQ over a run list (newest first): jcase NAME WANT RUN... with RUN = "event branch sha id"
     jcase() {
         local name=$1 want=$2 o r ev br sh id js="" ; shift 2
@@ -232,6 +233,7 @@ m41_skipped_night_step_read s/select(\.conclusion == "success") | (\.name/select
 m42_night_only_ignored s/^        \[ -z "\${LANES_NIGHT_ONLY:-}" \] || { none_named "no gate.*$/        :/
 m43_a_hand_start_names_the_night s/\[ -z "\$hand" \] || continue/:/
 m46_an_unnamed_gate_does_not_stop s/none_named "tonight.s 20:00 gate, run \$id, has named no commit"; return/:/
+m47_the_oldest_lane_head_is_picked s/ok) \[ -n "\$head" \] || head=\$sha ;;/ok) head=$sha ;;/
 m44_no_name_read_is_2 s/return 4; }$/return 2; }/
 m45_failed_list_read_is_4 s/|| { not_measured "the nightly\.yml run list could not be read"/|| { none_named "the nightly.yml run list could not be read"/
 m16_queued_lane_job_counts s/\.status == "in_progress"/.status == "in_progress" or .status == "queued"/
