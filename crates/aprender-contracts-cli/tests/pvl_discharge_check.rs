@@ -131,7 +131,7 @@ fn a_clean_tree_is_accepted_and_pins_the_bound_theorem_by_its_qualified_name() {
     assert_rc(&fx.gen(), 0, "1 root(s) bound");
     let axioms = std::fs::read_to_string(fx.path("lean/Axioms.lean")).expect("Axioms.lean");
     assert!(
-        axioms.contains("run_cmd pvlAxiomsSubset `ProvableContracts.Gelu.gelu_bound pvlPinned"),
+        axioms.contains("\npvl_axioms_subset\n  ProvableContracts.Gelu.gelu_bound\n"),
         "{axioms}"
     );
     assert!(

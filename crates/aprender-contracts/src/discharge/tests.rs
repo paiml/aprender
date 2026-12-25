@@ -161,8 +161,8 @@ fn render_pins_only_the_cone_and_quotes_odd_components() {
         capstones: vec!["P.D.t".into()],
     };
     let s = render_axioms(&roots, &cone, &["propext".into(), "P.1x".into()], &form);
-    assert!(s.contains("run_cmd pvlAxiomsSubset `P.D.t pvlPinned"));
-    assert!(!s.contains("`P.D.u"));
+    assert!(s.contains("\npvl_axioms_subset\n  P.D.t\n"));
+    assert!(!s.contains("P.D.u"));
     assert!(s.contains("1 pinned; 1 bound outside"));
     assert!(s.contains("[`propext, `P.«1x»]"));
     assert_eq!(name_lit("A._x.y'"), "`A._x.y'");
@@ -356,8 +356,8 @@ fn generate_pins_the_cone_and_counts_the_orphaned_root() {
     let g = generate(&fx.lean(), &fx.contracts()).expect("generate");
     let (text, b) = (g.text, g.binding);
     assert_eq!(b.roots.len(), 2);
-    assert!(text.contains("run_cmd pvlAxiomsSubset `ProvableContracts.Gelu.gelu_bound pvlPinned"));
-    assert!(!text.contains("`ProvableContracts.Orphan.lone"), "{text}");
+    assert!(text.contains("\npvl_axioms_subset\n  ProvableContracts.Gelu.gelu_bound\n"));
+    assert!(!text.contains("ProvableContracts.Orphan.lone"), "{text}");
     assert!(text.contains("-- 1 pinned; 1 bound outside"), "{text}");
     let r = {
         fx.generate_to_disk();

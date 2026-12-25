@@ -648,6 +648,10 @@ pub enum DischargeAction {
         /// Challenge file, or zero rows from one start, declines; with several starts, one with no row rejects (#4201)
         #[arg(long, conflicts_with = "no_lake")]
         comparator: bool,
+        /// Run the Lean steps even when `<lean-dir>/.lake/pv-discharge-cache` holds a clean accept of the same inputs,
+        /// and store nothing. `--leanchecker` implies it
+        #[arg(long)]
+        no_cache: bool,
         /// Wall-clock limit on Axioms.lean, and one on all comparator starts together, seconds. What exceeds it is
         /// killed with its process group and rejects: a hang is RED, not a wait (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]

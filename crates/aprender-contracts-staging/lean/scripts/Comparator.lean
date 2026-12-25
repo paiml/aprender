@@ -2,6 +2,7 @@
 PVL-001 EV-7b (#4201) — the comparator: does each solution close EXACTLY its pinned Challenge statement?
 
   lake env lean --run scripts/Comparator.lean Challenge/<stem>.lean …
+  lake env lean --run scripts/Comparator.lean --gate Axioms.lean Challenge/<stem>.lean …
 
 Each argument is one EV-7a Challenge file. It is elaborated here, against the BUILT tree (`build.sh` first;
 `lake env` builds nothing), and every declaration it adds under `PvlChallenge` is one row. A Challenge file
@@ -21,7 +22,14 @@ imports the solution modules it pins, so its solution is in the same environment
   (a heartbeat timeout, say) is `false`. MATCH = hashes equal OR this is `true`; the hash stays the fingerprint
   (cop ruling on #4237). `null` when the hashes are equal or there is no solution.
 - `solution_type_hash: null` — no such constant: the challenge pins a theorem that does not exist.
-- `axioms` are the SOLUTION's (`collectAxioms`), sorted; `sorryAx` there means it closes nothing.
+- `axioms` are the SOLUTION's (`CollectAxioms.collect`) other than Lean's three standard ones (`standardAxioms`),
+  sorted; `sorryAx` there means it closes nothing.
+
+`--gate <Axioms file>` is what `pv discharge check --comparator` runs: the Axioms file, the self-test and the rows in
+one process, so Lean starts once and the library is imported once. Each step ends with a `pvl-step <name> <rc>` line on
+stdout, and a step that fails ends the run. A Challenge file is then elaborated in the environment the Axioms file
+imports (the root, hence the whole tree) when that environment holds every module the file imports, and under its own
+imports otherwise. Without `--gate` (`pv discharge run`, the nightly) each file is elaborated under its own imports.
 
 Exit: 0 every file elaborated (rows judged by pv) · 1 a file failed to parse or elaborate (its errors on
 stderr, its rows withheld) · 2 no argument. `--self-test` checks sha256 against the FIPS vectors. Stdout carries rows only; diagnostics go to stderr.
@@ -116,13 +124,26 @@ def defeqInstances (env : Environment) (a b : Expr) : IO Bool := do
     return d
   catch _ => return false
 
-/-- Elaborate one Challenge file. `none` when it did not elaborate cleanly (an error message), with the
-messages printed to stderr. `sorry` warnings are expected: every challenge is `:= sorry`. -/
-def elabInput (input : String) (fileName : String) : IO (Option Environment) := do
+/-- An environment as imported, whether that is the caller's `base?`, and the environment as the file left it. -/
+structure Elaborated where
+  imported : Environment
+  fromBase : Bool
+  env : Environment
+
+/-- `base` holds every module `imports` names. -/
+def covers (imports : Array Import) (base : Environment) : Bool :=
+  imports.all fun i => (base.getModuleIdx? i.module).isSome
+
+/-- Elaborate one Challenge file, in `base?` when that covers its imports. `none` when it did not elaborate cleanly
+(an error message), with the messages printed to stderr. `sorry` warnings are expected: every challenge is `:= sorry`. -/
+def elabInput (input : String) (fileName : String) (base? : Option Environment := none) : IO (Option Elaborated) := do
   let inputCtx := Parser.mkInputContext input fileName
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   let opts := Options.empty.setBool `autoImplicit false
-  let (env, messages) ← processHeader header opts messages inputCtx (trustLevel := 1024)
+  let base? := base?.filter (covers (headerToImports header))
+  let (env, messages) ← match base? with
+    | some base => pure (base, messages)
+    | none => processHeader header opts messages inputCtx (trustLevel := 1024)
   -- A failed import (an .olean never built) is the ROOT cause; the command errors after it are its echo.
   -- `processCommands` does not carry the header's messages, so they are printed here or never.
   let hdr := messages.toList.filter (·.severity == .error)
@@ -134,12 +155,28 @@ def elabInput (input : String) (fileName : String) : IO (Option Environment) := 
   let errs := msgs.toList.filter (·.severity == .error)
   for m in errs do
     IO.eprint (← m.toString (includeEndPos := true))
-  if errs.isEmpty then return some s.commandState.env else return none
+  if errs.isEmpty then return some { imported := env, fromBase := base?.isSome, env := s.commandState.env } else return none
 
-def elabFile (path : System.FilePath) : IO (Option Environment) := do
-  elabInput (← IO.FS.readFile path) path.toString
+def elabFile (path : System.FilePath) (base? : Option Environment := none) : IO (Option Elaborated) := do
+  elabInput (← IO.FS.readFile path) path.toString base?
 
-def rowsOf (env : Environment) : IO (Array String) := do
+/-- Lean's own axioms. A row lists every other axiom its solution rests on. -/
+def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- The axioms of `sol` outside `standardAxioms`. `clean` holds constants of `e.imported` known to rest on none, and is
+skipped; a walk joins it only when it found none itself, so skipping it hides nothing. A solution the file itself
+declares is walked in full and never joins: another file may give its names another meaning. -/
+def otherAxioms (e : Elaborated) (clean : IO.Ref NameSet) (sol : Name) : IO (Array Name) := do
+  let shared := e.imported.contains sol
+  let env := if shared then e.imported else e.env
+  let visited ← if shared then clean.get else pure {}
+  let (_, st) := ((CollectAxioms.collect sol).run env).run { visited }
+  let other := st.axioms.filter (!standardAxioms.contains ·)
+  if shared && other.isEmpty then clean.set st.visited
+  return other.qsort (fun a b => a.toString < b.toString)
+
+def rowsOf (e : Elaborated) (clean : IO.Ref NameSet) : IO (Array String) := do
+  let env := e.env
   let mine := env.constants.map₂.toList.filterMap fun (n, ci) =>
     if (solutionOf? n).isSome && !n.isInternal then some (n, ci) else none
   let mine := mine.toArray.qsort (fun a b => a.1.toString < b.1.toString)
@@ -149,8 +186,7 @@ def rowsOf (env : Environment) : IO (Array String) := do
     match env.find? sol with
     | none => out := out.push (row sol (some (typeHash ci.type)) none none none)
     | some sci =>
-      let (_, st) := ((CollectAxioms.collect sol).run env).run {}
-      let axs := st.axioms.qsort (fun a b => a.toString < b.toString)
+      let axs ← otherAxioms e clean sol
       let (c, s) := (typeHash ci.type, typeHash sci.type)
       let dq ← if c == s then pure none else some <$> defeqInstances env ci.type sci.type
       out := out.push (row sol (some c) (some s) dq (some axs))
@@ -172,7 +208,7 @@ theorem rhs (xs : List Int) : @List.foldr Int Int (· + ·) (@OfNat.ofNat Int 0 
 
 def selfTestDefeq : IO Nat := do
   initSearchPath (← findSysroot)
-  let some env ← elabInput defeqControls "<self-test>" | IO.println "FAIL  the defeq controls did not elaborate"; return 1
+  let some { env, .. } ← elabInput defeqControls "<self-test>" | IO.println "FAIL  the defeq controls did not elaborate"; return 1
   let mut bad := 0
   for (a, b, want) in [(`inst_a, `inst_b, true), (`inst_a, `hyp, false), (`inst_a, `rhs, false),
       (`inst_a, `dflt, false)] do
@@ -188,8 +224,54 @@ def selfTestDefeq : IO Nat := do
     if !ok then bad := bad + 1
   return bad
 
-/-- FIPS 180-4 vectors: the empty string, "abc", and the two-block 448-bit message; then the defeq controls. -/
-def selfTest : IO UInt32 := do
+/-- The axiom walk's controls, for a walk that is shared. `uses1` reaches `ax` through `helper` first: a walk that kept
+what a failing theorem reached would pass `helper` and `uses2`. -/
+def axiomControls : String := "
+namespace PvlControl
+axiom ax : True
+theorem good1 : 1 = 1 := rfl
+theorem helper : True := ax
+theorem uses1 : True := helper
+theorem uses2 : True ∧ True := ⟨helper, helper⟩
+theorem holed : True := sorry
+theorem good2 : 2 = 2 := Classical.byContradiction fun h => h rfl
+end PvlControl
+"
+
+/-- Each control in the order it is walked, and the axioms it must be charged with. -/
+def axiomWants : List (Name × List Name) :=
+  [(`PvlControl.good1, []), (`PvlControl.uses1, [`PvlControl.ax]), (`PvlControl.helper, [`PvlControl.ax]),
+   (`PvlControl.uses2, [`PvlControl.ax]), (`PvlControl.holed, [``sorryAx]), (`PvlControl.good2, [])]
+
+/-- `otherAxioms` on the controls, with one `clean` set for all of them. -/
+def selfTestAxioms : IO Nat := do
+  let some e ← elabInput axiomControls "<self-test>" | IO.println "FAIL  the axiom controls did not elaborate"; return 1
+  let clean ← IO.mkRef {}
+  let mut bad := 0
+  for (n, want) in axiomWants do
+    let got ← otherAxioms { e with imported := e.env } clean n
+    let ok := e.env.contains n && got.toList == want
+    IO.println s!"{if ok then "ok  " else "FAIL"}  axioms {n} = {got.toList} (want {want})"
+    if !ok then bad := bad + 1
+  return bad
+
+/-- The generated `pvl_axioms_subset` command itself, on the same controls: it must reject each offender, and a name
+that does not exist, and nothing else. `env` is what the Axioms file left. -/
+def selfTestPins (env : Environment) : IO Nat := do
+  let names := axiomWants.map (toString ·.1)
+  let input := s!"{axiomControls}\npvl_axioms_subset {" ".intercalate names} PvlControl.absent\n"
+  let s ← IO.processCommands (Parser.mkInputContext input "<self-test>") {} (Command.mkState env {} {})
+  let got ← (s.commandState.messages.toList.filter (·.severity == .error)).mapM (·.data.toString)
+  let want := axiomWants.filterMap fun (n, axs) =>
+    if axs.isEmpty then none else some s!"AXIOMS {n}: {axs} outside the pinned set"
+  let want := want ++ ["MISSING-ROOT PvlControl.absent"]
+  let ok := got == want
+  IO.println s!"{if ok then "ok  " else "FAIL"}  pvl_axioms_subset rejects {got} (want {want})"
+  return if ok then 0 else 1
+
+/-- FIPS 180-4 vectors: the empty string, "abc", and the two-block 448-bit message; then the defeq and the axiom controls, and with
+`pins?` the generated command. -/
+def selfTest (pins? : Option Environment := none) : IO UInt32 := do
   let cases := [("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
     ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
@@ -199,21 +281,47 @@ def selfTest : IO UInt32 := do
     let got := sha256 i.toUTF8
     IO.println s!"{if got == want then "ok  " else "FAIL"}  sha256 {i.quote} = {got}"
     if got != want then bad := bad + 1
-  bad := bad + (← selfTestDefeq)
+  bad := bad + (← selfTestDefeq) + (← selfTestAxioms)
+  if let some env := pins? then bad := bad + (← selfTestPins env)
   return if bad == 0 then 0 else 1
 
-def main (args : List String) : IO UInt32 := do
-  if args == ["--self-test"] then return ← selfTest
-  if args.isEmpty then
-    IO.eprintln "usage: lake env lean --run scripts/Comparator.lean <Challenge file>..."
-    return 2
-  initSearchPath (← findSysroot)
+/-- The rows of every file, on stdout: under each file's own imports, or in `base?` where that covers them. -/
+def rowsStep (files : List String) (base? : Option Environment) : IO UInt32 := do
   let mut rc : UInt32 := 0
-  for a in args do
-    match ← elabFile a with
+  let shared ← IO.mkRef {}
+  for a in files do
+    match ← elabFile a base? with
     | none =>
       IO.eprintln s!"comparator: {a} did not elaborate; its rows are withheld"
       rc := 1
-    | some env =>
-      for r in ← rowsOf env do IO.println r
+    | some e =>
+      -- A file under its own imports is another environment: what is clean in one is not known to be clean in the other.
+      let clean ← if e.fromBase then pure shared else IO.mkRef {}
+      for r in ← rowsOf e clean do IO.println r
   return rc
+
+/-- `--gate`: three steps in one process, each closed by its `pvl-step` line. The first that fails ends the run. -/
+def gate (axiomsFile : String) (files : List String) : IO UInt32 := do
+  let close (name : String) (rc : UInt32) : IO UInt32 := do
+    IO.println s!"pvl-step {name} {rc}"
+    (← IO.getStdout).flush
+    return rc
+  let axs ← elabFile axiomsFile
+  let rc ← close "axioms" (if axs.isSome then 0 else 1)
+  let some e := axs | return rc
+  let rc ← close "self-test" (← selfTest (some e.env))
+  if rc != 0 then return rc
+  close "rows" (← rowsStep files (some e.imported))
+
+def main (args : List String) : IO UInt32 := do
+  if args == ["--self-test"] then return ← selfTest
+  match args with
+  | [] | ["--gate"] | ["--gate", _] =>
+    IO.eprintln "usage: lake env lean --run scripts/Comparator.lean [--gate <Axioms file>] <Challenge file>..."
+    return 2
+  | "--gate" :: axiomsFile :: files =>
+    initSearchPath (← findSysroot)
+    gate axiomsFile files
+  | files =>
+    initSearchPath (← findSysroot)
+    rowsStep files none

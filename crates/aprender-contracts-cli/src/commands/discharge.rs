@@ -7,6 +7,10 @@
 //!
 //! `--leanchecker` is NON-fresh: it re-checks the tree's own .olean files and trusts the Mathlib .oleans they
 //! import. `--fresh` replays Mathlib and is the nightly's (PVL-F7). `formalization.yaml` `scope` says so.
+//!
+//! `check` (module `cached`) asks Lake that the build is current, runs its steps in one Lean process and keeps a clean
+//! accept in the verdict cache ([`provable_contracts::discharge::cache`]). `run` does none of the three: it has just
+//! built the tree, and it starts Lean once per step so that each step is measured on its own.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -19,6 +23,9 @@ use provable_contracts::discharge::summary::{self, LOG_FILE};
 use provable_contracts::discharge::{self, CheckOpts, Report, Tree, AXIOMS_FILE};
 
 use crate::cli::DischargeAction;
+
+#[path = "discharge_cached.rs"]
+mod cached;
 
 /// Nothing could be judged. Exit 2.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,13 +74,14 @@ pub fn run(action: DischargeAction) -> Res {
             leanchecker_cpu_quota_pct,
             leanchecker_unscoped,
             comparator,
+            no_cache,
             lake_timeout,
         } => {
             let opts = CheckOpts {
                 strict,
                 validate_formalization,
             };
-            let r = discharge::check(&lean_dir, &contracts, opts);
+            let (r, naming) = discharge::check_naming(&lean_dir, &contracts, opts);
             let lc = leanchecker.then_some(Leanchecker::from_flags(
                 leanchecker_timeout,
                 leanchecker_ulimit_v,
@@ -82,14 +90,17 @@ pub fn run(action: DischargeAction) -> Res {
                 leanchecker_cpu_quota_pct,
                 leanchecker_unscoped,
             ));
-            finish_with(
-                Lake::new(lake_timeout),
-                r,
-                &lean_dir,
+            let plan = cached::Plan {
                 no_lake,
                 comparator,
-                lc,
-            )
+                leanchecker: lc,
+                // The re-check is there to doubt what earlier steps said, so it never starts from a stored verdict.
+                cache: (!no_cache && lc.is_none()).then(|| cached::Keyed {
+                    contracts: naming,
+                    flags: format!("{opts:?} comparator: {comparator}"),
+                }),
+            };
+            cached::finish(Lake::new(lake_timeout), r, &lean_dir, &plan)
         }
         DischargeAction::Run {
             lean_dir,
@@ -258,7 +269,6 @@ pub(crate) fn lean_steps(
     cmp: bool,
     lc: Option<Leanchecker>,
 ) {
-    let open = |r: &Report| !r.reject && r.decline.is_none();
     if open(r) && !no_lake {
         elaborate(lake, lean_dir, r);
     }
@@ -270,6 +280,11 @@ pub(crate) fn lean_steps(
             recheck(lake, lean_dir, lc, r);
         }
     }
+}
+
+/// Nothing has failed or declined yet.
+fn open(r: &Report) -> bool {
+    !r.reject && r.decline.is_none()
 }
 
 fn finish_with(
@@ -439,15 +454,19 @@ fn elaborate(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
                 "FAIL  lake env lean {AXIOMS_FILE} exited {:?}",
                 o.status.code()
             ));
-            r.lines.extend(
-                text.lines()
-                    .filter(|l| l.contains("error"))
-                    .take(20)
-                    .map(|l| format!("  {l}")),
-            );
+            r.lines.extend(errors(&text));
             r.reject = true;
         }
     }
+}
+
+/// The first 20 error lines of `text`, indented.
+fn errors(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.contains("error"))
+        .take(20)
+        .map(|l| format!("  {l}"))
+        .collect()
 }
 
 /// Challenge files per `Comparator.lean` process. The process keeps every file it has elaborated until it ends,
@@ -617,6 +636,36 @@ fn one_start(
         .ok()
 }
 
+/// The comparator's stdout, judged against the roots the Challenge `files` declare.
+fn judge_rows(
+    what: &str,
+    stdout: &str,
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    r: &mut Report,
+) {
+    match comparator::parse_rows(stdout) {
+        Ok(rows) => {
+            r.lines.push(format!("ok    {what}"));
+            let mut c = comparator::judge_rows(&rows, r);
+            match comparator::expected_roots(lean_dir, files) {
+                Ok(roots) => comparator::cross_check(&rows, &roots, &mut c, r),
+                Err(e) => {
+                    r.lines.push(format!(
+                        "FAIL  comparator: a Challenge file could not be read, its roots were never counted: {e}"
+                    ));
+                    r.reject = true;
+                }
+            }
+            r.challenges = Some(c);
+        }
+        Err(e) => {
+            r.lines.push(format!("FAIL  {what}: {e}"));
+            r.reject = true;
+        }
+    }
+}
+
 /// The FIPS 180-4 vectors `Comparator.lean --self-test` checks: "", "abc" and the two-block 448-bit message.
 const FIPS_VECTORS: usize = 3;
 
@@ -643,24 +692,30 @@ fn self_test(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) -> bool {
             return false;
         }
     };
-    let stdout = String::from_utf8_lossy(&o.stdout);
+    judge_self_test(
+        &what,
+        raw_exit(o.status),
+        &String::from_utf8_lossy(&o.stdout),
+        &String::from_utf8_lossy(&o.stderr),
+        r,
+    )
+}
+
+/// The self-test's exit and output: [`self_test`]'s verdict.
+fn judge_self_test(what: &str, rc: i32, stdout: &str, stderr: &str, r: &mut Report) -> bool {
     let vectors = stdout
         .lines()
         .filter(|l| l.starts_with("ok") && l.contains(" sha256 "))
         .count();
-    if o.status.success() && vectors >= FIPS_VECTORS {
+    if rc == 0 && vectors >= FIPS_VECTORS {
         r.lines
             .push(format!("ok    {what} ({vectors} FIPS vectors)"));
         return true;
     }
     r.lines.push(format!(
-        "FAIL  {what} exited {} with {vectors}/{FIPS_VECTORS} FIPS vectors ok -- the statement hash is not trusted",
-        raw_exit(o.status)
+        "FAIL  {what} exited {rc} with {vectors}/{FIPS_VECTORS} FIPS vectors ok -- the statement hash is not trusted"
     ));
-    r.lines.extend(tail(&format!(
-        "{stdout}{}",
-        String::from_utf8_lossy(&o.stderr)
-    )));
+    r.lines.extend(tail(&format!("{stdout}{stderr}")));
     r.reject = true;
     false
 }
@@ -1036,6 +1091,7 @@ mod tests {
             leanchecker_cpu_quota_pct: LEANCHECKER_CPU_QUOTA_PCT,
             leanchecker_unscoped: false,
             comparator: false,
+            no_cache: true,
             lake_timeout: LAKE_TIMEOUT_S,
         })
     }
@@ -1080,7 +1136,7 @@ mod tests {
         gen(&lean, &contracts, false).expect("write");
         let text = std::fs::read_to_string(lean.join(AXIOMS_FILE)).expect("written");
         assert!(
-            text.contains("`ProvableContracts.Gelu.gelu_bound"),
+            text.contains("\n  ProvableContracts.Gelu.gelu_bound\n"),
             "{text}"
         );
         gen(&lean, &contracts, true).expect("fresh");

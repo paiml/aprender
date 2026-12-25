@@ -66,15 +66,15 @@ impl Fx {
         std::fs::write(p, text).expect("write");
     }
 
-    /// `bin/lake` on the test's PATH: `env lean --run <script> --self-test` passes the 3 FIPS vectors (the
-    /// real script's own check; pv runs it before trusting a hash), `env lean --run <script> <files>` prints
-    /// `rows` and exits `rc`; every other `env lean` (Axioms.lean) passes.
+    /// `bin/lake` on the test's PATH: `env lean --run <script> --gate Axioms.lean <files>` passes the axiom pins and
+    /// the 3 FIPS vectors (the real script's own check; pv reads it before trusting a hash), prints `rows` and exits
+    /// `rc`; every other call passes.
     fn stub_lake(&self, rc: i32, rows: &str) {
         self.write("rows.ndjson", rows);
         self.write(
             "bin/lake",
             &format!(
-                "#!/bin/sh\nif [ \"$5\" = --self-test ]; then printf 'ok    sha256 \"\" = e3\\nok    sha256 \"abc\" = ba\\nok    sha256 \"abcdbcde\" = 24\\n'; exit 0; fi\nif [ \"$3\" = --run ]; then cat '{}'; echo 'stub comparator rc {rc}' >&2; exit {rc}; fi\nexit 0\n",
+                "#!/bin/sh\nif [ \"$5\" = --gate ]; then printf 'pvl-step axioms 0\\nok    sha256 \"\" = e3\\nok    sha256 \"abc\" = ba\\nok    sha256 \"abcdbcde\" = 24\\npvl-step self-test 0\\n'; cat '{}'; echo 'pvl-step rows {rc}'; echo 'stub comparator rc {rc}' >&2; exit {rc}; fi\nexit 0\n",
                 self.path("rows.ndjson").display()
             ),
         );
@@ -292,6 +292,11 @@ fn the_committed_comparator_script_matches_the_row_shape() {
         "Comparator.lean must print processHeader's errors (a missing .olean) and withhold the file"
     );
     assert_eq!(SORRY_AXIOM, "sorryAx");
+    // `--gate` closes its three steps under the names pv waits for.
+    for step in ["\"axioms\"", "\"self-test\"", "\"rows\""] {
+        assert!(text.contains(&format!("close {step}")), "{step}");
+    }
+    assert!(text.contains("s!\"pvl-step {name} {rc}\""));
 }
 
 // -- The comparator is started for a few Challenge files at a time: one process keeps every file it has
