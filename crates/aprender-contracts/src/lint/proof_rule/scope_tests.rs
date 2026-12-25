@@ -134,3 +134,18 @@ fn a_data_file_a_build_reads_counts_and_needs_no_side() {
     assert!(!counts(None, &s, "crates/aprender-viz/src/plot.rs"));
     assert!(!must_be_named(family));
 }
+
+#[test]
+fn a_file_named_out_is_taken_from_a_folder_that_is_in_whole() {
+    let text = "scope:\n  in: [{ why: w, paths: [\"crates/a/src/**\"] }]\n  out: [{ why: w, paths: [crates/a/src/tree.rs] }]\n";
+    let s = Scope::parse(text).expect("scope");
+    let tree = "crates/a/src/tree.rs";
+    assert_eq!(s.side(tree), Side::Out);
+    assert!(!counts(None, &s, tree));
+    assert_eq!(s.side("crates/a/src/brand_new.rs"), Side::In);
+    // IN names the file itself too: that is a contradiction, not an exception.
+    let twice =
+        Scope::parse(&text.replace("src/**\"", "src/**\", crates/a/src/tree.rs")).expect("scope");
+    assert_eq!(twice.side(tree), Side::Both);
+    assert!(counts(None, &twice, tree));
+}
