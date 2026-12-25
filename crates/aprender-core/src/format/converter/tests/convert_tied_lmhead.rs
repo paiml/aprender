@@ -249,12 +249,15 @@ mod tests_convert_tied_lmhead {
         )
         .expect("export GGUF fp16");
         let g2 = GgufReader::from_file(&gguf_fp16).expect("parse fp16 GGUF");
-        if let Some(out_t) = g2.tensors.iter().find(|t| t.name == "output.weight") {
-            assert!(
-                out_t.dims.iter().product::<u64>() > 0,
-                "GGUF fp16 output.weight must be non-empty"
-            );
-        }
+        let out_t = g2
+            .tensors
+            .iter()
+            .find(|t| t.name == "output.weight")
+            .expect("GGUF fp16 must include non-empty output.weight");
+        assert!(
+            out_t.dims.iter().product::<u64>() > 0,
+            "GGUF fp16 output.weight must be non-empty"
+        );
 
         let st_out = dir.path().join("exported.safetensors");
         apr_export(
