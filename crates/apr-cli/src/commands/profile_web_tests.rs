@@ -2,7 +2,8 @@ use super::*;
 use std::path::PathBuf;
 
 fn sample_snapshot(path: &Path, no_gpu: bool, compare: bool) -> ProfileWebSnapshot {
-    let mut snap = ProfileWebSnapshot::from_model_path(path, no_gpu, compare).expect("snapshot");
+    let mut snap = ProfileWebSnapshot::from_model_path_with_gpu(path, no_gpu, compare, true)
+        .expect("snapshot");
     snap.model_bytes = 4096;
     snap.hotspots = vec![
         WebHotspot {
@@ -73,9 +74,22 @@ fn snapshot_rejects_missing_file_probes_real_files_and_sorts_hotspots() {
     let mut f5k = tempfile::NamedTempFile::new().expect("5k file");
     f5k.write_all(&vec![0xABu8; 5120]).expect("write 5k");
     f5k.flush().expect("flush");
-    let s5k = ProfileWebSnapshot::from_model_path(f5k.path(), false, true).expect("5k snap");
+    let s5k = ProfileWebSnapshot::from_model_path_with_gpu(f5k.path(), false, true, true)
+        .expect("5k snap");
     assert_eq!(s5k.model, f5k.path().display().to_string());
     assert_eq!(s5k.backend, "webgpu");
+    let s5k_nogpu_host =
+        ProfileWebSnapshot::from_model_path_with_gpu(f5k.path(), false, true, false)
+            .expect("5k snap without host gpu");
+    assert_eq!(s5k_nogpu_host.backend, "cpu");
+    let s5k_flag_nogpu = ProfileWebSnapshot::from_model_path_with_gpu(f5k.path(), true, true, true)
+        .expect("5k snap with --no-gpu");
+    assert_eq!(s5k_flag_nogpu.backend, "cpu");
+    let s5k_host = ProfileWebSnapshot::from_model_path(f5k.path(), false, true).expect("host snap");
+    assert_eq!(
+        s5k_host.backend,
+        select_web_backend(false, host_has_gpu_adapter())
+    );
     assert!(s5k.compare_llamacpp);
     assert_eq!(s5k.model_bytes, 5120);
     assert_eq!(s5k.hotspots[0].name, "header_read");
@@ -496,23 +510,60 @@ fn cli_flags_and_dispatch_profile_web_route_to_run_web() {
             let os_err = std::net::TcpListener::bind(("127.0.0.1", occupied_port))
                 .expect_err("occupied")
                 .to_string();
+            let host_tier = select_web_backend(false, host_has_gpu_adapter());
             let expected =
-                format!("bind 127.0.0.1:{occupied_port} (tier=webgpu compare=true): {os_err}");
+                format!("bind 127.0.0.1:{occupied_port} (tier={host_tier} compare=true): {os_err}");
             assert!(
                 matches!(&err_cmp, CliError::ValidationFailed(m) if m == &expected),
                 "expected '{expected}', got {err_cmp:?}"
             );
 
-            // --web must fail closed when combined with --ci or --assert-*.
-            for args in [
-                vec!["apr", "profile", &path_str, "--web", "--ci"],
-                vec!["apr", "profile", &path_str, "--web", "--assert-throughput", "1.0"],
-            ] {
-                let bad_cli = crate::Cli::try_parse_from(args).expect("parse --web + --ci");
-                let err = crate::execute_command(&bad_cli).expect_err("must refuse --web + --ci");
+            // --web must fail closed when combined with incompatible CLI flags.
+            let out_str = format!("{path_str}.json");
+            let cases: [(&str, Vec<&str>); 8] = [
+                ("--ci", vec!["apr", "profile", &path_str, "--web", "--ci"]),
+                (
+                    "--assert-throughput",
+                    vec![
+                        "apr",
+                        "profile",
+                        &path_str,
+                        "--web",
+                        "--assert-throughput",
+                        "1.0",
+                    ],
+                ),
+                (
+                    "--assert-p99",
+                    vec!["apr", "profile", &path_str, "--web", "--assert-p99", "50.0"],
+                ),
+                (
+                    "--assert-p50",
+                    vec!["apr", "profile", &path_str, "--web", "--assert-p50", "25.0"],
+                ),
+                (
+                    "--fail-on-naive",
+                    vec!["apr", "profile", &path_str, "--web", "--fail-on-naive"],
+                ),
+                (
+                    "--output",
+                    vec!["apr", "profile", &path_str, "--web", "--output", &out_str],
+                ),
+                (
+                    "--compare",
+                    vec!["apr", "profile", &path_str, "--web", "--compare", &path_str],
+                ),
+                (
+                    "--ollama",
+                    vec!["apr", "profile", &path_str, "--web", "--ollama"],
+                ),
+            ];
+            for (expected_flag, args) in cases {
+                let bad_cli = crate::Cli::try_parse_from(args).expect("parse --web + conflict");
+                let err = crate::execute_command(&bad_cli).expect_err("must refuse --web conflict");
                 assert!(
-                    matches!(&err, CliError::ValidationFailed(m) if m.contains("--web cannot be combined")),
-                    "expected ValidationFailed for --web + --ci/--assert-*, got {err:?}"
+                    matches!(&err, CliError::ValidationFailed(m) if m.contains("--web cannot be combined") && m.contains(expected_flag)),
+                    "expected ValidationFailed naming {expected_flag}, got {err:?}"
                 );
             }
 
@@ -596,9 +647,11 @@ fn run_web_with_surfaces_signal_err_exits_on_ok_and_run_web_stays_alive() {
         .expect("run_web_with Ok(()) must exit within 5s");
     ok_res.expect("Ok signal must exit cleanly");
     let ok_banner = String::from_utf8(ok_out).expect("utf8 ok banner");
+    let host_tier = select_web_backend(false, host_has_gpu_adapter());
+    let expected_suffix = format!(" (tier={host_tier} compare=false)\n");
     assert!(
         ok_banner.starts_with("apr profile --web listening on http://127.0.0.1:")
-            && ok_banner.ends_with(" (tier=webgpu compare=false)\n"),
+            && ok_banner.ends_with(&expected_suffix),
         "unexpected banner: {ok_banner}"
     );
 
@@ -670,4 +723,45 @@ fn snapshot_rejects_non_regular_files_without_hanging() {
             "expected regular-file ValidationFailed for /dev/zero, got {err_zero:?}"
         );
     }
+}
+
+#[test]
+fn probe_gpu_in_dev_and_select_web_backend_matrix() {
+    assert_eq!(select_web_backend(false, true), "webgpu");
+    assert_eq!(select_web_backend(false, false), "cpu");
+    assert_eq!(select_web_backend(true, true), "cpu");
+    assert_eq!(select_web_backend(true, false), "cpu");
+
+    // Empty /dev: no GPU card found.
+    let dev_empty = tempfile::tempdir().expect("dev_empty");
+    assert!(!probe_gpu_in_dev(dev_empty.path()));
+
+    // Control node without numbered GPU card: still no card.
+    std::fs::File::create(dev_empty.path().join("nvidiactl")).expect("nvidiactl");
+    std::fs::File::create(dev_empty.path().join("nvidia-uvm")).expect("nvidia-uvm");
+    assert!(!probe_gpu_in_dev(dev_empty.path()));
+
+    // Dangling symlink named nvidia0 must NOT report a GPU card.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/nonexistent-gpu-node", dev_empty.path().join("nvidia0"))
+            .expect("dangling nvidia0 symlink");
+        assert!(!probe_gpu_in_dev(dev_empty.path()));
+    }
+
+    // Numbered NVIDIA device node: GPU card present.
+    std::fs::File::create(dev_empty.path().join("nvidia1")).expect("nvidia1");
+    assert!(probe_gpu_in_dev(dev_empty.path()));
+
+    // DRM dir with card0 / non-numeric renderD only: no render GPU node.
+    let dev_dri = tempfile::tempdir().expect("dev_dri");
+    let dri_dir = dev_dri.path().join("dri");
+    std::fs::create_dir(&dri_dir).expect("mkdir dri");
+    std::fs::File::create(dri_dir.join("card0")).expect("card0");
+    std::fs::File::create(dri_dir.join("renderD")).expect("renderD");
+    assert!(!probe_gpu_in_dev(dev_dri.path()));
+
+    // DRM render node renderD128: GPU card present.
+    std::fs::File::create(dri_dir.join("renderD128")).expect("renderD128");
+    assert!(probe_gpu_in_dev(dev_dri.path()));
 }
