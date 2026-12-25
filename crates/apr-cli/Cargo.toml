@@ -308,6 +308,12 @@ required-features = ["inference"]
 [build-dependencies]
 aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version
 
+# Growth tests of the hot paths (`make perf`)
+[[test]]
+name = "perf_growth"
+path = "tests/perf_growth.rs"
+required-features = ["inference", "training"]
+
 [dev-dependencies]
 # #3745 S3 — the hand-list guard reads the dogfood gate list from the root Cargo.toml
 jsonschema = "0.28"  # apr devices --json validated against contracts/schemas/apr-devices-v1.schema.json (PP-066 R-0a)
@@ -324,4 +330,6 @@ unicode-normalization = "0.1"
 # FALSIFY-APR-DISTILL-TRAIN-001 — SafeTensors fixture for §35 wire-up integration test
 safetensors = "0.4"
 bytemuck = { version = "1.24", features = ["derive"] }
+# tests/perf_growth.rs measures BM25 directly; already in the graph through aprender-rag-cli
+aprender-rag = { workspace = true }
 

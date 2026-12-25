@@ -267,7 +267,67 @@ elif grep -qF 'no jq in this container' "$t/run-nojq.log"; then ok
 else no "a container without jq failed for another reason: $(cat "$t/run-nojq.log")"; fi
 if [ -s "$t/calls-nojq.txt" ]; then no "a container without jq still ran cargo: $(cat "$t/calls-nojq.txt")"; else ok; fi
 
-# cases 42-: the check of all targets runs beside clippy and the test build. It is still the same check and its failure
+# cases 42-54 (#7073): pr-fast runs on a `cp -a` copy of the checkout. Every file of a copy looks changed to git until the
+# index is refreshed, so the script refreshes the index of the copy once, and never the index of any other tree.
+# Planted: a seat's own checkout, its copy, and a copy of a linked worktree, whose `.git` is a file that points back.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+planted_git() { git -C "$1" -c user.name=t -c user.email=t@example.invalid "${@:2}"; }
+# stale: the file is the same and its stat data is not what the index holds (diff-files reads stat data only)
+stale() { ! git -C "$1" diff-files --quiet; }
+index_of() { cksum < "$(git -C "$1" rev-parse --absolute-git-dir)/index"; }
+in_tree() { # $1 name, $2 the tree the script runs in, $3 the folder it is told is the copy
+  : > "$t/calls-$1.txt"
+  (cd "$2" && CALLS="$t/calls-$1.txt" PR_FAST_COPY_DIR="$3" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P") > "$t/run-$1.log" 2>&1
+}
+expect() { # $1 what, the rest: a command that must succeed
+  local what="$1"; shift
+  if "$@"; then ok; else no "$what"; fi
+}
+top="$(cd "$t" && pwd -P)"
+git init -q --template= "$top/seat"
+echo one > "$top/seat/a.txt"; touch -d '2020-01-01' "$top/seat/a.txt"
+planted_git "$top/seat" add a.txt; planted_git "$top/seat" commit -q -m planted
+
+cp -a "$top/seat" "$top/copy"
+expect "planted: the copy must start stale" stale "$top/copy"
+before="$(index_of "$top/seat")"
+in_tree copy "$top/copy" "$top/copy" || no "copy: the script failed: $(tail -n 5 "$t/run-copy.log")"
+if stale "$top/copy"; then no "copy: the index of the copy was not refreshed"; else ok; fi
+expect "copy: the seat's index changed" [ "$(index_of "$top/seat")" = "$before" ]
+
+# the seat's own checkout is not the copy
+touch -d '2021-01-01' "$top/seat/a.txt"
+before="$(index_of "$top/seat")"
+in_tree own "$top/seat" "$top/copy" || no "own: the script failed: $(tail -n 5 "$t/run-own.log")"
+expect "own: the index of the seat's checkout changed" [ "$(index_of "$top/seat")" = "$before" ]
+expect "own: the log does not say the index was left" grep -qF 'git index not refreshed' "$t/run-own.log"
+
+# a copy of a linked worktree: its `.git` file names a folder inside the seat's repository
+planted_git "$top/seat" worktree add -q "$top/linked" -b other
+cp -a "$top/linked" "$top/linked-copy"
+before="$(index_of "$top/linked")"
+in_tree linked "$top/linked-copy" "$top/linked-copy" || no "linked: the script failed: $(tail -n 5 "$t/run-linked.log")"
+expect "linked: an index inside the seat's repository changed" [ "$(index_of "$top/linked")" = "$before" ]
+
+# a GIT_INDEX_FILE from outside does not move the refresh to another index
+cp -a "$top/seat" "$top/copy-env"
+before="$(index_of "$top/seat")"
+GIT_INDEX_FILE="$top/seat/.git/index" in_tree env "$top/copy-env" "$top/copy-env" || no "env: the script failed"
+expect "env: the seat's index changed" [ "$(index_of "$top/seat")" = "$before" ]
+if stale "$top/copy-env"; then no "env: the index of the copy was not refreshed"; else ok; fi
+
+# git fails (a lock is left in the copy): the run goes on as before and says so
+cp -a "$top/seat" "$top/copy-locked"; : > "$top/copy-locked/.git/index.lock"
+in_tree locked "$top/copy-locked" "$top/copy-locked" || no "locked: a failed refresh stopped the run"
+expect "locked: no warning in the log" grep -qF '::warning::pr-fast: git could not refresh' "$t/run-locked.log"
+expect "locked: cargo did not run" [ -s "$t/calls-locked.txt" ]
+
+# the folder the script takes for the copy is the folder the workflow copies to
+expect "ci.yml no longer runs pr-fast in /tmp/workspace" grep -qF 'cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh' "$here/../../.github/workflows/ci.yml"
+expect "the script's copy folder is not /tmp/workspace" grep -qF 'PR_FAST_COPY_DIR:-/tmp/workspace' "$here/pr_fast_cargo.sh"
+
+# cases 55-: the check of all targets runs beside clippy and the test build. It is still the same check and its failure
 # still reds the job. It is read where it stood: in ALL before the first test, in SOME before the integration steps.
 # The stub's check is slow (1 s), so "not waited for" shows.
 mkdir -p "$t/sidebin"
@@ -364,6 +424,18 @@ rc=0; CHECK_HANGS=60 side trapped ALL "$CRATES_LIB" 0 7 || rc=$?
 if [ "$rc" -eq 7 ] && grep -qx check-said-early "$t/run-trapped.log"; then ok
 else no "red clippy beside a running check: exit $rc: $(cat "$t/run-trapped.log")"; fi
 if [ -s "$t/calls-trapped.txt.pid" ] && gone "$(cat "$t/calls-trapped.txt.pid")"; then ok; else no "the check beside outlived a red step"; fi
+
+# the two groups together: the index of the copy (cases 42-54) is refreshed before the check beside starts. With a git
+# that is slow to refresh, a check started first, or while the refresh runs, would see the stale index.
+real_git="$(command -v git)"
+mkdir -p "$t/ordbin"
+printf '#!/bin/sh\ncase " $* " in *" update-index "*) sleep 2 ;; esac\nexec %s "$@"\n' "$real_git" > "$t/ordbin/git"
+printf '#!/bin/sh\n[ "$1" != check ] || { git diff-files --quiet && echo fresh || echo stale; } >> "$SEEN"\n' > "$t/ordbin/cargo"
+chmod +x "$t/ordbin/git" "$t/ordbin/cargo"
+cp -a "$top/seat" "$top/copy-order"
+expect "order: the copy must start stale" stale "$top/copy-order"
+(cd "$top/copy-order" && SEEN="$t/seen-order" PR_FAST_COPY_DIR="$top/copy-order" PATH="$t/ordbin:$PATH" bash "$here/pr_fast_cargo.sh" "$P") > "$t/run-order.log" 2>&1 || no "order: the script failed: $(tail -n 5 "$t/run-order.log")"
+expect "order: the check beside did not see a refreshed index: $(cat "$t/seen-order" 2>&1)" [ "$(cat "$t/seen-order")" = fresh ]
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

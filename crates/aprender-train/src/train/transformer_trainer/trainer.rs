@@ -58,14 +58,36 @@ impl TransformerTrainer {
         Self::build(model, config)
     }
 
+    /// Turn off gradients for every weight that LoRA training never updates: all but
+    /// the three kinds of norm weight that `clip_and_step` trains with the adapters.
+    ///
+    /// The backward pass would otherwise run one more GEMM per projection and keep a
+    /// gradient as large as the model, which nothing reads or zeroes.
+    fn freeze_base_weights(model: &mut Transformer) {
+        fn trained(model: &mut Transformer) -> impl Iterator<Item = &mut Tensor> {
+            let blocks = model.layers.iter_mut();
+            blocks
+                .flat_map(|l| [&mut l.input_norm.weight, &mut l.post_attn_norm.weight])
+                .chain([&mut model.norm.weight])
+        }
+        let before: Vec<bool> = trained(model).map(|t| t.requires_grad()).collect();
+        for weight in model.parameters_mut() {
+            weight.set_requires_grad(false);
+        }
+        for (weight, requires_grad) in trained(model).zip(before) {
+            weight.set_requires_grad(requires_grad);
+        }
+    }
+
     /// Internal builder: initializes LoRA layers when config has LoRA enabled
-    fn build(model: Transformer, config: TransformerTrainConfig) -> Self {
+    fn build(mut model: Transformer, config: TransformerTrainConfig) -> Self {
         let loss_fn = CausalLMLoss::new(config.model_config.vocab_size);
         let optimizer = AdamW::default_params(config.lr);
         let grad_scaler = GradScaler::from_config(&config.precision_config);
 
         // ENT-LoRA-001: Create LoRA layers when config has LoRA rank
         let lora_layers = if let Some(rank) = config.lora_rank {
+            Self::freeze_base_weights(&mut model);
             let alpha = config.lora_alpha.unwrap_or(rank as f32 * 2.0);
             let default_targets = vec!["q_proj".to_string(), "v_proj".to_string()];
             // ENT-LoRA-005: Expand shorthand targets ("all_linear", "attention", etc.)

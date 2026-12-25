@@ -49,6 +49,7 @@ mod char;
 mod config;
 mod error;
 mod hf;
+mod merge_index;
 mod traits;
 
 // Re-export all public types for API compatibility

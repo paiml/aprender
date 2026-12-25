@@ -363,3 +363,70 @@ fn test_bpe_gpt2_soft_hyphen() {
     // Should decode to byte 173 (soft hyphen) or similar
     assert!(!decoded.is_empty());
 }
+
+/// Greedy longest match by its definition: of all prefixes of at most 32 characters, the
+/// longest one in the vocabulary, else one id per byte of the next character.
+fn reference_greedy(tok: &BPETokenizer, text: &str) -> Vec<u32> {
+    let mut remaining: Vec<char> = text
+        .chars()
+        .map(|c| match c {
+            ' ' => 'Ġ',
+            '\n' => 'Ċ',
+            '\r' => 'Ḃ',
+            _ => c,
+        })
+        .collect();
+    let mut ids = Vec::new();
+    while !remaining.is_empty() {
+        let hit = (1..=remaining.len().min(32)).rev().find_map(|n| {
+            let prefix: String = remaining[..n].iter().collect();
+            tok.token_to_id.get(&prefix).map(|&id| (n, id))
+        });
+        let taken = match hit {
+            Some((n, id)) => {
+                ids.push(id);
+                n
+            },
+            None => {
+                let c = remaining[0].to_string();
+                ids.extend(c.bytes().map(|b| tok.byte_fallback_id(b)));
+                1
+            },
+        };
+        remaining.drain(..taken);
+    }
+    ids
+}
+
+#[test]
+fn greedy_encode_matches_its_definition_around_the_32_char_limit() {
+    let mut vocab: Vec<String> = ["<unk>", "a", "b", "ab", "Ġ", "Ġa", "中", "中a", "<0xC3>"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    // Tokens at the limit, and one past it that must never match.
+    for n in [2, 31, 32, 33] {
+        vocab.push("a".repeat(n));
+        vocab.push("中".repeat(n));
+    }
+    let tok = BPETokenizer::new(vocab, vec![], "<unk>").expect("vocab has <unk>");
+
+    let mut texts: Vec<String> = (0..80).map(|n| "a".repeat(n)).collect();
+    texts.extend((0..80).map(|n| "中".repeat(n)));
+    let mut state = 5u64;
+    for len in 0..200 {
+        let mut text = String::new();
+        for _ in 0..len {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            text.push_str(["a", "a", "b", " ", "\n", "中", "é", "🙂"][(state >> 33) as usize % 8]);
+        }
+        texts.push(text);
+    }
+    for text in &texts {
+        let mut ids = Vec::new();
+        tok.greedy_encode(text, &mut ids);
+        assert_eq!(ids, reference_greedy(&tok, text), "{text:?}");
+    }
+}

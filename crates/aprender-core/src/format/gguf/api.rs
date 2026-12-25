@@ -213,10 +213,29 @@ pub fn load_gguf_with_tokenizer<P: AsRef<Path>>(path: P) -> Result<GgufLoadResul
 
     let tensors = reader.get_all_tensors_f32()?;
 
+    let (tokenizer, model_config) = tokenizer_and_config(&reader);
+
+    Ok(GgufLoadResult {
+        tensors,
+        tokenizer,
+        model_config,
+    })
+}
+
+/// Read the tokenizer and model config of a GGUF from its header, no tensor payload.
+///
+/// The same values [`load_gguf_with_tokenizer`] returns beside the tensors.
+pub(crate) fn load_gguf_tokenizer_and_config(
+    path: &Path,
+) -> Result<(GgufTokenizer, GgufModelConfig)> {
+    super::MappedGguf::open(path).map(|file| tokenizer_and_config(file.reader()))
+}
+
+fn tokenizer_and_config(reader: &GgufReader) -> (GgufTokenizer, GgufModelConfig) {
     // PMAT-171: Extract both vocabulary and BPE merges for standalone APR encoding
     let tokenizer = GgufTokenizer {
-        vocabulary: reader.vocabulary().unwrap_or_else(Vec::new),
-        merges: reader.merges().unwrap_or_else(Vec::new),
+        vocabulary: reader.vocabulary().unwrap_or_default(),
+        merges: reader.merges().unwrap_or_default(),
         model_type: reader.tokenizer_model(),
         bos_token_id: reader.bos_token_id(),
         eos_token_id: reader.eos_token_id(),
@@ -254,11 +273,7 @@ pub fn load_gguf_with_tokenizer<P: AsRef<Path>>(path: P) -> Result<GgufLoadResul
         linear_attn_hparams: None,
     };
 
-    Ok(GgufLoadResult {
-        tensors,
-        tokenizer,
-        model_config,
-    })
+    (tokenizer, model_config)
 }
 
 /// Raw tensor data with quantization preserved

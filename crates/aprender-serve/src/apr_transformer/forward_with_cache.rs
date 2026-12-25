@@ -25,6 +25,30 @@ impl AprTransformer {
         self.project_lm_head(&normed, self.config.hidden_dim, force_f32)
     }
 
+    /// [`Self::forward_with_cache`] for each of `tokens[start..]`, position by position,
+    /// returning the logits after the last one (empty when there is none). The other
+    /// positions' logits are never read, so they stop before the `lm_head` projection.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::forward_with_cache`]; what `cache` holds after one is unknown.
+    pub(crate) fn forward_tokens_with_cache(
+        &self,
+        tokens: &[u32],
+        cache: &mut AprKVCache,
+        start: usize,
+    ) -> Result<Vec<f32>> {
+        let mut logits = Vec::new();
+        for (position, &token) in tokens.iter().enumerate().skip(start) {
+            if position + 1 == tokens.len() {
+                logits = self.forward_with_cache(token, cache, position)?;
+            } else {
+                self.forward_hidden_with_cache(token, cache, position)?;
+            }
+        }
+        Ok(logits)
+    }
+
     /// The final-layer hidden state for `token_id`: everything
     /// [`Self::forward_with_cache`] does *except* the `lm_head` projection.
     ///

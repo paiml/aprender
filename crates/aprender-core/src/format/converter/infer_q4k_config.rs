@@ -28,6 +28,18 @@ fn infer_q4k_single_tensor(cfg: &mut InferredQ4kConfig, name: &str, shape: &[usi
     }
 }
 
+/// The metadata of an .apr file. Its tensors stay on disk, unless the file cannot be mapped.
+fn apr_file_metadata(path: &Path) -> Option<AprV2Metadata> {
+    let parse = |bytes: &[u8]| {
+        let reader = crate::format::v2::AprV2ReaderRef::from_bytes(bytes).ok()?;
+        Some(reader.metadata().clone())
+    };
+    match crate::bundle::MappedFile::open(path) {
+        Ok(file) => parse(file.as_slice()),
+        Err(_) => parse(&fs::read(path).ok()?),
+    }
+}
+
 fn write_converted_output(
     input_path: &Path,
     output_path: &Path,
@@ -43,11 +55,7 @@ fn write_converted_output(
         Ok(crate::format::rosetta::FormatType::Apr)
     );
     if writes_apr && is_apr_in {
-        if let Some(meta) = fs::read(input_path).ok().and_then(|b| {
-            crate::format::v2::AprV2Reader::from_bytes(&b)
-                .ok()
-                .map(|r| r.metadata().clone())
-        }) {
+        if let Some(meta) = apr_file_metadata(input_path) {
             return write_apr_from_source(
                 tensors,
                 output_path,
@@ -163,7 +171,8 @@ fn write_q4k_tensors_with_metadata(
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
         if should_quantize_tensor(name, shape, data.len()) {
-            writer.add_q4k_raw_tensor(name, shape.clone(), quantize_q4_k_matrix(data, shape));
+            let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
+            writer.add_q4k_raw_tensor(name, shape.clone(), q4k_bytes);
         } else {
             writer.add_f32_tensor(name, shape.clone(), data);
         }

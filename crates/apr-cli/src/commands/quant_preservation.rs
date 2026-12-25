@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use aprender::format::gguf::{GgufReader, GgufValue};
+use aprender::format::gguf::{GgufValue, MappedGguf};
 use serde::Serialize;
 
 use crate::error::{CliError, Result};
@@ -71,9 +71,9 @@ pub struct PreservationReport {
 
 /// Read GGUF metadata from disk.
 pub fn read_gguf_metadata(path: &Path) -> Result<BTreeMap<String, GgufValue>> {
-    let reader = GgufReader::from_file(path)
+    let file = MappedGguf::open(path)
         .map_err(|e| CliError::ValidationFailed(format!("GGUF parse {}: {e}", path.display())))?;
-    Ok(reader.metadata)
+    Ok(file.into_reader().metadata)
 }
 
 /// Pure-function classifier: compare two metadata maps and return a report.

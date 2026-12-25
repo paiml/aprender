@@ -354,15 +354,8 @@ impl AprV2Reader {
     /// Get tensor data by name
     #[must_use]
     pub fn get_tensor_data(&self, name: &str) -> Option<&[u8]> {
-        let entry = self.get_tensor(name)?;
-        // FALSIFY-PARSE-001 / PMAT-822: data_offset + offset (u64) and
-        // start + size (usize) can both wrap for a crafted header, letting a
-        // wrapped `end <= len` check pass over an OOB region. Use checked
-        // arithmetic + `slice::get` so any overflow / past-EOF range → None.
-        let abs_offset = self.header.data_offset.checked_add(entry.offset)?;
-        let start = usize::try_from(abs_offset).ok()?;
-        let end = start.checked_add(usize::try_from(entry.size).ok()?)?;
-        self.data.get(start..end)
+        self.get_tensor(name)?
+            .bytes_in(&self.data, self.header.data_offset)
     }
 
     /// Get tensor as f32 slice (F32 dtype only)
@@ -489,15 +482,8 @@ impl<'a> AprV2ReaderRef<'a> {
     /// Get tensor data by name (zero-copy slice into mmap)
     #[must_use]
     pub fn get_tensor_data(&self, name: &str) -> Option<&[u8]> {
-        let entry = self.get_tensor(name)?;
-        // FALSIFY-PARSE-001 / PMAT-822: data_offset + offset (u64) and
-        // start + size (usize) can both wrap for a crafted header, letting a
-        // wrapped `end <= len` check pass over an OOB region. Use checked
-        // arithmetic + `slice::get` so any overflow / past-EOF range → None.
-        let abs_offset = self.header.data_offset.checked_add(entry.offset)?;
-        let start = usize::try_from(abs_offset).ok()?;
-        let end = start.checked_add(usize::try_from(entry.size).ok()?)?;
-        self.data.get(start..end)
+        self.get_tensor(name)?
+            .bytes_in(self.data, self.header.data_offset)
     }
 
     /// Get tensor as f32 Vec (copies data from mmap to `Vec<f32>`)

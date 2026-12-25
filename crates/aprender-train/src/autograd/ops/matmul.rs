@@ -47,18 +47,17 @@ fn get_cuda_executor() -> Option<&'static Mutex<CudaExecutor>> {
 }
 
 /// Transpose a row-major matrix (rows x cols) to (cols x rows)
-/// Uses cache-efficient blocked transpose for large matrices
 #[inline]
 pub fn transpose(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     contract_pre_transpose!(data);
     TRACER.start(TraceStep::Transpose);
-    let mut transposed = vec![0.0f32; rows * cols];
-
-    const BLOCK_SIZE: usize = 32;
-    if rows >= BLOCK_SIZE && cols >= BLOCK_SIZE {
-        transpose_blocked(data, &mut transposed, rows, cols, BLOCK_SIZE);
-    } else {
-        transpose_simple(data, &mut transposed, rows, cols);
+    let len = rows * cols;
+    let mut transposed = vec![0.0f32; len];
+    if len > 0 {
+        // Every projection transposes its weight on every forward, so this is a hot
+        // path: trueno's kernel is vectorized and splits large matrices over threads.
+        trueno::blis::transpose(rows, cols, &data[..len], &mut transposed)
+            .expect("both buffers hold rows * cols values");
     }
 
     TRACER.end(TraceStep::Transpose, format!("{rows}x{cols}"));
@@ -122,32 +121,6 @@ impl BackwardOp for TransposeBackward {
     }
 }
 
-/// Blocked transpose for cache efficiency on large matrices.
-#[inline]
-fn transpose_blocked(src: &[f32], dst: &mut [f32], rows: usize, cols: usize, block: usize) {
-    for r_block in (0..rows).step_by(block) {
-        for c_block in (0..cols).step_by(block) {
-            let r_end = (r_block + block).min(rows);
-            let c_end = (c_block + block).min(cols);
-            for r in r_block..r_end {
-                for c in c_block..c_end {
-                    dst[c * rows + r] = src[r * cols + c];
-                }
-            }
-        }
-    }
-}
-
-/// Simple transpose for small matrices.
-#[inline]
-fn transpose_simple(src: &[f32], dst: &mut [f32], rows: usize, cols: usize) {
-    for r in 0..rows {
-        for c in 0..cols {
-            dst[c * rows + r] = src[r * cols + c];
-        }
-    }
-}
-
 /// Compute matrix multiplication using realizar CUDA if available, else SIMD CPU.
 ///
 /// After the first CUDA failure (typically JIT OOM when VRAM is occupied by NF4
@@ -193,7 +166,7 @@ pub fn matmul_compute(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec
 /// Realizador JIT-compiles `gemm_tiled` per unique (M,K,N) shape. If compilation
 /// happens after transformer block upload fills VRAM, JIT fails with
 /// CUDA_ERROR_ILLEGAL_ADDRESS and `CUDA_MATMUL_DISABLED` gets set, forcing ALL
-/// matmul to CPU SIMD (~100x slower).
+/// matmul to CPU SIMD, which is far slower.
 ///
 /// This function pre-warms with every (M,K,N) triplet used during training:
 /// - Forward: linear projections (Q,K,V,O), FFN (gate,up,down)
@@ -922,6 +895,45 @@ mod tests {
         let a = Tensor::new(Array1::from(vec![1.0, 2.0, 3.0, 4.0]), false);
         let b = Tensor::new(Array1::from(vec![5.0, 6.0, 7.0]), false);
         let _ = matmul(&a, &b, 2, 2, 2);
+    }
+
+    /// The 32x32 blocked scalar loop `transpose` used before.
+    fn transpose_reference(src: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+        let mut dst = vec![0.0f32; rows * cols];
+        for r_block in (0..rows).step_by(32) {
+            for c_block in (0..cols).step_by(32) {
+                for r in r_block..(r_block + 32).min(rows) {
+                    for c in c_block..(c_block + 32).min(cols) {
+                        dst[c * rows + r] = src[r * cols + c];
+                    }
+                }
+            }
+        }
+        dst
+    }
+
+    #[test]
+    fn transpose_matches_scalar_blocks_bit_for_bit() {
+        let small = [1, 2, 7, 8, 9, 31, 32, 33, 64, 71];
+        let mut shapes: Vec<(usize, usize)> =
+            small.iter().flat_map(|&r| small.iter().map(move |&c| (r, c))).collect();
+        // Tall, wide, and both sides of the size where trueno goes parallel.
+        shapes.extend([(515, 3), (3, 515), (999, 1000), (1000, 1000), (1003, 1005), (70_001, 17)]);
+        for (rows, cols) in shapes {
+            // Raw bit patterns, so NaN payloads and signed zeros are covered too.
+            let data: Vec<f32> = (0..rows * cols)
+                .map(|i| f32::from_bits((i as u32).wrapping_mul(0x9E37_79B9)))
+                .collect();
+            let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<u32>>();
+            let got = bits(transpose(&data, rows, cols));
+            assert!(got == bits(transpose_reference(&data, rows, cols)), "{rows}x{cols}");
+        }
+    }
+
+    #[test]
+    fn transpose_ignores_values_past_the_matrix() {
+        let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 99.0];
+        assert_eq!(transpose(&data, 2, 3), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
     }
 
     #[test]

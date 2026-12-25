@@ -71,7 +71,7 @@ fn build_fused_tensors_f32(
                 && all_data.len() >= 256
                 && fused_shape[1] % 256 == 0;
             let (dtype, bytes) = if q4k_eligible {
-                let q4k_bytes = super::quantize_q4_k_matrix(&all_data, &fused_shape);
+                let q4k_bytes = super::quantize_q4_k_matrix_parallel(&all_data, &fused_shape);
                 (GgmlType::Q4K, q4k_bytes)
             } else {
                 if use_q4k && fused_shape.len() == 2 && all_data.len() >= 256 {

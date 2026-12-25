@@ -13,6 +13,7 @@ equations:
     note: all NaN values have one key. A row is the list of the keys of its cells, not their texts joined into one
     invariants:
     - 'unique_count = number of different values that are not missing'
+    - 'a table with two columns of one name, or with a union or run-length array, is refused and gives no report'
 proof_obligations:
 - id: DATA-QUALITY-INV-001
   type: invariant
@@ -30,3 +31,13 @@ falsification_tests:
   test: cargo test -p aprender-data --lib falsify_data_quality_keys_002
   prediction: 'an empty list and a list of one empty byte string are 2 unique values, a date outside the calendar inside a list refuses the check, and a list view of times with a zone is read'
   if_fails: 'an empty value is shown as nothing, or an error text is counted as a value'
+- id: FALSIFY-DATA-QUALITY-KEYS-003
+  description: 'DATA-QUALITY-INV-001: two columns of one name'
+  test: cargo test -p aprender-data --lib falsify_data_quality_keys_003
+  prediction: 'a table with two columns named id is refused and the column is named'
+  if_fails: 'both columns are put into one list, and rows and values are counted wrong'
+- id: FALSIFY-DATA-QUALITY-KEYS-004
+  description: 'DATA-QUALITY-INV-001: union and run-length arrays'
+  test: cargo test -p aprender-data --lib falsify_data_quality_keys_004
+  prediction: 'a run-length column, a union column and a list of run-length values are refused with the column and its type'
+  if_fails: 'two different values are shown as the same text and counted as one'

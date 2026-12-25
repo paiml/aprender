@@ -3,6 +3,8 @@ fn print_gguf_tensor_hex(
     opts: &HexOptions,
     tensor: &GgufTensorEntry,
     info: &GgufInfo,
+    reader: &GgufReader,
+    bytes: &[u8],
 ) -> Result<(), CliError> {
     println!("{}", "═".repeat(70).dimmed());
     println!("{}: {}", "Tensor".bold(), tensor.name.cyan());
@@ -33,7 +35,7 @@ fn print_gguf_tensor_hex(
         format!("(data section + 0x{:X})", tensor.offset).dimmed()
     );
 
-    match get_gguf_tensor_f32(&opts.file, &tensor.name) {
+    match get_gguf_tensor_f32(reader, bytes, &tensor.name) {
         Ok((data, _shape)) => {
             if opts.stats {
                 print_tensor_stats(&data);
@@ -90,7 +92,8 @@ fn list_gguf_tensors(
 
 #[allow(clippy::unnecessary_wraps)]
 fn output_gguf_json(
-    path: &Path,
+    reader: &GgufReader,
+    bytes: &[u8],
     tensors: &[&GgufTensorEntry],
     limit: usize,
     show_stats: bool,
@@ -117,7 +120,7 @@ fn output_gguf_json(
 
     let mut results = Vec::new();
     for tensor in tensors {
-        let data = get_gguf_tensor_f32(path, &tensor.name).ok();
+        let data = get_gguf_tensor_f32(reader, bytes, &tensor.name).ok();
         let stats = if show_stats {
             data.as_ref().map(|(d, _)| {
                 let (min, max, mean, std) = compute_stats(d);
@@ -402,7 +405,7 @@ fn run_slice(opts: &HexOptions, bytes: &[u8], format: FileFormat) -> Result<(), 
 
     match format {
         FileFormat::SafeTensors => slice_safetensors(opts, bytes, tensor_filter, start, end),
-        FileFormat::Gguf => slice_gguf(opts, tensor_filter, start, end),
+        FileFormat::Gguf => slice_gguf(opts, bytes, tensor_filter, start, end),
         FileFormat::Apr => slice_apr(opts, tensor_filter, start, end),
     }
 }

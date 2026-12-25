@@ -172,7 +172,7 @@ impl OwnedQuantizedModel {
 
     /// SIMD-optimized dot product for f32 slices
     #[inline]
-    fn simd_dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    pub(super) fn simd_dot_f32(a: &[f32], b: &[f32]) -> f32 {
         #[cfg(target_arch = "x86_64")]
         {
             if crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma") {
@@ -257,7 +257,7 @@ impl OwnedQuantizedModel {
 
     /// SIMD-optimized scaled accumulation: out[i] += weight * val[i]
     #[inline]
-    fn simd_axpy_f32(out: &mut [f32], weight: f32, val: &[f32]) {
+    pub(super) fn simd_axpy_f32(out: &mut [f32], weight: f32, val: &[f32]) {
         #[cfg(target_arch = "x86_64")]
         {
             if crate::isa::cpu_feature!("avx2") {

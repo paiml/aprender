@@ -1,4 +1,8 @@
 
+/// Cached `positions x query width` below which one thread computes the attention: a rayon
+/// dispatch costs more than it saves there, the more so when several requests share the pool.
+const ATTENTION_PARALLEL_MIN_ELEMS: usize = 512 * 1024;
+
 impl AprTransformer {
     /// Compute attention output using KV cache (extracted from forward_with_cache)
     ///
@@ -19,6 +23,8 @@ impl AprTransformer {
         head_dim: usize,
         hidden_dim: usize,
     ) -> Vec<f32> {
+        use rayon::prelude::*;
+
         let kv_size = num_kv_heads * head_dim;
 
         // F-REGR-231 FIX: Handle first token specially
@@ -42,7 +48,8 @@ impl AprTransformer {
             // seq_len includes cached positions plus current position
             let seq_len = cache_len + 1;
 
-            for h in 0..num_heads {
+            // One query head: it reads the cache and writes only its own output.
+            let attend_head = |(h, attn_out_head): (usize, &mut [f32])| {
                 let kv_head = h * num_kv_heads / num_heads; // GQA mapping
                 let q_start = h * head_dim;
                 let q_slice = &q[q_start..q_start + head_dim];
@@ -82,8 +89,6 @@ impl AprTransformer {
                 }
 
                 // Weighted sum of V
-                let attn_out_head = &mut attn_out[q_start..q_start + head_dim];
-
                 // From cached positions
                 for pos in 0..cache_len {
                     let v_start = pos * kv_size + kv_head * head_dim;
@@ -95,6 +100,18 @@ impl AprTransformer {
                 let v_start = kv_head * head_dim;
                 let v_slice = &v[v_start..v_start + head_dim];
                 simd_add_weighted(attn_out_head, v_slice, exp_scores[cache_len]);
+            };
+            let heads = &mut attn_out[..num_heads * head_dim];
+            if cache_len * heads.len() < ATTENTION_PARALLEL_MIN_ELEMS {
+                heads
+                    .chunks_mut(head_dim.max(1))
+                    .enumerate()
+                    .for_each(attend_head);
+            } else {
+                heads
+                    .par_chunks_mut(head_dim.max(1))
+                    .enumerate()
+                    .for_each(attend_head);
             }
 
             attn_out
