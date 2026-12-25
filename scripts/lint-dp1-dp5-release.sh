@@ -531,7 +531,7 @@ jobs:
           esac
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           git merge-base --is-ancestor "$TARGET_SHA" origin/main
-          [ "$DRY" = 1 ] || { echo "::error::This way cannot release: fixture"; exit 1; }
+          [ "${{ inputs.dry_run }}" = true ] || { echo "::error::This way cannot release: fixture"; exit 1; }
           GREEN_RUN_ID=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | .[0].id // empty')
           GATE_OK=$(gh api "repos/${{ github.repository }}/actions/runs/${GREEN_RUN_ID}/jobs?per_page=100" \
@@ -773,6 +773,7 @@ r283_masked_full_run^s/--full "\$TARGET_SHA"/--full "$TARGET_SHA" || true/
 r283_full_run_of_another_commit^s/--full "\$TARGET_SHA"/--full "$SHA"/
 r283_full_run_only_echoed^s/bash scripts\/release\/sha_checks\.sh --full/echo bash scripts\/release\/sha_checks.sh --full/
 r283_bump_path_goes_on^/This way cannot release/d
+r283_bump_path_stop_turned_round^s/inputs\.dry_run }}" = true/inputs.dry_run }}" = false/
 ROWS
 
   printf 'lint-dp1-dp5-release --self-test: %s case(s), %s failure(s)\n' "${_ST_CASES}" "${_ST_FAILS}"
