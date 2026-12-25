@@ -62,6 +62,14 @@ the recorded number with `make lint-ratchet`. The number never goes up.
 - Test: `falsify_sa_010_tiny_temperature_draws_the_likeliest`.
 - Not proved: logits that are not finite, and the filters top-k and top-p.
 
+**`ProvableContracts.Theorems.Sampling.BlockArgmax`**
+- Proved: finding the greatest value of each block, then looking for its place from the first best
+  block on, gives the token of the plain loop over all logits: the first one with the greatest value.
+- Code: `argmax` in `crates/aprender-serve/src/gguf/ops.rs`.
+- Test: `falsify_sa_011_blocks_find_the_token_of_the_plain_loop`.
+- Not proved: lists that hold a NaN. The test has them. The other `argmax` functions of the crate
+  take the last of equal values and are not changed.
+
 The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPenalty.lean`.
 - Proved: a penalty of 1 changes nothing, and a larger one never raises a logit.
 - From a later change on, with `falsify_sa_009_penalty_is_bounded_and_never_raises` as its test: for

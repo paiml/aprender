@@ -148,5 +148,11 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-QO-006 (contracts/quantization-ordering-v1.yaml), blocks decode to the same bits with and without AVX2
       test: crates/aprender-serve/src/quantize/dequant_q5_tests.rs::falsify_qo_006_q5_blocks_decode_to_the_same_bits_with_avx2
+  - module: ProvableContracts/Theorems/Sampling/BlockArgmax.lean
+    model_of: realizar::gguf::ops::argmax
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SA-011 (contracts/sampling-algorithms-v1.yaml), the search in blocks gives the token of the plain loop
+      test: crates/aprender-serve/src/gguf/ops_argmax_tests.rs::falsify_sa_011_blocks_find_the_token_of_the_plain_loop
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

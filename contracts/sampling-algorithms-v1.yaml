@@ -68,6 +68,25 @@ proof_obligations:
   formal: greedy(logits) == argmax(logits)
   tolerance: 0.0
   applies_to: all
+- id: SA-EQ-011
+  type: equivalence
+  property: The search in blocks gives the token of the plain loop
+  formal: ∀ l. start(first best block) + position(max l) = first i with l_i = max l
+  tolerance: 0.0
+  applies_to: all
+  lean:
+    theorem: BlockArgmax.block_search_eq_walk
+    module: ProvableContracts.Theorems.Sampling.BlockArgmax
+    status: proved
+    depends_on:
+    - BlockArgmax.search_from_block
+    - BlockArgmax.walk_isFirstMax
+    - BlockArgmax.isFirstMax_unique
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    - Mathlib.Order.WithBot
+    notes: Over any linear order. A NaN is in no linear order; the program never takes one,
+      and the test covers lists that hold them.
 - id: SA-BND-002
   type: bound
   property: Top-K cardinality
@@ -137,6 +156,12 @@ falsification_tests:
   prediction: Greedy returns maximum logit index
   test: proptest with random logit vectors
   if_fails: Comparison or indexing error
+- id: FALSIFY-SA-011
+  rule: The search in blocks gives the token of the plain loop
+  prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
+    both signs give the index that the loop over all logits gives
+  test: cargo test -p aprender-serve --lib falsify_sa_011_blocks_find_the_token_of_the_plain_loop
+  if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 - id: FALSIFY-SA-002
   rule: Top-K cardinality
   prediction: At most K non-zero probabilities
