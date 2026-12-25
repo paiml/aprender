@@ -18,7 +18,8 @@
 # checks. Only these differ: the job names, `needs` and `if`; the tag (below); the
 # permissions (contents: read, no `secrets` or `vars`, no environment); each "Upload assets to
 # release" step, which becomes a step that checks every archive against its .sha256 and
-# keeps the checksums as a run artifact; the release-reading jobs, replaced by `verify`; and
+# keeps the checksums as a run artifact; the release-reading jobs and the "Smoke the released
+# asset" step, replaced by `verify`; and
 # the credential guard at the start of every job. The rehearsal's first job compares each of
 # its jobs with a fresh generation as canonical JSON (--check), so a binary-release.yml edit
 # that nightly.yml does not follow turns the rehearsal red instead of rehearsing a stale build.
@@ -291,7 +292,7 @@ generate() {
 | (.jobs[].steps[] | select(has("run")) | .run) |= sub("\$\{\{ github\.event\.release\.tag_name \|\| inputs\.tag \}\}"; "${{ needs.assets-check.outputs.tag }}")
 | (.jobs[].steps[] | select(.with.ref == "${{ steps.tag.outputs.tag }}") | .with.ref) = "${{ github.sha }}"
 | (.jobs[] | select(.steps | any_c((.name // "") | test("^Upload assets to release")))) |= (
-    .steps = ([.steps[] | select((.name // "") | test("^Upload assets to release") | not)]
+    .steps = ([.steps[] | select((.name // "") | test("^(Upload assets to release|Smoke the released asset)") | not)]
               + [load(strenv(T) + "/keep.yml"), load(strenv(T) + "/art.yml")]))
 | .jobs.verify = load(strenv(T) + "/verify.yml")
 | .jobs[].steps |= [load(strenv(T) + "/guard.yml")] + .
