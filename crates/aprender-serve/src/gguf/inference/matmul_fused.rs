@@ -39,7 +39,8 @@ pub(super) fn float16_matmul(
 /// sequence position at a time. Shared by the Q4_1 / Q5_0 / Q5_1 / APR-Q4 / APR-Q8
 /// paths of `fused_matmul` (extracted for complexity, PMAT-3477: the four
 /// copies were what kept that function above the cognitive ceiling) for a tensor
-/// whose rows cannot be decoded one by one, see [`block_dequant_matmul`].
+/// whose rows cannot be decoded one by one, see [`block_dequant_matmul`], and for a
+/// batch on a small matrix, see [`rowwise_dequant_matmul`].
 fn dequant_f32_matmul(
     input: &[f32],
     weights_f32: Vec<f32>,
@@ -86,9 +87,13 @@ const ROWWISE_TASK_WEIGHTS: usize = 16 * 1024;
 /// Weights below which one thread beats a rayon dispatch.
 const ROWWISE_PARALLEL_MIN_WEIGHTS: usize = 128 * 1024;
 
+/// Rows from which trueno's matvec dispatches to rayon itself, once per activation row.
+const TRUENO_PARALLEL_MIN_ROWS: usize = 2048;
+
 /// Dequantize-then-dot, a few rows per task: the same trueno matvec over the same decoded
 /// values as [`dequant_f32_matmul`], without decoding the whole matrix on one thread into a
-/// fresh buffer first. `decode_rows` appends the f32 values of the rows in the given range.
+/// fresh buffer first; only a batch on a small matrix still does that. `decode_rows` appends
+/// the f32 values of the rows in the given range.
 fn rowwise_dequant_matmul(
     input: &[f32],
     shape: MatmulShape,
@@ -102,18 +107,32 @@ fn rowwise_dequant_matmul(
         out_dim,
         seq_len,
     } = shape;
-    if seq_len == 0 {
+    if seq_len == 0 || out_dim == 0 {
         return Ok(Vec::new());
+    }
+    let parallel = out_dim * in_dim >= ROWWISE_PARALLEL_MIN_WEIGHTS;
+    if !parallel && seq_len > 1 && out_dim < TRUENO_PARALLEL_MIN_ROWS {
+        // The decoded matrix fits in L2, so a batch gains nothing from splitting it.
+        let mut weights = Vec::with_capacity(out_dim * in_dim);
+        decode_rows(0..out_dim, &mut weights);
+        return dequant_f32_matmul(input, weights, label, in_dim, out_dim, seq_len);
     }
     let xs: Vec<trueno::Vector<f32>> = input
         .chunks_exact(in_dim)
         .map(trueno::Vector::from_slice)
         .collect();
     let rows_per_task = (ROWWISE_TASK_WEIGHTS / in_dim).max(1);
-    // `by_row[row * seq_len + s]`: each task owns one contiguous slice.
-    let mut by_row = vec![0.0f32; out_dim * seq_len];
-    let task = |(t, out): (usize, &mut [f32])| -> Result<()> {
-        let rows = out.len() / seq_len;
+    let mut output = vec![0.0f32; seq_len * out_dim];
+    // `parts[t * seq_len + s]`: where task `t` writes its dots with activation row `s`.
+    let mut parts: Vec<&mut [f32]> = Vec::new();
+    parts.resize_with(out_dim.div_ceil(rows_per_task) * seq_len, Default::default);
+    for (s, row) in output.chunks_mut(out_dim).enumerate() {
+        for (t, part) in row.chunks_mut(rows_per_task).enumerate() {
+            parts[t * seq_len + s] = part;
+        }
+    }
+    let task = |(t, parts): (usize, &mut [&mut [f32]])| -> Result<()> {
+        let rows = parts[0].len();
         let first = t * rows_per_task;
         let mut weights = Vec::with_capacity(rows * in_dim);
         decode_rows(first..first + rows, &mut weights);
@@ -122,31 +141,23 @@ fn rowwise_dequant_matmul(
                 reason: format!("Failed to create weight matrix for {label}"),
             }
         })?;
-        for (s, x) in xs.iter().enumerate() {
+        for (part, x) in parts.iter_mut().zip(&xs) {
             let dots = weights.matvec(x).map_err(|_| RealizarError::InvalidShape {
                 reason: format!("SIMD matvec failed for {label}"),
             })?;
-            for (row, &dot) in dots.as_slice().iter().enumerate() {
-                out[row * seq_len + s] = dot;
-            }
+            part.copy_from_slice(dots.as_slice());
         }
         Ok(())
     };
-    let task_len = rows_per_task * seq_len;
-    if out_dim * in_dim < ROWWISE_PARALLEL_MIN_WEIGHTS {
-        by_row.chunks_mut(task_len).enumerate().try_for_each(task)?;
-    } else {
-        by_row
-            .par_chunks_mut(task_len)
+    if parallel {
+        parts
+            .par_chunks_mut(seq_len)
             .enumerate()
             .try_for_each(task)?;
+    } else {
+        parts.chunks_mut(seq_len).enumerate().try_for_each(task)?;
     }
-    if seq_len == 1 {
-        return Ok(by_row);
-    }
-    Ok((0..seq_len)
-        .flat_map(|s| by_row.iter().skip(s).step_by(seq_len).copied())
-        .collect())
+    Ok(output)
 }
 
 /// [`rowwise_dequant_matmul`] for a format of `B`-byte blocks of 32 weights. It needs every
