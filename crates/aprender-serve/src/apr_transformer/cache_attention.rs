@@ -1,7 +1,7 @@
 
 /// Cached `positions x query width` below which one thread computes the attention: a rayon
-/// dispatch costs more than it saves there.
-const ATTENTION_PARALLEL_MIN_ELEMS: usize = 128 * 1024;
+/// dispatch costs more than it saves there, the more so when several requests share the pool.
+const ATTENTION_PARALLEL_MIN_ELEMS: usize = 512 * 1024;
 
 impl AprTransformer {
     /// Compute attention output using KV cache (extracted from forward_with_cache)
