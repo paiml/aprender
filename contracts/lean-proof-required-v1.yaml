@@ -1,0 +1,91 @@
+# A change of inference or training needs a Lean theorem. `pv lint`, gate `refinement`: PV-ONT-035 (a changed item
+# without a proof) and PV-ONT-036 (a file the scope does not put on exactly one side).
+#
+# HOW TO BIND A PROOF. Only a `lean_proofs:` entry counts; a `lean:` block of a proof obligation binds nothing.
+# A theorem statement takes no `let` or `have`. In any contract file:
+#
+#   lean_proofs:
+#   - item: "aprender::nn::softmax"                        # as the finding prints it
+#     theorem: ProvableContracts.Softmax.sum_is_one        # its full name
+#     test: "crates/aprender-core/src/nn/softmax.rs::sums_to_one"
+#   falsification_tests:
+#   - id: FALSIFY-X-001
+#     test: "cargo test -p aprender-core --lib sums_to_one" # the same file cites the test
+#   proof_obligations:
+#   - property: "the softmax of any input sums to one"
+#     lean_theorem: ProvableContracts.Softmax.sum_is_one
+#
+# The same file names the theorem as `lean_theorem:` of an equation or a proof obligation: `pv discharge` binds a
+# theorem from those two places and from no other key. Then run `pv discharge gen-axioms
+# crates/aprender-contracts-staging/lean` and `pv challenge gen contracts crates/aprender-contracts-staging/lean`,
+# commit, run `pv discharge run crates/aprender-contracts-staging/lean` (x86_64 with elan, a warm Mathlib cache and a
+# systemd user session; 274 s measured) and commit discharge-summary.json. Run it again after main changed a file
+# under lean/. So proof requests land one after another.
+metadata:
+  version: "1.0.0"
+  created: "2026-12-25"
+  author: PAIML Engineering
+  kind: pattern
+  description: >
+    A change of inference or training code needs a Lean theorem, bound by a contract and run as a test, checked by
+    `pv lint`
+  references:
+  - crates/aprender-contracts/src/lint/proof_rule/judge.rs
+  - crates/aprender-contracts/src/lint/refinement_gate.rs
+equations:
+  item_needs_proof:
+    formula: "for all items i with form(HEAD, i) != form(BASE, i) in an IN file: exists claim (i, t, f) with new(t)
+      and says(t) and discharged(t) and runs(f) and cited(f)"
+    domain: items of the files the scope puts IN at BASE or HEAD; BASE is merge-base(HEAD, origin/main)
+    codomain: pass, or one finding for each item without such a claim
+    invariants:
+    - the form of an item drops comments, doc comments, line breaks and clap help strings, and nothing else
+    - a theorem counts only from a green discharge summary of the committed Lean tree, never by its name alone
+    - a theorem counts only when no theorem at BASE states the same
+    - a removed, renamed or moved-between-modules item is a changed item
+    preconditions:
+    - contracts/lean-proof-scope-v1.yaml exists at BASE or at HEAD
+proof_obligations:
+- type: invariant
+  property: a changed item with no claim, an old theorem, an empty statement or a stale summary is refused
+- type: invariant
+  property: a change cannot take its own file out of the scope
+falsification_tests:
+- id: FALSIFY-LPR-001
+  rule: the items of a change are found, and the ones with no good claim are named
+  prediction: the judge's tests refuse each planted fault and pass the proved change
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::judge"
+  if_fails: the judge compares the wrong items, or takes a claim that does not hold
+- id: FALSIFY-LPR-002
+  rule: a theorem counts only when new, saying something, and discharged
+  prediction: an old, renamed, empty or unlisted statement is refused, and `1 = 2 := rfl` never counts
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::theorems"
+  if_fails: a theorem counts that is old, empty or not discharged
+- id: FALSIFY-LPR-003
+  rule: comments, layout and help text are no change, a default value is
+  prediction: the forms of the two sources are equal, or differ, as the rows say
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::items"
+  if_fails: a comment asks for a proof, or a changed value does not
+- id: FALSIFY-LPR-004
+  rule: a theorem is bound under `lean_theorem:` of the same file, and its test runs and is cited there
+  prediction: a name under any other key, a missing test and a citation in another file are each refused
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::claims"
+  if_fails: a claim is taken whose theorem gets no axiom pin, or whose test does not run
+- id: FALSIFY-LPR-005
+  rule: every file is on one side of the scope, and a change cannot take its own file out
+  prediction: an unnamed file, a file on both sides and a move from IN to OUT are each caught
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::scope"
+  if_fails: a new file stays outside the rule unseen
+- id: FALSIFY-LPR-006
+  rule: the gate runs the rule where a scope contract is, and a rule that cannot look fails
+  prediction: a removed scope, an unreadable scope, no BASE and a declined gate each fail
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule::gate"
+  if_fails: the rule is off or passes without having looked
+limits:
+- pv cannot see that a theorem is about the code. The readers judge that; the test ties theorem and code.
+- a new version of a dependency can change inference or training without a proof (versions and Cargo.lock do not
+  count; features do)
+- only the plain forms of an empty statement are seen (`True`, `X = X`, `X <-> X`, `X <= X`, a `False` hypothesis)
+- a hand-edited discharge summary that lists a theorem passes this rule; the `provable-ladder` section writes the
+  summary again and would differ, but that section is advisory
+- "`m!(a,)` and `m!(a)` have one form"
