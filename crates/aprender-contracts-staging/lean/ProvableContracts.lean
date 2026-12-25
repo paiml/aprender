@@ -80,6 +80,7 @@ import ProvableContracts.Theorems.Gelu.GeluZero
 import ProvableContracts.Theorems.Gqa.ConvexBound
 import ProvableContracts.Theorems.Gqa.Distribution
 import ProvableContracts.Theorems.Gqa.HeadMapping
+import ProvableContracts.Theorems.Inference.ChatHistory
 import ProvableContracts.Theorems.Inference.DecodeLoop
 import ProvableContracts.Theorems.Inference.DictGet
 import ProvableContracts.Theorems.Inference.Qwen4Messages

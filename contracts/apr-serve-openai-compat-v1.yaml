@@ -165,6 +165,34 @@ equations:
     formula: 'the role the template reads for each role of a request'
     domain: 6 rows in RequestFields.lean; the Rust test reads them too
     lean_theorem: ProvableContracts.RequestFields.role_cases_hold
+  qwen4_chat_history:
+    formula: |
+      the history after any lines = the messages of the pairs (question, answer) that were kept
+      since the last /clear, in order
+    domain: |
+      any lines and any model. A question is sent with the system text, the history and itself; it is
+      kept if that gives an answer
+    lean_theorem: ProvableContracts.ChatHistory.history_is_the_kept_pairs
+  qwen4_chat_lost_turn:
+    formula: 'no answer: system text and history are as before the turn'
+    domain: the decode failed, or the reply ended inside its thinking
+    lean_theorem: ProvableContracts.ChatHistory.lost_turn_changes_nothing
+  qwen4_chat_answer:
+    formula: 'reply = thought ++ mark ++ line ends ++ answer, and no mark begins inside the thought'
+    domain: thinking on; the answer does not begin with a line end
+    lean_theorem: ProvableContracts.ChatHistory.kept_answer
+  qwen4_chat_no_answer:
+    formula: 'no mark in the reply: no answer'
+    domain: thinking on
+    lean_theorem: ProvableContracts.ChatHistory.no_mark_no_answer
+  qwen4_chat_answer_cases:
+    formula: 'the answer in each row of the table: thinking on or off, the reply'
+    domain: 9 rows in ChatHistory.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.ChatHistory.answer_cases_hold
+  qwen4_chat_history_cases:
+    formula: 'the messages of the next turn in each row of the table: system text, lines typed'
+    domain: 9 rows in ChatHistory.lean, with a model that answers Z; the Rust test reads them too
+    lean_theorem: ProvableContracts.ChatHistory.talk_cases_hold
 
 proof_obligations:
   - id: ASOC-INV-001
@@ -630,6 +658,13 @@ proof_obligations:
       limit it names allows; a limit that is null or -1 is not set. The role developer is read as
       system, and no other two roles are taken for one another.
     applies_to: qwen4_token_limit
+  - id: ASOC-INV-028
+    type: invariant
+    property: >
+      QWEN4-CHAT-HISTORY (#8079): a turn of apr chat on a Qwen4 file is sent the system text, every
+      kept pair of question and answer since the last /clear, in order, and the question. A turn
+      without an answer leaves no trace.
+    applies_to: qwen4_chat_history
 
 falsification_tests:
   - id: FALSIFY-STOP-TRUNCATE-754
@@ -1004,3 +1039,9 @@ falsification_tests:
     test: 'cargo test -p apr-cli --lib falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model'
     expected_output: "test result: ok"
     if_fails: 'A chat runs past a limit it was given, stops short of it, or a message reaches the template in another role.'
+  - id: FALSIFY-CHAT-HISTORY-8079
+    name: the_history_and_the_answers_are_those_of_the_lean_table
+    prediction: 'For the 9 replies and the 9 conversations of the tables in the Lean file (Inference/ChatHistory.lean), where they are proved for the model, answer_part and Memory of chat_qwen4.rs give the answer and the messages of the next turn. A lost turn is decided in turn(), which the tests that type into the binary show (qwen4_chat_format).'
+    test: 'cargo test -p apr-cli --lib falsify_chat_history_8079'
+    expected_output: "test result: ok"
+    if_fails: 'A chat forgets a turn, keeps one after /clear, or sends the thinking of an earlier answer back.'

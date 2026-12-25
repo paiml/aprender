@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Inference/ChatHistory.lean
+    model_of: apr_cli::commands::chat::chat_qwen4::Memory::sent
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/chat/chat_qwen4_tests.rs::falsify_chat_history_8079_a_turn_sends_the_messages_of_the_lean_table
+      evidence: FALSIFY-CHAT-HISTORY-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 9 answers and the 9 conversations of the tables in the Lean file
   - module: ProvableContracts/Theorems/Inference/DecodeLoop.lean
     model_of: apr_cli::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops
     relation:
