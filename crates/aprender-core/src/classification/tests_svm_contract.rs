@@ -101,3 +101,26 @@ fn falsify_svm_004_separable_data() {
         "FALSIFIED SVM-004: SVM cannot classify well-separated data"
     );
 }
+
+/// Binary-only guard: LinearSVM::fit refuses labels > 1 instead of silently
+/// folding label >= 2 into class 1.
+#[test]
+fn falsify_svm_rejects_multiclass_labels() {
+    let x = Matrix::from_vec(3, 2, vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]).expect("valid");
+    let mut svm = LinearSVM::new();
+
+    let err = svm
+        .fit(&x, &[0, 1, 2])
+        .expect_err("multiclass label 2 must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("binary"), "error should mention binary: {msg}");
+    assert!(
+        msg.contains('2'),
+        "error should name offending label: {msg}"
+    );
+
+    assert!(
+        svm.fit(&x, &[0, 1, 0]).is_ok(),
+        "binary labels must succeed"
+    );
+}
