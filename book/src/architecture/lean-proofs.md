@@ -299,6 +299,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   binary show it for `/clear`, `/system`, a turn lost in its thinking and a question that is too
   long.
 
+**`ProvableContracts.Theorems.Inference.RunOptions`**
+- Proved: which options of `apr run` pass for a Qwen4 file, as a plain condition on each. What is
+  refused asked for something the decoder does not do, and the first such check gives the name.
+- Proved: at a value that passes, the penalty for repeated tokens leaves every logit as it is.
+- Code: `refuse_unbuilt_options` in `crates/apr-cli/src/commands/qwen4_run.rs`.
+- Test: `falsify_qwen4_options_8079_the_rows_of_the_lean_table` reads its table out of the Lean
+  file, where each row is proved for the model, and compares the refused name.
+- Not proved here: that no option is forgotten. The compiler sees to that: the function takes the
+  options apart field by field, so a new one does not compile until it is named there. That an
+  option on the list of the obeyed ones is obeyed is shown by tests. A temperature that is not a
+  number is refused too; the model has real numbers only.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
