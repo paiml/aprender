@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::extras::{included_data, manifest_code};
 use super::items::{read, Items, Level, Link, Target};
 use super::paths::{has_extension, join, parent, whole_form};
 
@@ -30,12 +31,15 @@ pub fn crate_items(
         items: Items::new(),
         seen: BTreeSet::new(),
         tests: BTreeSet::new(),
+        data: BTreeSet::new(),
+        crate_dir: &krate.dir,
     };
     let src = join(&krate.dir, "src").unwrap_or_default();
     for (file, scope) in roots(krate, &src, &walk.files) {
         walk.file(&file, &scope, Level::Module, parent(&file))?;
     }
     walk.unreached(&format!("{src}/"))?;
+    walk.extras()?;
     for forms in walk.items.values_mut() {
         forms.sort();
     }
@@ -77,6 +81,9 @@ struct Walk<'a> {
     seen: BTreeSet<(String, String)>,
     /// Files, and folders ending in `/`, that only tests build.
     tests: BTreeSet<String>,
+    /// The files the counted items read in.
+    data: BTreeSet<String>,
+    crate_dir: &'a str,
 }
 
 impl Walk<'_> {
@@ -88,6 +95,8 @@ impl Walk<'_> {
         let source = read(&self.text(file)?, scope, level).map_err(|e| format!("{file}: {e}"))?;
         if (self.counted)(file) {
             for (key, forms) in source.items {
+                self.data
+                    .extend(included_data(&forms, file, self.crate_dir));
                 self.items.entry(key).or_default().extend(forms);
             }
         }
@@ -158,6 +167,24 @@ impl Walk<'_> {
         for file in whole {
             let form = whole_form(&self.root.join(&file), &file)?;
             self.items.insert(format!("file:{file}"), vec![form]);
+        }
+        Ok(())
+    }
+
+    /// The files the items read in and the crate's manifest, each under `file:`.
+    fn extras(&mut self) -> Result<(), String> {
+        for file in std::mem::take(&mut self.data) {
+            let at = self.root.join(&file);
+            if at.is_file() {
+                let form = whole_form(&at, &file)?;
+                self.items.insert(format!("file:{file}"), vec![form]);
+            }
+        }
+        let manifest = join(self.crate_dir, "Cargo.toml").unwrap_or_default();
+        if self.files.contains(manifest.as_str()) && (self.counted)(&manifest) {
+            let form =
+                manifest_code(&self.text(&manifest)?).map_err(|e| format!("{manifest}: {e}"))?;
+            self.items.insert(format!("file:{manifest}"), vec![form]);
         }
         Ok(())
     }

@@ -38,6 +38,7 @@ serde_json = { workspace = true }
 # so downstream builds of aprender-contracts resolve no unsafe-libyaml. Crate alias keeps call sites.
 serde_yaml = { package = "serde_norway", version = "0.9" }
 thiserror = { workspace = true }
+toml = { workspace = true }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
