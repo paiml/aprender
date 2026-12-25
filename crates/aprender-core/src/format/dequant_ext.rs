@@ -161,13 +161,18 @@ const TIED_EMBED_CANDIDATES: &[&str] = &[
     "embeddings.word_embeddings.weight",
 ];
 
-fn resolve_tied_embed_name(
+pub(crate) fn resolve_tied_embed_name(
     meta: &apr_format::v2::AprV2Metadata,
     name: &str,
     shape: &[usize],
     find: impl Fn(&str) -> Option<(u64, &[usize])>,
 ) -> Option<&'static str> {
-    if !matches!(name, "lm_head.weight" | "output.weight") || shape.len() != 2 {
+    let is_tied_flag = meta
+        .custom
+        .get("tied_embeddings")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if !is_tied_flag || !matches!(name, "lm_head.weight" | "output.weight") || shape.len() != 2 {
         return None;
     }
     if meta.vocab_size.is_some_and(|v| shape[0] != v)
