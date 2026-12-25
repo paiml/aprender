@@ -19,7 +19,7 @@ equations:
       hash_state_node(tree_wasm32) == hash_state_node(tree_native64) AND
       hash_state_node(-0.0) == hash_state_node(+0.0) AND
       (exists non-finite f in tree => hash_state_node(tree) == Err(NonFiniteFloat))
-    domain: "StateNode tree in crates/aprender-present-core/src/state_hash.rs"
+    domain: "StateNode tree in crates/aprender-present-mvu/src/state_hash.rs"
     codomain: Result<StateDigest, StateHashError>
     invariants:
     - "All float coordinates/dimensions normalize -0.0_f32 to +0.0_f32 and encode via to_bits().to_le_bytes()."
@@ -75,13 +75,13 @@ falsification_tests:
   - id: FALSIFY-PRESENT-DET-001
     rule: hash_state_node canonicalizes -0.0 to +0.0, uses u64 little-endian lengths, and matches the pinned golden BLAKE3 digest across 32-bit wasm32 and 64-bit native targets.
     prediction: Any float encoding drift, endian dependence, or single-field mutation breaks d3_golden_digest_vector_for_canonical_tree or d3_negative_zero_canonicalizes_to_positive_zero.
-    test: crates/aprender-present-core/src/state_hash.rs
-    if_fails: Check hash_f32 and u64::to_le_bytes() length encoding in crates/aprender-present-core/src/state_hash.rs.
+    test: crates/aprender-present-mvu/src/state_hash.rs
+    if_fails: Check hash_f32 and u64::to_le_bytes() length encoding in crates/aprender-present-mvu/src/state_hash.rs.
   - id: FALSIFY-PRESENT-DET-002
     rule: hash_state_node fails closed on NaN, +Infinity, and -Infinity anywhere in the StateNode tree.
     prediction: Passing NaN or Infinity returns Err(StateHashError::NonFiniteFloat) naming field and node path.
-    test: crates/aprender-present-core/src/state_hash.rs
-    if_fails: Check value.is_finite() guard in hash_f32 inside crates/aprender-present-core/src/state_hash.rs.
+    test: crates/aprender-present-mvu/src/state_hash.rs
+    if_fails: Check value.is_finite() guard in hash_f32 inside crates/aprender-present-mvu/src/state_hash.rs.
   - id: FALSIFY-PRESENT-DET-003
     rule: DirtySubtreeTracker and compute_virtual_window bound dirty nodes and virtualized slices deterministically without out-of-bounds panics.
     prediction: Out-of-bounds indices return false and virtual windows clamp end <= total_items.

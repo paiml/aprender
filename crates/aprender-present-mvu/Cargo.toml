@@ -1,0 +1,25 @@
+[package]
+exclude = ["/tests/", "benches/", "docs/", ".github/", ".pmat/", "target/", ".profraw", ".profdata"]
+name = "aprender-present-mvu"
+description = "Zero-dependency MVU core for Presentar: MvuApp, its FIFO controller, subscriptions and an optional BLAKE3 state digest"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "presentar_mvu"
+
+[features]
+default = []
+# BLAKE3 digest of the state after every message; `StateNode` and `StateDigest` become serializable.
+digest = ["dep:blake3", "dep:serde"]
+
+[dependencies]
+blake3 = { version = "1", optional = true }
+serde = { workspace = true, optional = true }
+
+[lints]
+workspace = true

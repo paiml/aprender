@@ -1,6 +1,8 @@
 //! Canonical pure-Rust MVU contract (`MvuApp`) and FIFO virtual-clock sequencer (`MvuController`).
 
-use crate::state_hash::{hash_state_node, StateDigest, StateHashError, StateNode};
+use crate::state_hash::StateNode;
+#[cfg(feature = "digest")]
+use crate::state_hash::{hash_state_node, StateDigest, StateHashError};
 use crate::subscription::{EventCx, Subscription, SubscriptionClock};
 use std::collections::VecDeque;
 use std::fmt;
@@ -11,10 +13,14 @@ pub const MAX_MVU_REENTRY: usize = 64;
 /// Fail-closed error returned by [`MvuController`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MvuError {
+    #[cfg(feature = "digest")]
     StateHash(StateHashError),
-    ReentryLimitExceeded { limit: usize },
+    ReentryLimitExceeded {
+        limit: usize,
+    },
 }
 
+#[cfg(feature = "digest")]
 impl From<StateHashError> for MvuError {
     fn from(err: StateHashError) -> Self {
         Self::StateHash(err)
@@ -24,6 +30,7 @@ impl From<StateHashError> for MvuError {
 impl fmt::Display for MvuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(feature = "digest")]
             Self::StateHash(e) => write!(f, "{e}"),
             Self::ReentryLimitExceeded { limit } => {
                 write!(f, "MVU re-entry queue exceeded limit of {limit} steps")
@@ -39,6 +46,7 @@ impl std::error::Error for MvuError {}
 pub struct MvuStep<M> {
     pub seq: u64,
     pub msg: M,
+    #[cfg(feature = "digest")]
     pub digest: StateDigest,
 }
 
@@ -82,6 +90,7 @@ impl<A: MvuApp> MvuController<A> {
         self.seq
     }
 
+    #[cfg(feature = "digest")]
     pub fn digest(&self) -> Result<StateDigest, MvuError> {
         Ok(hash_state_node(&self.app.state_node())?)
     }
@@ -110,6 +119,7 @@ impl<A: MvuApp> MvuController<A> {
             }
             let follow_ups = self.app.update(msg.clone());
             self.queue.extend(follow_ups);
+            #[cfg(feature = "digest")]
             let digest = match self.digest() {
                 Ok(d) => d,
                 Err(err) => {
@@ -121,6 +131,7 @@ impl<A: MvuApp> MvuController<A> {
             steps.push(MvuStep {
                 seq: self.seq,
                 msg,
+                #[cfg(feature = "digest")]
                 digest,
             });
         }

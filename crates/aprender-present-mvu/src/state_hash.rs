@@ -7,14 +7,18 @@
 //! - All lengths and counts are encoded as `u64::to_le_bytes()` (never `usize::to_ne_bytes()`).
 //! - Non-finite floats (`NaN`, `+/-Infinity`) fail closed with [`StateHashError::NonFiniteFloat`].
 
+#[cfg(feature = "digest")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "digest")]
 use std::fmt;
 
 /// Domain separation prefix for canonical widget/layout state digests.
+#[cfg(feature = "digest")]
 const DOMAIN_SEP: &[u8] = b"presentar-state-hash-v1\0";
 
 /// Canonical snapshot of a widget/layout node for cross-target `state_hash` verification.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "digest", derive(Serialize, Deserialize))]
 pub struct StateNode {
     pub x: f32,
     pub y: f32,
@@ -27,9 +31,11 @@ pub struct StateNode {
 }
 
 /// 256-bit canonical BLAKE3 digest of a [`StateNode`] tree.
+#[cfg(feature = "digest")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StateDigest([u8; 32]);
 
+#[cfg(feature = "digest")]
 impl StateDigest {
     /// Raw 32-byte digest.
     #[must_use]
@@ -44,6 +50,7 @@ impl StateDigest {
     }
 }
 
+#[cfg(feature = "digest")]
 impl fmt::Display for StateDigest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_hex())
@@ -51,12 +58,14 @@ impl fmt::Display for StateDigest {
 }
 
 /// Refusal error when canonicalizing a [`StateNode`] tree for hashing.
+#[cfg(feature = "digest")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateHashError {
     /// A coordinate or dimension was `NaN` or `+/-Infinity`.
     NonFiniteFloat { field: &'static str, path: String },
 }
 
+#[cfg(feature = "digest")]
 impl fmt::Display for StateHashError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -70,8 +79,10 @@ impl fmt::Display for StateHashError {
     }
 }
 
+#[cfg(feature = "digest")]
 impl std::error::Error for StateHashError {}
 
+#[cfg(feature = "digest")]
 fn hash_f32(
     hasher: &mut blake3::Hasher,
     value: f32,
@@ -89,6 +100,7 @@ fn hash_f32(
     Ok(())
 }
 
+#[cfg(feature = "digest")]
 fn hash_node(
     hasher: &mut blake3::Hasher,
     node: &StateNode,
@@ -126,6 +138,7 @@ fn hash_node(
 ///
 /// # Errors
 /// Returns [`StateHashError::NonFiniteFloat`] if any node has a `NaN` or infinite float.
+#[cfg(feature = "digest")]
 pub fn hash_state_node(root: &StateNode) -> Result<StateDigest, StateHashError> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(DOMAIN_SEP);
@@ -133,6 +146,6 @@ pub fn hash_state_node(root: &StateNode) -> Result<StateDigest, StateHashError> 
     Ok(StateDigest(*hasher.finalize().as_bytes()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "digest"))]
 #[path = "state_hash_tests.rs"]
 mod tests;
