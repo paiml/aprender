@@ -265,6 +265,25 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   out of the Lean file, where each row is proved for the model.
 - Not proved: that the template asks for the right keys.
 
+**`ProvableContracts.Theorems.Inference.RequestFields`**
+- Proved: a field of a request that neither the route nor the table names is refused, whatever its
+  value. Four names pass with every value: `user`, `stream_options`, `repeat_last_n` and `stream`;
+  `stream` has a refusal of its own behind the table.
+- Proved for a body that passes: the four penalties, the bias and `min_p` change no logit and drop no
+  token. A temperature is at least 0 and a `top_p` lies between 0 and 1.
+- Code: `qwen4_obeys` and `qwen4_refused_field` in
+  `crates/apr-cli/src/commands/serve/handler_qwen4.rs`.
+- Test: `falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model` reads the 34 rows out
+  of the Lean file, where each is proved for the model, and asks the server for each value.
+- Not proved: that the accepted values of the other names, such as `store` and `tools`, ask for
+  nothing. The reason stands beside each in the code. The fields of a message are checked elsewhere.
+- Proved too: `max_tokens`, `top_k`, `seed`, `top_logprobs`, `n` and `best_of` take whole numbers
+  only, so `1.0` is refused there. `max_tokens` and `seed` also take -1, for "not set".
+- Proved for a chat: it answers no more tokens than each of `max_tokens` and `max_completion_tokens`
+  allows, and 32 if neither is given. `developer` is read as `system`, and no other two roles are
+  taken for one another. Code: `qwen4_chat_prompt`. Test:
+  `falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model`, 14 and 6 rows.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
