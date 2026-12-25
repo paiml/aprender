@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 #[cfg(feature = "realizar")]
-use realizar::gguf::{OwnedQuantizedKVCache, OwnedQuantizedModel};
+use realizar::gguf::{stream_decode::TokenText, OwnedQuantizedKVCache, OwnedQuantizedModel};
 
 /// Result of a completed generation.
 #[cfg(feature = "realizar")]
@@ -100,7 +100,9 @@ pub fn generate_sync(
 
 /// Generate tokens one at a time for streaming.
 ///
-/// Returns an iterator-like vec of (token_text, is_last, finish_reason).
+/// Returns an iterator-like vec of (token_text, is_last, finish_reason): one entry per
+/// token, then one with the finish reason. A token that ends inside a character has the text
+/// up to that character; the next one brings it.
 /// For true async streaming we'd use a channel, but this is simpler for Phase 2b.
 #[cfg(feature = "realizar")]
 pub fn generate_stream_tokens(
@@ -131,6 +133,8 @@ pub fn generate_stream_tokens(
 
     // Decode
     let mut tokens = Vec::new();
+    let mut text = TokenText::new(is_byte_level(vocab));
+    let mut sent = 0;
     let mut pos = prompt_tokens.len();
     let eos_token = find_eos_token(vocab);
 
@@ -138,18 +142,22 @@ pub fn generate_stream_tokens(
         let next_token = sample_token(&logits, params);
 
         if Some(next_token) == eos_token {
-            tokens
-                .push(StreamToken { text: String::new(), finish_reason: Some("stop".to_string()) });
+            // A character that never got its last byte.
+            let rest = text.as_str()[sent..].to_string();
+            tokens.push(StreamToken { text: rest, finish_reason: Some("stop".to_string()) });
             return Ok(tokens);
         }
 
-        let raw = vocab
-            .get(next_token as usize)
-            .cloned()
-            .unwrap_or_else(|| format!("<unk:{next_token}>"));
-        let text = decode_bpe_text(&raw);
-
-        tokens.push(StreamToken { text, finish_reason: None });
+        match vocab.get(next_token as usize) {
+            Some(raw) => text.push(raw),
+            None => text.push(&format!("<unk:{next_token}>")),
+        };
+        let settled = text.settled_len();
+        tokens.push(StreamToken {
+            text: text.as_str()[sent..settled].to_string(),
+            finish_reason: None,
+        });
+        sent = settled;
 
         logits = model
             .forward_single_with_cache(next_token, &mut cache, pos)
@@ -158,7 +166,8 @@ pub fn generate_stream_tokens(
     }
 
     // Hit max_tokens
-    tokens.push(StreamToken { text: String::new(), finish_reason: Some("length".to_string()) });
+    let rest = text.as_str()[sent..].to_string();
+    tokens.push(StreamToken { text: rest, finish_reason: Some("length".to_string()) });
 
     Ok(tokens)
 }
@@ -261,39 +270,22 @@ fn argmax(logits: &[f32]) -> u32 {
         .unwrap_or(0)
 }
 
-/// Decode token IDs back to text using the vocabulary.
-/// Handles BPE byte encoding (Ġ → space, Ċ → newline, etc.).
+/// Decode token IDs back to text using the vocabulary, as realizar decodes a GGUF's tokens.
 #[cfg(feature = "realizar")]
 fn decode_tokens(vocab: &[String], tokens: &[u32]) -> String {
-    let raw: String =
-        tokens.iter().map(|&id| vocab.get(id as usize).map(String::as_str).unwrap_or("")).collect();
-    decode_bpe_text(&raw)
+    let mut text = TokenText::new(is_byte_level(vocab));
+    for token in tokens.iter().filter_map(|&id| vocab.get(id as usize)) {
+        text.push(token);
+    }
+    text.as_str().to_string()
 }
 
-/// Decode BPE byte-encoded text back to UTF-8.
-///
-/// GPT/Qwen BPE uses Unicode characters U+0100..U+01FF to represent raw bytes.
-/// Ġ (U+0120) = space (0x20), Ċ (U+010A) = newline (0x0A), etc.
+/// Whether the vocabulary is a GPT-2 style one, which spells each byte as one glyph: it has
+/// `Ġ`, the glyph of a space. A SentencePiece vocabulary can hold that letter too, but there
+/// `▁` stands for the space, which no byte-level vocabulary has.
 #[cfg(feature = "realizar")]
-fn decode_bpe_text(text: &str) -> String {
-    let mut bytes = Vec::with_capacity(text.len());
-    for ch in text.chars() {
-        let cp = ch as u32;
-        if (0x100..=0x1FF).contains(&cp) {
-            // BPE byte token: U+01XX → byte 0xXX
-            bytes.push((cp - 0x100) as u8);
-        } else if cp == 0x0100 {
-            // U+0100 typically maps to byte 0x00 but often means special — skip
-        } else if ch == 'Ā' {
-            // Some BPE encodings use Ā for null byte
-        } else {
-            // Regular UTF-8 character
-            let mut buf = [0u8; 4];
-            let encoded = ch.encode_utf8(&mut buf);
-            bytes.extend_from_slice(encoded.as_bytes());
-        }
-    }
-    String::from_utf8_lossy(&bytes).to_string()
+fn is_byte_level(vocab: &[String]) -> bool {
+    vocab.iter().any(|token| token == "Ġ") && !vocab.iter().any(|token| token == "▁")
 }
 
 /// Find the EOS token ID in the vocabulary.
@@ -638,5 +630,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GPT-2's table, as its authors build it: printable bytes stand for themselves, the
+    /// others take U+0100 and up in turn.
+    fn gpt2_glyphs() -> Vec<String> {
+        let mut others = 0x100..;
+        (0u8..=255)
+            .map(|b| match b {
+                b'!'..=b'~' | 0xA1..=0xAC | 0xAE..=0xFF => char::from(b).to_string(),
+                _ => others.next().and_then(char::from_u32).expect("a glyph").to_string(),
+            })
+            .collect()
+    }
+
+    /// Every byte from 0x7F up decoded wrongly: `é` came out as `Ã©`.
+    #[test]
+    fn falsify_bpe_decode_004_every_byte_comes_back() {
+        let mut vocab = gpt2_glyphs();
+        vocab.push("</s>".to_string());
+        for text in ["é中", "naïve café 中文 💩 \u{7f}\u{80}\u{ad}\r\n", "plain text\n"] {
+            let tokens: Vec<u32> = text.bytes().map(u32::from).collect();
+            assert_eq!(decode_tokens(&vocab, &tokens), text);
+        }
+        // Each byte that is a whole character, and each two-byte one.
+        for c in (0..0x800).filter_map(char::from_u32) {
+            let text = c.to_string();
+            let tokens: Vec<u32> = text.bytes().map(u32::from).collect();
+            assert_eq!(decode_tokens(&vocab, &tokens), text);
+        }
+        assert_eq!(decode_tokens(&vocab, &[0xC3]), "\u{FFFD}");
+    }
+
+    #[test]
+    fn test_inf_015_a_sentencepiece_vocabulary_is_text() {
+        let vocab: Vec<String> =
+            ["▁", "▁zażółć", "Ġ", "<0xC3>", "<0xA9>", "ł"].map(String::from).to_vec();
+        assert_eq!(decode_tokens(&vocab, &[1, 0, 5, 2, 3, 4]), " zażółć łĠé");
     }
 }

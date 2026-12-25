@@ -310,6 +310,15 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again`.
 - Not proved: that every client gets the text in the same pieces from another backend.
 
+**`ProvableContracts.Theorems.Tokenizer.ByteGlyph`**
+- Proved: the glyph of a byte in a GPT-2 style vocabulary leads back to that byte, for all 256 bytes
+  and so for every text. The rule that the banco server used before was right only below `0x7F`.
+- Code: `gpt2_unicode_to_byte` in `crates/aprender-serve/src/gguf/utils.rs`, used by `decode_tokens` in
+  `crates/aprender-orchestrate/src/serve/banco/inference.rs`.
+- Tests: `falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph` and
+  `falsify_bpe_decode_004_every_byte_comes_back`.
+- Not proved: that the server recognises which kind of vocabulary a model has.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

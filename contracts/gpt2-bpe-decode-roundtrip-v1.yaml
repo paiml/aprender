@@ -38,9 +38,36 @@ falsification:
     test: "falsify_gpt2_decode_non_ascii_roundtrip — vocab ['ä','¸','Ń'] (bytes 0xE4,0xB8,0xAD) decodes to 中: RED pre-fix 'ä¸Ń' (mojibake), GREEN post-fix '中'."
     evidence: "cargo test -p aprender-serve --lib falsify_gpt2_decode_non_ascii_roundtrip"
 
+proof_obligations:
+  - id: GPT2BPE-EQ-003
+    type: equivalence
+    property: "Every byte comes back from its byte-level glyph, so every text does"
+    formal: "∀ b ∈ 0..=255. byte_of(glyph(b)) = b ∧ decode(encode(bytes)) = bytes"
+    applies_to: all
+    lean:
+      theorem: ByteGlyph.decode_encode
+      module: ProvableContracts.Theorems.Tokenizer.ByteGlyph
+      status: proved
+      mathlib_imports:
+        - Mathlib.Data.List.Basic
+      notes: >
+        glyph is bytes_to_unicode, byteOf is gguf::utils::gpt2_unicode_to_byte with its five
+        ranges. bancoBefore_right_iff shows that the rule banco used (subtract 0x100, write any
+        other glyph as UTF-8) is right for the bytes below 0x7F and for no other.
+
 falsification_tests:
   - id: FALSIFY-GPT2_BPE_DECODE_ROUNDTRIP-001
     description: "C-GPT2BPE-002 (and C-GPT2BPE-001 for the Latin-1 and staircase bytes): byte-level glyphs 'ä','¸','Ń' decode to the real char 中, not mojibake"
     test: "cargo test -p aprender-serve --lib falsify_gpt2_decode_non_ascii_roundtrip"
     prediction: "BPETokenizer::decode([1,2,3]) == \"中\""
     if_fails: "gpt2_char_to_byte returns None for Latin-1 / staircase glyphs and decode emits mojibake"
+  - id: FALSIFY-BPE-DECODE-003
+    description: "GPT2BPE-EQ-003: each of the 256 bytes comes back from the glyph that bytes_to_unicode gives it"
+    test: "cargo test -p aprender-serve --lib falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph"
+    prediction: "gpt2_unicode_to_byte(glyph(b)) == Some(b) for all b"
+    if_fails: "a byte decodes to another byte or to none"
+  - id: FALSIFY-BPE-DECODE-004
+    description: "GPT2BPE-EQ-003 in banco: every one-byte and two-byte character, and a text with CJK and emoji, comes back from its byte-level tokens"
+    test: "cargo test -p aprender-orchestrate --features banco --lib falsify_bpe_decode_004_every_byte_comes_back"
+    prediction: "decode_tokens(vocab, bytes of text) == text"
+    if_fails: "banco replies turn every character outside ASCII into mojibake"

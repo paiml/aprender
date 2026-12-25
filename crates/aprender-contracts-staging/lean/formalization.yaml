@@ -124,5 +124,11 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-STREAM-DECODE-002 (contracts/streaming-tpot-v1.yaml), every stream step equals the one of a full search
       test: crates/aprender-serve/src/api/qwen35_chat_backend_tests.rs::falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again
+  - module: ProvableContracts/Theorems/Tokenizer/ByteGlyph.lean
+    model_of: realizar::gguf::utils::gpt2_unicode_to_byte
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-DECODE-003 (contracts/gpt2-bpe-decode-roundtrip-v1.yaml), all 256 bytes come back from their glyphs
+      test: crates/aprender-serve/src/gguf/utils.rs::falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
