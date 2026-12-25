@@ -137,3 +137,40 @@ fn a_changed_doc_comment_of_a_field_is_no_change_and_a_changed_default_is() {
     );
     assert_ne!(cli("Threads.", "4"), cli("Threads.", "8"));
 }
+
+/// clap's help can be written in an attribute as well. The same words anywhere else are code.
+#[test]
+fn a_help_string_of_clap_is_no_change_and_what_stands_beside_it_is() {
+    let cli = |about: &str, help: &str, default: &str| {
+        let source = format!(
+            "#[command(about = \"{about}\")]\nstruct Cli {{\n    #[arg(long, default_value = \"{default}\", help = \
+             \"{help}\")]\n    n: u32,\n}}\n"
+        );
+        parsed(&source).items
+    };
+    assert_eq!(
+        cli("A tool.", "Threads.", "4"),
+        cli("The tool.", "Number of threads.", "4")
+    );
+    assert_ne!(
+        cli("A tool.", "Threads.", "4"),
+        cli("A tool.", "Threads.", "8")
+    );
+    for (from, to) in [
+        (
+            "fn f() { g!(help = \"a\"); }",
+            "fn f() { g!(help = \"b\"); }",
+        ),
+        (
+            "#[serde(help = \"a\")] struct S;",
+            "#[serde(help = \"b\")] struct S;",
+        ),
+        ("#[arg(help = A)] struct S;", "#[arg(help = B)] struct S;"),
+        (
+            "#[arg(long_help = \"a\")] struct S;",
+            "#[arg(long_help = \"b\")] struct S;",
+        ),
+    ] {
+        assert_ne!(parsed(from).items, parsed(to).items, "{from}");
+    }
+}
