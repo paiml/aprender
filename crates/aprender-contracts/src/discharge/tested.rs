@@ -209,7 +209,11 @@ pub fn cited_in(doc: &serde_yaml::Value) -> Vec<Cited> {
             continue;
         };
         for (_, raw) in binding::binding_sources(&ft) {
-            let text = raw.trim().trim_matches('"').trim();
+            // Quotes round the whole text come off as a pair. A lone last one closes the last word, and a blank
+            // before it is part of that word.
+            let text = raw.trim();
+            let inside = text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+            let text = inside.unwrap_or(text).trim();
             match binding::classify_binding(&raw) {
                 BindingKind::CargoTest => out.extend(cargo_cites(text)),
                 BindingKind::BareRustFn | BindingKind::Unbindable => {
@@ -230,13 +234,85 @@ pub fn cited_in(doc: &serde_yaml::Value) -> Vec<Cited> {
 /// `VAR=value`) is read, so prose before a command is no citation.
 fn cargo_cites(text: &str) -> Vec<Cited> {
     let script = text.replace("\\\n", " ");
-    let lines = script.lines().filter(|line| args(line).is_some());
-    lines
-        .flat_map(|line| line.split("&&"))
-        .flat_map(|leg| leg.split("||"))
-        .flat_map(|leg| leg.split(';'))
-        .filter_map(cargo_leg)
+    script
+        .lines()
+        .map(commands)
+        .filter(|line| args(&line[0]).is_some())
+        .flatten()
+        .filter_map(|command| cargo_leg(&command))
         .collect()
+}
+
+/// Stands for a blank, `&` or `|` that is quoted or behind a `\`. No test name, crate name or flag holds it, and
+/// the filter reader does not cut at it.
+const HIDDEN: char = '\u{1}';
+
+/// The commands of one script line. A `;`, `&&` or `||` outside quotes ends a command, a `#` that starts a word
+/// there ends the line, and a quoted text stays one word.
+fn commands(line: &str) -> Vec<String> {
+    let (mut done, mut command) = (Vec::new(), String::new());
+    let mut at = Shell::default();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if at.bare() && !at.in_word && c == '#' {
+            break;
+        }
+        if at.bare() && (c == ';' || matches!(c, '&' | '|') && chars.next_if_eq(&c).is_some()) {
+            done.push(std::mem::take(&mut command));
+            at = Shell::default(); // nothing of the last command goes on, a `$` neither
+        } else {
+            command.push(at.read(c));
+        }
+    }
+    done.push(command);
+    done
+}
+
+/// Where the reader of a script line stands: in which quote (`$` is the one of `$'..'`), after a `\`, after a
+/// `$`, inside a word.
+#[derive(Default)]
+struct Shell {
+    quote: Option<char>,
+    escaped: bool,
+    dollar: bool,
+    in_word: bool,
+}
+
+impl Shell {
+    /// Outside quotes and not after a `\`: here a character means what the shell says it means.
+    fn bare(&self) -> bool {
+        self.quote.is_none() && !self.escaped
+    }
+
+    /// Move past `c` and give it as the command holds it.
+    fn read(&mut self, c: char) -> char {
+        let hidden = !self.bare() && (c.is_whitespace() || "&|".contains(c));
+        self.in_word = !(self.bare() && (c.is_whitespace() || "&|()<>`".contains(c)));
+        let after_dollar = self.dollar;
+        // The second `$` of `$$` opens nothing.
+        self.dollar = c == '$' && self.bare() && !after_dollar;
+        if !std::mem::take(&mut self.escaped) {
+            self.escaped = c == '\\' && self.quote != Some('\'');
+            self.quote = match self.quote {
+                None if c == '\'' && after_dollar => Some('$'),
+                quote => open_after(quote, c),
+            };
+        }
+        if hidden {
+            HIDDEN
+        } else {
+            c
+        }
+    }
+}
+
+/// The quote that is open after `c`.
+fn open_after(quote: Option<char>, c: char) -> Option<char> {
+    match quote {
+        None => (c == '\'' || c == '"').then_some(c),
+        Some('$') => (c != '\'').then_some('$'),
+        Some(open) => (c != open).then_some(open),
+    }
 }
 
 /// The words after `cargo test`, up to a pipe or a comment, when the text begins with it.
@@ -293,9 +369,13 @@ fn cargo_leg(leg: &str) -> Option<Cited> {
         let (flag, joined) = parts(word);
         if TAKES_VALUE.contains(&flag) {
             flags.push((flag, joined.or_else(|| words.next()).unwrap_or_default()));
+        } else if flag.starts_with('-') && flag.contains(HIDDEN) {
+            return None; // a flag with a blank in it: nothing knows it, so nothing runs
         } else {
             flags.push((flag, ""));
-            kept.push(word);
+            // A filter the reader cannot place stays one that is no name, whatever stands behind a `::` in it.
+            let unplaced = !word.starts_with('-') && word.contains([HIDDEN, '$']);
+            kept.push(if unplaced { "\u{1}" } else { word });
         }
     }
     let has = |list: &[&str]| flags.iter().any(|(f, _)| list.contains(f));

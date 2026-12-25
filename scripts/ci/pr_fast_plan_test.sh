@@ -209,6 +209,8 @@ case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
 case "$1" in tree) printf '%s\n' "${CARGO_TREE-}" ;; esac
 STUB
 chmod +x "$t/bin/cargo"
+# the memory pr_fast_cargo.sh watches: planted, never this machine's own. With a figure the check runs beside (--jobs 4).
+export PR_FAST_MEMSTAT="$t/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
@@ -233,7 +235,7 @@ has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
-has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
+has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked --jobs 4$"
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
@@ -241,30 +243,30 @@ has "SOME lib+bin tests name the same packages as every compile call (compute in
 hasnot "SOME nextest does not filter out compute" "not package\\(aprender-compute\\)"
 hasnot "SOME has no separate compute call" "^test -p aprender-compute --lib"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
-has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked --jobs 4$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
 # with the plan's bench list, check covers only what no other phase compiles: examples and the named benches. The lib,
 # bin and integration-test targets are still compiled, by clippy, nextest and `test --tests --no-run` over the same set
 if BENCHES=$'leaf speed\ntop width\nmid speed' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with benches"; fi
-has "SOME checks examples and the named benches" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench width --locked$"
+has "SOME checks examples and the named benches" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench width --locked --jobs 4$"
 hasnot "SOME with a bench list never checks --all-targets" "--all-targets"
 hasnot "SOME asks cargo for features only when a bench needs one" "^tree "
 has "SOME with a bench list still lints every lib and bin" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked"
 has "SOME with a bench list still builds every lib and bin test" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins --locked"
 has "SOME with a bench list still compiles every test target" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked$"
 if BENCHES='' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with no bench"; fi
-has "SOME with an empty bench list checks the examples" "^check -p leaf -p top -p aprender-compute --examples --locked$"
+has "SOME with an empty bench list checks the examples" "^check -p leaf -p top -p aprender-compute --examples --locked --jobs 4$"
 # clippy does not run for a test-only crate, so nothing else type-checks its other targets: keep --all-targets
 # a bench with required-features: checked when cargo says they are on, left out when they are off, as --all-targets does
 gated=$'leaf speed\ntop heavy a,b'
 top_on='top v0.1.0 (/x/top)|a,b,default'; top_off='top v0.1.0 (/x/top)|a,default'
 if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features on"; fi
 has "cargo is asked for the features of the planned set" "^tree -p leaf -p top -p aprender-compute --locked --depth 0 "
-has "a gated bench with its features on is checked" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench heavy --locked$"
+has "a gated bench with its features on is checked" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench heavy --locked --jobs 4$"
 if BENCHES="$gated" CARGO_TREE="$top_off" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features off"; fi
-has "a gated bench with a feature off is left out" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked$"
-all_targets="^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+has "a gated bench with a feature off is left out" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked --jobs 4$"
+all_targets="^check -p leaf -p top -p aprender-compute --all-targets --locked --jobs 4$"
 if BENCHES="$gated" CARGO_TREE="" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, no feature answer"; fi
 has "no feature answer checks --all-targets" "$all_targets"
 if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME "tree " "${rows[@]}"; then ok; else no "SOME run, cargo tree fails"; fi
@@ -275,12 +277,22 @@ if BENCHES=$'leaf heavy\ntop heavy a,b' CARGO_TREE="$top_off" cargo_run SOME @ne
 has "a bench name on in one crate and off in another checks --all-targets" "$all_targets"
 if BENCHES="leaf speed a extra" cargo_run SOME @never@ "${rows[@]}"; then no "a bench row with an extra field must fail"; else ok; fi
 if BENCHES='gonly speed' TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run with benches"; fi
-has "a plan with no lib and no bin keeps --all-targets" "^check -p gonly --all-targets --locked$"
+has "a plan with no lib and no bin keeps --all-targets" "^check -p gonly --all-targets --locked --jobs 4$"
 if BENCHES='leaf --release' cargo_run SOME @never@ "${rows[@]}"; then no "a bench row that is a flag must fail"; else ok; fi
 for f in "--examples" "--bench speed"; do
   if BENCHES='leaf speed' cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
 done
-if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
+# the short list holds when the check runs alone too
+if PR_FAST_MEMSTAT="$t/no-memstat" BENCHES=$'leaf speed' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with benches, alone"; fi
+has "SOME checks examples and the named benches, alone" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked$"
+# the toolchain is installed by one call before cargo is asked for features
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, call order"; fi
+if [ "$(head -n 1 "$t/cargo.log")" = --version ]; then ok; else no "the first cargo call is not --version"; fi
+# with no memory.stat to watch, the same check runs alone: the same line without --jobs
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run ALL @never@; then ok; else no "ALL run without memory.stat"; fi
+has "ALL compile-only, alone" "^check --workspace $X --all-targets --locked$"
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run without memory.stat"; fi
+has "SOME compile-only, alone" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 # the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
 if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"

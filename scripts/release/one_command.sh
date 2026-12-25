@@ -28,6 +28,8 @@ say "BUMP $V at $SHA on $BR"
 if [ "$DRY" = 1 ]; then
   say "WOULD push $BR; clean-room ref=$SHA; git tag -a $T $SHA; push $T; $PUBLISH; carry PR to main"; exit 0
 fi
+# Asked here as well, before the push and the long checks: a commit made just now has no full run.
+if ! $SHACHECKS --full "$SHA"; then die "no green full CI run on the tag commit $SHA, and a new commit on $BR cannot get one: release a commit of main; no tag"; fi
 git push -q origin "$BR" || die "push $BR failed"
 t0=$(date -u +%s)  # bashrs disable-line=DET002
 gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" || die "clean-room dispatch failed"
@@ -66,6 +68,9 @@ NON_VER=$(git diff --no-renames --name-only "$BASE" "$SHA" | awk '
 ')
 [ -z "$NON_VER" ] || die "D-02: bump commit $SHA touched non-bump file(s): $NON_VER; no tag"
 SHA_CHECKS_EVENT=push $SHACHECKS "$BASE" "CI:workspace-test" || die "D-02: base commit $BASE has no green CI:workspace-test push run; no tag"
+# The commit to be TAGGED needs a green full run of ci.yml too. $SHA is the bump commit made above on $BR, and ci.yml
+# runs its heavy jobs on main only, so it has none: this way refuses until what is tagged is a commit of main.
+$SHACHECKS --full "$SHA" || die "no green full CI run on the tag commit $SHA, and a new commit on $BR cannot get one: release a commit of main; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"
 $ARM "$T" 120 || die "arming $T failed"
 git push origin "$T" || die "tag push failed"

@@ -160,6 +160,7 @@ cat > "$TD/cbin/cargo" <<'STUB'
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
 STUB
 chmod +x "$TD/cbin/cargo"
+export PR_FAST_MEMSTAT="$TD/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT" # planted: never this machine's own memory
 printf 'SOME\n' > "$TD/cplan/mode.txt"
 printf 'leaf direct lib,test\n' > "$TD/cplan/crates.txt"
 printf 'leaf plain\n' > "$TD/cplan/tests.txt"
