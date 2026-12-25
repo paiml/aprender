@@ -450,9 +450,15 @@ fn elaborate(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
     }
 }
 
-/// `lake env lean --run scripts/Comparator.lean Challenge/*.lean` (PVL-001 EV-7b): the script MEASURES, one NDJSON
-/// row per challenge, and [`comparator::judge_rows`] judges. No Challenge file, no script or no `lake` declines;
-/// a Challenge file that does not elaborate, or output that is not rows, rejects: its rows were never judged.
+/// Challenge files per `Comparator.lean` process. The process keeps every file it has elaborated until it ends,
+/// about 3 GB each (measured: 20 files 61.1 GB, 21 files 64.0 GB, under a 68.7 GB cap), so 4 is about 12 GB.
+const COMPARATOR_GROUP_FILES: usize = 4;
+
+/// `lake env lean --run scripts/Comparator.lean Challenge/*.lean` (PVL-001 EV-7b), a few files per start
+/// ([`rows_in_groups`]): the script MEASURES, one NDJSON row per challenge, and [`comparator::judge_rows`] judges
+/// the rows of all starts at once against the roots of all files. No Challenge file, no script or no `lake`
+/// declines; a Challenge file that does not elaborate, or output that is not rows, rejects: its rows were never
+/// judged.
 fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
     let files = comparator::challenge_files(lean_dir);
     if files.is_empty() {
@@ -472,7 +478,78 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
     if !self_test(lake, lean_dir, r) {
         return;
     }
-    let what = format!("lake env lean --run {COMPARATOR} ({} file(s))", files.len());
+    let Some(rows) = rows_in_groups(lake, lean_dir, &files, r) else {
+        return;
+    };
+    let mut c = comparator::judge_rows(&rows, r);
+    match comparator::expected_roots(lean_dir, &files) {
+        Ok(roots) => comparator::cross_check(&rows, &roots, &mut c, r),
+        Err(e) => {
+            r.lines.push(format!(
+                "FAIL  comparator: a Challenge file could not be read, its roots were never counted: {e}"
+            ));
+            r.reject = true;
+        }
+    }
+    r.challenges = Some(c);
+}
+
+/// One comparator start per [`COMPARATOR_GROUP_FILES`] files, one after the other, and their rows joined. `None`
+/// judges nothing: a start failed ([`one_start`]); or, in a run of several starts, one printed no row (a run of one
+/// start is left to the judge: it declines, or rejects the declared roots); or not every file was given to a start.
+fn rows_in_groups(
+    lake: Lake<'_>,
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    r: &mut Report,
+) -> Option<Vec<comparator::Row>> {
+    let groups = files.chunks(COMPARATOR_GROUP_FILES);
+    let starts = groups.len();
+    let (mut rows, mut compared) = (Vec::new(), 0);
+    for (i, group) in groups.enumerate() {
+        let part = if starts > 1 {
+            format!("start {}/{starts}, ", i + 1)
+        } else {
+            String::new()
+        };
+        let what = format!(
+            "lake env lean --run {COMPARATOR} ({part}{} file(s))",
+            group.len()
+        );
+        let found = one_start(lake, lean_dir, group, &what, r)?;
+        if found.is_empty() && starts > 1 {
+            r.lines.push(format!(
+                "FAIL  {what} printed no row -- its files were not compared"
+            ));
+            r.reject = true;
+            return None;
+        }
+        compared += group.len();
+        rows.extend(found);
+    }
+    if compared != files.len() {
+        r.lines.push(format!(
+            "FAIL  comparator: {compared} of {} Challenge file(s) compared",
+            files.len()
+        ));
+        r.reject = true;
+        return None;
+    }
+    r.lines.push(format!(
+        "ok    lake env lean --run {COMPARATOR} ({compared} file(s))"
+    ));
+    Some(rows)
+}
+
+/// One start of the comparator over `files`: its rows, or `None` with the reason in `r` -- a time-out, a `lake`
+/// that could not be run (a decline), an exit other than 0, or output that is not rows.
+fn one_start(
+    lake: Lake<'_>,
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    what: &str,
+    r: &mut Report,
+) -> Option<Vec<comparator::Row>> {
     let mut args: Vec<&OsStr> = ["env", "lean", "--run", COMPARATOR]
         .map(OsStr::new)
         .to_vec();
@@ -480,18 +557,17 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
     let out = match lake.run(&args, lean_dir) {
         Ok(Bounded::Done(o)) => o,
         Ok(Bounded::TimedOut(pgid)) => {
-            r.lines.push(lake.timed_out(&what, pgid));
+            r.lines.push(lake.timed_out(what, pgid));
             r.reject = true;
-            return;
+            return None;
         }
         Err(e) => {
             r.decline = Some(format!(
                 "lake could not be run ({e}): the comparator did not run"
             ));
-            return;
+            return None;
         }
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         r.lines.push(format!(
             "FAIL  {what} exited {} -- a Challenge file did not elaborate; its rows were withheld",
@@ -499,28 +575,14 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
         ));
         r.lines.extend(tail(&String::from_utf8_lossy(&out.stderr)));
         r.reject = true;
-        return;
+        return None;
     }
-    match comparator::parse_rows(&stdout) {
-        Ok(rows) => {
-            r.lines.push(format!("ok    {what}"));
-            let mut c = comparator::judge_rows(&rows, r);
-            match comparator::expected_roots(lean_dir, &files) {
-                Ok(roots) => comparator::cross_check(&rows, &roots, &mut c, r),
-                Err(e) => {
-                    r.lines.push(format!(
-                        "FAIL  comparator: a Challenge file could not be read, its roots were never counted: {e}"
-                    ));
-                    r.reject = true;
-                }
-            }
-            r.challenges = Some(c);
-        }
-        Err(e) => {
+    comparator::parse_rows(&String::from_utf8_lossy(&out.stdout))
+        .map_err(|e| {
             r.lines.push(format!("FAIL  {what}: {e}"));
             r.reject = true;
-        }
-    }
+        })
+        .ok()
 }
 
 /// The FIPS 180-4 vectors `Comparator.lean --self-test` checks: "", "abc" and the two-block 448-bit message.
