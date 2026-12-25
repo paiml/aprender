@@ -417,5 +417,30 @@ mod tests_convert_tied_lmhead {
             oar.read_tensor_as_f32("model.layers.0.input_layernorm.weight").is_err(),
             "AprReader must refuse 0-byte non-output layer"
         );
+
+        // 6. Embedding shape mismatch: lm_head matches vocab/hidden [8, 4],
+        // but embed_tokens has shape [4, 4] -> must be refused by both readers.
+        let mut sm_meta = AprV2Metadata::new("llama");
+        sm_meta.architecture = Some("llama".to_string());
+        sm_meta.vocab_size = Some(8);
+        sm_meta.hidden_size = Some(4);
+        sm_meta.custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+        let mut smw = AprV2Writer::new(sm_meta);
+        smw.add_q8_tensor("model.embed_tokens.weight", vec![4, 4], &embed[..16]);
+        smw.add_tensor("lm_head.weight", TensorDType::F32, vec![8, 4], Vec::new());
+        let sm_bytes = smw.write().expect("write embed-shape-mismatch apr");
+        let sm_path = dir.path().join("embed_shape_mismatch.apr");
+        std::fs::write(&sm_path, &sm_bytes).expect("save embed_shape_mismatch apr");
+        let smr = AprV2Reader::from_bytes(&sm_bytes).expect("parse embed_shape_mismatch");
+        assert!(
+            smr.get_tensor_as_f32("lm_head.weight").is_none(),
+            "0-byte lm_head whose embed_tokens has a different shape must be refused"
+        );
+        let smar = AprReader::open(&sm_path).expect("open embed_shape_mismatch AprReader");
+        assert!(
+            smar.read_tensor_as_f32("lm_head.weight").is_err(),
+            "AprReader must refuse 0-byte lm_head when embed_tokens shape disagrees"
+        );
     }
 }
