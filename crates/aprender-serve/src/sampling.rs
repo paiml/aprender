@@ -213,6 +213,10 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
 }
 
 #[cfg(test)]
+#[path = "sampling_seeded_draw_tests.rs"]
+mod seeded_draw_tests;
+
+#[cfg(test)]
 #[path = "sampling_tiny_temperature_tests.rs"]
 mod tiny_temperature_tests;
 

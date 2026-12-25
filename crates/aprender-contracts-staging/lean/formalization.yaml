@@ -49,6 +49,18 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/chat_template_official_tests.rs::falsify_qwen4_prompt_8079_every_message_is_in_the_prompt
       evidence: FALSIFY-QWEN4-PROMPT-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 9 rows of the table in the Lean file, and every conversation of up to two messages from fifteen, and 400 longer ones, against the prompt of the model
+  - module: ProvableContracts/Theorems/Sampling/SeededDraw.lean
+    model_of: realizar::sampling::draw
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_012_draw_gives_the_rows_of_the_lean_table
+      evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), the 23 rows of the table in the Lean file at three temperatures, and 1900 choices of logits, temperature, top-k and top-p, at both ends and in the middle of the part of each kept token
+  - module: ProvableContracts/Theorems/Sampling/TopKSelect.lean
+    model_of: realizar::sampling::sort_best_first
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table
+      evidence: FALSIFY-SA-014 (contracts/sampling-algorithms-v1.yaml), the 8 rows of the table in the Lean file, and 600 lists of up to 500 logits against the full sort
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:
