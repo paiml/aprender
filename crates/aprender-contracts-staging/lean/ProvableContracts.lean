@@ -86,6 +86,7 @@ import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
 import ProvableContracts.Theorems.LayerNorm.Idempotency
 import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
 import ProvableContracts.Theorems.LayerNorm.Standardization
+import ProvableContracts.Theorems.LoRA.FrozenBaseGrad
 import ProvableContracts.Theorems.MatMul.Associativity
 import ProvableContracts.Theorems.MatMul.Identity
 import ProvableContracts.Theorems.QR.Orthogonality

@@ -1,0 +1,69 @@
+metadata:
+  kind: pattern
+  version: "1.0.0"
+  created: "2026-12-25"
+  author: "PAIML Engineering (gemini-4-neon-xhigh)"
+  description: >-
+    LoRA frozen-base backward pass and optimizer equivalence (aprender#9879 Row 4, commit 51e0a43dfd).
+    Lean 4 proofs hold over exact real numbers ℝ; f32 rounding and Rust correspondence are test_witnessed.
+  references: ["crates/aprender-train/src/train/transformer_trainer/trainer.rs::freeze_base_weights", "contracts/fixtures/lora-frozen-base-cases.tsv"]
+equations:
+  frozen_base_grad_spec: { formula: "∀ t p: grad_frz(p) = adjoint(t, g0, p) ∧ grad_frz(p) = grad_unf(p) ∧ opt_frz = opt_unf", lean_theorem: ProvableContracts.LoRAFrozenBase.real_engine_satisfies_frozen_base_spec }
+  frozen_base_grad_adjoint: { formula: "∀ p ∈ trained_active: runBackward(real, freezeReq, g0, p) = adjoint(t, g0, p)", lean_theorem: ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_adjoint }
+  frozen_base_grad_unfrozen: { formula: "∀ p ∈ trained: runBackward(real, freezeReq, g0, p) = runBackward(real, origReq, g0, p)", lean_theorem: ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_unfrozen }
+  mixed_input_op_grad: { formula: "req(eAct) ∧ ¬req(eFrz) ⇒ req(op) ∧ grad(eAct) = adjoint(eAct) ∧ grad(eFrz) = g0(eFrz)", lean_theorem: ProvableContracts.LoRAFrozenBase.mixed_input_op_propagates_grad }
+  multi_batch_accum: { formula: "runAccumBatches(freezeReq, g0, K, p) = g0(p) + Σ_{b < K} adjoint(t_b, 0, p)", lean_theorem: ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_sum }
+  opt_step_equiv: { formula: "loraOptStep(h, active, scale, grad_frz, st) = loraOptStep(h, active, scale, grad_unf, st)", lean_theorem: ProvableContracts.LoRAFrozenBase.frozen_base_opt_step_eq_unfrozen }
+  adapter_proj_grad_a: { formula: "grad_A[p, j] = gA0[p, j] + Σ_t (Σ_o (s · dY[t, o]) · B[o, p]) · X[t, j]", lean_theorem: ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_A }
+  adapter_proj_grad_b: { formula: "grad_B[o, p] = gB0[o, p] + Σ_t (s · dY[t, o]) · (Σ_j X[t, j] · A[p, j])", lean_theorem: ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_B }
+  adapter_proj_grad_x: { formula: "grad_X[t, j] = gX0[t, j] + Σ_o dY[t, o]·W[o, j] + Σ_p (Σ_o (s·dY[t, o])·B[o, p])·A[p, j]", lean_theorem: ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_X }
+  fault_freeze_trained_refuted: { formula: "¬ FrozenBaseGradSpec(faultFreezeTrainedEngine)", lean_theorem: ProvableContracts.LoRAFrozenBase.fault_freeze_trained_refutes_spec }
+  fault_drop_new_grad_refuted: { formula: "¬ FrozenBaseGradSpec(faultDropNewGradEngine)", lean_theorem: ProvableContracts.LoRAFrozenBase.fault_drop_new_grad_refutes_spec }
+  fault_skip_mixed_op_refuted: { formula: "¬ FrozenBaseGradSpec(faultSkipMixedOpEngine)", lean_theorem: ProvableContracts.LoRAFrozenBase.fault_skip_mixed_op_refutes_spec }
+  fault_drop_old_grad_refuted: { formula: "¬ FrozenBaseGradSpec(faultDropOldGradEngine)", lean_theorem: ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_refutes_spec }
+  fault_drop_old_fanout_refuted: { formula: "¬ FrozenBaseGradSpec(faultDropOldGradEngine)", lean_theorem: ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_fanout_refutes_spec }
+proof_obligations:
+  - id: LFBG-EQ-001
+    type: equivalence
+    property: "Frozen-base LoRA backward matches exact adjoint and unfrozen pass on every trained weight"
+    formal: "∀ t p: (isTrained(p) ∧ origReq(p)) ⇒ (grad_frz(p) = adjoint(t, g0, p) ∧ grad_frz(p) = grad_unf(p))"
+  - id: LFBG-INV-002
+    type: invariant
+    property: "Mixed frozen/trained ops propagate exact gradients via OR and leave frozen weights untouched"
+    formal: "∀ op eAct eFrz: (req(eAct) ∧ ¬req(eFrz)) ⇒ (req(op) ∧ grad(eAct) = adjoint(eAct) ∧ grad(eFrz) = g0(eFrz))"
+  - id: LFBG-EQ-003
+    type: equivalence
+    property: "Multi-batch accumulation sums micro-batch adjoints and AdamW updates match unfrozen pass"
+    formal: "∀ K p: accum_K(p) = g0(p) + Σ_{b < K} adj_b(p) ∧ opt_frz = opt_unf"
+  - id: LFBG-FALS-004
+    type: invariant
+    property: "All three planted fault classes (no grad on trained, skip mixed op, drop old grad) refute spec"
+    formal: "¬Spec(faultFreeze) ∧ ¬Spec(faultDropNew) ∧ ¬Spec(faultSkipMixed) ∧ ¬Spec(faultDropOld)"
+falsification_tests:
+  - id: FALSIFY-LFBG-001
+    rule: "Frozen-base LoRA matches unfrozen-base bit-for-bit across targets, biases, and accumulation"
+    prediction: "Losses, adapters, and weights match bit-for-bit; only 2*layers+1 norm weights hold grads"
+    test: "test_ent_lora_002_frozen_base_trains_bit_identically"
+    if_fails: "freeze_base_weights froze a trained weight or a mixed op dropped gradients"
+  - id: FALSIFY-LFBG-002
+    rule: "Pre-frozen norm weights stay requires_grad=false under freeze_base_weights"
+    prediction: "All model parameters keep requires_grad=false when loaded frozen"
+    test: "test_ent_lora_002_freeze_keeps_norms_that_were_frozen"
+    if_fails: "freeze_base_weights unconditionally set norm requires_grad=true"
+  - id: FALSIFY-LFBG-003
+    rule: "Shared TSV case table verifies exact dyadic gradients, AdamW step, and all 3 planted faults red"
+    prediction: "All 5 TSV rows match Lean witnesses bit-for-bit and all 3 fault classes diverge"
+    test: "test_ent_lora_002_shared_case_table_and_faults"
+    if_fails: "Adjoint formula, mixed-op OR propagation, or g_old + g_new accumulation regressed"
+  - id: FALSIFY-LFBG-004
+    rule: "Full fine-tuning without LoRA keeps requires_grad=true on all model parameters"
+    prediction: "All parameters report requires_grad=true when lora_rank is None"
+    test: "test_ent_lora_002_no_lora_keeps_all_gradients"
+    if_fails: "freeze_base_weights ran even when LoRA is disabled"
+qa_gate:
+  id: F-LFBG-001
+  name: "LoRA Frozen-Base Gradient Equivalence Gate"
+  description: "Verifies exact adjoint, frozen-vs-unfrozen identity, mixed-op OR, and fault refutation (ℝ proved, f32 test_witnessed)"
+  checks: [frozen_base_grad_spec, mixed_input_op_grad, multi_batch_accum, opt_step_equiv]
+  pass_criteria: "All 4 falsification tests pass and all 14 lean_theorem bindings check sorry-free"
+  falsification: "Freeze a trained weight, skip a mixed-input op, or drop g_old in accumulate_grad"

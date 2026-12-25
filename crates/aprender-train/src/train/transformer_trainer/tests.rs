@@ -1081,6 +1081,118 @@ fn test_ent_lora_002_no_lora_keeps_all_gradients() {
     assert!(trainer.model().parameters().iter().all(|w| w.requires_grad()));
 }
 
+/// Shared case table (`contracts/fixtures/lora-frozen-base-cases.tsv`) matching the
+/// concrete witnesses and planted-fault refutations in `FrozenBaseGrad.lean`.
+#[test]
+fn test_ent_lora_002_shared_case_table_and_faults() {
+    use crate::autograd::{add, add_scaled, backward, matmul_nt, scale, Tensor};
+    use crate::optim::{AdamW, Optimizer};
+    use ndarray::Array1;
+
+    let Some(table) = provable_contracts::workspace_file_or_skip!(
+        "test_ent_lora_002_shared_case_table_and_faults",
+        "contracts/fixtures/lora-frozen-base-cases.tsv"
+    ) else {
+        return;
+    };
+    let make = |val: f32, req: bool, g0: f32| {
+        let t = Tensor::from_vec(vec![val], req);
+        if g0.to_bits() != 0.0_f32.to_bits() {
+            t.set_grad(Array1::from(vec![g0]));
+        }
+        t
+    };
+    let eq = |a: f32, b: f32| assert_eq!(a.to_bits(), b.to_bits());
+    let (mut rows, mut caught) = (0usize, [false; 3]);
+    for line in table.lines().skip(1).filter(|l| !l.trim().is_empty()) {
+        let c: Vec<&str> = line.split('\t').collect();
+        assert_eq!(c.len(), 17, "malformed TSV row: {line}");
+        let p = |i: usize| -> f32 { c[i].parse().expect("valid f32") };
+        let (xr, xv, wv, av, bv, sv, dy) = (c[1] == "1", p(2), p(3), p(4), p(5), p(6), p(7));
+        let (gx0, ga0, gb0, egx, ega, egb) = (p(8), p(9), p(10), p(11), p(12), p(13));
+        let (f1, f2, f3) = (p(14), p(15), p(16));
+        match c[0] {
+            "mixed_add" => {
+                let run = |br: bool| {
+                    let (mut xt, wt) = (make(xv, true, gx0), make(wv, br, 0.0));
+                    let mut out = add(&xt, &wt);
+                    backward(&mut out, Some(Array1::from(vec![dy])));
+                    let (gx, gw) = (xt.grad().expect("gx")[0], wt.grad().map(|g| g[0]));
+                    AdamW::new(1.0, 0.0, 0.0, 1.0, 0.0).step_refs(&mut [&mut xt]);
+                    (gx, gw, xt.data()[0], wt.data()[0])
+                };
+                let ((gxf, gwf, thf, bwf), (gxu, _, thu, _)) = (run(false), run(true));
+                assert!(gwf.is_none());
+                [(gxf, egx), (gxf, gxu), (thf, thu), (bwf, wv)]
+                    .into_iter()
+                    .for_each(|(a, b)| eq(a, b));
+                if gx0.to_bits() == 0.0_f32.to_bits() && dy.to_bits() == 1.0_f32.to_bits() {
+                    eq(thf, -0.5_f32);
+                }
+                let run_m = |req: bool, g0: f32, and_guard: bool| {
+                    let (xt, wt) = (make(xv, req, g0), make(wv, false, 0.0));
+                    if !and_guard || (xt.requires_grad() && wt.requires_grad()) {
+                        backward(&mut add(&xt, &wt), Some(Array1::from(vec![dy])));
+                    }
+                    xt.grad().map_or(g0, |g| g[0])
+                };
+                for (idx, mv, fv) in [
+                    (0, run_m(false, gx0, false), f1),
+                    (1, run_m(true, gx0, true), f2),
+                    (2, run_m(true, 0.0, false), f3),
+                ] {
+                    eq(mv, fv);
+                    caught[idx] |= mv.to_bits() != egx.to_bits();
+                }
+            }
+            "fanout_add" => {
+                let (xt, xt3) = (make(xv, true, gx0), make(xv, true, gx0));
+                backward(
+                    &mut add(&scale(&xt, 1.0), &scale(&xt, 1.0)),
+                    Some(Array1::from(vec![dy])),
+                );
+                eq(xt.grad().expect("fanout")[0], egx);
+                backward(&mut scale(&xt3, 1.0), Some(Array1::from(vec![dy])));
+                let m3 = xt3.grad().expect("m3")[0];
+                eq(m3, f3);
+                caught[2] |= m3.to_bits() != egx.to_bits();
+            }
+            "lora_proj" => {
+                let run = |br: bool| {
+                    let (xt, wt) = (make(xv, xr, gx0), make(wv, br, 0.0));
+                    let (at, bt) = (make(av, true, ga0), make(bv, true, gb0));
+                    let base = matmul_nt(&xt, &wt, 1, 1, 1);
+                    let lora = matmul_nt(&matmul_nt(&xt, &at, 1, 1, 1), &bt, 1, 1, 1);
+                    backward(&mut add_scaled(&base, &lora, sv), Some(Array1::from(vec![dy])));
+                    let g = |t: &Tensor| t.grad().map(|v| v[0]);
+                    (g(&xt), g(&wt), g(&at).expect("gA"), g(&bt).expect("gB"))
+                };
+                let ((gxf, gwf, gaf, gbf), (gxu, _, gau, gbu)) = (run(false), run(true));
+                assert!(gwf.is_none());
+                [(gaf, ega), (gbf, egb), (gaf, gau), (gbf, gbu)]
+                    .into_iter()
+                    .for_each(|(a, b)| eq(a, b));
+                let (xm, am, bm) = (make(xv, xr, gx0), make(av, xr, ga0), make(bv, true, gb0));
+                let mut om = scale(&matmul_nt(&matmul_nt(&xm, &am, 1, 1, 1), &bm, 1, 1, 1), sv);
+                backward(&mut om, Some(Array1::from(vec![dy])));
+                if xr {
+                    let (gx, gx_u, m2) =
+                        (gxf.expect("gx"), gxu.expect("gxu"), xm.grad().expect("m2")[0]);
+                    [(gx, egx), (gx, gx_u), (m2, f2)].into_iter().for_each(|(a, b)| eq(a, b));
+                    caught[1] |= m2.to_bits() != egx.to_bits();
+                } else {
+                    assert!(gxf.is_none());
+                    caught[0] |= am.grad().map_or(ga0, |g| g[0]).to_bits() != ega.to_bits();
+                }
+            }
+            other => panic!("unexpected case kind: {other}"),
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 5, "all 5 shared fixture rows must execute");
+    assert!(caught.iter().all(|&c| c), "all 3 planted fault classes must go red");
+}
+
 #[test]
 fn test_ent_lora_003_save_adapter() {
     // ENT-LoRA-003: Adapter checkpoint saves only LoRA weights
