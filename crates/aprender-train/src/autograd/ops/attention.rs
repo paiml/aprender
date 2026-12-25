@@ -320,6 +320,65 @@ mod tests {
         assert_softmax_backward_rows_equal(&[1e-30, 1.0], &[1e30, -1e-38]);
     }
 
+    fn parse_f32_csv(cell: &str) -> Vec<f32> {
+        if cell.is_empty() {
+            Vec::new()
+        } else {
+            cell.split(',').map(|s| s.parse::<f32>().expect("valid f32")).collect()
+        }
+    }
+
+    /// FALSIFY-ATTENTION-BACKWARD-004: shared dyadic table verified in both Lean and Rust,
+    /// plus planted-fault checks (sum omitted, wrong index, wrong sign).
+    #[test]
+    fn softmax_backward_row_shared_table_and_faults() {
+        let Some(table) = provable_contracts::workspace_file_or_skip!(
+            "softmax_backward_row_shared_table_and_faults",
+            "contracts/fixtures/softmax-backward-row-cases.tsv"
+        ) else {
+            return;
+        };
+        let mut checked = 0usize;
+        for line in table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 6, "malformed TSV row: {line}");
+            let name = cols[0];
+            let p = parse_f32_csv(cols[1]);
+            let grad = parse_f32_csv(cols[2]);
+            let expected_dot: f32 = cols[3].parse().expect("valid dot");
+            let expected = parse_f32_csv(cols[4]);
+            let dot: f32 = p.iter().zip(&grad).map(|(&a, &b)| a * b).sum();
+            assert_eq!(dot, expected_dot, "case {name}: dot mismatch");
+            let mut out = vec![0.0_f32; p.len()];
+            softmax_backward_row(&p, &grad, &mut out);
+            assert_eq!(out, expected, "case {name}: hoisted output mismatch");
+            let mut ref_out = vec![0.0_f32; p.len()];
+            softmax_backward_row_reference(&p, &grad, &mut ref_out);
+            assert_eq!(out, ref_out, "case {name}: reference mismatch");
+            if name == "dyadic_2" {
+                let n = p.len();
+                let faults: [(&str, Vec<f32>); 6] = [
+                    ("no_sum", (0..n).map(|j| p[j] * grad[j]).collect()),
+                    ("wrong_grad_idx", (0..n).map(|j| p[j] * (grad[n - 1 - j] - dot)).collect()),
+                    ("wrong_prob_idx", (0..n).map(|j| p[n - 1 - j] * (grad[j] - dot)).collect()),
+                    (
+                        "wrong_dot_idx",
+                        (0..n)
+                            .map(|j| p[j] * (grad[j] - grad.iter().map(|&g| p[j] * g).sum::<f32>()))
+                            .collect(),
+                    ),
+                    ("add_sum", (0..n).map(|j| p[j] * (grad[j] + dot)).collect()),
+                    ("flipped_diff", (0..n).map(|j| p[j] * (dot - grad[j])).collect()),
+                ];
+                for (fault_name, bad) in faults {
+                    assert_ne!(bad, expected, "planted fault {fault_name} escaped on {name}");
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 5, "expected all 5 shared table cases");
+    }
+
     /// FALSIFY-ATT-001: Weight normalization (indirect) — uniform V → output equals V
     ///
     /// If all V rows are identical [c, c, ...], any convex combination gives [c, c, ...].

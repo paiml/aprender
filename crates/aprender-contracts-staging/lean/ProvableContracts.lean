@@ -105,6 +105,7 @@ import ProvableContracts.Theorems.Sigmoid.SiluMonotone
 import ProvableContracts.Theorems.Sigmoid.SiluZero
 import ProvableContracts.Theorems.Sigmoid.SwigluGating
 import ProvableContracts.Theorems.Sigmoid.SwigluZero
+import ProvableContracts.Theorems.RowSumGrad.BackwardRowSum
 import ProvableContracts.Theorems.Softmax.Bounded
 import ProvableContracts.Theorems.Softmax.Monotonicity
 import ProvableContracts.Theorems.Softmax.NonNegativity

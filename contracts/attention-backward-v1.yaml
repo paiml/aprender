@@ -23,6 +23,83 @@ equations:
     description: "∀ i<j: attention_weight[i,j] == 0 (causal masking preserved in backward)"
     formula: "∀ i<j: attention_weight[i,j] == 0 (causal masking preserved in backward)"
 
+  softmax_backward_row_hoisting:
+    description: "Hoisting the row dot product once matches recomputing it per column (ℝ model; f32 rounding and Rust link are test_witnessed)"
+    formula: "∀ n, p, g, j: hoistedBackwardRow p g j = p j · (g j - Σ_k p k · g k)"
+    lean_theorem: ProvableContracts.RowSumGrad.hoisted_eq_per_column
+
+  softmax_backward_row_jacobian_vjp:
+    description: "Hoisted row formula equals the explicit softmax Jacobian-vector product"
+    formula: "∀ n, p, g, j: hoistedBackwardRow p g j = Σ_k g k · (p k · (δ_{k,j} - p j))"
+    lean_theorem: ProvableContracts.RowSumGrad.hoisted_eq_jacobian_vjp
+
+  softmax_backward_row_directional_deriv:
+    description: "Hoisted row backward gives the exact directional derivative of softmax for all n"
+    formula: "∀ n, z, v, g: HasDerivAt (t → Σ_k g k · softmax(z + t·v)_k) (Σ_j v j · hoistedBackwardRow (softmax z) g j) 0"
+    lean_theorem: ProvableContracts.RowSumGrad.rowProb_vjp_directional_hasDerivAt
+
+  softmax_backward_row_partial_deriv:
+    description: "Coordinate partial derivative of softmax equals hoistedBackwardRow (softmax z) g j"
+    formula: "∀ n, z, g, j: deriv (t → Σ_k g k · softmax(z + t·e_j)_k) 0 = hoistedBackwardRow (softmax z) g j"
+    lean_theorem: ProvableContracts.RowSumGrad.rowProb_vjp_partial_deriv
+
+  softmax_backward_row_masked_deriv:
+    description: "Causal/general masked softmax derivative equals hoistedBackwardRow on active and masked columns"
+    formula: "∀ n, S, z, g, j: HasDerivAt (t → Σ_k g k · maskedSoftmax S (z + t·e_j)_k) (hoistedBackwardRow (maskedSoftmax S z) g j) 0"
+    lean_theorem: ProvableContracts.RowSumGrad.masked_rowProb_vjp_partial_hasDerivAt
+
+  softmax_backward_row_sum_zero:
+    description: "Row backward gradients sum to zero whenever row probabilities sum to 1"
+    formula: "∀ n, p, g: (Σ_k p k = 1) ⇒ Σ_j hoistedBackwardRow p g j = 0"
+    lean_theorem: ProvableContracts.RowSumGrad.hoisted_sum_zero
+
+  softmax_backward_row_fault_no_sum:
+    description: "Planted fault (row sum left out) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultNoSum (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_no_sum_falsifies_deriv
+
+  softmax_backward_row_fault_wrong_grad_index:
+    description: "Planted fault (wrong index on g) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultWrongGradIndex (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_wrong_grad_index_falsifies_deriv
+
+  softmax_backward_row_fault_wrong_prob_index:
+    description: "Planted fault (wrong index on p) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultWrongProbIndex (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_wrong_prob_index_falsifies_deriv
+
+  softmax_backward_row_fault_wrong_dot_index:
+    description: "Planted fault (wrong index in dot sum) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultWrongDotIndex (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_wrong_dot_index_falsifies_deriv
+
+  softmax_backward_row_fault_add_sum:
+    description: "Planted fault (+ dot instead of - dot) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultAddSum (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_add_sum_falsifies_deriv
+
+  softmax_backward_row_fault_flipped_diff:
+    description: "Planted fault (dot - g j instead of g j - dot) falsifies the universal softmax-derivative statement"
+    formula: "¬ (∀ n, z, g, j: HasDerivAt (t → Σ_k g k · softmax(z + t·e_j)_k) (faultFlippedDiff (softmax z) g j) 0)"
+    lean_theorem: ProvableContracts.RowSumGrad.fault_flipped_diff_falsifies_deriv
+
+proof_obligations:
+  - id: AB-EQ-001
+    type: equivalence
+    property: "Hoisting the row dot product once equals per-column recomputation and Jacobian VJP (test_witnessed: proved over ℝ; f32 rounding and Rust link tested, not proved)"
+    formal: "∀ n, p, g, j: hoistedBackwardRow p g j = p j · (g j - Σ_k p k · g k) ∧ hoistedBackwardRow p g j = jacobianVjp p g j"
+    applies_to: all
+  - id: AB-INV-002
+    type: invariant
+    property: "Hoisted row backward equals the exact derivative of softmax and masked softmax (test_witnessed: proved over ℝ; no extraction or simulation claimed)"
+    formal: "∀ n, z, g, j: deriv (t → Σ_k g k · softmax(z + t·e_j)_k) 0 = hoistedBackwardRow (softmax z) g j ∧ (p j = 0 ⇒ hoistedBackwardRow p g j = 0)"
+    applies_to: all
+  - id: AB-INV-003
+    type: invariant
+    property: "Planted faults (sum omitted, wrong index, wrong sign) falsify the universal derivative statement in Lean and fail on the shared TSV fixture in Rust"
+    formal: "∀ f: f ∈ {no_sum, wrong_grad_idx, wrong_prob_idx, wrong_dot_idx, add_sum, flipped_diff} ⇒ ¬ HasDerivAt_softmax f"
+    applies_to: all
+
 falsification:
   - id: FALSIFY-ATTENTION_BACKWARD_V1_001
     description: "∀ head: |tiled_dQ - naive_dQ| < ε"
@@ -44,3 +121,13 @@ falsification_tests:
     rule: "[condition FALSIFY-ATTENTION_BACKWARD_V1_002] the causal mask is preserved in backward: a future position receives exactly zero dK and dV"
     prediction: "falsify_attention_backward_v1_002_causal_mask_in_backward passes; it fails when masked weights leak gradient"
     test: "cargo test -p aprender-train --lib falsify_attention_backward_v1_002_causal_mask_in_backward"
+  - id: FALSIFY-ATTENTION-BACKWARD-003
+    rule: "Hoisted row sum matches per-column recomputation bit-for-bit across lengths, causal zeros, signed zeros, Inf, and NaN (test_witnessed link from ℝ model to f32 Rust)"
+    prediction: "softmax_backward_row_matches_per_column_sum passes; it fails if accumulation order, +0.0 start, or hoisting diverges from the per-column loop"
+    test: "cargo test -p aprender-train --lib -- softmax_backward_row_matches_per_column_sum"
+    if_fails: "softmax_backward_row diverges from per-column sum (hoisting, index order, or +0.0 signed-zero accumulator regression)"
+  - id: FALSIFY-ATTENTION-BACKWARD-004
+    rule: "Shared dyadic TSV table matches softmax_backward_row bit-exactly and every planted fault (sum omitted, wrong index, wrong sign) goes red"
+    prediction: "softmax_backward_row_shared_table_and_faults passes on contracts/fixtures/softmax-backward-row-cases.tsv and rejects all 6 planted faults"
+    test: "cargo test -p aprender-train --lib -- softmax_backward_row_shared_table_and_faults"
+    if_fails: "softmax_backward_row disagrees with the shared Lean/Rust dyadic table or fails to falsify a planted fault"
