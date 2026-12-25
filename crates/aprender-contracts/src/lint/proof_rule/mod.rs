@@ -5,6 +5,7 @@ pub mod change;
 pub mod claims;
 pub mod extras;
 pub mod items;
+pub mod judge;
 pub mod names;
 pub mod paths;
 pub mod scope;
