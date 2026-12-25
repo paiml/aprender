@@ -21,8 +21,12 @@
 //!   worth what its record claims: its Rust sources are not read;
 //! - PV-ONT-034 — a contract-bound theorem is outside the cone at HEAD and was not at BASE (ORPHANED-ROOT), named.
 //!
+//! - PV-ONT-035, PV-ONT-036 — where the corpus has a proof scope (see [`super::proof_rule`]): a changed item of
+//!   inference or training code without a proof, a rule that could not run, or a file the scope does not put on
+//!   exactly one side.
+//!
 //! Declines (exit 2): no Lean tree or `formalization.yaml` beside the corpus (the fixture corpora), no BASE to
-//! compare with, or the resolver's positive control did not fire.
+//! compare with, or the resolver's positive control did not fire. Where the proof rule is on, a decline fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +40,7 @@ use crate::ontology::extract::code::positive_control;
 use crate::ontology::verdict::Verdict;
 
 use super::finding::LintFinding;
+use super::proof_rule::{gate as proof_gate, judge::Judged};
 use super::ratchet_gates::RatchetOutcome;
 use super::rules::RuleSeverity;
 use super::{GateDetail, GateExtra, GateResult};
@@ -264,13 +269,62 @@ fn named(items: &[&String]) -> String {
 /// Run the gate over `contract_dir`: HEAD is the work tree, BASE comes out of git.
 #[must_use]
 pub fn run_refinement_gate(contract_dir: &Path) -> RatchetOutcome {
+    let start = Instant::now();
     let root = crate::ontology::extract::repo_root(contract_dir);
+    let models = run_models(&root, contract_dir);
+    match proof_gate::measure(&root, contract_dir) {
+        None => models,
+        Some(proofs) => with_proofs(models, proofs, start),
+    }
+}
+
+/// Both halves as one verdict. Where the rule is on a decline fails: a full run reports a declined gate as skipped,
+/// and a skipped gate passes.
+fn with_proofs(
+    models: RatchetOutcome,
+    proofs: Result<Judged, String>,
+    start: Instant,
+) -> RatchetOutcome {
+    let (mut c, mut findings) = match models {
+        RatchetOutcome::Ran { result, findings } => match result.extra {
+            Some(GateExtra::Refinement(c)) => (*c, findings),
+            _ => (RefinementCounters::default(), findings),
+        },
+        RatchetOutcome::Declined(why) => {
+            let why = format!("the refinement gate could not run: {why}");
+            let first = vec![proof_finding("PV-ONT-035", why)];
+            (RefinementCounters::default(), first)
+        }
+    };
+    c.proof_rule = true;
+    match proofs {
+        Ok(judged) => {
+            c.proof_items = judged.items.len();
+            let found = judged.findings.into_iter();
+            findings.extend(found.map(|(rule, why)| proof_finding(rule, why)));
+        }
+        Err(why) => {
+            let why = format!("the proof rule could not run: {why}");
+            findings.push(proof_finding("PV-ONT-035", why));
+        }
+    }
+    c.violations = findings.len();
+    build_result(c, findings, start)
+}
+
+fn proof_finding(rule: &str, msg: String) -> LintFinding {
+    let rule_file = "contracts/lean-proof-required-v1.yaml";
+    LintFinding::new(rule, RuleSeverity::Error, msg, rule_file)
+}
+
+/// The models' half of the gate.
+fn run_models(root: &Path, contract_dir: &Path) -> RatchetOutcome {
     if !root.join(LEAN_DIR).join("formalization.yaml").is_file() {
         return RatchetOutcome::Declined(format!(
             "no {LEAN_DIR}/formalization.yaml beside the corpus"
         ));
     }
-    let base = match BaseTree::extract(&root, contract_dir) {
+    let base = match BaseTree::extract(root, contract_dir) {
         Ok(b) => b,
         Err(e) => return RatchetOutcome::Declined(format!("no BASE to compare with: {e}")),
     };
@@ -280,7 +334,7 @@ pub fn run_refinement_gate(contract_dir: &Path) -> RatchetOutcome {
         &base.lean,
         &base.contracts,
         &base.label,
-        refinement::workspace_resolver(&root),
+        refinement::workspace_resolver(root),
     )
 }
 
@@ -512,7 +566,7 @@ fn build_result(
 }
 
 /// BASE's Lean tree and contracts, extracted from git into a scratch dir that is removed on drop.
-struct BaseTree {
+pub(super) struct BaseTree {
     dir: PathBuf,
     lean: PathBuf,
     contracts: PathBuf,
@@ -520,7 +574,15 @@ struct BaseTree {
 }
 
 impl BaseTree {
-    fn extract(root: &Path, contract_dir: &Path) -> Result<Self, String> {
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn lean(&self) -> &Path {
+        &self.lean
+    }
+
+    pub(super) fn extract(root: &Path, contract_dir: &Path) -> Result<Self, String> {
         let (commit, label) = default_commit(root)
             .ok_or("neither merge-base(HEAD, origin/main) nor origin/main resolves")?;
         let top = git(root, &["rev-parse", "--show-toplevel"]).ok_or("not a git work tree")?;
@@ -556,7 +618,7 @@ impl BaseTree {
 
     /// `git archive <commit> -- <paths> | tar -x -C <dir>`. A path BASE does not have is not an error: that
     /// side is then empty.
-    fn archive(&self, top: &Path, commit: &str, paths: &[&str]) -> Result<(), String> {
+    pub(super) fn archive(&self, top: &Path, commit: &str, paths: &[&str]) -> Result<(), String> {
         for p in paths {
             let present = git(top, &["cat-file", "-e", &format!("{commit}:{p}")]).is_some();
             if !present {

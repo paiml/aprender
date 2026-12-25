@@ -1,5 +1,5 @@
 //! A change to code that serves or trains a model needs a Lean theorem, bound by a contract and run as a test.
-//! Nothing here is enforced until the refinement gate calls it.
+//! The refinement gate runs it where the repository has a scope contract.
 
 pub mod change;
 pub mod claims;
