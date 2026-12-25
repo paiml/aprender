@@ -31,12 +31,6 @@ end
 
 section
 namespace ProvableContracts.Tokenizer.MergeHeap
-theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice (cnt : ℕ → ℤ) (heap : List Entry) (e : Entry) (hc : Covers cnt heap) (ht : IsTop heap e) (hfresh : cnt e.2 = e.1) (hpos : 0 < e.1) : RecountChoice cnt e.2 := sorry
-end ProvableContracts.Tokenizer.MergeHeap
-end
-
-section
-namespace ProvableContracts.Tokenizer.MergeHeap
 theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeHeap.mergeWord_changes (a b c : ℕ) (hc : c ≠ a) (rest : List ℕ) : mergeWord a b c (a :: b :: rest) ≠ a :: b :: rest := sorry
 end ProvableContracts.Tokenizer.MergeHeap
 end
@@ -89,13 +83,6 @@ section
 namespace ProvableContracts.Tokenizer.MergeIds
 variable {α : Type*} [DecidableEq α]
 theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeIds.newStep_keeps_id (ids : α → Option ℕ) (n : ℕ) (s t : α) (i : ℕ) (ht : ids t = some i) : (newStep (ids, n) s).1 t = some i := sorry
-end ProvableContracts.Tokenizer.MergeIds
-end
-
-section
-namespace ProvableContracts.Tokenizer.MergeIds
-variable {α : Type*} [DecidableEq α]
-theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeIds.newSteps_inv (merged : List α) (st : (α → Option ℕ) × ℕ) (h : Inv st.1 st.2) : Inv (merged.foldl newStep st).1 (merged.foldl newStep st).2 := sorry
 end ProvableContracts.Tokenizer.MergeIds
 end
 

@@ -206,6 +206,7 @@ proof_obligations:
     property: "Every token has its own id: a merge whose string is already a token keeps that token's id"
     formal: "new_id(s) = vocab[s] if s ∈ vocab else |vocab|; ∀ a ≠ b ∈ vocab: vocab[a] ≠ vocab[b] after every merge"
     applies_to: all
+    lean_theorem: ProvableContracts.Tokenizer.MergeIds.newSteps_inv
     lean:
       theorem: ProvableContracts.Tokenizer.MergeIds.newSteps_inv
       module: ProvableContracts.Theorems.Tokenizer.MergeIds
@@ -232,6 +233,7 @@ proof_obligations:
     property: "The kept counts and the lazy heap choose the merge a full recount of the corpus would choose"
     formal: "Covers(cnt, heap) ∧ top(heap) fresh ⇒ pair(top) = argmax_lexmin cnt; cnt after merge = cnt + Σ_{w ∋ p} mult(w)·(pairs(merge w) − pairs(w))"
     applies_to: "aprender-core BpeTokenizer::train (bpe_merge_loop); the same method as train_step"
+    lean_theorem: ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice
     lean:
       theorem: ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice
       module: ProvableContracts.Theorems.Tokenizer.MergeHeap
@@ -367,8 +369,7 @@ falsification_tests:
       Training twice, so that the second run's merges rebuild strings the
       first run made, leaves every token with an id no other token has, and
       id_to_token inverts token_to_id. Fast and naive training agree.
-    test: >
-      `cargo test -p aprender-train --lib bpe_training_gives_every_token_its_own_id`.
+    test: cargo test -p aprender-train --lib bpe_training_gives_every_token_its_own_id
     if_fails: >
       A merge of an existing string took the fresh id `vocab.len()`, which
       does not grow, so the next new token reused it.
@@ -380,8 +381,7 @@ falsification_tests:
       merges of a plain recount of every pair before every merge (lex-min on
       ties), and those of the old code wherever no two pairs tie; every
       document decodes back to itself.
-    test: >
-      `cargo test -p aprender-core --lib bpe_training_matches_a_full_recount_per_merge`.
+    test: cargo test -p aprender-core --lib bpe_training_matches_a_full_recount_per_merge
     if_fails: >
       A count was not updated for a visited word, a word holding the pair was
       not visited, or a stale heap entry was taken as current.

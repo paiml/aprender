@@ -37,6 +37,7 @@ proof_obligations:
   property: Router rows summed side by side give the logits of the rows alone
   formal: '∀ step ∀ e: group_sums(e / 8)[e % 8] = row_sum(e)'
   applies_to: router_logits
+  lean_theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
   lean:
     theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
     module: ProvableContracts.Theorems.Quantization.RowGroups

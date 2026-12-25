@@ -19,6 +19,7 @@ proof_obligations:
   property: Rows summed side by side give the sums of the rows alone
   formal: '∀ step ∀ i: group_sums(i / g)[i % g] = row_sum(i)'
   applies_to: matvec
+  lean_theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
   lean:
     theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
     module: ProvableContracts.Theorems.Quantization.RowGroups

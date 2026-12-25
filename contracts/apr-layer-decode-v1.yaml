@@ -19,6 +19,7 @@ proof_obligations:
   property: Decoding the layers in any order gives the list of the serial loop
   formal: '∀ order, order a permutation of 0..n ⇒ in_slots(order) = push_in_order(0..n)'
   applies_to: decode_layers
+  lean_theorem: ProvableContracts.Inference.inSlots_eq_push
   lean:
     theorem: ProvableContracts.Inference.inSlots_eq_push
     module: ProvableContracts.Theorems.Inference.LayerDecode

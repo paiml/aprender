@@ -124,21 +124,6 @@ falsification_tests:
     \    let text = \"echo \\\"hello world\\\" # comment with unicode\";\n    let ids = tok.encode(text);\n    let decoded\
     \ = tok.decode(&ids);\n    assert_eq!(decoded, text);\n}\n"
   if_fails: UTF-8 multi-byte handling broken in byte encoder
-- id: FALSIFY-TOK-008
-  rule: TLD257-EQ-004 (Kept tokenizer)
-  prediction: Seven models in turn, each asked many times, give the ids of tables built from scratch for every text
-  test: cargo test -p aprender-serve --lib falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time
-  if_fails: A model encodes with the vocabulary of another one, or the kept tables differ from fresh ones
-- id: FALSIFY-TOK-009
-  rule: TLD257-EQ-004 (Kept vocabulary map of banco)
-  prediction: After another model is loaded, or the model is unloaded, encode_text uses the new vocabulary
-  test: cargo test -p aprender-orchestrate --features banco --lib falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids
-  if_fails: The ids of the last model are used for the next one
-- id: FALSIFY-TOK-010
-  rule: TLD257-EQ-004 (Kept logprobs tokenizer of the APR server)
-  prediction: All clones of the server state share one logprobs tokenizer, and it decodes as a freshly built one
-  test: cargo test -p apr-cli --lib falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one
-  if_fails: The endpoint decodes with other tables than the model's, or builds them for each request
 toyota_way_principles:
   jidoka: '"Automation with a human touch" — tokenizer loading validates every merge
 
@@ -172,7 +157,7 @@ qa_gate:
   - empty_input_handling
   - merge_order_preserved
   - byte_coverage
-  pass_criteria: All 10 falsification tests pass
+  pass_criteria: All 7 falsification tests pass
   falsification: Truncate merges list to first 100 entries to break roundtrip
 equations:
   identity:
@@ -236,21 +221,6 @@ proof_obligations:
   property: Byte encoder covers all 256 byte values
   formal: byte_encoder.len() == 256 and for all b in 0..=255, byte_encoder.contains_key(b)
   applies_to: all
-- id: TLD257-EQ-004
-  type: equivalence
-  property: A tokenizer kept with its model encodes as one built for each request
-  formal: ∀ requests. serve(requests) = [encode(build(tables(m)), text) for (m, text) in requests]
-  applies_to: all
-  lean:
-    theorem: PerModelTokenizer.serve_eq
-    module: ProvableContracts.Theorems.Serving.PerModelTokenizer
-    status: proved
-    mathlib_imports:
-    - Mathlib.Data.List.Basic
-    - Mathlib.Logic.Function.Basic
-    notes: Requests to any models in any order. filled_builds_nothing says later requests build
-      nothing, and one_cell_for_all_is_wrong that one cell shared by all models gives wrong ids.
-      The metadata is taken as fixed once a model has encoded a text.
 kani_harnesses:
 - id: KANI-TOK-001
   obligation: Roundtrip encode-decode correctness

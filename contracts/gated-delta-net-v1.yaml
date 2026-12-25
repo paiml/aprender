@@ -157,6 +157,7 @@ proof_obligations:
   property: The value heads of a step may run in any order, also on several threads
   formal: '∀ order, order a permutation of 0..n_v ⇒ step(order) = step(0..n_v), in state and output'
   applies_to: all
+  lean_theorem: ProvableContracts.GatedDeltaNet.heads_any_order
   lean:
     theorem: ProvableContracts.GatedDeltaNet.heads_any_order
     module: ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks

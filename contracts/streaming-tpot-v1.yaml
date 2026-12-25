@@ -46,6 +46,7 @@ proof_obligations:
   property: The text after each streamed token is the decode of all tokens so far
   formal: "∀ k ≤ len(tokens). stream_text(tokens[0..k]) = decode(tokens[0..k])"
   applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Serving.StreamDecode.text_after_push
   lean:
     theorem: StreamDecode.text_after_push
     module: ProvableContracts.Theorems.Serving.StreamDecode
@@ -61,6 +62,7 @@ proof_obligations:
   property: A stop sequence is found by searching only the new end of the text
   formal: "∀ start ≤ len(old) - (len(stop) - 1). contains(old ++ new, stop) = contains((old ++ new)[start..], stop)"
   applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Serving.StopWindow.stop_in_window
   lean:
     theorem: StopWindow.stop_in_window
     module: ProvableContracts.Theorems.Serving.StopWindow

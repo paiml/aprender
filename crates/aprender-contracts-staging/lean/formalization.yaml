@@ -86,13 +86,13 @@ models:
     model_of: realizar::gguf::moe_session::Qwen3MoeForward::forward
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-INF-008 (contracts/inference-pipeline-v1.yaml), the bits of the full forward at the last position
+      evidence: FALSIFY-KCE-009 (contracts/kv-cache-equivalence-v1.yaml), the bits of the full forward at the last position
       test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::moe_prefill_returns_the_last_logits_of_the_full_forwards
   - module: ProvableContracts/Theorems/Inference/StepUndo.lean
     model_of: realizar::qwen4_p1_state::Qwen4RequestState::undo_step
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-INF-009 (contracts/inference-pipeline-v1.yaml), the state after undo equals a full copy taken before the step
+      evidence: FALSIFY-KCE-010 (contracts/kv-cache-equivalence-v1.yaml), the state after undo equals a full copy taken before the step
       test: crates/aprender-serve/src/qwen4_p1_state.rs::undo_step_equals_restoring_a_full_snapshot
   - module: ProvableContracts/Theorems/Inference/LayerDecode.lean
     model_of: realizar::apr_transformer::AprTransformer::build_apr_layers
@@ -140,7 +140,7 @@ models:
     model_of: realizar::gguf::MappedGGUFModel::encode
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-TOK-008 (contracts/tokenizer-loading-v1.yaml), kept tables encode as tables built for each text
+      evidence: FALSIFY-BPE-006 (contracts/bpe-tokenization-v1.yaml), kept tables encode as tables built for each text
       test: crates/aprender-serve/src/gguf/loader_vocab_tests.rs::falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time
   - module: ProvableContracts/Theorems/Quantization/FiveBitCodes.lean
     model_of: realizar::quantize::dequant::q5_0_block
@@ -154,6 +154,18 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-SA-013 (contracts/sampling-algorithms-v1.yaml), the search in blocks gives the token of the plain loop
       test: crates/aprender-serve/src/gguf/ops_argmax_tests.rs::falsify_sa_013_blocks_find_the_token_of_the_plain_loop
+  - module: ProvableContracts/Theorems/Tokenizer/MergeIds.lean
+    model_of: entrenar::tokenizer::bpe::train_fast
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-TRAIN-PERF-006 (contracts/bpe-training-perf-v1.yaml), every token of a trained vocabulary has its own id
+      test: crates/aprender-train/src/tokenizer/bpe.rs::bpe_training_gives_every_token_its_own_id
+  - module: ProvableContracts/Theorems/Tokenizer/MergeHeap.lean
+    model_of: aprender::text::tokenize::BpeTokenizer
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-TRAIN-PERF-007 (contracts/bpe-training-perf-v1.yaml), the merges and the vocabulary of a full recount for each merge
+      test: crates/aprender-core/src/text/tokenize/tests_bpe_merge_loop.rs::bpe_training_matches_a_full_recount_per_merge
   - module: ProvableContracts/Theorems/Sampling/TinyTemperature.lean
     model_of: realizar::sampling::scaled
     relation:

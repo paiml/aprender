@@ -7,7 +7,7 @@ use crate::error::TruenoError;
 
 use super::compute::{gemm_blis, gemm_blis_with_prepacked_b};
 use super::prepacked::PrepackedB;
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
 use super::{MC, MR};
 
 /// Heijunka (load-leveling) scheduler for parallel GEMM
@@ -83,7 +83,7 @@ pub(crate) fn gemm_should_run_serial(m: usize, n: usize, k: usize) -> bool {
 /// Two cases keep their coarser blocks: `m <= MC`, whose parts do not start on tile boundaries,
 /// and `n, k <= 256`, where [`gemm_blis`] picks the kernel by the size of the part and an uneven
 /// split can be faster. A finer split would round some rows differently in both.
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
 fn row_unit(m: usize, n: usize, k: usize, threads: usize) -> usize {
     if m <= MC {
         MR.max(m / threads)
@@ -320,11 +320,12 @@ fn shared_b_thread_count(flops: usize) -> usize {
 }
 
 /// Sums of one tile of the shared-B path, 8 rows of 32.
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
 const EDGE_SUMS: usize = 8 * 32;
 
 /// The 8×32 blocking the shared-B path packs for.
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))] // the tests read some fields only
 struct SharedBGeometry {
     mr: usize,
     nr: usize,
@@ -335,7 +336,8 @@ struct SharedBGeometry {
 
 /// One (jc, pc) block: B is packed once and read by every thread; each thread
 /// packs its own A slice and writes a disjoint row range of C.
-#[cfg(feature = "parallel")]
+#[cfg(any(test, feature = "parallel"))]
+#[cfg_attr(not(feature = "parallel"), allow(dead_code))] // the tests read some fields only
 struct SharedBBlock<'a> {
     a: &'a [f32],
     k: usize,
@@ -434,7 +436,10 @@ impl SharedBBlock<'_> {
         }
         self.edge_tile(a_panel, b_panel, row, col, mr_block, nr_block);
     }
+}
 
+#[cfg(any(test, feature = "parallel"))]
+impl SharedBBlock<'_> {
     /// A tile that is not full: sum it in a buffer, then add the buffer to C.
     fn edge_tile(
         &self,
@@ -569,8 +574,9 @@ pub fn gemm_blis_parallel_with_prepacked_b(
     gemm_blis_with_prepacked_b(m, n, k, a, prepacked_b, c, None)
 }
 
-#[cfg(all(test, feature = "parallel"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(feature = "parallel")]
     #[test]
     fn physical_cores_is_what_num_cpus_reports() {
         for _ in 0..3 {

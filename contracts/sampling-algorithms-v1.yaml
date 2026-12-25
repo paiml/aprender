@@ -105,6 +105,7 @@ proof_obligations:
   formal: ∀ l. start(first best block) + position(max l) = first i with l_i = max l
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
   lean:
     theorem: BlockArgmax.block_search_eq_walk
     module: ProvableContracts.Theorems.Sampling.BlockArgmax
@@ -186,6 +187,7 @@ proof_obligations:
   property: A NaN logit is never drawn and changes no other token's place
   formal: ∀ l, r. draw(l, r) = index_of(draw(l without its NaN entries, r))
   applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut
   lean:
     theorem: NanDropped.selection_is_sort_cut
     module: ProvableContracts.Theorems.Sampling.NanDropped

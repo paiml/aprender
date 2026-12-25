@@ -81,6 +81,7 @@ proof_obligations:
   formal: ∀ k < 32. code(nibble k, bit (k % 8) of high byte (k / 8)) = stored code k
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.FiveBitCodes.decode_encode
   lean:
     theorem: FiveBitCodes.decode_encode
     module: ProvableContracts.Theorems.Quantization.FiveBitCodes

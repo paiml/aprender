@@ -61,7 +61,7 @@ falsification_tests:
 - id: FT-THREADCAP-003
   rule: Rows are shared evenly, on tile boundaries
   prediction: For 129 to 699 rows on 1 to 9 threads the parts cover every row once and the longest has ceil(ceil(m/8)/T) tiles
-  test: cargo test -p aprender-compute --features parallel --lib falsify_threadcap_003_rows_are_shared_evenly
+  test: cargo test -p aprender-compute --lib falsify_threadcap_003_rows_are_shared_evenly
   if_fails: row_unit or partition_m gives one thread more rows than needed, or parts overlap
 
 equations:

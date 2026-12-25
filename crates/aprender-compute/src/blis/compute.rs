@@ -2181,35 +2181,39 @@ pub fn gemm_blis_with_prepacked_b(
     Ok(())
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod tests {
     /// FALSIFY-BLIS-009: every cell is `c`, then one fused multiply-add per step `p` in order,
-    /// for full and short tiles.
+    /// for full and short tiles. The kernel exists on x86-64 only; elsewhere there is nothing to test.
     #[test]
     fn falsify_blis_009_small_strided_matches_one_cell_at_a_time() {
-        if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
-            return; // the kernel is only called with both
-        }
-        let value = |i: usize| ((i * 2_654_435_761 % 1_000_003) as f32 - 500_000.0) / 77_777.0;
-        for m in [1, 7, 8, 9, 20, 23] {
-            for n in [1, 5, 6, 7, 16, 18] {
-                for k in [1, 2, 31, 256] {
-                    let a: Vec<f32> = (0..m * k).map(value).collect();
-                    let b: Vec<f32> = (0..k * n).map(|i| value(i + 5000)).collect();
-                    let c0: Vec<f32> = (0..m * n).map(|i| value(i + 9000)).collect();
-                    let mut c = c0.clone();
-                    let mut panel = vec![f32::NAN; 8 * k];
-                    // SAFETY: AVX2 and FMA were checked above and the sizes fit.
-                    unsafe {
-                        super::gemm_small_strided_avx2(m, n, k, &a, &b, &mut c, &mut panel)
-                            .unwrap();
-                    }
-                    for i in 0..m {
-                        for j in 0..n {
-                            let cell = (0..k)
-                                .fold(c0[i * n + j], |s, p| a[i * k + p].mul_add(b[p * n + j], s));
-                            let got = c[i * n + j];
-                            assert_eq!(got.to_bits(), cell.to_bits(), "{m}x{n}x{k} ({i},{j})");
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+                return; // the kernel is only called with both
+            }
+            let value = |i: usize| ((i * 2_654_435_761 % 1_000_003) as f32 - 500_000.0) / 77_777.0;
+            for m in [1, 7, 8, 9, 20, 23] {
+                for n in [1, 5, 6, 7, 16, 18] {
+                    for k in [1, 2, 31, 256] {
+                        let a: Vec<f32> = (0..m * k).map(value).collect();
+                        let b: Vec<f32> = (0..k * n).map(|i| value(i + 5000)).collect();
+                        let c0: Vec<f32> = (0..m * n).map(|i| value(i + 9000)).collect();
+                        let mut c = c0.clone();
+                        let mut panel = vec![f32::NAN; 8 * k];
+                        // SAFETY: AVX2 and FMA were checked above and the sizes fit.
+                        unsafe {
+                            super::gemm_small_strided_avx2(m, n, k, &a, &b, &mut c, &mut panel)
+                                .unwrap();
+                        }
+                        for i in 0..m {
+                            for j in 0..n {
+                                let cell = (0..k).fold(c0[i * n + j], |s, p| {
+                                    a[i * k + p].mul_add(b[p * n + j], s)
+                                });
+                                let got = c[i * n + j];
+                                assert_eq!(got.to_bits(), cell.to_bits(), "{m}x{n}x{k} ({i},{j})");
+                            }
                         }
                     }
                 }

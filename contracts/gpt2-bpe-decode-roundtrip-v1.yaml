@@ -44,6 +44,7 @@ proof_obligations:
     property: "Every byte comes back from its byte-level glyph, so every text does"
     formal: "∀ b ∈ 0..=255. byte_of(glyph(b)) = b ∧ decode(encode(bytes)) = bytes"
     applies_to: all
+    lean_theorem: ProvableContracts.Theorems.Tokenizer.ByteGlyph.decode_encode
     lean:
       theorem: ByteGlyph.decode_encode
       module: ProvableContracts.Theorems.Tokenizer.ByteGlyph

@@ -112,7 +112,7 @@ falsification_tests:
 - id: FALSIFY-BLIS-010
   rule: gemm_correctness
   prediction: An edge tile of gemm_blis_parallel_shared_b has the bits of the scalar loop, for 1 to 8 rows and 1 to 32 columns
-  test: cargo test -p aprender-compute --features parallel --lib falsify_blis_010_shared_b_edge_tile_matches_scalar_loop
+  test: cargo test -p aprender-compute --lib falsify_blis_010_shared_b_edge_tile_matches_scalar_loop
   if_fails: The vector sums of an edge tile start elsewhere than at zero, run in another order or write past the tile
 proof_obligations:
 - id: BG-EQ-004
