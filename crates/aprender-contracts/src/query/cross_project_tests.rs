@@ -1,6 +1,7 @@
 // Tests for cross-project contract usage index.
 
 use super::*;
+use crate::query::planted_tree::PlantedTree;
 
 #[test]
 fn extract_contract_stem_basic() {
@@ -66,88 +67,45 @@ fn repo_root() -> PathBuf {
         .unwrap()
 }
 
-/// Returns true if sibling repos exist (local dev environment).
-/// In CI, only this repo is checked out so siblings are absent.
-///
-/// The original check `parent.join("aprender").exists()` was a self-match:
-/// both locally (`/home/user/src/aprender`) and in GitHub Actions
-/// (`/__w/aprender/aprender`), `parent.join("aprender")` resolves to the
-/// checkout root itself and always returns true. Probing for
-/// `provable-contracts` still false-positives on self-hosted runners that
-/// carry stale sibling checkouts. Instead we probe for other paiml repos
-/// that are only present in a dev workspace checkout (`trueno`, `bashrs`,
-/// `forjar`) — any one of them indicates a sibling layout.
-fn has_sibling_repos() -> bool {
-    let root = repo_root();
-    let Some(parent) = root.parent() else {
-        return false;
-    };
-    ["trueno", "bashrs", "forjar"]
-        .iter()
-        .any(|name| parent.join(name).join("Cargo.toml").exists())
+/// The index of a planted checkout. The tree is returned so that it outlives the index.
+fn planted_index() -> (PlantedTree, CrossProjectIndex) {
+    let tree = PlantedTree::new();
+    let index = CrossProjectIndex::build(&tree.path("checkout"));
+    (tree, index)
 }
 
-/// Returns true if sibling repos have enough git history for commit-ref scanning.
-/// Shallow clones (`--depth 1`) have too few commits for KAIZEN/C-* pattern discovery.
-fn siblings_have_history() -> bool {
-    let root = repo_root();
-    let parent = match root.parent() {
-        Some(p) => p,
-        None => return false,
-    };
-    // Check a known sibling — if its log has < 10 commits, history is too shallow.
-    let output = std::process::Command::new("git")
-        .args(["rev-list", "--count", "HEAD"])
-        .current_dir(parent.join("aprender"))
-        .output();
-    match output {
-        Ok(o) if o.status.success() => {
-            let count: usize = String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            count >= 10
-        }
-        _ => false,
-    }
+fn names(projects: &[ProjectEntry]) -> Vec<&str> {
+    projects.iter().map(|p| p.name.as_str()).collect()
 }
 
 #[test]
 fn discover_real_sibling_projects() {
-    if !has_sibling_repos() { return; }
-    let root = repo_root();
-    let parent = root.parent().unwrap();
-    let projects = discover_projects(parent, &root);
-    let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
-    // After monorepo consolidation, aprender IS the current repo (excluded from siblings).
-    // Instead verify we find at least some sibling repos (trueno, entrenar, etc. as separate dirs).
-    assert!(
-        !projects.is_empty(),
-        "Should discover sibling projects, found: {names:?}"
-    );
+    let tree = PlantedTree::new();
+    let root = tree.path("checkout").canonicalize().expect("checkout");
+    let projects = discover_projects(root.parent().expect("parent"), &root);
+    // Not the checkout itself, and not the folder without a Cargo.toml.
+    assert_eq!(names(&projects), ["aprender", "entrenar", "trueno"]);
+    let bound: Vec<bool> = projects.iter().map(|p| p.has_binding).collect();
+    assert_eq!(bound, [false, true, false]);
 }
 
 #[test]
 fn build_cross_project_index() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    assert!(index.project_count() > 0, "Should discover projects");
-    assert!(
-        index.total_call_sites() > 0,
-        "Should find contract call sites"
-    );
+    let (_tree, index) = planted_index();
+    assert_eq!(index.project_count(), 3);
+    // Three in aprender and one in trueno; none from the checkout.
+    assert_eq!(index.total_call_sites(), 4);
 }
 
 #[test]
 fn call_sites_for_known_contract() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    // After monorepo consolidation, source moved from src/ to crates/aprender-core/src/.
-    // CrossProjectIndex scans sibling repos' src/ dirs, so call sites for aprender's
-    // contracts may not be found in the monorepo layout (source is nested under crates/).
-    // This test verifies the index builds without error and can query.
-    let _sites = index.call_sites_for("metrics-regression-v1");
-    // Index builds and queries successfully — monorepo-compatible.
+    let (_tree, index) = planted_index();
+    let sites = index.call_sites_for("metrics-regression-v1");
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].project, "aprender");
+    assert_eq!(sites[0].file, "src/metrics/mod.rs");
+    assert_eq!(sites[0].line, 1);
+    assert_eq!(sites[0].equation.as_deref(), Some("r_squared"));
 }
 
 /// Hermetic fixture: `<tmp>/self` (the contracts repo) beside `<tmp>/aprender`
@@ -178,10 +136,14 @@ fn binding_refs_for_aprender() {
 
 #[test]
 fn kaizen_refs_in_trueno() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
+    let (_tree, index) = planted_index();
     let refs = index.kaizen_refs_for("KAIZEN-015");
-    assert!(!refs.is_empty(), "Should find KAIZEN-015 in trueno");
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].project, "trueno");
+    assert_eq!(refs[0].file, "src/lib.rs");
+    assert_eq!(refs[0].line, 1);
+    // KAIZEN-016 stands in a commit message only.
+    assert!(index.kaizen_refs_for("KAIZEN-016").is_empty());
 }
 
 #[test]
@@ -207,57 +169,56 @@ fn find_binding_path_real() {
 
 #[test]
 fn call_sites_for_unknown_contract() {
-    let index = CrossProjectIndex::build(&repo_root());
-    let sites = index.call_sites_for("nonexistent-contract-v1");
-    assert!(sites.is_empty());
+    let (_tree, index) = planted_index();
+    assert_eq!(index.total_call_sites(), 4, "the tree has call sites");
+    assert!(index.call_sites_for("nonexistent-contract-v1").is_empty());
 }
 
 #[test]
 fn cross_project_index_accessors() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    assert!(index.project_count() >= 4, "Should find aprender, trueno, entrenar, bashrs");
-    assert!(index.total_call_sites() > 5, "aprender has many contract annotations");
+    let (_tree, index) = planted_index();
+    assert_eq!(index.project_count(), 3);
+    assert_eq!(index.total_call_sites(), 4);
+    assert_eq!(index.call_sites_for("softmax-kernel-v1").len(), 2);
+    assert_eq!(index.binding_refs_for("softmax-kernel-v1").len(), 1);
 }
 
 #[test]
 fn commit_refs_discovered() {
-    if !has_sibling_repos() { return; }
-    // Shallow clones (CI `--depth 1`) have too few commits for
-    // `git log` to find KAIZEN-NNN / C-*-NNN patterns.
-    if !siblings_have_history() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    let total_commit_refs: usize = index.commit_refs.values().map(Vec::len).sum();
-    assert!(
-        total_commit_refs > 0,
-        "Should find commit refs across projects, found 0"
-    );
+    let (_tree, index) = planted_index();
+    let total: usize = index.commit_refs.values().map(Vec::len).sum();
+    assert_eq!(total, 2, "trueno's one commit names two patterns");
+    for pattern in ["KAIZEN-016", "C-SM-001"] {
+        let refs = index.commit_refs_for(pattern);
+        assert_eq!(refs.len(), 1, "{pattern}");
+        assert_eq!(refs[0].project, "trueno");
+        assert_eq!(refs[0].commit_hash.len(), 12);
+    }
 }
 
 #[test]
 fn commit_refs_for_unknown() {
-    let index = CrossProjectIndex::build(&repo_root());
-    let refs = index.commit_refs_for("NONEXISTENT-999");
-    assert!(refs.is_empty());
+    let (_tree, index) = planted_index();
+    let known = index.commit_refs_for("KAIZEN-016");
+    assert_eq!(known.len(), 1, "the tree has commit refs");
+    assert!(index.commit_refs_for("NONEXISTENT-999").is_empty());
 }
 
 #[test]
 fn build_with_extra_project() {
-    if !has_sibling_repos() { return; }
-    let root = repo_root();
-    // Build with a non-existent extra path — should not crash
-    let index = CrossProjectIndex::build_with_extra(&root, Some(Path::new("/tmp/nonexistent")));
-    assert!(index.project_count() > 0);
+    let tree = PlantedTree::new();
+    let missing = tree.path("no-such-project");
+    // Build with a non-existent extra path — should not crash, and adds nothing.
+    let index = CrossProjectIndex::build_with_extra(&tree.path("checkout"), Some(&missing));
+    assert_eq!(names(&index.projects), ["aprender", "entrenar", "trueno"]);
 }
 
 #[test]
 fn build_with_extra_duplicate() {
-    let root = repo_root();
-    // Build with an extra path that's already discovered — should not duplicate
-    let aprender = root.parent().unwrap().join("aprender");
-    if aprender.exists() {
-        let index = CrossProjectIndex::build_with_extra(&root, Some(&aprender));
-        let aprender_count = index.projects.iter().filter(|p| p.name == "aprender").count();
-        assert_eq!(aprender_count, 1, "Should not duplicate aprender");
-    }
+    let tree = PlantedTree::new();
+    let found = tree.path("aprender");
+    // Build with an extra path that's already discovered — should not duplicate.
+    let index = CrossProjectIndex::build_with_extra(&tree.path("checkout"), Some(&found));
+    assert_eq!(names(&index.projects), ["aprender", "entrenar", "trueno"]);
+    assert_eq!(index.total_call_sites(), 4);
 }
