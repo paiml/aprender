@@ -114,7 +114,7 @@ full_run_green() {
 }
 
 hook() {
-    local url="${2:-${1:-}}" mfile marker='' mref='' msha='' mexp='' now lref lsha rref rsha
+    local url="${2:-${1:-}}" mfile marker='' mref='' msha='' mexp='' now lref lsha rref rsha rc
     BAD=0
     mfile="$(marker_file)"
     if [ -e "$mfile" ] || [ -L "$mfile" ]; then
@@ -150,7 +150,9 @@ hook() {
         if ! on_main "$lsha" "$url" && ! at_release_head "$lsha" "$url" "${rref#refs/tags/}"; then
             refuse "create of $rref: $lsha is neither on the remote's main nor the head of its release branch"; continue
         fi
-        if ! full_run_green "$lsha"; then
+        rc=0; full_run_green "$lsha" || rc=$?
+        if [ "$rc" = 4 ]; then refuse "create of $rref: the full run of its commit could not be read, so nothing is known about it; push again"; continue; fi
+        if [ "$rc" != 0 ]; then
             refuse "create of $rref: no green full CI run on its commit; start one with: gh workflow run ci.yml --ref main (it runs main's tip: tag that commit once it is green)"; continue
         fi
         printf 'pre-push-tags: allowed armed release tag %s\n' "$rref" >&2

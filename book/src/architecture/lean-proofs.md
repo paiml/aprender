@@ -395,6 +395,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   and against the old code wherever no two pairs tie.
 - Not proved: that the Rust code follows this model, and that `i64` counts do not overflow. The
   model writes a pair as one number; the code compares `(left, right)` in the same order.
+**`ProvableContracts.Theorems.GPU.CacheKeyParity`** (`ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective`)
+- Proved: `renderKey` is strictly injective across all 8 weight roles, layer indices, `lm_head`, and
+  64-bit pointers (`ptr < 2^64`) via left-inverse `parseKey`, layer keys are unconditionally
+  disjoint from `lm_head` keys, old `q4k_{:016x}` keys collide on distinct slots, and both
+  last-write-wins and insert-if-absent associative weight cache insertion preserve non-interference.
+- Code: `clone_layer_weights.rs`, `matmul.rs` in `crates/aprender-serve/src/gguf/cuda/`.
+- Test: `clone_layer_weights_tests.rs` in `crates/aprender-serve/src/gguf/cuda/`.
+- Not proved: host pointer stability across allocations, `cuda.rs:406` generic fallback, other weight-cache writers, SwiGLU FFN dispatch, or CUDA kernel numerical parity.
 
 ## Definitions Without a Proof
 

@@ -1,5 +1,5 @@
 {
-  "tree_sha": "9ec1cd206b79036cde0a57e18717a89de3c5b50a",
+  "tree_sha": "ed6f403f8f96c4fc8b7b6a9a5b2ed0a8091eb3ad",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "171/171",
+  "challenges_closed": "172/172",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1785af1b5f8bb633dd4f842ea65d57eb064fe2ff283efbf687d0c9678ed597b9",
+      "blake3": "da96e8904c10360a9cdee55141aef2bc3555daea08d84549b1708cff11c8087d",
       "theorems": []
     },
     {
@@ -529,6 +529,19 @@
       "theorems": [
         "ProvableContracts.GEMV.gemv_element",
         "ProvableContracts.GEMV.gemv_output_type"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/GPU/CacheKeyParity.lean",
+      "blake3": "9e4255dbe4cafc9265147edc432f4c2c12c5e6a4a6f05c4d3e354483d8bf9041",
+      "theorems": [
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.layerKey_ne_lmHeadKey",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.oldKey_collision_witness",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_hit",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_non_interference",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_if_absent_hit",
+        "ProvableContracts.Theorems.GPU.CacheKeyParity.cache_insert_if_absent_non_interference"
       ]
     },
     {
