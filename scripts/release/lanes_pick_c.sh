@@ -214,7 +214,7 @@ JOBS
     printf '%s\n' '[ "$PICK_RC" != 0 ] || echo 0123' 'exit "$PICK_RC"' > "$tmp/step/scripts/release/lanes_pick_c.sh"
     night_c() { # night_c NAME PICKER-RC WANT
         local run out rc=0
-        run=$(awk '/^  night-c:$/ { j = 1; next } j && /^  [^ ]/ { exit } r && !/^          / { exit } r { sub(/^          /, ""); print } j && /^        run: [|]$/ { r = 1 }' "$LP_WORKFLOW")
+        run=$(awk '/^  night-c:$/ { j = 1; next } j && /^  [^ ]/ { exit } r && !/^          / { exit } r { sub(/^          /, ""); print } j && /^      - id: c$/ { s = 1 } s && /^        run: [|]$/ { r = 1 }' "$LP_WORKFLOW")
         : > "$tmp/step/out"
         out=$(cd "$tmp/step" && PICK_RC=$2 GITHUB_OUTPUT=out GITHUB_REPOSITORY=o/r GITHUB_SHA=$head bash -e -c "${run:-exit 9}" 2>&1) || rc=$?
         out="rc=$rc $(cat "$tmp/step/out") warnings=$(grep -c '^::warning::' <<<"$out")"

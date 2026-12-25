@@ -406,11 +406,18 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: A gh config dir this user can write (the runner's /opt/ci-gh is unreadable)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh-config" >> "$GITHUB_ENV"
       - id: c
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          c=$(LANES_NIGHT_ONLY=1 bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" schedule "$GITHUB_SHA") || c=""
+          rc=0
+          c=$(LANES_NIGHT_ONLY=1 bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" schedule "$GITHUB_SHA") || rc=$?
+          # 4: no run has named a commit yet. Any other failure means GitHub was not read: say so where a person looks.
+          case $rc in 0) ;; 4) c="" ;; *) c=""; echo "::warning::the night commit was not read (exit $rc): the lanes check their own commit, the train reads not measured" ;; esac
           echo "c=$c" >> "$GITHUB_OUTPUT"
       - name: night commit ${{ steps.c.outputs.c }}
         run: echo "the train reads this step's name"
