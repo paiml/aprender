@@ -68,6 +68,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   every penalty `p` above 0 the new logit is at most `max(p, 1/p)` times as large as the old one.
 - Not proved: a penalty of 0, where the program divides by 0.
 
+**`ProvableContracts.Theorems.Sampling.NanDropped`**
+- Proved: calling a NaN equal to every other value is not an order. Without the NaN tokens, larger
+  value first and then smaller index is one: there is only one sorted list, and choosing the best `k`
+  tokens and sorting those gives its first `k`.
+- Code: `best_first` and `draw` in `crates/aprender-serve/src/sampling.rs`.
+- Test: `falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there`.
+- Not proved: the probabilities, the draw itself, and the other samplers of the workspace.
+
 ## 8-Bit Storage
 
 **`ProvableContracts.Theorems.Quantization.Q8BlockBound`**

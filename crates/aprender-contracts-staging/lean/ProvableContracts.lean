@@ -105,6 +105,7 @@ import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
 import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
 import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
 import ProvableContracts.Theorems.SVD.NonNegative
+import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TopK

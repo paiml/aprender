@@ -116,6 +116,21 @@ proof_obligations:
     temperature == 0 ⇒ argmax(logits)
   tolerance: 0.0
   applies_to: all
+- id: SA-NAN-010
+  type: invariant
+  property: A NaN logit is never drawn and changes no other token's place
+  formal: ∀ l, r. draw(l, r) = index_of(draw(l without its NaN entries, r))
+  applies_to: all
+  lean:
+    theorem: NanDropped.selection_is_sort_cut
+    module: ProvableContracts.Theorems.Sampling.NanDropped
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Sort
+    notes: Without a NaN the sampler's order (value descending, then index) is a strict
+      total order, only one sorted list exists, and selecting the best K and sorting them
+      gives its first K entries. nan_as_equal_is_no_order shows the old comparison was no
+      order. The softmax and the draw are not modelled.
 falsification_tests:
 - id: FALSIFY-SA-001
   rule: Greedy = argmax
@@ -173,6 +188,13 @@ falsification_tests:
   test: test_repeat_penalty_unity_is_byte_identical_no_op, test_repeat_penalty_zero_window_is_no_op,
     test_repeat_penalty_empty_recent_is_no_op in gguf::inference::generation::tests
   if_fails: Default-config decode diverges from the pre-PMAT-814 path — a regression
+- id: FALSIFY-SAMPLER-NAN-001
+  rule: A NaN logit is never drawn and changes no other token's place
+  prediction: For lists of 1 to 3000 logits with 1, 10 or 50 percent NaN and many equal
+    values, draw gives the token it gives without the NaN entries, and never panics
+  test: cargo test -p aprender-serve --lib falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there
+  if_fails: The sort compares a NaN as equal to everything - it panics on long lists or
+    puts a NaN token first
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001

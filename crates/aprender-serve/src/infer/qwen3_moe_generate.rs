@@ -98,9 +98,11 @@ fn penalize_recent(
 }
 
 /// Top-k filter: `(index, value)` pairs sorted by value, descending, cut to
-/// `top_k` when `0 < top_k < len`.
+/// `top_k` when `0 < top_k < len`. Without the NaN entries, which have no place in an
+/// order: the sort panics when it notices one, and a NaN token has no probability.
 fn top_k_sorted(scaled: &[f32], top_k: usize) -> Vec<(usize, f32)> {
     let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
+    indexed.retain(|(_, v)| !v.is_nan());
     indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
     if top_k > 0 && top_k < indexed.len() {
         indexed.truncate(top_k);
@@ -481,5 +483,33 @@ mod sample_from_logits_tests {
         let token_n0 = sample_from_logits(&logits_close, &cfg_n0, &mut rng, &recent).unwrap();
         // No penalty: argmax = 1 (10.0).
         assert_eq!(token_n0, 1, "V1_003 n=0: no-op, argmax = 1");
+    }
+
+    /// The NaN rule of [`crate::sampling::draw`], in this sampler: the same draw as from the
+    /// logits without the NaN entries. The full sort panicked on lists like these.
+    #[test]
+    fn a_nan_logit_is_never_drawn_and_changes_no_other_draw() {
+        for (len, every) in [(4, 2), (60, 7), (500, 10), (3000, 3)] {
+            let logits: Vec<f32> = (0..len)
+                .map(|i| match i % every {
+                    0 => f32::NAN,
+                    _ => (i * 7919 % 101) as f32 * 0.05,
+                })
+                .collect();
+            let kept: Vec<usize> = (0..len).filter(|i| i % every != 0).collect();
+            let without: Vec<f32> = kept.iter().map(|&i| logits[i]).collect();
+            for (seed, top_k) in [(1, 0), (2, 2), (3, 40)] {
+                let cfg = mk_config_with_penalty(0.8, top_k, 1.0, 0, seed);
+                let draw = |logits: &[f32]| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    sample_from_logits(logits, &cfg, &mut rng, &[]).expect("a token") as usize
+                };
+                assert_eq!(
+                    draw(&logits),
+                    kept[draw(&without)],
+                    "len {len} top_k {top_k}"
+                );
+            }
+        }
     }
 }
