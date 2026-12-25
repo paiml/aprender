@@ -228,15 +228,16 @@ mod tests_convert_tied_lmhead {
             embed_f32
         );
 
-        // 2. AprReader::read_tensor_as_f32 decodes AprQ8.
+        // 2. AprReader::read_tensor_as_f32 decodes AprQ8 AND resolves 0-byte tied lm_head.
         let apr_reader = AprReader::open(&apr_in).expect("open AprReader");
-        assert_eq!(
-            apr_reader
-                .read_tensor_as_f32("model.embed_tokens.weight")
-                .expect("AprReader AprQ8")
-                .len(),
-            32
-        );
+        let apr_embed = apr_reader
+            .read_tensor_as_f32("model.embed_tokens.weight")
+            .expect("AprReader AprQ8");
+        assert_eq!(apr_embed.len(), 32);
+        let apr_lm = apr_reader
+            .read_tensor_as_f32("lm_head.weight")
+            .expect("AprReader 0-byte tied lm_head");
+        assert_eq!(apr_lm, apr_embed);
 
         // 3. Walk all 4 export formats: GGUF raw, GGUF --quantize fp16, SafeTensors, MLX.
         let gguf_raw = dir.path().join("raw.gguf");
@@ -346,6 +347,11 @@ mod tests_convert_tied_lmhead {
                 br.get_tensor_as_f32("lm_head.weight").is_none(),
                 "{label}: 0-byte lm_head must return None"
             );
+            let bad_ar = AprReader::open(&p).expect("open bad AprReader");
+            assert!(
+                bad_ar.read_tensor_as_f32("lm_head.weight").is_err(),
+                "{label}: AprReader must refuse invalid 0-byte lm_head"
+            );
             for (fmt_name, fmt, quant) in [
                 ("gguf-raw", ExportFormat::Gguf, None),
                 ("gguf-fp16", ExportFormat::Gguf, Some(QuantizationType::Fp16)),
@@ -373,5 +379,43 @@ mod tests_convert_tied_lmhead {
         let mut bad_map: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         bad_map.insert("lm_head.weight".to_string(), (Vec::new(), vec![8, 4]));
         assert!(save_safetensors(&bad_st, &bad_map).is_err());
+
+        // 5. `output.weight` as 0-byte tied head resolves to embedding, while a
+        // 0-byte non-output layer is refused even when `tied_embeddings = true`.
+        let mut out_meta = AprV2Metadata::new("llama");
+        out_meta.architecture = Some("llama".to_string());
+        out_meta.vocab_size = Some(8);
+        out_meta.hidden_size = Some(4);
+        out_meta.custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+        let mut ow = AprV2Writer::new(out_meta);
+        ow.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        ow.add_tensor("output.weight", TensorDType::F32, vec![8, 4], Vec::new());
+        ow.add_tensor(
+            "model.layers.0.input_layernorm.weight",
+            TensorDType::F32,
+            vec![4],
+            Vec::new(),
+        );
+        let out_bytes = ow.write().expect("write output.weight apr");
+        let out_path = dir.path().join("output_weight.apr");
+        std::fs::write(&out_path, &out_bytes).expect("save output_weight apr");
+        let or = AprV2Reader::from_bytes(&out_bytes).expect("parse output_weight");
+        let o_emb = or.get_tensor_as_f32("model.embed_tokens.weight").expect("emb");
+        let o_head = or.get_tensor_as_f32("output.weight").expect("0-byte output.weight");
+        assert_eq!(o_head, o_emb);
+        assert!(
+            or.get_tensor_as_f32("model.layers.0.input_layernorm.weight").is_none(),
+            "0-byte non-output layer must be refused"
+        );
+        let oar = AprReader::open(&out_path).expect("open output_weight AprReader");
+        assert_eq!(
+            oar.read_tensor_as_f32("output.weight").expect("AprReader output.weight"),
+            o_emb
+        );
+        assert!(
+            oar.read_tensor_as_f32("model.layers.0.input_layernorm.weight").is_err(),
+            "AprReader must refuse 0-byte non-output layer"
+        );
     }
 }
