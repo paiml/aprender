@@ -62,7 +62,8 @@ fn an_entry_needs_a_reason_and_a_pattern_its_side_takes() {
     }
     assert!(Scope::parse("scope:\n  in: []\n  out: []\n").is_err());
     assert!(Scope::parse("metadata: { version: \"1\" }\n").is_err());
-    assert!(Scope::parse("scope:\n  in: []\n  out: []\n  skip: []\n").is_err());
+    let extra = "scope:\n  in: [{ why: w, paths: [a/b] }]\n  out: []\n  skip: []\n";
+    assert!(Scope::parse(extra).unwrap_err().contains("skip"));
 }
 
 #[test]
