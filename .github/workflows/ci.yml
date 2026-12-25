@@ -51,15 +51,14 @@ on:
 # queued ~31 min behind the dead run 38693636752. Only a newer run in the SAME group
 # cancels, and a queue ref names one (PR, base) entry, so the run it cancels is
 # always one the queue already discarded; distinct stacked entries have distinct
-# refs and never meet. `push` and `workflow_dispatch` still QUEUE. The case table
+# refs and never meet. `push` and `workflow_dispatch` are never cancelled. The case table
 # is scripts/check_ci_concurrency_cancel.sh.
 #
-# ORDER 257: a push to main gets one group PER COMMIT (`ci-<sha>`). With one shared
-# `ci-refs/heads/main` group GitHub keeps one running + one pending run and each merge
-# evicts the pending one (26 of the last 40 main push runs were cancelled). PR and
-# merge_group groups are unchanged.
+# The runs of main after a merge share ONE group, `ci-main`: a started run is never cut, a waiting one gives way to
+# the next push, and the run that follows judges both changes (scripts/ci/pin_build_base.sh --push-base).
+# A run started by hand or by the clock, and a repeat of an older run, has a group of its own and pushes no run out.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -128,7 +127,7 @@ jobs:
           fetch-depth: 0
       - name: The reuse key's case table (hermetic)
         run: bash scripts/ci_mg_reuse.sh --self-test
-      - name: Read the reuse key for this queue entry or push (3 or 2 API calls)
+      - name: Read the reuse key for this queue entry or push (GitHub reads)
         id: key
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,6 +139,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # a run of main that gave way judged nothing: reuse only when the last green run is HEAD's parent
+          [ "$EVT:$GITHUB_REF" != push:refs/heads/main ] || PBEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PBEFORE=""
           case "$EVT" in
             push) out=$(bash scripts/ci_mg_reuse.sh resolve-push --event "$EVT" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --before "$PBEFORE" --repo "$REPO") ;;
             *) out=$(bash scripts/ci_mg_reuse.sh resolve --event "$EVT" --ref "$QREF" --queue-head "$QHEAD" --base "$QBASE" --repo "$REPO") ;;
@@ -843,6 +844,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     steps:
       - uses: actions/checkout@v7
         with:
@@ -852,6 +854,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/pin_build_base.sh
       - name: Install cargo-deny (if absent)
         env:
@@ -1029,6 +1032,7 @@ jobs:
     permissions:
       contents: read
       checks: read     # ci_mg_workspace_result.sh reads check-suites
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     strategy:
       fail-fast: false
       matrix:
@@ -1352,6 +1356,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     outputs:
       book: ${{ steps.filter.outputs.book }}
       book_contracts: ${{ steps.filter.outputs.book_contracts }}
@@ -1369,6 +1374,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_HEAD: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$EVT" = "schedule" ] || [ "$EVT" = "workflow_dispatch" ]; then
@@ -1383,6 +1389,8 @@ jobs:
             base="$PR_BASE"; head="$PR_HEAD"
           elif [ "$EVT" = "push" ]; then
             base="$PUSH_BEFORE"; head="$PUSH_HEAD"
+            # main: since the last green push run, not since the last push; not proven: no base, every set is true
+            [ "$GITHUB_REF" != refs/heads/main ] || base=$(bash scripts/ci/pin_build_base.sh --push-base) || base=""
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git cat-file -e "$head^{commit}" 2>/dev/null; then
             echo "book=true" >> "$GITHUB_OUTPUT"

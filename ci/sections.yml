@@ -407,6 +407,9 @@ jobs:
                 || printf '::warning::merge_group base sha unavailable -- the tier falls closed to full\n'
               ;;
             push)
+              # the base is the last commit whose push run ended GREEN (--push-base); not proven: empty, the tier is full
+              ev_before=${PUSH_BEFORE:-}
+              [ "${GITHUB_REF:-}" != refs/heads/main ] || PUSH_BEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PUSH_BEFORE=""
               bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}" 2>/dev/null \
                 || bash scripts/ci/fetch_p6.sh --no-tags --deepen=1 origin 2>/dev/null \
                 || true
@@ -418,9 +421,9 @@ jobs:
                 *) bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin "${PUSH_BEFORE}" 2>/dev/null || true ;;
               esac
               if [ -n "${PUSH_BEFORE:-}" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-                printf 'push range base available: %s\n' "${PUSH_BEFORE}"
+                printf 'push range base available: %s (event.before %s)\n' "${PUSH_BEFORE}" "$ev_before"
               else
-                printf '::warning::github.event.before unavailable -- the tier falls closed to full\n'
+                printf '::warning::no base for the pushed range -- the tier falls closed to full\n'
               fi
               ;;
           esac
@@ -442,7 +445,8 @@ jobs:
               # workspace-test result to the tier script, which reuses it only
               # on a success for HEAD itself. A failed lookup is the push's own
               # tier, as before -- never a reuse, never a red step.
-              mg=$(bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}") || mg=""
+              mg=""  # no reuse when a run gave way (the base is not event.before): that runs more, not less
+              [ "${PUSH_BEFORE:-}" != "$ev_before" ] || mg=$(bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}") || mg=""
               if [ -n "$mg" ]; then
                 mapfile -t mgargs <<<"$mg"
                 args+=("${mgargs[@]}")
@@ -469,6 +473,7 @@ jobs:
       # loudly, instead of reaching the test as a skipped gate.
       - name: Pin the event's base commit as origin/main (refinement gate comparand, aprender-4502)
         env:
+          GH_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -482,6 +487,8 @@ jobs:
             merge_group) base="${MG_BASE_SHA:-}" ;;
             push)
               base="${PUSH_BEFORE:-}"
+              # main: the ratchets' own pin. Not proven: no origin/main is left, the tests run, and the refinement gate is red
+              [ "${GITHUB_REF:-}" != refs/heads/main ] || { PUSH_BEFORE_SHA="$base" bash scripts/ci/pin_build_base.sh || echo "::error::refinement base NOT MEASURED"; exit 0; }
               # #5172: a push that CREATES a ref carries before=0000..., and a release tag
               # push always does, so v0.71.0's tag run failed here. A tag push's base is
               # ALWAYS the tagged commit's first parent, never `before` (on a moved tag that
@@ -1375,6 +1382,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/pin_build_base.sh --self-test
           bash scripts/ci/pin_build_base.sh
@@ -1947,6 +1955,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/pin_build_base.sh
       # DOCKER CREATES A MISSING BIND SOURCE AS root:root, AND `--user` ALONE
       # THEN EACCESs ON IT. The per-RUN target path is fresh every run, so a
