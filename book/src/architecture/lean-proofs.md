@@ -192,6 +192,15 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_da_constant_007_constant_column_changes_nothing`.
 - Not proved: columns that are only nearly constant.
 
+**`ProvableContracts.Theorems.GPU.CacheKeyParity`** (`ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective`)
+- Proved: `renderKey` is strictly injective across all 8 weight roles, layer indices, `lm_head`, and
+  64-bit pointers (`ptr < 2^64`) via left-inverse `parseKey`, layer keys are unconditionally
+  disjoint from `lm_head` keys, old `q4k_{:016x}` keys collide on distinct slots, and both
+  last-write-wins and insert-if-absent associative weight cache insertion preserve non-interference.
+- Code: `clone_layer_weights.rs`, `matmul.rs` in `crates/aprender-serve/src/gguf/cuda/`.
+- Test: `clone_layer_weights_tests.rs` in `crates/aprender-serve/src/gguf/cuda/`.
+- Not proved: host pointer stability across allocations, `cuda.rs:406` generic fallback, other weight-cache writers, SwiGLU FFN dispatch, or CUDA kernel numerical parity.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
