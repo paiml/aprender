@@ -983,6 +983,7 @@ self_test() {
     row ci_main_a_red_push_run_beside_a_green_full_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 1 's/SUCCESS/FAILURE/g' red
     row ci_main_a_retried_push_run_refuses 0 "NOT RELEASABLE: ci-main, 501" "RELEASABLE H=" -- st_push 2 '' retried
     row ci_main_a_push_run_still_running_holds 0 "NOT RELEASABLE: ci-main, not_measured" "RELEASABLE H=" -- st_push 1 's/COMPLETED/IN_PROGRESS/' running
+    row ci_main_a_cancelled_push_run_leaves_the_full_run 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_push 1 's/SUCCESS/CANCELLED/g' cancelled
     row ci_main_asks_for_the_green_push_runs_attempt 0 "501" "" -- evaluate "$(grep '^ci-main;' <<<"$LANES")" "$tmp/push2retried" cand
     # LAB (#5147): a lane moved off the verdict votes like info -- its red is a ticket, never NOT RELEASABLE
     st_lab() { decide "${ST_LANES/i-d;info;/i-d;lab;}" "$1" 2026-10-04T06:00:00Z; cat "$1/line"; grep "^i-d" "$1/lanes.tsv" | cut -f1-3; }
@@ -1801,6 +1802,7 @@ m153_a_push_run_never_refuses	s/pu != "" && (s != "green" || att != 1)/0/
 m154_a_retried_push_run_passes	s/(s != "green" || att != 1)/(s != "green")/
 m155_the_push_runs_attempt_not_asked	s/if (MODE == "cand" && s == "green") print pu/if (0) print pu/
 m156_a_running_push_run_passes	s/(s != "green" || att != 1)/(s == "red" || att != 1)/
+m158_a_cancelled_push_run_holds	s/&& lst(i, r) != "void") pu = r/) pu = r/
 m124_night_commit_step_ignored	s/(\[\$j\.jobs\[\]\.night | strings\] | first) \/\/ \$r\.head_sha/$r.head_sha/
 m125_skipped_night_step_counted	s/select(\.conclusion == "success") | (\.name \/\/ "") | capture("\^night commit/(.name \/\/ "") | capture("^night commit/
 m126_only_the_newest_run_is_re_read	s/-v n="\$NIGHT_RUNS"/-v n=1/
