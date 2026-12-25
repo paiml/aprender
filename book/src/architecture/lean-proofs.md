@@ -176,6 +176,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `gemm_small_strided_avx2` in `crates/aprender-compute/src/blis/compute.rs`.
 - Test: `falsify_blis_009_small_strided_matches_one_cell_at_a_time`.
 - Not proved: that the vector instructions of a tile do what the model of a tile says.
+
 **`ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks`**
 - Proved: the value heads of one Gated DeltaNet step may run in any order, so also on several
   threads. State and output are those of the loop over all heads. Heads whose blocks overlap would
@@ -358,6 +359,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids` and
   `falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one`.
 - Not proved: that two requests at the same moment build it once. This rests on `OnceLock`.
+
 ## Tokenizer Training
 
 **`ProvableContracts.Theorems.Tokenizer.MergeIds`**

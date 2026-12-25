@@ -472,7 +472,9 @@ impl Qwen4RequestState {
         journal: &mut GdnJournal,
     ) -> Result<(), StateError> {
         if marks.shape != self.shape {
-            return Err(StateError::InvalidConfig("marks of a state of another shape"));
+            return Err(StateError::InvalidConfig(
+                "marks of a state of another shape",
+            ));
         }
         let moved = self.position != marks.position || !journal.replaced.is_empty();
         if moved && journal.start != Some(marks.position) {

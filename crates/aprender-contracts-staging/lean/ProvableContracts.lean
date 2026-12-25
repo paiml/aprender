@@ -97,8 +97,8 @@ import ProvableContracts.Theorems.MatMul.RowPartition
 import ProvableContracts.Theorems.MatMul.TileOrder
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound
-import ProvableContracts.Theorems.Quantization.PaddedRows
 import ProvableContracts.Theorems.Quantization.FiveBitCodes
+import ProvableContracts.Theorems.Quantization.PaddedRows
 import ProvableContracts.Theorems.Quantization.RoundtripBound
 import ProvableContracts.Theorems.Quantization.RowGroups
 import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition
@@ -106,8 +106,8 @@ import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
 import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
 import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
 import ProvableContracts.Theorems.SVD.NonNegative
-import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.BlockArgmax
+import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TopK

@@ -13,7 +13,6 @@
 //! `r * blocks_per_row * block_bytes`.
 
 use crate::error::{RealizarError, Result};
-use crate::quantize::row_dot::{add_row_dots, ROW_GROUP};
 use crate::quantize::iq2_s::{dequantize_iq2_s_block, GGML_TYPE_IQ2_S, IQ2_S_BLOCK_BYTES};
 use crate::quantize::iq2_xxs::{dequantize_iq2_xxs_block, GGML_TYPE_IQ2_XXS, IQ2_XXS_BLOCK_BYTES};
 use crate::quantize::iq3_s::{dequantize_iq3_s_block, GGML_TYPE_IQ3_S, IQ3_S_BLOCK_BYTES};
@@ -22,6 +21,7 @@ use crate::quantize::iq4_nl::{
     dequantize_iq4_nl_block, GGML_TYPE_IQ4_NL, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS,
 };
 use crate::quantize::iq4_xs::{dequantize_iq4_xs_block, GGML_TYPE_IQ4_XS, IQ4_XS_BLOCK_BYTES};
+use crate::quantize::row_dot::{add_row_dots, ROW_GROUP};
 
 /// Elements in an IQ **super**-block (`QK_K`), and the scratch size every type
 /// here fits in.
