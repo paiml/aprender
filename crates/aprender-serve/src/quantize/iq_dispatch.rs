@@ -4,14 +4,16 @@
 //! IQ3_S and IQ4_XS tensors. None of them has a fused kernel here; this module
 //! gives the *correct* path — dequantize one row into a 256-element scratch and
 //! dot it with the activation — so those files run. It is deliberately the
-//! simple shape: no SIMD, no fused activation quantization. A fused kernel can
-//! replace it later without changing the dispatch.
+//! simple shape: no intrinsics, no fused activation quantization, only several
+//! rows summed side by side. A fused kernel can replace it later without
+//! changing the dispatch.
 //!
 //! Row layout matches the loader's sizing (`ggml_type_table.rs`): each row of a
 //! 2-D tensor is padded to a whole number of super-blocks, so row `r` starts at
 //! `r * blocks_per_row * block_bytes`.
 
 use crate::error::{RealizarError, Result};
+use crate::quantize::row_dot::{add_row_dots, ROW_GROUP};
 use crate::quantize::iq2_s::{dequantize_iq2_s_block, GGML_TYPE_IQ2_S, IQ2_S_BLOCK_BYTES};
 use crate::quantize::iq2_xxs::{dequantize_iq2_xxs_block, GGML_TYPE_IQ2_XXS, IQ2_XXS_BLOCK_BYTES};
 use crate::quantize::iq3_s::{dequantize_iq3_s_block, GGML_TYPE_IQ3_S, IQ3_S_BLOCK_BYTES};
@@ -163,25 +165,41 @@ pub fn iq_parallel_matvec_into(
         });
     }
 
+    // Rows are independent, so they may be computed in groups (IQMV-EQ-001 in
+    // contracts/iq-matvec-row-groups-v1.yaml).
     output[..out_dim]
-        .par_iter_mut()
+        .par_chunks_mut(ROW_GROUP)
         .enumerate()
-        .try_for_each(|(row, dst)| -> Result<()> {
-            let row_data = &data[row * row_bytes..row * row_bytes + row_bytes];
-            let mut scratch = [0.0f32; IQ_BLOCK_ELEMS];
-            let mut sum = 0.0f32;
-            for (b, block) in row_data.chunks_exact(block_bytes).enumerate() {
-                dequantize_iq_block(qtype, block, &mut scratch[..elems])?;
-                let col0 = b * elems;
-                // The last block of a row may be padding past `in_dim`.
-                let n = elems.min(in_dim - col0);
-                for (j, w) in scratch[..n].iter().enumerate() {
-                    sum += w * x[col0 + j];
-                }
-            }
-            *dst = sum;
-            Ok(())
-        })?;
+        .try_for_each(|(group, dst)| {
+            let start = group * ROW_GROUP * row_bytes;
+            let rows = &data[start..start + dst.len() * row_bytes];
+            iq_dot_rows(qtype, rows, row_bytes, &x[..in_dim], dst)
+        })
+}
+
+/// `dst[r] = dot(row r, x)` for up to [`ROW_GROUP`] rows of `row_bytes` each.
+///
+/// One super-block of every row is decoded, then [`add_row_dots`] sums them side by side.
+fn iq_dot_rows(
+    qtype: u32,
+    rows: &[u8],
+    row_bytes: usize,
+    x: &[f32],
+    dst: &mut [f32],
+) -> Result<()> {
+    let block_bytes = iq_block_bytes(qtype).unwrap_or(row_bytes);
+    let elems = iq_block_elems(qtype).unwrap_or(IQ_BLOCK_ELEMS);
+    let mut scratch = [[0.0f32; IQ_BLOCK_ELEMS]; ROW_GROUP];
+    let mut sums = [0.0f32; ROW_GROUP];
+    // `x` ends inside the last block of a row when that block is padded.
+    for (b, x_block) in x.chunks(elems).enumerate() {
+        for (row, w) in rows.chunks_exact(row_bytes).zip(&mut scratch) {
+            let block = &row[b * block_bytes..(b + 1) * block_bytes];
+            dequantize_iq_block(qtype, block, &mut w[..elems])?;
+        }
+        add_row_dots(&scratch, x_block, &mut sums);
+    }
+    dst.copy_from_slice(&sums[..dst.len()]);
     Ok(())
 }
 
@@ -461,6 +479,41 @@ mod tests {
             "expected at least the six IQ types to be compared, compared {checked} — a loop \
              that checks nothing is not a guard"
         );
+    }
+
+    /// Rows are summed in groups. The reference is the loop over one row at a time; every row
+    /// count around a group and a padded last block must give the same bits.
+    #[test]
+    fn grouped_rows_equal_rows_computed_one_by_one() {
+        for qtype in IQ_TYPES {
+            let elems = expected_block_elems(qtype);
+            for (rows, in_dim) in [
+                (1, 2 * elems),
+                (7, elems + 5),
+                (8, 3 * elems),
+                (19, 2 * elems - 1),
+            ] {
+                let blocks = in_dim.div_ceil(elems);
+                let data: Vec<u8> = (0..rows * blocks)
+                    .flat_map(|b| block_of(qtype, b as u8))
+                    .collect();
+                let x: Vec<f32> = (0..in_dim)
+                    .map(|j| ((j * 37 % 101) as f32 - 50.0) / 7.0)
+                    .collect();
+                let mut want = Vec::new();
+                for row in data.chunks_exact(data.len() / rows) {
+                    let w = dequantize_iq_tensor(qtype, row).expect("dequant");
+                    let mut sum = 0.0f32;
+                    for (w, x) in w.iter().zip(&x) {
+                        sum += w * x;
+                    }
+                    want.push(sum.to_bits());
+                }
+                let got = iq_parallel_matvec(qtype, &data, &x, in_dim, rows).expect("matvec");
+                let got: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+                assert_eq!(got, want, "type {qtype}, {rows} x {in_dim}");
+            }
+        }
     }
 
     /// Elements per block, stated independently of the production code so this
