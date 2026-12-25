@@ -553,9 +553,9 @@ jobs:
 
   x86-main:
     needs: [mg-reuse]
-    # GATE-CUT (ORDER 222, #7810): x86-main runs on push, schedule and a hand start on main (never on pull_request).
+    # GATE-CUT (ORDER 222, #7810): x86-main runs on push, schedule and a hand start on main or release/* (never on pull_request).
     # The draft guard stays in the `if:` expression per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
@@ -976,9 +976,9 @@ jobs:
 
   determinism:
     needs: [mg-reuse, x86-main]
-    # GATE-CUT (ORDER 222, #7810): determinism runs on push, schedule and a hand start on main (never on pull_request),
+    # GATE-CUT (ORDER 222, #7810): determinism runs on push, schedule and a hand start on main or release/* (never on pull_request),
     # with the draft guard kept in `if:` per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && github.event.pull_request.draft != true }}
     # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 determinism to gx10 build/docker/ephemeral pool.
     runs-on: [self-hosted, Linux, ARM64, gx10, build, docker, ephemeral]
     # PP-19 (guard-cargo#m51): serialize gx10 consumers across workflows.
@@ -1076,7 +1076,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -1166,7 +1166,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))))
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:

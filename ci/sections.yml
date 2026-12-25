@@ -480,8 +480,8 @@ jobs:
         run: |
           set -euo pipefail
           ev="${GITHUB_EVENT_NAME}"
-          # A hand start on main is the nightly run off the clock: it takes the same base.
-          [ "$ev:${GITHUB_REF:-}" != workflow_dispatch:refs/heads/main ] || ev=schedule
+          # A hand start on main or a release branch is the nightly run off the clock: it takes the same base.
+          case "$ev:${GITHUB_REF:-}" in workflow_dispatch:refs/heads/main | workflow_dispatch:refs/heads/release/*) ev=schedule ;; esac
           case "$ev" in
             pull_request) base="${PR_BASE_SHA:-}" ;;
             merge_group) base="${MG_BASE_SHA:-}" ;;
@@ -511,7 +511,7 @@ jobs:
               git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 \
                 || bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}"
               base="$(git rev-parse -q --verify 'HEAD^1^{commit}' || true)"
-              printf 'refinement base: full run of main %s has no event base; using its first parent %s\n' "${GITHUB_SHA}" "${base:-<none>}"
+              printf 'refinement base: full run of %s at %s has no event base; using its first parent %s\n' "${GITHUB_REF#refs/heads/}" "${GITHUB_SHA}" "${base:-<none>}"
               ;;
             workflow_dispatch)
               bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main

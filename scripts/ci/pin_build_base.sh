@@ -25,11 +25,12 @@
 #                 live tip moved under a waiting run: main 2+ squashes past HEAD grafted main to two
 #                 commits, HEAD left its first-parent line, and seven differential guards read
 #                 NOT_MEASURED. `before` does not move; a failed fetch of it refuses.
-#   on main       a run of main started by the clock or by hand (schedule, workflow_dispatch on
-#                 refs/heads/main): HEAD's first parent, as a tag push. Such a run has no event base,
+#   full run      a run of main started by the clock or by hand (schedule, workflow_dispatch on
+#                 refs/heads/main), or one started by hand on refs/heads/release/*: HEAD's first parent,
+#                 as a tag push. Such a run has no event base,
 #                 and HEAD is the tip, or behind it: the tip would compare the tree with itself, which
 #                 every ratchet refuses, so each full run of main read red in six rows (2026-12-19..23).
-#   otherwise     the origin/main tip (workflow_dispatch on a branch, none).
+#   otherwise     the origin/main tip (workflow_dispatch on any other branch, none).
 #
 # EXIT 0 pinned · 1 refused (no build base can be named) or a fetch failed · 64 usage
 #
@@ -131,9 +132,9 @@ pin_event() { # pin_event <repo dir>: pins origin/main there for $GITHUB_EVENT_N
             ;;
         *)
             case "$ev:${GITHUB_REF:-}" in
-                schedule:refs/heads/main | workflow_dispatch:refs/heads/main) # PIN-BUILD-BASE-RUN-ON-MAIN-ARM
-                    first_parent "$dir" "$ev on main" || return 1
-                    how="run on main: first parent of HEAD"
+                schedule:refs/heads/main | workflow_dispatch:refs/heads/main | workflow_dispatch:refs/heads/release/*) # PIN-BUILD-BASE-RUN-ON-MAIN-ARM
+                    first_parent "$dir" "$ev on ${GITHUB_REF#refs/heads/}" || return 1
+                    how="full run: first parent of HEAD"
                     ;;
                 *)
                     fetch "$dir" -q --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main || return 1
