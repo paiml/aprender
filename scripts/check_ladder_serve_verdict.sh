@@ -199,12 +199,14 @@ run_table() { # run_table <src> -> 0 all as expected, 1 otherwise
 
 # #7073: the shipped probe against a serve that 404s a model name it does not serve, as apr serve does.
 # The health wait here stands in for the shipped one, which check_ladder_serve_teardown.sh judges. No row
-# here is about a stall, so it waits SERVE_CEILING_S seconds by the clock, which costs nothing while the fake
-# answers. The probe draws its own port, and another process can hold it. So only an answer from the server
+# here is about a stall, so it waits by the clock, which costs nothing while the fake answers: the four probes of
+# the case share 120 s of bash SECONDS (a jump of the clock counts).
+# The probe draws its own port, and another process can hold it. So only an answer from the server
 # this run started counts (never a listener of somebody else), and a taken port runs the whole probe again on
-# a new one, 5 draws in all.
-probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
-  SRC="$1" MODE="$2" bash -c '
+# a new one, 5 draws in all. Rows are still decided by time where a request has a limit: a server that needs
+# more than the case has left, or an answer later than the limits of the shipped probe's own requests, is red.
+probe_run() { # probe_run <script> <fake mode> <seconds the case has left> -> the probe's JSON
+  SRC="$1" MODE="$2" LEFT="$3" bash -c '
     . <(sed -n "/^ladder_serve_probe() {/,/^}/p" "$SRC"); declare -F ladder_serve_probe > /dev/null || exit 3
     apr_locked() { FAKE_APR_MODE=$MODE exec python3 scripts/lib/model_ladder_cells_produce_cases/fake_apr.py "$@"; }
     ladder_serve_wait_health() { # <pid> <port> <log> <stall-s> <ceiling-s>
@@ -218,11 +220,11 @@ probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
         (( gone == 0 )) || { echo "died $(( SECONDS - from ))"; return; }
         sleep 0.2
       done
-      echo "ceiling $(( SECONDS - from ))"
+      : > "$WORK/never"; echo "ceiling $(( SECONDS - from ))"
     }
     ladder_serve_teardown() { kill "$1"; wait "$1" 2>/dev/null; echo clean; }
     serve_route_bad() { :; }; json_str_or_null() { cat > /dev/null; echo null; }; serve_log_tail() { tail -n 1 "$1"; }
-    SERVE_STALL_S=120 SERVE_CEILING_S=120 WORK=$(mktemp -d) || exit 2
+    SERVE_STALL_S=120 SERVE_CEILING_S=$LEFT WORK=$(mktemp -d) || exit 2
     trap '\''rm -rf "${WORK:?}"'\'' EXIT
     for _ in 1 2 3 4 5; do
       rm -f "$WORK/port-taken"; ladder_serve_probe m.gguf --gpu rid cuda > "$WORK/answer"; rc=$?
@@ -230,15 +232,16 @@ probe_run() { # probe_run <script> <fake mode> -> the probe's JSON
     done
     cat "$WORK/answer"
     [ ! -e "$WORK/port-taken" ] || echo "every drawn port was taken, the last one: $(< "$WORK/port-taken")"
+    [ ! -e "$WORK/never" ] || echo "the fake server did not answer /health within the case'\''s time"
     exit "$rc"' 2> /dev/null
 }
 
 check_served_name() {
-  local src="$1" good good_rc=0 quoted quoted_rc=0 unnamed unnamed_rc=0 null_out null_rc=0
-  good=$(probe_run "$src" good) || good_rc=$?
-  quoted=$(probe_run "$src" quote-id) || quoted_rc=$?
-  unnamed=$(probe_run "$src" unnamed) || unnamed_rc=$?
-  null_out=$(probe_run "$src" null-id) || null_rc=$?
+  local src="$1" end=$((SECONDS + 120)) good good_rc=0 quoted quoted_rc=0 unnamed unnamed_rc=0 null_out null_rc=0
+  good=$(probe_run "$src" good "$((end - SECONDS))") || good_rc=$?
+  quoted=$(probe_run "$src" quote-id "$((end - SECONDS))") || quoted_rc=$?
+  unnamed=$(probe_run "$src" unnamed "$((end - SECONDS))") || unnamed_rc=$?
+  null_out=$(probe_run "$src" null-id "$((end - SECONDS))") || null_rc=$?
   if [ "$good_rc" -eq 0 ] && grep -q '"ok":true' <<< "$good" && ! grep -q '"ok":false' <<< "$good" \
     && [ "$quoted_rc" -eq 0 ] && grep -q '"ok":true' <<< "$quoted" && ! grep -q '"ok":false' <<< "$quoted"; then
     printf '  ok    %-16s every route answers 200 (incl. quoted/escaped id)\n' "served-name"
