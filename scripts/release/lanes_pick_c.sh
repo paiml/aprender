@@ -21,6 +21,7 @@
 set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$HERE/$(basename -- "${BASH_SOURCE[0]}")"
+export LP_WORKFLOW="${LP_WORKFLOW:-$(dirname "$SCRIPT_PATH")/../../.github/workflows/nightly.yml}" # --mutants runs a copy elsewhere
 MAX_AGE_H=12            # the crons are 17 min apart and nightly.yml runs every 24 h: 12 h tells tonight from last night
 
 caller_error() { printf 'lanes_pick_c: %s\n' "$1" >&2; exit 3; }
@@ -207,6 +208,22 @@ JOBS
     jcase the_list_read_skips_a_push "$night $ts 13" "push main $head 14" "schedule main $night 13"
     jcase the_list_read_skips_another_branch "$night $ts 15 hand" "workflow_dispatch feature $head 16" "workflow_dispatch main $night 15"
     jcase the_list_read_of_no_night_is_empty "" "push main $head 17"
+    # the night-c job's own step, with this picker stubbed: an unread GitHub warns, "no commit yet" does not, both stay green
+    mkdir -p "$tmp/step/scripts/release"
+    # shellcheck disable=SC2016
+    printf '%s\n' '[ "$PICK_RC" != 0 ] || echo 0123' 'exit "$PICK_RC"' > "$tmp/step/scripts/release/lanes_pick_c.sh"
+    night_c() { # night_c NAME PICKER-RC WANT
+        local run out rc=0
+        run=$(awk '/^  night-c:$/ { j = 1; next } j && /^  [^ ]/ { exit } r && !/^          / { exit } r { sub(/^          /, ""); print } j && /^        run: [|]$/ { r = 1 }' "$LP_WORKFLOW")
+        : > "$tmp/step/out"
+        out=$(cd "$tmp/step" && PICK_RC=$2 GITHUB_OUTPUT=out GITHUB_REPOSITORY=o/r GITHUB_SHA=$head bash -e -c "${run:-exit 9}" 2>&1) || rc=$?
+        out="rc=$rc $(cat "$tmp/step/out") warnings=$(grep -c '^::warning::' <<<"$out")"
+        if [ "$out" = "$3" ]; then printf '  ok    %s\n' "$1"; pass=$((pass + 1))
+        else printf '  BROKE %-46s got [%s], wanted [%s]\n' "$1" "$out" "$3"; fail=$((fail + 1)); fi
+    }
+    night_c night_c_step_names_the_commit 0 "rc=0 c=0123 warnings=0"
+    night_c night_c_step_is_quiet_before_a_night_commit_is_named 4 "rc=0 c= warnings=0"
+    night_c night_c_step_warns_when_github_was_not_read 2 "rc=0 c= warnings=1"
     rm -rf -- "${tmp:?}"
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
