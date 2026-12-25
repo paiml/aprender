@@ -123,6 +123,7 @@ fixture() {
     cp -- "$subject" "$r/scripts/release/autopilot.sh" && cp -- "$PARAMS" "$r/scripts/release/lib_release_params.sh" \
         && cp -- "$preflight" "$r/scripts/check_publish_preflight.sh" || return 2
     printf '#!/usr/bin/env bash\nexit 0\n' > "$r/scripts/bump-version.sh"
+    printf 'echo "ok full-run -- fixture"\n' > "$r/scripts/release/sha_checks.sh" # the early look (#7073): green
     cp -- "$ROOT/scripts/release/lib_crates_io.sh" "$r/scripts/release/" && : > "$r/scripts/release/.crates-io-test-seams" || return 2
     printf '200\n{"version":{"num":"9.9.9","yanked":false}}\n' > "$d/crates.json"
     # the autopilot judges the standing release policy first (unreadable = STOP): the real reader and a
