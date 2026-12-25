@@ -132,6 +132,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_chi2_tail_closed_and_published`.
 - Not proved: the case of one degree of freedom, which uses other code.
 
+**`ProvableContracts.Theorems.Statistics.KaplanMeier`**
+- Proved: without censoring a Kaplan-Meier curve is the share of the subjects that is left, and a
+  share above 1/2 is above it by at least `1/(2n)`. So the rule "at most 1/2 + 1e-9" finds the
+  median as exact numbers do, for up to 200 million subjects, if the computed curve is right to 1e-9.
+- Code: `kaplan_meier` in `crates/aprender-core/src/stats/survival.rs`.
+- Test: `falsify_kaplan_meier_001_the_median_is_that_of_the_lean_table` reads its nine rows out of the
+  Lean file, where each is proved for exact numbers.
+- Not proved: that the computed curve is right to 1e-9. With censoring a curve above 1/2 by less than
+  1e-9 counts as 1/2.
+
 **`ProvableContracts.Theorems.Statistics.Gini`**
 - Proved: the sum over the gaps of the sorted values gives the Gini coefficient of the definition.
   For values that are not negative it lies between 0 and `1 - 1/n`.

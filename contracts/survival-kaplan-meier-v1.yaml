@@ -1,0 +1,65 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Kaplan and Meier, Nonparametric Estimation from Incomplete Observations, Journal of the American Statistical Association 53, 1958']
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: the median of a Kaplan-Meier curve is the first event time at which the curve is at most one half
+equations:
+  curve:
+    formula: 'S(t_1) = (n_1 - d_1) / n_1, S(t_i) = S(t_(i-1)) (n_i - d_i) / n_i; without censoring S = subjects left / subjects'
+    domain: 'n_i subjects at risk just before t_i, those censored at t_i among them; d_i events at t_i'
+    codomain: a real number from 0 to 1
+    lean_theorem: ProvableContracts.Statistics.KaplanMeier.curve_is_share
+  median:
+    formula: 'the first t_i with S(t_i) ≤ 1/2 + 1e-9 for the rounded product S(t_i); none if there is no such time'
+    domain: the rounded product lies within 1e-9 of the exact one; without censoring and up to 200 million subjects the rule then decides as exact numbers do
+    codomain: an event time, or none
+    note: >-
+      Before, the rounded product was compared with 1/2, and a curve of exactly 1/2 gave the next
+      event time. Limit: with censoring a curve above 1/2 by less than 1e-9 counts as 1/2.
+    lean_theorem: ProvableContracts.Statistics.KaplanMeier.rule_is_exact
+  gap:
+    formula: 'k/n > 1/2 ⇒ k/n ≥ 1/2 + 1/(2n)'
+    domain: whole numbers k and n, n > 0
+    codomain: a share of n subjects
+    lean_theorem: ProvableContracts.Statistics.KaplanMeier.gap
+  median_error:
+    formula: '|c - s| ≤ τ: s ≤ 1/2 ⇒ c ≤ 1/2 + τ, and c ≤ 1/2 + τ ⇒ s ≤ 1/2 + 2τ'
+    domain: 'the exact curve s and the computed one c, with or without censoring'
+    codomain: what is found has an exact curve of at most 1/2 + 2τ
+    lean_theorem: ProvableContracts.Statistics.KaplanMeier.found
+  median_cases:
+    formula: the place of the median in each row of the table, for the bound 0 and the bound 1e-9 in exact numbers
+    domain: 9 rows in KaplanMeier.lean, two of them with censoring before the median; the Rust test reads them too
+    codomain: a place, or none
+    lean_theorem: ProvableContracts.Statistics.KaplanMeier.cases_hold
+proof_obligations:
+- id: KAPLAN-MEIER-INV-001
+  type: invariant
+  property: Without censoring the rule with the bound decides as exact numbers do
+  formal: '|c - S| ≤ 1e-9 and n ≤ 200000000 ⇒ (c ≤ 1/2 + 1e-9 ⇔ S ≤ 1/2)'
+  applies_to: median
+  lean:
+    theorem: ProvableContracts.Statistics.KaplanMeier.rule_is_exact
+    module: ProvableContracts.Theorems.Statistics.KaplanMeier
+    status: proved
+    notes: >-
+      Checked by Lean on 2026-12-25 for real numbers. NOT proved: that the rounded product of the
+      program stays within 1e-9 of the exact one, which is assumed.
+- id: KAPLAN-MEIER-INV-002
+  type: invariant
+  property: With censoring, what is found has an exact curve of at most 1/2 + 2e-9
+  formal: '|c - s| ≤ τ ⇒ (c ≤ 1/2 + τ ⇒ s ≤ 1/2 + 2τ)'
+  applies_to: median_error
+  lean:
+    theorem: ProvableContracts.Statistics.KaplanMeier.found
+    module: ProvableContracts.Theorems.Statistics.KaplanMeier
+    status: proved
+    notes: Checked by Lean on 2026-12-25 for real numbers.
+falsification_tests:
+- id: FALSIFY-KAPLAN-MEIER-001
+  description: 'KAPLAN-MEIER-INV-001, KAPLAN-MEIER-INV-002: the nine rows of the Lean table'
+  test: cargo test -p aprender-core --lib falsify_kaplan_meier_001
+  prediction: 'the 12th event time for 24 subjects, the 19th for 38, the 31st for 61, where the curve after 30 events is 31/61; none for a curve that ends above one half'
+  if_fails: 'a curve that is exactly one half is passed over and the next event time is given, or one above one half is taken for it'

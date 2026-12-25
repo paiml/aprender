@@ -29,6 +29,10 @@ const Z_95: f64 = 1.959_963_984_540_054;
 /// Survival threshold that defines the Kaplan-Meier median.
 const MEDIAN_THRESHOLD: f64 = 0.5;
 
+/// How far above [`MEDIAN_THRESHOLD`] a curve still counts as being at it: the product of the
+/// steps is rounded, and one that is exactly 0.5 can come out a little higher.
+const MEDIAN_SLACK: f64 = 1e-9;
+
 /// Newton-Raphson iteration cap for [`cox_proportional_hazards`].
 const COX_MAX_ITER: u32 = 50;
 
@@ -222,6 +226,11 @@ pub struct LogRankResult {
 /// At a tied time, events are processed before censorings, so a subject censored
 /// at `t_i` still counts as at risk at `t_i`.
 ///
+/// The median is the first event time with a curve of at most 0.5. Because the product is rounded,
+/// a curve of up to 0.5 + 1e-9 counts as 0.5. With censoring a true curve can lie above 0.5 by less
+/// than 1e-9, and is then taken for 0.5 too; without censoring that needs more than 200 million
+/// subjects. Where the curve is exactly 0.5 other packages give the middle of two event times.
+///
 /// # Errors
 ///
 /// Returns [`StatsError::EmptyInput`], [`StatsError::LengthMismatch`], or
@@ -260,7 +269,7 @@ pub fn kaplan_meier(times: &[f64], events: &[bool]) -> Result<KaplanMeierResult,
     }
     let median_survival = steps
         .iter()
-        .find(|s| s.survival <= MEDIAN_THRESHOLD)
+        .find(|s| s.survival <= MEDIAN_THRESHOLD + MEDIAN_SLACK)
         .map(|s| s.time);
     Ok(KaplanMeierResult {
         steps,
@@ -1016,6 +1025,39 @@ mod tests {
         assert_close(km.at(6.0), km.steps[0].survival, TOL);
         assert_close(km.at(21.9), km.steps[4].survival, TOL);
         assert_close(km.at(1_000.0), km.steps[6].survival, TOL);
+    }
+
+    /// FALSIFY-KAPLAN-MEIER-001: the median of each row of the table in the Lean file, where the
+    /// rows are proved for exact numbers. The time of an event is its place in the row.
+    #[test]
+    fn falsify_kaplan_meier_001_the_median_is_that_of_the_lean_table() {
+        type Row = (usize, Vec<(usize, usize)>, usize, Vec<usize>);
+        let lean = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Statistics/KaplanMeier.lean");
+        let table = lean.split("\ndef cases :").nth(1).expect("the table");
+        let table = table.split(":=\n").nth(1).expect("its rows");
+        let table = table.split("\n\n").next().expect("its end");
+        let table = table.replace('(', "[").replace(')', "]");
+        let rows: Vec<Row> = serde_json::from_str(&table).expect("rows of numbers");
+        assert_eq!(rows.len(), 9);
+        let mut wrong = Vec::new();
+        for (subjects, mut groups, singles, median) in rows {
+            groups.extend(vec![(1, 0); singles]);
+            let (mut times, mut events) = (Vec::new(), Vec::new());
+            for (place, (deaths, censored)) in (1_u32..).zip(&groups) {
+                times.extend(vec![f64::from(place); deaths + censored]);
+                events.extend(vec![true; *deaths]);
+                events.extend(vec![false; *censored]);
+            }
+            assert_eq!(times.len(), subjects);
+            let km = kaplan_meier(&times, &events).expect("valid data");
+            let found: Vec<usize> = km.median_survival.iter().map(|t| *t as usize).collect();
+            if found != median {
+                wrong.push(format!(
+                    "{subjects} subjects: {found:?}, right is {median:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
