@@ -1281,6 +1281,10 @@ jobs:
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
         run: |
           set -euo pipefail
@@ -2126,6 +2130,10 @@ jobs:
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Fetch the kept checksums
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -2329,6 +2337,10 @@ jobs:
           ref: ${{ needs.readiness-inputs.outputs.sha }}
           fetch-depth: 0
           clean: false
+      - name: Assert HEAD is ${{ needs.readiness-inputs.outputs.sha }}
+        env:
+          REF: ${{ needs.readiness-inputs.outputs.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
