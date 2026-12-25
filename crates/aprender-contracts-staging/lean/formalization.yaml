@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Eigen/RotationByRows.lean
+    model_of: trueno::eigen::jacobi_sweep
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/eigen/tests.rs::jacobi_sweep_gives_the_proved_cases
+      evidence: FALSIFY-JRR-001 to 003 (contracts/jacobi-row-rotation-v1.yaml), the table of the theorem file
   - module: ProvableContracts/Theorems/Inference/LoadedOnce.lean
     model_of: realizar::infer::keep_loaded
     relation:

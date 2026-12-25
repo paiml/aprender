@@ -648,3 +648,40 @@ fn test_jacobi_rows_match_columns_bit_for_bit() {
     assert_same_as_columns_reference(with_nan, 3, "NaN");
     assert_same_as_columns_reference(vec![1.0e30, 2.0e30, 2.0e30, 1.0], 2, "overflow");
 }
+
+/// Theorems/Eigen/RotationByRows.lean proves its model of the sweep for each row of this table.
+#[test]
+fn jacobi_sweep_gives_the_proved_cases() {
+    type Row = (usize, f32, f32, f64, f64);
+    let lean = include_str!(
+        "../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Eigen/RotationByRows.lean"
+    );
+    // The table holds the program's numbers times 2^21.
+    let scale = f64::from(1_u32 << 21);
+    for (n, x, y, first, second) in crate::lean_cases::rows::<Row>(lean, "cases") {
+        let mut a = vec![0.0_f32; n * n];
+        let mut v = vec![0.0_f32; n * n];
+        for k in 2..n {
+            a[k] = x;
+            a[k * n] = x;
+            a[n + k] = y;
+            a[k * n + 1] = y;
+        }
+        a[1] = 4.0;
+        a[n] = 4.0;
+        a[n + 1] = 8_388_608.0;
+        jacobi_sweep(&mut a, &mut v, n, 2.0);
+        for r in 0..n {
+            for c in 0..n {
+                let want = match (r.min(c), r.max(c)) {
+                    (0, 0) => -4.0,
+                    (1, 1) => scale * scale * 4.0,
+                    (0, k) if k >= 2 => first,
+                    (1, k) if k >= 2 => second,
+                    _ => 0.0,
+                };
+                assert_eq!(f64::from(a[r * n + c]) * scale, want, "n {n}, a[{r}][{c}]");
+            }
+        }
+    }
+}

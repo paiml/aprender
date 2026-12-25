@@ -627,6 +627,11 @@ mod contract_tests_linalg;
 mod tests;
 
 #[cfg(test)]
+#[path = "../../aprender-serve/src/lean_cases.rs"]
+#[rustfmt::skip] // the file is formatted with the settings of its own crate
+mod lean_cases;
+
+#[cfg(test)]
 mod readme_pin_tests {
     #[test]
     fn test_readme_install_pins_are_current() {

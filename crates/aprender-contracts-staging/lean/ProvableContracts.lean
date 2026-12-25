@@ -60,6 +60,7 @@ import ProvableContracts.Theorems.Conv1D.ZeroInput
 import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
 import ProvableContracts.Theorems.CrossEntropy.NonNegativity
 import ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
+import ProvableContracts.Theorems.Eigen.RotationByRows
 import ProvableContracts.Theorems.Elementwise.AddCommutative
 import ProvableContracts.Theorems.Elementwise.LeakyReLU
 import ProvableContracts.Theorems.Elementwise.MulScalarAssoc

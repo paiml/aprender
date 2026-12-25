@@ -139,6 +139,14 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_gini_001_closed_values`.
 - Not proved: the rounding of the 64-bit sums.
 
+**`ProvableContracts.Theorems.Eigen.RotationByRows`**
+- Proved: for a symmetric matrix a Jacobi sweep along rows gives the sweep along columns, bit for
+  bit, and keeps the matrix symmetric.
+- Code: `jacobi_sweep` in `crates/aprender-compute/src/eigen/mod.rs`.
+- Test: `jacobi_sweep_gives_the_proved_cases` reads the table of the theorem file;
+  `test_jacobi_rows_match_columns_bit_for_bit` compares the bits.
+- Not proved: the values written where the rotated lines cross, which both sweeps share.
+
 ## Models
 
 **`ProvableContracts.Theorems.Metrics.TreeScores`**

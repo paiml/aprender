@@ -1,0 +1,51 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    For a matrix that is symmetric bit for bit a Jacobi sweep turns two rows, which lie in one
+    piece in memory, instead of two columns, and copies column p only after the last turn with p.
+  references:
+  - crates/aprender-compute/src/eigen/mod.rs
+equations:
+  row_sweep:
+    formula: ∀ a symmetric, row_sweep(a) = column_sweep(a) and the result is symmetric
+    domain: a matrix symmetric bit for bit, any rotation and any test against the tolerance
+    codomain: the matrix after the sweep and all that is kept beside it
+    lean_theorem: ProvableContracts.RotationByRows.same_sweep
+  row_sweep_cases:
+    formula: 'every row of cases: the sweep of the model leaves what the row says'
+    domain: '6 rows in RotationByRows.lean; the Rust test reads them too'
+    codomain: every entry of the matrix after one sweep, times 2^21
+    lean_theorem: ProvableContracts.RotationByRows.cases_hold
+proof_obligations:
+- id: JRR-EQ-001
+  type: equivalence
+  property: The sweep along rows gives the sweep along columns and keeps symmetry
+  formal: ∀ a, mirrored(a) → row_sweep(a) = column_sweep(a) ∧ mirrored(column_sweep(a))
+  applies_to: all
+  lean:
+    theorem: RotationByRows.same_sweep
+    module: ProvableContracts.Theorems.Eigen.RotationByRows
+    status: proved
+    notes: >-
+      Limit: the values written where the two rotated lines cross come from one function that
+      both sweeps call, so swapping them is outside the statement. test_symmetric_eigen_av_equals_lambda_v
+      sees it. The layout of the eigenvectors is not covered.
+falsification_tests:
+- id: FALSIFY-JRR-001
+  rule: Rows match columns bit for bit
+  prediction: every matrix gives the bits of the column reference
+  test: cargo test -p aprender-compute --lib test_jacobi_rows_match_columns_bit_for_bit
+  if_fails: A stale column is read or a copy is missing
+- id: FALSIFY-JRR-002
+  rule: The pairs found are eigenpairs
+  prediction: the matrix times each vector is the value times the vector
+  test: cargo test -p aprender-compute --lib test_symmetric_eigen_av_equals_lambda_v
+  if_fails: The rotation or the values at the crossing are wrong
+- id: FALSIFY-JRR-003
+  rule: The sweep gives the proved cases
+  prediction: jacobi_sweep leaves the entries the table says, sizes on both sides of the switch to rows
+  test: cargo test -p aprender-compute --lib jacobi_sweep_gives_the_proved_cases
+  if_fails: The program does not do what the model of the sweep does
