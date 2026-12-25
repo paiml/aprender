@@ -12,7 +12,8 @@
 # commit, which step 6 below guarantees. Only the asset NAME changes:
 #
 #   1. read the rc release: a prerelease, carrying all eighteen assets
-#      (scripts/check_release_assets.sh), its tag resolved to a commit
+#      (scripts/check_release_assets.sh), its tag resolved to a commit; that commit has a green
+#      FULL run of ci.yml (sha_checks.sh --full), or nothing below happens
 #   2. download every asset and verify each tarball against its .sha256; a missing
 #      .sha256 or a mismatch refuses
 #   3. stage each tarball under its final name (`-vX.Y.Z-rc.N-` -> `-vX.Y.Z-`), with
@@ -168,6 +169,30 @@ self_test() {
     rm -f -- "$w/good.out2/pv-$final-x86_64-unknown-linux-musl.tar.gz.sha256"
     row 1 "states 'missing'" "read-back: a missing final .sha256 fails" readback "$w/manifest" "$w/good.out2"
 
+    # promote() itself, with GitHub stubbed: the real sha_checks.sh reads the stand-in gh
+    echo "$PROG self-test: the full run, before anything of the final is made"
+    local c=0123456789abcdef0123456789abcdef01234567 here
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
+    mkdir -p "$w/root/scripts/release" && cp "$here/sha_checks.sh" "$w/root/scripts/release/" \
+        && : > "$w/root/scripts/check_release_assets.sh" || return 2
+    stubbed() ( # <dry 0|1>
+        ROOT="$w/root"
+        api() {
+            case "$1 $2" in
+                "GET releases?per_page=100") printf '[{"tag_name":"%s","draft":false,"prerelease":true}]' "$rc" ;;
+                "GET releases/tags/"*) return 1 ;;
+                "GET git/ref/tags/$rc") printf '{"object":{"type":"commit","sha":"%s"}}' "$c" ;;
+                *) printf '%s %s\n' "$1" "$2" >> "$w/writes"; return 1 ;;
+            esac
+        }
+        download_assets() { cp -- "$w/good"/* "$2/"; }
+        GH_TOKEN=stub GH="$here/fake_gh_full_run.sh" promote "$rc" "$1" "$w/pw"
+    )
+    FAKE_FULL_RUN="@sha=$c;schedule" row 0 "--dry-run: nothing written" "a green full run on the rc's commit: the dry run passes" stubbed 1
+    FAKE_FULL_RUN="@sha=$c;push" row 1 "no green full CI run" "only a green quick run on the rc's commit refuses" stubbed 1
+    FAKE_FULL_RUN="@sha=$c;schedule x86-main=SKIPPED" row 1 "no green full CI run" "a full run with a skipped job refuses a real promotion" stubbed 0
+    [ ! -s "$w/writes" ] && echo "  ok   a refused promotion writes nothing" || { echo "  FAIL a refused promotion called: $(cat "$w/writes")"; fail=1; }
+
     if [ "$fail" -eq 0 ]; then echo "$PROG self-test: PASS"; return 0; fi
     echo "$PROG self-test: FAIL"; return 1
 }
@@ -218,6 +243,8 @@ promote() {
         commit=$(curl -sSf -H "Authorization: Bearer $TOKEN" "${commit#TAG:}" | json 'print(d["object"]["sha"])') || env_die "cannot dereference $rc"
     fi
     echo "$PROG: $rc is commit $commit"
+    # $final is made on this commit below: it needs a green FULL run of ci.yml on exactly it.
+    bash "$ROOT/scripts/release/sha_checks.sh" --full "$commit" || die "refuse: $commit ($rc) has no green full CI run, so no $final"
     bash "$ROOT/scripts/check_release_assets.sh" "$rc" || die "refuse: $rc does not carry every asset"
 
     # 2 + 3. download, verify, stage

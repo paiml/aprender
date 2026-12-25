@@ -66,6 +66,9 @@ NON_VER=$(git diff --no-renames --name-only "$BASE" "$SHA" | awk '
 ')
 [ -z "$NON_VER" ] || die "D-02: bump commit $SHA touched non-bump file(s): $NON_VER; no tag"
 SHA_CHECKS_EVENT=push $SHACHECKS "$BASE" "CI:workspace-test" || die "D-02: base commit $BASE has no green CI:workspace-test push run; no tag"
+# The commit to be TAGGED needs a green full run of ci.yml too. $SHA is the bump commit made above on $BR, and ci.yml
+# runs its heavy jobs on main only, so it has none: this way refuses until what is tagged is a commit of main.
+$SHACHECKS --full "$SHA" || die "no green full CI run on the tag commit $SHA, and a new commit on $BR cannot get one: release a commit of main; no tag"
 git tag -a "$T" -m "aprender $T" "$SHA" || die "tag failed"
 $ARM "$T" 120 || die "arming $T failed"
 git push origin "$T" || die "tag push failed"
