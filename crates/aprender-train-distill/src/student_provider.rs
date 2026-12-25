@@ -509,8 +509,19 @@ mod tests {
                     .expect("shapes match");
             }
         }
+        // The same three steps written out: copy the rows, average, descend.
+        let flat: Vec<Vec<f32>> = gradient.iter().flatten().cloned().collect();
+        let mut expected = [0.25_f32; 5];
+        for _ in 0..3 {
+            for (j, logit) in expected.iter_mut().enumerate() {
+                let mean = flat.iter().map(|row| row[j]).sum::<f32>() / flat.len() as f32;
+                *logit -= 0.1 * mean;
+            }
+        }
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         let after = borrowed.current_logits().to_vec();
-        assert_eq!(after, copied.0.current_logits());
+        assert_eq!(bits(&after), bits(copied.0.current_logits()));
+        assert_eq!(bits(&after), bits(&expected));
         assert_ne!(after, [0.25_f32; 5], "the step must move the logits");
 
         gradient[2][0].pop();

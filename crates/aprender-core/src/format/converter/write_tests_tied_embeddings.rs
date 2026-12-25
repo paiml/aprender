@@ -139,6 +139,164 @@ mod tests {
         assert_eq!(tied["lm_head.weight"].0, &[1, 2]);
     }
 
+    /// Tie resolution as it was before the borrowed views (the map is cloned), with
+    /// whether the result was `Cow::Owned`.
+    fn old_resolve(tensors: &F32Tensors, raw: &RawF16Tensors) -> (F32Tensors, bool, bool) {
+        let raw_lm_head = raw.get("lm_head.weight");
+        let has_lm_head = raw_lm_head.is_some() || tensors.contains_key("lm_head.weight");
+        let is_zero = match raw_lm_head {
+            Some((bytes, _, _)) => {
+                let units = bytes.chunks_exact(2);
+                let zeros = units.filter(|c| matches!((c[0], c[1]), (0, 0 | 0x80)));
+                bytes.is_empty() || zeros.count() * 1000 >= (bytes.len() / 2) * 999
+            }
+            None => tensors.get("lm_head.weight").is_some_and(|(data, _)| {
+                let zeros = data.iter().filter(|&&x| x == 0.0).count();
+                data.is_empty() || zeros * 1000 >= data.len() * 999
+            }),
+        };
+        if has_lm_head && !is_zero {
+            return (tensors.clone(), false, false);
+        }
+        let mut result = tensors.clone();
+        if let Some(name) = tensors.keys().find(|k| old_is_embed(k)) {
+            result.insert("lm_head.weight".to_string(), tensors[name].clone());
+        }
+        let has_tied = result.contains_key("lm_head.weight");
+        (result, has_tied, true)
+    }
+
+    fn old_is_embed(k: &str) -> bool {
+        k.contains("embed_tokens.weight") || k == "token_embd.weight" || k == "wte.weight"
+    }
+
+    /// The raw map as `tie_raw_lm_head` cloned and changed it.
+    fn old_tie_raw(tied: &F32Tensors, raw: &RawF16Tensors, owned: bool) -> RawF16Tensors {
+        let mut result = raw.clone();
+        if owned && tied.keys().any(|k| old_is_embed(k)) {
+            match raw.iter().find(|(k, _)| old_is_embed(k)) {
+                Some((_, embed)) => result.insert("lm_head.weight".to_string(), embed.clone()),
+                None => result.remove("lm_head.weight"),
+            };
+        }
+        result
+    }
+
+    /// An f32 entry with the data as bits, to compare NaN and -0.0 too.
+    fn f32_entry(name: &str, data: &[f32], shape: &[usize]) -> (String, Vec<u32>, Vec<usize>) {
+        let bits = data.iter().map(|x| x.to_bits()).collect();
+        (name.to_string(), bits, shape.to_vec())
+    }
+
+    /// Every entry of an f32 map in key order.
+    fn f32_entries(map: &F32Tensors) -> Vec<(String, Vec<u32>, Vec<usize>)> {
+        map.iter()
+            .map(|(name, (data, shape))| f32_entry(name, data, shape))
+            .collect()
+    }
+
+    /// Calls `check` with every combination of embeddings and `lm_head`, each as f32
+    /// data, as raw bytes with an empty f32 placeholder, or absent.
+    fn for_each_tie_case(check: impl Fn(&F32Tensors, &RawF16Tensors)) {
+        let nan = f32::from_bits(0x7FC1_2345);
+        let near_zero = |ones: usize| (0..1000).map(|i| f32::from(i < ones)).collect();
+        let raw_near_zero = |ones: usize| (0..2000).map(|i| u8::from(i < 2 * ones)).collect();
+        let f32_heads: Vec<Vec<f32>> = vec![
+            vec![],
+            vec![0.0, -0.0],
+            vec![nan, -0.0],
+            near_zero(1),
+            near_zero(2),
+        ];
+        let raw_heads: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![0, 0, 0, 0x80],
+            vec![1, 0, 0, 0],
+            vec![0, 0x7E, 0, 0],
+            raw_near_zero(1),
+            raw_near_zero(2),
+        ];
+        let embeds: [&[&str]; 6] = [
+            &[],
+            &["model.embed_tokens.weight"],
+            &["wte.weight"],
+            &["token_embd.weight", "wte.weight"],
+            &["z.embed_tokens.weight", "token_embd.weight"],
+            &["my.wte.weight"], // not an embedding name
+        ];
+        for names in embeds {
+            // Bit `i` of `raw_mask` says that embedding `i` is raw.
+            for raw_mask in 0..1_usize << names.len() {
+                let mut tensors = F32Tensors::new();
+                let mut raw = RawF16Tensors::new();
+                tensors.insert("model.norm.weight".to_string(), (vec![5.0], vec![1]));
+                for (i, name) in names.iter().enumerate() {
+                    let data = if (raw_mask >> i) & 1 == 1 {
+                        raw.insert((*name).to_string(), (vec![i as u8, 7], vec![1], i == 0));
+                        vec![]
+                    } else {
+                        vec![nan, -0.0, i as f32]
+                    };
+                    tensors.insert((*name).to_string(), (data, vec![1, 3]));
+                }
+                check(&tensors, &raw);
+                for head in &f32_heads {
+                    let mut tensors = tensors.clone();
+                    let entry = (head.clone(), vec![head.len()]);
+                    tensors.insert("lm_head.weight".to_string(), entry);
+                    check(&tensors, &raw);
+                }
+                for head in &raw_heads {
+                    let (mut tensors, mut raw) = (tensors.clone(), raw.clone());
+                    let entry = (head.clone(), vec![head.len() / 2], true);
+                    raw.insert("lm_head.weight".to_string(), entry);
+                    check(&tensors, &raw); // without the f32 placeholder
+                    tensors.insert("lm_head.weight".to_string(), (vec![], vec![2]));
+                    check(&tensors, &raw);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_tied_f32_resolution_equals_cloning_rule() {
+        for_each_tie_case(|tensors, raw| {
+            let (old, old_tied, _) = old_resolve(tensors, raw);
+            let (embed_name, has_tied) = tied_embedding_source(tensors, raw);
+            let view = f32_view(tensors, embed_name);
+            let new: Vec<_> = view
+                .iter()
+                .map(|(name, (data, shape))| f32_entry(name, data, shape))
+                .collect();
+            assert_eq!(new, f32_entries(&old));
+            assert_eq!(has_tied, old_tied);
+
+            let (old, old_tied, _) = old_resolve(tensors, &RawF16Tensors::new());
+            let (owned, has_tied) = resolve_f32_tied_embeddings(tensors.clone());
+            assert_eq!(f32_entries(&owned), f32_entries(&old));
+            assert_eq!(has_tied, old_tied);
+        });
+    }
+
+    /// Includes the cases where the old flag (`Cow::Owned`) is true and the new one
+    /// (`embed_name.is_some()`) is false: no embedding in the map.
+    #[test]
+    fn test_raw_f16_view_equals_cloning_rule() {
+        let flags_differ = std::cell::Cell::new(false);
+        for_each_tie_case(|tensors, raw| {
+            let (tied, _, owned) = old_resolve(tensors, raw);
+            let old = old_tie_raw(&tied, raw, owned);
+            let (embed_name, _) = tied_embedding_source(tensors, raw);
+            let view = raw_f16_view(raw, embed_name.is_some());
+            let view = view.iter().map(|(name, (bytes, shape, is_bf16))| {
+                ((*name).to_string(), (bytes.to_vec(), shape.to_vec(), *is_bf16))
+            });
+            assert!(view.eq(old), "{tensors:?} {raw:?}");
+            flags_differ.set(flags_differ.get() || owned != embed_name.is_some());
+        });
+        assert!(flags_differ.get());
+    }
+
     // =========================================================================
     // resolve_tied_embeddings (raw GgufRawTensor version)
     // =========================================================================
@@ -205,6 +363,44 @@ mod tests {
 
         assert!(!has_tied);
         assert_eq!(result.len(), 1);
+    }
+
+    /// Every subset of the names that the rule looks at, against the rule that cloned
+    /// the map, inserted the embedding and looked for `lm_head.weight` in the result.
+    #[test]
+    fn test_resolve_tied_raw_equals_cloning_rule() {
+        let names = [
+            "lm_head.weight",
+            "output.weight",
+            "model.embed_tokens.weight",
+            "token_embd.weight",
+            "wte.weight",
+            "my.wte.weight", // not an embedding name
+        ];
+        let entry = |name: &str, t: &GgufRawTensor| {
+            (name.to_string(), t.data.clone(), t.shape.clone(), t.dtype)
+        };
+        for subset in 0..1_usize << names.len() {
+            let mut tensors: BTreeMap<String, GgufRawTensor> = BTreeMap::new();
+            for (i, name) in names.iter().enumerate().filter(|(i, _)| (subset >> i) & 1 == 1) {
+                let (data, shape, dtype) = (vec![i as u8, 0x80], vec![i, 2], i as u32);
+                tensors.insert((*name).to_string(), GgufRawTensor { data, shape, dtype });
+            }
+
+            let mut old = tensors.clone();
+            let mut old_tied = false;
+            if !tensors.keys().any(|k| k == "lm_head.weight" || k == "output.weight") {
+                if let Some(name) = tensors.keys().find(|k| old_is_embed(k)) {
+                    old.insert("lm_head.weight".to_string(), tensors[name].clone());
+                }
+                old_tied = old.contains_key("lm_head.weight");
+            }
+
+            let (view, has_tied) = resolve_tied_embeddings(&tensors);
+            let new: Vec<_> = view.iter().map(|(name, t)| entry(name, t)).collect();
+            let old: Vec<_> = old.iter().map(|(name, t)| entry(name, t)).collect();
+            assert_eq!((new, has_tied), (old, old_tied), "subset {subset:#b}");
+        }
     }
 
     // =========================================================================

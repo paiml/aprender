@@ -130,6 +130,84 @@ mod tests {
         }
     }
 
+    /// `Adam::step`, `AdamW::step` and `AdamW::step_refs` pass the right factor and
+    /// learning rate to the loop.
+    #[test]
+    fn adam_and_adamw_steps_match_array_expressions() {
+        use crate::optim::{Adam, AdamW, Optimizer};
+        use crate::Tensor;
+
+        let (lr, beta1, beta2, epsilon, decay) = (0.1f32, 0.9f32, 0.999f32, 1e-8f32, 0.01f32);
+        let start = Array1::from(vec![5.0f32, -3.0, 0.0, -0.0]);
+        for (weight_decay, by_ref) in [(false, false), (true, false), (true, true)] {
+            let mut optimizer: Box<dyn Optimizer> = if weight_decay {
+                Box::new(AdamW::new(lr, beta1, beta2, epsilon, decay))
+            } else {
+                Box::new(Adam::new(lr, beta1, beta2, epsilon))
+            };
+            let mut params = [Tensor::new(start.clone(), true)];
+            let (mut expected, mut m, mut v) = (start.clone(), None, None);
+
+            for t in 1..=20i32 {
+                let grad = Array1::from(vec![(t as f32 * 0.7).sin(), 2.0 / t as f32, -0.0, 0.0]);
+                let step = SmallAdamStep {
+                    beta1,
+                    beta2,
+                    lr_t: lr * ((1.0 - beta2.powi(t)).sqrt() / (1.0 - beta1.powi(t))),
+                    epsilon,
+                    param_factor: 1.0 - lr * decay,
+                };
+                array_step(step, &grad, &mut m, &mut v, &mut expected, weight_decay);
+
+                params[0].set_grad(grad);
+                if by_ref {
+                    let [param] = &mut params;
+                    optimizer.step_refs(&mut [param]);
+                } else {
+                    optimizer.step(&mut params);
+                }
+                assert_eq!(
+                    bits(params[0].data()),
+                    bits(&expected),
+                    "decay {weight_decay}, step {t}"
+                );
+            }
+        }
+    }
+
+    /// Adam now multiplies the parameter by 1.0 first. The Lean proof
+    /// `SmallAdam.apply_one_eq_oldAdam` assumes that this changes no bit of the difference.
+    #[test]
+    fn param_factor_of_one_changes_no_bit() {
+        use std::hint::black_box;
+        let quiet_nan = f32::from_bits(0xFFC1_2345);
+        let updates = [
+            0.0f32,
+            -0.0,
+            f32::from_bits(1),
+            1.0,
+            -3.5e-9,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            quiet_nan,
+        ];
+        let params = updates.into_iter().chain([
+            -f32::from_bits(1),
+            f32::MIN_POSITIVE,
+            f32::MIN,
+            1.0 + f32::EPSILON,
+            f32::from_bits(0x7F81_2345), // signalling NaN
+        ]);
+        for p in params {
+            for u in updates {
+                let with_factor = black_box(p) * black_box(1.0f32) - black_box(u);
+                let without = black_box(p) - black_box(u);
+                assert_eq!(with_factor.to_bits(), without.to_bits(), "{p:?} - {u:?}");
+            }
+        }
+    }
+
     #[test]
     #[should_panic(expected = "Gradient and parameter lengths must match")]
     fn a_gradient_of_the_wrong_length_is_refused() {

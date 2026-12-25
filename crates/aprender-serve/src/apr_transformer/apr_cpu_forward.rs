@@ -203,7 +203,12 @@ mod tests {
     /// are those of a loop that projects every token.
     #[test]
     fn forward_equals_a_projection_of_every_token() {
-        let model = tiny_model(16, 32);
+        // `tiny_model` has no attention weights, so its cache is all zeros and its logits
+        // ignore the earlier tokens and the positions. These weights make both matter.
+        let mut model = tiny_model(16, 32);
+        model.token_embedding = mixed(32 * 16, 1);
+        model.layers[0].qkv_weight = mixed(16 * 3 * 16, 2);
+        model.layers[0].attn_output_weight = mixed(16 * 16, 3);
         let tokens = [3_u32, 7, 1, 30, 7];
         let mut by_token = AprKVCache::new(&model.config);
         let mut want = Vec::new();
@@ -220,6 +225,13 @@ mod tests {
             assert_eq!(bits(&got), bits(&want), "tokens {from}..{to}");
         }
         assert_eq!(forward.cache.len(), by_token.len());
+        let ((got_k, got_v), (want_k, want_v)) = (forward.cache.get(0), by_token.get(0));
+        assert_eq!(bits(got_k), bits(want_k));
+        assert_eq!(bits(got_v), bits(want_v));
+        let alone = AprCpuForward::new(model.clone())
+            .forward(&tokens[4..], 0)
+            .expect("one token");
+        assert_ne!(bits(&alone), bits(&want), "the logits must need the cache");
         assert!(forward
             .forward(&tokens, tokens.len())
             .expect("nothing left to forward")

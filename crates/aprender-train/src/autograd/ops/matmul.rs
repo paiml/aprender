@@ -831,12 +831,22 @@ mod tests {
         for (rows, cols) in
             [(1, 7), (7, 1), (5, 6), (8, 8), (9, 31), (33, 64), (65, 130), (200, 16), (1000, 1001)]
         {
-            let data: Vec<f32> = (0..rows * cols).map(|i| i as f32 - 3.5).collect();
+            // Distinct bit patterns, NaNs included, so compare bits.
+            let data: Vec<f32> = (0..rows * cols)
+                .map(|i| f32::from_bits((i as u32).wrapping_mul(0x9E37_79B9)))
+                .collect();
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            // The simple loop that small shapes used before.
             let mut expected = vec![0.0; rows * cols];
-            transpose_scalar(&data, &mut expected, rows, cols);
-            assert_eq!(transpose(&data, rows, cols), expected, "{rows}x{cols}");
-            assert_eq!(expected[expected.len() - 1], data[data.len() - 1], "{rows}x{cols}");
-            assert_eq!(expected[rows - 1], data[(rows - 1) * cols], "{rows}x{cols}");
+            for r in 0..rows {
+                for c in 0..cols {
+                    expected[c * rows + r] = data[r * cols + c];
+                }
+            }
+            let mut blocked = vec![0.0; rows * cols];
+            transpose_scalar(&data, &mut blocked, rows, cols);
+            assert!(bits(&blocked) == bits(&expected), "scalar {rows}x{cols}");
+            assert!(bits(&transpose(&data, rows, cols)) == bits(&expected), "{rows}x{cols}");
         }
     }
 

@@ -348,11 +348,12 @@ mod tests {
         v.iter().map(|x| x.to_bits()).collect()
     }
 
-    /// Does this host take the fused path for `n` values?
+    /// Does this host take the fused path for `n` values? The 8 is written out, so that a
+    /// change of `AVX2_MIN_LEN` fails the tests.
     fn fused(allow: bool, n: usize) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
-            allow && n >= AVX2_MIN_LEN && has_avx2_fma()
+            allow && n >= 8 && has_avx2_fma()
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
@@ -470,13 +471,17 @@ mod tests {
         let mut masked = values(9, 11);
         masked[7] = f32::NEG_INFINITY;
         masked[8] = f32::NEG_INFINITY;
-        for scores in [vec![0.5], values(33, 12), masked] {
+        // With a NaN score the sum is not above zero, and the values stay as `exp` left them.
+        let no_sum = vec![1.0, f32::NAN, -2.0];
+        for scores in [vec![0.5], values(33, 12), masked, no_sum] {
             let max = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             let mut want: Vec<f32> = scores.iter().map(|s| (s - max).exp()).collect();
             let sum: f32 = want.iter().sum();
-            let inv_sum = 1.0 / sum;
-            for s in &mut want {
-                *s *= inv_sum;
+            if sum > 0.0 {
+                let inv_sum = 1.0 / sum;
+                for s in &mut want {
+                    *s *= inv_sum;
+                }
             }
 
             let mut got = scores;

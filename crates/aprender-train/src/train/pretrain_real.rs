@@ -1106,9 +1106,28 @@ mod tests {
         assert_eq!(zero.len(), tensors.len(), "a parameter without a name would stay at zero");
         assert_eq!(zero.len(), random.len());
         for (z, r) in zero.iter().zip(&random) {
-            assert_eq!(z.data(), r.data());
+            assert_eq!(z.data().mapv(f32::to_bits), r.data().mapv(f32::to_bits));
             assert_eq!(z.requires_grad(), r.requires_grad());
         }
+    }
+
+    /// A file that does not fit must give the same error from both starts.
+    #[test]
+    fn init_errors_are_the_same_from_zero_and_random_start() {
+        let cfg = TransformerConfig::tiny();
+        let mut tensors = tensors_map_from_transformer(&Transformer::new(&cfg));
+        tensors.remove("model.norm.weight").expect("the model has a final norm");
+        tensors.insert("model.embed_tokens.weight".to_string(), (vec![0.0; 7], vec![7]));
+        let train_cfg = TransformerTrainConfig::new(cfg);
+
+        let from_zero = trainer_from_init_tensors(train_cfg.clone(), &tensors)
+            .err()
+            .expect("two parameters do not fit");
+        let mut random = TransformerTrainer::new(train_cfg);
+        let from_random = populate_trainer_from_init_tensors(random.model_mut(), &tensors)
+            .expect_err("two parameters do not fit");
+        assert_eq!(from_zero, from_random);
+        assert!(from_zero.contains("failed for 2 parameter(s)"), "{from_zero}");
     }
 
     /// `build_shared_trainer_with_init(None, None)` returns a trainer with

@@ -81,6 +81,18 @@ impl Attention {
         let k_data = key.data();
         let v_data = value.data();
 
+        // `Tensor::from_vec` never builds such tensors, but `Deserialize` does not check. The
+        // chunked loops below would skip missing query rows and return numbers for them.
+        if k_seq_len == 0 || q_data.len() < q_seq_len * self.head_dim {
+            return Err(RealizarError::InvalidShape {
+                reason: format!(
+                    "Query holds {} values for {q_seq_len} rows of {}, key holds {k_seq_len} rows",
+                    q_data.len(),
+                    self.head_dim
+                ),
+            });
+        }
+
         // Compute attention scores: Q @ K.T
         // scores[i][j] = sum(Q[i][k] * K[j][k]) for all k
         let mut scores = vec![0.0f32; q_seq_len * k_seq_len];

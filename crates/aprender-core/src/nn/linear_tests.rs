@@ -147,6 +147,36 @@ fn test_zeroed_equals_loading_zero_tensors() {
 }
 
 #[test]
+fn test_loaded_layer_does_not_depend_on_its_start() {
+    // PROPERTY: after set_weight/set_bias a zeroed layer equals, bit for bit, a
+    // random-start layer loaded the same way.
+    let (inp, out) = (5, 3);
+    let mut w: Vec<f32> = (0..inp * out).map(|i| (i as f32 * 0.7).sin()).collect();
+    w[4] = -0.0;
+    let mut from_zero = Linear::zeroed(inp, out);
+    let mut from_random = Linear::with_seed(inp, out, Some(1));
+    for layer in [&mut from_zero, &mut from_random] {
+        layer.set_weight(Tensor::new(&w, &[out, inp]));
+        layer.set_bias(Tensor::new(&[0.5, -0.0, -1.5], &[out]));
+    }
+
+    let bits = |t: &Tensor| t.data().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let cached = |l: &Linear| l.weight_t.clone().expect("weight_t is cached");
+    let bias = |l: &Linear| l.bias.clone().expect("layer has a bias");
+    let x = Tensor::new(&w[..2 * inp], &[2, inp]);
+    for (a, b) in [
+        (from_zero.weight.clone(), from_random.weight.clone()),
+        (cached(&from_zero), cached(&from_random)),
+        (bias(&from_zero), bias(&from_random)),
+        (from_zero.forward(&x), from_random.forward(&x)),
+    ] {
+        assert_eq!(a.shape(), b.shape());
+        assert_eq!(bits(&a), bits(&b));
+        assert_eq!(a.requires_grad_enabled(), b.requires_grad_enabled());
+    }
+}
+
+#[test]
 fn test_is_ready_implies_forward_succeeds() {
     // PROPERTY: If is_ready() == true, forward() does not panic
     let layer = Linear::new(8, 4);

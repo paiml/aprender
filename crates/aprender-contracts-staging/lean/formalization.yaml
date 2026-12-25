@@ -46,5 +46,175 @@ models:
     relation:
       kind: test_witnessed
       evidence: FALSIFY-ACT-004 (contracts/activation-kernel-v1.yaml), a proptest that ReLU(x) >= 0, signed zeros included
+# BEGIN perf-refinement
+  - module: ProvableContracts/Theorems/Refinement/VecMat.lean
+    model_of: trueno::scalar_kernels::vecmat_accumulate
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the kernel with the column loop bit for bit on mixed magnitudes"
+      test: crates/aprender-compute/src/scalar_kernels.rs::vecmat_accumulate_equals_the_column_at_a_time_sum
+  - module: ProvableContracts/Theorems/Refinement/DotRows.lean
+    model_of: trueno::scalar_kernels::dot_rows
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::dot_rows_equals_the_per_row_rule
+  - module: ProvableContracts/Theorems/Refinement/AddWeightedRows.lean
+    model_of: trueno::scalar_kernels::add_weighted_rows
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::add_weighted_rows_equals_the_per_row_rule
+  - module: ProvableContracts/Theorems/Refinement/MatvecChunks.lean
+    model_of: realizar::apr_transformer::helpers::f32_matvec_parallel
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/apr_transformer/helpers_simd_dot.rs::test_f32_matmul_equals_simd_dot_f32_per_output
+  - module: ProvableContracts/Theorems/Refinement/CachedAttention.lean
+    model_of: realizar::apr_transformer::AprTransformer::compute_attention_with_cache
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/apr_transformer/apr_cpu_forward.rs::cached_attention_equals_the_position_by_position_rule
+  - module: ProvableContracts/Theorems/Refinement/BlockedMatmul.lean
+    model_of: trueno::scalar_kernels::blocked_matmul
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::blocked_matmul_equals_naive_matmul
+  - module: ProvableContracts/Theorems/Refinement/AttentionScores.lean
+    model_of: realizar::layers::attention::Attention
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/attention_attention.rs::test_attention_forward_equals_the_element_by_element_rule
+  - module: ProvableContracts/Theorems/Refinement/LinearForward.lean
+    model_of: realizar::layers::Linear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/tests/layer_norm.rs::test_linear_forward_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/FusedLayerNormRow.lean
+    model_of: realizar::layers::FusedLayerNormLinear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/tests/layer_norm.rs::test_fused_layer_norm_linear_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/LastLogits.lean
+    model_of: realizar::layers::model::Model
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/model_cache.rs::test_last_logits_are_the_last_row_of_forward
+  - module: ProvableContracts/Theorems/Refinement/ForwardLastToken.lean
+    model_of: realizar::apr_transformer::AprCpuForward
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/apr_transformer/apr_cpu_forward.rs::forward_equals_a_projection_of_every_token
+  - module: ProvableContracts/Theorems/Refinement/LongestPrefix.lean
+    model_of: realizar::tokenizer::longest_prefix_match
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/tokenizer_contract_tests.rs::longest_prefix_match_equals_the_rule_over_all_offsets
+  - module: ProvableContracts/Theorems/Refinement/CpuVectorMatmul.lean
+    model_of: realizar::cpu_matvec::cpu_vector_matmul
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/cpu_matvec.rs::cpu_vector_matmul_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/SmallAdam.lean
+    model_of: entrenar::optim::small_tensor::SmallAdamStep::apply
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/small_tensor.rs::in_place_step_matches_array_expressions_bit_for_bit
+  - module: ProvableContracts/Theorems/Refinement/SmallSgd.lean
+    model_of: entrenar::optim::sgd::SGD::momentum_step_small
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/sgd.rs::test_sgd_small_tensor_matches_array_expressions
+  - module: ProvableContracts/Theorems/Refinement/TransposeOrder.lean
+    model_of: entrenar::autograd::ops::matmul::transpose
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/autograd/ops/matmul.rs::test_transpose_kernel_matches_scalar_loop
+  - module: ProvableContracts/Theorems/Refinement/GridAxes.lean
+    model_of: entrenar::optim::hpo::grid::GridAxes::configuration
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/hpo/grid.rs::test_grid_search_order_matches_recursive_product
+  - module: ProvableContracts/Theorems/Refinement/GeneratorLastLayer.lean
+    model_of: entrenar::generative::code_gan::generator::Generator::forward_logits
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/generative/code_gan/generator.rs::test_generator_last_layer_by_index_matches_weight_compare
+  - module: ProvableContracts/Theorems/Refinement/KdLossAndGrad.lean
+    model_of: entrenar_distill::kd_step::kd_loss_and_grad
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train-distill/src/kd_step.rs::kd_loss_and_grad_equals_separate_calls_bit_for_bit
+  - module: ProvableContracts/Theorems/Refinement/StudentStep.lean
+    model_of: entrenar_distill::student_provider::FixtureStudent
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train-distill/src/student_provider.rs::fixture_student_per_position_step_equals_default_step
+  - module: ProvableContracts/Theorems/Refinement/DoubleQuantScales.lean
+    model_of: entrenar::lora::qlora::QLoRALayer
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/lora/qlora.rs::test_ent_lora_008_double_quant_equals_quantizing_the_weights_again
+  - module: ProvableContracts/Theorems/Refinement/ZeroStartInit.lean
+    model_of: entrenar::train::pretrain_real::trainer_from_init_tensors
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/train/pretrain_real.rs::init_from_zero_start_equals_init_from_random_start
+  - module: ProvableContracts/Theorems/Refinement/ZeroedLinear.lean
+    model_of: aprender::nn::linear::Linear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/nn/linear_tests.rs::test_loaded_layer_does_not_depend_on_its_start
+  - module: ProvableContracts/Theorems/Refinement/F32Bytes.lean
+    model_of: apr_format::le_bytes::f32s_to_le_bytes
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/apr-format/src/le_bytes.rs::test_bulk_conversions_equal_per_byte_iteration
+  - module: ProvableContracts/Theorems/Refinement/TiedEmbeddingF32.lean
+    model_of: aprender::format::converter::write::resolve_f32_tied_embeddings
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_tied_f32_resolution_equals_cloning_rule
+  - module: ProvableContracts/Theorems/Refinement/TiedRawF16.lean
+    model_of: aprender::format::converter::write::raw_f16_view
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_raw_f16_view_equals_cloning_rule
+  - module: ProvableContracts/Theorems/Refinement/TiedEmbeddingGguf.lean
+    model_of: aprender::format::converter::write::resolve_tied_embeddings
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_resolve_tied_raw_equals_cloning_rule
+  - module: ProvableContracts/Theorems/Refinement/Crc32Slicing.lean
+    model_of: apr_format::crc32::crc32
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares crc32 with a written-out bytewise fold for every length up to 64 at 8 offsets, and for longer inputs"
+      test: crates/apr-format/src/crc32.rs::test_crc32_equals_bytewise_fold
+# END perf-refinement
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

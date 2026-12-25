@@ -224,7 +224,8 @@ mod tests {
             }
 
             let logits = network.forward_logits(&z);
-            assert_eq!(logits, expected, "seed {seed}");
+            let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&logits), bits(&expected), "seed {seed}");
             assert_eq!(logits.len(), 15);
             saw_negative_logit |= logits.iter().any(|&v| v < 0.0);
         }

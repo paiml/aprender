@@ -120,3 +120,33 @@ import ProvableContracts.Defs.GPU
 import ProvableContracts.Defs.Image
 import ProvableContracts.Defs.Rand
 import ProvableContracts.Defs.Tensor
+
+-- Perf refinements: old code = new code over any scalar type (contracts/perf-refinement-v1.yaml).
+import ProvableContracts.Theorems.Refinement.VecMat
+import ProvableContracts.Theorems.Refinement.DotRows
+import ProvableContracts.Theorems.Refinement.AddWeightedRows
+import ProvableContracts.Theorems.Refinement.MatvecChunks
+import ProvableContracts.Theorems.Refinement.CachedAttention
+import ProvableContracts.Theorems.Refinement.BlockedMatmul
+import ProvableContracts.Theorems.Refinement.AttentionScores
+import ProvableContracts.Theorems.Refinement.LinearForward
+import ProvableContracts.Theorems.Refinement.FusedLayerNormRow
+import ProvableContracts.Theorems.Refinement.LastLogits
+import ProvableContracts.Theorems.Refinement.ForwardLastToken
+import ProvableContracts.Theorems.Refinement.LongestPrefix
+import ProvableContracts.Theorems.Refinement.CpuVectorMatmul
+import ProvableContracts.Theorems.Refinement.SmallAdam
+import ProvableContracts.Theorems.Refinement.SmallSgd
+import ProvableContracts.Theorems.Refinement.TransposeOrder
+import ProvableContracts.Theorems.Refinement.GridAxes
+import ProvableContracts.Theorems.Refinement.GeneratorLastLayer
+import ProvableContracts.Theorems.Refinement.KdLossAndGrad
+import ProvableContracts.Theorems.Refinement.StudentStep
+import ProvableContracts.Theorems.Refinement.DoubleQuantScales
+import ProvableContracts.Theorems.Refinement.ZeroStartInit
+import ProvableContracts.Theorems.Refinement.ZeroedLinear
+import ProvableContracts.Theorems.Refinement.F32Bytes
+import ProvableContracts.Theorems.Refinement.TiedEmbeddingF32
+import ProvableContracts.Theorems.Refinement.TiedRawF16
+import ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf
+import ProvableContracts.Theorems.Refinement.Crc32Slicing
