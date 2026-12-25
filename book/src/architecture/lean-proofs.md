@@ -319,6 +319,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `falsify_bpe_decode_004_every_byte_comes_back`.
 - Not proved: that the server recognises which kind of vocabulary a model has.
 
+**`ProvableContracts.Theorems.Serving.PrefillLastLogits`**
+- Proved: running the output layer for the last prompt token alone leaves the same cache and the same
+  logits as running it for every token. Leaving out the step after the last token of a reply does not
+  change the reply.
+- Code: `forward_tokens_with_cache` in
+  `crates/aprender-serve/src/gguf/inference/forward/ffn_block.rs` and `generate` in
+  `crates/aprender-orchestrate/src/serve/banco/inference.rs`.
+- Tests: `prefill_returns_the_last_logits_and_cache_of_the_full_forwards` and
+  `falsify_kce_007_generation_equals_the_loop_that_computed_every_logit`.
+- Not proved: that the output layer leaves the cache alone. The proof takes this from the shape of
+  the code. An error in the step that is left out is no longer reported.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

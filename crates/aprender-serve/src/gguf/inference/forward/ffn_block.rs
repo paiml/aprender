@@ -502,7 +502,7 @@ impl OwnedQuantizedModel {
     ///
     /// # Errors
     /// As [`Self::forward_single_with_cache`]; what `cache` holds after one is unknown.
-    pub(crate) fn forward_tokens_with_cache(
+    pub fn forward_tokens_with_cache(
         &self,
         tokens: &[u32],
         cache: &mut OwnedQuantizedKVCache,

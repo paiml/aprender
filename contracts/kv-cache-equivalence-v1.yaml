@@ -74,6 +74,21 @@ proof_obligations:
   formal: '|fused - decomposed| < 1e-3'
   tolerance: 1e-3
   applies_to: all
+- id: KCE-EQ-007
+  type: equivalence
+  property: A prompt read with one LM head gives the same cache, logits and reply
+  formal: ∀ prompt. last_head(prompt) = every_head(prompt) ∧ generate(prompt) = generate_before(prompt)
+  tolerance: 0.0
+  applies_to: all
+  lean:
+    theorem: PrefillLastLogits.prefill_eq
+    module: ProvableContracts.Theorems.Serving.PrefillLastLogits
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    notes: The layers and the head are arbitrary functions; the head does not touch the cache.
+      generate_tokens covers leaving out the forward after the last token that fits, and
+      lastHead_heads and generate_forwards count the work.
 falsification_tests:
 - id: FALSIFY-KCE-001
   rule: Prefill/incremental
@@ -105,6 +120,17 @@ falsification_tests:
   prediction: cache.len after append = cache.len before append + new_token_count
   test: 'proptest: random initial cache + random new tokens, verify length delta'
   if_fails: Cache append writes wrong number of entries
+- id: FALSIFY-KCE-007
+  rule: A prompt read with one LM head gives the same cache, logits and reply
+  prediction: Banco's sync and streamed replies have the tokens, text and finish reason of the
+    loop that computed logits for every token
+  test: cargo test -p aprender-orchestrate --features banco --lib falsify_kce_007_generation_equals_the_loop_that_computed_every_logit
+  if_fails: The prefill returns the logits of another position, or the loop stops one token early
+- id: FALSIFY-KCE-008
+  rule: A prompt read with one LM head gives the same cache, logits and reply
+  prediction: forward_tokens_with_cache gives the logits and the cache of full forwards, bit for bit
+  test: cargo test -p aprender-serve --lib prefill_returns_the_last_logits_and_cache_of_the_full_forwards
+  if_fails: The prefill skips a layer or reads another position
 kani_harnesses:
 - id: KANI-KCE-001
   obligation: KCE-INV-001
@@ -152,5 +178,5 @@ qa_gate:
   - page_shape
   - batched_serial
   - fused_kernel
-  pass_criteria: All 6 falsification tests pass
+  pass_criteria: All falsification tests pass
   falsification: Corrupt one KV cache entry to break equivalence

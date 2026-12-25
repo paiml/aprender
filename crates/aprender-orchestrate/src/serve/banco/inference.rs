@@ -5,6 +5,8 @@
 //! - `generate_stream()` — yields tokens one at a time for SSE
 
 #[cfg(feature = "realizar")]
+use std::collections::HashMap;
+#[cfg(feature = "realizar")]
 use std::sync::Arc;
 
 #[cfg(feature = "realizar")]
@@ -45,56 +47,14 @@ pub fn generate_sync(
     prompt_tokens: &[u32],
     params: &SamplingParams,
 ) -> Result<GenerationResult, String> {
-    if prompt_tokens.is_empty() {
-        return Err("prompt_tokens must not be empty".to_string());
-    }
-
-    let config = model.config();
-    let num_kv_heads = config.num_kv_heads;
-    let head_dim = config.hidden_dim / config.num_heads;
-    let kv_dim = num_kv_heads * head_dim;
-    let max_seq = prompt_tokens.len() + params.max_tokens as usize;
-
-    let mut cache = OwnedQuantizedKVCache::new(config.num_layers, kv_dim, max_seq);
-
-    // Prefill: process all prompt tokens through the model
-    let mut logits = Vec::new();
-    for (pos, &token) in prompt_tokens.iter().enumerate() {
-        logits = model
-            .forward_single_with_cache(token, &mut cache, pos)
-            .map_err(|e| format!("forward error at pos {pos}: {e}"))?;
-    }
-
-    // Decode: generate new tokens autoregressively
     let mut generated_tokens: Vec<u32> = Vec::new();
-    let mut pos = prompt_tokens.len();
-    let eos_token = find_eos_token(vocab);
-
-    for _ in 0..params.max_tokens {
-        let next_token = sample_token(&logits, params);
-
-        // Check EOS
-        if Some(next_token) == eos_token {
-            return Ok(GenerationResult {
-                text: decode_tokens(vocab, &generated_tokens),
-                token_count: generated_tokens.len() as u32,
-                finish_reason: "stop".to_string(),
-            });
-        }
-
-        generated_tokens.push(next_token);
-
-        // Forward pass for the new token
-        logits = model
-            .forward_single_with_cache(next_token, &mut cache, pos)
-            .map_err(|e| format!("forward error at pos {pos}: {e}"))?;
-        pos += 1;
-    }
-
+    let finish_reason = generate(model, vocab, prompt_tokens, params, &mut |token| {
+        generated_tokens.push(token);
+    })?;
     Ok(GenerationResult {
         text: decode_tokens(vocab, &generated_tokens),
         token_count: generated_tokens.len() as u32,
-        finish_reason: "length".to_string(),
+        finish_reason: finish_reason.to_string(),
     })
 }
 
@@ -111,46 +71,13 @@ pub fn generate_stream_tokens(
     prompt_tokens: &[u32],
     params: &SamplingParams,
 ) -> Result<Vec<StreamToken>, String> {
-    if prompt_tokens.is_empty() {
-        return Err("prompt_tokens must not be empty".to_string());
-    }
-
-    let config = model.config();
-    let num_kv_heads = config.num_kv_heads;
-    let head_dim = config.hidden_dim / config.num_heads;
-    let kv_dim = num_kv_heads * head_dim;
-    let max_seq = prompt_tokens.len() + params.max_tokens as usize;
-
-    let mut cache = OwnedQuantizedKVCache::new(config.num_layers, kv_dim, max_seq);
-
-    // Prefill
-    let mut logits = Vec::new();
-    for (pos, &token) in prompt_tokens.iter().enumerate() {
-        logits = model
-            .forward_single_with_cache(token, &mut cache, pos)
-            .map_err(|e| format!("forward error at pos {pos}: {e}"))?;
-    }
-
-    // Decode
     let mut tokens = Vec::new();
     let mut text = TokenText::new(is_byte_level(vocab));
     let mut sent = 0;
-    let mut pos = prompt_tokens.len();
-    let eos_token = find_eos_token(vocab);
-
-    for _ in 0..params.max_tokens {
-        let next_token = sample_token(&logits, params);
-
-        if Some(next_token) == eos_token {
-            // A character that never got its last byte.
-            let rest = text.as_str()[sent..].to_string();
-            tokens.push(StreamToken { text: rest, finish_reason: Some("stop".to_string()) });
-            return Ok(tokens);
-        }
-
-        match vocab.get(next_token as usize) {
+    let finish_reason = generate(model, vocab, prompt_tokens, params, &mut |token| {
+        match vocab.get(token as usize) {
             Some(raw) => text.push(raw),
-            None => text.push(&format!("<unk:{next_token}>")),
+            None => text.push(&format!("<unk:{token}>")),
         };
         let settled = text.settled_len();
         tokens.push(StreamToken {
@@ -158,18 +85,56 @@ pub fn generate_stream_tokens(
             finish_reason: None,
         });
         sent = settled;
+    })?;
+    // A character that never got its last byte.
+    let rest = text.as_str()[sent..].to_string();
+    tokens.push(StreamToken { text: rest, finish_reason: Some(finish_reason.to_string()) });
+    Ok(tokens)
+}
 
-        logits = model
-            .forward_single_with_cache(next_token, &mut cache, pos)
-            .map_err(|e| format!("forward error at pos {pos}: {e}"))?;
-        pos += 1;
+/// The autoregressive loop: prefill the prompt, then sample and feed back one token at a
+/// time. Calls `on_token` for each token of the reply and returns why the reply ended.
+///
+/// Only logits that a token is drawn from are computed: those of the last prompt token,
+/// and of every generated token except the last one that fits.
+#[cfg(feature = "realizar")]
+fn generate(
+    model: &OwnedQuantizedModel,
+    vocab: &[String],
+    prompt_tokens: &[u32],
+    params: &SamplingParams,
+    on_token: &mut dyn FnMut(u32),
+) -> Result<&'static str, String> {
+    if prompt_tokens.is_empty() {
+        return Err("prompt_tokens must not be empty".to_string());
     }
 
-    // Hit max_tokens
-    let rest = text.as_str()[sent..].to_string();
-    tokens.push(StreamToken { text: rest, finish_reason: Some("length".to_string()) });
+    let config = model.config();
+    let head_dim = config.hidden_dim / config.num_heads;
+    let kv_dim = config.num_kv_heads * head_dim;
+    let max_tokens = params.max_tokens as usize;
+    let mut cache =
+        OwnedQuantizedKVCache::new(config.num_layers, kv_dim, prompt_tokens.len() + max_tokens);
 
-    Ok(tokens)
+    let mut logits = model
+        .forward_tokens_with_cache(prompt_tokens, &mut cache, 0)
+        .map_err(|e| format!("forward error in the prompt: {e}"))?;
+    let eos_token = find_eos_token(vocab);
+
+    for made in 0..max_tokens {
+        let next_token = sample_token(&logits, params);
+        if Some(next_token) == eos_token {
+            return Ok("stop");
+        }
+        on_token(next_token);
+        if made + 1 < max_tokens {
+            let pos = prompt_tokens.len() + made;
+            logits = model
+                .forward_single_with_cache(next_token, &mut cache, pos)
+                .map_err(|e| format!("forward error at pos {pos}: {e}"))?;
+        }
+    }
+    Ok("length")
 }
 
 /// A single token in a streaming response.
@@ -317,16 +282,25 @@ fn logits_hash(logits: &[f32]) -> u64 {
 /// Uses greedy longest-match tokenization. For production, the GGUF vocab
 /// includes merge rules that `realizar::tokenizer::BPETokenizer` handles,
 /// but for Phase 2b this simple approach works for basic generation.
+///
+/// Builds [`token_ids`] on every call; `ModelSlot::encode_text` keeps them per model.
 #[cfg(feature = "realizar")]
 pub fn encode_prompt(vocab: &[String], text: &str) -> Vec<u32> {
     if text.is_empty() {
         return Vec::new();
     }
+    encode_with(&token_ids(vocab), text)
+}
 
-    // Build token→id lookup (could be cached on ModelSlot, but keep simple for now)
-    let token_to_id: std::collections::HashMap<&str, u32> =
-        vocab.iter().enumerate().map(|(i, t)| (t.as_str(), i as u32)).collect();
+/// The id of each token of a vocabulary; the last one when a token is there twice.
+#[cfg(feature = "realizar")]
+pub(super) fn token_ids(vocab: &[String]) -> HashMap<String, u32> {
+    vocab.iter().enumerate().map(|(i, t)| (t.clone(), i as u32)).collect()
+}
 
+/// [`encode_prompt`] with the vocabulary's [`token_ids`].
+#[cfg(feature = "realizar")]
+pub(super) fn encode_with(token_to_id: &HashMap<String, u32>, text: &str) -> Vec<u32> {
     // Greedy longest-match character by character
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = Vec::new();
@@ -667,5 +641,143 @@ mod tests {
         let vocab: Vec<String> =
             ["▁", "▁zażółć", "Ġ", "<0xC3>", "<0xA9>", "ł"].map(String::from).to_vec();
         assert_eq!(decode_tokens(&vocab, &[1, 0, 5, 2, 3, 4]), " zażółć łĠé");
+    }
+
+    /// One layer of pseudo-random Q4_K weights over a byte-level vocabulary.
+    fn small_model(vocab_size: usize) -> Arc<OwnedQuantizedModel> {
+        use realizar::gguf::{
+            ArchConstraints, GGUFConfig, OwnedQKVWeights, OwnedQuantizedLayer, OwnedQuantizedTensor,
+        };
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let token_embedding: Vec<f32> =
+            (0..vocab_size * 256).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+        let mut weight = |in_dim: usize, out_dim: usize| {
+            let mut data = vec![0u8; in_dim.div_ceil(256) * out_dim * 144];
+            for block in data.chunks_exact_mut(144) {
+                block.iter_mut().for_each(|b| *b = next() as u8);
+                // Scale and minimum: small positive halves.
+                block[1] = 0x10 | (block[1] & 3);
+                block[3] = 0x10 | (block[3] & 3);
+            }
+            OwnedQuantizedTensor { data, in_dim, out_dim, qtype: realizar::gguf::GGUF_TYPE_Q4_K }
+        };
+        let layer = OwnedQuantizedLayer {
+            post_attn_norm_weight: None,
+            post_ffw_norm_weight: None,
+            attn_norm_weight: vec![1.0; 256],
+            attn_norm_bias: None,
+            qkv_weight: OwnedQKVWeights::Fused(weight(256, 512)),
+            qkv_bias: None,
+            attn_output_weight: weight(256, 256),
+            attn_output_bias: None,
+            ffn_up_weight: weight(256, 512),
+            ffn_up_bias: None,
+            ffn_down_weight: weight(512, 256),
+            ffn_down_bias: None,
+            ffn_gate_weight: Some(weight(256, 512)),
+            ffn_gate_bias: None,
+            ffn_norm_weight: Some(vec![1.0; 256]),
+            ffn_norm_bias: None,
+            attn_q_norm_weight: None,
+            attn_k_norm_weight: None,
+        };
+        let config = GGUFConfig {
+            architecture: "llama".to_string(),
+            constraints: ArchConstraints::from_architecture("llama"),
+            hidden_dim: 256,
+            num_layers: 1,
+            num_heads: 4,
+            num_kv_heads: 2,
+            vocab_size,
+            intermediate_dim: 512,
+            context_length: 1024,
+            rope_theta: 10000.0,
+            eps: 1e-5,
+            rope_type: 0,
+            explicit_head_dim: None,
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        };
+        Arc::new(OwnedQuantizedModel::new_for_test(
+            config,
+            token_embedding,
+            vec![layer],
+            vec![1.0; 256],
+            None,
+            weight(256, vocab_size),
+            None,
+        ))
+    }
+
+    /// The loop [`generate`] replaced: every prompt token and every generated one through the
+    /// whole model, LM head included.
+    fn generate_with_every_logit(
+        model: &OwnedQuantizedModel,
+        vocab: &[String],
+        prompt: &[u32],
+        params: &SamplingParams,
+    ) -> (Vec<u32>, &'static str) {
+        let mut cache =
+            OwnedQuantizedKVCache::new(1, 128, prompt.len() + params.max_tokens as usize);
+        let mut logits = Vec::new();
+        for (pos, &token) in prompt.iter().enumerate() {
+            logits = model.forward_single_with_cache(token, &mut cache, pos).expect("forward");
+        }
+        let mut tokens = Vec::new();
+        for _ in 0..params.max_tokens {
+            let next = sample_token(&logits, params);
+            if Some(next) == find_eos_token(vocab) {
+                return (tokens, "stop");
+            }
+            let pos = prompt.len() + tokens.len();
+            tokens.push(next);
+            logits = model.forward_single_with_cache(next, &mut cache, pos).expect("forward");
+        }
+        (tokens, "length")
+    }
+
+    #[test]
+    fn falsify_kce_007_generation_equals_the_loop_that_computed_every_logit() {
+        let mut vocab = gpt2_glyphs();
+        vocab.push("</s>".to_string());
+        let model = small_model(vocab.len());
+        let (mut stops, mut lengths, mut unfinished) = (0, 0, 0);
+        for case in 0..60u32 {
+            let prompt: Vec<u32> = (0..=case % 9).map(|i| (case * 37 + i * 101) % 257).collect();
+            let params = SamplingParams {
+                temperature: if case % 3 == 0 { 0.0 } else { 1.5 },
+                top_k: 200,
+                max_tokens: case % 7 * 6,
+            };
+            let (tokens, reason) = generate_with_every_logit(&model, &vocab, &prompt, &params);
+
+            let whole = generate_sync(&model, &vocab, &prompt, &params).expect("generate");
+            assert_eq!(whole.token_count as usize, tokens.len());
+            assert_eq!(whole.finish_reason, reason);
+            assert_eq!(whole.text, decode_tokens(&vocab, &tokens));
+
+            let stream =
+                generate_stream_tokens(&model, &vocab, &prompt, &params).expect("generate");
+            assert_eq!(stream.len(), tokens.len() + 1, "one frame per token, one to finish");
+            let (last, frames) = stream.split_last().expect("a last frame");
+            assert_eq!(last.finish_reason.as_deref(), Some(reason));
+            assert!(frames.iter().all(|f| f.finish_reason.is_none()));
+            let text: String = stream.iter().map(|f| f.text.as_str()).collect();
+            assert_eq!(text, whole.text);
+
+            unfinished += usize::from(!last.text.is_empty());
+            stops += usize::from(reason == "stop");
+            lengths += usize::from(reason == "length" && !tokens.is_empty());
+        }
+        assert!(lengths > 10 && unfinished > 0, "{stops} {lengths} {unfinished}");
+        let params = SamplingParams::default();
+        assert!(generate_sync(&model, &vocab, &[], &params).is_err());
     }
 }
