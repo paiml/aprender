@@ -171,6 +171,37 @@ judge_casc() {
     return "$w"
 }
 
+# run_early <autopilot> <rc> <line> <main head> <rc after a start> <line after a start> -- #7073: extract
+# full_run_early(), run it for commit deadbeef with stubs, print its lines and then each gh call.
+run_early() {
+    local d fn
+    d=$(mktemp -d) || return 2
+    fn=$(awk '/^full_run_early\(\) \{/,/^\}/' "$1"); mkdir -p "$d/scripts/release"
+    printf '[ "$1 $2" = "--full deadbeef" ] || exit 9\nif [ -e %q ]; then echo %q; exit %s; fi\necho %q; exit %s\n' \
+        "$d/calls" "$6" "$5" "$3" "$2" > "$d/scripts/release/sha_checks.sh"
+    {   printf 'set -uo pipefail\nREPO_ROOT=%q LOG=%q REPO=o/r V=0.0.0 AP_SETTLE=1 AP_POLL=2\n' "$d" "$d/log"
+        printf 'say() { echo "SAY $*"; }; die() { echo "DIE $*"; exit 1; }; sleep() { :; }\n'
+        printf 'git() { echo %q; }; gh() { echo "CALL $*" >> %q; }\n' "$4" "$d/calls"
+        printf '%s\nfull_run_early deadbeef && echo WENT-ON\n' "$fn"
+    } > "$d/harness.sh"
+    bash "$d/harness.sh" 2>&1; cat "$d/calls" 2>/dev/null
+    rmtree "$d"
+}
+judge_early() {
+    local ap=$1 out w=0 none="bad full-run -- no run of ci.yml" going="bad full-run -- run 7 is still running"
+    er() { if [ "$1" = 0 ]; then printf 'ok    early: %s\n' "$2"; else printf 'FAIL  early: %s\n%s\n' "$2" "$out" >&2; w=$((w + 1)); fi; }
+    out=$(run_early "$ap" 0 "ok full-run" deadbeef 0 x); grep -q '^WENT-ON' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'green goes on, starts nothing'
+    out=$(run_early "$ap" 3 "$going" other 0 x); grep -q '^WENT-ON' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a run going goes on, starts nothing'
+    out=$(run_early "$ap" 3 "$none" deadbeef 3 "$going")
+    grep -q '^WENT-ON' <<< "$out" && grep -qx 'CALL workflow run ci.yml --repo o/r --ref main' <<< "$out"; er $? 'none and the commit is main: starts one'
+    out=$(run_early "$ap" 3 "$none" other 3 "$going"); grep -q '^DIE .*main has moved past' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'none and main moved: stops with the way out'
+    out=$(run_early "$ap" 3 "$none" deadbeef 3 "$none"); grep -q '^DIE .*main has moved past' <<< "$out"; er $? 'the started run is on another commit: stops'
+    out=$(run_early "$ap" 4 "bad full-run -- read failed" deadbeef 0 x); grep -q '^DIE .*read failed' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a failed read stops, starts nothing'
+    out=$(run_early "$ap" 1 "bad full-run -- red" deadbeef 0 x); grep -q '^DIE .*red' <<< "$out" && ! grep -q '^CALL' <<< "$out"; er $? 'a red run stops, starts nothing'
+    out=; grep -qxF 'rehearsal || git rev-parse -q --verify "refs/tags/$T" > /dev/null || full_run_early "$MC"' "$ap"; er $? 'asked once the release commit is known'
+    return "$w"
+}
+
 # judge <autopilot> -- 0 when every gate outcome behaves; 1 otherwise. Prints rows.
 judge() {
     local ap=$1 out bad=0
@@ -187,7 +218,8 @@ judge() {
     # no green full run of ci.yml on the commit (red, none yet, not measured) -> no tag, whatever the push run says
     for rc in 1 3 4; do
         out=$(run_cut_tag "$ap" 0 0 0 pass 0 none crux 0 0 "$rc") || true
-        if grep -q 'GIT-TAG' <<< "$out" || ! grep -q '^DIE D-02: commit deadbeef has no green full CI run' <<< "$out"; then
+        want='commit deadbeef has no green full CI run'; [ "$rc" != 4 ] || want='the full run of commit deadbeef could not be read'
+        if grep -q 'GIT-TAG' <<< "$out" || ! grep -q "^DIE D-02: $want" <<< "$out"; then
             printf 'FAIL  full run rc=%s -> a tag was cut or the refusal named another cause\n%s\n' "$rc" "$out" >&2; bad=1
         else printf 'ok    full run rc=%s -> no tag\n' "$rc"; fi
     done
@@ -238,6 +270,7 @@ judge() {
     if [ -n "$out" ]; then printf 'FAIL  a GitHub poll faster than 300 s, or AP_POLL below 300: %s\n' "$out" >&2; bad=1
     else printf 'ok    every autopilot wait is AP_POLL (>= 300 s) or the one dispatch settle\n'; fi
     judge_casc "$ap" || bad=1
+    judge_early "$ap" || bad=1
     return "$bad"
 }
 
