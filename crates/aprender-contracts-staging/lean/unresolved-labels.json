@@ -1898,10 +1898,6 @@
       "label": "Theorems.Output"
     },
     {
-      "contract": "gated-delta-net-v1",
-      "label": "Theorems.Read"
-    },
-    {
       "contract": "gbm-v1",
       "label": "Theorems.Gradient_Boost"
     },
@@ -2340,10 +2336,6 @@
     {
       "contract": "kmeans-kernel-v1",
       "label": "Theorems.Objective"
-    },
-    {
-      "contract": "kmeans-kernel-v1",
-      "label": "Theorems.Update"
     },
     {
       "contract": "kv-cache-equivalence-v1",
@@ -4180,10 +4172,6 @@
     {
       "contract": "tokenizer-v1",
       "label": "Theorems.Thread_Safety"
-    },
-    {
-      "contract": "tokenizer-v1",
-      "label": "Theorems.Tokenizer"
     },
     {
       "contract": "tokenizer-v1",
