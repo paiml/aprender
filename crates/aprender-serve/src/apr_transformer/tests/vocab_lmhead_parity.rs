@@ -550,7 +550,8 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
         )
         .expect(file);
-        let gate_hits: Vec<usize> = src.match_indices(gate_call).map(|(idx, _)| idx).collect();
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+        let gate_hits: Vec<usize> = prod.match_indices(gate_call).map(|(idx, _)| idx).collect();
         assert_eq!(
             gate_hits.len(),
             expected_hits,
@@ -559,7 +560,7 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
         );
         let mut prev_end = 0usize;
         for gate_pos in gate_hits {
-            let window = &src[prev_end..gate_pos];
+            let window = &prod[prev_end..gate_pos];
             assert!(
                 window.contains("materialize_aprq8_lm_head_for_gpu()"),
                 "{file}: materialize_aprq8_lm_head_for_gpu() must run before {gate_call} at byte {gate_pos}"
