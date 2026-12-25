@@ -91,12 +91,12 @@ falsification_tests:
   prediction: run_phase_rate keeps in-flight requests <= concurrency, paces Constant at 1/rate, cycles prompts round-robin, and records HTTP errors as failed records
   test: cargo test -p aprender-test-lib --lib run_phase_rate (loopback server; inverting the semaphore size or the Constant delay turns 5 of 7 RED)
   if_fails: Load generator over-drives the server or mislabels failures, so latency and throughput numbers are wrong
-- id: FALSIFY-STREAM-DECODE-001
+- id: FALSIFY-ST-005
   rule: The text after each streamed token is the decode of all tokens so far
   prediction: For random tokens of a byte-level, a SentencePiece and a missing vocabulary, with cut characters, invalid bytes and ids out of range, StreamDecoder equals GGUFModel::decode after every token
   test: cargo test -p aprender-serve --lib falsify_stream_decode_001_equals_decoding_everything_again
   if_fails: A character that spans two tokens is lost, doubled or replaced
-- id: FALSIFY-STREAM-DECODE-002
+- id: FALSIFY-ST-006
   rule: A stop sequence is found by searching only the new end of the text
   prediction: Every step of Qwen35StreamText (send, hold, stopped) is the step of the loop that decoded and searched the whole reply again
   test: cargo test -p aprender-serve --lib falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again

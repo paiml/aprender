@@ -156,12 +156,6 @@ falsification_tests:
   prediction: Greedy returns maximum logit index
   test: proptest with random logit vectors
   if_fails: Comparison or indexing error
-- id: FALSIFY-SA-011
-  rule: The search in blocks gives the token of the plain loop
-  prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
-    both signs give the index that the loop over all logits gives
-  test: cargo test -p aprender-serve --lib falsify_sa_011_blocks_find_the_token_of_the_plain_loop
-  if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 - id: FALSIFY-SA-002
   rule: Top-K cardinality
   prediction: At most K non-zero probabilities
@@ -213,13 +207,19 @@ falsification_tests:
   test: test_repeat_penalty_unity_is_byte_identical_no_op, test_repeat_penalty_zero_window_is_no_op,
     test_repeat_penalty_empty_recent_is_no_op in gguf::inference::generation::tests
   if_fails: Default-config decode diverges from the pre-PMAT-814 path — a regression
-- id: FALSIFY-SAMPLER-NAN-001
+- id: FALSIFY-SA-010
   rule: A NaN logit is never drawn and changes no other token's place
   prediction: For lists of 1 to 3000 logits with 1, 10 or 50 percent NaN and many equal
     values, draw gives the token it gives without the NaN entries, and never panics
   test: cargo test -p aprender-serve --lib falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there
   if_fails: The sort compares a NaN as equal to everything - it panics on long lists or
     puts a NaN token first
+- id: FALSIFY-SA-011
+  rule: The search in blocks gives the token of the plain loop
+  prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
+    both signs give the index that the loop over all logits gives
+  test: cargo test -p aprender-serve --lib falsify_sa_011_blocks_find_the_token_of_the_plain_loop
+  if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001

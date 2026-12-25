@@ -110,25 +110,25 @@ models:
     model_of: realizar::sampling::draw
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-SAMPLER-NAN-001 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
+      evidence: FALSIFY-SA-010 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
       test: crates/aprender-serve/src/sampling.rs::falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there
   - module: ProvableContracts/Theorems/Serving/StreamDecode.lean
     model_of: realizar::gguf::stream_decode::StreamDecoder::push
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-STREAM-DECODE-001 (contracts/streaming-tpot-v1.yaml), the streamed text equals a full decode after every token
+      evidence: FALSIFY-ST-005 (contracts/streaming-tpot-v1.yaml), the streamed text equals a full decode after every token
       test: crates/aprender-serve/src/gguf/stream_decode.rs::falsify_stream_decode_001_equals_decoding_everything_again
   - module: ProvableContracts/Theorems/Serving/StopWindow.lean
     model_of: realizar::api::realize_handlers::Qwen35StreamText::push
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-STREAM-DECODE-002 (contracts/streaming-tpot-v1.yaml), every stream step equals the one of a full search
+      evidence: FALSIFY-ST-006 (contracts/streaming-tpot-v1.yaml), every stream step equals the one of a full search
       test: crates/aprender-serve/src/api/qwen35_chat_backend_tests.rs::falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again
   - module: ProvableContracts/Theorems/Tokenizer/ByteGlyph.lean
     model_of: realizar::gguf::utils::gpt2_unicode_to_byte
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-BPE-DECODE-003 (contracts/gpt2-bpe-decode-roundtrip-v1.yaml), all 256 bytes come back from their glyphs
+      evidence: FALSIFY-GPT2_BPE_DECODE_ROUNDTRIP-002 (contracts/gpt2-bpe-decode-roundtrip-v1.yaml), all 256 bytes come back from their glyphs
       test: crates/aprender-serve/src/gguf/utils.rs::falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph
   - module: ProvableContracts/Theorems/Serving/PrefillLastLogits.lean
     model_of: batuta::serve::banco::inference::generate
@@ -140,7 +140,7 @@ models:
     model_of: realizar::gguf::MappedGGUFModel::encode
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-PTC-001 (contracts/tokenizer-loading-v1.yaml), kept tables encode as tables built for each text
+      evidence: FALSIFY-TOK-008 (contracts/tokenizer-loading-v1.yaml), kept tables encode as tables built for each text
       test: crates/aprender-serve/src/gguf/loader_vocab_tests.rs::falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time
   - module: ProvableContracts/Theorems/Quantization/FiveBitCodes.lean
     model_of: realizar::quantize::dequant::q5_0_block

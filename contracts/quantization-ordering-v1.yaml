@@ -169,5 +169,5 @@ qa_gate:
   - alpha_scaling
   - dropout_expectation
   - concrete_sizes
-  pass_criteria: All 5 falsification tests pass
+  pass_criteria: All 6 falsification tests pass
   falsification: Swap Q6K and Q8_0 block sizes to break ordering
