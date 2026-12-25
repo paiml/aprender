@@ -282,6 +282,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     std::fs::create_dir_all(&stub_dir.0).expect("create stub dir");
     let stub_install = stub_dir.0.join("install");
     let stub_systemd = stub_dir.0.join("systemd-run");
+    let systemd_sentinel = stub_dir.0.join("systemd-run.called");
     std::fs::write(
         &stub_install,
         "#!/usr/bin/env bash\necho 'install must not run on existing dir' >&2\nexit 99\n",
@@ -289,7 +290,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     .expect("write stub install");
     std::fs::write(
         &stub_systemd,
-        "#!/usr/bin/env bash\necho 'systemd-run must not run in test' >&2\nexit 98\n",
+        "#!/usr/bin/env bash\nprintf 'called\\n' > \"$SYSTEMD_SENTINEL\"\necho 'systemd-run must not run in test' >&2\nexit 98\n",
     )
     .expect("write stub systemd-run");
     #[cfg(unix)]
@@ -340,6 +341,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
         .env("APR_BIN", "/bin/false")
         .env("SERVE_SCOPE_MODE", "direct")
         .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SYSTEMD_SENTINEL", &systemd_sentinel)
         .env("SERVE_READY_POLLS", "1")
         .env("PATH", &path_env)
         .output()
@@ -348,14 +350,106 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
     let script_stdout = String::from_utf8_lossy(&script_out.stdout);
     assert!(
         script_out.status.code() != Some(99)
-            && script_out.status.code() != Some(98)
+            && !systemd_sentinel.exists()
             && !script_err.contains("install must not run on existing dir")
-            && !script_err.contains("systemd-run must not run in test")
             && (script_err.contains("SERVE_READY_TIMEOUT")
                 || script_stdout.contains("SERVE_READY_TIMEOUT")),
-        "script must skip install -d and systemd-run and reach SERVE_READY_TIMEOUT: rc={:?} stdout={script_stdout} stderr={script_err}",
+        "script must skip install -d and systemd-run and reach SERVE_READY_TIMEOUT: sentinel={} rc={:?} stdout={script_stdout} stderr={script_err}",
+        systemd_sentinel.exists(),
         script_out.status.code()
     );
+
+    // 2a. Positive control for systemd-run sentinel: SERVE_SCOPE_MODE=systemd MUST trip the sentinel.
+    let sys_ctrl = Command::new("bash")
+        .arg(&canary)
+        .arg("--model")
+        .arg("/nonexistent-model.gguf")
+        .arg("--out")
+        .arg(&existing_out_dir.0)
+        .env_remove("HF_ENDPOINT")
+        .env_remove("HUB_UNSHARE_MODE")
+        .env("TMPDIR", &base_tmp)
+        .env("APR_BIN", "/bin/false")
+        .env("SERVE_SCOPE_MODE", "systemd")
+        .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SYSTEMD_SENTINEL", &systemd_sentinel)
+        .env("SERVE_READY_POLLS", "5")
+        .env("PATH", &path_env)
+        .output()
+        .expect("spawn systemd positive control");
+    assert!(
+        systemd_sentinel.exists(),
+        "positive control must observe systemd-run invocation via sentinel: rc={:?} stderr={}",
+        sys_ctrl.status.code(),
+        String::from_utf8_lossy(&sys_ctrl.stderr)
+    );
+    let _ = std::fs::remove_file(&systemd_sentinel);
+
+    // 2d. Existing OUT_DIR owned by another user (e.g. /var/tmp when non-root) must be refused (-O).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata("/var/tmp") {
+            let my_uid = std::fs::metadata(&existing_out_dir.0)
+                .map(|m| m.uid())
+                .unwrap_or(0);
+            if meta.uid() != my_uid {
+                let foreign_out = Command::new("bash")
+                    .arg(&canary)
+                    .arg("--model")
+                    .arg("/nonexistent-model.gguf")
+                    .arg("--out")
+                    .arg("/var/tmp")
+                    .env_remove("HF_ENDPOINT")
+                    .env_remove("HUB_UNSHARE_MODE")
+                    .env("TMPDIR", &base_tmp)
+                    .env("APR_BIN", "/bin/false")
+                    .env("SERVE_SCOPE_MODE", "direct")
+                    .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+                    .env("SYSTEMD_SENTINEL", &systemd_sentinel)
+                    .env("SERVE_READY_POLLS", "1")
+                    .env("PATH", &path_env)
+                    .output()
+                    .expect("spawn foreign OUT_DIR check");
+                let foreign_err = String::from_utf8_lossy(&foreign_out.stderr);
+                assert!(
+                    !foreign_out.status.success()
+                        && foreign_err.contains("OUT_DIR_NOT_OWNED")
+                        && !systemd_sentinel.exists(),
+                    "foreign-owned OUT_DIR must fail with OUT_DIR_NOT_OWNED: rc={:?} stderr={foreign_err}",
+                    foreign_out.status.code()
+                );
+
+                // Also verify nightly_verb_canary.sh rejects foreign-owned OUT_DIR before clear_receipt (exit 3).
+                let verb_canary = repo_root().join("scripts/nightly_verb_canary.sh");
+                let dummy_model = stub_dir.0.join("dummy.gguf");
+                std::fs::write(&dummy_model, b"dummy").expect("write dummy model");
+                let verb_foreign = Command::new("bash")
+                    .arg(&verb_canary)
+                    .arg("--host")
+                    .arg("jetson")
+                    .arg("--model")
+                    .arg(&dummy_model)
+                    .arg("--out")
+                    .arg("/var/tmp")
+                    .env("CANARY_ALLOW_TEST_HOOKS", "1")
+                    .env("CANARY_SYSTEMD_RUN_BIN", &stub_systemd)
+                    .env("SYSTEMD_SENTINEL", &systemd_sentinel)
+                    .env("TMPDIR", &base_tmp)
+                    .output()
+                    .expect("spawn verb canary foreign OUT_DIR check");
+                let verb_err = String::from_utf8_lossy(&verb_foreign.stderr);
+                assert!(
+                    verb_foreign.status.code() == Some(3)
+                        && verb_err.contains("FAIL [jetson] OUT_DIR_NOT_OWNED: /var/tmp")
+                        && !systemd_sentinel.exists(),
+                    "verb canary must reject foreign-owned OUT_DIR with exit 3 before clear_receipt or systemd-run: sentinel={} rc={:?} stderr={verb_err}",
+                    systemd_sentinel.exists(),
+                    verb_foreign.status.code()
+                );
+            }
+        }
+    }
 
     // 2b. Positive control: nonexistent OUT_DIR DOES trigger stub `install` (exit 99),
     //     proving PATH interception is active.
@@ -373,6 +467,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
         .env("APR_BIN", "/bin/false")
         .env("SERVE_SCOPE_MODE", "direct")
         .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SYSTEMD_SENTINEL", &systemd_sentinel)
         .env("SERVE_READY_POLLS", "1")
         .env("PATH", &path_env)
         .output()
@@ -402,6 +497,7 @@ fn setup_and_script_skip_install_d_when_dir_exists() {
         .env("APR_BIN", "/bin/false")
         .env("SERVE_SCOPE_MODE", "direct")
         .env("SERVE_SYSTEMD_RUN_BIN", &stub_systemd)
+        .env("SYSTEMD_SENTINEL", &systemd_sentinel)
         .env("SERVE_READY_POLLS", "1")
         .output()
         .expect("spawn script with missing TMPDIR");

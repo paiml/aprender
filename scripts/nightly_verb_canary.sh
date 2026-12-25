@@ -32,6 +32,7 @@ case "$OUT_DIR" in *..*) echo "ERROR: invalid --out path" >&2; exit 2 ;; esac
 case "$MIN_VERBS" in ""|*[!0-9]*|0*) echo "ERROR: --min-verbs must be >= 1 (got '$MIN_VERBS')" >&2; exit 2 ;; esac
 SCRATCH_ROOT="${CANARY_SCRATCH_ROOT:-${TMPDIR:-/var/tmp}}"; case "$SCRATCH_ROOT" in ""|*..*) echo "ERROR: invalid scratch root" >&2; exit 2 ;; esac
 clear_receipt() { unlink "$OUT_DIR/canary-${HOST}.json" 2>/dev/null || true; unlink "$OUT_DIR/canary-${HOST}.json.sha256" 2>/dev/null || true; }
+if [ -d "$OUT_DIR" ] && [ ! -O "$OUT_DIR" ]; then CAN_CLEAR=0; echo "FAIL [$HOST] OUT_DIR_NOT_OWNED: $OUT_DIR" >&2; exit 3; fi
 if [ -d "$OUT_DIR" ] && [ ! -w "$OUT_DIR" ]; then
   _m="$(stat -c %a "$OUT_DIR" 2>/dev/null || true)"
   if [ -n "$_m" ]; then RESTORE_DIR="$OUT_DIR"; RESTORE_MODE="$_m"; chmod u+w "$OUT_DIR" 2>/dev/null || true; clear_receipt; chmod "$RESTORE_MODE" "$RESTORE_DIR" 2>/dev/null || true; RESTORE_DIR=""; RESTORE_MODE=""; fi
