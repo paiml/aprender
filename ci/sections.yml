@@ -563,6 +563,8 @@ jobs:
         # ([profile.ci]: retries=0, fail-fast). line-tables-only debuginfo now
         # comes from root Cargo.toml [profile.test]; the CARGO_PROFILE_*_DEBUG
         # env vars are kept as belt-and-suspenders.
+        # `--tests`: every test target. -E: two that start Chromium (#5188). The GPU step and
+        # both list steps select the same.
         timeout-minutes: 110
         # safe.directory: the container runs as root over a host-owned /workspace, so
         # git refuses it ("dubious ownership") and the pinned origin/main above never
@@ -586,7 +588,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            bash -c 'cargo nextest run --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --partition "hash:${SHARD}/${SHARDS}"; rc=$?; echo "::group::sccache stats"; sccache --show-stats || true; echo "::endgroup::"; exit "$rc"'
+            bash -c 'cargo nextest run --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --tests -E "not (binary_id(aprender-test-lib::falsify_chromium_driver_is_real) | binary_id(aprender-test-lib::falsify_playbook_drives_a_browser))" --partition "hash:${SHARD}/${SHARDS}"; rc=$?; echo "::group::sccache stats"; sccache --show-stats || true; echo "::endgroup::"; exit "$rc"'
       - name: "Σ-executed: keep the workspace lib junit (the next nextest run overwrites it)"
         if: steps.tier.outputs.tier == 'full'
         # #4433: nextest writes <target>/nextest/ci/junit.xml and every invocation
@@ -619,7 +621,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            cargo nextest run --profile ci -p aprender-gpu -p aprender-cuda-edge --lib
+            cargo nextest run --profile ci -p aprender-gpu -p aprender-cuda-edge -p aprender-compute --tests -E 'not (package(aprender-compute) & kind(lib))'
       - name: "Σ-executed: keep the GPU crates junit (the next nextest run overwrites it)"
         if: steps.tier.outputs.tier == 'full' && (matrix.shard == 2 || matrix.shards == 1)
         # #4433: nextest writes <target>/nextest/ci/junit.xml and every invocation
@@ -653,7 +655,7 @@ jobs:
             -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
-            cargo nextest list --profile ci -p aprender-gpu -p aprender-cuda-edge --lib --message-format json > "$sig/gpu.list.json"
+            cargo nextest list --profile ci -p aprender-gpu -p aprender-cuda-edge -p aprender-compute --tests -E 'not (package(aprender-compute) & kind(lib))' --message-format json > "$sig/gpu.list.json"
           python3 scripts/ci/sigma_executed.py nextest --kind "nextest gpu" --junit "$sig/gpu.junit.xml" --list-json "$sig/gpu.list.json"
       # #5048: the pass rule needs at least one passing test. A run of 0 tests prints "test result: ok. 0 passed",
       # which the old rule accepted. cargo's status stays unread on purpose: the step name says why (SIGSEGV at harness exit).
@@ -685,9 +687,8 @@ jobs:
         # or Makefile, and neither did the contract loader
         # `apr_serve_api_key_auth_contract` that is supposed to promote
         # apr-serve-api-key-auth-v1 from DRAFT to ACTIVE. All 17 tests pass; they
-        # simply never ran. This is also the list that hides such targets: adding
-        # a `tests/*.rs` file does nothing until a fragment under
-        # ci/explicit-test-commands.d/ names it.
+        # simply never ran. The workspace step now runs `--tests`; what it cannot reach
+        # needs a fragment here or a line in scripts/ci/full_run_exceptions.tsv.
         #
         # PMAT-3313 (operator ruling 4, §8 decision): the commands used to be ONE
         # physical line here, `bash -c '<39 commands joined by &&>'`, so any two
@@ -811,7 +812,7 @@ jobs:
             -e CARGO_PROFILE_DEV_DEBUG=0 \
             "$IMAGE" \
             bash -c 'set -euo pipefail
-              cargo nextest list --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --message-format json > /sigma/lib.list.json
+              cargo nextest list --profile ci --workspace --lib --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute --tests -E "not (binary_id(aprender-test-lib::falsify_chromium_driver_is_real) | binary_id(aprender-test-lib::falsify_playbook_drives_a_browser))" --message-format json > /sigma/lib.list.json
               cargo test -p aprender-compute --lib -- --list > /sigma/compute.list.txt
               cargo test -p aprender-compute --lib -- --list --ignored > /sigma/compute.ignored.txt'
           bash scripts/ci_run_explicit_test_commands.sh --list ci/explicit-test-commands.d > "$sig/explicit.list.txt"
