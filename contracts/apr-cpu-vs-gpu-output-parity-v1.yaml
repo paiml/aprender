@@ -594,6 +594,12 @@ falsification_tests:
   test: "cargo test -p apr-cli --lib on_cuda_load_error"
   if_fails: "a forced --gpu silently downgrades to CPU after a parity-gate failure, or an unrelated CUDA error is swallowed as a gate verdict (R-0b, #2971)"
 
+- id: FALSIFY-CPU-GPU-017
+  rule: "CUDA layer-weight and LM-head cache keys are injective across layer, role, and pointer"
+  prediction: "cuda_layer_weight_cache_key and cuda_lm_head_cache_key produce distinct formatted keys across layers, all 8 roles, distinct pointers, and lm_head"
+  test: "cargo test -p aprender-serve --lib test_cuda_layer_weight_cache_key_injectivity"
+  if_fails: "separate Q/K/V or FFN weight clones alias in the CUDA weight cache on recycled heap addresses"
+
 proof_obligations:
 - id: ACVGOP-INV-001
   type: invariant
