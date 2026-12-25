@@ -39,6 +39,29 @@ metadata:
 version: 1
 status: enforced
 date: 2026-06-14
+equations:
+  template_dict_get:
+    formula: |
+      get(d, k, default) = v if (k, v) is in d, also if v is none; else default, or none without one
+    domain: 'a dict of a chat template, its keys all different'
+    invariants:
+      - By definition, once an entry is found; the content is that the place of the entry and the
+        other entries do not matter
+    lean_theorem: ProvableContracts.Inference.DictGet.get_gives_the_entry_or_the_default
+  template_dict_get_none:
+    formula: |
+      get differs from "the default where the value is none" <=> none is stored under k and the
+      default is another value
+    domain: any dict, key and default
+    lean_theorem: ProvableContracts.Inference.DictGet.differs_where_none_is_stored
+  template_dict_get_missing:
+    formula: 'k not in d: the lookup alone gives undefined, which prints as empty text; get gives none'
+    domain: any dict and key, no default
+    lean_theorem: ProvableContracts.Inference.DictGet.lookup_alone_gives_no_value
+  template_dict_get_cases:
+    formula: 'what get gives in each row of the table: entries, key, default'
+    domain: 21 rows in DictGet.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.Inference.DictGet.cases_hold
 
 proof_obligations:
   - id: ASOC-INV-001
@@ -468,6 +491,12 @@ proof_obligations:
       video input (a data: URI, an OpenAI image_url / input_audio / video part, or
       Ollama's images field) is a 422 naming the encoder the model lacks, never a
       200 with a vector of the base64 text.
+  - id: ASOC-INV-025
+    type: invariant
+    property: >
+      TEMPLATE-DICT-GET (#8079): dict.get in a chat template gives the value under the key, a
+      stored none included; for a missing key the default, or none, never undefined.
+    applies_to: template_dict_get
 
 falsification_tests:
   - id: FALSIFY-STOP-TRUNCATE-754
@@ -800,3 +829,9 @@ falsification_tests:
     test_harness: 'cargo test -p aprender-serve --lib max_completion_tokens'
     expected_output: "test result: ok"
     if_fails: 'OpenAI SDK >= 1.40 clients lose their generation cap (the unknown key is ignored) and generation runs to the server default.'
+  - id: FALSIFY-TEMPLATE-GET-8079
+    name: dict_get_is_that_of_the_lean_model
+    prediction: 'For the 64 dicts with up to three keys that hold none, an empty text or a text, every key, one missing key, and no default, none or a text as default, dict_get gives the value of the Lean model (Inference/DictGet.lean) and never undefined.'
+    test: 'cargo test -p aprender-serve --lib falsify_template_get_8079_dict_get_is_that_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'A template of a model file reads a missing or empty field of a message as another value than Python does, and the prompt changes.'
