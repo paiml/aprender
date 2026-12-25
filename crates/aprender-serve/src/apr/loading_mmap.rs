@@ -353,7 +353,10 @@ impl AprV2Model {
             let valid_tied = matches!(name, "lm_head.weight" | "output.weight")
                 && entry.shape.len() == 2
                 && self.metadata.vocab_size.is_none_or(|v| entry.shape[0] == v)
-                && self.metadata.hidden_size.is_none_or(|h| entry.shape[1] == h);
+                && self
+                    .metadata
+                    .hidden_size
+                    .is_none_or(|h| entry.shape[1] == h);
             if valid_tied {
                 const EMBEDS: &[&str] = &[
                     "model.embed_tokens.weight",
@@ -372,7 +375,10 @@ impl AprV2Model {
                 }
             }
             return Err(RealizarError::FormatError {
-                reason: format!("Tensor '{name}' has 0 bytes for non-empty shape {:?}", entry.shape),
+                reason: format!(
+                    "Tensor '{name}' has 0 bytes for non-empty shape {:?}",
+                    entry.shape
+                ),
             });
         }
 
