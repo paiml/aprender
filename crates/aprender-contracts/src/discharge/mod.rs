@@ -5,7 +5,8 @@
 //!   `escape-allowlist.yaml` as `{file, decl, kind, reason, ticket, confirmed_by}`; `confirmed_by: pending` is
 //!   PENDING, and RED only under `--strict` — the scanner and its exemptions are never confirmed by the same run.
 //! - **Roots.** A theorem is contract-bound when a contract's `lean_theorem:` names it: an EXACT name
-//!   (`ProvableContracts.<…>.<decl>`) must name a declaration or it is MISSING-ROOT; a LABEL is matched the way
+//!   (`ProvableContracts.<…>.<decl>`) must name a declaration or it is MISSING-ROOT; so must the `lean.theorem:` of
+//!   an obligation that claims `status: proved` (the prefix may be left out). A LABEL is matched the way
 //!   ONT-4b2 matches it ([`crate::ontology::extract::lean`]), and an unresolved label is held by a non-increasing
 //!   ratchet keyed on the SET in `unresolved-labels.json`: only a label NOT in it fails (by name). The gate never
 //!   writes that file; `make label-ratchet` only shrinks it (PVL-001 infra#992; cop ruling on #4139).
@@ -384,8 +385,33 @@ pub fn bind(tree: &Tree, contract_dir: &Path) -> Binding {
         for r in references {
             bind_one(&mut b, &stem, &r, &theorems, &stmts, &accepted);
         }
+        for r in proved_names(&doc, &theorems) {
+            bind_one(&mut b, &stem, &r, &theorems, &stmts, &accepted);
+        }
     }
     b
+}
+
+/// The theorem of every obligation that claims `lean.status: proved`, by its full name, so that a Challenge file
+/// pins the statement and a claim that names no theorem is a MISSING-ROOT.
+fn proved_names(doc: &serde_yaml::Value, theorems: &BTreeMap<String, Root>) -> BTreeSet<String> {
+    let obligations = doc.get("proof_obligations");
+    let obligations = obligations.and_then(serde_yaml::Value::as_sequence);
+    let lean = obligations
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("lean"));
+    lean.filter(|l| l.get("status").and_then(serde_yaml::Value::as_str) == Some("proved"))
+        .filter_map(|l| l.get("theorem").and_then(serde_yaml::Value::as_str))
+        .map(|t| {
+            let t = t.trim();
+            if theorems.contains_key(t) || t.starts_with("ProvableContracts.") {
+                t.to_string()
+            } else {
+                format!("ProvableContracts.{t}")
+            }
+        })
+        .collect()
 }
 
 fn bind_one(

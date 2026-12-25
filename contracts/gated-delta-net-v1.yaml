@@ -98,11 +98,12 @@ proof_obligations:
   property: State shape preserved
   formal: shape(state_{t+1}) == shape(state_t) == [k_dim, v_dim]
   applies_to: all
+  # Not proved: in the model a write returns the shape it was given by definition, so the theorem says nothing about the write.
   lean:
     theorem: GatedDeltaNet.write_iterate_preserves_shape
     module: ProvableContracts.GatedDeltaNet
     file: lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
-    status: proved
+    status: wip
     mathlib_imports: []
     notes: >-
       Write S_{t+1}=α·S_t+k⊗δ keeps shape [k_dim,v_dim]: the outer product
@@ -114,11 +115,12 @@ proof_obligations:
   property: Causal conv1d
   formal: conv1d output at t depends only on t..t-k+1
   applies_to: all
+  # Not proved: the theorem excludes inputs after t; it does not exclude inputs before t-k+1.
   lean:
     theorem: GatedDeltaNet.conv1d_causal
     module: ProvableContracts.GatedDeltaNet
     file: lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
-    status: proved
+    status: wip
     depends_on:
     - Finset.sum_congr
     - Nat.sub_le
@@ -174,20 +176,20 @@ verification_summary:
   total_obligations: 6
   l2_property_tested: 6
   l3_kani_proved: 0
-  l4_lean_proved: 5
-  l4_sorry_count: 0
+  l4_lean_proved: 3
+  l4_sorry_count: 2
   l4_not_applicable: 1
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
   lean_standalone_verified: false
   notes: >-
-    5 of 6 obligations proved sorry-free in Lean 4 (Mathlib), verified by
+    3 of 6 obligations proved sorry-free in Lean 4 (Mathlib), verified by
     `lake env lean ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean`
     (exit 0, 0 sorry): decay∈(0,1) [GDN-BND-001], write preserves [k_dim,v_dim]
     shape for n steps [GDN-INV-002], causal conv1d finite-support independence
     of future inputs [GDN-INV-003], L2-normalize is a positive scalar multiple
     hence direction-preserving [GDN-INV-004]. The order of the value heads
     [GDN-EQ-006] is proved in Theorems/GatedDeltaNet/HeadBlocks.lean.
-    5 proved + 1 N/A == 6 → L4.
+    3 proved, 2 open and 1 N/A.
     GDN-EQ-005 (SIMD==scalar within 8 ULP) is a runtime floating-point
     reduction-order property with NO exact algebraic identity — genuinely
     l4_not_applicable, verified empirically at L2 by FALSIFY-GDN-005, not faked

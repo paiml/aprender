@@ -72,10 +72,11 @@ proof_obligations:
   formal: No element lost or duplicated — bijection on index pairs
   prose: true
   applies_to: all
+  # Not proved: the theorem says that no two index pairs collide; it does not say that every pair is reached.
   lean:
     theorem: TensorTranspose.swapIdx_injective
     module: ProvableContracts.TensorTranspose
-    status: proved
+    status: wip
     depends_on:
     - TensorTranspose.swapIdx_surjective
     mathlib_imports: []
@@ -86,8 +87,8 @@ verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 2
-  l4_lean_proved: 4
-  l4_sorry_count: 0
+  l4_lean_proved: 3
+  l4_sorry_count: 1
   l4_not_applicable: 1
 kernel_structure:
   phases:

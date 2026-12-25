@@ -54,10 +54,11 @@ proof_obligations:
   property: Zero preservation
   formal: SwiGLU(0, W, V, 0, 0) = 0
   applies_to: all
+  # Not proved: the theorem covers one gate and one value of 0; the projections by W and V are not in it.
   lean:
     theorem: Sigmoid.swiglu_zero_preservation
     module: ProvableContracts.Sigmoid
-    status: proved
+    status: wip
     depends_on:
     - Sigmoid.silu_zero
     - Sigmoid.swiglu_gate_zero
@@ -156,8 +157,8 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 3
-  l4_lean_proved: 5
-  l4_sorry_count: 0
+  l4_lean_proved: 4
+  l4_sorry_count: 1
   l4_not_applicable: 2
   honest_level: L4
   not_applicable_detail:

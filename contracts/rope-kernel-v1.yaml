@@ -37,10 +37,11 @@ proof_obligations:
   property: Output has same dimension as input, all elements finite
   formal: 'len(out) = len(x) ∧ ∀i: isFinite(out_i)'
   requires: ROPE-PRE-001
+  # Not proved: the theorem covers the length only, not that every output is finite.
   lean:
     theorem: ProvableContracts.Rope.ropeList_length
     module: ProvableContracts.Theorems.Rope
-    status: proved
+    status: wip
     notes: 'Length preservation proved over ℝ (RoPE maps ℝ^d → ℝ^d via a per-pair
       map, so len(out)=len(x)); real-valued outputs are always finite, so the
       analytic content is discharged. The f32/IEEE isFinite(out_i) check is a
@@ -68,10 +69,11 @@ proof_obligations:
   property: Relative position encoding
   formal: ⟨RoPE(q, m), RoPE(k, n)⟩ = f(q, k, m-n)
   applies_to: all
+  # Not proved: the theorem covers one pair of coordinates only, not the whole vector.
   lean:
     theorem: ProvableContracts.Rope.rope_relative
     module: ProvableContracts.Theorems.Rope
-    status: proved
+    status: wip
     depends_on:
     - Real.cos_sub
     - Real.sin_sub
@@ -98,8 +100,8 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 8
-  l4_lean_proved: 4
-  l4_sorry_count: 0
+  l4_lean_proved: 2
+  l4_sorry_count: 2
   l4_not_applicable: 3
 kernel_structure:
   phases:

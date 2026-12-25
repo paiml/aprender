@@ -73,11 +73,12 @@ proof_obligations:
     relabeled as Q8_0), and importDtype Q8_0 = none (APR cannot represent the
     per-32-block Q8_0 layout exactly).
   applies_to: all
+  # Not proved: the theorem covers AprQ8 only, not AprQ4 and not the import side.
   lean:
     theorem: GgufExportSymmetry.export_rejects_aprq8
     module: ProvableContracts.GgufExportSymmetry
     file: lean/ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
-    status: proved
+    status: wip
     core_only: true
     mathlib_imports: []
     notes: >-
@@ -141,8 +142,8 @@ verification_summary:
   total_obligations: 6
   l2_property_tested: 6
   l3_kani_proved: 1
-  l4_lean_proved: 4
-  l4_sorry_count: 0
+  l4_lean_proved: 3
+  l4_sorry_count: 1
   l4_not_applicable: 2
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean
   lean_standalone_verified: true

@@ -717,3 +717,35 @@ fn private_theorems_are_not_roots_but_their_escapes_still_scan() {
     assert!(bind(&t, &fx.contracts()).roots.is_empty());
     assert_eq!(escapes(&t).len(), 1);
 }
+
+/// An obligation that claims a proof binds its theorem by name, with or without the root namespace; a name that is
+/// no theorem is missing. Any other status binds nothing.
+#[test]
+fn bind_takes_the_theorem_of_a_proved_obligation() {
+    let fx = Fx::new();
+    let claim = |id: &str, theorem: &str, status: &str| {
+        format!("- id: {id}\n  lean:\n    theorem: {theorem}\n    status: {status}\n")
+    };
+    fx.put(
+        "contracts/gelu-v1.yaml",
+        &format!(
+            "proof_obligations:\n{}{}{}{}- id: none\n",
+            claim("A", "Gelu.gelu_bound", "proved"),
+            claim("B", "ProvableContracts.Orphan.lone", "proved"),
+            claim("C", "Gelu.label", "proved"),
+            claim("D", "Gelu.not_yet", "wip"),
+        ),
+    );
+    let b = bind(&Tree::load(&fx.lean()).expect("load"), &fx.contracts());
+    let roots: Vec<&str> = b.roots.iter().map(|r| r.fqn.as_str()).collect();
+    assert_eq!(
+        roots,
+        [
+            "ProvableContracts.Gelu.gelu_bound",
+            "ProvableContracts.Orphan.lone"
+        ]
+    );
+    let missing = ("gelu-v1".to_string(), "ProvableContracts.Gelu.label".into());
+    assert_eq!(b.missing, [missing].into());
+    assert!(b.unresolved_labels.is_empty());
+}
