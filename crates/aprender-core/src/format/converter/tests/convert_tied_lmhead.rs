@@ -275,15 +275,74 @@ mod tests_convert_tied_lmhead {
         )
         .expect("export MLX");
 
-        // 4. Fail-closed: corrupted 0-byte non-tied tensor and mismatched save_safetensors.
-        let mut bad_writer = AprV2Writer::new(AprV2Metadata::new("llama"));
-        bad_writer.add_tensor("model.norm.weight", TensorDType::F32, vec![4], Vec::new());
-        let bad_bytes = bad_writer.write().expect("write bad apr");
-        let bad_r = AprV2Reader::from_bytes(&bad_bytes).expect("parse bad apr");
-        assert!(
-            bad_r.get_tensor_as_f32("model.norm.weight").is_none(),
-            "corrupted 0-byte non-tied tensor must return None"
-        );
+        // 4. Fail-closed: untied, orphaned, and mismatched 0-byte lm_head.weight
+        // must be refused by get_tensor_as_f32 AND every export format, and
+        // save_safetensors must refuse shape/data mismatch.
+        let make_bad_apr = |fname: &str, tied_flag: bool, with_embed: bool, lm_shape: Vec<usize>| {
+            let mut m = AprV2Metadata::new("llama");
+            m.architecture = Some("llama".to_string());
+            m.vocab_size = Some(8);
+            m.hidden_size = Some(4);
+            m.num_layers = Some(1);
+            m.num_heads = Some(1);
+            m.num_kv_heads = Some(1);
+            m.intermediate_size = Some(8);
+            m.max_position_embeddings = Some(64);
+            m.rope_theta = Some(10_000.0);
+            m.rms_norm_eps = Some(1e-5);
+            m.quantization = Some(QuantizationMetadata {
+                quant_type: "q4_k".to_string(),
+                bits: 4,
+                block_size: Some(256),
+                symmetric: false,
+            });
+            if tied_flag {
+                m.custom
+                    .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+            }
+            let mut w = AprV2Writer::new(m);
+            if with_embed {
+                w.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+            }
+            w.add_tensor("lm_head.weight", TensorDType::F32, lm_shape, Vec::new());
+            w.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+            let p = dir.path().join(fname);
+            std::fs::write(&p, w.write().expect("write bad apr")).expect("save bad apr");
+            p
+        };
+        for (label, p) in [
+            ("untied", make_bad_apr("untied.apr", false, true, vec![8, 4])),
+            ("orphaned", make_bad_apr("orphaned.apr", true, false, vec![8, 4])),
+            ("mismatched", make_bad_apr("mismatched.apr", true, true, vec![4, 4])),
+        ] {
+            let b = std::fs::read(&p).expect("read bad");
+            let br = AprV2Reader::from_bytes(&b).expect("parse bad");
+            assert!(
+                br.get_tensor_as_f32("lm_head.weight").is_none(),
+                "{label}: 0-byte lm_head must return None"
+            );
+            for (fmt_name, fmt, quant) in [
+                ("gguf-raw", ExportFormat::Gguf, None),
+                ("gguf-fp16", ExportFormat::Gguf, Some(QuantizationType::Fp16)),
+                ("safetensors", ExportFormat::SafeTensors, None),
+                ("mlx", ExportFormat::Mlx, None),
+            ] {
+                let out = dir.path().join(format!("{label}-{fmt_name}.out"));
+                assert!(
+                    apr_export(
+                        &p,
+                        &out,
+                        ExportOptions {
+                            format: fmt,
+                            quantize: quant,
+                            ..Default::default()
+                        },
+                    )
+                    .is_err(),
+                    "{label}/{fmt_name}: export must refuse invalid 0-byte lm_head"
+                );
+            }
+        }
 
         let bad_st = dir.path().join("bad.safetensors");
         let mut bad_map: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();

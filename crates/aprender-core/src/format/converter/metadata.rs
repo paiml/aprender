@@ -545,6 +545,31 @@ fn export_mlx(
 
 /// PMAT-252: Raw block passthrough for APR→GGUF export.
 ///
+fn skip_tied_zero_byte_placeholder(
+    reader: &crate::format::v2::AprV2Reader,
+    name: &str,
+    entry: &crate::format::v2::TensorEntry,
+) -> Result<bool> {
+    if entry.size > 0 || entry.element_count() == 0 {
+        return Ok(false);
+    }
+    let tied = crate::format::dequant_ext::resolve_tied_embed_name(
+        reader.metadata(),
+        name,
+        &entry.shape,
+        |c| reader.get_tensor(c).map(|e| (e.size, e.shape.as_slice())),
+    );
+    if tied.is_some() {
+        return Ok(true);
+    }
+    Err(AprenderError::FormatError {
+        message: format!(
+            "Tensor '{name}' has 0 bytes for non-empty shape {:?} (not a valid tied placeholder)",
+            entry.shape
+        ),
+    })
+}
+
 /// Reads raw tensor bytes directly from APR file (Q4K super-blocks, F32 vectors,
 /// etc.) and writes them to GGUF without any dequantization/requantization.
 /// This is LOSSLESS for quantized data — zero quality degradation.
@@ -640,9 +665,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             .ok_or_else(|| AprenderError::FormatError {
                 message: format!("Tensor '{}' missing from index", name),
             })?;
-        // Tied 0-byte lm_head.weight / output.weight placeholder: omit from GGUF
-        // so GGUF loaders tie output projection to token_embd.weight natively.
-        if entry.size == 0 && (*name == "lm_head.weight" || *name == "output.weight") {
+        if skip_tied_zero_byte_placeholder(&reader, name, entry)? {
             continue;
         }
         let raw_bytes = reader
