@@ -77,7 +77,7 @@ start() { # start <index> <fault>: (re)start the fixture server; sets URL
   python3 "$FAKE" --port "$port" --index "$1" --fault "$2" > /dev/null 2>&1 &
   SRV=$!; guard_server "$SRV"
   URL="http://127.0.0.1:$port"
-  for i in $(seq 1 50); do curl -sf "$URL/health" > /dev/null 2>&1 && return 0; sleep 0.1; done
+  for i in $(seq 1 300); do curl -sf "$URL/health" > /dev/null 2>&1 && return 0; sleep 0.1; done
   printf '%s: ENV - fixture server did not come up\n' "$PROG" >&2
   exit 2
 }
@@ -220,11 +220,10 @@ manifest_assert "R4 MUST-RED a sweep that never ran is a refused row per verb, n
   'len(gen) == 2 and all(r["refused"] == "the GPU lock was not had" and r["rc"] is None for r in gen)'
 # #4341: a sweep its timeout kills keeps every cell it finished; only the cells never driven are
 # refused, each naming the kill. Before, plan.json was written at the end, so a killed sweep lost all.
-killed_sweep() { # <routes py>: sweep a 1 s-late server under `timeout 6` (11 cells, ~11 s), then rows; the assertion is the status
-  start normal slow
+killed_sweep() { # <routes py>: sweep the 1 s-late server under `timeout 9` (11 cells, over 11 s), then rows; the assertion is the status
   rm -rf "$TMP/killed"; mkdir -p "$TMP/killed"
-  timeout 6 python3 "$1" sweep --url "$URL" --prompt-list "$TMP/list.jsonl" --prompt-dir "$TMP" \
-    --out-dir "$TMP/killed" --render-url "$URL" --timeout 20 > /dev/null 2>&1
+  timeout 9 python3 "$1" sweep --url "$SLOW_URL" --prompt-list "$TMP/list.jsonl" --prompt-dir "$TMP" \
+    --out-dir "$TMP/killed" --render-url "$SLOW_URL" --timeout 20 > /dev/null 2>&1
   python3 "$1" rows --out-dir "$TMP/killed" --prompt-list "$TMP/list.jsonl" --manifest "$TMP/killed/manifest.jsonl" \
     --engine apr --sha abc --host h --backend gpu > /dev/null 2>&1
   python3 -c 'import json,sys
@@ -233,8 +232,51 @@ done = [r for r in g if r["rc"] == 0 and json.load(open(r["stdout"]))["text"]]
 left = [r for r in g if r["rc"] is None and "killed before this cell ran" in (r["refused"] or "")]
 assert len(g) == 11 and done and left and len(done) + len(left) == 11' "$TMP/killed/manifest.jsonl" 2> /dev/null
 }
-if killed_sweep "$ROUTES_PY"; then ok "R5 a killed sweep keeps its finished cells; the rest are refused rows naming the kill"
-else bad "R5 killed sweep: $(head -c 300 "$TMP/killed/manifest.jsonl" 2> /dev/null)"; fi
+r5_row() {
+  if killed_sweep "$ROUTES_PY"; then ok "R5 a killed sweep keeps its finished cells; the rest are refused rows naming the kill"
+  else bad "R5 killed sweep: $(head -c 300 "$TMP/killed/manifest.jsonl" 2> /dev/null)"; fi
+}
+# SIDE BY SIDE. The rows that sleep (the teardown's 15 s and 10 s waits, the killed sweep's bound) took
+# most of this guard's time and none of its CPU. Each now runs in the background in a directory of its
+# own, with its own fake nvidia-smi and fake kill; what they print is shown and counted at the end.
+declare -A SIDE=()
+side_run() { # side_run COMMAND...: the row's own TMP and failure count, for all it calls
+  local TMP="$SIDE_DIR"
+  local FAILS=0
+  fakes && "$@"
+  [ "$FAILS" = 0 ]
+}
+side() { # side NAME COMMAND...: that row in the background, in the directory side/NAME
+  local name="$1"
+  shift
+  SIDE_DIR="$TMP/side/$name"
+  if ! mkdir -p "$SIDE_DIR" || ! cp "$TMP"/prompt-*.json "$TMP"/maxtok-*.txt "$TMP/list.jsonl" "$SIDE_DIR/"; then exit 2; fi
+  side_run "$@" > "$SIDE_DIR/out" 2>&1 &
+  SIDE["$name"]=$!
+}
+said() { # said NAME: what that row printed, counted here; a row that printed no verdict is a failed one
+  local rc=0
+  local out="$TMP/side/$1/out"
+  wait "${SIDE[$1]}" || rc=$?
+  cat "$out"
+  grep -q '^  \(ok  \|FAIL\) ' "$out" || { printf '  FAIL %s: the row gave no verdict\n' "$1"; rc=1; }
+  ROWS=$((ROWS + 1))
+  if [ "$rc" != 0 ]; then FAILS=$((FAILS + 1)); fi
+}
+fakes() { # the fake nvidia-smi and the fake kill of $TMP, each reading and writing there
+  FAKE_SMI="$TMP/fake-smi"
+  printf '#!/usr/bin/env bash\ncat "%s" 2> /dev/null\n' "$TMP/smi-pids" > "$FAKE_SMI"
+  FAKE_KILL="$TMP/fake-kill"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$TMP/kill.log" > "$FAKE_KILL"
+  chmod +x "$FAKE_SMI" "$FAKE_KILL"
+}
+# One slow server for R5, M18 and M19, so that no two of them can be handed the same port. SRV is
+# emptied so that a later start() leaves it running; guard_server ends it with the guard.
+start normal slow
+SLOW="$SRV"
+SLOW_URL="$URL"
+SRV=
+side r5 r5_row
 
 # #7073: the DRIVER'S OWN serve cell against a server that 404s a model name it does not serve, as
 # apr serve does. The driver's cell_add and serve_wait_line, the library under test, `true` for apr.
@@ -245,7 +287,7 @@ served_cell() { # <fake_apr mode> <cells lib>: leaves $TMP/cell/manifest.jsonl
   FAKE_APR_MODE="$1" python3 "$ROOT/scripts/lib/model_ladder_cells_produce_cases/fake_apr.py" serve --port "$port" > /dev/null 2>&1 &
   SRV=$!; guard_server "$SRV"
   URL="http://127.0.0.1:$port"
-  for i in $(seq 1 50); do curl -sf "$URL/health" > /dev/null 2>&1 && break; sleep 0.1; done
+  for i in $(seq 1 300); do curl -sf "$URL/health" > /dev/null 2>&1 && break; sleep 0.1; done
   rm -rf "$TMP/cell"; mkdir -p "$TMP/cell"
   cp "$TMP/prompt-p1.json" "$TMP/maxtok-p1.txt" "$TMP/cell/"
   printf '%s\n' '["p1", ["serve run"]]' > "$TMP/cell/serve-prompts.jsonl"  # that fake has no stream wire
@@ -313,9 +355,7 @@ unset FAKE_APR_FLAGS FAKE_ARGV
 
 printf -- '--- %s: cell teardown (every server gone, from the process table AND the GPU) ---\n' "$PROG"
 TD="$ROOT/scripts/lib/crux_cell_teardown.sh"
-FAKE_SMI="$TMP/fake-smi"
-printf '#!/usr/bin/env bash\ncat "%s" 2> /dev/null\n' "$TMP/smi-pids" > "$FAKE_SMI"
-chmod +x "$FAKE_SMI"
+fakes
 td_case() { # <label> <want rc> <want state prefix> <td script> [pid files...]
   local label="$1" want="$2" pre="$3" td="$4" rc st
   shift 4
@@ -343,7 +383,7 @@ stubborn() { # a server that ignores SIGTERM; its pid goes to $1
     done
     READY="$ready" exec bash -c 'trap "" TERM; : > "$READY"; i=0; while kill -0 "$PPID" 2> /dev/null && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done'
   ) < /dev/null > /dev/null 2>&1 &
-  while [ ! -e "$ready" ] && [ "$i" -lt 100 ]; do
+  while [ ! -e "$ready" ] && [ "$i" -lt 600 ]; do
     sleep 0.05
     i=$((i + 1))
   done
@@ -385,9 +425,9 @@ t0_case() { # <guard file>
 if t0_case "$GUARD"; then ok "T0 the guard's EXIT trap cleans up in its own shell and never in a child (#5012)"
 else bad "T0 the guard's EXIT trap ran in a child, or did not clean up in its own shell (#5012)"; fi
 : > "$TMP/smi-pids"
-stubborn "$TMP/srv1.pid"
-tdrow "T1 a server that ignores TERM is KILLed, then proven gone" 0 clean "$TD" "$TMP/srv1.pid" "$TMP/absent.pid"
-stub_reap "$TMP/srv1.pid"
+# One line: M23's anchor is the two-space-indented reap inside m_t1, and must stay the only one.
+t1_row() { stubborn "$TMP/srv1.pid"; tdrow "T1 a server that ignores TERM is KILLed, then proven gone" 0 clean "$TD" "$TMP/srv1.pid" "$TMP/absent.pid"; stub_reap "$TMP/srv1.pid"; }
+side t1 t1_row
 # T1b (#5019): a stubborn() server neither pins its caller's lock nor outlives the case that
 # started it. t1b_case loads stubborn, stub_reap, td_case and m_t1 from <guard> into a fresh shell
 # that holds a lock on fd 8. A: start a server, close fd 8, and the lock must be free while the
@@ -435,13 +475,13 @@ else bad "T1b M10's anchor is gone from the teardown (re-anchor M10_ANCHOR: T1b 
 # `kill -TERM 1` / `kill -KILL 1` shut the runner down mid guard-tree (#4120). A survivor
 # is now OUR OWN sleep behind a no-op kill (CRUX_TEARDOWN_KILL), so no row of this table
 # can signal a pid it did not start.
-FAKE_KILL="$TMP/fake-kill"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$TMP/kill.log" > "$FAKE_KILL"
-chmod +x "$FAKE_KILL"
-sleep 60 > /dev/null 2>&1 &
-printf '%s\n' "$!" > "$TMP/srv2.pid"
-CRUX_TEARDOWN_KILL="$FAKE_KILL" tdrow "T2 MUST-RED a server that survives TERM and KILL fails the cell" 1 "FAILED: server" "$TD" "$TMP/srv2.pid"
-kill "$(cat "$TMP/srv2.pid")" 2> /dev/null
+t2_row() {
+  sleep 60 > /dev/null 2>&1 &
+  printf '%s\n' "$!" > "$TMP/srv2.pid"
+  CRUX_TEARDOWN_KILL="$FAKE_KILL" tdrow "T2 MUST-RED a server that survives TERM and KILL fails the cell" 1 "FAILED: server" "$TD" "$TMP/srv2.pid"
+  kill "$(cat "$TMP/srv2.pid")" 2> /dev/null
+}
+side t2 t2_row
 # T2b (#4120) MUST-RED: a pid file naming 1 is REFUSED -- the cell fails and no signal is
 # ever addressed to pid 1. The kill seam records every signal the teardown sends, so the
 # row can prove the negative on any host, including a runner where `kill 1` would land.
@@ -536,7 +576,7 @@ m_c7() { code_case x "$1" ok p1 4 - --backend cpu; }
 mutant "M9 C7 vs the cpu lane run on an apr code that cannot honour it" "$CODE_PY" '    if a.backend == "cpu" and not ctl:' '    if False:' m_c7
 # M17 sits above m_t1: bashrs 7.4.1 reads the quoted `continue` in its anchor as SC2242 when it
 # follows the multi-line m_t1 (#5019).
-mutant "M17 T2b vs pid 1 not refused" "$TD" '    case "$p" in 1) refused="$refused$f "; continue ;; esac' '' m_t2b
+side m17 mutant "M17 T2b vs pid 1 not refused" "$TD" '    case "$p" in 1) refused="$refused$f "; continue ;; esac' '' m_t2b
 m_t1() { # <teardown>: T1's case. The server is reaped whatever the teardown did (#5019)
   local rc=0
   stubborn "$TMP/srv1.pid" || return 0 # no server, no case: the mutant must not count as killed
@@ -544,7 +584,7 @@ m_t1() { # <teardown>: T1's case. The server is reaped whatever the teardown did
   stub_reap "$TMP/srv1.pid"
   return "$rc"
 }
-mutant "M10 T1 vs no KILL escalation" "$TD" "$M10_ANCHOR" '    :' m_t1
+side m10 mutant "M10 T1 vs no KILL escalation" "$TD" "$M10_ANCHOR" '    :' m_t1
 m_t3() { STUBS="${STUBS:-} $TMP/srv3.pid"; sleep 30 > /dev/null 2>&1 & printf '%s\n' "$!" > "$TMP/srv3.pid"; cp "$TMP/srv3.pid" "$TMP/smi-pids"; local rc=0; td_case x 1 "FAILED: pid" "$1" "$TMP/srv3.pid" || rc=1; stub_reap "$TMP/srv3.pid"; return "$rc"; }
 mutant "M11 T3 vs no nvidia-smi check" "$TD" 'if [ "${#pids[@]}" -gt 0 ] && command -v "$SMI" > /dev/null 2>&1; then' 'if false; then' m_t3
 # M20 plants T0's bug in a copy of THIS guard: _cleanup without its main-shell check. The anchor
@@ -562,9 +602,9 @@ mutant "M22 T1b vs a stubborn server that keeps its caller's fds" "$GUARD" "*) $
 mutant "M23 T1b vs an m_t1 that leaves its server running" "$GUARD" "  $T1_REAP" '  :' m_t1b
 m_t4() { : > "$TMP/tdrows/manifest.jsonl"; python3 "$1" rows --out-dir "$TMP/ok" --prompt-list "$TMP/list.jsonl" --manifest "$TMP/tdrows/manifest.jsonl" --engine apr --sha abc --host h --backend gpu --cell-fault "cell teardown FAILED: x" > /dev/null 2>&1; python3 -c 'import json,sys; g=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; g=[r for r in g if r["kind"]=="gen"]; assert g and all(r["refused"] for r in g)' "$TMP/tdrows/manifest.jsonl" 2> /dev/null; }
 mutant "M12 T4 vs a teardown fault that does not reach the rows" "$ROUTES_PY" '        if a.cell_fault:' '        if False:' m_t4
-mutant "M18 R5 vs plan.json written only at the end" "$ROUTES_PY" '                save_plan(a.out_dir, p, cells, not_applicable)
+side m18 mutant "M18 R5 vs plan.json written only at the end" "$ROUTES_PY" '                save_plan(a.out_dir, p, cells, not_applicable)
 ' '' killed_sweep
-mutant "M19 R5 vs undriven cells dropped from the rows" "$ROUTES_PY" '        if p.get("complete") is False:' '        if False:' killed_sweep
+side m19 mutant "M19 R5 vs undriven cells dropped from the rows" "$ROUTES_PY" '        if p.get("complete") is False:' '        if False:' killed_sweep
 
 m_o3() { oracle_assert "$1" "$O3"; }
 mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"]) if spec else None' 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"], "POST /v1/chat/completions") if spec else None' m_o3
@@ -577,6 +617,10 @@ m_x2() { pty_case "$1" "$PX2"; }
 mutant "M14 X2 vs a missing echo read as the reply" "$PTY_PY" '        if k < 0:
             return None, (' '        if False:
             return None, (' m_x2
+
+printf -- '--- %s: the rows that ran side by side ---\n' "$PROG"
+for n in r5 t1 t2 m17 m10 m18 m19; do said "$n"; done
+kill "$SLOW" 2> /dev/null
 
 printf '%s: %d row(s), %d failed\n' "$PROG" "$ROWS" "$FAILS"
 [ "$ROWS" -gt 0 ] || { printf '%s: zero rows ran - that is a broken table, not a pass\n' "$PROG" >&2; exit 1; }
