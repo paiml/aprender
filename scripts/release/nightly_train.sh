@@ -1351,6 +1351,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         '  *graphql*) cat "$STUB_GQL" ;;' \
         '  *actions/runs/7001/attempts/*) jq -r "$q" "$STUB_JOBS" ;;' \
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
+        '  *actions/runs/940/jobs*) [ -n "${STUB_DJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_DJOBS" ;;' \
         '  *actions/runs/950/jobs*) [ -n "${STUB_MJOBS:-}" ] || exit 1; jq -r "$q" "$STUB_MJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
@@ -1406,7 +1407,7 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
     ir_case base schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_asserted_lane_jobs_vote_on_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_ir base
     row inrun_a_lane_row_is_the_run_on_c 0 "$(printf 'l-gpu\tverdict\tgreen\t%s ^cleanroom-gpu$\t7001\t%s\tsuccess\t1' "$INRUN_WF" "$ST_C")" "" -- st_ir base
-    row inrun_reads_the_runs_attempt_once 0 "read=ok calls=5" "" -- st_ir base
+    row inrun_reads_the_runs_attempt_once 0 "read=ok calls=7" "" -- st_ir base
     st_ir_budget() { MAX_CALLS=4; st_ir base; }
     row inrun_adds_its_two_calls_to_the_budget 0 "RELEASABLE H=$ST_C" "attempt not read" -- st_ir_budget
     ir_case red schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$(ir_job 'lanes / cleanroom-gpu' completed '"failure"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
@@ -1481,11 +1482,16 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
     }
     ir_gqld deep "$ST_C" SUCCESS false; ir_gqld deepred "$ST_C" FAILURE false; ir_gqld deepskip "$ST_C" SKIPPED false
     ir_gqld deepx "$ST_X" SUCCESS false; ir_gqld deepcut "$ST_C" SUCCESS true
+    # the job list of run 940 as the REST read gives it: its lanes too count only by their own assert step
+    dj() { printf '{"total_count":%s,"jobs":[%s,%s]}\n' "$2" "$(ir_job deep-doctests completed "\"$1\"" "$3" success)" "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)"; }
+    dj success 2 "$ST_C" > "$tmp/ir/djobs-deep.json"; dj failure 2 "$ST_C" > "$tmp/ir/djobs-deepred.json"
+    dj skipped 2 none > "$tmp/ir/djobs-deepskip.json"; dj success 2 "$ST_X" > "$tmp/ir/djobs-deepx.json"
+    dj success 9 "$ST_C" > "$tmp/ir/djobs-deepcut.json"
     # st_ird NAME GQL -> st_ir NAME over tmp/ir/gql-GQL.json, with the lane l-deep beside the in-run lanes
     st_ird() {
         local ST_IR_LANES="$ST_IR_LANES
 l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$"
-        st_ir "$1" "$tmp/ir/gql-$2.json"
+        STUB_DJOBS="$tmp/ir/djobs-$2.json" st_ir "$1" "$tmp/ir/gql-$2.json"
     }
     row inrun_another_lanes_run_on_c_is_read 0 "$(printf 'l-deep\tverdict\tgreen\t%s ^deep-doctests$\t940\t%s\tsuccess\t1' "$INRUN_WF" "$ST_C")" "NOT RELEASABLE" -- st_ird base deep
     row inrun_another_lanes_failure_is_red 0 "NOT RELEASABLE: l-deep, 940" "RELEASABLE H=" -- st_ird base deepred
@@ -1497,24 +1503,33 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     #   900 picked C but ran on X, then judge ST_IR_LANES; NAME "noread" has no job list, "onc" leaves run 900 on C
     st_lr() {
         local f="$tmp/lr/$1"; mkdir -p "$f"; : > "$f/jobs.json.log"
-        if [ "$1" = onc ]; then cp "$tmp/ir/gql.json" "$f/gql.json"
+        if [[ $1 == onc* ]]; then cp "$tmp/ir/gql.json" "$f/gql.json"
+        elif [ "$1" = tenth ]; then  # nine night runs newer than 900, as nine crons start between 20:00 and 04:30
+            jq -c --arg x "$ST_X" '(.. | objects | select(.databaseId? == 900) | .checkSuite.commit.oid) |= $x | .data.w1.runs.nodes |= (. + [range(901; 910) as $i
+                | (map(select(.databaseId == 900))[0] | .databaseId = $i | .createdAt = "2026-10-04T03:0\($i - 900):00Z")])' "$tmp/ir/gql.json" > "$f/gql.json"
         elif [ "$1" = disp ]; then jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id)) |= (.checkSuite.commit.oid = $x | .event = "workflow_dispatch")' "$tmp/ir/gql.json" > "$f/gql.json"
         else jq -c --argjson id 900 --arg x "$ST_X" '(.. | objects | select(.databaseId? == $id) | .checkSuite.commit.oid) |= $x' "$tmp/ir/gql.json" > "$f/gql.json"; fi
         printf '{"total_count":3,"jobs":[%s,%s,%s]}\n' "$(ir_job pick completed '"success"')" \
             "$(ir_job cleanroom-gpu completed "\"${3:-success}\"" "${2:-$ST_C}" success)" "$(ir_job publish-dryrun completed '"success"' "${4:-$ST_C}" success)" > "$f/jobs.json"
-        local lj="$f/jobs.json"; [ "$1" != noread ] || lj=""
+        local lj="$f/jobs.json"; [[ $1 != *noread ]] || lj=""
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
         COMMIT="$ST_C"; INRUN=""; CALLS=0
-        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$lj" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$lj" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
         printf 'read=%s calls=%s jobreads=%s\n' "$(cat "$f/read")" "$CALLS" "$(wc -l < "$f/jobs.json.log")"
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
     }
     row lanes_a_scheduled_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr base
     row lanes_a_dispatched_run_that_asserted_c_counts_for_c 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr disp
-    row lanes_a_run_already_on_c_reads_no_job_list 0 "jobreads=0" "" -- st_lr onc
+    row lanes_a_run_on_c_is_read_too 0 "jobreads=1" "" -- st_lr onc
+    # a run's head is never what its jobs checked out: only the job's own step says that
+    row lanes_a_run_on_c_that_asserted_another_commit_is_not_c 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_other "$ST_X" success "$ST_X"
+    row lanes_a_run_on_c_with_no_assert_step_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_none none success none
+    row lanes_a_run_on_c_with_an_unread_job_list_is_not_measured 0 "NOT RELEASABLE" "RELEASABLE H=" -- st_lr onc_noread
+    row lanes_the_tenth_newest_night_run_is_still_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr tenth
     row lanes_a_job_that_asserted_another_commit_votes_on_nothing 0 "NOT RELEASABLE" "" -- st_lr other "$ST_X" success
     row lanes_a_red_job_that_asserted_c_is_red 0 "run 900: cleanroom-gpu=failure" "" -- st_lr red "$ST_C" failure
-    row lanes_an_unread_job_list_leaves_the_run_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr noread
-    row lanes_a_run_where_no_job_asserted_c_stays_on_its_head 0 "newest run 900 on ${ST_X:0:10}" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
+    row lanes_an_unread_job_list_leaves_the_run_on_no_commit 0 "newest run 900 on unasserted" "RELEASABLE H=" -- st_lr noread
+    row lanes_a_run_where_no_job_asserted_c_is_on_no_commit 0 "newest run 900 on unasserted" "RELEASABLE H=" -- st_lr none "$ST_X" success "$ST_X"
     # without --in-run the models lane is INRUN_MODELS_WF's own scheduled run, as before
     st_lr2() {
         local f="$tmp/lr/two"; mkdir -p "$f"
@@ -1528,7 +1543,8 @@ l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatc
     row lanes_every_night_run_off_c_is_re_read 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_lr2
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
-        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$tmp/ir/gql.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$tmp/ir/gql.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
         decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line"; awk -F "\t" "\$1 == \"l-mod\"" "$f/lanes.tsv"
     }
     row without_in_run_the_models_lane_is_its_own_run 0 "$(printf 'l-mod\tverdict\tgreen\t%s ^models$\t950\t%s\tsuccess\t1' "$INRUN_MODELS_WF" "$ST_C")" "" -- st_noir
