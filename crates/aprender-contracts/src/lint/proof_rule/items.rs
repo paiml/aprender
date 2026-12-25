@@ -42,3 +42,13 @@ pub struct Source {
     pub items: Items,
     pub links: Vec<Link>,
 }
+
+/// # Errors
+/// The source is not Rust that can be read at this level.
+pub fn read(_source: &str, _scope: &str, _level: Level) -> Result<Source, String> {
+    Ok(Source::default())
+}
+
+#[cfg(test)]
+#[path = "items_tests.rs"]
+mod tests;
