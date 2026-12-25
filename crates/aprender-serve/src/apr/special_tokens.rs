@@ -1,4 +1,3 @@
-
 /// Legacy type alias for APR v2 model
 pub type AprModel = AprV2Model;
 /// Legacy type alias (model types are now in metadata)
@@ -57,10 +56,25 @@ fn is_special_token(token: &str) -> bool {
 
 use memmap2::Mmap;
 
-/// Memory-mapped APR model for fast loading and GPU inference
+#[derive(Debug)]
+enum AprBacking {
+    Mmap(Mmap),
+    Owned(Vec<u8>),
+}
+
+impl AprBacking {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Mmap(m) => &m[..],
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Memory-mapped or in-memory APR model for fast loading and GPU/WASM inference
 ///
 /// Similar to MappedGGUFModel, this provides zero-copy access to APR tensor data.
-/// The file is memory-mapped for fast startup (~36x faster than full file read).
+/// The file is memory-mapped on native targets or backed by owned bytes in WASM.
 #[derive(Debug)]
 pub struct MappedAprModel {
     /// APR header
@@ -69,8 +83,8 @@ pub struct MappedAprModel {
     pub metadata: AprMetadata,
     /// Tensor index
     pub tensors: Vec<TensorEntry>,
-    /// Memory-mapped file data
-    mmap: Mmap,
+    /// Underlying file or in-memory bytes
+    backing: AprBacking,
 }
 
 impl MappedAprModel {
@@ -93,12 +107,20 @@ impl MappedAprModel {
             })?
         };
 
-        Self::from_mmap(mmap)
+        Self::from_backing(AprBacking::Mmap(mmap))
     }
 
-    /// Create from existing memory map
-    fn from_mmap(mmap: Mmap) -> Result<Self> {
-        let data = mmap.get(..).expect("mmap deref to full slice");
+    /// Load an APR model from owned bytes (usable in `wasm32` where mmap is unavailable).
+    ///
+    /// # Errors
+    /// Returns error if bytes have an invalid APR header or truncated metadata.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        Self::from_backing(AprBacking::Owned(bytes))
+    }
+
+    /// Create from existing backing store
+    fn from_backing(backing: AprBacking) -> Result<Self> {
+        let data = backing.as_slice();
 
         // Parse header
         let header = AprHeader::from_bytes(data)?;
@@ -150,20 +172,20 @@ impl MappedAprModel {
             header,
             metadata,
             tensors,
-            mmap,
+            backing,
         })
     }
 
     /// Get raw file data (for tensor access)
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.mmap[..]
+        self.backing.as_slice()
     }
 
     /// Get file size in bytes
     #[must_use]
     pub fn file_size(&self) -> usize {
-        self.mmap.len()
+        self.backing.as_slice().len()
     }
 
     /// Get tensor count
@@ -195,20 +217,20 @@ impl MappedAprModel {
         let start = self.header.data_offset as usize + tensor.offset as usize;
         let end = start + tensor.size as usize;
 
-        if end > self.mmap.len() {
+        let data = self.backing.as_slice();
+        if end > data.len() {
             return Err(RealizarError::FormatError {
                 reason: format!("Tensor {name} extends past EOF"),
             });
         }
 
-        Ok(&self.mmap[start..end])
+        Ok(&data[start..end])
     }
 
     /// GH-321: Convert APR dtype string to GGML qtype using unified enum.
     #[must_use]
     pub fn dtype_to_qtype(dtype: &str) -> u32 {
-        crate::gguf::admitted_from_name(dtype)
-            .map_or(0, crate::gguf::GgmlQuantType::as_id)
+        crate::gguf::admitted_from_name(dtype).map_or(0, crate::gguf::GgmlQuantType::as_id)
     }
 }
 

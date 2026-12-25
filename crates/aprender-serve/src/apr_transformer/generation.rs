@@ -54,9 +54,9 @@ fn process_prompt_tokens(
     }
     let mut logits = Vec::new();
     for (pos, &token) in prompt.iter().enumerate() {
-        let start = std::time::Instant::now();
+        let start = trace.then(std::time::Instant::now);
         logits = model.forward_with_cache(token, cache, pos)?;
-        if trace {
+        if let Some(start) = start {
             eprintln!("[TRACE] Prompt token {}: {:?}", pos, start.elapsed());
         }
     }
@@ -89,9 +89,9 @@ fn generate_next_tokens(
 
         // If we need more tokens, process this one to get logits for the next
         if i < config.max_tokens - 1 {
-            let start = std::time::Instant::now();
+            let start = trace.then(std::time::Instant::now);
             logits = model.forward_with_cache(next_token, cache, output.len() - 1)?;
-            if trace {
+            if let Some(start) = start {
                 eprintln!(
                     "[TRACE] Gen token {} (pos {}): {:?}",
                     i,
@@ -156,9 +156,9 @@ fn forward_with_trace(
     step: usize,
     trace: bool,
 ) -> Result<Vec<f32>> {
-    let start = std::time::Instant::now();
+    let start = trace.then(std::time::Instant::now);
     let logits = model.forward_with_cache(token, cache, pos)?;
-    if trace {
+    if let Some(start) = start {
         eprintln!(
             "[TRACE] Gen token {} (pos {}): {:?}",
             step,
