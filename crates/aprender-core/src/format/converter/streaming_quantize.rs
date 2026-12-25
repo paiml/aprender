@@ -67,11 +67,21 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         .sum();
 
     let mut metadata = build_streaming_q4k_metadata(reader.metadata(), param_count);
-    let has_tied_placeholder = names.iter().any(|name| {
-        (name == "lm_head.weight" || name == "output.weight")
-            && reader.get_tensor(name).is_some_and(|e| e.size == 0)
-    });
-    if has_tied_placeholder {
+    let embed_name = names.iter().find(|n| is_embed_table_name(n)).cloned();
+    let tied_lm_head_name = names
+        .iter()
+        .find(|name| {
+            (*name == "lm_head.weight" || *name == "output.weight")
+                && reader.get_tensor(name).is_some_and(|e| {
+                    e.size == 0
+                        || embed_name.as_deref().is_some_and(|en| {
+                            reader.get_tensor(en).is_some_and(|ee| ee.shape == e.shape)
+                                && reader.get_tensor_as_f32(name) == reader.get_tensor_as_f32(en)
+                        })
+                })
+        })
+        .cloned();
+    if tied_lm_head_name.is_some() {
         metadata
             .custom
             .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
@@ -89,7 +99,7 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
                 message: format!("tensor '{name}' missing from index"),
             })?;
         let shape = entry.shape.clone();
-        if entry.size == 0 && (name == "lm_head.weight" || name == "output.weight") {
+        if tied_lm_head_name.as_deref() == Some(name.as_str()) {
             writer
                 .add_tensor(name.clone(), crate::format::v2::TensorDType::F32, shape, &[])
                 .map_err(|e| AprenderError::FormatError {
