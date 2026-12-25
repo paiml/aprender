@@ -692,6 +692,31 @@ while IFS="$TAB" read -r kind g reason; do
     fi
 done < "$PLAN"
 
+# LONGEST FIRST. The pool ends with its last guard, so a long one that starts late makes everything wait.
+# ci/guard-costs.tsv holds measured seconds and the pool takes the guards in that order, one without a row
+# as 30 s. Only the START order moves; the output keeps the plan's. A wrong or old row costs time only.
+GUARD_COSTS=ci/guard-costs.tsv
+if [ -f "$GUARD_COSTS" ]; then
+    if awk -F'\t' '
+        FILENAME == ARGV[1] { if ($0 ~ /^[ \t]*(#|$)/) next
+                              if (NF != 2 || $2 !~ /^[0-9]+$/) exit 1
+                              secs[$1] = $2; next }
+        { g = $0; sub(/^[0-9]+:/, "", g); printf "%d\t%d\t%s\n", (g in secs) ? secs[g] : 30, FNR, $0 }
+    ' "$GUARD_COSTS" "$WORKLIST" > "$RUN_DIR/costed"; then
+        sort -t "$TAB" -k1,1nr -k2,2n "$RUN_DIR/costed" | cut -f3- > "$RUN_DIR/ordered"
+        # the reordered list must hold the plan's guards and no other: a guard lost here would not run
+        if [ "$(LC_ALL=C sort "$RUN_DIR/ordered")" != "$(LC_ALL=C sort "$WORKLIST")" ]; then
+            printf 'FAIL  guard_tree [order]\n'
+            printf '      | guard_tree: the longest-first list does not hold the guards of the plan -- no run is a verdict.\n'
+            printf '0 checks, 1 failed\n'
+            exit 1
+        fi
+        cp "$RUN_DIR/ordered" "$WORKLIST"
+    else
+        printf 'guard_tree: %s is broken (a row is not PATH<TAB>SECONDS) -- running in the order of names\n' "$GUARD_COSTS" >&2
+    fi
+fi
+
 # THE HEARTBEAT (row 25): names every check still running, every
 # GUARD_TREE_HEARTBEAT seconds, live on stderr. It stops when the `done` file
 # appears and is waited for, never signalled: a forked subshell TERMed early
