@@ -640,7 +640,8 @@ mod tests {
     /// values make 265 scales, so the second super-block is a short one.
     #[test]
     fn test_a_reversed_base_weight_is_quantized_in_its_own_order() {
-        let mut reversed: ndarray::Array1<f32> = (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
+        let mut reversed: ndarray::Array1<f32> =
+            (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
         reversed.invert_axis(ndarray::Axis(0));
         assert!(reversed.as_slice().is_none(), "the weight must have no slice to borrow");
         let expected = quantize_4bit(&reversed.to_vec());
