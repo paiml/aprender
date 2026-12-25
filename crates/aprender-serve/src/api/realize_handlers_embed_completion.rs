@@ -1072,14 +1072,7 @@ async fn try_cached_completions(
     )))
 }
 
-/// End-of-generation markers a decode stops on when the vocabulary has them.
-const EOG_MARKERS: [&str; 5] = [
-    "<|im_end|>",
-    "<|endoftext|>",
-    "<|eot_id|>",
-    "<|end_of_text|>",
-    "<end_of_turn>",
-];
+use crate::chat_template::EOG_MARKERS;
 
 /// aprender#4339: token ids a raw `/v1/completions` decode stops on.
 ///

@@ -31,6 +31,24 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Inference/DecodeLoop.lean
+    model_of: apr_cli::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/qwen4_bench_metrics_tests.rs::falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget
+      evidence: FALSIFY-QWEN4-END-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 16 rows of the table in the Lean file, and 8000 made-up models with budgets from 0 to 6, with and without a stop token
+  - module: ProvableContracts/Theorems/Inference/DictGet.lean
+    model_of: realizar::chat_template::dict_get
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/chat_template_official_tests.rs::falsify_template_get_8079_dict_get_is_that_of_the_lean_model
+      evidence: FALSIFY-TEMPLATE-GET-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 21 rows of the table in the Lean file, and 64 dicts with every key, a missing key and every kind of default
+  - module: ProvableContracts/Theorems/Inference/Qwen4Messages.lean
+    model_of: realizar::chat_template::render_official
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/chat_template_official_tests.rs::falsify_qwen4_prompt_8079_every_message_is_in_the_prompt
+      evidence: FALSIFY-QWEN4-PROMPT-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 9 rows of the table in the Lean file, and every conversation of up to two messages from fifteen, and 400 longer ones, against the prompt of the model
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:

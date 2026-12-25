@@ -21,6 +21,8 @@
 //     .lstrip .rstrip -- measured from the three templates, not guessed -- which minijinja
 //     does not provide. minijinja-contrib's pycompat would, but it is neither in the lock
 //     nor the offline cache, so exactly these six are implemented below.
+//   dict.get. The template a Qwen4 GGUF carries reads messages, content parts and tools
+//     with `.get(key[, default])` (#8079); it is the one map method provided.
 //   raise_exception. Templates call it on invalid input; it must be an error, not a
 //     silently rendered empty string.
 //
@@ -30,15 +32,24 @@
 // enable_thinking: None leaves the variable UNDEFINED, so the template's own default
 // applies -- as llama.cpp does when it is not passed.
 
-/// The six Python `str` methods the Qwen2.5 / Qwen3 / Qwen3.5 templates call (#3990).
-/// Anything else is an error rather than a guess.
-fn official_template_str_method(
+/// The Python methods model templates call: six of `str`, for Qwen2.5 / Qwen3 / Qwen3.5
+/// (#3990), and `dict.get`, for Qwen4 (#8079). Anything else is an error, not a guess.
+fn official_template_method(
     _state: &minijinja::State,
     value: &minijinja::Value,
     method: &str,
     args: &[minijinja::Value],
 ) -> Result<minijinja::Value, minijinja::Error> {
     use minijinja::{Error, ErrorKind, Value};
+    if value.kind() == minijinja::value::ValueKind::Map {
+        return match method {
+            "get" => dict_get(value, args),
+            _ => Err(Error::new(
+                ErrorKind::UnknownMethod,
+                format!("dict.{method} is not provided (#8079: only dict.get is)"),
+            )),
+        };
+    }
     let Some(s) = value.as_str() else {
         return Err(Error::new(
             ErrorKind::UnknownMethod,
@@ -67,6 +78,29 @@ fn official_template_str_method(
             format!("str.{method} is not provided (#3990 implements only what the templates call)"),
         )),
     }
+}
+
+/// Python's `dict.get(key[, default])`: the value under `key`, a `none` that is there
+/// included; for a missing key the default, or `none`. Never undefined, which would
+/// render as an empty string.
+fn dict_get(
+    map: &minijinja::Value,
+    args: &[minijinja::Value],
+) -> Result<minijinja::Value, minijinja::Error> {
+    use minijinja::{Error, ErrorKind, Value};
+    // Python's takes no keyword: a `default=` must not pass as the default itself.
+    let (Some(key), 1..=2, false) = (args.first(), args.len(), args.iter().any(Value::is_kwargs))
+    else {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "dict.get takes a key and an optional default",
+        ));
+    };
+    let found = map.get_item(key)?;
+    if !found.is_undefined() {
+        return Ok(found);
+    }
+    Ok(args.get(1).cloned().unwrap_or_else(|| Value::from(())))
 }
 
 /// Positional argument `i` as a string; `None`/undefined count as absent (Python's default).
@@ -260,7 +294,7 @@ pub fn render_official_with_tools(
     env.set_recursion_limit(MAX_RECURSION_DEPTH);
     env.set_trim_blocks(true);
     env.set_lstrip_blocks(true);
-    env.set_unknown_method_callback(official_template_str_method);
+    env.set_unknown_method_callback(official_template_method);
     env.add_filter("tojson", py_tojson);
     env.add_function(
         "raise_exception",

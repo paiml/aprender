@@ -430,3 +430,242 @@ mod tools_reach_the_template_4650 {
         );
     }
 }
+
+// #8079: the template a public Qwen4 GGUF carries reads its messages as dicts
+// (`message.get('role')`). The goldens were derived by reading it; see the README beside them.
+#[cfg(test)]
+mod qwen4_gguf_template_8079 {
+    use super::*;
+
+    macro_rules! golden {
+        ($file:literal) => {
+            include_str!(concat!("../tests/fixtures/qwen4_gguf_unsloth/", $file))
+        };
+    }
+    const TEMPLATE: &str = golden!("chat_template.jinja");
+
+    fn render(template: &str, messages: &[ChatMessage], thinking: Option<bool>) -> String {
+        render_official(template, None, None, messages, true, thinking)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn one_user_message_is_the_golden_prompt() {
+        let hi = [ChatMessage::user("Hi")];
+        assert_eq!(
+            render(TEMPLATE, &hi, Some(false)),
+            golden!("no_thinking.txt")
+        );
+        assert_eq!(render(TEMPLATE, &hi, Some(true)), golden!("thinking.txt"));
+        // Left undefined, the template thinks.
+        assert_eq!(render(TEMPLATE, &hi, None), golden!("thinking.txt"));
+    }
+
+    #[test]
+    fn system_and_earlier_turns_are_the_golden_prompt() {
+        let history = [
+            ChatMessage::system("Be brief."),
+            ChatMessage::user("Hi"),
+            ChatMessage::assistant("Hello!"),
+            ChatMessage::user("2+2?"),
+            ChatMessage::assistant("4"),
+            ChatMessage::user("Bye"),
+        ];
+        let got = render(TEMPLATE, &history, Some(false));
+        assert_eq!(got, golden!("system_two_turns.txt"));
+        let one_turn = [
+            ChatMessage::user("Hi"),
+            ChatMessage::assistant(" Hello!\n"),
+            ChatMessage::user("Bye"),
+        ];
+        let got = render(TEMPLATE, &one_turn, Some(true));
+        assert_eq!(got, golden!("earlier_assistant.txt"));
+    }
+
+    const END: &str = "<|im_end|>\n";
+
+    /// The model of `Inference/Qwen4Messages.lean`, line by line: `opening`, `block`, `closing`.
+    fn lean_prompt(messages: &[ChatMessage], thinking: bool) -> String {
+        let effort = if thinking { "high" } else { "off" };
+        let mut prompt = format!("<|im_start|>system\nReasoning effort is set to {effort}.{END}");
+        for m in messages {
+            let (name, body) = match m.role.as_str() {
+                "assistant" => ("assistant", format!("<think></think>{}", m.content.trim())),
+                "tool" => ("tool", format!("{}\n", m.content)),
+                "developer" => ("system", m.content.clone()),
+                role => (role, m.content.clone()),
+            };
+            prompt.push_str(&format!("<|im_start|>{name}\n{body}{END}"));
+        }
+        let closed = if thinking { "" } else { "</think>" };
+        prompt + "<|im_start|>assistant\n<think>" + closed
+    }
+
+    /// The role and the text of each message, read from the prompt alone.
+    fn read_back(prompt: &str) -> Vec<(String, String)> {
+        let mut blocks: Vec<&str> = prompt.split(END).collect();
+        blocks.pop();
+        let read = blocks[1..].iter().map(|block| {
+            let block = block.strip_prefix("<|im_start|>").expect("a block");
+            let (role, body) = block.split_once('\n').expect("a role");
+            let text = match role {
+                "assistant" => body.strip_prefix("<think></think>").expect("no thinking"),
+                "tool" => body.strip_suffix('\n').expect("a line end"),
+                _ => body,
+            };
+            (role.to_string(), text.to_string())
+        });
+        read.collect()
+    }
+
+    /// The rows of `cases` in the Lean file: messages, thinking and the prompt in pieces.
+    fn the_rows_of_the_lean_table_are_rendered() {
+        const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/Qwen4Messages.lean");
+        type Row = (Vec<(String, String)>, bool, Vec<String>);
+        for (said, thinking, prompt) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+            let said = said.iter();
+            let talk: Vec<ChatMessage> = said.map(|m| ChatMessage::new(&*m.0, &*m.1)).collect();
+            let got = render(TEMPLATE, &talk, Some(thinking));
+            assert_eq!(got, prompt.concat(), "{talk:?}");
+        }
+    }
+
+    /// FALSIFY-QWEN4-PROMPT-8079: no message is lost or moved, and the Lean model is the prompt
+    #[test]
+    fn falsify_qwen4_prompt_8079_every_message_is_in_the_prompt() {
+        the_rows_of_the_lean_table_are_rendered();
+        let texts = ["", " Grüße\n\n", "a <b> </think>\nuser\tx"];
+        let roles = ["system", "developer", "user", "assistant", "tool"];
+        let all: Vec<ChatMessage> = roles
+            .iter()
+            .flat_map(|role| texts.map(|text| ChatMessage::new(*role, text)))
+            .collect();
+        let mut talks: Vec<Vec<ChatMessage>> = vec![Vec::new()];
+        for first in &all {
+            talks.push(vec![first.clone()]);
+            talks.extend(all.iter().map(|m| vec![first.clone(), m.clone()]));
+        }
+        // Longer ones: digits to the base 15 of a few hundred spread numbers
+        for n in 0..400_usize {
+            let digits = (0..3 + n % 4).map(|place| n * 7919 / 15_usize.pow(place as u32) % 15);
+            talks.push(digits.map(|digit| all[digit].clone()).collect());
+        }
+        for talk in &talks {
+            let said = talk.iter().map(|m| match m.role.as_str() {
+                "developer" => ("system".to_string(), m.content.clone()),
+                "assistant" => (m.role.clone(), m.content.trim().to_string()),
+                _ => (m.role.clone(), m.content.clone()),
+            });
+            let said: Vec<_> = said.collect();
+            for thinking in [false, true] {
+                let prompt = render(TEMPLATE, talk, Some(thinking));
+                assert_eq!(prompt, lean_prompt(talk, thinking), "{talk:?}");
+                assert_eq!(read_back(&prompt), said, "{talk:?}");
+            }
+        }
+        let critic = [ChatMessage::new("critic", "Hi")];
+        assert!(render_official(TEMPLATE, None, None, &critic, true, None).is_err());
+    }
+
+    #[test]
+    fn a_tool_schema_reaches_the_prompt() {
+        let tools = serde_json::json!([{"function": {"name": "now"}, "type": "function"}]);
+        let hi = [ChatMessage::user("Hi")];
+        let got = render_official_with_tools(TEMPLATE, None, None, &hi, true, None, Some(&tools))
+            .expect("tools render");
+        let block =
+            "<tools>\n{\"function\": {\"name\": \"now\"}, \"type\": \"function\"}\n</tools>";
+        assert!(got.contains(block), "{got}");
+    }
+
+    #[test]
+    fn dict_get_answers_as_python_does() {
+        let hi = [ChatMessage::user("Hi")];
+        let probe = concat!(
+            "{{ messages[0].get('role') }}|{{ messages[0].get('no') is none }}|",
+            "{{ messages[0].get('no', 'd') }}|{{ {'a': none}.get('a', 'd') is none }}",
+        );
+        assert_eq!(render(probe, &hi, None), "user|true|d|true");
+    }
+
+    /// `get` of `ProvableContracts/Theorems/Inference/DictGet.lean`; `none` is `None`.
+    fn lean_get<'a>(
+        dict: &[(&str, Option<&'a str>)],
+        key: &str,
+        default: Option<Option<&'a str>>,
+    ) -> Option<&'a str> {
+        match dict.iter().find(|entry| entry.0 == key) {
+            Some(entry) => entry.1,
+            None => default.unwrap_or(None),
+        }
+    }
+
+    /// The rows of `cases` in the Lean file: entries, key, default and answer. `none` is `[]` there.
+    fn the_rows_of_the_lean_table_are_answered() {
+        use minijinja::Value;
+        const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DictGet.lean");
+        type Held = Vec<String>;
+        type Row = (Vec<(String, Held)>, String, Vec<Held>, Held);
+        let value = |held: &Held| Value::from_serialize(held.first());
+        for (dict, key, default, answer) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+            let map = dict.iter().map(|(key, held)| (key.clone(), value(held)));
+            let map: std::collections::BTreeMap<String, Value> = map.collect();
+            let mut args = vec![Value::from(key.as_str())];
+            args.extend(default.iter().map(value));
+            let got = dict_get(&Value::from_serialize(&map), &args).expect("dict.get answers");
+            assert!(!got.is_undefined(), "{dict:?}.get({key}, {default:?})");
+            let text = (!got.is_none()).then(|| got.to_string());
+            assert_eq!(
+                text.as_ref(),
+                answer.first(),
+                "{dict:?}.get({key}, {default:?})"
+            );
+        }
+    }
+
+    /// FALSIFY-TEMPLATE-GET-8079: `dict_get` is the function the Lean file speaks about.
+    #[test]
+    fn falsify_template_get_8079_dict_get_is_that_of_the_lean_model() {
+        use minijinja::Value;
+        the_rows_of_the_lean_table_are_answered();
+        let stored = [None, Some(""), Some("x")];
+        // Each of the three keys is missing or holds one of the three values
+        for n in 0..64_usize {
+            let digits = [("a", n % 4), ("b", n / 4 % 4), ("c", n / 16)];
+            let held = digits.iter().filter(|digit| digit.1 > 0);
+            let dict: Vec<_> = held.map(|&(key, i)| (key, stored[i - 1])).collect();
+            let map: std::collections::BTreeMap<_, _> = dict.iter().copied().collect();
+            let map = Value::from_serialize(&map);
+            for (key, i) in ["a", "b", "c", "d"]
+                .iter()
+                .flat_map(|key| (0..4).map(move |i| (key, i)))
+            {
+                let default = (i > 0).then(|| stored[i - 1]);
+                let mut args = vec![Value::from(*key)];
+                args.extend(default.map(Value::from_serialize));
+                let got = dict_get(&map, &args).expect("dict.get answers");
+                assert!(!got.is_undefined(), "{dict:?}.get({key}, {default:?})");
+                let text = (!got.is_none()).then(|| got.to_string());
+                let lean = lean_get(&dict, key, default);
+                assert_eq!(text.as_deref(), lean, "{dict:?}.get({key}, {default:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn every_other_dict_method_and_a_bad_get_are_errors() {
+        let hi = [ChatMessage::user("Hi")];
+        for (probe, named) in [
+            ("{{ messages[0].keys() }}", "keys"),
+            ("{{ messages[0].items() }}", "items"),
+            ("{{ messages[0].get() }}", "get"),
+            ("{{ messages[0].get('a', 1, 2) }}", "get"),
+            ("{{ messages[0].get('a', default=1) }}", "get"),
+            ("{{ 'x'.get('a') }}", "get"),
+        ] {
+            let got = render_official(probe, None, None, &hi, false, None);
+            let error = got.expect_err(probe).to_string();
+            assert!(error.contains(named), "{probe}: {error}");
+        }
+    }
+}

@@ -253,6 +253,14 @@ falsification_tests:
     assert!(output.ends_with("<think>\n</think>\n"), "thinking block must be at end");
   file: src/chat_template_qwen3_nothink.rs
   if_fails: Missing pre-filled think block causes model to generate thinking tokens
+
+- id: FALSIFY-CT-007
+  rule: A GGUF's own template reads its messages with dict.get (#8079)
+  prediction: the Qwen4 GGUF template renders its golden prompts; dict.get answers as Python's does, every other dict method is an error
+  test: |
+    cargo test -p aprender-serve --lib qwen4_gguf_template_8079
+  file: src/chat_template_official_tests.rs
+  if_fails: The model's own template fails to render and the request is refused, or a missing key renders as empty text
 kani_harnesses:
 - id: KANI-CT-001
   obligation: Qwen3 never gets ChatML template
