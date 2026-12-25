@@ -109,6 +109,8 @@ pub(crate) fn run(
         split_prompt,
         language: language.map(String::from),
         task: task.map(String::from),
+        // The flag reaches the guard, and this place, through this variable.
+        revalidate: std::env::var("APR_F2_REVALIDATE").is_ok_and(|v| v == "1"),
         chat_template,
         thinking,
         logprobs_top_k,

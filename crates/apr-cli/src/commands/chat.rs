@@ -149,6 +149,7 @@ pub(crate) fn run(
     inspect: bool,
     force_cpu: bool,
     accel_forced: bool,
+    backend: Option<&str>,
     trace: bool,
     trace_steps: Option<&[String]>,
     trace_verbose: bool,
@@ -184,7 +185,10 @@ pub(crate) fn run(
     #[cfg(feature = "inference")]
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
         // The options with no field in `ChatConfig`; `chat_qwen4` decides on every field.
+        // A forced accelerator is CUDA here, and `--no-gpu` is stronger than both flags.
+        let wgpu = accel_forced && backend == Some("wgpu");
         chat_qwen4::refuse_unbuilt_flags(&[
+            (wgpu, "--backend wgpu"),
             (trace_steps.is_some(), "--trace-steps"),
             (trace_verbose, "--trace-verbose"),
             (!matches!(trace_level, "basic" | "none"), "--trace-level"),
@@ -239,7 +243,7 @@ pub(crate) fn run(
     }
 
     // trace_steps, trace_verbose, trace_level reserved for future use
-    let _ = (trace_steps, trace_verbose, trace_level, profile);
+    let _ = (trace_steps, trace_verbose, trace_level, profile, backend);
 
     let config = ChatConfig {
         temperature,
