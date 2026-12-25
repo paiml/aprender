@@ -305,6 +305,7 @@ d='@DIR@'
 if [ "$5" = --self-test ]; then
   echo self-test >> "$d/calls"
   [ -e "$d/self-test-fails" ] && exit 1
+  [ -e "$d/self-test-rewrites" ] && echo x >> "$d/lean/scripts/Comparator.lean"
   printf 'ok    sha256 a\nok    sha256 b\nok    sha256 c\n'; exit 0
 fi
 [ "$3" = --run ] || exit 0
@@ -316,6 +317,9 @@ for f in "$@"; do
   [ -e "$d/hang/$n" ] && sleep 60
   [ -e "$d/rows/$n" ] && cat "$d/rows/$n"
   [ -e "$d/bad/$n" ] && rc=1
+  [ -e "$d/slow/$n" ] && sleep 2
+  [ -e "$d/add/$n" ] && echo x > "$d/lean/Challenge/z99.lean"
+  [ -e "$d/rewrite/$n" ] && echo x >> "$d/lean/scripts/Comparator.lean"
 done
 exit $rc
 "#;
@@ -470,4 +474,64 @@ fn a_failing_self_test_starts_no_comparison() {
     fx.write("self-test-fails", "");
     assert_rc(&fx.check(), 1, "--self-test");
     assert_eq!(calls(&fx), ["self-test"]);
+}
+
+/// `--lake-timeout` is one limit for all starts together: three starts of 2 s each do not fit into 5 s.
+#[test]
+fn starts_that_each_fit_the_limit_but_not_together_time_out() {
+    let fx = many(9);
+    for i in [1, 5, 9] {
+        fx.write(&format!("slow/e{i:02}.lean"), "");
+    }
+    let r = fx.pv(&[
+        "discharge",
+        "check",
+        "lean",
+        "--comparator",
+        "--lake-timeout",
+        "5",
+    ]);
+    assert_rc(&r, 1, "timed out after 5s");
+    starts(&fx);
+}
+
+/// A file that rewrites the judge while it is elaborated would be judged by its own script in the next start.
+#[test]
+fn a_script_that_changes_during_a_start_stops_the_next_one() {
+    let fx = many(9);
+    fx.write("rewrite/e01.lean", "");
+    assert_rc(&fx.check(), 1, "Comparator.lean changed");
+    assert_eq!(calls(&fx).len(), 2, "{:?}", calls(&fx));
+}
+
+/// The script that was tested is the one that judges.
+#[test]
+fn a_script_that_changes_during_the_self_test_starts_no_comparison() {
+    let fx = many(9);
+    fx.write("self-test-rewrites", "");
+    assert_rc(&fx.check(), 1, "Comparator.lean changed");
+    assert_eq!(calls(&fx), ["self-test"]);
+}
+
+/// Two starts are already several: the second prints no row.
+#[test]
+fn two_starts_of_which_one_prints_no_row_reject() {
+    let fx = many(6);
+    for i in 4..=6 {
+        fx.write(&challenge(i), "-- declares nothing\n");
+        std::fs::remove_file(fx.path(&format!("rows/e{i:02}.lean"))).expect("rm");
+    }
+    let r = fx.check();
+    assert_rc(&r, 1, "printed no row");
+    assert!(r.1.contains("(start 2/2, "), "{}", r.1);
+    starts(&fx);
+}
+
+/// The files compared are counted against the directory as it stands after the last start.
+#[test]
+fn a_challenge_file_that_appears_during_a_start_rejects() {
+    let fx = many(9);
+    fx.write("add/e01.lean", "");
+    assert_rc(&fx.check(), 1, "9 of 10 Challenge file(s) compared");
+    starts(&fx);
 }
