@@ -218,8 +218,8 @@ metadata:
 
     confidence:
       command: "cargo run -q -p aprender-ci-tools -- dogfood-baseline  # section: totals"
-      low_and_uncovered: 204
-      direction: "may only DECREASE -- 204 is a ceiling"
+      low_and_uncovered: 203
+      direction: "may only DECREASE -- 203 is a ceiling"
       note: >
         A row that is BOTH low-confidence and ungated is doubly dark: nothing
         checks it, and the ledger itself is unsure what it claims.
@@ -496,7 +496,7 @@ falsification_tests:
 
 - id: F-DOGCOV-007
   rule: doubly-dark rows never grow
-  prediction: "rows that are BOTH low-confidence and ungated stay <= 204"
+  prediction: "rows that are BOTH low-confidence and ungated stay <= 203"
   test: |
     python3 - <<'EOF'
     import csv
@@ -504,14 +504,14 @@ falsification_tests:
     n = sum(1 for r in rows
             if r['confidence'].strip().lower() == 'low'
             and r['in_dogfood_skill'].strip().lower() != 'yes')
-    print(f"{n} low-confidence AND ungated (baseline 204)")
-    assert n <= 204, f"grew to {n}"
+    print(f"{n} low-confidence AND ungated (baseline 203)")
+    assert n <= 203, f"grew to {n}"
     EOF
   if_fails: >
     A row that is both low-confidence and ungated is doubly dark -- nothing
     checks it, and the ledger is unsure what it even claims. Growth here means
     the audit is losing ground faster than the gates gain it.
-  mutation: "set one high-confidence covered row to low + no; the count must exceed 204"
+  mutation: "set one high-confidence covered row to low + no; the count must exceed 203"
 
 - id: F-DOGCOV-008
   rule: every declared binary is actually probed
