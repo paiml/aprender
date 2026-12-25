@@ -6,12 +6,15 @@ Pure Lean 4 specification and proofs backing `contracts/tied-embeddings-v1.yaml`
 
 namespace ProvableContracts.Embedding
 
+/-- Primary canonical embedding tensor name (first entry of `TIED_EMBED_CANDIDATES`). -/
+def canonicalEmbedName : String := "model.embed_tokens.weight"
+
 /-- Output-layer tensor names eligible for 0-byte tied-embedding resolution. -/
 def tiedOutputNames : List String := ["lm_head.weight", "output.weight"]
 
 /-- Canonical embedding tensor names searched in priority order (`TIED_EMBED_CANDIDATES`). -/
 def tiedEmbedCandidates : List String :=
-  [ "model.embed_tokens.weight", "embed_tokens.weight", "token_embd.weight"
+  [ canonicalEmbedName, "embed_tokens.weight", "token_embd.weight"
   , "tok_embeddings.weight", "transformer.wte.weight", "wte.weight"
   , "embeddings.word_embeddings.weight" ]
 
@@ -48,14 +51,14 @@ def resolveTiedEmbedName (m : AprContainerMeta) (name : String)
     | _ => none
 
 /-- A 0-byte tied output layer with matching 2-D `[v, h]` shape and a non-empty
-    `"model.embed_tokens.weight"` resolves to `"model.embed_tokens.weight"`. -/
+    `canonicalEmbedName` resolves to `canonicalEmbedName`. -/
 theorem zero_byte_tied_output_reads_embedding
     (m : AprContainerMeta) (name : String) (v h : Nat)
     (htied : m.tiedEmbeddings = true) (hout : isTiedOutputName name = true)
     (hvocab : match m.vocabSize with | some mv => mv = v | none => True)
     (hhidden : match m.hiddenSize with | some mh => mh = h | none => True)
-    (hembed : hasNonEmptyTensorWithShape m.tensors "model.embed_tokens.weight" [v, h] = true) :
-    resolveTiedEmbedName m name [v, h] = some "model.embed_tokens.weight" := by
+    (hembed : hasNonEmptyTensorWithShape m.tensors canonicalEmbedName [v, h] = true) :
+    resolveTiedEmbedName m name [v, h] = some canonicalEmbedName := by
   unfold resolveTiedEmbedName
   simp only [htied, hout, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   have hv : (match m.vocabSize with | some mv => mv == v | none => true) = true := by
@@ -75,7 +78,7 @@ theorem zero_byte_untied_refused (m : AprContainerMeta) (name : String) (shape :
     resolveTiedEmbedName m name shape = none := by
   simp [resolveTiedEmbedName, huntied]
 
-/-- A 0-byte tensor whose name is neither `"lm_head.weight"` nor `"output.weight"` is refused. -/
+/-- A 0-byte tensor whose name is not a tied output name is refused. -/
 theorem zero_byte_non_output_refused (m : AprContainerMeta) (name : String) (shape : List Nat)
     (hnot : isTiedOutputName name = false) :
     resolveTiedEmbedName m name shape = none := by
@@ -111,13 +114,19 @@ theorem zero_byte_hidden_mismatch_refused (m : AprContainerMeta) (name : String)
   · simp [h1]
   · simp only [h1, hh]; simp [beq_false_of_ne hne]
 
-/-- If every tensor in the container has 0 payload bytes, resolution is refused. -/
-theorem zero_byte_empty_embed_refused (m : AprContainerMeta) (name : String) (v h : Nat)
-    (hempty : ∀ e ∈ m.tensors, e.payloadBytes = 0) :
+/-- If every embedding candidate in `m.tensors` has a shape different from `[v, h]`,
+    resolution is refused (proves embedding-shape comparison). -/
+theorem zero_byte_embed_shape_mismatch_refused (m : AprContainerMeta) (name : String) (v h : Nat)
+    (hshape : ∀ e ∈ m.tensors, e.name ∈ tiedEmbedCandidates → e.shape ≠ [v, h]) :
     resolveTiedEmbedName m name [v, h] = none := by
-  have hnone : ∀ cand, hasNonEmptyTensorWithShape m.tensors cand [v, h] = false := by
-    intro cand; unfold hasNonEmptyTensorWithShape; rw [List.any_eq_false]
-    intro e he; simp [hempty e he]
+  have hnone : ∀ cand ∈ tiedEmbedCandidates, hasNonEmptyTensorWithShape m.tensors cand [v, h] = false := by
+    intro cand hcand; unfold hasNonEmptyTensorWithShape; rw [List.any_eq_false]
+    intro e he; intro hmatch
+    have hname : e.name = cand := by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmatch; exact hmatch.1.1
+    have heq : e.shape = [v, h] := by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmatch; exact hmatch.2
+    exact hshape e he (hname ▸ hcand) heq
   unfold resolveTiedEmbedName
   by_cases h1 : (!m.tiedEmbeddings || !isTiedOutputName name) = true
   · simp [h1]
@@ -125,6 +134,32 @@ theorem zero_byte_empty_embed_refused (m : AprContainerMeta) (name : String) (v 
     by_cases h2 : (!(match m.vocabSize with | some mv => mv == v | none => true) ||
                    !(match m.hiddenSize with | some mh => mh == h | none => true)) = true
     · simp [h2]
-    · simp only [h2]; simp [tiedEmbedCandidates, hnone]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      rw [List.find?_eq_none]
+      intro cand hcand; simp [hnone cand hcand]
+
+/-- If every embedding candidate in `m.tensors` has 0 payload bytes, resolution is refused. -/
+theorem zero_byte_empty_embed_refused (m : AprContainerMeta) (name : String) (v h : Nat)
+    (hempty : ∀ e ∈ m.tensors, e.name ∈ tiedEmbedCandidates → e.payloadBytes = 0) :
+    resolveTiedEmbedName m name [v, h] = none := by
+  have hnone : ∀ cand ∈ tiedEmbedCandidates, hasNonEmptyTensorWithShape m.tensors cand [v, h] = false := by
+    intro cand hcand; unfold hasNonEmptyTensorWithShape; rw [List.any_eq_false]
+    intro e he; intro hmatch
+    have hname : e.name = cand := by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmatch; exact hmatch.1.1
+    have hpos : e.payloadBytes > 0 := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hmatch; exact hmatch.1.2
+    have hzero := hempty e he (hname ▸ hcand)
+    omega
+  unfold resolveTiedEmbedName
+  by_cases h1 : (!m.tiedEmbeddings || !isTiedOutputName name) = true
+  · simp [h1]
+  · simp only [h1]
+    by_cases h2 : (!(match m.vocabSize with | some mv => mv == v | none => true) ||
+                   !(match m.hiddenSize with | some mh => mh == h | none => true)) = true
+    · simp [h2]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      rw [List.find?_eq_none]
+      intro cand hcand; simp [hnone cand hcand]
 
 end ProvableContracts.Embedding
