@@ -129,7 +129,8 @@ trap rw_end EXIT
 # #7073: the tag step needs a green full run of exactly the release commit, and one can be STARTED only while that
 # commit is the head of main. So it is asked here, hours before the tag step, and started when it still can be.
 full_run_early() { # full_run_early <release commit>
-    local o rc=0 i
+    local o rc=0 i way
+    way="autopilot.sh $V <number of that commit's merged request: gh api repos/$REPO/commits/COMMIT/pulls>. The tag needs a green push run there too (SHA_CHECKS_EVENT=push bash scripts/release/sha_checks.sh COMMIT CI:workspace-test; a cancelled one: gh run rerun <id>). What merged after $1 then ships too."
     o=$(bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$1" 2>&1) || rc=$?
     say "FULL-RUN $o"
     case "$rc:$o" in 0:*|3:*"still running"*|3:*"being re-run"*) return ;; 3:*) ;; *) die "$o" ;; esac
@@ -138,11 +139,12 @@ full_run_early() { # full_run_early <release commit>
         sleep "$AP_SETTLE"
         for i in 1 2 3; do
             rc=0; o=$(bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$1" 2>&1) || rc=$?
-            case "$rc:$o" in 0:*|3:*"still running"*) say "FULL-RUN started on $1: $o"; return ;; 4:*) die "$o" ;; esac
+            case "$rc:$o" in 0:*|3:*"still running"*) say "FULL-RUN started on $1: $o"; return ;; 1:*|4:*) die "a full run of $1 was started; $o" ;; esac
             [ "$i" = 3 ] || sleep "$AP_POLL"
         done
+        die "a full run was started and none is listed for $1 after three looks. Look: gh run list --repo $REPO --workflow ci.yml --branch main --event workflow_dispatch --limit 3 --json databaseId,headSha,status. One on $1: run this command again. Only a newer commit: main got ahead of the start, go on with that one: $way"
     fi
-    die "no full run of $1 and none can be started: main has moved past it, so it cannot be tagged. Way out: gh workflow run ci.yml --repo $REPO --ref main; read that run's commit (gh run list --repo $REPO --workflow ci.yml --event workflow_dispatch --limit 1 --json headSha); then autopilot.sh $V <number of that commit's merged request: gh api repos/$REPO/commits/COMMIT/pulls>. What merged after $1 then ships too."
+    die "no full run of $1 and none can be started: main has moved past it, so it cannot be tagged. Way out: gh workflow run ci.yml --repo $REPO --ref main; read that run's commit (gh run list --repo $REPO --workflow ci.yml --branch main --event workflow_dispatch --limit 1 --json headSha; see that the run is the new one); then $way"
 }
 
 # 1. wait: the bump PR merges; its merge commit is the release commit

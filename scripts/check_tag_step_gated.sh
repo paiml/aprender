@@ -371,7 +371,7 @@ if [ "${1:-}" = "--self-test" ]; then
             ok "mutant $mu: full-run tag gate weakened -> RED"
         fi
     done
-    # M35-M39 (#7073): the early look deleted or weakened. Each must turn ITS row red, not merely some row.
+    # M35-M44 (#7073): the early look deleted or weakened. Each must turn ITS row red, not merely some row.
     mut_row() { # mut_row <n> <sed program> <the row that must fail>
         sed "$2" "$SUBJECT" > "$d/m$1.sh"
         if cmp -s "$SUBJECT" "$d/m$1.sh"; then nok "MUTANT $1 did not apply; vacuous"
@@ -383,6 +383,11 @@ if [ "${1:-}" = "--self-test" ]; then
     mut_row 37 's/ \*) die "\$o" ;; esac$/ *) return ;; esac/' 'early: a red run stops, starts nothing'
     mut_row 38 's/case "\$rc:\$o" in 0:\*|3:\*"still running"\*) say "FULL-RUN started/case "$rc:$o" in *) say "FULL-RUN started/' 'early: a started run not listed: not called a moved main'
     mut_row 39 '/^    \[ "\$frc" != 4 \] || die/d' 'full run rc=4 ->'
+    mut_row 40 's/1:\*|4:\*) die/4:*) die/' 'early: the started run is red: the stop names it'
+    mut_row 41 's/1:\*|4:\*) die/1:*) die/' 'early: the read fails after a start: said so'
+    mut_row 42 's/|3:\*"being re-run"\*) return/) return/' 'early: a run being re-run goes on, starts nothing'
+    mut_row 43 's/ || die "the start of a full run of \$1 failed.*$/ || :/' 'early: a failed start stops'
+    mut_row 44 '/^        die "a full run was started and none is listed for /d' 'early: a started run not listed: not called a moved main'
     # M14/M15: the poll interval lowered, once globally and once at a single wait.
     sed 's/^AP_POLL=300;/AP_POLL=60;/' "$SUBJECT" > "$d/m14.sh"
     awk '!d && /sleep "\$AP_POLL"/ { sub(/sleep "\$AP_POLL"/, "sleep 60"); d = 1 } { print }' "$SUBJECT" > "$d/m15.sh"
