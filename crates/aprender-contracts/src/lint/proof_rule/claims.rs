@@ -79,30 +79,36 @@ impl Bound {
 
     /// Why the entry's test does not tie its theorem to the code; `None` when it runs and its own file cites it.
     pub fn test_refusal(&self, root: &Path, crates: &mut Crates) -> Option<String> {
-        let test = &self.claim.test;
-        let (name, package) = match tested::runs(root, test, false, crates) {
-            Ok(found) => found,
-            Err(why) => return Some(format!("{}: {why}", self.contract)),
-        };
-        let cites = self.cited.iter().filter(|c| c.selects(&name, &package));
-        let bare: Vec<bool> = cites.map(|c| c.bare).collect();
-        if bare.is_empty() {
-            return Some(format!(
-                "{}: no `falsification_tests` entry of this file runs `{test}`: the entry and the test's citation \
-                 must stand in the same file, another file of the same name does not count",
-                self.contract
-            ));
-        }
-        if !bare.iter().all(|b| *b) {
-            return None;
-        }
-        // Every command that names it has the flag: it must run without the default features.
-        let why = tested::runs(root, test, true, crates).err()?;
-        Some(format!(
-            "{}: with --no-default-features {why}",
-            self.contract
-        ))
+        test_refusal(root, crates, &self.claim.test, &self.cited, &self.contract)
     }
+}
+
+/// Why `test` does not tie an entry of `contract` to the code: it does not run, or `cited` does not name it.
+pub(super) fn test_refusal(
+    root: &Path,
+    crates: &mut Crates,
+    test: &str,
+    cited: &[Cited],
+    contract: &str,
+) -> Option<String> {
+    let (name, package) = match tested::runs(root, test, false, crates) {
+        Ok(found) => found,
+        Err(why) => return Some(format!("{contract}: {why}")),
+    };
+    let cites = cited.iter().filter(|c| c.selects(&name, &package));
+    let bare: Vec<bool> = cites.map(|c| c.bare).collect();
+    if bare.is_empty() {
+        return Some(format!(
+            "{contract}: no `falsification_tests` entry of this file runs `{test}`: the entry and the test's citation \
+             must stand in the same file, another file of the same name does not count"
+        ));
+    }
+    if !bare.iter().all(|b| *b) {
+        return None;
+    }
+    // Every command that names it has the flag: it must run without the default features.
+    let why = tested::runs(root, test, true, crates).err()?;
+    Some(format!("{contract}: with --no-default-features {why}"))
 }
 
 /// The key paths under which `doc` writes `name`, the `lean_proofs` block aside.
