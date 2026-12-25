@@ -154,7 +154,8 @@ fn gpu_on_a_build_without_a_backend_is_refused_by_name() {
 fn each_option_the_decoder_has_not_built_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), None, Ends::Never);
-    let cases: [(&[&str], &str); 12] = [
+    let cases: [(&[&str], &str); 13] = [
+        (&["--revalidate"], "--revalidate"),
         (&["--repeat-penalty", "1.3"], "--repeat-penalty"),
         (&["--logprobs", "3"], "--logprobs"),
         (&["--json-schema", r#"{"type":"object"}"#], "--json-schema"),
@@ -366,7 +367,8 @@ fn apr_chat_refuses_by_name_before_the_first_turn() {
     let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
     let other = tempfile::tempdir().expect("temp dir");
     let bare = write_model(other.path(), None, Ends::Never);
-    let cases: [(&Path, &[&str], &str); 10] = [
+    let cases: [(&Path, &[&str], &str); 11] = [
+        (&model, &["--backend", "wgpu"], "--backend wgpu is not"),
         (&model, &["--inspect"], "--inspect is not built"),
         (&model, &["--trace"], "--trace is not built"),
         (
@@ -517,8 +519,11 @@ fn apr_serve_refuses_by_name_the_options_it_has_not_built() {
         let why = format!("{} is not built for the qwen4exp server", args[0]);
         assert!(said.contains(&why), "{args:?}: {said}");
     }
-    let said = serve_refusal(&model, &["--context-length", "40000"]);
-    assert!(said.contains("Qwen4 max_ctx 40000 out of range"), "{said}");
+    for tokens in ["0", "40000"] {
+        let said = serve_refusal(&model, &["--context-length", tokens]);
+        let why = format!("--context-length {tokens} is out of range");
+        assert!(said.contains(&why) && said.contains("1..=32768"), "{said}");
+    }
 }
 
 /// Starts `apr serve run`, reads what it prints as far as its last route, stops it, and returns
@@ -575,11 +580,96 @@ fn apr_serve_starts_with_verbose_and_says_it_has_no_effect() {
     );
 }
 
-/// `--trace-level none` changes nothing, as for `apr run` and `apr chat`.
+/// `--trace-level none` changes nothing, as for `apr run` and `apr chat`, and `--no-gpu`, which
+/// `serve_started` gives, is stronger than `--backend`.
 #[test]
-fn apr_serve_starts_with_the_trace_level_none() {
+fn apr_serve_starts_with_what_asks_for_nothing_else() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
-    let (_, said) = serve_started(&model, &["--trace-level", "none"]);
-    assert!(!said.contains("is not built"), "{said}");
+    for args in [
+        ["--trace-level", "none"],
+        ["--backend", "cuda"],
+        ["--tp", "1"],
+    ] {
+        let (_, said) = serve_started(&model, &args);
+        assert!(!said.contains("is not built"), "{args:?}: {said}");
+    }
+}
+
+/// The replies of a chat, each with the number of prompt tokens it was made from.
+fn replies(said: &str) -> Vec<(String, usize)> {
+    let reply = |part: &str| {
+        let (text, rest) = part.split_once("\n[")?;
+        let count = rest.split_once(" prompt tokens")?.0;
+        Some((text.to_string(), count.parse().ok()?))
+    };
+    let parts = said.split("Assistant: ").skip(1);
+    parts.filter_map(reply).collect()
+}
+
+/// With `--thinking on` the answer goes back and the thinking does not. The greedy ids of this
+/// file are below 13, and nearly each of those tokens closes the thinking here. The template
+/// writes the answer behind an empty thinking.
+#[test]
+fn apr_chat_sends_an_answer_back_without_its_thinking() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut vocab = byte_vocab();
+    for (id, token) in vocab.iter_mut().enumerate().take(13) {
+        if !matches!(id, 1 | 3 | 4) {
+            *token = format!("</think>{id}");
+        }
+    }
+    let vocab: Vec<&str> = vocab.iter().map(String::as_str).collect();
+    let file = TinyQwen4 {
+        vocab: &vocab,
+        eos_id: None,
+        byte_bpe: true,
+        chat_template: Some(TEMPLATE),
+    };
+    let model = dir.path().join("q4.gguf");
+    std::fs::write(&model, file.bytes()).expect("write the model");
+    let flags = ["--temperature", "0", "--thinking", "on"];
+    let out = apr_chat(&model, &flags, "Hi\nHi\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let turns = replies(&said);
+    assert_eq!(turns.len(), 2, "{said}");
+    let (_, answer) = turns[0].0.split_once("</think>").expect("closed thinking");
+    let more = format!(
+        "\n</think>\n\n{answer}<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n\
+         <|im_start|>assistant\n<think>\n"
+    );
+    // The end mark of a turn is no token of this file: 10 bytes, not 1.
+    let more = tokens_of(&more) + 9 * 2;
+    assert_eq!(turns[1].1, turns[0].1 + more, "{said}");
+}
+
+/// A question that does not fit fails its turn, and the next turn is a first one again: 27.
+#[test]
+fn apr_chat_does_not_keep_the_question_of_a_turn_that_failed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let lines = format!("{}\nHi\n", "x".repeat(5000));
+    let out = apr_chat(&model, &["--temperature", "0"], &lines);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "a turn failed: {said}");
+    assert_eq!(replies(&said), [("Z".to_string(), 27)], "{said}");
+}
+
+/// At temperature 100 the 40 likeliest tokens are about as likely as each other, and a top-p near
+/// 0 leaves the first of them, which is the greedy answer.
+#[test]
+fn apr_chat_draws_with_its_temperature_and_top_p() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::Never);
+    let said = |flags: &[&str]| {
+        let out = apr_chat(&model, flags, "Hi\n");
+        let turns = replies(&String::from_utf8_lossy(&out.stdout));
+        assert_eq!(turns.len(), 1, "{flags:?}");
+        turns[0].0.clone()
+    };
+    let greedy = said(&["--temperature", "0"]);
+    let hot = said(&["--temperature", "100", "--top-p", "1"]);
+    let one = said(&["--temperature", "100", "--top-p", "0.000001"]);
+    assert_ne!(hot, greedy, "--temperature");
+    assert_eq!(one, greedy, "--top-p");
 }

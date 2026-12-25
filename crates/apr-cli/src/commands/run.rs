@@ -189,6 +189,8 @@ pub(crate) struct RunOptions {
     /// refuse them by name (#8079).
     pub language: Option<String>,
     pub task: Option<String>,
+    /// `--revalidate`: run the GPU/CPU parity guard again (#3604).
+    pub revalidate: bool,
     /// #3672: apply the model's chat template (`--chat`, or an instruct/chat source name)
     /// even when its metadata and file name say base model. The prompt itself stays raw.
     pub chat_template: bool,
@@ -252,6 +254,7 @@ impl Default for RunOptions {
             split_prompt: false,
             language: None,
             task: None,
+            revalidate: false,
             chat_template: false,
             thinking: None,
             logprobs_top_k: 0,
