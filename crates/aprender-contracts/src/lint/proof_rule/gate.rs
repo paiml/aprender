@@ -57,6 +57,7 @@ fn look(
         scope: &scope,
         was_scope: was_scope.as_ref(),
         documents: &documents(contract_dir),
+        was_documents: &documents(base.contracts()),
         proofs: &proofs,
     })
 }

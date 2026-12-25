@@ -24,6 +24,7 @@
 //! - PV-ONT-035, PV-ONT-036 — where the corpus has a proof scope (see [`super::proof_rule`]): a changed item of
 //!   inference or training code without a proof, a rule that could not run, or a file the scope does not put on
 //!   exactly one side.
+//! - PV-ONT-037 — a note, not a refusal: a changed item let through as an inner counter, by name.
 //!
 //! Declines (exit 2): no Lean tree or `formalization.yaml` beside the corpus (the fixture corpora), no BASE to
 //! compare with, or the resolver's positive control did not fire. Where the proof rule is on, a decline fails.
@@ -91,6 +92,8 @@ pub struct RefinementCounters {
     pub proof_rule: bool,
     /// The changed items the rule asked a proof for.
     pub proof_items: usize,
+    /// The changed items let through as inner counters, each named in a PV-ONT-037 note.
+    pub inner_counters: usize,
 }
 
 /// One side (HEAD or BASE), measured from source by one scanner.
@@ -278,6 +281,9 @@ pub fn run_refinement_gate(contract_dir: &Path) -> RatchetOutcome {
     }
 }
 
+/// Where the proof rule's findings stand.
+const RULE_FILE: &str = "contracts/lean-proof-required-v1.yaml";
+
 /// Both halves as one verdict. Where the rule is on a decline fails: a full run reports a declined gate as skipped,
 /// and a skipped gate passes.
 fn with_proofs(
@@ -297,9 +303,12 @@ fn with_proofs(
         }
     };
     c.proof_rule = true;
+    let mut notes = Vec::new();
     match proofs {
         Ok(judged) => {
             c.proof_items = judged.items.len();
+            c.inner_counters = judged.notes.len();
+            notes = judged.notes;
             let found = judged.findings.into_iter();
             findings.extend(found.map(|(rule, why)| proof_finding(rule, why)));
         }
@@ -309,12 +318,17 @@ fn with_proofs(
         }
     }
     c.violations = findings.len();
-    build_result(c, findings, start)
+    let mut out = build_result(c, findings, start);
+    // A note counts against nothing, so it joins after the verdict.
+    if let RatchetOutcome::Ran { findings, .. } = &mut out {
+        let note = |why| LintFinding::new("PV-ONT-037", RuleSeverity::Info, why, RULE_FILE);
+        findings.extend(notes.into_iter().map(note));
+    }
+    out
 }
 
 fn proof_finding(rule: &str, msg: String) -> LintFinding {
-    let rule_file = "contracts/lean-proof-required-v1.yaml";
-    LintFinding::new(rule, RuleSeverity::Error, msg, rule_file)
+    LintFinding::new(rule, RuleSeverity::Error, msg, RULE_FILE)
 }
 
 /// The models' half of the gate.
@@ -576,6 +590,10 @@ pub(super) struct BaseTree {
 impl BaseTree {
     pub(super) fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    pub(super) fn contracts(&self) -> &Path {
+        &self.contracts
     }
 
     pub(super) fn lean(&self) -> &Path {

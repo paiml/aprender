@@ -1,5 +1,6 @@
 # A change of inference or training needs a Lean theorem. `pv lint`, gate `refinement`: PV-ONT-035 (a changed item
-# without a proof) and PV-ONT-036 (a file the scope does not put on exactly one side).
+# without a proof) and PV-ONT-036 (a file the scope does not put on exactly one side). PV-ONT-037 is a note: an
+# item let through as an inner counter.
 #
 # HOW TO BIND A PROOF. Only a `lean_proofs:` entry counts; a `lean:` block of a proof obligation binds nothing.
 # A theorem statement takes no `let` or `have`. In any contract file:
@@ -21,6 +22,22 @@
 # commit, run `pv discharge run crates/aprender-contracts-staging/lean` (x86_64 with elan, a warm Mathlib cache and a
 # systemd user session; 274 s measured) and commit discharge-summary.json. Run it again after main changed a file
 # under lean/. So proof requests land one after another.
+#
+# NO PROOF FOR AN INNER COUNTER. A number that only serves the code itself (nesting depth, numbering, "is it the
+# first") and never leaves it owes a test and no theorem. Sizes, times, money, scores, offsets, memory and limits
+# owe a proof, and so does anything you are not sure of. One entry is one item, in any contract file:
+#
+#   inner_counters:
+#   - item: "aprender::format::walk"                       # as the finding prints it
+#     counter: depth
+#     why: "compared with the limit inside the walk, never returned or printed"
+#     test: "crates/aprender-core/src/format/walk.rs::stops_at_the_limit"
+#     form: "0123456789abcdef"                            # the finding prints it: [form ...]
+#   falsification_tests:
+#   - id: FALSIFY-X-002
+#     test: "cargo test -p aprender-core --lib stops_at_the_limit"
+#
+# The next change of the item has another form, so the entry no longer covers it: write it again or prove it.
 metadata:
   version: "1.0.0"
   created: "2026-12-25"
@@ -31,6 +48,7 @@ metadata:
     `pv lint`
   references:
   - crates/aprender-contracts/src/lint/proof_rule/judge.rs
+  - crates/aprender-contracts/src/lint/proof_rule/counters.rs
   - crates/aprender-contracts/src/lint/refinement_gate.rs
 equations:
   item_needs_proof:
@@ -50,6 +68,8 @@ proof_obligations:
   property: a changed item with no claim, an old theorem, an empty statement or a stale summary is refused
 - type: invariant
   property: a change cannot take its own file out of the scope
+- type: invariant
+  property: an inner counter entry covers one item in one form, with a test that runs, and is printed by name
 falsification_tests:
 - id: FALSIFY-LPR-001
   rule: the items of a change are found, and the ones with no good claim are named
@@ -81,7 +101,15 @@ falsification_tests:
   prediction: a removed scope, an unreadable scope, no BASE and a declined gate each fail
   test: "cargo test -p aprender-contracts --lib lint::proof_rule::gate"
   if_fails: the rule is off or passes without having looked
+- id: FALSIFY-LPR-007
+  rule: an inner counter entry covers one item in one form, has a test, and is no way round the rule
+  prediction: a missing, ignored or uncited test, a stale form, an unchanged item, a file, a pattern, a second
+    entry of the other kind and an unknown field are each refused
+  test: "cargo test -p aprender-contracts --lib lint::proof_rule"
+  if_fails: a changed item passes with no theorem and no test that looks at it
 limits:
+- pv cannot see whether a number leaves the code; each `inner_counters:` entry it uses is printed by name, and a
+  reader judges it
 - pv cannot see that a theorem is about the code. The readers judge that; the test ties theorem and code.
 - a new version of a dependency can change inference or training without a proof (versions and Cargo.lock do not
   count; features do)

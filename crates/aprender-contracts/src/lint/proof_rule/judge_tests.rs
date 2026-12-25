@@ -175,6 +175,7 @@ impl Repo {
             scope: &scope,
             was_scope: Some(&was_scope),
             documents: &documents,
+            was_documents: &[],
             proofs: &proofs,
         };
         judge(&input).expect("judged")
