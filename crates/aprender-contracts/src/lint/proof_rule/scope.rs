@@ -2,7 +2,9 @@
 //!
 //! Every file under `crates/` and `src/` (of `apr-cli`: `src/` and `build.rs`) is named IN or OUT, each entry with
 //! its reason. A file that no entry names, or that both sides name, is refused, so a new crate or a new file cannot
-//! stay out unseen. A change counts when its file is IN at BASE or at HEAD, so a change cannot take its own file out.
+//! stay out unseen. An OUT entry that names a file by its exact path is the one exception: it takes that file out of a
+//! folder that IN takes whole (`.../**`). A change counts when its file is IN at BASE or at HEAD, so a change cannot
+//! take its own file out.
 
 use serde::Deserialize;
 
@@ -71,7 +73,7 @@ impl Scope {
     /// The side that names `path`.
     #[must_use]
     pub fn side(&self, path: &str) -> Side {
-        match (names(&self.inside, path), names(&self.outside, path)) {
+        match (self.taken_in(path), names(&self.outside, path)) {
             (true, true) => Side::Both,
             (true, false) => Side::In,
             (false, true) => Side::Out,
@@ -90,8 +92,14 @@ impl Scope {
             .collect()
     }
 
+    /// Does an IN entry hold `path`, after the exceptions OUT makes by exact name?
+    fn taken_in(&self, path: &str) -> bool {
+        let excepted = patterns(&self.outside).any(|p| p == path);
+        patterns(&self.inside).any(|p| !(excepted && p.ends_with("/**")) && matches_path(p, path))
+    }
+
     fn covers(&self, path: &str) -> bool {
-        names(&self.inside, path) || names(&self.data, path)
+        self.taken_in(path) || names(&self.data, path)
     }
 }
 
@@ -145,11 +153,12 @@ fn out_shape(parts: &[&str]) -> bool {
     in_shape(parts) && !named.iter().any(|p| p.contains('*')) && (!folder || named.len() >= 2)
 }
 
+fn patterns(entries: &[Entry]) -> impl Iterator<Item = &str> {
+    entries.iter().flat_map(|e| &e.paths).map(String::as_str)
+}
+
 fn names(entries: &[Entry], path: &str) -> bool {
-    entries
-        .iter()
-        .flat_map(|e| &e.paths)
-        .any(|pattern| matches_path(pattern, path))
+    patterns(entries).any(|pattern| matches_path(pattern, path))
 }
 
 fn matches_path(pattern: &str, path: &str) -> bool {
