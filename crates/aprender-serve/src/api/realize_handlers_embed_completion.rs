@@ -157,16 +157,16 @@ impl EmbedBackend {
         tokenizer: &crate::tokenizer::BPETokenizer,
     ) -> Result<Vec<u32>, RErr> {
         match self {
-            Self::Qwen35(_, mapped) => gguf_tokens(&mapped.model, text),
+            Self::Qwen35(_, mapped) => gguf_tokens(mapped.encode(text)),
             _ => Ok(tokenizer.encode(text)),
         }
     }
 }
 
-/// `text` as the GGUF's own tokens. A GGUF that cannot encode (it has no
+/// A text encoded by the GGUF, as its tokens. A GGUF that cannot encode (it has no
 /// vocabulary) is a server fault: 500, never "the input is empty".
-fn gguf_tokens(model: &crate::gguf::GGUFModel, text: &str) -> Result<Vec<u32>, RErr> {
-    model.encode(text).ok_or_else(|| {
+fn gguf_tokens(encoded: Option<Vec<u32>>) -> Result<Vec<u32>, RErr> {
+    encoded.ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse {
@@ -185,7 +185,7 @@ mod gguf_tokens_tests {
     fn a_gguf_that_cannot_encode_is_a_server_error() {
         let bytes = GGUFBuilder::new().architecture("qwen35").build();
         let model = GGUFModel::from_bytes(&bytes).expect("gguf");
-        let (status, body) = gguf_tokens(&model, "hello").expect_err("no vocabulary");
+        let (status, body) = gguf_tokens(model.encode("hello")).expect_err("no vocabulary");
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!body.error.contains("empty"), "{}", body.error);
     }
@@ -198,7 +198,7 @@ mod gguf_tokens_tests {
             .add_string_array("tokenizer.ggml.tokens", &["<unk>", "hell", "o", "▁", "▁hell"])
             .build();
         let model = GGUFModel::from_bytes(&bytes).expect("gguf");
-        let tokens = gguf_tokens(&model, "hello").ok().expect("encodes");
+        let tokens = gguf_tokens(model.encode("hello")).ok().expect("encodes");
         assert!(!tokens.is_empty());
     }
 }

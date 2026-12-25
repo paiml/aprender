@@ -336,16 +336,11 @@ pub fn render_official_for_model_with_tools(
             reason: "this GGUF carries no tokenizer.chat_template; the official renderer has nothing to render (#3990)".to_string(),
         });
     };
-    let vocab = gguf.vocabulary();
-    let piece = |id: Option<u32>| -> Option<String> {
-        let (v, i) = (vocab.as_ref()?, id?);
-        v.get(usize::try_from(i).ok()?).cloned()
-    };
-    let (bos, eos) = (piece(gguf.bos_token_id()), piece(gguf.eos_token_id()));
+    let piece = |id: Option<u32>| gguf.token_text(id?);
     render_official_with_tools(
         tpl,
-        bos.as_deref(),
-        eos.as_deref(),
+        piece(gguf.bos_token_id()),
+        piece(gguf.eos_token_id()),
         messages,
         true,
         enable_thinking,

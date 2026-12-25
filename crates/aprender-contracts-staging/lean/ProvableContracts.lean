@@ -109,6 +109,7 @@ import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TopK
+import ProvableContracts.Theorems.Serving.PerModelTokenizer
 import ProvableContracts.Theorems.Serving.PrefillLastLogits
 import ProvableContracts.Theorems.Serving.StopWindow
 import ProvableContracts.Theorems.Serving.StreamDecode

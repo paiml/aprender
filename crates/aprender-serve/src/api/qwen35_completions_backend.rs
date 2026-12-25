@@ -83,7 +83,7 @@ fn qwen35_completion_plan(
     // The RAW prompt, through the GGUF's own tokenizer. No chat template: this is
     // `/v1/completions`, and templating a completion prompt would change what the
     // caller asked for.
-    let input_ids = mapped.model.encode(&request.prompt).unwrap_or_default();
+    let input_ids = mapped.encode(&request.prompt).unwrap_or_default();
     if input_ids.is_empty() {
         return Err(rerr(
             state,

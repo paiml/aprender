@@ -331,6 +331,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: that the output layer leaves the cache alone. The proof takes this from the shape of
   the code. An error in the step that is left out is no longer reported.
 
+**`ProvableContracts.Theorems.Serving.PerModelTokenizer`**
+- Proved: a tokenizer that is built for the first request and kept with its model gives every later
+  request the ids of a freshly built one, for any order of requests to any models. One tokenizer for
+  all models would not.
+- Code: `MappedGGUFModel::encode` in `crates/aprender-serve/src/gguf/model.rs`, and `encode_text` in
+  `crates/aprender-orchestrate/src/serve/banco/model_slot.rs`.
+- Tests: `falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time` and
+  `falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids`.
+- Not proved: that two requests at the same moment build it once. This rests on `OnceLock`.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

@@ -136,5 +136,11 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-KCE-007 and -008 (contracts/kv-cache-equivalence-v1.yaml), same bits as the full forwards
       test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::prefill_returns_the_last_logits_and_cache_of_the_full_forwards
+  - module: ProvableContracts/Theorems/Serving/PerModelTokenizer.lean
+    model_of: realizar::gguf::MappedGGUFModel::encode
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-PTC-001 (contracts/tokenizer-loading-v1.yaml), kept tables encode as tables built for each text
+      test: crates/aprender-serve/src/gguf/loader_vocab_tests.rs::falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
