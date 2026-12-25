@@ -306,6 +306,55 @@ pub(crate) fn dequantize_q4_k(data: &[u8], start: usize, num_elements: usize) ->
     ))
 }
 
+/// Dequantize a `Q4_K` tensor of `shape`, the inverse of `quantize_q4_k_matrix`.
+pub(crate) fn dequantize_q4_k_matrix(
+    data: &[u8],
+    shape: &[usize],
+    num_elements: usize,
+) -> Result<Vec<f32>> {
+    dequantize_k_matrix(data, shape, num_elements, 144, dequantize_q4_k)
+}
+
+/// Dequantize a `Q6_K` tensor of `shape`, the inverse of `quantize_q6_k_matrix`.
+pub(crate) fn dequantize_q6_k_matrix(
+    data: &[u8],
+    shape: &[usize],
+    num_elements: usize,
+) -> Result<Vec<f32>> {
+    dequantize_k_matrix(data, shape, num_elements, 210, dequantize_q6_k)
+}
+
+/// Decode a K-quant tensor with `block_bytes` per 256 values.
+///
+/// The writers give every row of a matrix its own super-blocks and fill the last one with
+/// zeros. That padding must be dropped after each row: read as one run, every row after the
+/// first starts at the wrong place. The size of the data tells the layout: a matrix that is
+/// smaller than its padded size was written as one run and is read as one.
+fn dequantize_k_matrix(
+    data: &[u8],
+    shape: &[usize],
+    num_elements: usize,
+    block_bytes: usize,
+    decode: fn(&[u8], usize, usize) -> Result<Vec<f32>>,
+) -> Result<Vec<f32>> {
+    const SUPER_BLOCK_SIZE: usize = 256;
+
+    if let [rows, cols] = *shape {
+        let row_bytes = cols.div_ceil(SUPER_BLOCK_SIZE) * block_bytes;
+        if cols % SUPER_BLOCK_SIZE != 0
+            && rows.checked_mul(cols) == Some(num_elements)
+            && rows.checked_mul(row_bytes) == Some(data.len())
+        {
+            let mut values = Vec::with_capacity(num_elements);
+            for row in data.chunks_exact(row_bytes) {
+                values.extend(decode(row, 0, cols)?);
+            }
+            return Ok(values);
+        }
+    }
+    decode(data, 0, num_elements)
+}
+
 /// Dequantize `Q5_K` format (K-quants)
 /// `Q5_K`: super blocks of 256 elements
 /// Each super block: d (f16) + dmin (f16) + scales (12 bytes) + qh (32 bytes) + qs (128 bytes) = 176 bytes

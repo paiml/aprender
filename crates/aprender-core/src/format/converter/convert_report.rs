@@ -381,9 +381,10 @@ pub(crate) fn quantize_tensors(
                 QuantizationType::Int4 => quantize_int4(data),
                 QuantizationType::Q4K => {
                     // Q4K: quantize to packed bytes then dequantize back to f32
-                    // This preserves the shape but shows quantization error
-                    let q4k_bytes = quantize_q4_k(data);
-                    dequantize_q4_k_to_f32(&q4k_bytes, data.len())
+                    // This preserves the shape but shows quantization error.
+                    // Row by row, as a Q4K file stores a matrix.
+                    let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
+                    dequantize_q4_k_matrix(&q4k_bytes, shape, data.len())?
                 }
             }
         };

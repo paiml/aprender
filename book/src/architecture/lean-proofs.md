@@ -86,6 +86,18 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `crates/aprender-serve/src/quantize/fp8_block128.rs`. Test: none is tied to this proof yet.
 - Not proved: the rounding of 32-bit floats, and sizes too large for the integer type.
 
+**`ProvableContracts.Theorems.Quantization.PaddedRows`**
+- Proved: a matrix written in a K-quant format with every row padded to whole blocks of 256 values,
+  and read back row by row, comes back in the right places. Reading the blocks as one run is right
+  only if the row width is a multiple of 256. For every other width all rows after the first are off.
+- Proved as well: one run never needs more blocks than padded rows, so a file that is too small for
+  padded rows was written as one run.
+- Code: `dequantize_k_matrix` in `crates/aprender-core/src/format/gguf/dequant.rs`, and the
+  functions `quantize_q4_k_matrix`, `quantize_q5_k_matrix` and `quantize_q6_k_matrix` in
+  `crates/aprender-quant/src/quantize.rs`.
+- Test: `falsify_qs_008_padded_rows_survive_the_file`.
+- Not proved: what is lost when the values of a block are quantized.
+
 ## Kernels
 
 **`ProvableContracts.Theorems.GEMV.TiledMatvec`**

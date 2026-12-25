@@ -93,6 +93,31 @@ proof_obligations:
   property: SIMD dequant equivalence
   tolerance: 0.0
   applies_to: simd
+- id: QS-EQ-008
+  type: equivalence
+  property: A matrix is stored with every row padded to whole super-blocks, and read back row by row
+  formal: ∀ r, c < cols. read(write(x), r * (ceil(cols/256) * 256) + c) = x[r, c]
+  applies_to: total_bytes
+  lean_theorem: ProvableContracts.Quantization.PaddedRows.read_write
+  lean:
+    theorem: Quantization.PaddedRows.read_write
+    module: ProvableContracts.Theorems.Quantization.PaddedRows
+    status: proved
+    depends_on:
+    - Quantization.PaddedRows.block_of_value
+    - Quantization.PaddedRows.padded_eq_run_iff
+    - Quantization.PaddedRows.run_blocks_le_padded
+    mathlib_imports:
+    - Mathlib.Data.Nat.ModEq
+    - Mathlib.Tactic.Linarith
+    - Mathlib.Tactic.Ring
+    notes: >-
+      read_write: the value at the padded position of (r, c) is x r c, for any block size, any
+      width and any filling. block_of_value: a block holds values of one row only. padded_eq_run_iff:
+      from row 1 on, reading the blocks as one run is right exactly when the block size divides the
+      row width, which is what the writer in f16_convert.rs and the readers in dequant_ext.rs got
+      wrong. run_blocks_le_padded: one run never needs more blocks, so the size tells the layouts
+      apart. Not proved: the quantization inside a block.
 falsification_tests:
 - id: FALSIFY-QS-001
   rule: Superblock sizes
@@ -129,6 +154,11 @@ falsification_tests:
   prediction: SIMD dequantization matches scalar
   test: 'proptest: compare scalar vs SIMD dequant output'
   if_fails: SIMD path produces different dequant values
+- id: FALSIFY-QS-008
+  rule: Padded rows survive the file
+  prediction: A 5 x 300 matrix written as Q4_K takes 10 super-blocks and every reader returns each row as decoded on its own
+  test: cargo test -p aprender-core --lib falsify_qs_008_padded_rows_survive_the_file
+  if_fails: A writer or a reader treats a matrix as one run of values, so rows after the first are shifted
 kani_harnesses:
 - id: KANI-QS-001
   obligation: QS-INV-001
@@ -183,5 +213,5 @@ qa_gate:
   - dequant_finite
   - offset_vanishing
   - bsum_independence
-  pass_criteria: All 7 falsification tests pass
+  pass_criteria: All 8 falsification tests pass
   falsification: Change Q4K block size to 143 to break element count

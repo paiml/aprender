@@ -293,7 +293,7 @@ impl AprReader {
     /// # Errors
     /// Returns error if tensor not found or dtype not supported
     pub fn read_tensor_as_f32(&self, name: &str) -> Result<Vec<f32>, String> {
-        use crate::format::gguf::dequant::{dequantize_q4_k, dequantize_q6_k};
+        use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
 
         let (desc, bytes) = self.get_tensor_bytes(name)?;
         let element_count: usize = desc.shape.iter().product();
@@ -331,9 +331,9 @@ impl AprReader {
                     .collect())
             }
             "Q4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
-            "Q4K" => dequantize_q4_k(bytes, 0, element_count)
+            "Q4K" => dequantize_q4_k_matrix(bytes, &desc.shape, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}")),
-            "Q6K" => dequantize_q6_k(bytes, 0, element_count)
+            "Q6K" => dequantize_q6_k_matrix(bytes, &desc.shape, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q6K dequant failed: {e}")),
             other => Err(format!(
                 "Tensor '{name}' not found or unsupported dtype: {other}"

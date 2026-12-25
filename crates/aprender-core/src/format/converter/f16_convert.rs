@@ -183,7 +183,8 @@ fn add_tensor_with_quantization(
             writer.add_q4_tensor(name, shape.to_vec(), data);
         }
         Some(QuantizationType::Q4K) if !should_skip => {
-            let q4k_bytes = quantize_q4_k(data);
+            // Rows are padded to whole super-blocks, the layout every matrix reader expects.
+            let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
             writer.add_q4k_raw_tensor(name, shape.to_vec(), q4k_bytes);
         }
         // Skip quantization: norms, biases, small tensors → store as F32

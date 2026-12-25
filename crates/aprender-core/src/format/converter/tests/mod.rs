@@ -28,6 +28,7 @@ mod infer_config;
 mod pmat;
 mod pmat_round19;
 mod pure_functions;
+mod q4k_row_padding;
 mod quantize_keeps_settings;
 mod sharded_import;
 mod streaming_gguf_quantize_tests;
