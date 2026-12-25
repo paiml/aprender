@@ -96,3 +96,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gpu/adapters/apr_q4k_lmhead_tests.rs::untied_f32_lm_head_refused_in_apr_q4k
       evidence: FALSIFY-APR-Q4K-UNQUANT-LMHEAD-002 (contracts/apr-load-fail-closed-config-v1.yaml), verifies the untied F32 lm_head refusal branch of validate_apr_q4k_lm_head (companion 8-test module apr_q4k_lmhead_tests in FALSIFY-APR-Q4K-UNQUANT-LMHEAD-001 covers all 6 branches)
+  - module: ProvableContracts/Theorems/Inference/TiedLmHeadZeroLogits.lean
+    model_of: realizar::apr::AprV2Model::get_tensor_f32
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/tests/vocab_lmhead_parity.rs::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head
+      evidence: FALSIFY-APR-TIED-ZERO-LOGITS-001 (contracts/apr-load-fail-closed-config-v1.yaml), verifies 0-byte tied lm_head resolution in AprV2Model::get_tensor_f32 (paired with apr-cli check.rs::test_logits_are_all_zero_guard for logits_are_all_zero)
