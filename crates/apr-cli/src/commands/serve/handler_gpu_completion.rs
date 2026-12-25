@@ -386,9 +386,15 @@ pub(crate) fn build_qwen4_router(
     // read before the weights, so that a bad key setting refuses at once.
     let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
+    let ctx = config.context_length;
+    let most = realizar::qwen4_p1_state::QWEN4_MAX_CTX_32K;
+    if ctx == 0 || ctx > most {
+        let why = format!("--context-length {ctx} is out of range for a qwen4exp file: 1..={most}");
+        return Err(CliError::ModelLoadFailed(why));
+    }
     let session = crate::commands::qwen4_run::Qwen4CpuSession::open_with_ctx(
         model_path,
-        config.context_length,
+        ctx,
     )
     .map_err(|e| CliError::ModelLoadFailed(e.to_string()))?;
     let loaded = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());

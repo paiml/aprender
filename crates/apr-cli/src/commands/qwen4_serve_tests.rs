@@ -4,7 +4,7 @@
 //! and each expected number is counted off a golden rendering of the template in the file.
 use super::tiny_qwen4::{tokens_of, write_model, Ends};
 use crate::commands::serve::handlers::{build_qwen4_router, qwen4_chat_prompt};
-use crate::commands::serve::ServerConfig;
+use crate::commands::serve::{GpuLayerRequest, ServerConfig};
 use serde_json::{json, Value};
 
 /// The published template, and the one a public Qwen4 GGUF carries.
@@ -37,6 +37,34 @@ fn router(dir: &std::path::Path, chat_template: Option<&str>, ends: Ends) -> axu
     build_qwen4_router(&path, &config)
         .expect("router builds")
         .into_router()
+}
+
+/// `--no-gpu` and `--gpu-layers 0` are stronger than `--backend`. Without them a backend this
+/// server cannot use is refused by name.
+#[test]
+fn a_backend_is_refused_unless_the_cpu_was_asked_for() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_model(dir.path(), None, Ends::Never);
+    let start = |backend: &str, no_gpu: bool, gpu_layers: Option<GpuLayerRequest>| {
+        let config = ServerConfig {
+            backend: Some(backend.to_string()),
+            no_gpu,
+            gpu_layers,
+            ..Default::default()
+        };
+        let built = build_qwen4_router(&path, &config);
+        built.map(|_| ()).map_err(|e| e.to_string())
+    };
+    for backend in ["cuda", "wgpu"] {
+        assert_eq!(start(backend, true, None), Ok(()), "{backend}");
+        assert_eq!(start(backend, true, Some(GpuLayerRequest::All)), Ok(()));
+        assert_eq!(start(backend, false, Some(GpuLayerRequest::None)), Ok(()));
+    }
+    assert_eq!(start("cpu", false, None), Ok(()));
+    let said = start("wgpu", false, None).expect_err("refused");
+    assert!(said.contains("--backend is not built for"), "{said}");
+    let said = start("cuda", false, Some(GpuLayerRequest::All)).expect_err("refused");
+    assert!(said.contains("--backend cuda"), "{said}");
 }
 
 async fn send(app: &axum::Router, method: &str, path: &str, body: &Value) -> (u16, Value) {
