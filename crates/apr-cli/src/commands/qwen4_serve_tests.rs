@@ -97,6 +97,44 @@ async fn both_spellings_of_thinking_reach_the_template() {
     }
 }
 
+/// `budget` and `reason` of `ProvableContracts/Theorems/Inference/DecodeLoop.lean`.
+fn lean_reason(generated: usize, max_tokens: usize, ctx: usize, prompt: usize) -> &'static str {
+    let left = if prompt < ctx { ctx - prompt } else { 0 };
+    let budget = if max_tokens < left { max_tokens } else { left };
+    ["length", "stop"][usize::from(generated < budget)]
+}
+
+/// The rows of `reasonCases` in the Lean file: length of the answer, `max_tokens`, context, length
+/// of the prompt and the reason.
+fn the_rows_of_the_lean_table_have_their_reason(path: &std::path::Path) {
+    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean");
+    type Row = (usize, usize, usize, usize, String);
+    let rows = crate::commands::lean_cases::rows::<Row>(LEAN, "reasonCases");
+    for (generated, max_tokens, ctx, prompt, reason) in rows {
+        let session = crate::commands::qwen4_run::Qwen4CpuSession::open_with_ctx(path, ctx)
+            .expect("session opens");
+        let why = session.finish_reason(generated, max_tokens, prompt);
+        assert_eq!(why, reason, "{generated} of {max_tokens}, {ctx}, {prompt}");
+    }
+}
+
+/// FALSIFY-QWEN4-REASON-8079: `finish_reason` is the function the Lean file proves to be true.
+#[test]
+fn falsify_qwen4_reason_8079_the_reason_is_that_of_the_lean_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_model(dir.path(), None, Ends::AtZ);
+    the_rows_of_the_lean_table_have_their_reason(&path);
+    let session = crate::commands::qwen4_run::Qwen4CpuSession::open_with_ctx(&path, 16)
+        .expect("session opens");
+    // Every answer, max_tokens and prompt from 0 to 20 long
+    for n in 0..21_usize.pow(3) {
+        let (generated, max_tokens, prompt) = (n % 21, n / 21 % 21, n / 441);
+        let why = session.finish_reason(generated, max_tokens, prompt);
+        let lean = lean_reason(generated, max_tokens, 16, prompt);
+        assert_eq!(why, lean, "{generated} of {max_tokens}, prompt {prompt}");
+    }
+}
+
 /// 143 is `system_two_turns.txt` and 96 is `earlier_assistant.txt`: every earlier turn, the
 /// assistant's included, is in the prompt.
 #[tokio::test]

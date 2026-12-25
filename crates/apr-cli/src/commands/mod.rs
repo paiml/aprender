@@ -200,6 +200,9 @@ pub(crate) mod test_llm_parity;
 // user does not have to pull CUDA + training to analyze a .ptx file.
 #[cfg(feature = "inference")]
 pub(crate) mod hybrid_spill;
+#[cfg(test)]
+#[path = "../../../aprender-serve/src/lean_cases.rs"]
+mod lean_cases;
 pub(crate) mod model_header;
 #[cfg(feature = "trueno-explain")]
 pub(crate) mod ptx_explain;
