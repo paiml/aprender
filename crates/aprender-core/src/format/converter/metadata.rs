@@ -548,15 +548,16 @@ fn export_mlx(
 fn skip_tied_zero_byte_placeholder(
     reader: &crate::format::v2::AprV2Reader,
     name: &str,
-    entry: &crate::format::v2::TensorEntry,
+    size: u64,
+    shape: &[usize],
 ) -> Result<bool> {
-    if entry.size > 0 || entry.element_count() == 0 {
+    if size > 0 || shape.iter().product::<usize>() == 0 {
         return Ok(false);
     }
     let tied = crate::format::dequant_ext::resolve_tied_embed_name(
         reader.metadata(),
         name,
-        &entry.shape,
+        shape,
         |c| reader.get_tensor(c).map(|e| (e.size, e.shape.as_slice())),
     );
     if tied.is_some() {
@@ -564,8 +565,7 @@ fn skip_tied_zero_byte_placeholder(
     }
     Err(AprenderError::FormatError {
         message: format!(
-            "Tensor '{name}' has 0 bytes for non-empty shape {:?} (not a valid tied placeholder)",
-            entry.shape
+            "Tensor '{name}' has 0 bytes for non-empty shape {shape:?} (not a valid tied placeholder)"
         ),
     })
 }
@@ -665,7 +665,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             .ok_or_else(|| AprenderError::FormatError {
                 message: format!("Tensor '{}' missing from index", name),
             })?;
-        if skip_tied_zero_byte_placeholder(&reader, name, entry)? {
+        if skip_tied_zero_byte_placeholder(&reader, name, entry.size, &entry.shape)? {
             continue;
         }
         let raw_bytes = reader
@@ -684,10 +684,11 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             TensorDType::F16 => (GgmlType::F16, raw_bytes.to_vec()),
             TensorDType::Q4K => (GgmlType::Q4K, raw_bytes.to_vec()),
             TensorDType::Q6K => (GgmlType::Q6K, raw_bytes.to_vec()),
-            // AprQ8 is APR-native single-scale 8-bit (used for Q4K token tables).
-            // Dequantize back to F32 for GGUF compatibility instead of failing or
-            // mislabeling as GGML Q8_0.
-            TensorDType::AprQ8 => {
+            // AprQ8 is APR-native single-scale 8-bit. For Q4K token tables,
+            // dequantize back to F32 for GGUF compatibility; reject other AprQ8
+            // tensors instead of mislabeling as GGML Q8_0 (FT-APRQ8-001).
+            TensorDType::AprQ8
+                if crate::format::dequant_ext::TIED_EMBED_CANDIDATES.contains(name) => {
                 let f32_vals =
                     crate::format::dequant_ext::AprV2DequantExt::get_tensor_as_f32(&reader, name)
                         .ok_or_else(|| AprenderError::FormatError {
@@ -695,11 +696,18 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
                                 "Failed to dequantize AprQ8 tensor '{name}' for GGUF export"
                             ),
                         })?;
-                let bytes: Vec<u8> = f32_vals
-                    .iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect();
+                let bytes: Vec<u8> = f32_vals.iter().flat_map(|v| v.to_le_bytes()).collect();
                 (GgmlType::F32, bytes)
+            }
+            TensorDType::AprQ8 => {
+                return Err(AprenderError::FormatError {
+                    message: format!(
+                        "Tensor '{}' has dtype AprQ8 (APR-native single-scale 8-bit, \
+                         NOT GGML Q8_0) which has no GGUF equivalent. \
+                         Convert to F32/F16 first with `apr convert`.",
+                        name
+                    ),
+                });
             }
             TensorDType::BF16 | TensorDType::F64 | TensorDType::I32
             | TensorDType::I64 | TensorDType::I8 | TensorDType::U8
