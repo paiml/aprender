@@ -155,9 +155,9 @@ fn get_blame_for_lines(
     let message = String::from_utf8_lossy(&output.stderr);
     // The fifth refusal starts with the path: a project path that climbs, such as `../other`.
     let outside = format!("fatal: '{}' is outside repository", file.to_string_lossy());
-    let refuses_file = message
-        .lines()
-        .any(|l| l.starts_with(&outside) || FILE_REFUSALS.iter().any(|r| l.starts_with(r)));
+    // Only the start counts: the message repeats the file's name, which may hold a line break.
+    let refuses_file =
+        message.starts_with(&outside) || FILE_REFUSALS.iter().any(|r| message.starts_with(r));
     (!refuses_file).then(HashMap::new)
 }
 
@@ -809,6 +809,23 @@ filename test.rs
                 assert_eq!(got, alone, "{file:?}:{line}");
             }
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_prefetch_reads_only_the_start_of_the_message() {
+        let dir = repo_with_history();
+        let file = Path::new("x\nfatal: no such path y");
+        std::fs::write(dir.path().join(file), "a\nb\n").expect("write");
+        let mut git = Command::new("git");
+        clear_git_env(&mut git);
+        let added = git.current_dir(dir.path()).args(["add", "."]).status();
+        assert!(added.expect("git runs").success());
+        let mut cache = BlameCache::new();
+        // Line 99 is past the end: git's message names the file.
+        cache.prefetch_file(dir.path(), file, &[1, 99]);
+        assert!(cache.refused.is_empty());
+        assert!(cache.get_blame(dir.path(), file, 1).is_some());
     }
 
     #[test]
