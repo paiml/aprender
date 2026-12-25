@@ -1,7 +1,7 @@
 contract: apr-run-sampling-plumbing
 metadata:
   kind: pattern
-  version: "1.0.0"
+  version: "1.1.0"
   description: >
     `apr run` parses six sampling flags into RunOptions
     (--temperature, --top-k, --top-p, --seed, --repeat-penalty, --repeat-last-n)
@@ -25,6 +25,7 @@ metadata:
   - "crates/aprender-serve/src/infer/inference_result.rs (GGUF gen_config build)"
   - "crates/aprender-serve/src/infer/gguf_gpu_generate.rs (APR CUDA / APR wgpu / APR CPU gen_config builds)"
   - "crates/aprender-serve/src/infer/tests_inference_config.rs (PMAT-823 falsifiers)"
+  - "crates/apr-cli/tests/qwen4_chat_format.rs (the qwen4exp route, through the apr binary)"
 version: 1
 status: enforced
 date: 2026-06-16
@@ -49,6 +50,15 @@ proof_obligations:
       1.0, seed 42, repeat_penalty 1.0, repeat_last_n 64). The fix only changes
       generation behavior when a user actually passes a flag — no regression for the
       greedy-by-default contract.
+  - id: ARSP-INV-003
+    type: invariant
+    property: >
+      QWEN4-RUN-GETS-THE-SAME-PROMPT (#8079): on a qwen4exp GGUF, execute_with_realizar
+      builds the prompt from the same InferenceConfig as every other GGUF: the text of
+      --prompt or -i, the file's own tokenizer.chat_template with --chat and --thinking,
+      and --chat refused by name when the file carries no template. It stops on the file's
+      end marks and names finish_reason "stop" or "length". Scope: these prompt options
+      only; the six sampling flags above do not reach the qwen4exp decoder yet.
 
 falsification_tests:
   - id: FALSIFY-RUN-SAMPLING-001
@@ -69,3 +79,9 @@ falsification_tests:
     test_harness: "cargo test -p aprender-serve --lib test_pmat823_default_config_is_greedy_no_regression"
     expected_output: "test result: ok"
     if_fails: "the plumbing changed default (no-flag) behavior → users who pass no sampling flags no longer get greedy-by-default generation."
+  - id: FALSIFY-RUN-SAMPLING-004
+    name: qwen4_chat_format
+    prediction: "`apr run` on a small qwen4exp GGUF sends the golden rendering of the template the file carries: 27 prompt tokens for 'Hi' with thinking off and 240 with thinking on (published template), 64 (the template a public GGUF build carries). It stops at the end mark without printing it, refuses --chat by name when the file has no template, and in a build without a GPU backend refuses --gpu."
+    test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
+    expected_output: "test result: ok"
+    if_fails: "a Qwen4 file is sent the bare text again, or --chat / --thinking / -i are dropped in silence."

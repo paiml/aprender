@@ -601,48 +601,97 @@ pub(crate) fn prompt_opens_thinking(formatted_prompt: &str) -> bool {
     }
 }
 
+/// GH-278: base models (SmolLM-135M, GPT-2) carry no chat template; instruct and chat models do.
+fn gguf_has_chat_template(gguf: &crate::gguf::GGUFModel) -> bool {
+    gguf.metadata
+        .get("tokenizer.chat_template")
+        .is_some_and(|v| matches!(v, crate::gguf::GGUFValue::String(s) if !s.is_empty()))
+}
+
+fn name_says_instruct(model_name: &str) -> bool {
+    let name = model_name.to_lowercase();
+    name.contains("instruct") || name.contains("-chat")
+}
+
+/// apr has no chat format of its own for `qwen4exp`: the family table would give it Llama-2 (#8079).
+fn gguf_has_built_in_format(gguf: &crate::gguf::GGUFModel) -> bool {
+    !gguf
+        .architecture()
+        .is_some_and(crate::gguf::qwen4exp_load::is_qwen4_gguf_arch)
+}
+
+/// The text a GGUF is sent for one prompt: the chat form ([`gguf_chat_text`]) when the file has
+/// a chat template, `--chat` asks for one or the name says instruct; else the prompt as typed.
+///
+/// # Errors
+/// `--thinking on` on a prompt with no thinking mode (#3723), and what [`gguf_chat_text`] refuses.
+pub fn gguf_prompt_text(
+    gguf: &crate::gguf::GGUFModel,
+    model_name: &str,
+    prompt: &str,
+    force_chat_template: bool,
+    thinking: Option<bool>,
+) -> Result<String> {
+    let by_name = name_says_instruct(model_name) && gguf_has_built_in_format(gguf);
+    if force_chat_template || gguf_has_chat_template(gguf) || by_name {
+        let messages = [crate::chat_template::ChatMessage::user(prompt)];
+        return gguf_chat_text(gguf, model_name, &messages, thinking);
+    }
+    crate::chat_template::apply_thinking_mode(prompt, thinking)
+}
+
+/// `messages` in the file's own chat template (#3990), else in the family's built-in form.
+///
+/// # Errors
+/// `--thinking on` on a template with no thinking mode (#3723). For `qwen4exp`, which has no
+/// built-in form, also a file without a template and a template that does not render.
+pub fn gguf_chat_text(
+    gguf: &crate::gguf::GGUFModel,
+    model_name: &str,
+    messages: &[crate::chat_template::ChatMessage],
+    thinking: Option<bool>,
+) -> Result<String> {
+    use crate::chat_template::{format_messages, official_or_legacy, render_official_for_model};
+
+    // #3990: the GGUF's own tokenizer.chat_template, when it carries one.
+    let own = gguf_has_chat_template(gguf)
+        .then_some(|t: Option<bool>| render_official_for_model(gguf, messages, t));
+    if !gguf_has_built_in_format(gguf) {
+        let Some(render) = &own else {
+            return Err(RealizarError::InferenceError(
+                "--chat: this qwen4exp GGUF has no tokenizer.chat_template and apr has no \
+                 built-in Qwen4 chat format. Refused, not ignored: run without --chat (#8079)."
+                    .to_string(),
+            ));
+        };
+        render(thinking.or(Some(false)))?;
+    }
+    let hint = apr_arch_to_template_hint(gguf.architecture().unwrap_or("transformer"), model_name);
+    let last = messages
+        .last()
+        .map_or_else(String::new, |m| m.content.clone());
+    let legacy = || format_messages(messages, Some(hint)).unwrap_or(last);
+    official_or_legacy(own, legacy, thinking)
+}
+
 fn prepare_tokens_gguf(config: &InferenceConfig, prompt: &str) -> Result<PreparedTokens> {
-    use crate::chat_template::{format_messages, ChatMessage};
     use crate::gguf::{GGUFValue, MappedGGUFModel};
 
     let mapped = MappedGGUFModel::from_path(&config.model_path)?;
-    let gguf_arch = mapped.model.architecture().unwrap_or("transformer");
-
-    // GH-278: Check if model actually has a chat template in its GGUF metadata.
-    // Base models (SmolLM-135M, GPT-2) don't have one — only instruct/chat models do.
-    let has_chat_template = mapped
-        .model
-        .metadata
-        .get("tokenizer.chat_template")
-        .is_some_and(|v| matches!(v, GGUFValue::String(s) if !s.is_empty()));
 
     let model_name = config
         .model_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("");
-    let filename_instruct = model_name.to_lowercase().contains("instruct")
-        || model_name.to_lowercase().contains("-chat");
 
-    // Only apply chat template if the model actually has one, or filename says instruct
-    let formatted_prompt = if config.force_chat_template || has_chat_template || filename_instruct {
-        let template_hint = apr_arch_to_template_hint(gguf_arch, model_name);
-        let messages = vec![ChatMessage::user(prompt)];
-        // #3990: the GGUF's own tokenizer.chat_template, when it carries one.
-        let own = has_chat_template.then_some(|t: Option<bool>| {
-            crate::chat_template::render_official_for_model(&mapped.model, &messages, t)
-        });
-        crate::chat_template::official_or_legacy(
-            own,
-            || {
-                format_messages(&messages, Some(template_hint))
-                    .unwrap_or_else(|_| prompt.to_string())
-            },
-            config.thinking,
-        )?
-    } else {
-        thinking_mode(config, prompt.to_string())?
-    };
+    let formatted_prompt = gguf_prompt_text(
+        &mapped.model,
+        model_name,
+        prompt,
+        config.force_chat_template,
+        config.thinking,
+    )?;
 
     // #3793: a constraint applies to no-think output only (ruling (2) on #3568)
     if config.constraint.is_some() && prompt_opens_thinking(&formatted_prompt) {
@@ -659,7 +708,8 @@ fn prepare_tokens_gguf(config: &InferenceConfig, prompt: &str) -> Result<Prepare
     if config.verbose {
         eprintln!(
             "[DEBUG] has_chat_template={}, filename_instruct={}",
-            has_chat_template, filename_instruct
+            gguf_has_chat_template(&mapped.model),
+            name_says_instruct(model_name)
         );
         eprintln!(
             "[DEBUG] formatted_prompt={:?}",
