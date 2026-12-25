@@ -4,6 +4,7 @@
 pub mod change;
 pub mod claims;
 pub mod extras;
+pub mod gate;
 pub mod items;
 pub mod judge;
 pub mod names;

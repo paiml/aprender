@@ -82,6 +82,10 @@ pub struct RefinementCounters {
     /// `fired` — the resolver found a present item and refused an absent one this run.
     pub pc_resolver: String,
     pub violations: usize,
+    /// The proof rule is on: the corpus, or its BASE, has a proof scope.
+    pub proof_rule: bool,
+    /// The changed items the rule asked a proof for.
+    pub proof_items: usize,
 }
 
 /// One side (HEAD or BASE), measured from source by one scanner.
