@@ -79,17 +79,28 @@ impl Bound {
 
     /// Why the entry's test does not tie its theorem to the code; `None` when it runs and its own file cites it.
     pub fn test_refusal(&self, root: &Path, crates: &mut Crates) -> Option<String> {
-        let (name, package) = match tested::runs(root, &self.claim.test, crates) {
+        let test = &self.claim.test;
+        let (name, package) = match tested::runs(root, test, false, crates) {
             Ok(found) => found,
             Err(why) => return Some(format!("{}: {why}", self.contract)),
         };
-        if self.cited.iter().any(|c| c.selects(&name, &package)) {
+        let cites = self.cited.iter().filter(|c| c.selects(&name, &package));
+        let bare: Vec<bool> = cites.map(|c| c.bare).collect();
+        if bare.is_empty() {
+            return Some(format!(
+                "{}: no `falsification_tests` entry of this file runs `{test}`: the entry and the test's citation \
+                 must stand in the same file, another file of the same name does not count",
+                self.contract
+            ));
+        }
+        if !bare.iter().all(|b| *b) {
             return None;
         }
+        // Every command that names it has the flag: it must run without the default features.
+        let why = tested::runs(root, test, true, crates).err()?;
         Some(format!(
-            "{}: no `falsification_tests` entry of this file runs `{}`: the entry and the test's citation must \
-             stand in the same file, another file of the same name does not count",
-            self.contract, self.claim.test
+            "{}: with --no-default-features {why}",
+            self.contract
         ))
     }
 }
