@@ -335,7 +335,7 @@ check_repo() {
   # 5c. #7073: on the bump path the commit released is the version bump made later, which can have no full run, so
   # release.yml must stop a real run of that path.
   if ! awk -F '\t' '
-    $2 ~ /^[[:space:]]*\[ "\$[{][{] inputs\.dry_run [}][}]" = true \] \|\| [{] echo "::error::This way cannot release: [^"]*"; exit 1; [}][[:space:]]*$/ { hit = 1 }
+    $2 ~ /^[[:space:]]*\[ "\$\{\{ inputs\.dry_run \}\}" = true \] \|\| [{] echo "::error::This way cannot release: [^"]*"; exit 1; [}][[:space:]]*$/ { hit = 1 }
     END { exit(hit ? 0 : 1) }
   ' <<< "${run_lines}"; then
     fail_msg "R283: release.yml must stop a real run of its bump path: the version commit it makes has no full run"
