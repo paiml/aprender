@@ -60,6 +60,7 @@ import ProvableContracts.Theorems.Conv1D.ZeroInput
 import ProvableContracts.Theorems.CrossEntropy.LogSoftmaxBound
 import ProvableContracts.Theorems.CrossEntropy.NonNegativity
 import ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
+import ProvableContracts.Theorems.Eigen.LazyTest
 import ProvableContracts.Theorems.Eigen.RotationByRows
 import ProvableContracts.Theorems.Elementwise.AddCommutative
 import ProvableContracts.Theorems.Elementwise.LeakyReLU
@@ -82,6 +83,7 @@ import ProvableContracts.Theorems.Gqa.ConvexBound
 import ProvableContracts.Theorems.Gqa.Distribution
 import ProvableContracts.Theorems.Gqa.HeadMapping
 import ProvableContracts.Theorems.Inference.ExpertRead
+import ProvableContracts.Theorems.Inference.HeadPresence
 import ProvableContracts.Theorems.Inference.LoadedOnce
 import ProvableContracts.Theorems.Inference.PromptHeadOnce
 import ProvableContracts.Theorems.Kernels.BlockRows
@@ -116,6 +118,8 @@ import ProvableContracts.Theorems.Softmax.NonNegativity
 import ProvableContracts.Theorems.Softmax.PartitionOfUnity
 import ProvableContracts.Theorems.Softmax.ShiftInvariance
 import ProvableContracts.Theorems.Sparse.SpMVLinear
+import ProvableContracts.Theorems.Tokenization.BorrowedVocabulary
+import ProvableContracts.Theorems.Tokenization.BuiltOnce
 import ProvableContracts.Theorems.Tokenization.MergeSweep
 import ProvableContracts.Theorems.Tokenization.PieceWindow
 import ProvableContracts.Theorems.Transpose.Involution

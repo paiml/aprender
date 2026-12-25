@@ -603,4 +603,23 @@ mod tests {
 include!("loader_gguf_model.rs");
 include!("loader_gguf_model_02.rs");
 include!("loader_gguf_read.rs");
+
+    /// Theorems/Tokenization/BorrowedVocabulary.lean proves both reads of its model for each row.
+    #[test]
+    fn decode_gives_the_proved_cases() {
+        use crate::gguf::test_factory::GGUFBuilder;
+        type Row = (Vec<String>, u32, String);
+        let lean = include_str!(
+            "../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Tokenization/BorrowedVocabulary.lean"
+        );
+        for (entries, id, want) in crate::lean_cases::rows::<Row>(lean, "cases") {
+            let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+            let data = GGUFBuilder::new()
+                .architecture("llama")
+                .add_string_array("tokenizer.ggml.tokens", &refs)
+                .build();
+            let model = GGUFModel::from_bytes(&data).expect("model");
+            assert_eq!(model.decode(&[id]), want, "{entries:?}, id {id}");
+        }
+    }
 }

@@ -1,0 +1,113 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Four places where less work is done and the result stays: the symmetry test of a Jacobi sweep
+    is made at the first rotation, the word-piece vocabulary of embed and rerank is built once,
+    token strings are read from the GGUF array instead of a copy, and the loader asks for the raw
+    bytes of the output head instead of decoding it.
+  references:
+  - crates/aprender-compute/src/eigen/mod.rs
+  - crates/apr-cli/src/commands/rerank.rs
+  - crates/aprender-serve/src/gguf/token.rs
+  - crates/aprender-serve/src/apr_transformer/embedding.rs
+equations:
+  lazy_symmetry_test:
+    formula: ∀ pairs a, lazy_sweep(pairs, a) = eager_sweep(pairs, a, test(a))
+    domain: a sweep that writes nothing before its first rotation
+    codomain: the matrix after the sweep
+    lean_theorem: ProvableContracts.LazyTest.same_sweep
+  vocabulary_built_once:
+    formula: ∀ texts ≠ [], once(build, work, texts) = per_text(build, work, texts)
+    domain: build is one value, the file does not change during the call; at least one text
+    codomain: the results of all texts, or the first error
+    lean_theorem: ProvableContracts.BuiltOnce.same_result
+  borrowed_token_string:
+    formula: ∀ id, borrowed(entries, id) = from_copy(entries, id)
+    domain: a token array whose entries are all strings
+    codomain: the string of the token, or the replacement for an id without one
+    lean_theorem: ProvableContracts.BorrowedVocabulary.same_token
+  head_presence_without_decoding:
+    formula: ∀ names, any(raw(n).is_some) = any(raw(n).map(decode).is_some)
+    domain: a decoding that returns for every tensor inside the file
+    codomain: whether the file has its own output head
+    lean_theorem: ProvableContracts.HeadPresence.same_answer
+  borrowed_token_cases:
+    formula: 'every row of cases: both reads of the model give the string of the row'
+    domain: '6 rows in BorrowedVocabulary.lean; the Rust test reads them too'
+    codomain: the string of one id
+    lean_theorem: ProvableContracts.BorrowedVocabulary.cases_hold
+proof_obligations:
+- id: URS-EQ-001
+  type: equivalence
+  property: The symmetry test at the first rotation gives the sweep of a test at the start
+  formal: ∀ pairs a, lazy_sweep(pairs, a) = eager_sweep(pairs, a, test(a))
+  applies_to: all
+  lean:
+    theorem: LazyTest.same_sweep
+    module: ProvableContracts.Theorems.Eigen.LazyTest
+    status: proved
+    notes: Holds for any test and any write. That the Rust loop writes nothing before is by reading.
+- id: URS-EQ-002
+  type: equivalence
+  property: One vocabulary for all texts gives the results and the first error of one per text
+  formal: ∀ texts ≠ [], once(texts) = per_text(texts)
+  applies_to: all
+  lean:
+    theorem: BuiltOnce.same_result
+    module: ProvableContracts.Theorems.Tokenization.BuiltOnce
+    status: proved
+    notes: With no text the old loop never built the vocabulary; embed and rerank refuse that before.
+- id: URS-EQ-003
+  type: equivalence
+  property: The borrowed string is the copied string
+  formal: ∀ id, borrowed(entries, id) = from_copy(entries, id)
+  applies_to: all
+  lean:
+    theorem: BorrowedVocabulary.same_token
+    module: ProvableContracts.Theorems.Tokenization.BorrowedVocabulary
+    status: proved
+    notes: A parsed GGUF array has one element type, so all entries of a string array are strings.
+- id: URS-EQ-004
+  type: equivalence
+  property: The head is found by its raw bytes exactly when it can be decoded
+  formal: ∀ names, any(raw(n).is_some) = any(raw(n).map(decode).is_some)
+  applies_to: all
+  lean:
+    theorem: HeadPresence.same_answer
+    module: ProvableContracts.Theorems.Inference.HeadPresence
+    status: proved
+    notes: get_f32 is raw_bytes followed by the decoding. A decoding that panics is not modelled.
+falsification_tests:
+- id: FALSIFY-URS-001
+  rule: The sweep is unchanged
+  prediction: every matrix gives the bits of the column reference
+  test: cargo test -p aprender-compute --lib test_jacobi_rows_match_columns_bit_for_bit
+  if_fails: The test for symmetry is made after something was written, or its answer is not kept
+- id: FALSIFY-URS-002
+  rule: One tokenizer encodes like one per text
+  prediction: a shared tokenizer gives the ids of a fresh one for every text
+  test: cargo test -p apr-cli --lib one_tokenizer_encodes
+  if_fails: The shared tokenizer keeps state between texts
+- id: FALSIFY-URS-003
+  rule: Errors of the vocabulary stay
+  prediction: a vocabulary without a special token gives the same message as before
+  test: cargo test -p apr-cli --lib vocabulary_errors_keep_their_text
+  if_fails: The check of the special tokens moved or changed its text
+- id: FALSIFY-URS-004
+  rule: Decoding is unchanged
+  prediction: decode gives the text of the copied vocabulary for every id
+  test: cargo test -p aprender-serve --lib decode_matches_the_owned_vocabulary_for_every_id
+  if_fails: The borrowed array is indexed differently from the copy
+- id: FALSIFY-URS-005
+  rule: The head is found as before
+  prediction: raw bytes are there exactly when the decoded tensor is
+  test: cargo test -p aprender-serve --lib listed_and_in_bounds_is_the_same_answer_as_decoded
+  if_fails: The presence check and the decoding disagree on which tensors exist
+- id: FALSIFY-URS-006
+  rule: Decoding gives the proved cases
+  prediction: decode gives the string of every row, for ids inside and past the token array
+  test: cargo test -p aprender-serve --lib decode_gives_the_proved_cases
+  if_fails: The program does not read the entry the model reads

@@ -157,6 +157,13 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `test_jacobi_rows_match_columns_bit_for_bit` compares the bits.
 - Not proved: the values written where the rotated lines cross, which both sweeps share.
 
+**`ProvableContracts.Theorems.Eigen.LazyTest`**
+- Proved: testing for symmetry at the first rotation of a sweep gives the sweep that tested at its
+  start, for any test and any write.
+- Code: `jacobi_sweep` in `crates/aprender-compute/src/eigen/mod.rs`.
+- Test: `test_jacobi_rows_match_columns_bit_for_bit`.
+- Not proved: that the loop writes nothing before its first rotation, which is by reading.
+
 ## Models
 
 **`ProvableContracts.Theorems.Metrics.TreeScores`**
@@ -239,6 +246,13 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `on_demand_experts_match_the_whole_expert_tensors` compares with the whole tensors.
 - Not proved: a file that changes after it was opened.
 
+**`ProvableContracts.Theorems.Inference.HeadPresence`**
+- Proved: asking for the raw bytes of the output head answers as asking for the decoded tensor did,
+  while the decoding returns for every tensor inside the file.
+- Code: `load_apr_lm_head` in `crates/aprender-serve/src/apr_transformer/embedding.rs`.
+- Test: `listed_and_in_bounds_is_the_same_answer_as_decoded`.
+- Not proved: a decoding that panics.
+
 ## Tokenization
 
 **`ProvableContracts.Theorems.Tokenization.MergeSweep`**
@@ -258,6 +272,22 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   tables of the theorem file; `viterbi_window_matches_the_search_over_every_substring` compares
   with the search over every substring.
 - Not proved: the step both loops call, and the order of the starts.
+
+**`ProvableContracts.Theorems.Tokenization.BuiltOnce`**
+- Proved: building the vocabulary once gives the results and the first error of building it for
+  every text, when there is at least one text.
+- Code: `run_batch` in `crates/apr-cli/src/commands/rerank.rs` and the text loop of
+  `crates/apr-cli/src/commands/embed.rs`.
+- Test: `one_tokenizer_encodes_a_batch_like_a_fresh_one_per_pair` and
+  `vocabulary_errors_keep_their_text`.
+- Not proved: a vocabulary file that changes during the call.
+
+**`ProvableContracts.Theorems.Tokenization.BorrowedVocabulary`**
+- Proved: the token string borrowed from the GGUF array is the one the copy of the array held.
+- Code: `decode` in `crates/aprender-serve/src/gguf/token.rs`.
+- Test: `decode_gives_the_proved_cases` reads the table of the theorem file;
+  `decode_matches_the_owned_vocabulary_for_every_id` compares with the copied array.
+- Not proved: the step from the bytes of the tokens to the text, which did not change.
 
 ## Definitions Without a Proof
 

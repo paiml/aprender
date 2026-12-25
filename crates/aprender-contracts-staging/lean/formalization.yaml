@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Eigen/LazyTest.lean
+    model_of: trueno::eigen::jacobi_sweep
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/eigen/tests.rs::test_jacobi_rows_match_columns_bit_for_bit
+      evidence: FALSIFY-URS-001 (contracts/unchanged-result-shortcuts-v1.yaml)
   - module: ProvableContracts/Theorems/Eigen/RotationByRows.lean
     model_of: trueno::eigen::jacobi_sweep
     relation:
@@ -43,6 +49,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/qwen4_expert_cases_tests.rs::an_expert_read_alone_gives_the_proved_cases
       evidence: FALSIFY-RER-001 and 002 (contracts/routed-expert-read-v1.yaml), the table of the theorem file
+  - module: ProvableContracts/Theorems/Inference/HeadPresence.lean
+    model_of: realizar::apr_transformer::AprTransformer::load_apr_lm_head
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/tests/tests_10.rs::listed_and_in_bounds_is_the_same_answer_as_decoded
+      evidence: FALSIFY-URS-005 (contracts/unchanged-result-shortcuts-v1.yaml)
   - module: ProvableContracts/Theorems/Inference/LoadedOnce.lean
     model_of: realizar::infer::keep_loaded
     relation:
@@ -76,6 +88,18 @@ models:
     relation:
       kind: test_witnessed
       evidence: FALSIFY-ACT-004 (contracts/activation-kernel-v1.yaml), a proptest that ReLU(x) >= 0, signed zeros included
+  - module: ProvableContracts/Theorems/Tokenization/BorrowedVocabulary.lean
+    model_of: realizar::gguf::loader::GGUFModel::decode
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/loader_vocab_tests.rs::decode_gives_the_proved_cases
+      evidence: FALSIFY-URS-004 and 006 (contracts/unchanged-result-shortcuts-v1.yaml), the table of the theorem file
+  - module: ProvableContracts/Theorems/Tokenization/BuiltOnce.lean
+    model_of: apr_cli::commands::rerank::run_batch
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/rerank.rs::one_tokenizer_encodes_a_batch_like_a_fresh_one_per_pair
+      evidence: FALSIFY-URS-002 and 003 (contracts/unchanged-result-shortcuts-v1.yaml)
   - module: ProvableContracts/Theorems/Tokenization/MergeSweep.lean
     model_of: realizar::apr::tokenizer::bpe_encode
     relation:
