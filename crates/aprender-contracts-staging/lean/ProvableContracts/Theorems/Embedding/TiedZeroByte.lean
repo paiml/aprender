@@ -67,7 +67,7 @@ theorem zero_byte_tied_output_reads_embedding
     | none => rfl
     | some mh => rw [hmh] at hhidden; simp [hhidden]
   simp only [hv, hh, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
-  simp [tiedEmbedCandidates, List.find?, hembed]
+  simp [tiedEmbedCandidates, hembed]
 
 /-- A 0-byte layer in an untied container (`tiedEmbeddings = false`) is refused. -/
 theorem zero_byte_untied_refused (m : AprContainerMeta) (name : String) (shape : List Nat)
@@ -100,7 +100,7 @@ theorem zero_byte_vocab_mismatch_refused (m : AprContainerMeta) (name : String) 
   unfold resolveTiedEmbedName
   by_cases h1 : (!m.tiedEmbeddings || !isTiedOutputName name) = true
   · simp [h1]
-  · simp only [h1, ↓reduceIte, hv]; simp [beq_false_of_ne hne]
+  · simp only [h1, hv]; simp [beq_false_of_ne hne]
 
 /-- A 0-byte output layer whose column count disagrees with `hidden_size` is refused. -/
 theorem zero_byte_hidden_mismatch_refused (m : AprContainerMeta) (name : String) (mh v h : Nat)
@@ -109,7 +109,7 @@ theorem zero_byte_hidden_mismatch_refused (m : AprContainerMeta) (name : String)
   unfold resolveTiedEmbedName
   by_cases h1 : (!m.tiedEmbeddings || !isTiedOutputName name) = true
   · simp [h1]
-  · simp only [h1, ↓reduceIte, hh]; simp [beq_false_of_ne hne]
+  · simp only [h1, hh]; simp [beq_false_of_ne hne]
 
 /-- If every tensor in the container has 0 payload bytes, resolution is refused. -/
 theorem zero_byte_empty_embed_refused (m : AprContainerMeta) (name : String) (v h : Nat)
@@ -121,10 +121,10 @@ theorem zero_byte_empty_embed_refused (m : AprContainerMeta) (name : String) (v 
   unfold resolveTiedEmbedName
   by_cases h1 : (!m.tiedEmbeddings || !isTiedOutputName name) = true
   · simp [h1]
-  · simp only [h1, ↓reduceIte]
+  · simp only [h1]
     by_cases h2 : (!(match m.vocabSize with | some mv => mv == v | none => true) ||
                    !(match m.hiddenSize with | some mh => mh == h | none => true)) = true
     · simp [h2]
-    · simp only [h2, ↓reduceIte]; simp [tiedEmbedCandidates, List.find?, hnone]
+    · simp only [h2]; simp [tiedEmbedCandidates, hnone]
 
 end ProvableContracts.Embedding
