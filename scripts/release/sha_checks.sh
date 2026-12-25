@@ -3,6 +3,11 @@
 #
 #   bash scripts/release/sha_checks.sh SHA SPEC [SPEC...]   # one verdict line per SPEC
 #   bash scripts/release/sha_checks.sh --self-test          # planted rows must stay red
+#   bash scripts/release/sha_checks.sh --full SHA           # one verdict line: a green FULL run of ci.yml on SHA?
+#
+# --full is asked before a tag and before a publish. A push to main runs only the quick test tier
+# (scripts/ci_test_tier.sh); the full tier is a schedule or workflow_dispatch run, so only those count.
+# The rule and its exit codes are above full_judge. SHA_CHECKS_EVENT and SHA_CHECKS_TSV do not apply.
 #
 # WHY. `dogfood --phase pre-publish` re-ran fmt and the test suite on the release commit, work CI
 # had already done for that same commit: the release commit reaches main through the merge queue,
@@ -84,6 +89,24 @@ main() {
     return "$rc"
 }
 
+# full_fetch SHA -> TSV rows of one paginated query: OID <commit answered for>, PAGE <more pages left>,
+# PIN <line of ci/sections.yml at that commit>, RUN <id attempt event status conclusion created updated
+# jobs-not-returned branch, "-" for none> and JOB <run id, name, status, conclusion> for ci.yml's runs. LATEST = newest attempt.
+full_fetch() {
+    local q='query($o:String!,$n:String!,$s:GitObjectID!,$endCursor:String){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid file(path:"ci/sections.yml"){object{... on Blob{text isTruncated}}} checkSuites(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{status conclusion branch{name} workflowRun{databaseId runAttempt event createdAt updatedAt file{path}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{name status conclusion}}}}}}}}'
+    "$GH" api graphql --paginate -f query="$q" -f o="${REPO%%/*}" -f n="${REPO#*/}" -f s="$1" --jq '
+        .data.repository.object as $c
+        | ["OID", $c.oid], ["PAGE", ($c.checkSuites.pageInfo.hasNextPage | tostring)],
+          ($c.file.object // {} | select(.isTruncated == false) | .text | split("\n")[]
+           | select(test("^([A-Za-z]|  [A-Za-z]|    - [{]shard)")) | ["PIN", .]),
+          ($c.checkSuites.nodes[] | select(.workflowRun.file.path == ".github/workflows/ci.yml")
+           | (.branch.name // "-") as $b | .workflowRun as $r
+           | ["RUN", $r.databaseId, $r.runAttempt, $r.event, .status, (.conclusion // "-"), $r.createdAt,
+              $r.updatedAt, (.checkRuns.totalCount - (.checkRuns.nodes | length)), $b],
+             (.checkRuns.nodes[] | ["JOB", $r.databaseId, .name, .status, (.conclusion // "-")]))
+        | @tsv'
+}
+
 # full_judge SHA < rows. THE RULE: among the schedule and workflow_dispatch runs of ci.yml on exactly SHA, the
 # newest FINISHED one decides, and in that one run (its newest attempt) the run itself and x86-main,
 # determinism, every workspace-test-shard leg, workspace-test and gate all concluded success. "Newest" is
@@ -155,41 +178,76 @@ full_judge() {
     }'
 }
 
-# full_judge_self_test: the judge on planted rows, no GitHub. The mode that reads such rows comes next.
-full_judge_self_test() {
-    local A got head T=$'\t' G H R
-    A=$(printf 'a%.0s' {1..40})
-    head=$(printf 'OID\t%s\nPAGE\tfalse\nPIN\tmatrix-pins:\nPIN\t  workspace-test-shard:\nPIN\t    - {shard: 1, shards: 1}' "$A")
-    g() { # g <run id> <event> [branch, else main] -> the rows of one green run
-        local j
-        printf 'RUN\t%s\t1\t%s\tCOMPLETED\tSUCCESS\t%s\t%s\t0\t%s\n' "$1" "$2" "$1" "$1" "${3:-main}"
-        for j in x86-main determinism 'workspace-test-shard (1, 1)' workspace-test gate; do printf 'JOB\t%s\t%s\tCOMPLETED\tSUCCESS\n' "$1" "$j"; done
-    }
-    G=$(g 1000 schedule); H=$(g 1001 schedule)                      # a green full run, and a later one
-    R=${H//COMPLETED${T}SUCCESS/COMPLETED${T}FAILURE}               # the later one, red
-    w() { # w <name> <want rc> <words the line must hold> <rows>
-        full_judge "$A" <<<"$4" > "$d/out" 2>&1; got=$?; n=$((n + 1))
+full() {
+    local sha=${1:-} rows
+    if [ $# -ne 1 ] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "sha_checks: --full needs one full 40-hex SHA, got '$*'" >&2; return 2
+    fi
+    # in release.yml the step's GH_TOKEN reads another repository; NDB_GH_TOKEN, when set, reads this one
+    [ -z "${NDB_GH_TOKEN:-}" ] || local -x GH_TOKEN="$NDB_GH_TOKEN"
+    if ! rows=$(full_fetch "$sha" 2>&1); then
+        echo "bad full-run -- the GitHub read failed, so not measured: ${rows:0:160}"; return 4
+    fi
+    full_judge "$sha" <<<"$rows"
+}
+
+# full_self_test: planted rows for --full, served by fake_gh_full_run.sh through the real --jq filter above.
+full_self_test() {
+    local fake A B got
+    local f="schedule"                                   # a green full run
+    local r="schedule concl=FAILURE gate=FAILURE"        # a red one
+    local go="status=IN_PROGRESS concl=- gate=-"         # one still going
+    fake="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake_gh_full_run.sh" || return 2
+    A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
+    u() { # u <name> <want rc> <words the line must hold> <FAKE_FULL_RUN>
+        GH="$fake" FAKE_FULL_RUN="$4" full "$A" > "$d/out" 2>&1; got=$?; n=$((n + 1))
         if [ "$got" = "$2" ] && grep -qF -- "$3" "$d/out"; then printf 'ok    %-44s rc=%s\n' "$1" "$got"
         else printf 'FAIL  %-44s rc=%s want %s [%s]: %s\n' "$1" "$got" "$2" "$3" "$(cat "$d/out")"; fail=1; fi
     }
-    w full_green_control                    0 'run 1000 attempt 1 (schedule)' "$head"$'\n'"$G"
-    w a_green_quick_push_run_on_this_commit 3 'only quick runs (push)' "$head"$'\n'"$(g 1000 push)"
-    w full_run_with_one_heavy_job_skipped   1 'x86-main COMPLETED SKIPPED' "$head"$'\n'"${G/x86-main${T}COMPLETED${T}SUCCESS/x86-main${T}COMPLETED${T}SKIPPED}"
-    w one_shard_leg_missing                 1 'workspace-test-shard (1, 1) missing' "$head"$'\n'"${G/workspace-test-shard (1, 1)/other}"
-    w gate_failed                           1 'gate COMPLETED FAILURE' "$head"$'\n'"${G/gate${T}COMPLETED${T}SUCCESS/gate${T}COMPLETED${T}FAILURE}"
-    w run_red_though_the_named_jobs_passed  1 'the run concluded FAILURE' "$head"$'\n'"${G/schedule${T}COMPLETED${T}SUCCESS/schedule${T}COMPLETED${T}FAILURE}"
-    w newer_red_beside_older_green          1 'run 1001' "$head"$'\n'"$G"$'\n'"$R"
-    w running_beside_older_green            0 'still running, not counted: 1001' "$head"$'\n'"$G"$'\n'"${H//COMPLETED/IN_PROGRESS}"
-    w only_a_running_full_run               3 'is still running and none has finished' "$head"$'\n'"${H//COMPLETED/IN_PROGRESS}"
-    w no_run_at_all                         3 'no run of ci.yml on this commit' "$head"
-    w answer_about_another_commit           4 'did not answer about commit' "${head/$A/b}"$'\n'"$G"
-    w answer_cut_off                        4 'the list of runs was cut off' "${head/PAGE${T}false/PAGE${T}true}"$'\n'"$G"
-    w job_list_cut_off                      4 'the job list of run 1000 was cut off' "$head"$'\n'"${G/1000${T}0${T}main/1000${T}1${T}main}"
-    w shard_count_unreadable                4 'cannot read the shard count' "${head%$'\n'*}"$'\n'"$G"
-    H=$(g 1001 workflow_dispatch fix/x)                             # by hand from another branch: the heavy jobs skip
-    w newer_hand_run_off_main_beside_a_green 0 'run 1000' "$head"$'\n'"$G"$'\n'"${H/x86-main${T}COMPLETED${T}SUCCESS/x86-main${T}COMPLETED${T}SKIPPED}"
-    w only_a_hand_run_off_main              3 '1001 from fix/x' "$head"$'\n'"$H"
-    w full_run_of_an_unreadable_branch      3 '1000 from an unknown branch' "$head"$'\n'"$(g 1000 schedule -)"
+    u full_green_control                    0 'run 1000 attempt 1 (schedule)' "$f"
+    u full_hand_started_green               0 '(workflow_dispatch)' "workflow_dispatch"
+    u a_green_quick_push_run_on_this_commit 3 'only quick runs (push)' "push"
+    u a_green_pull_request_run              3 'only quick runs (pull_request)' "pull_request"
+    u a_green_merge_group_run               3 'only quick runs (merge_group)' "merge_group"
+    u full_run_with_one_heavy_job_skipped   1 'x86-main COMPLETED SKIPPED' "$f x86-main=SKIPPED"
+    u determinism_skipped                   1 'determinism COMPLETED SKIPPED' "$f determinism=SKIPPED"
+    u one_shard_leg_missing                 1 'workspace-test-shard (3, 4) missing' "$f shard3=-"
+    u one_shard_leg_cancelled               1 'workspace-test-shard (2, 4) COMPLETED CANCELLED' "$f shard2=CANCELLED"
+    u shard_matrix_never_expanded           1 'workspace-test-shard COMPLETED SKIPPED' "$f shard1=- shard2=- shard3=- shard4=- workspace-test-shard=SKIPPED"
+    u one_shard_leg_more_than_the_pins      1 'workspace-test-shard (5, 4) COMPLETED FAILURE' "$f shard5=FAILURE"
+    u pins_name_a_leg_the_run_lacks         1 'workspace-test-shard (5, 5) missing' "@pins=5;$f"
+    u workspace_test_missing                1 'workspace-test missing' "$f workspace-test=-"
+    u gate_failed                           1 'gate COMPLETED FAILURE' "$f gate=FAILURE"
+    u gate_twice_one_failed                 1 'gate COMPLETED FAILURE' "$f gate+=FAILURE"
+    u run_red_though_the_named_jobs_passed  1 'the run concluded FAILURE' "$f concl=FAILURE"
+    u run_cancelled                         1 'the run concluded CANCELLED' "$f concl=CANCELLED"
+    u newer_red_beside_older_green          1 'run 1001' "$f;$r"
+    u newer_green_after_older_red           0 'run 1001' "$r;$f"
+    u older_run_that_ended_red_last         1 'run 1000' "$r made=01 ended=09;$f made=02 ended=03"
+    u right_jobs_green_but_from_two_runs    1 'x86-main COMPLETED SKIPPED' "$f shard1=- shard2=-;$f shard3=- shard4=- x86-main=SKIPPED"
+    u running_beside_older_green            0 'still running, not counted: 1001' "$f;$f $go x86-main=RUNNING"
+    u running_one_has_already_failed        1 'run 1001 is still going and has already failed x86-main' "$f;$f $go x86-main=FAILURE"
+    u only_a_running_full_run               3 'is still running and none has finished' "$f $go x86-main=RUNNING"
+    u rerun_in_flight_beside_a_green        3 'run 1001 is being re-run (attempt 2)' "$f;$f $go attempt=2"
+    u green_second_attempt                  0 'attempt 2' "$f attempt=2"
+    u no_run_at_all                         3 'no run of ci.yml on this commit' "@none"
+    u green_run_of_another_workflow         3 'no run of ci.yml on this commit' "$f path=.github/workflows/nightly.yml"
+    u runs_are_on_another_commit            3 'no run of ci.yml on this commit' "@sha=$B;$f"
+    u newer_hand_run_off_main_beside_a_green 0 'run 1000' "$f;workflow_dispatch branch=fix/x x86-main=SKIPPED"
+    u only_a_hand_run_off_main              3 '1000 from fix/x' "workflow_dispatch branch=fix/x"
+    u full_run_of_an_unreadable_branch      3 '1000 from an unknown branch' "$f branch=-"
+    u answer_about_another_commit           4 'did not answer about commit' "@oid=$B;$f"
+    u answer_cut_off                        4 'the list of runs was cut off' "@more;$f"
+    u job_list_cut_off                      4 'the job list of run 1000 was cut off' "@cut;$f"
+    u red_on_the_second_page                1 'run 1001' "@page2;$f;$r"
+    u shard_count_unreadable                4 'cannot read the shard count' "@truncated;$f"
+    u read_failed                           4 'the GitHub read failed' ""
+    FAKE_WANT_TOKEN=own GH_TOKEN=other NDB_GH_TOKEN=own u the_repository_token_is_preferred 0 'run 1000' "$f"
+    FAKE_WANT_TOKEN=own GH_TOKEN=own NDB_GH_TOKEN='' u without_it_gh_token_is_used 0 'run 1000' "$f"
+    printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tschedule\n' "$A" > "$d/full.tsv"
+    SHA_CHECKS_TSV="$d/full.tsv" SHA_CHECKS_EVENT=push u rows_file_and_event_do_not_apply 3 'only quick runs (push)' "push"
+    full abc > /dev/null 2>&1; got=$?; n=$((n + 1))
+    if [ "$got" = 2 ]; then echo "ok    full_short_sha_is_usage                    rc=2"; else echo "FAIL  full_short_sha_is_usage rc=$got"; fail=1; fi
 }
 
 self_test() {
@@ -248,12 +306,13 @@ self_test() {
     (unset SHA_CHECKS_EVENT; SHA_CHECKS_TSV="$d/ev_push.tsv" main "$A" "CI:workspace-test") > "$d/out" 2>&1; got=$?; n=$((n + 1))
     if [ "$got" = 0 ]; then echo "ok    unset_event_accepts_push           rc=0"
     else echo "FAIL  unset_event_accepts_push rc=$got: $(cat "$d/out")"; fail=1; fi
-    full_judge_self_test
+    full_self_test
     rm -rf "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "sha_checks self-test: $n/$n"; return 0; fi
     echo "sha_checks self-test: FAILED"; return 1
 }
 
 if [ "${1:-}" = --self-test ]; then self_test; exit $?; fi
+if [ "${1:-}" = --full ]; then shift; full "$@"; exit $?; fi
 [ $# -ge 2 ] || { sed -n '2,5p' "$0" >&2; exit 2; }
 main "$@"
