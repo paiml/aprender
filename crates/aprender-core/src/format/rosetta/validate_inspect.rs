@@ -1,6 +1,6 @@
 impl RosettaStone {
 
-    fn log_apr_embedding_shapes(reader: &crate::format::v2::AprV2Reader) {
+    fn log_apr_embedding_shapes(reader: &crate::format::v2::AprV2ReaderRef<'_>) {
         let (hidden, vocab) = (
             reader.metadata().hidden_size.unwrap_or(0),
             reader.metadata().vocab_size.unwrap_or(0),
@@ -22,74 +22,58 @@ impl RosettaStone {
     }
 
     fn validate_apr(&self, path: &Path) -> Result<ValidationReport> {
-        use crate::format::v2::AprV2Reader;
-        use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
+        use crate::format::v2::AprV2ReaderRef;
 
-        let data = std::fs::read(path).map_err(|e| AprenderError::FormatError {
-            message: format!("Cannot read APR file: {e}"),
-        })?;
+        let data =
+            crate::bundle::FileBytes::open(path).map_err(|e| AprenderError::FormatError {
+                message: format!("Cannot read APR file: {e}"),
+            })?;
 
-        let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+        let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
             message: format!("APR parse failed: {e}"),
         })?;
 
         // GH-187: Log embedding tensor shapes for transposition detection
         Self::log_apr_embedding_shapes(&reader);
 
-        let mut tensors = Vec::new();
-        let mut total_nan = 0;
-        let mut total_inf = 0;
-        let mut all_zero_tensors = Vec::new();
+        let index = reader.tensor_index();
+        let sizes = index.iter().map(|entry| {
+            entry
+                .shape
+                .iter()
+                .fold(1, |n: usize, &d| n.saturating_mul(d))
+        });
+        let tensors = Self::validate_each(sizes, |i| self.validate_apr_tensor(&reader, &index[i]));
+        Ok(Self::report_of_tensors(FormatType::Apr, path, tensors))
+    }
 
-        for name in reader.tensor_names() {
-            // A shape the stored bytes do not fill is a damaged index: the values below
-            // would be judged under a shape they do not have.
-            if let Some(Err(e)) = reader.get_tensor(name).map(|entry| entry.check_size()) {
-                tensors.push(Self::unreadable_tensor_validation(name, &e.to_string()));
-                continue;
-            }
-            // Use get_tensor_as_f32 which handles dequantization
-            if let Some(f32_data) = reader.get_tensor_as_f32(name) {
-                // PMAT-889: pass the on-disk 2-D shape so the dead-output-row gate
-                // (F-DATA-QUALITY-007) can scan per-output-row L2 for output-projection
-                // tensors. Falls back to the shape-free gates for non-2-D tensors.
-                let shape: Vec<usize> = reader
-                    .get_tensor(name)
-                    .map(|e| e.shape.clone())
-                    .unwrap_or_default();
-                let tv = self.compute_tensor_validation_with_shape(name, &f32_data, &shape);
+    fn validate_apr_tensor(
+        &self,
+        reader: &crate::format::v2::AprV2ReaderRef<'_>,
+        entry: &crate::format::v2::TensorIndexEntry,
+    ) -> TensorValidation {
+        use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
 
-                total_nan += tv.nan_count;
-                total_inf += tv.inf_count;
-                if tv.is_all_zeros() {
-                    all_zero_tensors.push(name.to_string());
-                }
-                tensors.push(tv);
-            } else {
-                // A tensor the reader cannot decode is a validation FAILURE, not a
-                // tensor to omit from the count. See `unreadable_tensor_validation`.
-                tensors.push(Self::unreadable_tensor_validation(
-                    name,
-                    "APR reader returned no data (shape/offset may exceed the file)",
-                ));
-            }
+        // A shape the stored bytes do not fill is a damaged index: the values below
+        // would be judged under a shape they do not have.
+        if let Err(e) = entry.check_size() {
+            return Self::unreadable_tensor_validation(&entry.name, &e.to_string());
         }
-
-        let failed_count = tensors.iter().filter(|t| !t.is_valid).count();
-        let is_valid = failed_count == 0;
-
-        Ok(ValidationReport {
-            format: FormatType::Apr,
-            file_path: path.display().to_string(),
-            is_valid,
-            tensor_count: tensors.len(),
-            failed_tensor_count: failed_count,
-            total_nan_count: total_nan,
-            total_inf_count: total_inf,
-            all_zero_tensors,
-            tensors,
-            duration_ms: 0,
-        })
+        // get_tensor_as_f32 handles dequantization
+        match reader.get_tensor_as_f32(&entry.name) {
+            // PMAT-889: pass the on-disk 2-D shape so the dead-output-row gate
+            // (F-DATA-QUALITY-007) can scan per-output-row L2 for output-projection
+            // tensors. Falls back to the shape-free gates for non-2-D tensors.
+            Some(data) => {
+                self.compute_tensor_validation_with_shape(&entry.name, &data, &entry.shape)
+            }
+            // A tensor the reader cannot decode is a validation FAILURE, not a
+            // tensor to omit from the count. See `unreadable_tensor_validation`.
+            None => Self::unreadable_tensor_validation(
+                &entry.name,
+                "APR reader returned no data (shape/offset may exceed the file)",
+            ),
+        }
     }
 
     /// Build a FAILING `TensorValidation` for a tensor the reader could not decode.
