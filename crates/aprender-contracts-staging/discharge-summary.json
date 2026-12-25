@@ -1,17 +1,17 @@
 {
-  "tree_sha": "f1cf87255e58edf64cc7f356412cb8941e4f5e8d",
+  "tree_sha": "b3c2417729e4ac7060d41650bd7fa426b6b34dd6",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
-  "lake_exit": null,
-  "leanchecker_exit": null,
-  "axioms_ok": false,
+  "lake_exit": 0,
+  "leanchecker_exit": 0,
+  "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": null,
+  "challenges_closed": "261/261",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ef75ec30b03cb39e1b5476a33cf1caf2707b31737f13fbd02b32b299d50bf738",
+      "blake3": "15da8df3f965925aa353565d89de1ffb332db8cf7fa6d2f86f0e42ce8cd2e275",
       "theorems": []
     },
     {
@@ -521,17 +521,6 @@
         "ProvableContracts.FP8.sign_preservation_neg",
         "ProvableContracts.FP8.zero_roundtrip",
         "ProvableContracts.FP8.gridRound_mono"
-      ]
-    },
-    {
-      "path": "ProvableContracts/Theorems/Fusion/Correctness.lean",
-      "blake3": "dea69eb17c53dab1bec3d25961ea817317062830e3bd52a2c52d0f51147840ba",
-      "theorems": [
-        "ProvableContracts.Fusion.swiglu_fusion_correct",
-        "ProvableContracts.Fusion.matvec_append",
-        "ProvableContracts.Fusion.matvec_append3",
-        "ProvableContracts.Fusion.pipeline_fusion_correct",
-        "ProvableContracts.Fusion.gemm_bias_gelu_fusion"
       ]
     },
     {
@@ -1158,28 +1147,6 @@
       ]
     },
     {
-      "path": "ProvableContracts/Theorems/TensorLayout/IndexAlgebra.lean",
-      "blake3": "43b11e601c4ef3eb565c2029aafa4fca32091fce91a17cb926ad83ffd093b59b",
-      "theorems": [
-        "ProvableContracts.TensorLayout.idx_def",
-        "ProvableContracts.TensorLayout.idx_lt",
-        "ProvableContracts.TensorLayout.unrow_idx",
-        "ProvableContracts.TensorLayout.uncol_idx",
-        "ProvableContracts.TensorLayout.idx_unrow_uncol",
-        "ProvableContracts.TensorLayout.idx_injective",
-        "ProvableContracts.TensorLayout.transpose_reindex",
-        "ProvableContracts.TensorLayout.transpose_reindex_bijective",
-        "ProvableContracts.TensorLayout.transpose_shape_swap",
-        "ProvableContracts.TensorLayout.transpose_shape_involution",
-        "ProvableContracts.TensorLayout.transpose_shape_1d_identity",
-        "ProvableContracts.TensorLayout.transpose_size_preserved",
-        "ProvableContracts.TensorLayout.row_stride",
-        "ProvableContracts.TensorLayout.col_stride",
-        "ProvableContracts.TensorLayout.row_block_lower",
-        "ProvableContracts.TensorLayout.row_block_upper"
-      ]
-    },
-    {
       "path": "ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean",
       "blake3": "810d065ed1e2d05bd90e19bd478a4f2bf6bb7446e0b7fbb6860e202b183b371d",
       "theorems": [
@@ -1192,17 +1159,6 @@
         "ProvableContracts.TensorTranspose.swapIdx_involutive",
         "ProvableContracts.TensorTranspose.swapIdx_injective",
         "ProvableContracts.TensorTranspose.swapIdx_surjective"
-      ]
-    },
-    {
-      "path": "ProvableContracts/Theorems/Tokenizer.lean",
-      "blake3": "1a231720585cb3d3cf960eb580c5ef74d2340047446a7534c56cb860478fdbf1",
-      "theorems": [
-        "ProvableContracts.Tokenizer.encode_lt_vocab_size",
-        "ProvableContracts.Tokenizer.decode_encode",
-        "ProvableContracts.Tokenizer.decode_left_inverse_encode",
-        "ProvableContracts.Tokenizer.encode_injOn",
-        "ProvableContracts.Tokenizer.merge_rank_unique"
       ]
     },
     {

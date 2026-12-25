@@ -56,9 +56,9 @@
     }
   },
   "open": {
-    "compute": 99999,
-    "inference": 99999,
-    "training": 99999
+    "compute": 540,
+    "inference": 924,
+    "training": 468
   },
   "contracts": {
     "compute": [
@@ -238,6 +238,7 @@
       "apr-gemini-proxy-v1.yaml",
       "apr-gqa-cache-attention-dispatch-v1.yaml",
       "apr-import-config-fidelity-v1.yaml",
+      "apr-layer-decode-v1.yaml",
       "apr-load-fail-closed-config-v1.yaml",
       "apr-load-fail-closed-gemma-v1.yaml",
       "apr-load-fail-closed-truncated-v1.yaml",
@@ -363,6 +364,7 @@
       "http-api-v1.yaml",
       "hybrid-layer-dispatch-v1.yaml",
       "inference-pipeline-v1.yaml",
+      "iq-matvec-row-groups-v1.yaml",
       "kernel-registry-v1.yaml",
       "kv-cache-equivalence-v1.yaml",
       "kv-cache-sizing-v1.yaml",
