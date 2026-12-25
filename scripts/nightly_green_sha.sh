@@ -18,8 +18,8 @@ GH="${GH:-gh}"
 JUDGE="${NIGHTLY_JUDGE:-${SELF%/*}/release/sha_checks.sh}"
 REPO="${GITHUB_REPOSITORY:-paiml/aprender}"
 MAX_ASKED=20
-# The night is daily and the clock starts a full run every 3 hours: a commit that was on main at the last night has had
-# a whole day and about 8 full runs. One night may say "nothing new" for a fresh commit; the next one may not.
+# The night is daily and the clock starts timed full runs of main several times a day: a commit that was on main at the
+# last night has had a whole day of them. One night may say "nothing new" for a fresh commit; the next one may not.
 MAX_WAIT_H=24
 
 say() { echo "$1" >&2; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
