@@ -8,6 +8,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 t="$(mktemp -d "${TMPDIR:-/tmp}/pr-fast-parity.XXXXXX")"; trap 'rm -rf -- "${t:?}"' EXIT
 pass=0 fail=0
+# the memory the script watches while the check runs beside: a small planted figure, never this machine's own
+export PR_FAST_MEMSTAT="$t/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT"
 ok() { pass=$((pass + 1)); }
 no() { fail=$((fail + 1)); echo "FAIL $*"; }
 
@@ -273,7 +275,9 @@ cat > "$t/sidebin/cargo" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$1" in
-  check) sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; exit "${CHECK_RC:-0}" ;;
+  check)
+    if [ -n "${CHECK_HANGS:-}" ] && [ ! -e "$CALLS.first" ]; then : > "$CALLS.first"; sleep 20; fi   # until the brake
+    sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; exit "${CHECK_RC:-0}" ;;
   clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"; exit "${CLIPPY_RC:-0}" ;;
 esac
 STUB
@@ -285,7 +289,7 @@ side() { # $1 name, $2 mode, $3 crates.txt, $4 check's exit code, $5 clippy's ex
   CALLS="$t/calls-$1.txt" CHECK_RC="$4" CLIPPY_RC="$5" CARGO_TARGET_DIR="$t/tgt" PATH="$t/sidebin:$PATH" \
     bash "$here/pr_fast_cargo.sh" "$d" > "$t/run-$1.log" 2>&1
 }
-line_of() { grep -nE -- "$2" "$t/calls-$1.txt" | head -n 1 | cut -d: -f1; }
+line_of() { grep -nE -- "$2" "$t/calls-$1.txt" | head -n 1 | cut -d: -f1 || true; } # no such line: empty, not an exit
 CRATES_LIB='aprender-serve dep lib\naprender-core dep lib\n'
 CRATES_TESTONLY='aprender-serve dep test\n'
 for m in ALL SOME; do
@@ -311,6 +315,26 @@ expect_call green-ALL "test --workspace $GPU --lib --bins --locked --no-run"
 expect_call green-SOME 'check -p aprender-serve -p aprender-core --all-targets --locked --jobs 4'
 rc=0; side testonly-red SOME "$CRATES_TESTONLY" 101 0 || rc=$?
 if [ "$rc" -eq 101 ]; then ok; else no "a plan with no lib or bin: a failed check must exit 101, got $rc: $(cat "$t/run-testonly-red.log")"; fi
+
+# the brake: too much memory stops the check beside, and it runs again alone, before the tests; its verdict still counts.
+# With no memory.stat to watch it runs only alone. "Alone" is the call without --jobs.
+ALONE="check --workspace $GPU --all-targets --locked"
+printf 'anon 30000000000\n' > "$t/memstat-full"
+for want in 0 101; do
+  rc=0; PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=1 side "braked-$want" ALL "$CRATES_LIB" "$want" 0 || rc=$?
+  if [ "$rc" -eq "$want" ] && grep -q '^brake: ' "$t/run-braked-$want.log"; then ok
+  else no "braked, check exit $want: got $rc: $(cat "$t/run-braked-$want.log")"; fi
+  expect_call "braked-$want" "$ALONE"
+  done_at="$(line_of "braked-$want" '^check-done$')" run_at="$(line_of "braked-$want" '^nextest run ')"
+  if [ "$want" -eq 0 ]; then
+    if [ -n "$done_at" ] && [ -n "$run_at" ] && [ "$done_at" -lt "$run_at" ]; then ok
+    else no "braked: the tests did not wait for the check run alone: $(cat "$t/calls-braked-0.txt")"; fi
+  elif [ -z "$run_at" ]; then ok
+  else no "braked and failed: the tests ran: $(cat "$t/calls-braked-$want.txt")"; fi
+done
+if PR_FAST_MEMSTAT="$t/no-such-file" side no-memstat ALL "$CRATES_LIB" 0 0; then ok; else no "no memory.stat: $(cat "$t/run-no-memstat.log")"; fi
+expect_call no-memstat "$ALONE"
+absent no-memstat "$ALONE --jobs 4"
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -22,13 +22,14 @@ plan="${1:?usage: $0 PLANDIR}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stats="$here/build_perf_stats.sh"; ranker="$here/../test-time-rank.sh"
 tmp_marks=""; tmp_integ="$(mktemp)"; nx_emitted=0; integ_emitted=0
-side_pid=""; side_log="$(mktemp)"
+side_pid=""; brake_pid=""; check_args=(); side_log="$(mktemp)"
 if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then marks_file="$BUILD_PERF_MARKS_FILE"
 else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
 emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
 report_stats() {
   local rc=$?
-  [ -z "$side_pid" ] || kill "$side_pid" 2>/dev/null || true   # an earlier step failed: the job is red without it
+  [ -z "$side_pid" ] || kill -TERM -- "-$side_pid" 2>/dev/null || true   # an earlier step failed: red without it
+  [ -z "$brake_pid" ] || kill "$brake_pid" 2>/dev/null || true
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
   bash "$stats" report "$marks_file" || true
@@ -55,18 +56,43 @@ mark() { bash "$stats" mark "$1" "$marks_file"; }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
 # The check is front-end work, and clippy plus the test build leave most of the container's processors idle. It has its
 # own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
-check_beside() {
-  mark check_start
-  echo "== cargo check $* (runs beside the next steps; its output follows)"
-  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/pr-fast-check" cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
-  side_pid=$!
+# THE BRAKE: both must fit the container's 32 GB. In one real run of the old order the test build alone reached 17.6 GB
+# of anonymous memory and the check alone 9.1 GB. Past side_limit the check beside is stopped and runs again where the
+# caller reads it, alone. Without a memory.stat to watch it only runs there.
+side_limit=22000000000
+side_dir="${CARGO_TARGET_DIR:-target}/pr-fast-check"
+memstat="${PR_FAST_MEMSTAT:-/sys/fs/cgroup/memory.stat}"
+brake() { # $1 the check's process group
+  local used
+  while kill -0 "$1" 2>/dev/null; do
+    used="$(awk '$1 == "anon" { print $2; exit }' "$memstat")"
+    if [ "${used:-0}" -gt "$side_limit" ]; then
+      echo "brake: $used bytes of anonymous memory, the check beside is stopped"; kill -TERM -- "-$1" 2>/dev/null; return 0
+    fi
+    sleep 2
+  done
 }
-check_read() { # its output and its exit code; a second call does nothing
-  local rc=0
-  [ -n "$side_pid" ] || return 0
-  wait "$side_pid" || rc=$?
-  side_pid=""
-  echo "== output of the check"; cat -- "$side_log"
+check_beside() {
+  check_args=("$@")
+  mark check_start
+  [ -r "$memstat" ] || { echo "no $memstat: the check does not run beside"; return 0; }
+  echo "== cargo check $* (runs beside the next steps; its output follows)"
+  CARGO_TARGET_DIR="$side_dir" setsid cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
+  side_pid=$!
+  brake "$side_pid" &
+  brake_pid=$!
+}
+check_read() { # the check's output and exit code; a second call does nothing
+  local rc=0 alone=1
+  [ "${#check_args[@]}" -gt 0 ] || return 0
+  if [ -n "$side_pid" ]; then
+    wait "$side_pid" || rc=$?
+    side_pid=""; kill "$brake_pid" 2>/dev/null || true
+    echo "== output of the check"; cat -- "$side_log"
+    [ "$rc" -ge 128 ] || alone=0   # ended by a signal (the brake, or the kernel): no verdict yet
+  fi
+  if [ "$alone" -eq 1 ]; then rc=0; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; fi
+  check_args=()
   [ "$rc" -eq 0 ] || { echo "::error::cargo check --all-targets failed (exit $rc)" >&2; exit "$rc"; }
   mark check_end
 }
