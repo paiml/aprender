@@ -1035,3 +1035,58 @@ fn falsify_data_quality_keys_002_inside_a_list() {
         assert_eq!(report.columns["c"].unique_count, 2, "{view}");
     }
 }
+
+/// FALSIFY-DATA-QUALITY-KEYS-003: two columns of one name are not put into one.
+#[test]
+fn falsify_data_quality_keys_003_a_repeated_name_is_refused() {
+    use arrow::array::ArrayRef;
+
+    let first: ArrayRef = Arc::new(StringArray::from(vec!["1", "1"]));
+    let second: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
+    let batch = RecordBatch::try_from_iter([("id", first), ("id", second)]).expect("batch");
+    let dataset = ArrowDataset::from_batch(batch).expect("dataset");
+    let refused = QualityChecker::new()
+        .check(&dataset)
+        .expect_err("two columns of one name give no report")
+        .to_string();
+    assert!(refused.contains("column 'id' occurs twice"), "{refused}");
+}
+
+/// FALSIFY-DATA-QUALITY-KEYS-004: a union or run-length column is refused, also
+/// inside a list.
+#[test]
+fn falsify_data_quality_keys_004_union_and_runs_are_refused() {
+    use arrow::{
+        array::{Array, ArrayRef, Int32Array, ListArray, RunArray, UnionArray},
+        buffer::{OffsetBuffer, ScalarBuffer},
+        datatypes::{Int32Type, UnionFields},
+    };
+
+    let ends = Int32Array::from(vec![1, 2]);
+    let texts = StringArray::from(vec!["a", "b"]);
+    let runs: ArrayRef = Arc::new(RunArray::<Int32Type>::try_new(&ends, &texts).expect("runs"));
+    let number = Field::new("n", DataType::Int32, false);
+    let union: ArrayRef = Arc::new(
+        UnionArray::try_new(
+            UnionFields::try_new([0_i8], [number]).expect("fields"),
+            ScalarBuffer::from(vec![0_i8, 0]),
+            None,
+            vec![Arc::new(Int32Array::from(vec![1, 2]))],
+        )
+        .expect("union"),
+    );
+    let item = Arc::new(Field::new("item", runs.data_type().clone(), true));
+    let offsets = OffsetBuffer::from_lengths([1, 1]);
+    let listed: ArrayRef = Arc::new(ListArray::new(item, offsets, Arc::clone(&runs), None));
+
+    for column in [runs, union, listed] {
+        let named = format!("column 'c' ({})", column.data_type());
+        let batch = RecordBatch::try_from_iter([("c", column)]).expect("batch");
+        let dataset = ArrowDataset::from_batch(batch).expect("dataset");
+        let refused = QualityChecker::new()
+            .check(&dataset)
+            .expect_err("a column that is not read gives no report")
+            .to_string();
+        assert!(refused.contains(&named), "{named}: {refused}");
+    }
+}

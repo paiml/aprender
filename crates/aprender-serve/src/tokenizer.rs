@@ -361,9 +361,29 @@ impl BPETokenizer {
 
         while !remaining.is_empty() {
             // Greedy longest match
-            let best = longest_prefix_match(remaining, |p| self.token_to_id.get(p).copied());
+            let mut best_len = 0;
+            let mut best_id = None;
 
-            if let Some((best_len, id)) = best {
+            // Collect character byte offsets for proper slicing: the ends of the 32 longest
+            // prefixes tried below, not those of the whole remaining text
+            let char_indices: Vec<usize> = remaining
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(remaining.len()))
+                .take(33)
+                .collect();
+
+            // Try all prefixes up to 32 chars
+            for char_count in 1..=char_indices.len().saturating_sub(1).min(32) {
+                let byte_end = char_indices[char_count];
+                let prefix = &remaining[..byte_end];
+                if let Some(&id) = self.token_to_id.get(prefix) {
+                    best_len = byte_end;
+                    best_id = Some(id);
+                }
+            }
+
+            if let Some(id) = best_id {
                 tokens.push(id);
                 remaining = &remaining[best_len..];
             } else {
@@ -536,34 +556,6 @@ impl BPETokenizer {
     }
 }
 
-/// Most characters one greedy match may span (a reasonable longest token).
-const MAX_MATCH_CHARS: usize = 32;
-
-/// The longest prefix of `text`, up to [`MAX_MATCH_CHARS`] characters, that `lookup` knows:
-/// its length in bytes and its id.
-///
-/// Only those characters are read. A caller that walks a text calls this at each position,
-/// so reading to the end of the text here would make the walk quadratic.
-pub(crate) fn longest_prefix_match(
-    text: &str,
-    lookup: impl Fn(&str) -> Option<u32>,
-) -> Option<(usize, u32)> {
-    // Byte offset of the end of each prefix, in characters: 1, 2, 3, ...
-    let ends = text
-        .char_indices()
-        .map(|(start, _)| start)
-        .chain(std::iter::once(text.len()))
-        .skip(1)
-        .take(MAX_MATCH_CHARS);
-    let mut best = None;
-    for end in ends {
-        if let Some(id) = lookup(&text[..end]) {
-            best = Some((end, id));
-        }
-    }
-    best
-}
-
 /// The token for one raw byte that no vocabulary token covers: SentencePiece's `<0xNN>`
 /// byte-fallback token, else the GPT-2 byte-level glyph (#3609).
 fn byte_token_id(token_to_id: &HashMap<String, u32>, byte: u8) -> Option<u32> {
@@ -614,6 +606,8 @@ pub struct SentencePieceTokenizer {
     id_to_token: HashMap<u32, String>,
     /// Token scores (log probabilities)
     scores: HashMap<String, f32>,
+    /// Characters in the longest token: no candidate longer than this can match
+    max_piece_chars: usize,
     /// Unknown token ID
     unk_token_id: u32,
 }

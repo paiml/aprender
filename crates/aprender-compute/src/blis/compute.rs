@@ -21,6 +21,8 @@ use super::microkernels::microkernel_16x8_avx512;
 #[cfg(target_arch = "x86_64")]
 use super::microkernels::microkernel_8x6_true_asm;
 use super::microkernels::microkernel_scalar;
+#[cfg(target_arch = "x86_64")]
+use super::microkernels::EdgeTile;
 use super::packing::{pack_a_block, pack_b_block, packed_a_size, packed_b_size};
 #[cfg(target_arch = "x86_64")]
 use super::packing::{pack_a_block_512, pack_b_block_512, packed_a_size_512, packed_b_size_512};
@@ -1091,18 +1093,17 @@ unsafe fn gemm_blis_avx512_large(
                                         );
                                     }
                                 } else {
-                                    // Scalar fallback for edge tiles
-                                    for ir_local in 0..mr_block {
-                                        for jr_local in 0..nr_block {
-                                            let mut sum =
-                                                c[(ic + ir + ir_local) * n + (jc + jr + jr_local)];
-                                            for p in 0..kc_block {
-                                                sum += a_panel[p * mr + ir_local]
-                                                    * b_panel[p * nr + jr_local];
-                                            }
-                                            c[(ic + ir + ir_local) * n + (jc + jr + jr_local)] =
-                                                sum;
-                                        }
+                                    let tile = EdgeTile {
+                                        kc: kc_block,
+                                        a: a_panel,
+                                        b: b_panel,
+                                        nr,
+                                        rows: mr_block,
+                                        cols: nr_block,
+                                    };
+                                    // SAFETY: this function requires avx512f.
+                                    unsafe {
+                                        tile.add_to_avx512(&mut c[(ic + ir) * n + (jc + jr)..], n);
                                     }
                                 }
                             }
@@ -1561,7 +1562,7 @@ unsafe fn pack_b_block_nr32_avx512(
 /// Inner loop: broadcast packed A elements, load packed B row, FMA.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn gemm_blis_nr8_rowmajor_c(
+pub(super) unsafe fn gemm_blis_nr8_rowmajor_c(
     m: usize,
     n: usize,
     k: usize,
@@ -1877,15 +1878,17 @@ unsafe fn gemm_blis_nr8_rowmajor_c(
                                         _mm256_storeu_ps(c_base.add(7 * n), c7);
                                     }
                                 } else {
-                                    // Edge tile: scalar fallback
-                                    for p in 0..kc_block {
-                                        for jj in 0..nr_block {
-                                            let b_val = b_panel[p * nr + jj];
-                                            for ii in 0..mr_block {
-                                                c[(ic + ir + ii) * n + (jc + jr + jj)] +=
-                                                    a_panel[p * mr + ii] * b_val;
-                                            }
-                                        }
+                                    let tile = EdgeTile {
+                                        kc: kc_block,
+                                        a: a_panel,
+                                        b: b_panel,
+                                        nr,
+                                        rows: mr_block,
+                                        cols: nr_block,
+                                    };
+                                    // SAFETY: this function requires avx2.
+                                    unsafe {
+                                        tile.add_to_avx2(&mut c[(ic + ir) * n + (jc + jr)..], n);
                                     }
                                 }
                             }

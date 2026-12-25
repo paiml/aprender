@@ -480,7 +480,7 @@ fn encode_gguf_data(
         // wrong total length. llama-cpp expects bytes laid out as
         // `out` super-block-rows of `in/256` blocks each → exactly what
         // we get when passing shape directly (no swap).
-        let q4k_bytes = super::quantize_q4_k_matrix(data, shape);
+        let q4k_bytes = super::quantize_q4_k_matrix_parallel(data, shape);
         (GgmlType::Q4K, q4k_bytes)
     } else {
         if use_q4k && shape.len() == 2 && data.len() >= 256 && !is_embedding && !is_lm_head {

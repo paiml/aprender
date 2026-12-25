@@ -3,18 +3,15 @@ import ProvableContracts.Theorems.Refinement.AttentionScores
 import ProvableContracts.Theorems.Refinement.BlockedMatmul
 import ProvableContracts.Theorems.Refinement.CachedAttention
 import ProvableContracts.Theorems.Refinement.CpuVectorMatmul
-import ProvableContracts.Theorems.Refinement.Crc32Slicing
 import ProvableContracts.Theorems.Refinement.DotRows
 import ProvableContracts.Theorems.Refinement.DoubleQuantScales
 import ProvableContracts.Theorems.Refinement.F32Bytes
-import ProvableContracts.Theorems.Refinement.ForwardLastToken
 import ProvableContracts.Theorems.Refinement.FusedLayerNormRow
 import ProvableContracts.Theorems.Refinement.GeneratorLastLayer
 import ProvableContracts.Theorems.Refinement.GridAxes
 import ProvableContracts.Theorems.Refinement.KdLossAndGrad
 import ProvableContracts.Theorems.Refinement.LastLogits
 import ProvableContracts.Theorems.Refinement.LinearForward
-import ProvableContracts.Theorems.Refinement.LongestPrefix
 import ProvableContracts.Theorems.Refinement.MatvecChunks
 import ProvableContracts.Theorems.Refinement.SmallAdam
 import ProvableContracts.Theorems.Refinement.SmallSgd
@@ -22,7 +19,6 @@ import ProvableContracts.Theorems.Refinement.StudentStep
 import ProvableContracts.Theorems.Refinement.TiedEmbeddingF32
 import ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf
 import ProvableContracts.Theorems.Refinement.TiedRawF16
-import ProvableContracts.Theorems.Refinement.TransposeOrder
 import ProvableContracts.Theorems.Refinement.VecMat
 import ProvableContracts.Theorems.Refinement.ZeroStartInit
 import ProvableContracts.Theorems.Refinement.ZeroedLinear
@@ -93,36 +89,6 @@ end ProvableContracts.Refinement.CpuVectorMatmul
 end
 
 section
-namespace ProvableContracts.Refinement.Crc32Slicing
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.Crc32Slicing.newBlock_eq_bytes (crc : BitVec 32) (b : Block) : newBlock crc b = b.bytes.foldl oldByte crc := sorry
-end ProvableContracts.Refinement.Crc32Slicing
-end
-
-section
-namespace ProvableContracts.Refinement.Crc32Slicing
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.Crc32Slicing.newCrc32_eq_old (data : List (BitVec 8)) : newCrc32 data = oldCrc32 data := sorry
-end ProvableContracts.Refinement.Crc32Slicing
-end
-
-section
-namespace ProvableContracts.Refinement.Crc32Slicing
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.Crc32Slicing.newStream_eq_old (reads : List (List (BitVec 8))) : newStream reads = oldStream reads := sorry
-end ProvableContracts.Refinement.Crc32Slicing
-end
-
-section
-namespace ProvableContracts.Refinement.Crc32Slicing
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.Crc32Slicing.newUpdate_eq_old (crc : BitVec 32) (data : List (BitVec 8)) : newUpdate crc data = oldUpdate crc data := sorry
-end ProvableContracts.Refinement.Crc32Slicing
-end
-
-section
-namespace ProvableContracts.Refinement.Crc32Slicing
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.Crc32Slicing.newUpdate_pieces (crc : BitVec 32) (pieces : List (List (BitVec 8))) : pieces.foldl newUpdate crc = oldUpdate crc pieces.flatten := sorry
-end ProvableContracts.Refinement.Crc32Slicing
-end
-
-section
 namespace ProvableContracts.Refinement.DotRows
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.DotRows.dotRows_eq_perRow (c : Cpu) (fused ordered : List α → List α → α) (x rows : List α) (stride outLen : Nat) : dotRows c.detected fused ordered x rows stride c.allowed outLen = perRow c fused ordered x rows stride outLen := sorry
@@ -162,27 +128,6 @@ namespace ProvableContracts.Refinement.F32Bytes
 variable {α β : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.F32Bytes.bulk_eq_flatMap (zero : β) (n : Nat) (hn : 0 < n) (le : α → List β) (data : List α) : bulkBytes zero n le data = flatMapBytes le data := sorry
 end ProvableContracts.Refinement.F32Bytes
-end
-
-section
-namespace ProvableContracts.Refinement.ForwardLastToken
-variable {σ τ η ℓ ε : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.ForwardLastToken.caches_can_differ : (oldForward (fun _ c _ => (.ok (), c + 1)) (fun _ => (.error () : Except Unit Unit)) () (fun _ => 0) [(), ()] 0 7).2 = 1 ∧ (newForward (fun _ c _ => (.ok (), c + 1)) (fun _ => (.error () : Except Unit Unit)) () (fun _ => 0) [(), ()] 0 7).2 = 2 := sorry
-end ProvableContracts.Refinement.ForwardLastToken
-end
-
-section
-namespace ProvableContracts.Refinement.ForwardLastToken
-variable {σ τ η ℓ ε : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.ForwardLastToken.forward_new_eq_old (hidden : τ → σ → Nat → Except ε η × σ) (project : η → Except ε ℓ) (empty : ℓ) (clear : σ → σ) (tokens : List τ) (start : Nat) (cache : σ) (hproj : ∀ t ∈ (tokens.drop start).dropLast, ∀ c p h, (hidden t c p).1 = .ok h → ∃ l, project h = .ok l) : newForward hidden project empty clear tokens start cache = oldForward hidden project empty clear tokens start cache := sorry
-end ProvableContracts.Refinement.ForwardLastToken
-end
-
-section
-namespace ProvableContracts.Refinement.ForwardLastToken
-variable {σ τ η ℓ ε : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.ForwardLastToken.ok_agrees (hidden : τ → σ → Nat → Except ε η × σ) (project : η → Except ε ℓ) (empty : ℓ) (clear : σ → σ) (tokens : List τ) (start : Nat) (cache cache' : σ) (logits : ℓ) (hok : oldForward hidden project empty clear tokens start cache = (.ok logits, cache')) : newForward hidden project empty clear tokens start cache = (.ok logits, cache') := sorry
-end ProvableContracts.Refinement.ForwardLastToken
 end
 
 section
@@ -279,20 +224,6 @@ namespace ProvableContracts.Refinement.LinearForward
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.LinearForward.new_eq_old (add mul : α → α → α) (dflt : α) (inF outF : Nat) (data weight bias : List α) (hb : bias.length = outF) (hw : inF * outF ≤ weight.length) : newForward add mul inF data weight bias = oldForward add mul dflt inF outF data weight bias := sorry
 end ProvableContracts.Refinement.LinearForward
-end
-
-section
-namespace ProvableContracts.Refinement.LongestPrefix
-variable {χ ι : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.LongestPrefix.new_eq_old (size : χ → Nat) (lookup : List χ → Option ι) (text : List χ) : newMatch size lookup text = (oldMatch size lookup text).2.map fun id => ((oldMatch size lookup text).1, id) := sorry
-end ProvableContracts.Refinement.LongestPrefix
-end
-
-section
-namespace ProvableContracts.Refinement.LongestPrefix
-variable {χ ι : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.LongestPrefix.reads_32_chars (size : χ → Nat) (hsize : ∀ c, 0 < size c) (lookup : List χ → Option ι) (text : List χ) : newMatch size lookup text = newMatch size lookup (text.take 32) := sorry
-end ProvableContracts.Refinement.LongestPrefix
 end
 
 section
@@ -433,27 +364,6 @@ namespace ProvableContracts.Refinement.TiedRawF16
 variable {V R W : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.TiedRawF16.view_eq_old (lt : Key → Key → Bool) (bor : R → W) (needs : Bool) (tensors : List (Key × V)) (raw : List (Key × R)) : rawF16View lt bor raw (embedName needs tensors).isSome = borrowAll bor (tieRawLmHead lt (oldTensors lt needs tensors) raw needs) := sorry
 end ProvableContracts.Refinement.TiedRawF16
-end
-
-section
-namespace ProvableContracts.Refinement.TransposeOrder
-variable {α : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.TransposeOrder.kernel_eq_region (rd : Nat → Option α) (sc dr r0 c0 : Nat) : kernel rd (r0 * sc + c0) sc (c0 * dr + r0) dr = (List.range 8).flatMap fun i => (List.range 8).map fun j => ((c0 + i) * dr + (r0 + j), rd ((r0 + j) * sc + (c0 + i))) := sorry
-end ProvableContracts.Refinement.TransposeOrder
-end
-
-section
-namespace ProvableContracts.Refinement.TransposeOrder
-variable {α : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.TransposeOrder.newTranspose_eq_old (mc : Machine) (ht : 0 < mc.threads) (zero : α) (src : List α) (rows cols : Nat) : newTranspose mc zero src rows cols = oldTranspose zero src rows cols := sorry
-end ProvableContracts.Refinement.TransposeOrder
-end
-
-section
-namespace ProvableContracts.Refinement.TransposeOrder
-variable {α : Type _}
-theorem _root_.PvlChallenge.ProvableContracts.Refinement.TransposeOrder.transpose_any_order (src : List α) (rows cols : Nat) (l₁ l₂ : List (Store α)) (h₁ : Covers (src[·]?) cols rows rows cols l₁) (h₂ : Covers (src[·]?) cols rows rows cols l₂) (dst : List α) (hd : dst.length = rows * cols) : run l₁ dst = run l₂ dst := sorry
-end ProvableContracts.Refinement.TransposeOrder
 end
 
 section

@@ -20,6 +20,7 @@ mod tests_07; // T-COV-95 Phase 50: ActivationStats, dequant_perrow, block dequa
 mod tests_08; // T-COV-95 Phase 51: AprTransformer new/embed/forward/traced/generate/from_apr_bytes
 mod tests_09; // T-COV-95 Phase 52: dequant blocks, perrow edge cases, ActivationStats, from_apr_bytes errors
 mod tests_10; // T-COV-95 Phase 53: from_apr_bytes dtype dispatch (Q4K, Q5K, Q6K, Q8_0, F16)
+mod cached_attention_heads; // Cached attention: parallel heads equal the serial loop
 mod q4k_bytes_q6k;
 mod q4_simd;
 mod q4k_forward; // T-COV-95 Phase 54: Q4K fused kernel dispatch, Q6K variants, force-F32

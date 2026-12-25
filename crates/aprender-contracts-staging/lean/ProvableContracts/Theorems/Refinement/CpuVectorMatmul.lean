@@ -11,7 +11,8 @@ outputs or all outputs at once, give the sum per output, so the switch at 2048 o
 rounded, infinities and NaN included (Rust does not fix the payload of a NaN, in either version).
 
 NOT covered: the rayon scheduler (`collect` keeps the order of the chunks), the GPU path, and
-`cpu_matmul_transposed_simd`, whose dot product is the same expression moved into `dot_ordered`.
+`cpu_matmul_transposed_simd` and `optimized_lm_head_argmax_transposed`, whose dot product is the same
+expression moved into `dot_ordered`.
 -/
 
 namespace ProvableContracts.Refinement.CpuVectorMatmul

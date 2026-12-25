@@ -46,6 +46,21 @@ export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
 jq --version > /dev/null 2>&1 || { echo "::error::no jq in this container, and the tests pr-fast runs call it; the pr-fast image must carry it" >&2; exit 1; }
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
+# CI runs this script on a `cp -a` copy of the checkout (ci.yml). Every file of a copy looks changed to git until the
+# index is refreshed, so each test that runs git reads the whole tree again. Refresh once, in that copy only: the index
+# is named outright, and a `.git` file (a linked worktree) points into another repository and is left alone.
+refresh_copy_index() {
+  local copy="${PR_FAST_COPY_DIR:-/tmp/workspace}" top
+  top="$(pwd -P)"
+  if [ "$top" != "$copy" ] || [ ! -d .git ] || [ -L .git ] || [ -L .git/index ]; then
+    echo "pr-fast: git index not refreshed: $top is not the copy $copy with its own .git folder"
+  elif GIT_INDEX_FILE="$top/.git/index" git --git-dir="$top/.git" --work-tree="$top" update-index -q --refresh; then
+    echo "pr-fast: git index of the copy refreshed"
+  else
+    echo "::warning::pr-fast: git could not refresh the index of the copy; the run goes on, and tests that run git take longer"
+  fi
+}
+[ "$mode" = NONE ] || refresh_copy_index
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
 mark() { bash "$stats" mark "$1" "$marks_file"; }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }

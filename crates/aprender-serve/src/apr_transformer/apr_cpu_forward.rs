@@ -101,23 +101,14 @@ impl ArchForward for AprCpuForward {
         if start == 0 {
             self.cache.clear();
         }
-        // Only the last token's logits are returned, so only that one is projected.
-        let Some((&last, before)) = tokens.get(start..).and_then(<[u32]>::split_last) else {
-            return Ok(Vec::new());
-        };
-        for (i, &token) in before.iter().enumerate() {
-            self.model
-                .forward_hidden_with_cache(token, &mut self.cache, start + i)?;
-        }
         self.model
-            .forward_with_cache(last, &mut self.cache, start + before.len())
+            .forward_tokens_with_cache(tokens, &mut self.cache, start)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apr_transformer::helpers::{simd_add_weighted, simd_dot_f32};
     use crate::apr_transformer::AprTransformerConfig;
     use crate::gguf::QuantizedGenerateConfig;
     use crate::session::{entries_for, EntryKind, Session};
@@ -195,119 +186,44 @@ mod tests {
         );
     }
 
-    fn bits(values: &[f32]) -> Vec<u32> {
-        values.iter().map(|x| x.to_bits()).collect()
-    }
-
-    /// `forward` projects the last token only. Its logits and the state it leaves behind
-    /// are those of a loop that projects every token.
+    /// Only the last prompt position's logits are read, so the others skip the LM head:
+    /// the logits and the KV state must be those of the full forward at every position.
     #[test]
-    fn forward_equals_a_projection_of_every_token() {
-        // `tiny_model` has no attention weights, so its cache is all zeros and its logits
-        // ignore the earlier tokens and the positions. These weights make both matter.
+    fn prefill_equals_the_full_forward_at_every_position() {
         let mut model = tiny_model(16, 32);
-        model.token_embedding = mixed(32 * 16, 1);
-        model.layers[0].qkv_weight = mixed(16 * 3 * 16, 2);
-        model.layers[0].attn_output_weight = mixed(16 * 16, 3);
-        let tokens = [3_u32, 7, 1, 30, 7];
-        let mut by_token = AprKVCache::new(&model.config);
-        let mut want = Vec::new();
-        let mut forward = AprCpuForward::new(model.clone());
-
-        for (from, to) in [(0, 4), (4, 5)] {
-            for (pos, &token) in tokens.iter().enumerate().take(to).skip(from) {
-                want = model
-                    .forward_with_cache(token, &mut by_token, pos)
-                    .expect("one token");
+        for layer in &mut model.layers {
+            for (i, w) in layer.qkv_weight.iter_mut().enumerate() {
+                *w = (i as f32 * 0.7).sin() * 0.3;
             }
-            let got = forward.forward(&tokens[..to], from).expect("forward");
-            assert_eq!(got.len(), 32);
-            assert_eq!(bits(&got), bits(&want), "tokens {from}..{to}");
+            for (i, w) in layer.attn_output_weight.iter_mut().enumerate() {
+                *w = (i as f32 * 1.3).cos() * 0.3;
+            }
         }
-        assert_eq!(forward.cache.len(), by_token.len());
-        let ((got_k, got_v), (want_k, want_v)) = (forward.cache.get(0), by_token.get(0));
-        assert_eq!(bits(got_k), bits(want_k));
-        assert_eq!(bits(got_v), bits(want_v));
-        let alone = AprCpuForward::new(model.clone())
-            .forward(&tokens[4..], 0)
-            .expect("one token");
-        assert_ne!(bits(&alone), bits(&want), "the logits must need the cache");
-        assert!(forward
-            .forward(&tokens, tokens.len())
-            .expect("nothing left to forward")
-            .is_empty());
-    }
-
-    /// Values of mixed sign, so that a wrong row or a reordered sum changes the result.
-    fn mixed(n: usize, seed: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
-            .collect()
-    }
-
-    /// The attention over the cache takes all rows of a head in one call; the reference
-    /// takes one cached position at a time.
-    #[test]
-    fn cached_attention_equals_the_position_by_position_rule() {
-        // 4 query heads over 2 key/value heads; 13 values take the 8-lane part and a tail.
-        for head_dim in [4, 13] {
-            let (num_heads, num_kv_heads, cache_len) = (4, 2, 5);
-            let kv_size = num_kv_heads * head_dim;
-            let hidden_dim = num_heads * head_dim;
-            let q = mixed(hidden_dim, 1);
-            let (k, v) = (mixed(kv_size, 2), mixed(kv_size, 3));
-            let k_cache = mixed(cache_len * kv_size, 4);
-            let v_cache = mixed(cache_len * kv_size, 5);
-
-            // The second position masks the two scores after it.
-            for position in [cache_len, cache_len - 2] {
-                let mut want = vec![0.0f32; hidden_dim];
-                let scale = 1.0 / (head_dim as f32).sqrt();
-                for h in 0..num_heads {
-                    let base = h * num_kv_heads / num_heads * head_dim;
-                    let head = h * head_dim..(h + 1) * head_dim;
-                    let row = |cache: &[f32], now: &[f32], pos: usize| -> Vec<f32> {
-                        let (from, start) = if pos < cache_len {
-                            (cache, pos * kv_size + base)
-                        } else {
-                            (now, base)
-                        };
-                        from[start..start + head_dim].to_vec()
-                    };
-                    let mut scores: Vec<f32> = (0..=cache_len)
-                        .map(|pos| simd_dot_f32(&q[head.clone()], &row(&k_cache, &k, pos)) * scale)
-                        .collect();
-                    for score in scores.iter_mut().skip(position + 1) {
-                        *score = f32::NEG_INFINITY;
-                    }
-                    let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let exp: Vec<f32> = scores.iter().map(|s| (s - max).exp()).collect();
-                    let inv_sum = 1.0 / exp.iter().sum::<f32>();
-                    for (pos, e) in exp.iter().enumerate() {
-                        let value = row(&v_cache, &v, pos);
-                        simd_add_weighted(&mut want[head.clone()], &value, e * inv_sum);
-                    }
-                }
-
-                let got = tiny_model(16, 32).compute_attention_with_cache(
-                    &q,
-                    &k,
-                    &v,
-                    &k_cache,
-                    &v_cache,
-                    cache_len,
-                    position,
-                    num_heads,
-                    num_kv_heads,
-                    head_dim,
-                    hidden_dim,
-                );
-                assert_eq!(
-                    bits(&got),
-                    bits(&want),
-                    "head_dim {head_dim}, position {position}"
-                );
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let tokens = [3_u32, 1, 4, 1, 5, 9];
+        let state = |cache: &AprKVCache| {
+            let (k, v) = cache.get(0);
+            (cache.len(), bits(k), bits(v))
+        };
+        for (start, len) in [(0, 0), (0, 1), (0, 6), (3, 6), (6, 6)] {
+            let mut want_cache = AprKVCache::new(&model.config);
+            for (pos, &t) in tokens[..start].iter().enumerate() {
+                model
+                    .forward_with_cache(t, &mut want_cache, pos)
+                    .expect("held");
             }
+            let mut got_cache = want_cache.clone();
+            let mut want = Vec::new();
+            for (pos, &t) in tokens[..len].iter().enumerate().skip(start) {
+                want = model
+                    .forward_with_cache(t, &mut want_cache, pos)
+                    .expect("full");
+            }
+            let got = model
+                .forward_tokens_with_cache(&tokens[..len], &mut got_cache, start)
+                .expect("prefill");
+            assert_eq!(bits(&got), bits(&want), "{start}..{len}");
+            assert_eq!(state(&got_cache), state(&want_cache), "{start}..{len}");
         }
     }
 }

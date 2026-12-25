@@ -274,7 +274,6 @@ fn run_cuda_measurement(
 #[cfg(all(feature = "inference", feature = "cuda"))]
 fn run_cuda_benchmark(
     _gguf: &realizar::gguf::GGUFModel,
-    _model_bytes: &[u8],
     prompt_tokens: &[u32],
     gen_config: &realizar::gguf::QuantizedGenerateConfig,
     config: &BenchConfig,

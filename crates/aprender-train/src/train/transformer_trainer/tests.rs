@@ -1014,6 +1014,73 @@ fn test_ent_lora_002_norm_weights_trainable() {
     assert!(any_changed, "Norm weights should be trainable during LoRA fine-tuning");
 }
 
+/// Losses and all weights after a short LoRA run, as bits, and how many weights hold
+/// a gradient at the end.
+fn lora_run(config: &TransformerTrainConfig, base_requires_grad: bool) -> (Vec<u32>, usize) {
+    let mut trainer = TransformerTrainer::new(config.clone());
+    if base_requires_grad {
+        for weight in trainer.model_mut().parameters_mut() {
+            weight.set_requires_grad(true);
+        }
+    }
+    let mut out = Vec::new();
+    for step in 0..6_u32 {
+        let ids: Vec<u32> = (0..9).map(|j| (step * 31 + j * 7) % 200 + 1).collect();
+        let batch = LMBatch::single(ids[..8].to_vec(), ids[1..].to_vec());
+        out.push(trainer.train_batch(&batch).to_bits());
+    }
+    for layer in trainer.lora_layers().expect("LoRA is on") {
+        out.extend(layer.lora_a().data().iter().map(|x| x.to_bits()));
+        out.extend(layer.lora_b().data().iter().map(|x| x.to_bits()));
+    }
+    let weights = trainer.model().parameters();
+    out.extend(weights.iter().flat_map(|w| w.data().iter().map(|x| x.to_bits())));
+    (out, weights.iter().filter(|w| w.grad().is_some()).count())
+}
+
+#[test]
+fn test_ent_lora_002_frozen_base_trains_bit_identically() {
+    let mut with_bias = TransformerConfig::tiny();
+    with_bias.use_bias = true;
+    for (model, targets) in [
+        (TransformerConfig::tiny(), vec!["q_proj", "v_proj"]),
+        (TransformerConfig::tiny(), vec!["all_linear"]),
+        (with_bias, vec!["attention"]),
+    ] {
+        let layers = model.num_hidden_layers;
+        let targets = targets.into_iter().map(String::from).collect();
+        let config = TransformerTrainConfig::new(model)
+            .with_lora(4, 8.0, targets)
+            .with_accumulation_steps(2);
+        let (frozen, frozen_grads) = lora_run(&config, false);
+        let (unfrozen, unfrozen_grads) = lora_run(&config, true);
+        assert!(frozen == unfrozen, "freezing the base changed the training run");
+        // Two norms per layer and the final one are trained; nothing else has a gradient.
+        assert_eq!(frozen_grads, 2 * layers + 1);
+        assert!(unfrozen_grads > frozen_grads);
+    }
+}
+
+/// Weights loaded without gradients stay without: freezing must not switch any on.
+#[test]
+fn test_ent_lora_002_freeze_keeps_norms_that_were_frozen() {
+    let model_config = TransformerConfig::tiny();
+    let mut model = Transformer::new(&model_config);
+    for weight in model.parameters_mut() {
+        weight.set_requires_grad(false);
+    }
+    let config = TransformerTrainConfig::new(model_config).with_lora(4, 8.0, vec!["q_proj".into()]);
+    let trainer = TransformerTrainer::with_model(model, config);
+    assert!(trainer.model().parameters().iter().all(|w| !w.requires_grad()));
+}
+
+/// Full fine-tuning still trains every weight.
+#[test]
+fn test_ent_lora_002_no_lora_keeps_all_gradients() {
+    let trainer = TransformerTrainer::new(TransformerTrainConfig::new(TransformerConfig::tiny()));
+    assert!(trainer.model().parameters().iter().all(|w| w.requires_grad()));
+}
+
 #[test]
 fn test_ent_lora_003_save_adapter() {
     // ENT-LoRA-003: Adapter checkpoint saves only LoRA weights

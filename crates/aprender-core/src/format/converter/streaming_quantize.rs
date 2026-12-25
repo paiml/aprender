@@ -148,21 +148,67 @@ fn build_streaming_q4k_metadata(
 }
 
 /// Row/superblock-parallel Q4_K quantization via Rayon (byte-identical to `quantize_q4_k_matrix`
-/// for both 2D projections and 3D MoE expert tensors `[experts, out, in]`).
-#[rustfmt::skip]
+/// for every shape, 3D MoE expert tensors `[experts, out, in]` included).
 pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 144, quantize_q4_k_matrix)
+}
+
+/// [`quantize_q4_k_matrix_parallel`] for Q5_K, byte-identical to `quantize_q5_k_matrix`.
+pub(crate) fn quantize_q5_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 176, trueno_quant::quantize_q5_k_matrix)
+}
+
+/// [`quantize_q4_k_matrix_parallel`] for Q6_K, byte-identical to `quantize_q6_k_matrix`.
+pub(crate) fn quantize_q6_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 210, trueno_quant::quantize_q6_k_matrix)
+}
+
+/// Tensors smaller than this are quantized on the calling thread.
+#[cfg(feature = "parallel")]
+const PARALLEL_QUANTIZE_MIN_ELEMENTS: usize = 65_536;
+/// Elements handed to one task, rounded down to whole rows where rows are padded (at least
+/// one row).
+#[cfg(feature = "parallel")]
+const PARALLEL_QUANTIZE_TASK_ELEMENTS: usize = 16_384;
+
+/// Run `quantize`, a `quantize_q*_k_matrix` that emits `block_bytes` per 256 elements, on
+/// groups of rows in parallel.
+///
+/// A 2D tensor is padded per row, so its rows are independent. Without padding, and for any
+/// other shape, the data is one flat run of 256-element blocks, so those blocks are the rows.
+fn quantize_k_matrix_parallel(
+    f32_data: &[f32],
+    shape: &[usize],
+    block_bytes: usize,
+    quantize: fn(&[f32], &[usize]) -> Vec<u8>,
+) -> Vec<u8> {
     #[cfg(feature = "parallel")]
-    if shape.len() >= 2 && f32_data.len() >= 65_536 {
+    {
         use rayon::prelude::*;
-        let cols = shape[shape.len() - 1];
-        if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
-            return f32_data.par_chunks_exact(256 * 16).flat_map(quantize_q4_k).chain(f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..].par_chunks_exact(256).flat_map(quantize_q4_k)).collect();
-        }
-        if shape.len() == 2 && cols > 0 && f32_data.len() % cols == 0 {
-            return f32_data.par_chunks(cols).flat_map(|row| quantize_q4_k_matrix(row, &[1, cols])).collect();
+        // A matrix whose shape disagrees with its data keeps the serial zero-row handling.
+        let consistent = shape.len() != 2 || shape[0].checked_mul(shape[1]) == Some(f32_data.len());
+        if f32_data.len() >= PARALLEL_QUANTIZE_MIN_ELEMENTS && consistent {
+            let pads_rows = shape.len() == 2 && shape[1] % 256 != 0;
+            let row = if pads_rows { shape[1] } else { 256 };
+            let row_bytes = row.div_ceil(256) * block_bytes;
+            let rows_per_task = (PARALLEL_QUANTIZE_TASK_ELEMENTS / row).max(1);
+            let mut out = vec![0u8; f32_data.len().div_ceil(row) * row_bytes];
+            out.par_chunks_mut(rows_per_task * row_bytes)
+                .zip(f32_data.par_chunks(rows_per_task * row))
+                .for_each(|(dst, src)| {
+                    let bytes = if pads_rows {
+                        quantize(src, &[src.len() / row, row])
+                    } else {
+                        quantize(src, &[src.len()])
+                    };
+                    dst.copy_from_slice(&bytes);
+                });
+            return out;
         }
     }
-    quantize_q4_k_matrix(f32_data, shape)
+    #[cfg(not(feature = "parallel"))]
+    let _ = block_bytes;
+    quantize(f32_data, shape)
 }
 
 #[rustfmt::skip]

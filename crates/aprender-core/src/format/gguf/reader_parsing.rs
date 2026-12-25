@@ -68,17 +68,29 @@ impl GgufReader {
     /// `metadata`; otherwise only `tokenizer.` / `general.` / known-arch keys do,
     /// and the rest go to `display_only_metadata` (#3733). No key is dropped.
     pub fn from_bytes_keep(data: Vec<u8>, keep_all: bool) -> Result<Self> {
-        let (version, tensor_count, metadata_kv_count) = Self::parse_header(&data)?;
+        let mut reader = Self::from_slice_header(&data, keep_all)?;
+        reader.data = data;
+        Ok(reader)
+    }
+
+    /// Parse the header, metadata and tensor table of `raw`, the bytes of a whole GGUF
+    /// file, without keeping a copy of it: `data` stays empty, so tensors are read with
+    /// [`Self::get_tensor_f32_from_slice`].
+    ///
+    /// This is the parser behind [`Self::from_bytes_keep`], so a malformed header gives
+    /// the same error either way.
+    pub fn from_slice_header(raw: &[u8], keep_all: bool) -> Result<Self> {
+        let (version, tensor_count, metadata_kv_count) = Self::parse_header(raw)?;
         let (metadata, display_only_metadata, offset) =
-            Self::parse_metadata(&data, 24, metadata_kv_count, keep_all)?;
-        let (tensors, offset) = Self::parse_tensor_infos(&data, offset, tensor_count)?;
+            Self::parse_metadata(raw, 24, metadata_kv_count, keep_all)?;
+        let (tensors, offset) = Self::parse_tensor_infos(raw, offset, tensor_count)?;
 
         // Align to GGUF_DEFAULT_ALIGNMENT for tensor data
         let padding = padding_for_alignment(offset, GGUF_DEFAULT_ALIGNMENT);
         let data_offset = offset + padding;
 
         Ok(Self {
-            data,
+            data: Vec::new(),
             version,
             tensor_count,
             tensors,

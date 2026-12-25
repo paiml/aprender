@@ -18,6 +18,21 @@ use std::path::Path;
 // Random Forest Regressor
 // ============================================================================
 
+/// Feature values summed over all bootstrap samples below which the trees are
+/// built on the calling thread.
+#[cfg(feature = "parallel")]
+const FIT_PARALLEL_MIN_VALUES: usize = 1024;
+
+/// Samples predicted by one parallel task.
+#[cfg(feature = "parallel")]
+const PREDICT_CHUNK_SAMPLES: usize = 256;
+
+/// Tree walks (samples times trees) below which `predict` stays on the calling
+/// thread. A walk takes a few nanoseconds in a shallow tree, and waking the
+/// workers takes tens of microseconds.
+#[cfg(feature = "parallel")]
+const PREDICT_PARALLEL_MIN_WALKS: usize = 4096;
+
 /// Random Forest Regressor.
 ///
 /// Ensemble of decision tree regressors trained on bootstrap samples.
@@ -65,6 +80,52 @@ impl RandomForestRegressor {
         self
     }
 
+    /// Builds one tree of the ensemble: bootstrap sample, OOB complement, fit.
+    ///
+    /// `seed` is `random_state + i`, so tree `i` gets the same bootstrap sample
+    /// whatever order the trees are built in.
+    fn build_one_tree(
+        x: &crate::primitives::Matrix<f32>,
+        y: &crate::primitives::Vector<f32>,
+        max_depth: Option<usize>,
+        seed: Option<u64>,
+    ) -> Result<(Vec<usize>, DecisionTreeRegressor)> {
+        let (n_samples, n_features) = x.shape();
+        let bootstrap_indices = bootstrap_sample(n_samples, seed);
+
+        // Compute OOB indices (samples NOT in bootstrap sample)
+        let bootstrap_set: HashSet<usize> = bootstrap_indices.iter().copied().collect();
+        let oob_for_tree: Vec<usize> = (0..n_samples)
+            .filter(|idx| !bootstrap_set.contains(idx))
+            .collect();
+
+        // Extract bootstrap sample
+        let mut bootstrap_x_data = Vec::with_capacity(n_samples * n_features);
+        let mut bootstrap_y_data = Vec::with_capacity(n_samples);
+
+        for &idx in &bootstrap_indices {
+            for j in 0..n_features {
+                bootstrap_x_data.push(x.get(idx, j));
+            }
+            bootstrap_y_data.push(y.as_slice()[idx]);
+        }
+
+        let bootstrap_x =
+            crate::primitives::Matrix::from_vec(n_samples, n_features, bootstrap_x_data)
+                .map_err(|_| "Failed to create bootstrap matrix")?;
+        let bootstrap_y = crate::primitives::Vector::from_vec(bootstrap_y_data);
+
+        // Create and train a decision tree
+        let mut tree = if let Some(max_depth) = max_depth {
+            DecisionTreeRegressor::new().with_max_depth(max_depth)
+        } else {
+            DecisionTreeRegressor::new()
+        };
+
+        tree.fit(&bootstrap_x, &bootstrap_y)?;
+        Ok((oob_for_tree, tree))
+    }
+
     /// Fits the random forest to training data.
     ///
     /// # Errors
@@ -76,7 +137,7 @@ impl RandomForestRegressor {
         x: &crate::primitives::Matrix<f32>,
         y: &crate::primitives::Vector<f32>,
     ) -> Result<()> {
-        let (n_samples, n_features) = x.shape();
+        let n_samples = x.n_rows();
 
         // Validate input
         if n_samples != y.len() {
@@ -96,43 +157,31 @@ impl RandomForestRegressor {
         self.x_train = Some(x.clone());
         self.y_train = Some(y.clone());
 
-        // Train each tree on a bootstrap sample
+        let max_depth = self.max_depth;
+        let random_state = self.random_state;
+        let build = |i: usize| {
+            let seed = random_state.map(|s| s + i as u64);
+            Self::build_one_tree(x, y, max_depth, seed)
+        };
+
+        // Train each tree on a bootstrap sample. The trees are independent, and
+        // `collect` keeps index order, so a fixed `random_state` gives the same
+        // forest however rayon schedules the work (as in the classifier, #3816).
+        #[cfg(feature = "parallel")]
+        if x.as_slice().len() * self.n_estimators >= FIT_PARALLEL_MIN_VALUES
+            && rayon::current_num_threads() > 1
+        {
+            let built = (0..self.n_estimators)
+                .into_par_iter()
+                .map(build)
+                .collect::<Result<Vec<_>>>()?;
+            (self.oob_indices, self.trees) = built.into_iter().unzip();
+            return Ok(());
+        }
+
         for i in 0..self.n_estimators {
-            // Get bootstrap sample indices
-            let seed = self.random_state.map(|s| s + i as u64);
-            let bootstrap_indices = bootstrap_sample(n_samples, seed);
-
-            // Compute OOB indices (samples NOT in bootstrap sample)
-            let bootstrap_set: HashSet<usize> = bootstrap_indices.iter().copied().collect();
-            let oob_for_tree: Vec<usize> = (0..n_samples)
-                .filter(|idx| !bootstrap_set.contains(idx))
-                .collect();
+            let (oob_for_tree, tree) = build(i)?;
             self.oob_indices.push(oob_for_tree);
-
-            // Extract bootstrap sample
-            let mut bootstrap_x_data = Vec::with_capacity(n_samples * n_features);
-            let mut bootstrap_y_data = Vec::with_capacity(n_samples);
-
-            for &idx in &bootstrap_indices {
-                for j in 0..n_features {
-                    bootstrap_x_data.push(x.get(idx, j));
-                }
-                bootstrap_y_data.push(y.as_slice()[idx]);
-            }
-
-            let bootstrap_x =
-                crate::primitives::Matrix::from_vec(n_samples, n_features, bootstrap_x_data)
-                    .map_err(|_| "Failed to create bootstrap matrix")?;
-            let bootstrap_y = crate::primitives::Vector::from_slice(&bootstrap_y_data);
-
-            // Create and train a decision tree
-            let mut tree = if let Some(max_depth) = self.max_depth {
-                DecisionTreeRegressor::new().with_max_depth(max_depth)
-            } else {
-                DecisionTreeRegressor::new()
-            };
-
-            tree.fit(&bootstrap_x, &bootstrap_y)?;
             self.trees.push(tree);
         }
 
@@ -152,24 +201,51 @@ impl RandomForestRegressor {
             "Cannot predict with an unfitted Random Forest. Call fit() first."
         );
 
-        let n_samples = x.shape().0;
-        let mut predictions = vec![0.0; n_samples];
+        let mut predictions = vec![0.0; x.shape().0];
 
-        // Get predictions from each tree and average
+        #[cfg(feature = "parallel")]
+        if predictions.len() > PREDICT_CHUNK_SAMPLES
+            && predictions.len() * self.trees.len() >= PREDICT_PARALLEL_MIN_WALKS
+            && rayon::current_num_threads() > 1
+        {
+            predictions
+                .par_chunks_mut(PREDICT_CHUNK_SAMPLES)
+                .enumerate()
+                .for_each(|(chunk, predictions)| {
+                    self.predict_chunk(x, chunk * PREDICT_CHUNK_SAMPLES, predictions);
+                });
+            return crate::primitives::Vector::from_vec(predictions);
+        }
+
+        self.predict_chunk(x, 0, &mut predictions);
+        crate::primitives::Vector::from_vec(predictions)
+    }
+
+    /// Averages the tree predictions for the samples from row `first` on.
+    ///
+    /// The trees are added in ensemble order for every sample, so the f32 sums
+    /// do not depend on how the samples were split into chunks.
+    fn predict_chunk(
+        &self,
+        x: &crate::primitives::Matrix<f32>,
+        first: usize,
+        predictions: &mut [f32],
+    ) {
+        let n_features = x.n_cols();
+
+        // One tree at a time keeps its nodes in cache for the whole chunk
         for tree in &self.trees {
-            let tree_preds = tree.predict(x);
-            for (pred, &tree_pred) in predictions.iter_mut().zip(tree_preds.as_slice().iter()) {
-                *pred += tree_pred;
+            for (i, pred) in predictions.iter_mut().enumerate() {
+                let sample = &x.as_slice()[(first + i) * n_features..][..n_features];
+                *pred += tree.predict_one(sample);
             }
         }
 
         // Average the predictions
         let n_trees = self.trees.len() as f32;
-        for pred in &mut predictions {
+        for pred in predictions {
             *pred /= n_trees;
         }
-
-        crate::primitives::Vector::from_slice(&predictions)
     }
 
     /// Calculates R² score on test data.
@@ -313,6 +389,10 @@ include!("random_forest_tests.rs");
 #[cfg(test)]
 #[path = "tests_rf_contract.rs"]
 mod tests_rf_contract;
+
+#[cfg(test)]
+#[path = "tests_rf_regressor_parallel.rs"]
+mod tests_rf_regressor_parallel;
 
 // Estimator impl so RandomForestRegressor works with generic cross_validate /
 // grid_search (Pillar 1). score is R² (regression convention).

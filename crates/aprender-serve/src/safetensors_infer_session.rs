@@ -101,10 +101,7 @@ impl ArchForward for StCpuForward<'_> {
         if start == 0 {
             cache.clear();
         }
-        let mut logits = Vec::new();
-        for (pos, &token) in tokens.iter().enumerate().skip(start) {
-            logits = self.model.forward_with_cache(token, cache, pos)?;
-        }
+        let logits = self.model.forward_tokens_with_cache(tokens, cache, start)?;
         if logits.is_empty() {
             return Err(RealizarError::InvalidShape {
                 reason: "safetensors session: forward advanced zero positions (tokens[start..] \

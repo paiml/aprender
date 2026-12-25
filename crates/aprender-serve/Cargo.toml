@@ -272,9 +272,9 @@ heavy-tests = []  # Include 29k lines of gguf.rs tests (OOMs on <16GB RAM)
 # (scripts/check_no_timing_in_required.sh). Without this feature the target is not even built.
 bench-gates = []
 # Wasm32 inference engine parity test (`tests/wasm32_engine.rs`, #9831).
-# Requires the `wasm32-unknown-unknown` rustup target; run in the nightly lane
-# with `--features wasm32-engine-test`, never in `pr-fast` where the build image
-# has no wasm32 target.
+# Requires the `wasm32-unknown-unknown` rustup target. No job runs it yet: run it
+# by hand with `--features wasm32-engine-test`, never in `pr-fast`, where the build
+# image has no wasm32 target.
 wasm32-engine-test = []
 
 # Debugging features

@@ -279,6 +279,85 @@ impl PCA {
     }
 }
 
+/// Values of `centered` read per pass over the covariance: 256 KiB, so the
+/// samples of one pass stay in L2 while every output row is updated.
+const COVARIANCE_BLOCK_VALUES: usize = 32 * 1024;
+
+/// Columns summed together, so that their sums stay in registers for a pass.
+const COVARIANCE_LANES: usize = 8;
+
+/// Multiply-adds in one pass below which it stays on the calling thread.
+#[cfg(feature = "parallel")]
+const COVARIANCE_PARALLEL_MIN_OPS: usize = 256 * 1024;
+
+/// Adds `sample[i] * sample[j]` to `sums_row[j]` for all samples and `j >= i`.
+fn add_cross_products(sums_row: &mut [f64], i: usize, samples: &[f64], n_features: usize) {
+    let mut j = i;
+    let mut groups = sums_row[i..].chunks_exact_mut(COVARIANCE_LANES);
+    for group in &mut groups {
+        let mut sums = [0.0_f64; COVARIANCE_LANES];
+        sums.copy_from_slice(group);
+        for sample in samples.chunks_exact(n_features) {
+            let x_i = sample[i];
+            // An array, because the known length is what lets the loop use SIMD
+            let values: &[f64; COVARIANCE_LANES] = sample[j..j + COVARIANCE_LANES]
+                .try_into()
+                .expect("the slice has COVARIANCE_LANES values");
+            for (sum, &x_j) in sums.iter_mut().zip(values) {
+                *sum += x_i * x_j;
+            }
+        }
+        group.copy_from_slice(&sums);
+        j += COVARIANCE_LANES;
+    }
+    for sum in groups.into_remainder() {
+        for sample in samples.chunks_exact(n_features) {
+            *sum += sample[i] * sample[j];
+        }
+        j += 1;
+    }
+}
+
+/// Covariance `centered^T * centered / (n_samples - 1)` of row-major data.
+///
+/// Reads the samples row by row and forms the upper triangle only. Each f64
+/// accumulator belongs to one output row and receives its products in sample
+/// order, so neither the blocking nor the thread count changes the sums.
+fn covariance(centered: &[f64], n_samples: usize, n_features: usize) -> Vec<f32> {
+    if n_features == 0 {
+        return Vec::new();
+    }
+
+    let mut sums = vec![0.0_f64; n_features * n_features];
+    let block_rows = (COVARIANCE_BLOCK_VALUES / n_features).max(1);
+    for block in centered.chunks(block_rows * n_features) {
+        let add_block = |(i, sums_row): (usize, &mut [f64])| {
+            add_cross_products(sums_row, i, block, n_features);
+        };
+
+        #[cfg(feature = "parallel")]
+        if block.len() * n_features / 2 >= COVARIANCE_PARALLEL_MIN_OPS {
+            use rayon::prelude::*;
+            sums.par_chunks_mut(n_features)
+                .enumerate()
+                .for_each(add_block);
+            continue;
+        }
+
+        sums.chunks_mut(n_features).enumerate().for_each(add_block);
+    }
+
+    let mut cov = vec![0.0_f32; n_features * n_features];
+    for i in 0..n_features {
+        for j in i..n_features {
+            let value = (sums[i * n_features + j] / (n_samples - 1) as f64) as f32;
+            cov[i * n_features + j] = value;
+            cov[j * n_features + i] = value;
+        }
+    }
+    cov
+}
+
 // Contract: pca-v1, equation = "pca_transform"
 impl Transformer for PCA {
     fn fit(&mut self, x: &Matrix<f32>) -> Result<()> {
@@ -317,16 +396,7 @@ impl Transformer for PCA {
         // Compute covariance matrix: Σ = (X^T X) / (n-1).
         // OBLIG-PCA-F64-ACCUM: accumulate the cross-products in f64; without this the
         // covariance of ill-conditioned data collapses to noise (or goes negative) in f32.
-        let mut cov = vec![0.0_f32; n_features * n_features];
-        for i in 0..n_features {
-            for j in 0..n_features {
-                let mut sum = 0.0_f64;
-                for k in 0..n_samples {
-                    sum += centered[k * n_features + i] * centered[k * n_features + j];
-                }
-                cov[i * n_features + j] = (sum / (n_samples - 1) as f64) as f32;
-            }
-        }
+        let cov = covariance(&centered, n_samples, n_features);
 
         // Convert to trueno Matrix for eigendecomposition
         let cov_matrix = trueno::Matrix::from_vec(n_features, n_features, cov)
@@ -408,3 +478,7 @@ impl Transformer for PCA {
 #[cfg(test)]
 #[path = "tests_pca_contract.rs"]
 mod tests_pca_contract;
+
+#[cfg(test)]
+#[path = "tests_pca_covariance.rs"]
+mod tests_pca_covariance;

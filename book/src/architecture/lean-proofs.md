@@ -243,12 +243,6 @@ The order in which numbers are added is part of the proof.
 - Test: `test_f32_matmul_equals_simd_dot_f32_per_output`.
 - Not proved: the thread pool.
 
-**`ProvableContracts.Theorems.Refinement.TransposeOrder`**
-- Proved: a transpose gives the same matrix in whatever order its cells are visited.
-- Code: `transpose` in `crates/aprender-train/src/autograd/ops/matmul.rs`.
-- Test: `test_transpose_kernel_matches_scalar_loop`.
-- Not proved: the meaning of the AVX2 instructions, which is modelled by hand.
-
 ### Inference
 
 **`ProvableContracts.Theorems.Refinement.AttentionScores`**
@@ -263,8 +257,8 @@ The order in which numbers are added is part of the proof.
   position at a time.
 - Code: `AprTransformer::compute_attention_with_cache` in
   `crates/aprender-serve/src/apr_transformer/cache_attention.rs`.
-- Test: `cached_attention_equals_the_position_by_position_rule`.
-- Not proved: what `exp` computes.
+- Test: `parallel_heads_equal_one_head_after_the_other`.
+- Not proved: what `exp` computes, and the thread pool.
 
 **`ProvableContracts.Theorems.Refinement.LinearForward`**
 - Proved: adding one weight row at a time gives the sums of the loop over the outputs.
@@ -286,20 +280,6 @@ The order in which numbers are added is part of the proof.
 - Code: `Model::last_logits` in `crates/aprender-serve/src/layers/model_model.rs`.
 - Test: `test_last_logits_are_the_last_row_of_forward`.
 - Not proved: the sampling after it.
-
-**`ProvableContracts.Theorems.Refinement.ForwardLastToken`**
-- Proved: projecting only the last token gives the same logits and the same cache. If a projection
-  fails, the caches can differ.
-- Code: `AprCpuForward::forward` in `crates/aprender-serve/src/apr_transformer/apr_cpu_forward.rs`.
-- Test: `forward_equals_a_projection_of_every_token`.
-- Not proved: what happens when the cache is full.
-
-**`ProvableContracts.Theorems.Refinement.LongestPrefix`**
-- Proved: the search for the longest token finds what the search over all positions found, and reads
-  at most 32 characters.
-- Code: `longest_prefix_match` in `crates/aprender-serve/src/tokenizer.rs`.
-- Test: `longest_prefix_match_equals_the_rule_over_all_offsets`.
-- Not proved: what the tokenizers do with the answer.
 
 ### Training
 
@@ -365,13 +345,6 @@ The order in which numbers are added is part of the proof.
 - Not proved: embeddings and layer norms.
 
 ### Reading and Writing Models
-
-**`ProvableContracts.Theorems.Refinement.Crc32Slicing`**
-- Proved: the checksum taken eight bytes at a time equals the one taken byte by byte, for all data
-  and however it is cut into pieces.
-- Code: `crc32` in `crates/apr-format/src/crc32.rs`.
-- Test: `test_crc32_equals_bytewise_fold`.
-- Not proved: errors while a file is read.
 
 **`ProvableContracts.Theorems.Refinement.F32Bytes`**
 - Proved: filling a buffer in one pass gives the bytes of the conversion number by number.

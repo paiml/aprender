@@ -1301,14 +1301,42 @@ fn resolve_stop_tokens_from_tokenizer(model_path: &std::path::Path) -> Vec<u32> 
 
 /// Decode APR output tokens using available tokenizer (GH-156)
 fn decode_apr_tokens(model_path: &std::path::Path, tokens: &[u32]) -> String {
-    use crate::apr::AprV2Model;
+    decode_apr_tokens_with(AprDecoder::default().tokenizer(model_path), tokens)
+}
 
-    let text = if let Some(tokenizer) = AprV2Model::load_tokenizer(model_path) {
-        tokenizer.decode(tokens)
-    } else if let Some(tokenizer) = find_fallback_tokenizer(model_path) {
-        tokenizer.decode(tokens)
-    } else {
-        format!("[{} tokens generated, tokenizer not found]", tokens.len())
+/// What `cell` holds, or what `load` returns. A successful load is kept in `cell`; a failed one
+/// is not, so the next caller tries again.
+fn keep_loaded<T>(cell: &std::cell::OnceCell<T>, load: impl FnOnce() -> Option<T>) -> Option<&T> {
+    if let Some(kept) = cell.get() {
+        return Some(kept);
+    }
+    let loaded = load()?;
+    Some(cell.get_or_init(|| loaded))
+}
+
+/// The tokenizers [`decode_apr_tokens`] can use, each kept once it is loaded.
+#[derive(Default)]
+struct AprDecoder {
+    sibling: std::cell::OnceCell<crate::apr::BpeTokenizer>,
+    fallback: std::cell::OnceCell<crate::apr::BpeTokenizer>,
+}
+
+impl AprDecoder {
+    /// A sibling tokenizer.json, else the fallback chain. While the sibling does not load, it is
+    /// tried first every time, so one failed read does not pin the fallback.
+    fn tokenizer(&self, model_path: &std::path::Path) -> Option<&crate::apr::BpeTokenizer> {
+        keep_loaded(&self.sibling, || {
+            crate::apr::AprV2Model::load_tokenizer(model_path)
+        })
+        .or_else(|| keep_loaded(&self.fallback, || find_fallback_tokenizer(model_path)))
+    }
+}
+
+/// [`decode_apr_tokens`] with the tokenizer already loaded.
+fn decode_apr_tokens_with(tokenizer: Option<&crate::apr::BpeTokenizer>, tokens: &[u32]) -> String {
+    let text = match tokenizer {
+        Some(tokenizer) => tokenizer.decode(tokens),
+        None => format!("[{} tokens generated, tokenizer not found]", tokens.len()),
     };
     clean_model_output(&text)
 }

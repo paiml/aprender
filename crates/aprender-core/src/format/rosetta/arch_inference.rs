@@ -278,6 +278,9 @@ impl RosettaStone {
     ///
     /// Handles dequantization for quantized formats (Q4_K, Q6_K, etc.)
     ///
+    /// Opens the file and parses its header on every call. To read several tensors of one
+    /// file, use [`TensorLoader`], which does that once.
+    ///
     /// # Errors
     ///
     /// Returns error if file cannot be read, format is unknown, or tensor not found
@@ -293,54 +296,15 @@ impl RosettaStone {
     }
 
     fn load_tensor_f32_gguf(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::format::gguf::GgufReader;
-
-        let reader = GgufReader::from_file(path)?;
-        let (data, _shape) =
-            reader
-                .get_tensor_f32(tensor_name)
-                .map_err(|e| AprenderError::FormatError {
-                    message: format!("Failed to load GGUF tensor '{}': {}", tensor_name, e),
-                })?;
-        Ok(data)
+        OpenModel::open_gguf(path)?.read_f32(tensor_name)
     }
 
     fn load_tensor_f32_safetensors(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::serialization::safetensors::MappedSafeTensors;
-
-        let mapped = MappedSafeTensors::open(path).map_err(|e| AprenderError::FormatError {
-            message: format!("SafeTensors open failed: {e}"),
-        })?;
-        mapped
-            .get_tensor(tensor_name)
-            .map_err(|e| AprenderError::FormatError {
-                message: format!("Failed to load SafeTensors tensor '{}': {}", tensor_name, e),
-            })
+        OpenModel::open_safetensors(path)?.read_f32(tensor_name)
     }
 
     fn load_tensor_f32_apr(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::bundle::MappedFile;
-        use crate::format::v2::AprV2ReaderRef;
-        use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
-
-        // PERF (PMAT-APR-DIFF-MMAP): use mmap instead of std::fs::read so callers
-        // that invoke this fn N times (e.g. `apr diff --values --limit N` walking
-        // every tensor in a 7B/8GB model) don't pay an N×file_size read cost.
-        // The peer load_tensor_f32_safetensors path already uses MappedSafeTensors;
-        // this brings APR to parity. AprV2ReaderRef borrows the mapped slice,
-        // mirroring the zero-copy contract docstring at writer.rs:393.
-        let mapped = MappedFile::open(path).map_err(|e| AprenderError::FormatError {
-            message: format!("Cannot mmap APR file: {e}"),
-        })?;
-        let reader =
-            AprV2ReaderRef::from_bytes(mapped.as_slice()).map_err(|e| AprenderError::FormatError {
-                message: format!("APR parse failed: {e}"),
-            })?;
-        reader
-            .get_tensor_as_f32(tensor_name)
-            .ok_or_else(|| AprenderError::FormatError {
-                message: format!("Tensor '{}' not found in APR file", tensor_name),
-            })
+        OpenModel::open_apr(path)?.read_f32(tensor_name)
     }
 
     // ========================================================================

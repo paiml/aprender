@@ -132,12 +132,9 @@ import ProvableContracts.Theorems.Refinement.AttentionScores
 import ProvableContracts.Theorems.Refinement.LinearForward
 import ProvableContracts.Theorems.Refinement.FusedLayerNormRow
 import ProvableContracts.Theorems.Refinement.LastLogits
-import ProvableContracts.Theorems.Refinement.ForwardLastToken
-import ProvableContracts.Theorems.Refinement.LongestPrefix
 import ProvableContracts.Theorems.Refinement.CpuVectorMatmul
 import ProvableContracts.Theorems.Refinement.SmallAdam
 import ProvableContracts.Theorems.Refinement.SmallSgd
-import ProvableContracts.Theorems.Refinement.TransposeOrder
 import ProvableContracts.Theorems.Refinement.GridAxes
 import ProvableContracts.Theorems.Refinement.GeneratorLastLayer
 import ProvableContracts.Theorems.Refinement.KdLossAndGrad
@@ -149,4 +146,3 @@ import ProvableContracts.Theorems.Refinement.F32Bytes
 import ProvableContracts.Theorems.Refinement.TiedEmbeddingF32
 import ProvableContracts.Theorems.Refinement.TiedRawF16
 import ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf
-import ProvableContracts.Theorems.Refinement.Crc32Slicing

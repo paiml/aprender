@@ -1961,13 +1961,13 @@ fn execute_distillation(
         .map_err(|e| CliError::ValidationFailed(format!("Cannot read teacher: {e}")))?
         .len();
 
-    let teacher_tensors = load_tensors_f32(&rosetta, teacher_path, &teacher_report)?;
+    let teacher_tensors = load_tensors_f32(teacher_path, &teacher_report)?;
 
     let student_tensors = if let Some(sp) = student_path {
         let student_report = rosetta
             .inspect(sp)
             .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect student: {e}")))?;
-        load_tensors_f32(&rosetta, sp, &student_report)?
+        load_tensors_f32(sp, &student_report)?
     } else {
         create_student_from_teacher(&teacher_tensors, distill_strategy)
     };
@@ -2000,16 +2000,16 @@ fn execute_distillation(
     })
 }
 
-/// Load all tensors from a model file as f32 via RosettaStone.
+/// Load all tensors from a model file as f32.
 #[allow(clippy::type_complexity)]
 fn load_tensors_f32(
-    rosetta: &aprender::format::rosetta::RosettaStone,
     path: &Path,
     report: &aprender::format::rosetta::InspectionReport,
 ) -> Result<std::collections::BTreeMap<String, (Vec<f32>, Vec<usize>)>> {
+    let mut loader = aprender::format::rosetta::TensorLoader::new(path);
     let mut tensors = std::collections::BTreeMap::new();
     for ti in &report.tensors {
-        if let Ok(data) = rosetta.load_tensor_f32(path, &ti.name) {
+        if let Ok(data) = loader.load_f32(&ti.name) {
             tensors.insert(ti.name.clone(), (data, ti.shape.clone()));
         }
     }

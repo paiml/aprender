@@ -11,18 +11,19 @@
 //! then re-padded to GGUF alignment in the merged file. So EVERY ggml quant type
 //! works (Q5_K / Q3_K / IQ\* included) regardless of the `GgmlType` enum.
 //!
-//! **Lossless metadata.** Part-0 metadata is read with [`GgufReader::from_file_full`]
+//! **Lossless metadata.** Part-0 metadata is read with [`MappedGguf::open_full`]
 //! (no architecture whitelist) so arbitrary `<arch>.*` config keys (gemma.*,
 //! phi3.*, deepseek2.*, …) survive — without this the merged file would be
 //! unloadable for any architecture outside the reader's parse whitelist.
 //! `split.*` and `general.alignment` keys are stripped so the merged file is
 //! self-consistent at the default 32-byte alignment.
 //!
-//! **Bounded memory.** The output is streamed to disk and each part is held in
-//! RAM only while its tensors are copied (peak ≈ the largest single part, not
-//! the whole model) — required for the 7B+ sharded models this targets.
+//! **Bounded memory.** The output is streamed to disk and each part is mapped
+//! only while its tensors are copied (one part at a time, not the whole model) —
+//! required for the 7B+ sharded models this targets.
 
-use super::reader::{GgufReader, GgufTensorMeta};
+use super::mapped::MappedGguf;
+use super::reader::GgufTensorMeta;
 use super::types::{
     padding_for_alignment, write_metadata_kv, GgufHeader, GgufValue, GGUF_DEFAULT_ALIGNMENT,
     GGUF_VERSION,
@@ -83,15 +84,17 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
     let mut seen: HashSet<String> = HashSet::new();
 
     // Pass 1: gather metadata (part 0, ALL keys) and tensor plans (all parts).
-    // Each part's whole-file buffer is freed at the end of its iteration.
+    // Only headers are read here: the tensor bytes stay on disk until pass 2.
     for (pi, path) in parts.iter().enumerate() {
-        let reader = if pi == 0 {
+        let part = if pi == 0 {
             // keep every <arch>.* config key — the merged model is otherwise
             // unloadable for non-whitelisted architectures.
-            GgufReader::from_file_full(path)?
+            MappedGguf::open_full(path)?
         } else {
-            GgufReader::from_file(path)?
+            MappedGguf::open(path)?
         };
+        let reader = part.reader();
+        let part_len = part.raw().len();
 
         if pi == 0 {
             for (k, v) in &reader.metadata {
@@ -104,7 +107,7 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
         // Size each tensor by the gap to the next offset (type-agnostic).
         let mut metas: Vec<&GgufTensorMeta> = reader.tensors.iter().collect();
         metas.sort_by_key(|t| t.offset);
-        let section_len = reader.data.len().saturating_sub(reader.data_offset);
+        let section_len = part_len.saturating_sub(reader.data_offset);
 
         for (j, m) in metas.iter().enumerate() {
             let start = m.offset as usize;
@@ -115,7 +118,7 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
             };
             let abs_start = reader.data_offset.saturating_add(start);
             let abs_end = reader.data_offset.saturating_add(end);
-            if end < start || abs_end > reader.data.len() {
+            if end < start || abs_end > part_len {
                 return Err(invalid(format!(
                     "corrupt tensor offsets in shard {}",
                     path.display()
@@ -166,7 +169,7 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
     }
 
     // Pass 2: stream to the output file — header, then each tensor's bytes,
-    // re-reading one part at a time so peak RAM ≈ the largest single part.
+    // reopening one part at a time.
     let file = File::create(output).map_err(io_err)?;
     let mut w = BufWriter::new(file);
     w.write_all(&head).map_err(io_err)?;
@@ -175,20 +178,20 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
         w.write_all(&vec![0u8; header_pad]).map_err(io_err)?;
     }
 
-    let mut loaded: Option<(usize, GgufReader)> = None;
+    let mut loaded: Option<(usize, MappedGguf)> = None;
     for t in &plans {
         let reload = loaded.as_ref().map_or(true, |(pi, _)| *pi != t.part);
         if reload {
-            loaded = Some((t.part, GgufReader::from_file(&parts[t.part])?));
+            loaded = Some((t.part, MappedGguf::open(&parts[t.part])?));
         }
-        let reader = &loaded.as_ref().expect("part just loaded").1;
-        if t.abs_end > reader.data.len() {
+        let part = loaded.as_ref().expect("part just loaded").1.raw();
+        if t.abs_end > part.len() {
             return Err(invalid(format!(
                 "shard {} shorter than expected on re-read",
                 parts[t.part].display()
             )));
         }
-        let block = &reader.data[t.abs_start..t.abs_end];
+        let block = &part[t.abs_start..t.abs_end];
         w.write_all(block).map_err(io_err)?;
         let pad = padding_for_alignment(block.len(), GGUF_DEFAULT_ALIGNMENT);
         if pad > 0 {
@@ -202,6 +205,7 @@ pub fn merge_gguf_shards(parts: &[PathBuf], output: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::gguf::reader::GgufReader;
     use crate::format::gguf::types::{export_tensors_to_gguf, GgmlType, GgufTensor};
 
     fn write_part(path: &Path, tensors: &[GgufTensor], meta: &[(String, GgufValue)]) {
@@ -382,6 +386,75 @@ mod tests {
         assert!(
             res.is_err(),
             "duplicate tensor name across shards must be rejected"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The whole merged file, byte for byte: every tensor with the padding that follows it in
+    /// its shard, as if one writer had exported them all.
+    #[test]
+    fn merge_output_is_one_export_of_every_shard() {
+        let dir = tmpdir("bytes");
+        let merged = dir.join("model.gguf");
+        let tensor = |part: usize, i: usize, bytes: usize| GgufTensor {
+            name: format!("blk.{part}.{i}.weight"),
+            shape: vec![bytes as u64],
+            dtype: GgmlType::Q8_0,
+            data: (0..bytes).map(|b| (b * 13 + part * 7 + i) as u8).collect(),
+        };
+        // Sizes on and off the 32-byte alignment; the third shard holds no tensors.
+        let shards = [
+            vec![tensor(0, 0, 64), tensor(0, 1, 1), tensor(0, 2, 33)],
+            vec![tensor(1, 0, 31), tensor(1, 1, 4096)],
+            vec![],
+            vec![tensor(3, 0, 100_001)],
+        ];
+        let kept = [
+            ("general.name".to_string(), GgufValue::String("m".into())),
+            ("gemma.block_count".to_string(), GgufValue::Uint32(4)),
+        ];
+        let mut parts = Vec::new();
+        let mut all = Vec::new();
+        for (i, shard) in shards.iter().enumerate() {
+            let path = dir.join(format!("model-{:05}-of-00004.gguf", i + 1));
+            let mut meta = vec![("split.no".to_string(), GgufValue::Uint16(i as u16))];
+            // Only the first shard's metadata is kept.
+            meta.extend(if i == 0 {
+                kept.to_vec()
+            } else {
+                vec![("general.name".to_string(), GgufValue::Uint32(9))]
+            });
+            write_part(&path, shard, &meta);
+            parts.push(path);
+            for t in shard {
+                let pad = padding_for_alignment(t.data.len(), GGUF_DEFAULT_ALIGNMENT);
+                let mut t = t.clone();
+                t.data.resize(t.data.len() + pad, 0);
+                all.push(t);
+            }
+        }
+        merge_gguf_shards(&parts, &merged).expect("merge");
+        let mut sorted = kept.to_vec();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = Vec::new();
+        export_tensors_to_gguf(&mut expected, &all, &sorted).expect("export");
+        assert!(
+            std::fs::read(&merged).expect("read merged") == expected,
+            "merged file differs"
+        );
+
+        // A shard cut before its last tensor starts is refused, as when it was read whole.
+        let last = std::fs::read(&parts[1]).expect("read shard");
+        std::fs::write(&parts[1], &last[..last.len() - 4100]).expect("cut shard");
+        let err = merge_gguf_shards(&parts, &merged)
+            .expect_err("cut shard")
+            .to_string();
+        assert!(
+            err.contains(&format!(
+                "corrupt tensor offsets in shard {}",
+                parts[1].display()
+            )),
+            "{err}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

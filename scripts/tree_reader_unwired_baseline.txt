@@ -28,4 +28,5 @@ aprender-serve	--test	parity_contract_falsify
 aprender-serve	--test	qwen3_moe_argmax_parity
 aprender-serve	--test	qwen3_moe_parity
 aprender-serve	--test	tokenizer_nonascii_4005
+aprender-serve	--test	wasm32_engine
 aprender-train	--test	yaml_mode_integration

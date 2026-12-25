@@ -2,7 +2,7 @@
 //!
 //! Uses the CART algorithm with Gini impurity for splitting.
 
-use super::helpers::{build_tree, flatten_tree_node, reconstruct_tree_node};
+use super::helpers::{build_tree, drop_tree, flatten_tree_node, reconstruct_tree_node};
 use super::TreeNode;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ impl DecisionTreeClassifier {
         }
 
         self.n_features = Some(n_cols);
-        self.tree = Some(build_tree(x, y, 0, self.max_depth));
+        drop_tree(self.tree.replace(build_tree(x, y, 0, self.max_depth)));
         Ok(())
     }
 
@@ -323,6 +323,12 @@ impl DecisionTreeClassifier {
             max_depth,
             n_features: None,
         })
+    }
+}
+
+impl Drop for DecisionTreeClassifier {
+    fn drop(&mut self) {
+        drop_tree(self.tree.take());
     }
 }
 

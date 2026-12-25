@@ -758,10 +758,12 @@ fn run_merge(
     }
 
     let mut writer = aprender::format::v2::AprV2Writer::new(metadata);
+    let mut base_loader = aprender::format::rosetta::TensorLoader::new(model);
+    let mut adapter_loader = aprender::format::rosetta::TensorLoader::new(&adapter);
 
     for ti in &base_report.tensors {
-        let base_data = rosetta
-            .load_tensor_f32(model, &ti.name)
+        let base_data = base_loader
+            .load_f32(&ti.name)
             .map_err(|e| CliError::ValidationFailed(format!("Failed to load {}: {e}", ti.name)))?;
 
         let pair = adapter_pair_names(&ti.name)
@@ -769,11 +771,11 @@ fn run_merge(
             .find(|(a, b)| adapter_names.contains(a) && adapter_names.contains(b));
 
         let merged = if let Some((a_name, b_name)) = pair {
-            let lora_a = rosetta
-                .load_tensor_f32(&adapter, &a_name)
+            let lora_a = adapter_loader
+                .load_f32(&a_name)
                 .map_err(|e| CliError::ValidationFailed(format!("Failed to load {a_name}: {e}")))?;
-            let lora_b = rosetta
-                .load_tensor_f32(&adapter, &b_name)
+            let lora_b = adapter_loader
+                .load_f32(&b_name)
                 .map_err(|e| CliError::ValidationFailed(format!("Failed to load {b_name}: {e}")))?;
 
             // Fail closed on a pair whose real dimensions cannot produce this base
@@ -806,6 +808,8 @@ fn run_merge(
 
         writer.add_f32_tensor(&ti.name, ti.shape.clone(), &merged);
     }
+    // Unmap the inputs before `out` is written: it may be one of them.
+    drop((base_loader, adapter_loader));
 
     // FALSIFY-APR-MERGE-RUNNABLE-005: a merge that merges NOTHING while the
     // adapter carries LoRA tensors is a silent no-op (wrong naming scheme) —

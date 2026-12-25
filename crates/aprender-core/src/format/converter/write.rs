@@ -276,7 +276,7 @@ fn dispatch_quantize(
             // GH-370: Use matrix-aware quantization for proper row-aligned
             // block layout. quantize_q4_k treats data as flat 1D, which
             // produces wrong block boundaries when row width != multiple of 256.
-            let q4k_bytes = super::quantize_q4_k_matrix(data, &shape);
+            let q4k_bytes = super::quantize_q4_k_matrix_parallel(data, &shape);
             writer.add_q4k_raw_tensor(name, shape, q4k_bytes);
         }
         // Skip quantization: norms, biases, small tensors → store as F32

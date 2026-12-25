@@ -331,7 +331,12 @@ impl AprV2StreamingWriter {
         let out_file = std::fs::File::create(output_path).map_err(|e| {
             V2FormatError::IoError(format!("Failed to create {}: {e}", output_path.display()))
         })?;
-        let mut out = BufWriter::new(out_file);
+        // The footer is a CRC32 of everything before it, taken as the bytes go out so the
+        // finished file is not read back.
+        let mut out = Crc32Writer {
+            inner: BufWriter::new(out_file),
+            crc: Crc32::new(),
+        };
 
         // Header
         out.write_all(&self.header.to_bytes())
@@ -368,60 +373,101 @@ impl AprV2StreamingWriter {
                 .map_err(|e| V2FormatError::IoError(e.to_string()))?;
         }
 
-        // Footer checksum — flush, re-read, append CRC32
+        let Crc32Writer {
+            inner: mut out,
+            crc,
+        } = out;
+        out.write_all(&crc.finalize().to_le_bytes())
+            .map_err(|e| V2FormatError::IoError(e.to_string()))?;
         out.flush()
-            .map_err(|e| V2FormatError::IoError(e.to_string()))?;
-        drop(out);
-
-        let footer_crc = streaming_crc32_file(output_path)?;
-
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(output_path)
-            .map_err(|e| V2FormatError::IoError(e.to_string()))?;
-        file.write_all(&footer_crc.to_le_bytes())
             .map_err(|e| V2FormatError::IoError(e.to_string()))?;
 
         Ok(())
     }
 }
 
-/// CRC32 over a file, read in 256KB chunks. Same value as `crc32()` over its bytes.
-fn streaming_crc32_file(path: &std::path::Path) -> Result<u32, V2FormatError> {
-    let mut file = std::fs::File::open(path).map_err(|e| V2FormatError::IoError(e.to_string()))?;
-    let mut crc = Crc32::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| V2FormatError::IoError(e.to_string()))?;
-        if n == 0 {
-            break;
-        }
-        crc.update(&buf[..n]);
+/// Passes writes on and keeps the CRC32 of what was accepted.
+struct Crc32Writer<W> {
+    inner: W,
+    crc: Crc32,
+}
+
+impl<W: Write> Write for Crc32Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.crc.update(&buf[..written]);
+        Ok(written)
     }
-    Ok(crc.finish())
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::*;
+
+    /// The footer the old code appended: the CRC32 of the file as read back from disk.
+    #[test]
+    fn footer_is_the_crc_of_the_file_before_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("m.apr");
+        // None, one empty, and sizes around the 64-byte pad and the 256 KiB copy buffer.
+        let cases: [&[usize]; 5] = [
+            &[],
+            &[0],
+            &[1, 63, 64, 65],
+            &[262_143, 262_144, 262_145],
+            &[700_001],
+        ];
+        for sizes in cases {
+            let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
+            for (i, &size) in sizes.iter().enumerate() {
+                let data: Vec<u8> = (0..size).map(|b| (b * 7 + i) as u8).collect();
+                w.add_tensor(format!("t{i}"), TensorDType::AprQ8, vec![size], &data)
+                    .expect("add");
+            }
+            w.finalize(&path).expect("finalize");
+            let file = std::fs::read(&path).expect("read back");
+            let (body, footer) = file.split_last_chunk::<4>().expect("footer");
+            assert_eq!(
+                u32::from_le_bytes(*footer),
+                crate::crc32::crc32(body),
+                "tensor sizes {sizes:?}"
+            );
+            crate::v2::AprV2Reader::from_bytes(&file).expect("parses");
+        }
+    }
+
+    /// `write` may accept part of a buffer; only that part may enter the checksum.
+    #[test]
+    fn crc32_writer_counts_only_accepted_bytes() {
+        struct Short(Vec<u8>);
+        impl Write for Short {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(7);
+                self.0.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let data: Vec<u8> = (0..=255).collect();
+        let mut w = Crc32Writer {
+            inner: Short(Vec::new()),
+            crc: Crc32::new(),
+        };
+        w.write_all(&data).expect("write");
+        assert_eq!(w.inner.0, data);
+        assert_eq!(w.crc.finalize(), crate::crc32::crc32(&data));
+    }
 }
 
 #[cfg(test)]
 mod f16_raw_shape_tests {
     use super::*;
-
-    #[test]
-    fn finalized_file_ends_with_the_crc32_of_its_bytes() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("streamed.apr");
-        let mut w = AprV2StreamingWriter::new(AprV2Metadata::default()).expect("temp file");
-        // The file takes more than one 256 KB read and does not fill the last one.
-        let data: Vec<f32> = (0..70_001).map(|i| i as f32 * 0.5).collect();
-        w.add_f32_tensor("w", vec![data.len()], &data)
-            .expect("values fill the shape");
-        w.finalize(&path).expect("finalize");
-
-        let bytes = std::fs::read(&path).expect("read back");
-        let (body, trailer) = bytes.split_at(bytes.len() - 4);
-        assert_eq!(trailer, crate::crc32(body).to_le_bytes());
-    }
 
     #[test]
     fn add_raw_f16_tensor_rejects_payload_not_matching_shape() {

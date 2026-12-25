@@ -11,79 +11,74 @@
 //! function is byte-for-byte identical to both. The known-answer test below
 //! mirrors `format/test_model.rs::test_crc32_known_values`.
 
+/// Bytes folded per step.
+const STEP: usize = 16;
+
 /// IEEE CRC32 lookup tables (polynomial `0xEDB88320`), built at compile time.
 ///
-/// `TABLES[0]` is the usual byte table. `TABLES[k][b]` is the state after byte `b`
-/// and then `k` zero bytes, which lets [`Crc32::update`] fold eight bytes at once
-/// (slicing-by-8). A `static`, not a `const`: indexing a `const` array may copy the
-/// whole array at each use in a debug build.
-static TABLES: [[u32; 256]; 8] = build_tables();
-
-const fn build_tables() -> [[u32; 256]; 8] {
-    let mut tables = [[0u32; 256]; 8];
-    let mut byte = 0;
-    while byte < 256 {
-        let mut crc = byte as u32;
-        let mut bit = 0;
-        while bit < 8 {
+/// `TABLES[0]` is the usual byte table. `TABLES[k][b]` is the CRC of byte `b` followed by
+/// `k` zero bytes, which lets [`Crc32::update`] look up 16 bytes independently of each other
+/// instead of waiting for the previous byte's result ("slicing-by-16").
+static TABLES: [[u32; 256]; STEP] = {
+    let mut tables = [[0u32; 256]; STEP];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut j = 0;
+        while j < 8 {
             if crc & 1 != 0 {
                 crc = (crc >> 1) ^ 0xEDB8_8320;
             } else {
                 crc >>= 1;
             }
-            bit += 1;
+            j += 1;
         }
-        tables[0][byte] = crc;
-        byte += 1;
+        tables[0][i] = crc;
+        i += 1;
     }
     let mut k = 1;
-    while k < 8 {
-        let mut byte = 0;
-        while byte < 256 {
-            let prev = tables[k - 1][byte];
-            tables[k][byte] = (prev >> 8) ^ tables[0][(prev & 0xFF) as usize];
-            byte += 1;
+    while k < STEP {
+        let mut i = 0;
+        while i < 256 {
+            let prev = tables[k - 1][i];
+            tables[k][i] = (prev >> 8) ^ tables[0][(prev & 0xFF) as usize];
+            i += 1;
         }
         k += 1;
     }
     tables
-}
+};
 
-/// Running IEEE CRC32 over data that arrives in pieces of any size.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Crc32 {
-    state: u32,
-}
+/// A CRC32 computed piece by piece: the result does not depend on how the data is split.
+pub(crate) struct Crc32(u32);
 
 impl Crc32 {
     pub(crate) const fn new() -> Self {
-        Self { state: 0xFFFF_FFFF }
+        Self(0xFFFF_FFFF)
     }
 
     pub(crate) fn update(&mut self, data: &[u8]) {
-        let mut crc = self.state;
-        let (blocks, tail) = data.as_chunks::<8>();
-        for block in blocks {
-            let [b0, b1, b2, b3, b4, b5, b6, b7] = *block;
-            let [s0, s1, s2, s3] = (crc ^ u32::from_le_bytes([b0, b1, b2, b3])).to_le_bytes();
-            crc = TABLES[7][usize::from(s0)]
-                ^ TABLES[6][usize::from(s1)]
-                ^ TABLES[5][usize::from(s2)]
-                ^ TABLES[4][usize::from(s3)]
-                ^ TABLES[3][usize::from(b4)]
-                ^ TABLES[2][usize::from(b5)]
-                ^ TABLES[1][usize::from(b6)]
-                ^ TABLES[0][usize::from(b7)];
+        let mut crc = self.0;
+        let (steps, tail) = data.as_chunks::<STEP>();
+        for step in steps {
+            let mut bytes = *step;
+            for (byte, prev) in bytes.iter_mut().zip(crc.to_le_bytes()) {
+                *byte ^= prev;
+            }
+            crc = 0;
+            for (table, &byte) in TABLES.iter().rev().zip(&bytes) {
+                crc ^= table[usize::from(byte)];
+            }
         }
         for &byte in tail {
             let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
             crc = (crc >> 8) ^ TABLES[0][idx];
         }
-        self.state = crc;
+        self.0 = crc;
     }
 
-    pub(crate) const fn finish(self) -> u32 {
-        !self.state
+    pub(crate) const fn finalize(&self) -> u32 {
+        !self.0
     }
 }
 
@@ -94,66 +89,64 @@ impl Crc32 {
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc = Crc32::new();
     crc.update(data);
-    crc.finish()
+    crc.finalize()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{crc32, Crc32};
 
-    /// The byte-at-a-time fold that wrote every existing `.apr` trailer, with the
-    /// table replaced by its definition.
-    fn bytewise_crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xFFFF_FFFF_u32;
-        for &byte in data {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
-            }
-        }
-        !crc
+    /// One byte at a time, one bit at a time: the definition, sharing no table with `crc32`.
+    fn crc32_bitwise(data: &[u8]) -> u32 {
+        !data.iter().fold(0xFFFF_FFFF_u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))
+            })
+        })
     }
 
-    /// Deterministic pseudo-random bytes (xorshift64).
-    fn random_bytes(len: usize) -> Vec<u8> {
-        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
-        (0..len)
+    fn pseudo_random(n: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        (0..n)
             .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                (x >> 32) as u8
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
             })
             .collect()
     }
 
     #[test]
-    fn test_crc32_equals_bytewise_fold() {
-        let bytes = random_bytes(262_147);
-        // Every short length, from every start within a block.
-        for len in 0..=64 {
-            for start in 0..8 {
-                let data = &bytes[start..start + len];
-                assert_eq!(crc32(data), bytewise_crc32(data), "start {start} len {len}");
+    fn test_crc32_matches_bitwise_at_every_length_and_offset() {
+        let data = pseudo_random(400);
+        for offset in 0..17 {
+            for len in 0..=(data.len() - offset) {
+                let piece = &data[offset..offset + len];
+                assert_eq!(
+                    crc32(piece),
+                    crc32_bitwise(piece),
+                    "offset {offset} len {len}"
+                );
             }
         }
-        for len in [1000, 4099, 65_536, 262_147] {
-            let data = &bytes[..len];
-            assert_eq!(crc32(data), bytewise_crc32(data), "len {len}");
+        for constant in [vec![0u8; 1000], vec![0xFF; 1000]] {
+            assert_eq!(crc32(&constant), crc32_bitwise(&constant));
         }
     }
 
-    /// The streaming writer feeds whatever a file read returns, so the split points
-    /// must not matter.
     #[test]
-    fn test_crc32_in_pieces_equals_whole() {
-        let bytes = random_bytes(5000);
-        for piece in [1, 3, 7, 8, 9, 64, 1021, 5000] {
-            let mut crc = Crc32::new();
-            for part in bytes.chunks(piece) {
-                crc.update(part);
+    fn test_crc32_does_not_depend_on_how_the_data_is_split() {
+        let data = pseudo_random(200);
+        let whole = crc32_bitwise(&data);
+        for first in 0..=data.len() {
+            for second in [first, (first + 1).min(200), (first + 37).min(200), 200] {
+                let mut crc = Crc32::new();
+                crc.update(&data[..first]);
+                crc.update(&data[first..second]);
+                crc.update(&data[second..]);
+                assert_eq!(crc.finalize(), whole, "split at {first} and {second}");
             }
-            assert_eq!(crc.finish(), crc32(&bytes), "pieces of {piece}");
         }
     }
 

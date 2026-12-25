@@ -7,7 +7,7 @@ metadata:
     Performance refinements of inference and training code. Each equation says that a function computes what the
     code it replaced computed, over any scalar type with any operations, so the equality is not one over the reals.
   references:
-  - The replaced code, main at 914629429c2d
+  - The replaced code, main at cf7257ee
   - IEEE 754-2019, for the scalar laws a few proofs assume by name
   depends_on: []
 equations:
@@ -69,14 +69,14 @@ equations:
     - "sequential matvec = one ordered dot product per output"
   cached_attention:
     formula: "cached attention, new = old, panics included"
-    domain: "None for new_attention_eq_old. The per-head theorem needs cache_len != 0, which the function's own branch provides. No f32 law is assumed."
+    domain: "every input; the per-head theorem needs a cache that is not empty, which the branch of the function provides"
     codomain: the same bits as the code it replaced
     lean_theorem: ProvableContracts.Refinement.CachedAttention.Env.new_attention_eq_old
     invariants:
-    - "For every input, the new attention over the KV cache returns what the old position-by-position code returned, over all heads and with panics included"
+    - "For every input, the cached attention that takes all rows of a head in one call gives the output, or the panic, of the one that took one cached position at a time, each head writing its own chunk"
   cached_attention__softmax_in_place_eq:
     formula: "softmax_in_place(s) = the two-vector softmax(s)"
-    domain: "None for new_attention_eq_old. The per-head theorem needs cache_len != 0, which the function's own branch provides. No f32 law is assumed."
+    domain: "every input; the per-head theorem needs a cache that is not empty, which the branch of the function provides"
     codomain: the same bits as the code it replaced
     lean_theorem: ProvableContracts.Refinement.CachedAttention.Env.softmaxInPlace_eq
     invariants:
@@ -144,41 +144,6 @@ equations:
     lean_theorem: ProvableContracts.Refinement.LastLogits.debug_differs
     invariants:
     - "a debug build differs exactly when an earlier position is not finite and the last one is"
-  forward_last_token:
-    formula: "AprCpuForward::forward: (logits, cache) new = old"
-    domain: "forward_new_eq_old: project_lm_head returns no Err for a token before the last. ok_agrees needs no hypothesis: if the old code returned Ok, the new code returns the same logits and cache. An Err of forward_hidden_with_cache, empty input and a start past the end are covered."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.ForwardLastToken.forward_new_eq_old
-    invariants:
-    - "AprCpuForward::forward, which projects only the last token, returns the same logits and leaves the same KV cache as projecting every token"
-  forward_last_token__ok_agrees:
-    formula: "if the old code returned Ok(logits), the new code returns the same logits and cache"
-    domain: "forward_new_eq_old: project_lm_head returns no Err for a token before the last. ok_agrees needs no hypothesis: if the old code returned Ok, the new code returns the same logits and cache. An Err of forward_hidden_with_cache, empty input and a start past the end are covered."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.ForwardLastToken.ok_agrees
-    invariants:
-    - "if the old code returned Ok(logits), the new code returns the same logits and cache"
-  forward_last_token__caches_can_differ:
-    formula: "after an Err the caches can differ"
-    domain: "forward_new_eq_old: project_lm_head returns no Err for a token before the last. ok_agrees needs no hypothesis: if the old code returned Ok, the new code returns the same logits and cache. An Err of forward_hidden_with_cache, empty input and a start past the end are covered."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.ForwardLastToken.caches_can_differ
-    invariants:
-    - "after an Err the caches can differ"
-  longest_prefix:
-    formula: "longest_prefix_match(text) = the scan over all character offsets"
-    domain: "new_eq_old: none, for any vocabulary lookup and any text. reads_32_chars: every character takes at least one byte, which is true for UTF-8."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.LongestPrefix.new_eq_old
-    invariants:
-    - "The lazy scan returns the byte length and id that the scan over all character offsets found, and the answer depends on the first 32 characters only"
-  longest_prefix__reads_32_chars:
-    formula: "the answer depends on the first 32 characters only"
-    domain: "new_eq_old: none, for any vocabulary lookup and any text. reads_32_chars: every character takes at least one byte, which is true for UTF-8."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.LongestPrefix.reads_32_chars
-    invariants:
-    - "the answer depends on the first 32 characters only"
   cpu_vector_matmul:
     formula: "cpu_vector_matmul(a, b, n), new = old, sequential and chunked"
     domain: "No algebraic law. b.len() >= a.len()*n, as for a [k, n] matrix."
@@ -256,27 +221,6 @@ equations:
     lean_theorem: ProvableContracts.Refinement.SmallSgd.broadcast_differs
     invariants:
     - "on a length mismatch the old step could broadcast"
-  transpose_order:
-    formula: "transpose(m, rows, cols), new = old"
-    domain: "At least one rayon thread. No law on the values, which are only moved."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.TransposeOrder.newTranspose_eq_old
-    invariants:
-    - "The new transpose returns the same buffer as the old one for every shape and input, whichever trueno loop runs, and both panic when the source is too short"
-  transpose_order__transpose_any_order:
-    formula: "every visiting order of the cells gives the same buffer"
-    domain: "At least one rayon thread. No law on the values, which are only moved."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.TransposeOrder.transpose_any_order
-    invariants:
-    - "every visiting order of the cells gives the same buffer"
-  transpose_order__kernel_eq_region:
-    formula: "the 8x8 kernel writes the cells that the scalar loop writes"
-    domain: "At least one rayon thread. No law on the values, which are only moved."
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.TransposeOrder.kernel_eq_region
-    invariants:
-    - "the 8x8 kernel writes the cells that the scalar loop writes"
   grid_axes:
     formula: "configurations() = the recursive cartesian product, in order"
     domain: "usize::MAX is at least 1. configurations_eq_product and suggest_calls_eq also need the number of configurations to be at most usize::MAX. No law on the map insert: both sides insert the same pairs in the same order."
@@ -466,41 +410,6 @@ equations:
     lean_theorem: ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_eq_old
     invariants:
     - "For every GGUF tensor map the borrowed view has the entries of the old cloned map in the same order and the same has_tied flag, which is false when there is no embedding"
-  crc32_slicing:
-    formula: "crc32(data), eight bytes at a time = one byte at a time"
-    domain: "every byte string"
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.Crc32Slicing.newCrc32_eq_old
-    invariants:
-    - "For every byte string and every split into reads, the CRC32 that folds eight bytes at a time equals the one that folds one byte at a time"
-  crc32_slicing__new_update_eq_old:
-    formula: "Crc32::update(state, data), new = old, from every state"
-    domain: "every byte string"
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.Crc32Slicing.newUpdate_eq_old
-    invariants:
-    - "Crc32::update(state, data), new = old, from every state"
-  crc32_slicing__new_block_eq_bytes:
-    formula: "the eight-table xor of a block = eight byte steps"
-    domain: "every byte string"
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.Crc32Slicing.newBlock_eq_bytes
-    invariants:
-    - "the eight-table xor of a block = eight byte steps"
-  crc32_slicing__new_update_pieces:
-    formula: "update over any split of the data = update over the whole"
-    domain: "every byte string"
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.Crc32Slicing.newUpdate_pieces
-    invariants:
-    - "update over any split of the data = update over the whole"
-  crc32_slicing__new_stream_eq_old:
-    formula: "the file checksum, new = old, for every sequence of reads"
-    domain: "every byte string"
-    codomain: the same bits as the code it replaced
-    lean_theorem: ProvableContracts.Refinement.Crc32Slicing.newStream_eq_old
-    invariants:
-    - "the file checksum, new = old, for every sequence of reads"
 proof_obligations:
 - id: REF-01
   type: equivalence
@@ -524,9 +433,9 @@ proof_obligations:
   notes: "Not covered: rayon's scheduling, the dot product bodies and the wasm32+simd128 build."
 - id: REF-05
   type: equivalence
-  property: "For every input, the new attention over the KV cache returns what the old position-by-position code returned, over all heads and with panics included"
+  property: "For every input, the cached attention that takes all rows of a head in one call gives the output, or the panic, of the one that took one cached position at a time, each head writing its own chunk"
   applies_to: all
-  notes: "Not covered: The bodies of the SIMD kernels, exp and sqrt, NaN payload bits, and the wasm32+simd128 build. The empty-cache branch and the mask loop have unchanged text and are shared definitions. The named test does not reach the branch where the softmax sum is not above zero; softmax_equals_the_two_vector_form in scalar_kernels.rs now does."
+  notes: "Not covered: rayon (that each chunk is visited once), the bodies of the SIMD kernels, exp and sqrt, and the wasm32 + simd128 build."
 - id: REF-06
   type: equivalence
   property: "For every shape and every block size above zero, blocked_matmul returns exactly the same buffer as naive_matmul, because each output adds its terms from zero in ascending inner index in both"
@@ -554,94 +463,74 @@ proof_obligations:
   notes: "Not covered: The shape checks of Linear::forward, which see the same last dimension, and the sampling after it."
 - id: REF-11
   type: equivalence
-  property: "AprCpuForward::forward, which projects only the last token, returns the same logits and leaves the same KV cache as projecting every token"
-  applies_to: all
-  notes: "Not covered: Panics such as a full cache, trace output, and a change of the environment variable APR_FORCE_F32 during the call. The test does not exercise the error paths."
-- id: REF-12
-  type: equivalence
-  property: "The lazy scan returns the byte length and id that the scan over all character offsets found, and the answer depends on the first 32 characters only"
-  applies_to: all
-  notes: "Not covered: What the two callers (BPETokenizer::encode, greedy_longest_match in gguf/token.rs) do with the answer, which did not change, and running time."
-- id: REF-13
-  type: equivalence
   property: "With axpy in place of the indexed inner loop, both the sequential path and the path in chunks of 1024 outputs give the old result, which is the ordered sum per output"
   applies_to: all
   notes: "Not covered: the rayon scheduler (collect keeps chunk order) and the GPU path."
-- id: REF-14
+- id: REF-12
   type: equivalence
   property: "For equal lengths, the in-place loop returns the same moments and parameters as the old Adam and AdamW array expressions, with or without existing moment buffers"
   applies_to: all
   notes: "Not covered: The SIMD path for 16 elements and up (same calls as before), the value of lr_t (an input here), NaN payloads that Rust leaves unspecified, the buffers left behind after a panic, and strided arrays."
-- id: REF-15
+- id: REF-13
   type: equivalence
   property: "For equal lengths, the in-place SGD loops (first momentum step, later momentum steps, and no momentum) give the same velocity and parameter as the old array expressions"
   applies_to: all
   notes: "Not covered: The SIMD path for 16 elements and up (same statements as before), NaN payloads that Rust leaves unspecified, and strided arrays. The file also models entrenar::optim::sgd::sub_scaled."
-- id: REF-16
-  type: equivalence
-  property: "The new transpose returns the same buffer as the old one for every shape and input, whichever trueno loop runs, and both panic when the source is too short"
-  applies_to: all
-  notes: "Not covered: Overflow of rows * cols, prefetch hints, tracing calls, and the memory model behind the raw pointers in the threaded path (its stores are taken in some sequential order, and any order gives the same result). The meaning of the AVX2 intrinsics is modelled by hand from the Intel definitions."
-- id: REF-17
+- id: REF-14
   type: equivalence
   property: "Configuration idx read digit by digit is entry idx of the old recursive cartesian product, so the full list and any run of GridSearcher::suggest calls are the same as before"
   applies_to: all
   notes: "Not covered: How the points of one axis are chosen (unchanged), HashMap iteration order (random, as before), and memory use. For GridSearcher::suggest, the Rust test test_grid_searcher checks ids, membership, no repeats and the final error, but not the order."
-- id: REF-18
+- id: REF-15
   type: equivalence
   property: "The index rule and the old weight-comparison rule give the same network output for every layer map and ReLU exactly when the last weights equal themselves and no earlier layer has equal weights"
   applies_to: all
   notes: "Not covered: The arithmetic inside a layer and the argmax afterwards (both unchanged). The test uses seeded random weights, which meet the condition; no Rust test exercises the two differing cases."
-- id: REF-19
+- id: REF-16
   type: equivalence
   property: "For every input, one call of kd_loss_and_grad returns the pair of the old kd_loss and the old kd_logit_gradient"
   applies_to: all
   notes: "Not covered: That f32 functions such as exp and ln give the same bits for the same argument; the panic message; the batch loops of kd_step and kd_step_per_position."
-- id: REF-20
+- id: REF-17
   type: equivalence
   property: "For every gradient, ragged or not, the step that reads rows through borrows gives the same logits, the same error row and length, and the same panics as the trait default that copies all rows first"
   applies_to: all
   notes: "Not covered: The text of the error message; other students, which keep the trait default."
-- id: REF-21
+- id: REF-18
   type: equivalence
   property: "Quantizing the base weight once and reusing the result for the scale pass builds the same layer as copying it and quantizing it twice, for every memory layout of the weight"
   applies_to: all
   notes: "quantize_4bit is an arbitrary function. Not covered: the arithmetic inside it, and the scale loop, which moved to its own function with its text unchanged."
-- id: REF-22
+- id: REF-19
   type: equivalence
   property: "Populating a zero-start model from an init file gives the same weights, flags and count, or the same error list, as populating a random-start model, and unless building the model panics the reordered builder returns the same result or error as the old one"
   applies_to: all
   notes: "Not covered: LoRA layers cloned from the start weights when lora_rank is set; parameters without a name (the test checks a decoder with biases); the reset of the thread-local flag, which has its own tests. The Rust test runs the CPU builder; the CUDA one needs a GPU and shares the populate function."
-- id: REF-23
+- id: REF-20
   type: equivalence
   property: "After set_weight and set_bias, a layer that started at zero equals a random-start layer loaded the same way, and so does a whole list of layers, with the same first error or panic"
   applies_to: all
   notes: "Not covered: Embeddings and LayerNorm, including the LayerNorm reads between the linear layers; tensor ids; the autograd tape; the SIMD transpose kernel (only its index rule is modelled). MultiHeadAttention, BertLayer and CrossEncoder are covered as lists of Linear layers, not as structs."
-- id: REF-24
+- id: REF-21
   type: equivalence
   property: "Filling a zeroed buffer of len * N bytes slot by slot gives exactly the bytes of flat_map(to_le_bytes), and of the old extend_from_slice loop, for every slice"
   applies_to: all
   notes: "Not covered: Overflow of len * N, allocation failure, what to_le_bytes and f32_to_f16 compute (not changed), and the callers."
-- id: REF-25
+- id: REF-22
   type: equivalence
   property: "For every f32 map and every raw F16/BF16 map, the borrowed view and the by-value resolution have the entries of the old cloned map in the same order and the same has_tied flag, and apr_convert goes on with the same map"
   applies_to: all
   notes: "Not covered: The two 99.9 % zero tests are arbitrary functions in the model, because the change moved their text without editing it; the Rust test compares them with a written-out copy, at the threshold too. Also not covered: that collect of a map iterator keeps its entries (standard library), the stderr message, and the rest of write_apr_file."
-- id: REF-26
+- id: REF-23
   type: equivalence
   property: "raw_f16_view called with embed_name.is_some() has the same entries, in the same order, as the map the old tie_raw_lm_head returned, for every f32 map, every raw map and either synthesis decision"
   applies_to: all
   notes: "Not covered: That collect of a map iterator keeps its entries (standard library), and the payload check and writer that read the view."
-- id: REF-27
+- id: REF-24
   type: equivalence
   property: "For every GGUF tensor map the borrowed view has the entries of the old cloned map in the same order and the same has_tied flag, which is false when there is no embedding"
   applies_to: all
   notes: "Not covered: That collect of a map iterator keeps its entries (standard library), the stderr message, and write_apr_file_raw, which reads the view."
-- id: REF-28
-  type: equivalence
-  property: "For every byte string and every split into reads, the CRC32 that folds eight bytes at a time equals the one that folds one byte at a time"
-  applies_to: all
-  notes: "Not covered: I/O errors, which take the same path in old and new code, and the size of the read buffer."
 falsification_tests:
 - id: FALSIFY-REF-01
   rule: "VecMat"
@@ -665,8 +554,8 @@ falsification_tests:
   if_fails: "the Rust no longer computes what MatvecChunks.lean models"
 - id: FALSIFY-REF-05
   rule: "CachedAttention"
-  prediction: "For every input, the new attention over the KV cache returns what the old position-by-position code returned, over all heads and with panics included"
-  test: cargo test -p aprender-serve --lib cached_attention_equals_the_position_by_position_rule
+  prediction: "For every input, the cached attention that takes all rows of a head in one call gives the output, or the panic, of the one that took one cached position at a time, each head writing its own chunk"
+  test: cargo test -p aprender-serve --lib parallel_heads_equal_one_head_after_the_other
   if_fails: "the Rust no longer computes what CachedAttention.lean models"
 - id: FALSIFY-REF-06
   rule: "BlockedMatmul"
@@ -694,105 +583,75 @@ falsification_tests:
   test: cargo test -p aprender-serve --lib test_last_logits_are_the_last_row_of_forward
   if_fails: "the Rust no longer computes what LastLogits.lean models"
 - id: FALSIFY-REF-11
-  rule: "ForwardLastToken"
-  prediction: "AprCpuForward::forward, which projects only the last token, returns the same logits and leaves the same KV cache as projecting every token"
-  test: cargo test -p aprender-serve --lib forward_equals_a_projection_of_every_token
-  if_fails: "the Rust no longer computes what ForwardLastToken.lean models"
-- id: FALSIFY-REF-12
-  rule: "LongestPrefix"
-  prediction: "The lazy scan returns the byte length and id that the scan over all character offsets found, and the answer depends on the first 32 characters only"
-  test: cargo test -p aprender-serve --lib longest_prefix_match_equals_the_rule_over_all_offsets
-  if_fails: "the Rust no longer computes what LongestPrefix.lean models"
-- id: FALSIFY-REF-13
   rule: "CpuVectorMatmul"
   prediction: "With axpy in place of the indexed inner loop, both the sequential path and the path in chunks of 1024 outputs give the old result, which is the ordered sum per output"
   test: cargo test -p aprender-serve --lib cpu_vector_matmul_equals_the_output_by_output_sum
   if_fails: "the Rust no longer computes what CpuVectorMatmul.lean models"
-- id: FALSIFY-REF-14
+- id: FALSIFY-REF-12
   rule: "SmallAdam"
   prediction: "For equal lengths, the in-place loop returns the same moments and parameters as the old Adam and AdamW array expressions, with or without existing moment buffers"
   test: cargo test -p aprender-train --lib in_place_step_matches_array_expressions_bit_for_bit
   if_fails: "the Rust no longer computes what SmallAdam.lean models"
-- id: FALSIFY-REF-15
+- id: FALSIFY-REF-13
   rule: "SmallSgd"
   prediction: "For equal lengths, the in-place SGD loops (first momentum step, later momentum steps, and no momentum) give the same velocity and parameter as the old array expressions"
   test: cargo test -p aprender-train --lib test_sgd_small_tensor_matches_array_expressions
   if_fails: "the Rust no longer computes what SmallSgd.lean models"
-- id: FALSIFY-REF-16
-  rule: "TransposeOrder"
-  prediction: "The new transpose returns the same buffer as the old one for every shape and input, whichever trueno loop runs, and both panic when the source is too short"
-  test: cargo test -p aprender-train --lib test_transpose_kernel_matches_scalar_loop
-  if_fails: "the Rust no longer computes what TransposeOrder.lean models"
-- id: FALSIFY-REF-17
+- id: FALSIFY-REF-14
   rule: "GridAxes"
   prediction: "Configuration idx read digit by digit is entry idx of the old recursive cartesian product, so the full list and any run of GridSearcher::suggest calls are the same as before"
   test: cargo test -p aprender-train --lib test_grid_search_order_matches_recursive_product
   if_fails: "the Rust no longer computes what GridAxes.lean models"
-- id: FALSIFY-REF-18
+- id: FALSIFY-REF-15
   rule: "GeneratorLastLayer"
   prediction: "The index rule and the old weight-comparison rule give the same network output for every layer map and ReLU exactly when the last weights equal themselves and no earlier layer has equal weights"
   test: cargo test -p aprender-train --lib test_generator_last_layer_by_index_matches_weight_compare
   if_fails: "the Rust no longer computes what GeneratorLastLayer.lean models"
-- id: FALSIFY-REF-19
+- id: FALSIFY-REF-16
   rule: "KdLossAndGrad"
   prediction: "For every input, one call of kd_loss_and_grad returns the pair of the old kd_loss and the old kd_logit_gradient"
   test: cargo test -p aprender-train-distill --lib kd_loss_and_grad_equals_separate_calls_bit_for_bit
   if_fails: "the Rust no longer computes what KdLossAndGrad.lean models"
-- id: FALSIFY-REF-20
+- id: FALSIFY-REF-17
   rule: "StudentStep"
   prediction: "For every gradient, ragged or not, the step that reads rows through borrows gives the same logits, the same error row and length, and the same panics as the trait default that copies all rows first"
   test: cargo test -p aprender-train-distill --lib fixture_student_per_position_step_equals_default_step
   if_fails: "the Rust no longer computes what StudentStep.lean models"
-- id: FALSIFY-REF-21
+- id: FALSIFY-REF-18
   rule: "DoubleQuantScales"
   prediction: "Quantizing the base weight once and reusing the result for the scale pass builds the same layer as copying it and quantizing it twice, for every memory layout of the weight"
   test: cargo test -p aprender-train --lib test_ent_lora_008_double_quant_equals_quantizing_the_weights_again
   if_fails: "the Rust no longer computes what DoubleQuantScales.lean models"
-- id: FALSIFY-REF-22
+- id: FALSIFY-REF-19
   rule: "ZeroStartInit"
   prediction: "Populating a zero-start model from an init file gives the same weights, flags and count, or the same error list, as populating a random-start model, and unless building the model panics the reordered builder returns the same result or error as the old one"
   test: cargo test -p aprender-train --lib init_from_zero_start_equals_init_from_random_start
   if_fails: "the Rust no longer computes what ZeroStartInit.lean models"
-- id: FALSIFY-REF-23
+- id: FALSIFY-REF-20
   rule: "ZeroedLinear"
   prediction: "After set_weight and set_bias, a layer that started at zero equals a random-start layer loaded the same way, and so does a whole list of layers, with the same first error or panic"
   test: cargo test -p aprender-core --lib test_loaded_layer_does_not_depend_on_its_start
   if_fails: "the Rust no longer computes what ZeroedLinear.lean models"
-- id: FALSIFY-REF-24
+- id: FALSIFY-REF-21
   rule: "F32Bytes"
   prediction: "Filling a zeroed buffer of len * N bytes slot by slot gives exactly the bytes of flat_map(to_le_bytes), and of the old extend_from_slice loop, for every slice"
   test: cargo test -p apr-format --lib test_bulk_conversions_equal_per_byte_iteration
   if_fails: "the Rust no longer computes what F32Bytes.lean models"
-- id: FALSIFY-REF-25
+- id: FALSIFY-REF-22
   rule: "TiedEmbeddingF32"
   prediction: "For every f32 map and every raw F16/BF16 map, the borrowed view and the by-value resolution have the entries of the old cloned map in the same order and the same has_tied flag, and apr_convert goes on with the same map"
   test: cargo test -p aprender-core --lib test_tied_f32_resolution_equals_cloning_rule
   if_fails: "the Rust no longer computes what TiedEmbeddingF32.lean models"
-- id: FALSIFY-REF-26
+- id: FALSIFY-REF-23
   rule: "TiedRawF16"
   prediction: "raw_f16_view called with embed_name.is_some() has the same entries, in the same order, as the map the old tie_raw_lm_head returned, for every f32 map, every raw map and either synthesis decision"
   test: cargo test -p aprender-core --lib test_raw_f16_view_equals_cloning_rule
   if_fails: "the Rust no longer computes what TiedRawF16.lean models"
-- id: FALSIFY-REF-27
+- id: FALSIFY-REF-24
   rule: "TiedEmbeddingGguf"
   prediction: "For every GGUF tensor map the borrowed view has the entries of the old cloned map in the same order and the same has_tied flag, which is false when there is no embedding"
   test: cargo test -p aprender-core --lib test_resolve_tied_raw_equals_cloning_rule
   if_fails: "the Rust no longer computes what TiedEmbeddingGguf.lean models"
-- id: FALSIFY-REF-28
-  rule: "Crc32Slicing"
-  prediction: "For every byte string and every split into reads, the CRC32 that folds eight bytes at a time equals the one that folds one byte at a time"
-  test: cargo test -p apr-format --lib test_crc32_equals_bytewise_fold
-  if_fails: "the Rust no longer computes what Crc32Slicing.lean models"
-- id: FALSIFY-REF-28-2
-  rule: "Crc32Slicing"
-  prediction: "For every byte string and every split into reads, the CRC32 that folds eight bytes at a time equals the one that folds one byte at a time"
-  test: cargo test -p apr-format --lib test_crc32_in_pieces_equals_whole
-  if_fails: "the Rust no longer computes what Crc32Slicing.lean models"
-- id: FALSIFY-REF-28-3
-  rule: "Crc32Slicing"
-  prediction: "For every byte string and every split into reads, the CRC32 that folds eight bytes at a time equals the one that folds one byte at a time"
-  test: cargo test -p apr-format --lib finalized_file_ends_with_the_crc32_of_its_bytes
-  if_fails: "the Rust no longer computes what Crc32Slicing.lean models"
 qa_gate:
   id: QA-PERF-REFINEMENT
   name: perf refinements

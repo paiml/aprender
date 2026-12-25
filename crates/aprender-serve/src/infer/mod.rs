@@ -1009,6 +1009,10 @@ mod tests_encoded_ids_5056;
 #[cfg(test)]
 #[path = "tests_batch_loop_5691.rs"]
 mod tests_batch_loop_5691;
+// run_batch_apr loads its tokenizers once per batch.
+#[cfg(test)]
+#[path = "tests_batch_apr_tokenizer.rs"]
+mod tests_batch_apr_tokenizer;
 
 #[cfg(test)]
 mod sibling_tokenizer_config_3990 {

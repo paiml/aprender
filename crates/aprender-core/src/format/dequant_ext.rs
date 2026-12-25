@@ -21,7 +21,7 @@
 
 use crate::format::f16_safety::F16_MIN_NORMAL;
 use crate::format::gguf::dequant::{dequantize_q4_k, dequantize_q6_k};
-use crate::format::v2::{AprV2Reader, AprV2ReaderRef, TensorDType};
+use crate::format::v2::{AprV2Reader, AprV2ReaderRef, TensorDType, TensorIndexEntry};
 
 /// Dequantize APR-native Q4 block-quantized data to f32 (issue #2231).
 ///
@@ -121,6 +121,22 @@ fn decode_tensor_bytes(dtype: TensorDType, data: &[u8], element_count: usize) ->
         TensorDType::Q6K => dequantize_q6_k(data, 0, element_count).ok(),
         _ => None, // Other types not yet supported
     }
+}
+
+/// Decode the tensor `entry` describes out of `file`, the bytes of a whole APR v2 file.
+///
+/// `None` when the entry's range is not inside `file` or its dtype is not supported.
+pub(crate) fn decode_tensor_entry(
+    entry: &TensorIndexEntry,
+    file: &[u8],
+    data_offset: u64,
+) -> Option<Vec<f32>> {
+    let element_count = entry.element_count();
+    decode_tensor_bytes(
+        entry.dtype,
+        entry.bytes_in(file, data_offset)?,
+        element_count,
+    )
 }
 
 /// Dequantizing accessor for the sovereign-leaf APR v2 readers (issue #2231).

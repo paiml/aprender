@@ -78,9 +78,7 @@ impl OwnedQuantizedModelCachedSync {
             .par_iter_mut()
             .zip(prompts.par_iter())
             .try_for_each(|(cache, prompt)| {
-                for (pos, &token_id) in prompt.iter().enumerate() {
-                    self.model.forward_single_with_cache(token_id, cache, pos)?;
-                }
+                self.model.forward_tokens_with_cache(prompt, cache, 0)?;
                 Ok::<_, RealizarError>(())
             })?;
 

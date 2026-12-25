@@ -1,20 +1,20 @@
 {
-  "build_identity": "0d7b74b840752d69adab64258c60c9327d34b1a9",
+  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
   "fp32_activations": {
     "max_abs_err": 0.00001726178579630755,
     "max_rel_err": 5.982009671170112e-7
   },
-  "host": "x86_64-seat",
+  "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64",
     "driver": "none",
     "oracle": "apr_format_decode_f64",
     "row_sha256": "4ecd26724c7c6ea1b9e567c776857641b106e52dc90a9d64ef94d495c942c089",
-    "source_sha256": "c9834f19787a10943c8906006d7c3d40a590e0046047946056597e590ff795ed",
+    "source_sha256": "6d5c4154154c87fc5f63efad77771407a318695b9a15458dd0f119ecf03afae8",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "75017a27b4d734ec8dce811e3a20c042520cf94b11f1d493264ef8eb5b35bf96",
+  "input_set_hash": "613bfead32097ea73c3112f47991ab31863c7ec7db4753ece71475351c18f46e",
   "isa_detected": [],
   "isa_forced": "scalar",
   "kernel_id": "cpu.matvec.apr_q8",
@@ -37,7 +37,7 @@
   },
   "source_fn": "dequantize_apr_q8",
   "tolerance_rel": 2e-6,
-  "ts": "2026-11-17T21:38:34Z",
+  "ts": "2026-12-25T04:34:16Z",
   "workload": {
     "in_dim": 2048,
     "out_dim": 256,

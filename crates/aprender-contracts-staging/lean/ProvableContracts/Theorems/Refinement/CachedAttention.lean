@@ -9,12 +9,16 @@ collects `exp(s - max)` into a second vector, and adds one cached value row at a
 code hands the tail of the cache that starts at this head to `simd_dot_rows` and
 `simd_add_weighted_rows`, and scales and normalises in place.
 
+Both versions give each query head its own `head_dim` values of the output, by `chunks_mut` or, for
+a long cache, by rayon's `par_chunks_mut`. The chunks do not overlap and no head reads another's, so
+a head is a function from its own chunk to the new chunk, and one definition stands for both loops.
+
 `α` is any type and every operation on it is an arbitrary function: no algebraic law is assumed,
 so the equality holds for `f32` as it is rounded, for infinities and for a sum that is NaN (the
 payload bits of a NaN, which Rust does not fix, aside).
 `none` stands for the panic of an index out of range; both sides panic together.
 
-Not covered: the bodies of the SIMD kernels, `exp` and `sqrt` (arbitrary functions here, the same
+Not covered: rayon itself (that each chunk is visited once), the bodies of the SIMD kernels, `exp` and `sqrt` (arbitrary functions here, the same
 on both sides), and the `wasm32` + `simd128` build. The branch for an empty cache and the mask loop
 have the same text in the old and the new code, so each is one definition used by both sides.
 -/
@@ -104,20 +108,19 @@ def oldSoftmax (e : Env α) (scores : List α) : List α :=
     expScores.map fun s => e.mul s invSum
   else expScores
 
-/-- One head of the old loop. `attn` is the output of all heads so far. -/
+/-- One head of the old loop: from its own chunk `out` of the output to the new chunk. -/
 def oldHead (e : Env α) (q k v kCache vCache : List α) (base kvSize headDim cacheLen position : Nat)
-    (attn : List α) (qStart : Nat) : Option (List α) := do
+    (qStart : Nat) (out : List α) : Option (List α) := do
   let qSlice ← slice q qStart (qStart + headDim)
   let scores ← oldScores e qSlice kCache k base kvSize headDim cacheLen
   let expScores := oldSoftmax e (e.mask position scores)
-  let head0 ← slice attn qStart (qStart + headDim)
   let head1 ← (List.range cacheLen).foldlM (fun head pos => do
     let vSlice ← slice vCache (pos * kvSize + base) (pos * kvSize + base + headDim)
     let w ← expScores[pos]?
-    pure (e.addTo head vSlice w)) head0
+    pure (e.addTo head vSlice w)) out
   let vSlice ← slice v base (base + headDim)
   let w ← expScores[cacheLen]?
-  pure (attn.take qStart ++ e.addTo head1 vSlice w ++ attn.drop (qStart + headDim))
+  pure (e.addTo head1 vSlice w)
 
 /-! ### New code -/
 
@@ -168,33 +171,42 @@ def weights (e : Env α) (q kCache k : List α) (kvSize cacheLen position : Nat)
   let scores := updateEach (fun s => e.mul s (e.scaleOf q.length)) scores
   pure (softmaxInPlace e (e.mask position scores))
 
-/-- One head of the new loop. `attn` is the output of all heads so far. -/
+/-- One head of the new loop: from its own chunk `out` of the output to the new chunk. -/
 def newHead (e : Env α) (q k v kCache vCache : List α) (base kvSize headDim cacheLen position : Nat)
-    (attn : List α) (qStart : Nat) : Option (List α) := do
+    (qStart : Nat) (out : List α) : Option (List α) := do
   let qSlice ← slice q qStart (qStart + headDim)
   let kRows ← sliceFrom kCache base
   let kSlice ← slice k base (base + headDim)
   let expScores ← weights e qSlice kRows kSlice kvSize cacheLen position
-  let head0 ← slice attn qStart (qStart + headDim)
   let front ← slice expScores 0 cacheLen
   let vRows ← sliceFrom vCache base
-  let head1 ← addWeightedRows e head0 front vRows kvSize
+  let head1 ← addWeightedRows e out front vRows kvSize
   let vSlice ← slice v base (base + headDim)
   let w ← expScores[cacheLen]?
-  pure (attn.take qStart ++ e.addTo head1 vSlice w ++ attn.drop (qStart + headDim))
+  pure (e.addTo head1 vSlice w)
 
 /-! ### The whole function -/
+
+/-- `attn_out[..num_heads * head_dim]` cut in chunks of `head_dim.max(1)`, each given to its head.
+The output starts at zero and what follows the last head stays zero. `none` is the panic of the
+slice, which comes before any head, or of a head. With `head_dim = 0` there is no chunk. -/
+def eachHead (e : Env α) (head : Nat → List α → Option (List α)) (numHeads headDim hiddenDim : Nat) :
+    Option (List α) :=
+  if numHeads * headDim ≤ hiddenDim then do
+    let chunks ← (List.range (numHeads * headDim / Nat.max headDim 1)).mapM fun h =>
+      head h (List.replicate headDim e.zero)
+    pure (chunks.flatten ++ List.replicate (hiddenDim - numHeads * headDim) e.zero)
+  else none
 
 /-- `compute_attention_with_cache` around a given head: the branch for an empty cache (`first`,
 unchanged) and the loop over the query heads with the GQA mapping to a key/value head. -/
 def attention (e : Env α)
-    (head : (base kvSize headDim cacheLen position : Nat) → List α → Nat → Option (List α))
+    (head : (base kvSize headDim cacheLen position : Nat) → Nat → List α → Option (List α))
     (first : Option (List α)) (cacheLen position numHeads numKvHeads headDim hiddenDim : Nat) :
     Option (List α) :=
   if cacheLen = 0 then first
-  else (List.range numHeads).foldlM (fun attn h =>
-    head (h * numKvHeads / numHeads * headDim) (numKvHeads * headDim) headDim cacheLen position
-      attn (h * headDim)) (List.replicate hiddenDim e.zero)
+  else e.eachHead (fun h => head (h * numKvHeads / numHeads * headDim) (numKvHeads * headDim) headDim
+    cacheLen position (h * headDim)) numHeads headDim hiddenDim
 
 /-! ### Proof -/
 
@@ -452,10 +464,10 @@ theorem oldScores_length (e : Env α) {q kCache k scores : List α} {base kvSize
 -- Status: proved
 /-- One head: the new body equals the old body, panics included, when the cache is not empty. -/
 theorem newHead_eq_oldHead (e : Env α) (q k v kCache vCache : List α)
-    (base kvSize headDim cacheLen position : Nat) (attn : List α) (qStart : Nat)
-    (hc : cacheLen ≠ 0) :
-    newHead e q k v kCache vCache base kvSize headDim cacheLen position attn qStart
-      = oldHead e q k v kCache vCache base kvSize headDim cacheLen position attn qStart := by
+    (base kvSize headDim cacheLen position qStart : Nat) (out : List α)
+    (hc : cacheLen ≠ 0) (ho : out.length = headDim) :
+    newHead e q k v kCache vCache base kvSize headDim cacheLen position qStart out
+      = oldHead e q k v kCache vCache base kvSize headDim cacheLen position qStart out := by
   obtain ⟨m, rfl⟩ : ∃ m, cacheLen = m + 1 := ⟨cacheLen - 1, by omega⟩
   -- A head that starts after the end of a cache panics at the first cached position.
   have hout : ∀ s : List α, ¬ base ≤ s.length →
@@ -488,22 +500,18 @@ theorem newHead_eq_oldHead (e : Env α) (q k v kCache vCache : List α)
           generalize hw : oldSoftmax e (e.mask position scores) = ws
           have hwl : ws.length = m + 2 := by
             rw [← hw, oldSoftmax_length, mask_length, hlen]
-          cases ha : slice attn qStart (qStart + headDim) with
-          | none => rfl
-          | some head0 =>
-            have hal : head0.length = headDim := by have := slice_length ha; omega
-            have hfront : slice ws 0 (m + 1) = some (ws.take (m + 1)) := by
-              unfold slice
-              rw [if_pos (by omega)]
-              rfl
-            simp only [Option.bind_some, hfront]
-            by_cases hvb : base ≤ vCache.length
-            · rw [if_pos hvb]
-              simp only [Option.bind_some]
-              rw [addWeightedRows_eq e ws vCache head0 base kvSize (m + 1) hvb (by omega), hal]
-              rfl
-            · rw [if_neg hvb, List.range_succ_eq_map, List.foldlM_cons, hout vCache hvb]
-              rfl
+          have hfront : slice ws 0 (m + 1) = some (ws.take (m + 1)) := by
+            unfold slice
+            rw [if_pos (by omega)]
+            rfl
+          simp only [Option.bind_some, hfront]
+          by_cases hvb : base ≤ vCache.length
+          · rw [if_pos hvb]
+            simp only [Option.bind_some]
+            rw [addWeightedRows_eq e ws vCache out base kvSize (m + 1) hvb (by omega), ho]
+            rfl
+          · rw [if_neg hvb, List.range_succ_eq_map, List.foldlM_cons, hout vCache hvb]
+            rfl
     · have hs : oldScores e qSlice kCache k base kvSize headDim (m + 1) = none := by
         unfold oldScores
         rw [List.range_succ_eq_map, List.foldlM_cons, hout kCache hkb]
@@ -523,8 +531,15 @@ theorem new_attention_eq_old (e : Env α) (q k v kCache vCache : List α) (first
   split
   · rfl
   case isFalse hc =>
-    refine congrArg (fun f => List.foldlM f _ _) (funext fun attn => funext fun h => ?_)
-    exact newHead_eq_oldHead e q k v kCache vCache _ _ _ _ _ attn _ hc
+    have hh : ∀ h, newHead e q k v kCache vCache (h * numKvHeads / numHeads * headDim)
+          (numKvHeads * headDim) headDim cacheLen position (h * headDim)
+          (List.replicate headDim e.zero)
+        = oldHead e q k v kCache vCache (h * numKvHeads / numHeads * headDim)
+          (numKvHeads * headDim) headDim cacheLen position (h * headDim)
+          (List.replicate headDim e.zero) := fun h =>
+      newHead_eq_oldHead e q k v kCache vCache _ _ _ _ _ _ _ hc (by simp)
+    unfold eachHead
+    simp only [hh]
 
 #check @softmaxInPlace_eq
 #check @weights_eq

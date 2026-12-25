@@ -91,7 +91,7 @@ pub(crate) fn uniform(shape: &[usize], low: f32, high: f32, seed: Option<u64>) -
 
     let data: Vec<f32> = (0..numel).map(|_| rng.random_range(low..high)).collect();
 
-    Tensor::from_vec(data, shape)
+    Tensor::new(&data, shape)
 }
 
 /// Normal distribution initialization.
@@ -114,13 +114,13 @@ pub(crate) fn normal(shape: &[usize], mean: f32, std: f32, seed: Option<u64>) ->
         })
         .collect();
 
-    Tensor::from_vec(data, shape)
+    Tensor::new(&data, shape)
 }
 
 /// Constant initialization.
 pub(crate) fn constant(shape: &[usize], value: f32) -> Tensor {
     let numel: usize = shape.iter().product();
-    Tensor::from_vec(vec![value; numel], shape)
+    Tensor::new(&vec![value; numel], shape)
 }
 
 /// Zeros initialization.

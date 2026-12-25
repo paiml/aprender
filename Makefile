@@ -829,6 +829,16 @@ coverage-open: ## Open HTML coverage report in browser
 profile:
 	aprender-profile --function-time --source -- cargo bench
 
+# Does a hot path do more work than its complexity class allows? Counts instructions at two sizes, so a busy
+# machine does not change the answer. Cases: crates/apr-cli/tests/perf_growth.rs. Wants valgrind; without it, it
+# says so and compares times with wider limits.
+.PHONY: perf perf-ab
+perf: ## Fail if a hot path grows faster than declared (one case: CASE=pagerank)
+	@APR_PERF_CASE="$(CASE)" cargo test -p apr-cli --test perf_growth -- --ignored --exact work_grows_no_faster_than_declared --nocapture
+
+perf-ab: ## Time the hot paths against another commit: BASE=main [CASE=gemm]
+	@bash scripts/perf_ab.sh "$(BASE)" "$(CASE)"
+
 # Benchmarks
 bench:
 	cargo bench

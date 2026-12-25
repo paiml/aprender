@@ -3,7 +3,7 @@
 
 use crate::error::{AprenderError, Result};
 use crate::format::converter_types::{Architecture, QuantizationType};
-use crate::format::gguf::GgufReader;
+use crate::format::gguf::MappedGguf;
 use crate::format::layout_contract::contract;
 use crate::serialization::safetensors::{
     save_safetensors, save_safetensors_typed, save_safetensors_with_metadata,

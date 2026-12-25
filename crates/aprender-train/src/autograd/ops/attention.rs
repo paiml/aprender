@@ -144,6 +144,20 @@ fn attention_impl(
     result
 }
 
+/// Softmax gradient of one row: `out[j] = p[j] * (grad[j] - sum_k(p[k] * grad[k]))`.
+///
+/// The sum is the same for every `j`, so it is taken once per row. It starts at
+/// `+0.0` and adds in index order; `Iterator::sum` starts at `-0.0`.
+fn softmax_backward_row(p: &[f32], grad: &[f32], out: &mut [f32]) {
+    let mut sum_pk_gradk = 0.0;
+    for (&p_k, &g_k) in p.iter().zip(grad) {
+        sum_pk_gradk += p_k * g_k;
+    }
+    for ((o, &p_j), &g_j) in out.iter_mut().zip(p).zip(grad) {
+        *o = p_j * (g_j - sum_pk_gradk);
+    }
+}
+
 struct AttentionBackward {
     q: Tensor,
     k: Tensor,
@@ -186,20 +200,12 @@ impl BackwardOp for AttentionBackward {
             // Gradient through softmax (row-wise) - must be CPU for numerical stability
             let mut grad_scores = vec![0.0; seq_len * seq_len];
             for i in 0..seq_len {
-                let row_start = i * seq_len;
-                for j in 0..seq_len {
-                    let idx = row_start + j;
-                    let p_j = attn_slice[idx];
-
-                    // Softmax gradient: p_j * (grad_j - sum_k(p_k * grad_k))
-                    let mut sum_pk_gradk = 0.0;
-                    for k in 0..seq_len {
-                        let k_idx = row_start + k;
-                        sum_pk_gradk += attn_slice[k_idx] * grad_attention_weights[k_idx];
-                    }
-
-                    grad_scores[idx] = p_j * (grad_attention_weights[idx] - sum_pk_gradk);
-                }
+                let row = i * seq_len..(i + 1) * seq_len;
+                softmax_backward_row(
+                    &attn_slice[row.clone()],
+                    &grad_attention_weights[row.clone()],
+                    &mut grad_scores[row],
+                );
             }
 
             // Gradient through scaling
@@ -260,6 +266,59 @@ impl BackwardOp for AttentionBackward {
 mod tests {
     use super::*;
     use ndarray::Array1;
+
+    /// The replaced loop: it took the row sum again for every column.
+    fn softmax_backward_row_reference(p: &[f32], grad: &[f32], out: &mut [f32]) {
+        for j in 0..p.len() {
+            let mut sum_pk_gradk = 0.0;
+            for k in 0..p.len() {
+                sum_pk_gradk += p[k] * grad[k];
+            }
+            out[j] = p[j] * (grad[j] - sum_pk_gradk);
+        }
+    }
+
+    fn assert_softmax_backward_rows_equal(p: &[f32], grad: &[f32]) {
+        let mut new = vec![7.0; p.len()];
+        let mut old = vec![7.0; p.len()];
+        softmax_backward_row(p, grad, &mut new);
+        softmax_backward_row_reference(p, grad, &mut old);
+        for (j, (n, o)) in new.iter().zip(&old).enumerate() {
+            assert!(
+                n.to_bits() == o.to_bits() || (n.is_nan() && o.is_nan()),
+                "len {} col {j}: {n:e} != {o:e}",
+                p.len()
+            );
+        }
+    }
+
+    #[test]
+    fn softmax_backward_row_matches_per_column_sum() {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u32 << 24) as f32
+        };
+        for len in (0..40_usize).chain([63, 64, 65, 200]) {
+            for causal_zeros in [0, len / 3, len.saturating_sub(1)] {
+                let raw: Vec<f32> = (0..len).map(|_| next()).collect();
+                let total: f32 = raw.iter().sum::<f32>().max(1e-6);
+                let mut p: Vec<f32> = raw.iter().map(|x| x / total).collect();
+                let kept = len - causal_zeros;
+                p[kept..].fill(0.0);
+                let grad: Vec<f32> = (0..len).map(|_| (next() - 0.5) * 8.0).collect();
+                assert_softmax_backward_rows_equal(&p, &grad);
+            }
+        }
+        // Signed zeros: a sum that started at -0.0 would flip the sign of the result.
+        assert_softmax_backward_rows_equal(&[1.0, 0.0], &[-0.0, -0.0]);
+        assert_softmax_backward_rows_equal(&[1.0], &[-0.0]);
+        assert_softmax_backward_rows_equal(&[0.5, 0.5, 0.0], &[f32::INFINITY, 1.0, 2.0]);
+        assert_softmax_backward_rows_equal(&[0.5, 0.5, 0.0], &[f32::NAN, 1.0, 2.0]);
+        assert_softmax_backward_rows_equal(&[1e-30, 1.0], &[1e30, -1e-38]);
+    }
 
     /// FALSIFY-ATT-001: Weight normalization (indirect) — uniform V → output equals V
     ///
