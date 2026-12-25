@@ -526,33 +526,46 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
         "F32 materialized lm_head must match AprQ8 logits (diff={gpu_diff})"
     );
 
-    // 2c. Verify every GPU quant-gate caller materializes AprQ8 lm_head BEFORE asking.
-    for (file, gate_call) in [
+    // 2c. Verify EVERY GPU quant-gate caller materializes AprQ8 lm_head BEFORE asking
+    // (including both batch_cuda_first and init_batch_model in src/infer/batch.rs).
+    for (file, gate_call, expected_hits) in [
         (
             "src/infer/gguf_gpu_generate.rs",
             "apr_cuda_decline_notice(&model)",
+            1usize,
         ),
-        ("src/cli/apr_inference.rs", "model.has_gpu_unsupported_quant()"),
+        (
+            "src/cli/apr_inference.rs",
+            "model.has_gpu_unsupported_quant()",
+            1usize,
+        ),
         (
             "src/cli/mod_server_commands.rs",
             "if model.has_gpu_unsupported_quant()",
+            1usize,
         ),
-        ("src/infer/batch.rs", "model_has_legacy_quant(&model)"),
+        ("src/infer/batch.rs", "model_has_legacy_quant(&model)", 2usize),
     ] {
         let src = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
         )
         .expect(file);
-        let mat_pos = src
-            .find("materialize_aprq8_lm_head_for_gpu()")
-            .unwrap_or_else(|| panic!("{file} must call materialize_aprq8_lm_head_for_gpu()"));
-        let gate_pos = src
-            .find(gate_call)
-            .unwrap_or_else(|| panic!("{file} missing {gate_call}"));
-        assert!(
-            mat_pos < gate_pos,
-            "{file}: materialize_aprq8_lm_head_for_gpu() must run before {gate_call}"
+        let gate_hits: Vec<usize> = src.match_indices(gate_call).map(|(idx, _)| idx).collect();
+        assert_eq!(
+            gate_hits.len(),
+            expected_hits,
+            "{file}: expected {expected_hits} occurrences of {gate_call}, found {}",
+            gate_hits.len()
         );
+        let mut prev_end = 0usize;
+        for gate_pos in gate_hits {
+            let window = &src[prev_end..gate_pos];
+            assert!(
+                window.contains("materialize_aprq8_lm_head_for_gpu()"),
+                "{file}: materialize_aprq8_lm_head_for_gpu() must run before {gate_call} at byte {gate_pos}"
+            );
+            prev_end = gate_pos + gate_call.len();
+        }
     }
 
     // 3. GPU Q4K adapter route (`gpu/adapters/apr_q4k.rs` Pass 3 & Step 4):

@@ -370,11 +370,11 @@ fn batch_cuda_first(
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> BatchModel {
-    if !config.no_gpu {
+    use crate::gguf::OwnedQuantizedModelCuda;
+    if !config.no_gpu && OwnedQuantizedModelCuda::is_available() {
         model.materialize_aprq8_lm_head_for_gpu();
     }
     if !config.no_gpu && !model_has_legacy_quant(&model) {
-        use crate::gguf::OwnedQuantizedModelCuda;
         return match OwnedQuantizedModelCuda::with_max_seq_len(model, 0, 2048) {
             Ok(cuda_model) => batch_from_cuda(cuda_model, stop_tokens, config),
             Err(e) => {
@@ -400,27 +400,26 @@ fn dense_cpu(model: crate::gguf::OwnedQuantizedModel) -> crate::gguf::dense_sess
 }
 
 fn init_batch_model(
+    #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
     mut model: crate::gguf::OwnedQuantizedModel,
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> Result<BatchModel> {
-    if !config.no_gpu {
-        model.materialize_aprq8_lm_head_for_gpu();
-    }
     // GH-560 FIXED (2026-03-28): wgpu batch works after FFN buffer + KV cache fix.
     // Try wgpu before CUDA to avoid CUDA JIT overhead + parity gate on sm_121.
     // Disable with WGPU_BATCH=0 to skip wgpu and go straight to CUDA.
     #[cfg(feature = "gpu")]
-    if !config.no_gpu && !model_has_legacy_quant(&model)
-        && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true)
-    {
-        if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
-            return Ok(BatchModel {
-                #[cfg(feature = "cuda")]
-                gpu: None,
-                wgpu: Some(wgpu_state),
-                cpu: None,
-            });
+    if !config.no_gpu && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true) {
+        model.materialize_aprq8_lm_head_for_gpu();
+        if !model_has_legacy_quant(&model) {
+            if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
+                return Ok(BatchModel {
+                    #[cfg(feature = "cuda")]
+                    gpu: None,
+                    wgpu: Some(wgpu_state),
+                    cpu: None,
+                });
+            }
         }
     }
 
