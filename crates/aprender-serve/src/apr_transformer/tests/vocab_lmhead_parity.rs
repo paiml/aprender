@@ -485,13 +485,38 @@ fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
     let tmp = tempfile::NamedTempFile::new().expect("temp apr");
     std::fs::write(tmp.path(), &data).expect("write temp apr");
     let mapped = MappedAprModel::from_path(tmp.path()).expect("map apr");
-    let packed = OwnedQuantizedModel::from_apr(&mapped)
+    let mut packed = OwnedQuantizedModel::from_apr(&mapped)
         .expect("OwnedQuantizedModel must load AprQ8 embed + 0-byte tied lm_head");
     let packed_logits = packed.forward(&[0]).expect("packed forward");
     assert_eq!(packed_logits.len(), vocab);
     assert!(
         packed_logits.iter().all(|v| v.is_finite()),
         "packed logits finite"
+    );
+
+    // 2b. GPU load-time materialization (CPU-only test, needs no card):
+    // Tied APR Q4K inherits APR_TYPE_Q8 (129) for lm_head, which CUDA cannot run.
+    // Materializing once as F32 clears the GPU quant gate and preserves logits.
+    assert_eq!(packed.lm_head_weight.qtype, crate::gguf::types::APR_TYPE_Q8);
+    assert_eq!(
+        packed.first_gpu_unsupported_quant(),
+        Some(crate::gguf::types::APR_TYPE_Q8)
+    );
+    packed.materialize_aprq8_lm_head_for_gpu();
+    assert_eq!(
+        packed.lm_head_weight.qtype,
+        crate::gguf::types::GGUF_TYPE_F32
+    );
+    assert_eq!(packed.first_gpu_unsupported_quant(), None);
+    let gpu_f32_logits = packed.forward(&[0]).expect("f32 lm_head forward");
+    let gpu_diff = packed_logits
+        .iter()
+        .zip(&gpu_f32_logits)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        gpu_diff < 1e-4,
+        "F32 materialized lm_head must match AprQ8 logits (diff={gpu_diff})"
     );
 
     // 3. GPU Q4K adapter route (`gpu/adapters/apr_q4k.rs` Pass 3 & Step 4):
