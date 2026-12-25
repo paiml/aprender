@@ -221,6 +221,16 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `a_batch_with_shared_tokenizers_writes_the_rows_of_one_load_per_prompt` compares whole batches.
 - Not proved: a file that is replaced during a batch.
 
+## Tokenization
+
+**`ProvableContracts.Theorems.Tokenization.MergeSweep`**
+- Proved: a BPE sweep that visits only the places of the current pair gives the tokens of one plain
+  walk over every segment for each merge rule, leftmost first.
+- Code: `bpe_encode` in `crates/aprender-serve/src/apr/tokenizer.rs`.
+- Test: `bpe_encode_gives_the_proved_cases` reads the case table that Lean checks;
+  `bpe_encode_matches_the_plain_sweep_over_random_rules` compares both on random rules.
+- Not proved: the split at special tokens and the map from tokens to ids, which did not change.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

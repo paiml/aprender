@@ -206,3 +206,35 @@ fn no_token_crosses_a_special_token() {
         [0, 9, 1, 9, 0]
     );
 }
+
+/// The case table that Lean checks too, at the end of `Theorems/Tokenization/MergeSweep.lean`.
+#[test]
+fn bpe_encode_gives_the_proved_cases() {
+    let table = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../aprender-contracts-staging/lean/",
+        "ProvableContracts/Theorems/Tokenization/MergeSweep.lean"
+    );
+    let text = std::fs::read_to_string(table).expect("case table");
+    let mut seen = 0;
+    for line in text.lines().filter(|l| l.starts_with("  ([")) {
+        // Strings in order: two for each rule, then the text, then its tokens.
+        let strings: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        let rule_count = line.matches('(').count() - 1;
+        let merges: Vec<(String, String)> = strings[..2 * rule_count]
+            .chunks(2)
+            .map(|pair| (pair[0].to_string(), pair[1].to_string()))
+            .collect();
+        let tokens = &strings[2 * rule_count + 1..];
+        let mut vocab = HashMap::new();
+        for token in tokens {
+            let next = vocab.len() as u32;
+            vocab.entry((*token).to_string()).or_insert(next);
+        }
+        let want: Vec<u32> = tokens.iter().map(|t| vocab[*t]).collect();
+        let ids = bpe_encode(strings[2 * rule_count], &vocab, &merges, &HashMap::new());
+        assert_eq!(ids, want, "{line}");
+        seen += 1;
+    }
+    assert_eq!(seen, 8, "not every case was read");
+}

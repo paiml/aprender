@@ -1,0 +1,54 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    The serving BPE encoder indexes the pairs that are present and visits only the places of the
+    pair of the current rule, instead of walking every segment once for every rule.
+  references:
+  - crates/aprender-serve/src/apr/tokenizer.rs
+  - crates/aprender-serve/src/apr/bpe_merge_sweep_tests.rs
+equations:
+  indexed_sweep:
+    formula: ∀ rules segments, indexed(rules, segments) = [plain(rules, s) | s in segments]
+    domain: rules with any sides; the index holds at least every pair of neighbours
+    codomain: the tokens of every segment
+    lean_theorem: ProvableContracts.MergeSweep.same_tokens
+  indexed_sweep_cases:
+    formula: 'holds(c) = true for every row of cases'
+    domain: '8 rows in MergeSweep.lean; the Rust test reads them too'
+    codomain: the tokens of the plain walk and of the indexed sweep
+    lean_theorem: ProvableContracts.MergeSweep.cases_hold
+proof_obligations:
+- id: BMS-EQ-001
+  type: equivalence
+  property: The indexed sweep gives the tokens of one plain walk for each rule
+  formal: ∀ rules segments, indexed(rules, segments) = map(plain(rules), segments)
+  applies_to: all
+  lean:
+    theorem: MergeSweep.same_tokens
+    module: ProvableContracts.Theorems.Tokenization.MergeSweep
+    status: proved
+    notes: >-
+      The index of the Rust, a map from pair to places, is a list of entries in the model. Token
+      strings are compared as strings; the ids and the dropping of unknown tokens come after and
+      are unchanged. That every rule with an empty list leaves one token per byte is the case
+      without rules. Limit: entries left stale in the index give the same tokens and only cost
+      time, so no test sees them.
+falsification_tests:
+- id: FALSIFY-BMS-001
+  rule: The indexed sweep equals the plain sweep on random rules
+  prediction: bpe_encode gives the ids of the plain loop for 8400 texts
+  test: cargo test -p aprender-serve --lib bpe_encode_matches_the_plain_sweep_over_random_rules
+  if_fails: A place is missed, visited out of order or visited in a changed segment
+- id: FALSIFY-BMS-002
+  rule: The encoder gives the proved cases
+  prediction: bpe_encode gives the tokens of the case table that Lean checks
+  test: cargo test -p aprender-serve --lib bpe_encode_gives_the_proved_cases
+  if_fails: The encoder differs from the proved sweep
+- id: FALSIFY-BMS-003
+  rule: No rules, one token per byte
+  prediction: an empty merge table gives one token for each byte
+  test: cargo test -p aprender-serve --lib an_empty_rule_table_gives_one_token_per_byte
+  if_fails: The shortcut for an empty table skips the split into bytes
