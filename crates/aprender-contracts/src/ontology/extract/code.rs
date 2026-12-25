@@ -18,8 +18,10 @@
 //! are recorded by path (`inline`, `kernel`, …) so ONT-4c3 can type a `#[kernel]` symbol `ont:Kernel` from the
 //! same walk. Deterministic: registries and bindings are visited in byte order and the graph is a set (R-15).
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::binding::{parse_binding, BindingRegistry, ImplStatus};
 use crate::ontology::rdf::{iri, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
@@ -402,10 +404,14 @@ pub(crate) fn manifest_names(text: &str) -> ManifestNames {
     out
 }
 
+/// The items of a parsed file. A module holds them too, and it is built anew for every symbol that passes
+/// through it: the items are shared, not copied.
+type Items = Rc<Vec<Rc<syn::Item>>>;
+
 /// The `syn` walker with a per-file parse cache.
 pub struct Resolver<'a> {
     ws: &'a Workspace,
-    cache: BTreeMap<PathBuf, Option<std::rc::Rc<syn::File>>>,
+    cache: BTreeMap<PathBuf, Option<Items>>,
     /// Crate root files a walk entered.
     crates_walked: std::collections::BTreeSet<PathBuf>,
     /// `(module_path, name)` pairs already tried by the current `resolve` — glob re-exports can cycle
@@ -417,7 +423,7 @@ pub struct Resolver<'a> {
 /// own file, and the directory its child files live in (an included file's `mod x;` is still relative to the
 /// including module, as in rustc).
 struct Module {
-    items: Vec<syn::Item>,
+    items: Vec<Rc<syn::Item>>,
     origins: Vec<PathBuf>,
     file: PathBuf,
     child_dir: PathBuf,
@@ -453,14 +459,14 @@ impl<'a> Resolver<'a> {
         self.cache.values().filter(|f| f.is_some()).count()
     }
 
-    fn parse(&mut self, file: &Path) -> Option<std::rc::Rc<syn::File>> {
+    fn parse(&mut self, file: &Path) -> Option<Items> {
         if let Some(hit) = self.cache.get(file) {
             return hit.clone();
         }
         let parsed = std::fs::read_to_string(file)
             .ok()
             .and_then(|src| syn::parse_file(&src).ok())
-            .map(std::rc::Rc::new);
+            .map(|ast| Rc::new(ast.items.into_iter().map(Rc::new).collect()));
         self.cache.insert(file.to_path_buf(), parsed.clone());
         parsed
     }
@@ -482,16 +488,16 @@ impl<'a> Resolver<'a> {
     }
 
     fn file_module(&mut self, file: &Path, child_dir: PathBuf) -> Result<Module, Unresolved> {
-        let Some(ast) = self.parse(file) else {
+        let Some(items) = self.parse(file) else {
             return Err(Unresolved {
                 reason: format!("`{}` is missing or does not parse", self.rel(file)),
             });
         };
-        Ok(self.module_of(&ast.items, file, child_dir))
+        Ok(self.module_of(&items, file, child_dir))
     }
 
     /// A module from `items` written in `file`, `include!()`s spliced.
-    fn module_of(&mut self, items: &[syn::Item], file: &Path, child_dir: PathBuf) -> Module {
+    fn module_of(&mut self, items: &[Rc<syn::Item>], file: &Path, child_dir: PathBuf) -> Module {
         let mut module = Module {
             items: Vec::new(),
             origins: Vec::new(),
@@ -506,20 +512,26 @@ impl<'a> Resolver<'a> {
     /// Append `items` to `module`, replacing each `include!` item naming a path `p` by the items of `p` — resolved against the
     /// directory of the file the macro is written in, recursively. An include that is missing or does not parse
     /// contributes nothing, so what it would have defined stays unresolved (fail-closed).
-    fn splice(&mut self, items: &[syn::Item], origin: &Path, depth: usize, module: &mut Module) {
+    fn splice(
+        &mut self,
+        items: &[Rc<syn::Item>],
+        origin: &Path,
+        depth: usize,
+        module: &mut Module,
+    ) {
         for item in items {
             match include_path(item) {
                 Some(rel) if depth < INCLUDE_DEPTH => {
                     let file = origin.parent().unwrap_or(origin).join(rel);
-                    if let Some(ast) = self.parse(&file) {
+                    if let Some(items) = self.parse(&file) {
                         if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
                             module.includes.push((stem.to_string(), file.clone()));
                         }
-                        self.splice(&ast.items, &file, depth + 1, module);
+                        self.splice(&items, &file, depth + 1, module);
                     }
                 }
                 _ => {
-                    module.items.push(item.clone());
+                    module.items.push(Rc::clone(item));
                     module.origins.push(origin.to_path_buf());
                 }
             }
@@ -701,7 +713,7 @@ impl<'a> Resolver<'a> {
             }
         };
         for (i, item) in module.items.iter().enumerate() {
-            let hit = match item {
+            let hit = match item.as_ref() {
                 syn::Item::Impl(im) if impl_is_for(im, ty, generic) => {
                     find_method(&im.items, function)
                 }
@@ -762,13 +774,14 @@ impl<'a> Resolver<'a> {
             .items
             .iter()
             .enumerate()
-            .find_map(|(i, item)| match item {
+            .find_map(|(i, item)| match item.as_ref() {
                 syn::Item::Mod(m) if m.ident == seg => Some((i, m)),
                 _ => None,
             })?;
         if let Some((_, content)) = &m.content {
             let origin = module.origins[i].clone();
-            let mut inner = self.module_of(content, &origin, module.child_dir.join(seg));
+            let content: Vec<_> = content.iter().cloned().map(Rc::new).collect();
+            let mut inner = self.module_of(&content, &origin, module.child_dir.join(seg));
             inner.file = module.file.clone();
             return Some(Ok(Step::Module(inner)));
         }
@@ -808,7 +821,7 @@ impl<'a> Resolver<'a> {
         let children: Vec<PathBuf> = module
             .items
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|item| match item.as_ref() {
                 syn::Item::Mod(m) if m.content.is_none() => {
                     child_file(&module.child_dir, &m.ident.to_string(), &m.attrs)
                         .ok()
@@ -819,14 +832,13 @@ impl<'a> Resolver<'a> {
             .filter(|file| file.parent() == Some(module.child_dir.as_path()))
             .collect();
         for child in children {
-            let Some(ast) = self.parse(&child) else {
+            let Some(items) = self.parse(&child) else {
                 continue;
             };
             let dir = child.parent().unwrap_or(&child).to_path_buf();
-            if ast
-                .items
+            if items
                 .iter()
-                .filter_map(include_path)
+                .filter_map(|item| include_path(item))
                 .any(|rel| dir.join(rel) == target)
             {
                 return Some(target);
@@ -876,8 +888,8 @@ fn include_path(item: &syn::Item) -> Option<String> {
 }
 
 /// A struct, enum, union, trait or type alias named `name`, or an `impl` for it, among `items`.
-fn defines_type(items: &[syn::Item], name: &str) -> bool {
-    items.iter().any(|item| match item {
+fn defines_type(items: &[impl Borrow<syn::Item>], name: &str) -> bool {
+    items.iter().any(|item| match item.borrow() {
         syn::Item::Struct(s) => s.ident == name,
         syn::Item::Enum(e) => e.ident == name,
         syn::Item::Union(u) => u.ident == name,
@@ -934,10 +946,10 @@ fn find_trait_fn(items: &[syn::TraitItem], name: &str) -> Option<Resolved> {
 }
 
 /// The absolute paths of every `pub use <path>::*` among `items`.
-fn pub_globs(items: &[syn::Item], module: &Module, ws: &Workspace) -> Vec<String> {
+fn pub_globs(items: &[Rc<syn::Item>], module: &Module, ws: &Workspace) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
-        if let syn::Item::Use(u) = item {
+        if let syn::Item::Use(u) = item.as_ref() {
             if !matches!(u.vis, syn::Visibility::Inherited) {
                 glob_paths(&u.tree, "", &mut out);
             }
@@ -1008,11 +1020,11 @@ fn find_item(items: &[syn::Item], name: &str) -> Option<Resolved> {
 }
 
 /// [`find_item`] with the index of the item it came from (so the caller can name its origin file).
-fn find_indexed(items: &[syn::Item], name: &str) -> Option<(usize, Resolved)> {
+fn find_indexed(items: &[impl Borrow<syn::Item>], name: &str) -> Option<(usize, Resolved)> {
     items
         .iter()
         .enumerate()
-        .find_map(|(i, item)| item_named(item, name).map(|r| (i, r)))
+        .find_map(|(i, item)| item_named(item.borrow(), name).map(|r| (i, r)))
 }
 
 fn item_named(item: &syn::Item, name: &str) -> Option<Resolved> {
@@ -1116,9 +1128,9 @@ fn is_unchecked(name: &str) -> bool {
 
 /// The path a `use` item binds `name` to, as written (`crate::a::b`, `self::x`, `super::y`, `other::z`), when
 /// one does; renames (`as`) are honoured.
-fn use_target(items: &[syn::Item], name: &str) -> Option<String> {
+fn use_target(items: &[impl Borrow<syn::Item>], name: &str) -> Option<String> {
     for item in items {
-        if let syn::Item::Use(u) = item {
+        if let syn::Item::Use(u) = item.borrow() {
             if let Some(t) = use_tree_target(&u.tree, name, "") {
                 return Some(t);
             }
@@ -1373,6 +1385,46 @@ mod tests {
 
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ont/code-bound")
+    }
+
+    /// One walker for all symbols answers what a new walker for each of them answers, asked twice.
+    #[test]
+    fn a_walker_that_is_used_again_answers_the_same() {
+        let ws = Workspace::scan(&fixture());
+        let mut shared = Resolver::new(&ws);
+        let modules = [
+            "kern",
+            "kern::nn",
+            "kern::nn::functional",
+            "kern_crate::nn",
+            "kern::none",
+            "none",
+        ];
+        let names = [
+            "softmax",
+            "relu",
+            "forward",
+            "helper",
+            "gated_rmsnorm",
+            "no_such_function",
+            "nn",
+        ];
+        let mut resolved = 0;
+        for _ in 0..2 {
+            for (module, name) in modules
+                .iter()
+                .flat_map(|m| names.iter().map(move |n| (m, n)))
+            {
+                let alone = Resolver::new(&ws).resolve(module, name);
+                resolved += usize::from(alone.is_ok());
+                assert_eq!(
+                    format!("{:?}", shared.resolve(module, name)),
+                    format!("{alone:?}"),
+                    "{module}::{name}"
+                );
+            }
+        }
+        assert!(resolved >= 10, "only {resolved} symbols resolved");
     }
 
     #[test]
