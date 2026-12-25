@@ -237,16 +237,8 @@ impl RandomForestClassifier {
             let tree = &self.trees[tree_idx];
 
             for &sample_idx in oob_indices {
-                let mut sample_data = Vec::with_capacity(n_features);
-                for j in 0..n_features {
-                    sample_data.push(x_train.get(sample_idx, j));
-                }
-
-                let sample_matrix =
-                    crate::primitives::Matrix::from_vec(1, n_features, sample_data).ok()?;
-
-                let tree_predictions = tree.predict(&sample_matrix);
-                let predicted_class = tree_predictions[0];
+                let sample = &x_train.as_slice()[sample_idx * n_features..][..n_features];
+                let predicted_class = tree.predict_one(sample);
 
                 *oob_votes[sample_idx].entry(predicted_class).or_insert(0) += 1;
             }

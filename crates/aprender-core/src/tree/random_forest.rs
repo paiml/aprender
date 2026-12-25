@@ -278,18 +278,8 @@ impl RandomForestRegressor {
             let tree = &self.trees[tree_idx];
 
             for &sample_idx in oob_indices {
-                let mut sample_data = Vec::with_capacity(n_features);
-                for j in 0..n_features {
-                    sample_data.push(x_train.get(sample_idx, j));
-                }
-
-                let sample_matrix =
-                    crate::primitives::Matrix::from_vec(1, n_features, sample_data).ok()?;
-
-                let tree_predictions = tree.predict(&sample_matrix);
-                let predicted_value = tree_predictions.as_slice()[0];
-
-                oob_predictions[sample_idx] += predicted_value;
+                let sample = &x_train.as_slice()[sample_idx * n_features..][..n_features];
+                oob_predictions[sample_idx] += tree.predict_one(sample);
                 oob_counts[sample_idx] += 1;
             }
         }
@@ -393,6 +383,10 @@ mod tests_rf_contract;
 #[cfg(test)]
 #[path = "tests_rf_regressor_parallel.rs"]
 mod tests_rf_regressor_parallel;
+
+#[cfg(test)]
+#[path = "tests_rf_oob_reference.rs"]
+mod tests_rf_oob_reference;
 
 // Estimator impl so RandomForestRegressor works with generic cross_validate /
 // grid_search (Pillar 1). score is R² (regression convention).
