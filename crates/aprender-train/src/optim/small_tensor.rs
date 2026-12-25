@@ -25,17 +25,15 @@ impl SmallAdamStep {
     /// Update both moments and the parameter. A missing moment buffer is created.
     pub(super) fn apply(
         &self,
-        grad: &[f32],
+        grad: &Array1<f32>,
         m: &mut Option<Array1<f32>>,
         v: &mut Option<Array1<f32>>,
-        param: &mut [f32],
+        param: &mut Array1<f32>,
     ) {
         let n = grad.len();
         let (first_m, first_v) = (m.is_none(), v.is_none());
         let m = m.get_or_insert_with(|| Array1::zeros(n));
         let v = v.get_or_insert_with(|| Array1::zeros(n));
-        let m = m.as_slice_mut().expect("momentum array is contiguous");
-        let v = v.as_slice_mut().expect("velocity array is contiguous");
         assert_eq!(n, m.len(), "Gradient and momentum lengths must match");
         assert_eq!(n, v.len(), "Gradient and variance lengths must match");
         assert_eq!(n, param.len(), "Gradient and parameter lengths must match");
@@ -43,12 +41,27 @@ impl SmallAdamStep {
         let one_minus_beta1 = 1.0 - self.beta1;
         let one_minus_beta2 = 1.0 - self.beta2;
 
+        if let (Some(g), Some(m_s), Some(v_s), Some(p)) =
+            (grad.as_slice(), m.as_slice_mut(), v.as_slice_mut(), param.as_slice_mut())
+        {
+            for i in 0..n {
+                let gi = g[i];
+                let new_m = gi * one_minus_beta1;
+                let new_v = (gi * gi) * one_minus_beta2;
+                // The first step takes the new term alone: adding it to 0.0 would
+                // turn a negative zero into a positive one.
+                m_s[i] = if first_m { new_m } else { m_s[i] * self.beta1 + new_m };
+                v_s[i] = if first_v { new_v } else { v_s[i] * self.beta2 + new_v };
+                let update = m_s[i] / (v_s[i].sqrt() + self.epsilon) * self.lr_t;
+                p[i] = p[i] * self.param_factor - update;
+            }
+            return;
+        }
+
         for i in 0..n {
-            let g = grad[i];
-            let new_m = g * one_minus_beta1;
-            let new_v = (g * g) * one_minus_beta2;
-            // The first step takes the new term alone: adding it to 0.0 would
-            // turn a negative zero into a positive one.
+            let gi = grad[i];
+            let new_m = gi * one_minus_beta1;
+            let new_v = (gi * gi) * one_minus_beta2;
             m[i] = if first_m { new_m } else { m[i] * self.beta1 + new_m };
             v[i] = if first_v { new_v } else { v[i] * self.beta2 + new_v };
             let update = m[i] / (v[i].sqrt() + self.epsilon) * self.lr_t;
@@ -114,12 +127,7 @@ mod tests {
                     param_factor,
                 };
                 array_step(step, &grad, &mut old_m, &mut old_v, &mut old, weight_decay);
-                step.apply(
-                    grad.as_slice().expect("contiguous"),
-                    &mut new_m,
-                    &mut new_v,
-                    new.as_slice_mut().expect("contiguous"),
-                );
+                step.apply(&grad, &mut new_m, &mut new_v, &mut new);
 
                 assert_eq!(bits(&old), bits(&new), "param, step {t}");
                 let (old_m, new_m) = (old_m.as_ref(), new_m.as_ref());
@@ -213,6 +221,8 @@ mod tests {
     fn a_gradient_of_the_wrong_length_is_refused() {
         let step =
             SmallAdamStep { beta1: 0.9, beta2: 0.999, lr_t: 0.1, epsilon: 1e-8, param_factor: 1.0 };
-        step.apply(&[1.0], &mut None, &mut None, &mut [1.0, 2.0]);
+        let grad = Array1::from(vec![1.0]);
+        let mut param = Array1::from(vec![1.0, 2.0]);
+        step.apply(&grad, &mut None, &mut None, &mut param);
     }
 }
