@@ -66,7 +66,16 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         .map(|e| e.element_count() as u64)
         .sum();
 
-    let metadata = build_streaming_q4k_metadata(reader.metadata(), param_count);
+    let mut metadata = build_streaming_q4k_metadata(reader.metadata(), param_count);
+    let has_tied_placeholder = names.iter().any(|name| {
+        (name == "lm_head.weight" || name == "output.weight")
+            && reader.get_tensor(name).is_some_and(|e| e.size == 0)
+    });
+    if has_tied_placeholder {
+        metadata
+            .custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+    }
 
     let mut writer =
         AprV2StreamingWriter::new(metadata).map_err(|e| AprenderError::FormatError {
@@ -80,6 +89,14 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
                 message: format!("tensor '{name}' missing from index"),
             })?;
         let shape = entry.shape.clone();
+        if entry.size == 0 && (name == "lm_head.weight" || name == "output.weight") {
+            writer
+                .add_tensor(name.clone(), crate::format::v2::TensorDType::F32, shape, &[])
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write tied placeholder '{name}' failed: {e:?}"),
+                })?;
+            continue;
+        }
 
         // Dequantize to f32 (one tensor at a time — dropped before the next
         // iteration borrows new data).
@@ -103,6 +120,12 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
                 .add_q4k_raw_tensor(name.clone(), shape, &q4k_bytes)
                 .map_err(|e| AprenderError::FormatError {
                     message: format!("write q4k '{name}' failed: {e:?}"),
+                })?;
+        } else if should_quantize_embedding_q8(name, &shape, f32_data.len()) {
+            writer
+                .add_q8_tensor(name.clone(), shape, &f32_data)
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write q8 '{name}' failed: {e:?}"),
                 })?;
         } else {
             writer
@@ -551,6 +574,9 @@ fn q4k_tensor_bytes(name: &str, shape: &[usize]) -> u64 {
     const SUPER_BLOCK_BYTES: u64 = 144;
 
     let elements: usize = shape.iter().product();
+    if should_quantize_embedding_q8(name, shape, elements) {
+        return (elements as u64).saturating_add(4);
+    }
     if !should_quantize_tensor(name, shape, elements) {
         // Not eligible → written verbatim as F32.
         return (elements as u64).saturating_mul(4);
@@ -603,7 +629,13 @@ fn q4k_estimate_from_apr(path: &Path) -> Option<u64> {
         names
             .iter()
             .filter_map(|n| reader.get_tensor(n).map(|e| (n, e)))
-            .map(|(n, e)| q4k_tensor_bytes(n, &e.shape))
+            .map(|(n, e)| {
+                if e.size == 0 && (*n == "lm_head.weight" || *n == "output.weight") {
+                    0
+                } else {
+                    q4k_tensor_bytes(n, &e.shape)
+                }
+            })
             .fold(0u64, u64::saturating_add),
     )
 }

@@ -415,3 +415,144 @@ fn apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head() {
         "expected tensor name in error, got: {err}"
     );
 }
+
+
+#[test]
+fn from_apr_bytes_loads_q8_embed_and_zero_byte_tied_lm_head() {
+    use crate::apr::MappedAprModel;
+    use crate::gguf::OwnedQuantizedModel;
+
+    let vocab = 16usize;
+    let hidden = 8usize;
+    let tok_arr = vocab_json_array(vocab);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+
+    let mut tensors = base_tensors(vocab, vocab, hidden);
+    // Pack model.embed_tokens.weight as AprQ8 (dtype=129: [f32 scale] + [i8 x N]).
+    let embed_vals: Vec<f32> = (0..vocab * hidden)
+        .map(|i| ((i as f32) - 64.0) * 0.01)
+        .collect();
+    let max_abs = embed_vals.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let scale = max_abs / 127.0;
+    let mut q8_bytes = Vec::with_capacity(4 + embed_vals.len());
+    q8_bytes.extend_from_slice(&scale.to_le_bytes());
+    for &v in &embed_vals {
+        q8_bytes.push((v / scale).round().clamp(-127.0, 127.0) as i8 as u8);
+    }
+    let embed = tensors
+        .iter_mut()
+        .find(|t| t.name == "model.embed_tokens.weight")
+        .expect("embed tensor");
+    embed.dtype = 129; // TensorDType::AprQ8
+    embed.data = q8_bytes;
+
+    // Tied lm_head.weight as shaped 0-byte F32 placeholder [vocab, hidden].
+    let lm = tensors.last_mut().expect("lm_head");
+    lm.dims = vec![vocab as u64, hidden as u64];
+    lm.dtype = DTYPE_F32;
+    lm.data.clear();
+
+    let data = build_apr_v2(&meta, &tensors);
+
+    // 1. Expanded loader (AprTransformer::from_apr_bytes / apr eval)
+    let transformer = AprTransformer::from_apr_bytes(&data)
+        .expect("AprTransformer must load AprQ8 embed + 0-byte tied lm_head");
+    assert!(transformer.lm_head_tied, "lm_head must be marked tied");
+    assert_eq!(transformer.token_embedding.len(), vocab * hidden);
+    let max_err = transformer
+        .token_embedding
+        .iter()
+        .zip(&embed_vals)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(max_err <= scale, "AprQ8 dequant err {max_err} > scale {scale}");
+    let logits = transformer.forward(&[0]).expect("expanded forward");
+    assert_eq!(logits.len(), vocab);
+    assert!(logits.iter().all(|v| v.is_finite()), "expanded logits finite");
+
+    // 2. Packed loader (OwnedQuantizedModel::from_apr / apr run / WASM packed)
+    let tmp = tempfile::NamedTempFile::new().expect("temp apr");
+    std::fs::write(tmp.path(), &data).expect("write temp apr");
+    let mapped = MappedAprModel::from_path(tmp.path()).expect("map apr");
+    let packed = OwnedQuantizedModel::from_apr(&mapped)
+        .expect("OwnedQuantizedModel must load AprQ8 embed + 0-byte tied lm_head");
+    let packed_logits = packed.forward(&[0]).expect("packed forward");
+    assert_eq!(packed_logits.len(), vocab);
+    assert!(
+        packed_logits.iter().all(|v| v.is_finite()),
+        "packed logits finite"
+    );
+
+    // 3. GPU Q4K adapter route (`gpu/adapters/apr_q4k.rs` Pass 3 & Step 4):
+    // `AprQ8` ("q8") is skipped by Pass 1/Pass 3 quantized upload (`dtype_to_ggml_qtype` is None),
+    // and 0-byte `lm_head.weight` is not quantized, so Step 4 takes the tied CPU `f32_matmul`
+    // fallback using `AprV2Model::get_tensor_f32("model.embed_tokens.weight")`.
+    let v2 = crate::apr::AprV2Model::from_bytes(data).expect("AprV2Model::from_bytes");
+    let v2_embed = v2
+        .get_tensor("model.embed_tokens.weight")
+        .expect("v2 embed entry");
+    assert_eq!(crate::apr::dequant::dtype_to_ggml_qtype(&v2_embed.dtype), None);
+    let v2_lm = v2.get_tensor("lm_head.weight").expect("v2 lm_head entry");
+    assert_eq!(v2_lm.size, 0);
+    let embed_f32 = v2
+        .get_tensor_f32("model.embed_tokens.weight")
+        .expect("AprV2Model::get_tensor_f32 must dequantize AprQ8");
+    assert_eq!(embed_f32.len(), vocab * hidden);
+    #[cfg(all(feature = "gpu", feature = "cuda"))]
+    {
+        let final_normed = vec![0.25f32; hidden];
+        let gpu_step4_logits =
+            crate::gpu::adapters::apr_q4k::f32_matmul(&embed_f32, &final_normed, vocab, hidden);
+        assert_eq!(gpu_step4_logits.len(), vocab);
+        assert!(
+            gpu_step4_logits.iter().all(|v| v.is_finite()),
+            "GPU Step 4 tied f32_matmul logits must be finite"
+        );
+    }
+}
+
+#[test]
+fn from_apr_bytes_rejects_empty_non_tied_tensor_by_name() {
+    let vocab = 16usize;
+    let hidden = 8usize;
+    let tok_arr = vocab_json_array(vocab);
+    let meta = format!(
+        r#"{{
+            "architecture": "qwen2",
+            "hidden_size": {hidden},
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "vocab_size": {vocab},
+            "intermediate_size": 16,
+            "tokenizer.vocabulary": {tok_arr}
+        }}"#
+    );
+
+    // Case 1: empty embed_tokens.weight (not a tied head) must fail closed by name.
+    let mut tensors = base_tensors(vocab, vocab, hidden);
+    let embed = tensors
+        .iter_mut()
+        .find(|t| t.name == "model.embed_tokens.weight")
+        .expect("embed tensor");
+    embed.data.clear();
+    let data = build_apr_v2(&meta, &tensors);
+    let err = AprTransformer::from_apr_bytes(&data)
+        .expect_err("empty non-tied embed_tokens.weight must fail closed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Embedding") || msg.contains("embed_tokens"),
+        "expected embedding refusal naming tensor, got: {msg}"
+    );
+}

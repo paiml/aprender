@@ -55,7 +55,7 @@ proof_obligations:
 - id: TE-INV-005
   type: invariant
   property: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD — apr convert synthesizes a runnable LM head for tied-embedding models
-  formal: apr_convert(M) where M has embed_tokens and no lm_head/output implies output APR contains lm_head.weight with shape = embed_tokens.shape (row-major [vocab, hidden]) for every quant path (f32/int8/int4/fp16/Q4K)
+  formal: apr_convert(M) where M has embed_tokens and no lm_head/output implies output APR contains lm_head.weight with shape = embed_tokens.shape (row-major [vocab, hidden]) for every quant path; f32/int8/int4/fp16 materialize weights, while Q4K packs embed_tokens at 8 bits (AprQ8) and writes tied lm_head.weight as a shaped 0-byte placeholder (size = 0) that loaders tie back to embed_tokens
   applies_to: all
 - id: TE-INV-006
   type: invariant
@@ -127,6 +127,11 @@ falsification_tests:
   prediction: synthesized lm_head.weight shape equals embed_tokens.weight shape [vocab, hidden]
   test: cargo test -p aprender-core --lib test_convert_tied_lm_head_shape_matches_embedding
   if_fails: convert transposed or reshaped the tied head, breaking row-major projection
+- id: FALSIFY-CONVERT-TIED-LMHEAD-003
+  rule: Q4K packs tied token table once at 8 bits and writes lm_head.weight as a 0-byte shaped placeholder
+  prediction: Q4K APR stores model.embed_tokens.weight as AprQ8 (4 + V*H bytes) and tied lm_head.weight as shape [V, H] with size 0, while untied lm_head keeps its own weights
+  test: cargo test -p aprender-core --lib test_convert_tied_q4k_packs_embed_q8_and_zero_byte_lm_head
+  if_fails: Q4K duplicates F32 embeddings into lm_head.weight, inflating tiny models above 0.40x source size
 - id: FALSIFY-CONVERT-TIED-LMHEAD-004
   rule: Zero-byte tied output layer resolves to canonical non-empty embedding across readers and exporters; untied, non-output, or mismatched zero-byte layer is refused
   prediction: AprV2DequantExt::get_tensor_as_f32, AprReader::read_tensor_as_f32, and export_apr_to_gguf_raw resolve 0-byte tied lm_head.weight/output.weight from embed_tokens when tied_embeddings=true and refuse untied, non-output, or mismatched 0-byte tensors
