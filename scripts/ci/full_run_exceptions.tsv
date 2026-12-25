@@ -2,6 +2,7 @@
 # Sorted (LC_ALL=C) by package then target.
 # Nothing checks this list yet: its guard is the next change.
 apr-cli	golden_prompt_tokenization	model file: every test is ignored	nowhere
+apr-cli	perf_growth	work counts of make perf: every test is ignored	nowhere
 aprender-contrastive-data	goldens_regenerate	manual tool that rewrites fixtures: every test is ignored	nowhere
 aprender-core	beat_hf_inference_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
 aprender-core	beat_pytorch_coldstart_speed	speed measurement: every test is ignored	nightly-quality.yml beat-speed
