@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **aprender-contracts** `pv discharge check --comparator` and `pv discharge run` start the proof comparator for four Challenge files at a time, so its memory no longer grows with the number of files. The rows of all starts are judged together, and `--lake-timeout` stays one limit for all starts. A red start stops the later ones, so their errors show only after it is repaired. A run also rejects when `scripts/Comparator.lean` or the number of Challenge files changes under it.
 - `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name, and so are a union or run-length column and a column name that occurs twice (before, the two columns were counted as one).
 
 ## [0.83.0] - 2026-12-23
