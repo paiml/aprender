@@ -322,12 +322,13 @@ wait_case() { # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks
 }
 
 # SIDE BY SIDE: one queue for every table of cases, at most SLOTS cases running. Each case has its
-# own directory under $TMP (pid files, log, lock) and 500 ports of its own.
+# own directory under $TMP (pid files, log, lock) and 500 ports of its own in this run.
 SLOTS=4
 QUEUED=()
+START=$(( RANDOM % 40 ))  # where this run's port ranges begin, so that two runs on one machine differ
 queue() { # queue <table> <case-name> <function-bodies> <command>...: starts when a slot is free
   local id="$1-$2" body="$3" base; shift 3
-  base=$(( 20000 + (${#QUEUED[@]} % 40) * 500 ))
+  base=$(( 20000 + ((START + ${#QUEUED[@]}) % 40) * 500 ))
   while [ "$(jobs -rp | wc -l)" -ge "$SLOTS" ]; do wait -n || true; done
   mkdir "$TMP/$id"; ln -s ../fake_server.py ../fake_loader.py "$TMP/$id/"
   QUEUED+=("$id")
