@@ -532,122 +532,122 @@ proof_obligations:
   applies_to: all
   notes: "Not covered: That collect of a map iterator keeps its entries (standard library), the stderr message, and write_apr_file_raw, which reads the view."
 falsification_tests:
-- id: FALSIFY-REF-01
+- id: FALSIFY-REF-001
   rule: "VecMat"
   prediction: "Reading the weights by row gives every output the same ordered sum as a loop down its column"
   test: cargo test -p aprender-compute --lib vecmat_accumulate_equals_the_column_at_a_time_sum
   if_fails: "the Rust no longer computes what VecMat.lean models"
-- id: FALSIFY-REF-02
+- id: FALSIFY-REF-002
   rule: "DotRows"
   prediction: "dot_rows, which picks the kernel once, returns the same values (or panics on the same out-of-range input) as one old simd_dot_f32 call per row at r*stride, for every CPU feature, gate, length and stride"
   test: cargo test -p aprender-compute --lib dot_rows_equals_the_per_row_rule
   if_fails: "the Rust no longer computes what DotRows.lean models"
-- id: FALSIFY-REF-03
+- id: FALSIFY-REF-003
   rule: "AddWeightedRows"
   prediction: "add_weighted_rows on the first `count` weights leaves the same output as the old loop that called simd_add_weighted once per row in ascending order, panics included"
   test: cargo test -p aprender-compute --lib add_weighted_rows_equals_the_per_row_rule
   if_fails: "the Rust no longer computes what AddWeightedRows.lean models"
-- id: FALSIFY-REF-04
+- id: FALSIFY-REF-004
   rule: "MatvecChunks"
   prediction: "Handing each chunk the weight tail that starts at o_start*in_dim gives the same output as the old per-output closure, and both equal one simd_dot_f32 per output in order, including a short last chunk; the new f32_matvec_sequential equals the old loop too"
   test: cargo test -p aprender-serve --lib test_f32_matmul_equals_simd_dot_f32_per_output
   if_fails: "the Rust no longer computes what MatvecChunks.lean models"
-- id: FALSIFY-REF-05
+- id: FALSIFY-REF-005
   rule: "CachedAttention"
   prediction: "For every input, the cached attention that takes all rows of a head in one call gives the output, or the panic, of the one that took one cached position at a time, each head writing its own chunk"
   test: cargo test -p aprender-serve --lib parallel_heads_equal_one_head_after_the_other
   if_fails: "the Rust no longer computes what CachedAttention.lean models"
-- id: FALSIFY-REF-06
+- id: FALSIFY-REF-006
   rule: "BlockedMatmul"
   prediction: "For every shape and every block size above zero, blocked_matmul returns exactly the same buffer as naive_matmul, because each output adds its terms from zero in ascending inner index in both"
   test: cargo test -p aprender-compute --lib blocked_matmul_equals_naive_matmul
   if_fails: "the Rust no longer computes what BlockedMatmul.lean models"
-- id: FALSIFY-REF-07
+- id: FALSIFY-REF-007
   rule: "AttentionScores"
   prediction: "Attention::forward, working a row at a time, gives the scores and output of the old triple loops, for any softmax that keeps the length"
   test: cargo test -p aprender-serve --lib test_attention_forward_equals_the_element_by_element_rule
   if_fails: "the Rust no longer computes what AttentionScores.lean models"
-- id: FALSIFY-REF-08
+- id: FALSIFY-REF-008
   rule: "LinearForward"
   prediction: "In Linear::forward, appending the bias and adding one weight row at a time gives, for every input row, the sums that the old loop over the outputs pushed"
   test: cargo test -p aprender-serve --lib test_linear_forward_equals_the_output_by_output_sum
   if_fails: "the Rust no longer computes what LinearForward.lean models"
-- id: FALSIFY-REF-09
+- id: FALSIFY-REF-009
   rule: "FusedLayerNormRow"
   prediction: "In FusedLayerNormLinear, normalizing each feature once and adding its weight row to all outputs gives the values the old code got by normalizing it again for every output, for one row and for the whole layer"
   test: cargo test -p aprender-serve --lib test_fused_layer_norm_linear_equals_the_output_by_output_sum
   if_fails: "the Rust no longer computes what FusedLayerNormRow.lean models"
-- id: FALSIFY-REF-10
+- id: FALSIFY-REF-010
   rule: "LastLogits"
   prediction: "Model::last_logits, which projects only the last hidden row, gives the last row of the full projection whenever the old code returned one, and always in release builds"
   test: cargo test -p aprender-serve --lib test_last_logits_are_the_last_row_of_forward
   if_fails: "the Rust no longer computes what LastLogits.lean models"
-- id: FALSIFY-REF-11
+- id: FALSIFY-REF-011
   rule: "CpuVectorMatmul"
   prediction: "With axpy in place of the indexed inner loop, both the sequential path and the path in chunks of 1024 outputs give the old result, which is the ordered sum per output"
   test: cargo test -p aprender-serve --lib cpu_vector_matmul_equals_the_output_by_output_sum
   if_fails: "the Rust no longer computes what CpuVectorMatmul.lean models"
-- id: FALSIFY-REF-12
+- id: FALSIFY-REF-012
   rule: "SmallAdam"
   prediction: "For equal lengths, the in-place loop returns the same moments and parameters as the old Adam and AdamW array expressions, with or without existing moment buffers"
   test: cargo test -p aprender-train --lib in_place_step_matches_array_expressions_bit_for_bit
   if_fails: "the Rust no longer computes what SmallAdam.lean models"
-- id: FALSIFY-REF-13
+- id: FALSIFY-REF-013
   rule: "SmallSgd"
   prediction: "For equal lengths, the in-place SGD loops (first momentum step, later momentum steps, and no momentum) give the same velocity and parameter as the old array expressions"
   test: cargo test -p aprender-train --lib test_sgd_small_tensor_matches_array_expressions
   if_fails: "the Rust no longer computes what SmallSgd.lean models"
-- id: FALSIFY-REF-14
+- id: FALSIFY-REF-014
   rule: "GridAxes"
   prediction: "Configuration idx read digit by digit is entry idx of the old recursive cartesian product, so the full list and any run of GridSearcher::suggest calls are the same as before"
   test: cargo test -p aprender-train --lib test_grid_search_order_matches_recursive_product
   if_fails: "the Rust no longer computes what GridAxes.lean models"
-- id: FALSIFY-REF-15
+- id: FALSIFY-REF-015
   rule: "GeneratorLastLayer"
   prediction: "The index rule and the old weight-comparison rule give the same network output for every layer map and ReLU exactly when the last weights equal themselves and no earlier layer has equal weights"
   test: cargo test -p aprender-train --lib test_generator_last_layer_by_index_matches_weight_compare
   if_fails: "the Rust no longer computes what GeneratorLastLayer.lean models"
-- id: FALSIFY-REF-16
+- id: FALSIFY-REF-016
   rule: "KdLossAndGrad"
   prediction: "For every input, one call of kd_loss_and_grad returns the pair of the old kd_loss and the old kd_logit_gradient"
   test: cargo test -p aprender-train-distill --lib kd_loss_and_grad_equals_separate_calls_bit_for_bit
   if_fails: "the Rust no longer computes what KdLossAndGrad.lean models"
-- id: FALSIFY-REF-17
+- id: FALSIFY-REF-017
   rule: "StudentStep"
   prediction: "For every gradient, ragged or not, the step that reads rows through borrows gives the same logits, the same error row and length, and the same panics as the trait default that copies all rows first"
   test: cargo test -p aprender-train-distill --lib fixture_student_per_position_step_equals_default_step
   if_fails: "the Rust no longer computes what StudentStep.lean models"
-- id: FALSIFY-REF-18
+- id: FALSIFY-REF-018
   rule: "DoubleQuantScales"
   prediction: "Quantizing the base weight once and reusing the result for the scale pass builds the same layer as copying it and quantizing it twice, for every memory layout of the weight"
   test: cargo test -p aprender-train --lib test_ent_lora_008_double_quant_equals_quantizing_the_weights_again
   if_fails: "the Rust no longer computes what DoubleQuantScales.lean models"
-- id: FALSIFY-REF-19
+- id: FALSIFY-REF-019
   rule: "ZeroStartInit"
   prediction: "Populating a zero-start model from an init file gives the same weights, flags and count, or the same error list, as populating a random-start model, and unless building the model panics the reordered builder returns the same result or error as the old one"
   test: cargo test -p aprender-train --lib init_from_zero_start_equals_init_from_random_start
   if_fails: "the Rust no longer computes what ZeroStartInit.lean models"
-- id: FALSIFY-REF-20
+- id: FALSIFY-REF-020
   rule: "ZeroedLinear"
   prediction: "After set_weight and set_bias, a layer that started at zero equals a random-start layer loaded the same way, and so does a whole list of layers, with the same first error or panic"
   test: cargo test -p aprender-core --lib test_loaded_layer_does_not_depend_on_its_start
   if_fails: "the Rust no longer computes what ZeroedLinear.lean models"
-- id: FALSIFY-REF-21
+- id: FALSIFY-REF-021
   rule: "F32Bytes"
   prediction: "Filling a zeroed buffer of len * N bytes slot by slot gives exactly the bytes of flat_map(to_le_bytes), and of the old extend_from_slice loop, for every slice"
   test: cargo test -p apr-format --lib test_bulk_conversions_equal_per_byte_iteration
   if_fails: "the Rust no longer computes what F32Bytes.lean models"
-- id: FALSIFY-REF-22
+- id: FALSIFY-REF-022
   rule: "TiedEmbeddingF32"
   prediction: "For every f32 map and every raw F16/BF16 map, the borrowed view and the by-value resolution have the entries of the old cloned map in the same order and the same has_tied flag, and apr_convert goes on with the same map"
   test: cargo test -p aprender-core --lib test_tied_f32_resolution_equals_cloning_rule
   if_fails: "the Rust no longer computes what TiedEmbeddingF32.lean models"
-- id: FALSIFY-REF-23
+- id: FALSIFY-REF-023
   rule: "TiedRawF16"
   prediction: "raw_f16_view called with embed_name.is_some() has the same entries, in the same order, as the map the old tie_raw_lm_head returned, for every f32 map, every raw map and either synthesis decision"
   test: cargo test -p aprender-core --lib test_raw_f16_view_equals_cloning_rule
   if_fails: "the Rust no longer computes what TiedRawF16.lean models"
-- id: FALSIFY-REF-24
+- id: FALSIFY-REF-024
   rule: "TiedEmbeddingGguf"
   prediction: "For every GGUF tensor map the borrowed view has the entries of the old cloned map in the same order and the same has_tied flag, which is false when there is no embedding"
   test: cargo test -p aprender-core --lib test_resolve_tied_raw_equals_cloning_rule
