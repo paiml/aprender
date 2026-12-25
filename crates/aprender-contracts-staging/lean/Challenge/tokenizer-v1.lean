@@ -109,6 +109,10 @@ end
 section
 namespace ProvableContracts.Tokenizer.MergeIds
 variable {α : Type*} [DecidableEq α]
-theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeIds.oldStep_collides (ids : α → Option ℕ) (n : ℕ) (s t : α) (i : ℕ) (hs : ids s = some i) (hst : s ≠ t) : let st := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Tokenizer.MergeIds.oldStep_collides 
+                         (ids : α → Option ℕ) (n : ℕ) (s t : α) (i : ℕ)
+    (hs : ids s = some i) (hst : s ≠ t) :
+    let st := oldStep (oldStep (ids, n) s) t
+    st.1 s = some n ∧ st.1 t = some n := sorry
 end ProvableContracts.Tokenizer.MergeIds
 end
