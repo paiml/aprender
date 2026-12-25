@@ -386,3 +386,369 @@ fn whisper_config_json_attention_heads_accepted() {
     assert_eq!(r.metadata().architecture.as_deref(), Some("whisper"));
     assert_eq!(r.metadata().num_heads, Some(6));
 }
+
+#[test]
+fn sibling_config_omitted_fields_preserve_apr_header_and_stated_defaults_win() {
+    // Case 1: sibling config.json omits num_key_value_heads, intermediate_size,
+    // rope_theta, rms_norm_eps, and model_type. None of those loader defaults
+    // may clobber the .apr header's values (including rope_type=2).
+    let dir_a = TempDir::new().expect("dir_a");
+    let apr_a = dir_a.path().join("qwen2.apr");
+    let mut meta_a = AprV2Metadata::new("qwen2");
+    meta_a.architecture = Some("qwen2".to_string());
+    meta_a.hidden_size = Some(HIDDEN);
+    meta_a.num_layers = Some(1);
+    meta_a.num_heads = Some(HEADS);
+    meta_a.num_kv_heads = Some(KV_HEADS);
+    meta_a.intermediate_size = Some(INTERMEDIATE);
+    meta_a.rope_theta = Some(ROPE_THETA);
+    meta_a.rope_type = Some(2);
+    meta_a.rms_norm_eps = Some(RMS_EPS);
+    meta_a.max_position_embeddings = Some(CONTEXT);
+    let mut w_a = AprV2Writer::new(meta_a);
+    for (name, (data, shape)) in llama_tensors() {
+        w_a.add_f32_tensor(&name, shape, &data);
+    }
+    std::fs::write(&apr_a, w_a.write().expect("ser")).expect("write apr_a");
+    std::fs::write(
+        dir_a.path().join("config.json"),
+        serde_json::json!({
+            "hidden_size": HIDDEN,
+            "num_attention_heads": HEADS,
+        })
+        .to_string(),
+    )
+    .expect("write partial config.json");
+
+    let out_a = dir_a.path().join("out-a.apr");
+    apr_convert(
+        &apr_a,
+        &out_a,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        },
+    )
+    .expect("fp16 convert with partial sibling config.json");
+    let r_a = AprV2Reader::from_bytes(&std::fs::read(&out_a).expect("read out_a")).expect("parse");
+    assert_eq!(r_a.metadata().num_kv_heads, Some(KV_HEADS));
+    assert_eq!(r_a.metadata().intermediate_size, Some(INTERMEDIATE));
+    assert_eq!(r_a.metadata().rope_theta, Some(ROPE_THETA));
+    assert_eq!(r_a.metadata().rope_type, Some(2));
+    assert_eq!(r_a.metadata().rms_norm_eps, Some(RMS_EPS));
+
+    // Case 2: sibling config.json explicitly states rope_theta=10000.0 and
+    // rms_norm_eps=1e-6 (equal to loader defaults) -> stated values must win
+    // over the .apr header's 500000.0 and 1e-5.
+    let dir_b = TempDir::new().expect("dir_b");
+    let apr_b = write_apr_source(dir_b.path());
+    std::fs::write(
+        dir_b.path().join("config.json"),
+        serde_json::json!({
+            "rope_theta": 10000.0,
+            "rms_norm_eps": 1e-6,
+        })
+        .to_string(),
+    )
+    .expect("write stated-default config.json");
+
+    let out_b = dir_b.path().join("out-b.apr");
+    apr_convert(
+        &apr_b,
+        &out_b,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Int8),
+            ..Default::default()
+        },
+    )
+    .expect("int8 convert with stated-default config.json");
+    let r_b = AprV2Reader::from_bytes(&std::fs::read(&out_b).expect("read out_b")).expect("parse");
+    assert_eq!(r_b.metadata().rope_theta, Some(10000.0));
+    assert_eq!(r_b.metadata().rms_norm_eps, Some(1e-6));
+    assert_eq!(r_b.metadata().num_heads, Some(HEADS));
+    assert_eq!(r_b.metadata().num_kv_heads, Some(KV_HEADS));
+    // Case 3: sibling config.json states a DIFFERENT num_attention_heads and omits
+    // num_key_value_heads -> num_kv_heads must follow the stated head count, never
+    // keep the .apr header's stale num_kv_heads.
+    let dir_c = TempDir::new().expect("dir_c");
+    let apr_c = write_apr_source(dir_c.path()); // header: HEADS=6, KV_HEADS=2
+    std::fs::write(
+        dir_c.path().join("config.json"),
+        serde_json::json!({
+            "num_attention_heads": 12,
+        })
+        .to_string(),
+    )
+    .expect("write changed-heads config.json");
+    let out_c = dir_c.path().join("out-c.apr");
+    apr_convert(
+        &apr_c,
+        &out_c,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        },
+    )
+    .expect("fp16 convert with changed num_attention_heads");
+    let r_c = AprV2Reader::from_bytes(&std::fs::read(&out_c).expect("read out_c")).expect("parse");
+    assert_eq!(r_c.metadata().num_heads, Some(12));
+    assert_eq!(
+        r_c.metadata().num_kv_heads,
+        Some(12),
+        "omitted num_key_value_heads with changed num_attention_heads must equal stated heads"
+    );
+}
+
+#[test]
+fn unstated_head_counts_refused_for_fp16_int8_int4_and_never_guessed() {
+    let dir = TempDir::new().expect("unstated heads dir");
+    let st_path = dir.path().join("model.safetensors");
+    save_safetensors(&st_path, &llama_tensors()).expect("write st");
+
+    for (label, scheme) in [
+        ("q4k", Some(QuantizationType::Q4K)),
+        ("fp16", Some(QuantizationType::Fp16)),
+        ("int8", Some(QuantizationType::Int8)),
+        ("int4", Some(QuantizationType::Int4)),
+        ("compress-only", None),
+    ] {
+        let out = dir.path().join(format!("out-{label}.apr"));
+        let err = apr_convert(
+            &st_path,
+            &out,
+            ConvertOptions {
+                quantize: scheme,
+                compress: if scheme.is_none() {
+                    Some(crate::format::Compression::ZstdDefault)
+                } else {
+                    None
+                },
+                ..Default::default()
+            },
+        )
+        .expect_err(&format!("{label} must refuse unstated num_heads"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("num_heads") && msg.contains("config.json"),
+            "{label}: expected actionable num_heads/config.json refusal, got: {msg}"
+        );
+        assert!(
+            !out.exists(),
+            "{label}: refused convert must not write file"
+        );
+    }
+
+    // Stated num_attention_heads: 0 must also be refused before writing.
+    let zero_dir = TempDir::new().expect("zero heads dir");
+    let zero_st = zero_dir.path().join("model.safetensors");
+    save_safetensors(&zero_st, &llama_tensors()).expect("write zero st");
+    std::fs::write(
+        zero_dir.path().join("config.json"),
+        serde_json::json!({ "num_attention_heads": 0 }).to_string(),
+    )
+    .expect("write zero config");
+    let zero_out = zero_dir.path().join("zero.apr");
+    let err = apr_convert(
+        &zero_st,
+        &zero_out,
+        ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        },
+    )
+    .expect_err("num_attention_heads=0 must be refused");
+    assert!(err.to_string().contains("num_heads"), "got: {err}");
+    assert!(
+        !zero_out.exists(),
+        "refused zero-head convert must not write file"
+    );
+
+    // Fallback save_model_tensors_with_config must leave num_heads/num_kv_heads
+    // unset rather than guessing hidden_size / 64.
+    let raw_out = dir.path().join("raw.apr");
+    crate::format::converter::save_model_tensors_with_config(
+        &llama_tensors(),
+        &raw_out,
+        None,
+        None,
+        None,
+    )
+    .expect("unquantized fallback save");
+    let r = AprV2Reader::from_bytes(&std::fs::read(&raw_out).expect("read raw")).expect("parse");
+    assert_eq!(r.metadata().num_heads, None);
+    assert_eq!(r.metadata().num_kv_heads, None);
+}
+
+#[test]
+fn alias_only_apr_header_still_converts() {
+    let dir = TempDir::new().expect("dir");
+    let apr = dir.path().join("model.apr");
+    let mut meta = AprV2Metadata::new(ARCH);
+    meta.architecture = Some(ARCH.to_string());
+    meta.custom
+        .insert("num_attention_heads".to_string(), serde_json::json!(HEADS));
+    meta.custom.insert(
+        "num_key_value_heads".to_string(),
+        serde_json::json!(KV_HEADS),
+    );
+    let mut w = AprV2Writer::new(meta);
+    for (name, (data, shape)) in llama_tensors() {
+        w.add_f32_tensor(&name, shape, &data);
+    }
+    std::fs::write(&apr, w.write().expect("ser")).expect("write");
+    let out = dir.path().join("out.apr");
+    let opts = ConvertOptions {
+        quantize: Some(QuantizationType::Fp16),
+        ..Default::default()
+    };
+    apr_convert(&apr, &out, opts).expect("head count is stated in the header, must convert");
+    let r = AprV2Reader::from_bytes(&std::fs::read(&out).expect("read out")).expect("parse");
+    assert_eq!(r.metadata().num_heads, Some(HEADS));
+    assert_eq!(r.metadata().num_kv_heads, Some(KV_HEADS));
+    assert!(!r.metadata().custom.contains_key("num_attention_heads"));
+    assert!(!r.metadata().custom.contains_key("num_key_value_heads"));
+}
+
+#[test]
+fn rwkv7_without_num_heads_still_converts() {
+    let dir = TempDir::new().expect("dir");
+    let st = dir.path().join("model.safetensors");
+    let mut t = BTreeMap::new();
+    t.insert(
+        "model.embeddings.weight".to_string(),
+        (vec![0.01f32; 256 * 128], vec![256, 128]),
+    );
+    t.insert(
+        "model.blocks.0.att.receptance.weight".to_string(),
+        (vec![0.01f32; 128 * 128], vec![128, 128]),
+    );
+    t.insert(
+        "model.blocks.0.att.key.weight".to_string(),
+        (vec![0.01f32; 128 * 128], vec![128, 128]),
+    );
+    t.insert(
+        "model.blocks.0.att.value.weight".to_string(),
+        (vec![0.01f32; 128 * 128], vec![128, 128]),
+    );
+    t.insert(
+        "model.blocks.0.att.output.weight".to_string(),
+        (vec![0.01f32; 128 * 128], vec![128, 128]),
+    );
+    t.insert(
+        "model.blocks.0.ffn.key.weight".to_string(),
+        (vec![0.01f32; 256 * 128], vec![256, 128]),
+    );
+    t.insert(
+        "model.blocks.0.ffn.value.weight".to_string(),
+        (vec![0.01f32; 128 * 256], vec![128, 256]),
+    );
+    t.insert(
+        "model.head.weight".to_string(),
+        (vec![0.01f32; 256 * 128], vec![256, 128]),
+    );
+    save_safetensors(&st, &t).expect("st");
+    std::fs::write(
+        dir.path().join("config.json"),
+        serde_json::json!({
+            "architectures": ["Rwkv7ForCausalLM"],
+            "model_type": "rwkv7",
+            "hidden_size": 128,
+            "num_hidden_layers": 1,
+            "vocab_size": 256,
+            "head_dim": 64,
+        })
+        .to_string(),
+    )
+    .expect("config");
+    let out = dir.path().join("out.apr");
+    let opts = ConvertOptions {
+        quantize: Some(QuantizationType::Fp16),
+        ..Default::default()
+    };
+    apr_convert(&st, &out, opts).expect("RWKV-7 intentionally omits num_attention_heads");
+    let r = AprV2Reader::from_bytes(&std::fs::read(&out).expect("read out")).expect("parse");
+    assert_eq!(r.metadata().architecture.as_deref(), Some("rwkv7"));
+    assert_eq!(r.metadata().num_heads, None);
+}
+
+#[test]
+fn unstated_heads_internlm2_and_gguf_attn_names_are_refused() {
+    for (label, attn_name) in [
+        ("internlm2-wqkv", "model.layers.0.attention.wqkv.weight"),
+        ("gguf-attn-qkv", "model.layers.0.attn_qkv.weight"),
+        ("gguf-attn-q", "blk.0.attn_q.weight"),
+        ("gguf-attn-k", "blk.0.attn_k.weight"),
+    ] {
+        let dir = TempDir::new().expect("dir");
+        let st = dir.path().join("model.safetensors");
+        let mut t = BTreeMap::new();
+        t.insert(
+            "model.embed_tokens.weight".to_string(),
+            (vec![0.01f32; 256 * 128], vec![256, 128]),
+        );
+        t.insert(
+            attn_name.to_string(),
+            (vec![0.01f32; 128 * 128], vec![128, 128]),
+        );
+        save_safetensors(&st, &t).expect("st");
+        let out = dir.path().join("out.apr");
+        let opts = ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        };
+        let res = apr_convert(&st, &out, opts);
+        assert!(
+            res.is_err(),
+            "{label}: no config.json, heads unstated, yet a file was written"
+        );
+        assert!(
+            !out.exists(),
+            "{label}: refused convert must not write file"
+        );
+    }
+}
+
+#[test]
+fn unstated_heads_with_query_key_and_fused_attn_names_are_refused() {
+    for (label, attn_names) in [
+        (
+            "bert-query-key",
+            vec![
+                "encoder.layer.0.attention.self.query.weight",
+                "encoder.layer.0.attention.self.key.weight",
+                "encoder.layer.0.attention.self.value.weight",
+            ],
+        ),
+        (
+            "falcon-qkv",
+            vec!["transformer.h.0.self_attention.query_key_value.weight"],
+        ),
+        ("gpt2-c-attn", vec!["transformer.h.0.attn.c_attn.weight"]),
+    ] {
+        let dir = TempDir::new().expect("dir");
+        let st = dir.path().join("model.safetensors");
+        let mut t = BTreeMap::new();
+        t.insert(
+            "embeddings.word_embeddings.weight".to_string(),
+            (vec![0.01f32; 256 * 128], vec![256, 128]),
+        );
+        for name in attn_names {
+            t.insert(name.to_string(), (vec![0.01f32; 128 * 128], vec![128, 128]));
+        }
+        save_safetensors(&st, &t).expect("st");
+        let out = dir.path().join("out.apr");
+        let opts = ConvertOptions {
+            quantize: Some(QuantizationType::Fp16),
+            ..Default::default()
+        };
+        let res = apr_convert(&st, &out, opts);
+        assert!(
+            res.is_err(),
+            "{label}: no config.json, heads unstated, yet a file was written"
+        );
+        assert!(
+            !out.exists(),
+            "{label}: refused convert must not write file"
+        );
+    }
+}
