@@ -581,15 +581,15 @@ fn apr_serve_starts_with_verbose_and_says_it_has_no_effect() {
     );
 }
 
-/// `--trace-level none` changes nothing, as for `apr run` and `apr chat`, and `--no-gpu`, which
-/// `serve_started` gives, is stronger than `--backend`.
+/// `--trace-level none`, `--backend cpu`, and `--tp 1` ask for nothing beyond the CPU server
+/// (while `--backend cuda` stays refused on a CPU-only build per #2696).
 #[test]
 fn apr_serve_starts_with_what_asks_for_nothing_else() {
     let dir = tempfile::tempdir().expect("temp dir");
     let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
     for args in [
         ["--trace-level", "none"],
-        ["--backend", "cuda"],
+        ["--backend", "cpu"],
         ["--tp", "1"],
     ] {
         let (_, said) = serve_started(&model, &args);
