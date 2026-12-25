@@ -24,6 +24,7 @@ pub(crate) use gates::{read_contracts, read_values};
 pub mod bindings_gate;
 mod gates_extended;
 pub mod misleading_contract_gate;
+mod plain_lex;
 pub mod ratchet_gates;
 pub mod references_gate;
 pub mod refinement_gate;

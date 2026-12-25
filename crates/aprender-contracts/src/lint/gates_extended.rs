@@ -4,7 +4,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Instant;
+
+use regex::Regex;
 
 use crate::schema::Contract;
 use crate::schema::EnforcementLevel;
@@ -150,19 +153,53 @@ fn unfalsifiable_finding(stem: &str, name: &str) -> LintFinding {
     f
 }
 
+/// Every [`test_fn_name`] of the `.rs` files under `dir`.
 fn collect_test_fns(dir: &Path, tests: &mut HashSet<String>) {
+    let mut files = Vec::new();
+    list_rs_files(dir, &mut files);
+    let names = crate::par::map(&files, |file| {
+        std::fs::read_to_string(file).map_or_else(|_| Vec::new(), |text| test_fn_names(&text))
+    });
+    tests.extend(names.into_iter().flatten());
+}
+
+/// The `.rs` files under `dir`, through symbolic links.
+pub(crate) fn list_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for path in entries.flatten().map(|entry| entry.path()) {
-        if path.is_dir() {
-            collect_test_fns(&path, tests);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = match entry.file_type() {
+            Ok(t) if !t.is_symlink() => t.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
+            list_rs_files(&path, files);
         } else if path.extension().is_some_and(|e| e == "rs") {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                tests.extend(content.lines().filter_map(test_fn_name));
-            }
+            files.push(path);
         }
     }
+}
+
+/// `text.lines().filter_map(test_fn_name)`, looking only at the lines that have one.
+fn test_fn_names(text: &str) -> Vec<String> {
+    static DECLARED: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new("fn (?:test|prop)_").ok());
+    let Some(declared) = &*DECLARED else {
+        return text.lines().filter_map(test_fn_name).collect();
+    };
+    let mut names = Vec::new();
+    let mut from = 0;
+    while let Some(found) = declared.find_at(text, from) {
+        let start = text[..found.start()].rfind('\n').map_or(0, |n| n + 1);
+        let end = text[found.end()..]
+            .find('\n')
+            .map_or(text.len(), |n| found.end() + n);
+        names.extend(test_fn_name(&text[start..end]));
+        from = end;
+    }
+    names
 }
 
 /// The name a source line declares with `fn test_…` or, failing that, `fn prop_…` — one per line.

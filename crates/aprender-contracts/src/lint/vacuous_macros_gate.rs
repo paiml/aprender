@@ -160,13 +160,18 @@ fn scan_file(root: &Path, f: &Path) -> Result<Vec<String>, String> {
     let lexed = std::fs::read_to_string(f)
         .map_err(|e| e.to_string())
         .and_then(|text| {
+            // Every file is judged, so that one that does not lex is always reported. The tokens are made for a
+            // file that may hold a hit and for one the quick judge cannot vouch for.
+            let may_call = may_call_contract_macro(&text);
+            if !may_call && super::plain_lex::surely_lexes(&text) {
+                return Ok(None);
+            }
             let ts = text.parse::<Ts>().map_err(|e| e.to_string())?;
-            Ok((ts, may_call_contract_macro(&text)))
+            Ok(may_call.then_some(ts))
         });
-    // Every file is lexed, so that one that does not lex is always reported.
-    let (ts, may_call) = lexed.map_err(|e| format!("{rel}: read/lex error: {e}"))?;
+    let tokens = lexed.map_err(|e| format!("{rel}: read/lex error: {e}"))?;
     let mut hits = Vec::new();
-    if may_call {
+    if let Some(ts) = tokens {
         let aliases = resolve_aliases(ts.clone());
         walk(&rel.replace('\\', "/"), ts, &mut hits, &aliases);
     }
