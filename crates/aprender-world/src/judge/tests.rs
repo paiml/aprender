@@ -13,6 +13,7 @@ use super::rules as real;
 on_both!(every_case_is_walked every_broken_rule_is_refused sixteen_questions_are_walked_and_no_more);
 on_both!(a_world_that_asks_for_ever_is_stopped the_hard_stop_is_at_1000_questions);
 on_both!(every_broken_start_is_refused numbers_too_large_cover_nothing);
+on_both!(every_fact_can_be_false every_fact_a_start_can_break_is_refused_by_name);
 
 /// 13 tilts, each with 3 presses of 19 paths and 3 burning presses of 171.
 fn every_case_is_walked(w: World) -> bool {
@@ -175,4 +176,73 @@ fn numbers_too_large_cover_nothing(w: World) -> bool {
         && over
             .iter()
             .all(|&o| o == Line(None) && !o.covers(o) && !o.covers(t) && !t.covers(o))
+}
+
+/// A craft a metre up, full and at rest, with these numbers in place of its own.
+fn holding(s: State<Line>, [fuel, x, y, vx, vy]: [i64; 5]) -> State<Line> {
+    let n = Line::n;
+    State {
+        fuel: n(fuel),
+        x: n(x),
+        y: n(y),
+        vx: n(vx),
+        vy: n(vy),
+        ..s
+    }
+}
+
+/// Each of the fifteen facts is false somewhere, and there no other fact is, but for two: a tank
+/// above full makes 4 or 5 false as well, and a craft under the ground is not above it.
+#[rustfmt::skip]
+fn every_fact_can_be_false(w: World) -> bool {
+    const X: i64 = 20 * M;
+    // the facts that are false; fuel, x, y, vx, vy; the clock, the sum of ticks, the engine
+    let cases: [(&[usize], [i64; 5], [i64; 3]); 16] = [
+        (&[], [TANK, X, M, 0, 0], [0, 0, 0]),
+        (&[0], [-1, X, M, 0, 0], [0, 0, 0]),
+        (&[1, 4], [TANK + 1, X, M, 0, 0], [0, 0, 0]),
+        (&[2], [TANK, X, M, 0, GRAVITY], [-1, 0, 0]),
+        (&[3], [TANK, X, M, 0, 0], [0, -1, 0]),
+        (&[4], [TANK, X, M, 0, 1], [0, 0, 1]),
+        (&[5], [TANK, X, M, 0, -1], [0, 0, -1]),
+        (&[6], [TANK, X, M, 161, 0], [0, 0, 0]),
+        (&[7], [TANK, X, M, -161, 0], [0, 0, 0]),
+        (&[8], [TANK, -1, M, 0, 0], [0, 0, 0]),
+        (&[9], [TANK, 83 * M + 1, M, 0, 0], [0, 0, 0]),
+        (&[10], [TANK, X, M, 0, 0], [0, 0, -1]),
+        (&[11], [TANK, X, M, 0, 0], [0, 0, 1]),
+        (&[12, 14], [TANK, X, -1, 0, 0], [0, 0, 0]),
+        (&[13], [TANK, X, 150 * M + 1, 0, 0], [0, 0, 0]),
+        (&[14], [TANK, X, 0, 0, 0], [0, 0, 0]),
+    ];
+    read(&w, &start).is_ok() && cases.iter().all(|&(no, numbers, [t, sum, engine])| {
+        let s = holding(State { t: Line::n(t), ..anything(0, Phase::Flying) }, numbers);
+        let found = facts(&s, Line::n(sum), Line::n(engine));
+        (0..FACTS).all(|f| found[f].covers(Line::n(0)) != no.contains(&f))
+    })
+}
+
+/// A start is at tick 0 and the judge gives it no sum and no engine, so facts 2, 3 and 11 cannot be
+/// named here: 2 and 3 hold, and 11 is then fact 5. Each other fact is the first that a start breaks.
+#[rustfmt::skip]
+fn every_fact_a_start_can_break_is_refused_by_name(w: World) -> bool {
+    const X: i64 = 20 * M;
+    let cases: [(usize, [i64; 5]); 12] = [
+        (0, [-1, X, M, 0, 0]),
+        (1, [TANK + 1, X, M, 0, 0]),
+        (4, [TANK, X, M, 0, 1]),
+        (5, [TANK, X, M, 0, -1]),
+        (6, [TANK, X, M, 161, 0]),
+        (7, [TANK, X, M, -161, 0]),
+        (8, [TANK, -1, M, 0, 0]),
+        (9, [TANK, 83 * M + 1, M, 0, 0]),
+        (10, [TANK - 1, X, M, 0, 1]),
+        (12, [TANK, X, -1, 0, 0]),
+        (13, [TANK, X, 150 * M + 1, 0, 0]),
+        (14, [TANK, X, 0, 0, 0]),
+    ];
+    read(&w, &start).is_ok() && cases.iter().all(|&(f, numbers)| {
+        let begin = |k| start(k).map(|s| holding(s, numbers));
+        read(&w, &begin) == Err(Refusal::FalseAtStart(f))
+    })
 }
