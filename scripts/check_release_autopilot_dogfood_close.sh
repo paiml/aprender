@@ -31,6 +31,8 @@
 #   close-epic-last    the epic is the milestone's only open item: the epic is closed, then the
 #                      milestone.
 #   close-other-open   another item is open: STOP naming it; neither the epic nor the milestone closes.
+#   full-run-red-stops the sha_checks.sh stand-in says red: STOP on that line, no dogfood (#7073).
+#                      Its mutant drop-early-look deletes the call in autopilot.sh.
 # THE MUTANTS -- one per claim (#3708 done_when 2, "A mutant for each"); each must turn its row RED
 #   inherit               the pre-#3708 dogfood step, verbatim            -> never-inherits
 #   drop-nogo-stop        the NO-GO `die` line deleted                    -> nogo-stops
@@ -123,7 +125,7 @@ fixture() {
     cp -- "$subject" "$r/scripts/release/autopilot.sh" && cp -- "$PARAMS" "$r/scripts/release/lib_release_params.sh" \
         && cp -- "$preflight" "$r/scripts/check_publish_preflight.sh" || return 2
     printf '#!/usr/bin/env bash\nexit 0\n' > "$r/scripts/bump-version.sh"
-    printf 'echo "ok full-run -- fixture"\n' > "$r/scripts/release/sha_checks.sh" # the early look (#7073): green
+    printf '%s\n' "${STANDIN:-echo ok full-run -- fixture}" > "$r/scripts/release/sha_checks.sh" # the early look (#7073)
     cp -- "$ROOT/scripts/release/lib_crates_io.sh" "$r/scripts/release/" && : > "$r/scripts/release/.crates-io-test-seams" || return 2
     printf '200\n{"version":{"num":"9.9.9","yanked":false}}\n' > "$d/crates.json"
     # the autopilot judges the standing release policy first (unreadable = STOP): the real reader and a
@@ -250,8 +252,19 @@ close_crates_absent() { # TAG AUTOPILOT: tag pushed, publish failed -> crates.io
     return 0
 }
 
+full_run_red_stops() { # TAG AUTOPILOT: the stand-in's answer is asked for, and red stops before any step
+    local n="red-$1" d; d="$TMP/red-$1"
+    STANDIN='echo "FAIL full-run -- fixture: red"; exit 1' fixture "$n" "$2" || return 2
+    autopilot "$n" dogfood dogfood
+    [ "$(cat "$d/rc")" != 0 ] || { printf 'autopilot went on past a red full run\n'; return 1; }
+    grep -qF 'STOP FAIL full-run -- fixture: red' "$d/ap/STATUS" || { printf 'it stopped on something else: %s\n' "$(tail -1 "$d/ap/STATUS")"; return 1; }
+    [ ! -s "$d/state/dogfood.log" ] || { printf 'dogfood ran after a red full run\n'; return 1; }
+    return 0
+}
+
 # ---- the rows ---------------------------------------------------------------------------------
 msg=$(never_inherits real "$SUBJECT"); row never-inherits "$?" "$msg"
+msg=$(full_run_red_stops real "$SUBJECT"); row full-run-red-stops "$?" "$msg"
 
 if [ -d "$TMP/inherit-real/ap/wt" ]; then
     out=$(t4_gate inherit-real)
@@ -323,6 +336,9 @@ msg=$(close_epic_last m-close "$TMP/m-close.sh"); killed "drop-epic-close is kil
 
 grep -vF -- "$OTHERS_ANCHOR" "$SUBJECT" > "$TMP/m-others.sh"; mut "$SUBJECT" "$TMP/m-others.sh"
 msg=$(close_other_open m-others "$TMP/m-others.sh"); killed "drop-others-check is killed by close-other-open" "$?" "$msg"
+
+grep -vF -- 'full_run_early "$MC"' "$SUBJECT" > "$TMP/m-early.sh"; mut "$SUBJECT" "$TMP/m-early.sh"
+msg=$(full_run_red_stops m-early "$TMP/m-early.sh"); killed "drop-early-look is killed by full-run-red-stops" "$?" "$msg"
 
 # VACUITY FLOOR: a table that ran fewer rows than it declares is not a pass.
 [ "$rows" -ge 12 ] || { printf 'VACUOUS %s row(s) ran, fewer than the 12 declared\n' "$rows" >&2; exit 1; }
