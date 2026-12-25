@@ -43,7 +43,14 @@ fn the_rows_of_the_lean_table_are_decoded() {
             let pick = fed.iter().fold(seed, |h, t| (h * 7 + t * t + 3) % 101) % 5;
             Ok((0..5).map(|token| f32::from(token == pick)).collect())
         };
-        let got = run_timed_phases_streaming_stops(&prompt, budget, &stops, forward, |_, _| {});
+        let got = run_timed_phases_streaming_stops(
+            &prompt,
+            budget,
+            &stops,
+            forward,
+            |_, _| {},
+            greedy_argmax,
+        );
         let (got, _) = got.expect("the made-up model answers");
         assert_eq!(
             got, answer,
@@ -95,6 +102,7 @@ fn falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget() {
             Ok(logits)
         },
         |_, _| {},
+        greedy_argmax,
     )
     .expect("multi-stop decode");
     assert_eq!(ans2, vec![0, 1]);
