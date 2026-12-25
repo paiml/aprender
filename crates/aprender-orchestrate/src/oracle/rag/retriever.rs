@@ -29,6 +29,8 @@ pub struct HybridRetriever {
     inverted_index: InvertedIndex,
     /// Average document length for BM25
     avg_doc_length: f64,
+    /// Sum of all document lengths
+    total_doc_length: usize,
 }
 
 impl HybridRetriever {
@@ -39,32 +41,40 @@ impl HybridRetriever {
             rrf_config: RrfConfig::default(),
             inverted_index: InvertedIndex::new(),
             avg_doc_length: 0.0,
+            total_doc_length: 0,
         }
     }
 
     /// Create with custom configuration
     pub fn with_config(bm25_config: Bm25Config, rrf_config: RrfConfig) -> Self {
-        Self { bm25_config, rrf_config, inverted_index: InvertedIndex::new(), avg_doc_length: 0.0 }
+        Self { bm25_config, rrf_config, ..Self::new() }
     }
 
     /// Index a document for retrieval
     pub fn index_document(&mut self, doc_id: &str, content: &str) {
+        self.total_doc_length -= self.doc_length(doc_id);
         self.inverted_index.add_document(doc_id, content);
+        self.total_doc_length += self.doc_length(doc_id);
         self.update_avg_doc_length();
     }
 
     /// Remove a document from the index
     pub fn remove_document(&mut self, doc_id: &str) {
+        self.total_doc_length -= self.doc_length(doc_id);
         self.inverted_index.remove_document(doc_id);
         self.update_avg_doc_length();
     }
 
+    /// Length of a document, 0 for one that is not indexed
+    fn doc_length(&self, doc_id: &str) -> usize {
+        self.inverted_index.doc_lengths.get(doc_id).copied().unwrap_or(0)
+    }
+
     /// Update average document length
     fn update_avg_doc_length(&mut self) {
-        let total_length: usize = self.inverted_index.doc_lengths.values().sum();
         let doc_count = self.inverted_index.doc_lengths.len();
         self.avg_doc_length =
-            if doc_count > 0 { total_length as f64 / doc_count as f64 } else { 0.0 };
+            if doc_count > 0 { self.total_doc_length as f64 / doc_count as f64 } else { 0.0 };
     }
 
     /// Retrieve documents matching query
@@ -334,6 +344,7 @@ impl HybridRetriever {
     /// Restore from persisted format
     pub fn from_persisted(persisted: super::persistence::PersistedIndex) -> Self {
         Self {
+            total_doc_length: persisted.doc_lengths.values().sum(),
             bm25_config: persisted.bm25_config,
             rrf_config: persisted.rrf_config,
             inverted_index: InvertedIndex {
