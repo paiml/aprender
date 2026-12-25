@@ -69,6 +69,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           SHA: ${{ inputs.sha }}
           PUBLISH_ONLY: ${{ inputs.publish_only && '1' || '0' }}
+          DRY: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           set -euo pipefail
           bash scripts/lint-dp1-dp5-release.sh --self-test
@@ -93,6 +94,9 @@ jobs:
               exit 1
             fi
             TARGET_SHA="$SHA"
+            # #7073: what this path releases is the version bump one_command.sh makes from $SHA. No full run of that
+            # commit can exist, so a real run stops here and says so. A dry run publishes nothing and goes on.
+            [ "$DRY" = 1 ] || { echo "::error::This way cannot release: the version commit it makes has no full test run. Release from main: bash scripts/release/prepare_bump.sh ${VERSION}, then --ship, then the autopilot.sh line it prints."; exit 1; }
           fi
           if ! git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
             echo "::error::Release commit $TARGET_SHA is not an ancestor of origin/main (R283)"

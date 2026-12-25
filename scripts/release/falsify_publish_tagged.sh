@@ -19,11 +19,13 @@ if [ "${1:-}" = --mutants ]; then
   mutm() { sed "$2" "$MK" > "$M/Makefile"; cmp -s "$MK" "$M/Makefile" && { echo "MUTANT $1 did not apply"; miss=$((miss+1)); return; }
     PUB_TAGGED_MAKEFILE="$M/Makefile" bash "$0" > /dev/null 2>&1 && { echo "MUTANT $1 SURVIVED"; miss=$((miss+1)); }; }
   mutm make-publish-check-dropped '/^\t\tbash scripts\/release\/sha_checks\.sh --full/d'
-  mutm make-publish-dirty-tree-allowed '/^\t\tst=\$\$(git status --porcelain)/d'
+  mutm make-publish-dirty-tree-allowed '/^\t\tst=\$\$(git status --porcelain /d'
+  mutm make-publish-hidden-files-pass 's/ --untracked-files=normal//'
   mut full-run-check-dropped 's/^  bash "\$HERE\/sha_checks.sh" --full "\$SHA" || die.*$/  :/'
   mut full-run-asked-of-head 's/^  bash "\$HERE\/sha_checks.sh" --full "\$SHA" || die/  bash "$HERE\/sha_checks.sh" --full "$(git rev-parse HEAD)" || die/'
   mut full-run-after-checkout '/^  bash "\$HERE\/sha_checks.sh" --full/{h;d;};/^  git checkout -q --detach "\$SHA"/{G;}'
-  mut dirty-tree-allowed 's/^  \[ -z "\$(git status --porcelain 2>\/dev\/null)" \] || die.*$/  :/'
+  mut dirty-tree-allowed 's/^  \[ -z "\$(git status --porcelain .*$/  :/'
+  mut hidden-files-pass 's/ --untracked-files=normal//'
   mut tag-fetch-forced 's|"refs/tags/\$T:refs/tags/\$T" \|\| die|"+refs/tags/$T:refs/tags/$T" \|\| die|'
   mut crux-wait-skipped 's/^  \$CRUX_WAIT .*$/  :/'
   mut wait-tries-zeroed 's/^  WAIT_TRIES="\${PUB_TAGGED_WAIT_TRIES:-30}"$/  WAIT_TRIES=0/'

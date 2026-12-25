@@ -295,10 +295,12 @@ for ref in json.load(sys.stdin):
     [ "$rc" = 0 ] || { echo "$PROG: REFUSED to cut $tag -- $gate (#4328 C4)" >&2; emit result fleet-red; return 1; }
     # 0b. The jobs read above are a quick run's. A tag also needs a green FULL run of ci.yml on exactly this commit.
     #     Asked before a dry run answers, and so again by the real cut.
-    local full
-    full=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/sha_checks.sh" --full "$D_HEAD_SHA" 2>&1) || {
+    local full frc=0 why="no green full CI run on its commit, and only a commit of main can get one (gh workflow run ci.yml --ref main)"
+    full=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/sha_checks.sh" --full "$D_HEAD_SHA" 2>&1) || frc=$?
+    [ "$frc" != 4 ] || why="the full run of its commit could not be read, so nothing is known about it"
+    [ "$frc" = 0 ] || {
         summary "full run: $full"
-        echo "$PROG: REFUSED to cut $tag -- no green full CI run on its commit, and only a commit of main can get one (gh workflow run ci.yml --ref main)" >&2
+        echo "$PROG: REFUSED to cut $tag -- $why" >&2
         emit result no-full-run; return 1; }
     if [ "$dry" = 1 ]; then summary "(dry run: no tag, release or dispatch written)"; emit result dry-run; return 0; fi
 

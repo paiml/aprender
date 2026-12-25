@@ -23,7 +23,7 @@ main() {
   CRUX_WAIT="${PUB_TAGGED_CRUX_WAIT:-bash $HERE/crux_bundle_wait.sh}"
   WAIT_TRIES="${PUB_TAGGED_WAIT_TRIES:-30}"
   POLL="${PUB_TAGGED_POLL:-60}"
-  [ -z "$(git status --porcelain 2>/dev/null)" ] || die "the tree is not clean; nothing published"
+  [ -z "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ] || die "the tree is not clean; nothing published"
   # No --force: a local tag that differs from the remote's is a refusal, never a move.
   git fetch -q "$REMOTE" "refs/tags/$T:refs/tags/$T" || die "tag $T is not on $REMOTE (or differs from the local tag); nothing published"
   SHA=$(git rev-parse --verify --quiet "refs/tags/$T^{commit}") || die "tag $T does not resolve to a commit"
