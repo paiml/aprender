@@ -20,7 +20,17 @@ impl MvuApp for Counter {
         Vec::new()
     }
     fn state_node(&self) -> StateNode {
-        StateNode::Null
+        // What the page shows, for comparisons and for the digest.
+        StateNode {
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 20.0,
+            visible: true,
+            dirty: false,
+            label: self.0.to_string(),
+            children: Vec::new(),
+        }
     }
 }
 
