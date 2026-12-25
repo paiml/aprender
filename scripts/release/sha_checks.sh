@@ -84,6 +84,114 @@ main() {
     return "$rc"
 }
 
+# full_judge SHA < rows. THE RULE: among the schedule and workflow_dispatch runs of ci.yml on exactly SHA, the
+# newest FINISHED one decides, and in that one run (its newest attempt) the run itself and x86-main,
+# determinism, every workspace-test-shard leg, workspace-test and gate all concluded success. "Newest" is
+# read both ways, last created and last to finish: where they differ, both must pass.
+# A run still going beside a finished one does not take its verdict away (it has replaced nothing, and a
+# scheduled run would otherwise block every release while it runs): the ok line names it. Two exceptions
+# refuse: it has already failed one of those jobs, so it is a newer red; or it is a RE-RUN, whose earlier
+# verdict, which may have been red, is no longer shown.
+# EXIT 0 green · 1 a run is red · 3 no finished full run to judge yet · 4 not measured (the number of shard
+# legs is that of matrix-pins.workspace-test-shard at SHA, the one count ci.yml is held to).
+# ONLY A RUN FROM main COUNTS: started by hand on another branch, ci.yml skips the heavy jobs, so such a run says
+# nothing about the commit. The refusal names it. A branch GitHub no longer shows is not taken for main.
+full_judge() {
+    awk -F'\t' -v sha="$1" '
+    function say(rc, why) { print "bad full-run -- " why; code = rc; exit rc }
+    function look(id,    i, k, p, part, listed) {
+        if (cut[id] != 0) say(4, "the job list of run " id " was cut off: not measured")
+        if (cc[id] != "SUCCESS") p = "; the run concluded " cc[id]
+        for (i = 1; i <= nneed; i++) {
+            k = id SUBSEP need[i]; listed[need[i]] = 1
+            if (!(k in job)) p = p "; " need[i] " missing"
+            else if (job[k] != "COMPLETED SUCCESS") p = p "; " need[i] " " job[k]
+        }
+        for (k in job) { split(k, part, SUBSEP)    # a leg beyond the pinned ones counts too
+            if (part[1] == id && part[2] ~ /^workspace-test-shard/ && !(part[2] in listed) && job[k] != "COMPLETED SUCCESS")
+                p = p "; " part[2] " " job[k] }
+        if (p != "") say(1, "ci.yml run " id " (" full[id] ") on " substr(sha, 1, 10) " is not a green full run" p)
+    }
+    $1 == "OID" { if ($2 == sha) seen = 1; else other = $2 }
+    $1 == "PAGE" { more = $2 }
+    $1 == "PIN" {
+        if ($2 ~ /^[A-Za-z]/) { pins = ($2 ~ /^matrix-pins:/); mine = 0; if (pins) shards = 0 }
+        else if (pins && $2 ~ /^  [A-Za-z]/) mine = ($2 ~ /^  workspace-test-shard:/)
+        else if (mine && $2 ~ /^    - [{]shard: [0-9]+, shards: [0-9]+[}]/) shards++ }
+    $1 == "RUN" {
+        if ($4 != "schedule" && $4 != "workflow_dispatch") quick = quick " " $4
+        else if ($10 != "main") off = off " " $2 " from " ($10 == "-" ? "an unknown branch" : $10)
+        else { full[$2] = $4; att[$2] = $3; st[$2] = $5; cc[$2] = $6; made[$2] = $7; ended[$2] = $8; cut[$2] = $9 } }
+    $1 == "JOB" { k = $2 SUBSEP $3; if (!(k in job) || $4 " " $5 != "COMPLETED SUCCESS") job[k] = $4 " " $5 }
+    END {
+        if (code) exit code
+        if (other != "" || !seen) say(4, "GitHub did not answer about commit " sha ": not measured")
+        if (more != "false") say(4, "the list of runs was cut off: not measured")
+        if (shards < 1) say(4, "cannot read the shard count from ci/sections.yml at this commit: not measured")
+        nneed = split("x86-main|determinism|workspace-test|gate", need, "|")
+        for (i = 1; i <= shards; i++) need[++nneed] = "workspace-test-shard (" i ", " shards ")"
+        for (id in full) {
+            if (st[id] != "COMPLETED") {
+                if (att[id] > 1) say(3, "run " id " is being re-run (attempt " att[id] ") and its earlier verdict is not shown: wait for it")
+                for (i = 1; i <= nneed; i++) if (job[id, need[i]] ~ /FAILURE|TIMED_OUT/)
+                    say(1, "run " id " is still going and has already failed " need[i])
+                going = going " " id
+                continue
+            }
+            if (newest == "" || made[id] > made[newest] || (made[id] == made[newest] && id + 0 > newest + 0)) newest = id
+            if (last == "" || ended[id] > ended[last] || (ended[id] == ended[last] && id + 0 > last + 0)) last = id
+        }
+        how = ": a full run is a schedule or workflow_dispatch run of ci.yml from main on exactly this commit"
+        if (off != "") how = "; not counted, not from main:" off how
+        if (newest == "") {
+            if (going != "") say(3, "the full run" going " is still running and none has finished: wait for it")
+            if (quick != "") say(3, "only quick runs (" substr(quick, 2) ") on this commit, which skip part of the tests" how)
+            say(3, "no run of ci.yml on this commit" how)
+        }
+        look(newest)
+        if (last != newest) look(last)
+        printf "ok full-run -- ci.yml run %s attempt %s (%s) on %s: the run and %d jobs SUCCESS%s\n", newest, att[newest],
+            full[newest], substr(sha, 1, 10), nneed, (going == "" ? "" : " (still running, not counted:" going ")")
+    }'
+}
+
+# full_judge_self_test: the judge on planted rows, no GitHub. The mode that reads such rows comes next.
+full_judge_self_test() {
+    local A got head T=$'\t' G H R
+    A=$(printf 'a%.0s' {1..40})
+    head=$(printf 'OID\t%s\nPAGE\tfalse\nPIN\tmatrix-pins:\nPIN\t  workspace-test-shard:\nPIN\t    - {shard: 1, shards: 1}' "$A")
+    g() { # g <run id> <event> [branch, else main] -> the rows of one green run
+        local j
+        printf 'RUN\t%s\t1\t%s\tCOMPLETED\tSUCCESS\t%s\t%s\t0\t%s\n' "$1" "$2" "$1" "$1" "${3:-main}"
+        for j in x86-main determinism 'workspace-test-shard (1, 1)' workspace-test gate; do printf 'JOB\t%s\t%s\tCOMPLETED\tSUCCESS\n' "$1" "$j"; done
+    }
+    G=$(g 1000 schedule); H=$(g 1001 schedule)                      # a green full run, and a later one
+    R=${H//COMPLETED${T}SUCCESS/COMPLETED${T}FAILURE}               # the later one, red
+    w() { # w <name> <want rc> <words the line must hold> <rows>
+        full_judge "$A" <<<"$4" > "$d/out" 2>&1; got=$?; n=$((n + 1))
+        if [ "$got" = "$2" ] && grep -qF -- "$3" "$d/out"; then printf 'ok    %-44s rc=%s\n' "$1" "$got"
+        else printf 'FAIL  %-44s rc=%s want %s [%s]: %s\n' "$1" "$got" "$2" "$3" "$(cat "$d/out")"; fail=1; fi
+    }
+    w full_green_control                    0 'run 1000 attempt 1 (schedule)' "$head"$'\n'"$G"
+    w a_green_quick_push_run_on_this_commit 3 'only quick runs (push)' "$head"$'\n'"$(g 1000 push)"
+    w full_run_with_one_heavy_job_skipped   1 'x86-main COMPLETED SKIPPED' "$head"$'\n'"${G/x86-main${T}COMPLETED${T}SUCCESS/x86-main${T}COMPLETED${T}SKIPPED}"
+    w one_shard_leg_missing                 1 'workspace-test-shard (1, 1) missing' "$head"$'\n'"${G/workspace-test-shard (1, 1)/other}"
+    w gate_failed                           1 'gate COMPLETED FAILURE' "$head"$'\n'"${G/gate${T}COMPLETED${T}SUCCESS/gate${T}COMPLETED${T}FAILURE}"
+    w run_red_though_the_named_jobs_passed  1 'the run concluded FAILURE' "$head"$'\n'"${G/schedule${T}COMPLETED${T}SUCCESS/schedule${T}COMPLETED${T}FAILURE}"
+    w newer_red_beside_older_green          1 'run 1001' "$head"$'\n'"$G"$'\n'"$R"
+    w running_beside_older_green            0 'still running, not counted: 1001' "$head"$'\n'"$G"$'\n'"${H//COMPLETED/IN_PROGRESS}"
+    w only_a_running_full_run               3 'is still running and none has finished' "$head"$'\n'"${H//COMPLETED/IN_PROGRESS}"
+    w no_run_at_all                         3 'no run of ci.yml on this commit' "$head"
+    w answer_about_another_commit           4 'did not answer about commit' "${head/$A/b}"$'\n'"$G"
+    w answer_cut_off                        4 'the list of runs was cut off' "${head/PAGE${T}false/PAGE${T}true}"$'\n'"$G"
+    w job_list_cut_off                      4 'the job list of run 1000 was cut off' "$head"$'\n'"${G/1000${T}0${T}main/1000${T}1${T}main}"
+    w shard_count_unreadable                4 'cannot read the shard count' "${head%$'\n'*}"$'\n'"$G"
+    H=$(g 1001 workflow_dispatch fix/x)                             # by hand from another branch: the heavy jobs skip
+    w newer_hand_run_off_main_beside_a_green 0 'run 1000' "$head"$'\n'"$G"$'\n'"${H/x86-main${T}COMPLETED${T}SUCCESS/x86-main${T}COMPLETED${T}SKIPPED}"
+    w only_a_hand_run_off_main              3 '1001 from fix/x' "$head"$'\n'"$H"
+    w full_run_of_an_unreadable_branch      3 '1000 from an unknown branch' "$head"$'\n'"$(g 1000 schedule -)"
+}
+
 self_test() {
     local d A B fail=0 n=0 got want
     d=$(mktemp -d) || return 2
@@ -140,6 +248,7 @@ self_test() {
     (unset SHA_CHECKS_EVENT; SHA_CHECKS_TSV="$d/ev_push.tsv" main "$A" "CI:workspace-test") > "$d/out" 2>&1; got=$?; n=$((n + 1))
     if [ "$got" = 0 ]; then echo "ok    unset_event_accepts_push           rc=0"
     else echo "FAIL  unset_event_accepts_push rc=$got: $(cat "$d/out")"; fail=1; fi
+    full_judge_self_test
     rm -rf "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "sha_checks self-test: $n/$n"; return 0; fi
     echo "sha_checks self-test: FAILED"; return 1
