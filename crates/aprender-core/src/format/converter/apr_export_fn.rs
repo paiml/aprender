@@ -130,8 +130,8 @@ fn enforce_export_completeness(
 
 /// Detect architecture from APR metadata for completeness checking.
 fn detect_apr_architecture_for_completeness(apr_path: &Path) -> Option<&'static str> {
-    let data = fs::read(apr_path).ok()?;
-    let reader = crate::format::v2::AprV2Reader::from_bytes(&data).ok()?;
+    let data = crate::bundle::FileBytes::open(apr_path).ok()?;
+    let reader = crate::format::v2::AprV2ReaderRef::from_bytes(&data).ok()?;
     let metadata = reader.metadata();
     let arch = metadata.architecture.as_deref().or_else(|| {
         let mt = &metadata.model_type;

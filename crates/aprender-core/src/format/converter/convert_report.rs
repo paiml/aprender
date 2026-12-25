@@ -177,20 +177,20 @@ fn check_apr_tensor_sizes<'a>(
 
 /// Load APR tensors and dequantize to F32 (PMAT-174, GH-196 fix)
 ///
-/// Uses `AprV2Reader` for correct parsing of v2 format files produced by
+/// Uses `AprV2ReaderRef` for correct parsing of v2 format files produced by
 /// `AprV2Writer`. Falls back to manual v1 parsing for legacy files.
 ///
 /// Handles all APR dtypes: F32, F16, BF16, Q4_K, Q6_K, Q8_0
 fn load_apr_tensors_f32(path: &Path) -> Result<BTreeMap<String, (Vec<f32>, Vec<usize>)>> {
-    use crate::format::v2::AprV2Reader;
+    use crate::format::v2::AprV2ReaderRef;
     use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
 
-    let data = fs::read(path).map_err(|e| AprenderError::FormatError {
+    let data = crate::bundle::FileBytes::open(path).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to read APR file: {e}"),
     })?;
 
-    // Use AprV2Reader for correct v2 format parsing
-    let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+    // Use AprV2ReaderRef for correct v2 format parsing
+    let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to parse APR file: {e:?}"),
     })?;
 
