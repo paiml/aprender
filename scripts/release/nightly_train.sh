@@ -1574,6 +1574,33 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
     row lanes_a_quiet_build_leg_is_not_measured 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q quiet "" none
     row lanes_an_older_run_does_not_stand_in_for_a_quiet_leg 0 "1 of 2 required job(s) present" "RELEASABLE H=" -- st_q older "$ST_C" quiet
     row lanes_a_newer_red_run_that_cannot_be_read_stops_the_older_green 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_q unread "$ST_C" unread
+    # st_new NAME HEAD JOB...: run 900 is green on C; run 901, newer and on HEAD, has these jobs (none: an empty list)
+    st_new() {
+        local f="$tmp/new/$1" h="$2" x=x86_64-unknown-linux-gnu a=aarch64-unknown-linux-gnu; shift 2; mkdir -p "$f"; : > "$f/jobs.json.log"
+        local ST_IR_LANES="$ST_IR_LANES
+$(grep '^deep-bins-build;' <<<"$LANES")"
+        printf '{"total_count":4,"jobs":[%s,%s,%s,%s]}\n' "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" \
+            "$(ir_job "$x on yoga" completed '"success"' "$ST_C" success)" "$(ir_job "$a on gx10" completed '"success"' "$ST_C" success)" > "$f/jobs.json"
+        printf '{"total_count":%s,"jobs":[%s]}\n' "$#" "$(IFS=,; printf '%s' "$*")" > "$f/n.json"
+        jq -c --slurpfile o "$f/jobs.json" --slurpfile n "$f/n.json" --arg h "$h" '
+            def seen($l): [$l[0].jobs[] | {name, status: (.status | ascii_upcase), conclusion: ((.conclusion // "") | ascii_upcase), startedAt: "s", completedAt: "e"}];
+            .data.w1.runs.nodes[0].checkSuite.checkRuns.nodes = seen($o)
+            | .data.w1.runs.nodes += [.data.w1.runs.nodes[0] | .databaseId = 901 | .createdAt = "2026-10-04T03:30:00Z" | .checkSuite.commit.oid = $h
+                | .checkSuite.checkRuns.nodes = seen($n) | if any($n[0].jobs[]; .status != "completed") then .checkSuite.status = "IN_PROGRESS" else . end]' "$tmp/ir/gql.json" > "$f/gql.json"
+        printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
+        COMMIT="$ST_C"; INRUN=""; CALLS=0
+        PATH="$tmp/ir/bin:$PATH" STUB_WF="$tmp/ir/wf.json" STUB_GQL="$f/gql.json" STUB_LJOBS="$f/jobs.json" STUB_NJOBS="$f/n.json" STUB_MJOBS="$f/m.json" LANES="$ST_IR_LANES" fetch "$f" "$f/cache"
+        decide "$ST_IR_LANES" "$f" 2026-10-04T06:00:00Z; cat "$f/line" "$f/lanes.tsv"
+    }
+    local died; died="$(ir_job cleanroom-gpu completed '"failure"' "$ST_C" skipped)"
+    row lanes_a_newer_run_that_died_before_its_assert_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new died "$ST_C" "$died"
+    row lanes_a_run_off_c_that_names_c_and_died_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new named "$ST_X" "$died" '{"name":"night commit","status":"completed","conclusion":"success","steps":[{"name":"night commit '"$ST_C"'","conclusion":"success"}]}'
+    row lanes_a_dead_job_beside_a_green_sibling_is_red 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new sib "$ST_X" "$died" "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)"
+    row lanes_a_newer_run_still_queued_is_not_read_past 0 "in progress: run 901" "RELEASABLE H=" -- st_new queued "$ST_C" "$(ir_job cleanroom-gpu queued null)"
+    row lanes_a_newer_success_that_never_asserted_is_not_measured 0 "never said they checked out the commit: cleanroom-gpu" "RELEASABLE H=" -- st_new noassert "$ST_C" "$(ir_job cleanroom-gpu completed '"success"')"
+    row lanes_a_newer_empty_job_list_is_a_failed_read 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_new empty "$ST_C"
+    row lanes_a_failed_asset_build_is_red 0 "NOT RELEASABLE: deep-bins-build, 901" "RELEASABLE H=" -- st_new asset "$ST_C" "$(ir_job 'all [[bin]]s x86_64-unknown-linux-gnu on yoga' completed '"failure"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
+    row lanes_green_asset_builds_count_as_on_main 0 "$(printf 'green\t%s -unknown-linux-gnu on \t901' "$INRUN_WF")" "" -- st_new assets "$ST_C" "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"success"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
