@@ -129,6 +129,7 @@ import ProvableContracts.Theorems.Softmax.PartitionOfUnity
 import ProvableContracts.Theorems.Softmax.ShiftInvariance
 import ProvableContracts.Theorems.Sparse.SpMVLinear
 import ProvableContracts.Theorems.Tokenizer.ByteGlyph
+import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
 import ProvableContracts.Theorems.Transpose.Involution
 

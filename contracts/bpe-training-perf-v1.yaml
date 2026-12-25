@@ -27,11 +27,11 @@
 # ─────────────────────────────────────────────────────────────
 
 contract_id: C-BPE-TRAIN-PERF
-version: 1.3.0
+version: 1.4.0
 status: PROPOSED
 
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   created: "2026-04-20"
   updated: "2026-12-25"
   changelog:
@@ -70,6 +70,14 @@ metadata:
        proved in Lean (ProvableContracts.Theorems.Tokenizer.MergeIds), and
        FALSIFY-BPE-TRAIN-PERF-006. BTP-MON-005 now says that the vocabulary
        grows by one exactly when the merged string is new."
+    - "1.4.0 (2026-12-25): aprender-core's BpeTokenizer::train (the trainer
+       of `apr tokenize apply`) recounted every pair of the corpus for each
+       merge (FND-20261224-core-bpe-train-full-recount-per-merge). It now
+       uses the method of train_step: symbol ids, counts kept up to date, a
+       pair-to-words index and a lazy max-heap, with the lex-min tie-breaker
+       (before, HashMap order chose among equal counts). Adds BTP-INV-008,
+       proved in Lean (ProvableContracts.Theorems.Tokenizer.MergeHeap), and
+       FALSIFY-BPE-TRAIN-PERF-007."
   author: PAIML Engineering
   description: >
     Performance + determinism contract for the aprender-train BPE
@@ -219,6 +227,36 @@ proof_obligations:
         proved: that the Rust code follows the model. Tied to the code by
         FALSIFY-BPE-TRAIN-PERF-006.
 
+  - id: BTP-INV-008
+    type: invariant
+    property: "The kept counts and the lazy heap choose the merge a full recount of the corpus would choose"
+    formal: "Covers(cnt, heap) ∧ top(heap) fresh ⇒ pair(top) = argmax_lexmin cnt; cnt after merge = cnt + Σ_{w ∋ p} mult(w)·(pairs(merge w) − pairs(w))"
+    applies_to: "aprender-core BpeTokenizer::train (bpe_merge_loop); the same method as train_step"
+    lean:
+      theorem: ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice
+      module: ProvableContracts.Theorems.Tokenizer.MergeHeap
+      status: proved
+      depends_on:
+        - ProvableContracts.Tokenizer.MergeHeap.recount_choice_unique
+        - ProvableContracts.Tokenizer.MergeHeap.drop_stale_covers
+        - ProvableContracts.Tokenizer.MergeHeap.refresh_covers
+        - ProvableContracts.Tokenizer.MergeHeap.no_refresh_breaks_covers
+        - ProvableContracts.Tokenizer.MergeHeap.mergeWord_eq_self
+        - ProvableContracts.Tokenizer.MergeHeap.mergeWord_changes
+        - ProvableContracts.Tokenizer.MergeHeap.total_after_merge
+      mathlib_imports:
+        - Mathlib.Data.List.Basic
+        - Mathlib.Data.Int.Basic
+        - Mathlib.Tactic.Ring
+      notes: >-
+        A heap that holds the current count of every pair still present, with a
+        fresh top, yields the pair a full recount picks (largest count, smaller
+        pair on ties); dropping stale tops and pushing every touched pair keep
+        that; without the push it fails. A merge leaves words without the pair
+        unchanged, and old-minus-new pairs of the visited words give the counts
+        of the merged corpus. Not proved: that the Rust code follows the model,
+        and i64 overflow. Tied to the code by FALSIFY-BPE-TRAIN-PERF-007.
+
 kernel_structure:
   phases:
     - name: init_state
@@ -334,6 +372,19 @@ falsification_tests:
     if_fails: >
       A merge of an existing string took the fresh id `vocab.len()`, which
       does not grow, so the next new token reused it.
+
+  - id: FALSIFY-BPE-TRAIN-PERF-007
+    rule: "Kept counts choose what a full recount chooses (BTP-INV-008)"
+    prediction: >
+      On 240 random corpora BpeTokenizer::train gives the vocabulary and the
+      merges of a plain recount of every pair before every merge (lex-min on
+      ties), and those of the old code wherever no two pairs tie; every
+      document decodes back to itself.
+    test: >
+      `cargo test -p aprender-core --lib bpe_training_matches_a_full_recount_per_merge`.
+    if_fails: >
+      A count was not updated for a visited word, a word holding the pair was
+      not visited, or a stale heap entry was taken as current.
 
 # ─────────────────────────────────────────────────────────────
 # Acceptance gates

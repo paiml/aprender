@@ -371,6 +371,21 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: that the Rust code follows this model. The two hash maps are modelled as one function
   from token to id.
 
+**`ProvableContracts.Theorems.Tokenizer.MergeHeap`**
+- Proved: if the heap holds an entry with the current count for every pair that is still there,
+  and the entry on top is current, its pair is the one a full count of the corpus would merge: the
+  largest count, the smaller pair on equal counts. Throwing away an outdated top keeps that true,
+  and so does pushing one entry for each pair whose count changed; without that push it can fail.
+  A merge leaves a word without the pair as it is, so the code may visit only the words that hold
+  the pair, and taking off the old pairs of those words and adding their new ones gives the counts
+  of the merged corpus.
+- Code: `bpe_merge_loop` in `crates/aprender-core/src/text/tokenize/bpe_training.rs`, used by
+  `BpeTokenizer::train` and `train_with_special_tokens`.
+- Test: `bpe_training_matches_a_full_recount_per_merge`, against a full recount kept in the test,
+  and against the old code wherever no two pairs tie.
+- Not proved: that the Rust code follows this model, and that `i64` counts do not overflow. The
+  model writes a pair as one number; the code compares `(left, right)` in the same order.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
