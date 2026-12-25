@@ -90,6 +90,20 @@ fn falsify_sa_010_tiny_temperature_gives_finite_values() {
     assert_eq!(scaled(&[f32::NEG_INFINITY, 7.0], 0.7)[0], f32::NEG_INFINITY);
 }
 
+/// The rows of `cases` in the Lean file: logits, `e` for the temperature 2^-e, and `(a, b)` for each
+/// value a * 2^b that `scaled` gives. Every number in them is exact in an f32.
+#[test]
+fn falsify_sa_010_scaled_gives_the_rows_of_the_lean_table() {
+    const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/TinyTemperature.lean");
+    type Row = (Vec<f32>, i32, Vec<(f64, i32)>);
+    for (logits, e, values) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+        let temperature = 2.0_f64.powi(-e) as f32;
+        let values = values.iter().map(|v| (v.0 * 2.0_f64.powi(v.1)) as f32);
+        let values: Vec<f32> = values.collect();
+        assert_eq!(scaled(&logits, temperature), values, "{logits:?} / 2^-{e}");
+    }
+}
+
 /// The largest quotient is exactly the lowest f32, which the other one is raised to: both would be
 /// equal, and the likeliest token would share the draws.
 #[test]
