@@ -1,5 +1,5 @@
 {
-  "tree_sha": "81478b700eae2ba2d081cc2eb4feb5186c309166",
+  "tree_sha": "07de7ba1b67ac4ddc26976609e52641e4053a27f",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "184/184",
+  "challenges_closed": "209/209",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "7fdc55f55a96f33d94faa916ecf45ac041c03127513a4c05f8e5576f48d59e60",
+      "blake3": "e259745e536eb3c6576b1613b31a8a7797433eafd4de3d33c03df7afa004c3a8",
       "theorems": []
     },
     {
@@ -642,6 +642,28 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/RequestFields.lean",
+      "blake3": "0381a2a111601a884ad9e751bb9080c117fa1679ed45dd0a2c06960e544003da",
+      "theorems": [
+        "ProvableContracts.RequestFields.one_row_for_each_name",
+        "ProvableContracts.RequestFields.unknown_field_is_refused",
+        "ProvableContracts.RequestFields.names_that_always_pass",
+        "ProvableContracts.RequestFields.number_is",
+        "ProvableContracts.RequestFields.row_of",
+        "ProvableContracts.RequestFields.nothing_is_dropped",
+        "ProvableContracts.RequestFields.min_p_keeps_all",
+        "ProvableContracts.RequestFields.sampler_values",
+        "ProvableContracts.RequestFields.counts_are_whole",
+        "ProvableContracts.RequestFields.cases_are_complete",
+        "ProvableContracts.RequestFields.cases_hold",
+        "ProvableContracts.RequestFields.the_names",
+        "ProvableContracts.RequestFields.limit_keeps_to_both",
+        "ProvableContracts.RequestFields.limit_cases_hold",
+        "ProvableContracts.RequestFields.roles_stay_apart",
+        "ProvableContracts.RequestFields.role_cases_hold"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/LU/Existence.lean",
       "blake3": "94c39121c02ab729be0a96ec9ed1db79e09ec4fa60f3beb854d862d6e37001f0",
       "theorems": [
@@ -772,6 +794,32 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sampling/SeededDraw.lean",
+      "blake3": "581028446b339b0f01683ab2aa9e1f3790964088070770d784f6324eda054289",
+      "theorems": [
+        "ProvableContracts.Sampling.SeededDraw.sum_pos",
+        "ProvableContracts.Sampling.SeededDraw.probs_pos",
+        "ProvableContracts.Sampling.SeededDraw.probs_sum",
+        "ProvableContracts.Sampling.SeededDraw.kept_ne_nil",
+        "ProvableContracts.Sampling.SeededDraw.walk_iff",
+        "ProvableContracts.Sampling.SeededDraw.walk_ends",
+        "ProvableContracts.Sampling.SeededDraw.draw_is_kept",
+        "ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part",
+        "ProvableContracts.Sampling.SeededDraw.drawn_iff_in_its_part",
+        "ProvableContracts.Sampling.SeededDraw.share_is_probability",
+        "ProvableContracts.Sampling.SeededDraw.share_is_softmax",
+        "ProvableContracts.Sampling.SeededDraw.past_the_end_the_last",
+        "ProvableContracts.Sampling.SeededDraw.top_k_alone",
+        "ProvableContracts.Sampling.SeededDraw.cut_spec",
+        "ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part",
+        "ProvableContracts.Sampling.SeededDraw.first_largest_spec",
+        "ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked",
+        "ProvableContracts.Sampling.SeededDraw.draw_sees_the_weights",
+        "ProvableContracts.Sampling.SeededDraw.draw_cases_hold",
+        "ProvableContracts.Sampling.SeededDraw.pick_cases_hold"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sampling/TemperatureScaling.lean",
       "blake3": "01d684c4bbd4950407bf52e171ac0b33ae9358658317eead2be6e959ba706ce3",
       "theorems": [
@@ -806,6 +854,19 @@
         "ProvableContracts.Sampling.topk_separates",
         "ProvableContracts.Sampling.topk_zero_keeps_all",
         "ProvableContracts.Sampling.topk_one_is_argmax"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/TopKSelect.lean",
+      "blake3": "826cae53c17d66fe93975b6ca9a0a483c98b86ba28d81623dc55655c8f8f807f",
+      "theorems": [
+        "ProvableContracts.Sampling.TopKSelect.Before.asymm",
+        "ProvableContracts.Sampling.TopKSelect.one_order",
+        "ProvableContracts.Sampling.TopKSelect.sorted_is_in_order",
+        "ProvableContracts.Sampling.TopKSelect.select_is_sort_and_cut",
+        "ProvableContracts.Sampling.TopKSelect.value_alone_is_not_enough",
+        "ProvableContracts.Sampling.TopKSelect.fullSort_sorted",
+        "ProvableContracts.Sampling.TopKSelect.cases_hold"
       ]
     },
     {
