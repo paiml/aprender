@@ -57,6 +57,34 @@ equations:
     formula: 'the prompt of each conversation in the table, character by character'
     domain: 9 rows in Qwen4Messages.lean, every role, thinking on and off; the Rust test reads them too
     lean_theorem: ProvableContracts.Inference.Qwen4Messages.cases_hold
+  qwen4_answer:
+    formula: |
+      A = answer(pick, stops, prompt, n): A[i] = pick(prompt ++ A[..i]) and A[i] not in stops;
+      |A| <= n; |A| < n <=> pick(prompt ++ A[..i]) in stops for some i < n
+    domain: any model and sampler (pick), any stop tokens, any budget n
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.answer_ends_at_a_stop_token_or_the_budget
+  qwen4_finish_reason:
+    formula: |
+      reason = "stop" if |A| < min(max_tokens, max_ctx - |prompt|) else "length"
+      reason = "stop" <=> a stop token was picked within that budget
+    domain: as qwen4_answer
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.reason_is_true
+  qwen4_fits_the_context:
+    formula: '|prompt| + |A| <= max_ctx'
+    domain: '|prompt| < max_ctx, which is checked before the loop'
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.fits_the_context
+  qwen4_budget_is_used:
+    formula: '|A| <= max_tokens; reason = "length" => |A| = min(max_tokens, max_ctx - |prompt|)'
+    domain: as qwen4_answer
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.budget_is_used
+  qwen4_answer_cases:
+    formula: 'the answer in each row of the table: seed of a made-up model, stop tokens, prompt, budget'
+    domain: 16 rows in DecodeLoop.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.cases_hold
+  qwen4_finish_reason_cases:
+    formula: 'the reason in each row of the table: |A|, max_tokens, max_ctx, |prompt|'
+    domain: 13 rows in DecodeLoop.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.Inference.DecodeLoop.reason_cases_hold
   template_dict_get:
     formula: |
       get(d, k, default) = v if (k, v) is in d, also if v is none; else default, or none without one
@@ -515,6 +543,13 @@ proof_obligations:
       prompt say the same, message by message, so none is lost or moved. Proved for
       the template and the texts named in the equation qwen4_prompt.
     applies_to: qwen4_prompt
+  - id: ASOC-INV-024
+    type: invariant
+    property: >
+      QWEN4-TRUE-END (#8079): an answer of a Qwen4 file holds no stop token, is at most
+      max_tokens long and fits the context with its prompt. finish_reason is "stop" exactly
+      when a stop token was picked within that budget, else "length".
+    applies_to: qwen4_finish_reason
   - id: ASOC-INV-025
     type: invariant
     property: >
@@ -865,6 +900,18 @@ falsification_tests:
     test: 'cargo test -p aprender-serve --lib falsify_qwen4_prompt_8079_every_message_is_in_the_prompt'
     expected_output: "test result: ok"
     if_fails: 'The renderer or the template lost, moved or changed a message, or the Lean model is no longer the prompt.'
+  - id: FALSIFY-QWEN4-END-8079
+    name: an_answer_ends_at_a_stop_token_or_the_budget
+    prediction: 'For 8000 made-up models and every budget from 0 to 6, with and without a stop token, the Qwen4 decode loop gives the answer of the Lean model (Inference/DecodeLoop.lean) and streams the same tokens. An answer shorter than the budget has a stop token as its next pick; one as long as the budget holds none.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget'
+    expected_output: "test result: ok"
+    if_fails: 'An answer runs on past an end mark or its budget, or loses a token.'
+  - id: FALSIFY-QWEN4-REASON-8079
+    name: the_reason_is_that_of_the_lean_model
+    prediction: 'On a small qwen4exp GGUF opened with a context of 16, finish_reason is "stop" exactly when the answer is shorter than max_tokens and than what the prompt leaves of the context, for every length up to 20.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_reason_8079_the_reason_is_that_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'finish_reason says "stop" of an answer the budget or the context cut, or "length" of one that ended.'
   - id: FALSIFY-TEMPLATE-GET-8079
     name: dict_get_is_that_of_the_lean_model
     prediction: 'For the 64 dicts with up to three keys that hold none, an empty text or a text, every key, one missing key, and no default, none or a text as default, dict_get gives the value of the Lean model (Inference/DictGet.lean) and never undefined.'

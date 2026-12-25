@@ -223,6 +223,19 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   of the Lean file, where each row is proved for the model, and asks the renderer for the same rows.
 - Not proved: that the renderer follows the template, and what the tokenizer does with the prompt.
 
+**`ProvableContracts.Theorems.Inference.DecodeLoop`**
+- Proved, for every model, sampler, budget and list of stop tokens: an answer holds no stop token, is
+  at most the budget long, and is shorter exactly when a stop token was picked. So `finish_reason`
+  is true: `stop` for an answer that ended, `length` for one the budget or the context cut.
+- Proved too: the prompt and its answer fit the context, no answer is longer than `max_tokens`, and
+  one that ends for `length` has every token the two allow.
+- Code: `run_timed_phases_streaming_stops` in `crates/apr-cli/src/commands/qwen4_bench_metrics.rs`
+  and `finish_reason` in `crates/apr-cli/src/commands/qwen4_run.rs`, both for Qwen4 files.
+- Tests: `falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget` and
+  `falsify_qwen4_reason_8079_the_reason_is_that_of_the_lean_model`. Each reads its table of cases
+  out of the Lean file, where the rows are proved for the model.
+- Not proved: which tokens of a file are stop tokens.
+
 **`ProvableContracts.Theorems.Inference.DictGet`**
 - Proved: `dict.get` in a chat template gives the value stored under the key, also if that value is
   `none`. A missing key gives the default, or `none` without one. Most of this is the definition.
