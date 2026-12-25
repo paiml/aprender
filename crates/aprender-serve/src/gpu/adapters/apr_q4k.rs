@@ -22,6 +22,8 @@
 #![allow(clippy::similar_names)]
 
 #[cfg(feature = "cuda")]
+use super::apr_q4k_lmhead::{validate_apr_q4k_lm_head, AprQ4kLmHeadPolicy};
+#[cfg(feature = "cuda")]
 use crate::apr::AprV2Model;
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaExecutor;
@@ -192,6 +194,39 @@ fn norm_alias(hf_name: &str) -> Option<String> {
     None
 }
 
+/// Upload a single F32 tensor (or F16 converted to F32) to the norm gamma cache or weight cache.
+#[cfg(feature = "cuda")]
+fn upload_f32_tensor(
+    executor: &mut CudaExecutor,
+    norm_name: &str,
+    floats: &[f32],
+    dtype_label: &str,
+    lm_head_policy: AprQ4kLmHeadPolicy,
+) -> Result<usize> {
+    if floats.is_empty()
+        || (lm_head_policy == AprQ4kLmHeadPolicy::TiedEmbeddings && norm_name == "lm_head.weight")
+    {
+        return Ok(0);
+    }
+    if norm_name.contains("norm") {
+        let uploaded = executor
+            .cache_rmsnorm_gamma(norm_name, floats)
+            .map_err(|e| RealizarError::GpuError {
+                reason: format!("Failed to cache {dtype_label} norm {norm_name}: {e}"),
+            })?;
+        if let Some(alias) = norm_alias(norm_name) {
+            let _ = executor.cache_rmsnorm_gamma(&alias, floats);
+        }
+        Ok(uploaded)
+    } else {
+        executor
+            .load_weights(norm_name, floats)
+            .map_err(|e| RealizarError::GpuError {
+                reason: format!("Failed to upload {dtype_label} {norm_name}: {e}"),
+            })
+    }
+}
+
 /// Upload APR Q4K model weights to GPU via pool allocator.
 ///
 /// Quantized weights (Q4K, Q6K) go into a single pool allocation.
@@ -202,6 +237,7 @@ pub fn upload_apr_q4k_weights(
     model: &AprV2Model,
     executor: &mut CudaExecutor,
 ) -> Result<UploadResult> {
+    let lm_head_policy = validate_apr_q4k_lm_head(model)?;
     let raw_names: Vec<String> = model.tensor_names().into_iter().map(String::from).collect();
     // Normalize GGUF tensor names to HF convention (#167)
     let tensor_names: Vec<(String, String)> = raw_names
@@ -296,28 +332,8 @@ pub fn upload_apr_q4k_weights(
                     .chunks_exact(4)
                     .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect();
-
-                if norm_name.contains("norm") {
-                    // Cache under HF name
-                    let uploaded =
-                        executor
-                            .cache_rmsnorm_gamma(norm_name, &floats)
-                            .map_err(|e| RealizarError::GpuError {
-                                reason: format!("Failed to cache norm {norm_name}: {e}"),
-                            })?;
-                    total_bytes += uploaded;
-                    // Also cache under apr.layer_N.* alias (#168)
-                    if let Some(alias) = norm_alias(norm_name) {
-                        let _ = executor.cache_rmsnorm_gamma(&alias, &floats);
-                    }
-                } else {
-                    let uploaded = executor.load_weights(norm_name, &floats).map_err(|e| {
-                        RealizarError::GpuError {
-                            reason: format!("Failed to upload F32 {norm_name}: {e}"),
-                        }
-                    })?;
-                    total_bytes += uploaded;
-                }
+                total_bytes +=
+                    upload_f32_tensor(executor, norm_name, &floats, "F32", lm_head_policy)?;
                 num_f32 += 1;
             },
             "F16" | "f16" => {
@@ -328,28 +344,8 @@ pub fn upload_apr_q4k_weights(
                         half::f16::from_bits(bits).to_f32()
                     })
                     .collect();
-
-                if norm_name.contains("norm") {
-                    // Cache under HF name
-                    let uploaded =
-                        executor
-                            .cache_rmsnorm_gamma(norm_name, &floats)
-                            .map_err(|e| RealizarError::GpuError {
-                                reason: format!("Failed to cache F16 norm {norm_name}: {e}"),
-                            })?;
-                    total_bytes += uploaded;
-                    // Also cache under apr.layer_N.* alias (#168)
-                    if let Some(alias) = norm_alias(norm_name) {
-                        let _ = executor.cache_rmsnorm_gamma(&alias, &floats);
-                    }
-                } else {
-                    let uploaded = executor.load_weights(norm_name, &floats).map_err(|e| {
-                        RealizarError::GpuError {
-                            reason: format!("Failed to upload F16 {norm_name}: {e}"),
-                        }
-                    })?;
-                    total_bytes += uploaded;
-                }
+                total_bytes +=
+                    upload_f32_tensor(executor, norm_name, &floats, "F16", lm_head_policy)?;
                 num_f32 += 1;
             },
             other => {
@@ -1123,6 +1119,73 @@ fn per_head_rms_norm(
     }
 }
 
+#[cfg(feature = "cuda")]
+fn add_bias(dst: &mut [f32], bias: Option<&[f32]>) {
+    if let Some(b) = bias {
+        for (di, bi) in dst.iter_mut().zip(b.iter()) {
+            *di += *bi;
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn add_qkv_biases(
+    q: &mut [f32],
+    k: &mut [f32],
+    v: &mut [f32],
+    biases: Option<&(Option<Vec<f32>>, Option<Vec<f32>>, Option<Vec<f32>>)>,
+) {
+    if let Some((q_bias, k_bias, v_bias)) = biases {
+        add_bias(q, q_bias.as_deref());
+        add_bias(k, k_bias.as_deref());
+        add_bias(v, v_bias.as_deref());
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn forward_apr_q4k_lm_head(
+    executor: &mut CudaExecutor,
+    config: &AprQ4KConfig,
+    embedding_weight: &[f32],
+    final_normed: &[f32],
+) -> Result<Vec<f32>> {
+    let lm_head_key = "model.embed_tokens.weight";
+    let lm_head_output_key = "lm_head.weight";
+    if executor.has_quantized_weights(lm_head_output_key) {
+        quantized_gemv(
+            executor,
+            lm_head_output_key,
+            final_normed,
+            config.vocab_size,
+            config.hidden_dim,
+        )
+    } else if executor.has_weights(lm_head_output_key)
+        || executor.has_weights_f16(lm_head_output_key)
+        || executor.has_weights("output.weight")
+        || executor.has_weights_f16("output.weight")
+    {
+        Err(RealizarError::UnsupportedOperation {
+            operation: "forward_token_apr_q4k".to_string(),
+            reason: "untied non-quantized lm_head.weight is loaded on GPU; refusing to substitute embedding_weight".to_string(),
+        })
+    } else if executor.has_quantized_weights(lm_head_key) {
+        quantized_gemv(
+            executor,
+            lm_head_key,
+            final_normed,
+            config.vocab_size,
+            config.hidden_dim,
+        )
+    } else {
+        Ok(f32_matmul(
+            embedding_weight,
+            final_normed,
+            config.vocab_size,
+            config.hidden_dim,
+        ))
+    }
+}
+
 /// Full forward pass for one token through the Q4K APR model.
 ///
 /// Hybrid CPU/GPU: embedding, RMSNorm, RoPE, attention on CPU;
@@ -1170,23 +1233,7 @@ pub fn forward_token_apr_q4k(
         )?;
 
         // PMAT-315: Add QKV biases (required for Qwen2, Phi; no-op for LLaMA/Mistral)
-        if let Some((ref q_bias, ref k_bias, ref v_bias)) = layer_qkv_biases.get(layer_idx) {
-            if let Some(qb) = q_bias {
-                for (qi, bi) in q.iter_mut().zip(qb.iter()) {
-                    *qi += *bi;
-                }
-            }
-            if let Some(kb) = k_bias {
-                for (ki, bi) in k.iter_mut().zip(kb.iter()) {
-                    *ki += *bi;
-                }
-            }
-            if let Some(vb) = v_bias {
-                for (vi, bi) in v.iter_mut().zip(vb.iter()) {
-                    *vi += *bi;
-                }
-            }
-        }
+        add_qkv_biases(&mut q, &mut k, &mut v, layer_qkv_biases.get(layer_idx));
 
         // 2b'. QK-norm (Qwen3-style): per-head RMSNorm on Q and K before RoPE
         if let Some(ref q_norm_w) = layer_norm_weights[layer_idx].2 {
@@ -1274,34 +1321,6 @@ pub fn forward_token_apr_q4k(
     // 3. Final RMSNorm
     let final_normed = rms_norm(&hidden, output_norm_weight, config.eps);
 
-    // 4. LM head (GPU Q4K GEMV)
-    let lm_head_key = "model.embed_tokens.weight"; // tied embeddings
-                                                   // Check if lm_head exists as a separate tensor
-    let lm_head_output_key = "lm_head.weight";
-    if executor.has_quantized_weights(lm_head_output_key) {
-        quantized_gemv(
-            executor,
-            lm_head_output_key,
-            &final_normed,
-            config.vocab_size,
-            hidden_dim,
-        )
-    } else if executor.has_quantized_weights(lm_head_key) {
-        // Tied embeddings: use embed_tokens as LM head
-        quantized_gemv(
-            executor,
-            lm_head_key,
-            &final_normed,
-            config.vocab_size,
-            hidden_dim,
-        )
-    } else {
-        // F32 LM head (embedding matmul on CPU)
-        Ok(f32_matmul(
-            embedding_weight,
-            &final_normed,
-            config.vocab_size,
-            hidden_dim,
-        ))
-    }
+    // 4. LM head (GPU Q4K GEMV; refuse untied non-quantized lm_head.weight)
+    forward_apr_q4k_lm_head(executor, config, embedding_weight, &final_normed)
 }
