@@ -383,10 +383,14 @@ fn le32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-const CRC_TABLE: [u32; 256] = crc_table();
+/// Bytes that one step of [`crc32`] takes in.
+const CRC_STEP: usize = 16;
 
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
+/// Row `k` holds the CRC of each byte followed by `k` zero bytes.
+static CRC_TABLE: [[u32; 256]; CRC_STEP] = crc_table();
+
+const fn crc_table() -> [[u32; 256]; CRC_STEP] {
+    let mut table = [[0u32; 256]; CRC_STEP];
     let mut n = 0;
     while n < 256 {
         let mut c = n as u32;
@@ -399,17 +403,42 @@ const fn crc_table() -> [u32; 256] {
             };
             k += 1;
         }
-        table[n] = c;
+        table[0][n] = c;
         n += 1;
+    }
+    let mut k = 1;
+    while k < CRC_STEP {
+        let mut n = 0;
+        while n < 256 {
+            let c = table[k - 1][n];
+            table[k][n] = table[0][(c & 0xFF) as usize] ^ (c >> 8);
+            n += 1;
+        }
+        k += 1;
     }
     table
 }
 
+/// The CRC of the eight bytes of `word`, first byte lowest, followed by `zeros` zero bytes.
+#[inline]
+fn crc_word(word: u64, zeros: usize) -> u32 {
+    let byte = |i: usize| ((word >> (8 * i)) & 0xFF) as usize;
+    (0..8).fold(0, |c, i| c ^ CRC_TABLE[zeros + 7 - i][byte(i)])
+}
+
 /// CRC-32 (IEEE, reflected), as the gzip trailer defines it.
 pub fn crc32(data: &[u8]) -> u32 {
+    let word = |bytes: &[u8]| u64::from(le32(bytes)) | u64::from(le32(&bytes[4..])) << 32;
     let mut c = !0u32;
-    for &b in data {
-        c = CRC_TABLE[usize::from((c as u8) ^ b)] ^ (c >> 8);
+    let mut steps = data.chunks_exact(CRC_STEP);
+    for step in &mut steps {
+        // The running value adds to the first four bytes. Then the CRC of the
+        // step is the sum of that of each byte with the zeros that follow it.
+        let first = word(&step[..8]) ^ u64::from(c);
+        c = crc_word(first, 8) ^ crc_word(word(&step[8..]), 0);
+    }
+    for &b in steps.remainder() {
+        c = CRC_TABLE[0][usize::from((c as u8) ^ b)] ^ (c >> 8);
     }
     !c
 }
@@ -1609,6 +1638,27 @@ mod tests {
     fn crc32_matches_the_standard_check_value() {
         assert_eq!(crc_table(), CRC_TABLE);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    /// The CRC by its definition: one bit at a time.
+    fn crc32_reference(data: &[u8]) -> u32 {
+        !data.iter().fold(!0u32, |c, &b| {
+            (0..8).fold(c ^ u32::from(b), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+            })
+        })
+    }
+
+    #[test]
+    fn crc32_matches_the_bitwise_definition_at_every_length() {
+        let data: Vec<u8> = (0..300u32).map(|i| (i * i * 31 + i / 7) as u8).collect();
+        for start in 0..17 {
+            for end in start..data.len() {
+                let part = &data[start..end];
+                assert_eq!(crc32(part), crc32_reference(part), "{start}..{end}");
+            }
+        }
+        assert_eq!(crc32(&[0xFF; 100]), crc32_reference(&[0xFF; 100]));
     }
 
     #[test]
