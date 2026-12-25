@@ -58,5 +58,23 @@ models:
       kind: test_witnessed
       evidence: FALSIFY-QRT-005 (contracts/quant-roundtrip-fidelity-v1.yaml), round_level equals round then clamp next to every half
       test: crates/aprender-quant/src/encoder_reference_tests.rs::falsify_qrt_005_round_level_is_round_then_clamp
+  - module: ProvableContracts/Theorems/MatMul/TileOrder.lean
+    model_of: trueno::blis::compute::gemm_small_strided_avx2
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BLIS-009 (contracts/trueno/blis-gemm-v1.yaml), the bits of one cell at a time for full and short tiles
+      test: crates/aprender-compute/src/blis/compute.rs::falsify_blis_009_small_strided_matches_one_cell_at_a_time
+  - module: ProvableContracts/Theorems/MatMul/EdgeSum.lean
+    model_of: trueno::blis::parallel::SharedBBlock::edge_tile
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BLIS-010 (contracts/trueno/blis-gemm-v1.yaml), the bits of the scalar loop for all 256 tile sizes
+      test: crates/aprender-compute/src/blis/parallel.rs::falsify_blis_010_shared_b_edge_tile_matches_scalar_loop
+  - module: ProvableContracts/Theorems/MatMul/RowPartition.lean
+    model_of: trueno::blis::parallel::HeijunkaScheduler::partition_m
+    relation:
+      kind: test_witnessed
+      evidence: FT-THREADCAP-003 (contracts/trueno/blis-thread-cap-v1.yaml), every row once and the shortest longest part
+      test: crates/aprender-compute/src/blis/parallel.rs::falsify_threadcap_003_rows_are_shared_evenly
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.

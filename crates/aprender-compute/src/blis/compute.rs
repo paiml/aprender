@@ -313,8 +313,50 @@ unsafe fn gemm_direct_rowmajor(
     Ok(())
 }
 
-/// Small-matrix stride-based GEMM — no packing, no c_micro buffer.
-/// For m,n,k <= 96 where packing overhead > cache benefit.
+/// Column `p` of A in the rows `ir..ir + mr`, with zeros behind the last row.
+///
+/// # Safety
+///
+/// The CPU must support AVX2, and `a` must hold these rows of `k` values with `p < k`, `mr <= 8`.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn gather_a_rows(
+    a: &[f32],
+    k: usize,
+    ir: usize,
+    mr: usize,
+    p: usize,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    unsafe {
+        if mr == MR {
+            _mm256_set_ps(
+                *a.get_unchecked((ir + 7) * k + p),
+                *a.get_unchecked((ir + 6) * k + p),
+                *a.get_unchecked((ir + 5) * k + p),
+                *a.get_unchecked((ir + 4) * k + p),
+                *a.get_unchecked((ir + 3) * k + p),
+                *a.get_unchecked((ir + 2) * k + p),
+                *a.get_unchecked((ir + 1) * k + p),
+                *a.get_unchecked(ir * k + p),
+            )
+        } else {
+            let mut t = [0.0f32; 8];
+            for i in 0..mr {
+                t[i] = *a.get_unchecked((ir + i) * k + p);
+            }
+            _mm256_loadu_ps(t.as_ptr())
+        }
+    }
+}
+
+/// Small-matrix GEMM for shapes that are not whole 8-row, 8-column tiles, `k <= 256`.
+///
+/// The first column tile of each 8-row group gathers A and keeps what it gathered in `panel`,
+/// scratch space for at least `8 * k` values; the other column tiles read it from there. B is
+/// read in place. No tile reads what another one writes, so the order of the loops does not
+/// change a bit of the result.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn gemm_small_strided_avx2(
@@ -324,13 +366,15 @@ unsafe fn gemm_small_strided_avx2(
     a: &[f32],
     b: &[f32],
     c: &mut [f32],
+    panel: &mut [f32],
 ) -> Result<(), TruenoError> {
     use std::arch::x86_64::*;
+    let panel = &mut panel[..MR * k];
     unsafe {
-        for jr in (0..n).step_by(NR) {
-            let nr = NR.min(n - jr);
-            for ir in (0..m).step_by(MR) {
-                let mr = MR.min(m - ir);
+        for ir in (0..m).step_by(MR) {
+            let mr = MR.min(m - ir);
+            for jr in (0..n).step_by(NR) {
+                let nr = NR.min(n - jr);
                 let mut cv = [_mm256_setzero_ps(); 6];
                 for j in 0..nr {
                     if mr == MR {
@@ -353,23 +397,12 @@ unsafe fn gemm_small_strided_avx2(
                     }
                 }
                 for p in 0..k {
-                    let a_col = if mr == MR {
-                        _mm256_set_ps(
-                            *a.get_unchecked((ir + 7) * k + p),
-                            *a.get_unchecked((ir + 6) * k + p),
-                            *a.get_unchecked((ir + 5) * k + p),
-                            *a.get_unchecked((ir + 4) * k + p),
-                            *a.get_unchecked((ir + 3) * k + p),
-                            *a.get_unchecked((ir + 2) * k + p),
-                            *a.get_unchecked((ir + 1) * k + p),
-                            *a.get_unchecked(ir * k + p),
-                        )
+                    let a_col = if jr > 0 {
+                        _mm256_loadu_ps(panel.as_ptr().add(p * MR))
                     } else {
-                        let mut t = [0.0f32; 8];
-                        for i in 0..mr {
-                            t[i] = *a.get_unchecked((ir + i) * k + p);
-                        }
-                        _mm256_loadu_ps(t.as_ptr())
+                        let col = gather_a_rows(a, k, ir, mr, p);
+                        _mm256_storeu_ps(panel.as_mut_ptr().add(p * MR), col);
+                        col
                     };
                     let bp = b.as_ptr().add(p * n + jr);
                     // Unrolled FMA for NR=6 common case
@@ -859,7 +892,13 @@ pub fn gemm_blis(
             if m >= MR && m % 8 == 0 && n % 8 == 0 {
                 return gemm_small_nopack_8x8(m, n, k, a, b, c);
             }
-            return gemm_small_strided_avx2(m, n, k, a, b, c);
+            return TL_PACKED_A.with(|tl| {
+                let mut panel = tl.borrow_mut();
+                if panel.len() < MR * k {
+                    panel.resize(MR * k, 0.0);
+                }
+                gemm_small_strided_avx2(m, n, k, a, b, c, &mut panel)
+            });
         }
     }
 
@@ -2140,4 +2179,41 @@ pub fn gemm_blis_with_prepacked_b(
     });
 
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    /// FALSIFY-BLIS-009: every cell is `c`, then one fused multiply-add per step `p` in order,
+    /// for full and short tiles.
+    #[test]
+    fn falsify_blis_009_small_strided_matches_one_cell_at_a_time() {
+        if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+            return; // the kernel is only called with both
+        }
+        let value = |i: usize| ((i * 2_654_435_761 % 1_000_003) as f32 - 500_000.0) / 77_777.0;
+        for m in [1, 7, 8, 9, 20, 23] {
+            for n in [1, 5, 6, 7, 16, 18] {
+                for k in [1, 2, 31, 256] {
+                    let a: Vec<f32> = (0..m * k).map(value).collect();
+                    let b: Vec<f32> = (0..k * n).map(|i| value(i + 5000)).collect();
+                    let c0: Vec<f32> = (0..m * n).map(|i| value(i + 9000)).collect();
+                    let mut c = c0.clone();
+                    let mut panel = vec![f32::NAN; 8 * k];
+                    // SAFETY: AVX2 and FMA were checked above and the sizes fit.
+                    unsafe {
+                        super::gemm_small_strided_avx2(m, n, k, &a, &b, &mut c, &mut panel)
+                            .unwrap();
+                    }
+                    for i in 0..m {
+                        for j in 0..n {
+                            let cell = (0..k)
+                                .fold(c0[i * n + j], |s, p| a[i * k + p].mul_add(b[p * n + j], s));
+                            let got = c[i * n + j];
+                            assert_eq!(got.to_bits(), cell.to_bits(), "{m}x{n}x{k} ({i},{j})");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

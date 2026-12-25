@@ -87,7 +87,10 @@ import ProvableContracts.Theorems.LayerNorm.Idempotency
 import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
 import ProvableContracts.Theorems.LayerNorm.Standardization
 import ProvableContracts.Theorems.MatMul.Associativity
+import ProvableContracts.Theorems.MatMul.EdgeSum
 import ProvableContracts.Theorems.MatMul.Identity
+import ProvableContracts.Theorems.MatMul.RowPartition
+import ProvableContracts.Theorems.MatMul.TileOrder
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound
 import ProvableContracts.Theorems.Quantization.PaddedRows

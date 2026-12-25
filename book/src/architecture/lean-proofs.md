@@ -124,6 +124,35 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `float_f32_and_f64_add_sub_mul_honor_explicit_rounding`.
 - Not proved: that the text of the instructions follows this table.
 
+**`ProvableContracts.Theorems.MatMul.EdgeSum`**
+- Proved: updating all cells of a tile together, one step after the other, gives every cell the same
+  additions in the same order as a loop over that cell alone. This holds for any arithmetic, also
+  with rounding. Starting the sums at `C` instead of zero would be another computation.
+- Code: `SharedBBlock::edge_tile` in `crates/aprender-compute/src/blis/parallel.rs`.
+- Test: `falsify_blis_010_shared_b_edge_tile_matches_scalar_loop`.
+- Not proved: that the vector instructions do what the model of a step says.
+
+**`ProvableContracts.Theorems.MatMul.RowPartition`**
+- Proved: when the rows of a matrix product are shared among threads in whole blocks, every row goes
+  to exactly one thread and every part starts on a block boundary. No other way to share the blocks
+  has a shorter longest part. With blocks of 8 rows instead of 128, the longest part of 200 rows on
+  4 threads falls from 128 to 56 rows.
+- Code: `HeijunkaScheduler::partition_m`, and the size of the blocks in `row_unit`, both in
+  `crates/aprender-compute/src/blis/parallel.rs`.
+- Test: `falsify_threadcap_003_rows_are_shared_evenly`, and
+  `finer_split_matches_the_split_by_128_rows` for the results.
+- Not proved: that equal numbers of rows take equal time. For matrices with `n` and `k` up to 256 they do
+  not, and the program keeps blocks of 128 rows there.
+
+**`ProvableContracts.Theorems.MatMul.TileOrder`**
+- Proved: the tiles of a matrix product may run in any order, as long as none runs twice. So the
+  loops over tile rows and tile columns may be swapped, and 8 rows of `A` gathered once into a panel
+  serve all tile columns. Every cell is updated exactly once. This holds for any arithmetic, also
+  with rounding.
+- Code: `gemm_small_strided_avx2` in `crates/aprender-compute/src/blis/compute.rs`.
+- Test: `falsify_blis_009_small_strided_matches_one_cell_at_a_time`.
+- Not proved: that the vector instructions of a tile do what the model of a tile says.
+
 ## Statistics
 
 **`ProvableContracts.Theorems.Statistics.SumsOfSquares`**
