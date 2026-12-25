@@ -7,5 +7,6 @@ pub mod names;
 pub mod paths;
 pub mod scope;
 pub mod statement;
+pub mod theorems;
 pub mod tokens;
 pub mod walk;
