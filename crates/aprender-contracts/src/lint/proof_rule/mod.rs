@@ -1,6 +1,7 @@
 //! A change to code that serves or trains a model needs a Lean theorem, bound by a contract and run as a test.
 //! Nothing here is enforced until the refinement gate calls it.
 
+pub mod change;
 pub mod claims;
 pub mod extras;
 pub mod items;
