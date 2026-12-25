@@ -16,6 +16,7 @@
 - [Crate Map](./architecture/crate-map.md)
 - [Monorepo Layout](./architecture/monorepo-layout.md)
 - [Provable Contracts](./architecture/provable-contracts.md)
+- [What the Lean Proofs Say](./architecture/lean-proofs.md)
 - [API Design](./best-practices/api-design.md)
 - [Builder Pattern](./best-practices/builder-pattern.md)
 - [Documentation Standards](./best-practices/documentation-standards.md)
