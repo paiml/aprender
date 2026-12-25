@@ -398,7 +398,7 @@ jobs:
       github.ref == 'refs/heads/main' && (
       (github.event_name == 'schedule' && contains(fromJSON('["30 20 * * *","15 22 * * *","17 22 * * *","30 22 * * *","17 23 * * *"]'), github.event.schedule)) ||
       (github.event_name == 'workflow_dispatch' && contains(fromJSON('["deep","examples","models","release-gates"]'), inputs.lane)))
-    runs-on: [self-hosted, Linux, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 5
     outputs:
       c: ${{ steps.c.outputs.c }}
