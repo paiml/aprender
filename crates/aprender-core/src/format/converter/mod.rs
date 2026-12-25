@@ -430,33 +430,14 @@ pub fn apr_convert<P: AsRef<Path>>(
         _ => tensors,
     };
 
-    // Step 2: Handle Q4K specially - store raw Q4K bytes in APR format
-    // PMAT-154: Pass tokenizer so APR files are self-contained (Jidoka)
-    if options.quantize == Some(QuantizationType::Q4K) {
-        save_model_tensors_q4k(&tensors, output_path, gguf_tokenizer.as_ref())?;
-        return Ok(ConvertReport::build(
-            original_size,
-            output_path,
-            original_count,
-            options.quantize,
-            options.compress,
-        ));
-    }
-
-    // Step 2b: Quantization is applied during save via writer dispatch (GH-237)
-    // Previously, apply_quantization() did a round-trip simulation (quantize→dequantize
-    // to f32) and save functions always called add_f32_tensor(). Now quantization type
-    // is passed through to save functions which call add_q8_tensor/add_q4_tensor/
-    // add_f16_tensor directly, producing real packed bytes.
-
-    // Step 3: Save output with GGUF config if available
-    save_output(
-        &tensors,
+    // Steps 2-3: Write converted output (APR whole-header preserve, Q4K, or dispatched schemes)
+    write_converted_output(
+        input_path,
         output_path,
-        options.compress,
+        &tensors,
+        &options,
         gguf_config.as_ref(),
         gguf_tokenizer.as_ref(),
-        options.quantize,
     )?;
 
     // Step 4: Build report

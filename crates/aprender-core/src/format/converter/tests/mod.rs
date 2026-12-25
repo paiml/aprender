@@ -13,21 +13,22 @@
 //!
 //! All new conversion tests MUST use `ConversionTestHarness`. See `core.rs` header.
 
+mod arch_fail_fast_tests;
 mod core;
 mod coverage_falsification;
 mod coverage_functions;
+mod coverage_gap_quantized_save;
 mod coverage_types;
+/// #2392 — falsifiers for the convert/quantize/export defects found by
+/// dogfooding the crates.io 0.63.0 binary.
+mod dogfood_2392;
 mod errors;
 mod gh202_layout;
 mod infer_config;
 mod pmat;
 mod pmat_round19;
 mod pure_functions;
+mod quantize_keeps_settings;
 mod sharded_import;
-mod tokenizer_parse;
-mod coverage_gap_quantized_save;
-/// #2392 — falsifiers for the convert/quantize/export defects found by
-/// dogfooding the crates.io 0.63.0 binary.
-mod dogfood_2392;
 mod streaming_gguf_quantize_tests;
-mod arch_fail_fast_tests;
+mod tokenizer_parse;
