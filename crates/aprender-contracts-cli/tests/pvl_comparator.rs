@@ -293,3 +293,181 @@ fn the_committed_comparator_script_matches_the_row_shape() {
     );
     assert_eq!(SORRY_AXIOM, "sorryAx");
 }
+
+// -- The comparator is started for a few Challenge files at a time: one process keeps every file it has
+// elaborated, about 3 GB each. Each row below plants its fault in a file that is not among the first four, and
+// nothing may be judged less than in one start with all files.
+
+/// A `lake` that answers file by file: a start prints the rows of the files it was given, exits 1 if one of them
+/// is marked `bad`, sleeps if one is marked `hang`, and writes its files to `calls`.
+const LAKE_BY_FILE: &str = r#"#!/bin/sh
+d='@DIR@'
+if [ "$5" = --self-test ]; then
+  echo self-test >> "$d/calls"
+  [ -e "$d/self-test-fails" ] && exit 1
+  printf 'ok    sha256 a\nok    sha256 b\nok    sha256 c\n'; exit 0
+fi
+[ "$3" = --run ] || exit 0
+shift 4
+echo "$*" >> "$d/calls"
+rc=0
+for f in "$@"; do
+  n=${f##*/}
+  [ -e "$d/hang/$n" ] && sleep 60
+  [ -e "$d/rows/$n" ] && cat "$d/rows/$n"
+  [ -e "$d/bad/$n" ] && rc=1
+done
+exit $rc
+"#;
+
+fn root(i: usize) -> String {
+    format!("ProvableContracts.Gelu.r{i:02}")
+}
+
+fn declares(i: usize) -> String {
+    format!(
+        "theorem _root_.{CHALLENGE_NS}.{} : True := sorry\n",
+        root(i)
+    )
+}
+
+fn closes(i: usize, sol: &str) -> String {
+    row(&format!("\"{sol}\""), "[]").replace(NAME, &root(i))
+}
+
+fn challenge(i: usize) -> String {
+    format!("lean/Challenge/e{i:02}.lean")
+}
+
+/// `n` Challenge files `e01.lean`.., each declaring one root and answered by one closing row.
+fn many(n: usize) -> Fx {
+    let fx = Fx::new();
+    std::fs::remove_file(fx.path("lean/Challenge/gelu-v1.lean")).expect("rm");
+    for i in 1..=n {
+        fx.write(&challenge(i), &declares(i));
+        fx.write(&format!("rows/e{i:02}.lean"), &closes(i, PINNED));
+    }
+    fx.write(
+        "bin/lake",
+        &LAKE_BY_FILE.replace("@DIR@", &fx.dir.path().display().to_string()),
+    );
+    let p = fx.path("bin/lake");
+    let mut perm = std::fs::metadata(&p).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&p, perm).expect("chmod");
+    fx
+}
+
+fn calls(fx: &Fx) -> Vec<String> {
+    std::fs::read_to_string(fx.path("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The files of every start, in order. The self-test ran first, there was more than one start, and none was
+/// given more than four files (about 12 GB).
+fn starts(fx: &Fx) -> Vec<String> {
+    let c = calls(fx);
+    assert_eq!(c.first().map(String::as_str), Some("self-test"), "{c:?}");
+    let starts = &c[1..];
+    assert!(
+        starts.len() > 1 && starts.iter().all(|s| s.split(' ').count() <= 4),
+        "a few files per start: {starts:?}"
+    );
+    starts
+        .iter()
+        .flat_map(|s| s.split(' ').map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn many_files_are_compared_a_few_per_start_and_each_exactly_once() {
+    let fx = many(9);
+    let r = fx.check();
+    assert_rc(&r, 0, "COMPARATOR 9/9 challenge(s) closed");
+    assert!(r.1.contains("9 row(s), 9 declared root(s)"), "{}", r.1);
+    assert!(r.1.contains("(9 file(s))"), "{}", r.1);
+    let on_disk: Vec<String> = (1..=9).map(|i| format!("Challenge/e{i:02}.lean")).collect();
+    assert_eq!(starts(&fx), on_disk);
+}
+
+#[test]
+fn a_start_that_exits_nonzero_rejects_though_every_row_was_printed() {
+    let fx = many(9);
+    fx.write("bad/e06.lean", "");
+    assert_rc(&fx.check(), 1, "exited 1");
+    starts(&fx);
+}
+
+#[test]
+fn a_start_that_prints_no_row_rejects() {
+    let fx = many(9);
+    for i in 5..=9 {
+        fx.write(&challenge(i), "-- declares nothing\n");
+        std::fs::remove_file(fx.path(&format!("rows/e{i:02}.lean"))).expect("rm");
+    }
+    assert_rc(&fx.check(), 1, "printed no row");
+    starts(&fx);
+}
+
+#[test]
+fn an_unreadable_row_in_the_last_start_rejects() {
+    let fx = many(9);
+    fx.write("rows/e09.lean", "not a row\n");
+    assert_rc(&fx.check(), 1, "comparator output line");
+    starts(&fx);
+}
+
+#[test]
+fn a_time_out_in_one_start_rejects() {
+    let fx = many(9);
+    fx.write("hang/e06.lean", "");
+    let r = fx.pv(&[
+        "discharge",
+        "check",
+        "lean",
+        "--comparator",
+        "--lake-timeout",
+        "5",
+    ]);
+    assert_rc(&r, 1, "timed out after 5s");
+    starts(&fx);
+}
+
+/// The judge sees the rows of every start at once, against the roots of every file.
+#[test]
+fn a_fault_in_a_later_start_is_still_named() {
+    let missing = many(9);
+    std::fs::remove_file(missing.path("rows/e06.lean")).expect("rm");
+    assert_rc(
+        &missing.check(),
+        1,
+        &format!("FAIL  MISSING-ROW {}", root(6)),
+    );
+    starts(&missing);
+
+    let twice = many(9);
+    twice.write(&challenge(9), &declares(1));
+    twice.write("rows/e09.lean", &closes(1, PINNED));
+    assert_rc(
+        &twice.check(),
+        1,
+        &format!("FAIL  DUPLICATE {CHALLENGE_NS}.{}", root(1)),
+    );
+    starts(&twice);
+
+    let weaker = many(9);
+    weaker.write("rows/e09.lean", &closes(9, WEAKER));
+    assert_rc(&weaker.check(), 1, &format!("FAIL  MISMATCH {}", root(9)));
+    starts(&weaker);
+}
+
+#[test]
+fn a_failing_self_test_starts_no_comparison() {
+    let fx = many(9);
+    fx.write("self-test-fails", "");
+    assert_rc(&fx.check(), 1, "--self-test");
+    assert_eq!(calls(&fx), ["self-test"]);
+}
