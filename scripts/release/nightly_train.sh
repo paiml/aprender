@@ -1610,6 +1610,7 @@ $(grep '^deep-bins-build;' <<<"$LANES")"
     row lanes_a_newer_empty_job_list_is_a_failed_read 0 "run 901: its job list could not be read" "RELEASABLE H=" -- st_new empty "$ST_C"
     row lanes_a_failed_asset_build_is_red 0 "NOT RELEASABLE: deep-bins-build, 901" "RELEASABLE H=" -- st_new asset "$ST_C" "$(ir_job 'all [[bin]]s x86_64-unknown-linux-gnu on yoga' completed '"failure"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
     row lanes_green_asset_builds_count_as_on_main 0 "$(printf 'green\t%s -unknown-linux-gnu on \t901' "$INRUN_WF")" "" -- st_new assets "$ST_C" "$(ir_job 'pv x86_64-unknown-linux-gnu on yoga' completed '"success"')" "$(ir_job 'pv aarch64-unknown-linux-gnu on gx10' completed '"success"')"
+    row lanes_a_newer_job_that_timed_out_after_its_assert_is_not_measured 0 "NOT RELEASABLE: l-gpu, 901" "RELEASABLE H=" -- st_new timeout "$ST_C" "$(ir_job cleanroom-gpu completed '"cancelled"' "$ST_C" success)"
     st_noir() {
         local f="$tmp/ir/noir"; mkdir -p "$f"; COMMIT="$ST_C"; INRUN=""; CALLS=0
         printf '{"total_count":1,"jobs":[%s]}\n' "$(ir_job models completed '"success"' "$ST_C" success)" > "$f/m.json"
