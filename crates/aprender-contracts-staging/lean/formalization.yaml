@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Inference/PromptHeadOnce.lean
+    model_of: realizar::gguf::inference::forward::results::OwnedQuantizedModel::forward_tokens_with_cache
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::prefill_gives_the_proved_cases
+      evidence: FALSIFY-PREFILL-LOGITS-001 to 004 (contracts/prefill-last-logits-v1.yaml), the table of the theorem file and the bits against the replaced loop
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:

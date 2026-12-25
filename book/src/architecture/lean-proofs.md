@@ -192,6 +192,19 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_da_constant_007_constant_column_changes_nothing`.
 - Not proved: columns that are only nearly constant.
 
+## Inference
+
+**`ProvableContracts.Theorems.Inference.PromptHeadOnce`**
+- Proved: running the output head only for the last token of a prompt gives the same logits and
+  the same cache as running it for every token. A head that cannot run is still an error.
+- Code: `forward_tokens_with_cache` in `crates/aprender-serve/src/apr_transformer/forward_with_cache.rs`
+  and in `crates/aprender-serve/src/gguf/inference/forward/ffn_block.rs`.
+- Test: `prefill_gives_the_proved_cases` reads the table of the theorem file;
+  `prefill_equals_the_full_forward_at_every_position` and
+  `prefill_returns_the_last_logits_and_cache_of_the_full_forwards` compare bits.
+- Not proved: that the head writes nothing a later step reads, and the embedding path, which runs
+  the head once at the first position.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

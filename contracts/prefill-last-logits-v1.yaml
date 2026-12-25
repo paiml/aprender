@@ -1,0 +1,80 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-25'
+  author: PAIML Engineering
+  references:
+  - 'Vaswani et al. (2017), Attention Is All You Need, section 3'
+  - 'crates/aprender-serve/src/apr_transformer/forward_with_cache.rs'
+  - 'crates/aprender-serve/src/gguf/inference/forward/ffn_block.rs'
+  description: >
+    A prompt is run through the layers token by token, and the output head only for the last
+    one. The logits and the KV cache are those of the full forward at every position.
+equations:
+  last_logits:
+    formula: 'every_token(layers, head, cache, tokens) = Ok r ⇒ last_token(layers, head, cache, tokens) = Ok r'
+    domain: 'any layers and head, both may fail; the head reads the hidden state and changes nothing'
+    codomain: 'r = the cache and the logits of the last position'
+    lean_theorem: ProvableContracts.PromptHeadOnce.same_answer
+  head_that_cannot_fail:
+    formula: 'head total ⇒ last_token = every_token, errors of the layers included'
+    domain: any prompt, cache and start position
+    codomain: the cache and the logits, or the error of a layer
+    lean_theorem: ProvableContracts.PromptHeadOnce.same_function
+  broken_head:
+    formula: '(∀ h, head(h) = Err) ∧ tokens ≠ [] ⇒ last_token(layers, head, cache, tokens) = Err'
+    domain: a head that fails for every hidden state
+    codomain: an error
+    lean_theorem: ProvableContracts.PromptHeadOnce.broken_head_is_refused
+  prompt_cases:
+    formula: 'every row of cases: answer(len, held, broken) is what the row says'
+    domain: '8 rows in PromptHeadOnce.lean; the Rust test reads them too'
+    codomain: 'the length of the cache and the place whose logits come back, or a refusal'
+    lean_theorem: ProvableContracts.PromptHeadOnce.cases_hold
+proof_obligations:
+- id: PREFILL-LOGITS-EQ-001
+  type: equivalence
+  property: Prefill gives the logits and the cache of the full forward at every position
+  formal: '∀ tokens, cache: every_token = Ok r ⇒ last_token = Ok r'
+  applies_to: last_logits
+  lean:
+    theorem: ProvableContracts.PromptHeadOnce.same_answer
+    module: ProvableContracts.Theorems.Inference.PromptHeadOnce
+    status: proved
+    notes: >-
+      Checked by Lean for any layers and any head, so with all roundings. NOT covered: that the
+      head writes nothing a later step reads, and the embedding path, which runs the head once
+      at the first position. Both are tested only.
+- id: PREFILL-LOGITS-INV-002
+  type: invariant
+  property: A head that cannot run is still refused
+  formal: '(∀ h, head(h) = Err) ∧ tokens ≠ [] ⇒ last_token = Err'
+  applies_to: broken_head
+  lean:
+    theorem: ProvableContracts.PromptHeadOnce.broken_head_is_refused
+    module: ProvableContracts.Theorems.Inference.PromptHeadOnce
+    status: proved
+    notes: >-
+      The error comes after the layers of the last token, not of the first. That it is the same
+      error is tested only (FALSIFY-PREFILL-LOGITS-003).
+falsification_tests:
+- id: FALSIFY-PREFILL-LOGITS-001
+  description: 'PREFILL-LOGITS-EQ-001: the APR cached forward'
+  test: cargo test -p aprender-serve --lib prefill_equals_the_full_forward_at_every_position
+  prediction: 'the bits of the logits and of the KV cache equal those of the full forward, from an empty and a filled cache'
+  if_fails: 'a position is skipped or the logits are those of another position'
+- id: FALSIFY-PREFILL-LOGITS-002
+  description: 'PREFILL-LOGITS-EQ-001: the GGUF cached forward'
+  test: cargo test -p aprender-serve --lib prefill_returns_the_last_logits_and_cache_of_the_full_forwards
+  prediction: 'two architectures, prompts of 0 to 7 tokens and an extension: the same bits'
+  if_fails: 'a position is skipped, or the head writes state that a layer reads'
+- id: FALSIFY-PREFILL-LOGITS-003
+  description: 'PREFILL-LOGITS-INV-002: a truncated head'
+  test: cargo test -p aprender-serve --lib a_broken_lm_head_is_still_refused
+  prediction: 'the prefill and the embedding path give the error of the full forward'
+  if_fails: 'a model with a head that cannot run gives logits or an embedding'
+- id: FALSIFY-PREFILL-LOGITS-004
+  description: 'PREFILL-LOGITS-EQ-001 and INV-002: the cases the theorem proves for the model'
+  test: cargo test -p aprender-serve --lib prefill_gives_the_proved_cases
+  prediction: 'the GGUF forward gives the logits of the place a row names and a cache of its length, or refuses'
+  if_fails: 'the program does not do what the model does'

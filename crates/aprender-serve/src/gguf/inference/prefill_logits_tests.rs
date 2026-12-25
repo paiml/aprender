@@ -171,3 +171,35 @@ fn a_broken_lm_head_is_still_refused() {
     let got = model.forward_hidden_states(&TOKENS).expect_err("hidden");
     assert_eq!(got.to_string(), want);
 }
+
+/// Theorems/Inference/PromptHeadOnce.lean proves its model for each row of this table.
+#[test]
+fn prefill_gives_the_proved_cases() {
+    type Row = (usize, usize, bool, Vec<(usize, Vec<usize>)>);
+    let lean = include_str!(
+        "../../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/PromptHeadOnce.lean"
+    );
+    for (len, held, broken, answer) in crate::lean_cases::rows::<Row>(lean, "cases") {
+        let mut model = model("llama");
+        let mut full = OwnedQuantizedKVCache::from_config(&model.config, 32);
+        let at: Vec<Vec<f32>> = (0..len)
+            .map(|p| model.forward_single_with_cache(TOKENS[p], &mut full, p))
+            .collect::<crate::error::Result<_>>()
+            .expect("forward");
+        let mut cache = OwnedQuantizedKVCache::from_config(&model.config, 32);
+        every_position(&model, &TOKENS[..held], &mut cache, 0);
+        if broken {
+            model.lm_head_weight.data.truncate(144);
+        }
+        let got = model.forward_tokens_with_cache(&TOKENS[..len], &mut cache, held);
+        let case = format!("{len} tokens, {held} held, broken {broken}");
+        match answer.first() {
+            None => assert!(got.is_err(), "{case}"),
+            Some((cached, last)) => {
+                let want = last.first().map_or_else(Vec::new, |&p| at[p].clone());
+                assert_eq!(bits(&got.expect("prefill")), bits(&want), "{case}");
+                assert_eq!(cache.len(), *cached, "{case}");
+            },
+        }
+    }
+}

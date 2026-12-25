@@ -80,6 +80,7 @@ import ProvableContracts.Theorems.Gelu.GeluZero
 import ProvableContracts.Theorems.Gqa.ConvexBound
 import ProvableContracts.Theorems.Gqa.Distribution
 import ProvableContracts.Theorems.Gqa.HeadMapping
+import ProvableContracts.Theorems.Inference.PromptHeadOnce
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
