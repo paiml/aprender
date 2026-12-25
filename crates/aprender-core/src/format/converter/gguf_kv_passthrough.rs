@@ -267,6 +267,7 @@ fn try_gguf_kv_verbatim_export(input: &Path, output: &Path) -> Result<Option<Exp
         return Ok(None);
     };
     let metadata = metadata?;
+    super::check_apr_tensor_sizes(reader.tensor_index())?;
 
     let layout = crate::format::layout_contract::contract();
     let mut tensors = Vec::new();

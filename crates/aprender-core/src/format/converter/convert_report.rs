@@ -160,6 +160,21 @@ fn load_gguf_tensors_f32(path: &Path) -> Result<BTreeMap<String, (Vec<f32>, Vec<
     Ok(tensors)
 }
 
+/// Refuse an APR file whose index gives a tensor a shape its stored bytes do not fill.
+///
+/// Every conversion sizes its output from the shape, so the mismatch would be written out:
+/// 300 KB of data under a shape of 2,000,000 x 256 became a file of 288 MB.
+fn check_apr_tensor_sizes<'a>(
+    entries: impl IntoIterator<Item = &'a crate::format::v2::TensorIndexEntry>,
+) -> Result<()> {
+    for entry in entries {
+        entry.check_size().map_err(|e| AprenderError::FormatError {
+            message: format!("Cannot convert this APR file: {e}"),
+        })?;
+    }
+    Ok(())
+}
+
 /// Load APR tensors and dequantize to F32 (PMAT-174, GH-196 fix)
 ///
 /// Uses `AprV2Reader` for correct parsing of v2 format files produced by
@@ -178,6 +193,15 @@ fn load_apr_tensors_f32(path: &Path) -> Result<BTreeMap<String, (Vec<f32>, Vec<u
     let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to parse APR file: {e:?}"),
     })?;
+
+    // An lm_head with a shape and no bytes is what an older import of a tied F16 model
+    // wrote (#8542). It reads as empty here and the tie step puts the embedding in its place.
+    check_apr_tensor_sizes(
+        reader
+            .tensor_index()
+            .iter()
+            .filter(|e| e.size > 0 || e.name != "lm_head.weight"),
+    )?;
 
     let mut tensors = BTreeMap::new();
     for name in reader.tensor_names() {

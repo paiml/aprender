@@ -42,6 +42,12 @@ impl RosettaStone {
         let mut all_zero_tensors = Vec::new();
 
         for name in reader.tensor_names() {
+            // A shape the stored bytes do not fill is a damaged index: the values below
+            // would be judged under a shape they do not have.
+            if let Some(Err(e)) = reader.get_tensor(name).map(|entry| entry.check_size()) {
+                tensors.push(Self::unreadable_tensor_validation(name, &e.to_string()));
+                continue;
+            }
             // Use get_tensor_as_f32 which handles dequantization
             if let Some(f32_data) = reader.get_tensor_as_f32(name) {
                 // PMAT-889: pass the on-disk 2-D shape so the dead-output-row gate
