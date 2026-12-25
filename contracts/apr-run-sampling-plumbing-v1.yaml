@@ -30,6 +30,26 @@ version: 1
 status: enforced
 date: 2026-06-16
 
+equations:
+  qwen4_options_pass:
+    formula: |
+      nothing is refused <=> temperature >= 0, top_p in [0, 1] or not given, repeat_penalty = 1 or
+      repeat_last_n = 0, and no other option of the list asks for something
+    domain: the options the qwen4exp decoder has not built; real numbers for temperature and top_p
+    lean_theorem: ProvableContracts.RunOptions.passes_iff
+  qwen4_options_reason:
+    formula: 'refused(o) = name: the condition of that name holds for o'
+    domain: any options
+    lean_theorem: ProvableContracts.RunOptions.refused_for_a_reason
+  qwen4_options_penalty:
+    formula: 'nothing is refused: penalised(x) = x for every logit x'
+    domain: any recent tokens
+    lean_theorem: ProvableContracts.RunOptions.penalty_asks_nothing
+  qwen4_options_cases:
+    formula: 'the option that is refused, or none, in each row of the table'
+    domain: 25 rows in RunOptions.lean, one for each check and some with two; the Rust test reads them too
+    lean_theorem: ProvableContracts.RunOptions.cases_hold
+
 proof_obligations:
   - id: ARSP-INV-001
     type: invariant
@@ -69,6 +89,13 @@ proof_obligations:
       the repetition penalty, logprobs, a schema or grammar, a batch and the
       trace options that record nothing, and its server refuses every field of the body or
       of a message that it does not act on. A value that changes nothing is accepted.
+  - id: ARSP-INV-004
+    type: invariant
+    property: >
+      QWEN4-OPTION-OBEYED-OR-REFUSED (#8079): apr run on a qwen4exp GGUF refuses the first option
+      that asks for something the decoder has not built, and names it. The compiler keeps the list
+      complete: refuse_unbuilt_options takes RunOptions apart field by field.
+    applies_to: qwen4_options_pass
 
 falsification_tests:
   - id: FALSIFY-RUN-SAMPLING-001
@@ -113,3 +140,9 @@ falsification_tests:
     test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
     expected_output: "test result: ok"
     if_fails: "a sampling flag does not reach the qwen4exp decoder, or the greedy answer changed."
+  - id: FALSIFY-QWEN4-OPTIONS-8079
+    name: the_refused_option_is_that_of_the_lean_table
+    prediction: "For the 25 rows of the table in the Lean file (Inference/RunOptions.lean), where they are proved for the model, refuse_unbuilt_options passes or refuses, and the first option it names is the one of the row."
+    test_harness: "cargo test -p apr-cli --lib falsify_qwen4_options_8079_the_rows_of_the_lean_table"
+    expected_output: "test result: ok"
+    if_fails: "An option of apr run is dropped in silence on a Qwen4 file, a value that asks for nothing is refused, or the message names another option."

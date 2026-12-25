@@ -1368,3 +1368,52 @@ fn qwen4_server_asks_for_the_key_of_the_environment() {
         );
     }
 }
+
+/// FALSIFY-QWEN4-OPTIONS-8079: the first option refused, for each row of the Lean model: the name
+/// counts, not only that something is refused.
+#[cfg(feature = "inference")]
+#[test]
+fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
+    use crate::commands::run::{ConstraintArgs, RunOptions};
+    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RunOptions.lean");
+    type Numbers = (f32, Vec<f32>, usize, f32, usize);
+    type Texts = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+    type Trace = (bool, String, Vec<Vec<String>>, bool, Vec<String>);
+    type Row = (Numbers, Texts, (bool, bool, String), Trace, Vec<String>);
+    for row in crate::commands::lean_cases::rows::<Row>(LEAN, "cases") {
+        let (numbers, texts, (split_prompt, revalidate, output_format), trace, refused) =
+            row.clone();
+        let options = RunOptions {
+            temperature: numbers.0 / 10.0,
+            top_p: numbers.1.first().map(|p| p / 10.0),
+            logprobs_top_k: numbers.2,
+            repeat_penalty: numbers.3 / 10.0,
+            repeat_last_n: numbers.4,
+            constraint: ConstraintArgs {
+                json_schema: texts.0.first().cloned(),
+                grammar: texts.1.first().cloned(),
+            },
+            language: texts.2.first().cloned(),
+            task: texts.3.first().cloned(),
+            split_prompt,
+            revalidate,
+            output_format,
+            trace: trace.0,
+            trace_level: trace.1,
+            trace_steps: trace.2.first().cloned(),
+            trace_verbose: trace.3,
+            trace_output: trace.4.first().map(Into::into),
+            ..RunOptions::default()
+        };
+        let answer = refuse_unbuilt_options(&options).map_err(|e| e.to_string());
+        match (refused.first(), answer) {
+            (None, Ok(())) => {}
+            (Some(flag), Err(said)) => {
+                // The name is the first thing said that begins with two dashes.
+                let named = said.find("--").map(|at| &said[at..]).unwrap_or_default();
+                assert!(named.starts_with(&format!("{flag} ")), "{row:?}: {said}");
+            }
+            (_, answer) => panic!("{row:?}: {answer:?}"),
+        }
+    }
+}

@@ -61,6 +61,12 @@ models:
       kind: test_witnessed
       test: crates/apr-cli/src/commands/qwen4_serve_tests.rs::falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model
       evidence: FALSIFY-QWEN4-FIELDS-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 34 rows of the table in the Lean file, the names in the source of the function, and a name that is not in it; for the token limit and the roles FALSIFY-QWEN4-LIMIT-8079, 14 and 6 rows
+  - module: ProvableContracts/Theorems/Inference/RunOptions.lean
+    model_of: apr_cli::commands::qwen4_run::refuse_unbuilt_options
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/qwen4_run_tests.rs::falsify_qwen4_options_8079_the_rows_of_the_lean_table
+      evidence: FALSIFY-QWEN4-OPTIONS-8079 (contracts/apr-run-sampling-plumbing-v1.yaml), the 25 rows of the table in the Lean file, with the name of the option that is refused
   - module: ProvableContracts/Theorems/Sampling/SeededDraw.lean
     model_of: realizar::sampling::draw
     relation:
