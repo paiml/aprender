@@ -4,6 +4,142 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    type F32Map = BTreeMap<String, (Vec<f32>, Vec<usize>)>;
+    type RawMap = BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>;
+
+    fn resolve_f32_tied_embeddings(tensors: &F32Map) -> (F32Map, bool) {
+        let mut tensors = tensors.clone();
+        let tied = tie_f32_lm_head(&mut tensors, &BTreeMap::new()).tied;
+        (tensors, tied)
+    }
+
+    fn resolve_tied_embeddings(
+        tensors: &BTreeMap<String, GgufRawTensor>,
+    ) -> (BTreeMap<String, GgufRawTensor>, bool) {
+        let mut tensors = tensors.clone();
+        let tied = tie_gguf_lm_head(&mut tensors);
+        (tensors, tied)
+    }
+
+    // The tie steps as they were when they copied the whole maps, kept as a reference.
+    fn old_tie_f32<'a>(
+        tensors: &'a BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+        f16_raw: &BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
+    ) -> (
+        std::borrow::Cow<'a, BTreeMap<String, (Vec<f32>, Vec<usize>)>>,
+        bool,
+    ) {
+        // #8542: a raw F16/BF16 lm_head is judged on its bytes; its f32 entry is an empty
+        // placeholder and must not read as "zero".
+        let raw_lm_head = f16_raw.get("lm_head.weight");
+        let has_lm_head = raw_lm_head.is_some() || tensors.contains_key("lm_head.weight");
+
+        // GH-88: Detect degenerate lm_head (tied weights stored as near-zeros in SafeTensors).
+        let lm_head_is_zero = match raw_lm_head {
+            Some((raw, _, _)) => {
+                // Both +0.0 and -0.0 (sign bit 15) are degenerate, as the F32 path's `x == 0.0`.
+                let zero_units = raw
+                    .chunks_exact(2)
+                    .filter(|c| matches!(u16::from_le_bytes([c[0], c[1]]), 0 | 0x8000))
+                    .count();
+                raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999
+            }
+            None => {
+                has_lm_head
+                    && tensors
+                        .get("lm_head.weight")
+                        .map(|(data, _)| {
+                            let zero_count = data.iter().filter(|&&x| x == 0.0).count();
+                            data.is_empty() || zero_count * 1000 >= data.len() * 999
+                        })
+                        .unwrap_or(false)
+            }
+        };
+
+        let needs_synthesis = !has_lm_head || lm_head_is_zero;
+
+        if !needs_synthesis {
+            return (std::borrow::Cow::Borrowed(tensors), false);
+        }
+
+        let mut result = tensors.clone();
+        let embed_key = tensors.keys().find(|k| is_embed_tensor_name(k)).cloned();
+        if let Some(embed_name) = embed_key {
+            if let Some((embed_data, embed_shape)) = tensors.get(&embed_name) {
+                result.insert(
+                    "lm_head.weight".to_string(),
+                    (embed_data.clone(), embed_shape.clone()),
+                );
+            }
+        }
+        let has_tied = result.contains_key("lm_head.weight");
+        (std::borrow::Cow::Owned(result), has_tied)
+    }
+
+    fn old_tie_raw<'a>(
+        tensors_with_lm_head: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+        f16_raw: &'a BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>,
+        synthesized: bool,
+    ) -> std::borrow::Cow<'a, BTreeMap<String, (Vec<u8>, Vec<usize>, bool)>> {
+        if !synthesized || !tensors_with_lm_head.keys().any(|k| is_embed_tensor_name(k)) {
+            // No embedding replaced lm_head: a raw lm_head is the real payload, keep it.
+            return std::borrow::Cow::Borrowed(f16_raw);
+        }
+        let raw_embed = f16_raw.iter().find(|(k, _)| is_embed_tensor_name(k));
+        let mut owned = f16_raw.clone();
+        match raw_embed {
+            // Raw embed replaces lm_head: the raw embed bytes are the raw lm_head.
+            Some((_, embed)) => {
+                owned.insert("lm_head.weight".to_string(), embed.clone());
+            }
+            // F32 embed replaces lm_head: a raw lm_head is stale and would shadow it.
+            None => {
+                owned.remove("lm_head.weight");
+            }
+        }
+        std::borrow::Cow::Owned(owned)
+    }
+
+    /// Tying in place gives the maps, and the "tied" answer, of the copying steps: with the
+    /// embedding and the lm_head each as f32, as raw F16, all zero, or missing.
+    #[test]
+    fn tying_in_place_matches_the_copying_steps() {
+        let values = |v: f32| (vec![v; 2000], vec![1000, 2]);
+        let raw = |unit: u16| (unit.to_le_bytes().repeat(2000), vec![1000, 2], false);
+        let put = |f32s: &mut F32Map, raws: &mut RawMap, name: &str, kind: usize| match kind {
+            0 => {}
+            1 => drop(f32s.insert(name.into(), values(0.5))),
+            2 => drop(f32s.insert(name.into(), values(-0.0))),
+            3 => drop(f32s.insert(name.into(), (vec![], vec![1000, 2]))),
+            _ => {
+                f32s.insert(name.into(), (vec![], vec![1000, 2]));
+                raws.insert(name.into(), raw([0x3800, 0, 0x8000][kind - 4]));
+            }
+        };
+        for embed_name in ["model.embed_tokens.weight", "wte.weight", "other.weight"] {
+            for (embed, lm_head) in (0..7).flat_map(|e| (0..7).map(move |l| (e, l))) {
+                let (mut f32s, mut raws) = (F32Map::new(), RawMap::new());
+                f32s.insert("model.norm.weight".into(), values(1.0));
+                put(&mut f32s, &mut raws, embed_name, embed);
+                put(&mut f32s, &mut raws, "lm_head.weight", lm_head);
+
+                let (want_f32, want_tied) = old_tie_f32(&f32s, &raws);
+                let synthesized = matches!(want_f32, std::borrow::Cow::Owned(_));
+                let want_raw = old_tie_raw(&want_f32, &raws, synthesized);
+
+                let (mut got_f32, mut got_raw) = (f32s.clone(), raws.clone());
+                let tie = tie_f32_lm_head(&mut got_f32, &got_raw);
+                if tie.copied_embedding {
+                    tie_raw_lm_head(&mut got_raw);
+                }
+                let case = format!("{embed_name} {embed} {lm_head}");
+                assert_eq!(tie.tied, want_tied, "{case}");
+                assert_eq!(got_f32, *want_f32, "{case}");
+                assert_eq!(got_raw, *want_raw, "{case}");
+            }
+        }
+    }
+
     // =========================================================================
     // resolve_f32_tied_embeddings
     // =========================================================================

@@ -248,7 +248,7 @@ fn prepare_tensors_for_export(
 ) -> BTreeMap<String, (Vec<f32>, Vec<usize>)> {
     // GH-200: Map GGUF names to HF canonical format
     let tensors = if input_path.extension().and_then(|e| e.to_str()) == Some("gguf") {
-        map_tensor_names(&tensors, detect_gguf_architecture(input_path))
+        map_tensor_names(tensors, detect_gguf_architecture(input_path))
     } else {
         tensors
     };

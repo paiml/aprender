@@ -110,7 +110,7 @@ pub fn apr_import<P: AsRef<Path>>(
     warn_unverified_architecture(&effective_arch, options.strict)?;
 
     // Step 3: Map tensor names to canonical APR names
-    let mut mapped_tensors = map_tensor_names(&load_result.tensors, effective_arch);
+    let mut mapped_tensors = map_tensor_names(load_result.tensors, effective_arch);
 
     // GH-233: Split fused QKV tensors for GPT-2 after name mapping
     if effective_arch == Architecture::Gpt2 {
@@ -159,14 +159,7 @@ pub fn apr_import<P: AsRef<Path>>(
     }
 
     // GH-205 + GH-353: Also map F16/BF16 raw tensor names for passthrough
-    let mapped_f16_raw: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = load_result
-        .f16_raw_tensors
-        .iter()
-        .map(|(name, (bytes, shape, is_bf16))| {
-            let mapped_name = effective_arch.map_name(name);
-            (mapped_name, (bytes.clone(), shape.clone(), *is_bf16))
-        })
-        .collect();
+    let mapped_f16_raw = map_tensor_names(load_result.f16_raw_tensors, effective_arch);
 
     // Step 4: ENFORCE CONTRACT (P0 - contracts/tensor-layout-v1.yaml)
     // The contract is the SOURCE OF TRUTH for tensor shapes.
@@ -219,8 +212,8 @@ pub fn apr_import<P: AsRef<Path>>(
     // PMAT-223: Pass user metadata for preservation in APR custom field
     // GH-205: Pass F16 raw tensors for passthrough
     write_apr_file(
-        &mapped_tensors,
-        &mapped_f16_raw,
+        mapped_tensors,
+        mapped_f16_raw,
         output_path,
         &options,
         tokenizer_for_write,
@@ -315,7 +308,7 @@ pub(crate) fn apr_import_gguf_raw(
     validation_result.total_score = 85;
 
     write_apr_file_raw(
-        &mapped_tensors,
+        mapped_tensors,
         output_path,
         options,
         Some(&effective_tokenizer),

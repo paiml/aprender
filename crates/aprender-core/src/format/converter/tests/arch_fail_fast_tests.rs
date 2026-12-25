@@ -92,7 +92,7 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_invalid_architecture() {
 
     let none_arch_cfg = sized_config(None);
     match write_apr_file_raw(
-        &tensors,
+        tensors.clone(),
         &out,
         &opts,
         Some(&tok),
@@ -105,7 +105,7 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_invalid_architecture() {
 
     for &bad in BAD_ARCHS {
         let cfg = sized_config(Some(bad));
-        match write_apr_file_raw(&tensors, &out, &opts, Some(&tok), Some(&cfg), None) {
+        match write_apr_file_raw(tensors.clone(), &out, &opts, Some(&tok), Some(&cfg), None) {
             Err(AprenderError::FormatError { message }) => assert_eq!(message, expected, "{bad:?}"),
             other => panic!("expected FormatError for {bad:?}, got {other:?}"),
         }
@@ -113,7 +113,7 @@ fn f_ccg_101b_write_apr_file_raw_rejects_missing_or_invalid_architecture() {
     assert!(!out.exists(), "must not create APR file on error");
 
     let qwen4_cfg = sized_config(Some("qwen4"));
-    write_apr_file_raw(&tensors, &out, &opts, Some(&tok), Some(&qwen4_cfg), None)
+    write_apr_file_raw(tensors.clone(), &out, &opts, Some(&tok), Some(&qwen4_cfg), None)
         .expect("explicit qwen4 architecture must succeed");
     let bytes = std::fs::read(&out).expect("read written apr");
     let reader = AprV2Reader::from_bytes(&bytes).expect("parse written apr");

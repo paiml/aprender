@@ -25,8 +25,8 @@ pub(crate) use trueno_quant::{quantize_q4_k, quantize_q4_k_matrix};
 use crate::format::gguf::dequant::dequantize_q4_k_matrix;
 
 use crate::format::gguf::{
-    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufRawTensor, GgufReader,
-    GgufTokenizer, MappedGguf,
+    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufReader, GgufTokenizer,
+    MappedGguf,
 };
 use crate::format::v2::{AprV2Metadata, AprV2Writer, QuantizationMetadata};
 use crate::format::Compression;
@@ -214,14 +214,7 @@ fn try_gguf_q4k_passthrough(
     eprintln!("[GH-181] Detected Q4K source, using raw byte pass-through");
 
     // Map tensor names to APR canonical format (GH-190 fix: bare names)
-    let mapped_tensors: BTreeMap<String, GgufRawTensor> = raw_result
-        .tensors
-        .into_iter()
-        .map(|(name, tensor)| {
-            let mapped_name = Architecture::Qwen2.map_name(&name);
-            (mapped_name, tensor)
-        })
-        .collect();
+    let mapped_tensors = map_tensor_names(raw_result.tensors, Architecture::Qwen2);
 
     let original_size: usize = mapped_tensors.values().map(|t| t.data.len()).sum();
     let original_count = mapped_tensors.len();
@@ -233,7 +226,7 @@ fn try_gguf_q4k_passthrough(
         ..Default::default()
     };
     write_apr_file_raw(
-        &mapped_tensors,
+        mapped_tensors,
         output_path,
         &import_opts,
         Some(&raw_result.tokenizer),
@@ -280,7 +273,7 @@ fn apply_gguf_name_mapping(
         "[PMAT-205] Mapping {} GGUF tensor names to APR canonical format...",
         tensors.len()
     );
-    let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+    let mapped = map_tensor_names(tensors, Architecture::Qwen2);
     for (i, name) in mapped.keys().take(5).enumerate() {
         eprintln!("[PMAT-205]   {}: {}", i, name);
     }
@@ -435,16 +428,14 @@ pub fn apr_convert<P: AsRef<Path>>(
     // emit a non-self-describing `.apr` that relies entirely on a loader
     // heuristic (and the Q4K save path emitted an artifact with NO output
     // projection at all). `apr import`/`write_apr_file` already synthesize the
-    // tie via `resolve_f32_tied_embeddings`; this brings `apr convert` (the
+    // tie via `tie_f32_lm_head`; this brings `apr convert` (the
     // distinct user-facing CLI entry point) to parity so EVERY quant path
     // (f32/int8/int4/fp16/Q4K) produces a runnable model. The synthesized
     // `lm_head.weight` is bit-for-bit identical to the embedding (row-major,
     // [vocab, hidden] — LAYOUT-001). Contract: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD.
     // `convert` dequantizes every source tensor to f32 first, so no raw F16/BF16 map applies.
-    let tensors = match resolve_f32_tied_embeddings(&tensors) {
-        (std::borrow::Cow::Owned(synthesized), true) => synthesized,
-        _ => tensors,
-    };
+    let mut tensors = tensors;
+    tie_f32_lm_head(&mut tensors, &BTreeMap::new());
 
     // Steps 2-3: Write converted output (APR whole-header preserve, Q4K, or dispatched schemes)
     write_converted_output(
