@@ -40,6 +40,23 @@ version: 1
 status: enforced
 date: 2026-06-14
 equations:
+  qwen4_prompt:
+    formula: |
+      prompt(m_1..m_n) = opening ++ block(m_1) ++ ... ++ block(m_n) ++ closing
+      prompt(M) = prompt(M') => said(M) = said(M'), message by message
+    domain: |
+      messages with a role and a text, no tools, in the template of a public Qwen4 GGUF;
+      no text holds the end mark of the format
+    codomain: the text a Qwen4 file is sent
+    invariants:
+      - Every message is in the prompt, in the order given
+      - said() is what the prompt keeps - developer counts as system, and an earlier answer
+        loses the white space around it
+    lean_theorem: ProvableContracts.Inference.Qwen4Messages.every_message_is_in_the_prompt
+  qwen4_prompt_cases:
+    formula: 'the prompt of each conversation in the table, character by character'
+    domain: 9 rows in Qwen4Messages.lean, every role, thinking on and off; the Rust test reads them too
+    lean_theorem: ProvableContracts.Inference.Qwen4Messages.cases_hold
   template_dict_get:
     formula: |
       get(d, k, default) = v if (k, v) is in d, also if v is none; else default, or none without one
@@ -491,6 +508,13 @@ proof_obligations:
       video input (a data: URI, an OpenAI image_url / input_audio / video part, or
       Ollama's images field) is a 422 naming the encoder the model lacks, never a
       200 with a vector of the base64 text.
+  - id: ASOC-INV-023
+    type: invariant
+    property: >
+      QWEN4-EVERY-MESSAGE (#8079): two conversations that give a Qwen4 file the same
+      prompt say the same, message by message, so none is lost or moved. Proved for
+      the template and the texts named in the equation qwen4_prompt.
+    applies_to: qwen4_prompt
   - id: ASOC-INV-025
     type: invariant
     property: >
@@ -835,6 +859,12 @@ falsification_tests:
     test_harness: 'cargo test -p apr-cli --lib qwen4_run::tests::serve'
     expected_output: "test result: ok"
     if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or ignores "stream" or an earlier tool call.'
+  - id: FALSIFY-QWEN4-PROMPT-8079
+    name: every_message_is_in_the_prompt
+    prediction: 'For every conversation of up to two messages out of fifteen, and 400 longer ones, the template of a public Qwen4 GGUF gives the prompt of the Lean model (Inference/Qwen4Messages.lean), and the messages read back from it are the ones sent. A role the template does not know is an error.'
+    test: 'cargo test -p aprender-serve --lib falsify_qwen4_prompt_8079_every_message_is_in_the_prompt'
+    expected_output: "test result: ok"
+    if_fails: 'The renderer or the template lost, moved or changed a message, or the Lean model is no longer the prompt.'
   - id: FALSIFY-TEMPLATE-GET-8079
     name: dict_get_is_that_of_the_lean_model
     prediction: 'For the 64 dicts with up to three keys that hold none, an empty text or a text, every key, one missing key, and no default, none or a text as default, dict_get gives the value of the Lean model (Inference/DictGet.lean) and never undefined.'

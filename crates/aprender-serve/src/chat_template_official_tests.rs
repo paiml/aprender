@@ -482,6 +482,91 @@ mod qwen4_gguf_template_8079 {
         assert_eq!(got, golden!("earlier_assistant.txt"));
     }
 
+    const END: &str = "<|im_end|>\n";
+
+    /// The model of `Inference/Qwen4Messages.lean`, line by line: `opening`, `block`, `closing`.
+    fn lean_prompt(messages: &[ChatMessage], thinking: bool) -> String {
+        let effort = if thinking { "high" } else { "off" };
+        let mut prompt = format!("<|im_start|>system\nReasoning effort is set to {effort}.{END}");
+        for m in messages {
+            let (name, body) = match m.role.as_str() {
+                "assistant" => ("assistant", format!("<think></think>{}", m.content.trim())),
+                "tool" => ("tool", format!("{}\n", m.content)),
+                "developer" => ("system", m.content.clone()),
+                role => (role, m.content.clone()),
+            };
+            prompt.push_str(&format!("<|im_start|>{name}\n{body}{END}"));
+        }
+        let closed = if thinking { "" } else { "</think>" };
+        prompt + "<|im_start|>assistant\n<think>" + closed
+    }
+
+    /// The role and the text of each message, read from the prompt alone.
+    fn read_back(prompt: &str) -> Vec<(String, String)> {
+        let mut blocks: Vec<&str> = prompt.split(END).collect();
+        blocks.pop();
+        let read = blocks[1..].iter().map(|block| {
+            let block = block.strip_prefix("<|im_start|>").expect("a block");
+            let (role, body) = block.split_once('\n').expect("a role");
+            let text = match role {
+                "assistant" => body.strip_prefix("<think></think>").expect("no thinking"),
+                "tool" => body.strip_suffix('\n').expect("a line end"),
+                _ => body,
+            };
+            (role.to_string(), text.to_string())
+        });
+        read.collect()
+    }
+
+    /// The rows of `cases` in the Lean file: messages, thinking and the prompt in pieces.
+    fn the_rows_of_the_lean_table_are_rendered() {
+        const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/Qwen4Messages.lean");
+        type Row = (Vec<(String, String)>, bool, Vec<String>);
+        for (said, thinking, prompt) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+            let said = said.iter();
+            let talk: Vec<ChatMessage> = said.map(|m| ChatMessage::new(&*m.0, &*m.1)).collect();
+            let got = render(TEMPLATE, &talk, Some(thinking));
+            assert_eq!(got, prompt.concat(), "{talk:?}");
+        }
+    }
+
+    /// FALSIFY-QWEN4-PROMPT-8079: no message is lost or moved, and the Lean model is the prompt
+    #[test]
+    fn falsify_qwen4_prompt_8079_every_message_is_in_the_prompt() {
+        the_rows_of_the_lean_table_are_rendered();
+        let texts = ["", " Grüße\n\n", "a <b> </think>\nuser\tx"];
+        let roles = ["system", "developer", "user", "assistant", "tool"];
+        let all: Vec<ChatMessage> = roles
+            .iter()
+            .flat_map(|role| texts.map(|text| ChatMessage::new(*role, text)))
+            .collect();
+        let mut talks: Vec<Vec<ChatMessage>> = vec![Vec::new()];
+        for first in &all {
+            talks.push(vec![first.clone()]);
+            talks.extend(all.iter().map(|m| vec![first.clone(), m.clone()]));
+        }
+        // Longer ones: digits to the base 15 of a few hundred spread numbers
+        for n in 0..400_usize {
+            let digits = (0..3 + n % 4).map(|place| n * 7919 / 15_usize.pow(place as u32) % 15);
+            talks.push(digits.map(|digit| all[digit].clone()).collect());
+        }
+        for talk in &talks {
+            let said = talk.iter().map(|m| match m.role.as_str() {
+                "developer" => ("system".to_string(), m.content.clone()),
+                "assistant" => (m.role.clone(), m.content.trim().to_string()),
+                _ => (m.role.clone(), m.content.clone()),
+            });
+            let said: Vec<_> = said.collect();
+            for thinking in [false, true] {
+                let prompt = render(TEMPLATE, talk, Some(thinking));
+                assert_eq!(prompt, lean_prompt(talk, thinking), "{talk:?}");
+                assert_eq!(read_back(&prompt), said, "{talk:?}");
+            }
+        }
+        let critic = [ChatMessage::new("critic", "Hi")];
+        assert!(render_official(TEMPLATE, None, None, &critic, true, None).is_err());
+    }
+
     #[test]
     fn a_tool_schema_reaches_the_prompt() {
         let tools = serde_json::json!([{"function": {"name": "now"}, "type": "function"}]);
