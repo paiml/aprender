@@ -393,6 +393,11 @@ cut_tag() {
     SHA_CHECKS_EVENT=push bash "$REPO_ROOT/scripts/release/sha_checks.sh" "$gc" "CI:workspace-test" >> "$LOG" 2>&1 \
         || die "D-02: commit $gc has no green CI:workspace-test push run -- no tag"
     if rehearsal; then cut_tag_rehearsal "$t" "$mc"; return; fi
+    # A push run is the quick test tier only: a real tag also needs a green FULL run of ci.yml (schedule or
+    # workflow_dispatch) on exactly the commit being tagged. Not asked in a rehearsal, which cuts no tag: its
+    # commit rarely has a full run, and stopping there would leave every later stage unrehearsed.
+    bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$mc" >> "$LOG" 2>&1 \
+        || die "D-02: commit $mc has no green full CI run -- no tag (the reason is the last line of $LOG)"
     git tag -a "$t" -m "aprender $t" "$mc" >> "$LOG" 2>&1 || die "tag failed"
     # #4950 G1: the pre-push tag guard (#4944) refuses a release tag without its one-shot marker. Every
     # gate above has passed for exactly $mc, so arm that one tag for the next push, for 120 s, and push.

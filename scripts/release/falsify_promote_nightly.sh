@@ -19,6 +19,7 @@ TMP=$(mktemp -d -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}") || exit 2
 trap 'rm -rf -- "${TMP:?}"' EXIT
 
 export GIT_AUTHOR_NAME=falsify GIT_AUTHOR_EMAIL=f@x GIT_COMMITTER_NAME=falsify GIT_COMMITTER_EMAIL=f@x
+export GH="$HERE/fake_gh_full_run.sh"   # sha_checks.sh --full reads this stand-in, never GitHub
 pass=0
 fail=0
 W="" S="" R=""
@@ -84,7 +85,9 @@ rcpt() {
         *) printf '{"lane":"%s","sha":"%s","status":"%s"}\n' "$1" "$3" "$2" > "$R/$1.json" ;;
     esac
 }
-all_green() { local lane; for lane in clean-room models publish-dry-run; do rcpt "$lane" green "$S"; done; }
+# only $S has a full run: a question about any other commit finds none
+full_of_s() { export FAKE_FULL_RUN="@sha=$S;schedule"; }
+all_green() { local lane; full_of_s; for lane in clean-room models publish-dry-run; do rcpt "$lane" green "$S"; done; }
 # bump: commit the working change in $W on main, push, and rebind S and every receipt to the new head
 bump() {
     git_q -C "$W" add -A && git_q -C "$W" commit -q -m "$1" && git_q -C "$W" push -q origin main 2>/dev/null
@@ -289,6 +292,14 @@ grp_gates_policy() {
     fx d02_pr_only
     printf '%s\tCI\tworkspace-test\tCOMPLETED\tSUCCESS\t2026-10-06T10:00:00Z\tpull_request\n' "$S" > "$W/pr_only.tsv"
     SHA_CHECKS_TSV="$W/pr_only.tsv" row "D-02 pull_request-only workspace-test refused" 1 "D-02" --sha "$S" --receipts "$R"
+
+    # the full run: the push row above each of these is green, and that is the quick tier only
+    fx full_run
+    FAKE_FULL_RUN="@sha=$S;push" row "a green quick push run on this commit is refused" 1 "only quick runs (push)" --sha "$S" --receipts "$R"
+    FAKE_FULL_RUN="@sha=$S;schedule x86-main=SKIPPED" row "a full run with one heavy job skipped is refused" 1 "x86-main COMPLETED SKIPPED" --sha "$S" --receipts "$R"
+    FAKE_FULL_RUN="" row "an unreadable full-run answer is refused" 1 "not measured" --sha "$S" --receipts "$R"
+    FAKE_FULL_RUN="@sha=$S;push" row "--execute with only a quick run is refused" 1 "no green full CI run" --sha "$S" --receipts "$R" --execute
+    holds "--execute without a full run made no tag" no_local_tag
 
     fx nocert
     git_q -C "$W" rm -q evidence/crux/0.72.2/prompt-certification.json
@@ -496,6 +507,14 @@ mutants() {
     [ -n "${jobs//0/}" ] || { echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2; }
     names=$(grep -o '# CHK:[a-z_]*' "$SUBJECT" | sort -u | sed 's/# CHK://')
     [ -n "$names" ] || { echo "falsify_promote_nightly: no CHK markers in $SUBJECT -- nothing to mutate" >&2; return 1; }
+    # CONTROL: a mutant is a copy in $TMP, so it must find sha_checks.sh beside it. An UNCHANGED copy there has
+    # to pass a green row; without that every "caught" below is the missing helper, not the dropped check.
+    cp "$HERE/sha_checks.sh" "$TMP/sha_checks.sh" && cp "$SUBJECT" "$TMP/control.sh" || return 2
+    [ -d "$TMP/tpl" ] || build_template || return 2
+    if ! (SUBJECT="$TMP/control.sh" fail=0; fx control || exit 1
+        row "control: an unchanged copy promotes" 0 "PROMOTE" --sha "$S" --receipts "$R"; [ "$fail" = 0 ]); then
+        echo "falsify_promote_nightly: the unchanged copy does not pass, so no mutant result means anything" >&2; return 1
+    fi
     for m in $names; do
         n=$((n + 1))
         idx=$n

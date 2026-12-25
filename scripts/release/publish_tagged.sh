@@ -3,8 +3,9 @@
 #   publish_tagged.sh <X.Y.Z> [dry_run 0|1]
 # The hourly promote timer tags a green nightly sha and publishes nothing. This is the publish leg for that tag:
 # tag commit -> the night's CRUX receipts for exactly that commit (branch nightly-evidence) -> cascade publish.
-# It never bumps, tags, pushes or moves a ref. The gates are not here: the tagged commit's own
-# scripts/cascade-publish.sh refuses unless clean-room is green on exactly the tag commit and the publish
+# It never bumps, tags, pushes or moves a ref. One gate is here, asked from main's checkout BEFORE the tag commit is
+# checked out: a green FULL run of ci.yml on that commit (sha_checks.sh --full). The others are the tagged commit's own,
+# and are not here: its scripts/cascade-publish.sh refuses unless clean-room is green on exactly the tag commit and the publish
 # preflight (R1-R7) passes. This script only hands R7 the receipts, after checking they are that commit's.
 # Fail-closed: no tag, no bundle, a bundle for another commit or version, a checksum that does not hold, a
 # verdict that is not green, or no committed prompt certification means nothing is published.
@@ -26,6 +27,8 @@ main() {
   # No --force: a local tag that differs from the remote's is a refusal, never a move.
   git fetch -q "$REMOTE" "refs/tags/$T:refs/tags/$T" || die "tag $T is not on $REMOTE (or differs from the local tag); nothing published"
   SHA=$(git rev-parse --verify --quiet "refs/tags/$T^{commit}") || die "tag $T does not resolve to a commit"
+  # Asked HERE: after the checkout below, scripts/release/ is the released commit's, with its own helper or none.
+  bash "$HERE/sha_checks.sh" --full "$SHA" || die "no green full CI run on $T's commit $SHA; nothing published"
   TMP=$(mktemp -d -p "${PUB_TAGGED_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" pubtag.XXXXXX) || die "no scratch dir"
   trap 'rm -rf -- "${TMP:?}"' EXIT
   B="models-crux/$SHA"

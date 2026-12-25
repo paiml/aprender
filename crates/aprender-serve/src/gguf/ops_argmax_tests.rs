@@ -16,7 +16,7 @@ fn old_argmax(logits: &[f32]) -> u32 {
 }
 
 #[test]
-fn falsify_sa_011_blocks_find_the_token_of_the_plain_loop() {
+fn falsify_sa_013_blocks_find_the_token_of_the_plain_loop() {
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {
         state ^= state << 13;

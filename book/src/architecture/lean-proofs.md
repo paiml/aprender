@@ -56,10 +56,18 @@ the recorded number with `make lint-ratchet`. The number never goes up.
 - Not proved: anything about a list that holds a NaN, and the probabilities of the kept tokens.
 
 **`ProvableContracts.Theorems.Sampling.TinyTemperature`**
-- Proved: subtracting the largest logit before dividing by the temperature does not change the
-  distribution. A token that lies `d` below the largest has at most the probability `exp(-d / T)`.
+- Proved: taking the same number off every logit before dividing by the temperature does not change
+  the distribution. With the largest logit taken off, its quotient is 0 and no other is above it. A
+  token that lies `d` below the largest has at most the probability `exp(-d / T)`.
+- Proved for a quotient too low for a 32-bit float, which is set to the lowest one: no probability
+  moves by more than next to nothing, unless the largest quotient is itself close to that value.
 - Code: `scaled` and `draw` in `crates/aprender-serve/src/sampling.rs`.
-- Test: `falsify_sa_010_tiny_temperature_draws_the_likeliest`.
+- Proved for the two together: the values `scaled` gives have the softmax of `x / T` up to next to
+  nothing.
+- Tests: `falsify_sa_010_scaled_gives_the_rows_of_the_lean_table` reads the table of cases out of the
+  Lean file, where each row is proved for the model. The table covers the shift, the division and the
+  floor. The exponential of a real number cannot be computed in Lean, so the draw itself is tested in
+  Rust alone: `falsify_sa_010_tiny_temperature_draws_the_likeliest`.
 - Not proved: logits that are not finite, and the filters top-k and top-p.
 
 **`ProvableContracts.Theorems.Sampling.BlockArgmax`**

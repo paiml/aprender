@@ -21,6 +21,13 @@ check_main_sha() {
     done
     printf 'FAIL main-sha: no green ci.yml gate job for %s\n' "$sha" >&2; return 1
 }
+# The gate job above may be from a push run, which is the quick test tier only: the sha needs a green FULL run too.
+check_full_run() {
+    local out
+    out=$(SHA_CHECKS_REPO="$GH_REPO" bash "$(dirname -- "${BASH_SOURCE[0]}")/release/sha_checks.sh" --full "$1" 2>&1) \
+        || { printf 'FAIL full-run: %s\n' "$out" >&2; return 1; }
+    printf '%s\n' "$out"
+}
 check_tools_toml() {
     local tf="${REPO_ROOT}/tools.toml" pmat_pin bashrs_pin b total=0 pmat_n=0 bashrs_n=0 bad=0 tool ver pin found
     [ -f "$tf" ] || { printf 'FAIL tools: missing %s\n' "$tf" >&2; return 1; }
@@ -82,15 +89,17 @@ check_present_demos_gate() {
 run_all_checks() {
     local ver=$1 sha=$2 last_tag
     last_tag=$(git -C "$REPO_ROOT" tag --list 'v[0-9]*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print; exit}')
-    check_main_sha "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
+    check_main_sha "$sha" && check_full_run "$sha" && check_tools_toml && check_version_and_crates_io "$ver" "$last_tag" && check_present_demos_gate "$last_tag" "$sha"
 }
 self_test() {
-    local td sha short_sha nodiff_sha fails=0 n=0
+    local td sha short_sha nodiff_sha fails=0 n=0 fake
+    fake="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release/fake_gh_full_run.sh"
     td=$(mktemp -d "${TMPDIR:-/var/tmp}/release-train-test.XXXXXX")
     trap 'rm -rf "${td:?}"' RETURN
     mkdir -p "$td/bin" "$td/repo/scripts" "$td/repo/crates/aprender-present-core"
     cat > "$td/bin/gh" <<'STUB'
 #!/usr/bin/env bash
+[ "$2" = graphql ] && exec bash "$FX_FULL_GH" "$@"
 ep="$2"; jq_expr=""
 while [ "$#" -gt 0 ]; do [ "$1" = "--jq" ] && jq_expr="$2"; shift; done
 case "$ep" in
@@ -122,10 +131,14 @@ STUB
     nodiff_sha=$(git -C "$td/repo" rev-parse v0.100.0)
     assert_rc() {
         local want=$1 label=$2 ver=$3 s=${4:-$sha} rc=0; n=$((n + 1))
-        ( export PATH="$td/bin:$PATH"; REPO_ROOT="$td/repo"; run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
+        ( export PATH="$td/bin:$PATH" FX_FULL_GH="$fake" FAKE_FULL_RUN="@sha=$s;${FX_FULL-schedule}"; REPO_ROOT="$td/repo"
+          run_all_checks "$ver" "$s" ) >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && printf 'ok   row %s (rc=%s) %s\n' "$n" "$rc" "$label" || { printf 'FAIL row %s (rc=%s want=%s) %s\n' "$n" "$rc" "$want" "$label" >&2; fails=1; }
     }
     assert_rc 0 "green train (> v0.100.0) + none/INVALID/stamped baselines + present-demos" 0.101.0
+    FX_FULL=push assert_rc 1 "quick push run only fails" 0.101.0
+    FX_FULL='schedule determinism=SKIPPED' assert_rc 1 "full run with a skipped job fails" 0.101.0
+    FX_FULL='' assert_rc 1 "unreadable full-run answer fails" 0.101.0
     FX_DEMOS_RUN=failure assert_rc 0 "no aprender-present-* diff skips present-demos even if red" 0.101.0 "$nodiff_sha"
     assert_rc 1 "short sha fails 40-hex regex (revert-sensitive)" 0.101.0 "$short_sha"
     FX_CI=failure assert_rc 1 "red main CI fails" 0.101.0
@@ -162,7 +175,7 @@ STUB
     printf '# tool_version=pmat 3.44.0\n0\n' > "$td/repo/scripts/pmat_baseline.txt"
     printf '# tool_version=bashrs 7.4.2\n0\n' > "$td/repo/scripts/bashrs_baseline.txt"
     assert_rc 1 "no final tag fails" 0.101.0
-    [ "$n" -eq 24 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
+    [ "$n" -eq 27 ] && [ "$fails" -eq 0 ] || { printf 'SELF-TEST FAILED (n=%s fails=%s)\n' "$n" "$fails" >&2; return 1; }
     printf 'SELF-TEST PASSED (%s/%s)\n' "$n" "$n"
 }
 case "${1:-}" in

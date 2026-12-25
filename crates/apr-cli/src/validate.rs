@@ -433,6 +433,48 @@ fn dispatch_showcase(
     showcase::run(&config)
 }
 
+/// Reject the eight CLI flags refused with `apr profile --web`: `--ci`,
+/// `--assert-throughput`, `--assert-p99`, `--assert-p50`, `--fail-on-naive`,
+/// `--output`, `--compare`, and `--ollama`. Note: `--granular`, `--format`,
+/// `--json`, `--focus`, `--detect-naive`, `--threshold`, `--compare-hf`,
+/// `--energy`, `--perf-grade`, `--callgraph`, `--warmup`, `--measure`, and
+/// `--tokens` are still accepted without effect under `--web` (tracked for
+/// after 0.83.0).
+#[cfg(feature = "inference")]
+#[allow(clippy::too_many_arguments)]
+fn reject_web_incompatible_flags(
+    ci: bool,
+    assert_throughput: Option<f64>,
+    assert_p99: Option<f64>,
+    assert_p50: Option<f64>,
+    fail_on_naive: bool,
+    output: Option<&Path>,
+    compare: Option<&Path>,
+    ollama: bool,
+) -> Result<(), CliError> {
+    let flags = [
+        ("--ci", ci),
+        ("--assert-throughput", assert_throughput.is_some()),
+        ("--assert-p99", assert_p99.is_some()),
+        ("--assert-p50", assert_p50.is_some()),
+        ("--fail-on-naive", fail_on_naive),
+        ("--output", output.is_some()),
+        ("--compare", compare.is_some()),
+        ("--ollama", ollama),
+    ];
+    let conflicts: Vec<&str> = flags
+        .into_iter()
+        .filter_map(|(flag, set)| set.then_some(flag))
+        .collect();
+    if !conflicts.is_empty() {
+        let list = conflicts.join(", ");
+        return Err(CliError::ValidationFailed(format!(
+            "--web cannot be combined with {list}"
+        )));
+    }
+    Ok(())
+}
+
 /// Dispatch `apr profile` — extracted to reduce cognitive complexity of `execute_command`
 #[allow(clippy::too_many_arguments)]
 fn dispatch_profile(
@@ -488,10 +530,16 @@ fn dispatch_profile(
     // PMAT-192: CI mode takes precedence
     #[cfg(feature = "inference")]
     if web {
-        if ci || assert_throughput.is_some() || assert_p99.is_some() || assert_p50.is_some() {
-            let msg = "--web cannot be combined with --ci or --assert-*".into();
-            return Err(CliError::ValidationFailed(msg));
-        }
+        reject_web_incompatible_flags(
+            ci,
+            assert_throughput,
+            assert_p99,
+            assert_p50,
+            fail_on_naive,
+            output,
+            compare,
+            ollama,
+        )?;
         return crate::commands::profile_web::run_web(file, no_gpu, port, compare_llamacpp);
     }
     if ci || assert_throughput.is_some() || assert_p99.is_some() || assert_p50.is_some() {

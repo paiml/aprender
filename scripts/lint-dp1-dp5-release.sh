@@ -323,6 +323,15 @@ check_repo() {
     fail_msg "R283: release.yml must verify a completed green ci.yml run on branch=main and its gate job for head_sha"
   fi
 
+  # 5b. R283: a push run is the quick test tier only, so the commit also needs a green FULL run of ci.yml. The line
+  # must be exactly the call: a "|| x", another commit or an echo of it asks nothing that can stop the release.
+  if ! awk -F '\t' '
+    $2 ~ /^[[:space:]]*bash[[:space:]]+scripts\/release\/sha_checks\.sh[[:space:]]+--full[[:space:]]+"\$TARGET_SHA"[[:space:]]*(#.*)?$/ { hit = 1 }
+    END { exit(hit ? 0 : 1) }
+  ' <<< "${run_lines}"; then
+    fail_msg "R283: release.yml must run, unmasked, bash scripts/release/sha_checks.sh --full \"\$TARGET_SHA\""
+  fi
+
   # 6. DP-1 / R311a: ZERO tag-time test/nextest/clippy/fmt/coverage/audit ceremony in release.yml.
   if awk -F '\t' '
     {
@@ -518,6 +527,7 @@ jobs:
           GATE_OK=$(gh api "repos/${{ github.repository }}/actions/runs/${GREEN_RUN_ID}/jobs?per_page=100" \
             --jq '[.jobs[] | select(.name == "gate" and .conclusion == "success")] | length')
           [ -n "$GATE_OK" ] && [ "$GATE_OK" -ge 1 ] || exit 1
+          bash scripts/release/sha_checks.sh --full "$TARGET_SHA"
   release-binaries:
     needs: [release]
     if: ${{ !inputs.dry_run && !inputs.publish_only }}
@@ -740,6 +750,20 @@ run_self_test() {
   rm -f "${d}/deploy/forjar/dp1-dp5-release.yaml"
   st_expect_rc "forjar_guard_yaml_missing" 1 "${d}"
 
+  # 26-29. R283, the full run: missing, masked, asked about another commit, or only echoed must FAIL.
+  local label expr
+  while IFS='^' read -r label expr; do
+    d="${base}/${label}"
+    write_good_fixture "${d}"
+    sed -i "${expr}" "${d}/.github/workflows/release.yml"
+    st_expect_rc "${label}" 1 "${d}"
+  done <<'ROWS'
+r283_missing_full_run^/sha_checks\.sh --full/d
+r283_masked_full_run^s/--full "\$TARGET_SHA"/--full "$TARGET_SHA" || true/
+r283_full_run_of_another_commit^s/--full "\$TARGET_SHA"/--full "$SHA"/
+r283_full_run_only_echoed^s/bash scripts\/release\/sha_checks\.sh --full/echo bash scripts\/release\/sha_checks.sh --full/
+ROWS
+
   printf 'lint-dp1-dp5-release --self-test: %s case(s), %s failure(s)\n' "${_ST_CASES}" "${_ST_FAILS}"
   [ "${_ST_FAILS}" -eq 0 ]
 }
@@ -798,6 +822,7 @@ run_falsify_revert() {
   run_release_mutant "${base}" "${snap}" "remove origin/main ancestry check" '/merge-base --is-ancestor/d'
   run_release_mutant "${base}" "${snap}" "remove ci.yml provenance check" '/workflows\/ci\.yml\/runs/d'
   run_release_mutant "${base}" "${snap}" "remove gate job provenance check" '/\.name == "gate"/d'
+  run_release_mutant "${base}" "${snap}" "remove the full-run check" '/sha_checks\.sh --full/d'
   run_release_mutant "${base}" "${snap}" "inject tag-time cargo nextest ceremony" 's/git merge-base --is-ancestor/cargo nextest run; git merge-base --is-ancestor/'
   run_release_mutant "${base}" "${snap}" "remove crates.io parity check" '/crates\.io\/api\/v1\/crates\/aprender/d'
   run_release_mutant "${base}" "${snap}" "remove nightly*/build-* rejection" '/nightly\*\|build-\*/d'

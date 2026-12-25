@@ -208,6 +208,8 @@ echo "${RAYON_NUM_THREADS-unset}" >> "$CARGO_LOG.rayon"
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
 STUB
 chmod +x "$t/bin/cargo"
+# the memory pr_fast_cargo.sh watches: planted, never this machine's own. With a figure the check runs beside (--jobs 4).
+export PR_FAST_MEMSTAT="$t/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
@@ -231,7 +233,7 @@ has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
-has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
+has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked --jobs 4$"
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
@@ -239,9 +241,14 @@ has "SOME lib+bin tests name the same packages as every compile call (compute in
 hasnot "SOME nextest does not filter out compute" "not package\\(aprender-compute\\)"
 hasnot "SOME has no separate compute call" "^test -p aprender-compute --lib"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
-has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked --jobs 4$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
+# with no memory.stat to watch, the same check runs alone: the same line without --jobs
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run ALL @never@; then ok; else no "ALL run without memory.stat"; fi
+has "ALL compile-only, alone" "^check --workspace $X --all-targets --locked$"
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run without memory.stat"; fi
+has "SOME compile-only, alone" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 # the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
 if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"

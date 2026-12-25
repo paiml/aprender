@@ -19,7 +19,7 @@ fn repo(src: &str) -> tempfile::TempDir {
 }
 
 fn runs(root: &std::path::Path, test: &str) -> Result<(String, String), String> {
-    super::runs(root, test, &mut Crates::default())
+    super::runs(root, test, false, &mut Crates::default())
 }
 
 fn why(src: &str, test: &str) -> String {
@@ -95,6 +95,20 @@ fn a_test_that_is_switched_off_or_is_no_test_says_why() {
 }
 
 #[test]
+fn a_test_behind_a_default_feature_runs_unless_the_run_is_bare() {
+    let d = repo(&format!(
+        "#[cfg(feature = \"x\")]\nmod m {{ #[test] {F} }}\n"
+    ));
+    let manifest = "[package]\nname = \"k\"\n[features]\ndefault = [\"x\"]\nx = []\n";
+    std::fs::write(d.path().join("crates/k/Cargo.toml"), manifest).expect("write");
+    let mut crates = Crates::default();
+    let got = super::runs(d.path(), TEST, false, &mut crates);
+    assert_eq!(got, Ok(("f".to_string(), "k".to_string())));
+    let why = super::runs(d.path(), TEST, true, &mut crates).expect_err("bare");
+    assert!(why.contains("cfg other than cfg(test)"), "{why}");
+}
+
+#[test]
 fn a_missing_file_or_fn_and_a_path_that_is_no_lib_test_are_refused() {
     let src = format!("#[test]\n{F}\n");
     for test in ["crates/k/src/gone.rs::f", "crates/k/src/t.rs::nope"] {
@@ -122,6 +136,7 @@ fn cite(name: &str, whole: bool, of: &[&str], skips: &[&str]) -> Cited {
         of: own(of),
         skips: own(skips),
         not_in: Vec::new(),
+        bare: false,
     }
 }
 
@@ -179,6 +194,13 @@ fn a_cargo_line_names_its_filter_its_packages_and_its_skips() {
             "cargo test --lib falsify -- --skip a --skip=b --exact",
             cite("falsify", true, &[], &["a", "b"]),
         ),
+        (
+            "cargo test --no-default-features --lib falsify",
+            Cited {
+                bare: true,
+                ..plain.clone()
+            },
+        ),
     ] {
         assert_eq!(named_by(text), vec![want], "{text}");
     }
@@ -225,5 +247,142 @@ fn another_path_and_what_is_no_path_do_not_tie() {
     assert!(!other.iter().any(|c| c.selects("falsify_dt_012", "k")));
     for text in ["see a::b", "a::b and more", "a::::b", "a::1b", "a::b*"] {
         assert_eq!(named_by(text), Vec::new(), "{text}");
+    }
+}
+
+#[test]
+fn a_test_named_in_a_comment_does_not_count() {
+    let k = |name: &str, skips: &[&str]| cite(name, false, &["k"], skips);
+    let (other, a, b) = (k("other", &[]), k("falsify_a", &[]), k("falsify_b", &[]));
+    for (text, want) in [
+        // A `;` or `&&` inside a comment started a second command.
+        (
+            "cargo test -p k --lib other # was; cargo test -p k --lib falsify_a",
+            vec![other.clone()],
+        ),
+        (
+            "cargo test -p k --lib other;# old && cargo test -p k --lib falsify_a",
+            vec![other.clone()],
+        ),
+        // A backtick or a redirect starts a word too.
+        (
+            "cargo test -p k --lib other `# was; cargo test -p k --lib falsify_a`",
+            vec![other.clone()],
+        ),
+        (
+            "cargo test -p k --lib other >#; cargo test -p k --lib falsify_a",
+            vec![other.clone()],
+        ),
+        // An escaped quote opens nothing.
+        (
+            "cargo test -p k --lib other -- --color \\\" # ; cargo test -p k --lib falsify_a",
+            vec![other],
+        ),
+        (
+            "cargo test -p k --lib falsify_a # the proof's test",
+            vec![a.clone()],
+        ),
+        (
+            "cargo test -p k --lib \"falsify_a\" -- --nocapture",
+            vec![a.clone()],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --color \" # \"; cargo test -p k --lib falsify_b",
+            vec![a.clone(), b.clone()],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --color ' # '; cargo test -p k --lib falsify_b",
+            vec![a, b],
+        ),
+        (
+            "cargo test -p k --lib falsify_a -- --skip x#y",
+            vec![k("falsify_a", &["x#y"])],
+        ),
+    ] {
+        assert_eq!(named_by(text), want, "{text}");
+    }
+}
+
+#[test]
+fn a_quoted_text_is_one_word_and_ends_no_command() {
+    let other = cite("other", false, &["k"], &[]);
+    // Each of these counted `falsify_a`, which no command here runs.
+    for quoted in [
+        "\"a; cargo test -p k --lib falsify_a\"",
+        "'a && cargo test -p k --lib falsify_a'",
+        "\"a || cargo test -p k --lib falsify_a\"",
+        "\"a falsify_a\"",
+    ] {
+        let text = format!("cargo test -p k --lib other --features {quoted} -- --nocapture");
+        assert_eq!(named_by(&text), vec![other.clone()], "{text}");
+    }
+}
+
+#[test]
+fn a_filter_or_flag_that_cargo_gets_in_another_shape_names_nothing() {
+    for text in [
+        // One filter with a blank, an `&` or a `|` in it: cargo runs no test.
+        "cargo test -p k --lib \"falsify_dt 012\"",
+        "cargo test -p k --lib 'falsify a' -- --exact",
+        "cargo test -p k --lib \"x y::falsify_a\"",
+        "cargo test -p k --lib \"falsify_a&&x\"",
+        "cargo test -p k --lib \"falsify_a||x\"",
+        // The last quote of the text closes the filter: the blank before it stays.
+        "cargo test -p k --lib \"falsify_a \"",
+        "cargo test -p k --lib $'x\\ny::falsify_a'",
+        // One flag with a blank in it: cargo and the test program know no such flag.
+        "cargo test -p k --lib falsify_a \"--no-run x\"",
+        "cargo test -p k --lib falsify_a -- \"--skip falsify_a\"",
+    ] {
+        assert_eq!(named_by(text), Vec::new(), "{text}");
+    }
+}
+
+#[test]
+fn quotes_that_cargo_takes_off_hide_no_test() {
+    let a = cite("falsify_a", false, &["k"], &[]);
+    for text in [
+        "cargo test -p k --lib \"m::falsify_a\"",
+        "cargo test -p k --lib falsify_a --features \"x y\"",
+        "cargo test -p k --lib falsify_a --features=\"x y\"",
+        "RUSTFLAGS=\"-D warnings\" cargo test -p k --lib falsify_a",
+        // Quotes round the whole command.
+        "\"cargo test -p k --lib falsify_a\"",
+    ] {
+        assert_eq!(named_by(text), vec![a.clone()], "{text}");
+    }
+}
+
+#[test]
+fn a_backslash_escapes_inside_dollar_quotes() {
+    let k = |name: &str| cite(name, false, &["k"], &[]);
+    let (one, both) = (vec![k("other")], vec![k("other"), k("falsify_a")]);
+    for (text, want) in [
+        // One quoted text to the shell: the second command is a part of it.
+        (
+            r"cargo test -p k --lib other -- --color $'a\'; cargo test -p k --lib falsify_a'",
+            &one,
+        ),
+        // Closed behind the `b`: the second command runs.
+        (
+            r"cargo test -p k --lib other -- --color $'a\'b'; cargo test -p k --lib falsify_a",
+            &both,
+        ),
+        // `$$` is a number and `\$` a plain `$`: the quote behind them is a plain one.
+        (
+            r"cargo test -p k --lib other -- --color $$'a\'' ; cargo test -p k --lib falsify_a'",
+            &one,
+        ),
+        (
+            r"cargo test -p k --lib other -- --color \$'a\'; cargo test -p k --lib falsify_a",
+            &both,
+        ),
+        // A `$` before a `;` opens no `$'..'` in the next command.
+        (
+            r"cargo test -p k --lib other -- --color $;'a\' '; cargo test -p k --lib falsify_a'",
+            &one,
+        ),
+    ] {
+        assert_eq!(&named_by(text), want, "{text}");
     }
 }

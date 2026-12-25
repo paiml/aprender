@@ -1,5 +1,5 @@
 metadata:
-  version: 1.2.0
+  version: 1.3.0
   created: '2026-02-18'
   author: PAIML Engineering
   description: Sampling algorithm invariants for autoregressive generation
@@ -61,6 +61,37 @@ equations:
     preconditions:
     - input.len() > 0
     lean_theorem: Theorems.RepeatPenalty
+  tiny_temperature:
+    formula: 'softmax((l - m) / T) = softmax(l / T)'
+    domain: 'l ∈ ℝ^V, any m, T not 0; true for m and for -m, so it does not say which number is taken off'
+    lean_theorem: ProvableContracts.TinyTemperature.same_distribution
+  tiny_temperature_shift:
+    formula: '(l_k - l_k) / T = 0 and (l_j - l_k) / T <= 0 for every token j'
+    domain: 'l ∈ ℝ^V, T > 0, l_k the largest logit'
+    lean_theorem: ProvableContracts.TinyTemperature.shifted_quotients
+  tiny_temperature_distribution:
+    formula: '0 < p_i <= 1 and sum(p) = 1, with p = softmax((l - m) / T)'
+    domain: 'l ∈ ℝ^V, V >= 1, any m, T not 0'
+    lean_theorem: ProvableContracts.TinyTemperature.probabilities
+  tiny_temperature_limit:
+    formula: 'p_k >= 1 - (V - 1) * exp(-d / T) when token k leads every other by d'
+    domain: 'l ∈ ℝ^V, T > 0'
+    lean_theorem: ProvableContracts.TinyTemperature.likeliest_takes_the_rest
+  tiny_temperature_clamp:
+    formula: '|softmax(max(q, -M))_i - softmax(q)_i| <= V * exp(-(M + q_k)), for any token k'
+    domain: 'q ∈ ℝ^V, any M; the bound is small only where q_k is far above -M'
+    lean_theorem: ProvableContracts.TinyTemperature.clamp_moves_next_to_nothing
+  tiny_temperature_program:
+    formula: '|softmax(scaled(l, T))_i - softmax(l / T)_i| <= V * exp(-(M + (l_k - m) / T))'
+    domain: |
+      l ∈ ℝ^V, V >= 1, T > 0, M >= 0, l_k the largest logit; `scaled` as written in Lean, over the reals.
+      m is 0 where -M < l_k / T <= M, else l_k, and then the bound is V * exp(-M). Where m is 0 the bound
+      is small only if l_k / T is far above -M
+    lean_theorem: ProvableContracts.TinyTemperature.scaled_moves_next_to_nothing
+  tiny_temperature_cases:
+    formula: 'scaled(l, 2^-e) in each row of the table'
+    domain: 11 rows in TinyTemperature.lean, over the rationals; the Rust test reads them too
+    lean_theorem: ProvableContracts.TinyTemperature.cases_hold
 proof_obligations:
 - id: SA-EQ-001
   type: equivalence
@@ -135,6 +166,21 @@ proof_obligations:
     temperature == 0 ⇒ argmax(logits)
   tolerance: 0.0
   applies_to: all
+- id: SA-INV-010
+  type: invariant
+  property: Taking the same number off every logit before the division changes no probability
+  formal: '∀ l ∈ ℝ^V, ∀ m, ∀ T ≠ 0, ∀ i: softmax((l - m) / T)_i = softmax(l / T)_i'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.TinyTemperature.same_distribution
+    module: ProvableContracts.Theorems.Sampling.TinyTemperature
+    status: proved
+    notes: >-
+      Checked by Lean on 2026-12-25, over the real numbers. NOT covered by the proof: the roundings
+      in 32-bit floats, the filters top-k and top-p, and that the code follows the formula; these
+      are tested (FALSIFY-SA-010, FALSIFY-SA-011). Neither proved nor refused by `draw`: a logit
+      of +infinity (the probabilities are NaN and the last candidate is taken) and a temperature
+      below 0. A NaN logit is dropped before the draw (SA-NAN-010).
 - id: SA-NAN-010
   type: invariant
   property: A NaN logit is never drawn and changes no other token's place
@@ -208,17 +254,32 @@ falsification_tests:
     test_repeat_penalty_empty_recent_is_no_op in gguf::inference::generation::tests
   if_fails: Default-config decode diverges from the pre-PMAT-814 path — a regression
 - id: FALSIFY-SA-010
+  rule: A temperature close to 0 draws the likeliest token
+  prediction: At 2e-39, 1e-40 and 1e-45 the shared draw, the sampler of mixture models and the
+    sampler over tensors return the token with the largest logit, with and without top-k and top-p,
+    with all logits negative or masked too; two equal largest logits share the draws. The shared
+    draw does so also at 2^-126 where the largest quotient is exactly f32::MIN
+  test: cargo test -p aprender-serve --lib falsify_sa_010
+  if_fails: The largest quotient is infinite, infinity - infinity is NaN, and the draw falls through
+    to the last candidate, usually the least likely token; or another token ties with the likeliest
+- id: FALSIFY-SA-011
+  rule: A temperature whose quotients fit an f32 draws the tokens it always drew
+  prediction: 600 seeded draws from 1e-30 to 50, with masked logits, top-k and top-p, give the tokens
+    of softmax(l / T) without a shift
+  test: cargo test -p aprender-serve --lib falsify_sa_011
+  if_fails: The shift is made where it is not needed and changes the last bits
+- id: FALSIFY-SA-012
   rule: A NaN logit is never drawn and changes no other token's place
   prediction: For lists of 1 to 3000 logits with 1, 10 or 50 percent NaN and many equal
     values, draw gives the token it gives without the NaN entries, and never panics
-  test: cargo test -p aprender-serve --lib falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there
+  test: cargo test -p aprender-serve --lib falsify_sa_012_draws_as_if_the_nan_tokens_were_not_there
   if_fails: The sort compares a NaN as equal to everything - it panics on long lists or
     puts a NaN token first
-- id: FALSIFY-SA-011
+- id: FALSIFY-SA-013
   rule: The search in blocks gives the token of the plain loop
   prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
     both signs give the index that the loop over all logits gives
-  test: cargo test -p aprender-serve --lib falsify_sa_011_blocks_find_the_token_of_the_plain_loop
+  test: cargo test -p aprender-serve --lib falsify_sa_013_blocks_find_the_token_of_the_plain_loop
   if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 kani_harnesses:
 - id: KANI-SA-001

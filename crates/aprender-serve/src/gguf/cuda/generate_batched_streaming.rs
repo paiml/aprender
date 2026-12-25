@@ -11,8 +11,8 @@
 /// per-request-param-drop class as the PMAT-764 temperature bug (FALSIFY-CB-010), just the next
 /// sampling parameter, which the #2027 fix and contract both missed.
 ///
-/// The pipeline (temperature → top-k truncate → top-p nucleus → softmax → sample) matches the
-/// canonical `sample_advanced` nucleus logic. With `top_p >= 1.0` the nucleus step is a no-op,
+/// The pipeline (temperature → top-k truncate → top-p nucleus → softmax → sample) is
+/// [`crate::sampling::draw`]. With `top_p >= 1.0` the nucleus step is a no-op,
 /// so all-default and top_k-only requests behave exactly as the pre-fix `sample_topk` path.
 pub(crate) fn select_batched_token(logits: &[f32], temperature: f32, top_k: usize, top_p: f32) -> u32 {
     use rand::Rng;
@@ -25,53 +25,9 @@ pub(crate) fn select_batched_token(logits: &[f32], temperature: f32, top_k: usiz
             .map_or(0, |(idx, _)| idx as u32);
     }
 
-    // 1. Temperature scaling.
-    let scaled: Vec<f32> = logits.iter().map(|&x| x / temperature).collect();
-
-    // 2. Top-k: sort descending, truncate (top_k == 0 keeps the full vocabulary).
-    let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
-    indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    if top_k > 0 {
-        indexed.truncate(top_k);
-    }
-
-    // 3. Top-p (nucleus, PMAT-792b): keep the smallest prefix whose cumulative probability
-    //    reaches top_p. Skipped when top_p is out of (0,1) — a no-op preserving the top_k path.
-    if top_p > 0.0 && top_p < 1.0 {
-        let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
-        let exp_vals: Vec<f32> = indexed.iter().map(|(_, v)| (v - max_val).exp()).collect();
-        let total: f32 = exp_vals.iter().sum();
-        let mut cumulative = 0.0;
-        let mut cutoff = indexed.len();
-        for (i, &ev) in exp_vals.iter().enumerate() {
-            cumulative += ev / total;
-            if cumulative >= top_p {
-                cutoff = i + 1;
-                break;
-            }
-        }
-        indexed.truncate(cutoff);
-    }
-
-    // 4. Softmax over the surviving set.
-    let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
-    let exp_sum: f32 = indexed.iter().map(|(_, v)| (v - max_val).exp()).sum();
-    let probs: Vec<(usize, f32)> = indexed
-        .iter()
-        .map(|(i, v)| (*i, (v - max_val).exp() / exp_sum))
-        .collect();
-
-    // 5. Inverse-CDF sample.
-    let mut rng = rand::rng();
-    let r: f32 = rng.random();
-    let mut cumulative = 0.0;
-    for &(idx, prob) in &probs {
-        cumulative += prob;
-        if cumulative >= r {
-            return idx as u32;
-        }
-    }
-    probs.last().map_or(0, |(idx, _)| *idx as u32)
+    // Temperature, top-k, top-p and the draw: the one sampler every format shares.
+    let r: f32 = rand::rng().random();
+    crate::sampling::draw(logits, temperature, top_k, top_p, r)
 }
 
 /// FALSIFY-CB-008 (`contracts/continuous-batching-v1.yaml`): "All M slots produce distinct
@@ -1255,6 +1211,15 @@ impl OwnedQuantizedModelCuda {
 #[cfg(test)]
 mod pmat764_select_batched_token_tests {
     use super::select_batched_token;
+
+    /// FALSIFY-SA-010: where `logit / temperature` overflows, the likeliest token is still drawn.
+    #[test]
+    fn tiny_temperature_draws_the_likeliest() {
+        let logits = [2.0_f32, 9.5, -1.0, 9.0];
+        for _ in 0..64 {
+            assert_eq!(select_batched_token(&logits, 1.0e-40, 0, 1.0), 1);
+        }
+    }
 
     #[test]
     fn temperature_zero_is_greedy_argmax() {

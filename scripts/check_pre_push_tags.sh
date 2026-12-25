@@ -16,13 +16,14 @@
 #                                             remote ref. Unsets every `git rev-parse
 #                                             --local-env-vars` variable and reads no global
 #                                             or system git config. A fixed row count; fewer
-#                                             rows is UNMEASURED and fails.
+#                                             rows is UNMEASURED and fails. The hook asks its work
+#                                             tree's sha_checks.sh --full; here it reads the stand-in gh.
 #   check_pre_push_tags.sh --mutants          each mutant of the hooks must turn --self-test RED
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 HOOK_DIR="$(dirname "$SELF")/hooks"
-WANT_ROWS=56
+WANT_ROWS=60
 ROWS=0
 FAILS=0
 HOOK=''
@@ -124,8 +125,33 @@ step_branch() { git branch feat && git push -q origin feat; }
 step_chained_saw_stdin() { grep -q '^refs/heads/feat [0-9a-f]* refs/heads/feat 0*$' "$TP/chained.log"; }
 step_same_sha() { git push origin keep/old; }
 step_tags_clean() { git push --tags origin; }
-step_release() { git tag -a -m r v0.1.0 && bash "$HOOK" --arm-release v0.1.0 && git push origin v0.1.0; }
+# annotated, and the full run exists for its COMMIT only: the hook must ask about the commit, not the tag object
+step_release() { git tag -a -m r v0.1.0 && bash "$HOOK" --arm-release v0.1.0 && FAKE_FULL_RUN="@sha=$(git rev-parse main);schedule" git push origin v0.1.0; }
 step_release_rc() { git tag v0.1.1-rc.1 && bash "$HOOK" --arm-release v0.1.1-rc.1 60 && git push origin v0.1.1-rc.1; }
+step_quick_only() { git tag v0.9.0 main && bash "$HOOK" --arm-release v0.9.0 && FAKE_FULL_RUN=push git push origin v0.9.0; }
+step_red_full() {
+    git tag v0.9.0-rc.1 main && bash "$HOOK" --arm-release v0.9.0-rc.1 && FAKE_FULL_RUN='schedule concl=FAILURE gate=FAILURE' git push origin v0.9.0-rc.1
+}
+step_no_helper() {
+    local rc=0
+    mv -- scripts/release/sha_checks.sh "$TP/helper.away" || return 0
+    if bash "$HOOK" --arm-release v0.9.0; then git push origin v0.9.0 || rc=$?; fi
+    mv -- "$TP/helper.away" scripts/release/sha_checks.sh
+    return "$rc"
+}
+# an installed copy from before the question would push an armed tag unasked: no arming over one; without any, fine
+step_arm_over_an_old_guard() {
+    local rc=0 bare=0 g=.git/hooks/pre-push-tags
+    cp -- "$g" "$TP/guard.now" || return 1
+    sed '/full_run_green/d' "$TP/guard.now" > "$g"
+    bash "$HOOK" --arm-release v0.1.0 > /dev/null 2>&1 || rc=$?
+    [ ! -e .git/pre-push-release-tag ] || rc=0
+    rm -f -- "$g"
+    bash "$HOOK" --arm-release v0.1.0 > /dev/null || bare=$?
+    rm -f .git/pre-push-release-tag
+    install -m 0755 "$TP/guard.now" "$g"
+    [ "$rc" -eq 2 ] && [ "$bare" -eq 0 ]
+}
 step_keep() { git tag keep/new && git push origin keep/new; }
 step_keep_annotated() { git tag -a -m n keep/new-ann && git push origin keep/new-ann; }
 step_raw() { git push origin HEAD:refs/tags/keep/raw; }
@@ -324,6 +350,7 @@ fixture() {
     git init -q --bare -b main "$TP/remote.git"
     git init -q -b main "$TP/w"
     cd "$TP/w" || return 1
+    mkdir -p scripts/release && cp -- "${SELF%/*}/release/sha_checks.sh" scripts/release/ || return 1
     git config user.name t
     git config user.email t@t
     git config commit.gpgsign false
@@ -380,6 +407,9 @@ self_test() {
     fi
     unset "${gv[@]}" PRE_PUSH_RELEASE_TAG
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+    # every release tag the hook would allow is asked about: green unless a row says otherwise
+    export GH="${SELF%/*}/release/fake_gh_full_run.sh" FAKE_FULL_RUN=schedule
+    unset NDB_GH_TOKEN
     TP="$(mktemp -d)"
     trap 'rm -rf -- "${TP:?}"' EXIT
     fixture > "$TP/fixture.log" 2>&1 || {
@@ -408,6 +438,10 @@ self_test() {
     push_row tags_the_remote_already_has_push_clean allowed refs/tags/keep/old-ann step_tags_clean
     push_row an_armed_release_tag_on_main_is_pushed allowed refs/tags/v0.1.0 step_release
     push_row an_armed_lightweight_rc_tag_is_pushed allowed refs/tags/v0.1.1-rc.1 step_release_rc
+    push_row an_armed_release_tag_with_only_a_quick_run_is_refused 'create of refs/tags/v0.9.0: no green full CI run on its commit; start one with: gh workflow run ci.yml --ref main' refs/tags/v0.9.0 step_quick_only
+    push_row an_armed_rc_tag_with_a_red_full_run_is_refused 'create of refs/tags/v0.9.0-rc.1: no green full CI run' refs/tags/v0.9.0-rc.1 step_red_full
+    push_row a_work_tree_without_the_helper_pushes_no_release_tag 'create of refs/tags/v0.9.0: no green full CI run' refs/tags/v0.9.0 step_no_helper
+    check_row no_arming_over_an_installed_hook_that_cannot_ask "--arm-release armed over an old installed guard, or refused with none" step_arm_over_an_old_guard
 
     push_row a_keep_tag_create_is_refused 'create of refs/tags/keep/new,' refs/tags/keep/new step_keep
     push_row an_annotated_keep_tag_create_is_refused 'create of refs/tags/keep/new-ann,' refs/tags/keep/new-ann step_keep_annotated
@@ -486,7 +520,11 @@ m25_an_unreadable_admin_dir_is_not_counted	pre-push-tags.sh	s/elif . "\$rc" .ne 
 m26_the_release_head_equality_is_dropped	pre-push-tags.sh	s/^    \[ "\$commit" = "\$head" \]$/    true/
 m27_the_release_head_is_an_ancestor_test	pre-push-tags.sh	s/^    \[ "\$commit" = "\$head" \]$/    git merge-base --is-ancestor "$commit" "$head"/
 m28_the_rc_suffix_is_kept	pre-push-tags.sh	s/^    ver="\${3#v}"; ver="\${ver%%-rc.\*}"$/    ver="${3#v}"/
-m29_the_first_tail_match_is_taken	pre-push-tags.sh	s/^        if \[ "\$name" = "\$2" \]; then found=.*$/        if [ -z "$found" ]; then found="$sha"; n=1; fi/'
+m29_the_first_tail_match_is_taken	pre-push-tags.sh	s/^        if \[ "\$name" = "\$2" \]; then found=.*$/        if [ -z "$found" ]; then found="$sha"; n=1; fi/
+m30_the_full_run_is_not_asked	pre-push-tags.sh	s/^        if ! full_run_green "\$lsha"; then$/        if false; then/
+m31_the_tag_object_is_asked_about	pre-push-tags.sh	/^full_run_green() {$/,/^}$/s/\^{commit}//
+m32_a_refusal_of_the_helper_is_ignored	pre-push-tags.sh	s/^    bash "\$top\/scripts\/release\/sha_checks.sh" --full .*$/& || true/
+m33_arming_over_an_old_installed_hook	pre-push-tags.sh	s/^    if \[ -e "\$guard" \] \&\& ! grep .*; then$/    if false; then/'
 
 mutants() {
     local name file expr rc killed=0 total=0 t

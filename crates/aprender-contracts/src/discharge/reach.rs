@@ -7,21 +7,28 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree as Tt};
 
+use super::features::Features;
 use super::tested::{attribute, cfg_gated};
 use crate::ontology::extract::code::{manifest_names, workspace_membership};
 
-/// The files one crate compiles: `true` when no way to the file is free of a cfg.
+/// The files one crate compiles: `true` when every way to the file has a cfg that may be off.
 type Files = BTreeMap<PathBuf, bool>;
 
-/// What one lint run has read, by crate folder.
+/// What one lint run has read, by crate folder and the features that are on.
 #[derive(Debug, Default)]
-pub struct Crates(BTreeMap<String, Result<Files, &'static str>>);
+pub struct Crates(BTreeMap<(String, Features), Result<Files, &'static str>>);
 
 impl Crates {
-    /// Does the crate in `root/krate` compile `root/file` into its lib tests? Else why not.
-    pub fn compiles(&mut self, root: &Path, krate: &str, file: &str) -> Result<(), &'static str> {
-        let entry = self.0.entry(krate.to_string());
-        let read = entry.or_insert_with(|| read_crate(root, krate));
+    /// Does the crate in `root/krate` compile `root/file` into its lib tests with the features `on`? Else why not.
+    pub fn compiles(
+        &mut self,
+        root: &Path,
+        krate: &str,
+        file: &str,
+        on: &Features,
+    ) -> Result<(), &'static str> {
+        let entry = self.0.entry((krate.to_string(), on.clone()));
+        let read = entry.or_insert_with(|| read_crate(root, krate, on));
         let files = read.as_ref().map_err(|why| *why)?;
         match files.get(&real(&root.join(file))) {
             Some(false) => Ok(()),
@@ -32,7 +39,7 @@ impl Crates {
 }
 
 /// Is the crate a workspace member with its lib tests on? Then every file its module lines reach.
-fn read_crate(root: &Path, krate: &str) -> Result<Files, &'static str> {
+fn read_crate(root: &Path, krate: &str, on: &Features) -> Result<Files, &'static str> {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let dir = root.join(krate);
     let member = workspace_membership(&read(root.join("Cargo.toml")))
@@ -45,10 +52,11 @@ fn read_crate(root: &Path, krate: &str) -> Result<Files, &'static str> {
         return Err("does not run: its crate switches lib tests off");
     }
     let lib = manifest.lib_path.as_deref().unwrap_or("src/lib.rs");
-    Ok(follow(Way::owner(&dir.join(lib), false)))
+    Ok(follow(Way::owner(&dir.join(lib), false), on))
 }
 
-/// A module to read: its file, the folders `mod x;` and `#[path]` count from, and whether a cfg stands on the way.
+/// A module to read: its file, the folders `mod x;` and `#[path]` count from, and whether a cfg that may be off stands
+/// on the way.
 #[derive(Clone)]
 struct Way {
     file: PathBuf,
@@ -72,7 +80,7 @@ impl Way {
 }
 
 /// Every ungated way is walked before any gated one, so a file's first visit says whether an ungated one exists.
-fn follow(start: Way) -> Files {
+fn follow(start: Way, on: &Features) -> Files {
     let (mut files, mut seen) = (Files::new(), BTreeSet::new());
     let (mut free, mut behind) = (vec![start], Vec::new());
     while let Some(way) = free.pop().or_else(|| behind.pop()) {
@@ -83,7 +91,7 @@ fn follow(start: Way) -> Files {
         let text = std::fs::read_to_string(&way.file).unwrap_or_default();
         let mut found = Vec::new();
         if let Ok(tokens) = text.parse::<TokenStream>() {
-            items(tokens, &way, &mut found);
+            items(tokens, &way, on, &mut found);
         }
         let (shut, open): (Vec<Way>, Vec<Way>) = found.into_iter().partition(|w| w.gated);
         free.extend(open);
@@ -93,7 +101,7 @@ fn follow(start: Way) -> Files {
 }
 
 /// The module lines and `include!`s among one module's items.
-fn items(ts: TokenStream, module_of: &Way, found: &mut Vec<Way>) {
+fn items(ts: TokenStream, module_of: &Way, on: &Features, found: &mut Vec<Way>) {
     let toks: Vec<Tt> = ts.into_iter().collect();
     let mut attrs: Vec<TokenStream> = Vec::new();
     let mut here = module_of.clone();
@@ -101,11 +109,13 @@ fn items(ts: TokenStream, module_of: &Way, found: &mut Vec<Way>) {
         let rest = &toks[i + 1..];
         match tok {
             Tt::Punct(p) if p.as_char() == ';' => attrs.clear(),
-            Tt::Punct(p) if p.as_char() == '#' => attribute(rest, &mut attrs, &mut here.gated),
+            Tt::Punct(p) if p.as_char() == '#' => {
+                attribute(rest, on, &mut attrs, &mut here.gated);
+            }
             Tt::Group(g) if g.delimiter() == Delimiter::Brace => attrs.clear(),
-            Tt::Ident(id) if id == "mod" => module(rest, &attrs, &here, found),
+            Tt::Ident(id) if id == "mod" => module(rest, &attrs, &here, on, found),
             Tt::Ident(id) if id == "include" => {
-                let gated = here.gated || attrs.iter().any(cfg_gated);
+                let gated = here.gated || attrs.iter().any(|a| cfg_gated(a, on));
                 found.extend(included(rest, &here.file).map(|file| Way::owner(&file, gated)));
             }
             _ => {}
@@ -114,21 +124,21 @@ fn items(ts: TokenStream, module_of: &Way, found: &mut Vec<Way>) {
 }
 
 /// What follows `mod`: a name, then `;` (a file) or `{ .. }` (inline).
-fn module(rest: &[Tt], attrs: &[TokenStream], here: &Way, found: &mut Vec<Way>) {
+fn module(rest: &[Tt], attrs: &[TokenStream], here: &Way, on: &Features, found: &mut Vec<Way>) {
     let [Tt::Ident(name), next, ..] = rest else {
         return;
     };
     let name = name.to_string();
     let name = name.trim_start_matches("r#");
     let mut at = here.clone();
-    at.gated |= attrs.iter().any(cfg_gated);
+    at.gated |= attrs.iter().any(|a| cfg_gated(a, on));
     let path = attrs.iter().find_map(path_of).map(|p| at.beside.join(p));
     let folder = at.folder.join(name);
     match next {
         Tt::Group(g) if g.delimiter() == Delimiter::Brace => {
             at.folder = path.unwrap_or(folder);
             at.beside = at.folder.clone();
-            items(g.stream(), &at, found);
+            items(g.stream(), &at, on, found);
         }
         Tt::Punct(p) if p.as_char() == ';' => {
             let flat = at.folder.join(format!("{name}.rs"));
