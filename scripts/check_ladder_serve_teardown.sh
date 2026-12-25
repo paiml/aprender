@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # guard-tree: serial
-# (guard_tree.sh runs this guard after the pool, alone: its rows assert a server is ready within 10 s; under the 8-way pool on a clean-room runner they miss the window (#4046))
+# (guard_tree.sh runs this guard after the pool, alone: its rows count short quiet windows of a fake process; under the 8-way pool on a clean-room runner they missed (#4046))
 # check_ladder_serve_teardown.sh — `ladder_serve_teardown` must never print `clean`
 # while a process it launched is alive (#3943).
 #
@@ -19,7 +19,7 @@
 # still running afterwards. A verdict test alone is the defect: the old code printed a
 # plausible verdict.
 #
-#   loading    server sleeps before binding, teardown called while it loads
+#   loading    server sleeps before it listens, teardown called while it loads
 #              -> must be `escalated`, and the server must be DEAD
 #   listening  server bound and answering /health        -> `escalated`, DEAD
 #   exits      $! is the server itself, dies with the kill -> `clean`, DEAD
@@ -28,7 +28,7 @@
 #
 # THE HEALTH WAIT (#3943 b) is checked the same way: the shipped
 # `ladder_serve_wait_health` is extracted and run against a fake loader.
-#   slow-log   binds after longer than the stall window, log advancing   -> ready
+#   slow-log   listens after more probes than the stall window, log advancing -> ready
 #   slow-cpu   same, but SILENT: only its CPU time advances              -> ready
 #              (the 27B log is three lines; a log-only rule would kill a healthy load)
 #   hung       alive, no log, no CPU                                      -> stalled
@@ -45,6 +45,11 @@
 #
 # The cases mostly sleep, so up to four of them run at once (SLOTS), each in its own directory
 # with its own lock and ports. What they print comes in the order of the table, after all ended.
+# No case picks a port number. A server that will listen binds port 0 and writes the number it got.
+# A case that needs a number before any server is there holds one, bound and not listening, until
+# it ends. So two cases, or two runs on one machine, never meet on a port.
+# No row is decided by the clock. A slow load ends at a probe of the wait, the late fork's lock opens at the
+# teardown's first signal, and a load the teardown must end lasts until then. A wait for a fake gives up after 60 s.
 #
 # Exit: 0 all cases as expected · 1 a case landed wrong · 2 could not check.
 #       --self-test: 0 when every planted regression turns this RED, 1 otherwise.
@@ -99,54 +104,77 @@ trap cleanup EXIT
 cat > "$TMP/fake_server.py" <<'PY'
 import http.server, os, socketserver, sys, time
 port, load, pidfile = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
-open(pidfile, "w").write(str(os.getpid()))
-time.sleep(load)  # "loading the model": the port is not bound yet
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
-socketserver.TCPServer.allow_reuse_address = True
-with socketserver.TCPServer(("127.0.0.1", port), H) as s:
-    s.serve_forever()
+s = socketserver.TCPServer(("127.0.0.1", port), H, bind_and_activate=False)
+if port == 0:  # bind now: the kernel gives a number nobody else has, and nothing listens on it yet
+    s.server_bind(); open(pidfile + ".port", "w").write(str(s.server_address[1]))
+open(pidfile, "w").write(str(os.getpid()))
+time.sleep(load)  # "loading the model": not listening yet
+if port:
+    s.server_bind()
+s.server_activate()
+s.serve_forever()
+PY
+
+cat > "$TMP/fake_hold.py" <<'PY'
+import os, socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0))  # never listens: the number is taken and nobody answers on it
+open(sys.argv[1] + ".port", "w").write(str(s.getsockname()[1]))
+open(sys.argv[1], "w").write(str(os.getpid()))
+time.sleep(900)
 PY
 
 cat > "$TMP/fake_loader.py" <<'PY'
-import http.server, os, socketserver, sys, time
-port, mode, secs, pidfile = int(sys.argv[1]), sys.argv[2], float(sys.argv[3]), sys.argv[4]
-open(pidfile, "w").write(str(os.getpid()))
-t0 = time.time()
-while time.time() - t0 < secs or mode == "forever":
-    if mode in ("slow-log", "forever"):
-        print("loading layer", flush=True); time.sleep(1)
-    elif mode == "slow-cpu":
-        sum(i * i for i in range(200000))          # busy: CPU time advances, log does not
-    elif mode == "hung":
-        time.sleep(1)                              # alive, silent, idle
-    elif mode == "dies":
-        time.sleep(secs); sys.exit(3)
+import http.server, os, signal, socketserver, sys, time
+port, mode, after, pidfile = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4]
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])  # one before each probe of the wait, kept until taken
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
-socketserver.TCPServer.allow_reuse_address = True
-with socketserver.TCPServer(("127.0.0.1", port), H) as srv:
-    srv.serve_forever()
+srv = socketserver.TCPServer(("127.0.0.1", port), H, bind_and_activate=False)
+srv.server_bind(); open(pidfile + ".port", "w").write(str(srv.server_address[1]))  # bound, not listening until loaded
+open(pidfile, "w").write(str(os.getpid()))
+seen = 0
+while True:
+    signal.sigwait([signal.SIGUSR1]); seen += 1    # idle until the wait is about to probe
+    if mode == "dies" and seen == after: sys.exit(3)
+    if mode in ("slow-log", "forever"):
+        print("loading layer", flush=True)
+    elif mode == "slow-cpu":
+        t = time.process_time()
+        while time.process_time() - t < 0.05: pass  # busy: CPU time advances, log does not
+    if mode in ("slow-log", "slow-cpu") and seen == after: break  # loaded
+    open(pidfile + ".ack", "w").write(str(seen))
+srv.server_activate()
+open(pidfile + ".ack", "w").write(str(seen))
+srv.serve_forever()
 PY
 
 LOCK="$TMP/gpu.lock"
 fake_locked() { flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$@"; }
 
-wait_health() { local port="$1" i; for i in $(seq 1 50); do curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
-wait_pidfile() { local f="$1" i; for i in $(seq 1 50); do [ -s "$f" ] && return 0; sleep 0.1; done; return 1; }
+# A fake that starts late on a busy machine is waited for, 60 s by the clock; one that is there costs nothing.
+wait_health() { local port="$1" end=$((SECONDS + 60)); while [ "$SECONDS" -lt "$end" ]; do curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+wait_pidfile() { local f="$1" end=$((SECONDS + 60)); while [ "$SECONDS" -lt "$end" ]; do [ -s "$f" ] && return 0; sleep 0.1; done; return 1; }
+# port_of <pidfile> -> once a fake has written that file, the port it got (or holds)
+port_of() { wait_pidfile "$1" && cat "$1.port"; }
 alive() { kill -0 "$1" 2>/dev/null; }
+# hold_port <name> -> a port for this case alone, held by hold-<name>.pid; queue() ends the holder after the case.
+hold_port() {
+  python3 "$TMP/fake_hold.py" "$TMP/hold-$1.pid" >/dev/null 2>&1 &
+  port_of "$TMP/hold-$1.pid"
+}
 
 # THE TEARDOWN CASES, one function each, so that they can run side by side. Each returns 0 (landed),
 # 1 (landed wrong) or 2 (could not check). ladder_serve_teardown is the body under test.
 case_loading() {
   local fails=0 port pid spid td
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  fake_locked "$port" 30 "$TMP/load.pid" & pid=$!
-  wait_pidfile "$TMP/load.pid" || { echo "  loading: fake server never started" >&2; return 2; }
+  fake_locked 0 600 "$TMP/load.pid" & pid=$!  # still loading whenever the teardown comes: it ends this one
+  port=$(port_of "$TMP/load.pid") || { echo "  loading: fake server never started" >&2; return 2; }
   spid=$(cat "$TMP/load.pid")
   td=$(ladder_serve_teardown "$pid" "$port") || true
   if [ "$td" != "escalated" ] || alive "$spid"; then
@@ -158,9 +186,8 @@ case_loading() {
 
 case_listening() {
   local fails=0 port pid spid td
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  fake_locked "$port" 0 "$TMP/listen.pid" & pid=$!
-  wait_pidfile "$TMP/listen.pid" && wait_health "$port" || { echo "  listening: fake server never answered" >&2; return 2; }
+  fake_locked 0 0 "$TMP/listen.pid" & pid=$!
+  port=$(port_of "$TMP/listen.pid") && wait_health "$port" || { echo "  listening: fake server never answered" >&2; return 2; }
   spid=$(cat "$TMP/listen.pid")
   td=$(ladder_serve_teardown "$pid" "$port") || true
   if [ "$td" != "escalated" ] || alive "$spid"; then
@@ -172,9 +199,8 @@ case_listening() {
 
 case_exits() {
   local fails=0 port pid td
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  python3 "$TMP/fake_server.py" "$port" 0 "$TMP/exit.pid" & pid=$!
-  wait_health "$port" || { echo "  exits: fake server never answered" >&2; return 2; }
+  python3 "$TMP/fake_server.py" 0 0 "$TMP/exit.pid" & pid=$!
+  port=$(port_of "$TMP/exit.pid") && wait_health "$port" || { echo "  exits: fake server never answered" >&2; return 2; }
   td=$(ladder_serve_teardown "$pid" "$port") || true
   if [ "$td" != "clean" ] || alive "$pid"; then
     echo "  FAIL exits: teardown='$td', server alive=$(alive "$pid" && echo yes || echo no) — want 'clean' and dead"; fails=1
@@ -184,9 +210,8 @@ case_exits() {
 
 case_foreign() {
   local fails=0 port pid td fpid
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  (cd /tmp && exec python3 "$TMP/fake_server.py" "$port" 0 "$TMP/foreign.pid") & fpid=$!
-  wait_health "$port" || { echo "  foreign: listener never answered" >&2; return 2; }
+  (cd /tmp && exec python3 "$TMP/fake_server.py" 0 0 "$TMP/foreign.pid") & fpid=$!
+  port=$(port_of "$TMP/foreign.pid") && wait_health "$port" || { echo "  foreign: listener never answered" >&2; return 2; }
   sleep 30 & pid=$!
   td=$(ladder_serve_teardown "$pid" "$port") || true
   if [ "$td" != "failed" ] || ! alive "$fpid"; then
@@ -199,33 +224,35 @@ case_foreign() {
 # orphaned: wrapper dies before teardown while marked server loads; wrong-cwd marked server -> failed+alive
 case_orphaned() {
   local fails=0 port pid spid td
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$port" 30 "$TMP/orphan.pid" & pid=$!
+  port=$(hold_port a) || { echo "  orphaned: no port held" >&2; return 2; }
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$port" 600 "$TMP/orphan.pid" & pid=$!
   wait_pidfile "$TMP/orphan.pid" || { echo "  orphaned: fake server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2; }
   spid=$(cat "$TMP/orphan.pid")
   kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
   td=$(ladder_serve_teardown "$pid" "$port") || true
-  local port2=$(( PORT_BASE + 400 + (RANDOM % 100) )) fpid2 pid2 td2
-  (cd /tmp && LADDER_SERVE_MARK="$$:$port2" exec python3 "$TMP/fake_server.py" "$port2" 30 "$TMP/orphan-wcwd.pid") & fpid2=$!
+  local port2 fpid2 pid2 td2
+  port2=$(hold_port b) || { echo "  orphaned: no second port held" >&2; kill -9 "$spid" 2>/dev/null || true; return 2; }
+  (cd /tmp && LADDER_SERVE_MARK="$$:$port2" exec python3 "$TMP/fake_server.py" "$port2" 600 "$TMP/orphan-wcwd.pid") & fpid2=$!
   wait_pidfile "$TMP/orphan-wcwd.pid" || { echo "  orphaned: wrong-cwd fake never started" >&2; kill -9 "$spid" "$fpid2" 2>/dev/null || true; return 2; }
   sleep 30 & pid2=$!; kill -9 "$pid2" 2>/dev/null || true; wait "$pid2" 2>/dev/null || true
   td2=$(ladder_serve_teardown "$pid2" "$port2") || true
   if [ "$td" != "escalated" ] || alive "$spid" || [ "$td2" != "failed" ] || ! alive "$fpid2"; then
     echo "  FAIL orphaned: teardown='$td' alive=$(alive "$spid" && echo yes || echo no), wrong-cwd='$td2' alive=$(alive "$fpid2" && echo yes || echo no)"; fails=1
   else echo "  ok   orphaned: '$td', server dead; wrong-cwd '$td2'+alive"; fi
-  kill -9 "$spid" "$fpid2" 2>/dev/null || true
+  kill -9 "$spid" "$fpid2" 2>/dev/null || true; wait "$fpid2" 2>/dev/null || true
   return "$fails"
 }
 
 # late-fork: wrapper blocked on lock while tree walk runs, spawns marked server after lock releases
 case_late_fork() {
   local fails=0 port pid spid td hpid lflock="$TMP/lf.lock"
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; sleep 2" & hpid=$!
+  port=$(hold_port a) || { echo "  late-fork: no port held" >&2; return 2; }
+  # The lock is freed by the teardown's first signal, so after its walk of the tree, however slow that was.
+  flock -w 5 "$lflock" bash -c "echo \$\$ > '$TMP/lf-hold.pid'; while [ ! -e '$TMP/lf.walked' ] && [ \$SECONDS -lt 60 ]; do sleep 0.1; done" & hpid=$!
   wait_pidfile "$TMP/lf-hold.pid" || { echo "  late-fork: lock holder never started" >&2; kill -9 "$hpid" 2>/dev/null || true; return 2; }
-  LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 10 '$lflock' python3 '$TMP/fake_server.py' '$port' 30 '$TMP/lf.pid'" & pid=$!
+  LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 90 '$lflock' python3 '$TMP/fake_server.py' '$port' 600 '$TMP/lf.pid'" & pid=$!
   wait_pidfile "$TMP/lf-ready.pid" || { echo "  late-fork: wrapper never armed trap" >&2; kill -9 "$pid" "$hpid" 2>/dev/null || true; return 2; }
-  sleep 0.2
+  kill() { [ "$1" = -0 ] || : > "$TMP/lf.walked"; builtin kill "$@"; }
   td=$(ladder_serve_teardown "$pid" "$port") || true
   wait "$hpid" 2>/dev/null || true
   wait_pidfile "$TMP/lf.pid" || true
@@ -248,10 +275,11 @@ case_late_fork() {
 case_nondump() {
   local fails=0 port pid spid td
   if [ ! -x "$TMP/fake_nondump/sleep" ]; then mkdir -p "$TMP/fake_nondump" && cp -L "$(command -v sleep)" "$TMP/fake_nondump/sleep" && chmod 111 "$TMP/fake_nondump/sleep"; fi
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 60 & pid=$!
+  port=$(hold_port a) || { echo "  nondump: no port held" >&2; return 2; }
+  LADDER_SERVE_MARK="$$:$port" flock -w 5 "$LOCK" "$TMP/fake_nondump/sleep" 600 & pid=$!
   spid=""
-  for _ in $(seq 1 50); do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] && break; sleep 0.1; done
+  local end=$((SECONDS + 60))
+  while [ -z "$spid" ] && [ "$SECONDS" -lt "$end" ]; do spid=$(pgrep -P "$pid" 2>/dev/null | head -1) || true; [ -n "$spid" ] || sleep 0.1; done
   if [ -z "$spid" ]; then
     echo "  nondump: server never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2
   fi
@@ -308,10 +336,25 @@ extract_wait() {
 # (python start-up, scheduler wake-ups), so 3 quiet ticks took 3..7 turns (9 of 40 runs read 4 under load, #5798).
 # The contract is the EVENT: verdict `stalled` (not ceiling, not ready, not died) after at least <stall> quiet
 # ticks (never early) and before the ceiling. The bound for `hung` is therefore the ceiling, not stall+3.
-wait_case() { # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
-  local name="$1" mode="$2" secs="$3" stall="$4" ceil="$5" want="$6" maxs="$7" mins="${8:-0}" port pid out verdict took
-  port=$(( PORT_BASE + (RANDOM % 400) ))
-  flock -w 5 "$LOCK" python3 "$TMP/fake_loader.py" "$port" "$mode" "$secs" "$TMP/$name.loader.pid" > "$TMP/$name.log" 2>&1 & pid=$!
+#
+# A load ends at a probe of the wait, not after a time: before each probe the fake loader is told, makes its
+# progress and answers, and only then does curl run. A slow machine changes how long a row takes, not what it says.
+# tell_loader reads wait_case's spid, seen and name, and the wait's own pid.
+tell_loader() {
+  local end=$((SECONDS + 60))  # only a broken fake takes this long
+  seen=$((seen + 1)); kill -USR1 "$spid" 2>/dev/null || true
+  while [ "$SECONDS" -lt "$end" ]; do
+    [ "$(cat "$TMP/$name.loader.pid.ack" 2>/dev/null)" != "$seen" ] || return 0
+    kill -0 "$pid" 2>/dev/null || return 0  # the loader left: the wait finds that out by itself
+    sleep 0.1
+  done
+}
+wait_case() { # <name> <mode> <probes> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
+  local name="$1" mode="$2" after="$3" stall="$4" ceil="$5" want="$6" maxs="$7" mins="${8:-0}" port pid spid seen=0 out verdict took
+  flock -w 5 "$LOCK" python3 "$TMP/fake_loader.py" 0 "$mode" "$after" "$TMP/$name.loader.pid" > "$TMP/$name.log" 2>&1 & pid=$!
+  port=$(port_of "$TMP/$name.loader.pid") || { echo "  $name: fake loader never started" >&2; kill -9 "$pid" 2>/dev/null || true; return 2; }
+  spid=$(cat "$TMP/$name.loader.pid")
+  curl() { tell_loader; command curl "$@"; }
   out=$(ladder_serve_wait_health "$pid" "$port" "$TMP/$name.log" "$stall" "$ceil") || true
   verdict=${out%% *}; took=${out##* }
   reap_pidfile "$TMP/$name.loader.pid"; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
@@ -322,22 +365,21 @@ wait_case() { # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks
 }
 
 # SIDE BY SIDE: one queue for every table of cases, at most SLOTS cases running. Each case has its
-# own directory under $TMP (pid files, log, lock) and 500 ports of its own in this run.
+# own directory under $TMP (pid files, log, lock).
 SLOTS=4
 QUEUED=()
-START=$(( RANDOM % 40 ))  # where this run's port ranges begin, so that two runs on one machine differ
 queue() { # queue <table> <case-name> <function-bodies> <command>...: starts when a slot is free
-  local id="$1-$2" body="$3" base; shift 3
-  base=$(( 20000 + ((START + ${#QUEUED[@]}) % 40) * 500 ))
+  local id="$1-$2" body="$3"; shift 3
   while [ "$(jobs -rp | wc -l)" -ge "$SLOTS" ]; do wait -n || true; done
-  mkdir "$TMP/$id"; ln -s ../fake_server.py ../fake_loader.py "$TMP/$id/"
+  mkdir "$TMP/$id"; ln -s ../fake_server.py ../fake_loader.py ../fake_hold.py "$TMP/$id/"
   QUEUED+=("$id")
   (
-    TMP="$TMP/$id"; LOCK="$TMP/gpu.lock"; PORT_BASE="$base"; rc=0
+    TMP="$TMP/$id"; LOCK="$TMP/gpu.lock"; rc=0
     # bashrs SEC001: evals function bodies extracted by awk from this repo's own scripts/model_ladder.sh, so the real functions are under test; no external input.
     # bashrs disable-next-line=SEC001
     eval "$body"
     "$@" > "$TMP/out" 2> "$TMP/err" || rc=$?
+    for f in "$TMP"/hold-*.pid; do [ ! -f "$f" ] || reap_pidfile "$f"; done  # give back the ports the case held
     printf '%s\n' "$rc" > "$TMP/rc"
   ) &
 }
@@ -351,9 +393,10 @@ queue_cases() { # <table> <teardown-function-body> [...]: late-fork, by far the 
 
 queue_wait_cases() { # <table> <wait-function-bodies>
   local spec a
-  # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
-  for spec in 'slow-log slow-log 6 3 30 ready 10' 'slow-cpu slow-cpu 6 3 30 ready 10' \
-    'hung hung 60 3 30 stalled 29 3' 'dies dies 2 5 30 died 4' 'forever forever 0 3 6 ceiling 9'; do
+  # <name> <mode> <probes> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
+  # <probes>: at that probe a slow load listens (more probes than the stall window has ticks) or `dies` exits.
+  for spec in 'slow-log slow-log 6 3 30 ready 10 4' 'slow-cpu slow-cpu 6 3 30 ready 10 4' \
+    'hung hung 0 3 30 stalled 29 3' 'dies dies 3 5 30 died 4' 'forever forever 0 3 6 ceiling 9'; do
     read -r -a a <<< "$spec"
     queue "$1" "${a[0]}" "$2" wait_case "${a[@]}"
   done
