@@ -3,7 +3,8 @@
 //! One token is one byte or one mark, so `usage.prompt_tokens` says what the model was sent,
 //! and each expected number is counted off a golden rendering of the template in the file.
 use super::tiny_qwen4::{tokens_of, write_model, Ends};
-use crate::commands::serve::{handlers::build_qwen4_router, ServerConfig};
+use crate::commands::serve::handlers::{build_qwen4_router, qwen4_chat_prompt};
+use crate::commands::serve::ServerConfig;
 use serde_json::{json, Value};
 
 /// The published template, and the one a public Qwen4 GGUF carries.
@@ -171,9 +172,14 @@ async fn these_requests_are_refused_by_name() {
     let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
     let hi = json!([{"role": "user", "content": "Hi"}]);
     let call = json!([{"role": "assistant", "tool_calls": [{"id": "c", "type": "function",
-        "function": {"name": "now", "arguments": "{}"}}]}]);
+        "function": {"name": "now", "arguments": "{}"}}]}, {"role": "user", "content": "Hi"}]);
     let parts = json!([{"role": "user", "content": [{"type": "text", "text": "Hi"}]}]);
-    let thought = json!([{"role": "assistant", "content": "4", "reasoning_content": "2+2"}]);
+    let earlier = |field: &str| {
+        json!([{"role": "assistant", "content": "4", field: "2+2"},
+            {"role": "user", "content": "Hi"}])
+    };
+    let (thought, reasoned) = (earlier("reasoning_content"), earlier("reasoning"));
+    let long = json!([{"role": "user", "content": "x".repeat(4096)}]);
     let chat = "/v1/chat/completions";
     let plain = "/v1/completions";
     for (path, body, want, named) in [
@@ -193,7 +199,45 @@ async fn these_requests_are_refused_by_name() {
             400,
             "think",
         ),
-        (chat, json!({"messages": parts}), 422, "string"),
+        (
+            chat,
+            json!({"messages": reasoned}),
+            501,
+            "`messages[].reasoning`",
+        ),
+        (
+            chat,
+            json!({"messages": parts}),
+            422,
+            "`messages`: invalid type",
+        ),
+        (chat, json!({"messages": []}), 400, "`messages` is empty"),
+        (chat, json!({}), 400, "`messages` is empty"),
+        (chat, json!({"messages": long}), 400, "max context 4096"),
+        (
+            chat,
+            json!({"messages": hi, "max_tokens": "4"}),
+            422,
+            "`max_tokens`",
+        ),
+        (
+            chat,
+            json!({"messages": hi, "max_completion_tokens": -2}),
+            422,
+            "`max_completion_tokens`",
+        ),
+        (
+            chat,
+            json!({"messages": hi, "stream": "no"}),
+            422,
+            "`stream`",
+        ),
+        (
+            chat,
+            json!({"messages": hi, "chat_template_kwargs": {"reasoning_effort": "low"}}),
+            422,
+            "reasoning_effort",
+        ),
         (plain, json!({"messages": hi}), 400, "prompt"),
     ] {
         let (status, reply) = send(&app, "POST", path, &body).await;
@@ -231,4 +275,90 @@ async fn a_file_without_a_chat_template_completes_a_prompt_and_refuses_chat() {
     assert_eq!(reply["usage"]["prompt_tokens"], 2, "{reply}");
     assert_eq!(reply["usage"]["completion_tokens"], 4, "{reply}");
     assert_eq!(reply["choices"][0]["finish_reason"], "length", "{reply}");
+}
+
+/// What clients send without asking for anything is no error: a field that is null, -1 for "not
+/// set", both names of the limit, and fields this server does not read. The model answers "Z"
+/// and an end mark, so only a limit of one token ends the answer as "length".
+#[tokio::test]
+async fn a_field_that_asks_for_nothing_is_no_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (fields, why) in [
+        (json!({"stream": null, "n": null, "think": null}), "stop"),
+        (json!({"temperature": null, "tools": null}), "stop"),
+        (json!({"max_tokens": null}), "stop"),
+        (json!({"max_tokens": -1}), "stop"),
+        (json!({"max_completion_tokens": -1}), "stop"),
+        (json!({"max_completion_tokens": 1}), "length"),
+        (json!({"max_tokens": 4, "max_completion_tokens": 4}), "stop"),
+        (
+            json!({"max_tokens": 4, "max_completion_tokens": 1}),
+            "length",
+        ),
+        (
+            json!({"max_tokens": 1, "max_completion_tokens": 4}),
+            "length",
+        ),
+        (
+            json!({"max_tokens": null, "max_completion_tokens": 1}),
+            "length",
+        ),
+        (json!({"seed": -1, "repeat_last_n": -1}), "stop"),
+        (json!({"stop": "\n"}), "stop"),
+    ] {
+        let mut body = fields.clone();
+        body["messages"] = system_and_user();
+        let (status, reply) = chat(&app, body).await;
+        assert_eq!(status, 200, "{fields}: {reply}");
+        assert_eq!(reply["usage"]["prompt_tokens"], 46, "{fields}: {reply}");
+        assert_eq!(reply["choices"][0]["finish_reason"], why, "{fields}");
+    }
+}
+
+/// The text itself, not only its length: every message, in the order it was sent, and
+/// `developer` is read as `system` by both templates.
+#[test]
+fn a_chat_is_sent_as_the_golden_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let turns = json!([
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": "2+2?"},
+        {"role": "assistant", "content": "4"},
+        {"role": "user", "content": "Bye"},
+    ]);
+    for (template, messages, golden) in [(GGUF, turns, TURNS), (PUBLISHED, system_and_user(), OFF)]
+    {
+        let path = write_model(dir.path(), Some(template), Ends::AtZ);
+        let session =
+            crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
+        let mut body = json!({"messages": messages});
+        for role in ["system", "developer"] {
+            body["messages"][0]["role"] = role.into();
+            let (prompt, max_tokens) = qwen4_chat_prompt(&session, &body).expect("prompt");
+            assert_eq!(prompt, golden, "{body}");
+            assert_eq!(max_tokens, 32);
+        }
+    }
+}
+
+/// `/v1/completions` puts no chat format around the prompt, though the file has one: "Hi" is 2
+/// tokens. And without one the name of a file does not put it in another family's format.
+#[tokio::test]
+async fn a_plain_prompt_stays_as_typed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let body = json!({"prompt": "Hi", "max_tokens": 1});
+    let (status, reply) = send(&app, "POST", "/v1/completions", &body).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["usage"]["prompt_tokens"], 2, "{reply}");
+
+    let path = write_model(dir.path(), None, Ends::Never);
+    let session = crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
+    for name in ["q4.gguf", "q4-instruct.gguf", "Q4-Chat.gguf"] {
+        let text = session.prompt_text(std::path::Path::new(name), "Hi", false, None);
+        assert_eq!(text.expect("text"), "Hi", "{name}");
+    }
 }

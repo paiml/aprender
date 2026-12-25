@@ -104,47 +104,91 @@ fn qwen4_unrendered_field(body: &serde_json::Value) -> Option<&'static str> {
         .find(|field| messages.iter().any(|m| m.get(*field).is_some_and(carries)))
 }
 
-/// `POST /v1/chat/completions`: every message, through the chat template in the file, as
-/// `apr run` renders it. Thinking is off unless the request turns it on.
+/// One field of a chat request; `None` if it is null or not there. Each field is read by itself,
+/// so an error names it, and a field this route does not read cannot refuse the request.
 #[cfg(feature = "inference")]
-async fn qwen4_chat_handler(
-    axum::extract::State(s): Qwen4State,
-    axum::Json(mut body): axum::Json<serde_json::Value>,
-) -> axum::response::Response {
+fn qwen4_field<T: serde::de::DeserializeOwned>(
+    body: &serde_json::Value,
+    name: &str,
+) -> std::result::Result<Option<T>, (axum::http::StatusCode, String)> {
+    let value = body[name].clone();
+    serde_json::from_value(value).map_err(|e| {
+        let why = format!("`{name}`: {e}");
+        (axum::http::StatusCode::UNPROCESSABLE_ENTITY, why)
+    })
+}
+
+/// What a chat request asks for: the text the model reads, by the chat template in the file as
+/// `apr run` renders it, and `max_tokens`. Thinking is off unless the request turns it on.
+#[cfg(feature = "inference")]
+pub(crate) fn qwen4_chat_prompt(
+    session: &crate::commands::qwen4_run::Qwen4CpuSession,
+    body: &serde_json::Value,
+) -> std::result::Result<(String, usize), (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
-    if let Some(field) = qwen4_unrendered_field(&body) {
+    if let Some(field) = qwen4_unrendered_field(body) {
         let why = format!(
             "`messages[].{field}` does not reach the chat template yet (#8079): refused, not dropped"
         );
-        return qwen4_refusal(StatusCode::NOT_IMPLEMENTED, why);
+        return Err((StatusCode::NOT_IMPLEMENTED, why));
     }
-    // The shared request type requires `model`; this server never has.
-    if let Some(o) = body.as_object_mut() {
-        if matches!(o.get("model"), None | Some(serde_json::Value::Null)) {
-            o.insert("model".to_string(), s.model.clone().into());
-        }
-    }
-    let req: realizar::api::ChatCompletionRequest = match serde_json::from_value(body) {
-        Ok(req) => req,
-        Err(e) => return qwen4_refusal(StatusCode::UNPROCESSABLE_ENTITY, e),
+    // Clients send -1 for "not set". A request with both names keeps to both limits.
+    let limit = |name: &str| match body[name].as_i64() {
+        Some(-1) => Ok(None),
+        _ => qwen4_field::<usize>(body, name),
+    };
+    let limits = [limit("max_tokens")?, limit("max_completion_tokens")?];
+    let req = realizar::api::ChatCompletionRequest {
+        messages: qwen4_field(body, "messages")?.unwrap_or_default(),
+        stream: qwen4_field(body, "stream")?.unwrap_or_default(),
+        think: qwen4_field(body, "think")?,
+        chat_template_kwargs: qwen4_field(body, "chat_template_kwargs")?,
+        ..Default::default()
     };
     if req.stream {
-        return qwen4_refusal(StatusCode::NOT_IMPLEMENTED, QWEN4_NO_STREAM);
+        return Err((StatusCode::NOT_IMPLEMENTED, QWEN4_NO_STREAM.to_string()));
+    }
+    if req.messages.is_empty() {
+        let why = "`messages` is empty: send at least one message".to_string();
+        return Err((StatusCode::BAD_REQUEST, why));
     }
     if let Some(why) = req.thinking_conflict() {
-        return qwen4_refusal(StatusCode::BAD_REQUEST, why);
+        return Err((StatusCode::BAD_REQUEST, why));
     }
     let messages: Vec<realizar::chat_template::ChatMessage> = req
         .messages
         .iter()
-        .map(|m| realizar::chat_template::ChatMessage::new(&m.role, &m.content))
+        .map(|m| {
+            // The newer name of `system`: not every template knows it.
+            let role = if m.role == "developer" {
+                "system"
+            } else {
+                m.role.as_str()
+            };
+            realizar::chat_template::ChatMessage::new(role, &m.content)
+        })
         .collect();
-    let prompt = match s.session.lock() {
-        Ok(session) => session.chat_text(&messages, req.thinking()),
-        Err(_) => return qwen4_refusal(StatusCode::INTERNAL_SERVER_ERROR, "lock poisoned"),
+    let prompt = session
+        .chat_text(&messages, req.thinking())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok((prompt, limits.into_iter().flatten().min().unwrap_or(32)))
+}
+
+/// `POST /v1/chat/completions`: every message, as [`qwen4_chat_prompt`] puts them.
+#[cfg(feature = "inference")]
+async fn qwen4_chat_handler(
+    axum::extract::State(s): Qwen4State,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let asked = match s.session.lock() {
+        Ok(session) => qwen4_chat_prompt(&session, &body),
+        Err(_) => {
+            let status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+            return qwen4_refusal(status, "lock poisoned");
+        }
     };
-    match prompt {
-        Ok(prompt) => qwen4_answer(&s, &prompt, req.max_tokens.unwrap_or(32)),
-        Err(e) => qwen4_refusal(StatusCode::BAD_REQUEST, e),
+    match asked {
+        Ok((prompt, max_tokens)) => qwen4_answer(&s, &prompt, max_tokens),
+        Err((status, why)) => qwen4_refusal(status, why),
     }
 }
