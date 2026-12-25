@@ -120,3 +120,20 @@ fn a_change_shows_under_the_key_of_its_item_alone() {
     assert_ne!(parsed("use a::b;").items, parsed("pub use a::b;").items);
     assert!(read("fn f( {", "c", Level::Module).is_err());
 }
+
+/// clap takes its help text from the doc comment; the default is code.
+#[test]
+fn a_changed_doc_comment_of_a_field_is_no_change_and_a_changed_default_is() {
+    let cli = |help: &str, default: &str| {
+        let source = format!(
+            "#[derive(clap::Parser)]\nstruct Cli {{\n    /// {help}\n    #[arg(long, default_value = \"{default}\")]\n    \
+             threads: u32,\n}}\n"
+        );
+        parsed(&source).items
+    };
+    assert_eq!(
+        cli("Threads.", "4"),
+        cli("Number of worker threads.\n    /// Zero picks.", "4")
+    );
+    assert_ne!(cli("Threads.", "4"), cli("Threads.", "8"));
+}
