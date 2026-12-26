@@ -2,15 +2,16 @@
 //! (`scripts/laya_train`, plan 08-14) parses under the Rust structs, and Rust's recomputation of
 //! what Python recorded agrees with it bit-for-bit.
 //!
-//! ARMED only by BOTH `LAYA_PY_RUN_DIR` and `LAYA_PY_DATA_DIR`; otherwise it prints
-//! `SKIP: python run dir not armed (LAYA_PY_RUN_DIR + LAYA_PY_DATA_DIR)` and passes (never
-//! `#[ignore]`). Produce the input with the lifecycle's richest run (three seeds, the shift
-//! probe, the float64 noise record) and point the test at it:
+//! Ignored by default because it requires a Python-trainer run dir armed via BOTH
+//! `LAYA_PY_RUN_DIR` and `LAYA_PY_DATA_DIR`; when invoked with `--ignored` without both env
+//! vars set, it panics loudly rather than silently skipping. Produce the input with the
+//! lifecycle's richest run (three seeds, the shift probe, the float64 noise record) and point
+//! the test at it:
 //!
 //! ```text
 //! K=$(mktemp -d); LAYA_LIFECYCLE_KEEP="$K" just laya-train-lifecycle
 //! LAYA_PY_RUN_DIR="$K/run" LAYA_PY_DATA_DIR="$K/data" \
-//!   cargo test -p aprender-decide --test python_records -- --nocapture
+//!   cargo test -p aprender-decide --test python_records -- --ignored --nocapture
 //! ```
 //!
 //! It prints one `NOISE which=<set> rust=<noise> python=<reported> bound=<bound>` line per set:
@@ -33,15 +34,29 @@ use std::path::PathBuf;
 const ENV_RUN: &str = "LAYA_PY_RUN_DIR";
 const ENV_DATA: &str = "LAYA_PY_DATA_DIR";
 
-#[test]
-fn python_run_dir_records_match_rust() {
+fn require_env_dirs(run_var: &str, data_var: &str) -> (PathBuf, PathBuf) {
     let (Some(run), Some(data)) = (
-        std::env::var_os(ENV_RUN).map(PathBuf::from),
-        std::env::var_os(ENV_DATA).map(PathBuf::from),
+        std::env::var_os(run_var).map(PathBuf::from),
+        std::env::var_os(data_var).map(PathBuf::from),
     ) else {
-        println!("SKIP: python run dir not armed ({ENV_RUN} + {ENV_DATA})");
-        return;
+        panic!("python run dir not armed ({run_var} + {data_var}); refusing silent skip");
     };
+    (run, data)
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_env_dirs_refuses_silent_skip_when_unarmed() {
+    let _ = require_env_dirs(
+        "LAYA_PY_RUN_DIR_NONEXISTENT_TEST_VAR",
+        "LAYA_PY_DATA_DIR_NONEXISTENT_TEST_VAR",
+    );
+}
+
+#[test]
+#[ignore = "requires LAYA_PY_RUN_DIR and LAYA_PY_DATA_DIR from Python trainer; run with --ignored"]
+fn python_run_dir_records_match_rust() {
+    let (run, data) = require_env_dirs(ENV_RUN, ENV_DATA);
     let inputs = PackInputs::from_run_dir(&run, &data)
         .unwrap_or_else(|e| panic!("the Python run dir {} must parse: {e}", run.display()));
     let d = read_data_dir(&data).expect("the Python data dir parses");
