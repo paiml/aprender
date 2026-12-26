@@ -92,7 +92,7 @@ equations:
     - codebook.len() == 16
     postconditions:
     - roundtrip(codebook[i]) == i for all i
-    lean_theorem: Theorems.Nf4CodebookBijectivity
+    lean_theorem: ProvableContracts.QuantizeRoundtrip.nf4_codebook_bijectivity
 
 kernel_structure:
   phases:
@@ -137,8 +137,9 @@ proof_obligations:
   formal: 'forall i: quantize_nf4(NF4_LUT[i]) == i'
   applies_to: nf4_codebook_bijectivity
   lean:
-    theorem: Theorems.Nf4CodebookBijectivity
-    status: sorry
+    theorem: ProvableContracts.QuantizeRoundtrip.nf4_codebook_bijectivity
+    module: ProvableContracts.Theorems.Quantization.QuantizeRoundtrip
+    status: proved
 
 falsification_tests:
 - id: FALSIFY-QROUND-001
@@ -159,7 +160,7 @@ falsification_tests:
 - id: FALSIFY-QROUND-004
   rule: NF4 codebook bijective
   prediction: quantize(NF4_LUT[i]) == i for all 16 entries
-  test: Roundtrip each codebook entry, assert exact index recovery
+  test: cargo test -p aprender-compute --lib test_nf4_roundtrip_exhaustive
   if_fails: NF4 codebook has non-monotonic or duplicate entries
 
 kani_harnesses:
