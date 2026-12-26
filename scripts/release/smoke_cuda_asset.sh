@@ -39,7 +39,7 @@ glibc_exceeds_max() {
     case "$min" in "" | *[!0-9]*) return 0 ;; esac
     maj="${maj#"${maj%%[!0]*}"}"; maj="${maj:-0}"
     min="${min#"${min%%[!0]*}"}"; min="${min:-0}"
-    if [ "${#maj}" -gt 18 ] || [ "${#min}" -gt 18 ]; then return 0; fi
+    if [ -n "${maj:18}" ] || [ -n "${min:18}" ]; then return 0; fi
     if [ "$maj" -gt "$2" ]; then return 0; fi
     if [ "$maj" -lt "$2" ]; then return 1; fi
     if [ "$min" -gt "$3" ]; then return 0; fi
