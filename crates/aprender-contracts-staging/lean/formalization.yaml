@@ -530,3 +530,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/kernels/kmeans.rs::falsify_km_002_objective_never_grows_with_an_empty_cluster
       evidence: FALSIFY-KM-002 (contracts/kmeans-kernel-v1.yaml), 100 rounds of kmeans_assign_scalar and kmeans_update_scalar on 20 random sets with an empty cluster (KMeans of aprender-core has its own tests, both_assignment_loops_match_the_reference and parallel_assignment_matches_the_reference in crates/aprender-core/src/cluster/tests_kmeans_reference.rs)
+  - module: ProvableContracts/Theorems/Training/PlateauScheduler.lean
+    model_of: aprender::nn::ReduceLROnPlateau
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/scheduler/tests.rs::test_reduce_on_plateau_patience_strictly_greater
+      evidence: FT-PLATEAU-PATIENCE-001 (contracts/reduce-lr-plateau-v1.yaml), rate 0.1, patience 1 and factor 0.5 over three epochs (companion min_lr and Max tests live in the same file, the improvement tests in tests_warmup_cosine.rs)
