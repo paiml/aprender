@@ -47,6 +47,57 @@ mod tests_streaming_quantize {
         assert_eq!(q.bits, 4);
     }
 
+    /// 300 x 256 values under a shape that claims 20,000 rows: every path that turns the
+    /// file into another one refuses it by tensor name and writes nothing.
+    #[test]
+    fn a_shape_larger_than_the_data_is_refused() {
+        use crate::format::converter::{
+            apr_convert, apr_export, ConvertOptions, ExportFormat, ExportOptions,
+        };
+        use crate::format::v2::{AprV2Metadata, AprV2Writer, TensorDType};
+        use crate::format::QuantizationType;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("in.apr");
+        let output = dir.path().join("out");
+        let name = "model.layers.0.mlp.up_proj.weight";
+        let write_input = |rows: usize| {
+            let data: Vec<u8> = (0..300 * 256)
+                .flat_map(|i| (i as f32 * 0.01).sin().to_le_bytes())
+                .collect();
+            let mut writer = AprV2Writer::new(AprV2Metadata::new("test"));
+            writer.add_tensor(name, TensorDType::F32, vec![rows, 256], data);
+            std::fs::write(&input, writer.write().expect("write")).expect("write input");
+        };
+        let convert = |quantize| {
+            apr_convert(&input, &output, ConvertOptions { quantize, ..Default::default() })
+                .map(|_| ())
+        };
+
+        write_input(20_000);
+        let export = ExportOptions {
+            format: ExportFormat::SafeTensors,
+            ..Default::default()
+        };
+        for (path, result) in [
+            ("convert", convert(Some(QuantizationType::Q4K))),
+            ("copy", convert(None)),
+            ("streaming", streaming_quantize_apr_to_q4k(&input, &output).map(|_| ())),
+            ("export", apr_export(&input, &output, export).map(|_| ())),
+        ] {
+            let err = result.expect_err(path).to_string();
+            assert!(err.contains(name) && err.contains("20000"), "{path}: {err}");
+            assert!(!output.exists(), "{path} wrote a file");
+        }
+        let report = crate::format::rosetta::RosettaStone::new()
+            .validate(&input)
+            .expect("validate reads the file");
+        assert_eq!((report.is_valid, report.failed_tensor_count), (false, 1));
+
+        write_input(300);
+        convert(Some(QuantizationType::Q4K)).expect("the true shape converts");
+    }
+
     #[test]
     fn qualifies_for_streaming_requires_threshold_and_apr_magic() {
         use crate::format::converter::STREAMING_THRESHOLD_TEST_MUTEX;

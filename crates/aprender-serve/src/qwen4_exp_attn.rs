@@ -498,6 +498,15 @@ impl AttnCache {
         self.v.extend_from_slice(v);
     }
 
+    /// Cuts the buffers, in the order of [`Self::slices`], back to `lens` floats.
+    pub(crate) fn truncate(&mut self, lens: &[usize; 5]) {
+        self.k.truncate(lens[0]);
+        self.v.truncate(lens[1]);
+        self.index_k.truncate(lens[2]);
+        self.cos.truncate(lens[3]);
+        self.sin.truncate(lens[4]);
+    }
+
     /// Zeroes and clears all cached KV, indexer-key, and rotary buffers.
     pub fn reset(&mut self) {
         for b in [

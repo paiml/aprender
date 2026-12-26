@@ -160,24 +160,43 @@ fn load_gguf_tensors_f32(path: &Path) -> Result<BTreeMap<String, (Vec<f32>, Vec<
     Ok(tensors)
 }
 
+/// Refuse an APR file whose index gives a tensor a shape its stored bytes do not fill.
+///
+/// Every conversion sizes its output from the shape, so the mismatch would be written out:
+/// 300 KB of data under a shape of 2,000,000 x 256 became a file of 288 MB.
+/// A tied output matrix with 0 bytes is not one of them: it has the bytes of the embedding.
+fn check_apr_tensor_sizes(reader: &crate::format::v2::AprV2ReaderRef<'_>) -> Result<()> {
+    for entry in reader.tensor_index() {
+        if crate::format::dequant_ext::tied_placeholder_source(reader, entry).is_some() {
+            continue;
+        }
+        entry.check_size().map_err(|e| AprenderError::FormatError {
+            message: format!("Cannot convert this APR file: {e}"),
+        })?;
+    }
+    Ok(())
+}
+
 /// Load APR tensors and dequantize to F32 (PMAT-174, GH-196 fix)
 ///
-/// Uses `AprV2Reader` for correct parsing of v2 format files produced by
+/// Uses `AprV2ReaderRef` for correct parsing of v2 format files produced by
 /// `AprV2Writer`. Falls back to manual v1 parsing for legacy files.
 ///
 /// Handles all APR dtypes: F32, F16, BF16, Q4_K, Q6_K, Q8_0
 fn load_apr_tensors_f32(path: &Path) -> Result<BTreeMap<String, (Vec<f32>, Vec<usize>)>> {
-    use crate::format::v2::AprV2Reader;
+    use crate::format::v2::AprV2ReaderRef;
     use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
 
-    let data = fs::read(path).map_err(|e| AprenderError::FormatError {
+    let data = crate::bundle::FileBytes::open(path).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to read APR file: {e}"),
     })?;
 
-    // Use AprV2Reader for correct v2 format parsing
-    let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+    // Use AprV2ReaderRef for correct v2 format parsing
+    let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to parse APR file: {e:?}"),
     })?;
+
+    check_apr_tensor_sizes(&reader)?;
 
     let mut tensors = BTreeMap::new();
     for name in reader.tensor_names() {
@@ -381,9 +400,10 @@ pub(crate) fn quantize_tensors(
                 QuantizationType::Int4 => quantize_int4(data),
                 QuantizationType::Q4K => {
                     // Q4K: quantize to packed bytes then dequantize back to f32
-                    // This preserves the shape but shows quantization error
-                    let q4k_bytes = quantize_q4_k(data);
-                    dequantize_q4_k_to_f32(&q4k_bytes, data.len())
+                    // This preserves the shape but shows quantization error.
+                    // Row by row, as a Q4K file stores a matrix.
+                    let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
+                    dequantize_q4_k_matrix(&q4k_bytes, shape, data.len())?
                 }
             }
         };

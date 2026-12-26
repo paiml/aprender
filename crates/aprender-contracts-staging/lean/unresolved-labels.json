@@ -4183,10 +4183,6 @@
     },
     {
       "contract": "tokenizer-v1",
-      "label": "Theorems.Tokenizer"
-    },
-    {
-      "contract": "tokenizer-v1",
       "label": "Theorems.Vocab_Size_Bound"
     },
     {

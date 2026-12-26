@@ -152,6 +152,26 @@ proof_obligations:
   formal: greedy(logits) == argmax(logits)
   tolerance: 0.0
   applies_to: all
+- id: SA-EQ-011
+  type: equivalence
+  property: The search in blocks gives the token of the plain loop
+  formal: ∀ l. start(first best block) + position(max l) = first i with l_i = max l
+  tolerance: 0.0
+  applies_to: all
+  lean_theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
+  lean:
+    theorem: BlockArgmax.block_search_eq_walk
+    module: ProvableContracts.Theorems.Sampling.BlockArgmax
+    status: proved
+    depends_on:
+    - BlockArgmax.search_from_block
+    - BlockArgmax.walk_isFirstMax
+    - BlockArgmax.isFirstMax_unique
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    - Mathlib.Order.WithBot
+    notes: Over any linear order. A NaN is in no linear order; the program never takes one,
+      and the test covers lists that hold them.
 - id: SA-BND-002
   type: bound
   property: Top-K cardinality
@@ -213,8 +233,24 @@ proof_obligations:
       Checked by Lean on 2026-12-25, over the real numbers. NOT covered by the proof: the roundings
       in 32-bit floats, the filters top-k and top-p, and that the code follows the formula; these
       are tested (FALSIFY-SA-010, FALSIFY-SA-011). Neither proved nor refused by `draw`: a logit
-      that is NaN or +infinity (the probabilities are NaN and the last candidate is taken) and a
-      temperature below 0.
+      of +infinity (the probabilities are NaN and the last candidate is taken) and a temperature
+      below 0. A NaN logit is dropped before the draw (SA-NAN-010).
+- id: SA-NAN-010
+  type: invariant
+  property: A NaN logit is never drawn and changes no other token's place
+  formal: ∀ l, r. draw(l, r) = index_of(draw(l without its NaN entries, r))
+  applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut
+  lean:
+    theorem: NanDropped.selection_is_sort_cut
+    module: ProvableContracts.Theorems.Sampling.NanDropped
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Sort
+    notes: Without a NaN the sampler's order (value descending, then index) is a strict
+      total order, only one sorted list exists, and selecting the best K and sorting them
+      gives its first K entries. nan_as_equal_is_no_order shows the old comparison was no
+      order. The softmax and the draw are not modelled.
 - id: SA-INV-012
   type: invariant
   property: A token is drawn with its probability among the tokens top-k and top-p keep
@@ -321,6 +357,19 @@ falsification_tests:
     table in the Lean file give its tokens
   test: cargo test -p aprender-serve --lib -- falsify_sa_014 selecting_the_top_k_equals_sorting_everything
   if_fails: The faster selection draws from other tokens, or takes another of two equal logits
+- id: FALSIFY-SA-015
+  rule: A NaN logit is never drawn and changes no other token's place
+  prediction: For lists of 1 to 3000 logits with 1, 10 or 50 percent NaN and many equal
+    values, draw gives the token it gives without the NaN entries, and never panics
+  test: cargo test -p aprender-serve --lib falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there
+  if_fails: The sort compares a NaN as equal to everything - it panics on long lists or
+    puts a NaN token first
+- id: FALSIFY-SA-016
+  rule: The search in blocks gives the token of the plain loop
+  prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
+    both signs give the index that the loop over all logits gives
+  test: cargo test -p aprender-serve --lib falsify_sa_016_blocks_find_the_token_of_the_plain_loop
+  if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001

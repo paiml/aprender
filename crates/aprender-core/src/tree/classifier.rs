@@ -106,7 +106,7 @@ impl DecisionTreeClassifier {
     }
 
     /// Predicts the class label for a single sample.
-    fn predict_one(&self, x: &[f32]) -> usize {
+    pub(super) fn predict_one(&self, x: &[f32]) -> usize {
         let tree = self.tree.as_ref().expect("Model not fitted yet");
 
         let mut node = tree;

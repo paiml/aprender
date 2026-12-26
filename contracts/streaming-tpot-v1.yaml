@@ -41,6 +41,37 @@ proof_obligations:
   property: Streaming output matches non-streaming
   formal: concat(streaming_tokens) == non_streaming_response.content
   applies_to: all
+- id: ST9A0B-EQ-004
+  type: equivalence
+  property: The text after each streamed token is the decode of all tokens so far
+  formal: "∀ k ≤ len(tokens). stream_text(tokens[0..k]) = decode(tokens[0..k])"
+  applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Serving.StreamDecode.text_after_push
+  lean:
+    theorem: StreamDecode.text_after_push
+    module: ProvableContracts.Theorems.Serving.StreamDecode
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    - Mathlib.Tactic
+    notes: Reading the bytes left over plus the new token's bytes is reading all bytes, wherever
+      the tokens cut a character; at most three bytes wait (leftover_lt_four). tokens_alone_differ
+      shows that decoding each token alone is wrong. UTF-8 is modelled by its byte ranges.
+- id: ST9A0B-EQ-005
+  type: equivalence
+  property: A stop sequence is found by searching only the new end of the text
+  formal: "∀ start ≤ len(old) - (len(stop) - 1). contains(old ++ new, stop) = contains((old ++ new)[start..], stop)"
+  applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Serving.StopWindow.stop_in_window
+  lean:
+    theorem: StopWindow.stop_in_window
+    module: ProvableContracts.Theorems.Serving.StopWindow
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Infix
+    - Mathlib.Tactic
+    notes: Any window start that leaves at least the overlap works, so the code may move it left
+      to a character boundary. smaller_window_misses shows that one byte less is not enough.
 falsification_tests:
 - id: FALSIFY-ST-001
   rule: TPOT non-zero
@@ -62,6 +93,16 @@ falsification_tests:
   prediction: run_phase_rate keeps in-flight requests <= concurrency, paces Constant at 1/rate, cycles prompts round-robin, and records HTTP errors as failed records
   test: cargo test -p aprender-test-lib --lib run_phase_rate (loopback server; inverting the semaphore size or the Constant delay turns 5 of 7 RED)
   if_fails: Load generator over-drives the server or mislabels failures, so latency and throughput numbers are wrong
+- id: FALSIFY-ST-005
+  rule: The text after each streamed token is the decode of all tokens so far
+  prediction: For random tokens of a byte-level, a SentencePiece and a missing vocabulary, with cut characters, invalid bytes and ids out of range, StreamDecoder equals GGUFModel::decode after every token
+  test: cargo test -p aprender-serve --lib falsify_stream_decode_001_equals_decoding_everything_again
+  if_fails: A character that spans two tokens is lost, doubled or replaced
+- id: FALSIFY-ST-006
+  rule: A stop sequence is found by searching only the new end of the text
+  prediction: Every step of Qwen35StreamText (send, hold, stopped) is the step of the loop that decoded and searched the whole reply again
+  test: cargo test -p aprender-serve --lib falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again
+  if_fails: A stop sequence cut by a token boundary is missed, or half a character is sent
 kani_harnesses:
 - id: KANI-ST-001
   obligation: TPOT computed from streaming data
@@ -92,5 +133,5 @@ qa_gate:
   - tpot_nonzero
   - ttft_separable
   - content_parity
-  pass_criteria: All 4 falsification tests pass + TPOT P50 > 0
+  pass_criteria: All falsification tests pass + TPOT P50 > 0
   falsification: Disable streaming — verify TPOT drops to 0

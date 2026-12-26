@@ -28,7 +28,7 @@ Add KV-cache-aware incremental decoding for the qwen3_moe path. After this work:
 
 ## Reference: dense path
 
-The dense path's equivalent function is `OwnedQuantizedModel::forward_single_with_cache` at `crates/aprender-serve/src/gguf/inference/forward/debug.rs:441`:
+The dense path's equivalent function is `OwnedQuantizedModel::forward_single_with_cache` at `crates/aprender-serve/src/gguf/inference/forward/ffn_block.rs`:
 
 ```rust
 pub fn forward_single_with_cache(
@@ -112,7 +112,7 @@ impl OwnedQuantizedModel {
 
 ### Step 2: Attention block (copy from dense path)
 
-The attention block from `forward_single_with_cache` is reusable as-is (it doesn't depend on FFN type). Lift the per-layer attention sub-block from `debug.rs:441-~520` into a private helper:
+The attention block from `forward_single_with_cache` is reusable as-is (it doesn't depend on FFN type). Lift the per-layer attention sub-block from `ffn_block.rs` into a private helper:
 
 ```rust
 fn attention_layer_with_cache(

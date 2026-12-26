@@ -145,6 +145,23 @@ pub fn qmat_gdn_step(
     rec: &mut [f32],
     x: &[f32],
 ) -> OpResult<Vec<f32>> {
+    let (mut next_conv, mut next_rec) = (Vec::new(), Vec::new());
+    let y_out = qmat_gdn_next(cfg, w, conv, rec, (&mut next_conv, &mut next_rec), x)?;
+    conv.copy_from_slice(&next_conv);
+    rec.copy_from_slice(&next_rec);
+    Ok(y_out)
+}
+
+/// [`qmat_gdn_step`] that leaves the state as it is and writes the new conv and recurrent state
+/// into the `next` buffers, whatever they held before. After an error `next` holds nothing usable.
+pub(crate) fn qmat_gdn_next(
+    cfg: &LayerConfig,
+    w: &GdnQWeights<'_>,
+    conv: &[f32],
+    rec: &[f32],
+    (next_conv, next_rec): (&mut Vec<f32>, &mut Vec<f32>),
+    x: &[f32],
+) -> OpResult<Vec<f32>> {
     let (d, h, eps) = (&cfg.gdn, cfg.attn.indexer.hidden, cfg.attn.indexer.eps);
     let (nk, nv, dk, dv) = (d.num_k_heads, d.num_v_heads, d.head_k_dim, d.head_v_dim);
     let (n, vr, ck) = (mul(nk, dk)?, mul(nv, dv)?, d.conv_kernel);
@@ -163,8 +180,11 @@ pub fn qmat_gdn_step(
     let qkvz = mv("attn_qkv_gate", w.qkv_gate, qkvz_rows, h, x)?;
     let ba = mv("ssm_beta_alpha", w.beta_alpha, mul(nv, 2)?, h, x)?;
     let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
-    let (mut next_conv, mut next_rec) = (conv.to_vec(), rec.to_vec());
-    causal_conv1d(qkv, &mut next_conv, w.conv, ck, rows, &mut y);
+    for (next, old) in [(&mut *next_conv, conv), (&mut *next_rec, rec)] {
+        next.clear();
+        next.extend_from_slice(old);
+    }
+    causal_conv1d(qkv, next_conv, w.conv, ck, rows, &mut y);
     for v in &mut y {
         *v = silu(*v);
     }
@@ -175,13 +195,10 @@ pub fn qmat_gdn_step(
     for i in 0..nv {
         dec[i] = softplus(ba[nv + i] + dt[i]) * a[i];
     }
-    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, &mut next_rec, &mut o, nk, dk, nv, dv);
+    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, next_rec, &mut o, nk, dk, nv, dv);
     let out = gated_rms_norm(&o, z, w.norm, eps, GateAct::Sigmoid);
     let y_out = w.out.matvec(&out)?;
-    ensure_finite("ssm_out", &y_out)?;
-    conv.copy_from_slice(&next_conv);
-    rec.copy_from_slice(&next_rec);
-    Ok(y_out)
+    ensure_finite("ssm_out", &y_out).map(|()| y_out)
 }
 
 /// Quantized top-k MoE plus sigmoid-gated shared expert over [`QMat`] / [`QExperts`].

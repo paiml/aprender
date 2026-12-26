@@ -94,6 +94,126 @@ models:
     relation:
       kind: test_witnessed
       evidence: FALSIFY-ACT-004 (contracts/activation-kernel-v1.yaml), a proptest that ReLU(x) >= 0, signed zeros included
+  - module: ProvableContracts/Theorems/Quantization/PaddedRows.lean
+    model_of: aprender::format::gguf::dequant::dequantize_k_matrix
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-QS-008 (contracts/q4k-q6k-superblock-v1.yaml), a 5 x 300 matrix written to a file and read by every reader
+      test: crates/aprender-core/src/format/converter/tests/q4k_row_padding.rs::falsify_qs_008_padded_rows_survive_the_file
+  - module: ProvableContracts/Theorems/Quantization/ClampThenRound.lean
+    model_of: trueno_quant::quantize::round_level
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-QRT-005 (contracts/quant-roundtrip-fidelity-v1.yaml), round_level equals round then clamp next to every half
+      test: crates/aprender-quant/src/encoder_reference_tests.rs::falsify_qrt_005_round_level_is_round_then_clamp
+  - module: ProvableContracts/Theorems/MatMul/TileOrder.lean
+    model_of: trueno::blis::compute::gemm_small_strided_avx2
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BLIS-009 (contracts/trueno/blis-gemm-v1.yaml), the bits of one cell at a time for full and short tiles
+      test: crates/aprender-compute/src/blis/compute.rs::falsify_blis_009_small_strided_matches_one_cell_at_a_time
+  - module: ProvableContracts/Theorems/MatMul/EdgeSum.lean
+    model_of: trueno::blis::parallel::SharedBBlock::edge_tile
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BLIS-010 (contracts/trueno/blis-gemm-v1.yaml), the bits of the scalar loop for all 256 tile sizes
+      test: crates/aprender-compute/src/blis/parallel.rs::falsify_blis_010_shared_b_edge_tile_matches_scalar_loop
+  - module: ProvableContracts/Theorems/MatMul/RowPartition.lean
+    model_of: trueno::blis::parallel::HeijunkaScheduler::partition_m
+    relation:
+      kind: test_witnessed
+      evidence: FT-THREADCAP-003 (contracts/trueno/blis-thread-cap-v1.yaml), every row once and the shortest longest part
+      test: crates/aprender-compute/src/blis/parallel.rs::falsify_threadcap_003_rows_are_shared_evenly
+  - module: ProvableContracts/Theorems/GatedDeltaNet/HeadBlocks.lean
+    model_of: realizar::gguf::forward_qwen35::delta_rule_recurrence_gqa
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-GDN-007 (contracts/gated-delta-net-v1.yaml), the bits of a loop over the heads from the last to the first
+      test: crates/aprender-serve/src/gguf/inference/forward/forward_qwen35_gqa_tests.rs::qwen35_value_heads_may_run_in_any_order
+  - module: ProvableContracts/Theorems/Inference/PrefillHead.lean
+    model_of: realizar::gguf::moe_session::Qwen3MoeForward::forward
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-KCE-009 (contracts/kv-cache-equivalence-v1.yaml), the bits of the full forward at the last position
+      test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::moe_prefill_returns_the_last_logits_of_the_full_forwards
+  - module: ProvableContracts/Theorems/Inference/StepUndo.lean
+    model_of: realizar::qwen4_p1_state::Qwen4RequestState::undo_step
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-KCE-010 (contracts/kv-cache-equivalence-v1.yaml), the state after undo equals a full copy taken before the step
+      test: crates/aprender-serve/src/qwen4_p1_state.rs::undo_step_equals_restoring_a_full_snapshot
+  - module: ProvableContracts/Theorems/Inference/LayerDecode.lean
+    model_of: realizar::apr_transformer::AprTransformer::build_apr_layers
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-APR-LAYER-DECODE-001 (contracts/apr-layer-decode-v1.yaml), nine layers stored in reverse come back in their places
+      test: crates/aprender-serve/src/apr_transformer/tests/q4k_bytes_q6k.rs::layers_of_an_apr_file_keep_their_order_and_parts
+  - module: ProvableContracts/Theorems/Quantization/RowGroups.lean
+    model_of: realizar::quantize::row_dot::add_row_dots
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-IQ-MATVEC-001 (contracts/iq-matvec-row-groups-v1.yaml), every output has the bits of a loop over its row alone
+      test: crates/aprender-serve/src/quantize/iq_dispatch.rs::grouped_rows_equal_rows_computed_one_by_one
+  - module: ProvableContracts/Theorems/Sampling/NanDropped.lean
+    model_of: realizar::sampling::draw
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SA-015 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
+      test: crates/aprender-serve/src/sampling.rs::falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there
+  - module: ProvableContracts/Theorems/Serving/StreamDecode.lean
+    model_of: realizar::gguf::stream_decode::StreamDecoder::push
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-ST-005 (contracts/streaming-tpot-v1.yaml), the streamed text equals a full decode after every token
+      test: crates/aprender-serve/src/gguf/stream_decode.rs::falsify_stream_decode_001_equals_decoding_everything_again
+  - module: ProvableContracts/Theorems/Serving/StopWindow.lean
+    model_of: realizar::api::realize_handlers::Qwen35StreamText::push
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-ST-006 (contracts/streaming-tpot-v1.yaml), every stream step equals the one of a full search
+      test: crates/aprender-serve/src/api/qwen35_chat_backend_tests.rs::falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again
+  - module: ProvableContracts/Theorems/Tokenizer/ByteGlyph.lean
+    model_of: realizar::gguf::utils::gpt2_unicode_to_byte
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-GPT2_BPE_DECODE_ROUNDTRIP-002 (contracts/gpt2-bpe-decode-roundtrip-v1.yaml), all 256 bytes come back from their glyphs
+      test: crates/aprender-serve/src/gguf/utils.rs::falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph
+  - module: ProvableContracts/Theorems/Serving/PrefillLastLogits.lean
+    model_of: batuta::serve::banco::inference::generate
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-KCE-007 and -008 (contracts/kv-cache-equivalence-v1.yaml), same bits as the full forwards
+      test: crates/aprender-serve/src/gguf/inference/prefill_logits_tests.rs::prefill_returns_the_last_logits_and_cache_of_the_full_forwards
+  - module: ProvableContracts/Theorems/Serving/PerModelTokenizer.lean
+    model_of: realizar::gguf::MappedGGUFModel::encode
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-006 (contracts/bpe-tokenization-v1.yaml), kept tables encode as tables built for each text
+      test: crates/aprender-serve/src/gguf/loader_vocab_tests.rs::falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time
+  - module: ProvableContracts/Theorems/Quantization/FiveBitCodes.lean
+    model_of: realizar::quantize::dequant::q5_0_block
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-QO-006 (contracts/quantization-ordering-v1.yaml), blocks decode to the same bits with and without AVX2
+      test: crates/aprender-serve/src/quantize/dequant_q5_tests.rs::falsify_qo_006_q5_blocks_decode_to_the_same_bits_with_avx2
+  - module: ProvableContracts/Theorems/Sampling/BlockArgmax.lean
+    model_of: realizar::gguf::ops::argmax
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-SA-016 (contracts/sampling-algorithms-v1.yaml), the search in blocks gives the token of the plain loop
+      test: crates/aprender-serve/src/gguf/ops_argmax_tests.rs::falsify_sa_016_blocks_find_the_token_of_the_plain_loop
+  - module: ProvableContracts/Theorems/Tokenizer/MergeIds.lean
+    model_of: entrenar::tokenizer::bpe::train_fast
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-TRAIN-PERF-006 (contracts/bpe-training-perf-v1.yaml), every token of a trained vocabulary has its own id
+      test: crates/aprender-train/src/tokenizer/bpe.rs::bpe_training_gives_every_token_its_own_id
+  - module: ProvableContracts/Theorems/Tokenizer/MergeHeap.lean
+    model_of: aprender::text::tokenize::BpeTokenizer
+    relation:
+      kind: test_witnessed
+      evidence: FALSIFY-BPE-TRAIN-PERF-007 (contracts/bpe-training-perf-v1.yaml), the merges and the vocabulary of a full recount for each merge
+      test: crates/aprender-core/src/text/tokenize/tests_bpe_merge_loop.rs::bpe_training_matches_a_full_recount_per_merge
   - module: ProvableContracts/Theorems/Sampling/TinyTemperature.lean
     model_of: realizar::sampling::scaled
     relation:

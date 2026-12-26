@@ -502,14 +502,13 @@ impl OwnedQuantizedModel {
     ///
     /// # Errors
     /// As [`Self::forward_single_with_cache`]; what `cache` holds after one is unknown.
-    pub(crate) fn forward_tokens_with_cache(
+    pub fn forward_tokens_with_cache(
         &self,
         tokens: &[u32],
         cache: &mut OwnedQuantizedKVCache,
         start: usize,
     ) -> Result<Vec<f32>> {
-        let observed = crate::inference_trace::gpu_stage_dump::per_op_tap::is_armed()
-            || std::env::var("REALIZAR_DEBUG_FORWARD").is_ok();
+        let observed = Self::every_head_is_observed();
         let mut logits = Vec::new();
         for (position, &token) in tokens.iter().enumerate().skip(start) {
             if observed || position + 1 == tokens.len() {
@@ -519,6 +518,13 @@ impl OwnedQuantizedModel {
             }
         }
         Ok(logits)
+    }
+
+    /// The per-op tap and `REALIZAR_DEBUG_FORWARD` report the LM head of every position, so a
+    /// prefill may not skip it while one of them is on.
+    pub(crate) fn every_head_is_observed() -> bool {
+        crate::inference_trace::gpu_stage_dump::per_op_tap::is_armed()
+            || std::env::var("REALIZAR_DEBUG_FORWARD").is_ok()
     }
 
     /// The part of [`Self::forward_single_with_cache`] that advances `cache` by one token:

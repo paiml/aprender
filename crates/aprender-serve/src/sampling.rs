@@ -83,28 +83,31 @@ pub fn draw_seeded(
 /// whole of it the selection drops little, and its two-key comparison is the slower sort.
 const TOP_K_SELECT_MAX_SHARE: usize = 4;
 
+/// Largest value first. A NaN has no place in this order: `partial_cmp` calls it equal to
+/// everything, which is no order at all, and a sort that notices panics.
+fn by_value(a: &(usize, f32), b: &(usize, f32)) -> std::cmp::Ordering {
+    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// [`by_value`], equal values in index order: one entry always stands before the other.
+fn best_first(a: &(usize, f32), b: &(usize, f32)) -> std::cmp::Ordering {
+    by_value(a, b).then(a.0.cmp(&b.0))
+}
+
 /// Sort `(index, value)` by value, largest first, equal values in index order — or only
 /// find and sort the best `top_k` when the caller will cut most of the list away, instead of
 /// ordering a whole vocabulary to keep 40 entries of it.
 ///
-/// `entries` comes in index order, so a stable sort by value is the order by
-/// `(value descending, index ascending)`, which the selection compares directly. A NaN has
-/// no place in that order; with one present the full sort decides, as it always has.
+/// `entries` comes in index order and without a NaN, so a stable sort by value is the order
+/// of [`best_first`], which the selection compares directly.
 fn sort_best_first(entries: &mut Vec<(usize, f32)>, top_k: usize) {
-    use std::cmp::Ordering;
-
-    let by_value =
-        |a: &(usize, f32), b: &(usize, f32)| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal);
-    let selects = top_k > 0 && top_k < entries.len() / TOP_K_SELECT_MAX_SHARE;
-    if !selects || entries.iter().any(|(_, v)| v.is_nan()) {
+    if top_k > 0 && top_k < entries.len() / TOP_K_SELECT_MAX_SHARE {
+        entries.select_nth_unstable_by(top_k, best_first);
+        entries.truncate(top_k);
+        entries.sort_unstable_by(best_first);
+    } else {
         entries.sort_by(by_value);
-        return;
     }
-    let by_value_then_index =
-        |a: &(usize, f32), b: &(usize, f32)| by_value(a, b).then(a.0.cmp(&b.0));
-    entries.select_nth_unstable_by(top_k, by_value_then_index);
-    entries.truncate(top_k);
-    entries.sort_unstable_by(by_value_then_index);
 }
 
 /// `logits / temperature`: the values whose softmax a sampled step draws from.
@@ -121,8 +124,8 @@ fn sort_best_first(entries: &mut Vec<(usize, f32)>, top_k: usize) {
 /// so is a masked logit where the shift is taken. The softmax over tensors demands finite values in
 /// a debug build, and the weight stays 0, as for -infinity. `clamp` leaves a NaN as it is.
 ///
-/// A logit that is NaN or +infinity still makes every probability NaN, and [`draw`] then takes the
-/// last candidate: such logits have to be refused where they are made.
+/// A logit of +infinity still makes every probability NaN, and [`draw`] then takes the last
+/// candidate: such logits have to be refused where they are made. [`draw`] drops a NaN logit.
 pub(crate) fn scaled(logits: &[f32], temperature: f32) -> Vec<f32> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let q = max / temperature;
@@ -145,6 +148,9 @@ pub(crate) fn scaled(logits: &[f32], temperature: f32) -> Vec<f32> {
 /// Pure: `r` is the only randomness, so a seeded RNG fully determines the token.
 /// `top_k == 0` disables the top-k filter; `top_p` outside `(0, 1)` disables the
 /// nucleus filter (a bit-exact no-op at the default 1.0).
+///
+/// A token whose logit is NaN has no probability and is never drawn; the others keep
+/// theirs. The result is 0 when no token is left.
 #[must_use]
 pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) -> u32 {
     // Apply temperature
@@ -152,6 +158,7 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
         .into_iter()
         .enumerate()
         .collect();
+    indexed.retain(|(_, v)| !v.is_nan());
     // Get top-k indices
     sort_best_first(&mut indexed, top_k);
     // `top_k == 0` means "disabled" in llama.cpp and Ollama, and both the
@@ -347,27 +354,40 @@ mod tests {
         }
     }
 
-    /// A NaN has no place in the order, so the full sort still decides: with every
-    /// comparison against it `Equal`, the first of `[NaN, 1, 2]` stays first.
+    /// A NaN logit used to be "equal" to every other: the sort panicked on long lists
+    /// ("does not correctly implement a total order") and could return a NaN token on
+    /// short ones. Now the draw is the one from the same logits without those tokens.
     #[test]
-    fn a_nan_logit_keeps_the_full_sort() {
-        for logits in [
-            vec![f32::NAN, 1.0, 2.0],
-            vec![1.0, f32::NAN, 2.0],
-            vec![2.0, 1.0, f32::NAN, f32::NAN],
-            vec![f32::NAN; 5],
-            // Long enough to select two, were it not for the NaN.
-            [&[f32::NAN, 1.0, 2.0][..], &[0.5; 12]].concat(),
-            [&[0.5; 12][..], &[f32::NAN, 1.0, 2.0]].concat(),
-        ] {
-            let want: Vec<usize> = sort_all_then_cut(&logits, 1.0, 2)
-                .iter()
-                .map(|e| e.0)
+    fn falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there() {
+        let mut rng = StdRng::seed_from_u64(26);
+        for case in 0..2000_usize {
+            let len: usize = [1, 2, 3, 15, 40, 60, 500, 3000][case % 8];
+            let share = [0.01, 0.1, 0.5][case % 3];
+            let logits: Vec<f32> = (0..len)
+                .map(|_| {
+                    if rng.random::<f32>() < share {
+                        f32::NAN
+                    } else {
+                        // Coarse, so that values repeat.
+                        rng.random_range(0..200) as f32 * 0.05
+                    }
+                })
                 .collect();
-            let mut got: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
-            sort_best_first(&mut got, 2);
-            let got: Vec<usize> = got.iter().take(2).map(|e| e.0).collect();
-            assert_eq!(got, want, "{logits:?}");
+            let kept: Vec<usize> = (0..len).filter(|&i| !logits[i].is_nan()).collect();
+            let without: Vec<f32> = kept.iter().map(|&i| logits[i]).collect();
+            for (top_k, top_p) in [(0, 1.0), (1, 1.0), (40, 1.0), (40, 0.9), (0, 0.5)] {
+                let r = rng.random();
+                let got = draw(&logits, 0.7, top_k, top_p, r) as usize;
+                let want = draw(&without, 0.7, top_k, top_p, r) as usize;
+                assert_eq!(
+                    got,
+                    kept.get(want).copied().unwrap_or(0),
+                    "len {len} k {top_k}"
+                );
+            }
         }
+        assert_eq!(draw(&[f32::NAN; 5], 1.0, 0, 1.0, 0.5), 0);
+        // `[NaN, 1, 2]` used to keep the NaN in front of the list.
+        assert_eq!(draw(&[f32::NAN, 1.0, 2.0], 1.0, 1, 1.0, 0.5), 2);
     }
 }

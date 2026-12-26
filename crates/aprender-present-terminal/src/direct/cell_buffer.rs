@@ -314,6 +314,28 @@ impl CellBuffer {
         self.dirty.fill(true);
     }
 
+    /// Mark dirty exactly the cells a terminal that shows `shown` must be sent to show
+    /// this buffer: the cells that differ, or all of them when the size differs.
+    pub fn mark_changed_from(&mut self, shown: &Self) {
+        if (self.width, self.height) != (shown.width, shown.height) {
+            self.mark_all_dirty();
+            return;
+        }
+        self.dirty.fill(false);
+        for (idx, (new, old)) in self.cells.iter().zip(&shown.cells).enumerate() {
+            if new != old {
+                self.dirty.set(idx, true);
+                // A wide symbol covers two cells: when one is sent, the other is too.
+                if new.width > 1 && idx + 1 < self.cells.len() {
+                    self.dirty.set(idx + 1, true);
+                }
+                if new.is_continuation() && idx > 0 {
+                    self.dirty.set(idx - 1, true);
+                }
+            }
+        }
+    }
+
     /// Clear dirty flags.
     pub fn clear_dirty(&mut self) {
         self.dirty.fill(false);

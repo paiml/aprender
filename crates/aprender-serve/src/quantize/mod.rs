@@ -115,6 +115,7 @@ pub mod neon_q6k_matvec4;
 pub mod neon_q80_matvec4;
 pub mod parallel_dequant;
 pub mod parallel_k;
+pub(crate) mod row_dot;
 pub mod simd;
 pub mod types;
 pub(crate) mod wasm_simd;

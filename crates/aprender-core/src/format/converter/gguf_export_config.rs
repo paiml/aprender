@@ -506,7 +506,6 @@ fn export_to_gguf(
     quantize: Option<&QuantizationType>,
 ) -> Result<()> {
     use crate::format::gguf::{export_tensors_to_gguf, GgufTensor};
-    use crate::format::v2::AprV2Reader;
     use std::fs::File;
     use std::io::BufWriter;
 
@@ -516,14 +515,7 @@ fn export_to_gguf(
 
     let tokenizer = super::import::load_tokenizer_from_json(input);
 
-    let apr_metadata = if input.extension().and_then(|e| e.to_str()) == Some("apr") {
-        fs::read(input)
-            .ok()
-            .and_then(|d| AprV2Reader::from_bytes(&d).ok())
-            .map(|r| r.metadata().clone())
-    } else {
-        None
-    };
+    let apr_metadata = read_apr_metadata(input);
     let inferred = super::import::infer_model_config_from_tensors(tensors);
     let cfg = resolve_gguf_config(apr_metadata.as_ref(), inferred.as_ref());
 
@@ -596,16 +588,8 @@ fn export_qwen35_to_gguf(
     quantize: Option<&QuantizationType>,
 ) -> Result<()> {
     use super::qwen35_gguf as q35;
-    use crate::format::v2::AprV2Reader;
 
-    let apr_metadata = if input.extension().and_then(|e| e.to_str()) == Some("apr") {
-        fs::read(input)
-            .ok()
-            .and_then(|d| AprV2Reader::from_bytes(&d).ok())
-            .map(|r| r.metadata().clone())
-    } else {
-        None
-    };
+    let apr_metadata = read_apr_metadata(input);
     let json_cfg = super::import::load_model_config_from_json(input);
     let base = qwen35_base(apr_metadata.as_ref(), json_cfg.as_ref());
     let hparams = apr_metadata

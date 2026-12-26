@@ -12,7 +12,7 @@ and defines its concrete own-host replacement for sovereign CI/merge execution.
 | `ci.yml` | 156-183 | `mg-reuse-wt` job (`merge_group` only) | Resolves whether `workspace-test-shard` can reuse an earlier green run. |
 | `ci.yml` | 189 | `mg-reuse-self-test` job | Runs `ci_mg_reuse.sh` self-tests on `pull_request`, `merge_group`, and `push`. |
 | `ci.yml` | 501-1329 | `merge_group` event conditionals & `verdict` | Gates `x86-main`, `guards`, `determinism`, and `verdict` on `merge_group` outputs. |
-| `nightly-quality.yml` | 26, 50, 1371-1397 | `mg-reuse-self-test` / `mg-reuse-lab` | Nightly lab lane testing `ci_mg_reuse.sh` and `ci_wait_cancel.sh`. |
+| `nightly-quality.yml` | 26, 53, 1433-1459 | `mg-reuse-self-test` / `mg-reuse-lab` | Nightly lab lane testing `ci_mg_reuse.sh` and `ci_wait_cancel.sh`. |
 | `nightly.yml` | 2062 | `github.event.merge_group.base_sha` | Fallback base SHA expression when computing diff ranges. |
 
 ## 2. Branch Protection & Org Ruleset Enforcement

@@ -152,22 +152,42 @@ proof_obligations:
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+- id: GDN-EQ-006
+  type: equivalence
+  property: The value heads of a step may run in any order, also on several threads
+  formal: '∀ order, order a permutation of 0..n_v ⇒ step(order) = step(0..n_v), in state and output'
+  applies_to: all
+  lean_theorem: ProvableContracts.GatedDeltaNet.heads_any_order
+  lean:
+    theorem: ProvableContracts.GatedDeltaNet.heads_any_order
+    module: ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Perm.Basic
+    - Mathlib.Data.List.Nodup
+    notes: >-
+      Head h reads and writes elements [h*s, h*s+s) of the state, s = head_v_dim * head_k_dim, and
+      writes [h*d, h*d+d) of the output, d = head_v_dim. runHeads_eq gives each element after the
+      step from the state before it; heads_cover_state says that the heads write the whole state.
+      overlap_order_matters: with overlapping blocks the order does change the result.
 verification_summary:
-  total_obligations: 5
-  l2_property_tested: 5
+  total_obligations: 6
+  l2_property_tested: 6
   l3_kani_proved: 0
-  l4_lean_proved: 4
+  l4_lean_proved: 5
   l4_sorry_count: 0
   l4_not_applicable: 1
   lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean
   lean_standalone_verified: false
   notes: >-
-    4 of 5 obligations proved sorry-free in Lean 4 (Mathlib), verified by
+    5 of 6 obligations proved sorry-free in Lean 4 (Mathlib), verified by
     `lake env lean ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean`
     (exit 0, 0 sorry): decay∈(0,1) [GDN-BND-001], write preserves [k_dim,v_dim]
     shape for n steps [GDN-INV-002], causal conv1d finite-support independence
     of future inputs [GDN-INV-003], L2-normalize is a positive scalar multiple
-    hence direction-preserving [GDN-INV-004]. 4 proved + 1 N/A == 5 → L4.
+    hence direction-preserving [GDN-INV-004]. The order of the value heads
+    [GDN-EQ-006] is proved in Theorems/GatedDeltaNet/HeadBlocks.lean.
+    5 proved + 1 N/A == 6 → L4.
     GDN-EQ-005 (SIMD==scalar within 8 ULP) is a runtime floating-point
     reduction-order property with NO exact algebraic identity — genuinely
     l4_not_applicable, verified empirically at L2 by FALSIFY-GDN-005, not faked
@@ -203,6 +223,11 @@ falsification_tests:
   prediction: A GDN layer whose in_proj_qkvz or in_proj_qkv has the wrong element count is refused with a size-mismatch error, never truncated or padded
   test: extract_linear_combined_qkvz_size_mismatch_is_refused and extract_linear_separate_layout_size_mismatch_is_refused in aprender-serve safetensors_infer_extract_linear.rs
   if_fails: A mis-sized checkpoint loads silently and the recurrence reads shifted weights
+- id: FALSIFY-GDN-007
+  rule: 'GDN-EQ-006: order of the value heads'
+  prediction: State and output have the bits of a loop over the heads from the last to the first
+  test: cargo test -p aprender-serve --lib qwen35_value_heads_may_run_in_any_order
+  if_fails: Two heads share a part of the state or of the output
 kani_harnesses:
 - id: KANI-GDN-001
   obligation: GDN-BND-001
@@ -252,7 +277,7 @@ qa_gate:
   - state_shape
   - causal_conv
   - l2_direction
-  pass_criteria: All 6 falsification tests pass
+  pass_criteria: All 7 falsification tests pass
   falsification: Set A_log to extreme value to trigger sigmoid saturation
 simd_dispatch:
   gated_delta_net:
