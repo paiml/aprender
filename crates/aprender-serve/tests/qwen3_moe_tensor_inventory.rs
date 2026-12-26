@@ -84,30 +84,31 @@ fn f_tnv_002c_unknown_architecture_still_falls_back_to_llama() {
 /// a known role-template AND every required qwen3_moe role-template must
 /// resolve to a tensor that actually exists in the file.
 ///
-/// Skipped when `~/.apr/models/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf`
-/// is not present (e.g. CI runners without the 17 GB file). Run locally
-/// after `apr pull qwen3-coder` to falsify the contract against real
-/// bytes.
+/// Ignored by default because the 17 GB reference GGUF is not present on
+/// CI runners. Run locally with `--ignored` (and optionally
+/// `APR_QW3_MOE_GGUF=/path/to/model.gguf`) to falsify the contract against
+/// real bytes; panics if the fixture is absent rather than silently skipping.
 #[test]
+#[ignore = "requires cached 17.3 GB Qwen3-Coder-30B-A3B GGUF (APR_QW3_MOE_GGUF); run with --ignored"]
 fn f_tnv_002d_live_gguf_inventory_check_when_present() {
-    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-        eprintln!("F-TNV-002d: HOME unset — skipping live inventory check");
-        return;
+    let path = if let Ok(env_path) = std::env::var("APR_QW3_MOE_GGUF") {
+        std::path::PathBuf::from(env_path)
+    } else {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .expect("F-TNV-002d: HOME must be set when APR_QW3_MOE_GGUF is unset");
+        home.join(".apr")
+            .join("models")
+            .join("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf")
     };
-    let path = home
-        .join(".apr")
-        .join("models")
-        .join("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf");
 
-    if !path.exists() {
-        eprintln!(
-            "F-TNV-002d: {} not present — skipping live inventory check.\n\
-             To falsify against real GGUF: `apr pull qwen3-coder` then \
-             symlink into ~/.apr/models/.",
-            path.display()
-        );
-        return;
-    }
+    assert!(
+        path.exists(),
+        "F-TNV-002d: {} not present (set APR_QW3_MOE_GGUF or place model at {}); \
+         refusing silent skip",
+        path.display(),
+        path.display()
+    );
 
     // The `apr inspect` command on this fixture (verified 2026-04-28)
     // reports MoE-shaped tensors per layer. The four CRITICAL names
