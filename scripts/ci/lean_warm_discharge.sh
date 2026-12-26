@@ -103,7 +103,7 @@ run_self_test() {
   mk_fake_pv "$pv_mdoc" 'printf '\''{"error":"fail"}\n{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
   mk_fake_pv "$pv_trunc" 'printf '\''{"tree_sha":"%s","build_exit":0,"meta":{"ok":1}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
   mk_fake_pv "$pv_zero" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"0/0"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
-  mk_fake_pv "$pv_nl" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3\\nevil"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
+  mk_fake_pv "$pv_nl" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3\\n3/3\\n3"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
 
   printf 'dirty\n' > "$wt/untracked"
   assert_fail "worktree is dirty" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_ok" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
