@@ -62,6 +62,7 @@ proof_obligations:
   - id: ALFCC-INV-003
     type: invariant
     property: "OBLIG-APR-Q4K-NO-WRONG-LMHEAD-FALLBACK: refuse untied non-quantized lm_head.weight/output.weight differing from embedding_weight (naming apr convert); allow absent, 0-byte tied placeholder, F16/F32 byte-equal tied copy, and Q4_K/Q6_K heads."
+    lean_theorem: ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.apr_q4k_lmhead_policy_sound
 
 falsification_tests:
   - id: FALSIFY-APR-LOAD-VOCAB-001
@@ -88,3 +89,9 @@ falsification_tests:
     test_harness: "cargo test -p aprender-serve --lib apr_q4k_lmhead_tests"
     expected_output: "test result: ok"
     if_fails: "forward_token_apr_q4k silently multiplies embedding_weight instead of an untied F32/F16 lm_head.weight, emitting garbage logits on untied models"
+  - id: FALSIFY-APR-Q4K-UNQUANT-LMHEAD-002
+    name: untied_f32_lm_head_refused_in_apr_q4k
+    prediction: "an untied F32 lm_head.weight differing from embedding_weight is refused by validate_apr_q4k_lm_head naming the tensor and apr convert"
+    test: "cargo test -p aprender-serve --lib untied_f32_lm_head_refused_in_apr_q4k"
+    expected_output: "test result: ok"
+    if_fails: "untied F32 lm_head is accepted and silently routed to embedding_weight"
