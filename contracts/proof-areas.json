@@ -483,6 +483,7 @@
       "bpe-training-perf-v1.yaml",
       "chinchilla-gate-v1.yaml",
       "classification-finetune-v1.yaml",
+      "classification-loss-v1.yaml",
       "classifier-pipeline-v1.yaml",
       "contrastive-pair-protocol-v1.yaml",
       "cpu-lora-forward-bias-parity-v1.yaml",
