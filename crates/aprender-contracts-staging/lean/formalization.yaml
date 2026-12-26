@@ -506,3 +506,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/apr_transformer/tests/qk_norm_cached.rs::pmat799_qk_norm_matches_independent_reference
       evidence: verifies apply_per_head_rms_norm on one head of 4 values against an independent RMSNorm reference (contracts/qk-norm-v1.yaml); the test has no buffer of several heads
+  - module: ProvableContracts/Theorems/Training/DropoutLayer.lean
+    model_of: aprender::nn::Dropout
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/dropout/tests.rs::falsify_do_002_unbiased_expectation
+      evidence: FALSIFY-DO-002 (contracts/dropout-v1.yaml), mean of 10000 seeded training passes at p = 0.3 (companion eval, shape and p = 1.0 tests falsify_do_001, falsify_do_003 and falsify_do_004 live in the same file)

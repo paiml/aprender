@@ -36,22 +36,58 @@ proof_obligations:
   property: Eval mode is identity
   formal: dropout_eval(x) = x for all x
   applies_to: all
+  lean_theorem: ProvableContracts.Training.DropoutLayer.eval_forward_identity
+  lean:
+    theorem: Training.DropoutLayer.eval_forward_identity
+    module: ProvableContracts.Theorems.Training.DropoutLayer
+    status: proved
+    notes: >-
+      For nn::Dropout, any number type and any p: the output is the input, values and shape,
+      whatever the generator would give.
 - id: DO-BND-002
   type: bound
   property: Train mode is unbiased
   formal: E[dropout_train(x, p)] = x for all x, p in [0, 1)
   applies_to: all
+  lean_theorem: ProvableContracts.Training.DropoutLayer.train_forward_unbiased
+  lean:
+    theorem: Training.DropoutLayer.train_forward_unbiased
+    module: ProvableContracts.Theorems.Training.DropoutLayer
+    status: proved
+    notes: >-
+      For nn::Dropout, every p that the constructor accepts, every input and every element. Assumes:
+      the draws are independent and uniform on [0, 1), over the reals. Float rounding is not
+      covered: rng.random::<f32>() gives multiples of 2^-24, so for a p
+      between two of them the mean is low by a relative error below 2^-24 / (1 - p). The quality of the
+      generator is not covered either.
 - id: DO-INV-003
   type: invariant
   property: Output shape preserved
   formal: shape(dropout(x)) = shape(x) for both train and eval modes
   applies_to: all
+  lean_theorem: ProvableContracts.Training.DropoutLayer.forward_keeps_shape
+  lean:
+    theorem: Training.DropoutLayer.forward_keeps_shape
+    module: ProvableContracts.Theorems.Training.DropoutLayer
+    status: proved
+    notes: >-
+      Both modes of nn::Dropout keep the shape and the number of values, for any number type.
 - id: DO-BND-004
   type: bound
   property: Drop probability in valid range
   formal: p in [0, 1) — p = 1 would cause division by zero
   prose: true
   applies_to: all
+  lean_theorem: ProvableContracts.Training.DropoutLayer.layer_probability_in_range
+  lean:
+    theorem: Training.DropoutLayer.layer_probability_in_range
+    module: ProvableContracts.Theorems.Training.DropoutLayer
+    status: proved
+    notes: >-
+      Dropout::new and with_seed accept exactly the values in [0, 1), the layer keeps the value in
+      both modes, and 1 - p is then positive. Over the reals; NaN is not covered. This is about the
+      layer: the free function nn::functional::dropout takes p without a check, and so does
+      MultiHeadAttention::with_dropout, which feeds it.
 kernel_structure:
   phases:
   - name: generate_mask
